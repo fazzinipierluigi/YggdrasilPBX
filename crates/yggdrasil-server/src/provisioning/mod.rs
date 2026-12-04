@@ -5,6 +5,7 @@
 pub mod guard;
 pub mod http;
 pub mod index;
+pub mod rest;
 
 pub use guard::{Guard, RateLimiter, UnknownMacs};
 pub use http::{PROV_ROUTE, plain_app, router};

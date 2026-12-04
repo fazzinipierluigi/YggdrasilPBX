@@ -867,6 +867,37 @@ async fn settings_round_trip_includes_prov_scan() {
     assert_eq!(saved.threshold, 4);
 }
 
+/// Un PUT senza `prov_scan` (client scritto prima della regola) tiene il
+/// valore salvato, come le pagine e la TUI.
+#[tokio::test]
+async fn settings_put_without_prov_scan_keeps_the_saved_rule() {
+    let fx = fixture().await;
+    let (_, body) = send(&fx, Method::GET, "/platform/security/settings", None).await;
+    let mut changed = json_of(&body);
+    changed["prov_scan"]["threshold"] = json!(4);
+    let (status, _) = send(
+        &fx,
+        Method::PUT,
+        "/platform/security/settings",
+        Some(changed.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    changed.as_object_mut().unwrap().remove("prov_scan");
+    changed["web_login"]["threshold"] = json!(7);
+    let (status, body) = send(
+        &fx,
+        Method::PUT,
+        "/platform/security/settings",
+        Some(changed),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["prov_scan"]["threshold"], 4);
+    assert_eq!(json_of(&body)["web_login"]["threshold"], 7);
+    assert_eq!(fx.state.security.snapshot().settings.prov_scan.threshold, 4);
+}
+
 #[tokio::test]
 async fn check_endpoint_returns_the_list() {
     let fx = fixture().await;

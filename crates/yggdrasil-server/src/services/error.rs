@@ -35,6 +35,13 @@ pub enum ServiceError {
     },
     /// Identificatore, priorità o `(trunk, DID)` già usati (409).
     Duplicate { field: &'static str },
+    /// Conflitto con lo stato attuale, con un messaggio per
+    /// l'amministratore (409): per ora solo dei telefoni (MAC già
+    /// nell'inventario, interno con tutti i telefoni già assegnati).
+    Conflict {
+        field: &'static str,
+        message: String,
+    },
     /// Cancellazione bloccata dalle rotte elencate (409).
     InUse { by: Vec<String> },
     /// Host del trunk già usato da un altro trunk della piattaforma con uno
@@ -85,6 +92,7 @@ impl ServiceError {
             ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
             ServiceError::NotFound | ServiceError::FileMissing { .. } => StatusCode::NOT_FOUND,
             ServiceError::Duplicate { .. }
+            | ServiceError::Conflict { .. }
             | ServiceError::InUse { .. }
             | ServiceError::HostUnavailable { .. }
             | ServiceError::HostHeld { .. }
@@ -149,6 +157,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::TooMany { message }
             | ServiceError::FileMissing { message }
             | ServiceError::Busy { message }
+            | ServiceError::Conflict { message, .. }
             | ServiceError::Failed { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::LockOut { ip } => {

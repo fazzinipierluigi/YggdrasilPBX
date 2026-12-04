@@ -366,7 +366,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - REST con le rotte e i permessi del §10.1 e §10.2 della spec (JSON; `RequiredPermission` con `route_layer` come `extensions.rs:519-590`; una `PermissionDeclaration` per rotta). Codici: 201 creazione, 204 cancellazione, 409 MAC presente o interno pieno, 422 validazione, 404 MAC che non c'è. `POST /{slug}/provisioning/token` con corpo facoltativo `{"immediate": bool}`. `GET /{slug}/phones/{mac}/preview` risponde `text/plain`.
   - `check.rs`: `struct ProvisioningCheckInput { enabled: bool, allow_plain_http: bool, public_url_http: bool, any_tenant_has_phones: bool, widest_trusted: Vec<Cidr> }` in `CheckInput.provisioning`; `fn check_provisioning(input: &CheckInput) -> CheckResult` (id 14) con le regole del §15: errore se `allow_plain_http` e una rete fidata IPv4 con prefisso < 8 o IPv6 < 32; avvisi per `allow_plain_http`, `direct_http` con telefoni, `public_url` `http://`; `ok` altrimenti. Testo 14 in `CHECK_TEXTS`: titolo «Provisioning», rimedio «Servi il provisioning solo in HTTPS: spegni l'HTTP in chiaro e usa direct_tls o behind_proxy con un certificato valido».
 
-- [ ] **Step 1: Scrivere i test falliti** (`phones_api.rs`):
+- [x] **Step 1: Scrivere i test falliti** (`phones_api.rs`):
   - `crud_and_codes` (201, 409 duplicato, 409 interno pieno col testo, 422 modello sbagliato, 404, 204 e poi il file 404 dalla rotta pubblica);
   - `mac_is_immutable_on_put`;
   - `detail_has_warnings` (spento; scaricato in HTTP; IP fuori dalle «Reti ammesse» dell'interno; mai scaricato);
@@ -379,10 +379,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `platform_settings_validation_and_audit` (422 su `https://x/percorso`; audit `provisioning.settings.set` con soggetto `public_url, sip_host`);
   - `every_phone_route_declares_its_permission` (come `call_routes.rs:713`);
   - `security_check.rs`: `provisioning_check_ok_when_off`, `…_warns_on_plain_http`, `…_warns_on_direct_http_with_phones`, `…_warns_on_http_public_url`, `…_errors_on_plain_http_with_wide_trusted_network` (`10.0.0.0/7` errore, `10.0.0.0/8` solo avviso), `fourteen_checks`.
-- [ ] **Step 2: Eseguire**, uno alla volta e sotto lucchetto, `… --test phones_api` e `… --test security_check`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** le due suite, poi `… --test extensions` e `… --test security_api`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: REST, audit e controllo del provisioning`.
+- [x] **Step 2: Eseguire**, uno alla volta e sotto lucchetto, `… --test phones_api` e `… --test security_check`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** le due suite, poi `… --test extensions` e `… --test security_api`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: REST, audit e controllo del provisioning`.
 
 ### Task 9: Pannello web
 

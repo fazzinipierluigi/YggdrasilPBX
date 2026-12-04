@@ -138,8 +138,9 @@ pub fn label_of(table: &[(&str, &str)], value: &str) -> String {
 
 /// Titolo e rimedio dei controlli: (id, titolo, rimedio). I primi dieci sono
 /// l'elenco del §6 della spec, poi l'ACL troncata (§10.5), i trunk non
-/// risolti (§10.3) e i backup (§8.6 della spec del backup).
-pub const CHECK_TEXTS: [(u8, &str, &str); 13] = [
+/// risolti (§10.3), i backup (§8.6 della spec del backup) e il provisioning
+/// dei telefoni (§15 della spec del provisioning).
+pub const CHECK_TEXTS: [(u8, &str, &str); 14] = [
     (
         1,
         "Esposizione del pannello web",
@@ -204,6 +205,11 @@ pub const CHECK_TEXTS: [(u8, &str, &str); 13] = [
         13,
         "Backup",
         "Controlla l'ultimo esito nella pagina Backup della piattaforma (spazio libero, MongoDB) ed esegui un backup; salva la chiave di recupero fuori dalla macchina e confermalo nella pagina; la cartella /var/lib/yggdrasil/backups deve avere modo 0700 (chmod 700).",
+    ),
+    (
+        14,
+        "Provisioning",
+        "Servi il provisioning solo in HTTPS: spegni l'HTTP in chiaro e usa direct_tls o behind_proxy con un certificato valido",
     ),
 ];
 

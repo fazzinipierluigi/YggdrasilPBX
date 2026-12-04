@@ -1,0 +1,975 @@
+//! Servizio dei telefoni e REST del provisioning (Fase 3, pezzo 1, Task 8):
+//! codici, permessi, avvisi, anteprima mascherata, impostazioni del tenant e
+//! di piattaforma, rotazione del token, telefoni sconosciuti e audit.
+//! MongoDB con testcontainers: una suite alla volta, sotto `flock`.
+
+mod common;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use mongodb::Database;
+use mongodb::bson::{DateTime, Document, doc};
+use serde_json::{Value, json};
+use std::net::IpAddr;
+use std::sync::Arc;
+use tower::ServiceExt;
+use yggdrasil_acl::{GrantEntry, Level, Module, PermissionDeclaration, Role, assign_roles};
+use yggdrasil_db::{TenantSlug, apply_pending};
+use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
+use yggdrasil_server::provisioning::rebuild_index;
+use yggdrasil_server::services::{audit, platform_audit};
+use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
+use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
+use yggdrasil_telephony::extension::{create_extension, find_extension, set_allowed_networks};
+use yggdrasil_telephony::provisioning::{
+    FetchScheme, LastFetch, Mac, PlatformProvisioning, full_message, note_unknown, peek_settings,
+    record_fetch, save_platform,
+};
+
+const OWN_IP: &str = "198.51.100.7";
+const MAC: &str = "80:5e:c0:aa:16:01";
+const MAC_HEX: &str = "805ec0aa1601";
+
+struct Fx {
+    _mongo: common::TestMongo,
+    state: AppState,
+    acme: Database,
+    router: Router,
+    _dir: tempfile::TempDir,
+}
+
+fn cookie_header(state: &AppState, name: &str, token: String) -> String {
+    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
+        axum_extra::extract::cookie::Cookie::new(name.to_string(), token),
+    );
+    use axum::response::IntoResponse;
+    jar.into_response()
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+async fn fixture() -> Fx {
+    let mongo = common::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        backup: Default::default(),
+        provisioning: Default::default(),
+        asterisk_config_dir: dir.path().to_path_buf(),
+        asterisk_data_dir: dir.path().to_path_buf(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+    };
+    state
+        .mongo
+        .control()
+        .collection::<Document>("tenants")
+        .insert_one(doc! {
+            "_id": "acme",
+            "display_name": "acme",
+            "status": "active",
+            "created_at": DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let acme = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    apply_pending(&acme, &TELEPHONY_MIGRATIONS).await.unwrap();
+    create_extension(&acme, "101", "Mario Rossi", "acme")
+        .await
+        .unwrap();
+    // Il client è `x-test-ip`, come lo metterebbe lo strato di `ClientAddr`.
+    let router = yggdrasil_server::provisioning::rest::router(state.clone()).layer(
+        axum::middleware::from_fn(
+            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                let client = request
+                    .headers()
+                    .get("x-test-ip")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<IpAddr>().ok());
+                if let Some(client) = client {
+                    request.extensions_mut().insert(ClientAddr(client));
+                }
+                next.run(request).await
+            },
+        ),
+    );
+    Fx {
+        _mongo: mongo,
+        state,
+        acme,
+        router,
+        _dir: dir,
+    }
+}
+
+/// Utente `user` del tenant acme con un ruolo che dà `grants`.
+async fn user(fx: &Fx, user: &str, grants: Vec<GrantEntry>) -> String {
+    let role = format!("role-{user}");
+    fx.acme
+        .collection::<Role>("roles")
+        .insert_one(Role {
+            slug: role.clone(),
+            name: role.clone(),
+            priority: 10,
+            is_system: false,
+            grants,
+        })
+        .await
+        .unwrap();
+    let slug = TenantSlug::parse("acme").unwrap();
+    assign_roles(&fx.state.mongo, &slug, user, vec![role])
+        .await
+        .unwrap();
+    let session = yggdrasil_auth::session::create_session(
+        &fx.acme,
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        user,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    cookie_header(
+        &fx.state,
+        yggdrasil_server::auth::SESSION_COOKIE_NAME,
+        session.token,
+    )
+}
+
+fn phones(level: Level) -> Vec<GrantEntry> {
+    vec![GrantEntry {
+        module: Module::Phones,
+        level,
+    }]
+}
+
+async fn writer(fx: &Fx) -> String {
+    user(fx, "admin", phones(Level::Scrittura)).await
+}
+
+async fn platform_cookie(fx: &Fx) -> (String, String) {
+    let control = fx.state.mongo.control();
+    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
+        &control,
+        "Root",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    let session =
+        yggdrasil_server::platform_auth::create_platform_session(&control, "root", "password123")
+            .await
+            .unwrap();
+    (
+        cookie_header(&fx.state, PLATFORM_SESSION_COOKIE_NAME, session.token),
+        admin.admin_id,
+    )
+}
+
+struct Reply {
+    status: StatusCode,
+    content_type: String,
+    body: String,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+async fn call(fx: &Fx, method: Method, uri: &str, cookie: &str, body: Option<Value>) -> Reply {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-test-ip", OWN_IP)
+        .header(header::COOKIE, cookie);
+    let request = match body {
+        Some(body) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string())),
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let response = fx.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Reply {
+        status,
+        content_type,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+/// Richiesta alla rotta pubblica, in HTTPS da un IP non fidato.
+async fn prov_get(fx: &Fx, token: &str, file: &str) -> StatusCode {
+    let mut request = Request::builder()
+        .uri(format!("/_prov/{token}/{file}"))
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ClientAddr("203.0.113.10".parse::<IpAddr>().unwrap()));
+    request.extensions_mut().insert(ClientScheme::Https);
+    yggdrasil_server::provisioning::plain_app(fx.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap()
+        .status()
+}
+
+fn phone_body(mac: &str, model: &str, extension: Option<&str>) -> Value {
+    json!({
+        "mac": mac,
+        "vendor": "yealink",
+        "model": model,
+        "extension": extension,
+        "transport": "udp",
+        "label": "Reception",
+    })
+}
+
+async fn configure_platform(fx: &Fx) {
+    let platform = PlatformProvisioning {
+        public_url: Some("https://pbx.example.it".to_string()),
+        sip_host: Some("sip.example.it".to_string()),
+        allow_plain_http: false,
+    };
+    save_platform(&fx.state.mongo.control(), &platform)
+        .await
+        .unwrap();
+    rebuild_index(&fx.state).await.unwrap();
+}
+
+async fn token(fx: &Fx) -> String {
+    peek_settings(&fx.acme).await.unwrap().unwrap().token
+}
+
+async fn sip_password(fx: &Fx) -> String {
+    find_extension(&fx.acme, "101")
+        .await
+        .unwrap()
+        .unwrap()
+        .sip_password
+}
+
+#[tokio::test]
+async fn crud_and_codes() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+
+    let created = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body("80:5E:C0:AA:16:01", "T54W", Some("101"))),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.json()["phone"]["mac"], MAC);
+    assert_eq!(created.json()["phone"]["extension"], "101");
+
+    let duplicate = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body("805ec0aa1601", "T54W", None)),
+    )
+    .await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT);
+
+    let full = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body("805ec0aa1602", "T54W", Some("101"))),
+    )
+    .await;
+    assert_eq!(full.status, StatusCode::CONFLICT);
+    assert_eq!(full.body, full_message("101", 1, 1));
+
+    let wrong_model = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body("805ec0aa1603", "D785", None)),
+    )
+    .await;
+    assert_eq!(wrong_model.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let missing = call(&fx, Method::GET, "/acme/phones/001122334455", &cookie, None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    let missing = call(
+        &fx,
+        Method::DELETE,
+        "/acme/phones/001122334455",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let list = call(&fx, Method::GET, "/acme/phones", &cookie, None).await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.json().as_array().unwrap().len(), 1);
+    assert_eq!(list.json()[0]["model"], "T54W");
+
+    configure_platform(&fx).await;
+    // Le impostazioni (e il token) nascono alla prima lettura, e il token
+    // entra subito nell'indice.
+    call(&fx, Method::GET, "/acme/provisioning", &cookie, None).await;
+    let token = token(&fx).await;
+    assert_eq!(
+        prov_get(&fx, &token, &format!("{MAC_HEX}.cfg")).await,
+        StatusCode::OK
+    );
+    let deleted = call(
+        &fx,
+        Method::DELETE,
+        "/acme/phones/80-5E-C0-AA-16-01",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        prov_get(&fx, &token, &format!("{MAC_HEX}.cfg")).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn mac_is_immutable_on_put() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    let created = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", None)),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+
+    let other = call(
+        &fx,
+        Method::PUT,
+        &format!("/acme/phones/{MAC_HEX}"),
+        &cookie,
+        Some(phone_body("805ec0aa1699", "T46U", None)),
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mut body = phone_body(MAC, "T46U", Some("101"));
+    body.as_object_mut().unwrap().remove("mac");
+    let updated = call(
+        &fx,
+        Method::PUT,
+        &format!("/acme/phones/{MAC_HEX}"),
+        &cookie,
+        Some(body),
+    )
+    .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert_eq!(updated.json()["phone"]["mac"], MAC);
+    assert_eq!(updated.json()["phone"]["model"], "T46U");
+
+    let list = call(&fx, Method::GET, "/acme/phones", &cookie, None).await;
+    let rows = list.json();
+    let macs: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["mac"].as_str().unwrap())
+        .collect();
+    assert_eq!(macs, [MAC]);
+
+    let missing = call(
+        &fx,
+        Method::PUT,
+        "/acme/phones/001122334455",
+        &cookie,
+        Some(phone_body("001122334455", "T46U", None)),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+fn warnings(detail: &Value) -> Vec<String> {
+    detail["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn detail_has_warnings() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    let uri = format!("/acme/phones/{MAC_HEX}");
+
+    // Piattaforma non configurata, nessuno scaricamento.
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let found = warnings(&detail.json());
+    assert!(
+        found.contains(&"provisioning_spento".to_string()),
+        "{found:?}"
+    );
+    assert!(found.contains(&"mai_scaricato".to_string()), "{found:?}");
+
+    // Scaricato in HTTP da un IP fuori dalle «Reti ammesse» dell'interno.
+    configure_platform(&fx).await;
+    set_allowed_networks(&fx.acme, "101", &["10.0.0.0/8".to_string()])
+        .await
+        .unwrap();
+    record_fetch(
+        &fx.acme,
+        &Mac::parse(MAC).unwrap(),
+        &LastFetch {
+            at: DateTime::now(),
+            ip: "192.0.2.50".to_string(),
+            file: format!("{MAC_HEX}.cfg"),
+            user_agent: "Yealink SIP-T54W".to_string(),
+            scheme: FetchScheme::Http,
+        },
+    )
+    .await
+    .unwrap();
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    let found = warnings(&detail);
+    assert_eq!(
+        found,
+        [
+            "scaricato_in_http".to_string(),
+            "fuori_reti_ammesse".to_string()
+        ]
+    );
+    assert_eq!(detail["last_fetch"]["ip"], "192.0.2.50");
+    assert_eq!(detail["last_fetch"]["scheme"], "http");
+    assert_eq!(detail["phone"]["last_fetch_ip"], "192.0.2.50");
+    assert_eq!(detail["transport"], "udp");
+
+    // Dentro le reti ammesse e in HTTPS: nessun avviso.
+    set_allowed_networks(&fx.acme, "101", &["192.0.2.0/24".to_string()])
+        .await
+        .unwrap();
+    record_fetch(
+        &fx.acme,
+        &Mac::parse(MAC).unwrap(),
+        &LastFetch {
+            at: DateTime::now(),
+            ip: "192.0.2.50".to_string(),
+            file: "y000000000096.cfg".to_string(),
+            user_agent: "Yealink SIP-T54W".to_string(),
+            scheme: FetchScheme::Https,
+        },
+    )
+    .await
+    .unwrap();
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert!(warnings(&detail).is_empty(), "{detail}");
+}
+
+#[tokio::test]
+async fn preview_masks_password_and_token() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    configure_platform(&fx).await;
+    // Le impostazioni (e il token) nascono alla prima lettura.
+    call(&fx, Method::GET, "/acme/provisioning", &cookie, None).await;
+    let token = token(&fx).await;
+    let password = sip_password(&fx).await;
+
+    let preview = call(
+        &fx,
+        Method::GET,
+        &format!("/acme/phones/{MAC_HEX}/preview"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert!(preview.content_type.starts_with("text/plain"));
+    assert!(!preview.body.contains(&token));
+    assert!(!preview.body.contains(&password));
+    assert!(preview.body.contains("********"), "{}", preview.body);
+    assert!(preview.body.contains("<token>"), "{}", preview.body);
+    assert!(preview.body.contains("sip.example.it"));
+}
+
+#[tokio::test]
+async fn settings_url_only_with_scrittura() {
+    let fx = fixture().await;
+    let reader = user(&fx, "reader", phones(Level::Lettura)).await;
+    let cookie = writer(&fx).await;
+
+    // Spento: niente URL.
+    let off = call(&fx, Method::GET, "/acme/provisioning", &cookie, None).await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.body);
+    assert_eq!(off.json()["enabled"], false);
+    assert_eq!(off.json()["url"], Value::Null);
+
+    configure_platform(&fx).await;
+    let token = token(&fx).await;
+    let full = call(&fx, Method::GET, "/acme/provisioning", &cookie, None).await;
+    assert_eq!(full.json()["enabled"], true);
+    assert_eq!(full.json()["url_masked"], false);
+    assert_eq!(
+        full.json()["url"],
+        format!("https://pbx.example.it/_prov/{token}/")
+    );
+    assert_eq!(full.json()["resync_min"], 60);
+    assert_eq!(full.json()["language"], "it");
+
+    let masked = call(&fx, Method::GET, "/acme/provisioning", &reader, None).await;
+    assert_eq!(masked.status, StatusCode::OK);
+    assert_eq!(masked.json()["url_masked"], true);
+    assert_eq!(
+        masked.json()["url"],
+        "https://pbx.example.it/_prov/********/"
+    );
+    assert!(!masked.body.contains(&token));
+
+    // Il lettore non salva.
+    let body = json!({"sip_host": null, "resync_min": 30, "language": "en", "networks": []});
+    let refused = call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &reader,
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let saved = call(&fx, Method::PUT, "/acme/provisioning", &cookie, Some(body)).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.json()["resync_min"], 30);
+    assert_eq!(saved.json()["language"], "en");
+    let invalid = call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &cookie,
+        Some(json!({"sip_host": null, "resync_min": 5, "language": "it", "networks": []})),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn rotation_endpoint_with_and_without_immediate() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    call(&fx, Method::GET, "/acme/provisioning", &cookie, None).await;
+    let first = token(&fx).await;
+
+    // Senza corpo: periodo di grazia.
+    let graced = call(&fx, Method::POST, "/acme/provisioning/token", &cookie, None).await;
+    assert_eq!(graced.status, StatusCode::OK, "{}", graced.body);
+    assert!(graced.json()["previous_until"].is_string());
+    let settings = peek_settings(&fx.acme).await.unwrap().unwrap();
+    assert_ne!(settings.token, first);
+    assert_eq!(settings.previous_token.as_deref(), Some(first.as_str()));
+    assert!(graced.body.contains(&settings.token));
+
+    // Immediata: il precedente sparisce.
+    let immediate = call(
+        &fx,
+        Method::POST,
+        "/acme/provisioning/token",
+        &cookie,
+        Some(json!({"immediate": true})),
+    )
+    .await;
+    assert_eq!(immediate.status, StatusCode::OK);
+    assert_eq!(immediate.json()["previous_until"], Value::Null);
+    let settings = peek_settings(&fx.acme).await.unwrap().unwrap();
+    assert_eq!(settings.previous_token, None);
+}
+
+/// Subito dopo la rotazione l'indice ha il token nuovo, senza aspettare il
+/// giro di 60 s.
+#[tokio::test]
+async fn rotation_updates_the_index_at_once() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    configure_platform(&fx).await;
+    let rotated = call(
+        &fx,
+        Method::POST,
+        "/acme/provisioning/token",
+        &cookie,
+        Some(json!({"immediate": true})),
+    )
+    .await;
+    assert_eq!(rotated.status, StatusCode::OK);
+    let token = token(&fx).await;
+    let file = format!("{MAC_HEX}.cfg");
+    assert_eq!(prov_get(&fx, &token, &file).await, StatusCode::OK);
+    assert_eq!(
+        prov_get(&fx, &"Z".repeat(32), &file).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn unknown_list_and_delete() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    note_unknown(
+        &fx.acme,
+        &Mac::parse("805ec0aa1699").unwrap(),
+        "192.0.2.9",
+        "805ec0aa1699.cfg",
+        "Yealink SIP-T46U 66.86.0.15",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let list = call(
+        &fx,
+        Method::GET,
+        "/acme/provisioning/unknown",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let rows = list.json();
+    assert_eq!(rows[0]["mac"], "80:5e:c0:aa:16:99");
+    assert_eq!(rows[0]["vendor_hint"], "yealink");
+    assert_eq!(rows[0]["model_hint"], "T46U");
+    assert_eq!(rows[0]["ip"], "192.0.2.9");
+    assert_eq!(rows[0]["count"], 1);
+
+    let deleted = call(
+        &fx,
+        Method::DELETE,
+        "/acme/provisioning/unknown/805ec0aa1699",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let again = call(
+        &fx,
+        Method::DELETE,
+        "/acme/provisioning/unknown/805ec0aa1699",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+    let list = call(
+        &fx,
+        Method::GET,
+        "/acme/provisioning/unknown",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(list.json().as_array().unwrap().len(), 0);
+}
+
+const TENANT_ROUTES: [(&str, &str); 11] = [
+    ("GET", "/acme/phones"),
+    ("POST", "/acme/phones"),
+    ("GET", "/acme/phones/805ec0aa1601"),
+    ("PUT", "/acme/phones/805ec0aa1601"),
+    ("DELETE", "/acme/phones/805ec0aa1601"),
+    ("GET", "/acme/phones/805ec0aa1601/preview"),
+    ("GET", "/acme/provisioning"),
+    ("PUT", "/acme/provisioning"),
+    ("POST", "/acme/provisioning/token"),
+    ("GET", "/acme/provisioning/unknown"),
+    ("DELETE", "/acme/provisioning/unknown/805ec0aa1601"),
+];
+
+#[tokio::test]
+async fn permissions() {
+    let fx = fixture().await;
+    let none = user(
+        &fx,
+        "nobody",
+        vec![GrantEntry {
+            module: Module::Extensions,
+            level: Level::Scrittura,
+        }],
+    )
+    .await;
+    let list_only = user(&fx, "lister", phones(Level::Elenco)).await;
+    for (method, uri) in TENANT_ROUTES {
+        let method: Method = method.parse().unwrap();
+        let body = (method == Method::POST || method == Method::PUT)
+            .then(|| phone_body(MAC, "T54W", None));
+        let reply = call(&fx, method.clone(), uri, &none, body.clone()).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        let reply = call(&fx, method.clone(), uri, &list_only, body).await;
+        if (method.as_str(), uri) == ("GET", "/acme/phones") {
+            assert_eq!(reply.status, StatusCode::OK);
+        } else {
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn audit_entries_never_contain_tokens_or_passwords() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    call(
+        &fx,
+        Method::PUT,
+        &format!("/acme/phones/{MAC_HEX}"),
+        &cookie,
+        Some(phone_body(MAC, "T46U", Some("101"))),
+    )
+    .await;
+    call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &cookie,
+        Some(json!({"sip_host": null, "resync_min": 60, "language": "it", "networks": []})),
+    )
+    .await;
+    let first = token(&fx).await;
+    call(&fx, Method::POST, "/acme/provisioning/token", &cookie, None).await;
+    let second = token(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/provisioning/token",
+        &cookie,
+        Some(json!({"immediate": true})),
+    )
+    .await;
+    let third = token(&fx).await;
+    note_unknown(
+        &fx.acme,
+        &Mac::parse("805ec0aa1699").unwrap(),
+        "192.0.2.9",
+        "805ec0aa1699.cfg",
+        "",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    call(
+        &fx,
+        Method::DELETE,
+        "/acme/provisioning/unknown/805ec0aa1699",
+        &cookie,
+        None,
+    )
+    .await;
+    call(
+        &fx,
+        Method::DELETE,
+        &format!("/acme/phones/{MAC_HEX}"),
+        &cookie,
+        None,
+    )
+    .await;
+    let password = sip_password(&fx).await;
+
+    let entries = audit::list(&fx.acme).await.unwrap();
+    let pairs: Vec<(String, String)> = entries
+        .iter()
+        .map(|e| (e.action.clone(), e.subject.clone()))
+        .collect();
+    let expected: Vec<(String, String)> = [
+        (audit::PHONE_CREATE, MAC),
+        (audit::PHONE_UPDATE, MAC),
+        (audit::PROVISIONING_SETTINGS, "impostazioni"),
+        (audit::PROVISIONING_TOKEN_ROTATE, "grazia 7 giorni"),
+        (audit::PROVISIONING_TOKEN_ROTATE, "immediata"),
+        (audit::PROVISIONING_UNKNOWN_DELETE, "80:5e:c0:aa:16:99"),
+        (audit::PHONE_DELETE, MAC),
+    ]
+    .into_iter()
+    .map(|(a, s)| (a.to_string(), s.to_string()))
+    .collect();
+    assert_eq!(pairs, expected);
+    assert_eq!(audit::PHONE_CREATE, "phone.create");
+    assert_eq!(audit::PHONE_UPDATE, "phone.update");
+    assert_eq!(audit::PHONE_DELETE, "phone.delete");
+    assert_eq!(audit::PROVISIONING_SETTINGS, "provisioning.settings");
+    assert_eq!(
+        audit::PROVISIONING_TOKEN_ROTATE,
+        "provisioning.token.rotate"
+    );
+    assert_eq!(
+        audit::PROVISIONING_UNKNOWN_DELETE,
+        "provisioning.unknown.delete"
+    );
+    assert!(entries.iter().all(|e| e.user == "admin"));
+    let dump = format!("{entries:?}");
+    for secret in [&first, &second, &third, &password] {
+        assert!(!dump.contains(secret.as_str()));
+    }
+}
+
+#[tokio::test]
+async fn platform_settings_validation_and_audit() {
+    let fx = fixture().await;
+    let (cookie, admin_id) = platform_cookie(&fx).await;
+    let tenant_cookie = writer(&fx).await;
+
+    // Senza sessione di piattaforma: 401.
+    let refused = call(
+        &fx,
+        Method::GET,
+        "/platform/provisioning",
+        &tenant_cookie,
+        None,
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+
+    let empty = call(&fx, Method::GET, "/platform/provisioning", &cookie, None).await;
+    assert_eq!(empty.status, StatusCode::OK, "{}", empty.body);
+    assert_eq!(empty.json()["allow_plain_http"], false);
+    assert_eq!(empty.json()["public_url"], Value::Null);
+
+    let invalid = call(
+        &fx,
+        Method::PUT,
+        "/platform/provisioning",
+        &cookie,
+        Some(json!({"public_url": "https://x/percorso", "sip_host": null, "allow_plain_http": false})),
+    )
+    .await;
+    assert_eq!(invalid.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let saved = call(
+        &fx,
+        Method::PUT,
+        "/platform/provisioning",
+        &cookie,
+        Some(json!({
+            "public_url": "https://pbx.example.it",
+            "sip_host": "sip.example.it",
+            "allow_plain_http": false,
+        })),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.json()["public_url"], "https://pbx.example.it");
+    // Il servizio aggiorna subito le impostazioni in memoria.
+    assert_eq!(
+        fx.state.provisioning.platform().sip_host.as_deref(),
+        Some("sip.example.it")
+    );
+
+    let entries = platform_audit::list(&fx.state.mongo.control())
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action, "provisioning.settings.set");
+    assert_eq!(
+        platform_audit::PROVISIONING_SETTINGS_SET,
+        "provisioning.settings.set"
+    );
+    assert_eq!(entries[0].subject, "public_url, sip_host");
+    assert_eq!(entries[0].user, admin_id);
+    assert_eq!(entries[0].ip.as_deref(), Some(OWN_IP));
+}
+
+/// Ogni rotta REST dei telefoni ha la sua `PermissionDeclaration` del modulo
+/// `Phones` con il livello del §10.1 della spec.
+#[test]
+fn every_phone_route_declares_its_permission() {
+    for (route, level) in [
+        ("GET /{tenant}/phones", Level::Elenco),
+        ("POST /{tenant}/phones", Level::Scrittura),
+        ("GET /{tenant}/phones/{mac}", Level::Lettura),
+        ("PUT /{tenant}/phones/{mac}", Level::Scrittura),
+        ("DELETE /{tenant}/phones/{mac}", Level::Scrittura),
+        ("GET /{tenant}/phones/{mac}/preview", Level::Lettura),
+        ("GET /{tenant}/provisioning", Level::Lettura),
+        ("PUT /{tenant}/provisioning", Level::Scrittura),
+        ("POST /{tenant}/provisioning/token", Level::Scrittura),
+        ("GET /{tenant}/provisioning/unknown", Level::Lettura),
+        (
+            "DELETE /{tenant}/provisioning/unknown/{mac}",
+            Level::Scrittura,
+        ),
+    ] {
+        let declaration = inventory::iter::<PermissionDeclaration>()
+            .find(|declaration| declaration.route == route)
+            .unwrap_or_else(|| panic!("nessuna PermissionDeclaration per {route}"));
+        assert_eq!(declaration.module, Module::Phones, "{route}");
+        assert_eq!(declaration.level, level, "{route}");
+    }
+}

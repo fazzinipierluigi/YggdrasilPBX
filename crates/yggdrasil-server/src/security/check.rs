@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use yggdrasil_asterisk_supervisor::{AsteriskState, security_log_path};
 use yggdrasil_db::{MongoContext, TenantSlug, list_active_tenants};
-use yggdrasil_telephony::security::{Access, SecuritySettings, Zone, load_settings};
+use yggdrasil_telephony::security::{Access, Cidr, SecuritySettings, Zone, load_settings};
 use yggdrasil_telephony::settings::PLATFORM_CONFIG_COLLECTION;
 
 /// `_id` del documento di `platform_config` scritto dal servizio.
@@ -109,6 +109,8 @@ pub struct CheckInput {
     pub unverifiable: Vec<(u8, String)>,
     /// Stato dei backup (controllo 13).
     pub backup: BackupCheckInput,
+    /// Stato del provisioning dei telefoni (controllo 14).
+    pub provisioning: ProvisioningCheckInput,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
 }
@@ -130,6 +132,22 @@ pub struct BackupCheckInput {
     /// Modo (`& 0o777`) della cartella dei backup; `None` se manca o non si
     /// legge.
     pub dir_mode: Option<u32>,
+}
+
+/// Quello che serve al controllo del provisioning (spec del pezzo 1 della
+/// Fase 3, §15).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProvisioningCheckInput {
+    /// La piattaforma ha un URL pubblico: il provisioning può servire file.
+    pub enabled: bool,
+    /// HTTP in chiaro permesso dalle reti fidate.
+    pub allow_plain_http: bool,
+    /// L'URL pubblico comincia con `http://`.
+    pub public_url_http: bool,
+    /// Almeno un tenant attivo ha un telefono nell'inventario.
+    pub any_tenant_has_phones: bool,
+    /// Le reti fidate della piattaforma.
+    pub widest_trusted: Vec<Cidr>,
 }
 
 fn text(id: u8) -> (&'static str, &'static str) {
@@ -192,6 +210,7 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_acl_truncated(input),
         check_unresolved_trunks(input),
         check_backup(input),
+        check_provisioning(input),
     ];
     for (id, reason) in &input.unverifiable {
         if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
@@ -538,6 +557,62 @@ fn check_backup(input: &CheckInput) -> CheckResult {
     )
 }
 
+/// Rete fidata così larga che servire l'HTTP in chiaro alle reti fidate
+/// equivale a servirlo a Internet: IPv4 più larga di `/8`, IPv6 di `/32`.
+fn too_wide(network: &Cidr) -> bool {
+    match network.addr() {
+        IpAddr::V4(_) => network.prefix() < 8,
+        IpAddr::V6(_) => network.prefix() < 32,
+    }
+}
+
+/// Controllo 14: `ok` se il provisioning è spento o solo in HTTPS; avviso
+/// per l'HTTP in chiaro, per `direct_http` con telefoni e per un URL
+/// pubblico `http://`; errore se l'HTTP in chiaro va a una rete fidata più
+/// larga di `/8` (IPv4) o `/32` (IPv6).
+pub fn check_provisioning(input: &CheckInput) -> CheckResult {
+    let prov = &input.provisioning;
+    if !prov.enabled {
+        return result(14, CheckLevel::Ok, None);
+    }
+    let wide: Vec<String> = prov
+        .widest_trusted
+        .iter()
+        .filter(|network| too_wide(network))
+        .map(ToString::to_string)
+        .collect();
+    if prov.allow_plain_http && !wide.is_empty() {
+        return result(
+            14,
+            CheckLevel::Error,
+            Some(format!(
+                "HTTP in chiaro permesso con reti fidate troppo larghe ({}): è come servirlo a Internet",
+                wide.join(", ")
+            )),
+        );
+    }
+    let mut warnings = Vec::new();
+    if prov.allow_plain_http {
+        warnings
+            .push("HTTP in chiaro permesso: le password SIP viaggiano in chiaro nelle reti fidate");
+    }
+    if input.mode == Mode::DirectHttp && prov.any_tenant_has_phones {
+        warnings.push("il servizio web è in direct_http: il provisioning è possibile solo in HTTP");
+    }
+    if prov.public_url_http {
+        warnings.push("l'URL pubblico del provisioning è http://");
+    }
+    if warnings.is_empty() {
+        result(14, CheckLevel::Ok, None)
+    } else {
+        let mut detail = warnings.join("; ");
+        if let Some(first) = detail.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        result(14, CheckLevel::Warning, Some(detail))
+    }
+}
+
 /// Una riga per controllo: esito, titolo e, se non è `ok`, il rimedio.
 pub fn render_report(results: &[CheckResult]) -> String {
     let mut out = String::new();
@@ -731,6 +806,13 @@ async fn gather_common(
             BackupCheckInput::default()
         }
     };
+    let provisioning = match gather_provisioning(mongo, &settings).await {
+        Ok(provisioning) => provisioning,
+        Err(()) => {
+            unverifiable.push((14, READ_FAILED.to_string()));
+            ProvisioningCheckInput::default()
+        }
+    };
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
         unverifiable.push((7, READ_FAILED.to_string()));
@@ -781,8 +863,62 @@ async fn gather_common(
         unresolved_trunks: Vec::new(),
         unverifiable,
         backup,
+        provisioning,
         now: jiff::Timestamp::now(),
     }
+}
+
+/// Impostazioni di piattaforma del provisioning, reti fidate e presenza di
+/// telefoni nei tenant attivi.
+async fn gather_provisioning(
+    mongo: &MongoContext,
+    settings: &SecuritySettings,
+) -> Result<ProvisioningCheckInput, ()> {
+    let platform = yggdrasil_telephony::provisioning::load_platform(&mongo.control())
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo sicurezza: provisioning non letto: {error}");
+        })?;
+    let tenants = list_active_tenants(mongo).await.map_err(|error| {
+        tracing::warn!("controllo provisioning: elenco dei tenant non letto: {error}");
+    })?;
+    let mut any_tenant_has_phones = false;
+    for tenant in tenants {
+        let Ok(slug) = TenantSlug::parse(&tenant.slug) else {
+            continue;
+        };
+        let count = mongo
+            .tenant(&slug)
+            .collection::<Document>(yggdrasil_telephony::provisioning::PHONES_COLLECTION)
+            .count_documents(doc! {})
+            .limit(1)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    "controllo provisioning: telefoni del tenant {} non letti: {error}",
+                    tenant.slug
+                );
+            })?;
+        if count > 0 {
+            any_tenant_has_phones = true;
+            break;
+        }
+    }
+    let public_url = platform.public_url.filter(|url| !url.is_empty());
+    Ok(ProvisioningCheckInput {
+        enabled: public_url.is_some(),
+        allow_plain_http: platform.allow_plain_http,
+        public_url_http: public_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("http://")),
+        any_tenant_has_phones,
+        widest_trusted: settings
+            .networks
+            .iter()
+            .filter(|entry| entry.zone == Zone::Trusted)
+            .map(|entry| entry.network)
+            .collect(),
+    })
 }
 
 /// Impostazioni ed esito da `platform_config`, file e modo dalla cartella.

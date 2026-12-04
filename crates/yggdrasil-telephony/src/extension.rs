@@ -504,6 +504,10 @@ pub async fn set_extension_options(
     extension.hot_desk = hot_desk;
     validate_extension_options(&extension)?;
     // Non sotto il numero di telefoni dell'inventario già assegnati.
+    // Gara accettata (Ruling del piano): il conteggio precede la scrittura
+    // senza atomicità, come in `provisioning::store::ensure_room`; un
+    // telefono assegnato nel frattempo può lasciare l'interno oltre il
+    // limite di uno. Asterisk limita comunque i contatti con `max_contacts`.
     let phones = crate::provisioning::phones_of_extension(db, number)
         .await?
         .len();

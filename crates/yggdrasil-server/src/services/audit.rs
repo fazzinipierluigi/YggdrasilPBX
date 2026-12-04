@@ -29,6 +29,21 @@ pub const RECORDING_DOWNLOAD: &str = "recording.download";
 /// Cancellazione manuale di una registrazione; l'oggetto è l'id.
 pub const RECORDING_DELETE: &str = "recording.delete";
 
+/// Telefono aggiunto all'inventario; l'oggetto è il MAC (`80:5e:c0:aa:16:01`).
+pub const PHONE_CREATE: &str = "phone.create";
+/// Telefono modificato; l'oggetto è il MAC.
+pub const PHONE_UPDATE: &str = "phone.update";
+/// Telefono tolto dall'inventario; l'oggetto è il MAC.
+pub const PHONE_DELETE: &str = "phone.delete";
+/// Impostazioni del provisioning del tenant salvate; l'oggetto è
+/// `impostazioni`, senza valori.
+pub const PROVISIONING_SETTINGS: &str = "provisioning.settings";
+/// Token del provisioning ruotato; l'oggetto è `grazia 7 giorni` o
+/// `immediata`, mai il token.
+pub const PROVISIONING_TOKEN_ROTATE: &str = "provisioning.token.rotate";
+/// Telefono sconosciuto tolto dall'elenco; l'oggetto è il MAC.
+pub const PROVISIONING_UNKNOWN_DELETE: &str = "provisioning.unknown.delete";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {

@@ -44,6 +44,11 @@ pub const BACKUP_RESTORE_TENANT: &str = "backup.restore.tenant";
 /// recupero`, mai la chiave.
 pub const BACKUP_KEY_VIEW: &str = "backup.key.view";
 
+/// Impostazioni di piattaforma del provisioning cambiate; il soggetto sono
+/// i nomi dei campi cambiati separati da virgola (`public_url, sip_host`),
+/// senza valori.
+pub const PROVISIONING_SETTINGS_SET: &str = "provisioning.settings.set";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformAuditEntry {

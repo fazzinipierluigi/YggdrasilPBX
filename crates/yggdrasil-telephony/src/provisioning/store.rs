@@ -71,6 +71,12 @@ pub struct UnknownPhone {
 
 /// `NotFound` se l'interno non esiste; `Conflict` con [`full_message`] se ha
 /// già `max_devices` telefoni (`except` escluso dal conteggio).
+///
+/// Gara accettata (Ruling del piano): il conteggio e la scrittura non sono
+/// atomici, quindi due assegnazioni simultanee allo stesso interno possono
+/// superare `max_devices` di uno. Stesso schema delle altre entità, scritture
+/// solo da amministratori; Asterisk limita comunque i contatti con
+/// `max_contacts`.
 async fn ensure_room(
     db: &Database,
     number: &str,

@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use yggdrasil_server::Mode;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
-    BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, exit_code,
-    is_weak_password, logger_security_is_json, mongodb_uri, parse_proc_status, parse_runtime_doc,
-    render_report, run_checks, startup_findings,
+    BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, ProvisioningCheckInput,
+    exit_code, is_weak_password, logger_security_is_json, mongodb_uri, parse_proc_status,
+    parse_runtime_doc, render_report, run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -58,6 +58,7 @@ fn healthy() -> CheckInput {
         unresolved_trunks: Vec::new(),
         unverifiable: Vec::new(),
         backup: healthy_backup(),
+        provisioning: ProvisioningCheckInput::default(),
         now: now(),
     }
 }
@@ -87,10 +88,12 @@ fn find(results: &[CheckResult], id: u8) -> &CheckResult {
 }
 
 #[test]
-fn healthy_input_has_thirteen_ok_results_in_spec_order() {
+fn fourteen_checks() {
     let results = run_checks(&healthy());
     let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
-    assert_eq!(ids, (1..=13).collect::<Vec<u8>>());
+    assert_eq!(ids, (1..=14).collect::<Vec<u8>>());
+    assert_eq!(CHECK_TEXTS.len(), 14);
+    assert_eq!(find(&results, 14).title, "Provisioning");
     assert!(results.iter().all(|r| r.level == CheckLevel::Ok));
     for (result, (id, title, _)) in results.iter().zip(CHECK_TEXTS) {
         assert_eq!((result.id, result.title.as_str()), (id, title));
@@ -373,7 +376,7 @@ fn exit_code_is_1_only_with_errors() {
     let results = run_checks(&error);
     assert_eq!(exit_code(&results), 1);
     let report = render_report(&results);
-    assert_eq!(report.lines().count(), 13);
+    assert_eq!(report.lines().count(), 14);
     assert!(report.contains("[errore] 9."));
     assert!(report.contains("[ok] 1."));
 }
@@ -601,4 +604,102 @@ async fn cli_without_runtime_reports_unverifiable_as_warnings() {
     // Backup interni disattivati (default, nessun file): ok con la nota.
     assert_eq!(level(&results, 13), CheckLevel::Ok);
     assert_eq!(find(&results, 13).remedy, "Backup interni disattivati");
+}
+
+// ------------------------------------------------ controllo 14 ----
+
+/// Provisioning acceso, solo in HTTPS, senza telefoni.
+fn provisioning_on() -> ProvisioningCheckInput {
+    ProvisioningCheckInput {
+        enabled: true,
+        allow_plain_http: false,
+        public_url_http: false,
+        any_tenant_has_phones: false,
+        widest_trusted: Vec::new(),
+    }
+}
+
+#[test]
+fn provisioning_check_ok_when_off() {
+    let mut input = healthy();
+    input.mode = Mode::DirectHttp;
+    input.provisioning = ProvisioningCheckInput {
+        enabled: false,
+        allow_plain_http: true,
+        public_url_http: true,
+        any_tenant_has_phones: true,
+        widest_trusted: vec![Cidr::parse("0.0.0.0/0").unwrap()],
+    };
+    assert_eq!(level(&run_checks(&input), 14), CheckLevel::Ok);
+    let mut input = healthy();
+    input.provisioning = provisioning_on();
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 14), CheckLevel::Ok);
+    assert!(find(&results, 14).remedy.is_empty());
+}
+
+#[test]
+fn provisioning_check_warns_on_plain_http() {
+    let mut input = healthy();
+    input.provisioning = ProvisioningCheckInput {
+        allow_plain_http: true,
+        widest_trusted: vec![Cidr::parse("192.168.0.0/16").unwrap()],
+        ..provisioning_on()
+    };
+    let results = run_checks(&input);
+    let check = find(&results, 14);
+    assert_eq!(check.level, CheckLevel::Warning);
+    assert!(check.remedy.contains("in chiaro"), "{}", check.remedy);
+    assert!(check.remedy.contains("Servi il provisioning solo in HTTPS"));
+}
+
+#[test]
+fn provisioning_check_warns_on_direct_http_with_phones() {
+    let mut input = healthy();
+    input.mode = Mode::DirectHttp;
+    input.provisioning = ProvisioningCheckInput {
+        any_tenant_has_phones: true,
+        ..provisioning_on()
+    };
+    assert_eq!(level(&run_checks(&input), 14), CheckLevel::Warning);
+    // Senza telefoni, direct_http non conta.
+    input.provisioning.any_tenant_has_phones = false;
+    assert_eq!(level(&run_checks(&input), 14), CheckLevel::Ok);
+}
+
+#[test]
+fn provisioning_check_warns_on_http_public_url() {
+    let mut input = healthy();
+    input.provisioning = ProvisioningCheckInput {
+        public_url_http: true,
+        ..provisioning_on()
+    };
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 14), CheckLevel::Warning);
+    assert!(find(&results, 14).remedy.contains("http://"));
+}
+
+#[test]
+fn provisioning_check_errors_on_plain_http_with_wide_trusted_network() {
+    let with = |nets: &[&str]| {
+        let mut input = healthy();
+        input.provisioning = ProvisioningCheckInput {
+            allow_plain_http: true,
+            widest_trusted: nets.iter().map(|n| Cidr::parse(n).unwrap()).collect(),
+            ..provisioning_on()
+        };
+        level(&run_checks(&input), 14)
+    };
+    assert_eq!(with(&["10.0.0.0/7"]), CheckLevel::Error);
+    assert_eq!(with(&["10.0.0.0/8"]), CheckLevel::Warning);
+    assert_eq!(with(&["2001:db8::/31"]), CheckLevel::Error);
+    assert_eq!(with(&["2001:db8::/32"]), CheckLevel::Warning);
+    // Una rete larga senza HTTP in chiaro non è un problema del provisioning.
+    let mut input = healthy();
+    input.provisioning = ProvisioningCheckInput {
+        widest_trusted: vec![Cidr::parse("0.0.0.0/0").unwrap()],
+        ..provisioning_on()
+    };
+    assert_eq!(level(&run_checks(&input), 14), CheckLevel::Ok);
+    assert_eq!(exit_code(&run_checks(&input)), 0);
 }

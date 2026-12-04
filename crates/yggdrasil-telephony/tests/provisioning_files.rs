@@ -162,10 +162,11 @@ fn snom_map(xml: &str) -> BTreeMap<String, String> {
                 }
             }
             Event::End(_) => {
-                if let Some(name) = current.take() {
-                    if name != "settings" && name != "phone-settings" {
-                        map.insert(name, buf.clone());
-                    }
+                if let Some(name) = current.take()
+                    && name != "settings"
+                    && name != "phone-settings"
+                {
+                    map.insert(name, buf.clone());
                 }
                 buf.clear();
             }

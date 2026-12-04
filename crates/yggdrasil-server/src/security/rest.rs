@@ -13,8 +13,9 @@
 //!   scope?: "sip"|"web"|"tutti"}` → 201 (predefinito `tutti`);
 //!   `DELETE /bans/{id}` → 204;
 //! - `GET /events` → `[{at, source, rule, ip, outcome, detail}]` (mai AccountID);
-//! - `GET` e `PUT /settings` `{sip_password, sip_scan, web_login: {enabled,
-//!   threshold, window_min}, ban_base_s, ban_max_s, recidive_s}`;
+//! - `GET` e `PUT /settings` `{sip_password, sip_scan, web_login, prov_scan:
+//!   {enabled, threshold, window_min}, ban_base_s, ban_max_s, recidive_s}`
+//!   (`prov_scan` assente nel `PUT`: resta il valore salvato);
 //! - `GET /check` → `[{id, level, title, remedy}]`.
 //!
 //! Errori: 401 senza sessione di piattaforma, 404 per rete o blocco che non
@@ -33,7 +34,7 @@ use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::security::{
-    Ban, BanRule, BanScope, Cidr, NetworkEntry, ServiceAccess, Zone,
+    Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleSettings, ServiceAccess, Zone,
 };
 
 #[derive(Debug, Deserialize)]
@@ -246,12 +247,40 @@ async fn get_settings(State(state): State<AppState>) -> Result<Response, Service
     Ok(Json(service::settings(&state).await?).into_response())
 }
 
+/// Corpo del `PUT /settings`: `prov_scan` può mancare (client scritti prima
+/// della regola) e allora resta il valore salvato, come nelle pagine e nella
+/// TUI, invece di tornare al predefinito.
+#[derive(Debug, Deserialize)]
+struct RulesBody {
+    sip_password: RuleSettings,
+    sip_scan: RuleSettings,
+    web_login: RuleSettings,
+    #[serde(default)]
+    prov_scan: Option<RuleSettings>,
+    ban_base_s: u64,
+    ban_max_s: u64,
+    recidive_s: u64,
+}
+
 async fn put_settings(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
     client: Extension<ClientAddr>,
-    Json(rules): Json<RulesInput>,
+    Json(body): Json<RulesBody>,
 ) -> Result<Response, ServiceError> {
+    let prov_scan = match body.prov_scan {
+        Some(rule) => rule,
+        None => service::settings(&state).await?.prov_scan,
+    };
+    let rules = RulesInput {
+        sip_password: body.sip_password,
+        sip_scan: body.sip_scan,
+        web_login: body.web_login,
+        prov_scan,
+        ban_base_s: body.ban_base_s,
+        ban_max_s: body.ban_max_s,
+        recidive_s: body.recidive_s,
+    };
     service::set_settings(&state, &ctx(admin, client), rules).await?;
     Ok(Json(service::settings(&state).await?).into_response())
 }
