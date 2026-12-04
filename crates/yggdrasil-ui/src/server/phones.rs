@@ -123,8 +123,9 @@ pub struct UnknownPhoneRow {
     pub count: u32,
 }
 
-/// La scheda «Impostazioni» del provisioning del tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// La scheda «Impostazioni» del provisioning del tenant. `Debug` è scritto
+/// a mano: mai il token nei log (spec §4 e §9.6).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvisioningSettingsView {
     /// `<public_url>/_prov/<token>/`; il token mascherato senza `Phones:
     /// Scrittura`; `None` con il provisioning spento.
@@ -139,6 +140,34 @@ pub struct ProvisioningSettingsView {
     /// `it` o `en`.
     pub language: String,
     pub networks: Vec<String>,
+}
+
+impl std::fmt::Debug for ProvisioningSettingsView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProvisioningSettingsView")
+            .field("url", &self.url.as_deref().map(mask_prov_url))
+            .field("url_masked", &self.url_masked)
+            .field("enabled", &self.enabled)
+            .field("previous_until_unix", &self.previous_until_unix)
+            .field("sip_host", &self.sip_host)
+            .field("resync_min", &self.resync_min)
+            .field("language", &self.language)
+            .field("networks", &self.networks)
+            .finish()
+    }
+}
+
+/// URL di provisioning con il token mascherato (`/_prov/***/`), per i
+/// `Debug`; lo stesso formato di `mask_url` di `yggdrasil-telephony`, che
+/// questo crate (compilato anche in WebAssembly) non può usare.
+pub fn mask_prov_url(url: &str) -> String {
+    match url.split_once("/_prov/") {
+        Some((head, rest)) => {
+            let tail = rest.split_once('/').map_or("", |(_, t)| t);
+            format!("{head}/_prov/***/{tail}")
+        }
+        None => url.to_string(),
+    }
 }
 
 /// Impostazioni del provisioning del tenant (campi del modulo).
@@ -392,5 +421,38 @@ mod backend {
     /// Backend di `ManageBackend`; se manca dal contesto, un errore generico.
     pub fn phones_backend() -> Result<PhonesBackend, ManageError> {
         Ok(crate::server::manage::manage_backend()?.phones)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a";
+
+    #[test]
+    fn settings_view_debug_never_shows_the_token() {
+        let view = ProvisioningSettingsView {
+            url: Some(format!("https://pbx.example.com/_prov/{TOKEN}/")),
+            url_masked: false,
+            enabled: true,
+            previous_until_unix: None,
+            sip_host: "sip.example.com".to_string(),
+            resync_min: 60,
+            language: "it".to_string(),
+            networks: Vec::new(),
+        };
+        let debug = format!("{view:?}");
+        assert!(!debug.contains(TOKEN), "{debug}");
+        assert!(debug.contains("https://pbx.example.com/_prov/***/"), "{debug}");
+    }
+
+    #[test]
+    fn mask_prov_url_keeps_the_file_and_hides_the_token() {
+        assert_eq!(
+            mask_prov_url(&format!("https://h/_prov/{TOKEN}/y000000000096.cfg")),
+            "https://h/_prov/***/y000000000096.cfg"
+        );
+        assert_eq!(mask_prov_url("https://h/x"), "https://h/x");
     }
 }

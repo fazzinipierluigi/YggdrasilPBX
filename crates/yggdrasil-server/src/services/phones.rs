@@ -138,7 +138,8 @@ pub struct PhoneDetail {
 }
 
 /// Impostazioni del provisioning del tenant come le vede la pagina.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// `Debug` è scritto a mano: mai il token nei log (spec §4 e §9.6).
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct ProvisioningView {
     /// `<public_url>/_prov/<token>/`, con il token a [`MASKED_TOKEN`] senza
     /// `Phones: Scrittura`; `None` con il provisioning spento.
@@ -153,6 +154,21 @@ pub struct ProvisioningView {
     pub resync_min: u32,
     pub language: ProvLanguage,
     pub networks: Vec<String>,
+}
+
+impl std::fmt::Debug for ProvisioningView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProvisioningView")
+            .field("url", &self.url.as_deref().map(prov::mask_url))
+            .field("url_masked", &self.url_masked)
+            .field("enabled", &self.enabled)
+            .field("previous_until", &self.previous_until)
+            .field("sip_host", &self.sip_host)
+            .field("resync_min", &self.resync_min)
+            .field("language", &self.language)
+            .field("networks", &self.networks)
+            .finish()
+    }
 }
 
 /// Telefono sconosciuto, con i suggerimenti per il form «Aggiungi».
@@ -739,4 +755,28 @@ pub async fn save_platform(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provisioning_view_debug_never_shows_the_token() {
+        let token = "Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a";
+        let view = ProvisioningView {
+            url: Some(format!("https://pbx.example.com/_prov/{token}/")),
+            url_masked: false,
+            enabled: true,
+            previous_until: None,
+            sip_host: Some("sip.example.com".to_string()),
+            resync_min: 60,
+            language: ProvLanguage::It,
+            networks: vec!["10.0.0.0/8".to_string()],
+        };
+        let debug = format!("{view:?}");
+        assert!(!debug.contains(token), "{debug}");
+        assert!(debug.contains("https://pbx.example.com/_prov/***/"), "{debug}");
+        assert!(debug.contains("sip.example.com"), "{debug}");
+    }
 }

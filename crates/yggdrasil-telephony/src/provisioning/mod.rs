@@ -29,8 +29,9 @@ pub use store::{
 pub use snom::xml_escape;
 pub use yealink::yealink_value;
 
-/// URL di provisioning con il token mascherato (`/_prov/***/`), per i log.
-pub(crate) fn mask_url(url: &str) -> String {
+/// URL di provisioning con il token mascherato (`/_prov/***/`), per i log
+/// e per i `Debug` delle viste che portano l'URL.
+pub fn mask_url(url: &str) -> String {
     match url.split_once("/_prov/") {
         Some((head, rest)) => {
             let tail = rest.split_once('/').map_or("", |(_, t)| t);

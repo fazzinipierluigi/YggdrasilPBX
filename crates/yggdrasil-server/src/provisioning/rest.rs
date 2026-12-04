@@ -222,7 +222,13 @@ async fn put_settings(
     Extension(TenantUser(user)): Extension<TenantUser>,
     Json(input): Json<SettingsInput>,
 ) -> Result<Response, ServiceError> {
-    Ok(Json(service::save_settings(&state, &tenant, &user, input).await?).into_response())
+    // La risposta porta l'URL con il token, come GET e la rotazione.
+    let mut response =
+        Json(service::save_settings(&state, &tenant, &user, input).await?).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// Corpo facoltativo: assente o vuoto vale `{"immediate": false}`.

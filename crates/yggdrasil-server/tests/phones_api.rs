@@ -190,6 +190,7 @@ async fn platform_cookie(fx: &Fx) -> (String, String) {
 struct Reply {
     status: StatusCode,
     content_type: String,
+    cache_control: String,
     body: String,
 }
 
@@ -220,10 +221,17 @@ async fn call(fx: &Fx, method: Method, uri: &str, cookie: &str, body: Option<Val
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let cache_control = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     Reply {
         status,
         content_type,
+        cache_control,
         body: String::from_utf8_lossy(&bytes).into_owned(),
     }
 }
@@ -595,6 +603,9 @@ async fn settings_url_only_with_scrittura() {
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
     let saved = call(&fx, Method::PUT, "/acme/provisioning", &cookie, Some(body)).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    // La risposta porta l'URL con il token: mai in una cache.
+    assert_eq!(saved.cache_control, "no-store");
+    assert_eq!(full.cache_control, "no-store");
     assert_eq!(saved.json()["resync_min"], 30);
     assert_eq!(saved.json()["language"], "en");
     let invalid = call(

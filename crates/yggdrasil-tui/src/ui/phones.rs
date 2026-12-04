@@ -27,6 +27,7 @@ use yggdrasil_ui::phones::{
     delete_phone_question, format_mac, label_of, parse_mac, parse_networks,
     remove_unknown_question, validate_label, validate_resync, warning_label,
 };
+use yggdrasil_ui::server::phones::mask_prov_url;
 use yggdrasil_ui::server::{ManageError, PhoneForm, ProvisioningForm};
 
 use crate::protocol::{Identity, Op};
@@ -91,8 +92,9 @@ pub struct DetailItem {
     pub preview: String,
 }
 
-/// Risposta di `ProvisioningGet`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// Risposta di `ProvisioningGet`. `Debug` è scritto a mano: mai il token
+/// nei log.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct SettingsItem {
     #[serde(default)]
     pub url: Option<String>,
@@ -107,6 +109,21 @@ pub struct SettingsItem {
     pub language: String,
     #[serde(default)]
     pub networks: Vec<String>,
+}
+
+impl std::fmt::Debug for SettingsItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsItem")
+            .field("url", &self.url.as_deref().map(mask_prov_url))
+            .field("url_masked", &self.url_masked)
+            .field("enabled", &self.enabled)
+            .field("previous_until", &self.previous_until)
+            .field("sip_host", &self.sip_host)
+            .field("resync_min", &self.resync_min)
+            .field("language", &self.language)
+            .field("networks", &self.networks)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -981,4 +998,27 @@ pub fn rotate_op(slug: &str, form: &Form) -> Result<Op, ManageError> {
 
 pub fn rotate_done() -> String {
     URL_ROTATED.to_string()
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::SettingsItem;
+
+    #[test]
+    fn settings_item_debug_never_shows_the_token() {
+        let token = "Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a";
+        let item = SettingsItem {
+            url: Some(format!("https://pbx.example.com/_prov/{token}/")),
+            url_masked: false,
+            enabled: true,
+            previous_until: None,
+            sip_host: None,
+            resync_min: 60,
+            language: "it".to_string(),
+            networks: Vec::new(),
+        };
+        let debug = format!("{item:?}");
+        assert!(!debug.contains(token), "{debug}");
+        assert!(debug.contains("/_prov/***/"), "{debug}");
+    }
 }
