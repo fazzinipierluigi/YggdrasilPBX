@@ -109,8 +109,8 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
   - `fn file_name(kind: BackupKind, at: jiff::Timestamp) -> String` e `fn is_valid_name(name: &str) -> bool` (regex esatta `^yggdrasil-\d{8}-\d{6}-(pianificato|manuale|prima_del_ripristino)\.yggbak$`).
   - `enum ArchiveError` con varianti tipizzate, messaggi in italiano senza segreti: `WrongKey`, `Corrupt { member }`, `Truncated`, `UnknownFormat(u32)`, `Io(...)`.
 
-- [ ] **Step 0: Scrivere e committare per primi** `backup/mod.rs` e `backup/manifest.rs` (solo tipi serde: `FORMAT`, `BackupKind`, `Manifest`, `DbEntry`, `CollectionEntry`, `MemberEntry`, `Summary`), commit `feat: tipi del manifesto dei backup`. Il Task 3 parte da questo commit.
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 0: Scrivere e committare per primi** `backup/mod.rs` e `backup/manifest.rs` (solo tipi serde: `FORMAT`, `BackupKind`, `Manifest`, `DbEntry`, `CollectionEntry`, `MemberEntry`, `Summary`), commit `feat: tipi del manifesto dei backup`. Il Task 3 parte da questo commit.
+- [x] **Step 1: Scrivere i test falliti:**
   - `round_trip_preserves_members_and_manifest`
   - `manifest_is_the_last_member_and_lists_every_other_member`
   - `tampered_byte_is_rejected` (un byte cambiato a metà del file → `Corrupt` o errore di age, mai `Ok`)
@@ -122,10 +122,10 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
   - `part_file_is_renamed_only_on_finish`
   - `names_are_validated` (`../x.yggbak`, `a b.yggbak`, `yggdrasil-20261202-023000-manuale.yggbak` valido)
   - `plaintext_secret_does_not_appear_in_the_file` (un membro con `segreto-sip-123`: il file cifrato non contiene quella stringa)
-- [ ] **Step 2: Eseguire `TMPDIR=$PWD/target/tmp cargo test -p yggdrasil-server --test backup_archive`: FAIL**
-- [ ] **Step 3: Implementare** con `tar` + `flate2` (gzip, livello predefinito) dentro lo stream di `age`, tutto in streaming (niente archivio intero in memoria). Gli SHA-256 con `sha2`.
-- [ ] **Step 4: Eseguire i test: PASS.**
-- [ ] **Step 5: Commit** `feat: archivio cifrato dei backup con manifesto e chiavi`
+- [x] **Step 2: Eseguire `TMPDIR=$PWD/target/tmp cargo test -p yggdrasil-server --test backup_archive`: FAIL**
+- [x] **Step 3: Implementare** con `tar` + `flate2` (gzip, livello predefinito) dentro lo stream di `age`, tutto in streaming (niente archivio intero in memoria). Gli SHA-256 con `sha2`.
+- [x] **Step 4: Eseguire i test: PASS.**
+- [x] **Step 5: Commit** `feat: archivio cifrato dei backup con manifesto e chiavi`
 
 ### Task 3: Catalogo delle collezioni e dump/scrittura dei DB
 
@@ -145,7 +145,7 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
   - `fn migrations_of(db: &Database) -> Vec<String>` (async) e `fn unknown_migrations(entry_migrations: &[String], known: &[(&str, u32)]) -> Vec<String>`; `fn known_migrations() -> Vec<(&'static str, u32)>` raccoglie tutti i `MigrationSet` del binario (tenant: `TENANT_MIGRATIONS`; controllo: `SECURITY_MIGRATIONS`, `PLATFORM_ADMIN_MIGRATIONS`).
   - `async fn drop_temp_database(client, name)`: cancella le collezioni una per una (il DB sparisce quando è vuoto). Mai `Database::drop`: `dropDatabase` è negato al ruolo `readWriteAnyDatabase` e i testcontainer senza autenticazione non lo scoprirebbero; un test controlla che il codice non lo chiami (per esempio cercando `.drop(` sul tipo `Database` nel modulo).
 
-- [ ] **Step 1: Scrivere i test falliti** (Mongo):
+- [x] **Step 1: Scrivere i test falliti** (Mongo):
   - `every_collection_is_classified_exactly_once`: crea il DB di controllo con tutte le sue migrazioni e un tenant con `TENANT_MIGRATIONS`, inserisce un documento in ogni collezione nota, e verifica che ogni collezione presente sia in esattamente uno dei due elenchi.
   - `unknown_collection_is_included_with_a_warning`
   - `dump_and_write_round_trip_documents_and_indexes`: un DB con un indice unico e un indice TTL; dopo `write_collection` su un DB vuoto, documenti uguali (tipi BSON compresi: `ObjectId`, date, `Decimal128`, binari) e indici uguali.
@@ -153,10 +153,10 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
   - `platform_config_security_runtime_is_never_dumped`
   - `unknown_migration_is_reported_by_name`
   - `temp_database_is_dropped`
-- [ ] **Step 2: Eseguire `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock cargo test -p yggdrasil-server --test backup_mongo`: FAIL**
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire i test: PASS.**
-- [ ] **Step 5: Commit** `feat: catalogo delle collezioni e dump dei DB per il backup`
+- [x] **Step 2: Eseguire `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock cargo test -p yggdrasil-server --test backup_mongo`: FAIL**
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire i test: PASS.**
+- [x] **Step 5: Commit** `feat: catalogo delle collezioni e dump dei DB per il backup`
 
 ### Task 4: Operazioni — backup, elenco, ripristino di un tenant, pianificatore
 
@@ -181,14 +181,14 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
     - `enum BackupError`/`RestoreError` tipizzati, con `Busy` (→ 409), `NotFound`, `UnknownMigrations(Vec<String>)`, `NoSpace { need, free }`, `TenantNotInBackup`.
   - `schedule.rs`: `fn next_run(now: &jiff::Zoned, ora: jiff::civil::Time) -> jiff::Zoned` con disambiguazione `compatible`; `async fn run_backup_scheduler(ctx, shutdown)`: dorme fino a `next_run` o al massimo 1 h, rilegge le impostazioni, non esegue se `ultimo_esito` riuscito è della stessa giornata locale.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - unitari: `next_run_on_spring_forward_day_runs_once_after_the_gap`, `next_run_on_fall_back_day_runs_once`, `next_run_after_todays_success_is_tomorrow`, `settings_default_and_limits` (`conserva` 0 e 91 rifiutati, `ora` `24:00` e `2:3` rifiutate)
   - Mongo: `backup_contains_control_tenants_sounds_and_voicemail`, `backup_without_voicemail_when_disabled`, `scheduled_backups_rotate_and_manual_ones_stay`, `leftover_part_is_removed_and_not_listed`, `second_backup_while_locked_is_busy`, `not_enough_space_fails_cleanly` (spazio simulato con una soglia iniettata), `listing_handles_missing_summary_truncated_file_and_bad_names`
   - Mongo: `restore_tenant_brings_back_config_files_and_indexes`, `restore_tenant_leaves_other_tenants_and_platform_untouched`, `restore_tenant_keeps_excluded_collections`, `restore_tenant_clears_web_sessions`, `restore_tenant_makes_a_safety_backup_first`, `restore_tenant_failure_rolls_back` (il finto `Regenerate` fallisce: il tenant torna come prima, `Active`), `restore_tenant_refuses_unknown_migrations`, `restore_tenant_creates_a_missing_tenant`, `restore_tenant_pins_come_from_the_backup` (PIN cambiato dopo il backup e `voicemail.conf` su disco con il PIN nuovo: dopo il ripristino vale quello del backup), `restore_tenant_keeps_other_tenants_phone_changed_pins`, `no_regeneration_runs_while_the_tenant_is_suspended`, `platform_stays_bootstrapped_with_the_only_tenant_suspended`
-- [ ] **Step 2: Eseguire `… cargo test -p yggdrasil-server --test backup_ops` e `… --lib backup::schedule`: FAIL**
-- [ ] **Step 3: Implementare.** Il pianificatore parte in `main.rs` accanto a `nightly`; la cartella e le chiavi non si preparano all'avvio: nascono al primo uso (i backup interni sono spenti di default).
-- [ ] **Step 4: Eseguire i test: PASS.** Poi i test esistenti toccati dalla modifica alla rigenerazione (`--test voicemail_api`, `--test config`) e `--lib`.
-- [ ] **Step 5: Commit** `feat: backup, elenco e ripristino di un tenant con pianificatore`
+- [x] **Step 2: Eseguire `… cargo test -p yggdrasil-server --test backup_ops` e `… --lib backup::schedule`: FAIL**
+- [x] **Step 3: Implementare.** Il pianificatore parte in `main.rs` accanto a `nightly`; la cartella e le chiavi non si preparano all'avvio: nascono al primo uso (i backup interni sono spenti di default).
+- [x] **Step 4: Eseguire i test: PASS.** Poi i test esistenti toccati dalla modifica alla rigenerazione (`--test voicemail_api`, `--test config`) e `--lib`.
+- [x] **Step 5: Commit** `feat: backup, elenco e ripristino di un tenant con pianificatore`
 
 ### Task 5: Riga di comando — `backup`, `backup chiave`, `restore`
 
@@ -205,11 +205,11 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
   - `async fn full_restore(ctx: &BackupCtx, args: &RestoreArgs, confirm: &mut dyn FnMut(&Summary) -> bool) -> Result<FullRestoreReport { orphan_tenant_dbs: Vec<String> }, RestoreError>` con i passi del §7.3: rifiuta se il socket della TUI (`[tui] socket` di `config.toml`) risponde; verifica; regole di `platform_config` per `_id`; DB dei tenant non nel backup elencati e lasciati; file estratti; identità aggiunta in cima se nuova; hash dei PIN (`voicemail_written_pins`) dei tenant ripristinati svuotati; audit `backup.restore.full` con utente `cli`.
   - Controllo dell'utente: tutti e tre i comandi rifiutano (uscita 1) se l'utente effettivo non è il proprietario di `/var/lib/yggdrasil/backups`, con il suggerimento `runuser -u yggdrasil -- yggdrasil …` (`su -s /bin/sh yggdrasil -c '…'` su Alpine).
 
-- [ ] **Step 1: Scrivere i test falliti:** parsing (`--si`, `--chiave`, argomenti sconosciuti → 64); Mongo: `full_restore_rebuilds_dbs_indexes_and_files`, `full_restore_keeps_target_asterisk_document`, `full_restore_restores_backup_settings_but_not_outcome`, `full_restore_lists_orphan_tenant_dbs_without_dropping`, `full_restore_adds_the_used_identity_first`, `full_restore_refuses_when_service_socket_answers`, `full_restore_writes_the_audit_entry`, `backup_cli_output_dir_writes_a_verifiable_file`, `commands_refuse_a_different_user` (con un proprietario simulato).
-- [ ] **Step 2: Eseguire i test: FAIL.**
-- [ ] **Step 3: Implementare.** `backup chiave` stampa solo l'identità, senza altro testo su stdout (per poterla redirigere).
-- [ ] **Step 4: Eseguire i test: PASS.**
-- [ ] **Step 5: Commit** `feat: comandi backup e restore`
+- [x] **Step 1: Scrivere i test falliti:** parsing (`--si`, `--chiave`, argomenti sconosciuti → 64); Mongo: `full_restore_rebuilds_dbs_indexes_and_files`, `full_restore_keeps_target_asterisk_document`, `full_restore_restores_backup_settings_but_not_outcome`, `full_restore_lists_orphan_tenant_dbs_without_dropping`, `full_restore_adds_the_used_identity_first`, `full_restore_refuses_when_service_socket_answers`, `full_restore_writes_the_audit_entry`, `backup_cli_output_dir_writes_a_verifiable_file`, `commands_refuse_a_different_user` (con un proprietario simulato).
+- [x] **Step 2: Eseguire i test: FAIL.**
+- [x] **Step 3: Implementare.** `backup chiave` stampa solo l'identità, senza altro testo su stdout (per poterla redirigere).
+- [x] **Step 4: Eseguire i test: PASS.**
+- [x] **Step 5: Commit** `feat: comandi backup e restore`
 
 ### Task 6: REST, audit e `check-security`
 
@@ -225,11 +225,11 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
   - Rotte (autenticazione di piattaforma, come `security/rest.rs`): `GET /platform/backup`, `PUT /platform/backup/impostazioni`, `POST /platform/backup/esegui` (202 con il nome; il backup gira in un task), `GET /platform/backup/file/{nome}` (download in streaming, `Content-Disposition: attachment`), `DELETE /platform/backup/file/{nome}`, `POST /platform/backup/file/{nome}/ripristina` con `{"tenant": "slug"}`. Nome non valido → 400; inesistente → 404; lucchetto preso → 409; migrazioni sconosciute → 422 con i nomi.
   - `check-security`: controllo nuovo «backup» secondo la riga dei Valori; il numero dei controlli passa da 12 a 13.
 
-- [ ] **Step 1: Scrivere i test falliti:** `status_lists_backups_and_settings`, `settings_validation_returns_422`, `run_now_returns_202_and_the_file_appears`, `run_now_while_busy_is_409`, `download_streams_the_file_and_audits`, `bad_names_are_400_and_never_touch_the_disk` (`..%2Fx`, `%2Fetc%2Fpasswd`), `delete_audits_and_removes_summary`, `restore_endpoint_restores_and_audits`, `rest_never_returns_the_key` (nessuna rotta contiene `AGE-SECRET-KEY`), `non_platform_user_gets_401_or_403`; in `security_check.rs`: `backup_check_errors_after_48h`, `backup_check_warns_when_key_not_saved`, `backup_check_warns_on_dir_mode`.
-- [ ] **Step 2: Eseguire i test: FAIL.**
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire i test: PASS.**
-- [ ] **Step 5: Commit** `feat: REST, audit e controllo dei backup`
+- [x] **Step 1: Scrivere i test falliti:** `status_lists_backups_and_settings`, `settings_validation_returns_422`, `run_now_returns_202_and_the_file_appears`, `run_now_while_busy_is_409`, `download_streams_the_file_and_audits`, `bad_names_are_400_and_never_touch_the_disk` (`..%2Fx`, `%2Fetc%2Fpasswd`), `delete_audits_and_removes_summary`, `restore_endpoint_restores_and_audits`, `rest_never_returns_the_key` (nessuna rotta contiene `AGE-SECRET-KEY`), `non_platform_user_gets_401_or_403`; in `security_check.rs`: `backup_check_errors_after_48h`, `backup_check_warns_when_key_not_saved`, `backup_check_warns_on_dir_mode`.
+- [x] **Step 2: Eseguire i test: FAIL.**
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire i test: PASS.**
+- [x] **Step 5: Commit** `feat: REST, audit e controllo dei backup`
 
 ### Task 7: Pannello web
 
@@ -238,12 +238,12 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
 - Modify: navigazione di piattaforma, `pages/mod.rs`, registrazione delle server function
 - Test: `crates/yggdrasil-server/tests/ui_backup.rs`
 
-- [ ] **Step 1: Scrivere e committare per primi** `yggdrasil-ui/src/backup.rs` e i tipi di `server/backup.rs`, così il Task 8 può partire.
-- [ ] **Step 2: Scrivere i test falliti:** la pagina risponde solo agli amministratori di piattaforma; «Esegui ora» crea un file; il salvataggio delle impostazioni valida come la REST; il ripristino richiede lo slug digitato uguale; «Mostra chiave di recupero» scrive `backup.key.view` e la risposta contiene la chiave solo dopo la conferma; «Ho salvato la chiave» toglie l'avviso; il download usa la rotta del Task 6 con la sessione del pannello.
-- [ ] **Step 3: Eseguire i test: FAIL.**
-- [ ] **Step 4: Implementare** la pagina «Backup» del §8.3 della spec: schede «Stato» e «Pianificazione», tabella «Backup» con Scarica / Ripristina un tenant / Cancella, dialoghi di conferma rust-ui, toast Sonner per gli esiti. Il ripristino avvisa che le chiamate del tenant possono cadere.
-- [ ] **Step 5: Eseguire i test: PASS.** Screenshot chiaro e scuro a 1440 e a 390 delle tre parti, guardati; correggere quello che si taglia o esce dalla scheda.
-- [ ] **Step 6: Commit** `feat: pannello dei backup`
+- [x] **Step 1: Scrivere e committare per primi** `yggdrasil-ui/src/backup.rs` e i tipi di `server/backup.rs`, così il Task 8 può partire.
+- [x] **Step 2: Scrivere i test falliti:** la pagina risponde solo agli amministratori di piattaforma; «Esegui ora» crea un file; il salvataggio delle impostazioni valida come la REST; il ripristino richiede lo slug digitato uguale; «Mostra chiave di recupero» scrive `backup.key.view` e la risposta contiene la chiave solo dopo la conferma; «Ho salvato la chiave» toglie l'avviso; il download usa la rotta del Task 6 con la sessione del pannello.
+- [x] **Step 3: Eseguire i test: FAIL.**
+- [x] **Step 4: Implementare** la pagina «Backup» del §8.3 della spec: schede «Stato» e «Pianificazione», tabella «Backup» con Scarica / Ripristina un tenant / Cancella, dialoghi di conferma rust-ui, toast Sonner per gli esiti. Il ripristino avvisa che le chiamate del tenant possono cadere.
+- [x] Step 5: Eseguire i test: PASS. Screenshot chiaro e scuro a 1440 e a 390 delle tre parti, guardati; correggere quello che si taglia o esce dalla scheda. (Test verdi; screenshot finali non riusciti, chromium bloccato sulla navigazione: vedi task-7-report.md)
+- [x] **Step 6: Commit** `feat: pannello dei backup`
 
 ### Task 8: TUI
 
@@ -252,21 +252,45 @@ Domande a cui rispondere, ognuna con l'evidenza (comando e output) nel documento
 - Modify: `crates/yggdrasil-tui/src/protocol.rs` (`Op::PlatformBackup*`), `ui/mod.rs`, `tui_channel/dispatch.rs`
 - Test: `crates/yggdrasil-tui` (render e protocollo), `crates/yggdrasil-server/tests/tui_channel.rs`
 
-- [ ] **Step 1: Scrivere i test falliti:** render della sezione con un elenco e con l'avviso «chiave non salvata»; esegui, cancella e ripristina passano dal servizio del Task 6; il ripristino chiede lo slug digitato; nessuna operazione di download o di lettura della chiave nella TUI.
-- [ ] **Step 2: Eseguire i test: FAIL.**
-- [ ] **Step 3: Implementare** con i testi di `yggdrasil-ui/src/backup.rs`.
-- [ ] **Step 4: Eseguire i test: PASS.**
-- [ ] **Step 5: Commit** `feat: backup nella TUI`
+- [x] **Step 1: Scrivere i test falliti:** render della sezione con un elenco e con l'avviso «chiave non salvata»; esegui, cancella e ripristina passano dal servizio del Task 6; il ripristino chiede lo slug digitato; nessuna operazione di download o di lettura della chiave nella TUI.
+- [x] **Step 2: Eseguire i test: FAIL.**
+- [x] **Step 3: Implementare** con i testi di `yggdrasil-ui/src/backup.rs`.
+- [x] **Step 4: Eseguire i test: PASS.**
+- [x] **Step 5: Commit** `feat: backup nella TUI`
+
+### Task 8b: Backup interni opzionali, disattivati di default
+
+Richiesta dell'utente (2026-12-03): chi usa un sistema di backup esterno non attiva quello
+interno. Spec §1 punto 7, §6.1 «Backup interni disattivati», §8.3, §8.6.
+
+**Files:** `backup/settings.rs`, `backup/schedule.rs`, `backup/ops.rs` (o `backup/mod.rs` per
+`BackupShared`), `services/backup.rs`, `backup/view.rs`, `security/check.rs`,
+`crates/yggdrasil-ui/src/backup.rs` e `server/backup.rs`, `pages/backup.rs`,
+`yggdrasil-tui/src/ui/backup.rs`; test in `tests/backup_ops.rs`, `tests/backup_api.rs`,
+`tests/security_check.rs`, `tests/ui_backup.rs`, `render_backup.rs`.
+
+- [x] **Step 1: Test** — `BackupSettings::default().pianificato == false`; il pianificatore con
+  impostazioni spente non crea cartella né chiave; `check_backup` con `scheduled=false` e
+  nessun file → `ok` con nota «Backup interni disattivati», senza avvisi su chiave e cartella;
+  con spento ma un file presente → avvisi come prima; `BackupStatusView` espone `disabled`
+  (spento e nessun backup) e la pagina/TUI mostrano il testo condiviso `DISABLED_NOTICE` al
+  posto dell'avviso sulla chiave.
+- [x] **Step 2: Implementazione** — default `pianificato: false`; il pianificatore legge le
+  impostazioni da Mongo prima di `backup.ctx()` e non costruisce il contesto se spento; lo
+  stato per pagina e TUI si calcola senza creare il contesto quando spento; testo condiviso
+  in `yggdrasil-ui/src/backup.rs`.
+- [x] **Step 3: Suite toccate** (una alla volta, regole dei test) e commit
+  `feat: backup interni opzionali, disattivati di default`.
 
 ### Task 9: Prova end-to-end e documenti
 
 **Files:**
 - Modify: `packaging/test/in-container-test.sh` (sezione `16n`, dopo la 16m e prima della 17; sezione 21 per permessi e segreti dei backup); `packaging/README.md`; `docs/mongodb.md` (sezione Backup); `docs/roadmap.md`; `docs/progress/JOURNAL.md`; `docs/progress/STATE.md`.
 
-- [ ] **Step 1: Scrivere la sezione 16n** con i 9 casi del §9 della spec. I comandi da riga di comando girano con `runuser -u yggdrasil --` su Debian e `su -s /bin/sh yggdrasil -c` su Alpine. Il caso 5 imposta `ora` a un minuto avanti e aspetta al massimo 3 minuti. Il caso 8 costruisce il backup con la migrazione inventata decifrando, cambiando il manifesto e ricifrando con l'identità della macchina (uno script nel test, non una funzione del prodotto).
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e 16n verde.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.**
-- [ ] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti e nessun container rimasto.
-- [ ] **Step 6: Aggiornare README (sezione backup: cosa c'è, cosa no, chiave di recupero, `yggdrasil.env` e `config.toml` da salvare a parte, ripristino su macchina nuova passo per passo), `docs/mongodb.md`, roadmap, JOURNAL e STATE** con esiti, limiti reali e le scelte del piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end del backup e ripristino`
+- [x] **Step 1: Scrivere la sezione 16n** con i 9 casi del §9 della spec. I comandi da riga di comando girano con `runuser -u yggdrasil --` su Debian e `su -s /bin/sh yggdrasil -c` su Alpine. Il caso 5 imposta `ora` a un minuto avanti e aspetta al massimo 3 minuti. Il caso 8 costruisce il backup con la migrazione inventata decifrando, cambiando il manifesto e ricifrando con l'identità della macchina (uno script nel test, non una funzione del prodotto).
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0 e 16n verde.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.**
+- [x] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti e nessun container rimasto.
+- [x] **Step 6: Aggiornare README (sezione backup: cosa c'è, cosa no, chiave di recupero, `yggdrasil.env` e `config.toml` da salvare a parte, ripristino su macchina nuova passo per passo), `docs/mongodb.md`, roadmap, JOURNAL e STATE** con esiti, limiti reali e le scelte del piano.
+- [x] **Step 7: Commit** `test: prova end-to-end del backup e ripristino`

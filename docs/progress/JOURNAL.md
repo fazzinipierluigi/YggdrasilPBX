@@ -3069,7 +3069,10 @@ collezioni escluse senza documenti (`only_indexes`) e i ripristini li ricreano c
 `createIndexes`, creando la collezione se manca, senza toccare i dati. Correzioni del test:
 cartella temporanea fuori da `/root`, confronto di `tenant_beta` senza gli hash dei PIN
 (svuotati per design, §7.4), filtro `--include` di grep prima di `--`.
-Esito: debian-12 verde, 2378 verifiche.
+Esito: debian-12 verde, 2378 verifiche; alpine-3.22 verde, 2379 verifiche (con un `age` 1.3.1
+statico, perché quello di Arch è collegato a glibc). Il primo giro su alpine si è fermato nella 16l
+(«il bip al chiamante prima del collegamento»), lo stesso difetto intermittente già visto nel pezzo 7;
+il secondo giro è verde.
 
 **Test.** Le 81 suite del server una alla volta, gli altri crate, fmt e clippy della workspace
 (con `-A clippy::too_many_arguments`: 8 errori preesistenti in `yggdrasil-ui/src/server/*`,

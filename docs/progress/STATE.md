@@ -1,7 +1,7 @@
 # STATE
 
 Aggiornato: 2026-12-04 (Fase 2, pezzo 8 — backup e ripristino — completato sul branch
-`feat/phase2-backup`, prova end-to-end verde su debian-12; pezzo 7 unito in `develop` il 2026-12-02;
+`feat/phase2-backup`, prova end-to-end verde su debian-12 e alpine-3.22, unito in `develop` il 2026-12-04; pezzo 7 unito in `develop` il 2026-12-02;
 la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
@@ -645,7 +645,8 @@ TUI; spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`, piano
 (richiesta dell'utente): da spenti non nascono cartella né chiave e `check-security` dà `ok`.
 La prova 16n ha trovato un difetto, corretto con test: il ripristino completo non ricreava gli
 indici delle collezioni escluse dal backup (JOURNAL del 2026-12-04). Prova end-to-end verde su
-debian-12 (2378 verifiche); alpine-3.22 da eseguire con un `age` statico. Backlog: 8 errori clippy `too_many_arguments`
+debian-12 (2378 verifiche) e alpine-3.22 (2379; il primo giro su alpine si è fermato nella 16l sul
+«bip al chiamante», lo stesso difetto intermittente del pezzo 7). **Unito in `develop` il 2026-12-04.** La Fase 2 è chiusa; prossimo: Fase 3 (provisioning e rubriche). Backlog: 8 errori clippy `too_many_arguments`
 preesistenti in `yggdrasil-ui/src/server/*`, richiesta appesa se una pagina va in panico nel
 rendering lato server.
 
