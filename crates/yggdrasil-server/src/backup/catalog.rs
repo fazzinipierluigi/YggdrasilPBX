@@ -56,6 +56,8 @@ pub const TENANT_INCLUDED: &[&str] = &[
     "parking_lots",
     "page_groups",
     "secretary_filters",
+    "phones",
+    "provisioning",
     "_schema_migrations",
 ];
 
@@ -71,6 +73,7 @@ pub const TENANT_EXCLUDED: &[&str] = &[
     "breakglass_grants",
     "voicemail_notifications",
     "voicemail_written_pins",
+    "provisioning_unknown",
 ];
 
 /// Documenti di `platform_config` (per `_id`) che non si salvano mai: lo stato

@@ -9,6 +9,9 @@ use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
 use crate::parking::{PARKED_CALLS_COLLECTION, PARKING_LOTS_COLLECTION};
+use crate::provisioning::{
+    PHONES_COLLECTION, PROVISIONING_COLLECTION, SETTINGS_ID, UNKNOWN_COLLECTION, UNKNOWN_TTL_S,
+};
 use crate::queue::QUEUE_AGENTS_COLLECTION;
 use crate::recording::RECORDINGS_COLLECTION;
 use crate::ring_group::RING_GROUPS_COLLECTION;
@@ -510,6 +513,39 @@ fn recordings_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Indice dell'interno dei telefoni (limite per interno, riferimenti) e TTL
+/// di 7 giorni dei telefoni sconosciuti su `last_seen`.
+fn provisioning_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(PHONES_COLLECTION)
+            .create_index(IndexModel::builder().keys(doc! { "extension": 1 }).build())
+            .await?;
+        let ttl = Duration::from_secs(u64::from(UNKNOWN_TTL_S.unsigned_abs()));
+        db.collection::<Document>(UNKNOWN_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "last_seen": 1 })
+                    .options(IndexOptions::builder().expire_after(ttl).build())
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Cancella i telefoni, i telefoni sconosciuti e le impostazioni del
+/// provisioning del tenant (token compreso).
+fn provisioning_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(PHONES_COLLECTION).drop().await?;
+        db.collection::<Document>(UNKNOWN_COLLECTION).drop().await?;
+        db.collection::<Document>(PROVISIONING_COLLECTION)
+            .delete_one(doc! { "_id": SETTINGS_ID })
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -586,6 +622,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "indici delle registrazioni: file unico, fine del tratto, linkedid, inizio decrescente; down toglie gli indici",
             up: recordings_up,
             down: recordings_down,
+        },
+        MigrationStep {
+            version: 13,
+            description: "telefoni e provisioning: indice dell'interno dei telefoni, TTL dei telefoni sconosciuti (down: cancella phones, provisioning_unknown e il documento settings di provisioning)",
+            up: provisioning_up,
+            down: provisioning_down,
         },
     ],
 };

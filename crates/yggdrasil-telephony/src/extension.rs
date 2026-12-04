@@ -404,7 +404,8 @@ pub async fn set_outbound_caller_id(
 /// è la destinazione di una rotta in entrata: il dialplan generato
 /// punterebbe a un interno inesistente; `InUse` se è la destinazione di un
 /// IVR, di un ring group, dell'uscita di una coda o un passo del follow-me
-/// di un altro interno ([`crate::references::destination_users`]). Essere
+/// di un altro interno ([`crate::references::destination_users`]) o se ha
+/// telefoni dell'inventario (`"phone 80:5e:c0:aa:16:01"`). Essere
 /// membro di un ring group o operatore (fisso o autorizzato) di una coda
 /// non blocca.
 pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, TelephonyError> {
@@ -427,6 +428,13 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
             &crate::references::Ref::Voicemail(number.to_string()),
         )
         .await?,
+    );
+    // I telefoni dell'inventario assegnati all'interno.
+    users.extend(
+        crate::provisioning::phones_of_extension(db, number)
+            .await?
+            .iter()
+            .map(|phone| Ref::Phone(phone.mac.display()).to_string()),
     );
     users.sort();
     users.dedup();
@@ -474,6 +482,8 @@ pub async fn regenerate_sip_password(
 /// Aggiorna classe di servizio, dispositivi, cellulare e postazione
 /// condivisa. Le regole di [`validate_extension_options`] valgono sul
 /// risultato (PIN compreso: con un PIN impostato `hot_desk` è rifiutato).
+/// `Conflict` se i dispositivi scendono sotto i telefoni dell'inventario
+/// assegnati all'interno.
 /// `NotFound` se la classe citata non esiste, `false` se l'interno non
 /// esiste, `Modified` se il PIN è cambiato fra lettura e scrittura. Se
 /// l'interno smette di essere postazione l'occupante è azzerato.
@@ -493,6 +503,17 @@ pub async fn set_extension_options(
     extension.mobile = mobile.cloned();
     extension.hot_desk = hot_desk;
     validate_extension_options(&extension)?;
+    // Non sotto il numero di telefoni dell'inventario già assegnati.
+    let phones = crate::provisioning::phones_of_extension(db, number)
+        .await?
+        .len();
+    if phones > usize::from(max_devices) {
+        return Err(TelephonyError::Conflict(crate::provisioning::full_message(
+            number,
+            phones,
+            max_devices,
+        )));
+    }
     if let Some(class) = class_of_service
         && crate::class_of_service::find_class_of_service(db, class)
             .await?

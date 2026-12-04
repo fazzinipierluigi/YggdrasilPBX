@@ -185,7 +185,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `Ref::Phone(String)` con testo `phone 80:5e:c0:aa:16:01`.
   - Migrazione `TELEPHONY_MIGRATIONS` versione 13 «telefoni e provisioning: indice dell'interno dei telefoni, TTL dei telefoni sconosciuti (down: cancella phones, provisioning_unknown e il documento settings di provisioning)»: crea l'indice `{extension: 1}` di `phones` e l'indice TTL `{last_seen: 1}` con `expireAfterSeconds: 604800` di `provisioning_unknown`.
 
-- [ ] **Step 1: Scrivere i test falliti** (Mongo, `provisioning_store.rs`):
+- [x] **Step 1: Scrivere i test falliti** (Mongo, `provisioning_store.rs`):
   - `create_list_update_delete_phone`; `duplicate_mac_is_conflict`; `phone_for_missing_extension_is_not_found`;
   - `extension_full_is_conflict_with_the_message` (interno 101 con `max_devices = 1` e un telefono: il secondo riceve esattamente il testo dei Valori);
   - `lowering_max_devices_below_phones_is_refused` (`set_extension_options` con 1 e due telefoni → `Conflict` con `full_message("101", 2, 1)`);
@@ -198,14 +198,14 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `creating_a_phone_removes_its_unknown_entry`;
   - `platform_document_round_trip_and_defaults`;
   - `migration_13_up_and_down`.
-- [ ] **Step 2: Aggiornare i test del backup:** in `backup_mongo.rs` `every_collection_is_classified_exactly_once` deve coprire le collezioni nuove (resta com'è: fallisce finché il catalogo non le classifica); in `backup_cli.rs` aggiungere `full_restore_restores_the_provisioning_platform_document`.
-- [ ] **Step 3: Eseguire**, uno alla volta:
+- [x] **Step 2: Aggiornare i test del backup:** in `backup_mongo.rs` `every_collection_is_classified_exactly_once` deve coprire le collezioni nuove (resta com'è: fallisce finché il catalogo non le classifica); in `backup_cli.rs` aggiungere `full_restore_restores_the_provisioning_platform_document`.
+- [x] **Step 3: Eseguire**, uno alla volta:
   - `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_store`
   - `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-server --test backup_mongo`
   Atteso: FAIL.
-- [ ] **Step 4: Implementare.** Catalogo del backup: `"phones"` e `"provisioning"` in `TENANT_INCLUDED`, `"provisioning_unknown"` in `TENANT_EXCLUDED`. Il documento `platform_config` `provisioning` non richiede codice: il ripristino completo copia `platform_config` tranne le regole di `keep_target_platform_config` (`backup/cli.rs:476`).
-- [ ] **Step 5: Eseguire** le due suite dello Step 3, poi `… --test backup_cli`, `… -p yggdrasil-telephony --test extension`. Atteso: PASS.
-- [ ] **Step 6: Commit** `feat: archivio dei telefoni e delle impostazioni del provisioning`.
+- [x] **Step 4: Implementare.** Catalogo del backup: `"phones"` e `"provisioning"` in `TENANT_INCLUDED`, `"provisioning_unknown"` in `TENANT_EXCLUDED`. Il documento `platform_config` `provisioning` non richiede codice: il ripristino completo copia `platform_config` tranne le regole di `keep_target_platform_config` (`backup/cli.rs:476`).
+- [x] **Step 5: Eseguire** le due suite dello Step 3, poi `… --test backup_cli`, `… -p yggdrasil-telephony --test extension`. Atteso: PASS.
+- [x] **Step 6: Commit** `feat: archivio dei telefoni e delle impostazioni del provisioning`.
 
 ### Task 4: Generatori Yealink e Snom
 
@@ -222,7 +222,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `fn yealink_value(text: &str) -> String` (toglie `\r`, `\n` e i caratteri di controllo, al massimo 99 caratteri) e `fn xml_escape(text: &str) -> String` (`&`, `<`, `>`, `"`, `'`).
   - Tabelle dei fusi e delle lingue del Task 1; un fuso non in tabella usa la differenza da UTC calcolata con `jiff` per Yealink e `GMT` per Snom.
 
-- [ ] **Step 1: Scrivere i test falliti** (`provisioning_files.rs`, puri):
+- [x] **Step 1: Scrivere i test falliti** (`provisioning_files.rs`, puri):
   - snapshot `insta`: `yealink_t54w_udp`, `yealink_t54w_tcp`, `yealink_without_account`, `yealink_common`, `snom_d785_udp`, `snom_d785_tcp`, `snom_without_account`, `snom_common_d785`;
   - `hostile_display_name_yealink_stays_on_one_line` (nome con `"`, `<`, `&`, `\r\n`, `%`, `\u{202e}` ed emoji: nessuna riga in più, nessuna chiave iniettata come `account.1.password = x` nel nome);
   - `hostile_display_name_snom_is_well_formed_xml` (parsing completo con `quick_xml::Reader`, nessun errore; il nome riletto coincide con quello originale tolti i caratteri di controllo);
@@ -232,10 +232,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `file_contains_only_its_extension` (profilo dell'interno 190: nessun `191`, nessun altro `sip_username`);
   - `preview_has_no_password_and_no_token` (password e token veri assenti; `********` e `<token>` presenti, con l'escape del formato);
   - `provisioning_url_and_resync_are_in_every_file` (`auto_provision.server.url`, `auto_provision.repeat.minutes = 60`; `setting_server`, `settings_refresh_timer` = 3600).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_files`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i generatori come scrittura diretta di righe (Yealink: `#!version:1.0.0.1` in testa, `chiave = valore`) e di XML (`<?xml version="1.0" encoding="utf-8"?>`, `<settings><phone-settings>…`), con le chiavi del §8.1 della spec e i nomi del Task 1. Accettare gli snapshot con `cargo insta review` solo dopo averli letti.
-- [ ] **Step 4: Eseguire i test.** Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: generatori dei file di provisioning Yealink e Snom`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_files`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i generatori come scrittura diretta di righe (Yealink: `#!version:1.0.0.1` in testa, `chiave = valore`) e di XML (`<?xml version="1.0" encoding="utf-8"?>`, `<settings><phone-settings>…`), con le chiavi del §8.1 della spec e i nomi del Task 1. Accettare gli snapshot con `cargo insta review` solo dopo averli letti.
+- [x] **Step 4: Eseguire i test.** Atteso: PASS.
+- [x] **Step 5: Commit** `feat: generatori dei file di provisioning Yealink e Snom`.
 
 ### Task 5: Sicurezza e ACL — servizio `provisioning`, regola `prov_scan`, modulo `Phones`
 
@@ -254,7 +254,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `Module::Phones`; seed versione 7 «modulo Phones: Scrittura a tenant-admin, Nessuno a privacy-admin», con `PHONES_GRANTS` e `PHONES_MODULES` sul modello di `VOICEMAIL_CONF_GRANTS`.
   - Testi: `SERVICES` con `("provisioning", "Provisioning dei telefoni")`; `RULES` con `("prov_scan", "Scansione del provisioning")`. Le righe visibili nelle pagine e nella TUI le aggiungono i Task 9 e 10.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `service_access_without_provisioning_field_is_tutti` (documento salvato senza `provisioning`);
   - `settings_without_prov_scan_get_the_default` (attiva, 10, 10);
   - `prov_paths_are_provisioning` (`/_prov/x/y`, `/_prov`), e `/_provx/a` resta `WebTenant`;
@@ -263,10 +263,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `trusted_only_provisioning_does_not_touch_web_tenant` e viceversa;
   - seed: `seed_v7_grants_phones_to_tenant_admin_only` (Mongo);
   - `security_api.rs`: `settings_round_trip_includes_prov_scan`, `events_have_detail`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --lib security`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test security`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --lib security`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test security`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
 - [ ] **Step 4: Eseguire** i due comandi dello Step 2, poi (dopo il merge del Task 3, sotto lucchetto) `… -p yggdrasil-acl` e `… -p yggdrasil-server --test security_api`, `… --test security_detection`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: servizio provisioning, regola prov_scan e modulo Phones`.
+- [x] **Step 5: Commit** `feat: servizio provisioning, regola prov_scan e modulo Phones`.
 
 ### Task 6: Listener — schema HTTPS in `direct_tls`, `/_prov/` sul listener HTTP, rotte pubbliche dichiarate
 
@@ -282,15 +282,15 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `run_with_asterisk` riceve un parametro in più `plain_app: Router` (dopo `app`).
   - `yggdrasil_acl::PublicRoute { route: &'static str, reason: &'static str }` raccolto con `inventory`; `health.rs` dichiara `GET /healthz`. Il Task 7 dichiarerà `GET|HEAD /_prov/{token}/{file}`.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `proxy.rs`: `tls_listener_marks_https_even_without_forwarded_proto`; `plain_listener_ignores_forwarded_proto_from_untrusted_peer` (resta `Http`);
   - `serve.rs`: `direct_tls_plain_listener_serves_plain_app_routes_and_redirects_the_rest` (con i certificati dei fixture: `GET http://…/_prov/a/b` arriva alla rotta di `plain_app` con `ClientScheme::Http` e `ClientAddr`; `GET http://…/acme/login` → 301);
   - `provisioning_routing.rs`: `tls_listener_scheme_is_https`;
   - `public_routes.rs`: `public_routes_are_exactly_the_declared_ones` (l'insieme delle `PublicRoute` è `{"GET /healthz"}`; il Task 7 aggiunge la sua).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test proxy`, poi `--test serve`, `--test provisioning_routing`, `--test public_routes`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.** Il reindirizzamento di `redirect.rs` diventa `pub(crate) async fn redirect_to_https` riusabile come `fallback`.
-- [ ] **Step 4: Eseguire** i quattro comandi, poi `--test redirect`, `--test tls`, `--test lifecycle`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: schema HTTPS del listener TLS e rotte del listener HTTP`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test proxy`, poi `--test serve`, `--test provisioning_routing`, `--test public_routes`. Atteso: FAIL.
+- [x] **Step 3: Implementare.** Il reindirizzamento di `redirect.rs` diventa `pub(crate) async fn redirect_to_https` riusabile come `fallback`.
+- [x] **Step 4: Eseguire** i quattro comandi, poi `--test redirect`, `--test tls`, `--test lifecycle`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: schema HTTPS del listener TLS e rotte del listener HTTP`.
 
 ### Task 7: Rotta pubblica `/_prov/`, indice dei token, limitatore e telefoni sconosciuti
 

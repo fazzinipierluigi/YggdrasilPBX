@@ -495,6 +495,51 @@ async fn full_restore_restores_backup_settings_but_not_outcome() {
 }
 
 #[tokio::test]
+async fn full_restore_restores_the_provisioning_platform_document() {
+    use yggdrasil_telephony::provisioning::{
+        PLATFORM_DOC_ID, PlatformProvisioning, load_platform, save_platform,
+    };
+    let env = env().await;
+    let control = env.mongo.control();
+    let in_backup = PlatformProvisioning {
+        public_url: Some("https://pbx.example.it".to_string()),
+        sip_host: Some("sip.example.it".to_string()),
+        allow_plain_http: false,
+    };
+    save_platform(&control, &in_backup).await.unwrap();
+    let file = backup_file(&env).await;
+
+    // Dopo il backup il documento cambia, poi sparisce.
+    let later = PlatformProvisioning {
+        public_url: Some("https://altro.example.it:8443".to_string()),
+        sip_host: None,
+        allow_plain_http: false,
+    };
+    save_platform(&control, &later).await.unwrap();
+    let mut asked = 0;
+    full_restore(&env.ctx, &args(&env, &file, None), &mut yes(&mut asked))
+        .await
+        .unwrap();
+    let restored = load_platform(&control).await.unwrap();
+    assert_eq!(restored.public_url, in_backup.public_url);
+    assert_eq!(restored.sip_host, in_backup.sip_host);
+
+    control
+        .collection::<Document>("platform_config")
+        .delete_one(doc! { "_id": PLATFORM_DOC_ID })
+        .await
+        .unwrap();
+    full_restore(&env.ctx, &args(&env, &file, None), &mut yes(&mut asked))
+        .await
+        .unwrap();
+    assert!(platform_config(&env.mongo, PLATFORM_DOC_ID).await.is_some());
+    assert_eq!(
+        load_platform(&control).await.unwrap().public_url,
+        in_backup.public_url
+    );
+}
+
+#[tokio::test]
 async fn full_restore_lists_orphan_tenant_dbs_without_dropping() {
     let env = env().await;
     let file = backup_file(&env).await;

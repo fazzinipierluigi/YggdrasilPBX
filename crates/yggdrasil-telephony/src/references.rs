@@ -47,6 +47,9 @@ pub enum Ref {
     Schedule(String),
     InboundRoute(String),
     OutboundRoute(String),
+    /// Telefono dell'inventario, per MAC come si mostra (`80:5e:c0:aa:16:01`):
+    /// blocca la cancellazione del suo interno.
+    Phone(String),
 }
 
 impl fmt::Display for Ref {
@@ -66,6 +69,7 @@ impl fmt::Display for Ref {
             Ref::Schedule(name) => ("schedule", name),
             Ref::InboundRoute(name) => ("inbound_route", name),
             Ref::OutboundRoute(name) => ("outbound_route", name),
+            Ref::Phone(mac) => ("phone", mac),
         };
         write!(f, "{kind} {name}")
     }

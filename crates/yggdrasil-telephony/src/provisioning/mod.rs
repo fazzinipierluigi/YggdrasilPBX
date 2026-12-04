@@ -1,9 +1,10 @@
 //! Provisioning dei telefoni: tipi del dominio, MAC, catalogo dei modelli e
-//! nomi dei file. Nessun I/O: archivio e generatori stanno altrove.
+//! nomi dei file; archivio MongoDB in [`store`].
 
 mod catalog;
 mod mac;
 mod model;
+pub mod store;
 
 pub use catalog::{
     FetchScheme, MODELS, ModelInfo, RequestedFile, Transport, Vendor, find_model,
@@ -14,6 +15,13 @@ pub use model::{
     Account, Effective, GeneratedFile, LastFetch, Phone, PhoneInput, PhoneProfile,
     PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, SettingsInput,
     effective, provisioning_url,
+};
+pub use store::{
+    FETCH_WRITE_EVERY_S, FetchWrite, GRACE_DAYS, MAX_UNKNOWN, PHONES_COLLECTION, PLATFORM_DOC_ID,
+    PROVISIONING_COLLECTION, SETTINGS_ID, UNKNOWN_COLLECTION, UNKNOWN_TTL_S, UnknownPhone,
+    create_phone, delete_phone, delete_unknown, find_phone, list_phones, list_unknown,
+    load_platform, load_settings, note_unknown, peek_settings, phones_of_extension, record_fetch,
+    record_refused, rotate_token, save_platform, save_settings, update_phone,
 };
 
 fn url_safe(text: &str, min: usize, max: usize) -> bool {
