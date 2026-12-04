@@ -120,6 +120,7 @@ fn rule_name(rule: RuleId) -> &'static str {
         RuleId::SipPassword => "sip_password",
         RuleId::SipScan => "sip_scan",
         RuleId::WebLogin => "web_login",
+        RuleId::ProvScan => "prov_scan",
     }
 }
 
@@ -128,6 +129,7 @@ fn ban_rule_name(rule: BanRule) -> &'static str {
         BanRule::SipPassword => "sip_password",
         BanRule::SipScan => "sip_scan",
         BanRule::WebLogin => "web_login",
+        BanRule::ProvScan => "prov_scan",
         BanRule::Manual => "manuale",
     }
 }
@@ -166,6 +168,7 @@ fn detection(rules: RulesInput) -> DetectionSettings {
         sip_password: rule_view(rules.sip_password),
         sip_scan: rule_view(rules.sip_scan),
         web_login: rule_view(rules.web_login),
+        prov_scan: rule_view(rules.prov_scan),
         ban_base_s: rules.ban_base_s,
         ban_max_s: rules.ban_max_s,
         recidive_s: rules.recidive_s,
@@ -179,6 +182,7 @@ fn event_view(row: EventRow) -> EventView {
         rule: row.rule.map(|rule| rule_name(rule).to_string()),
         ip: row.ip.to_string(),
         outcome: outcome_name(row.outcome).to_string(),
+        detail: row.detail,
     }
 }
 
@@ -262,6 +266,7 @@ fn access_set(service_name: String, access: String) -> ManageFuture<()> {
             "sip" => Service::Sip,
             "web_tenant" => Service::WebTenant,
             "web_piattaforma" => Service::WebPlatform,
+            "provisioning" => Service::Provisioning,
             _ => return Err(rejected_field("service", INVALID_CHOICE)),
         };
         let access = match access.as_str() {
@@ -275,6 +280,7 @@ fn access_set(service_name: String, access: String) -> ManageFuture<()> {
             Service::Sip => next.sip = access,
             Service::WebTenant => next.web_tenant = access,
             Service::WebPlatform => next.web_platform = access,
+            Service::Provisioning => next.provisioning = access,
         }
         service::set_access(&state, &ctx, next)
             .await
@@ -298,6 +304,11 @@ fn access_set_all(view: AccessView) -> ManageFuture<()> {
             sip: choice(&view.sip)?,
             web_tenant: choice(&view.web_tenant)?,
             web_platform: choice(&view.web_piattaforma)?,
+            // La pagina non lo mostra ancora: resta com'è.
+            provisioning: service::access(&state)
+                .await
+                .map_err(fail_security)?
+                .provisioning,
         };
         service::set_access(&state, &ctx, next)
             .await
@@ -416,6 +427,8 @@ fn settings_save(form: SettingsForm) -> ManageFuture<()> {
                 ("web_login_threshold", &form.web_login_threshold),
                 ("web_login_window", &form.web_login_window),
             )?,
+            // I moduli della pagina non hanno ancora la regola: resta com'è.
+            prov_scan: saved.prov_scan,
             ban_base_s: seconds_of("ban_base_min", &form.ban_base_min, saved.ban_base_s)?,
             ban_max_s: seconds_of("ban_max_min", &form.ban_max_min, saved.ban_max_s)?,
             recidive_s: seconds_of("recidive_min", &form.recidive_min, saved.recidive_s)?,

@@ -76,12 +76,25 @@ pub struct RuleView {
     pub window_min: u32,
 }
 
+impl Default for RuleView {
+    /// Come le regole nuove della piattaforma: attiva, 10 eventi in 10 minuti.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold: 10,
+            window_min: 10,
+        }
+    }
+}
+
 /// Impostazioni del rilevamento (nella scheda «Blocchi»).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectionSettings {
     pub sip_password: RuleView,
     pub sip_scan: RuleView,
     pub web_login: RuleView,
+    #[serde(default)]
+    pub prov_scan: RuleView,
     pub ban_base_s: u64,
     pub ban_max_s: u64,
     pub recidive_s: u64,
@@ -98,6 +111,9 @@ pub struct EventView {
     /// `contato`, `ignorato_fidato`, `ignorato_spento`, `ignorato_acl`,
     /// `ricordato` o `blocco`.
     pub outcome: String,
+    /// Perché è stato respinto (`prov_scan`): mai un token.
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// Un controllo dell'hardening. `level`: `ok`, `avviso` o `errore`.

@@ -79,6 +79,7 @@ fn bans() -> BansView {
             sip_password: rule(true, 10),
             sip_scan: rule(true, 5),
             web_login: rule(false, 8),
+            prov_scan: rule(true, 10),
             ban_base_s: 900,
             ban_max_s: 86_400,
             recidive_s: 86_400,
@@ -93,6 +94,7 @@ fn events() -> Vec<EventView> {
         rule: rule.map(str::to_string),
         ip: ip.into(),
         outcome: outcome.into(),
+        detail: None,
     };
     vec![
         event("203.0.113.9", "contato", Some("sip_password")),

@@ -3448,6 +3448,7 @@ fn security_ops() -> Vec<Op> {
                 sip_password: rule,
                 sip_scan: rule,
                 web_login: rule,
+                prov_scan: rule,
                 ban_base_s: 3600,
                 ban_max_s: 86_400,
                 recidive_s: 604_800,

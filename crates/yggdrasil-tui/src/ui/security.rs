@@ -826,6 +826,8 @@ pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
             sip_password: rule(0)?,
             sip_scan: rule(1)?,
             web_login: rule(2)?,
+            // La TUI non la mostra ancora: il server tiene il valore salvato.
+            prov_scan: RuleView::default(),
             ban_base_s: seconds_of(form, "ban_base_min")?,
             ban_max_s: seconds_of(form, "ban_max_min")?,
             recidive_s: seconds_of(form, "recidive_min")?,

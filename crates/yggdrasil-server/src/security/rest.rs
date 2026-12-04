@@ -12,7 +12,7 @@
 //!   by}]` (`start` e `end` in secondi Unix); `POST /bans` `{ip, duration_s,
 //!   scope?: "sip"|"web"|"tutti"}` → 201 (predefinito `tutti`);
 //!   `DELETE /bans/{id}` → 204;
-//! - `GET /events` → `[{at, source, rule, ip, outcome}]` (mai AccountID);
+//! - `GET /events` → `[{at, source, rule, ip, outcome, detail}]` (mai AccountID);
 //! - `GET` e `PUT /settings` `{sip_password, sip_scan, web_login: {enabled,
 //!   threshold, window_min}, ban_base_s, ban_max_s, recidive_s}`;
 //! - `GET /check` → `[{id, level, title, remedy}]`.
@@ -98,6 +98,7 @@ struct EventView {
     rule: Option<yggdrasil_telephony::security::RuleId>,
     ip: String,
     outcome: &'static str,
+    detail: Option<String>,
 }
 
 pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
@@ -119,6 +120,7 @@ impl From<EventRow> for EventView {
             rule: row.rule,
             ip: row.ip.to_string(),
             outcome: outcome_name(row.outcome),
+            detail: row.detail,
         }
     }
 }

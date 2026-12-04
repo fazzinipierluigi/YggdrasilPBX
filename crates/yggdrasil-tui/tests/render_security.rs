@@ -151,6 +151,7 @@ fn settings() -> DetectionSettings {
         sip_password: rule(true, 5),
         sip_scan: rule(true, 10),
         web_login: rule(false, 8),
+        prov_scan: rule(true, 10),
         ban_base_s: 3600,
         ban_max_s: 2_592_000,
         recidive_s: 86_400,
@@ -426,6 +427,7 @@ fn events_are_read_only() {
             rule: Some("sip_password".into()),
             ip: "198.51.100.7".into(),
             outcome: "contato".into(),
+            detail: None,
         },
         EventView {
             at_unix: 1_790_000_060,
@@ -433,6 +435,7 @@ fn events_are_read_only() {
             rule: Some("web_login".into()),
             ip: "198.51.100.8".into(),
             outcome: "ignorato_fidato".into(),
+            detail: None,
         },
         EventView {
             at_unix: 1_790_000_120,
@@ -440,6 +443,7 @@ fn events_are_read_only() {
             rule: None,
             ip: "198.51.100.9".into(),
             outcome: "blocco".into(),
+            detail: None,
         },
     ];
     reply(&mut app, SecurityTab::Events, json(&events));

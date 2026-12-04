@@ -1717,6 +1717,7 @@ mod tests {
                         threshold: 8,
                         window_min: 10,
                     },
+                    prov_scan: RuleView::default(),
                     ban_base_s: 3600,
                     ban_max_s: 86_400,
                     recidive_s: 604_800,

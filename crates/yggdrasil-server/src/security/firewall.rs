@@ -30,6 +30,9 @@ pub fn service_of(path: &str) -> Option<Service> {
     {
         return None;
     }
+    if is_segment(path, "/_prov") {
+        return Some(Service::Provisioning);
+    }
     if is_segment(path, "/platform")
         || is_segment(path, "/setup")
         || path.starts_with("/api/platform_")
@@ -98,6 +101,14 @@ mod tests {
         ] {
             assert_eq!(service_of(path), Some(Service::WebPlatform), "{path}");
         }
+    }
+
+    #[test]
+    fn prov_paths_are_provisioning() {
+        for path in ["/_prov/x/y", "/_prov", "/_prov/"] {
+            assert_eq!(service_of(path), Some(Service::Provisioning), "{path}");
+        }
+        assert_eq!(service_of("/_provx/a"), Some(Service::WebTenant));
     }
 
     #[test]
