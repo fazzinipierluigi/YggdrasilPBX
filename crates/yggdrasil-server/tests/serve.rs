@@ -285,6 +285,47 @@ async fn direct_tls_plain_listener_serves_plain_app_routes_and_redirects_the_res
         "https://localhost/acme/login"
     );
 
+    // Un `/_prov` che non trova la rotta riceve 403 e mai un 301 con il
+    // token nel `Location` (spec §9.2).
+    for path in [
+        "/_prov/0123456789abcdef0123456789abcdef/",
+        "/_prov/0123456789abcdef0123456789abcdef",
+        "/_prov/0123456789abcdef0123456789abcdef/a/b",
+        "/_prov/x",
+        "/_prov",
+    ] {
+        let response = http_client
+            .get(format!("http://127.0.0.1:{http_port}{path}"))
+            .header("Host", "localhost")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN, "{path}");
+        assert!(response.headers().get("location").is_none(), "{path}");
+        assert_eq!(
+            response.headers().get("cache-control").unwrap(),
+            "no-store",
+            "{path}"
+        );
+        assert_eq!(
+            response.headers().get("x-content-type-options").unwrap(),
+            "nosniff",
+            "{path}"
+        );
+        assert_eq!(
+            response.text().await.unwrap(),
+            yggdrasil_server::provisioning::http::PLAIN_HTTP_REFUSED
+        );
+    }
+    // Un tenant che comincia con `_prov` non è il provisioning.
+    let response = http_client
+        .get(format!("http://127.0.0.1:{http_port}/_provx/login"))
+        .header("Host", "localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::MOVED_PERMANENTLY);
+
     // Le rotte dell'app principale restano solo sul listener HTTPS.
     let response = http_client
         .get(format!("http://127.0.0.1:{http_port}/ping"))

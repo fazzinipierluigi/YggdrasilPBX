@@ -1,6 +1,6 @@
 use crate::config::{Config, Mode, ServerConfigError};
 use crate::proxy::{ClientInfoConfig, client_addr_layer};
-use crate::redirect::redirect_to_https;
+use crate::redirect::plain_listener_fallback;
 use crate::tls::load_tls_config;
 use axum::Router;
 use axum::middleware;
@@ -59,10 +59,11 @@ pub async fn run_with_plain(
             key_path,
         } => {
             // Il listener HTTPS cifra da sé: schema `Https`. Il listener HTTP
-            // serve `plain_app` con schema `Http` e reindirizza il resto.
+            // serve `plain_app` con schema `Http`, rifiuta con 403 ogni altro
+            // `/_prov` (niente token in un `Location`) e reindirizza il resto.
             let app = with_client_info(app, Vec::new(), true);
             let plain_app =
-                with_client_info(plain_app.fallback(redirect_to_https), Vec::new(), false);
+                with_client_info(plain_app.fallback(plain_listener_fallback), Vec::new(), false);
             run_direct_tls(
                 config.bind_addr,
                 config.http_port,

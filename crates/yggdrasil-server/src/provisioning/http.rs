@@ -170,7 +170,7 @@ fn with_safe_headers(status: StatusCode, body: Body) -> Response {
     response
 }
 
-fn text_response(status: StatusCode, text: &'static str) -> Response {
+pub(crate) fn text_response(status: StatusCode, text: &'static str) -> Response {
     let mut response = with_safe_headers(status, Body::from(text));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
