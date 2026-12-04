@@ -6668,7 +6668,7 @@ bk_port=5095
 bk_did=0612000090
 bk_sound=provabackup
 bk_sound_file="/var/lib/yggdrasil/asterisk/sounds/$tenant_slug/$bk_sound.wav"
-bk_tmp=/root/bk16n
+bk_tmp=/var/tmp/bk16n
 rm -rf "$bk_tmp"
 mkdir -p "$bk_tmp"
 
@@ -6740,7 +6740,16 @@ bk_snapshot_ok() {
 }
 # bk_same <a> <b> <parte>: due fotografie uguali.
 bk_same() {
-    [ -s "$bk_tmp/$1-$3.txt" ] && cmp -s "$bk_tmp/$1-$3.txt" "$bk_tmp/$2-$3.txt"
+    [ -s "$bk_tmp/$1-$3.txt" ] && cmp -s "$bk_tmp/$1-$3.txt" "$bk_tmp/$2-$3.txt" && return 0
+    diff "$bk_tmp/$1-$3.txt" "$bk_tmp/$2-$3.txt" | sed 's/^/   | /' | head -40 >&2
+    return 1
+}
+# bk_same_but_pins <a> <b> <parte>: come bk_same, senza voicemail_written_pins.
+bk_same_but_pins() {
+    [ -s "$bk_tmp/$1-$3.txt" ] || return 1
+    diff <(grep -v '^voicemail_written_pins ' "$bk_tmp/$1-$3.txt") \
+        <(grep -v '^voicemail_written_pins ' "$bk_tmp/$2-$3.txt") | sed 's/^/   | /' | head -40 >&2
+    [ "${PIPESTATUS[0]}" = 0 ]
 }
 # bk_same_all <a> <b>: tenant_acme, tenant_beta e tenants uguali.
 bk_same_all() {
@@ -7116,7 +7125,11 @@ check "il file dell'audio $bk_sound è tornato, identico" \
 bk_snapshot completo || true
 check "fotografie dopo il ripristino completo lette" bk_snapshot_ok completo
 check "gli indici di tenant_acme (unici compresi) sono tornati quelli di prima" bk_same prima completo indici
-check "tenant_beta com'era (impronta uguale a prima)" bk_same pre-ripristino completo beta
+# Il ripristino completo svuota gli hash dei PIN scritti di ogni tenant
+# ripristinato (spec §7.4): voicemail_written_pins non si confronta.
+check "tenant_beta com'era (impronta uguale a prima, hash dei PIN a parte)" bk_same_but_pins pre-ripristino completo beta
+check "tenant_beta: hash dei PIN scritti svuotati dal ripristino completo" \
+    grep -qx 'voicemail_written_pins 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$bk_tmp/completo-beta.txt"
 ui_status=$(api bk-int-dup2 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=180&display_name=Doppione')
 check "un secondo interno 180 è rifiutato (stato $ui_status)" test "$ui_status" -ge 400
 check "endpoint di 180 caricato entro 90 s" wait_for 90 ca_endpoint_loaded "$bk_user"
@@ -7647,7 +7660,7 @@ bk_identity_21=$(head -n 1 "$bk_dir_21/chiavi.age-identity")
 check "l'identità dei backup è una chiave post-quantistica" grep -q '^AGE-SECRET-KEY-PQ-1' <<<"$bk_identity_21"
 check "l'identità dei backup non compare nel log del servizio né in quelli dell'init" absent_from_logs "$bk_identity_21"
 check "l'identità dei backup non compare negli archivi" \
-    not grep -rqaF -- "$bk_identity_21" "$bk_dir_21" --include='yggdrasil-*'
+    not grep -rqaF --include='yggdrasil-*' -- "$bk_identity_21" "$bk_dir_21"
 svc_logs >/root/log-del-servizio.txt 2>&1
 snapshot_cmdlines /root/argomenti-dei-processi-fine.txt
 sleep 1
