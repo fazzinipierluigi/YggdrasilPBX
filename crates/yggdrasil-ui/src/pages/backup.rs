@@ -21,9 +21,10 @@ use crate::backup::{
     KEY_SHOWN_HINT, LAST_OUTCOME_LABEL, LOADING, NEXT_LABEL, NO_BACKUPS, NO_NEXT, NO_OUTCOME,
     OUTCOME_FAILED, OUTCOME_OK, PAGE_DESCRIPTION, PAGE_TITLE, RECOVERY_KEY_LABEL,
     RESTORE_SLUG_LABEL, RESTORE_TENANT, RESTORE_TENANT_LABEL, RUN_NOW, SAVE_SETTINGS, SAVING,
-    SCHEDULED_LABEL, SETTINGS_SAVED, SHOW_KEY, TAB_SCHEDULE, TAB_STATUS, TABLE_TITLE, TIME_LABEL,
-    VOICEMAIL_LABEL, confirm_delete, confirm_restore, duration_label, is_backup_name, kind_label,
-    restore_confirmed, restored, run_started, safety_backup, size_label, tenants_label,
+    SCHEDULED_LABEL, SETTINGS_SAVED, SHOW_KEY, TAB_SCHEDULE, TAB_STATUS, TABLE_DESCRIPTION,
+    TABLE_TITLE, TIME_LABEL, VOICEMAIL_LABEL, confirm_delete, confirm_restore, duration_label,
+    is_backup_name, kind_label, restore_confirmed, restored, run_started, safety_backup,
+    size_label, tenants_label,
 };
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::{
@@ -648,7 +649,7 @@ fn BackupTable(rows: Vec<BackupFileRow>) -> impl IntoView {
         <section aria-label=TABLE_TITLE data-name="BackupTable" class="mt-3 flex flex-col gap-2">
             <SectionTitle
                 title=TABLE_TITLE
-                description="I file della cartella dei backup, dal più recente. Si cancellano da soli solo i pianificati oltre il numero da conservare."
+                description=TABLE_DESCRIPTION
                 count=Some(total)
             />
             {list}

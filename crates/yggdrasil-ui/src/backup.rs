@@ -22,6 +22,8 @@ pub const TAB_STATUS: &str = "Stato";
 pub const TAB_SCHEDULE: &str = "Pianificazione";
 /// Titolo della tabella dei file.
 pub const TABLE_TITLE: &str = "Backup";
+/// Descrizione della tabella dei backup.
+pub const TABLE_DESCRIPTION: &str = "I file della cartella dei backup, dal più recente. Solo i pianificati si cancellano da soli, oltre il numero da conservare.";
 
 // --- Scheda «Stato» --------------------------------------------------------
 

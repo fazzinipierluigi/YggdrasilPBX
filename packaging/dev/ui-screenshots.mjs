@@ -184,7 +184,7 @@ const platformPages = [
   ['backup-stato', '/platform/admin/backup'],
   ['backup-pianificazione', '/platform/admin/backup?scheda=pianificazione', securityTab('Pianificazione')],
   ['backup-ripristino', '/platform/admin/backup', `(async () => {
-    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Ripristina un tenant');
+    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Ripristina un tenant' || b.title === 'Ripristina un tenant');
     open.click();
     await new Promise((ok) => setTimeout(ok, 500));
   })()`],
