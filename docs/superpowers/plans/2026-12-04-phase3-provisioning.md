@@ -107,14 +107,14 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
 7. **Schema in `direct_tls`:** oggi `client_addr_layer` (`crates/yggdrasil-server/src/proxy.rs`) marca anche le richieste del listener HTTPS come `ClientScheme::Http`, e il listener HTTP serve solo `redirect_router()` senza `ClientAddr`. Confermarlo con un test e annotarlo come vincolo per il Task 6.
 8. **Container SIPp:** `python3 -c 'import ssl, urllib.request'` funziona nell'immagine `packaging/test/sipp/Dockerfile` (niente `curl`): sarà il client di `prov-get` nel Task 11.
 
-- [ ] **Step 1: Scrivere `provisioning_routing.rs`** con un router che unisce `Router::new().route("/_prov/{token}/{file}", get(…))`, `yggdrasil_server::mount_with_tenant_prefix` con una rotta `/{x}/{y}` e una rotta `/{tenant}/admin/{page}`:
+- [x] **Step 1: Scrivere `provisioning_routing.rs`** con un router che unisce `Router::new().route("/_prov/{token}/{file}", get(…))`, `yggdrasil_server::mount_with_tenant_prefix` con una rotta `/{x}/{y}` e una rotta `/{tenant}/admin/{page}`:
   - `prov_route_wins_over_tenant_routes`: `GET /_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/805ec0aa1601.cfg` arriva al gestore del provisioning;
   - `head_is_served_without_body`: `HEAD` → 200 e corpo vuoto;
   - `post_is_405`;
   - `tls_listener_scheme_today_is_http` (domanda 7): con `client_addr_layer` e nessun proxy fidato, `ClientScheme` è `Http`. Il test verrà capovolto dal Task 6.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test provisioning_routing`. Atteso: PASS (se `prov_route_wins_over_tenant_routes` fallisce, il percorso va cambiato prima di proseguire: fermarsi e chiedere).
-- [ ] **Step 3: Rispondere alle domande 1-5 e 8** nel documento, con i fixture.
-- [ ] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione proposta.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test provisioning_routing`. Atteso: PASS (se `prov_route_wins_over_tenant_routes` fallisce, il percorso va cambiato prima di proseguire: fermarsi e chiedere).
+- [x] **Step 3: Rispondere alle domande 1-5 e 8** nel documento, con i fixture.
+- [x] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione proposta.
 - [ ] **Step 5: Commit** `test: prove preliminari del provisioning`.
 
 ### Task 2: Tipi del dominio, MAC, catalogo e nomi dei file

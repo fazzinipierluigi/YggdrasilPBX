@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Esempio di riferimento (Task 1, Fase 3 pezzo 1): file comune snomD785.htm.
+     Nessun account e nessun segreto: punta setting_server al file con MAC
+     tramite il segnaposto {mac}, che il telefono sostituisce col proprio MAC
+     (valore predefinito documentato da Snom: ".../snomXXX.php?mac={mac}").
+     Composto a mano, non catturato da un telefono vero. -->
+<settings>
+  <phone-settings>
+    <setting_server perm="R">https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/{mac}.xml</setting_server>
+    <update_policy perm="R">settings_only</update_policy>
+    <settings_refresh_timer perm="R">3600</settings_refresh_timer>
+    <timezone perm="R">ITA+1</timezone>
+    <language perm="R">Italiano</language>
+  </phone-settings>
+</settings>
