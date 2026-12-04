@@ -21,13 +21,36 @@ pub use model::{
 pub use snom::xml_escape;
 pub use yealink::yealink_value;
 
+/// URL di provisioning con il token mascherato (`/_prov/***/`), per i log.
+pub(crate) fn mask_url(url: &str) -> String {
+    match url.split_once("/_prov/") {
+        Some((head, rest)) => {
+            let tail = rest.split_once('/').map_or("", |(_, t)| t);
+            format!("{head}/_prov/***/{tail}")
+        }
+        None => url.to_string(),
+    }
+}
+
 /// Parte del profilo che non dipende dal telefono: per i file comuni.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CommonProfile {
     pub provisioning_url: String,
     pub timezone: String,
     pub language: ProvLanguage,
     pub resync_min: u32,
+}
+
+// Mai il token nei log.
+impl std::fmt::Debug for CommonProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommonProfile")
+            .field("provisioning_url", &mask_url(&self.provisioning_url))
+            .field("timezone", &self.timezone)
+            .field("language", &self.language)
+            .field("resync_min", &self.resync_min)
+            .finish()
+    }
 }
 
 /// File con MAC del telefono, nel formato del suo produttore.

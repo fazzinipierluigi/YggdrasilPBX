@@ -278,7 +278,7 @@ impl fmt::Debug for Account {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PhoneProfile {
     pub mac: Mac,
     pub model: &'static ModelInfo,
@@ -290,6 +290,24 @@ pub struct PhoneProfile {
     pub timezone: String,
     pub language: ProvLanguage,
     pub resync_min: u32,
+}
+
+// Mai il token dell'URL né la password (questa è già mascherata da `Account`).
+impl fmt::Debug for PhoneProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PhoneProfile")
+            .field("mac", &self.mac)
+            .field("model", &self.model)
+            .field("account", &self.account)
+            .field("sip_host", &self.sip_host)
+            .field("sip_port", &self.sip_port)
+            .field("transport", &self.transport)
+            .field("provisioning_url", &super::mask_url(&self.provisioning_url))
+            .field("timezone", &self.timezone)
+            .field("language", &self.language)
+            .field("resync_min", &self.resync_min)
+            .finish()
+    }
 }
 
 #[derive(Clone)]

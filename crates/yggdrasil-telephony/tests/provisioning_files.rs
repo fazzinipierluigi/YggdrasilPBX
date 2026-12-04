@@ -322,3 +322,24 @@ fn content_types_and_escapes() {
     assert_eq!(yealink::yealink_value(&"é".repeat(200)).chars().count(), 99);
     assert_eq!(snom::xml_escape("&<>\"'"), "&amp;&lt;&gt;&quot;&apos;");
 }
+
+#[test]
+fn profiles_debug_hides_token_and_password() {
+    let url = "https://pbx.example/_prov/tok_segreto_123/".to_string();
+    let mut p = t54w(Transport::Udp);
+    p.provisioning_url = url.clone();
+    p.account.as_mut().unwrap().sip_password = "segreta123".into();
+    let c = CommonProfile {
+        provisioning_url: url,
+        timezone: "Europe/Rome".into(),
+        language: ProvLanguage::It,
+        resync_min: 60,
+    };
+    for d in [format!("{p:?}"), format!("{c:?}")] {
+        assert!(
+            !d.contains("tok_segreto_123") && !d.contains("segreta123"),
+            "{d}"
+        );
+        assert!(d.contains("/_prov/***/"));
+    }
+}
