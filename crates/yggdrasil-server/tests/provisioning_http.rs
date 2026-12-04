@@ -482,7 +482,13 @@ async fn index_follows_two_rotations() {
 #[tokio::test]
 async fn index_writers_wait_for_the_refresh_lock() {
     let env = env().await;
-    let held = env.state.provisioning.refresh_lock.clone().lock_owned().await;
+    let held = env
+        .state
+        .provisioning
+        .refresh_lock
+        .clone()
+        .lock_owned()
+        .await;
     let rotated = rotate_token(&env.acme, true, DateTime::now())
         .await
         .unwrap()

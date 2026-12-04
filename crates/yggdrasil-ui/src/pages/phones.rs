@@ -1429,7 +1429,10 @@ mod tests {
     #[test]
     fn model_choice_survives_a_redraw_without_vendor_change() {
         // Un errore del server ridisegna il select: la scelta resta.
-        assert_eq!(model_on_vendor_change("snom", "snom", "yealink", "T54W"), None);
+        assert_eq!(
+            model_on_vendor_change("snom", "snom", "yealink", "T54W"),
+            None
+        );
         assert_eq!(
             model_on_vendor_change("yealink", "yealink", "yealink", "T54W"),
             None

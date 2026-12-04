@@ -449,7 +449,8 @@ async fn access_put_without_provisioning_keeps_the_saved_value() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json_of(&body)["provisioning"], "solo_fidate");
 
-    let old_script = json!({"sip": "solo_fidate", "web_tenant": "tutti", "web_piattaforma": "tutti"});
+    let old_script =
+        json!({"sip": "solo_fidate", "web_tenant": "tutti", "web_piattaforma": "tutti"});
     let (status, body) = send(
         &fx,
         Method::PUT,

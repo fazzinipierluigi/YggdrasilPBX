@@ -62,8 +62,11 @@ pub async fn run_with_plain(
             // serve `plain_app` con schema `Http`, rifiuta con 403 ogni altro
             // `/_prov` (niente token in un `Location`) e reindirizza il resto.
             let app = with_client_info(app, Vec::new(), true);
-            let plain_app =
-                with_client_info(plain_app.fallback(plain_listener_fallback), Vec::new(), false);
+            let plain_app = with_client_info(
+                plain_app.fallback(plain_listener_fallback),
+                Vec::new(),
+                false,
+            );
             run_direct_tls(
                 config.bind_addr,
                 config.http_port,

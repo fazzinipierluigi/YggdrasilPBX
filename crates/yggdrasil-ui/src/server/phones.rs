@@ -444,7 +444,10 @@ mod tests {
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains(TOKEN), "{debug}");
-        assert!(debug.contains("https://pbx.example.com/_prov/***/"), "{debug}");
+        assert!(
+            debug.contains("https://pbx.example.com/_prov/***/"),
+            "{debug}"
+        );
     }
 
     #[test]

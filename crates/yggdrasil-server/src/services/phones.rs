@@ -781,7 +781,10 @@ mod tests {
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains(token), "{debug}");
-        assert!(debug.contains("https://pbx.example.com/_prov/***/"), "{debug}");
+        assert!(
+            debug.contains("https://pbx.example.com/_prov/***/"),
+            "{debug}"
+        );
         assert!(debug.contains("sip.example.com"), "{debug}");
     }
 }
