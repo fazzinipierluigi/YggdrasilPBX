@@ -86,20 +86,22 @@ pub const MESSAGES: [&str; 12] = [
 pub const ZONES: [(&str, &str); 2] = [("fidata", "Fidata"), ("bloccata", "Bloccata")];
 
 /// Servizi a cui si limita l'accesso: valore e etichetta.
-pub const SERVICES: [(&str, &str); 3] = [
+pub const SERVICES: [(&str, &str); 4] = [
     ("sip", "Telefoni (SIP)"),
     ("web_tenant", "Pannello e REST dei tenant"),
     ("web_piattaforma", "Pannello e REST della piattaforma"),
+    ("provisioning", "Provisioning dei telefoni"),
 ];
 
 /// Chi può usare un servizio: valore e etichetta.
 pub const ACCESS: [(&str, &str); 2] = [("tutti", "Tutti"), ("solo_fidate", "Solo reti fidate")];
 
 /// Regole di rilevamento: valore e etichetta.
-pub const RULES: [(&str, &str); 4] = [
+pub const RULES: [(&str, &str); 5] = [
     ("sip_password", "Password SIP sbagliate"),
     ("sip_scan", "Scansione di account SIP"),
     ("web_login", "Accessi web falliti"),
+    ("prov_scan", "Scansione del provisioning"),
     ("manuale", "Blocco manuale"),
 ];
 

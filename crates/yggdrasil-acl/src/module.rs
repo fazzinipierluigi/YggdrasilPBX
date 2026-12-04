@@ -28,6 +28,8 @@ pub enum Module {
     Voicemail,
     /// Sale di conferenza e vista dal vivo.
     Conferences,
+    /// Telefoni e provisioning.
+    Phones,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -110,6 +112,7 @@ mod tests {
             (Module::Paging, "Paging"),
             (Module::Voicemail, "Voicemail"),
             (Module::Conferences, "Conferences"),
+            (Module::Phones, "Phones"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));

@@ -1,6 +1,7 @@
 //! Collega rilevatore, blocchi e fonti: login web, `security.log`, avvio dei
 //! task.
 
+use super::detector::ProvScanNote;
 use super::{Observation, Outcome, SecEvent, acl_refresh, bans, seclog, trunk_dns};
 use crate::tenant::AppState;
 use mongodb::bson::DateTime;
@@ -19,12 +20,10 @@ const SIP_QUEUE: usize = 1024;
 /// blocco. Non fallisce: un errore resta nel log.
 pub async fn handle_observation(state: &AppState, obs: Observation) {
     let snap = state.security.snapshot();
+    let ip = canonical_ip(obs.ip());
     let outcome = state.security.observe(obs, Instant::now(), &snap);
     let Outcome::Ban { rule, scope } = outcome else {
         return;
-    };
-    let ip = match obs {
-        Observation::Sip(SecEvent { ip, .. }) | Observation::WebLogin(ip) => canonical_ip(ip),
     };
     match bans::apply_ban(state, ip, rule, scope, None, None, DateTime::now()).await {
         Ok(Some(ban)) => {
@@ -55,6 +54,19 @@ pub(crate) fn spawn_login_failure(state: &AppState, ip: Option<IpAddr>) {
     };
     let state = state.clone();
     tokio::spawn(async move { report_login_failure(&state, ip).await });
+}
+
+/// Segnala una richiesta di provisioning respinta (404/403) dall'IP del
+/// client. Non fallisce mai la risposta: il chiamante la lancia in un task.
+pub async fn report_prov_scan(state: &AppState, ip: IpAddr, note: ProvScanNote) {
+    handle_observation(state, Observation::ProvScan { ip, note }).await;
+}
+
+/// Lancia [`report_prov_scan`] senza attendere.
+#[allow(dead_code)] // lo usa la rotta pubblica del Task 7
+pub(crate) fn spawn_prov_scan(state: &AppState, ip: IpAddr, note: ProvScanNote) {
+    let state = state.clone();
+    tokio::spawn(async move { report_prov_scan(&state, ip, note).await });
 }
 
 /// Inoltra al rilevatore gli eventi letti dal log.

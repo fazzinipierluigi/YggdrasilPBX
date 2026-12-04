@@ -59,9 +59,17 @@ pub struct RulesInput {
     pub sip_password: RuleSettings,
     pub sip_scan: RuleSettings,
     pub web_login: RuleSettings,
+    /// Assente nei documenti vecchi: predefinito (attiva, 10 eventi in 10
+    /// minuti).
+    #[serde(default = "default_prov_scan")]
+    pub prov_scan: RuleSettings,
     pub ban_base_s: u64,
     pub ban_max_s: u64,
     pub recidive_s: u64,
+}
+
+fn default_prov_scan() -> RuleSettings {
+    SecuritySettings::default().prov_scan
 }
 
 impl RulesInput {
@@ -70,6 +78,7 @@ impl RulesInput {
             sip_password: settings.sip_password,
             sip_scan: settings.sip_scan,
             web_login: settings.web_login,
+            prov_scan: settings.prov_scan,
             ban_base_s: settings.ban_base_s,
             ban_max_s: settings.ban_max_s,
             recidive_s: settings.recidive_s,
@@ -285,6 +294,7 @@ pub async fn set_access(
         (Service::Sip, "sip"),
         (Service::WebTenant, "web_tenant"),
         (Service::WebPlatform, "web_piattaforma"),
+        (Service::Provisioning, "provisioning"),
     ]
     .into_iter()
     .filter(|(service, _)| settings.access.get(*service) != new.get(*service))
@@ -416,6 +426,7 @@ pub async fn set_settings(
     settings.sip_password = rules.sip_password;
     settings.sip_scan = rules.sip_scan;
     settings.web_login = rules.web_login;
+    settings.prov_scan = rules.prov_scan;
     settings.ban_base_s = rules.ban_base_s;
     settings.ban_max_s = rules.ban_max_s;
     settings.recidive_s = rules.recidive_s;

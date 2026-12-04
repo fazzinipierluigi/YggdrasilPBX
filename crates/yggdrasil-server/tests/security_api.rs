@@ -815,12 +815,55 @@ async fn events_endpoint_has_no_account_ids() {
     assert_eq!(rows.len(), 1);
     let mut keys: Vec<_> = rows[0].as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(keys, ["at", "ip", "outcome", "rule", "source"]);
+    assert_eq!(keys, ["at", "detail", "ip", "outcome", "rule", "source"]);
+    assert!(rows[0]["detail"].is_null());
     assert_eq!(rows[0]["ip"], "203.0.113.30");
     assert_eq!(rows[0]["source"], "sip");
     assert_eq!(rows[0]["rule"], "sip_password");
     assert!(!body.contains("424242"));
     assert!(!body.to_lowercase().contains("account"));
+}
+
+#[tokio::test]
+async fn events_have_detail() {
+    let fx = fixture().await;
+    yggdrasil_server::security::runner::report_prov_scan(
+        &fx.state,
+        ip("203.0.113.31"),
+        yggdrasil_server::security::ProvScanNote::UnknownMacs {
+            tenant: "acme".into(),
+        },
+    )
+    .await;
+    let (status, body) = send(&fx, Method::GET, "/platform/security/events", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = json_of(&body);
+    assert_eq!(rows[0]["source"], "provisioning");
+    assert_eq!(rows[0]["rule"], "prov_scan");
+    assert_eq!(rows[0]["detail"], "tenant acme");
+}
+
+#[tokio::test]
+async fn settings_round_trip_includes_prov_scan() {
+    let fx = fixture().await;
+    let (_, body) = send(&fx, Method::GET, "/platform/security/settings", None).await;
+    let mut changed = json_of(&body);
+    assert_eq!(changed["prov_scan"]["threshold"], 10);
+    assert_eq!(changed["prov_scan"]["enabled"], true);
+    changed["prov_scan"]["threshold"] = json!(4);
+    changed["prov_scan"]["enabled"] = json!(false);
+    let (status, body) = send(
+        &fx,
+        Method::PUT,
+        "/platform/security/settings",
+        Some(changed),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["prov_scan"]["threshold"], 4);
+    let saved = fx.state.security.snapshot().settings.prov_scan;
+    assert!(!saved.enabled);
+    assert_eq!(saved.threshold, 4);
 }
 
 #[tokio::test]

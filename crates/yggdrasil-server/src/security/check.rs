@@ -357,6 +357,7 @@ fn check_detection(input: &CheckInput) -> CheckResult {
         &input.settings.sip_password,
         &input.settings.sip_scan,
         &input.settings.web_login,
+        &input.settings.prov_scan,
     ];
     let enabled = rules.iter().filter(|rule| rule.enabled).count();
     if enabled == 0 {

@@ -199,6 +199,8 @@ pub enum Service {
     WebTenant,
     #[serde(rename = "web_piattaforma")]
     WebPlatform,
+    #[serde(rename = "provisioning")]
+    Provisioning,
 }
 
 /// Chi può usare un servizio.
@@ -221,6 +223,8 @@ pub struct ServiceAccess {
     pub web_tenant: Access,
     #[serde(default, rename = "web_piattaforma")]
     pub web_platform: Access,
+    #[serde(default)]
+    pub provisioning: Access,
 }
 
 impl ServiceAccess {
@@ -229,6 +233,7 @@ impl ServiceAccess {
             Service::Sip => self.sip,
             Service::WebTenant => self.web_tenant,
             Service::WebPlatform => self.web_platform,
+            Service::Provisioning => self.provisioning,
         }
     }
 }
@@ -244,6 +249,8 @@ pub enum RuleId {
     SipScan,
     #[serde(rename = "web_login")]
     WebLogin,
+    #[serde(rename = "prov_scan")]
+    ProvScan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +316,7 @@ pub struct SecuritySettings {
     pub sip_password: RuleSettings,
     pub sip_scan: RuleSettings,
     pub web_login: RuleSettings,
+    pub prov_scan: RuleSettings,
     /// Durata del primo blocco, in secondi.
     pub ban_base_s: u64,
     /// Durata massima di un blocco con recidive, in secondi.
@@ -325,6 +333,7 @@ impl Default for SecuritySettings {
             sip_password: RuleSettings::on(5),
             sip_scan: RuleSettings::on(3),
             web_login: RuleSettings::on(10),
+            prov_scan: RuleSettings::on(10),
             ban_base_s: 3600,
             ban_max_s: 7 * 86_400,
             recidive_s: 86_400,
@@ -358,6 +367,7 @@ impl SecuritySettings {
             ("sip_password", &self.sip_password),
             ("sip_scan", &self.sip_scan),
             ("web_login", &self.web_login),
+            ("prov_scan", &self.prov_scan),
         ] {
             if !THRESHOLD_RANGE.contains(&rule.threshold) {
                 return Err(SecurityError::Threshold(name));
@@ -388,6 +398,7 @@ impl SecuritySettings {
             RuleId::SipPassword => &self.sip_password,
             RuleId::SipScan => &self.sip_scan,
             RuleId::WebLogin => &self.web_login,
+            RuleId::ProvScan => &self.prov_scan,
         }
     }
 }
@@ -424,6 +435,8 @@ pub enum BanRule {
     SipScan,
     #[serde(rename = "web_login")]
     WebLogin,
+    #[serde(rename = "prov_scan")]
+    ProvScan,
     #[serde(rename = "manuale")]
     Manual,
 }

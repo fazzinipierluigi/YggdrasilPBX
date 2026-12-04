@@ -41,7 +41,7 @@ impl FirewallSnapshot {
         }
     }
 
-    /// `ip` può usare il servizio web `service` (`WebTenant` o `WebPlatform`)?
+    /// `ip` può usare il servizio web `service` (`WebTenant`, `WebPlatform` o `Provisioning`)?
     pub fn web_admitted(&self, ip: IpAddr, service: Service) -> bool {
         let ip = canonical_ip(ip);
         admitted(
@@ -150,6 +150,17 @@ mod tests {
         assert!(!snapshot.web_admitted(ip("::ffff:198.51.100.1"), Service::WebPlatform));
         assert!(snapshot.sip_admitted(ip("198.51.100.1")));
         assert!(snapshot.web_admitted(ip("198.51.100.2"), Service::WebTenant));
+    }
+
+    #[test]
+    fn web_ban_blocks_provisioning_too() {
+        let snapshot = FirewallSnapshot::build(
+            &SecuritySettings::default(),
+            &[ban("198.51.100.1", BanScope::Web)],
+            &[],
+        );
+        assert!(!snapshot.web_admitted(ip("198.51.100.1"), Service::Provisioning));
+        assert!(snapshot.web_admitted(ip("198.51.100.2"), Service::Provisioning));
     }
 
     #[test]

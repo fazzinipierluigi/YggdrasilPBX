@@ -357,6 +357,49 @@ fn revoke_voicemail_conf_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(
     })
 }
 
+/// Grant del modulo Phones per ciascun ruolo built-in, aggiunte dalla
+/// versione 7 del seed (come `VOICEMAIL_CONF_GRANTS`).
+const PHONES_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::Phones, Level::Scrittura),
+    ("privacy-admin", Module::Phones, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 7, come sono salvati su MongoDB.
+const PHONES_MODULES: [&str; 1] = ["Phones"];
+
+/// Aggiunge la grant di Phones ai ruoli built-in che non ne hanno una
+/// (idempotente).
+fn grant_phones_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in PHONES_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie la grant di Phones da TUTTI i ruoli del tenant.
+fn revoke_phones_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": PHONES_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": PHONES_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -395,6 +438,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "moduli Voicemail e Conferences: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_voicemail_conf_to_builtin_roles,
             down: revoke_voicemail_conf_from_all_roles,
+        },
+        MigrationStep {
+            version: 7,
+            description: "modulo Phones: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_phones_to_builtin_roles,
+            down: revoke_phones_from_all_roles,
         },
     ],
 };

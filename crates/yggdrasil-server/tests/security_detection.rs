@@ -13,8 +13,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_server::security::acl_refresh::AclRefresher;
 use yggdrasil_server::security::{
-    Detector, FirewallSnapshot, Observation, Outcome, SecEvent, SecEventKind, SecurityShared,
-    parse_security_line, seclog,
+    Detector, FirewallSnapshot, Observation, Outcome, ProvScanNote, SecEvent, SecEventKind,
+    SecurityShared, parse_security_line, seclog,
 };
 use yggdrasil_telephony::security::{
     BanRule, BanScope, Cidr, NetworkEntry, RuleId, RuleSettings, SecuritySettings, Zone,
@@ -646,6 +646,103 @@ fn ten_web_login_failures_ban_web_only() {
             scope: BanScope::Web
         }
     );
+}
+
+#[test]
+fn prov_scan_bans_after_10_events_with_scope_web() {
+    let settings = SecuritySettings::default();
+    let snap = FirewallSnapshot::default();
+    let mut detector = Detector::new();
+    let now = Instant::now();
+    let address = ip("198.51.100.18");
+    let obs = || Observation::ProvScan {
+        ip: address,
+        note: ProvScanNote::UnknownToken,
+    };
+    for _ in 0..9 {
+        assert_eq!(
+            drive(&mut detector, obs(), now, &snap, &settings),
+            Outcome::Counted
+        );
+    }
+    assert_eq!(
+        drive(&mut detector, obs(), now, &snap, &settings),
+        Outcome::Ban {
+            rule: BanRule::ProvScan,
+            scope: BanScope::Web
+        }
+    );
+}
+
+#[test]
+fn prov_scan_ignores_trusted_ips() {
+    let settings = SecuritySettings {
+        networks: vec![NetworkEntry {
+            network: Cidr::parse("198.51.100.0/24").unwrap(),
+            zone: Zone::Trusted,
+            note: None,
+        }],
+        ..SecuritySettings::default()
+    };
+    let snap = FirewallSnapshot::build(&settings, &[], &[]);
+    let mut detector = Detector::new();
+    let now = Instant::now();
+    for _ in 0..20 {
+        assert_eq!(
+            drive(
+                &mut detector,
+                Observation::ProvScan {
+                    ip: ip("198.51.100.5"),
+                    note: ProvScanNote::InvalidToken,
+                },
+                now,
+                &snap,
+                &settings
+            ),
+            Outcome::IgnoredTrusted
+        );
+    }
+}
+
+#[test]
+fn prov_scan_event_detail_never_contains_a_token() {
+    let settings = SecuritySettings::default();
+    let snap = FirewallSnapshot::default();
+    let mut detector = Detector::new();
+    let now = Instant::now();
+    for (index, note) in [
+        ProvScanNote::InvalidToken,
+        ProvScanNote::UnknownToken,
+        ProvScanNote::UnknownMacs {
+            tenant: "acme".into(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        drive(
+            &mut detector,
+            Observation::ProvScan {
+                ip: IpAddr::from([198, 51, 100, 30 + index as u8]),
+                note,
+            },
+            now,
+            &snap,
+            &settings,
+        );
+    }
+    let events = detector.recent_events();
+    let details: Vec<_> = events
+        .iter()
+        .rev()
+        .map(|row| row.detail.clone().unwrap())
+        .collect();
+    assert_eq!(
+        details,
+        ["token non valido", "token sconosciuto", "tenant acme"]
+    );
+    assert!(events.iter().all(|row| row.source == "provisioning"));
+    assert!(events.iter().all(|row| row.rule == Some(RuleId::ProvScan)));
 }
 
 #[test]

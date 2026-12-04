@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use yggdrasil_db::apply_pending;
 use yggdrasil_telephony::extension::Extension;
 use yggdrasil_telephony::security::{
-    Access, Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleSettings, SECURITY_MIGRATIONS,
+    Access, Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleId, RuleSettings, SECURITY_MIGRATIONS,
     SecurityError, SecuritySettings, Service, ServiceAccess, Verdict, Zone, active_bans, admitted,
     ban_duration, ban_history, canonical_ip, insert_ban, last_ban, lift_ban, load_settings,
     save_settings, validate_allowed_networks, verdict,
@@ -157,6 +157,7 @@ fn trunk_hosts_do_not_open_trusted_only_web() {
         sip: Access::TrustedOnly,
         web_tenant: Access::TrustedOnly,
         web_platform: Access::TrustedOnly,
+        provisioning: Access::TrustedOnly,
     };
     let host = ip("203.0.113.5");
     assert!(admitted(host, Service::Sip, &access, &[], &trunk, false));
@@ -243,6 +244,105 @@ fn ban_duration_doubles_up_to_the_max() {
 }
 
 #[test]
+fn service_access_without_provisioning_field_is_tutti() {
+    let stored = serde_json::json!({
+        "sip": "solo_fidate",
+        "web_tenant": "tutti",
+        "web_piattaforma": "solo_fidate"
+    });
+    let access: ServiceAccess = serde_json::from_value(stored).unwrap();
+    assert_eq!(access.provisioning, Access::All);
+    assert_eq!(access.get(Service::Provisioning), Access::All);
+    assert_eq!(access.sip, Access::TrustedOnly);
+    assert_eq!(
+        serde_json::to_value(Service::Provisioning).unwrap(),
+        "provisioning"
+    );
+}
+
+#[test]
+fn settings_without_prov_scan_get_the_default() {
+    let stored =
+        serde_json::json!({ "web_login": {"enabled": false, "threshold": 7, "window_min": 3} });
+    let s: SecuritySettings = serde_json::from_value(stored).unwrap();
+    assert_eq!(
+        s.prov_scan,
+        RuleSettings {
+            enabled: true,
+            threshold: 10,
+            window_min: 10
+        }
+    );
+    assert_eq!(s.web_login.threshold, 7);
+    assert_eq!(s.rule(RuleId::ProvScan), &s.prov_scan);
+    assert_eq!(serde_json::to_value(RuleId::ProvScan).unwrap(), "prov_scan");
+    assert_eq!(
+        serde_json::to_value(BanRule::ProvScan).unwrap(),
+        "prov_scan"
+    );
+    let mut bad = SecuritySettings::default();
+    bad.prov_scan.threshold = 0;
+    assert_eq!(bad.validate(), Err(SecurityError::Threshold("prov_scan")));
+    bad.prov_scan.threshold = 10;
+    bad.prov_scan.window_min = 1441;
+    assert_eq!(bad.validate(), Err(SecurityError::Window("prov_scan")));
+}
+
+#[test]
+fn trusted_only_provisioning_does_not_touch_web_tenant() {
+    let access = ServiceAccess {
+        provisioning: Access::TrustedOnly,
+        ..ServiceAccess::default()
+    };
+    let outside = ip("198.51.100.9");
+    assert!(!admitted(
+        outside,
+        Service::Provisioning,
+        &access,
+        &[],
+        &[],
+        false
+    ));
+    assert!(admitted(
+        outside,
+        Service::WebTenant,
+        &access,
+        &[],
+        &[],
+        false
+    ));
+    assert!(admitted(
+        ip("127.0.0.1"),
+        Service::Provisioning,
+        &access,
+        &[],
+        &[],
+        false
+    ));
+
+    let access = ServiceAccess {
+        web_tenant: Access::TrustedOnly,
+        ..ServiceAccess::default()
+    };
+    assert!(!admitted(
+        outside,
+        Service::WebTenant,
+        &access,
+        &[],
+        &[],
+        false
+    ));
+    assert!(admitted(
+        outside,
+        Service::Provisioning,
+        &access,
+        &[],
+        &[],
+        false
+    ));
+}
+
+#[test]
 fn settings_default_matches_the_spec() {
     let s = SecuritySettings::default();
     assert!(s.networks.is_empty());
@@ -268,6 +368,15 @@ fn settings_default_matches_the_spec() {
     );
     assert_eq!(
         s.web_login,
+        RuleSettings {
+            enabled: true,
+            threshold: 10,
+            window_min: 10
+        }
+    );
+    assert_eq!(s.access.provisioning, Access::All);
+    assert_eq!(
+        s.prov_scan,
         RuleSettings {
             enabled: true,
             threshold: 10,

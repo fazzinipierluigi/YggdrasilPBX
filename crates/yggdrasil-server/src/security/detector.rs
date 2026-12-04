@@ -22,12 +22,51 @@ const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// più vecchie.
 const MAX_KEYS: usize = 50_000;
 
+/// Perché una richiesta di provisioning è stata respinta. Mai il valore del
+/// token: nell'evento finisce solo il testo di [`ProvScanNote::detail`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProvScanNote {
+    /// Token con forma sbagliata.
+    InvalidToken,
+    /// Token ben formato ma non assegnato.
+    UnknownToken,
+    /// Token giusto, MAC che non appartengono a nessun telefono del tenant.
+    UnknownMacs { tenant: String },
+}
+
+impl ProvScanNote {
+    /// Testo mostrato nella pagina «Eventi».
+    pub fn detail(&self) -> String {
+        match self {
+            ProvScanNote::InvalidToken => "token non valido".to_string(),
+            ProvScanNote::UnknownToken => "token sconosciuto".to_string(),
+            ProvScanNote::UnknownMacs { tenant } => format!("tenant {tenant}"),
+        }
+    }
+}
+
 /// Che cosa si osserva.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observation {
     Sip(SecEvent),
     /// Login web fallito dall'IP del client.
     WebLogin(IpAddr),
+    /// Richiesta di provisioning respinta (404/403).
+    ProvScan {
+        ip: IpAddr,
+        note: ProvScanNote,
+    },
+}
+
+impl Observation {
+    /// IP dell'osservazione, così com'è arrivato.
+    pub fn ip(&self) -> IpAddr {
+        match self {
+            Observation::Sip(event) => event.ip,
+            Observation::WebLogin(ip) => *ip,
+            Observation::ProvScan { ip, .. } => *ip,
+        }
+    }
 }
 
 /// Decisione su un'osservazione.
@@ -51,11 +90,13 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRow {
     pub at: jiff::Timestamp,
-    /// `"sip"` o `"web"`.
+    /// `"sip"`, `"web"` o `"provisioning"`.
     pub source: &'static str,
     pub rule: Option<RuleId>,
     pub ip: IpAddr,
     pub outcome: Outcome,
+    /// Dettaglio per `prov_scan`: mai un token.
+    pub detail: Option<String>,
 }
 
 /// Elemento di una finestra: quando e quale account (hash).
@@ -79,6 +120,7 @@ fn ban_rule(rule: RuleId) -> (BanRule, BanScope) {
         RuleId::SipPassword => (BanRule::SipPassword, BanScope::Sip),
         RuleId::SipScan => (BanRule::SipScan, BanScope::Sip),
         RuleId::WebLogin => (BanRule::WebLogin, BanScope::Web),
+        RuleId::ProvScan => (BanRule::ProvScan, BanScope::Web),
     }
 }
 
@@ -95,7 +137,8 @@ impl Detector {
         snap: &FirewallSnapshot,
         settings: &SecuritySettings,
     ) -> Outcome {
-        let (source, ip, rule, hash) = match obs {
+        let mut detail = None;
+        let (source, ip, rule, hash) = match &obs {
             Observation::Sip(event) => {
                 let rule = match event.kind {
                     SecEventKind::BadPassword | SecEventKind::FailedAclEndpoint => {
@@ -106,10 +149,14 @@ impl Detector {
                 };
                 ("sip", canonical_ip(event.ip), rule, event.account_hash)
             }
-            Observation::WebLogin(ip) => ("web", canonical_ip(ip), Some(RuleId::WebLogin), 0),
+            Observation::WebLogin(ip) => ("web", canonical_ip(*ip), Some(RuleId::WebLogin), 0),
+            Observation::ProvScan { ip, note } => {
+                detail = Some(note.detail());
+                ("provisioning", canonical_ip(*ip), Some(RuleId::ProvScan), 0)
+            }
         };
 
-        let outcome = match (obs, rule) {
+        let outcome = match (&obs, rule) {
             (Observation::Sip(event), _) if event.kind == SecEventKind::SuccessfulAuth => {
                 self.known.insert(ip, now);
                 // Anche la memoria degli IP noti passa da pulizia e tetto,
@@ -133,6 +180,7 @@ impl Detector {
                 rule,
                 ip,
                 outcome,
+                detail,
             });
         }
         outcome
