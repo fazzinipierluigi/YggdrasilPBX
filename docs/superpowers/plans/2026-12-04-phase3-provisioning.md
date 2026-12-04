@@ -455,6 +455,15 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
 - [x] **Step 6: Aggiornare README, roadmap, JOURNAL e STATE** con esiti, limiti reali (nessun telefono fisico: prova a mano nel report del mattino) e i Ruling di questo piano.
 - [x] **Step 7: Commit** `test: prova end-to-end del provisioning dei telefoni`.
 
+### Task 12: Correzioni della revisione finale
+
+- [x] **Step 1: I-1** — 403 «Provisioning solo in HTTPS» per ogni `/_prov` sul listener HTTP che non trova la rotta, test in `serve.rs`
+- [x] **Step 2: I-2** — `Debug` a mano che maschera il token in `ProvisioningView` e `ProvisioningSettingsView`, `Cache-Control: no-store` su `PUT /{slug}/provisioning`
+- [x] **Step 3: I-3** — le select di `PhoneFields` tengono la scelta dopo un errore
+- [x] **Step 4: I-4** — `PUT /platform/security/access` senza `provisioning` tiene il valore salvato, test in `security_api.rs`
+- [x] **Step 5: I-5** — `refresh_lock` fra `rebuild_index`, `refresh_tenant` e `save_platform`
+- [x] **Step 6: Suite, clippy, fmt e commit**
+
 ---
 
 ## Ruling del piano
