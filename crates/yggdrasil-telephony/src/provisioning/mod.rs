@@ -4,6 +4,8 @@
 mod catalog;
 mod mac;
 mod model;
+pub mod snom;
+pub mod yealink;
 
 pub use catalog::{
     FetchScheme, MODELS, ModelInfo, RequestedFile, Transport, Vendor, find_model,
@@ -15,6 +17,48 @@ pub use model::{
     PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, SettingsInput,
     effective, provisioning_url,
 };
+
+pub use snom::xml_escape;
+pub use yealink::yealink_value;
+
+/// Parte del profilo che non dipende dal telefono: per i file comuni.
+#[derive(Debug, Clone)]
+pub struct CommonProfile {
+    pub provisioning_url: String,
+    pub timezone: String,
+    pub language: ProvLanguage,
+    pub resync_min: u32,
+}
+
+/// File con MAC del telefono, nel formato del suo produttore.
+pub fn generate(profile: &PhoneProfile) -> GeneratedFile {
+    match profile.model.vendor {
+        Vendor::Yealink => yealink::mac_file(profile),
+        Vendor::Snom => snom::mac_file(profile),
+    }
+}
+
+/// File comune del modello: nessun account, nessun segreto.
+pub fn generate_common(model: &'static ModelInfo, common: &CommonProfile) -> GeneratedFile {
+    match model.vendor {
+        Vendor::Yealink => yealink::common_file(model, common),
+        Vendor::Snom => snom::common_file(model, common),
+    }
+}
+
+/// Anteprima per la pagina: password a `********` e token a `<token>`,
+/// sostituiti nel profilo prima di generare.
+pub fn preview(profile: &PhoneProfile) -> String {
+    let mut p = profile.clone();
+    if let Some(a) = p.account.as_mut() {
+        a.sip_password = "********".into();
+    }
+    if let Some((head, rest)) = p.provisioning_url.split_once("/_prov/") {
+        let tail = rest.split_once('/').map_or("", |(_, t)| t);
+        p.provisioning_url = format!("{head}/_prov/<token>/{tail}");
+    }
+    String::from_utf8_lossy(&generate(&p).body).into_owned()
+}
 
 fn url_safe(text: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&text.len())

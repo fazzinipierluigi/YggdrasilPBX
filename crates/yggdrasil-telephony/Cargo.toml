@@ -28,3 +28,5 @@ tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
+insta = "1.49.0"
+quick-xml = "0.41.0"

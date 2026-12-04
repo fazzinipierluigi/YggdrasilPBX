@@ -1,0 +1,22 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_files.rs
+expression: "text(&generate(&t54w(Transport::Tcp)))"
+---
+#!version:1.0.0.1
+account.1.enable = 1
+account.1.label = 201
+account.1.display_name = Mario Rossi
+account.1.auth_name = 201
+account.1.user_name = 201
+account.1.password = s3cr3t-sip-pass
+account.1.sip_server.1.address = pbx.example
+account.1.sip_server.1.port = 5060
+account.1.sip_server.1.transport_type = 1
+static.auto_provision.server.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/
+static.auto_provision.power_on = 1
+static.auto_provision.repeat.enable = 1
+static.auto_provision.repeat.minutes = 60
+local_time.time_zone = +1
+local_time.time_zone_name = Italy(Rome)
+lang.gui = Italian
+lang.wui = Italian
