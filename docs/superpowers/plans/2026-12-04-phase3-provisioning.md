@@ -115,7 +115,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
 - [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test provisioning_routing`. Atteso: PASS (se `prov_route_wins_over_tenant_routes` fallisce, il percorso va cambiato prima di proseguire: fermarsi e chiedere).
 - [x] **Step 3: Rispondere alle domande 1-5 e 8** nel documento, con i fixture.
 - [x] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione proposta.
-- [ ] **Step 5: Commit** `test: prove preliminari del provisioning`.
+- [x] **Step 5: Commit** `test: prove preliminari del provisioning`.
 
 ### Task 2: Tipi del dominio, MAC, catalogo e nomi dei file
 
