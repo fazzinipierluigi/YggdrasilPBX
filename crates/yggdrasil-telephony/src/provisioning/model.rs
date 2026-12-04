@@ -70,7 +70,7 @@ impl PhoneInput {
             )));
         }
         if let Some(label) = &self.label {
-            if label.chars().count() > 100 {
+            if label.trim().chars().count() > 100 {
                 return Err(invalid("etichetta troppo lunga (al massimo 100 caratteri)"));
             }
             if label.chars().any(char::is_control) {
@@ -278,7 +278,7 @@ impl fmt::Debug for Account {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PhoneProfile {
     pub mac: Mac,
     pub model: &'static ModelInfo,
@@ -292,10 +292,38 @@ pub struct PhoneProfile {
     pub resync_min: u32,
 }
 
-#[derive(Debug, Clone)]
+// Mai il token dell'URL né la password (questa è già mascherata da `Account`).
+impl fmt::Debug for PhoneProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PhoneProfile")
+            .field("mac", &self.mac)
+            .field("model", &self.model)
+            .field("account", &self.account)
+            .field("sip_host", &self.sip_host)
+            .field("sip_port", &self.sip_port)
+            .field("transport", &self.transport)
+            .field("provisioning_url", &super::mask_url(&self.provisioning_url))
+            .field("timezone", &self.timezone)
+            .field("language", &self.language)
+            .field("resync_min", &self.resync_min)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 pub struct GeneratedFile {
     pub body: Vec<u8>,
     pub content_type: &'static str,
+}
+
+// Il corpo contiene la password SIP: mai nei log.
+impl fmt::Debug for GeneratedFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GeneratedFile")
+            .field("content_type", &self.content_type)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -323,6 +351,8 @@ mod tests {
         long.label = Some("x".repeat(101));
         assert!(long.validate().is_err());
         long.label = Some("x".repeat(100));
+        assert!(long.validate().is_ok());
+        long.label = Some(format!("  {}  ", "x".repeat(100)));
         assert!(long.validate().is_ok());
         let mut ctrl = input();
         ctrl.label = Some("a\nb".into());
@@ -450,6 +480,11 @@ mod tests {
             sip_password: "segretissima".into(),
         };
         assert!(!format!("{a:?}").contains("segretissima"));
+        let file = GeneratedFile {
+            body: b"account.1.password = segreta123".to_vec(),
+            content_type: "text/plain; charset=utf-8",
+        };
+        assert!(!format!("{file:?}").contains("segreta123"));
     }
 
     #[test]

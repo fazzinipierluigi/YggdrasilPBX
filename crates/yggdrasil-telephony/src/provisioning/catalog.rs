@@ -100,7 +100,7 @@ pub fn model_from_user_agent(user_agent: &str) -> Option<&'static ModelInfo> {
             }
         }
     }
-    // Il modello più lungo vince (D713 non è prefisso di altri, ma resta robusto).
+    // Vince il primo modello del catalogo che corrisponde (nessun modello Snom è prefisso di un altro).
     MODELS
         .iter()
         .filter(|m| m.vendor == Vendor::Snom)
