@@ -143,7 +143,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `struct Account { number: String, display_name: String, sip_username: String, sip_password: String }`; `struct PhoneProfile { mac: Mac, model: &'static ModelInfo, account: Option<Account>, sip_host: String, sip_port: u16, transport: Transport, provisioning_url: String, timezone: String, language: ProvLanguage, resync_min: u32 }`; `struct GeneratedFile { body: Vec<u8>, content_type: &'static str }`.
   - `fn full_message(number: &str, count: usize, max: u8) -> String` (testo dei Valori, «1 telefono» / «2 telefoni»).
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `mac_accepts_separators_and_uppercase` (`80:5E:C0:AA:16:01`, `80-5e-c0-aa-16-01`, `805e.c0aa.1601` → `805ec0aa1601`), `mac_rejects_wrong_length_and_non_hex`, `mac_display_uses_colons`;
   - `file_names_accept_uppercase_mac` (`805EC0AA1601.cfg` → `MacFile { Yealink, 805ec0aa1601 }`), `snom_xml_is_snom`, `common_names_come_from_the_catalog` (`snomD785.htm` → D785; un codice Yealink del Task 1), `unknown_and_hostile_names_are_none` (`../x.cfg`, `805ec0aa160.cfg`, `index.html`, `805ec0aa1601.cfg.bak`);
   - `token_and_file_regexes` (31 e 33 caratteri, `+`, `/`, `..`, 65 caratteri);
@@ -155,10 +155,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - `effective_is_none_until_platform_is_configured` (anche: `sip_host` solo del tenant basta con `public_url`);
   - `clean_user_agent_strips_controls_and_truncates`;
   - `full_message_text` (`full_message("101", 1, 1)` uguale al testo dei Valori).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`. Atteso: FAIL (moduli assenti).
-- [ ] **Step 3: Implementare** i tipi e le funzioni dell'Interfaces block. Regex scritte a mano (niente crate `regex` nuovo se non c'è già nel crate).
-- [ ] **Step 4: Eseguire i test.** Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: tipi del provisioning, MAC, catalogo e nomi dei file`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`. Atteso: FAIL (moduli assenti).
+- [x] **Step 3: Implementare** i tipi e le funzioni dell'Interfaces block. Regex scritte a mano (niente crate `regex` nuovo se non c'è già nel crate).
+- [x] **Step 4: Eseguire i test.** Atteso: PASS.
+- [x] **Step 5: Commit** `feat: tipi del provisioning, MAC, catalogo e nomi dei file`.
 
 ### Task 3: Archivio MongoDB, migrazione, riferimenti e catalogo del backup
 

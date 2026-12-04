@@ -16,6 +16,7 @@ pub mod ivr;
 mod migrations;
 pub mod page_group;
 pub mod parking;
+pub mod provisioning;
 pub mod queue;
 pub mod recording;
 pub mod references;

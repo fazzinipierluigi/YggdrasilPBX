@@ -271,7 +271,7 @@ pub fn validate_extension_options(extension: &Extension) -> Result<(), Telephony
     Ok(())
 }
 
-fn generate_sip_password() -> String {
+pub(crate) fn generate_sip_password() -> String {
     let mut bytes = [0u8; 24];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
