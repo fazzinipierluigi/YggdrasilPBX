@@ -269,6 +269,9 @@ fn all_rules_off_is_an_error_some_off_warns() {
     assert_eq!(level(&run_checks(&input), 6), CheckLevel::Warning);
     input.settings.sip_password = off;
     input.settings.web_login = off;
+    // Con `prov_scan` ancora accesa resta un avviso.
+    assert_eq!(level(&run_checks(&input), 6), CheckLevel::Warning);
+    input.settings.prov_scan = off;
     assert_eq!(level(&run_checks(&input), 6), CheckLevel::Error);
     // Anche senza stato osservato: tutte spente è un errore.
     input.runtime = None;
