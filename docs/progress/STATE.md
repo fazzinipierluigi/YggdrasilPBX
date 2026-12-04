@@ -1,8 +1,8 @@
 # STATE
 
-Aggiornato: 2026-12-04 (Fase 3, pezzo 1 — telefoni e provisioning HTTPS — completato sul branch
-`feat/phase3-provisioning`, prova end-to-end verde su debian-12 e alpine-3.22, merge in `develop`
-non ancora eseguito; la Fase 2 è chiusa dal 2026-12-04, la Fase 1 dal 2026-10-30)
+Aggiornato: 2026-12-05 (Fase 3, pezzo 1 — telefoni e provisioning HTTPS — completato e unito in
+`develop` il 2026-12-05 dopo la revisione finale e le sue 5 correzioni; prova end-to-end verde su
+debian-12 e alpine-3.22; prossimo: pezzo 2, catalogo dei modelli e tasti programmabili; la Fase 2 è chiusa dal 2026-12-04, la Fase 1 dal 2026-10-30)
 
 ## Fase corrente
 Fase 3 — Provisioning e rubriche, in pezzi (scomposizione in
@@ -10,8 +10,8 @@ Fase 3 — Provisioning e rubriche, in pezzi (scomposizione in
 HTTPS: inventario per tenant, generatori Yealink e Snom, rotta pubblica `/_prov/` solo in HTTPS,
 token con rotazione, telefoni sconosciuti, servizio `provisioning`, regola `prov_scan`, limite
 di frequenza, controllo 14 di `check-security`; REST, web e TUI; spec
-`docs/superpowers/specs/2026-12-04-phase3-provisioning-design.md`) completato sul branch
-`feat/phase3-provisioning` (dettaglio nel JOURNAL del 2026-12-04, «Fase 3, pezzo 1»).
+`docs/superpowers/specs/2026-12-04-phase3-provisioning-design.md`) completato e unito in
+`develop` il 2026-12-05 (dettaglio nel JOURNAL del 2026-12-04, «Fase 3, pezzo 1»).
 
 Fase 2 (chiusa):
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
