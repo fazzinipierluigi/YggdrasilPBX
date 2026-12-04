@@ -10,6 +10,8 @@
 //! valori serde del dominio (le etichette in `crate::phones`). I valori dei
 //! moduli sono testo, convalidato dal server con `crate::phones`.
 
+use super::manage::ManageError;
+use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Riga dell'elenco dei telefoni.
@@ -170,4 +172,225 @@ pub struct PlatformProvisioningForm {
     pub sip_host: String,
     #[serde(default)]
     pub allow_plain_http: String,
+}
+
+// ---------------------------------------------------- server function ----
+
+/// Elenco dei telefoni. Accesso dichiarato: `Phones: Elenco`.
+#[server(prefix = "/api", endpoint = "phones_list")]
+pub async fn phones_list(tenant: String) -> Result<PhonesView, ManageError> {
+    (phones_backend()?.list)(tenant).await
+}
+
+/// Pagina del telefono con l'anteprima mascherata; `None` se il MAC non è
+/// nell'inventario. Accesso dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phone_get")]
+pub async fn phone_get(
+    tenant: String,
+    mac: String,
+) -> Result<Option<PhoneDetailView>, ManageError> {
+    (phones_backend()?.get)(tenant, mac).await
+}
+
+/// URL del provisioning con il token sempre mascherato, per il riquadro
+/// «Come collegarlo»; `None` con il provisioning spento. Accesso
+/// dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phone_connect_url")]
+pub async fn phone_connect_url(tenant: String) -> Result<Option<String>, ManageError> {
+    (phones_backend()?.connect_url)(tenant).await
+}
+
+/// Interni da proporre nel modulo: quelli con posti liberi, più quello del
+/// telefono `mac` (vuoto per un telefono nuovo). Accesso dichiarato:
+/// `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_choices")]
+pub async fn phone_choices(tenant: String, mac: String) -> Result<PhoneFormOptions, ManageError> {
+    (phones_backend()?.form_options)(tenant, mac).await
+}
+
+/// Crea il telefono e porta alla sua pagina. Accesso dichiarato:
+/// `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_create")]
+pub async fn phone_create(
+    tenant: String,
+    mac: String,
+    vendor: String,
+    model: String,
+    #[server(default)] extension: String,
+    #[server(default)] transport: String,
+    #[server(default)] label: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.create)(
+        tenant,
+        PhoneForm {
+            mac,
+            vendor,
+            model,
+            extension,
+            transport,
+            label,
+        },
+    )
+    .await
+}
+
+/// Modifica il telefono `mac`. Accesso dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_update")]
+pub async fn phone_update(
+    tenant: String,
+    mac: String,
+    vendor: String,
+    model: String,
+    #[server(default)] extension: String,
+    #[server(default)] transport: String,
+    #[server(default)] label: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.update)(
+        tenant,
+        PhoneForm {
+            mac,
+            vendor,
+            model,
+            extension,
+            transport,
+            label,
+        },
+    )
+    .await
+}
+
+/// Elimina il telefono e torna all'elenco. Accesso dichiarato:
+/// `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_delete")]
+pub async fn phone_delete(tenant: String, mac: String) -> Result<(), ManageError> {
+    (phones_backend()?.delete)(tenant, mac).await
+}
+
+/// Telefoni sconosciuti degli ultimi 7 giorni. Accesso dichiarato:
+/// `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phones_unknown")]
+pub async fn phones_unknown(tenant: String) -> Result<Vec<UnknownPhoneRow>, ManageError> {
+    (phones_backend()?.unknown)(tenant).await
+}
+
+/// Toglie un telefono sconosciuto dall'elenco. Accesso dichiarato:
+/// `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_unknown_delete")]
+pub async fn phone_unknown_delete(tenant: String, mac: String) -> Result<(), ManageError> {
+    (phones_backend()?.unknown_delete)(tenant, mac).await
+}
+
+/// Impostazioni del provisioning; l'URL con il token solo a chi ha
+/// `Phones: Scrittura`. Accesso dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "provisioning_settings")]
+pub async fn provisioning_settings(
+    tenant: String,
+) -> Result<ProvisioningSettingsView, ManageError> {
+    (phones_backend()?.settings)(tenant).await
+}
+
+/// Salva le impostazioni del provisioning. Accesso dichiarato:
+/// `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "provisioning_settings_save")]
+pub async fn provisioning_settings_save(
+    tenant: String,
+    #[server(default)] sip_host: String,
+    resync_min: String,
+    language: String,
+    #[server(default)] networks: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.settings_save)(
+        tenant,
+        ProvisioningForm {
+            sip_host,
+            resync_min,
+            language,
+            networks,
+        },
+    )
+    .await
+}
+
+/// Crea un URL nuovo: il vecchio vale ancora 7 giorni, o smette subito con
+/// `immediate` a `true`. Accesso dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "provisioning_rotate")]
+pub async fn provisioning_rotate(
+    tenant: String,
+    #[server(default)] immediate: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.rotate)(tenant, immediate == "true").await
+}
+
+/// Telefoni assegnati all'interno `number` (pagina dell'interno). Accesso
+/// dichiarato: `Phones: Elenco`.
+#[server(prefix = "/api", endpoint = "extension_phones")]
+pub async fn extension_phones(
+    tenant: String,
+    number: String,
+) -> Result<Vec<PhoneRow>, ManageError> {
+    (phones_backend()?.of_extension)(tenant, number).await
+}
+
+/// Provisioning della piattaforma. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_provisioning")]
+pub async fn platform_provisioning() -> Result<PlatformProvisioningView, ManageError> {
+    (phones_backend()?.platform)().await
+}
+
+/// Salva il provisioning della piattaforma (con l'indirizzo del client).
+/// Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_provisioning_save")]
+pub async fn platform_provisioning_save(
+    #[server(default)] public_url: String,
+    #[server(default)] sip_host: String,
+    #[server(default)] allow_plain_http: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.platform_save)(PlatformProvisioningForm {
+        public_url,
+        sip_host,
+        allow_plain_http,
+    })
+    .await
+}
+
+#[cfg(feature = "ssr")]
+pub use backend::{PhonesBackend, phones_backend};
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use super::{
+        PhoneDetailView, PhoneForm, PhoneFormOptions, PhoneRow, PhonesView,
+        PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
+        ProvisioningSettingsView, UnknownPhoneRow,
+    };
+    use crate::server::manage::{ManageError, ManageFuture};
+
+    /// Implementazione lato server delle server function dei telefoni e del
+    /// provisioning, fornita da `yggdrasil-server` (`ui_phones`) nel campo
+    /// `phones` di `ManageBackend`. Il primo argomento delle funzioni del
+    /// tenant è il tenant.
+    #[derive(Debug, Clone, Copy)]
+    pub struct PhonesBackend {
+        pub list: fn(String) -> ManageFuture<PhonesView>,
+        pub get: fn(String, String) -> ManageFuture<Option<PhoneDetailView>>,
+        pub connect_url: fn(String) -> ManageFuture<Option<String>>,
+        pub form_options: fn(String, String) -> ManageFuture<PhoneFormOptions>,
+        pub create: fn(String, PhoneForm) -> ManageFuture<()>,
+        pub update: fn(String, PhoneForm) -> ManageFuture<()>,
+        pub delete: fn(String, String) -> ManageFuture<()>,
+        pub unknown: fn(String) -> ManageFuture<Vec<UnknownPhoneRow>>,
+        pub unknown_delete: fn(String, String) -> ManageFuture<()>,
+        pub settings: fn(String) -> ManageFuture<ProvisioningSettingsView>,
+        pub settings_save: fn(String, ProvisioningForm) -> ManageFuture<()>,
+        pub rotate: fn(String, bool) -> ManageFuture<()>,
+        pub of_extension: fn(String, String) -> ManageFuture<Vec<PhoneRow>>,
+        pub platform: fn() -> ManageFuture<PlatformProvisioningView>,
+        pub platform_save: fn(PlatformProvisioningForm) -> ManageFuture<()>,
+    }
+
+    /// Backend di `ManageBackend`; se manca dal contesto, un errore generico.
+    pub fn phones_backend() -> Result<PhonesBackend, ManageError> {
+        Ok(crate::server::manage::manage_backend()?.phones)
+    }
 }

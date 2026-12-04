@@ -1,0 +1,803 @@
+//! Pannello web dei telefoni e del provisioning (Fase 3, pezzo 1, Task 9),
+//! dal router della UI con MongoDB:
+//! - la pagina «Telefoni» richiede `Phones: Elenco`;
+//! - creazione e modifica dalla pagina dedicata con i testi condivisi
+//!   (interno pieno, MAC già presente, campi non validi);
+//! - il select dell'interno propone solo gli interni con posti liberi e
+//!   marca le postazioni;
+//! - la pagina del telefono non porta la password né il token;
+//! - la scheda Impostazioni mostra l'URL e «Copia» solo con `Scrittura`;
+//! - «Aggiungi» dagli sconosciuti precompila il modulo;
+//! - la pagina di piattaforma valida e chiede conferma per l'HTTP in chiaro;
+//! - la pagina Sicurezza mostra il servizio e la regola del provisioning;
+//! - la pagina dell'interno elenca i telefoni solo con `Phones: Elenco`;
+//! - il catalogo della UI è lo stesso del dominio.
+
+mod common;
+
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
+use std::net::IpAddr;
+use tower::ServiceExt;
+use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
+use yggdrasil_auth::session::{
+    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
+};
+use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::auth::SESSION_COOKIE_NAME;
+use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
+use yggdrasil_server::services::extensions::{NewExtension, create_extension};
+use yggdrasil_server::{AppState, ClientAddr, TenantContext, ui};
+use yggdrasil_telephony::provisioning::{self as prov, Mac};
+use yggdrasil_ui::phones::{
+    DESK_MARK, EXTENSION_FULL, INVALID_LABEL, INVALID_MAC, INVALID_MODEL, INVALID_PUBLIC_URL,
+    INVALID_RESYNC, MAC_TAKEN, PLAIN_HTTP_WARNING, ROTATE_CONFIRM, ROTATE_IMMEDIATE,
+};
+
+/// L'IP del client dell'amministratore.
+const OWN_IP: &str = "203.0.113.9";
+/// MAC dei telefoni di prova.
+const MAC_A: &str = "80:5e:c0:aa:16:01";
+const MAC_B: &str = "80:5e:c0:aa:16:02";
+
+struct Fixture {
+    _mongo: common::TestMongo,
+    _config: tempfile::TempDir,
+    state: AppState,
+    router: axum::Router,
+    platform: String,
+}
+
+async fn fixture() -> Fixture {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        backup: Default::default(),
+        asterisk_config_dir: config.path().to_path_buf(),
+        asterisk_data_dir: config.path().to_path_buf(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        provisioning: Default::default(),
+    };
+    let router = ui::router(state.clone()).layer(axum::middleware::from_fn(
+        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+            let client = request
+                .headers()
+                .get("x-test-ip")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<IpAddr>().ok());
+            if let Some(client) = client {
+                request.extensions_mut().insert(ClientAddr(client));
+            }
+            next.run(request).await
+        },
+    ));
+    let platform = platform_cookie(&state).await;
+    add_tenant(&state, "acme").await;
+    Fixture {
+        _mongo: mongo,
+        _config: config,
+        state,
+        router,
+        platform,
+    }
+}
+
+fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
+    let response = SignedCookieJar::new(state.key.clone())
+        .add(Cookie::new(name.to_string(), value))
+        .into_response();
+    response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+async fn platform_cookie(state: &AppState) -> String {
+    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
+        &state.mongo.control(),
+        "Amministratore",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    let session = create_session(
+        &state.mongo.control(),
+        PLATFORM_SESSIONS_COLLECTION,
+        &admin.admin_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
+}
+
+async fn add_tenant(state: &AppState, slug: &str) {
+    state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: slug.to_string(),
+            display_name: slug.to_string(),
+            status: TenantStatus::Active,
+            created_at: mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
+    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
+        .await
+        .unwrap();
+}
+
+fn context(state: &AppState) -> TenantContext {
+    let slug = TenantSlug::parse("acme").unwrap();
+    TenantContext {
+        db: state.mongo.tenant(&slug),
+        slug,
+    }
+}
+
+/// Cookie di un utente di `acme` con le grant indicate.
+async fn tenant_user(state: &AppState, username: &str, grants: Vec<(Module, Level)>) -> String {
+    let slug = TenantSlug::parse("acme").unwrap();
+    let db = state.mongo.tenant(&slug);
+    let role = format!("ruolo-{username}");
+    db.collection::<Role>("roles")
+        .insert_one(Role {
+            slug: role.clone(),
+            name: role.clone(),
+            priority: 10,
+            is_system: false,
+            grants: grants
+                .into_iter()
+                .map(|(module, level)| GrantEntry { module, level })
+                .collect(),
+        })
+        .await
+        .unwrap();
+    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
+        .await
+        .unwrap();
+    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
+        .await
+        .unwrap();
+    let session = create_session(
+        &db,
+        TENANT_SESSIONS_COLLECTION,
+        &user.user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    signed_cookie(state, SESSION_COOKIE_NAME, session.token)
+}
+
+/// Amministratore dei telefoni (e lettore degli interni).
+async fn admin(state: &AppState) -> String {
+    tenant_user(
+        state,
+        "admin",
+        vec![
+            (Module::Phones, Level::Scrittura),
+            (Module::Extensions, Level::Scrittura),
+        ],
+    )
+    .await
+}
+
+/// Interno `number` con `max` telefoni registrabili; la password SIP.
+async fn extension(state: &AppState, number: &str, max: u8, desk: bool) -> String {
+    let context = context(state);
+    let created = create_extension(
+        state,
+        &context,
+        NewExtension {
+            number: number.to_string(),
+            display_name: format!("Interno {number}"),
+            outbound_caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::extension::set_extension_options(
+        &context.db,
+        number,
+        None,
+        max,
+        None,
+        desk,
+    )
+    .await
+    .unwrap();
+    created.sip_password
+}
+
+/// Provisioning della piattaforma configurato.
+async fn configure_platform(fx: &Fixture) {
+    let reply = call_platform(
+        fx,
+        "platform_provisioning_save",
+        "public_url=https%3A%2F%2Fpbx.example.it&sip_host=pbx.example.it&allow_plain_http=false",
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+}
+
+struct Reply {
+    status: StatusCode,
+    location: Option<String>,
+    body: String,
+}
+
+impl Reply {
+    fn ok(&self) -> bool {
+        self.status.is_success() || self.status.is_redirection()
+    }
+
+    fn error(&self) -> (Option<String>, String) {
+        let value: serde_json::Value = serde_json::from_str(&self.body)
+            .unwrap_or_else(|error| panic!("{error}: {}", self.body));
+        (
+            value["field"].as_str().map(str::to_string),
+            value["message"].as_str().unwrap_or_default().to_string(),
+        )
+    }
+}
+
+async fn send(fx: &Fixture, request: axum::http::Request<axum::body::Body>) -> Reply {
+    let response = fx.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    Reply {
+        status,
+        location,
+        body: String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+async fn page(fx: &Fixture, uri: &str, cookie: &str) -> Reply {
+    send(
+        fx,
+        axum::http::Request::builder()
+            .uri(uri)
+            .header(header::COOKIE, cookie)
+            .header(header::HOST, "pbx.example.it")
+            .header(header::ACCEPT, "text/html")
+            .header("x-test-ip", OWN_IP)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
+async fn call_as(fx: &Fixture, function: &str, body: &str, cookie: &str) -> Reply {
+    send(
+        fx,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/{function}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, cookie)
+            .header(header::HOST, "pbx.example.it")
+            .header("x-test-ip", OWN_IP)
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+async fn call_platform(fx: &Fixture, function: &str, body: &str) -> Reply {
+    call_as(fx, function, body, &fx.platform).await
+}
+
+fn phone_body(mac: &str, model: &str, extension: &str, label: &str) -> String {
+    format!(
+        "tenant=acme&mac={}&vendor=yealink&model={model}&extension={extension}&transport=udp&label={}",
+        mac.replace(':', "%3A"),
+        label.replace(' ', "+")
+    )
+}
+
+// ---------------------------------------------------------------- test ----
+
+#[tokio::test]
+async fn phones_page_needs_phones_elenco() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    let reply = page(&fx, "/acme/admin/phones", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for expected in [
+        ">Telefoni</h1>",
+        ">Sconosciuti<",
+        ">Impostazioni<",
+        "href=\"/acme/admin/phones\"",
+        "href=\"/acme/admin/phones/new\"",
+    ] {
+        assert!(reply.body.contains(expected), "{expected}: {}", reply.body);
+    }
+    // Provisioning spento: l'avviso.
+    assert!(
+        reply
+            .body
+            .contains("Il provisioning non è ancora configurato dalla piattaforma"),
+        "{}",
+        reply.body
+    );
+    let other = tenant_user(
+        &fx.state,
+        "mario",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reply = page(&fx, "/acme/admin/phones", &other).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    let reply = call_as(&fx, "phones_list", "tenant=acme", &other).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    // Con `Elenco` la pagina, ma non le schede che richiedono `Lettura`.
+    let lister = tenant_user(&fx.state, "lista", vec![(Module::Phones, Level::Elenco)]).await;
+    let reply = page(&fx, "/acme/admin/phones", &lister).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!reply.body.contains(">Sconosciuti<"), "{}", reply.body);
+    assert!(
+        !reply.body.contains("/acme/admin/phones/new"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn create_and_update_use_the_shared_texts() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    extension(&fx.state, "100", 1, false).await;
+
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body("80:5e:c0", "T54W", "", ""),
+        &cookie,
+    )
+    .await;
+    assert_eq!(reply.error(), (Some("mac".into()), INVALID_MAC.into()));
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "D785", "", ""),
+        &cookie,
+    )
+    .await;
+    assert_eq!(reply.error(), (Some("model".into()), INVALID_MODEL.into()));
+    let long = "a".repeat(101);
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "", &long),
+        &cookie,
+    )
+    .await;
+    assert_eq!(reply.error(), (Some("label".into()), INVALID_LABEL.into()));
+
+    // Creato: porta alla pagina del telefono, MAC formattato.
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body("805EC0AA1601", "T54W", "100", "Reception"),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/phones/80:5e:c0:aa:16:01?creato=1")
+    );
+    // Lo stesso MAC: già presente.
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "", ""),
+        &cookie,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(reply.error(), (Some("mac".into()), MAC_TAKEN.into()));
+    // L'interno 100 è pieno: lo stesso testo in creazione e in modifica.
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_B, "T54W", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(
+        reply.error(),
+        (Some("extension".into()), EXTENSION_FULL.into())
+    );
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_B, "T46U", "", ""),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let reply = call_as(
+        &fx,
+        "phone_update",
+        &phone_body(MAC_B, "T46U", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert_eq!(
+        reply.error(),
+        (Some("extension".into()), EXTENSION_FULL.into())
+    );
+    // Modifica valida.
+    let reply = call_as(
+        &fx,
+        "phone_update",
+        &phone_body(MAC_B, "T48U", "", "Sala"),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_B).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.model, "T48U");
+    assert_eq!(phone.label.as_deref(), Some("Sala"));
+    // Pagina dell'elenco con il MAC formattato e l'interno collegato.
+    let reply = page(&fx, "/acme/admin/phones", &cookie).await;
+    assert!(reply.body.contains(MAC_A), "{}", reply.body);
+    assert!(
+        reply.body.contains("href=\"/acme/admin/extensions/100\""),
+        "{}",
+        reply.body
+    );
+    // La modifica richiede `Scrittura`.
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let reply = call_as(
+        &fx,
+        "phone_update",
+        &phone_body(MAC_B, "T48U", "", ""),
+        &reader,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn extension_select_lists_free_extensions_and_marks_desks() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    extension(&fx.state, "100", 1, false).await;
+    extension(&fx.state, "101", 2, false).await;
+    extension(&fx.state, "102", 1, true).await;
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+
+    let reply = page(&fx, "/acme/admin/phones/new", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    assert!(!html.contains("value=\"100\""), "100 è pieno: {html}");
+    assert!(html.contains("101 · Interno 101 (0/2)"), "{html}");
+    assert!(
+        html.contains(&format!("102 · Interno 102 (0/1) · {DESK_MARK}")),
+        "{html}"
+    );
+    // Sulla pagina del telefono assegnato al 100, il 100 resta proposto.
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &cookie).await;
+    assert!(
+        reply.body.contains("100 · Interno 100 (1/1)"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn phone_page_has_no_password_nor_token() {
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    let cookie = admin(&fx.state).await;
+    let password = extension(&fx.state, "100", 1, false).await;
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+    let token = prov::load_settings(&context(&fx.state).db)
+        .await
+        .unwrap()
+        .token;
+
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    assert!(!html.contains(&password), "password nella pagina");
+    assert!(!html.contains(&token), "token nella pagina");
+    for expected in [
+        "data-name=\"PhonePreview\"",
+        "********",
+        "Come collegarlo",
+        "https://pbx.example.it/_prov/********/",
+        "Il telefono non ha ancora scaricato la configurazione",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    // Neanche le server function della pagina.
+    let reply = call_as(&fx, "phone_get", "tenant=acme&mac=805ec0aa1601", &cookie).await;
+    assert!(!reply.body.contains(&password) && !reply.body.contains(&token));
+    let reply = call_as(&fx, "phone_connect_url", "tenant=acme", &cookie).await;
+    assert!(!reply.body.contains(&token), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn settings_tab_shows_the_url_only_to_writers() {
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    let writer = admin(&fx.state).await;
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let page_uri = "/acme/admin/phones?scheda=impostazioni";
+    let reply = page(&fx, page_uri, &writer).await;
+    let token = prov::load_settings(&context(&fx.state).db)
+        .await
+        .unwrap()
+        .token;
+    let html = &reply.body;
+    assert!(
+        html.contains(&format!("https://pbx.example.it/_prov/{token}/")),
+        "{html}"
+    );
+    assert!(html.contains("data-copy-target=\"prov-url\""), "{html}");
+    assert!(html.contains(ROTATE_CONFIRM), "{html}");
+    assert!(html.contains(ROTATE_IMMEDIATE), "{html}");
+
+    let reply = page(&fx, page_uri, &reader).await;
+    let html = &reply.body;
+    assert!(!html.contains(&token), "{html}");
+    assert!(!html.contains("data-copy-target=\"prov-url\""), "{html}");
+    assert!(!html.contains(ROTATE_CONFIRM), "{html}");
+    assert!(
+        html.contains("https://pbx.example.it/_prov/********/"),
+        "{html}"
+    );
+
+    // Rotazione con il periodo di grazia, poi immediata.
+    let reply = call_as(
+        &fx,
+        "provisioning_rotate",
+        "tenant=acme&immediate=false",
+        &writer,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/phones?scheda=impostazioni&esito=url_nuovo")
+    );
+    let settings = prov::load_settings(&context(&fx.state).db).await.unwrap();
+    assert_ne!(settings.token, token);
+    assert_eq!(settings.previous_token.as_deref(), Some(token.as_str()));
+    let reply = call_as(
+        &fx,
+        "provisioning_rotate",
+        "tenant=acme&immediate=true",
+        &writer,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+    let settings = prov::load_settings(&context(&fx.state).db).await.unwrap();
+    assert!(settings.previous_token.is_none(), "{settings:?}");
+    let reply = call_as(&fx, "provisioning_rotate", "tenant=acme", &reader).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+
+    // Impostazioni validate con i testi condivisi.
+    let reply = call_as(
+        &fx,
+        "provisioning_settings_save",
+        "tenant=acme&sip_host=&resync_min=5&language=it&networks=",
+        &writer,
+    )
+    .await;
+    assert_eq!(
+        reply.error(),
+        (Some("resync_min".into()), INVALID_RESYNC.into())
+    );
+    let reply = call_as(
+        &fx,
+        "provisioning_settings_save",
+        "tenant=acme&sip_host=sip.acme.it&resync_min=30&language=en&networks=192.168.1.0%2F24",
+        &writer,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+    let settings = prov::load_settings(&context(&fx.state).db).await.unwrap();
+    assert_eq!(settings.resync_min, 30);
+    assert_eq!(settings.networks, vec!["192.168.1.0/24".to_string()]);
+}
+
+#[tokio::test]
+async fn add_from_unknown_prefills_the_form() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    prov::note_unknown(
+        &context(&fx.state).db,
+        &Mac::parse(MAC_A).unwrap(),
+        "192.0.2.50",
+        "805ec0aa1601.cfg",
+        "Yealink SIP-T54W 96.86.0.100 80:5e:c0:aa:16:01",
+        mongodb::bson::DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let reply = page(&fx, "/acme/admin/phones?scheda=sconosciuti", &cookie).await;
+    let html = &reply.body;
+    let href =
+        "/acme/admin/phones/new?mac=80%3A5e%3Ac0%3Aaa%3A16%3A01&amp;vendor=yealink&amp;model=T54W";
+    assert!(html.contains(href), "{html}");
+    assert!(html.contains("192.0.2.50"), "{html}");
+
+    let reply = page(
+        &fx,
+        "/acme/admin/phones/new?mac=80%3A5e%3Ac0%3Aaa%3A16%3A01&vendor=yealink&model=T54W",
+        &cookie,
+    )
+    .await;
+    let html = &reply.body;
+    assert!(html.contains(&format!("value=\"{MAC_A}\"")), "{html}");
+    assert!(html.contains("value=\"T54W\" selected"), "{html}");
+}
+
+#[tokio::test]
+async fn platform_page_validates_and_confirms_plain_http() {
+    let fx = fixture().await;
+    let reply = page(&fx, "/platform/admin/provisioning", &fx.platform).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    for expected in [
+        ">Provisioning</h1>",
+        "href=\"/platform/admin/provisioning\"",
+        "Consenti l'HTTP in chiaro…",
+        "Consentire l'HTTP in chiaro?",
+        PLAIN_HTTP_WARNING,
+        "data-name=\"PlainHttpWarning\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    let reply = call_platform(
+        &fx,
+        "platform_provisioning_save",
+        "public_url=ftp%3A%2F%2Fpbx&sip_host=&allow_plain_http=false",
+    )
+    .await;
+    assert_eq!(
+        reply.error(),
+        (Some("public_url".into()), INVALID_PUBLIC_URL.into())
+    );
+    configure_platform(&fx).await;
+    let saved = prov::load_platform(&fx.state.mongo.control())
+        .await
+        .unwrap();
+    assert_eq!(saved.public_url.as_deref(), Some("https://pbx.example.it"));
+    // Senza l'indirizzo del client la modifica si rifiuta.
+    let reply = send(
+        &fx,
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/platform_provisioning_save")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, &fx.platform)
+            .body(axum::body::Body::from(
+                "public_url=&sip_host=&allow_plain_http=true",
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    // Una sessione del tenant non apre la pagina.
+    let tenant = admin(&fx.state).await;
+    let reply = page(&fx, "/platform/admin/provisioning", &tenant).await;
+    assert_ne!(reply.status, StatusCode::OK, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn security_page_shows_provisioning_service_and_rule() {
+    let fx = fixture().await;
+    let reply = page(&fx, "/platform/admin/security", &fx.platform).await;
+    let html = &reply.body;
+    assert!(html.contains("Provisioning dei telefoni"), "{html}");
+    assert!(html.contains("Scansione del provisioning"), "{html}");
+    assert!(html.contains("name=\"prov_scan_threshold\""), "{html}");
+    // L'accesso del provisioning si cambia dalla pagina.
+    let reply = call_platform(
+        &fx,
+        "platform_security_access_set",
+        "service=provisioning&access=tutti",
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+}
+
+#[tokio::test]
+async fn extension_page_lists_phones_only_with_phones_elenco() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    extension(&fx.state, "100", 2, false).await;
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+    let reply = page(&fx, "/acme/admin/extensions/100", &cookie).await;
+    assert!(reply.body.contains("Telefoni assegnati"), "{}", reply.body);
+    assert!(reply.body.contains(MAC_A), "{}", reply.body);
+    let without = tenant_user(
+        &fx.state,
+        "senza",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reply = page(&fx, "/acme/admin/extensions/100", &without).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!reply.body.contains("Telefoni assegnati"), "{}", reply.body);
+    assert!(!reply.body.contains(MAC_A), "{}", reply.body);
+}
+
+#[test]
+fn catalog_copy_matches_the_domain() {
+    let domain: Vec<(String, String)> = prov::MODELS
+        .iter()
+        .map(|info| {
+            let vendor = serde_json::to_value(info.vendor).unwrap();
+            (vendor.as_str().unwrap().to_string(), info.model.to_string())
+        })
+        .collect();
+    let copy: Vec<(String, String)> = yggdrasil_ui::phones::MODELS
+        .iter()
+        .map(|(vendor, model)| (vendor.to_string(), model.to_string()))
+        .collect();
+    assert_eq!(copy, domain);
+}

@@ -40,6 +40,12 @@ const sizes = [
   { width: 390, height: 844 },
 ];
 
+// Apre la scheda `label` di una pagina a schede (Sicurezza, Backup, Telefoni).
+const securityTab = (label) => `(async () => {
+  const tab = [...document.querySelectorAll('[data-name="TabsTrigger"]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)});
+  tab.click();
+  await new Promise((ok) => setTimeout(ok, 400));
+})()`;
 // Pagine del tenant: i percorsi di `tenant_nav` (crates/yggdrasil-ui/src/layout.rs)
 // più i moduli di creazione. [nome del file, percorso].
 const tenantPages = [
@@ -120,6 +126,32 @@ const tenantPages = [
   ['conferenze', `/${tenant}/admin/conferences`],
   ['conferenza-nuova', `/${tenant}/admin/conferences/new`],
   ['conferenza-850', `/${tenant}/admin/conferences/850`],
+  // Telefoni (Fase 3, pezzo 1): due telefoni la prima volta (uno sul 101),
+  // poi le tre schede, il dialogo della rotazione, il modulo e la pagina
+  // del telefono. Il provisioning di piattaforma e lo sconosciuto li mette
+  // 'run-demo.sh seed'.
+  ['telefoni-seed', `/${tenant}/admin/phones`, `(async () => {
+    const post = (fn, body) => fetch('/api/' + fn, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    await post('phone_create', 'tenant=${tenant}&mac=805ec0aa1601&vendor=yealink&model=T54W&extension=101&transport=udp&label=Reception');
+    await post('phone_create', 'tenant=${tenant}&mac=000413aa2002&vendor=snom&model=D785&extension=&transport=tcp&label=Sala+riunioni');
+  })()`],
+  ['telefoni', `/${tenant}/admin/phones`],
+  ['telefoni-sconosciuti', `/${tenant}/admin/phones?scheda=sconosciuti`, securityTab('Sconosciuti')],
+  ['telefoni-impostazioni', `/${tenant}/admin/phones?scheda=impostazioni`, securityTab('Impostazioni')],
+  ['telefoni-rotazione', `/${tenant}/admin/phones?scheda=impostazioni`, `(async () => {
+    const tab = [...document.querySelectorAll('[data-name="TabsTrigger"]')].find((b) => b.textContent.trim() === 'Impostazioni');
+    tab.click();
+    await new Promise((ok) => setTimeout(ok, 400));
+    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Crea un URL nuovo…');
+    open.click();
+    await new Promise((ok) => setTimeout(ok, 500));
+  })()`],
+  ['telefono-nuovo', `/${tenant}/admin/phones/new`],
+  ['telefono', `/${tenant}/admin/phones/80:5e:c0:aa:16:01`],
 ];
 // Dati d'esempio della sicurezza (Fase 2, pezzo 7), ripetibili: reti, un
 // blocco manuale e qualche accesso fallito (eventi). Si chiamano dalla pagina
@@ -140,12 +172,6 @@ const securitySeed = `(async () => {
   for (let i = 0; i < 2; i++) {
     await post('tenant_login', 'tenant=demo&username=nessuno&password=sbagliata');
   }
-})()`;
-// Apre la scheda `label` della pagina Sicurezza.
-const securityTab = (label) => `(async () => {
-  const tab = [...document.querySelectorAll('[data-name="TabsTrigger"]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)});
-  tab.click();
-  await new Promise((ok) => setTimeout(ok, 400));
 })()`;
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],
@@ -188,6 +214,13 @@ const platformPages = [
     open.click();
     await new Promise((ok) => setTimeout(ok, 500));
   })()`],
+  // Provisioning della piattaforma e il dialogo dell'HTTP in chiaro.
+  ['provisioning', '/platform/admin/provisioning'],
+  ['provisioning-http', '/platform/admin/provisioning', `(async () => {
+    const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === "Consenti l'HTTP in chiaro…");
+    open.click();
+    await new Promise((ok) => setTimeout(ok, 500));
+  })()`],
   ['backup-chiave', '/platform/admin/backup', `(async () => {
     const open = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Mostra chiave di recupero');
     open.click();
@@ -203,6 +236,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 let seeded = false;
 let backupSeeded = false;
+let phonesSeeded = false;
 
 function freePort() {
   return new Promise((ok, ko) => {
@@ -393,6 +427,10 @@ for (const theme of themes) {
         if (name === 'sicurezza-seed') {
           if (seeded) continue;
           seeded = true;
+        }
+        if (name === 'telefoni-seed') {
+          if (phonesSeeded) continue;
+          phonesSeeded = true;
         }
         if (name === 'backup-seed') {
           if (backupSeeded) continue;

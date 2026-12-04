@@ -60,6 +60,7 @@ fn settings_form(input: &DetectionSettings) -> Result<SettingsForm, ManageError>
         rule(&input.sip_password);
     let (sip_scan_enabled, sip_scan_threshold, sip_scan_window) = rule(&input.sip_scan);
     let (web_login_enabled, web_login_threshold, web_login_window) = rule(&input.web_login);
+    let (prov_scan_enabled, prov_scan_threshold, prov_scan_window) = rule(&input.prov_scan);
     Ok(SettingsForm {
         sip_password_enabled,
         sip_password_threshold,
@@ -70,6 +71,9 @@ fn settings_form(input: &DetectionSettings) -> Result<SettingsForm, ManageError>
         web_login_enabled,
         web_login_threshold,
         web_login_window,
+        prov_scan_enabled,
+        prov_scan_threshold,
+        prov_scan_window,
         ban_base_min: minutes(input.ban_base_s)?,
         ban_max_min: minutes(input.ban_max_s)?,
         recidive_min: minutes(input.recidive_s)?,

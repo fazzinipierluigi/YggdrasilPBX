@@ -28,12 +28,16 @@ pub struct ImplicitRow {
     pub reason: String,
 }
 
-/// Chi può usare i tre servizi: `tutti` o `solo_fidate`.
+/// Chi può usare i quattro servizi: `tutti` o `solo_fidate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessView {
     pub sip: String,
     pub web_tenant: String,
     pub web_piattaforma: String,
+    /// Provisioning dei telefoni (Fase 3, pezzo 1); vuoto da un client che
+    /// non lo conosce: resta com'è.
+    #[serde(default)]
+    pub provisioning: String,
 }
 
 /// La scheda «Reti»: voci, zone implicite e accesso.
@@ -171,7 +175,8 @@ pub async fn platform_security_network_remove(network: String) -> Result<(), Man
     (security_backend()?.network_remove)(network).await
 }
 
-/// Imposta l'accesso di un servizio (`sip`, `web_tenant`, `web_piattaforma`)
+/// Imposta l'accesso di un servizio (`sip`, `web_tenant`, `web_piattaforma`,
+/// `provisioning`)
 /// a `tutti` o `solo_fidate`. Accesso dichiarato: sessione di piattaforma.
 #[server(prefix = "/api", endpoint = "platform_security_access_set")]
 pub async fn platform_security_access_set(
@@ -225,6 +230,13 @@ pub struct SettingsForm {
     pub web_login_enabled: String,
     pub web_login_threshold: String,
     pub web_login_window: String,
+    /// Regola `prov_scan` (Fase 3, pezzo 1); vuoti: resta com'è.
+    #[serde(default)]
+    pub prov_scan_enabled: String,
+    #[serde(default)]
+    pub prov_scan_threshold: String,
+    #[serde(default)]
+    pub prov_scan_window: String,
     pub ban_base_min: String,
     pub ban_max_min: String,
     pub recidive_min: String,
@@ -244,6 +256,9 @@ pub async fn platform_security_settings_save(
     web_login_enabled: String,
     web_login_threshold: String,
     web_login_window: String,
+    #[server(default)] prov_scan_enabled: String,
+    #[server(default)] prov_scan_threshold: String,
+    #[server(default)] prov_scan_window: String,
     ban_base_min: String,
     ban_max_min: String,
     recidive_min: String,
@@ -258,6 +273,9 @@ pub async fn platform_security_settings_save(
         web_login_enabled,
         web_login_threshold,
         web_login_window,
+        prov_scan_enabled,
+        prov_scan_threshold,
+        prov_scan_window,
         ban_base_min,
         ban_max_min,
         recidive_min,

@@ -109,6 +109,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/cdr", "Registro chiamate"),
     ("/acme/admin/recordings", "Registrazioni"),
     ("/acme/admin/extensions", "Interni"),
+    ("/acme/admin/phones", "Telefoni"),
     ("/acme/admin/queues", "Code"),
     ("/acme/admin/sounds", "Audio"),
     ("/acme/admin/ivrs", "IVR"),
@@ -195,6 +196,7 @@ fn flat_tenant_nav_keeps_its_order() {
     let expected: Vec<(String, &str)> = [
         ("/acme/", "Dashboard"),
         ("/acme/admin/extensions", "Interni"),
+        ("/acme/admin/phones", "Telefoni"),
         ("/acme/admin/queues", "Code"),
         ("/acme/admin/sounds", "Audio"),
         ("/acme/admin/ivrs", "IVR"),
@@ -255,6 +257,7 @@ fn tenant_entries_are_grouped() {
                 "Telefonia",
                 vec![
                     "Interni",
+                    "Telefoni",
                     "Code",
                     "Audio",
                     "IVR",
@@ -293,6 +296,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::CallLog,
             NavIcon::Recordings,
             NavIcon::Extensions,
+            NavIcon::Phones,
             NavIcon::Queues,
             NavIcon::Sounds,
             NavIcon::Ivr,
@@ -394,6 +398,7 @@ async fn platform_shell_has_the_platform_entries() {
         ("/platform/admin/calls", "Chiamate attive"),
         ("/platform/admin/security", "Sicurezza"),
         ("/platform/admin/backup", "Backup"),
+        ("/platform/admin/provisioning", "Provisioning"),
     ]);
     for url in [
         "/platform/",
@@ -416,7 +421,8 @@ async fn platform_shell_has_the_platform_entries() {
             "Trunk IP",
             "Chiamate attive",
             "Sicurezza",
-            "Backup"
+            "Backup",
+            "Provisioning"
         ]
     );
 }

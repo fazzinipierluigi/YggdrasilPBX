@@ -418,6 +418,27 @@ pub const UI_PAGES: &[UiPage] = &[
         path: "/platform/admin/backup",
         access: UiAccess::PlatformSession,
         operation: "ui.platform_backup",
+    }, // Telefoni (Fase 3, pezzo 1): elenco `Phones: Elenco`, creazione
+    // `Scrittura`, pagina del telefono `Lettura`.
+    UiPage {
+        path: "/{tenant}/admin/phones",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_ELENCO),
+        operation: "ui.phones_list",
+    },
+    UiPage {
+        path: "/{tenant}/admin/phones/new",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.phone_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/phones/{mac}",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.phone_detail",
+    },
+    UiPage {
+        path: "/platform/admin/provisioning",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_provisioning",
     },
 ];
 
@@ -1547,8 +1568,163 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
         operation: "ui.manage.record_room_save",
         probe_body: "tenant=acme&number=800&payload=%7B%7D",
+    }, // Telefoni e provisioning del tenant (modulo `Phones`).
+    UiServerFn {
+        path: "/api/phones_list",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_ELENCO),
+        operation: "ui.manage.phones_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/phone_get",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phone_get",
+        probe_body: "tenant=acme&mac=805ec0aa1601",
+    },
+    UiServerFn {
+        path: "/api/phone_connect_url",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phone_connect_url",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/phone_choices",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_choices",
+        probe_body: "tenant=acme&mac=",
+    },
+    UiServerFn {
+        path: "/api/phone_create",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_create",
+        probe_body: "tenant=acme&mac=805ec0aa1601&vendor=yealink&model=T54W&extension=&transport=udp&label=",
+    },
+    UiServerFn {
+        path: "/api/phone_update",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_update",
+        probe_body: "tenant=acme&mac=805ec0aa1601&vendor=yealink&model=T54W&extension=&transport=udp&label=",
+    },
+    UiServerFn {
+        path: "/api/phone_delete",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_delete",
+        probe_body: "tenant=acme&mac=805ec0aa1601",
+    },
+    UiServerFn {
+        path: "/api/phones_unknown",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phones_unknown",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/phone_unknown_delete",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_unknown_delete",
+        probe_body: "tenant=acme&mac=805ec0aa1601",
+    },
+    UiServerFn {
+        path: "/api/provisioning_settings",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.provisioning_settings",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/provisioning_settings_save",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.provisioning_settings_save",
+        probe_body: "tenant=acme&sip_host=&resync_min=60&language=it&networks=",
+    },
+    UiServerFn {
+        path: "/api/provisioning_rotate",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.provisioning_rotate",
+        probe_body: "tenant=acme&immediate=false",
+    },
+    UiServerFn {
+        path: "/api/extension_phones",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_ELENCO),
+        operation: "ui.manage.extension_phones",
+        probe_body: "tenant=acme&number=100",
+    },
+    // Provisioning della piattaforma.
+    UiServerFn {
+        path: "/api/platform_provisioning",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.provisioning",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_provisioning_save",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.provisioning_save",
+        probe_body: "public_url=&sip_host=&allow_plain_http=false",
     },
 ];
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.phones_list", route: "POST /api/phones_list" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_get", route: "POST /api/phone_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_connect_url", route: "POST /api/phone_connect_url" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_choices", route: "POST /api/phone_choices" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_create", route: "POST /api/phone_create" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_update", route: "POST /api/phone_update" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_delete", route: "POST /api/phone_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phones_unknown", route: "POST /api/phones_unknown" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_unknown_delete", route: "POST /api/phone_unknown_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.provisioning_settings", route: "POST /api/provisioning_settings" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.provisioning_settings_save", route: "POST /api/provisioning_settings_save" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.provisioning_rotate", route: "POST /api/provisioning_rotate" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.extension_phones", route: "POST /api/extension_phones" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.phones_list", route: "GET /{tenant}/admin/phones" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.phone_new", route: "GET /{tenant}/admin/phones/new" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.phone_detail", route: "GET /{tenant}/admin/phones/{mac}" }
+}
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.schedules_list", route: "POST /api/schedules_list" }
@@ -2065,6 +2241,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         voicemail: level(Module::Voicemail),
         conferences: level(Module::Conferences),
         call_recordings: level(Module::CallRecordings),
+        phones: level(Module::Phones),
     }
 }
 
@@ -2779,6 +2956,7 @@ mod tests {
                 voicemail: AccessLevel::Nessuno,
                 conferences: AccessLevel::Nessuno,
                 call_recordings: AccessLevel::Nessuno,
+                phones: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

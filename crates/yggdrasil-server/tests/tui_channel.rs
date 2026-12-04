@@ -3434,6 +3434,7 @@ fn security_ops() -> Vec<Op> {
                 sip: "tutti".into(),
                 web_tenant: "tutti".into(),
                 web_piattaforma: "tutti".into(),
+                provisioning: String::new(),
             },
         },
         Op::PlatformSecurityBans { history: true },
@@ -3514,6 +3515,7 @@ async fn tui_can_restrict_access_without_lockout_check() {
             sip: "tutti".into(),
             web_tenant: "tutti".into(),
             web_piattaforma: "solo_fidate".into(),
+            provisioning: String::new(),
         },
     })
     .await
@@ -3528,6 +3530,7 @@ async fn tui_can_restrict_access_without_lockout_check() {
                 sip: "solo_fidate".into(),
                 web_tenant: "tutti".into(),
                 web_piattaforma: "sbagliato".into(),
+                provisioning: String::new(),
             },
         })
         .await

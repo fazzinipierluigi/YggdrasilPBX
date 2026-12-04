@@ -24,8 +24,9 @@
 #                                      filtro segretaria, casella vocale di 101
 #                                      con due messaggi, sala 850 con due
 #                                      persone, 15 chiamate nel registro, 4
-#                                      registrazioni con file di prova); si
-#                                      può ripetere
+#                                      registrazioni con file di prova,
+#                                      provisioning di piattaforma e un
+#                                      telefono sconosciuto); si può ripetere
 #   packaging/dev/run-demo.sh shots [dir]  screenshot di tutte le pagine (Node e
 #                                      chromium sull'host; default ./ui-shots;
 #                                      YGGDRASIL_DEMO_URL, default http://localhost:8090)
@@ -303,6 +304,27 @@ print("   registrazioni: " + created + " nuove, " + (recs.length - created) + " 
 JSEOF
 }
 
+# seed_provisioning: provisioning di piattaforma configurato (URL pubblico e
+# host SIP della demo, HTTP in chiaro spento) e un telefono sconosciuto in
+# tenant_demo. $setOnInsert: ripetibile, non tocca valori già salvati. Il
+# giro dell'indice (60 s) porta la piattaforma nel servizio.
+seed_provisioning() {
+    docker exec -i "$mongo_name" mongosh --quiet yggdrasil_control --file /dev/stdin <<'JSEOF'
+db.platform_config.updateOne(
+  { _id: "provisioning" },
+  { $setOnInsert: { public_url: "https://pbx.demo.example", sip_host: "pbx.demo.example", allow_plain_http: false } },
+  { upsert: true });
+JSEOF
+    docker exec -i "$mongo_name" mongosh --quiet tenant_demo --file /dev/stdin <<'JSEOF'
+const now = new Date();
+db.provisioning_unknown.updateOne(
+  { _id: "805ec0bb3003" },
+  { $setOnInsert: { first_seen: new Date(now.getTime() - 3600000), last_seen: now, ip: "192.168.1.57",
+      file: "805ec0bb3003.cfg", user_agent: "Yealink SIP-T46U 108.86.0.70 80:5e:c0:bb:30:03", count: 4 } },
+  { upsert: true });
+JSEOF
+}
+
 seed() {
     running "$name" || die "la demo non è avviata ('run-demo.sh start')"
     running "$mongo_name" || die "MongoDB della demo non è avviato"
@@ -312,6 +334,7 @@ seed() {
     seed_parked
     seed_conference
     seed_recordings
+    seed_provisioning
 }
 
 shots() {

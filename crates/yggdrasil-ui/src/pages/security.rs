@@ -309,6 +309,7 @@ fn access_rows(view: &NetworksView) -> Vec<AccessRow> {
             access: match *service {
                 "sip" => view.access.sip.clone(),
                 "web_tenant" => view.access.web_tenant.clone(),
+                "provisioning" => view.access.provisioning.clone(),
                 _ => view.access.web_piattaforma.clone(),
             },
         })
@@ -329,7 +330,7 @@ fn NetworksTab(view: NetworksView) -> impl IntoView {
     .into_any()
 }
 
-/// Accesso dei tre servizi: «solo fidate» chiede conferma con l'avviso.
+/// Accesso dei servizi: «solo fidate» chiede conferma con l'avviso.
 #[component]
 fn AccessSection(rows: Vec<AccessRow>) -> impl IntoView {
     let columns = vec![
@@ -863,6 +864,11 @@ fn RuleFields(
             "sip_password_window",
         ),
         "sip_scan" => ("sip_scan_enabled", "sip_scan_threshold", "sip_scan_window"),
+        "prov_scan" => (
+            "prov_scan_enabled",
+            "prov_scan_threshold",
+            "prov_scan_window",
+        ),
         _ => (
             "web_login_enabled",
             "web_login_threshold",
@@ -926,6 +932,8 @@ fn DetectionForm(settings: DetectionSettings) -> impl IntoView {
                                     "sip_scan_window",
                                     "web_login_threshold",
                                     "web_login_window",
+                                    "prov_scan_threshold",
+                                    "prov_scan_window",
                                     "ban_base_min",
                                     "ban_max_min",
                                     "recidive_min",
@@ -933,7 +941,7 @@ fn DetectionForm(settings: DetectionSettings) -> impl IntoView {
                             )
                             .map(|error| view! { <ErrorAlert error=error tenant=LOGIN /> })
                         }}
-                        <div class="grid gap-4 xl:grid-cols-3">
+                        <div class="grid gap-4 lg:grid-cols-2 2xl:grid-cols-4">
                             <RuleFields
                                 prefix="sip_password"
                                 label=RULES[0].1
@@ -959,6 +967,15 @@ fn DetectionForm(settings: DetectionSettings) -> impl IntoView {
                                 threshold=settings.web_login.threshold
                                 window=settings.web_login.window_min
                                 description="Accessi falliti al pannello, dei tenant e della piattaforma."
+                                error=error
+                            />
+                            <RuleFields
+                                prefix="prov_scan"
+                                label=RULES[3].1
+                                enabled=settings.prov_scan.enabled
+                                threshold=settings.prov_scan.threshold
+                                window=settings.prov_scan.window_min
+                                description="Richieste di provisioning con un token o un file che non esistono: chi cerca le configurazioni dei telefoni."
                                 error=error
                             />
                         </div>

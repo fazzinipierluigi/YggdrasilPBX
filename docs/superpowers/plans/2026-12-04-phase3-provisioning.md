@@ -395,8 +395,8 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
 - Consumes: Task 8 (servizio e tipi), Task 2 (`MODELS`, `Mac::display`).
 - Produces: `yggdrasil_ui::phones` con almeno `PAGE_TITLE = "Telefoni"`, `TAB_PHONES = "Telefoni"`, `TAB_UNKNOWN = "Sconosciuti"`, `TAB_SETTINGS = "Impostazioni"`, `NOT_CONFIGURED = "Il provisioning non è ancora configurato dalla piattaforma"`, `ROTATE_CONFIRM` (spiega i 7 giorni di grazia), `ROTATE_IMMEDIATE = "Disattiva subito il vecchio URL"`, `PLAIN_HTTP_WARNING`, `HOW_TO_CONNECT` (opzione 66 del DHCP o URL scritto nel telefono), le etichette dei quattro avvisi di `PhoneWarning`, `fn format_mac(&str) -> String`, `fn parse_mac(&str) -> Result<String, &'static str>`, `fn validate_label(&str)`, `fn validate_resync(&str) -> Result<u32, &'static str>`, `const VENDORS`, `const MODELS: [(&str /*vendor*/, &str /*model*/); 17]` (copia del catalogo: un test nel server verifica che coincida con `yggdrasil_telephony::provisioning::MODELS`). Permessi in `ui_phones.rs`: `PHONES_ELENCO`, `PHONES_LETTURA`, `PHONES_SCRITTURA`.
 
-- [ ] **Step 1: Scrivere e committare per primi** `yggdrasil-ui/src/phones.rs` e i tipi di `server/phones.rs` (commit `feat: testi condivisi dei telefoni`): il Task 10 parte da qui.
-- [ ] **Step 2: Scrivere i test falliti** (`ui_phones.rs`):
+- [x] **Step 1: Scrivere e committare per primi** `yggdrasil-ui/src/phones.rs` e i tipi di `server/phones.rs` (commit `feat: testi condivisi dei telefoni`): il Task 10 parte da qui.
+- [x] **Step 2: Scrivere i test falliti** (`ui_phones.rs`):
   - `/acme/admin/phones` 200 per l'amministratore, 403 senza `Phones`;
   - creazione e modifica dalla pagina dedicata con la stessa validazione della REST (interno pieno: stesso testo);
   - il select dell'interno elenca solo interni con posti liberi e marca le postazioni;
@@ -407,10 +407,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
   - pagina Sicurezza: compaiono «Provisioning dei telefoni» nella scheda Reti e «Scansione del provisioning» nella scheda Blocchi;
   - pagina dell'interno: elenco dei telefoni assegnati solo con `Phones: Elenco`;
   - `catalog_copy_matches_the_domain`.
-- [ ] **Step 3: Eseguire** sotto lucchetto `… --test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared` e `… -p yggdrasil-ui --test no_raw_controls`. Atteso: FAIL.
-- [ ] **Step 4: Implementare** con Data Grid, Tabs, Dialog, Select e Code Block di rust-ui (§12 della spec), MAC formattato `80:5e:c0:aa:16:01`, toast Sonner per gli esiti.
-- [ ] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 delle tre schede, della pagina del telefono e della pagina di piattaforma, guardati; correggere quello che si taglia o esce dalla scheda.
-- [ ] **Step 6: Commit** `feat: pannello dei telefoni e del provisioning`.
+- [x] **Step 3: Eseguire** sotto lucchetto `… --test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared` e `… -p yggdrasil-ui --test no_raw_controls`. Atteso: FAIL.
+- [x] **Step 4: Implementare** con Data Grid, Tabs, Dialog, Select e Code Block di rust-ui (§12 della spec), MAC formattato `80:5e:c0:aa:16:01`, toast Sonner per gli esiti.
+- [x] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 delle tre schede, della pagina del telefono e della pagina di piattaforma, guardati; correggere quello che si taglia o esce dalla scheda.
+- [x] **Step 6: Commit** `feat: pannello dei telefoni e del provisioning`.
 
 ### Task 10: TUI
 
@@ -423,11 +423,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento:
 - Consumes: Task 8 (servizio), Task 9 Step 1 (`yggdrasil_ui::phones`).
 - Produces: `Op::PhonesList`, `PhoneGet { mac }` (con l'anteprima mascherata), `PhoneCreate { input }`, `PhoneUpdate { mac, input }`, `PhoneDelete { mac }`, `ProvisioningGet`, `ProvisioningSet { input }`, `ProvisioningRotate { immediate: bool }`, `ProvisioningUnknownList`, `ProvisioningUnknownDelete { mac }`, `PlatformProvisioningGet`, `PlatformProvisioningSet { input }`; nomi `phones_list`, `phone_get`, … in `Op::name`. Le operazioni del tenant passano da `require_tenant(&t, PHONES_…)` e usano `user.user_id` per l'audit. La risposta di `PhonesList` (`[{mac, model, extension, last_fetch_at}]`) è la forma testuale di `--raw` per la prova.
 
-- [ ] **Step 1: Scrivere i test falliti:** render dell'elenco, del dettaglio con l'anteprima mascherata e dell'avviso «non configurato»; la rotazione chiede lo slug digitato; l'HTTP in chiaro chiede conferma; in `tui_channel.rs` ogni operazione passa dal servizio del Task 8 con gli stessi permessi e messaggi, e nessuna risposta contiene la password o il token senza `Scrittura`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_phones`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con i testi di `yggdrasil-ui/src/phones.rs`.
-- [ ] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_security`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: telefoni e provisioning nella TUI`.
+- [x] **Step 1: Scrivere i test falliti:** render dell'elenco, del dettaglio con l'anteprima mascherata e dell'avviso «non configurato»; la rotazione chiede lo slug digitato; l'HTTP in chiaro chiede conferma; in `tui_channel.rs` ogni operazione passa dal servizio del Task 8 con gli stessi permessi e messaggi, e nessuna risposta contiene la password o il token senza `Scrittura`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_phones`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con i testi di `yggdrasil-ui/src/phones.rs`.
+- [x] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_security`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: telefoni e provisioning nella TUI`.
 
 ### Task 11: Prova end-to-end 16o e documenti
 

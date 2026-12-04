@@ -720,6 +720,12 @@ pub fn ExtensionEditor(
             <StatusCard status=status initial=detail.clone() />
             {devices_side}
             <SipCard detail=detail.clone() tenant=tenant.clone() can_write=can_write />
+            {(current_permissions().phones >= AccessLevel::Elenco)
+                .then(|| {
+                    view! {
+                        <crate::pages::phones::ExtensionPhonesCard number=number.clone() tenant=tenant.clone() />
+                    }
+                })}
         </div>
     };
     if !can_write {

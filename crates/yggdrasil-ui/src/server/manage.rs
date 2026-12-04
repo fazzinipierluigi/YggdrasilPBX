@@ -60,6 +60,9 @@ pub struct Permissions {
     /// Registrazioni delle chiamate: elenco, ascolto, cancellazione e
     /// conservazione.
     pub call_recordings: AccessLevel,
+    /// Telefoni e provisioning.
+    #[serde(default)]
+    pub phones: AccessLevel,
 }
 
 impl Permissions {
@@ -81,6 +84,7 @@ impl Permissions {
             voicemail: level,
             conferences: level,
             call_recordings: level,
+            phones: level,
         }
     }
 }
@@ -837,6 +841,8 @@ mod backend {
         pub security: SecurityBackend,
         /// Backup della piattaforma (Fase 2, pezzo 8).
         pub backup: crate::server::backup::BackupBackend,
+        /// Telefoni e provisioning (Fase 3, pezzo 1).
+        pub phones: crate::server::phones::PhonesBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,

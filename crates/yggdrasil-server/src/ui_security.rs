@@ -214,6 +214,7 @@ fn networks() -> ManageFuture<NetworksView> {
                 sip: access_name(access.sip).to_string(),
                 web_tenant: access_name(access.web_tenant).to_string(),
                 web_piattaforma: access_name(access.web_platform).to_string(),
+                provisioning: access_name(access.provisioning).to_string(),
             },
         })
     })
@@ -290,7 +291,7 @@ fn access_set(service_name: String, access: String) -> ManageFuture<()> {
     })
 }
 
-/// Accesso dei tre servizi in un solo salvataggio: o cambia tutto o niente.
+/// Accesso dei servizi in un solo salvataggio: o cambia tutto o niente.
 fn access_set_all(view: AccessView) -> ManageFuture<()> {
     Box::pin(async move {
         let ctx = platform_ctx().await?;
@@ -300,15 +301,21 @@ fn access_set_all(view: AccessView) -> ManageFuture<()> {
             "solo_fidate" => Ok(Access::TrustedOnly),
             _ => Err(rejected_field("access", INVALID_CHOICE)),
         };
+        // Un client che non conosce il provisioning lo lascia vuoto: resta
+        // com'è.
+        let provisioning = if view.provisioning.is_empty() {
+            service::access(&state)
+                .await
+                .map_err(fail_security)?
+                .provisioning
+        } else {
+            choice(&view.provisioning)?
+        };
         let next = ServiceAccess {
             sip: choice(&view.sip)?,
             web_tenant: choice(&view.web_tenant)?,
             web_platform: choice(&view.web_piattaforma)?,
-            // La pagina non lo mostra ancora: resta com'è.
-            provisioning: service::access(&state)
-                .await
-                .map_err(fail_security)?
-                .provisioning,
+            provisioning,
         };
         service::set_access(&state, &ctx, next)
             .await
@@ -427,8 +434,16 @@ fn settings_save(form: SettingsForm) -> ManageFuture<()> {
                 ("web_login_threshold", &form.web_login_threshold),
                 ("web_login_window", &form.web_login_window),
             )?,
-            // I moduli della pagina non hanno ancora la regola: resta com'è.
-            prov_scan: saved.prov_scan,
+            // Un client che non manda la regola la lascia com'è.
+            prov_scan: if form.prov_scan_enabled.is_empty() {
+                saved.prov_scan
+            } else {
+                rule_from(
+                    &form.prov_scan_enabled,
+                    ("prov_scan_threshold", &form.prov_scan_threshold),
+                    ("prov_scan_window", &form.prov_scan_window),
+                )?
+            },
             ban_base_s: seconds_of("ban_base_min", &form.ban_base_min, saved.ban_base_s)?,
             ban_max_s: seconds_of("ban_max_min", &form.ban_max_min, saved.ban_max_s)?,
             recidive_s: seconds_of("recidive_min", &form.recidive_min, saved.recidive_s)?,

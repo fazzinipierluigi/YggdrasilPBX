@@ -82,6 +82,7 @@ pub mod ui_classes;
 pub mod ui_dashboard;
 pub mod ui_extensions;
 pub mod ui_manage;
+pub mod ui_phones;
 pub mod ui_platform;
 pub mod ui_queues;
 pub mod ui_recordings;

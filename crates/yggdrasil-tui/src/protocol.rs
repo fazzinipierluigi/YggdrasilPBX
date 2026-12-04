@@ -1690,6 +1690,7 @@ mod tests {
                     sip: s(),
                     web_tenant: s(),
                     web_piattaforma: s(),
+                    provisioning: s(),
                 },
             },
             Op::PlatformSecurityBans { history: true },

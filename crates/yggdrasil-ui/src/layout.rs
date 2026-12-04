@@ -30,10 +30,10 @@ use crate::server::{
 };
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
-    AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, DatabaseBackup, History,
-    LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall,
-    PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert, ShieldCheck,
-    SquareParking, Sun, Table as TableIcon, Users, Voicemail, Workflow,
+    AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, DatabaseBackup, FileCog,
+    History, LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network, PanelLeft, Phone,
+    PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
+    ShieldCheck, Smartphone, SquareParking, Sun, Table as TableIcon, Users, Voicemail, Workflow,
 };
 use leptos::prelude::*;
 
@@ -107,6 +107,8 @@ pub enum NavIcon {
     CallLog,
     Recordings,
     Extensions,
+    /// Telefoni fisici e provisioning del tenant.
+    Phones,
     Queues,
     Sounds,
     Ivr,
@@ -126,6 +128,8 @@ pub enum NavIcon {
     Security,
     /// Backup della piattaforma.
     Backup,
+    /// Provisioning dei telefoni della piattaforma.
+    Provisioning,
 }
 
 impl NavIcon {
@@ -134,6 +138,7 @@ impl NavIcon {
         match self {
             Self::Dashboard | Self::ActiveCalls | Self::CallLog | Self::Recordings => "Panoramica",
             Self::Extensions
+            | Self::Phones
             | Self::Queues
             | Self::Sounds
             | Self::Ivr
@@ -148,7 +153,7 @@ impl NavIcon {
             | Self::Schedules
             | Self::Classes => "Telefonia",
             Self::Settings => "Sistema",
-            Self::IpTrunks | Self::Security | Self::Backup => "Piattaforma",
+            Self::IpTrunks | Self::Security | Self::Backup | Self::Provisioning => "Piattaforma",
         }
     }
 
@@ -160,6 +165,7 @@ impl NavIcon {
             Self::CallLog => view! { <History /> }.into_any(),
             Self::Recordings => view! { <Mic /> }.into_any(),
             Self::Extensions => view! { <Phone /> }.into_any(),
+            Self::Phones => view! { <Smartphone /> }.into_any(),
             Self::Queues => view! { <ListOrdered /> }.into_any(),
             Self::Sounds => view! { <AudioLines /> }.into_any(),
             Self::Ivr => view! { <Workflow /> }.into_any(),
@@ -177,6 +183,7 @@ impl NavIcon {
             Self::IpTrunks => view! { <Server /> }.into_any(),
             Self::Security => view! { <ShieldAlert /> }.into_any(),
             Self::Backup => view! { <DatabaseBackup /> }.into_any(),
+            Self::Provisioning => view! { <FileCog /> }.into_any(),
         }
     }
 }
@@ -216,7 +223,7 @@ pub struct NavGroup {
 /// negato". Eccezione voluta: "Impostazioni" richiede `Cdr: Scrittura` nella
 /// barra, mentre la pagina si apre già con `Cdr: Lettura` (in sola lettura).
 pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
-    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 19] = [
+    let entries: [(&str, &'static str, NavIcon, AccessLevel, AccessLevel); 20] = [
         (
             "",
             "Dashboard",
@@ -229,6 +236,13 @@ pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
             "Interni",
             NavIcon::Extensions,
             permissions.extensions,
+            AccessLevel::Elenco,
+        ),
+        (
+            "admin/phones",
+            "Telefoni",
+            NavIcon::Phones,
+            permissions.phones,
             AccessLevel::Elenco,
         ),
         (
@@ -405,6 +419,11 @@ pub fn platform_nav() -> Vec<NavGroup> {
                 "/platform/admin/backup".to_string(),
                 "Backup",
                 NavIcon::Backup,
+            ),
+            NavItem::new(
+                "/platform/admin/provisioning".to_string(),
+                "Provisioning",
+                NavIcon::Provisioning,
             ),
         ],
     }]
