@@ -3033,3 +3033,49 @@ verifiche, 174 della 16m). Il caso 12 manda gli account forgiati da `SIPP_ALT_IP
 prima dell'ultimo account. Una prima esecuzione su alpine si è fermata nella 16l («il bip a
 140»: il bip c'era fra le riproduzioni, controllo arrivato troppo presto), sezione non
 toccata; rieseguita, verde.
+
+## 2026-12-04 — Fase 2, pezzo 8: backup e ripristino
+
+Branch `feat/phase2-backup`, spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`,
+piano `docs/superpowers/plans/2026-12-02-phase2-backup.md` (Task 1-9 più 8b).
+
+**Cosa c'è.** Archivio `tar.gz` cifrato con `age` post-quantistico (`age::pq`), con il
+manifesto come ultimo membro e un riepilogo in chiaro `<nome>.yggbak.json`; cartella
+`/var/lib/yggdrasil/backups` (0700) con `chiavi.age-identity` (0600) e lucchetto `.lock`.
+Backup manuale (pannello, TUI, REST, `yggdrasil backup [--uscita]`), pianificato (ora e
+conservazione), «prima del ripristino». Ripristino di un tenant a caldo (DB temporaneo,
+`GENERATE_LOCK`, scambio collezione per collezione, ritorno indietro automatico, stato del
+tenant conservato) e ripristino completo a freddo da riga di comando (`yggdrasil restore`).
+Controllo 13 di `check-security`, audit di piattaforma `backup.*`, chiave di recupero solo
+dal pannello con conferma e audit o con `yggdrasil backup chiave`.
+
+**Backup interni opzionali (richiesta dell'utente del 2026-12-03).** `pianificato` è spento di
+default: chi usa un sistema esterno non li attiva. Finché sono spenti e la cartella non ha
+backup, il servizio non crea né la cartella né la chiave (nemmeno all'avvio), pannello e TUI
+mostrano «Backup interni disattivati» e `check-security` dà `ok` con la nota. «Esegui ora»
+resta possibile; il backup di sicurezza prima di un ripristino di tenant si fa sempre.
+`yggdrasil restore` crea la cartella se manca. Il pianificatore rilegge le impostazioni ogni
+60 s.
+
+**Revisione finale (opus).** Un Critical (il servizio costruiva il contesto dei backup
+all'avvio, creando cartella e chiave anche da spenti), corretto; inoltre `data_dir` vuoto nel
+ripristino completo, testi della pagina e della TUI nel crate condiviso, nota del controllo 13
+nel rapporto da riga di comando.
+
+**Prova end-to-end (16n).** Ha trovato un difetto vero: il ripristino completo su un DB vuoto
+non ricreava gli indici delle collezioni escluse dal backup (CDR, registrazioni, parcheggio,
+notifiche della segreteria, audit; tre unici). Ora il manifesto registra gli indici delle
+collezioni escluse senza documenti (`only_indexes`) e i ripristini li ricreano con
+`createIndexes`, creando la collezione se manca, senza toccare i dati. Correzioni del test:
+cartella temporanea fuori da `/root`, confronto di `tenant_beta` senza gli hash dei PIN
+(svuotati per design, §7.4), filtro `--include` di grep prima di `--`.
+Esito: debian-12 verde, 2378 verifiche.
+
+**Test.** Le 81 suite del server una alla volta, gli altri crate, fmt e clippy della workspace
+(con `-A clippy::too_many_arguments`: 8 errori preesistenti in `yggdrasil-ui/src/server/*`,
+backlog). Screenshot della pagina Backup in chiaro e scuro a 1440 e 390.
+
+**Limiti e backlog.** Una pagina che va in panico durante il rendering lato server lascia la
+richiesta appesa (preesistente); nessun test per il ramo `data_dir` vuoto; `ensure_indexes` dà
+solo un avviso anche se i dati esistenti violano un indice unico; niente copia remota né
+rotazione della chiave (Fase 9 o 11).

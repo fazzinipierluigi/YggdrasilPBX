@@ -1,7 +1,7 @@
 # STATE
 
-Aggiornato: 2026-12-02 (Fase 2, pezzo 7 — sicurezza — unito in `develop` il 2026-12-02,
-prova end-to-end verde; pezzo 6 unito in `develop` il 2026-12-01;
+Aggiornato: 2026-12-04 (Fase 2, pezzo 8 — backup e ripristino — completato sul branch
+`feat/phase2-backup`, prova end-to-end verde su debian-12; pezzo 7 unito in `develop` il 2026-12-02;
 la Fase 1 è chiusa dal 2026-10-30)
 
 ## Fase corrente
@@ -636,6 +636,20 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 2, pezzo 8 (backup e ripristino: archivio cifrato con `age` post-quantistico, backup
+manuale, pianificato e «prima del ripristino», ripristino di un tenant a caldo e completo a
+freddo da riga di comando, chiave di recupero, controllo 13 di `check-security`; REST, web e
+TUI; spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`, piano
+`docs/superpowers/plans/2026-12-02-phase2-backup.md`) completato sul branch
+`feat/phase2-backup` il 2026-12-04. I backup interni sono opzionali e spenti di default
+(richiesta dell'utente): da spenti non nascono cartella né chiave e `check-security` dà `ok`.
+La prova 16n ha trovato un difetto, corretto con test: il ripristino completo non ricreava gli
+indici delle collezioni escluse dal backup (JOURNAL del 2026-12-04). Prova end-to-end verde su
+debian-12 (2378 verifiche); alpine-3.22 da eseguire con un `age` statico. Backlog: 8 errori clippy `too_many_arguments`
+preesistenti in `yggdrasil-ui/src/server/*`, richiesta appesa se una pagina va in panico nel
+rendering lato server.
+
+Pezzo 7, per riferimento:
 Fase 2, pezzo 7 (sicurezza: firewall applicativo con reti fidate e bloccate, accesso per
 servizio, rilevamento delle intrusioni dal `security.log` di Asterisk e dai login web, blocchi
 automatici e manuali nell'ACL SIP e nel firewall HTTP, «Reti ammesse» per interno, audit di
