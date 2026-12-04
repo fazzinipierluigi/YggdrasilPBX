@@ -730,13 +730,18 @@ pub async fn save_platform(
     .filter(|(_, changed)| *changed)
     .map(|(name, _)| name)
     .collect();
-    prov::save_platform(&state.mongo.control(), &input)
-        .await
-        .map_err(|error| match error {
-            error @ TelephonyError::InvalidValue(_) => invalid_platform("public_url", error),
-            other => internal(other),
-        })?;
-    state.provisioning.set_platform(input);
+    // Salvataggio e copia in memoria sotto `refresh_lock`: una ricostruzione
+    // dell'indice che ha letto il documento vecchio non può sovrascriverla.
+    {
+        let _refresh = state.provisioning.refresh_lock.lock().await;
+        prov::save_platform(&state.mongo.control(), &input)
+            .await
+            .map_err(|error| match error {
+                error @ TelephonyError::InvalidValue(_) => invalid_platform("public_url", error),
+                other => internal(other),
+            })?;
+        state.provisioning.set_platform(input);
+    }
     if changed.is_empty() {
         return Ok(());
     }

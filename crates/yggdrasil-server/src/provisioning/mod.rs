@@ -24,6 +24,13 @@ pub struct ProvisioningShared {
     /// Limitatore e contatore dei MAC sconosciuti: un `std::sync::Mutex`
     /// tenuto sempre senza `await`.
     pub guard: Arc<Mutex<Guard>>,
+    /// Serializza chi rilegge MongoDB e poi scrive in memoria
+    /// ([`rebuild_index`], [`refresh_tenant`] e il salvataggio delle
+    /// impostazioni di piattaforma): tenuto dalla lettura alla scrittura, ogni
+    /// scrittore pubblica dati letti dopo che il precedente ha finito. Senza,
+    /// una ricostruzione periodica partita prima di una rotazione (o del
+    /// salvataggio che spegne l'HTTP in chiaro) la annullerebbe fino a 60 s.
+    pub refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ProvisioningShared {

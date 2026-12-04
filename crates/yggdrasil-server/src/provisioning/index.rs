@@ -102,6 +102,8 @@ async fn tenant_settings(
 /// rotta risponde 404 senza evento) e rilegge le impostazioni di
 /// piattaforma.
 pub async fn rebuild_index(state: &AppState) -> Result<(), ServiceError> {
+    // Dalla lettura alla scrittura: vedi `ProvisioningShared::refresh_lock`.
+    let _refresh = state.provisioning.refresh_lock.lock().await;
     let platform = load_platform(&state.mongo.control())
         .await
         .map_err(ServiceError::internal)?;
@@ -123,6 +125,8 @@ pub async fn rebuild_index(state: &AppState) -> Result<(), ServiceError> {
 /// Aggiorna nell'indice i token del solo tenant `slug` (dopo una rotazione
 /// o un salvataggio delle impostazioni).
 pub async fn refresh_tenant(state: &AppState, slug: &str) -> Result<(), ServiceError> {
+    // Dalla lettura alla scrittura: vedi `ProvisioningShared::refresh_lock`.
+    let _refresh = state.provisioning.refresh_lock.lock().await;
     let settings = tenant_settings(state, slug).await?;
     let now = DateTime::now();
     state.provisioning.write_index(|index| {

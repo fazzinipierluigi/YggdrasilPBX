@@ -476,6 +476,39 @@ async fn index_follows_two_rotations() {
     assert_eq!(events.len(), 1);
 }
 
+/// Chi rilegge MongoDB e scrive l'indice o la piattaforma in memoria aspetta
+/// `refresh_lock`: una ricostruzione non pubblica dati letti prima che lo
+/// scrittore precedente abbia finito.
+#[tokio::test]
+async fn index_writers_wait_for_the_refresh_lock() {
+    let env = env().await;
+    let held = env.state.provisioning.refresh_lock.clone().lock_owned().await;
+    let rotated = rotate_token(&env.acme, true, DateTime::now())
+        .await
+        .unwrap()
+        .token;
+    let refresh = tokio::spawn({
+        let state = env.state.clone();
+        async move { refresh_tenant(&state, "acme").await }
+    });
+    let rebuild = tokio::spawn({
+        let state = env.state.clone();
+        async move { rebuild_index(&state).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!refresh.is_finished());
+    assert!(!rebuild.is_finished());
+    // Ancora il vecchio indice: il nuovo token non c'è.
+    assert_negative(&get(&env, &prov(&rotated, YEALINK_FILE)).await);
+    drop(held);
+    refresh.await.unwrap().unwrap();
+    rebuild.await.unwrap().unwrap();
+    assert_eq!(
+        get(&env, &prov(&rotated, YEALINK_FILE)).await.status,
+        StatusCode::OK
+    );
+}
+
 #[tokio::test]
 async fn token_of_a_suspended_tenant_is_404_without_event() {
     let env = env().await;
