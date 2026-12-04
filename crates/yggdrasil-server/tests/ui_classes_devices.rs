@@ -16,6 +16,7 @@ use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
+use yggdrasil_server::services::ServiceError;
 use yggdrasil_server::services::astdb::{AstDb, AstDbError, AstDbFuture, HotDesk};
 use yggdrasil_server::services::classes::{self, NewClass};
 use yggdrasil_server::services::extensions::{
@@ -25,6 +26,9 @@ use yggdrasil_server::services::routes::{NewOutboundRoute, create_outbound_route
 use yggdrasil_server::services::trunks::{NewTrunk, create_trunk};
 use yggdrasil_server::{AppState, TenantContext, ui};
 use yggdrasil_telephony::extension::{MobileForward, MobileMode, pin_hash};
+use yggdrasil_telephony::provisioning::{
+    PhoneInput, Transport, Vendor, create_phone, full_message,
+};
 use yggdrasil_ui::server as ui_server;
 
 // --- AstDB in memoria --------------------------------------------------------
@@ -1352,4 +1356,49 @@ async fn the_recording_permission_needs_extensions_write_and_stays_in_the_tenant
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert!(!allowed("acme").await);
+}
+
+/// Telefoni registrabili sotto i telefoni dell'inventario già assegnati:
+/// 409 con il testo del limite (trovato dalla prova 16o: prima era un 500).
+#[tokio::test]
+async fn lowering_max_devices_below_the_assigned_phones_is_a_conflict() {
+    let fx = fixture().await;
+    let state = &fx.state;
+    add_extension(state, "101", "Mario").await;
+    let mut two = options(None, None, false);
+    two.max_devices = 2;
+    set_options(state, "101", two).await;
+    let db = tenant(state, "acme").db;
+    for mac in ["805ec0aa1601", "805ec0aa1602"] {
+        create_phone(
+            &db,
+            &PhoneInput {
+                mac: mac.to_string(),
+                vendor: Vendor::Yealink,
+                model: "T54W".to_string(),
+                extension: Some("101".to_string()),
+                transport: Transport::Udp,
+                label: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let error = extension_service::set_options(
+        state,
+        &tenant(state, "acme"),
+        "101",
+        options(None, None, false),
+    )
+    .await
+    .unwrap_err();
+    match &error {
+        ServiceError::Conflict { field, message } => {
+            assert_eq!(*field, "max_devices");
+            assert_eq!(message, &full_message("101", 2, 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(error.into_response().status(), StatusCode::CONFLICT);
 }

@@ -208,7 +208,7 @@ async fn lowering_max_devices_below_phones_is_refused() {
         .await
         .unwrap_err();
     match error {
-        TelephonyError::Conflict(text) => assert_eq!(text, full_message("101", 2, 1)),
+        TelephonyError::ExtensionFull(text) => assert_eq!(text, full_message("101", 2, 1)),
         other => panic!("{other:?}"),
     }
     // Pari al numero di telefoni va bene.

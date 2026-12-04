@@ -439,6 +439,11 @@ pub(crate) async fn apply_options(
             message,
         },
         TelephonyError::Modified => ServiceError::Modified,
+        // Meno telefoni registrabili di quelli già assegnati (409).
+        TelephonyError::ExtensionFull(message) => ServiceError::Conflict {
+            field: "max_devices",
+            message,
+        },
         error => malformed("hot_desk", error),
     })?;
     if !updated {

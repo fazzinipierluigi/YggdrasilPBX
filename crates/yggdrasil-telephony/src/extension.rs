@@ -482,7 +482,7 @@ pub async fn regenerate_sip_password(
 /// Aggiorna classe di servizio, dispositivi, cellulare e postazione
 /// condivisa. Le regole di [`validate_extension_options`] valgono sul
 /// risultato (PIN compreso: con un PIN impostato `hot_desk` è rifiutato).
-/// `Conflict` se i dispositivi scendono sotto i telefoni dell'inventario
+/// `ExtensionFull` se i dispositivi scendono sotto i telefoni dell'inventario
 /// assegnati all'interno.
 /// `NotFound` se la classe citata non esiste, `false` se l'interno non
 /// esiste, `Modified` se il PIN è cambiato fra lettura e scrittura. Se
@@ -512,11 +512,9 @@ pub async fn set_extension_options(
         .await?
         .len();
     if phones > usize::from(max_devices) {
-        return Err(TelephonyError::Conflict(crate::provisioning::full_message(
-            number,
-            phones,
-            max_devices,
-        )));
+        return Err(TelephonyError::ExtensionFull(
+            crate::provisioning::full_message(number, phones, max_devices),
+        ));
     }
     if let Some(class) = class_of_service
         && crate::class_of_service::find_class_of_service(db, class)
