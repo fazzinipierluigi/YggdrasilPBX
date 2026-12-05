@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Esempio di riferimento (Task 1, Fase 3 pezzo 2): estratto del file con MAC
+     <mac>.xml di uno Snom D785 con tasti gestiti e un modulo D7: solo gli
+     elementi nuovi rispetto a snom-d785.xml del pezzo 1. Sintassi <fkey idx
+     context label perm> dal manuale Snom D7 (esempio «<fkey idx="n"
+     context="identity" label="name" perm="">argument</fkey>»); l'etichetta è
+     l'attributo label, non un'impostazione fkey_label. idx parte da 0: le
+     posizioni del D785 sono 0-23 e il modulo 1 continua da 24 (manuale D7C:
+     «fkey idx 24-39» per la pagina 1 del primo modulo). BLF come «blf
+     sip:NUMERO@HOST» (esempio pubblicato da Gigaset per Snom) [ASSUNZIONE
+     parziale]. time_24_format on/off e user_ringer RingerN dal Snom Service Hub.
+     Vedi docs/progress/tasks/2026-12-05-prova-catalogo-tasti.md. Composto a
+     mano, non catturato da un telefono vero. Tasti 1-4 configurati, 5 e 24
+     «nessuna», modulo 1 tasti 1 e 48 (idx 24 e 71). -->
+<settings>
+  <phone-settings>
+    <time_24_format perm="R">on</time_24_format>
+    <user_ringer idx="1" perm="R">Ringer2</user_ringer>
+  </phone-settings>
+  <functionKeys>
+    <fkey idx="0" context="active" label="Linea 1" perm="R">line</fkey>
+    <fkey idx="1" context="1" label="Anna Bianchi" perm="R">blf sip:191@pbx.example</fkey>
+    <fkey idx="2" context="1" label="Parcheggio 7161" perm="R">blf sip:7161@pbx.example</fkey>
+    <fkey idx="3" context="1" label="Segreteria" perm="R">speed *97</fkey>
+    <fkey idx="4" context="active" label="" perm="R">none</fkey>
+    <fkey idx="23" context="active" label="" perm="R">none</fkey>
+    <fkey idx="24" context="1" label="Luca Verdi" perm="R">blf sip:193@pbx.example</fkey>
+    <fkey idx="71" context="active" label="" perm="R">none</fkey>
+  </functionKeys>
+</settings>
