@@ -2,8 +2,14 @@
 //! nomi dei file; archivio MongoDB in [`store`].
 
 mod catalog;
+pub mod fanvil;
+pub mod gigaset;
+pub mod grandstream;
+pub mod keys;
 mod mac;
 mod model;
+pub mod poly;
+pub mod settings;
 pub mod snom;
 pub mod store;
 pub mod yealink;
@@ -13,11 +19,18 @@ pub use catalog::{
     RequestedFile, Transport, Vendor, XML_VENDORS, find_model, model_from_user_agent, models_of,
     parse_file_name, vendor_hint,
 };
+pub use keys::{
+    Key, KeyAction, KeyContext, KeyError, KeyKind, KeyWarning, ResolvedKey, ServiceCode,
+    resolve_keys, validate_keys,
+};
 pub use mac::Mac;
 pub use model::{
-    Account, Effective, GeneratedFile, InvalidSetting, LastFetch, Phone, PhoneInput, PhoneProfile,
-    PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, SettingsInput,
-    effective, provisioning_url,
+    Account, Effective, ExtraLine, GeneratedFile, InvalidSetting, LastFetch, LineAccount, Phone,
+    PhoneInput, PhoneProfile, PlatformProvisioning, ProvLanguage, ProvisioningSettings,
+    RefusedFetch, SettingsInput, effective, provisioning_url,
+};
+pub use settings::{
+    EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, effective_settings, validate_timezone,
 };
 pub use store::{
     FETCH_WRITE_EVERY_S, FetchWrite, GRACE_DAYS, MAX_UNKNOWN, PHONES_COLLECTION, PLATFORM_DOC_ID,
@@ -46,8 +59,8 @@ pub fn mask_url(url: &str) -> String {
 #[derive(Clone)]
 pub struct CommonProfile {
     pub provisioning_url: String,
-    pub timezone: String,
-    pub language: ProvLanguage,
+    /// Impostazioni del tenant (nessun override: il file è di tutti i telefoni del modello).
+    pub settings: EffectiveSettings,
     pub resync_min: u32,
 }
 
@@ -56,20 +69,31 @@ impl std::fmt::Debug for CommonProfile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CommonProfile")
             .field("provisioning_url", &mask_url(&self.provisioning_url))
-            .field("timezone", &self.timezone)
-            .field("language", &self.language)
+            .field("settings", &self.settings)
             .field("resync_min", &self.resync_min)
             .finish()
     }
 }
 
-/// File con MAC del telefono, nel formato del suo produttore.
+/// File con MAC del telefono, nel formato del suo produttore (per Poly il
+/// master `<mac>.cfg`, senza segreti).
 pub fn generate(profile: &PhoneProfile) -> GeneratedFile {
     match profile.model.vendor {
         Vendor::Yealink => yealink::mac_file(profile),
         Vendor::Snom => snom::mac_file(profile),
-        // I generatori degli altri produttori arrivano con il Task 3 e i Task 7-10.
-        _ => pending(),
+        Vendor::Grandstream => grandstream::mac_file(profile),
+        Vendor::Fanvil => fanvil::mac_file(profile),
+        Vendor::Poly => poly::mac_file(profile),
+        Vendor::Gigaset => gigaset::mac_file(profile),
+    }
+}
+
+/// Secondo file con MAC: solo Poly, `<mac>-yggdrasil.cfg` con le password;
+/// `None` per gli altri produttori.
+pub fn generate_secondary(profile: &PhoneProfile) -> Option<GeneratedFile> {
+    match profile.model.vendor {
+        Vendor::Poly => Some(poly::phone_file(profile)),
+        _ => None,
     }
 }
 
@@ -78,30 +102,27 @@ pub fn generate_common(model: &'static ModelInfo, common: &CommonProfile) -> Gen
     match model.vendor {
         Vendor::Yealink => yealink::common_file(model, common),
         Vendor::Snom => snom::common_file(model, common),
-        _ => pending(),
+        Vendor::Grandstream => grandstream::common_file(model, common),
+        Vendor::Fanvil => fanvil::common_file(model, common),
+        Vendor::Poly => poly::common_file(model, common),
+        Vendor::Gigaset => gigaset::common_file(model, common),
     }
 }
 
-/// Corpo vuoto per i produttori ancora senza generatore.
-fn pending() -> GeneratedFile {
-    GeneratedFile {
-        body: Vec::new(),
-        content_type: "text/plain; charset=utf-8",
-    }
-}
-
-/// Anteprima per la pagina: password a `********` e token a `<token>`,
-/// sostituiti nel profilo prima di generare.
+/// Anteprima per la pagina: password di ogni linea a `********` e token a
+/// `<token>`, sostituiti nel profilo prima di generare. Per Poly è il file
+/// `<mac>-yggdrasil.cfg`, quello con le password.
 pub fn preview(profile: &PhoneProfile) -> String {
     let mut p = profile.clone();
-    if let Some(a) = p.account.as_mut() {
-        a.sip_password = "********".into();
+    for line in &mut p.accounts {
+        line.account.sip_password = "********".into();
     }
     if let Some((head, rest)) = p.provisioning_url.split_once("/_prov/") {
         let tail = rest.split_once('/').map_or("", |(_, t)| t);
         p.provisioning_url = format!("{head}/_prov/<token>/{tail}");
     }
-    String::from_utf8_lossy(&generate(&p).body).into_owned()
+    let file = generate_secondary(&p).unwrap_or_else(|| generate(&p));
+    String::from_utf8_lossy(&file.body).into_owned()
 }
 
 fn url_safe(text: &str, min: usize, max: usize) -> bool {

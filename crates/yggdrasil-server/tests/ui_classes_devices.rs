@@ -1379,6 +1379,9 @@ async fn lowering_max_devices_below_the_assigned_phones_is_a_conflict() {
                 extension: Some("101".to_string()),
                 transport: Transport::Udp,
                 label: None,
+                extra_lines: None,
+                expansion_modules: None,
+                overrides: None,
             },
         )
         .await

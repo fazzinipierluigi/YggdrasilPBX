@@ -37,10 +37,11 @@ use std::time::Instant;
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::{
-    Account, CommonProfile, FetchScheme, FetchWrite, FilePart, GeneratedFile, LastFetch, Mac,
-    PhoneProfile, RequestedFile, clean_user_agent, effective, find_model, find_phone, generate,
-    generate_common, is_valid_file_name, is_valid_token, note_unknown, parse_file_name,
-    peek_settings, provisioning_url, record_fetch, record_refused,
+    Account, CommonProfile, FetchScheme, FetchWrite, FilePart, GeneratedFile, LastFetch,
+    LineAccount, Mac, PhoneOverrides, PhoneProfile, RequestedFile, clean_user_agent, effective,
+    effective_settings, find_model, find_phone, generate, generate_common, is_valid_file_name,
+    is_valid_token, note_unknown, parse_file_name, peek_settings, provisioning_url, record_fetch,
+    record_refused,
 };
 use yggdrasil_telephony::security::{Cidr, Verdict, canonical_ip, verdict};
 use yggdrasil_telephony::settings::get_settings;
@@ -422,8 +423,7 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
         RequestedFile::Common { model } => {
             let common = CommonProfile {
                 provisioning_url: url,
-                timezone,
-                language: settings.language,
+                settings: effective_settings(&timezone, &settings, &PhoneOverrides::default()),
                 resync_min: settings.resync_min,
             };
             Decision::Serve(generate_common(model, &common), None)
@@ -460,13 +460,18 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 return Decision::Refuse(Refusal::not_found());
             };
             // 10. Interno assente o non assegnato: file senza account.
+            // Solo la linea 1 e nessun tasto: linee in più e tasti arrivano con il Task 11.
             let account = match &phone.extension {
                 Some(number) => match find_extension(&db, number).await {
-                    Ok(extension) => extension.map(|extension| Account {
-                        number: extension.number,
-                        display_name: extension.display_name,
-                        sip_username: extension.sip_username,
-                        sip_password: extension.sip_password,
+                    Ok(extension) => extension.map(|extension| LineAccount {
+                        line: 1,
+                        account: Account {
+                            number: extension.number,
+                            display_name: extension.display_name,
+                            sip_username: extension.sip_username,
+                            sip_password: extension.sip_password,
+                        },
+                        transport: phone.transport,
                     }),
                     Err(error) => return failed(asked, error),
                 },
@@ -475,14 +480,14 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
             let profile = PhoneProfile {
                 mac: phone.mac.clone(),
                 model,
-                account,
+                accounts: account.into_iter().collect(),
                 sip_host: effective.sip_host,
                 sip_port: SIP_PORT,
-                transport: phone.transport,
                 provisioning_url: url,
-                timezone,
-                language: settings.language,
+                settings: effective_settings(&timezone, &settings, &phone.overrides),
                 resync_min: settings.resync_min,
+                keys: None,
+                expansion_modules: phone.expansion_modules,
             };
             let fetch = Fetch {
                 db,

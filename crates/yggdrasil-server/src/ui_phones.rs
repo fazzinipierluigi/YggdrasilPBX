@@ -251,6 +251,9 @@ pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
         extension: (!extension.is_empty()).then(|| extension.to_string()),
         transport,
         label: (!label.is_empty()).then(|| label.to_string()),
+        extra_lines: None,
+        expansion_modules: None,
+        overrides: None,
     })
 }
 
@@ -272,6 +275,9 @@ pub(crate) fn settings_input(form: ProvisioningForm) -> Result<SettingsInput, Ma
         resync_min,
         language,
         networks,
+        timezone: None,
+        time_format: None,
+        ringtone: None,
     })
 }
 

@@ -7,7 +7,9 @@ use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{FetchScheme, ModelInfo, Transport, Vendor, find_model};
+use super::keys::{Key, ResolvedKey};
 use super::mac::Mac;
+use super::settings::{EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, validate_timezone};
 use crate::TelephonyError;
 use crate::security::Cidr;
 
@@ -31,6 +33,14 @@ pub struct RefusedFetch {
     pub ip: String,
 }
 
+/// Linea in più di un telefono: la linea 2… del modello con il suo interno
+/// (per una base DECT, il portatile N).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraLine {
+    pub line: u8,
+    pub extension: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Phone {
     #[serde(rename = "_id")]
@@ -46,6 +56,18 @@ pub struct Phone {
     pub last_fetch: Option<LastFetch>,
     #[serde(default)]
     pub last_refused: Option<RefusedFetch>,
+    /// Linee oltre la prima. Assente nei documenti del pezzo 1: vuoto.
+    #[serde(default)]
+    pub extra_lines: Vec<ExtraLine>,
+    /// Moduli di espansione montati. Assente: 0.
+    #[serde(default)]
+    pub expansion_modules: u8,
+    /// Impostazioni proprie del telefono. Assente: tutte ereditate.
+    #[serde(default)]
+    pub overrides: PhoneOverrides,
+    /// `None`: usa il modello dei tasti del tenant; elenco (anche vuoto): tasti propri.
+    #[serde(default)]
+    pub keys: Option<Vec<Key>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,19 +78,29 @@ pub struct PhoneInput {
     pub extension: Option<String>,
     pub transport: Transport,
     pub label: Option<String>,
+    /// Assente: tiene le linee salvate (nessuna per un telefono nuovo).
+    #[serde(default)]
+    pub extra_lines: Option<Vec<ExtraLine>>,
+    /// Assente: tiene il valore salvato (0 per un telefono nuovo).
+    #[serde(default)]
+    pub expansion_modules: Option<u8>,
+    /// Assente: tiene gli override salvati (nessuno per un telefono nuovo).
+    #[serde(default)]
+    pub overrides: Option<PhoneOverrides>,
 }
 
 impl PhoneInput {
-    /// Controlli di forma; il MAC normalizzato. L'interno si verifica
+    /// Controlli di forma; il MAC normalizzato. Gli interni si verificano
     /// contro l'archivio, non qui.
     pub fn validate(&self) -> Result<Mac, TelephonyError> {
         let mac = Mac::parse(&self.mac)?;
-        if find_model(self.vendor, &self.model).is_none() {
+        let Some(model) = find_model(self.vendor, &self.model) else {
             return Err(invalid(format!(
                 "modello non in catalogo per questo produttore: {}",
                 super::clean_user_agent(&self.model)
             )));
-        }
+        };
+        self.validate_lines(model)?;
         if let Some(label) = &self.label {
             if label.trim().chars().count() > 100 {
                 return Err(invalid("etichetta troppo lunga (al massimo 100 caratteri)"));
@@ -79,7 +111,86 @@ impl PhoneInput {
                 ));
             }
         }
+        if let Some(overrides) = &self.overrides {
+            overrides.validate()?;
+        }
         Ok(mac)
+    }
+
+    /// Linee in più (da 2 a `lines` del modello, senza doppioni, interni
+    /// diversi fra loro e dalla linea 1) e moduli (fino a `max_modules`).
+    pub fn validate_lines(&self, model: &ModelInfo) -> Result<(), TelephonyError> {
+        let mut lines = Vec::new();
+        let mut extensions: Vec<&str> = self.extension.as_deref().into_iter().collect();
+        for extra in self.extra_lines.iter().flatten() {
+            if extra.line < 2 || extra.line > model.lines {
+                return Err(invalid(if model.lines < 2 {
+                    format!("il {} ha una sola linea", model.model)
+                } else {
+                    format!(
+                        "la linea {} non esiste sul {} (linee in più da 2 a {})",
+                        extra.line, model.model, model.lines
+                    )
+                }));
+            }
+            if lines.contains(&extra.line) {
+                return Err(invalid(format!(
+                    "la linea {} compare due volte",
+                    extra.line
+                )));
+            }
+            lines.push(extra.line);
+            let number = extra.extension.trim();
+            if number.is_empty() {
+                return Err(invalid(format!(
+                    "la linea {} non ha un interno",
+                    extra.line
+                )));
+            }
+            if extensions.contains(&number) {
+                return Err(invalid(format!(
+                    "l'interno {} è già su un'altra linea del telefono",
+                    super::clean_user_agent(number)
+                )));
+            }
+            extensions.push(number);
+        }
+        let max = model.expansion.map_or(0, |e| e.max_modules);
+        if let Some(modules) = self.expansion_modules
+            && modules > max
+        {
+            return Err(invalid(if max == 0 {
+                format!("il {} non ha moduli di espansione", model.model)
+            } else {
+                format!(
+                    "il {} accetta al massimo {max} moduli di espansione",
+                    model.model
+                )
+            }));
+        }
+        Ok(())
+    }
+
+    /// `PUT` parziale: i campi nuovi assenti prendono il valore salvato (o il
+    /// predefinito per un telefono nuovo). Il risultato ha sempre `Some`.
+    pub fn merge_into(&self, saved: Option<&Phone>) -> PhoneInput {
+        PhoneInput {
+            extra_lines: Some(
+                self.extra_lines
+                    .clone()
+                    .unwrap_or_else(|| saved.map(|p| p.extra_lines.clone()).unwrap_or_default()),
+            ),
+            expansion_modules: Some(
+                self.expansion_modules
+                    .unwrap_or_else(|| saved.map_or(0, |p| p.expansion_modules)),
+            ),
+            overrides: Some(
+                self.overrides
+                    .clone()
+                    .unwrap_or_else(|| saved.map(|p| p.overrides.clone()).unwrap_or_default()),
+            ),
+            ..self.clone()
+        }
     }
 
     /// Etichetta vuota o di soli spazi: `None`.
@@ -114,6 +225,14 @@ pub struct ProvisioningSettings {
     pub language: ProvLanguage,
     #[serde(default)]
     pub networks: Vec<String>,
+    /// Fuso IANA dei telefoni; assente: `TenantSettings.timezone`.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// Assente: il file non scrive il formato dell'ora.
+    #[serde(default)]
+    pub time_format: Option<TimeFormat>,
+    #[serde(default)]
+    pub ringtone: Ringtone,
 }
 
 // Mai i token nei log.
@@ -130,6 +249,9 @@ impl fmt::Debug for ProvisioningSettings {
             .field("resync_min", &self.resync_min)
             .field("language", &self.language)
             .field("networks", &self.networks)
+            .field("timezone", &self.timezone)
+            .field("time_format", &self.time_format)
+            .field("ringtone", &self.ringtone)
             .finish()
     }
 }
@@ -140,6 +262,15 @@ pub struct SettingsInput {
     pub resync_min: u32,
     pub language: ProvLanguage,
     pub networks: Vec<String>,
+    /// Assente: tiene il salvato; vuoto: torna al fuso del tenant.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// Assente: tiene il salvato.
+    #[serde(default)]
+    pub time_format: Option<TimeFormat>,
+    /// Assente: tiene il salvato.
+    #[serde(default)]
+    pub ringtone: Option<Ringtone>,
 }
 
 /// Impostazione del tenant non valida: il campo (`resync_min`, `networks`,
@@ -174,6 +305,9 @@ impl SettingsInput {
                     format!("rete non valida: {}", super::clean_user_agent(net)),
                 )
             })?;
+        }
+        if let Some(zone) = self.timezone.as_deref().filter(|z| !z.is_empty()) {
+            validate_timezone(zone).map_err(|error| at("timezone", error.to_string()))?;
         }
         if let Some(host) = &self.sip_host {
             validate_sip_host(host).map_err(|error| {
@@ -306,34 +440,58 @@ impl fmt::Debug for Account {
     }
 }
 
+/// Account SIP di una linea del telefono (per una base DECT, del portatile `line`).
+#[derive(Clone)]
+pub struct LineAccount {
+    pub line: u8,
+    pub account: Account,
+    pub transport: Transport,
+}
+
+// Mai la password nei log.
+impl fmt::Debug for LineAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LineAccount")
+            .field("line", &self.line)
+            .field("number", &self.account.number)
+            .field("display_name", &self.account.display_name)
+            .field("sip_username", &self.account.sip_username)
+            .field("sip_password", &"********")
+            .field("transport", &self.transport)
+            .finish()
+    }
+}
+
 #[derive(Clone)]
 pub struct PhoneProfile {
     pub mac: Mac,
     pub model: &'static ModelInfo,
-    pub account: Option<Account>,
+    /// Linee con un interno, la linea 1 per prima; vuoto: file senza account.
+    pub accounts: Vec<LineAccount>,
     pub sip_host: String,
     pub sip_port: u16,
-    pub transport: Transport,
     pub provisioning_url: String,
-    pub timezone: String,
-    pub language: ProvLanguage,
+    pub settings: EffectiveSettings,
     pub resync_min: u32,
+    /// `None`: il telefono non ha tasti gestiti e il file non ne scrive.
+    pub keys: Option<Vec<ResolvedKey>>,
+    pub expansion_modules: u8,
 }
 
-// Mai il token dell'URL né la password (questa è già mascherata da `Account`).
+// Mai il token dell'URL né le password delle linee.
 impl fmt::Debug for PhoneProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PhoneProfile")
             .field("mac", &self.mac)
             .field("model", &self.model)
-            .field("account", &self.account)
+            .field("accounts", &self.accounts)
             .field("sip_host", &self.sip_host)
             .field("sip_port", &self.sip_port)
-            .field("transport", &self.transport)
             .field("provisioning_url", &super::mask_url(&self.provisioning_url))
-            .field("timezone", &self.timezone)
-            .field("language", &self.language)
+            .field("settings", &self.settings)
             .field("resync_min", &self.resync_min)
+            .field("keys", &self.keys)
+            .field("expansion_modules", &self.expansion_modules)
             .finish()
     }
 }
@@ -366,6 +524,9 @@ mod tests {
             extension: Some("101".into()),
             transport: Transport::Udp,
             label: Some("Reception".into()),
+            extra_lines: None,
+            expansion_modules: None,
+            overrides: None,
         }
     }
 
@@ -401,6 +562,9 @@ mod tests {
             resync_min: 60,
             language: ProvLanguage::It,
             networks: vec![],
+            timezone: None,
+            time_format: None,
+            ringtone: None,
         }
     }
 
@@ -426,6 +590,13 @@ mod tests {
         assert!(s.validate().is_err());
         s.sip_host = Some("pbx.example.it".into());
         assert!(s.validate().is_ok());
+        let mut s = settings_input();
+        s.timezone = Some("Europe/Rome".into());
+        assert!(s.validate().is_ok());
+        s.timezone = Some(String::new());
+        assert!(s.validate().is_ok());
+        s.timezone = Some("Europe/Atlantide".into());
+        assert_eq!(s.check().unwrap_err().field, "timezone");
     }
 
     #[test]
@@ -487,6 +658,9 @@ mod tests {
             resync_min: 60,
             language: ProvLanguage::It,
             networks: vec![],
+            timezone: None,
+            time_format: None,
+            ringtone: Ringtone::Default,
         }
     }
 
@@ -544,6 +718,10 @@ mod tests {
             created_at: DateTime::now(),
             last_fetch: None,
             last_refused: None,
+            extra_lines: vec![],
+            expansion_modules: 0,
+            overrides: PhoneOverrides::default(),
+            keys: None,
         };
         let doc = mongodb::bson::to_document(&phone).unwrap();
         assert_eq!(doc.get_str("_id").unwrap(), "805ec0aa1601");
@@ -551,5 +729,213 @@ mod tests {
         assert_eq!(doc.get_str("transport").unwrap(), "tcp");
         let back: Phone = mongodb::bson::from_document(doc).unwrap();
         assert_eq!(back.mac, phone.mac);
+    }
+    fn line(line: u8, extension: &str) -> ExtraLine {
+        ExtraLine {
+            line,
+            extension: extension.into(),
+        }
+    }
+
+    #[test]
+    fn extra_lines_validation() {
+        let with = |lines: Vec<ExtraLine>| PhoneInput {
+            extra_lines: Some(lines),
+            ..input()
+        };
+        assert!(
+            with(vec![line(2, "102"), line(16, "116")])
+                .validate()
+                .is_ok()
+        );
+        for (bad, why) in [
+            (vec![line(1, "102")], "linea 1"),
+            (vec![line(17, "102")], "oltre il modello"),
+            (vec![line(2, "102"), line(2, "103")], "linea doppia"),
+            (vec![line(2, "101")], "stesso interno della linea 1"),
+            (vec![line(2, "102"), line(3, "102")], "interno doppio"),
+            (vec![line(2, "  ")], "interno vuoto"),
+        ] {
+            assert!(with(bad).validate().is_err(), "{why}");
+        }
+        // Moduli: fino a `max_modules` del modello, nessuno senza espansione.
+        let modules = |model: &str, n: u8| PhoneInput {
+            model: model.into(),
+            expansion_modules: Some(n),
+            ..input()
+        };
+        assert!(modules("T54W", 3).validate().is_ok());
+        assert!(modules("T54W", 4).validate().is_err());
+        assert!(modules("T31G", 0).validate().is_ok());
+        assert!(modules("T31G", 1).validate().is_err());
+        // Override con un fuso sconosciuto.
+        let bad_zone = PhoneInput {
+            overrides: Some(PhoneOverrides {
+                timezone: Some("Europe/Atlantide".into()),
+                ..PhoneOverrides::default()
+            }),
+            ..input()
+        };
+        assert!(bad_zone.validate().is_err());
+    }
+
+    fn saved_phone() -> Phone {
+        Phone {
+            mac: Mac::parse("805ec0aa1601").unwrap(),
+            vendor: Vendor::Yealink,
+            model: "T54W".into(),
+            extension: Some("101".into()),
+            transport: Transport::Udp,
+            label: None,
+            created_at: DateTime::now(),
+            last_fetch: None,
+            last_refused: None,
+            extra_lines: vec![line(2, "102")],
+            expansion_modules: 2,
+            overrides: PhoneOverrides {
+                ringtone: Some(Ringtone::Ring2),
+                ..PhoneOverrides::default()
+            },
+            keys: None,
+        }
+    }
+
+    #[test]
+    fn put_merge_keeps_absent_fields() {
+        let saved = saved_phone();
+        let merged = input().merge_into(Some(&saved));
+        assert_eq!(merged.extra_lines, Some(vec![line(2, "102")]));
+        assert_eq!(merged.expansion_modules, Some(2));
+        assert_eq!(merged.overrides, Some(saved.overrides.clone()));
+        assert_eq!(merged.label.as_deref(), Some("Reception"));
+        let explicit = PhoneInput {
+            extra_lines: Some(vec![]),
+            expansion_modules: Some(0),
+            overrides: Some(PhoneOverrides::default()),
+            ..input()
+        };
+        let merged = explicit.merge_into(Some(&saved));
+        assert_eq!(merged.extra_lines, Some(vec![]));
+        assert_eq!(merged.expansion_modules, Some(0));
+        assert_eq!(merged.overrides, Some(PhoneOverrides::default()));
+        let fresh = input().merge_into(None);
+        assert_eq!(fresh.extra_lines, Some(vec![]));
+        assert_eq!(fresh.expansion_modules, Some(0));
+        assert_eq!(fresh.overrides, Some(PhoneOverrides::default()));
+        // Assenti anche nel JSON del `PUT`.
+        let json: PhoneInput = serde_json::from_str(
+            r#"{"mac":"805ec0aa1601","vendor":"yealink","model":"T54W","extension":null,"transport":"udp","label":null}"#,
+        )
+        .unwrap();
+        assert!(json.extra_lines.is_none() && json.expansion_modules.is_none());
+        assert!(json.overrides.is_none());
+    }
+
+    #[test]
+    fn old_phone_documents_still_deserialize() {
+        // Documento del pezzo 1: nessun campo nuovo.
+        let doc = mongodb::bson::doc! {
+            "_id": "805ec0aa1601",
+            "vendor": "yealink",
+            "model": "T54W",
+            "extension": "101",
+            "transport": "tcp",
+            "label": null,
+            "created_at": DateTime::now(),
+        };
+        let phone: Phone = mongodb::bson::from_document(doc).unwrap();
+        assert!(phone.extra_lines.is_empty());
+        assert_eq!(phone.expansion_modules, 0);
+        assert_eq!(phone.overrides, PhoneOverrides::default());
+        assert!(phone.keys.is_none());
+        let settings = mongodb::bson::doc! {
+            "token": "t".repeat(32),
+            "resync_min": 60,
+            "language": "en",
+        };
+        let settings: ProvisioningSettings = mongodb::bson::from_document(settings).unwrap();
+        assert_eq!(settings.timezone, None);
+        assert_eq!(settings.time_format, None);
+        assert_eq!(settings.ringtone, Ringtone::Default);
+        // Tasti propri vuoti restano distinti da «eredita».
+        let mut own = saved_phone();
+        own.keys = Some(vec![]);
+        let back: Phone =
+            mongodb::bson::from_document(mongodb::bson::to_document(&own).unwrap()).unwrap();
+        assert_eq!(back.keys, Some(vec![]));
+    }
+
+    fn account(number: &str, password: &str) -> Account {
+        Account {
+            number: number.into(),
+            display_name: format!("Nome {number}"),
+            sip_username: format!("u{number}"),
+            sip_password: password.into(),
+        }
+    }
+
+    #[test]
+    fn profile_debug_hides_secrets() {
+        let profile = PhoneProfile {
+            mac: Mac::parse("805ec0aa1601").unwrap(),
+            model: find_model(Vendor::Yealink, "T54W").unwrap(),
+            accounts: (1..=3)
+                .map(|n| LineAccount {
+                    line: n,
+                    account: account(&format!("10{n}"), &format!("segreta-linea-{n}")),
+                    transport: Transport::Tcp,
+                })
+                .collect(),
+            sip_host: "pbx.example.it".into(),
+            sip_port: 5060,
+            provisioning_url: "https://pbx.example.it/_prov/tok_segreto_123/".into(),
+            settings: EffectiveSettings {
+                language: ProvLanguage::It,
+                timezone: "Europe/Rome".into(),
+                time_format: None,
+                ringtone: Ringtone::Default,
+            },
+            resync_min: 60,
+            keys: None,
+            expansion_modules: 0,
+        };
+        let d = format!("{profile:?}");
+        for n in 1..=3 {
+            assert!(!d.contains(&format!("segreta-linea-{n}")), "{d}");
+            assert!(d.contains(&format!("10{n}")), "{d}");
+        }
+        assert!(!d.contains("tok_segreto_123"), "{d}");
+        assert!(d.contains("/_prov/***/"), "{d}");
+        assert_eq!(d.matches("********").count(), 3, "{d}");
+    }
+
+    #[test]
+    fn line_account_debug_hides_secrets() {
+        let line = LineAccount {
+            line: 2,
+            account: account("102", "segretissima"),
+            transport: Transport::Udp,
+        };
+        let d = format!("{line:?}");
+        assert!(!d.contains("segretissima"), "{d}");
+        assert!(d.contains("********") && d.contains("u102"), "{d}");
+    }
+
+    #[test]
+    fn settings_debug_hides_token() {
+        let mut settings = tenant(None);
+        settings.previous_token = Some("p".repeat(32));
+        settings.timezone = Some("Europe/London".into());
+        settings.time_format = Some(TimeFormat::H12);
+        settings.ringtone = Ringtone::Ring4;
+        let d = format!("{settings:?}");
+        assert!(
+            !d.contains(&"t".repeat(32)) && !d.contains(&"p".repeat(32)),
+            "{d}"
+        );
+        assert!(
+            d.contains("Europe/London") && d.contains("H12") && d.contains("Ring4"),
+            "{d}"
+        );
     }
 }

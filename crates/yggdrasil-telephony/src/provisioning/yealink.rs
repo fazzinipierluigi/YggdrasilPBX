@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use super::settings::EffectiveSettings;
 use super::{CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport};
 
 const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -62,13 +63,9 @@ fn push(out: &mut String, key: &str, value: &str) {
     let _ = writeln!(out, "{key} = {}", yealink_value(value));
 }
 
-fn push_common(
-    out: &mut String,
-    url: &str,
-    resync_min: u32,
-    timezone: &str,
-    language: ProvLanguage,
-) {
+fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &EffectiveSettings) {
+    let timezone = settings.timezone.as_str();
+    let language = settings.language;
     push(out, "static.auto_provision.server.url", url);
     push(out, "static.auto_provision.power_on", "1");
     push(out, "static.auto_provision.repeat.enable", "1");
@@ -109,7 +106,9 @@ fn file(body: String) -> GeneratedFile {
 /// File `<mac>.cfg`: contiene la password SIP se il telefono ha un interno.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = String::from("#!version:1.0.0.1\n");
-    if let Some(a) = &profile.account {
+    // Solo la linea 1, come nel pezzo 1: le altre arrivano con il Task 5.
+    if let Some(line) = profile.accounts.first() {
+        let a = &line.account;
         push(&mut out, "account.1.enable", "1");
         push(&mut out, "account.1.label", &a.number);
         push(&mut out, "account.1.display_name", &a.display_name);
@@ -126,7 +125,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             "account.1.sip_server.1.port",
             &profile.sip_port.to_string(),
         );
-        let transport = match profile.transport {
+        let transport = match line.transport {
             Transport::Udp => "0",
             Transport::Tcp => "1",
         };
@@ -136,8 +135,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         &mut out,
         &profile.provisioning_url,
         profile.resync_min,
-        &profile.timezone,
-        profile.language,
+        &profile.settings,
     );
     file(out)
 }
@@ -149,8 +147,7 @@ pub fn common_file(_model: &'static ModelInfo, common: &CommonProfile) -> Genera
         &mut out,
         &common.provisioning_url,
         common.resync_min,
-        &common.timezone,
-        common.language,
+        &common.settings,
     );
     file(out)
 }

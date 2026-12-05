@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use yggdrasil_telephony::provisioning::{
-    Account, CommonProfile, Mac, PhoneProfile, ProvLanguage, Transport, Vendor, find_model,
-    generate, generate_common, preview, snom, yealink,
+    Account, CommonProfile, EffectiveSettings, LineAccount, Mac, PhoneProfile, ProvLanguage,
+    Ringtone, Transport, Vendor, find_model, generate, generate_common, preview, snom, yealink,
 };
 
 const TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -25,19 +25,38 @@ fn account(number: &str, name: &str) -> Account {
     }
 }
 
+fn settings() -> EffectiveSettings {
+    EffectiveSettings {
+        language: ProvLanguage::It,
+        timezone: "Europe/Rome".into(),
+        time_format: None,
+        ringtone: Ringtone::Default,
+    }
+}
+
+/// Profilo del pezzo 1: una sola linea, nessun tasto, nessuna impostazione nuova.
 fn profile(vendor: Vendor, model: &str, mac: &str, transport: Transport) -> PhoneProfile {
     PhoneProfile {
         mac: Mac::parse(mac).unwrap(),
         model: find_model(vendor, model).unwrap(),
-        account: Some(account("201", "Mario Rossi")),
+        accounts: vec![LineAccount {
+            line: 1,
+            account: account("201", "Mario Rossi"),
+            transport,
+        }],
         sip_host: "pbx.example".into(),
         sip_port: 5060,
-        transport,
         provisioning_url: url(),
-        timezone: "Europe/Rome".into(),
-        language: ProvLanguage::It,
+        settings: settings(),
         resync_min: 60,
+        keys: None,
+        expansion_modules: 0,
     }
+}
+
+/// Sostituisce l'account della linea 1 (il trasporto resta).
+fn set_account(p: &mut PhoneProfile, account: Account) {
+    p.accounts[0].account = account;
 }
 
 fn t54w(transport: Transport) -> PhoneProfile {
@@ -56,8 +75,7 @@ fn common(vendor: Vendor, model: &str) -> CommonProfile {
     let _ = (vendor, model);
     CommonProfile {
         provisioning_url: url(),
-        timezone: "Europe/Rome".into(),
-        language: ProvLanguage::It,
+        settings: settings(),
         resync_min: 60,
     }
 }
@@ -75,7 +93,7 @@ fn yealink_t54w_tcp() {
 #[test]
 fn yealink_without_account() {
     let mut p = t54w(Transport::Udp);
-    p.account = None;
+    p.accounts.clear();
     insta::assert_snapshot!(text(&generate(&p)));
 }
 
@@ -98,7 +116,7 @@ fn snom_d785_tcp() {
 #[test]
 fn snom_without_account() {
     let mut p = d785(Transport::Udp);
-    p.account = None;
+    p.accounts.clear();
     insta::assert_snapshot!(text(&generate(&p)));
 }
 
@@ -117,9 +135,9 @@ fn without_controls(s: &str) -> String {
 #[test]
 fn hostile_display_name_yealink_stays_on_one_line() {
     let mut plain = t54w(Transport::Udp);
-    plain.account = Some(account("201", "Mario Rossi"));
+    set_account(&mut plain, account("201", "Mario Rossi"));
     let mut hostile = plain.clone();
-    hostile.account = Some(account("201", HOSTILE));
+    set_account(&mut hostile, account("201", HOSTILE));
     let a = text(&generate(&plain));
     let b = text(&generate(&hostile));
     assert_eq!(a.lines().count(), b.lines().count());
@@ -131,7 +149,7 @@ fn hostile_display_name_yealink_stays_on_one_line() {
     assert!(!b.contains('\r'));
     // Un nome lunghissimo viene tagliato.
     let mut long = plain.clone();
-    long.account = Some(account("201", &"n".repeat(500)));
+    set_account(&mut long, account("201", &"n".repeat(500)));
     let l = text(&generate(&long));
     let line = l
         .lines()
@@ -180,7 +198,7 @@ fn snom_map(xml: &str) -> BTreeMap<String, String> {
 #[test]
 fn hostile_display_name_snom_is_well_formed_xml() {
     let mut p = d785(Transport::Tcp);
-    p.account = Some(account("201", HOSTILE));
+    set_account(&mut p, account("201", HOSTILE));
     let map = snom_map(&text(&generate(&p)));
     assert_eq!(map["user_realname"], without_controls(HOSTILE));
     assert_eq!(map["user_name"], "201");
@@ -242,16 +260,16 @@ fn transport_values() {
 #[test]
 fn utc_and_unknown_zones() {
     let mut p = t54w(Transport::Udp);
-    p.timezone = "UTC".into();
+    p.settings.timezone = "UTC".into();
     let y = yealink_map(&text(&generate(&p)));
     assert_eq!(y["local_time.time_zone"], "0");
     assert_eq!(y["local_time.summer_time"], "0");
     assert!(!y.contains_key("local_time.time_zone_name"));
-    p.timezone = "Asia/Kolkata".into();
+    p.settings.timezone = "Asia/Kolkata".into();
     let y = yealink_map(&text(&generate(&p)));
     assert_eq!(y["local_time.time_zone"], "+5:30");
     let mut s = d785(Transport::Udp);
-    s.timezone = "UTC".into();
+    s.settings.timezone = "UTC".into();
     assert!(!snom_map(&text(&generate(&s))).contains_key("timezone"));
 }
 
@@ -276,7 +294,7 @@ fn common_files_have_no_secrets() {
 #[test]
 fn file_contains_only_its_extension() {
     for mut p in [t54w(Transport::Udp), d785(Transport::Udp)] {
-        p.account = Some(account("190", "Uno"));
+        set_account(&mut p, account("190", "Uno"));
         let t = text(&generate(&p));
         assert!(!t.contains("191"));
         let n = t.matches("190").count();
@@ -329,11 +347,10 @@ fn profiles_debug_hides_token_and_password() {
     let url = "https://pbx.example/_prov/tok_segreto_123/".to_string();
     let mut p = t54w(Transport::Udp);
     p.provisioning_url = url.clone();
-    p.account.as_mut().unwrap().sip_password = "segreta123".into();
+    p.accounts[0].account.sip_password = "segreta123".into();
     let c = CommonProfile {
         provisioning_url: url,
-        timezone: "Europe/Rome".into(),
-        language: ProvLanguage::It,
+        settings: settings(),
         resync_min: 60,
     };
     for d in [format!("{p:?}"), format!("{c:?}")] {
@@ -343,4 +360,30 @@ fn profiles_debug_hides_token_and_password() {
         );
         assert!(d.contains("/_prov/***/"));
     }
+}
+
+/// Gli snapshot del pezzo 1 restano quelli committati: nessun `.snap.new` in
+/// sospeso e l'elenco dei file è lo stesso.
+#[test]
+fn piece1_snapshots_are_unchanged() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("provisioning_files__"))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "provisioning_files__snom_common_d785.snap",
+            "provisioning_files__snom_d785_tcp.snap",
+            "provisioning_files__snom_d785_udp.snap",
+            "provisioning_files__snom_without_account.snap",
+            "provisioning_files__yealink_common.snap",
+            "provisioning_files__yealink_t54w_tcp.snap",
+            "provisioning_files__yealink_t54w_udp.snap",
+            "provisioning_files__yealink_without_account.snap",
+        ]
+    );
 }

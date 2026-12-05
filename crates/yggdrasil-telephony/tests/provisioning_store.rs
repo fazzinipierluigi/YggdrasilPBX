@@ -36,6 +36,9 @@ fn input(mac: &str, extension: Option<&str>) -> PhoneInput {
         extension: extension.map(str::to_string),
         transport: Transport::Udp,
         label: Some("  Reception  ".to_string()),
+        extra_lines: None,
+        expansion_modules: None,
+        overrides: None,
     }
 }
 
@@ -391,6 +394,9 @@ async fn settings_are_created_once_with_a_token() {
             resync_min: 120,
             language: ProvLanguage::En,
             networks: vec!["10.0.0.0/24".to_string()],
+            timezone: None,
+            time_format: None,
+            ringtone: None,
         },
     )
     .await
@@ -407,6 +413,9 @@ async fn settings_are_created_once_with_a_token() {
             resync_min: 5,
             language: ProvLanguage::It,
             networks: vec![],
+            timezone: None,
+            time_format: None,
+            ringtone: None,
         },
     )
     .await;

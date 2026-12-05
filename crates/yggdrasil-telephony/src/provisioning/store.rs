@@ -127,6 +127,11 @@ pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, Te
         created_at: DateTime::now(),
         last_fetch: None,
         last_refused: None,
+        // Linee in più, moduli e override si salvano con il Task 4 (controlli sugli interni).
+        extra_lines: Vec::new(),
+        expansion_modules: 0,
+        overrides: Default::default(),
+        keys: None,
     };
     db.collection::<Phone>(PHONES_COLLECTION)
         .insert_one(&phone)

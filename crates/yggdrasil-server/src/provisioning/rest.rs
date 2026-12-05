@@ -120,6 +120,9 @@ impl PhoneBody {
             extension: self.extension,
             transport: self.transport,
             label: self.label,
+            extra_lines: None,
+            expansion_modules: None,
+            overrides: None,
         }
     }
 }

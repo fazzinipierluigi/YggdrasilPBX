@@ -276,3 +276,27 @@ async fn regenerate_sip_password_of_missing_extension_is_not_found() {
     ));
     assert!(list_extensions(&db).await.unwrap().is_empty());
 }
+
+#[test]
+fn extension_debug_hides_secrets() {
+    let doc = mongodb::bson::doc! {
+        "_id": "101",
+        "display_name": "Mario Rossi",
+        "sip_username": "acme-101",
+        "sip_password": "password-sip-segretissima",
+        "pin_hash": "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
+        "created_at": mongodb::bson::DateTime::now(),
+    };
+    let extension: yggdrasil_telephony::extension::Extension =
+        mongodb::bson::from_document(doc).unwrap();
+    let d = format!("{extension:?}");
+    assert!(!d.contains("password-sip-segretissima"), "{d}");
+    assert!(
+        !d.contains("a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"),
+        "{d}"
+    );
+    assert!(
+        d.contains("********") && d.contains("acme-101") && d.contains("Mario Rossi"),
+        "{d}"
+    );
+}

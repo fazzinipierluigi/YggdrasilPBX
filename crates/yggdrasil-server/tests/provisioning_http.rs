@@ -93,6 +93,9 @@ fn phone(mac: &str, vendor: Vendor, model: &str, extension: Option<&str>) -> Pho
         extension: extension.map(str::to_string),
         transport: Transport::Udp,
         label: None,
+        extra_lines: None,
+        expansion_modules: None,
+        overrides: None,
     }
 }
 
@@ -664,6 +667,9 @@ async fn tenant_networks_outside_is_404_without_event_and_recorded_on_the_phone(
             resync_min: 60,
             language: ProvLanguage::It,
             networks: vec!["192.0.2.0/24".to_string()],
+            timezone: None,
+            time_format: None,
+            ringtone: None,
         },
     )
     .await

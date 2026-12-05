@@ -168,6 +168,9 @@ mod tests {
             resync_min: 60,
             language: ProvLanguage::It,
             networks: vec![],
+            timezone: None,
+            time_format: None,
+            ringtone: Default::default(),
         }
     }
 

@@ -107,7 +107,7 @@ pub struct MobileForward {
     pub mode: MobileMode,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Extension {
     #[serde(rename = "_id")]
     pub number: String,
@@ -169,6 +169,34 @@ pub struct Extension {
     #[serde(default)]
     pub allowed_networks: Vec<String>,
     pub created_at: DateTime,
+}
+
+// Mai la password SIP nei log; l'hash del PIN non compare.
+impl std::fmt::Debug for Extension {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Extension")
+            .field("number", &self.number)
+            .field("display_name", &self.display_name)
+            .field("sip_username", &self.sip_username)
+            .field("sip_password", &"********")
+            .field("outbound_caller_id", &self.outbound_caller_id)
+            .field("class_of_service", &self.class_of_service)
+            .field("max_devices", &self.max_devices)
+            .field("mobile", &self.mobile)
+            .field("hot_desk", &self.hot_desk)
+            .field("occupant", &self.occupant)
+            .field("follow_me", &self.follow_me)
+            .field("can_record_sounds", &self.can_record_sounds)
+            .field("vm_on_no_answer", &self.vm_on_no_answer)
+            .field("vm_on_busy", &self.vm_on_busy)
+            .field("vm_on_unavailable", &self.vm_on_unavailable)
+            .field("vm_ring_s", &self.vm_ring_s)
+            .field("record_mode", &self.record_mode)
+            .field("record_on_demand", &self.record_on_demand)
+            .field("allowed_networks", &self.allowed_networks)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Extension {

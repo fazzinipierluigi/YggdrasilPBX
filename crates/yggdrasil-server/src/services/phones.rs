@@ -25,10 +25,10 @@ use serde::{Serialize, Serializer};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::{
-    self as prov, Account, FetchScheme, LastFetch, Mac, Phone, PhoneInput, PhoneProfile,
-    PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile,
-    SettingsInput, Transport, Vendor, effective, find_model, model_from_user_agent,
-    parse_file_name, provisioning_url, vendor_hint,
+    self as prov, Account, FetchScheme, LastFetch, LineAccount, Mac, Phone, PhoneInput,
+    PhoneProfile, PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch,
+    RequestedFile, SettingsInput, Transport, Vendor, effective, effective_settings, find_model,
+    model_from_user_agent, parse_file_name, provisioning_url, vendor_hint,
 };
 use yggdrasil_telephony::security::Cidr;
 use yggdrasil_telephony::settings::get_settings;
@@ -490,15 +490,20 @@ pub async fn preview(
                 .unwrap_or_default(),
         ),
     };
+    // Solo la linea 1 e nessun tasto: linee in più e tasti arrivano con il Task 11.
     let account = match &phone.extension {
         Some(number) => find_extension(&tenant.db, number)
             .await
             .map_err(internal)?
-            .map(|extension| Account {
-                number: extension.number,
-                display_name: extension.display_name,
-                sip_username: extension.sip_username,
-                sip_password: extension.sip_password,
+            .map(|extension| LineAccount {
+                line: 1,
+                account: Account {
+                    number: extension.number,
+                    display_name: extension.display_name,
+                    sip_username: extension.sip_username,
+                    sip_password: extension.sip_password,
+                },
+                transport: phone.transport,
             }),
         None => None,
     };
@@ -506,14 +511,14 @@ pub async fn preview(
     let profile = PhoneProfile {
         mac: phone.mac,
         model,
-        account,
+        accounts: account.into_iter().collect(),
         sip_host,
         sip_port: SIP_PORT,
-        transport: phone.transport,
         provisioning_url: provisioning_url(&public_url, &settings.token),
-        timezone,
-        language: settings.language,
+        settings: effective_settings(&timezone, &settings, &phone.overrides),
         resync_min: settings.resync_min,
+        keys: None,
+        expansion_modules: phone.expansion_modules,
     };
     Ok(prov::preview(&profile))
 }
