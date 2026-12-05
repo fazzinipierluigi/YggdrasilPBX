@@ -525,6 +525,7 @@ fn old_extension_documents_read_without_allowed_networks() {
         record_mode: Default::default(),
         record_on_demand: false,
         allowed_networks: vec!["10.0.0.0/8".into()],
+        encryption: Default::default(),
         created_at: DateTime::from_millis(0),
     };
     let mut stored = to_document(&extension).unwrap();
@@ -696,4 +697,23 @@ async fn futures_collect(
         .try_collect()
         .await
         .unwrap_or_default()
+}
+
+#[test]
+fn extension_and_trunk_documents_without_new_fields_read_defaults() {
+    use yggdrasil_telephony::sip_tls::{Encryption, TrunkTransport};
+    use yggdrasil_telephony::trunk::Trunk;
+    let ext = doc! {
+        "_id": "100", "display_name": "Uno", "sip_username": "acme-100",
+        "sip_password": "x", "created_at": DateTime::from_millis(0),
+    };
+    let ext: Extension = from_document(ext).unwrap();
+    assert_eq!(ext.encryption, Encryption::Nessuna);
+    let trunk = doc! {
+        "_id": "t", "display_name": "T", "host": "h", "port": 5060,
+        "username": "", "password": "", "created_at": DateTime::from_millis(0),
+    };
+    let trunk: Trunk = from_document(trunk).unwrap();
+    assert_eq!(trunk.transport, TrunkTransport::Udp);
+    assert_eq!(trunk.encryption, Encryption::Nessuna);
 }

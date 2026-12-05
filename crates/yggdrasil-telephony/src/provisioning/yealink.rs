@@ -219,6 +219,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         let transport = match line.transport {
             Transport::Udp => "0",
             Transport::Tcp => "1",
+            Transport::Tls => "2",
         };
         push(&mut out, &key("sip_server.1.transport_type"), transport);
     }

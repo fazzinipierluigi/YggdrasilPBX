@@ -71,6 +71,16 @@ struct TuiSection {
     socket: Option<PathBuf>,
 }
 
+/// Sezione opzionale `[sip_tls]`: da dove viene il certificato del SIP su
+/// TLS. Non accende il TLS: l'uso sta in `platform_config/sip_tls`. Entrambi i
+/// percorsi o nessuno (un campo mancante è un errore di parsing).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SipTlsSection {
+    pub cert_path: PathBuf,
+    pub key_path: PathBuf,
+}
+
 /// Socket del canale locale della TUI se `[tui] socket` manca.
 pub const DEFAULT_TUI_SOCKET: &str = "/run/yggdrasil/tui.sock";
 
@@ -80,6 +90,7 @@ struct RawConfig {
     logging: LoggingSection,
     asterisk: Option<AsteriskRelease>,
     tui: Option<TuiSection>,
+    sip_tls: Option<SipTlsSection>,
 }
 
 /// Configurazione validata del layer HTTP/TLS. `tenant_routing = "domain"`
@@ -100,6 +111,8 @@ pub struct Config {
     /// lista di `[server] trusted_proxies` (predefinito loopback), negli altri
     /// modi vuota.
     pub trusted_proxies: Vec<Cidr>,
+    /// `[sip_tls]`: fonte del certificato del SIP su TLS, se presente.
+    pub sip_tls: Option<SipTlsSection>,
 }
 
 impl Config {
@@ -273,6 +286,7 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
             .and_then(|tui| tui.socket)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_TUI_SOCKET)),
         trusted_proxies,
+        sip_tls: raw.sip_tls,
     })
 }
 

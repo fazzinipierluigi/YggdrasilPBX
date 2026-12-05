@@ -41,7 +41,7 @@ pub use mac::Mac;
 pub use model::{
     Account, Effective, ExtraLine, GeneratedFile, InvalidSetting, LastFetch, LineAccount, Phone,
     PhoneInput, PhoneProfile, PlatformProvisioning, ProvLanguage, ProvisioningSettings,
-    RefusedFetch, SettingsInput, effective, provisioning_url,
+    RefusedFetch, RefusedReason, SettingsInput, effective, provisioning_url,
 };
 pub use settings::{
     EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, effective_settings, validate_timezone,

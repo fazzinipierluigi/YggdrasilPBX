@@ -543,3 +543,65 @@ path = "/var/log/yggdrasil/yggdrasil.log"
 
     assert!(load_config(&path).unwrap().trusted_proxies.is_empty());
 }
+
+fn config_with_tail(tail: &str) -> tempfile::TempPath {
+    write_temp_config(&format!(
+        r#"
+[server]
+mode = "behind_proxy"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+
+{tail}
+"#
+    ))
+}
+
+#[test]
+fn config_sip_tls_needs_both_paths() {
+    let ok = load_config(&config_with_tail(
+        "[sip_tls]\ncert_path = \"/etc/sip/full.pem\"\nkey_path = \"/etc/sip/key.pem\"",
+    ))
+    .unwrap();
+    let section = ok.sip_tls.unwrap();
+    assert_eq!(
+        section.cert_path,
+        std::path::PathBuf::from("/etc/sip/full.pem")
+    );
+    assert_eq!(
+        section.key_path,
+        std::path::PathBuf::from("/etc/sip/key.pem")
+    );
+    assert!(
+        load_config(&config_with_tail(""))
+            .unwrap()
+            .sip_tls
+            .is_none()
+    );
+    for only in [
+        "[sip_tls]\ncert_path = \"/etc/sip/full.pem\"",
+        "[sip_tls]\nkey_path = \"/etc/sip/key.pem\"",
+    ] {
+        let error = load_config(&config_with_tail(only)).unwrap_err();
+        assert!(
+            matches!(error, ServerConfigError::TomlParse { .. }),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn config_sip_tls_unknown_field_is_error() {
+    let error = load_config(&config_with_tail(
+        "[sip_tls]\ncert_path = \"/a\"\nkey_path = \"/b\"\nport = 5061",
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(error, ServerConfigError::TomlParse { .. }),
+        "{error}"
+    );
+}

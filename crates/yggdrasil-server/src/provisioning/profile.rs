@@ -209,6 +209,8 @@ pub async fn build_profile(
                     sip_password: extension.sip_password,
                 },
                 transport: phone.transport,
+                port: SIP_PORT,
+                srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
             });
         }
     }
@@ -486,6 +488,8 @@ mod tests {
                         sip_password: password.into(),
                     },
                     transport: Transport::Udp,
+                    port: SIP_PORT,
+                    srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
                 }],
                 sip_host: "sip.example.it".into(),
                 sip_port: SIP_PORT,

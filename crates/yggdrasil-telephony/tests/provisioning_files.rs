@@ -43,6 +43,8 @@ fn profile(vendor: Vendor, model: &str, mac: &str, transport: Transport) -> Phon
             line: 1,
             account: account("201", "Mario Rossi"),
             transport,
+            port: 5060,
+            srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
         }],
         sip_host: "pbx.example".into(),
         sip_port: 5060,

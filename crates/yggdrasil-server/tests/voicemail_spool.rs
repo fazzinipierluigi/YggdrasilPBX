@@ -368,6 +368,7 @@ async fn deleting_the_extension_archives_the_box() {
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     setup_tenant_with_user_role(

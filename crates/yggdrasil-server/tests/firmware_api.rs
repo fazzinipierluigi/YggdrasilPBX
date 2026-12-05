@@ -95,6 +95,7 @@ async fn fixture() -> Fx {
         services: Default::default(),
         security: Default::default(),
         backup: Default::default(),
+        sip_tls: Default::default(),
         provisioning,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),

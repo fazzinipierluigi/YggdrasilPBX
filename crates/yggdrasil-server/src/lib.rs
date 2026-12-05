@@ -64,6 +64,7 @@ pub mod services;
 pub mod settings;
 pub mod setup;
 mod shutdown;
+pub mod sip_tls;
 pub mod sound_recorder;
 pub mod sounds;
 mod tenant;
@@ -99,7 +100,7 @@ pub mod voicemail_watch;
 
 pub use config::{
     AsteriskRelease, Config, DEFAULT_TUI_SOCKET, LoggingConfig, Mode, ServerConfigError,
-    asterisk_log_path, load_config,
+    SipTlsSection, asterisk_log_path, load_config,
 };
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;

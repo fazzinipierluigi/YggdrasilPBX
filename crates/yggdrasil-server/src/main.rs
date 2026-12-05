@@ -481,6 +481,7 @@ async fn service_main() {
             asterisk_config_dir: std::path::PathBuf::new(),
             asterisk_data_dir: std::path::PathBuf::new(),
             asterisk_control: asterisk_control_tx.clone(),
+            sip_tls: Default::default(),
             provisioning: Default::default(),
         };
 
@@ -616,6 +617,9 @@ async fn service_main() {
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
+        sip_tls: std::sync::Arc::new(yggdrasil_server::sip_tls::SipTlsShared::new(
+            yggdrasil_server::sip_tls::resolve_source(&config),
+        )),
         provisioning: Default::default(),
     };
 
@@ -821,6 +825,7 @@ mod tests {
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+            sip_tls: Default::default(),
             provisioning: Default::default(),
         }
     }

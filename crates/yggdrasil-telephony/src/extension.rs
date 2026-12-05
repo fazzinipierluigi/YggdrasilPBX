@@ -2,6 +2,7 @@ use crate::error::TelephonyError;
 use crate::follow_me::FollowMe;
 use crate::recording::ExtensionRecordMode;
 use crate::references::Ref;
+use crate::sip_tls::Encryption;
 use crate::validation::{
     validate_caller_id, validate_identifier, validate_mobile_number, validate_name, validate_pin,
 };
@@ -168,6 +169,10 @@ pub struct Extension {
     /// indirizzo. Assente nei documenti precedenti: vuoto.
     #[serde(default)]
     pub allowed_networks: Vec<String>,
+    /// Cifratura del tratto telefono-PBX. Assente nei documenti precedenti:
+    /// `nessuna`.
+    #[serde(default)]
+    pub encryption: Encryption,
     pub created_at: DateTime,
 }
 
@@ -355,6 +360,7 @@ pub async fn create_extension_with_caller_id(
         record_mode: ExtensionRecordMode::None,
         record_on_demand: false,
         allowed_networks: Vec::new(),
+        encryption: Encryption::Nessuna,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)

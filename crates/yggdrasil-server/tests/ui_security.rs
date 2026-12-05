@@ -61,6 +61,7 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: config.path().to_path_buf(),
         asterisk_data_dir: config.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     // Il client è `x-test-ip`, come lo metterebbe lo strato di `ClientAddr`.
@@ -725,6 +726,7 @@ async fn check_tab_lists_levels_and_recheck_button() {
         },
         asterisk_release: None,
         tui_socket: logs.path().join("tui.sock"),
+        sip_tls: None,
         trusted_proxies: vec![Cidr::parse("127.0.0.1/32").unwrap()],
     });
     let reply = call(&fx, "platform_security_check", "").await;

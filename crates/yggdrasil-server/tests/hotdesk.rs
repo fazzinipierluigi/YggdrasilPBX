@@ -236,6 +236,7 @@ async fn state(
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_data_dir: config_dir.to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     }
 }

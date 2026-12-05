@@ -789,6 +789,8 @@ fn trunk_with(name: &str, tariff: Vec<TariffLine>) -> Trunk {
         tariff,
         max_channels: None,
         accepts_foreign_cli: false,
+        transport: Default::default(),
+        encryption: Default::default(),
         created_at: DateTime::now(),
     }
 }

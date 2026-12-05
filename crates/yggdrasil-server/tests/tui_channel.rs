@@ -158,6 +158,7 @@ fn state_with(
         asterisk_config_dir: config_dir.clone(),
         asterisk_data_dir: config_dir,
         asterisk_control: control_tx,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     (state, control_rx)

@@ -170,6 +170,7 @@ async fn harness(with_asterisk: bool) -> Harness {
         asterisk_config_dir: config_dir,
         asterisk_data_dir: dir.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     Harness {

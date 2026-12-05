@@ -13,6 +13,7 @@ use super::mac::Mac;
 use super::settings::{EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, validate_timezone};
 use crate::TelephonyError;
 use crate::security::Cidr;
+use crate::sip_tls::Srtp;
 
 fn invalid(msg: impl Into<String>) -> TelephonyError {
     TelephonyError::InvalidValue(msg.into())
@@ -32,6 +33,17 @@ pub struct LastFetch {
 pub struct RefusedFetch {
     pub at: DateTime,
     pub ip: String,
+    /// Assente nei documenti vecchi: `None` (il 403 del HTTP in chiaro).
+    #[serde(default)]
+    pub reason: Option<RefusedReason>,
+}
+
+/// Perché una richiesta è stata rifiutata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedReason {
+    PlainHttp,
+    SecureConfigOverHttp,
 }
 
 /// Linea in più di un telefono: la linea 2… del modello con il suo interno
@@ -447,6 +459,9 @@ pub struct LineAccount {
     pub line: u8,
     pub account: Account,
     pub transport: Transport,
+    /// Porta del server SIP per questa linea.
+    pub port: u16,
+    pub srtp: Srtp,
 }
 
 // Mai la password nei log.
@@ -459,6 +474,8 @@ impl fmt::Debug for LineAccount {
             .field("sip_username", &self.account.sip_username)
             .field("sip_password", &"********")
             .field("transport", &self.transport)
+            .field("port", &self.port)
+            .field("srtp", &self.srtp)
             .finish()
     }
 }
@@ -479,6 +496,13 @@ pub struct PhoneProfile {
     pub expansion_modules: u8,
     /// Firmware effettivo; `None`: il file è identico a quello dei pezzi 1 e 2.
     pub firmware: Option<FirmwareRef>,
+}
+
+impl PhoneProfile {
+    /// Il profilo ha linee cifrate e non si serve in HTTP in chiaro. Stub: `false` (Task 4).
+    pub fn needs_secure_channel(&self) -> bool {
+        false
+    }
 }
 
 // Mai il token dell'URL né le password delle linee.
@@ -519,6 +543,18 @@ impl fmt::Debug for GeneratedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_fetch_without_reason_reads_as_none() {
+        let old = mongodb::bson::doc! { "at": DateTime::from_millis(0), "ip": "10.0.0.1" };
+        let r: RefusedFetch = mongodb::bson::from_document(old).unwrap();
+        assert_eq!(r.reason, None);
+        let new = mongodb::bson::doc! {
+            "at": DateTime::from_millis(0), "ip": "10.0.0.1", "reason": "secure_config_over_http"
+        };
+        let r: RefusedFetch = mongodb::bson::from_document(new).unwrap();
+        assert_eq!(r.reason, Some(RefusedReason::SecureConfigOverHttp));
+    }
 
     fn input() -> PhoneInput {
         PhoneInput {
@@ -888,6 +924,8 @@ mod tests {
                     line: n,
                     account: account(&format!("10{n}"), &format!("segreta-linea-{n}")),
                     transport: Transport::Tcp,
+                    port: 5060,
+                    srtp: Srtp::Off,
                 })
                 .collect(),
             sip_host: "pbx.example.it".into(),
@@ -955,6 +993,8 @@ mod tests {
             line: 2,
             account: account("102", "segretissima"),
             transport: Transport::Udp,
+            port: 5060,
+            srtp: Srtp::Off,
         };
         let d = format!("{line:?}");
         assert!(!d.contains("segretissima"), "{d}");

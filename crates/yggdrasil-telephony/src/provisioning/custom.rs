@@ -435,6 +435,8 @@ pub fn sample_profile(model: &'static ModelInfo, base: &PhoneProfile) -> PhonePr
                 sip_password: format!("campione-{n}"),
             },
             transport: Transport::Udp,
+            port: base.sip_port,
+            srtp: crate::sip_tls::Srtp::Off,
         })
         .collect();
     let keys = (model.keys > 0).then(|| {
@@ -834,6 +836,8 @@ mod tests {
                 sip_password: password.into(),
             },
             transport: Transport::Udp,
+            port: 5060,
+            srtp: crate::sip_tls::Srtp::Off,
         };
         let profile = PhoneProfile {
             mac: Mac::parse("805ec0aa1601").unwrap(),

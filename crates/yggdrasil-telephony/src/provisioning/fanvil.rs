@@ -110,6 +110,7 @@ fn push_lines(out: &mut String, profile: &PhoneProfile) {
         let transport = match line.transport {
             Transport::Udp => "0",
             Transport::Tcp => "1",
+            Transport::Tls => "3",
         };
         element(out, 12, "Transport", transport);
         if let Some(ring) = &ring {

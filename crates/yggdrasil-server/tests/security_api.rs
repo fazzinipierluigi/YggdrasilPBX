@@ -77,6 +77,7 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: dir.path().to_path_buf(),
         asterisk_data_dir: dir.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     let control = state.mongo.control();
@@ -973,6 +974,7 @@ fn test_config(logs: &std::path::Path) -> yggdrasil_server::Config {
         },
         asterisk_release: None,
         tui_socket: logs.join("tui.sock"),
+        sip_tls: None,
         trusted_proxies: vec![Cidr::parse("127.0.0.1/32").unwrap()],
     }
 }

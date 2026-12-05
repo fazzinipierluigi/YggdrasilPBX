@@ -32,6 +32,8 @@ fn line(line: u8, number: &str, name: &str, transport: Transport) -> LineAccount
             sip_password: password,
         },
         transport,
+        port: 5060,
+        srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
     }
 }
 

@@ -76,6 +76,7 @@ async fn fixture() -> Fx {
         security: Default::default(),
         backup: Default::default(),
         // Il figlio del rendering è il binario vero, non quello dei test.
+        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()

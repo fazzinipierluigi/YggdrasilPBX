@@ -29,6 +29,7 @@ pub enum Transport {
     #[default]
     Udp,
     Tcp,
+    Tls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +66,8 @@ pub struct ModelInfo {
     /// Grandstream: `cfg<modello>.xml`; Fanvil: `F0V0<modello>00000.cfg` (Task 1);
     /// Poly: `000000000000.cfg`. `None` se il produttore non ne chiede uno.
     pub common_file: Option<&'static str>,
+    /// TLS e SRTP supportati dal modello (Task 1 del pezzo 4: tutti).
+    pub secure_sip: bool,
 }
 
 const EXP43: ExpansionInfo = ExpansionInfo {
@@ -113,6 +116,7 @@ const fn desk(
         line_keys: keys,
         expansion,
         common_file,
+        secure_sip: true,
     }
 }
 
@@ -133,6 +137,7 @@ const fn dect(
         line_keys: 0,
         expansion: None,
         common_file,
+        secure_sip: true,
     }
 }
 
@@ -498,6 +503,20 @@ pub fn vendor_hint(name: &str) -> Option<Vendor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_tls_serde() {
+        assert_eq!(serde_json::to_string(&Transport::Tls).unwrap(), "\"tls\"");
+        assert_eq!(
+            serde_json::from_str::<Transport>("\"tls\"").unwrap(),
+            Transport::Tls
+        );
+    }
+
+    #[test]
+    fn every_model_supports_secure_sip() {
+        assert!(MODELS.iter().all(|m| m.secure_sip));
+    }
 
     fn mac(s: &str) -> Mac {
         Mac::parse(s).unwrap()

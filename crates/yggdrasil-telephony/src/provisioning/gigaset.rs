@@ -204,6 +204,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         let transport = match first.transport {
             Transport::Udp => "1",
             Transport::Tcp => "2",
+            Transport::Tls => "3",
         };
         for (name, val) in [
             ("Name", "Yggdrasil"),

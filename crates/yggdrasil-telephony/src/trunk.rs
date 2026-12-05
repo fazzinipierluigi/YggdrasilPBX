@@ -1,4 +1,5 @@
 use crate::error::TelephonyError;
+use crate::sip_tls::{Encryption, TrunkTransport};
 use crate::validation::{
     validate_caller_id, validate_config_value, validate_host, validate_name, validate_number_prefix,
 };
@@ -98,6 +99,13 @@ pub struct Trunk {
     /// trunk esistenti dalla migrazione 7.
     #[serde(default)]
     pub accepts_foreign_cli: bool,
+    /// Trasporto verso l'operatore. Assente nei documenti precedenti: `udp`.
+    #[serde(default)]
+    pub transport: TrunkTransport,
+    /// Cifratura verso l'operatore; `preferita` e `obbligatoria` chiedono
+    /// `transport = tls`. Assente: `nessuna`.
+    #[serde(default)]
+    pub encryption: Encryption,
     pub created_at: DateTime,
 }
 
@@ -347,6 +355,8 @@ pub async fn create_trunk_with_options(
         tariff: Vec::new(),
         max_channels: None,
         accepts_foreign_cli: false,
+        transport: TrunkTransport::Udp,
+        encryption: Encryption::Nessuna,
         created_at: DateTime::now(),
     };
     db.collection::<Trunk>(TRUNKS_COLLECTION)

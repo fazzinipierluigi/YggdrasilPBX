@@ -80,6 +80,7 @@ async fn fixture() -> Fixture {
         asterisk_data_dir: config.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         // Il processo figlio dei template è il binario vero.
+        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()

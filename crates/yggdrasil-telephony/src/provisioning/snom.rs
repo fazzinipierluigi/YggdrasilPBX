@@ -233,12 +233,17 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         setting(&mut out, "user_name", idx, &a.sip_username);
         setting(&mut out, "user_pass", idx, &a.sip_password);
         setting(&mut out, "user_host", idx, &host);
-        if line.transport == Transport::Tcp {
+        let outbound = match line.transport {
+            Transport::Udp => None,
+            Transport::Tcp => Some("tcp"),
+            Transport::Tls => Some("tls"),
+        };
+        if let Some(outbound) = outbound {
             setting(
                 &mut out,
                 "user_outbound",
                 idx,
-                &format!("{host};transport=tcp"),
+                &format!("{host};transport={outbound}"),
             );
         }
     }

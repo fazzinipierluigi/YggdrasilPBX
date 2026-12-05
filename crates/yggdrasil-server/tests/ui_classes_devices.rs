@@ -182,6 +182,7 @@ async fn fixture_with(astdb: Option<Arc<dyn AstDb>>) -> Fixture {
         asterisk_config_dir: config.0.clone(),
         asterisk_data_dir: config.0.clone(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     for slug in ["acme", "beta"] {

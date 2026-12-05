@@ -39,6 +39,7 @@ fn base_extension() -> Extension {
         record_mode: Default::default(),
         record_on_demand: false,
         allowed_networks: Vec::new(),
+        encryption: Default::default(),
         // Fisso: l'ora corrente può contenere le cifre del PIN cercate dai test.
         created_at: DateTime::from_millis(0),
     }

@@ -401,6 +401,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         let transport = match line.transport {
             Transport::Udp => "0",
             Transport::Tcp => "1",
+            Transport::Tls => "2",
         };
         for (pvalue, text) in pv.iter().zip([
             "1",

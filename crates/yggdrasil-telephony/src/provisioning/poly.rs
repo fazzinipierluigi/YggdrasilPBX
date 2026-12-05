@@ -157,6 +157,7 @@ fn reg(profile: &PhoneProfile) -> Element {
         let transport = match line.transport {
             Transport::Udp => "UDPOnly",
             Transport::Tcp => "TCPOnly",
+            Transport::Tls => "TLS",
         };
         e.set(format!("reg.{n}.server.1.transport"), transport);
         if let Some(ring) = ring {

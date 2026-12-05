@@ -109,6 +109,9 @@ pub struct AppState {
     /// della rotta `/_prov/`. Il predefinito ha l'indice vuoto e il
     /// provisioning spento.
     pub provisioning: crate::provisioning::ProvisioningShared,
+    /// SIP su TLS: fonte del certificato, controllo periodico e listener
+    /// HTTPS ricaricabile. Il predefinito non ha fonte.
+    pub sip_tls: std::sync::Arc<crate::sip_tls::SipTlsShared>,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

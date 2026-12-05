@@ -61,6 +61,8 @@ fn profile(
                 sip_password: PASSWORD.into(),
             },
             transport,
+            port: 5060,
+            srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
         }],
         sip_host: "pbx.example".into(),
         sip_port: 5060,

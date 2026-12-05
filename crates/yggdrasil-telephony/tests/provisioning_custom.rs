@@ -32,6 +32,8 @@ fn base() -> PhoneProfile {
                 sip_password: PASSWORD.into(),
             },
             transport: Transport::Udp,
+            port: 5060,
+            srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
         }],
         sip_host: "pbx.example.it".into(),
         sip_port: 5060,

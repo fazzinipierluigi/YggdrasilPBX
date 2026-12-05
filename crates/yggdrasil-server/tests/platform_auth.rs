@@ -83,6 +83,7 @@ async fn login_then_authenticated_request_succeeds() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
@@ -142,6 +143,7 @@ async fn request_without_platform_cookie_is_rejected() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     let router = test_router(state);
@@ -180,6 +182,7 @@ async fn login_with_wrong_password_returns_401() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
@@ -219,6 +222,7 @@ async fn platform_login_unknown_username_returns_same_401_as_wrong_password() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
@@ -283,6 +287,7 @@ async fn expired_platform_session_is_rejected_and_cookie_removed() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     let session = create_session(
@@ -329,6 +334,7 @@ async fn tampered_platform_cookie_is_rejected_and_removed() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     let router = test_router(state);
@@ -385,6 +391,7 @@ async fn cross_site_platform_login_post_is_rejected() {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     };
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")

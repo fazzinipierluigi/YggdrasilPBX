@@ -45,6 +45,7 @@ async fn state() -> AppState {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
         provisioning: Default::default(),
     }
 }
@@ -184,6 +185,7 @@ async fn http_listener_serves_prov_routes() {
         },
         asterisk_release: None,
         tui_socket: std::path::PathBuf::from("/nonexistent/tui.sock"),
+        sip_tls: None,
         trusted_proxies: Vec::new(),
     };
     let plain_app =

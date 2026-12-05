@@ -26,6 +26,7 @@ pub mod schedule;
 pub mod secretary_filter;
 pub mod security;
 pub mod settings;
+pub mod sip_tls;
 pub mod sound;
 pub mod sound_convert;
 pub mod trunk;
