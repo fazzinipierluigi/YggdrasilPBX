@@ -27,7 +27,7 @@ yggdrasil-tui = { workspace = true }
 axum = { workspace = true }
 axum-server = { workspace = true, features = ["tls-rustls"] }
 rustls = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util", "fs", "process"] }
 tokio-util = { workspace = true, features = ["io"] }
 serde = { workspace = true }
 toml = { workspace = true }

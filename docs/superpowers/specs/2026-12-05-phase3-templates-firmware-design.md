@@ -318,17 +318,23 @@ oppure dopo un ripristino), il firmware effettivo è «nessuno» e il dettaglio 
 ### 8.1 Motore
 
 - `minijinja` 3.1.0 senza le funzioni predefinite, con `builtins`, `fuel`,
-  `adjacent_loop_items` e `std_collections` **[scelta mia]**:
+  `adjacent_loop_items`, `std_collections` e `serde` (quest'ultima aggiunta dal Task 1, V1:
+  il contesto arriva in JSON e si converte con `Value::from(Serde(..))`) **[scelta mia]**:
   - niente `debug` (gli errori non devono citare il contesto) e niente `multi_template`
     (`include`, `import`, `extends`); niente `macros` (ricorsione); niente `json`, `urlencode`;
   - nessun caricatore (`set_loader` mai chiamato): un `{% include %}` è un errore;
   - `UndefinedBehavior::Strict`: una variabile scritta male è un errore alla validazione;
   - `set_recursion_limit(16)`;
-  - `fuel` 100 000, da tarare nel Task 1 (un template realistico di 300 righe con un ciclo sui
-    tasti di un T57W con tre moduli deve usarne meno del 10%);
-  - le funzioni globali che leggono lo stato o l'ambiente, se il Task 1 ne trova (per esempio un
-    `debug()` delle `builtins`), tolte con `remove_global`.
-- **Uscita** scritta in un `Write` che si ferma oltre 1 MiB (errore «file troppo grande»).
+  - `fuel` 150 000 (tarato nel Task 1, V2: un template realistico di 298 righe con un ciclo sui
+    209 tasti di un T57W con tre moduli ne usa 12 402, l'8,3%; con 100 000 sarebbe il 12,4%);
+    `fuel` esaurito → «Il template ha superato i limiti di tempo o di memoria»;
+  - la globale `debug()` delle `builtins` (stampa tutto lo stato, password comprese: Task 1)
+    tolta con `remove_global("debug")`; restano `range`, `dict`, `namespace`, che non leggono
+    lo stato.
+- **Uscita** scritta con `render_captured_to` in un `Write` che si ferma oltre 1 MiB (il motore
+  si ferma con `WriteFailure`: errore «file troppo grande»).
+- **Validazione**: un filtro sconosciuto si scopre solo al rendering, quindi la validazione
+  rende sempre con il profilo d'esempio, non si limita a compilare.
 - **Sorgente** al massimo 64 KiB.
 - **Formati.** `Cfg` (Yealink) e `Xml` (Snom, Grandstream, Fanvil, Poly, Gigaset), dal
   produttore del modello.
