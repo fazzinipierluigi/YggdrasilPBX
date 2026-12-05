@@ -147,9 +147,9 @@ Domande della spec §22, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 
 - [x] **Step 1: Scrivere i test falliti** (`config_gen_tls.rs`): `tls_off_config_is_unchanged` (stesso testo di oggi per un tenant con interni e trunk), `tls_transport_section` (porta, file con l'impronta, `verify_server`, `ca_list_file` presente o assente), `no_transport_without_installed_files`, `preferred_extension_is_optimistic_sdes`, `required_extension_is_never_plain` (Review Focus 2: `media_encryption = sdes` senza ottimismo, `transport = transport-tls`, guardia o opzione nativa), `guard_keeps_class_and_desk_contexts` (classe di servizio e postazione dietro la guardia; `*`, `#`, `+`), `degraded_generation_closes_required` (Review Focus 2: TLS spento → interno senza `auth`/`aors`, `preferita` scritta come `nessuna`), `tls_trunk_sections` (registration e trunk `ip`), `tls_trunk_skipped_without_ca_bundle_or_tls`, `acl_lines_unchanged_for_tls` (stesse righe `deny`/`permit` con e senza TLS), `encryption_lines_never_contain_secrets`.
 - [x] **Step 2: Eseguire** sotto lucchetto `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-telephony --test config_gen_tls`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto, una alla volta, `--test config_gen`, `--test config_gen_security`, `--test blf_context`, `--test call_apps_dialplan`. Atteso: PASS, asserzioni esistenti invariate.
-- [ ] **Step 5: Commit** `feat: trasporto TLS e cifratura nella configurazione di Asterisk`.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto, una alla volta, `--test config_gen`, `--test config_gen_security`, `--test blf_context`, `--test call_apps_dialplan`. Atteso: PASS, asserzioni esistenti invariate.
+- [x] **Step 5: Commit** `feat: trasporto TLS e cifratura nella configurazione di Asterisk`.
 
 ### Task 4: Generatori dei telefoni e regola del canale sicuro (parallelo ai Task 3 e 5)
 
@@ -186,11 +186,11 @@ Domande della spec §22, ognuna con l'evidenza (fonte, comando, uscita) nel docu
   - `store::record_refused(db, mac, ip, reason, now)` con il motivo;
   - migrazione 16 come nei Valori.
 
-- [ ] **Step 1: Scrivere i test falliti:** (`sip_tls_store.rs`) `load_save_round_trip`, `references_cover_every_tenant` (Review Focus 5: due tenant, uno sospeso), `references_empty_when_unused`; (`extension.rs`) `encryption_needs_tls`, `encryption_refused_for_phone_without_secure_sip`, `input_without_encryption_keeps_it`; (`trunk.rs`) `tls_trunk_needs_platform_tls`, `encryption_needs_tls_transport`, `input_without_transport_keeps_it`; (`provisioning_store.rs`) `phone_tls_transport_round_trip`, `refused_reason_is_recorded`, `migration_16_up_and_down` (anche un telefono `tls` riportato a `udp`); (`backup_mongo.rs`) `every_collection_is_classified_exactly_once` verde senza modifiche.
-- [ ] **Step 2: Eseguire**, una alla volta e sotto lucchetto, `… -p yggdrasil-telephony --test sip_tls_store`, `--test extension`, `--test trunk`, `--test provisioning_store`, `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** le suite dello Step 2. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: cifratura di interni, trunk e telefoni nell'archivio`.
+- [x] **Step 1: Scrivere i test falliti:** (`sip_tls_store.rs`) `load_save_round_trip`, `references_cover_every_tenant` (Review Focus 5: due tenant, uno sospeso), `references_empty_when_unused`; (`extension.rs`) `encryption_needs_tls`, `encryption_refused_for_phone_without_secure_sip`, `input_without_encryption_keeps_it`; (`trunk.rs`) `tls_trunk_needs_platform_tls`, `encryption_needs_tls_transport`, `input_without_transport_keeps_it`; (`provisioning_store.rs`) `phone_tls_transport_round_trip`, `refused_reason_is_recorded`, `migration_16_up_and_down` (anche un telefono `tls` riportato a `udp`); (`backup_mongo.rs`) `every_collection_is_classified_exactly_once` verde senza modifiche.
+- [x] **Step 2: Eseguire**, una alla volta e sotto lucchetto, `… -p yggdrasil-telephony --test sip_tls_store`, `--test extension`, `--test trunk`, `--test provisioning_store`, `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** le suite dello Step 2. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: cifratura di interni, trunk e telefoni nell'archivio`.
 
 ### Task 6: Gestore del certificato, piattaforma e controllo 16 (parallelo al Task 7)
 
