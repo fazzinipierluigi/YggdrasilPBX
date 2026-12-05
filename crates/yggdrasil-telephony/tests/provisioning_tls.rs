@@ -303,16 +303,15 @@ fn never_disables_certificate_check() {
             assert!(!out.contains(b), "{b}");
         }
     }
-    // E su ogni account Grandstream 1-6.
+    // Sei linee TLS: solo P2311 e P2367, nessuna chiave dedotta per gli account 2-6.
     let mut gs = grandstream(Srtp::Off);
     gs.accounts = (1..=6)
         .map(|n| line(n, &format!("19{n}"), "X", Transport::Tls, Srtp::Off))
         .collect();
     let out = text(&generate(&gs));
-    for pv in [
-        2311, 2367, 2411, 2467, 2511, 2567, 2611, 2667, 2711, 2767, 2811, 2867,
-    ] {
-        assert!(out.contains(&format!("<P{pv}>1</P{pv}>")), "{pv}");
+    assert!(out.contains("<P2311>1</P2311>") && out.contains("<P2367>1</P2367>"));
+    for pv in [2411, 2467, 2511, 2567, 2611, 2667, 2711, 2767, 2811, 2867] {
+        assert!(!out.contains(&format!("<P{pv}>")), "{pv}");
     }
 }
 

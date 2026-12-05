@@ -25,17 +25,8 @@ const ACCOUNTS: [[u32; 8]; 6] = [
     [1801, 1817, 1802, 1804, 1805, 1806, 1807, 1848],
 ];
 
-/// P-value dei account 1…6 per SRTP, verifica del dominio e della catena del
-/// certificato. SRTP e verifica degli account 2-6 [ASSUNZIONE] per analogia (account 1:
-/// P183, P2311, P2367 dal template; Task 1 del pezzo 4).
-const SECURITY: [[u32; 3]; 6] = [
-    [183, 2311, 2367],
-    [443, 2411, 2467],
-    [543, 2511, 2567],
-    [643, 2611, 2667],
-    [1743, 2711, 2767],
-    [1843, 2811, 2867],
-];
+/// P-value SRTP degli account 1...6 (P183 dal template; gli altri dal Task 1 del pezzo 4).
+const SRTP: [u32; 6] = [183, 443, 543, 643, 1743, 1843];
 
 /// Fusi con la stringa POSIX della tabella del template (Task 1, §8).
 const CET: &str = "CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00";
@@ -433,19 +424,19 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             p(&mut out, *pvalue, text);
         }
         if line.is_secure() {
-            let [srtp_p, domain_p, chain_p] = SECURITY[usize::from(line.line) - 1];
             let srtp = match line.srtp {
                 Srtp::Off => "0",
                 Srtp::Optional => "1",
                 Srtp::Mandatory => "2",
             };
-            p(&mut out, srtp_p, srtp);
-            // Verifica del certificato del server: solo con TLS, mai disattivata.
-            if line.transport == Transport::Tls {
-                p(&mut out, domain_p, "1");
-                p(&mut out, chain_p, "1");
-            }
+            p(&mut out, SRTP[usize::from(line.line) - 1], srtp);
         }
+    }
+    // Verifica del certificato del server: solo i P-value documentati (account 1),
+    // mai disattivata; nessuna chiave dedotta per gli altri account.
+    if profile.any_tls() {
+        p(&mut out, 2311, "1");
+        p(&mut out, 2367, "1");
     }
     push_common(
         &mut out,
