@@ -296,7 +296,14 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::ProvisioningSet { .. }
         | Op::ProvisioningRotate { .. }
         | Op::ProvisioningUnknownList
-        | Op::ProvisioningUnknownDelete { .. }) => super::phones::run(op, t).await,
+        | Op::ProvisioningUnknownDelete { .. }
+        | Op::PhoneModels
+        | Op::PhoneKeysGet { .. }
+        | Op::PhoneKeysSet { .. }
+        | Op::PhoneTemplatesList
+        | Op::PhoneTemplateGet { .. }
+        | Op::PhoneTemplateSet { .. }
+        | Op::PhoneTemplateDelete { .. }) => super::phones::run(op, t).await,
         op @ (Op::PlatformProvisioningGet | Op::PlatformProvisioningSet { .. }) => {
             super::phones::run(op, t).await
         }

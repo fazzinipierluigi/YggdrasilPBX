@@ -10,9 +10,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::server::{
     AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput,
-    ExtensionSettingsInput, InboundRouteInput, NetworkInput, OutboundRouteInput, PathViewChoice,
-    PhoneForm, Pin, PlatformProvisioningForm, PlatformTrunkTarget, ProvisioningForm, QueueInput,
-    ScheduleInput, TenantSettingsForm, TrunkInput,
+    ExtensionSettingsInput, InboundRouteInput, KeyRow, KeysForm, NetworkInput, OutboundRouteInput,
+    PathViewChoice, PhoneForm, Pin, PlatformProvisioningForm, PlatformTrunkTarget,
+    ProvisioningForm, QueueInput, ScheduleInput, TenantSettingsForm, TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -643,6 +643,36 @@ pub enum Op {
     PlatformProvisioningSet {
         input: PlatformProvisioningForm,
     },
+    /// Catalogo dei modelli (Fase 3, pezzo 2): `[{vendor, model, kind,
+    /// lines, keys, line_keys, expansion}]`.
+    PhoneModels,
+    /// Tasti del telefono: `{mode, keys, effective, warnings}`, lo stesso
+    /// JSON della REST.
+    PhoneKeysGet {
+        mac: String,
+    },
+    /// `mode` `inherit` (i tasti si ignorano) o `custom`.
+    PhoneKeysSet {
+        mac: String,
+        input: KeysForm,
+    },
+    /// Modelli dei tasti del tenant: `[{vendor, model, keys, phones}]`.
+    PhoneTemplatesList,
+    /// Modello dei tasti `{vendor, model, keys, updated_at}`; `null` se il
+    /// tenant non ne ha uno.
+    PhoneTemplateGet {
+        vendor: String,
+        model: String,
+    },
+    PhoneTemplateSet {
+        vendor: String,
+        model: String,
+        keys: Vec<KeyRow>,
+    },
+    PhoneTemplateDelete {
+        vendor: String,
+        model: String,
+    },
 }
 
 /// Oggetto che si può registrare.
@@ -1027,6 +1057,13 @@ impl Op {
             Self::ProvisioningUnknownDelete { .. } => "provisioning_unknown_delete",
             Self::PlatformProvisioningGet => "platform_provisioning_get",
             Self::PlatformProvisioningSet { .. } => "platform_provisioning_set",
+            Self::PhoneModels => "phone_models",
+            Self::PhoneKeysGet { .. } => "phone_keys_get",
+            Self::PhoneKeysSet { .. } => "phone_keys_set",
+            Self::PhoneTemplatesList => "phone_templates_list",
+            Self::PhoneTemplateGet { .. } => "phone_template_get",
+            Self::PhoneTemplateSet { .. } => "phone_template_set",
+            Self::PhoneTemplateDelete { .. } => "phone_template_delete",
         }
     }
 
@@ -1200,7 +1237,14 @@ impl Op {
             | Self::ProvisioningSet { .. }
             | Self::ProvisioningRotate { .. }
             | Self::ProvisioningUnknownList
-            | Self::ProvisioningUnknownDelete { .. } => false,
+            | Self::ProvisioningUnknownDelete { .. }
+            | Self::PhoneModels
+            | Self::PhoneKeysGet { .. }
+            | Self::PhoneKeysSet { .. }
+            | Self::PhoneTemplatesList
+            | Self::PhoneTemplateGet { .. }
+            | Self::PhoneTemplateSet { .. }
+            | Self::PhoneTemplateDelete { .. } => false,
         }
     }
 }
@@ -1973,13 +2017,33 @@ mod tests {
             Op::PlatformProvisioningSet {
                 input: PlatformProvisioningForm::default(),
             },
+            Op::PhoneModels,
+            Op::PhoneKeysGet { mac: s() },
+            Op::PhoneKeysSet {
+                mac: s(),
+                input: KeysForm::default(),
+            },
+            Op::PhoneTemplatesList,
+            Op::PhoneTemplateGet {
+                vendor: s(),
+                model: s(),
+            },
+            Op::PhoneTemplateSet {
+                vendor: s(),
+                model: s(),
+                keys: vec![KeyRow::default()],
+            },
+            Op::PhoneTemplateDelete {
+                vendor: s(),
+                model: s(),
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 167);
+        assert_eq!(ops.len(), 174);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

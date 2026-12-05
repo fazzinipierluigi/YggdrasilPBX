@@ -889,6 +889,24 @@ fn keys_of_rows(rows: &[KeyRow]) -> Result<Vec<Key>, Vec<KeyErrorRow>> {
     }
 }
 
+/// Errori per posizione come un solo errore del campo `keys` (per la TUI):
+/// «Tasto N: messaggio», separati da `; `, con gli stessi testi del
+/// pannello web.
+pub(crate) fn key_errors_error(rows: &[KeyErrorRow]) -> ManageError {
+    let message = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{}: {}",
+                texts::position_label(row.module, row.index),
+                row.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    ManageError::at("keys", &message)
+}
+
 /// Posizione esistente sul modello con `modules` moduli montati.
 fn position_exists(model: &ModelInfo, modules: u8, module: u8, index: u16) -> bool {
     if module == 0 {
@@ -1039,46 +1057,61 @@ fn keys(tenant: String, mac: String) -> ManageFuture<PhoneKeysView> {
     })
 }
 
+/// Salva i tasti di un telefono dalle righe del modulo condiviso (pannello
+/// web e TUI): `Ok(Ok((mac, vista)))` con il MAC del telefono se salvati,
+/// `Ok(Err(righe))` con gli errori per posizione (testi dell'elenco chiuso).
+pub(crate) async fn save_phone_keys(
+    state: &AppState,
+    context: &TenantContext,
+    user: &str,
+    mac: &str,
+    form: KeysForm,
+) -> Result<Result<(String, service::PhoneKeysView), Vec<KeyErrorRow>>, ManageError> {
+    let detail = service::get(state, context, mac)
+        .await
+        .map_err(phones_fail)?;
+    let info = find_model(detail.phone.vendor, &detail.phone.model)
+        .ok_or_else(|| ManageError::at("model", INVALID_MODEL))?;
+    let (mode, keys) = match form.mode.as_str() {
+        "inherit" => (service::KeysMode::Inherit, None),
+        "custom" => match keys_of_rows(&form.keys) {
+            Ok(keys) => (service::KeysMode::Custom, Some(keys)),
+            Err(rows) => return Ok(Err(rows)),
+        },
+        "copy" => (
+            service::KeysMode::Custom,
+            Some(template_keys(state, context, info).await?),
+        ),
+        _ => return Err(rejected_field("mode", texts::INVALID_KEYS_MODE)),
+    };
+    let sent = keys.clone().unwrap_or_default();
+    let input = service::KeysInput { mode, keys };
+    match service::set_keys(state, context, user, mac, input).await {
+        Ok(view) => Ok(Ok((detail.phone.mac.to_string(), view))),
+        Err(ServiceError::KeyErrors(errors)) => {
+            let ctx = context_of(context).await?;
+            Ok(Err(key_error_rows(
+                info,
+                detail.expansion_modules,
+                &sent,
+                &ctx,
+                &errors,
+            )))
+        }
+        Err(error) => Err(phones_fail(error)),
+    }
+}
+
 fn keys_save(tenant: String, mac: String, form: KeysForm) -> ManageFuture<Vec<KeyErrorRow>> {
     Box::pin(async move {
         let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
-        let detail = service::get(&state, &context, &mac)
-            .await
-            .map_err(phones_fail)?;
-        let info = find_model(detail.phone.vendor, &detail.phone.model)
-            .ok_or_else(|| ManageError::at("model", INVALID_MODEL))?;
-        let (mode, keys) = match form.mode.as_str() {
-            "inherit" => (service::KeysMode::Inherit, None),
-            "custom" => match keys_of_rows(&form.keys) {
-                Ok(keys) => (service::KeysMode::Custom, Some(keys)),
-                Err(rows) => return Ok(rows),
-            },
-            "copy" => (
-                service::KeysMode::Custom,
-                Some(template_keys(&state, &context, info).await?),
-            ),
-            _ => return Err(rejected_field("mode", texts::INVALID_KEYS_MODE)),
+        let mac = match save_phone_keys(&state, &context, &user, &mac, form).await? {
+            Ok((mac, _)) => mac,
+            Err(rows) => return Ok(rows),
         };
-        let sent = keys.clone().unwrap_or_default();
-        let input = service::KeysInput { mode, keys };
-        match service::set_keys(&state, &context, &user, &mac, input).await {
-            Ok(_) => {}
-            Err(ServiceError::KeyErrors(errors)) => {
-                let ctx = context_of(&context).await?;
-                return Ok(key_error_rows(
-                    info,
-                    detail.expansion_modules,
-                    &sent,
-                    &ctx,
-                    &errors,
-                ));
-            }
-            Err(error) => return Err(phones_fail(error)),
-        }
         redirect_to(&format!(
-            "/{}/admin/phones/{}?scheda=tasti&esito=tasti_salvati",
+            "/{}/admin/phones/{mac}?scheda=tasti&esito=tasti_salvati",
             context.slug.as_str(),
-            detail.phone.mac
         ));
         Ok(Vec::new())
     })
@@ -1135,6 +1168,38 @@ fn template(
     })
 }
 
+/// Salva il modello dei tasti `vendor`/`model` dalle righe del modulo
+/// condiviso (pannello web e TUI): `Ok(Err(righe))` con gli errori per
+/// posizione (testi dell'elenco chiuso).
+pub(crate) async fn save_template(
+    state: &AppState,
+    context: &TenantContext,
+    user: &str,
+    vendor: &str,
+    model: &str,
+    rows: &[KeyRow],
+) -> Result<Result<service::TemplateView, Vec<KeyErrorRow>>, ManageError> {
+    let Some(info) = catalog_model(vendor, model).filter(|i| i.kind != DeviceKind::DectBase) else {
+        return Err(rejected_field("model", texts::INVALID_TEMPLATE_MODEL));
+    };
+    let keys = match keys_of_rows(rows) {
+        Ok(keys) => keys,
+        Err(rows) => return Ok(Err(rows)),
+    };
+    match service::put_template(state, context, user, vendor, model, keys.clone()).await {
+        Ok(view) => Ok(Ok(view)),
+        Err(ServiceError::KeyErrors(errors)) => {
+            let ctx = context_of(context).await?;
+            let modules = info.expansion.map_or(0, |e| e.max_modules);
+            Ok(Err(key_error_rows(info, modules, &keys, &ctx, &errors)))
+        }
+        Err(ServiceError::Invalid { field: "model", .. }) => {
+            Err(rejected_field("model", texts::INVALID_TEMPLATE_MODEL))
+        }
+        Err(error) => Err(phones_fail(error)),
+    }
+}
+
 fn template_save(
     tenant: String,
     vendor: String,
@@ -1143,25 +1208,8 @@ fn template_save(
 ) -> ManageFuture<Vec<KeyErrorRow>> {
     Box::pin(async move {
         let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
-        let Some(info) = catalog_model(&vendor, &model).filter(|i| i.kind != DeviceKind::DectBase)
-        else {
-            return Err(rejected_field("model", texts::INVALID_TEMPLATE_MODEL));
-        };
-        let keys = match keys_of_rows(&rows) {
-            Ok(keys) => keys,
-            Err(rows) => return Ok(rows),
-        };
-        match service::put_template(&state, &context, &user, &vendor, &model, keys.clone()).await {
-            Ok(_) => {}
-            Err(ServiceError::KeyErrors(errors)) => {
-                let ctx = context_of(&context).await?;
-                let modules = info.expansion.map_or(0, |e| e.max_modules);
-                return Ok(key_error_rows(info, modules, &keys, &ctx, &errors));
-            }
-            Err(ServiceError::Invalid { field: "model", .. }) => {
-                return Err(rejected_field("model", texts::INVALID_TEMPLATE_MODEL));
-            }
-            Err(error) => return Err(phones_fail(error)),
+        if let Err(rows) = save_template(&state, &context, &user, &vendor, &model, &rows).await? {
+            return Ok(rows);
         }
         redirect_to(&format!(
             "/{}/admin/phones/templates/{vendor}/{model}?esito=modello_salvato",

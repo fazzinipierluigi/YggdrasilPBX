@@ -376,7 +376,7 @@ impl Content {
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
             (Self::Security(view), Purpose::Security(tab)) => view.on_reply(tab, result),
             (Self::Provisioning(view), Purpose::Provisioning) => view.on_reply(result),
-            (Self::Phones(view), Purpose::Phones(call)) => view.on_reply(call, result),
+            (Self::Phones(view), Purpose::Phones(call)) => return view.on_reply(call, result),
             (Self::Backup(view), Purpose::Backup(call)) => return view.on_reply(call, result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
             (Self::Settings(view), Purpose::Settings) => view.on_reply(result),

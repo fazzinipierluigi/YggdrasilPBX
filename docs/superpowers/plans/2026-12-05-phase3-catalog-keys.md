@@ -105,11 +105,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 8. **Fusi e lingue** dei produttori nuovi per la tabella IANA del pezzo 1 (almeno `Europe/Rome`, `Europe/London`, `UTC`) e per `it`/`en`; suonerie 1-5.
 9. **BLF:** dal generatore di `config_gen`, il `context` di un endpoint con classe di servizio, di una postazione e di un interno senza classe include (direttamente o per `include`) il context interno con gli `hint` degli interni e degli slot?
 
-- [ ] **Step 1: Scrivere `blf_context.rs`** (puro, sui generatori di `config_gen` con un tenant di prova: interno 101 con classe, 102 senza classe, postazione 103, lotto con slot 7161): per ognuno dei tre endpoint, risale le righe `include =>` di `extensions.conf` dal suo `context` e verifica che si arrivi al context che contiene `exten => 101,hint,` e `exten => 7161,hint,`. Test `endpoint_contexts_reach_the_hints`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test blf_context`. Se passa: nessun `subscribe_context`. Se fallisce: annotare nei vincoli che il Task 11 aggiunge `subscribe_context = <context interno>` agli endpoint e capovolge il test.
-- [ ] **Step 3: Rispondere alle domande 1-8** nel documento, con i fixture e la tabella del catalogo corretta.
-- [ ] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione proposta e il task che la applica.
-- [ ] **Step 5: Commit** `test: prove preliminari del catalogo e dei tasti`.
+- [x] **Step 1: Scrivere `blf_context.rs`** (puro, sui generatori di `config_gen` con un tenant di prova: interno 101 con classe, 102 senza classe, postazione 103, lotto con slot 7161): per ognuno dei tre endpoint, risale le righe `include =>` di `extensions.conf` dal suo `context` e verifica che si arrivi al context che contiene `exten => 101,hint,` e `exten => 7161,hint,`. Test `endpoint_contexts_reach_the_hints`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test blf_context`. Se passa: nessun `subscribe_context`. Se fallisce: annotare nei vincoli che il Task 11 aggiunge `subscribe_context = <context interno>` agli endpoint e capovolge il test.
+- [x] **Step 3: Rispondere alle domande 1-8** nel documento, con i fixture e la tabella del catalogo corretta.
+- [x] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione proposta e il task che la applica.
+- [x] **Step 5: Commit** `test: prove preliminari del catalogo e dei tasti`.
 
 ### Task 2: Catalogo dei modelli e nomi dei file
 
@@ -131,7 +131,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `model_from_user_agent` riconosce anche i produttori nuovi (formati del Task 1).
 - Adattamento del server: in `http.rs` il controllo `phone.vendor != vendor` diventa `!candidates.contains(&phone.vendor)`; `FilePart::PolyPhone` per un telefono non Poly → 404 (il file vero arriva nel Task 11; fino ad allora `PolyPhone` risponde 404 anche ai Poly).
 
-- [ ] **Step 1: Scrivere i test falliti** (unitari in `catalog.rs`):
+- [x] **Step 1: Scrivere i test falliti** (unitari in `catalog.rs`):
   - `ambiguous_names_carry_their_candidates` (`805EC0AA1601.cfg` → `[Yealink, Fanvil, Poly]`; `000413aa1602.xml` → `[Snom, Gigaset]`);
   - `grandstream_and_poly_names` (`cfg000b82aa1611.xml`, `CFG000B82AA1611.XML`, `64167faa1613-yggdrasil.cfg` → `PolyPhone`, `cfggrp2614.xml` e `cfgGRP2614.xml` → comune GRP2614, `000000000000.cfg` → comune Poly);
   - `ignored_vendor_names_are_none` (`cfg000b82aa1611`, `cfg.xml`, `provisioning.xml`, `64167faa1613-phone.cfg`, `64167faa1613-app.log`);
@@ -139,10 +139,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `common_files_are_unique_per_vendor_family` (un nome comune non appartiene a due produttori);
   - `user_agent_suggests_new_vendors` (stringhe del Task 1);
   - i test del pezzo 1 in `catalog.rs` restano verdi (aggiornare solo la forma di `RequestedFile` nelle asserzioni).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** catalogo e nomi; adattare `http.rs`, `services/phones.rs` e la copia di `yggdrasil-ui/src/phones.rs` perché il workspace compili.
-- [ ] **Step 4: Eseguire** lo Step 2, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_files` (snapshot del pezzo 1 invariati) e sotto lucchetto `… -p yggdrasil-server --test provisioning_http`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: catalogo dei modelli con linee, tasti e produttori nuovi`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`. Atteso: FAIL.
+- [x] **Step 3: Implementare** catalogo e nomi; adattare `http.rs`, `services/phones.rs` e la copia di `yggdrasil-ui/src/phones.rs` perché il workspace compili.
+- [x] **Step 4: Eseguire** lo Step 2, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_files` (snapshot del pezzo 1 invariati) e sotto lucchetto `… -p yggdrasil-server --test provisioning_http`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: catalogo dei modelli con linee, tasti e produttori nuovi`.
 
 ### Task 3: Tipi dei tasti, delle linee e delle impostazioni; profilo a più linee
 
@@ -179,16 +179,16 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - Stub `grandstream.rs`, `fanvil.rs`, `poly.rs`, `gigaset.rs`: `pub fn mac_file(&PhoneProfile) -> GeneratedFile` e `pub fn common_file(&'static ModelInfo, &CommonProfile) -> GeneratedFile` che restituiscono un corpo vuoto con il `Content-Type` del formato; `poly::phone_file` idem. I Task 7-10 li riempiono.
   - `Extension`: `#[derive(Debug)]` tolto, `Debug` a mano con `sip_password: "********"` e `pin_hash` omesso.
 
-- [ ] **Step 1: Scrivere i test falliti:**
+- [x] **Step 1: Scrivere i test falliti:**
   - `keys.rs`: `validate_rejects_out_of_range_and_duplicates`, `validate_checks_extensions_slots_and_numbers` (BLF a 999 inesistente, slot 7170 fuori lotto, `06-123`, `+390612345678` valido), `labels_are_cleaned_and_capped_at_20`, `dect_base_has_no_keys`, `template_validation_uses_max_modules`, `resolve_skips_orphans_with_warnings` (interno sparito, slot sparito, linea 3 non configurata, modulo 2 non montato, `*45` senza code: avviso ma tasto tenuto), `resolve_maps_park_to_blf_and_service_to_speed_dial`, `default_labels`;
   - `settings.rs`: `override_beats_tenant_beats_default`, `phone_timezone_falls_back_to_tenant_timezone`, `invalid_timezone_is_rejected`;
   - `model.rs`: `extra_lines_validation` (linea 1, linea oltre il modello, doppione, stesso interno della linea 1), `put_merge_keeps_absent_fields`, `old_phone_documents_still_deserialize` (BSON del pezzo 1 senza i campi nuovi), `profile_debug_hides_secrets` (tre linee), `line_account_debug_hides_secrets`, `settings_debug_hides_token` (con i campi nuovi);
   - `extension.rs`: `extension_debug_hides_secrets`;
   - la suite `provisioning_files` del pezzo 1 resta verde **senza** toccare gli snapshot (`piece1_snapshots_are_unchanged`).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** tipi, funzioni, stub e dispatch; adattare `yealink.rs` e `snom.rs` a `accounts.first()` e `settings` senza cambiare l'uscita; adattare la costruzione del profilo nel server (una sola linea, nessun tasto: il resto arriva nel Task 11).
-- [ ] **Step 4: Eseguire** lo Step 2, poi `… -p yggdrasil-telephony --test provisioning_files`, `… --test extension` (sotto lucchetto), e sotto lucchetto `… -p yggdrasil-server --test provisioning_http`. Atteso: PASS e `git status` senza `.snap` modificati.
-- [ ] **Step 5: Commit** `feat: tasti, linee e impostazioni dei telefoni nel dominio`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`. Atteso: FAIL.
+- [x] **Step 3: Implementare** tipi, funzioni, stub e dispatch; adattare `yealink.rs` e `snom.rs` a `accounts.first()` e `settings` senza cambiare l'uscita; adattare la costruzione del profilo nel server (una sola linea, nessun tasto: il resto arriva nel Task 11).
+- [x] **Step 4: Eseguire** lo Step 2, poi `… -p yggdrasil-telephony --test provisioning_files`, `… --test extension` (sotto lucchetto), e sotto lucchetto `… -p yggdrasil-server --test provisioning_http`. Atteso: PASS e `git status` senza `.snap` modificati.
+- [x] **Step 5: Commit** `feat: tasti, linee e impostazioni dei telefoni nel dominio`.
 
 ### Task 4: Archivio — linee in più, tasti, modelli dei tasti, migrazione 14 e backup (parallelo ai Task 5-10)
 
@@ -205,7 +205,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `templates.rs`: `PHONE_KEY_TEMPLATES_COLLECTION = "phone_key_templates"`; `struct KeyTemplate { #[serde(rename = "_id")] id: String /* "yealink/T54W" */, keys: Vec<Key>, updated_at: DateTime }`; `fn template_id(vendor, model) -> String`; `async fn get_template(db, vendor, model) -> Result<Option<KeyTemplate>, _>`, `list_templates(db)`, `put_template(db, model: &ModelInfo, keys: Vec<Key>, now) -> Result<KeyTemplate, _>` (rifiuta `dect_base`), `delete_template(db, vendor, model) -> Result<bool, _>`; `async fn key_context(db) -> Result<KeyContext, TelephonyError>` (interni con nome, slot di tutti i lotti, presenza di code).
   - Migrazione 14 dei Valori; backup: `"phone_key_templates"` in `TENANT_INCLUDED`.
 
-- [ ] **Step 1: Scrivere i test falliti** (`provisioning_store.rs`, Mongo):
+- [x] **Step 1: Scrivere i test falliti** (`provisioning_store.rs`, Mongo):
   - `extra_lines_count_for_max_devices` (101 con `max_devices = 2`: linea 1 di un T54W e linea 2 di un W70B ok; terza posizione → `Conflict` con `full_message("101", 2, 2)`);
   - `same_extension_twice_on_one_phone_is_invalid`;
   - `extension_on_extra_line_cannot_be_deleted` (`InUse(["phone …"])`); `lowering_max_devices_counts_extra_lines`;
@@ -216,10 +216,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `settings_new_fields_round_trip_and_absent_keeps_saved`;
   - `migration_14_up_and_down`;
   - `backup_mongo.rs`: `every_collection_is_classified_exactly_once` verde con la collezione nuova.
-- [ ] **Step 2: Eseguire**, uno alla volta e sotto lucchetto, `… -p yggdrasil-telephony --test provisioning_store` e `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** le due suite dello Step 2, poi sotto lucchetto `… -p yggdrasil-telephony --test extension`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: archivio delle linee in più e dei modelli dei tasti`.
+- [x] **Step 2: Eseguire**, uno alla volta e sotto lucchetto, `… -p yggdrasil-telephony --test provisioning_store` e `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** le due suite dello Step 2, poi sotto lucchetto `… -p yggdrasil-telephony --test extension`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: archivio delle linee in più e dei modelli dei tasti`.
 
 ### Task 5: Generatore Yealink — linee, tasti, moduli, DECT W-series, ora e suoneria (parallelo)
 
@@ -235,11 +235,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - DECT (`kind == DectBase`): `handset.N.incoming_lines`, `dial_out_lines`, `dial_out_default_line`, `name` per ogni linea; nessun tasto e nessuna suoneria;
   - `time_format` e `ringtone` solo se impostati (spec §8.4).
 
-- [ ] **Step 1: Scrivere i test falliti:** snapshot `yealink_t54w_three_lines`, `yealink_t54w_keys`, `yealink_t54w_keys_with_exp50`, `yealink_w70b_two_handsets`, `yealink_settings_h12_ring2`; `hostile_labels_yealink` (Review Focus 6: nessuna riga in più, nessuna chiave iniettata); `managed_keys_write_every_position` (27 righe `linekey.N.type` per il T54W); `unmanaged_keys_write_none`; `dect_has_handsets_and_no_keys`; `matches_task1_examples`; `piece1_output_unchanged` (profilo a una linea senza tasti né impostazioni: uguale al file del pezzo 1).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_yealink`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.** Accettare i nuovi snapshot con `cargo insta review` solo dopo averli letti; nessun `.snap` del pezzo 1 cambia.
-- [ ] **Step 4: Eseguire** lo Step 2 e `… --test provisioning_files`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: tasti, linee e DECT nel generatore Yealink`.
+- [x] **Step 1: Scrivere i test falliti:** snapshot `yealink_t54w_three_lines`, `yealink_t54w_keys`, `yealink_t54w_keys_with_exp50`, `yealink_w70b_two_handsets`, `yealink_settings_h12_ring2`; `hostile_labels_yealink` (Review Focus 6: nessuna riga in più, nessuna chiave iniettata); `managed_keys_write_every_position` (27 righe `linekey.N.type` per il T54W); `unmanaged_keys_write_none`; `dect_has_handsets_and_no_keys`; `matches_task1_examples`; `piece1_output_unchanged` (profilo a una linea senza tasti né impostazioni: uguale al file del pezzo 1).
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_yealink`. Atteso: FAIL.
+- [x] **Step 3: Implementare.** Accettare i nuovi snapshot con `cargo insta review` solo dopo averli letti; nessun `.snap` del pezzo 1 cambia.
+- [x] **Step 4: Eseguire** lo Step 2 e `… --test provisioning_files`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: tasti, linee e DECT nel generatore Yealink`.
 
 ### Task 6: Generatore Snom — linee, tasti, moduli D7, ora e suoneria (parallelo)
 
@@ -251,11 +251,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: Task 3, Task 1 (fkey, numerazione D7, `time_24_format`, `user_ringer`, fixture `snom-d785-keys.xml`).
 - Produces: `snom::mac_file` con `user_*` per ogni linea (`idx` = linea); con tasti gestiti, `<fkey idx="…">` per tutte le posizioni (vuote dove non c'è tasto) con `line`, `blf <sip:NUMERO@HOST>` e `speed NUMERO`, ed etichette secondo il Task 1; `time_24_format` e `user_ringer` solo se impostati.
 
-- [ ] **Step 1: Scrivere i test falliti:** snapshot `snom_d785_three_lines`, `snom_d785_keys`, `snom_d785_keys_with_d7`, `snom_settings_h12_ring2`; `hostile_labels_snom` (XML ben formato con `quick_xml::Reader`, etichetta riletta uguale a quella pulita); `managed_keys_write_every_position`; `blf_uses_the_sip_host`; `matches_task1_examples`; `piece1_output_unchanged`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_snom`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2 e `… --test provisioning_files`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: tasti e linee nel generatore Snom`.
+- [x] **Step 1: Scrivere i test falliti:** snapshot `snom_d785_three_lines`, `snom_d785_keys`, `snom_d785_keys_with_d7`, `snom_settings_h12_ring2`; `hostile_labels_snom` (XML ben formato con `quick_xml::Reader`, etichetta riletta uguale a quella pulita); `managed_keys_write_every_position`; `blf_uses_the_sip_host`; `matches_task1_examples`; `piece1_output_unchanged`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_snom`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2 e `… --test provisioning_files`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: tasti e linee nel generatore Snom`.
 
 ### Task 7: Generatore Grandstream (parallelo)
 
@@ -267,11 +267,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: Task 3, Task 1 (P-value di account, provisioning, fuso, lingua, ora, suoneria, VPK/MPK, moduli; fixture `grandstream-*.xml`).
 - Produces: `grandstream::mac_file` (`application/xml; charset=utf-8`): `<?xml …?><gs_provision version="1"><mac>…</mac><config version="1">` con un elemento per P-value; account 1…N con i blocchi del Task 1; provisioning (`P212` HTTPS, `P237` URL, `P194`/`P193`); impostazioni; tasti con i P-value della famiglia (GRP o GXP, scelti da `model.family`) per tutte le posizioni quando gestiti. `grandstream::common_file`: provisioning e impostazioni, senza `<mac>` e senza account. Valori con `xml_escape` dopo la pulizia dei caratteri di controllo.
 
-- [ ] **Step 1: Scrivere i test falliti:** snapshot `grandstream_grp2614_one_line`, `grandstream_grp2614_two_lines_keys`, `grandstream_gxp2170_keys_with_gxp2200ext`, `grandstream_without_account`, `grandstream_common_grp2614`; `hostile_labels_grandstream`; `transport_values` (0 UDP, 1 TCP); `common_file_has_no_secrets`; `file_contains_only_its_extensions`; `provisioning_url_and_resync`; `matches_task1_examples`; `grp_and_gxp_use_their_key_pvalues`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_grandstream`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: generatore dei file Grandstream`.
+- [x] Step 1: Scrivere i test falliti: snapshot grandstream_grp2614_one_line, grandstream_grp2614_two_lines_keys, grandstream_gxp2170_keys_with_gxp2200ext, grandstream_without_account, grandstream_common_grp2614; hostile_labels_grandstream; transport_values (0 UDP, 1 TCP); common_file_has_no_secrets; file_contains_only_its_extensions; provisioning_url_and_resync; matches_task1_examples; grp_and_gxp_use_their_mode_codes (Task 1, vincolo 3).
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_grandstream`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: generatore dei file Grandstream`.
 
 ### Task 8: Generatore Fanvil (parallelo)
 
@@ -283,11 +283,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: Task 3, Task 1 (formato scelto, chiavi, DSS, fixture `fanvil-x4u.cfg`).
 - Produces: `fanvil::mac_file` (`text/plain; charset=utf-8`) nel formato del Task 1 (spec §8.3): sezioni, una riga per impostazione, linee 1…N, provisioning, impostazioni, tasti DSS per tutte le posizioni quando gestiti; `fn fanvil_value(&str) -> String` (via `\r`, `\n` e i caratteri di controllo, al massimo 99 caratteri). `common_file` solo se il Task 1 ne ha trovato uno; altrimenti `generate_common` non è mai chiamato per Fanvil (il catalogo ha `common_file: None`).
 
-- [ ] **Step 1: Scrivere i test falliti:** snapshot `fanvil_x4u_one_line`, `fanvil_x4u_two_lines_keys`, `fanvil_without_account`; `hostile_labels_fanvil` (nessuna riga in più, nessuna sezione `<…>` iniettata); `transport_values`; `file_contains_only_its_extensions`; `provisioning_url_and_resync`; `matches_task1_examples`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_fanvil`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: generatore dei file Fanvil`.
+- [x] **Step 1: Scrivere i test falliti:** snapshot `fanvil_x4u_one_line`, `fanvil_x4u_two_lines_keys`, `fanvil_without_account`; `hostile_labels_fanvil` (nessuna riga in più, nessuna sezione `<…>` iniettata); `transport_values`; `file_contains_only_its_extensions`; `provisioning_url_and_resync`; `matches_task1_examples`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_fanvil`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: generatore dei file Fanvil`.
 
 ### Task 9: Generatore Poly — master e file del telefono (parallelo)
 
@@ -302,11 +302,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `poly::phone_file(&PhoneProfile) -> GeneratedFile` (`application/xml; charset=utf-8`): `<polycomConfig>` con attributi `reg.N.*` per ogni linea, provisioning, impostazioni e, con tasti gestiti, `lineKey.reassignment.enabled="1"`, `lineKey.N.category`/`index` per tutte le posizioni, `attendant.resourceList.K.*` per i BLF e il meccanismo del Task 1 per le chiamate rapide. Attributi con `xml_escape` dopo la pulizia.
   - `generate_secondary` (Task 3) chiama `poly::phone_file` per i Poly.
 
-- [ ] **Step 1: Scrivere i test falliti:** snapshot `poly_master`, `poly_vvx450_one_line`, `poly_vvx450_two_lines_keys`, `poly_edge_e450_keys`, `poly_without_account`; `master_has_no_secrets` (nessuna password, nessun `sip_username`, nessun nome di interno, nessun token); `hostile_labels_poly` (XML ben formato; un'etichetta `" reg.1.auth.password="x` non crea un attributo); `transport_values` (`UDPOnly`, `TCPOnly`); `blf_entries_follow_key_order`; `matches_task1_examples`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_poly`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: generatore dei file Poly`.
+- [x] **Step 1: Scrivere i test falliti:** snapshot `poly_master`, `poly_vvx450_one_line`, `poly_vvx450_two_lines_keys`, `poly_edge_e450_keys`, `poly_without_account`; `master_has_no_secrets` (nessuna password, nessun `sip_username`, nessun nome di interno, nessun token); `hostile_labels_poly` (XML ben formato; un'etichetta `" reg.1.auth.password="x` non crea un attributo); `transport_values` (`UDPOnly`, `TCPOnly`); `blf_entries_follow_key_order`; `matches_task1_examples`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_poly`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: generatore dei file Poly`.
 
 ### Task 10: Generatore Gigaset (parallelo)
 
@@ -318,11 +318,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: Task 3, Task 1 (parametri, `productID`, assegnazione ai portatili o ripiego; fixture `gigaset-n870.xml`).
 - Produces: `gigaset::mac_file` (`application/xml; charset=utf-8`): `<provisioning version="1.1" productID="…"><nvm>` con `<param name="…" value="…"/>` per ogni linea (e assegnazione al portatile N se il Task 1 l'ha trovata), provisioning, fuso, lingua, formato dell'ora se previsto. Nessun tasto, nessuna suoneria. `productID` dalla famiglia del modello.
 
-- [ ] **Step 1: Scrivere i test falliti:** snapshot `gigaset_n870_two_handsets`, `gigaset_n610_one_handset`, `gigaset_without_account`; `hostile_display_name_gigaset` (XML ben formato, attributi non iniettati); `transport_values`; `file_contains_only_its_extensions`; `ignores_keys_and_ringtone`; `matches_task1_examples`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_gigaset`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: generatore dei file Gigaset`.
+- [x] **Step 1: Scrivere i test falliti:** snapshot `gigaset_n870_two_handsets`, `gigaset_n610_one_handset`, `gigaset_without_account`; `hostile_display_name_gigaset` (XML ben formato, attributi non iniettati); `transport_values`; `file_contains_only_its_extensions`; `ignores_keys_and_ringtone`; `matches_task1_examples`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_gigaset`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: generatore dei file Gigaset`.
 
 ### Task 11: Profilo condiviso e rotta pubblica
 
@@ -341,7 +341,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `http.rs`: il file con MAC si serve se `candidates` contiene `phone.vendor`; `FilePart::Main` per un Poly → master; `FilePart::PolyPhone` per un Poly → `generate_secondary`; ogni altra combinazione → 404 senza evento. `record_fetch` registra anche il file secondario Poly.
   - `services/phones.rs::preview` usa `build_profile`: le due copie del profilo spariscono.
 
-- [ ] **Step 1: Scrivere i test falliti** (`provisioning_http.rs`):
+- [x] **Step 1: Scrivere i test falliti** (`provisioning_http.rs`):
   - `ambiguous_name_serves_the_inventory_vendor_only` (Fanvil su `<mac>.cfg` → file Fanvil; Poly su `<mac>.cfg` → master senza password; Gigaset su `<mac>.cfg` → 404; Snom su `<MAC>.xml` → Snom; Gigaset su `<MAC>.xml` → Gigaset; nessun evento `prov_scan`);
   - `poly_phone_file_only_for_poly` (`<mac>-yggdrasil.cfg` per Poly → 200 con la password; per Yealink → 404);
   - `grandstream_mac_and_common_files`;
@@ -353,10 +353,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `preview_masks_every_line_and_the_token` (servizio: tre linee, Poly mostra il file secondario);
   - `logs_never_contain_passwords_of_any_line` (come il test del pezzo 1, con tre linee e il file Poly secondario);
   - se il Task 1 l'ha chiesto: `endpoints_have_subscribe_context` in `config_gen`.
-- [ ] **Step 2: Eseguire** sotto lucchetto `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-server --test provisioning_http`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto `… --test phones_api`, e (se `config_gen` è cambiato) `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test config_gen` e `… --test blf_context`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: profilo condiviso dei telefoni e file dei produttori nuovi`.
+- [x] **Step 2: Eseguire** sotto lucchetto `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-server --test provisioning_http`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto `… --test phones_api`, e (se `config_gen` è cambiato) `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test config_gen` e `… --test blf_context`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: profilo condiviso dei telefoni e file dei produttori nuovi`.
 
 ### Task 12: Servizio, REST e audit
 
@@ -375,7 +375,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `create`/`update` con i campi nuovi e il `PUT` parziale (`PhoneInput::merge_into`).
   - REST del §10.1 della spec, ognuna con `RequiredPermission` e la sua `PermissionDeclaration`; `PUT /{slug}/phones/{mac}/keys` e i modelli con 422 per errori di validazione nella forma `{"errors": [{"module", "index", "message"}]}`.
 
-- [ ] **Step 1: Scrivere i test falliti** (`phones_api.rs`):
+- [x] **Step 1: Scrivere i test falliti** (`phones_api.rs`):
   - `models_endpoint_lists_the_catalog`;
   - `create_with_extra_lines_and_codes` (201; 409 interno pieno contando le linee; 422 linea oltre il modello; 422 tasti su DECT);
   - `put_without_new_fields_keeps_them` (Review Focus 4), anche per `PUT /{slug}/provisioning`;
@@ -385,10 +385,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `audit_has_keys_and_template_actions_without_secrets`;
   - `permissions` (senza `Phones` 403 su ogni rotta nuova; `Lettura` legge tasti e modelli ma riceve 403 in scrittura);
   - `every_phone_route_declares_its_permission` (esteso alle rotte nuove).
-- [ ] **Step 2: Eseguire** sotto lucchetto `… -p yggdrasil-server --test phones_api`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto `… --test provisioning_http` e `… --test extensions`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: REST e audit dei tasti, dei modelli e delle impostazioni dei telefoni`.
+- [x] **Step 2: Eseguire** sotto lucchetto `… -p yggdrasil-server --test phones_api`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto `… --test provisioning_http` e `… --test extensions`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: REST e audit dei tasti, dei modelli e delle impostazioni dei telefoni`.
 
 ### Task 13: Pannello web (parallelo al Task 14)
 
@@ -401,18 +401,18 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: Task 12 (servizio e tipi).
 - Produces: in `yggdrasil_ui::phones` almeno `TAB_TEMPLATES = "Modelli dei tasti"`, `TAB_KEYS = "Tasti"`, `KEYS_INHERIT = "Come il modello del tenant"`, `KEYS_CUSTOM = "Tasti propri"`, `KEYS_COPY_TEMPLATE = "Personalizza partendo dal modello"`, `SHOW_ALL_POSITIONS = "Mostra tutte le posizioni"`, `KEY_KINDS: [(&str, &str); 5]` («Linea», «BLF interno», «Parcheggio», «Chiamata rapida», «Codice di servizio»), `SERVICE_CODES: [(&str, &str, &str); 5]` (valore, codice, etichetta), `TIME_FORMATS`, `RINGTONES`, `INHERIT_FROM_TENANT = "Come il tenant"`, `NOT_MANAGED = "Non gestito"`, `HANDSET = "Portatile"`, le etichette dei quattro avvisi nuovi, `fn position_label(module: u8, index: u16) -> String` («Tasto 5», «Modulo 1, tasto 12»), `fn validate_key_label(&str) -> Result<Option<String>, &'static str>`, `fn validate_speed_dial(&str) -> Result<String, &'static str>`.
 
-- [ ] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui/src/phones.rs` e i tipi di `server/phones.rs` (commit `feat: testi condivisi dei tasti dei telefoni`): il Task 14 parte da qui.
-- [ ] **Step 2: Scrivere i test falliti** (`ui_phones.rs`):
+- [x] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui/src/phones.rs` e i tipi di `server/phones.rs` (commit `feat: testi condivisi dei tasti dei telefoni`): il Task 14 parte da qui.
+- [x] **Step 2: Scrivere i test falliti** (`ui_phones.rs`):
   - scheda «Modelli dei tasti» 200 per l'amministratore, 403 senza `Phones`, salvataggio con la stessa validazione della REST (errore sulla riga giusta);
   - scheda «Tasti» del telefono: `inherit`/`custom`, «Personalizza partendo dal modello» copia i tasti, avvisi visibili;
   - modifica del telefono con linee in più (per un W70B le righe si chiamano «Portatile N»), moduli e override; un `PUT` dalla pagina non perde i campi che la pagina non mostra;
   - scheda Impostazioni con fuso, formato dell'ora e suoneria;
   - l'HTML della pagina di un W70B non contiene le password delle due linee;
   - `models_come_from_the_server` (al posto di `catalog_copy_matches_the_domain`).
-- [ ] **Step 3: Eseguire** sotto lucchetto `… --test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared` e `… -p yggdrasil-ui --test no_raw_controls`. Atteso: FAIL.
-- [ ] **Step 4: Implementare** con Data Grid, Tabs, Select, Input, Radio Group, Dialog e Code Block di rust-ui (§12 della spec), toast Sonner per gli esiti, a tutta larghezza.
-- [ ] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della scheda «Modelli dei tasti», dell'editor con 27 posizioni, della scheda «Tasti» con gli avvisi e del form di un W70B; guardati, correggere quello che si taglia o esce dalla scheda.
-- [ ] **Step 6: Commit** `feat: tasti e modelli dei tasti nel pannello`.
+- [x] **Step 3: Eseguire** sotto lucchetto `… --test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared` e `… -p yggdrasil-ui --test no_raw_controls`. Atteso: FAIL.
+- [x] **Step 4: Implementare** con Data Grid, Tabs, Select, Input, Radio Group, Dialog e Code Block di rust-ui (§12 della spec), toast Sonner per gli esiti, a tutta larghezza.
+- [x] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della scheda «Modelli dei tasti», dell'editor con 27 posizioni, della scheda «Tasti» con gli avvisi e del form di un W70B; guardati, correggere quello che si taglia o esce dalla scheda.
+- [x] **Step 6: Commit** `feat: tasti e modelli dei tasti nel pannello`.
 
 ### Task 14: TUI (parallelo al Task 13, dopo il suo Step 1)
 
@@ -425,11 +425,14 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: Task 12 (servizio), Task 13 Step 1 (`yggdrasil_ui::phones`).
 - Produces: `Op::PhoneModels`, `PhoneKeysGet { mac }`, `PhoneKeysSet { mac, input }`, `PhoneTemplatesList`, `PhoneTemplateGet { vendor, model }`, `PhoneTemplateSet { vendor, model, keys }`, `PhoneTemplateDelete { vendor, model }`; nomi `phone_models`, `phone_keys_get`, `phone_keys_set`, `phone_templates_list`, `phone_template_get`, `phone_template_set`, `phone_template_delete` in `Op::name`. `PhoneCreate`/`PhoneUpdate` e `ProvisioningSet` portano i campi nuovi con `#[serde(default)]` (un client vecchio non azzera niente: assente = tiene il salvato). Ogni operazione passa da `require_tenant(&t, PHONES_…)` e usa `user.user_id` per l'audit.
 
-- [ ] **Step 1: Scrivere i test falliti:** render dell'elenco dei tasti effettivi con gli avvisi, del form di modifica di un tasto (tipo, valore, etichetta), del form di un W70B con «Portatile 2», delle impostazioni con formato dell'ora e suoneria; la cancellazione di un modello dei tasti chiede conferma; in `tui_channel.rs` ogni operazione nuova passa dal servizio con gli stessi permessi e messaggi della REST, e `phone_keys_get` dà il JSON che usa la prova.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_phone_keys`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con i testi di `yggdrasil-ui/src/phones.rs`.
-- [ ] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: tasti e modelli dei tasti nella TUI`.
+- [x] **Step 1: Scrivere i test falliti:** render dell'elenco dei tasti effettivi con gli avvisi, del form di modifica di un tasto (tipo, valore, etichetta), del form di un W70B con «Portatile 2», delle impostazioni con formato dell'ora e suoneria; la cancellazione di un modello dei tasti chiede conferma; in `tui_channel.rs` ogni operazione nuova passa dal servizio con gli stessi permessi e messaggi della REST, e `phone_keys_get` dà il JSON che usa la prova.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_phone_keys`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con i testi di `yggdrasil-ui/src/phones.rs`.
+- [x] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: tasti e modelli dei tasti nella TUI`.
+- [ ] Fusione con il Task 13: la TUI usa la conversione dei tasti del pannello (errori per posizione), `MODELS` tolto, avviso se il catalogo non è letto
+- [ ] Correzioni della revisione del Task 13: I1 (errori della copia dal modello) e M2 (override parziali), con i test
+- [ ] Verifica: check, test per suite, clippy, fmt; 0 container
 
 ### Task 15: Prova end-to-end 16p e documenti
 

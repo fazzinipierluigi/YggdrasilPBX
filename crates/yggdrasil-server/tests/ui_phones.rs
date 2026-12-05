@@ -1302,12 +1302,6 @@ async fn models_come_from_the_server() {
         })
         .collect();
     assert_eq!(served, domain);
-    // La copia che usa ancora la TUI coincide con il dominio.
-    let copy: Vec<(String, String)> = yggdrasil_ui::phones::MODELS
-        .iter()
-        .map(|(vendor, model)| (vendor.to_string(), model.to_string()))
-        .collect();
-    assert_eq!(copy, domain);
     let w70b = models.iter().find(|m| m["model"] == "W70B").unwrap();
     assert_eq!(w70b["dect"], true);
     let other = tenant_user(

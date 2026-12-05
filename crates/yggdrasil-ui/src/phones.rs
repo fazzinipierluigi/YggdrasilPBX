@@ -115,61 +115,6 @@ pub const VENDORS: [(&str, &str); 6] = [
     ("gigaset", "Gigaset"),
 ];
 
-/// Catalogo dei modelli: (produttore, modello), nell'ordine del dominio.
-///
-/// Resta solo per la TUI, che lo usa ancora (Task 14 lo sostituisce con
-/// `phone_models`): il pannello web riceve il catalogo dal server. Il test
-/// `models_come_from_the_server` verifica che coincida con il dominio.
-pub const MODELS: [(&str, &str); 47] = [
-    ("yealink", "T31P"),
-    ("yealink", "T31G"),
-    ("yealink", "T33G"),
-    ("yealink", "T43U"),
-    ("yealink", "T44U"),
-    ("yealink", "T46U"),
-    ("yealink", "T48U"),
-    ("yealink", "T53"),
-    ("yealink", "T53W"),
-    ("yealink", "T54W"),
-    ("yealink", "T57W"),
-    ("yealink", "W60B"),
-    ("yealink", "W70B"),
-    ("yealink", "W80B"),
-    ("snom", "D713"),
-    ("snom", "D717"),
-    ("snom", "D735"),
-    ("snom", "D785"),
-    ("snom", "D862"),
-    ("snom", "D865"),
-    ("grandstream", "GRP2602"),
-    ("grandstream", "GRP2612"),
-    ("grandstream", "GRP2613"),
-    ("grandstream", "GRP2614"),
-    ("grandstream", "GRP2615"),
-    ("grandstream", "GRP2616"),
-    ("grandstream", "GXP1628"),
-    ("grandstream", "GXP1630"),
-    ("grandstream", "GXP2135"),
-    ("grandstream", "GXP2160"),
-    ("grandstream", "GXP2170"),
-    ("fanvil", "X3U"),
-    ("fanvil", "X4U"),
-    ("fanvil", "X5U"),
-    ("fanvil", "X6U"),
-    ("fanvil", "X210"),
-    ("poly", "VVX150"),
-    ("poly", "VVX250"),
-    ("poly", "VVX350"),
-    ("poly", "VVX450"),
-    ("poly", "EdgeE220"),
-    ("poly", "EdgeE350"),
-    ("poly", "EdgeE450"),
-    ("poly", "EdgeE550"),
-    ("gigaset", "N610"),
-    ("gigaset", "N670"),
-    ("gigaset", "N870"),
-];
-
 /// Trasporti SIP: valore ed etichetta.
 pub const TRANSPORTS: [(&str, &str); 2] = [("udp", "UDP"), ("tcp", "TCP")];
 

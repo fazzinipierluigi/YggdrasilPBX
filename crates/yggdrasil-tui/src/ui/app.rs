@@ -45,8 +45,8 @@ use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking,
-    phones, provisioning, queues, ring_groups, route_rules, schedules, secretary_filter, security,
-    settings, sounds, trunk_pricing, trunks,
+    phone_keys, phones, provisioning, queues, ring_groups, route_rules, schedules,
+    secretary_filter, security, settings, sounds, trunk_pricing, trunks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -172,6 +172,9 @@ pub enum Purpose {
     /// Rilettura dell'HTTP in chiaro prima di salvare il modulo aperto del
     /// provisioning: se sul server era spento si chiede la conferma.
     PlainHttpCheck,
+    /// Rilettura dei tasti prima di salvare il modulo aperto di un tasto:
+    /// il tasto va sui tasti appena letti.
+    KeysReread,
 }
 
 /// Esito della connessione, senza il client (lo tiene il ciclo).
@@ -278,6 +281,8 @@ pub enum Submit {
     /// Provisioning di piattaforma: chi attiva l'HTTP in chiaro, spento sul
     /// server, si conferma.
     PlatformProvisioning,
+    /// Un tasto di un telefono o di un modello dei tasti.
+    Key(Box<crate::ui::phone_keys::KeySave>),
 }
 
 impl Submit {
@@ -328,6 +333,24 @@ impl Submit {
             Self::ProvisioningSettings => phones::settings_op(form),
             Self::ProvisioningRotate(slug) => phones::rotate_op(slug, form),
             Self::PlatformProvisioning => Ok(provisioning::op(form)),
+            Self::Key(save) => phone_keys::key_op(save, form),
+        }
+    }
+
+    /// Rilettura dal server da fare prima di inviare (la risposta va a
+    /// [`Purpose::KeysReread`]).
+    fn reread(&self) -> Option<Op> {
+        match self {
+            Self::Key(save) => Some(phone_keys::reread(save)),
+            _ => None,
+        }
+    }
+
+    /// Campi che seguono i valori di altri campi (il valore di un tasto
+    /// segue il tipo).
+    fn sync(&self, form: &mut Form) {
+        if let Self::Key(save) = self {
+            phone_keys::sync(save, form);
         }
     }
 
@@ -378,6 +401,7 @@ impl Submit {
             Self::ProvisioningSettings => phones::settings_done(),
             Self::ProvisioningRotate(_) => phones::rotate_done(),
             Self::PlatformProvisioning => provisioning::done(),
+            Self::Key(save) => phone_keys::done(save),
         }
     }
 
@@ -868,6 +892,32 @@ impl App {
                     }
                 }
             }
+            Purpose::KeysReread => {
+                let Some(Overlay::Form(overlay)) = self
+                    .overlays
+                    .iter_mut()
+                    .rev()
+                    .find(|o| matches!(o, Overlay::Form(_)))
+                else {
+                    return Vec::new();
+                };
+                let Submit::Key(save) = &overlay.submit else {
+                    return Vec::new();
+                };
+                match phone_keys::fresh_op(save, &overlay.form, result) {
+                    Ok(op) => {
+                        return vec![Action::Call {
+                            purpose: Purpose::Submit,
+                            op,
+                        }];
+                    }
+                    Err(error) => {
+                        overlay.busy = false;
+                        overlay.form.apply_error(&error);
+                        Effects::default()
+                    }
+                }
+            }
             Purpose::Submit => {
                 // Il modulo può avere sopra un'altra finestra (conferma d'uscita).
                 let Some(index) = self
@@ -1145,6 +1195,7 @@ impl App {
                         if let Some(editor) = &overlay.editor {
                             editor.sync(&mut overlay.form);
                         }
+                        overlay.submit.sync(&mut overlay.form);
                         Vec::new()
                     }
                     FormEvent::Cancel => {
@@ -1159,6 +1210,16 @@ impl App {
                                 overlay.busy = true;
                                 return vec![Action::Call {
                                     purpose: Purpose::PlainHttpCheck,
+                                    op: check,
+                                }];
+                            }
+                            if let Some(check) = overlay.submit.reread() {
+                                // Si salva sui dati riletti (risposta in
+                                // `Purpose::KeysReread`).
+                                overlay.form.clear_errors();
+                                overlay.busy = true;
+                                return vec![Action::Call {
+                                    purpose: Purpose::KeysReread,
                                     op: check,
                                 }];
                             }
