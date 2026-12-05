@@ -58,6 +58,7 @@ pub const TENANT_INCLUDED: &[&str] = &[
     "secretary_filters",
     "phones",
     "provisioning",
+    "phone_key_templates",
     "_schema_migrations",
 ];
 

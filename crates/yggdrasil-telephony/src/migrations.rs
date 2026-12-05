@@ -10,7 +10,8 @@ use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
 use crate::parking::{PARKED_CALLS_COLLECTION, PARKING_LOTS_COLLECTION};
 use crate::provisioning::{
-    PHONES_COLLECTION, PROVISIONING_COLLECTION, SETTINGS_ID, UNKNOWN_COLLECTION, UNKNOWN_TTL_S,
+    PHONE_KEY_TEMPLATES_COLLECTION, PHONES_COLLECTION, PROVISIONING_COLLECTION, SETTINGS_ID,
+    UNKNOWN_COLLECTION, UNKNOWN_TTL_S,
 };
 use crate::queue::QUEUE_AGENTS_COLLECTION;
 use crate::recording::RECORDINGS_COLLECTION;
@@ -546,6 +547,36 @@ fn provisioning_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Nome predefinito di MongoDB dell'indice delle linee in più.
+const EXTRA_LINES_INDEX: &str = "extra_lines.extension_1";
+
+/// Indice dell'interno delle linee in più dei telefoni (limite per interno,
+/// riferimenti). Nessun documento cambia: i campi nuovi hanno un predefinito.
+fn phone_lines_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(PHONES_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "extra_lines.extension": 1 })
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie l'indice e cancella i modelli dei tasti. I campi nuovi dei
+/// telefoni restano, ignorati dalle versioni precedenti.
+fn phone_lines_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        drop_index_if_present(db, PHONES_COLLECTION, EXTRA_LINES_INDEX).await?;
+        db.collection::<Document>(PHONE_KEY_TEMPLATES_COLLECTION)
+            .drop()
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -628,6 +659,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "telefoni e provisioning: indice dell'interno dei telefoni, TTL dei telefoni sconosciuti (down: cancella phones, provisioning_unknown e il documento settings di provisioning)",
             up: provisioning_up,
             down: provisioning_down,
+        },
+        MigrationStep {
+            version: 14,
+            description: "linee in più dei telefoni: indice di extra_lines.extension (down: toglie l'indice e cancella phone_key_templates)",
+            up: phone_lines_up,
+            down: phone_lines_down,
         },
     ],
 };

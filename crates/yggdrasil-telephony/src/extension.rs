@@ -457,7 +457,7 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
         )
         .await?,
     );
-    // I telefoni dell'inventario assegnati all'interno.
+    // I telefoni dell'inventario con l'interno sulla linea 1 o su una linea in più.
     users.extend(
         crate::provisioning::phones_of_extension(db, number)
             .await?
@@ -511,7 +511,7 @@ pub async fn regenerate_sip_password(
 /// condivisa. Le regole di [`validate_extension_options`] valgono sul
 /// risultato (PIN compreso: con un PIN impostato `hot_desk` è rifiutato).
 /// `ExtensionFull` se i dispositivi scendono sotto i telefoni dell'inventario
-/// assegnati all'interno.
+/// assegnati all'interno (linea 1 o linee in più: ogni linea conta).
 /// `NotFound` se la classe citata non esiste, `false` se l'interno non
 /// esiste, `Modified` se il PIN è cambiato fra lettura e scrittura. Se
 /// l'interno smette di essere postazione l'occupante è azzerato.

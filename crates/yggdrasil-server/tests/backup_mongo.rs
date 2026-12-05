@@ -87,6 +87,21 @@ async fn every_collection_is_classified_exactly_once() {
             .await
             .ok();
     }
+    // Le collezioni create a runtime (non dalle migrazioni) vanno classificate anche loro.
+    for name in [yggdrasil_telephony::provisioning::PHONE_KEY_TEMPLATES_COLLECTION] {
+        tenant
+            .collection::<Document>(name)
+            .insert_one(doc! { "_id": "prova" })
+            .await
+            .ok();
+    }
+    assert_eq!(
+        classify(
+            DbKind::Tenant,
+            yggdrasil_telephony::provisioning::PHONE_KEY_TEMPLATES_COLLECTION
+        ),
+        Classification::Included
+    );
     for (db, kind, included, excluded) in [
         (
             &control,

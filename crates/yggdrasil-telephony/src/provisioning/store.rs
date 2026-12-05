@@ -1,7 +1,8 @@
 //! Archivio MongoDB del provisioning: telefoni (`phones`), impostazioni del
 //! tenant (`provisioning`, documento `settings`), telefoni sconosciuti
 //! (`provisioning_unknown`) e documento di piattaforma
-//! (`platform_config`, `_id: "provisioning"`).
+//! (`platform_config`, `_id: "provisioning"`). I modelli dei tasti sono in
+//! [`super::templates`].
 
 use futures::TryStreamExt;
 use mongodb::Database;
@@ -10,9 +11,13 @@ use mongodb::options::ReturnDocument;
 use serde::{Deserialize, Serialize};
 use yggdrasil_db::is_duplicate_key_error;
 
-use super::catalog::find_model;
+use super::catalog::{ModelInfo, find_model};
+use super::keys::{Key, KeyContext, KeyKind, validate_keys};
 use super::mac::Mac;
-use super::model::{LastFetch, Phone, PhoneInput, PlatformProvisioning, ProvisioningSettings};
+use super::model::{
+    ExtraLine, LastFetch, Phone, PhoneInput, PlatformProvisioning, ProvisioningSettings,
+};
+use super::templates::{key_context, key_errors_message};
 use super::{SettingsInput, clean_user_agent, full_message, generate_token};
 use crate::TelephonyError;
 use crate::extension::find_extension;
@@ -69,8 +74,15 @@ pub struct UnknownPhone {
     pub count: u32,
 }
 
+/// Filtro dei telefoni che usano l'interno `number`, come linea 1 o come
+/// linea in più.
+fn extension_filter(number: &str) -> Document {
+    doc! { "$or": [{ "extension": number }, { "extra_lines.extension": number }] }
+}
+
 /// `NotFound` se l'interno non esiste; `ExtensionFull` con [`full_message`] se ha
-/// già `max_devices` telefoni (`except` escluso dal conteggio).
+/// già `max_devices` telefoni (`except` escluso dal conteggio). Un telefono
+/// conta una volta per ogni linea con l'interno (linea 1 o linee in più).
 ///
 /// Gara accettata (Ruling del piano): il conteggio e la scrittura non sono
 /// atomici, quindi due assegnazioni simultanee allo stesso interno possono
@@ -85,7 +97,7 @@ async fn ensure_room(
     let extension = find_extension(db, number)
         .await?
         .ok_or_else(|| TelephonyError::NotFound(format!("l'interno '{number}' non esiste")))?;
-    let mut filter = doc! { "extension": number };
+    let mut filter = extension_filter(number);
     if let Some(mac) = except {
         filter.insert("_id", doc! { "$ne": mac.as_str() });
     }
@@ -109,28 +121,115 @@ fn catalog_model(input: &PhoneInput) -> String {
         .map_or_else(|| input.model.clone(), |info| info.model.to_string())
 }
 
-/// Aggiunge un telefono all'inventario e toglie il suo MAC dai telefoni
-/// sconosciuti. `NotFound` se l'interno non esiste, `ExtensionFull` se
-/// l'interno è pieno, `Conflict` se il MAC è già nell'inventario.
-pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, TelephonyError> {
-    let mac = input.validate()?;
+/// Linee in più con l'interno senza spazi ai lati (l'input è già validato).
+fn clean_extra_lines(input: &PhoneInput) -> Vec<ExtraLine> {
+    input
+        .extra_lines
+        .iter()
+        .flatten()
+        .map(|extra| ExtraLine {
+            line: extra.line,
+            extension: extra.extension.trim().to_string(),
+        })
+        .collect()
+}
+
+/// Controlla che ogni interno del telefono (linea 1 e linee in più) esista e
+/// abbia posto.
+async fn ensure_room_for_lines(
+    db: &Database,
+    input: &PhoneInput,
+    except: Option<&Mac>,
+) -> Result<(), TelephonyError> {
     if let Some(number) = &input.extension {
-        ensure_room(db, number, None).await?;
+        ensure_room(db, number, except).await?;
     }
+    for extra in clean_extra_lines(input) {
+        ensure_room(db, &extra.extension, except).await?;
+    }
+    Ok(())
+}
+
+/// Quello che non ci sta sul modello `model`: linee in più, moduli e tasti
+/// propri (`keys`). Vuoto se ci sta tutto (spec §7.2, cambio di modello).
+fn misfits(model: &ModelInfo, input: &PhoneInput, keys: Option<&[Key]>) -> Vec<String> {
+    let lines = |n: u8| {
+        if n == 1 {
+            "1 linea".to_string()
+        } else {
+            format!("{n} linee")
+        }
+    };
+    let mut out: Vec<String> = input
+        .extra_lines
+        .iter()
+        .flatten()
+        .filter(|extra| extra.line > model.lines)
+        .map(|extra| {
+            format!(
+                "la linea {} non esiste sul {} ({})",
+                extra.line,
+                model.model,
+                lines(model.lines)
+            )
+        })
+        .collect();
+    let max_modules = model.expansion.map_or(0, |e| e.max_modules);
+    let modules = input.expansion_modules.unwrap_or(0);
+    if modules > max_modules {
+        out.push(if max_modules == 0 {
+            format!("il {} non ha moduli di espansione", model.model)
+        } else {
+            format!(
+                "il {} accetta al massimo {max_modules} moduli di espansione",
+                model.model
+            )
+        });
+    }
+    if let Some(keys) = keys.filter(|k| !k.is_empty()) {
+        // Solo la forma (posizioni, linee, moduli): interni e slot sono
+        // quelli dei tasti stessi, perché un tasto rimasto orfano non blocca
+        // il cambio di modello (lo segnala la generazione).
+        let mut ctx = KeyContext::default();
+        for key in keys {
+            match &key.kind {
+                KeyKind::Blf { extension } => {
+                    ctx.extensions.insert(extension.clone(), String::new());
+                }
+                KeyKind::Park { slot } => {
+                    ctx.park_slots.insert(*slot);
+                }
+                _ => {}
+            }
+        }
+        if let Err(errors) = validate_keys(model, modules.min(max_modules), keys, &ctx) {
+            out.push(key_errors_message(&errors));
+        }
+    }
+    out
+}
+
+/// Aggiunge un telefono all'inventario e toglie il suo MAC dai telefoni
+/// sconosciuti. `NotFound` se l'interno di una linea non esiste,
+/// `ExtensionFull` se un interno è pieno, `Conflict` se il MAC è già
+/// nell'inventario. Linee in più, moduli e override assenti: i predefiniti.
+pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, TelephonyError> {
+    let input = input.merge_into(None);
+    let mac = input.validate()?;
+    ensure_room_for_lines(db, &input, None).await?;
     let phone = Phone {
         mac: mac.clone(),
         vendor: input.vendor,
-        model: catalog_model(input),
+        model: catalog_model(&input),
         extension: input.extension.clone(),
         transport: input.transport,
         label: input.clean_label(),
         created_at: DateTime::now(),
         last_fetch: None,
         last_refused: None,
-        // Linee in più, moduli e override si salvano con il Task 4 (controlli sugli interni).
-        extra_lines: Vec::new(),
-        expansion_modules: 0,
-        overrides: Default::default(),
+        extra_lines: clean_extra_lines(&input),
+        expansion_modules: input.expansion_modules.unwrap_or(0),
+        overrides: input.overrides.clone().unwrap_or_default(),
         keys: None,
     };
     db.collection::<Phone>(PHONES_COLLECTION)
@@ -150,31 +249,84 @@ pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, Te
     Ok(phone)
 }
 
-/// Cambia produttore, modello, interno, trasporto ed etichetta. Il MAC
-/// dell'input deve essere `mac` (`InvalidValue` altrimenti); `NotFound` se
-/// il telefono o l'interno non esistono; `ExtensionFull` se l'interno è pieno.
+/// Cambia produttore, modello, interno, trasporto, etichetta, linee in più,
+/// moduli e override. Linee in più, moduli e override assenti tengono il
+/// valore salvato. Il MAC dell'input deve essere `mac` (`InvalidValue`
+/// altrimenti); `NotFound` se il telefono o un interno non esistono;
+/// `ExtensionFull` se un interno è pieno; `InvalidValue` con l'elenco se
+/// linee, moduli o tasti propri non ci stanno sul modello (nessun taglio).
 pub async fn update_phone(
     db: &Database,
     mac: &Mac,
     input: &PhoneInput,
 ) -> Result<Phone, TelephonyError> {
-    if &input.validate()? != mac {
+    if &Mac::parse(&input.mac)? != mac {
         return Err(TelephonyError::InvalidValue(
             "il MAC non si cambia".to_string(),
         ));
     }
-    if let Some(number) = &input.extension {
-        ensure_room(db, number, Some(mac)).await?;
+    let saved = find_phone(db, mac)
+        .await?
+        .ok_or_else(|| phone_not_found(mac))?;
+    let input = input.merge_into(Some(&saved));
+    if let Some(model) = find_model(input.vendor, &input.model) {
+        let problems = misfits(model, &input, saved.keys.as_deref());
+        if !problems.is_empty() {
+            return Err(TelephonyError::InvalidValue(problems.join("; ")));
+        }
     }
+    input.validate()?;
+    ensure_room_for_lines(db, &input, Some(mac)).await?;
     let set = doc! {
         "vendor": to_bson_value(&input.vendor)?,
-        "model": catalog_model(input),
+        "model": catalog_model(&input),
         "extension": input.extension.as_deref(),
         "transport": to_bson_value(&input.transport)?,
         "label": input.clean_label(),
+        "extra_lines": to_bson_value(&clean_extra_lines(&input))?,
+        "expansion_modules": i32::from(input.expansion_modules.unwrap_or(0)),
+        "overrides": to_bson_value(&input.overrides.clone().unwrap_or_default())?,
     };
     db.collection::<Phone>(PHONES_COLLECTION)
         .find_one_and_update(doc! { "_id": mac.as_str() }, doc! { "$set": set })
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or_else(|| phone_not_found(mac))
+}
+
+/// Tasti propri del telefono (`Some`, anche vuoto) o modello del tenant
+/// (`None`, «inherit»). `NotFound` se il telefono non esiste;
+/// `InvalidValue` con l'elenco se un tasto non è valido per il modello, i
+/// moduli montati o il tenant. Le etichette si salvano pulite.
+pub async fn set_phone_keys(
+    db: &Database,
+    mac: &Mac,
+    keys: Option<Vec<Key>>,
+) -> Result<Phone, TelephonyError> {
+    let phone = find_phone(db, mac)
+        .await?
+        .ok_or_else(|| phone_not_found(mac))?;
+    let keys = match keys {
+        None => None,
+        Some(keys) => {
+            let model = find_model(phone.vendor, &phone.model).ok_or_else(|| {
+                TelephonyError::InvalidValue(format!(
+                    "modello non in catalogo: {}",
+                    super::clean_user_agent(&phone.model)
+                ))
+            })?;
+            let ctx = key_context(db).await?;
+            Some(
+                validate_keys(model, phone.expansion_modules, &keys, &ctx)
+                    .map_err(|errors| TelephonyError::InvalidValue(key_errors_message(&errors)))?,
+            )
+        }
+    };
+    db.collection::<Phone>(PHONES_COLLECTION)
+        .find_one_and_update(
+            doc! { "_id": mac.as_str() },
+            doc! { "$set": { "keys": to_bson_value(&keys)? } },
+        )
         .return_document(ReturnDocument::After)
         .await?
         .ok_or_else(|| phone_not_found(mac))
@@ -211,12 +363,13 @@ pub async fn list_phones(db: &Database) -> Result<Vec<Phone>, TelephonyError> {
     phones_matching(db, doc! {}).await
 }
 
-/// Telefoni assegnati all'interno `number`, per MAC.
+/// Telefoni con l'interno `number` sulla linea 1 o su una linea in più, per
+/// MAC: li vedono il limite `max_devices` e i riferimenti (`Ref::Phone`).
 pub async fn phones_of_extension(
     db: &Database,
     number: &str,
 ) -> Result<Vec<Phone>, TelephonyError> {
-    phones_matching(db, doc! { "extension": number }).await
+    phones_matching(db, extension_filter(number)).await
 }
 
 /// Scrive `last_fetch` con un solo aggiornamento condizionato: solo se
@@ -308,21 +461,41 @@ pub async fn load_settings(db: &Database) -> Result<ProvisioningSettings, Teleph
     peek_settings(db).await?.ok_or(TelephonyError::Modified)
 }
 
-/// Salva le impostazioni del tenant; il token resta.
+/// Salva le impostazioni del tenant; il token resta. `timezone`,
+/// `time_format` e `ringtone` assenti tengono il salvato; `timezone` vuoto
+/// toglie il campo (torna il fuso del tenant). `time_format` non torna più
+/// «non impostato»: si sceglie 24 o 12 ore (spec, Ruling 19).
 pub async fn save_settings(
     db: &Database,
     input: &SettingsInput,
 ) -> Result<ProvisioningSettings, TelephonyError> {
     input.validate()?;
     load_settings(db).await?;
-    let set = doc! {
+    let mut set = doc! {
         "sip_host": input.sip_host.as_deref(),
         "resync_min": i64::from(input.resync_min),
         "language": to_bson_value(&input.language)?,
         "networks": input.networks.as_slice(),
     };
+    let mut update = Document::new();
+    match input.timezone.as_deref() {
+        None => {}
+        Some("") => {
+            update.insert("$unset", doc! { "timezone": "" });
+        }
+        Some(zone) => {
+            set.insert("timezone", zone);
+        }
+    }
+    if let Some(format) = &input.time_format {
+        set.insert("time_format", to_bson_value(format)?);
+    }
+    if let Some(ringtone) = &input.ringtone {
+        set.insert("ringtone", to_bson_value(ringtone)?);
+    }
+    update.insert("$set", set);
     db.collection::<ProvisioningSettings>(PROVISIONING_COLLECTION)
-        .find_one_and_update(doc! { "_id": SETTINGS_ID }, doc! { "$set": set })
+        .find_one_and_update(doc! { "_id": SETTINGS_ID }, update)
         .return_document(ReturnDocument::After)
         .await?
         .ok_or(TelephonyError::Modified)

@@ -10,15 +10,20 @@ use yggdrasil_db::{TenantSlug, apply_pending, rollback_to};
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{create_extension, delete_extension, set_extension_options};
+use yggdrasil_telephony::parking::{ParkingLot, create_lot};
 use yggdrasil_telephony::provisioning::{
-    FetchScheme, FetchWrite, LastFetch, Mac, PHONES_COLLECTION, PLATFORM_DOC_ID,
-    PROVISIONING_COLLECTION, PhoneInput, PlatformProvisioning, ProvLanguage, SETTINGS_ID,
-    SettingsInput, Transport, UNKNOWN_COLLECTION, Vendor, create_phone, delete_phone,
-    delete_unknown, find_phone, full_message, list_phones, list_unknown, load_platform,
-    load_settings, note_unknown, peek_settings, phones_of_extension, record_fetch, record_refused,
-    rotate_token, save_platform, save_settings, update_phone,
+    ExtraLine, FetchScheme, FetchWrite, Key, KeyKind, LastFetch, Mac,
+    PHONE_KEY_TEMPLATES_COLLECTION, PHONES_COLLECTION, PLATFORM_DOC_ID, PROVISIONING_COLLECTION,
+    PhoneInput, PhoneOverrides, PlatformProvisioning, ProvLanguage, Ringtone, SETTINGS_ID,
+    ServiceCode, SettingsInput, TimeFormat, Transport, UNKNOWN_COLLECTION, Vendor, create_phone,
+    delete_phone, delete_template, delete_unknown, find_model, find_phone, full_message,
+    get_template, key_context, list_phones, list_templates, list_unknown, load_platform,
+    load_settings, note_unknown, peek_settings, phones_of_extension, put_template, record_fetch,
+    record_refused, rotate_token, save_platform, save_settings, set_phone_keys, template_id,
+    update_phone,
 };
 use yggdrasil_telephony::references::Ref;
+use yggdrasil_telephony::route::{Destination, DestinationKind};
 
 const DAY_MS: i64 = 86_400_000;
 
@@ -651,7 +656,7 @@ async fn migration_13_up_and_down() {
 
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![13]
+        vec![13, 14]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -660,4 +665,536 @@ async fn migration_13_up_and_down() {
             .any(|i| i.keys == doc! { "extension": 1 })
     );
     assert!(list_phones(&db).await.unwrap().is_empty());
+}
+
+fn multi(mac: &str, model: &str, extension: &str, extra: &[(u8, &str)]) -> PhoneInput {
+    PhoneInput {
+        model: model.to_string(),
+        extra_lines: Some(
+            extra
+                .iter()
+                .map(|(line, number)| ExtraLine {
+                    line: *line,
+                    extension: number.to_string(),
+                })
+                .collect(),
+        ),
+        ..input(mac, Some(extension))
+    }
+}
+
+fn key(module: u8, index: u16, kind: KeyKind, label: Option<&str>) -> Key {
+    Key {
+        module,
+        index,
+        kind,
+        label: label.map(str::to_string),
+    }
+}
+
+async fn extensions(db: &Database, numbers: &[&str]) {
+    for number in numbers {
+        create_extension(db, number, &format!("Interno {number}"), "acme")
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn extra_lines_count_for_max_devices() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101", "102", "103"]).await;
+    set_extension_options(&db, "101", None, 2, None, false)
+        .await
+        .unwrap();
+    create_phone(&db, &input("805ec0aa1601", Some("101")))
+        .await
+        .unwrap();
+    let base = create_phone(&db, &multi("805ec0aa1602", "W70B", "102", &[(2, "101")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        base.extra_lines,
+        [ExtraLine {
+            line: 2,
+            extension: "101".into()
+        }]
+    );
+    let macs: Vec<String> = phones_of_extension(&db, "101")
+        .await
+        .unwrap()
+        .iter()
+        .map(|p| p.mac.as_str().to_string())
+        .collect();
+    assert_eq!(macs, ["805ec0aa1601", "805ec0aa1602"]);
+    // La base riscritta con le sue linee non conta sé stessa.
+    update_phone(
+        &db,
+        &mac("805ec0aa1602"),
+        &multi("805ec0aa1602", "W70B", "102", &[(2, "101")]),
+    )
+    .await
+    .unwrap();
+    // Terza posizione per 101: come linea 1 e come linea in più.
+    for third in [
+        input("805ec0aa1603", Some("101")),
+        multi("805ec0aa1603", "W70B", "103", &[(3, "101")]),
+    ] {
+        match create_phone(&db, &third).await.unwrap_err() {
+            TelephonyError::ExtensionFull(text) => assert_eq!(text, full_message("101", 2, 2)),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Interno inesistente su una linea in più.
+    let error = create_phone(&db, &multi("805ec0aa1604", "W70B", "103", &[(2, "199")]))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, TelephonyError::NotFound(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn same_extension_twice_on_one_phone_is_invalid() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101", "102"]).await;
+    for bad in [
+        multi("805ec0aa1601", "W70B", "101", &[(2, "101")]),
+        multi("805ec0aa1601", "W70B", "101", &[(2, "102"), (3, "102")]),
+    ] {
+        let error = create_phone(&db, &bad).await.unwrap_err();
+        assert!(
+            matches!(error, TelephonyError::InvalidValue(_)),
+            "{error:?}"
+        );
+    }
+    assert!(list_phones(&db).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn extension_on_extra_line_cannot_be_deleted() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101", "102"]).await;
+    create_phone(&db, &multi("805ec0aa1601", "W70B", "101", &[(2, "102")]))
+        .await
+        .unwrap();
+    match delete_extension(&db, "102").await.unwrap_err() {
+        TelephonyError::InUse(users) => assert_eq!(users, ["phone 80:5e:c0:aa:16:01"]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn lowering_max_devices_counts_extra_lines() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101", "102"]).await;
+    set_extension_options(&db, "101", None, 2, None, false)
+        .await
+        .unwrap();
+    create_phone(&db, &input("805ec0aa1601", Some("101")))
+        .await
+        .unwrap();
+    create_phone(&db, &multi("805ec0aa1602", "W70B", "102", &[(4, "101")]))
+        .await
+        .unwrap();
+    match set_extension_options(&db, "101", None, 1, None, false)
+        .await
+        .unwrap_err()
+    {
+        TelephonyError::ExtensionFull(text) => assert_eq!(text, full_message("101", 2, 1)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn model_change_that_does_not_fit_is_refused() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101", "102", "105", "106"]).await;
+    // W70B (10 linee) con la linea 5 → W60B (8 linee): ci sta.
+    create_phone(&db, &multi("805ec0aa1601", "W70B", "101", &[(5, "105")]))
+        .await
+        .unwrap();
+    let moved = update_phone(
+        &db,
+        &mac("805ec0aa1601"),
+        &PhoneInput {
+            extra_lines: None,
+            ..multi("805ec0aa1601", "W60B", "101", &[])
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.model, "W60B");
+    assert_eq!(moved.extra_lines.len(), 1);
+
+    // T54W con la linea 3 e il tasto 27 → T31G (2 linee, 2 tasti): rifiutato.
+    create_phone(&db, &multi("805ec0aa1602", "T54W", "102", &[(3, "106")]))
+        .await
+        .unwrap();
+    set_phone_keys(
+        &db,
+        &mac("805ec0aa1602"),
+        Some(vec![key(
+            0,
+            27,
+            KeyKind::Service {
+                code: ServiceCode::Voicemail,
+            },
+            None,
+        )]),
+    )
+    .await
+    .unwrap();
+    let error = update_phone(
+        &db,
+        &mac("805ec0aa1602"),
+        &PhoneInput {
+            extra_lines: None,
+            ..multi("805ec0aa1602", "T31G", "102", &[])
+        },
+    )
+    .await
+    .unwrap_err();
+    match error {
+        TelephonyError::InvalidValue(text) => {
+            assert!(
+                text.contains("la linea 3 non esiste sul T31G (2 linee)"),
+                "{text}"
+            );
+            assert!(text.contains("tasto 27"), "{text}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let saved = find_phone(&db, &mac("805ec0aa1602"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.model, "T54W");
+}
+
+#[tokio::test]
+async fn set_keys_inherit_and_custom_round_trip() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101", "102"]).await;
+    create_phone(&db, &input("805ec0aa1601", Some("101")))
+        .await
+        .unwrap();
+    let m = mac("805ec0aa1601");
+    let custom = vec![
+        key(
+            0,
+            2,
+            KeyKind::SpeedDial {
+                number: "*97".into(),
+            },
+            None,
+        ),
+        key(
+            0,
+            1,
+            KeyKind::Blf {
+                extension: "102".into(),
+            },
+            Some("  Anna  "),
+        ),
+    ];
+    let phone = set_phone_keys(&db, &m, Some(custom)).await.unwrap();
+    let keys = phone.keys.unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].index, 1);
+    assert_eq!(keys[0].label.as_deref(), Some("Anna"));
+    let found = find_phone(&db, &m).await.unwrap().unwrap();
+    assert_eq!(found.keys.as_ref().map(Vec::len), Some(2));
+    // Elenco vuoto: tasti propri, nessuno.
+    let empty = set_phone_keys(&db, &m, Some(vec![])).await.unwrap();
+    assert_eq!(empty.keys, Some(vec![]));
+    // `None`: torna al modello del tenant.
+    let inherit = set_phone_keys(&db, &m, None).await.unwrap();
+    assert!(inherit.keys.is_none());
+    assert!(find_phone(&db, &m).await.unwrap().unwrap().keys.is_none());
+    // Un BLF verso un interno inesistente è rifiutato.
+    let error = set_phone_keys(
+        &db,
+        &m,
+        Some(vec![key(
+            0,
+            1,
+            KeyKind::Blf {
+                extension: "199".into(),
+            },
+            None,
+        )]),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, TelephonyError::InvalidValue(_)),
+        "{error:?}"
+    );
+    let missing = set_phone_keys(&db, &mac("805ec0aa16ff"), None).await;
+    assert!(matches!(missing, Err(TelephonyError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn templates_crud_and_dect_refused() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101"]).await;
+    let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+    assert_eq!(template_id(Vendor::Yealink, "T54W"), "yealink/T54W");
+    assert!(
+        get_template(&db, Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let now = DateTime::from_millis(1_800_000_000_000);
+    let saved = put_template(
+        &db,
+        t54w,
+        vec![key(
+            1,
+            3,
+            KeyKind::Blf {
+                extension: "101".into(),
+            },
+            Some(" Mario "),
+        )],
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.id, "yealink/T54W");
+    assert_eq!(saved.updated_at, now);
+    // Il modello vale il massimo dei moduli del modello.
+    assert_eq!(saved.keys[0].label.as_deref(), Some("Mario"));
+    let back = get_template(&db, Vendor::Yealink, "T54W")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(back.keys, saved.keys);
+    put_template(&db, t54w, vec![], now).await.unwrap();
+    let all = list_templates(&db).await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert!(all[0].keys.is_empty());
+    let error = put_template(
+        &db,
+        t54w,
+        vec![key(
+            0,
+            28,
+            KeyKind::Service {
+                code: ServiceCode::Voicemail,
+            },
+            None,
+        )],
+        now,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, TelephonyError::InvalidValue(_)),
+        "{error:?}"
+    );
+    let w60b = find_model(Vendor::Yealink, "W60B").unwrap();
+    let error = put_template(&db, w60b, vec![], now).await.unwrap_err();
+    assert!(
+        matches!(error, TelephonyError::InvalidValue(_)),
+        "{error:?}"
+    );
+    assert!(delete_template(&db, Vendor::Yealink, "T54W").await.unwrap());
+    assert!(!delete_template(&db, Vendor::Yealink, "T54W").await.unwrap());
+    assert!(list_templates(&db).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn key_context_lists_extensions_slots_and_queues() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let empty = key_context(&db).await.unwrap();
+    assert!(empty.extensions.is_empty() && empty.park_slots.is_empty() && !empty.has_queues);
+    create_extension(&db, "101", "Mario", "acme").await.unwrap();
+    create_lot(
+        &db,
+        &ParkingLot::new(
+            "p",
+            "7160",
+            7161,
+            2,
+            Destination::new(DestinationKind::Hangup, ""),
+        ),
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::queue::create_queue(
+        &db,
+        "600",
+        "Supporto",
+        yggdrasil_telephony::queue::QueueStrategy::RingAll,
+        vec![],
+    )
+    .await
+    .unwrap();
+    let ctx = key_context(&db).await.unwrap();
+    assert_eq!(ctx.extensions.get("101").map(String::as_str), Some("Mario"));
+    let mut slots: Vec<u32> = ctx.park_slots.iter().copied().collect();
+    slots.sort_unstable();
+    assert_eq!(slots, [7161, 7162]);
+    assert!(ctx.has_queues);
+}
+
+#[tokio::test]
+async fn settings_new_fields_round_trip_and_absent_keeps_saved() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let base = SettingsInput {
+        sip_host: None,
+        resync_min: 60,
+        language: ProvLanguage::It,
+        networks: vec![],
+        timezone: None,
+        time_format: None,
+        ringtone: None,
+    };
+    let fresh = save_settings(&db, &base).await.unwrap();
+    assert_eq!(fresh.timezone, None);
+    assert_eq!(fresh.time_format, None);
+    assert_eq!(fresh.ringtone, Ringtone::Default);
+    let set = save_settings(
+        &db,
+        &SettingsInput {
+            timezone: Some("Europe/Rome".into()),
+            time_format: Some(TimeFormat::H12),
+            ringtone: Some(Ringtone::Ring2),
+            ..base.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(set.timezone.as_deref(), Some("Europe/Rome"));
+    assert_eq!(set.time_format, Some(TimeFormat::H12));
+    assert_eq!(set.ringtone, Ringtone::Ring2);
+    // Assenti: tengono il salvato.
+    let kept = save_settings(&db, &base).await.unwrap();
+    assert_eq!(kept.timezone.as_deref(), Some("Europe/Rome"));
+    assert_eq!(kept.time_format, Some(TimeFormat::H12));
+    assert_eq!(kept.ringtone, Ringtone::Ring2);
+    // Fuso vuoto: torna al fuso del tenant, e il campo sparisce dal documento.
+    let cleared = save_settings(
+        &db,
+        &SettingsInput {
+            timezone: Some(String::new()),
+            ..base.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.timezone, None);
+    let raw = db
+        .collection::<Document>(PROVISIONING_COLLECTION)
+        .find_one(doc! { "_id": SETTINGS_ID })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!raw.contains_key("timezone"), "{raw:?}");
+    assert_eq!(cleared.time_format, Some(TimeFormat::H12));
+}
+
+#[tokio::test]
+async fn put_without_new_phone_fields_keeps_saved_values() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    extensions(&db, &["101", "102"]).await;
+    let overrides = PhoneOverrides {
+        time_format: Some(TimeFormat::H24),
+        ..PhoneOverrides::default()
+    };
+    let created = create_phone(
+        &db,
+        &PhoneInput {
+            expansion_modules: Some(2),
+            overrides: Some(overrides.clone()),
+            ..multi("805ec0aa1601", "T54W", "101", &[(2, "102")])
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.expansion_modules, 2);
+    assert_eq!(created.overrides, overrides);
+    let m = mac("805ec0aa1601");
+    let kept = update_phone(&db, &m, &input("805ec0aa1601", Some("101")))
+        .await
+        .unwrap();
+    assert_eq!(kept.extra_lines.len(), 1);
+    assert_eq!(kept.expansion_modules, 2);
+    assert_eq!(kept.overrides, overrides);
+    // Presenti e vuoti: sostituiscono.
+    let cleared = update_phone(
+        &db,
+        &m,
+        &PhoneInput {
+            expansion_modules: Some(0),
+            overrides: Some(PhoneOverrides::default()),
+            ..multi("805ec0aa1601", "T54W", "101", &[])
+        },
+    )
+    .await
+    .unwrap();
+    assert!(cleared.extra_lines.is_empty());
+    assert_eq!(cleared.expansion_modules, 0);
+    assert_eq!(cleared.overrides, PhoneOverrides::default());
+    let found = find_phone(&db, &m).await.unwrap().unwrap();
+    assert!(found.extra_lines.is_empty());
+}
+
+#[tokio::test]
+async fn migration_14_up_and_down() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let extra_index = doc! { "extra_lines.extension": 1 };
+    assert!(
+        indexes(&db, PHONES_COLLECTION)
+            .await
+            .iter()
+            .any(|i| i.keys == extra_index)
+    );
+    create_phone(&db, &input("805ec0aa1601", None))
+        .await
+        .unwrap();
+    put_template(
+        &db,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        vec![],
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+
+    rollback_to(&db, &TELEPHONY_MIGRATIONS, 13).await.unwrap();
+    assert!(
+        !indexes(&db, PHONES_COLLECTION)
+            .await
+            .iter()
+            .any(|i| i.keys == extra_index)
+    );
+    let names = db.list_collection_names().await.unwrap();
+    assert!(
+        !names.iter().any(|n| n == PHONE_KEY_TEMPLATES_COLLECTION),
+        "{names:?}"
+    );
+    assert_eq!(list_phones(&db).await.unwrap().len(), 1);
+    assert_eq!(
+        apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
+        vec![14]
+    );
+    assert!(
+        indexes(&db, PHONES_COLLECTION)
+            .await
+            .iter()
+            .any(|i| i.keys == extra_index)
+    );
 }

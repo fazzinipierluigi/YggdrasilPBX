@@ -12,6 +12,7 @@ pub mod poly;
 pub mod settings;
 pub mod snom;
 pub mod store;
+pub mod templates;
 pub mod yealink;
 
 pub use catalog::{
@@ -37,7 +38,11 @@ pub use store::{
     PROVISIONING_COLLECTION, SETTINGS_ID, UNKNOWN_COLLECTION, UNKNOWN_TTL_S, UnknownPhone,
     create_phone, delete_phone, delete_unknown, find_phone, list_phones, list_unknown,
     load_platform, load_settings, note_unknown, peek_settings, phones_of_extension, record_fetch,
-    record_refused, rotate_token, save_platform, save_settings, update_phone,
+    record_refused, rotate_token, save_platform, save_settings, set_phone_keys, update_phone,
+};
+pub use templates::{
+    KeyTemplate, PHONE_KEY_TEMPLATES_COLLECTION, delete_template, get_template, key_context,
+    list_templates, put_template, template_id,
 };
 
 pub use snom::xml_escape;
