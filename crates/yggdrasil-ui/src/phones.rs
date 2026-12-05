@@ -991,10 +991,12 @@ pub const INVALID_FIRMWARE_MODELS: &str =
     "Modelli non validi: sceglierne almeno uno del produttore, fra quelli del catalogo";
 pub const FIRMWARE_ENTRY_MISSING: &str =
     "Il firmware non è più nella libreria: ricaricare la pagina";
+pub const DEFAULT_VERSION_MISSING: &str =
+    "Versione non presente nella libreria per questo modello: sceglierne una dell'elenco";
 
 /// Tutti i messaggi d'errore dei telefoni che la UI può mostrare (elenco
 /// chiuso: confluiscono in `MANAGE_MESSAGES`).
-pub const MESSAGES: [&str; 49] = [
+pub const MESSAGES: [&str; 50] = [
     INVALID_MAC,
     INVALID_VENDOR,
     INVALID_MODEL,
@@ -1044,6 +1046,7 @@ pub const MESSAGES: [&str; 49] = [
     FIRMWARE_ENTRY_MISSING,
     NO_FIRMWARE_VENDOR,
     UPLOAD_NO_MODELS,
+    DEFAULT_VERSION_MISSING,
 ];
 
 /// Campi dei moduli dei telefoni e del provisioning (gli stessi di

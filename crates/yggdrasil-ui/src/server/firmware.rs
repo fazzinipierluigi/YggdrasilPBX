@@ -8,7 +8,9 @@
 //! (stessa rotta e stessi errori della REST). Date in secondi Unix,
 //! produttori come i valori serde del dominio.
 
+use super::manage::ManageError;
 use super::phones::ModelView;
+use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Una voce della libreria.
@@ -52,4 +54,70 @@ pub struct FirmwareLibraryView {
     pub quota: u64,
     pub defaults: Vec<FirmwareDefaultRow>,
     pub models: Vec<ModelView>,
+}
+
+// ---------------------------------------------------- server function ----
+
+/// La pagina di piattaforma. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_firmware")]
+pub async fn platform_firmware() -> Result<FirmwareLibraryView, ManageError> {
+    (firmware_backend()?.library)().await
+}
+
+/// Modelli (separati da virgola) e nota di una voce. Vuoto: salvato, la
+/// pagina si ricarica; altrimenti chi usa un modello tolto (409 della
+/// REST), e nulla cambia. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_firmware_update")]
+pub async fn platform_firmware_update(
+    short_id: String,
+    #[server(default)] models: String,
+    #[server(default)] note: String,
+) -> Result<Vec<String>, ManageError> {
+    (firmware_backend()?.update)(short_id, models, note).await
+}
+
+/// Cancella una voce. Vuoto: cancellata, la pagina si ricarica; altrimenti
+/// chi la usa (409 della REST), e nulla cambia. Accesso dichiarato:
+/// sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_firmware_delete")]
+pub async fn platform_firmware_delete(short_id: String) -> Result<Vec<String>, ManageError> {
+    (firmware_backend()?.delete)(short_id).await
+}
+
+/// Predefinito di piattaforma di un modello; `version` vuota lo toglie.
+/// Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_firmware_default")]
+pub async fn platform_firmware_default(
+    vendor: String,
+    model: String,
+    #[server(default)] version: String,
+) -> Result<(), ManageError> {
+    (firmware_backend()?.set_default)(vendor, model, version).await
+}
+
+#[cfg(feature = "ssr")]
+pub use backend::{FirmwareBackend, firmware_backend};
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use super::FirmwareLibraryView;
+    use crate::server::manage::{ManageError, ManageFuture};
+
+    /// Implementazione lato server delle server function della pagina
+    /// «Firmware», fornita da `yggdrasil-server` (`ui_firmware`) nel campo
+    /// `firmware` di `ManageBackend`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct FirmwareBackend {
+        pub library: fn() -> ManageFuture<FirmwareLibraryView>,
+        /// `short_id`, modelli separati da virgola, nota.
+        pub update: fn(String, String, String) -> ManageFuture<Vec<String>>,
+        pub delete: fn(String) -> ManageFuture<Vec<String>>,
+        /// Produttore, modello, versione (vuota: nessuna).
+        pub set_default: fn(String, String, String) -> ManageFuture<()>,
+    }
+
+    /// Backend di `ManageBackend`; se manca dal contesto, un errore generico.
+    pub fn firmware_backend() -> Result<FirmwareBackend, ManageError> {
+        Ok(crate::server::manage::manage_backend()?.firmware)
+    }
 }

@@ -8,6 +8,7 @@ use crate::pages::classes::{ClassDetailPage, ClassNewPage, ClassesPage};
 use crate::pages::conferences::{ConferenceDetailPage, ConferenceNewPage, ConferencesPage};
 use crate::pages::errors::NotFound;
 use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, ExtensionsPage};
+use crate::pages::firmware::FirmwarePage;
 use crate::pages::inbound_routes::{
     InboundRouteDetailPage, InboundRouteNewPage, InboundRoutesPage,
 };
@@ -18,6 +19,7 @@ use crate::pages::outbound_routes::{
 };
 use crate::pages::paging::{PagingDetailPage, PagingNewPage, PagingPage};
 use crate::pages::parking::{ParkingDetailPage, ParkingNewPage, ParkingPage};
+use crate::pages::phone_files::FileEditorPage;
 use crate::pages::phone_keys::KeyTemplatePage;
 use crate::pages::phones::{PhoneDetailPage, PhoneNewPage, PhonesPage};
 use crate::pages::platform_trunks::PlatformTrunksPage;
@@ -104,6 +106,7 @@ pub fn App() -> impl IntoView {
                     view=ProvisioningPage
                     ssr=SsrMode::Async
                 />
+                <Route path=path!("/platform/admin/firmware") view=FirmwarePage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
                 <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />
@@ -113,6 +116,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/phones/new") view=PhoneNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/:mac") view=PhoneDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/templates/:vendor/:model") view=KeyTemplatePage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/phones/files/:vendor/:model") view=FileEditorPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues") view=QueuesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage ssr=SsrMode::Async />

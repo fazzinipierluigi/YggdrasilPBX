@@ -399,6 +399,7 @@ async fn platform_shell_has_the_platform_entries() {
         ("/platform/admin/security", "Sicurezza"),
         ("/platform/admin/backup", "Backup"),
         ("/platform/admin/provisioning", "Provisioning"),
+        ("/platform/admin/firmware", "Firmware"),
     ]);
     for url in [
         "/platform/",
@@ -422,7 +423,8 @@ async fn platform_shell_has_the_platform_entries() {
             "Chiamate attive",
             "Sicurezza",
             "Backup",
-            "Provisioning"
+            "Provisioning",
+            "Firmware"
         ]
     );
 }

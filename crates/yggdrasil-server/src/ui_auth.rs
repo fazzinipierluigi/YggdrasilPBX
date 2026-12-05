@@ -447,6 +447,18 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::PlatformSession,
         operation: "ui.platform_provisioning",
     },
+    // File personalizzati e firmware (Fase 3, pezzo 3): l'editor porta la
+    // sorgente, quindi `Scrittura`; la libreria è della piattaforma.
+    UiPage {
+        path: "/{tenant}/admin/phones/files/{vendor}/{model}",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.phone_file",
+    },
+    UiPage {
+        path: "/platform/admin/firmware",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_firmware",
+    },
 ];
 
 /// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
@@ -1710,6 +1722,75 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform.provisioning_save",
         probe_body: "public_url=&sip_host=&allow_plain_http=false",
     },
+    // File personalizzati e firmware del tenant (Fase 3, pezzo 3): la
+    // sorgente e le scritture con `Scrittura`.
+    UiServerFn {
+        path: "/api/phone_files",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phone_files",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/phone_file",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_file",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W",
+    },
+    UiServerFn {
+        path: "/api/phone_file_save",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_file_save",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W&mode=extra&source=%23",
+    },
+    UiServerFn {
+        path: "/api/phone_file_preview",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_file_preview",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W&mode=extra&source=%23&mac=",
+    },
+    UiServerFn {
+        path: "/api/phone_file_delete",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_file_delete",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W",
+    },
+    UiServerFn {
+        path: "/api/phone_firmware",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phone_firmware",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/phone_firmware_choice",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_firmware_choice",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W&choice=platform",
+    },
+    // Libreria dei firmware della piattaforma.
+    UiServerFn {
+        path: "/api/platform_firmware",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.firmware",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_firmware_update",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.firmware_update",
+        probe_body: "short_id=0123456789abcdef&models=T54W&note=",
+    },
+    UiServerFn {
+        path: "/api/platform_firmware_delete",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.firmware_delete",
+        probe_body: "short_id=0123456789abcdef",
+    },
+    UiServerFn {
+        path: "/api/platform_firmware_default",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.firmware_default",
+        probe_body: "vendor=yealink&model=T54W&version=",
+    },
 ];
 
 inventory::submit! {
@@ -1802,6 +1883,38 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_key_template_delete", route: "POST /api/phone_key_template_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_files", route: "POST /api/phone_files" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file", route: "POST /api/phone_file" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file_save", route: "POST /api/phone_file_save" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file_preview", route: "POST /api/phone_file_preview" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file_delete", route: "POST /api/phone_file_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_firmware", route: "POST /api/phone_firmware" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_firmware_choice", route: "POST /api/phone_firmware_choice" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.phone_file", route: "GET /{tenant}/admin/phones/files/{vendor}/{model}" }
 }
 
 inventory::submit! {

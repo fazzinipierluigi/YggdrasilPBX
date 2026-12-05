@@ -135,3 +135,22 @@ fn the_guard_scans_subfolders() {
         "{found:?}"
     );
 }
+
+/// Le pagine dei file personalizzati e dei firmware (Fase 3, pezzo 3)
+/// esistono e sono fra i file controllati.
+#[test]
+fn phone_files_and_firmware_pages_are_scanned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("pages");
+    let scanned = sources();
+    for page in ["phone_files.rs", "firmware.rs"] {
+        let path = root.join(page);
+        assert!(path.is_file(), "{} assente", path.display());
+        assert!(
+            scanned.contains(&path),
+            "{} non controllata",
+            path.display()
+        );
+    }
+}

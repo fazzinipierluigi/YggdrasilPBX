@@ -31,9 +31,10 @@ use crate::server::{
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, DatabaseBackup, FileCog,
-    History, LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network, PanelLeft, Phone,
-    PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
-    ShieldCheck, Smartphone, SquareParking, Sun, Table as TableIcon, Users, Voicemail, Workflow,
+    HardDriveDownload, History, LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network,
+    PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings,
+    ShieldAlert, ShieldCheck, Smartphone, SquareParking, Sun, Table as TableIcon, Users, Voicemail,
+    Workflow,
 };
 use leptos::prelude::*;
 
@@ -130,6 +131,8 @@ pub enum NavIcon {
     Backup,
     /// Provisioning dei telefoni della piattaforma.
     Provisioning,
+    /// Libreria dei firmware dei telefoni.
+    Firmware,
 }
 
 impl NavIcon {
@@ -153,7 +156,11 @@ impl NavIcon {
             | Self::Schedules
             | Self::Classes => "Telefonia",
             Self::Settings => "Sistema",
-            Self::IpTrunks | Self::Security | Self::Backup | Self::Provisioning => "Piattaforma",
+            Self::IpTrunks
+            | Self::Security
+            | Self::Backup
+            | Self::Provisioning
+            | Self::Firmware => "Piattaforma",
         }
     }
 
@@ -184,6 +191,7 @@ impl NavIcon {
             Self::Security => view! { <ShieldAlert /> }.into_any(),
             Self::Backup => view! { <DatabaseBackup /> }.into_any(),
             Self::Provisioning => view! { <FileCog /> }.into_any(),
+            Self::Firmware => view! { <HardDriveDownload /> }.into_any(),
         }
     }
 }
@@ -424,6 +432,11 @@ pub fn platform_nav() -> Vec<NavGroup> {
                 "/platform/admin/provisioning".to_string(),
                 "Provisioning",
                 NavIcon::Provisioning,
+            ),
+            NavItem::new(
+                "/platform/admin/firmware".to_string(),
+                "Firmware",
+                NavIcon::Firmware,
             ),
         ],
     }]

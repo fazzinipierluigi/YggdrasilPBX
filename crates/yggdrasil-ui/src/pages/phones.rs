@@ -36,6 +36,7 @@ use crate::pages::manage::{
     RowEditButton, RowFn, SectionCard, SelectField, SuccessNotice, TextField, encode_query,
     field_error, general_error, link_button_class, use_hydrated,
 };
+use crate::pages::phone_files::{FilesTab, FirmwareTab};
 use crate::pages::phone_keys::{KeyWarnings, KeysTab};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::phones::{
@@ -52,13 +53,13 @@ use crate::phones::{
     label_of, line_label, parse_mac, settings_notes, time_format_label, warning_label,
 };
 use crate::server::{
-    AccessLevel, ExtensionSlot, ExtraLineRow, KeyErrorRow, KeyTemplateRow, KeyWarningRow,
-    ManageError, ModelView, OverridesForm, PhoneCreate, PhoneDelete, PhoneDetailView,
-    PhoneFormOptions, PhoneKeysView, PhoneRow, PhoneUnknownDelete, PhoneUpdate, PhonesView,
-    ProvisioningRotate, ProvisioningSettingsSave, ProvisioningSettingsView, UnknownPhoneRow,
-    current_permissions, extension_phones, format_extra_lines, phone_choices, phone_connect_url,
-    phone_get, phone_key_templates, phone_keys, phone_models, phones_list, phones_unknown,
-    provisioning_settings,
+    AccessLevel, ExtensionSlot, ExtraLineRow, FileTemplateRowView, FirmwareRowView, KeyErrorRow,
+    KeyTemplateRow, KeyWarningRow, ManageError, ModelView, OverridesForm, PhoneCreate, PhoneDelete,
+    PhoneDetailView, PhoneFormOptions, PhoneKeysView, PhoneRow, PhoneUnknownDelete, PhoneUpdate,
+    PhonesView, ProvisioningRotate, ProvisioningSettingsSave, ProvisioningSettingsView,
+    UnknownPhoneRow, current_permissions, extension_phones, format_extra_lines, phone_choices,
+    phone_connect_url, phone_files, phone_firmware, phone_get, phone_key_templates, phone_keys,
+    phone_models, phones_list, phones_unknown, provisioning_settings,
 };
 use icons::Smartphone;
 use leptos::form::ActionForm;
@@ -166,9 +167,11 @@ fn table_options(table: &[(&str, &str)]) -> Vec<(String, String)> {
 const FORM: &str = "phone-form";
 
 /// Le schede della pagina: valore dell'URL ed etichetta.
-pub const TABS: [(&str, &str); 4] = [
+pub const TABS: [(&str, &str); 6] = [
     ("telefoni", TAB_PHONES),
     ("modelli", TAB_TEMPLATES),
+    ("file", crate::phones::TAB_FILES),
+    ("firmware", crate::phones::TAB_FIRMWARE),
     ("sconosciuti", TAB_UNKNOWN),
     ("impostazioni", TAB_SETTINGS),
 ];
@@ -181,6 +184,8 @@ pub fn phones_notice(outcome: Option<String>) -> Option<&'static str> {
         "impostazioni_salvate" => crate::phones::SETTINGS_SAVED,
         "url_nuovo" => crate::phones::URL_ROTATED,
         "modello_eliminato" => crate::phones::TEMPLATE_DELETED,
+        "file_ripristinato" => crate::phones::FILE_RESET,
+        "firmware_scelto" => crate::phones::FIRMWARE_CHOICE_SAVED,
         _ => return None,
     };
     Some(text)
@@ -270,6 +275,14 @@ pub fn PhonesPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| phone_key_templates(tenant.clone()))
     });
+    let files = with_read.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| phone_files(tenant.clone()))
+    });
+    let firmware = with_read.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| phone_firmware(tenant.clone()))
+    });
     let actions = can_write.then(|| {
         view! { <NewButton href=format!("/{tenant}/admin/phones/new") label="Nuovo telefono" /> }
             .into_any()
@@ -301,6 +314,10 @@ pub fn PhonesPage() -> impl IntoView {
                                 Some(templates) => Some(templates.await),
                                 None => None,
                             };
+                            let extra = match (files, firmware) {
+                                (Some(files), Some(firmware)) => Some((files.await, firmware.await)),
+                                _ => None,
+                            };
                             view! {
                                 <PhonesTabs
                                     tab=tab
@@ -309,6 +326,7 @@ pub fn PhonesPage() -> impl IntoView {
                                     unknown=unknown
                                     settings=settings
                                     templates=templates
+                                    extra=extra
                                     can_write=can_write
                                 />
                             }
@@ -331,6 +349,8 @@ pub fn PhonesTabs(
     unknown: Option<Result<Vec<UnknownPhoneRow>, ManageError>>,
     settings: Option<Result<ProvisioningSettingsView, ManageError>>,
     templates: Option<Result<Vec<KeyTemplateRow>, ManageError>>,
+    /// Schede «File personalizzati» e «Firmware» (Fase 3, pezzo 3).
+    extra: Option<PhoneExtraTabs>,
     can_write: bool,
 ) -> impl IntoView {
     let phones_view = match phones {
@@ -339,8 +359,22 @@ pub fn PhonesTabs(
         }
         Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
     };
-    let (Some(unknown), Some(settings), Some(templates)) = (unknown, settings, templates) else {
+    let (Some(unknown), Some(settings), Some(templates), Some((files, firmware))) =
+        (unknown, settings, templates, extra)
+    else {
         return phones_view;
+    };
+    let files = match files {
+        Ok(rows) => {
+            view! { <FilesTab rows=rows tenant=tenant.clone() can_write=can_write /> }.into_any()
+        }
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
+    };
+    let firmware = match firmware {
+        Ok(rows) => {
+            view! { <FirmwareTab rows=rows tenant=tenant.clone() can_write=can_write /> }.into_any()
+        }
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
     };
     let templates = match templates {
         Ok(rows) => view! { <TemplatesTab rows=rows tenant=tenant.clone() /> }.into_any(),
@@ -372,6 +406,12 @@ pub fn PhonesTabs(
             <TabsContent value="modelli" class="w-full">
                 {templates}
             </TabsContent>
+            <TabsContent value="file" class="w-full">
+                {files}
+            </TabsContent>
+            <TabsContent value="firmware" class="w-full">
+                {firmware}
+            </TabsContent>
             <TabsContent value="sconosciuti" class="w-full">
                 {unknown}
             </TabsContent>
@@ -382,6 +422,12 @@ pub fn PhonesTabs(
     }
     .into_any()
 }
+
+/// Dati delle schede «File personalizzati» e «Firmware».
+pub type PhoneExtraTabs = (
+    Result<Vec<FileTemplateRowView>, ManageError>,
+    Result<Vec<FirmwareRowView>, ManageError>,
+);
 
 /// Colonne della griglia dei telefoni.
 fn phone_columns() -> Vec<GridColumn> {
@@ -1593,7 +1639,12 @@ pub fn PhoneEditor(
     let dect = keys.as_ref().is_ok_and(|keys| keys.model.dect);
     let side = view! {
         <div class="flex min-w-0 flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
-            <WarningsCard warnings=detail.warnings.clone() key_warnings=detail.key_warnings.clone() />
+            <WarningsCard
+                warnings=detail.warnings.clone()
+                key_warnings=detail.key_warnings.clone()
+                missing_firmware=detail.missing_firmware.clone()
+            />
+            <FirmwareCard detail=detail.clone() />
             <EffectiveCard detail=detail.clone() dect=dect />
             <FetchCard detail=detail.clone() />
             <ConnectCard url=url />
@@ -1766,7 +1817,11 @@ fn PhoneReadCard(detail: PhoneDetailView, dect: bool) -> impl IntoView {
 /// Avvisi del telefono (nessuno: niente riquadro); quelli dei tasti con la
 /// posizione.
 #[component]
-fn WarningsCard(warnings: Vec<String>, key_warnings: Vec<KeyWarningRow>) -> impl IntoView {
+fn WarningsCard(
+    warnings: Vec<String>,
+    key_warnings: Vec<KeyWarningRow>,
+    missing_firmware: Option<String>,
+) -> impl IntoView {
     let key_kinds = [
         "tasto_orfano",
         "linea_senza_interno",
@@ -1784,7 +1839,12 @@ fn WarningsCard(warnings: Vec<String>, key_warnings: Vec<KeyWarningRow>) -> impl
         .into_iter()
         .map(|warning| {
             let serious = warning != "mai_scaricato";
-            let text = warning_label(&warning);
+            let text = match (warning.as_str(), &missing_firmware) {
+                ("firmware_mancante", Some(version)) => {
+                    crate::phones::firmware_missing_text(version)
+                }
+                _ => warning_label(&warning),
+            };
             let class = if serious {
                 "border-amber-500/60 text-amber-800 dark:text-amber-300"
             } else {
@@ -1802,6 +1862,52 @@ fn WarningsCard(warnings: Vec<String>, key_warnings: Vec<KeyWarningRow>) -> impl
             {items}
             <KeyWarnings warnings=key_warnings />
         </div>
+    }
+    .into_any()
+}
+
+/// Riga «Firmware» (desiderato, attuale, Badge di stato, origine) e Badge
+/// «File personalizzato» se il modello ne ha uno.
+#[component]
+fn FirmwareCard(detail: PhoneDetailView) -> impl IntoView {
+    use crate::phones::{
+        CURRENT_FIRMWARE_LABEL, DESIRED_FIRMWARE_LABEL, FILE_MODES, FILE_TEMPLATE_BADGE,
+        FIRMWARE_LABEL, FIRMWARE_SOURCE_LABEL, FIRMWARE_SOURCES, FIRMWARE_STATUS,
+        FIRMWARE_STATUS_LABEL, NO_VERSION,
+    };
+    let firmware = detail.firmware;
+    let variant = match firmware.status.as_str() {
+        "aggiornato" => BadgeVariant::Success,
+        "da_aggiornare" => BadgeVariant::Warning,
+        _ => BadgeVariant::Muted,
+    };
+    let template = (detail.file_template != "none").then(|| {
+        let mode = label_of(&FILE_MODES, &detail.file_template);
+        view! {
+            <div class="flex items-center gap-2" data-name="FileTemplateBadge">
+                <Badge variant=BadgeVariant::Info>{FILE_TEMPLATE_BADGE}</Badge>
+                <span class="text-xs text-muted-foreground">{mode}</span>
+            </div>
+        }
+    });
+    view! {
+        <SectionCard title=FIRMWARE_LABEL>
+            <div class="flex flex-col gap-3" data-name="FirmwareRow">
+                {template}
+                <dl class="grid gap-3 sm:grid-cols-2">
+                    <DetailItem label=DESIRED_FIRMWARE_LABEL>
+                        <span class="font-mono">{firmware.desired.clone().unwrap_or_else(|| NO_VERSION.to_string())}</span>
+                    </DetailItem>
+                    <DetailItem label=CURRENT_FIRMWARE_LABEL>
+                        <span class="font-mono">{firmware.current.clone().unwrap_or_else(|| NO_VERSION.to_string())}</span>
+                    </DetailItem>
+                    <DetailItem label=FIRMWARE_STATUS_LABEL>
+                        <Badge variant=variant>{label_of(&FIRMWARE_STATUS, &firmware.status)}</Badge>
+                    </DetailItem>
+                    <DetailItem label=FIRMWARE_SOURCE_LABEL>{label_of(&FIRMWARE_SOURCES, &firmware.source)}</DetailItem>
+                </dl>
+            </div>
+        </SectionCard>
     }
     .into_any()
 }
