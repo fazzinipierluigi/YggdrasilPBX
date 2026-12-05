@@ -1,16 +1,24 @@
 //! File personalizzati dei telefoni nel database del tenant (collezione
 //! `phone_file_templates`) e scelte dei firmware (documento `firmware` di
-//! `provisioning`), spec §7.1, §7.2. Le funzioni dell'archivio arrivano nel
-//! Task 5.
+//! `provisioning`), spec §7.1, §7.2.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use mongodb::bson::DateTime;
+use futures::TryStreamExt;
+use mongodb::Database;
+use mongodb::bson::{Bson, DateTime, Document, doc, to_bson};
+use mongodb::options::ReturnDocument;
 use serde::{Deserialize, Serialize};
+use yggdrasil_db::is_duplicate_key_error;
 
-use super::custom::TemplateMode;
-use super::firmware::FirmwareChoice;
+use super::catalog::{ModelInfo, Vendor};
+use super::custom::{MAX_SOURCE, TemplateMode};
+use super::firmware::{FirmwareChoice, validate_version};
+use super::mac::Mac;
+use super::store::PROVISIONING_COLLECTION;
+use super::templates::template_id;
+use crate::TelephonyError;
 
 /// Collezione dei file personalizzati (inclusa nel backup).
 pub const PHONE_FILE_TEMPLATES_COLLECTION: &str = "phone_file_templates";
@@ -60,6 +68,166 @@ pub struct TemplateFailure {
 pub struct FirmwareChoices {
     #[serde(default)]
     pub choices: BTreeMap<String, FirmwareChoice>,
+}
+
+/// Al massimo una scrittura di `last_error` al minuto per template, salvo
+/// che cambi il messaggio (spec §8.7).
+const FAILURE_WRITE_EVERY_MS: i64 = 60_000;
+
+/// File personalizzato di un modello; `None` se il tenant non ne ha.
+pub async fn get_file_template(
+    db: &Database,
+    vendor: Vendor,
+    model: &str,
+) -> Result<Option<FileTemplate>, TelephonyError> {
+    Ok(db
+        .collection::<FileTemplate>(PHONE_FILE_TEMPLATES_COLLECTION)
+        .find_one(doc! { "_id": template_id(vendor, model) })
+        .await?)
+}
+
+/// Tutti i file personalizzati, per `_id`.
+pub async fn list_file_templates(db: &Database) -> Result<Vec<FileTemplate>, TelephonyError> {
+    Ok(db
+        .collection::<FileTemplate>(PHONE_FILE_TEMPLATES_COLLECTION)
+        .find(doc! {})
+        .sort(doc! { "_id": 1 })
+        .await?
+        .try_collect()
+        .await?)
+}
+
+/// Salva (o sostituisce) il file personalizzato di `model` e azzera
+/// `last_error`. Controlla solo la forma della sorgente (al massimo
+/// [`MAX_SOURCE`] byte, niente `\0`): la validazione con il rendering è del
+/// chiamante.
+pub async fn put_file_template(
+    db: &Database,
+    model: &ModelInfo,
+    mode: TemplateMode,
+    source: &str,
+    user: &str,
+    now: DateTime,
+) -> Result<FileTemplate, TelephonyError> {
+    if source.len() > MAX_SOURCE {
+        return Err(TelephonyError::InvalidValue(format!(
+            "il file personalizzato supera i {} KiB",
+            MAX_SOURCE / 1024
+        )));
+    }
+    if source.contains('\0') {
+        return Err(TelephonyError::InvalidValue(
+            "il file personalizzato contiene il carattere nullo".to_string(),
+        ));
+    }
+    let template = FileTemplate {
+        id: template_id(model.vendor, model.model),
+        mode,
+        source: source.to_string(),
+        updated_at: now,
+        updated_by: user.to_string(),
+        last_error: None,
+    };
+    db.collection::<FileTemplate>(PHONE_FILE_TEMPLATES_COLLECTION)
+        .replace_one(doc! { "_id": template.id.as_str() }, &template)
+        .upsert(true)
+        .await?;
+    Ok(template)
+}
+
+/// `false` se il file personalizzato non c'era.
+pub async fn delete_file_template(
+    db: &Database,
+    vendor: Vendor,
+    model: &str,
+) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Document>(PHONE_FILE_TEMPLATES_COLLECTION)
+        .delete_one(doc! { "_id": template_id(vendor, model) })
+        .await?;
+    Ok(result.deleted_count > 0)
+}
+
+/// Registra l'errore di rendering su un telefono vero (`message` già
+/// ripulito dai segreti) con un solo aggiornamento condizionato: scrive se
+/// `last_error` manca, se il messaggio cambia o se l'ultimo ha almeno un
+/// minuto. `true` se ha scritto; `false` anche per un template assente.
+pub async fn record_template_failure(
+    db: &Database,
+    id: &str,
+    mac: &Mac,
+    message: &str,
+    now: DateTime,
+) -> Result<bool, TelephonyError> {
+    let cutoff = DateTime::from_millis(now.timestamp_millis() - FAILURE_WRITE_EVERY_MS);
+    let filter = doc! {
+        "_id": id,
+        "$or": [
+            { "last_error": Bson::Null },
+            { "last_error.message": { "$ne": message } },
+            { "last_error.at": { "$lte": cutoff } },
+        ],
+    };
+    let failure = TemplateFailure {
+        at: now,
+        mac: mac.as_str().to_string(),
+        message: message.to_string(),
+    };
+    let failure =
+        to_bson(&failure).map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+    let result = db
+        .collection::<Document>(PHONE_FILE_TEMPLATES_COLLECTION)
+        .update_one(filter, doc! { "$set": { "last_error": failure } })
+        .await?;
+    Ok(result.modified_count > 0)
+}
+
+/// Scelte dei firmware del tenant; documento assente: nessuna scelta.
+pub async fn get_firmware_choices(db: &Database) -> Result<FirmwareChoices, TelephonyError> {
+    Ok(db
+        .collection::<FirmwareChoices>(PROVISIONING_COLLECTION)
+        .find_one(doc! { "_id": FIRMWARE_DOC_ID })
+        .await?
+        .unwrap_or_default())
+}
+
+/// Scrive la scelta del tenant per `model`; `None` («come la piattaforma»)
+/// toglie la chiave. Tocca solo la chiave del modello nel documento
+/// `firmware`, mai `settings`. La versione si controlla nella forma; la sua
+/// presenza nella libreria è del chiamante.
+pub async fn set_firmware_choice(
+    db: &Database,
+    model: &ModelInfo,
+    choice: Option<FirmwareChoice>,
+) -> Result<FirmwareChoices, TelephonyError> {
+    let path = format!("choices.{}", template_id(model.vendor, model.model));
+    let update = match &choice {
+        Some(choice) => {
+            if let FirmwareChoice::Version { version } = choice {
+                validate_version(version)
+                    .map_err(|error| TelephonyError::InvalidValue(error.message))?;
+            }
+            let value =
+                to_bson(choice).map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+            doc! { "$set": { path: value } }
+        }
+        None => doc! { "$unset": { path: "" } },
+    };
+    let coll = db.collection::<FirmwareChoices>(PROVISIONING_COLLECTION);
+    let mut attempt = 0;
+    loop {
+        match coll
+            .find_one_and_update(doc! { "_id": FIRMWARE_DOC_ID }, update.clone())
+            .upsert(true)
+            .return_document(ReturnDocument::After)
+            .await
+        {
+            Ok(after) => return Ok(after.unwrap_or_default()),
+            // Due prime scritture insieme: la seconda aggiorna il documento.
+            Err(error) if is_duplicate_key_error(&error) && attempt == 0 => attempt += 1,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 #[cfg(test)]

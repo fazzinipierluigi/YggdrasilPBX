@@ -30,8 +30,14 @@ pub const CONTROL_INCLUDED: &[&str] = &[
 ];
 
 /// Collezioni del database di controllo che non si salvano (sessioni, audit e
-/// blocchi: si ricreano da soli).
-pub const CONTROL_EXCLUDED: &[&str] = &["platform_sessions", "platform_audit", "security_bans"];
+/// blocchi: si ricreano da soli; libreria dei firmware: i file sono dei
+/// produttori e si ricaricano, spec §7.6).
+pub const CONTROL_EXCLUDED: &[&str] = &[
+    "platform_sessions",
+    "platform_audit",
+    "security_bans",
+    "firmware",
+];
 
 /// Collezioni di un database di tenant che si salvano.
 pub const TENANT_INCLUDED: &[&str] = &[
@@ -59,6 +65,7 @@ pub const TENANT_INCLUDED: &[&str] = &[
     "phones",
     "provisioning",
     "phone_key_templates",
+    "phone_file_templates",
     "_schema_migrations",
 ];
 

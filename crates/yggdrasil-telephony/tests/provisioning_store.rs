@@ -656,7 +656,7 @@ async fn migration_13_up_and_down() {
 
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![13, 14]
+        vec![13, 14, 15]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1189,7 +1189,7 @@ async fn migration_14_up_and_down() {
     assert_eq!(list_phones(&db).await.unwrap().len(), 1);
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![14]
+        vec![14, 15]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1197,4 +1197,275 @@ async fn migration_14_up_and_down() {
             .iter()
             .any(|i| i.keys == extra_index)
     );
+}
+
+// --- Fase 3, pezzo 3, Task 5: file personalizzati e scelte dei firmware ---
+
+mod file_templates_and_choices {
+    use super::*;
+    use yggdrasil_telephony::provisioning::FirmwareChoice;
+    use yggdrasil_telephony::provisioning::custom::TemplateMode;
+    use yggdrasil_telephony::provisioning::file_templates::{
+        FIRMWARE_DOC_ID, PHONE_FILE_TEMPLATES_COLLECTION, delete_file_template, get_file_template,
+        get_firmware_choices, list_file_templates, put_file_template, record_template_failure,
+        set_firmware_choice,
+    };
+
+    fn at(ms: i64) -> DateTime {
+        DateTime::from_millis(1_800_000_000_000 + ms)
+    }
+
+    #[tokio::test]
+    async fn file_templates_crud_and_last_error_throttle() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+        let d785 = find_model(Vendor::Snom, "D785").unwrap();
+        assert!(
+            get_file_template(&db, Vendor::Yealink, "T54W")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let saved = put_file_template(
+            &db,
+            t54w,
+            TemplateMode::Extra,
+            "features.dnd.enable = 1\n",
+            "u1",
+            at(0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.id, "yealink/T54W");
+        assert_eq!(saved.mode, TemplateMode::Extra);
+        assert_eq!(saved.updated_by, "u1");
+        assert!(saved.last_error.is_none());
+        put_file_template(&db, d785, TemplateMode::Replace, "<x/>", "u2", at(0))
+            .await
+            .unwrap();
+        let all = list_file_templates(&db).await.unwrap();
+        assert_eq!(
+            all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["snom/D785", "yealink/T54W"]
+        );
+
+        // Troppo grande o con `\0`: rifiutato.
+        let big = "a".repeat(64 * 1024 + 1);
+        for source in [big.as_str(), "a\0b"] {
+            assert!(matches!(
+                put_file_template(&db, t54w, TemplateMode::Extra, source, "u1", at(0)).await,
+                Err(TelephonyError::InvalidValue(_))
+            ));
+        }
+
+        // `last_error`: scrive la prima volta, non entro un minuto con lo
+        // stesso messaggio, sì con un messaggio diverso o dopo un minuto.
+        let m = mac("805ec0aa1601");
+        assert!(
+            record_template_failure(&db, "yealink/T54W", &m, "riga 1: errore", at(1_000))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !record_template_failure(&db, "yealink/T54W", &m, "riga 1: errore", at(30_000))
+                .await
+                .unwrap()
+        );
+        assert!(
+            record_template_failure(&db, "yealink/T54W", &m, "riga 2: errore", at(31_000))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !record_template_failure(&db, "yealink/T54W", &m, "riga 2: errore", at(90_000))
+                .await
+                .unwrap()
+        );
+        assert!(
+            record_template_failure(&db, "yealink/T54W", &m, "riga 2: errore", at(91_000))
+                .await
+                .unwrap()
+        );
+        // Template assente: niente da scrivere.
+        assert!(
+            !record_template_failure(&db, "grandstream/GRP2614", &m, "x", at(0))
+                .await
+                .unwrap()
+        );
+        let failed = get_file_template(&db, Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .unwrap();
+        let error = failed.last_error.unwrap();
+        assert_eq!(error.at, at(91_000));
+        assert_eq!(error.mac, "805ec0aa1601");
+        assert_eq!(error.message, "riga 2: errore");
+
+        // Un nuovo salvataggio azzera `last_error`.
+        let resaved = put_file_template(
+            &db,
+            t54w,
+            TemplateMode::Replace,
+            "# intero\n",
+            "u3",
+            at(100_000),
+        )
+        .await
+        .unwrap();
+        assert!(resaved.last_error.is_none());
+        let found = get_file_template(&db, Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(found.last_error.is_none());
+        assert_eq!(found.mode, TemplateMode::Replace);
+        assert_eq!(found.source, "# intero\n");
+        assert_eq!(found.updated_at, at(100_000));
+
+        assert!(
+            delete_file_template(&db, Vendor::Yealink, "T54W")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !delete_file_template(&db, Vendor::Yealink, "T54W")
+                .await
+                .unwrap()
+        );
+        assert_eq!(list_file_templates(&db).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn firmware_choices_round_trip_and_platform_removes() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        assert!(get_firmware_choices(&db).await.unwrap().choices.is_empty());
+        let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+        let d785 = find_model(Vendor::Snom, "D785").unwrap();
+
+        let version = FirmwareChoice::Version {
+            version: "96.86.0.70".into(),
+        };
+        let after = set_firmware_choice(&db, t54w, Some(version.clone()))
+            .await
+            .unwrap();
+        assert_eq!(after.choices.get("yealink/T54W"), Some(&version));
+        let after = set_firmware_choice(&db, d785, Some(FirmwareChoice::Off))
+            .await
+            .unwrap();
+        assert_eq!(after.choices.len(), 2);
+        let read = get_firmware_choices(&db).await.unwrap();
+        assert_eq!(read, after);
+        assert_eq!(read.choices.get("snom/D785"), Some(&FirmwareChoice::Off));
+
+        // Versione con un formato non valido: rifiutata, niente cambia.
+        assert!(matches!(
+            set_firmware_choice(
+                &db,
+                t54w,
+                Some(FirmwareChoice::Version {
+                    version: "96 86".into()
+                })
+            )
+            .await,
+            Err(TelephonyError::InvalidValue(_))
+        ));
+        assert_eq!(get_firmware_choices(&db).await.unwrap(), read);
+
+        // `None` («come la piattaforma») toglie la chiave.
+        let after = set_firmware_choice(&db, t54w, None).await.unwrap();
+        assert_eq!(after.choices.len(), 1);
+        assert!(!after.choices.contains_key("yealink/T54W"));
+        let after = set_firmware_choice(&db, t54w, None).await.unwrap();
+        assert_eq!(after.choices.len(), 1);
+
+        let stored = db
+            .collection::<Document>(PROVISIONING_COLLECTION)
+            .find_one(doc! { "_id": FIRMWARE_DOC_ID })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored
+                .get_document("choices")
+                .unwrap()
+                .get_document("snom/D785")
+                .unwrap()
+                .get_str("type")
+                .unwrap(),
+            "off"
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_save_does_not_touch_firmware_choices() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+        let choice = FirmwareChoice::Version {
+            version: "96.86.0.70".into(),
+        };
+        set_firmware_choice(&db, t54w, Some(choice.clone()))
+            .await
+            .unwrap();
+        load_settings(&db).await.unwrap();
+        save_settings(
+            &db,
+            &SettingsInput {
+                sip_host: Some("pbx.example.it".to_string()),
+                resync_min: 120,
+                language: ProvLanguage::En,
+                networks: vec![],
+                timezone: None,
+                time_format: None,
+                ringtone: None,
+            },
+        )
+        .await
+        .unwrap();
+        rotate_token(&db, true, DateTime::now()).await.unwrap();
+        let choices = get_firmware_choices(&db).await.unwrap();
+        assert_eq!(choices.choices.len(), 1);
+        assert_eq!(choices.choices.get("yealink/T54W"), Some(&choice));
+    }
+
+    #[tokio::test]
+    async fn migration_15_up_and_down() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+        put_file_template(&db, t54w, TemplateMode::Extra, "# x\n", "u1", at(0))
+            .await
+            .unwrap();
+        set_firmware_choice(&db, t54w, Some(FirmwareChoice::Off))
+            .await
+            .unwrap();
+        let settings = load_settings(&db).await.unwrap();
+
+        rollback_to(&db, &TELEPHONY_MIGRATIONS, 14).await.unwrap();
+        let names = db.list_collection_names().await.unwrap();
+        assert!(
+            !names.iter().any(|n| n == PHONE_FILE_TEMPLATES_COLLECTION),
+            "{names:?}"
+        );
+        assert!(
+            db.collection::<Document>(PROVISIONING_COLLECTION)
+                .find_one(doc! { "_id": FIRMWARE_DOC_ID })
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Le impostazioni (token compreso) restano.
+        assert_eq!(
+            peek_settings(&db).await.unwrap().unwrap().token,
+            settings.token
+        );
+        assert_eq!(
+            apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
+            vec![15]
+        );
+        assert!(get_firmware_choices(&db).await.unwrap().choices.is_empty());
+    }
 }

@@ -9,6 +9,7 @@ use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
 use crate::parking::{PARKED_CALLS_COLLECTION, PARKING_LOTS_COLLECTION};
+use crate::provisioning::file_templates::{FIRMWARE_DOC_ID, PHONE_FILE_TEMPLATES_COLLECTION};
 use crate::provisioning::{
     PHONE_KEY_TEMPLATES_COLLECTION, PHONES_COLLECTION, PROVISIONING_COLLECTION, SETTINGS_ID,
     UNKNOWN_COLLECTION, UNKNOWN_TTL_S,
@@ -577,6 +578,25 @@ fn phone_lines_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// File personalizzati e scelte dei firmware: nessun indice, le collezioni
+/// nascono alla prima scrittura.
+fn file_templates_up(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async { Ok(()) })
+}
+
+/// Cancella i file personalizzati e le scelte dei firmware del tenant.
+fn file_templates_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(PHONE_FILE_TEMPLATES_COLLECTION)
+            .drop()
+            .await?;
+        db.collection::<Document>(PROVISIONING_COLLECTION)
+            .delete_one(doc! { "_id": FIRMWARE_DOC_ID })
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -665,6 +685,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "linee in più dei telefoni: indice di extra_lines.extension (down: toglie l'indice e cancella phone_key_templates)",
             up: phone_lines_up,
             down: phone_lines_down,
+        },
+        MigrationStep {
+            version: 15,
+            description: "file personalizzati e scelte dei firmware: nessun indice (down: cancella phone_file_templates e il documento firmware di provisioning)",
+            up: file_templates_up,
+            down: file_templates_down,
         },
     ],
 };

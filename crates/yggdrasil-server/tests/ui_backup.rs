@@ -133,6 +133,12 @@ async fn fixture() -> Fixture {
     )
     .await
     .unwrap();
+    yggdrasil_db::apply_pending(
+        &control,
+        &yggdrasil_telephony::provisioning::FIRMWARE_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     add_tenant(&mongo, &data_dir, "acme").await;
     control
         .collection::<Document>("platform_config")
