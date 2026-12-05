@@ -90,7 +90,9 @@ fn limit_self() -> rustix::io::Result<()> {
         size.saturating_add(ADDRESS_HEADROOM)
     });
     limit(Resource::As, address)?;
-    limit(Resource::Cpu, CPU_SECONDS)
+    limit(Resource::Cpu, CPU_SECONDS)?;
+    // Nessun core dump: conterrebbe password e token del tenant.
+    limit(Resource::Core, 0)
 }
 
 fn read_request() -> Result<RenderRequest, TemplateError> {

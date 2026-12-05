@@ -389,8 +389,12 @@ pannello) li elenca così:
 ### 8.4 Escape per formato
 
 - Ogni `{{ … }}` passa dal formatter, salvo i valori segnati come sicuri (`generated` e il
-  filtro `safe`).
-- `Cfg`: via `\r`, `\n` e i caratteri di controllo, lunghezza come `yealink_value`.
+  filtro `safe`): sono **gli unici** modi di saltare l'escape. L'escape automatico del motore è
+  quello del formato (`AutoEscape::Custom`), quindi `|e`/`|escape`, `{% filter e %}`, `replace`,
+  `join` e `format` con operandi sicuri escapano per il formato, non in HTML (revisione del
+  Task 3). I blocchi `{% autoescape %}` sono rifiutati alla validazione.
+- `Cfg`: via `\r`, `\n` e i caratteri di controllo, **senza limite di lunghezza**
+  (`firmware.url` e `provisioning.url` passano interi; Ruling della revisione del Task 3).
 - `Xml`: via i caratteri di controllo, poi `xml_escape` (`&`, `<`, `>`, `"`, `'`).
 - `none` diventa una stringa vuota; i numeri e i booleani come testo (`true`/`false`).
 - Chi scrive `|safe` sceglie di non avere l'escape: il template è suo e il tenant è suo

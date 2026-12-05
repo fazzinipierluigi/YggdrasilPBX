@@ -644,3 +644,153 @@ fn no_time_variables() {
     let b = render(&profile, "{{ phone.label }}|{{ generated|length }}").unwrap();
     assert_eq!(a, b);
 }
+
+/// Profilo con il nome della linea 1 ostile.
+fn hostile(name: &str) -> PhoneProfile {
+    let mut profile = base();
+    profile.accounts[0].account.display_name = name.into();
+    profile
+}
+
+fn render_format(
+    profile: &PhoneProfile,
+    format: FileFormat,
+    source: &str,
+) -> Result<String, TemplateError> {
+    let mut req = request(profile, TemplateMode::Extra, source);
+    req.format = format;
+    custom::render(&req)
+}
+
+/// Revisione del Task 3, Important 1: solo `|safe` e `generated` saltano
+/// l'escape del formato; `|e`, `{% filter e %}`, `replace`, `join` e
+/// `format` con operandi sicuri passano dall'escape del formato, non da
+/// quello HTML (che lascia gli a capo).
+#[test]
+fn format_escape_cannot_be_bypassed() {
+    let v = "lines[0].display_name";
+    let expressions = [
+        format!("{{{{ {v}|e }}}}"),
+        format!("{{{{ {v}|escape }}}}"),
+        format!("{{% filter e %}}{{{{ {v} }}}}{{% endfilter %}}"),
+        format!("{{% filter escape %}}{{{{ {v}|e }}}}{{% endfilter %}}"),
+        format!("{{{{ 'P'|safe|replace('P', {v}) }}}}"),
+        format!("{{{{ generated|replace(generated, {v}) }}}}"),
+        format!("{{{{ [''|safe, {v}]|join }}}}"),
+        format!("{{{{ [{v}]|join(''|safe) }}}}"),
+        format!("{{{{ '%s'|safe|format({v}) }}}}"),
+        format!("{{% set x %}}{{{{ {v} }}}}{{% endset %}}{{{{ x }}}}"),
+    ];
+    for name in [
+        "x\naccount.1.password = y",
+        "x\r\naccount.1.password = y",
+        "x\"><evil a=\"1",
+        "a<b>&'c'\n</x><x>",
+    ] {
+        let profile = hostile(name);
+        let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+        for expr in &expressions {
+            let cfg = render_format(
+                &profile,
+                FileFormat::Cfg,
+                &format!("account.1.label = {expr}\n"),
+            )
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+            assert_eq!(
+                cfg,
+                format!("account.1.label = {clean}\n"),
+                "{expr} / {name:?}"
+            );
+            custom::check_output(Vendor::Yealink, TemplateMode::Extra, &cfg).unwrap();
+
+            let xml = render_format(
+                &profile,
+                FileFormat::Xml,
+                &format!("<x a=\"{expr}\">{expr}</x>\n"),
+            )
+            .unwrap_or_else(|e| panic!("{expr}: {e}"));
+            let escaped = yggdrasil_telephony::provisioning::xml_escape(&clean);
+            assert_eq!(
+                xml,
+                format!("<x a=\"{escaped}\">{escaped}</x>\n"),
+                "{expr} / {name:?}"
+            );
+            custom::check_output(Vendor::Snom, TemplateMode::Extra, &xml).unwrap();
+            let elements = xml_attributes(&xml);
+            assert_eq!(elements.len(), 1, "{xml}");
+            assert_eq!(
+                elements[0].1,
+                vec![("a".to_string(), clean.clone())],
+                "{xml}"
+            );
+        }
+    }
+    // `|safe` resta la scelta esplicita di chi scrive il template.
+    let profile = hostile("x\ny = 1");
+    assert_eq!(
+        render_format(
+            &profile,
+            FileFormat::Cfg,
+            "{{ lines[0].display_name|safe }}"
+        )
+        .unwrap(),
+        "x\ny = 1"
+    );
+}
+
+#[test]
+fn autoescape_blocks_are_refused() {
+    let v = "lines[0].display_name";
+    let sources = [
+        format!("{{% autoescape true %}}{{{{ {v}|e }}}}{{% endautoescape %}}"),
+        format!("{{%- autoescape 'html' -%}}{{{{ {v} }}}}{{%- endautoescape -%}}"),
+        format!("{{%+   autoescape false %}}{{{{ {v} }}}}{{% endautoescape %}}"),
+        format!("{{% autoescape true %}}{{% set x = {v}|e %}}{{% endautoescape %}}{{{{ x }}}}"),
+        format!(
+            "{{% autoescape true %}}{{{{ generated|replace('#', {v}) }}}}{{% endautoescape %}}"
+        ),
+        format!("{{% autoescape true %}}{{{{ [''|safe, {v}]|join }}}}{{% endautoescape %}}"),
+        format!("{{% autoescape true %}}{{{{ '%s'|safe|format({v}) }}}}{{% endautoescape %}}"),
+    ];
+    let profile = hostile("x\naccount.1.password = y");
+    for format in [FileFormat::Cfg, FileFormat::Xml] {
+        for source in &sources {
+            let source = format!("a = 1\n{source}\n");
+            let err = render_format(&profile, format, &source).expect_err(&source);
+            assert_eq!(err.line, Some(2), "{source}: {err:?}");
+            assert!(err.message.contains("autoescape"), "{source}: {err:?}");
+        }
+    }
+    let errors = custom::validate_template(
+        Vendor::Yealink,
+        TemplateMode::Extra,
+        "{% autoescape true %}x = 1{% endautoescape %}\n",
+        &sample(Vendor::Yealink, "T54W"),
+        "acme",
+        "ACME",
+    )
+    .unwrap_err();
+    assert_eq!(errors[0].line, Some(1));
+}
+
+/// Revisione del Task 3, Important 2 (Ruling): nel `Cfg` l'escape toglie
+/// solo i caratteri di controllo, senza tagliare a 99 caratteri.
+#[test]
+fn cfg_values_are_not_truncated() {
+    let host = format!("{}.example.it", "a".repeat(260));
+    let mut profile = sample(Vendor::Yealink, "T54W");
+    profile.provisioning_url = format!("https://{host}/_prov/{TOKEN}/");
+    let url = profile.provisioning_url.clone();
+    assert!(url.len() >= 300, "{}", url.len());
+    let out = render(
+        &profile,
+        "static.auto_provision.server.url = {{ provisioning.url }}\n",
+    )
+    .unwrap();
+    assert_eq!(out, format!("static.auto_provision.server.url = {url}\n"));
+    let firmware_url = format!("{url}fw-0123456789abcdef-{}.rom", "f".repeat(40));
+    profile.firmware.as_mut().unwrap().url = firmware_url.clone();
+    let out = render(&profile, "static.firmware.url = {{ firmware.url }}\n").unwrap();
+    assert_eq!(out, format!("static.firmware.url = {firmware_url}\n"));
+    custom::check_output(Vendor::Yealink, TemplateMode::Extra, &out).unwrap();
+}

@@ -9,7 +9,7 @@ use std::io;
 
 use minijinja::syntax::SyntaxConfig;
 use minijinja::value::{Serde, Value, ValueKind};
-use minijinja::{Environment, ErrorKind, UndefinedBehavior};
+use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 use serde::{Deserialize, Serialize};
@@ -131,7 +131,24 @@ pub fn check_source(source: &str) -> Result<(), TemplateError> {
             "il template contiene un carattere nullo",
         ));
     }
+    if let Some(at) = autoescape_tag(source) {
+        return Err(error_at(
+            line_of(source, at),
+            "il blocco {% autoescape %} non è ammesso: l'escape lo decide il formato del file",
+        ));
+    }
     Ok(())
+}
+
+/// Posizione del primo `{% autoescape` / `{% endautoescape` (con `-`/`+` e
+/// spazi): dentro il blocco `|e` e i filtri che rispettano l'escape usano
+/// l'HTML e il risultato, già «sicuro», salterebbe l'escape del formato.
+fn autoescape_tag(source: &str) -> Option<usize> {
+    source.match_indices("{%").find_map(|(at, _)| {
+        let rest = source[at + 2..].trim_start_matches(['-', '+']).trim_start();
+        let word = rest.strip_prefix("end").unwrap_or(rest);
+        word.starts_with("autoescape").then_some(at)
+    })
 }
 
 /// Riga (da 1) del byte `at` di `text`.
@@ -147,13 +164,18 @@ fn line_of(text: &str, at: usize) -> u32 {
 /// Escape di un valore non sicuro (spec §8.4).
 fn escape(format: FileFormat, text: &str) -> String {
     match format {
-        FileFormat::Cfg => super::yealink_value(text),
+        // Via `\r`, `\n` e gli altri caratteri di controllo, senza tagliare:
+        // `firmware.url` e `provisioning.url` passano interi (Ruling del Task 3).
+        FileFormat::Cfg => text.chars().filter(|c| !c.is_control()).collect(),
         FileFormat::Xml => {
             let clean: String = text.chars().filter(|c| !c.is_control()).collect();
             super::xml_escape(&clean)
         }
     }
 }
+
+/// Nome dell'escape automatico del motore: quello del formato del file.
+const FORMAT_ESCAPE: &str = "yggdrasil";
 
 /// Ambiente nuovo per ogni rendering (Task 1, V1): nessun caricatore (un
 /// `include` non ha dove leggere, e senza `multi_template` non si analizza),
@@ -171,7 +193,20 @@ fn environment(format: FileFormat) -> Result<Environment<'static>, TemplateError
     env.set_undefined_behavior(UndefinedBehavior::Strict);
     env.set_recursion_limit(RECURSION);
     env.set_fuel(Some(FUEL));
-    env.set_formatter(move |out, _state, value| {
+    // Escape automatico «del formato»: `|e`/`|escape`, `{% filter e %}`,
+    // `replace`, `join` e `format` con operandi sicuri passano dal formatter
+    // qui sotto invece che dall'escape HTML (che non toglie gli a capo).
+    // Così solo `|safe` e `generated` saltano l'escape (spec §8.4).
+    env.set_auto_escape_callback(|_| AutoEscape::Custom(FORMAT_ESCAPE.into()));
+    env.set_formatter(move |out, state, value| {
+        // Fuori dall'escape del formato (un blocco `autoescape` sfuggito al
+        // controllo della sorgente): nessuna uscita.
+        if !matches!(state.auto_escape(), AutoEscape::Custom(name) if name.as_ref() == FORMAT_ESCAPE) {
+            return Err(minijinja::Error::new(
+                ErrorKind::InvalidOperation,
+                "escape diverso da quello del formato del file",
+            ));
+        }
         // `generated` e `|safe`: così come sono.
         if value.is_safe() {
             out.write_str(value.as_str().unwrap_or_default())?;
