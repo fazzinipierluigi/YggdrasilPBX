@@ -261,6 +261,66 @@ pub struct TrunkOptions {
     pub caller_id: Option<String>,
 }
 
+/// Regole del TLS di un trunk (spec §12): `tls` chiede il TLS della
+/// piattaforma acceso; `preferita` e `obbligatoria` chiedono il trasporto
+/// `tls`.
+pub fn check_trunk_tls(
+    transport: TrunkTransport,
+    encryption: Encryption,
+    tls_enabled: bool,
+) -> Result<(), TelephonyError> {
+    if transport == TrunkTransport::Tls && !tls_enabled {
+        return Err(TelephonyError::InvalidValue(
+            crate::extension::ENCRYPTION_OFF_MESSAGE.to_string(),
+        ));
+    }
+    if encryption.requires_tls() && transport != TrunkTransport::Tls {
+        return Err(TelephonyError::InvalidValue(
+            "La cifratura del trunk richiede il trasporto TLS".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Porta proposta dal pannello per il trasporto scelto.
+pub fn proposed_port(transport: TrunkTransport) -> u16 {
+    match transport {
+        TrunkTransport::Udp => 5060,
+        TrunkTransport::Tls => crate::sip_tls::SIP_TLS_PORT,
+    }
+}
+
+/// Imposta trasporto e cifratura del trunk; `None` tiene il valore salvato
+/// (la regola vale sul risultato). `false` se il trunk non esiste.
+pub async fn set_trunk_tls(
+    db: &Database,
+    name: &str,
+    transport: Option<TrunkTransport>,
+    encryption: Option<Encryption>,
+    tls_enabled: bool,
+) -> Result<bool, TelephonyError> {
+    let Some(current) = find_trunk(db, name).await? else {
+        return Ok(false);
+    };
+    let transport = transport.unwrap_or(current.transport);
+    let encryption = encryption.unwrap_or(current.encryption);
+    // Con il TLS spento si lascia tenere il valore già salvato.
+    if transport != current.transport || encryption != current.encryption {
+        check_trunk_tls(transport, encryption, tls_enabled)?;
+    }
+    let to_bson =
+        |error: mongodb::bson::ser::Error| TelephonyError::InvalidValue(error.to_string());
+    let set = doc! {
+        "transport": mongodb::bson::to_bson(&transport).map_err(to_bson)?,
+        "encryption": mongodb::bson::to_bson(&encryption).map_err(to_bson)?,
+    };
+    let result = db
+        .collection::<Trunk>(TRUNKS_COLLECTION)
+        .update_one(doc! { "_id": name }, doc! { "$set": set })
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 /// Host di un trunk secondo la modalità: un nome o un IP singolo
 /// (`validate_host`); con `Ip` solo un IP letterale. Un trunk `ip` è
 /// riconosciuto dall'indirizzo da cui arrivano le richieste: con un nome il

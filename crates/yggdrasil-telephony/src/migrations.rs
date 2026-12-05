@@ -597,6 +597,59 @@ fn file_templates_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// SIP su TLS: interni e trunk senza cifratura (`nessuna`), trunk su `udp`.
+fn sip_tls_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(EXTENSIONS_COLLECTION)
+            .update_many(
+                doc! { "encryption": { "$exists": false } },
+                doc! { "$set": { "encryption": "nessuna" } },
+            )
+            .await?;
+        db.collection::<Document>(TRUNKS_COLLECTION)
+            .update_many(
+                doc! { "transport": { "$exists": false } },
+                doc! { "$set": { "transport": "udp" } },
+            )
+            .await?;
+        db.collection::<Document>(TRUNKS_COLLECTION)
+            .update_many(
+                doc! { "encryption": { "$exists": false } },
+                doc! { "$set": { "encryption": "nessuna" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie i campi del SIP su TLS e riporta a `udp` i telefoni `tls`.
+fn sip_tls_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(EXTENSIONS_COLLECTION)
+            .update_many(doc! {}, doc! { "$unset": { "encryption": "" } })
+            .await?;
+        db.collection::<Document>(TRUNKS_COLLECTION)
+            .update_many(
+                doc! {},
+                doc! { "$unset": { "transport": "", "encryption": "" } },
+            )
+            .await?;
+        db.collection::<Document>(PHONES_COLLECTION)
+            .update_many(
+                doc! { "transport": "tls" },
+                doc! { "$set": { "transport": "udp" } },
+            )
+            .await?;
+        db.collection::<Document>(PHONES_COLLECTION)
+            .update_many(
+                doc! { "last_refused.reason": { "$exists": true } },
+                doc! { "$unset": { "last_refused.reason": "" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -691,6 +744,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "file personalizzati e scelte dei firmware: nessun indice (down: cancella phone_file_templates e il documento firmware di provisioning)",
             up: file_templates_up,
             down: file_templates_down,
+        },
+        MigrationStep {
+            version: 16,
+            description: "SIP su TLS: cifratura degli interni e dei trunk, trasporto dei trunk (down: toglie i campi, riporta a udp i telefoni tls e toglie il motivo dei rifiuti)",
+            up: sip_tls_up,
+            down: sip_tls_down,
         },
     ],
 };

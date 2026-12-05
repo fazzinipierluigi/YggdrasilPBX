@@ -803,3 +803,70 @@ async fn request_trunk_approval_only_from_rejected() {
     assert!(!request_trunk_approval(&db, "reg").await.unwrap());
     assert!(!request_trunk_approval(&db, "assente").await.unwrap());
 }
+
+// --- Fase 3, pezzo 4, Task 5: trunk su TLS ---
+
+use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::sip_tls::{Encryption, TrunkTransport};
+use yggdrasil_telephony::trunk::{check_trunk_tls, proposed_port, set_trunk_tls};
+
+#[test]
+fn tls_trunk_needs_platform_tls() {
+    assert!(check_trunk_tls(TrunkTransport::Tls, Encryption::Nessuna, false).is_err());
+    assert!(check_trunk_tls(TrunkTransport::Tls, Encryption::Nessuna, true).is_ok());
+    assert!(check_trunk_tls(TrunkTransport::Udp, Encryption::Nessuna, false).is_ok());
+    assert_eq!(proposed_port(TrunkTransport::Udp), 5060);
+    assert_eq!(proposed_port(TrunkTransport::Tls), 5061);
+}
+
+#[test]
+fn encryption_needs_tls_transport() {
+    for e in [Encryption::Preferita, Encryption::Obbligatoria] {
+        let error = check_trunk_tls(TrunkTransport::Udp, e, true).unwrap_err();
+        assert!(matches!(error, TelephonyError::InvalidValue(_)));
+        assert!(check_trunk_tls(TrunkTransport::Tls, e, true).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn input_without_transport_keeps_it() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_trunk(&db, "prov", "Prov", "sip.provider.test", 5061, "u", "p")
+        .await
+        .unwrap();
+    assert!(
+        set_trunk_tls(
+            &db,
+            "prov",
+            Some(TrunkTransport::Tls),
+            Some(Encryption::Obbligatoria),
+            true
+        )
+        .await
+        .unwrap()
+    );
+    // Assenti: tiene, anche con il TLS spento.
+    assert!(set_trunk_tls(&db, "prov", None, None, false).await.unwrap());
+    let t = find_trunk(&db, "prov").await.unwrap().unwrap();
+    assert_eq!(
+        (t.transport, t.encryption),
+        (TrunkTransport::Tls, Encryption::Obbligatoria)
+    );
+    // Una modifica ordinaria non li tocca.
+    update_trunk(&db, "prov", "Nuovo", "sip.provider.test", 5061, "u", "p")
+        .await
+        .unwrap();
+    let t = find_trunk(&db, "prov").await.unwrap().unwrap();
+    assert_eq!(
+        (t.transport, t.encryption),
+        (TrunkTransport::Tls, Encryption::Obbligatoria)
+    );
+    // Solo la cifratura, su un trunk udp.
+    assert!(
+        set_trunk_tls(&db, "prov", Some(TrunkTransport::Udp), None, true)
+            .await
+            .is_err()
+    );
+    assert!(!set_trunk_tls(&db, "nope", None, None, true).await.unwrap());
+}

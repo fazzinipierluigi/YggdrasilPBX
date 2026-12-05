@@ -300,3 +300,77 @@ fn extension_debug_hides_secrets() {
         "{d}"
     );
 }
+
+// --- Fase 3, pezzo 4, Task 5: cifratura ---
+
+use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::extension::{check_encryption, set_extension_encryption};
+use yggdrasil_telephony::provisioning::Mac;
+use yggdrasil_telephony::sip_tls::Encryption;
+
+#[test]
+fn encryption_needs_tls() {
+    assert!(check_encryption(Encryption::Nessuna, false, &[]).is_ok());
+    for e in [Encryption::Preferita, Encryption::Obbligatoria] {
+        let error = check_encryption(e, false, &[]).unwrap_err();
+        assert!(
+            matches!(&error, TelephonyError::InvalidValue(m) if m == "Il SIP cifrato non è attivo sulla piattaforma")
+        );
+        assert!(check_encryption(e, true, &[]).is_ok());
+    }
+}
+
+#[test]
+fn encryption_refused_for_phone_without_secure_sip() {
+    let mac = Mac::parse("805ec0aa1601").unwrap();
+    let error =
+        check_encryption(Encryption::Obbligatoria, true, std::slice::from_ref(&mac)).unwrap_err();
+    assert!(error.to_string().contains(&mac.display()), "{error}");
+    assert!(check_encryption(Encryption::Nessuna, true, &[mac]).is_ok());
+}
+
+#[tokio::test]
+async fn input_without_encryption_keeps_it() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    assert!(
+        set_extension_encryption(&db, "100", Some(Encryption::Preferita), false)
+            .await
+            .is_err()
+    );
+    assert!(
+        set_extension_encryption(&db, "100", Some(Encryption::Preferita), true)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        find_extension(&db, "100")
+            .await
+            .unwrap()
+            .unwrap()
+            .encryption,
+        Encryption::Preferita
+    );
+    // Assente: tiene, anche con il TLS spento.
+    assert!(
+        set_extension_encryption(&db, "100", None, false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        find_extension(&db, "100")
+            .await
+            .unwrap()
+            .unwrap()
+            .encryption,
+        Encryption::Preferita
+    );
+    assert!(
+        !set_extension_encryption(&db, "999", None, true)
+            .await
+            .unwrap()
+    );
+}

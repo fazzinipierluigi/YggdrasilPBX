@@ -16,6 +16,7 @@ use super::keys::{Key, KeyContext, KeyKind, validate_keys};
 use super::mac::Mac;
 use super::model::{
     ExtraLine, LastFetch, Phone, PhoneInput, PlatformProvisioning, ProvisioningSettings,
+    RefusedReason,
 };
 use super::templates::{key_context, key_errors_message};
 use super::{SettingsInput, clean_user_agent, full_message, generate_token};
@@ -411,17 +412,23 @@ pub async fn record_fetch(
     })
 }
 
-/// Segna l'ultima richiesta rifiutata perché fuori dalle reti del tenant.
+/// Segna l'ultima richiesta rifiutata, con il motivo (`None`: fuori dalle
+/// reti del tenant, come prima del SIP su TLS).
 pub async fn record_refused(
     db: &Database,
     mac: &Mac,
     ip: &str,
+    reason: Option<RefusedReason>,
     at: DateTime,
 ) -> Result<(), TelephonyError> {
     db.collection::<Document>(PHONES_COLLECTION)
         .update_one(
             doc! { "_id": mac.as_str() },
-            doc! { "$set": { "last_refused": { "at": at, "ip": ip } } },
+            doc! { "$set": { "last_refused": {
+                "at": at,
+                "ip": ip,
+                "reason": to_bson_value(&reason)?,
+            } } },
         )
         .await?;
     Ok(())
@@ -631,5 +638,29 @@ pub async fn save_platform(
         .replace_one(doc! { "_id": PLATFORM_DOC_ID }, document)
         .upsert(true)
         .await?;
+    Ok(())
+}
+
+/// Regole del trasporto di un telefono (spec §10.1): `tls` chiede il TLS
+/// della piattaforma acceso, e `tls` o una linea cifrata un modello con
+/// `secure_sip`. `line_encryptions` sono le cifrature degli interni delle
+/// linee.
+pub fn check_phone_transport(
+    model: &ModelInfo,
+    transport: super::catalog::Transport,
+    line_encryptions: &[crate::sip_tls::Encryption],
+    tls_enabled: bool,
+) -> Result<(), TelephonyError> {
+    let tls = transport == super::catalog::Transport::Tls;
+    if tls && !tls_enabled {
+        return Err(TelephonyError::InvalidValue(
+            crate::extension::ENCRYPTION_OFF_MESSAGE.to_string(),
+        ));
+    }
+    if (tls || line_encryptions.iter().any(|e| e.requires_tls())) && !model.secure_sip {
+        return Err(TelephonyError::InvalidValue(
+            "Questo modello non supporta il SIP cifrato".to_string(),
+        ));
+    }
     Ok(())
 }

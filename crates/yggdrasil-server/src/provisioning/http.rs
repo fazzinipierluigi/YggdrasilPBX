@@ -416,7 +416,7 @@ async fn refuse(state: &AppState, asked: &Asked<'_>, refusal: Refusal) -> Respon
         Effect::None => {}
         Effect::Refused { db, mac } => {
             let ip = asked.ip.to_string();
-            if let Err(error) = record_refused(&db, &mac, &ip, DateTime::now()).await {
+            if let Err(error) = record_refused(&db, &mac, &ip, None, DateTime::now()).await {
                 tracing::error!(
                     "rifiuto di {} non annotato sul telefono: {error}",
                     masked_path(asked.file)
