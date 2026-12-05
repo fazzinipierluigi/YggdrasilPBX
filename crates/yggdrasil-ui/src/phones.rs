@@ -1,5 +1,6 @@
 //! Testi, etichette e validazioni dei telefoni e del provisioning (Fase 3,
-//! pezzo 1), condivisi fra il pannello web, la TUI e il server. Nessuna
+//! pezzi 1 e 2: tasti programmabili, modelli dei tasti, linee in più e
+//! impostazioni), condivisi fra il pannello web, la TUI e il server. Nessuna
 //! dipendenza dal server: si compila anche per il browser.
 //!
 //! [`MODELS`] è una copia del catalogo del dominio
@@ -17,6 +18,9 @@ pub const PLATFORM_TITLE: &str = "Provisioning";
 pub const TAB_PHONES: &str = "Telefoni";
 pub const TAB_UNKNOWN: &str = "Sconosciuti";
 pub const TAB_SETTINGS: &str = "Impostazioni";
+pub const TAB_TEMPLATES: &str = "Modelli dei tasti";
+/// Scheda dei tasti nella pagina del telefono.
+pub const TAB_KEYS: &str = "Tasti";
 
 // ------------------------------------------------------------- testi ----
 
@@ -172,13 +176,18 @@ pub const LANGUAGES: [(&str, &str); 2] = [("it", "Italiano"), ("en", "Inglese")]
 /// Schema dell'ultimo scaricamento: valore ed etichetta.
 pub const SCHEMES: [(&str, &str); 2] = [("https", "HTTPS"), ("http", "HTTP in chiaro")];
 
-/// Avvisi della pagina del telefono: valore (serde di `PhoneWarning`) ed
-/// etichetta, nell'ordine in cui il servizio li dà.
-pub const WARNINGS: [(&str, &str); 4] = [
+/// Avvisi della pagina del telefono: valore (serde di `PhoneWarning`, per
+/// i tasti il `type` di `KeyWarning`) ed etichetta, nell'ordine in cui il
+/// servizio li dà. Il testo con la posizione dei tasti: [`key_warning_text`].
+pub const WARNINGS: [(&str, &str); 8] = [
     ("provisioning_spento", WARNING_PROVISIONING_OFF),
     ("scaricato_in_http", WARNING_FETCHED_OVER_HTTP),
     ("fuori_reti_ammesse", WARNING_OUTSIDE_NETWORKS),
     ("mai_scaricato", WARNING_NEVER_FETCHED),
+    ("tasto_orfano", WARNING_ORPHAN_KEY),
+    ("linea_senza_interno", WARNING_LINE_WITHOUT_EXTENSION),
+    ("modulo_non_montato", WARNING_MODULE_NOT_MOUNTED),
+    ("codice_coda_senza_code", WARNING_QUEUE_CODE_WITHOUT_QUEUES),
 ];
 pub const WARNING_PROVISIONING_OFF: &str =
     "Il provisioning è spento: la piattaforma non ha impostato l'URL pubblico o manca l'host SIP";
@@ -210,6 +219,280 @@ pub fn is_known_model(vendor: &str, model: &str) -> bool {
     MODELS.iter().any(|(v, m)| *v == vendor && *m == model)
 }
 
+// ------------------------------------------- tasti e impostazioni ----
+//
+// Fase 3, pezzo 2: tasti programmabili, modelli dei tasti del tenant, linee
+// in più, moduli di espansione e impostazioni dei telefoni. I valori sono
+// quelli serde del dominio (`yggdrasil_telephony::provisioning`).
+
+/// Radio Group della scheda «Tasti»: i tasti seguono il modello del tenant.
+pub const KEYS_INHERIT: &str = "Come il modello del tenant";
+/// Radio Group della scheda «Tasti»: tasti propri del telefono.
+pub const KEYS_CUSTOM: &str = "Tasti propri";
+/// Copia i tasti del modello del tenant nei tasti propri del telefono.
+pub const KEYS_COPY_TEMPLATE: &str = "Personalizza partendo dal modello";
+/// Mostra anche le posizioni senza tasto nell'editor.
+pub const SHOW_ALL_POSITIONS: &str = "Mostra tutte le posizioni";
+/// Torna a mostrare solo le posizioni con un tasto.
+pub const SHOW_USED_POSITIONS: &str = "Mostra solo i tasti configurati";
+
+/// Modo dei tasti del telefono: valore (serde di `KeysMode`) ed etichetta.
+pub const KEYS_MODES: [(&str, &str); 2] = [("inherit", KEYS_INHERIT), ("custom", KEYS_CUSTOM)];
+
+/// Origine dei tasti nel dettaglio del telefono: valore (serde di
+/// `KeysSource`) ed etichetta.
+pub const KEYS_SOURCES: [(&str, &str); 3] = [
+    ("template", "Modello dei tasti del tenant"),
+    ("custom", "Tasti propri del telefono"),
+    ("none", "Nessun tasto gestito"),
+];
+
+/// Tipi di tasto: valore (serde di `KeyKind`) ed etichetta.
+pub const KEY_KINDS: [(&str, &str); 5] = [
+    ("line", "Linea"),
+    ("blf", "BLF interno"),
+    ("park", "Parcheggio"),
+    ("speed_dial", "Chiamata rapida"),
+    ("service", "Codice di servizio"),
+];
+/// Posizione senza tasto (primo valore del Select del tipo, valore vuoto).
+pub const KEY_EMPTY: &str = "Nessun tasto";
+
+/// Azioni dei tasti effettivi (quelli che il file scrive): valore (serde di
+/// `KeyAction`) ed etichetta.
+pub const KEY_ACTIONS: [(&str, &str); 3] = [
+    ("line", "Linea"),
+    ("blf", "BLF"),
+    ("speed_dial", "Chiamata rapida"),
+];
+
+/// Codici di servizio: valore (serde di `ServiceCode`), numero da comporre
+/// ed etichetta predefinita del tasto (le stesse del dominio).
+pub const SERVICE_CODES: [(&str, &str, &str); 5] = [
+    ("hotdesk_login", "*11", "Accedi postazione"),
+    ("hotdesk_logout", "*12", "Esci postazione"),
+    ("queue_toggle", "*45", "Code"),
+    ("queue_pause", "*46", "Pausa code"),
+    ("voicemail", "*97", "Segreteria"),
+];
+
+/// Formato dell'ora: valore (serde di `TimeFormat`) ed etichetta. Il valore
+/// vuoto è [`NOT_MANAGED`].
+pub const TIME_FORMATS: [(&str, &str); 2] = [("h24", "24 ore"), ("h12", "12 ore")];
+
+/// Suonerie: valore (serde di `Ringtone`) ed etichetta.
+pub const RINGTONES: [(&str, &str); 6] = [
+    ("default", "Quella del telefono"),
+    ("ring1", "Suoneria 1"),
+    ("ring2", "Suoneria 2"),
+    ("ring3", "Suoneria 3"),
+    ("ring4", "Suoneria 4"),
+    ("ring5", "Suoneria 5"),
+];
+
+/// Override del telefono non impostato (valore vuoto dei Select).
+pub const INHERIT_FROM_TENANT: &str = "Come il tenant";
+/// Formato dell'ora non scritto nel file: il telefono tiene il suo.
+pub const NOT_MANAGED: &str = "Non gestito";
+/// Linea di una base DECT: «Portatile N».
+pub const HANDSET: &str = "Portatile";
+/// Linea di un telefono fisso: «Linea N».
+pub const LINE: &str = "Linea";
+
+pub const POSITION_LABEL: &str = "Posizione";
+pub const KEY_KIND_LABEL: &str = "Tipo";
+pub const KEY_VALUE_LABEL: &str = "Valore";
+pub const KEY_LABEL_LABEL: &str = "Etichetta del tasto";
+pub const KEY_LINE_LABEL: &str = "Linea";
+pub const KEY_EXTENSION_LABEL: &str = "Interno";
+pub const KEY_SLOT_LABEL: &str = "Slot di parcheggio";
+pub const KEY_NUMBER_LABEL: &str = "Numero";
+pub const KEY_SERVICE_LABEL: &str = "Codice di servizio";
+pub const KEYS_MODE_LABEL: &str = "Tasti del telefono";
+pub const KEYS_SOURCE_LABEL: &str = "Origine dei tasti";
+pub const EFFECTIVE_KEYS_LABEL: &str = "Tasti scritti nel file";
+pub const KEYS_COUNT_LABEL: &str = "Tasti configurati";
+pub const TEMPLATE_PHONES_LABEL: &str = "Telefoni che lo usano";
+pub const MODEL_LINES_LABEL: &str = "Linee";
+pub const MODEL_KEYS_LABEL: &str = "Tasti";
+pub const EXTRA_LINES_LABEL: &str = "Linee in più";
+pub const EXPANSION_LABEL: &str = "Moduli di espansione";
+pub const OVERRIDES_LABEL: &str = "Impostazioni del telefono";
+pub const EFFECTIVE_LABEL: &str = "Impostazioni effettive";
+pub const TIMEZONE_LABEL: &str = "Fuso orario dei telefoni";
+pub const PHONE_TIMEZONE_LABEL: &str = "Fuso orario";
+pub const PHONE_LANGUAGE_LABEL: &str = "Lingua";
+pub const TIME_FORMAT_LABEL: &str = "Formato dell'ora";
+pub const RINGTONE_LABEL: &str = "Suoneria";
+pub const WARNINGS_LABEL: &str = "Avvisi";
+
+/// Esiti delle operazioni sui tasti (toast).
+pub const KEYS_SAVED: &str = "Tasti del telefono salvati";
+pub const TEMPLATE_SAVED: &str = "Modello dei tasti salvato";
+pub const TEMPLATE_DELETED: &str = "Modello dei tasti eliminato";
+/// Nessun tasto configurato (editor e tabella dei tasti effettivi).
+pub const NO_KEYS: &str = "Nessun tasto configurato";
+/// Nessun modello fisso nel catalogo per la scheda «Modelli dei tasti».
+pub const NO_TEMPLATES: &str = "Nessun modello di telefono con tasti programmabili";
+/// Una base DECT non ha tasti: la scheda «Tasti» lo dice.
+pub const DECT_NO_KEYS: &str =
+    "Una base DECT non ha tasti programmabili: i tasti si scelgono sul portatile";
+/// Origine `none`: il file non scrive tasti.
+pub const KEYS_NOT_MANAGED: &str =
+    "Nessun tasto gestito: il file non scrive tasti e il telefono tiene quelli che ha";
+/// Le posizioni 1…N del telefono che accettano un tasto «linea».
+pub const LINE_KEYS_NOTE: &str =
+    "Su questo modello un tasto «Linea» è ammesso solo nelle prime posizioni del telefono";
+
+/// Limiti dei produttori sulle impostazioni (spec §8.4, prova del Task 1).
+pub const GRANDSTREAM_NO_RINGTONE: &str =
+    "I Grandstream non hanno suonerie numerate: la suoneria scelta non viene scritta nel loro file";
+pub const FANVIL_NO_TIMEZONE: &str =
+    "I Fanvil non ricevono il fuso orario dal provisioning: si imposta sul telefono";
+pub const GIGASET_NO_LANGUAGE: &str =
+    "I Gigaset non ricevono la lingua dal provisioning: si imposta sulla base";
+pub const DECT_NO_RINGTONE: &str = "Le basi DECT ignorano la suoneria: si sceglie sul portatile";
+
+/// Note sulle impostazioni che il produttore (o una base DECT) non scrive
+/// nel file, da mostrare accanto alle impostazioni del telefono.
+pub fn settings_notes(vendor: &str, dect: bool) -> Vec<&'static str> {
+    let mut notes = Vec::new();
+    match vendor {
+        "grandstream" => notes.push(GRANDSTREAM_NO_RINGTONE),
+        "fanvil" => notes.push(FANVIL_NO_TIMEZONE),
+        "gigaset" => notes.push(GIGASET_NO_LANGUAGE),
+        _ => {}
+    }
+    if dect {
+        notes.push(DECT_NO_RINGTONE);
+    }
+    notes
+}
+
+/// Domanda della conferma di eliminazione del modello dei tasti di un
+/// modello di telefono.
+pub fn delete_template_question(model: &str) -> String {
+    format!(
+        "Eliminare il modello dei tasti del {model}? I telefoni che lo seguono restano senza tasti gestiti"
+    )
+}
+
+/// Posizione di un tasto: «Tasto 5» sul telefono (`module` 0), «Modulo 1,
+/// tasto 12» su un modulo di espansione.
+pub fn position_label(module: u8, index: u16) -> String {
+    if module == 0 {
+        format!("Tasto {index}")
+    } else {
+        format!("Modulo {module}, tasto {index}")
+    }
+}
+
+/// Nome della linea `line` (da 1): «Portatile N» per una base DECT,
+/// altrimenti «Linea N».
+pub fn line_label(dect: bool, line: u8) -> String {
+    format!("{} {line}", if dect { HANDSET } else { LINE })
+}
+
+/// Etichetta di un codice di servizio con il numero: «Segreteria (*97)»;
+/// il valore stesso se sconosciuto.
+pub fn service_code_label(value: &str) -> String {
+    SERVICE_CODES
+        .iter()
+        .find(|(v, _, _)| *v == value)
+        .map_or_else(
+            || value.to_string(),
+            |(_, code, label)| format!("{label} ({code})"),
+        )
+}
+
+/// Etichetta del formato dell'ora; [`NOT_MANAGED`] per il valore vuoto.
+pub fn time_format_label(value: &str) -> String {
+    if value.is_empty() {
+        NOT_MANAGED.to_string()
+    } else {
+        label_of(&TIME_FORMATS, value)
+    }
+}
+
+// ------------------------------------------------- avvisi dei tasti ----
+
+pub const WARNING_ORPHAN_KEY: &str = "Tasto saltato: non viene scritto nel file";
+pub const WARNING_LINE_WITHOUT_EXTENSION: &str =
+    "Tasto «Linea» su una linea senza interno: non viene scritto nel file";
+pub const WARNING_MODULE_NOT_MOUNTED: &str =
+    "Tasti su un modulo di espansione non montato: non vengono scritti nel file";
+pub const WARNING_QUEUE_CODE_WITHOUT_QUEUES: &str =
+    "Codice delle code senza code nel tenant: il tasto c'è ma non fa nulla";
+
+/// Testo di un avviso dei tasti con la sua posizione (`type` serde di
+/// `KeyWarning` e i suoi campi): «Tasto 5: tasto saltato (interno
+/// cancellato)». Il tipo stesso se sconosciuto.
+pub fn key_warning_text(
+    kind: &str,
+    module: Option<u8>,
+    index: Option<u16>,
+    line: Option<u8>,
+    reason: Option<&str>,
+) -> String {
+    let at = |text: &str| match index {
+        Some(index) => format!("{}: {text}", position_label(module.unwrap_or(0), index)),
+        None => text.to_string(),
+    };
+    match kind {
+        "tasto_orfano" => {
+            let text = match reason.filter(|r| !r.is_empty()) {
+                Some(reason) => format!("{WARNING_ORPHAN_KEY} ({reason})"),
+                None => WARNING_ORPHAN_KEY.to_string(),
+            };
+            at(&text)
+        }
+        "linea_senza_interno" => match line {
+            Some(line) => at(&format!("{WARNING_LINE_WITHOUT_EXTENSION} (linea {line})")),
+            None => at(WARNING_LINE_WITHOUT_EXTENSION),
+        },
+        "modulo_non_montato" => match module {
+            Some(module) => format!("Modulo {module}: {WARNING_MODULE_NOT_MOUNTED}"),
+            None => WARNING_MODULE_NOT_MOUNTED.to_string(),
+        },
+        "codice_coda_senza_code" => at(WARNING_QUEUE_CODE_WITHOUT_QUEUES),
+        other => other.to_string(),
+    }
+}
+
+/// Etichetta di un tasto: al massimo 20 caratteri (senza gli spazi ai
+/// bordi), nessun carattere di controllo. Vuota: `None` (l'etichetta
+/// predefinita del tipo).
+pub fn validate_key_label(text: &str) -> Result<Option<String>, &'static str> {
+    let label = text.trim();
+    if label.chars().any(char::is_control) || label.chars().count() > MAX_KEY_LABEL {
+        return Err(INVALID_KEY_LABEL);
+    }
+    Ok((!label.is_empty()).then(|| label.to_string()))
+}
+
+/// Numero di una chiamata rapida: da 1 a 32 caratteri fra cifre, `*`, `#`
+/// e `+` (senza gli spazi ai bordi).
+pub fn validate_speed_dial(text: &str) -> Result<String, &'static str> {
+    let number = text.trim();
+    let valid = (1..=32).contains(&number.len())
+        && number
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'*' | b'#' | b'+'));
+    valid.then(|| number.to_string()).ok_or(INVALID_SPEED_DIAL)
+}
+
+/// Moduli di espansione montati: da 0 a `max` (quelli del modello).
+pub fn validate_expansion_modules(text: &str, max: u8) -> Result<u8, &'static str> {
+    text.trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|modules| *modules <= max)
+        .ok_or(INVALID_EXPANSION)
+}
+
+/// Lunghezza massima dell'etichetta di un tasto (`MAX_LABEL` del dominio).
+pub const MAX_KEY_LABEL: usize = 20;
+
 // ------------------------------------------------------------ errori ----
 
 pub const INVALID_MAC: &str =
@@ -234,9 +517,46 @@ pub const EXTENSION_FULL: &str = "L'interno ha già tutti i telefoni che può re
 pub const MAC_TAKEN: &str =
     "Questo telefono è già nell'inventario: cercalo nell'elenco per modificarlo";
 
+/// Linee in più non valide.
+pub const INVALID_EXTRA_LINES: &str = "Linee in più non valide: ogni linea al massimo una volta, entro le linee del modello, con un interno esistente";
+/// Moduli di espansione non validi.
+pub const INVALID_EXPANSION: &str =
+    "Moduli di espansione non validi: da 0 al massimo ammesso dal modello";
+/// Override del telefono non validi (per ora solo il fuso può esserlo).
+pub const INVALID_OVERRIDES: &str =
+    "Impostazioni del telefono non valide: sceglierle dagli elenchi";
+pub const INVALID_TIMEZONE: &str = "Fuso orario non valido: sceglierne uno dell'elenco";
+pub const INVALID_TIME_FORMAT: &str = "Formato dell'ora non valido: 24 ore, 12 ore o non gestito";
+pub const INVALID_RINGTONE: &str = "Suoneria non valida: sceglierne una dell'elenco";
+/// Modo dei tasti né `inherit` né `custom`.
+pub const INVALID_KEYS_MODE: &str = "Scegliere «Come il modello del tenant» o «Tasti propri»";
+/// Riassunto degli errori dei tasti: il dettaglio è sulle righe.
+pub const INVALID_KEYS: &str = "Alcuni tasti non sono validi: correggere le righe segnate";
+/// Modello dei tasti per un modello fuori catalogo o una base DECT.
+pub const INVALID_TEMPLATE_MODEL: &str =
+    "Modello non valido: i modelli dei tasti valgono solo per i telefoni fissi del catalogo";
+/// Il modello dei tasti non esiste (più).
+pub const TEMPLATE_MISSING: &str =
+    "Il modello dei tasti non esiste: potrebbe essere stato eliminato";
+
+/// Errori di una riga dell'editor dei tasti.
+pub const INVALID_KEY_LABEL: &str =
+    "Etichetta non valida: al massimo 20 caratteri, senza a capo né caratteri di controllo";
+pub const INVALID_SPEED_DIAL: &str = "Numero non valido: solo cifre, *, # e +, da 1 a 32 caratteri";
+pub const KEY_POSITION_MISSING: &str = "Posizione inesistente sul modello o sui moduli montati";
+pub const KEY_DUPLICATE: &str = "Due tasti nella stessa posizione";
+pub const KEY_LINE_MISSING: &str = "La linea scelta non esiste su questo modello";
+pub const KEY_LINE_NOT_ALLOWED: &str = "Un tasto «Linea» non è ammesso in questa posizione";
+pub const KEY_EXTENSION_MISSING: &str = "L'interno scelto non esiste più: sceglierne un altro";
+pub const KEY_SLOT_MISSING: &str =
+    "Lo slot scelto non appartiene a nessun lotto di parcheggio: sceglierne un altro";
+pub const KEY_VALUE_MISSING: &str = "Scegliere il valore del tasto";
+pub const KEY_SERVICE_INVALID: &str = "Codice di servizio non valido: sceglierne uno dell'elenco";
+pub const KEY_KIND_INVALID: &str = "Tipo di tasto non valido: sceglierne uno dell'elenco";
+
 /// Tutti i messaggi d'errore dei telefoni che la UI può mostrare (elenco
 /// chiuso: confluiscono in `MANAGE_MESSAGES`).
-pub const MESSAGES: [&str; 13] = [
+pub const MESSAGES: [&str; 35] = [
     INVALID_MAC,
     INVALID_VENDOR,
     INVALID_MODEL,
@@ -250,11 +570,33 @@ pub const MESSAGES: [&str; 13] = [
     MISSING_EXTENSION,
     EXTENSION_FULL,
     MAC_TAKEN,
+    INVALID_EXTRA_LINES,
+    INVALID_EXPANSION,
+    INVALID_OVERRIDES,
+    INVALID_TIMEZONE,
+    INVALID_TIME_FORMAT,
+    INVALID_RINGTONE,
+    INVALID_KEYS_MODE,
+    INVALID_KEYS,
+    INVALID_TEMPLATE_MODEL,
+    TEMPLATE_MISSING,
+    INVALID_KEY_LABEL,
+    INVALID_SPEED_DIAL,
+    KEY_POSITION_MISSING,
+    KEY_DUPLICATE,
+    KEY_LINE_MISSING,
+    KEY_LINE_NOT_ALLOWED,
+    KEY_EXTENSION_MISSING,
+    KEY_SLOT_MISSING,
+    KEY_VALUE_MISSING,
+    KEY_SERVICE_INVALID,
+    KEY_KIND_INVALID,
+    DECT_NO_KEYS,
 ];
 
 /// Campi dei moduli dei telefoni e del provisioning (gli stessi di
 /// `ServiceError` del servizio e della REST).
-pub const FIELDS: [&str; 12] = [
+pub const FIELDS: [&str; 20] = [
     "mac",
     "vendor",
     "model",
@@ -267,6 +609,14 @@ pub const FIELDS: [&str; 12] = [
     "sip_host",
     "public_url",
     "allow_plain_http",
+    "extra_lines",
+    "expansion_modules",
+    "overrides",
+    "timezone",
+    "time_format",
+    "ringtone",
+    "mode",
+    "keys",
 ];
 
 /// Testo di un `ServiceError::Invalid` del servizio dei telefoni, dal campo.
@@ -283,6 +633,14 @@ pub fn invalid_message(field: &str) -> &'static str {
         "sip_host" => INVALID_SIP_HOST,
         "public_url" => INVALID_PUBLIC_URL,
         "extension" => MISSING_EXTENSION,
+        "extra_lines" => INVALID_EXTRA_LINES,
+        "expansion_modules" => INVALID_EXPANSION,
+        "overrides" => INVALID_OVERRIDES,
+        "timezone" => INVALID_TIMEZONE,
+        "time_format" => INVALID_TIME_FORMAT,
+        "ringtone" => INVALID_RINGTONE,
+        "mode" => INVALID_KEYS_MODE,
+        "keys" => INVALID_KEYS,
         _ => crate::server::INVALID_VALUE,
     }
 }
@@ -426,6 +784,107 @@ mod tests {
             Ok(vec!["10.0.0.0/8".to_string(), "192.168.1.7/32".to_string()])
         );
         assert_eq!(parse_networks("boh"), Err(INVALID_NETWORKS));
+    }
+
+    #[test]
+    fn positions_and_lines() {
+        assert_eq!(position_label(0, 5), "Tasto 5");
+        assert_eq!(position_label(1, 12), "Modulo 1, tasto 12");
+        assert_eq!(line_label(true, 2), "Portatile 2");
+        assert_eq!(line_label(false, 3), "Linea 3");
+    }
+
+    #[test]
+    fn key_label_and_speed_dial() {
+        assert_eq!(validate_key_label(""), Ok(None));
+        assert_eq!(validate_key_label("   "), Ok(None));
+        assert_eq!(
+            validate_key_label(" Reception "),
+            Ok(Some("Reception".to_string()))
+        );
+        assert_eq!(
+            validate_key_label(&"è".repeat(20)),
+            Ok(Some("è".repeat(20)))
+        );
+        assert_eq!(validate_key_label(&"a".repeat(21)), Err(INVALID_KEY_LABEL));
+        assert_eq!(validate_key_label("a\tb"), Err(INVALID_KEY_LABEL));
+        assert_eq!(validate_speed_dial(" +39*0#1 "), Ok("+39*0#1".to_string()));
+        assert_eq!(validate_speed_dial(&"1".repeat(32)), Ok("1".repeat(32)));
+        for text in ["", "  ", "12a", "1 2", &"1".repeat(33)] {
+            assert_eq!(validate_speed_dial(text), Err(INVALID_SPEED_DIAL), "{text}");
+        }
+        assert_eq!(validate_expansion_modules("0", 0), Ok(0));
+        assert_eq!(validate_expansion_modules(" 3 ", 3), Ok(3));
+        for text in ["4", "", "-1", "x"] {
+            assert_eq!(
+                validate_expansion_modules(text, 3),
+                Err(INVALID_EXPANSION),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn key_tables_and_labels() {
+        for table in [
+            &KEY_KINDS[..],
+            &KEY_ACTIONS[..],
+            &TIME_FORMATS[..],
+            &RINGTONES[..],
+        ] {
+            for (i, (value, _)) in table.iter().enumerate() {
+                assert!(!value.is_empty());
+                assert!(table[..i].iter().all(|(v, _)| v != value), "{value}");
+            }
+        }
+        assert_eq!(label_of(&KEY_KINDS, "blf"), "BLF interno");
+        assert_eq!(service_code_label("voicemail"), "Segreteria (*97)");
+        assert_eq!(service_code_label("altro"), "altro");
+        for (_, code, label) in SERVICE_CODES {
+            assert!(code.starts_with('*'), "{code}");
+            assert!(label.chars().count() <= MAX_KEY_LABEL, "{label}");
+        }
+        assert_eq!(time_format_label(""), NOT_MANAGED);
+        assert_eq!(time_format_label("h12"), "12 ore");
+        assert_eq!(settings_notes("yealink", false), Vec::<&str>::new());
+        assert_eq!(settings_notes("yealink", true), vec![DECT_NO_RINGTONE]);
+        assert_eq!(
+            settings_notes("gigaset", true),
+            vec![GIGASET_NO_LANGUAGE, DECT_NO_RINGTONE]
+        );
+        assert_eq!(
+            settings_notes("grandstream", false),
+            vec![GRANDSTREAM_NO_RINGTONE]
+        );
+        assert_eq!(settings_notes("fanvil", false), vec![FANVIL_NO_TIMEZONE]);
+    }
+
+    #[test]
+    fn key_warnings() {
+        assert_eq!(
+            key_warning_text(
+                "tasto_orfano",
+                Some(1),
+                Some(12),
+                None,
+                Some("interno cancellato")
+            ),
+            format!("Modulo 1, tasto 12: {WARNING_ORPHAN_KEY} (interno cancellato)")
+        );
+        assert_eq!(
+            key_warning_text("linea_senza_interno", None, Some(2), Some(2), None),
+            format!("Tasto 2: {WARNING_LINE_WITHOUT_EXTENSION} (linea 2)")
+        );
+        assert_eq!(
+            key_warning_text("modulo_non_montato", Some(2), None, None, None),
+            format!("Modulo 2: {WARNING_MODULE_NOT_MOUNTED}")
+        );
+        assert_eq!(
+            key_warning_text("codice_coda_senza_code", None, Some(7), None, None),
+            format!("Tasto 7: {WARNING_QUEUE_CODE_WITHOUT_QUEUES}")
+        );
+        assert_eq!(key_warning_text("altro", None, None, None, None), "altro");
+        assert_eq!(warning_label("tasto_orfano"), WARNING_ORPHAN_KEY);
     }
 
     /// I testi passano dalla pulizia di `ManageError` (pannello e TUI).

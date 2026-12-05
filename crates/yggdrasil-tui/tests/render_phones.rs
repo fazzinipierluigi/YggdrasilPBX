@@ -262,6 +262,7 @@ fn create_form_uses_the_shared_validation_and_builds_the_operation() {
                 extension: String::new(),
                 transport: "udp".into(),
                 label: String::new(),
+                ..PhoneForm::default()
             },
         }
     );
@@ -313,6 +314,7 @@ fn unknown_phone_prefills_the_create_form() {
                 extension: String::new(),
                 transport: "udp".into(),
                 label: String::new(),
+                ..PhoneForm::default()
             },
         }
     );
@@ -353,6 +355,7 @@ fn settings_tab_shows_the_url_and_saves_with_shared_checks() {
                 resync_min: "60".into(),
                 language: "it".into(),
                 networks: "192.168.1.0/24".into(),
+                ..ProvisioningForm::default()
             },
         }
     );

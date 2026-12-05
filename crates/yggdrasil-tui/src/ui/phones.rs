@@ -892,6 +892,7 @@ pub fn phone_op(save: &PhoneSave, form: &Form) -> Result<Op, ManageError> {
         extension: form.value("extension").trim().to_string(),
         transport: form.value("transport").to_string(),
         label: form.value("label").trim().to_string(),
+        ..PhoneForm::default()
     };
     match save {
         PhoneSave::Create => {
@@ -970,6 +971,7 @@ pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
             resync_min: form.value("resync_min").trim().to_string(),
             language: form.value("language").to_string(),
             networks: form.value("networks").to_string(),
+            ..ProvisioningForm::default()
         },
     })
 }

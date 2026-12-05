@@ -1,5 +1,7 @@
 //! Tipi delle pagine dei telefoni (`/{t}/admin/phones`) e del provisioning
-//! di piattaforma (`/platform/admin/provisioning`), Fase 3, pezzo 1.
+//! di piattaforma (`/platform/admin/provisioning`), Fase 3, pezzi 1 e 2
+//! (catalogo dei modelli, tasti, modelli dei tasti, linee in più e
+//! impostazioni dei telefoni).
 //! Li usano anche la TUI e il suo canale (`yggdrasil_server::tui_channel`).
 //!
 //! Il backend (`yggdrasil_server::ui_phones`) chiama il servizio
@@ -65,11 +67,208 @@ pub struct PhoneDetailView {
     pub transport: String,
     pub last_fetch: Option<FetchRow>,
     pub last_refused: Option<RefusedRow>,
-    /// Valori di `crate::phones::WARNINGS`, nell'ordine del servizio.
+    /// Valori di `crate::phones::WARNINGS`, nell'ordine del servizio
+    /// (anche quelli dei tasti, col dettaglio in `key_warnings`).
     pub warnings: Vec<String>,
     /// Anteprima della configurazione, mascherata (password `********`,
     /// token `<token>`).
     pub preview: String,
+    /// Linee oltre la prima, con il loro interno (mai la password).
+    #[serde(default)]
+    pub extra_lines: Vec<ExtraLineRow>,
+    /// Moduli di espansione montati.
+    #[serde(default)]
+    pub expansion_modules: u8,
+    /// Impostazioni proprie del telefono; vuoto: «Come il tenant».
+    #[serde(default)]
+    pub overrides: OverridesForm,
+    /// Impostazioni che il file scrive.
+    #[serde(default)]
+    pub effective: EffectiveSettingsView,
+    /// `template`, `custom` o `none` (`crate::phones::KEYS_SOURCES`).
+    #[serde(default)]
+    pub keys_source: String,
+    /// Avvisi dei tasti con la posizione.
+    #[serde(default)]
+    pub key_warnings: Vec<KeyWarningRow>,
+}
+
+/// Linea in più del telefono: `line` da 2; `extension` vuoto nel modulo
+/// vuol dire nessuna linea.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ExtraLineRow {
+    pub line: u8,
+    pub extension: String,
+}
+
+/// Override del telefono (campi del modulo e della pagina): ogni valore
+/// vuoto vuol dire «Come il tenant» (`crate::phones::INHERIT_FROM_TENANT`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct OverridesForm {
+    /// `it`, `en` o vuoto.
+    #[serde(default)]
+    pub language: String,
+    /// Fuso IANA o vuoto.
+    #[serde(default)]
+    pub timezone: String,
+    /// `h24`, `h12` o vuoto.
+    #[serde(default)]
+    pub time_format: String,
+    /// `default`, `ring1`…`ring5` o vuoto.
+    #[serde(default)]
+    pub ringtone: String,
+}
+
+/// Impostazioni effettive del telefono: override, poi tenant, poi
+/// predefinito.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct EffectiveSettingsView {
+    /// `it` o `en`.
+    pub language: String,
+    pub timezone: String,
+    /// `h24`, `h12` o vuoto: non gestito (`crate::phones::NOT_MANAGED`).
+    pub time_format: String,
+    /// `default`, `ring1`…`ring5`.
+    pub ringtone: String,
+}
+
+/// Avviso dei tasti (`type` serde di `KeyWarning` e i suoi campi): il
+/// testo con `crate::phones::key_warning_text`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyWarningRow {
+    /// `tasto_orfano`, `linea_senza_interno`, `modulo_non_montato` o
+    /// `codice_coda_senza_code`.
+    pub kind: String,
+    pub module: Option<u8>,
+    pub index: Option<u16>,
+    pub line: Option<u8>,
+    pub reason: Option<String>,
+}
+
+/// Modulo di espansione di un modello del catalogo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpansionView {
+    pub name: String,
+    pub keys: u16,
+    pub max_modules: u8,
+}
+
+/// Modello del catalogo (dal server: la UI non ne tiene una copia).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelView {
+    /// Valore serde del produttore (`crate::phones::VENDORS`).
+    pub vendor: String,
+    pub model: String,
+    /// Base DECT: linee «Portatile N», nessun tasto.
+    pub dect: bool,
+    pub lines: u8,
+    pub keys: u16,
+    /// Posizioni (1…`line_keys`) del telefono che accettano un tasto «linea».
+    pub line_keys: u16,
+    pub expansion: Option<ExpansionView>,
+}
+
+/// Tasto salvato, come riga dell'editor. `kind` è un valore di
+/// `crate::phones::KEY_KINDS`; `value` dipende dal tipo: numero della linea,
+/// numero dell'interno, slot, numero della chiamata rapida o valore di
+/// `crate::phones::SERVICE_CODES`. `label` vuota: l'etichetta predefinita.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct KeyRow {
+    /// 0: il telefono; 1…: i moduli di espansione.
+    pub module: u8,
+    /// Da 1.
+    pub index: u16,
+    pub kind: String,
+    pub value: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+/// Tasto che il file scrive: `action` è un valore di
+/// `crate::phones::KEY_ACTIONS`, `value` il numero della linea o il numero
+/// da comporre o osservare.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveKeyRow {
+    pub module: u8,
+    pub index: u16,
+    pub action: String,
+    pub value: String,
+    pub label: String,
+}
+
+/// Errore di una riga dell'editor dei tasti: il messaggio è uno di
+/// `crate::phones::MESSAGES`, mai il testo del dominio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyErrorRow {
+    pub module: u8,
+    pub index: u16,
+    pub message: String,
+}
+
+/// Interno proponibile in un tasto BLF.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyExtension {
+    pub number: String,
+    pub display_name: String,
+}
+
+/// Valori dei Select dell'editor dei tasti.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct KeyChoices {
+    pub extensions: Vec<KeyExtension>,
+    /// Slot di tutti i lotti di parcheggio, in ordine.
+    pub park_slots: Vec<u32>,
+    /// Il tenant ha code (altrimenti i codici `*45`/`*46` hanno un avviso).
+    pub has_queues: bool,
+}
+
+/// La scheda «Tasti» del telefono.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneKeysView {
+    /// `inherit` o `custom` (`crate::phones::KEYS_MODES`).
+    pub mode: String,
+    /// Tasti salvati: quelli del modello del tenant con `inherit`, propri
+    /// con `custom`.
+    pub keys: Vec<KeyRow>,
+    /// Tasti del modello del tenant (per «Personalizza partendo dal
+    /// modello»); vuoto se il tenant non ne ha.
+    pub template: Vec<KeyRow>,
+    pub effective: Vec<EffectiveKeyRow>,
+    pub warnings: Vec<KeyWarningRow>,
+    pub model: ModelView,
+    /// Moduli montati sul telefono.
+    pub modules: u8,
+    pub choices: KeyChoices,
+}
+
+/// Tasti del telefono da salvare: `mode` `inherit` (i tasti si ignorano) o
+/// `custom`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct KeysForm {
+    pub mode: String,
+    #[serde(default)]
+    pub keys: Vec<KeyRow>,
+}
+
+/// Riga della scheda «Modelli dei tasti»: ogni modello fisso del catalogo,
+/// con i tasti configurati (0 se il tenant non ne ha) e i telefoni che lo
+/// seguono.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyTemplateRow {
+    pub vendor: String,
+    pub model: String,
+    pub keys: u32,
+    pub phones: u32,
+}
+
+/// Modello dei tasti di un modello di telefono, per l'editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyTemplateView {
+    pub model: ModelView,
+    pub keys: Vec<KeyRow>,
+    /// `None`: il tenant non l'ha ancora salvato.
+    pub updated_at_unix: Option<i64>,
+    pub choices: KeyChoices,
 }
 
 /// Interno proponibile nel select del modulo del telefono: solo quelli con
@@ -106,6 +305,17 @@ pub struct PhoneForm {
     pub transport: String,
     #[serde(default)]
     pub label: String,
+    /// `None`: tiene le linee salvate (nessuna per un telefono nuovo).
+    #[serde(default)]
+    pub extra_lines: Option<Vec<ExtraLineRow>>,
+    /// Numero di moduli; `None`: tiene il valore salvato (0 per uno nuovo).
+    #[serde(default)]
+    pub expansion_modules: Option<String>,
+    /// `None`: tiene gli override salvati (nessuno per un telefono nuovo).
+    /// In una `Box`: tiene piccole le operazioni della TUI che portano il
+    /// modulo.
+    #[serde(default)]
+    pub overrides: Option<Box<OverridesForm>>,
 }
 
 /// Telefono sconosciuto (scheda «Sconosciuti»), con i suggerimenti per
@@ -140,6 +350,16 @@ pub struct ProvisioningSettingsView {
     /// `it` o `en`.
     pub language: String,
     pub networks: Vec<String>,
+    /// Fuso IANA dei telefoni; vuoto: quello del tenant
+    /// (`crate::phones::INHERIT_FROM_TENANT`).
+    #[serde(default)]
+    pub timezone: String,
+    /// `h24`, `h12` o vuoto: non gestito.
+    #[serde(default)]
+    pub time_format: String,
+    /// `default`, `ring1`…`ring5`.
+    #[serde(default)]
+    pub ringtone: String,
 }
 
 impl std::fmt::Debug for ProvisioningSettingsView {
@@ -153,6 +373,9 @@ impl std::fmt::Debug for ProvisioningSettingsView {
             .field("resync_min", &self.resync_min)
             .field("language", &self.language)
             .field("networks", &self.networks)
+            .field("timezone", &self.timezone)
+            .field("time_format", &self.time_format)
+            .field("ringtone", &self.ringtone)
             .finish()
     }
 }
@@ -180,6 +403,15 @@ pub struct ProvisioningForm {
     /// Una rete per riga.
     #[serde(default)]
     pub networks: String,
+    /// `None`: tiene il salvato; vuoto: il fuso del tenant.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// `h24` o `h12`; `None` o vuoto: tiene il salvato.
+    #[serde(default)]
+    pub time_format: Option<String>,
+    /// `None`: tiene il salvato.
+    #[serde(default)]
+    pub ringtone: Option<String>,
 }
 
 /// Provisioning della piattaforma: la pagina e il modulo.
@@ -258,6 +490,7 @@ pub async fn phone_create(
             extension,
             transport,
             label,
+            ..PhoneForm::default()
         },
     )
     .await
@@ -283,6 +516,7 @@ pub async fn phone_update(
             extension,
             transport,
             label,
+            ..PhoneForm::default()
         },
     )
     .await
@@ -335,6 +569,7 @@ pub async fn provisioning_settings_save(
             resync_min,
             language,
             networks,
+            ..ProvisioningForm::default()
         },
     )
     .await
@@ -441,6 +676,9 @@ mod tests {
             resync_min: 60,
             language: "it".to_string(),
             networks: Vec::new(),
+            timezone: "Europe/Rome".to_string(),
+            time_format: "h24".to_string(),
+            ringtone: "ring2".to_string(),
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains(TOKEN), "{debug}");

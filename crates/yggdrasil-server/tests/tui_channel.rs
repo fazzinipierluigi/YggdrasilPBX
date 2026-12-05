@@ -3826,6 +3826,7 @@ fn phone_form(mac: &str, model: &str, extension: &str) -> ui::PhoneForm {
         extension: extension.into(),
         transport: String::new(),
         label: String::new(),
+        ..ui::PhoneForm::default()
     }
 }
 
@@ -3836,6 +3837,7 @@ fn tenant_phone_ops() -> Vec<(Op, Level)> {
         resync_min: "60".into(),
         language: "it".into(),
         networks: String::new(),
+        ..ui::ProvisioningForm::default()
     };
     let mac = || "80:5e:c0:aa:16:01".to_string();
     vec![
@@ -4129,6 +4131,7 @@ async fn phones_ops_run_the_shared_service_with_its_permissions_and_messages() {
                 resync_min: "5".into(),
                 language: "it".into(),
                 networks: String::new(),
+                ..ui::ProvisioningForm::default()
             },
         })
         .await;
@@ -4146,6 +4149,7 @@ async fn phones_ops_run_the_shared_service_with_its_permissions_and_messages() {
                 resync_min: "30".into(),
                 language: "en".into(),
                 networks: "192.168.1.0/24, 10.0.0.0/8".into(),
+                ..ui::ProvisioningForm::default()
             },
         })
         .await
