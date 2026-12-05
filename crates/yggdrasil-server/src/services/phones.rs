@@ -37,12 +37,14 @@ use yggdrasil_telephony::provisioning::{
     self as prov, DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, FilePart, FirmwareChoice,
     FirmwareSource, FirmwareStatus, FirmwareWarning, Key, KeyTemplate, KeyWarning, LastFetch,
     MODELS, Mac, ModelInfo, Phone, PhoneInput, PhoneOverrides, PhoneProfile, PlatformProvisioning,
-    ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile, ResolvedKey, Ringtone,
-    SettingsInput, TimeFormat, Transport, Vendor, effective, effective_settings, find_model,
-    firmware_from_user_agent, firmware_status, key_context, masked_profile, model_from_user_agent,
-    parse_file_name, provisioning_url, template_id, validate_keys, validate_version, vendor_hint,
+    ProvLanguage, ProvisioningSettings, RefusedFetch, RefusedReason, RequestedFile, ResolvedKey,
+    Ringtone, SettingsInput, TimeFormat, Transport, Vendor, check_phone_transport, effective,
+    effective_settings, find_model, firmware_from_user_agent, firmware_status, key_context,
+    masked_profile, model_from_user_agent, parse_file_name, provisioning_url, template_id,
+    validate_keys, validate_version, vendor_hint,
 };
 use yggdrasil_telephony::security::Cidr;
+use yggdrasil_telephony::sip_tls::{Srtp, load_sip_tls};
 
 /// Token mascherato nell'URL mostrato senza `Phones: Scrittura`.
 pub const MASKED_TOKEN: &str = "********";
@@ -103,6 +105,14 @@ pub enum PhoneWarning {
     /// solo `Lettura` non vede la sorgente.
     #[serde(rename = "file_personalizzato_non_valido")]
     TemplateInvalid,
+    /// Il file del telefono (con TLS o SRTP) è stato rifiutato in HTTP in
+    /// chiaro e non c'è uno scaricamento HTTPS più recente (spec §11).
+    #[serde(rename = "cifrato_rifiutato_in_chiaro")]
+    SecureConfigRefused,
+    /// Nessun SAN del certificato attivo copre l'host SIP di una linea
+    /// `tls`: il telefono rifiuterà il server (spec §10.3).
+    #[serde(rename = "certificato_non_copre_host")]
+    CertificateHostMismatch,
     /// Un tasto saltato (o un codice di coda senza code) nella risoluzione.
     #[serde(untagged)]
     Key(KeyWarning),
@@ -245,12 +255,45 @@ pub struct FetchView {
     pub scheme: FetchScheme,
 }
 
-/// Ultima richiesta rifiutata perché fuori dalle reti del tenant.
+/// Ultima richiesta rifiutata: fuori dalle reti del tenant (`reason`
+/// assente) o configurazione cifrata in HTTP in chiaro
+/// (`secure_config_over_http`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefusedView {
     #[serde(serialize_with = "date")]
     pub at: Option<DateTime>,
     pub ip: String,
+    pub reason: Option<RefusedReason>,
+}
+
+/// SRTP di una linea come nel JSON (`off`, `optional`, `mandatory`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SrtpView {
+    Off,
+    Optional,
+    Mandatory,
+}
+
+impl From<Srtp> for SrtpView {
+    fn from(srtp: Srtp) -> Self {
+        match srtp {
+            Srtp::Off => SrtpView::Off,
+            Srtp::Optional => SrtpView::Optional,
+            Srtp::Mandatory => SrtpView::Mandatory,
+        }
+    }
+}
+
+/// Linea con un interno come la scrive il file del telefono: trasporto,
+/// porta e SRTP effettivi (spec §10.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LineView {
+    pub line: u8,
+    pub extension: String,
+    pub transport: Transport,
+    pub port: u16,
+    pub srtp: SrtpView,
 }
 
 fn last_fetch_view(fetch: Option<LastFetch>) -> Option<FetchView> {
@@ -267,6 +310,7 @@ fn refused_view(refused: Option<RefusedFetch>) -> Option<RefusedView> {
     refused.map(|r| RefusedView {
         at: Some(r.at),
         ip: r.ip,
+        reason: r.reason,
     })
 }
 
@@ -282,6 +326,9 @@ pub struct PhoneDetail {
     pub last_fetch: Option<FetchView>,
     pub last_refused: Option<RefusedView>,
     pub warnings: Vec<PhoneWarning>,
+    /// Linee con un interno, la linea 1 per prima, con trasporto, porta e
+    /// SRTP effettivi.
+    pub lines: Vec<LineView>,
     pub extra_lines: Vec<ExtraLine>,
     pub expansion_modules: u8,
     pub overrides: PhoneOverrides,
@@ -637,7 +684,36 @@ async fn detail(
         warnings.push(PhoneWarning::NeverFetched);
     }
     let built = profile(state, tenant, &phone, &settings).await?;
+    if secure_refused_pending(&phone) {
+        warnings.push(PhoneWarning::SecureConfigRefused);
+    }
+    if built.profile.any_tls() {
+        let tls = load_sip_tls(&state.mongo.control())
+            .await
+            .map_err(internal)?;
+        if let Some(active) = tls.active.filter(|_| tls.enabled)
+            && !built.profile.sip_host.is_empty()
+            && !crate::provisioning::profile::cert_covers_host(
+                &active.sans,
+                &built.profile.sip_host,
+            )
+        {
+            warnings.push(PhoneWarning::CertificateHostMismatch);
+        }
+    }
     warnings.extend(built.warnings.iter().cloned().map(PhoneWarning::Key));
+    let lines = built
+        .profile
+        .accounts
+        .iter()
+        .map(|line| LineView {
+            line: line.line,
+            extension: line.account.number.clone(),
+            transport: line.transport,
+            port: line.server_port(built.profile.sip_port),
+            srtp: line.srtp.into(),
+        })
+        .collect();
 
     // File personalizzato: l'avviso viene da `last_error`, scritto dalla
     // rotta pubblica quando il telefono scarica il file e tolto dal primo
@@ -684,6 +760,7 @@ async fn detail(
         last_fetch: last_fetch_view(phone.last_fetch),
         last_refused: refused_view(phone.last_refused),
         warnings,
+        lines,
         extra_lines: phone.extra_lines,
         expansion_modules: phone.expansion_modules,
         overrides: phone.overrides,
@@ -691,6 +768,69 @@ async fn detail(
         keys_source: built.keys_origin.into(),
         file_template,
         firmware,
+    })
+}
+
+/// L'ultimo rifiuto è della configurazione cifrata in chiaro e nessuno
+/// scaricamento HTTPS è venuto dopo.
+fn secure_refused_pending(phone: &Phone) -> bool {
+    let Some(refused) = &phone.last_refused else {
+        return false;
+    };
+    refused.reason == Some(RefusedReason::SecureConfigOverHttp)
+        && !phone
+            .last_fetch
+            .as_ref()
+            .is_some_and(|fetch| fetch.scheme == FetchScheme::Https && fetch.at > refused.at)
+}
+
+/// Regole del SIP cifrato sul telefono (spec §10.1): trasporto `tls` con il
+/// TLS della piattaforma acceso; `tls` o una linea su un interno cifrato
+/// solo con un modello con `secure_sip`. Un trasporto `tls` già salvato
+/// resta anche con il TLS spento (si modifica il resto del telefono). Le
+/// linee in più assenti nell'input sono quelle salvate. 422 sul campo
+/// `transport`.
+async fn check_secure_sip(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: &PhoneInput,
+    saved: Option<&Phone>,
+) -> Result<(), ServiceError> {
+    let Some(model) = find_model(input.vendor, &input.model) else {
+        return Ok(());
+    };
+    let extra: Vec<String> = match &input.extra_lines {
+        Some(lines) => lines.iter().map(|l| l.extension.clone()).collect(),
+        None => saved
+            .map(|phone| {
+                phone
+                    .extra_lines
+                    .iter()
+                    .map(|l| l.extension.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let mut encryptions = Vec::new();
+    for number in input.extension.iter().chain(extra.iter()) {
+        if let Some(extension) = find_extension(&tenant.db, number).await.map_err(internal)? {
+            encryptions.push(extension.encryption);
+        }
+    }
+    let kept = saved.is_some_and(|phone| phone.transport == input.transport);
+    let tls_enabled = if input.transport == Transport::Tls && !kept {
+        super::extensions::tls_available(state).await?
+    } else {
+        true
+    };
+    check_phone_transport(model, input.transport, &encryptions, tls_enabled).map_err(|error| {
+        match error {
+            TelephonyError::InvalidValue(message) => ServiceError::Invalid {
+                field: "transport",
+                message,
+            },
+            other => internal(other),
+        }
     })
 }
 
@@ -723,6 +863,7 @@ pub async fn create(
 ) -> Result<PhoneDetail, ServiceError> {
     let input = cleaned(input);
     validate_input(&input)?;
+    check_secure_sip(state, tenant, &input, None).await?;
     let phone = prov::create_phone(&tenant.db, &input)
         .await
         .map_err(|error| write_error(error, "mac"))?;
@@ -740,7 +881,7 @@ pub async fn update(
     input: PhoneInput,
 ) -> Result<PhoneDetail, ServiceError> {
     let mac = path_mac(mac)?;
-    find(tenant, &mac).await?;
+    let saved = find(tenant, &mac).await?;
     let input = cleaned(input);
     if validate_input(&input)? != mac {
         return Err(ServiceError::Invalid {
@@ -748,6 +889,7 @@ pub async fn update(
             message: "il MAC non si cambia".to_string(),
         });
     }
+    check_secure_sip(state, tenant, &input, Some(&saved)).await?;
     let phone = match prov::update_phone(&tenant.db, &mac, &input).await {
         Ok(phone) => phone,
         // Sparito fra la lettura e la scrittura.

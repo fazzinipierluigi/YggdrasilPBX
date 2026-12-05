@@ -609,3 +609,221 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
     );
     assert!(!tmp.path().join("pjsip.conf").exists());
 }
+
+// --- Trunk su TLS (Fase 3, pezzo 4, spec §7.4 e §12) ---
+
+struct TlsFx {
+    _mongo: common::TestMongo,
+    _tmp: tempfile::TempDir,
+    state: AppState,
+    router: Router,
+    cookie: String,
+}
+
+async fn tls_fixture() -> TlsFx {
+    let mongo = common::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = AppState {
+        mongo: std::sync::Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        backup: Default::default(),
+        asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
+        provisioning: Default::default(),
+    };
+    setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
+    let cookie = login_session_cookie(&state, "acme", "user-1").await;
+    let router = test_router(state.clone());
+    TlsFx {
+        _mongo: mongo,
+        _tmp: tmp,
+        state,
+        router,
+        cookie,
+    }
+}
+
+async fn set_platform_tls(state: &AppState, enabled: bool) {
+    let control = state.mongo.control();
+    let mut config = yggdrasil_telephony::sip_tls::load_sip_tls(&control)
+        .await
+        .unwrap();
+    config.enabled = enabled;
+    yggdrasil_telephony::sip_tls::save_sip_tls(&control, &config)
+        .await
+        .unwrap();
+}
+
+async fn send(fx: &TlsFx, method: &str, uri: &str, body: &str) -> (StatusCode, String) {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(axum::http::header::COOKIE, fx.cookie.clone())
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let response = fx.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn trunk_json(fx: &TlsFx, name: &str) -> serde_json::Value {
+    let (status, body) = send(fx, "GET", &format!("/acme/trunks/{name}"), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+const REGISTRATION: &str =
+    "name=tls1&display_name=Provider&host=192.0.2.20&username=user1&password=secret1";
+
+#[tokio::test]
+async fn tls_trunk_round_trip_and_rules() {
+    let fx = tls_fixture().await;
+    // TLS della piattaforma spento: `tls` è 422.
+    let (status, body) = send(
+        &fx,
+        "POST",
+        "/acme/trunks",
+        &format!("{REGISTRATION}&port=5061&transport=tls"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("Il SIP cifrato non è attivo"), "{body}");
+    set_platform_tls(&fx.state, true).await;
+    // Cifratura senza TLS: 422, il trunk non nasce.
+    let (status, body) = send(
+        &fx,
+        "POST",
+        "/acme/trunks",
+        &format!("{REGISTRATION}&port=5060&encryption=preferita"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, _) = send(&fx, "GET", "/acme/trunks/tls1", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = send(
+        &fx,
+        "POST",
+        "/acme/trunks",
+        &format!("{REGISTRATION}&port=5061&transport=tls&encryption=obbligatoria"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["transport"], "tls");
+    assert_eq!(created["encryption"], "obbligatoria");
+    let saved = trunk_json(&fx, "tls1").await;
+    assert_eq!(saved["transport"], "tls");
+    assert_eq!(saved["encryption"], "obbligatoria");
+    assert_eq!(saved["port"], 5061);
+
+    // Tornare a `udp` con la cifratura ancora `obbligatoria`: 422, invariato.
+    let (status, body) = send(
+        &fx,
+        "PUT",
+        "/acme/trunks/tls1",
+        "display_name=Provider&host=192.0.2.20&port=5060&username=user1&password=secret1&transport=udp",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let saved = trunk_json(&fx, "tls1").await;
+    assert_eq!(saved["transport"], "tls");
+    assert_eq!(saved["port"], 5061);
+    // Insieme a `nessuna` sì.
+    let (status, body) = send(
+        &fx,
+        "PUT",
+        "/acme/trunks/tls1",
+        "display_name=Provider&host=192.0.2.20&port=5060&username=user1&password=secret1&transport=udp&encryption=nessuna",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = trunk_json(&fx, "tls1").await;
+    assert_eq!(saved["transport"], "udp");
+    assert_eq!(saved["encryption"], "nessuna");
+}
+
+/// Review Focus 5: un `PUT` senza `transport` né `encryption` li tiene,
+/// anche con il TLS spento nel frattempo.
+#[tokio::test]
+async fn put_without_transport_keeps_it() {
+    let fx = tls_fixture().await;
+    set_platform_tls(&fx.state, true).await;
+    let (status, body) = send(
+        &fx,
+        "POST",
+        "/acme/trunks",
+        &format!("{REGISTRATION}&port=5061&transport=tls&encryption=preferita"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    set_platform_tls(&fx.state, false).await;
+    let (status, body) = send(
+        &fx,
+        "PUT",
+        "/acme/trunks/tls1",
+        "display_name=Nuovo&host=192.0.2.20&port=5061&username=user1&password=secret1",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = trunk_json(&fx, "tls1").await;
+    assert_eq!(saved["transport"], "tls");
+    assert_eq!(saved["encryption"], "preferita");
+    assert_eq!(saved["display_name"], "Nuovo");
+}
+
+/// Cambiare il trasporto di un trunk `ip` (stessi host e porta) non chiede
+/// una nuova approvazione.
+#[tokio::test]
+async fn transport_change_keeps_approval() {
+    let fx = tls_fixture().await;
+    set_platform_tls(&fx.state, true).await;
+    let (status, body) = send(
+        &fx,
+        "POST",
+        "/acme/trunks",
+        "name=ip1&display_name=Operatore&host=192.0.2.30&port=5061&auth_mode=ip",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let db = fx.state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    assert!(
+        yggdrasil_telephony::trunk::approve_trunk(&db, "ip1", "192.0.2.30", 5061)
+            .await
+            .unwrap()
+    );
+    assert_eq!(trunk_json(&fx, "ip1").await["approval"], "approved");
+
+    let (status, body) = send(
+        &fx,
+        "PUT",
+        "/acme/trunks/ip1",
+        "display_name=Operatore&host=192.0.2.30&port=5061&transport=tls&encryption=obbligatoria",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = trunk_json(&fx, "ip1").await;
+    assert_eq!(saved["transport"], "tls");
+    assert_eq!(saved["approval"], "approved");
+}

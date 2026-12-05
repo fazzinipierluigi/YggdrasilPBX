@@ -1,6 +1,8 @@
 //! Profilo del telefono per i generatori, uno solo per la rotta pubblica
 //! (`http.rs`) e per l'anteprima e il dettaglio (`services::phones`): linee,
 //! tasti risolti e impostazioni effettive (spec §7.6 e §8, Ruling 3 del piano).
+//! Ogni linea porta trasporto, porta e SRTP effettivi dalla cifratura del
+//! suo interno (SIP su TLS, spec §10.1).
 
 use mongodb::Database;
 use mongodb::bson::DateTime;
@@ -18,11 +20,12 @@ use yggdrasil_telephony::provisioning::firmware_store::{get_defaults, list_firmw
 use yggdrasil_telephony::provisioning::{
     Account, DeviceKind, FilePart, FirmwareDefaults, FirmwareEntry, FirmwareRef, FirmwareSource,
     FirmwareWarning, GeneratedFile, Key, KeyWarning, LineAccount, ModelFirmware, ModelInfo, Phone,
-    PhoneProfile, ProvisioningSettings, Vendor, effective_firmware, effective_settings, generate,
-    generate_secondary, get_template, key_context, models_of, resolve_keys, served_name,
-    template_id,
+    PhoneProfile, ProvisioningSettings, Transport, Vendor, effective_firmware, effective_line,
+    effective_settings, generate, generate_secondary, get_template, key_context, models_of,
+    resolve_keys, served_name, template_id,
 };
 use yggdrasil_telephony::settings::get_settings;
+use yggdrasil_telephony::sip_tls::SIP_TLS_PORT;
 
 use super::ProvisioningShared;
 use super::render::{RenderFailure, render_in_child};
@@ -172,6 +175,8 @@ pub async fn saved_keys(
 /// Profilo del telefono:
 /// - linee: la linea 1 dall'interno, poi le linee in più; un interno che
 ///   non c'è più lascia la sua linea senza account (come nel pezzo 1);
+///   trasporto `tls` (porta 5061) se l'interno è cifrato o il telefono è
+///   `tls`, SRTP dalla cifratura dell'interno;
 /// - tasti: quelli del telefono, o il modello del tenant, risolti con i dati
 ///   del tenant e le linee configurate; i riferimenti orfani diventano avvisi;
 /// - impostazioni: override del telefono, poi tenant, poi predefinito.
@@ -200,6 +205,13 @@ pub async fn build_profile(
     let mut accounts = Vec::with_capacity(lines.len());
     for (line, number) in lines {
         if let Some(extension) = find_extension(db, number).await? {
+            let (transport, port, srtp) = effective_line(phone.transport, extension.encryption);
+            // Un telefono `tls` con l'interno in chiaro va comunque su 5061.
+            let port = if transport == Transport::Tls {
+                SIP_TLS_PORT
+            } else {
+                port
+            };
             accounts.push(LineAccount {
                 line,
                 account: Account {
@@ -208,9 +220,9 @@ pub async fn build_profile(
                     sip_username: extension.sip_username,
                     sip_password: extension.sip_password,
                 },
-                transport: phone.transport,
-                port: SIP_PORT,
-                srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
+                transport,
+                port,
+                srtp,
             });
         }
     }
@@ -250,6 +262,72 @@ pub async fn build_profile(
         firmware_source,
         firmware_warning,
     })
+}
+
+/// Un SAN del certificato copre `host` (spec §10.3): un nome con un SAN DNS
+/// uguale o con il carattere jolly sull'etichetta più a sinistra
+/// (`*.example.it` copre `sip.example.it`, non `example.it` né
+/// `a.b.example.it`); un IP solo con un SAN IP uguale. I SAN possono avere
+/// il prefisso `DNS:` o `IP:` (o `IP Address:`); senza prefisso un valore
+/// che si legge come IP è un SAN IP. Maiuscole e il punto finale non
+/// contano. Un host vuoto non è coperto.
+pub fn cert_covers_host(sans: &[String], host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let host_ip = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .ok();
+    sans.iter().any(|san| {
+        let (kind, value) = san_parts(san);
+        let value_ip = value.parse::<std::net::IpAddr>().ok();
+        match (host_ip, kind) {
+            (Some(ip), SanKind::Ip | SanKind::Unknown) => value_ip == Some(ip),
+            (Some(_), SanKind::Dns) => false,
+            (None, SanKind::Ip) => false,
+            (None, SanKind::Dns | SanKind::Unknown) => {
+                value_ip.is_none() && dns_matches(&value, &host)
+            }
+        }
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SanKind {
+    Dns,
+    Ip,
+    Unknown,
+}
+
+/// Tipo e valore (minuscolo, senza punto finale) di un SAN.
+fn san_parts(san: &str) -> (SanKind, String) {
+    let san = san.trim();
+    let lower = san.to_ascii_lowercase();
+    let (kind, rest) = if let Some(rest) = lower.strip_prefix("dns:") {
+        (SanKind::Dns, rest)
+    } else if let Some(rest) = lower.strip_prefix("ip address:") {
+        (SanKind::Ip, rest)
+    } else if let Some(rest) = lower.strip_prefix("ip:") {
+        (SanKind::Ip, rest)
+    } else {
+        (SanKind::Unknown, lower.as_str())
+    };
+    (kind, rest.trim().trim_end_matches('.').to_string())
+}
+
+fn dns_matches(pattern: &str, host: &str) -> bool {
+    if pattern == host {
+        return true;
+    }
+    match pattern.strip_prefix("*.") {
+        Some(suffix) if !suffix.is_empty() => host
+            .split_once('.')
+            .is_some_and(|(label, rest)| !label.is_empty() && rest == suffix),
+        _ => false,
+    }
 }
 
 /// Il file con MAC di `part` porta il file personalizzato: il file con le
@@ -516,5 +594,40 @@ mod tests {
             assert!(!text.contains(token), "{text}");
             assert!(text.contains("acme-102"), "{text}");
         }
+    }
+
+    #[test]
+    fn cert_covers_host_rules() {
+        let sans = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(cert_covers_host(
+            &sans(&["sip.example.it"]),
+            "SIP.example.it."
+        ));
+        assert!(cert_covers_host(
+            &sans(&["DNS:*.example.it"]),
+            "sip.example.it"
+        ));
+        assert!(!cert_covers_host(&sans(&["*.example.it"]), "example.it"));
+        assert!(!cert_covers_host(
+            &sans(&["*.example.it"]),
+            "a.b.example.it"
+        ));
+        assert!(!cert_covers_host(
+            &sans(&["altro.example.it"]),
+            "sip.example.it"
+        ));
+        // Un IP solo come SAN IP.
+        assert!(cert_covers_host(&sans(&["IP:192.0.2.1"]), "192.0.2.1"));
+        assert!(cert_covers_host(&sans(&["192.0.2.1"]), "192.0.2.1"));
+        assert!(!cert_covers_host(&sans(&["DNS:192.0.2.1"]), "192.0.2.1"));
+        assert!(!cert_covers_host(
+            &sans(&["IP:192.0.2.1"]),
+            "sip.example.it"
+        ));
+        assert!(cert_covers_host(
+            &sans(&["IP Address:2001:db8::1"]),
+            "[2001:db8::1]"
+        ));
+        assert!(!cert_covers_host(&sans(&["sip.example.it"]), ""));
     }
 }
