@@ -13,7 +13,7 @@ use super::mac::Mac;
 use super::settings::{EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, validate_timezone};
 use crate::TelephonyError;
 use crate::security::Cidr;
-use crate::sip_tls::Srtp;
+use crate::sip_tls::{Encryption, SIP_TLS_PORT, Srtp};
 
 fn invalid(msg: impl Into<String>) -> TelephonyError {
     TelephonyError::InvalidValue(msg.into())
@@ -498,10 +498,59 @@ pub struct PhoneProfile {
     pub firmware: Option<FirmwareRef>,
 }
 
+impl LineAccount {
+    /// Porta del server SIP: quella della linea con `tls`, altrimenti quella del telefono
+    /// (l'uscita di udp/tcp resta com'era).
+    pub fn server_port(&self, sip_port: u16) -> u16 {
+        if self.transport == Transport::Tls {
+            self.port
+        } else {
+            sip_port
+        }
+    }
+
+    /// La linea chiede TLS o SRTP: solo allora i generatori scrivono le chiavi di sicurezza.
+    pub fn is_secure(&self) -> bool {
+        self.transport == Transport::Tls || self.srtp != Srtp::Off
+    }
+}
+
+/// Trasporto, porta e SRTP effettivi di una linea (spec §10.1): `tls` (porta 5061) se
+/// l'interno ha una cifratura diversa da `nessuna`, altrimenti il trasporto del telefono
+/// (porta 5060).
+pub fn effective_line(
+    phone_transport: Transport,
+    encryption: Encryption,
+) -> (Transport, u16, Srtp) {
+    if encryption.requires_tls() {
+        (Transport::Tls, SIP_TLS_PORT, Srtp::from(encryption))
+    } else {
+        (phone_transport, 5060, Srtp::Off)
+    }
+}
+
 impl PhoneProfile {
-    /// Il profilo ha linee cifrate e non si serve in HTTP in chiaro. Stub: `false` (Task 4).
+    /// Una linea ha trasporto `tls` o SRTP diverso da `Off`: il file non si serve in HTTP in
+    /// chiaro (spec §11).
     pub fn needs_secure_channel(&self) -> bool {
-        false
+        self.accounts.iter().any(LineAccount::is_secure)
+    }
+
+    /// Una linea è su `tls`.
+    pub fn any_tls(&self) -> bool {
+        self.accounts.iter().any(|l| l.transport == Transport::Tls)
+    }
+
+    /// SRTP per telefono (Poly, Gigaset): vale la linea più stretta.
+    pub fn strictest_srtp(&self) -> Srtp {
+        self.accounts
+            .iter()
+            .map(|l| l.srtp)
+            .fold(Srtp::Off, |acc, s| match (acc, s) {
+                (Srtp::Mandatory, _) | (_, Srtp::Mandatory) => Srtp::Mandatory,
+                (Srtp::Optional, _) | (_, Srtp::Optional) => Srtp::Optional,
+                _ => Srtp::Off,
+            })
     }
 }
 

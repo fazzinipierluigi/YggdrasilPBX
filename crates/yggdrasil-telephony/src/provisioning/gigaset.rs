@@ -7,6 +7,7 @@
 //! registrano dalla pagina web della base e ricevono l'account della loro
 //! posizione (ripiego della spec §8.3). Nessun tasto, nessuna suoneria.
 
+use crate::sip_tls::Srtp;
 use std::fmt::Write;
 
 use super::snom::xml_escape;
@@ -199,9 +200,14 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     }
     if let Some(first) = profile.accounts.first() {
         let host = profile.sip_host.as_str();
-        let port = profile.sip_port.to_string();
-        // Un solo provider: il trasporto è quello del telefono (uguale per ogni linea).
-        let transport = match first.transport {
+        // Un solo provider: vale la linea più stretta (`tls` se una linea è `tls`).
+        let strict = profile
+            .accounts
+            .iter()
+            .find(|l| l.transport == Transport::Tls)
+            .unwrap_or(first);
+        let port = strict.server_port(profile.sip_port).to_string();
+        let transport = match strict.transport {
             Transport::Udp => "1",
             Transport::Tcp => "2",
             Transport::Tls => "3",
@@ -216,6 +222,17 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             ("TransportProtocol", transport),
         ] {
             param(&mut out, &format!("SipProvider.0.{name}"), val);
+        }
+        if profile.needs_secure_channel() {
+            let (enabled, accept) = match profile.strictest_srtp() {
+                Srtp::Off => ("0", None),
+                Srtp::Optional => ("1", Some("1")),
+                Srtp::Mandatory => ("1", Some("0")),
+            };
+            param(&mut out, "SipProvider.0.SRTP_Enabled", enabled);
+            if let Some(accept) = accept {
+                param(&mut out, "SipProvider.0.AcceptNonSRTPCalls", accept);
+            }
         }
     }
     for line in &profile.accounts {

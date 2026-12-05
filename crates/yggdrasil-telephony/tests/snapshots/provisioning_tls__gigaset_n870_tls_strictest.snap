@@ -1,0 +1,30 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_tls.rs
+expression: text(&generate(&p))
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<provisioning version="1.1" productID="e2">
+    <nvm>
+        <param name="Provisioning.global.ProvisioningServer" value="https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/"/>
+        <param name="DmGlobal.0.TimeZone" value="Europe/Rome"/>
+        <param name="SipProvider.0.Name" value="Yggdrasil"/>
+        <param name="SipProvider.0.Domain" value="pbx.example"/>
+        <param name="SipProvider.0.ProxyServerAddress" value="pbx.example"/>
+        <param name="SipProvider.0.ProxyServerPort" value="5061"/>
+        <param name="SipProvider.0.RegServerAddress" value="pbx.example"/>
+        <param name="SipProvider.0.RegServerPort" value="5061"/>
+        <param name="SipProvider.0.TransportProtocol" value="3"/>
+        <param name="SipProvider.0.SRTP_Enabled" value="1"/>
+        <param name="SipProvider.0.AcceptNonSRTPCalls" value="0"/>
+        <param name="SipAccount.00001.ProviderId" value="0"/>
+        <param name="SipAccount.00001.UserName" value="196"/>
+        <param name="SipAccount.00001.AuthName" value="196"/>
+        <param name="SipAccount.00001.AuthPassword" value="s3cr3t-sip-pass"/>
+        <param name="SipAccount.00001.DisplayName" value="Magazzino"/>
+        <param name="SipAccount.00002.ProviderId" value="0"/>
+        <param name="SipAccount.00002.UserName" value="197"/>
+        <param name="SipAccount.00002.AuthName" value="197"/>
+        <param name="SipAccount.00002.AuthPassword" value="s3cr3t-sip-pass"/>
+        <param name="SipAccount.00002.DisplayName" value="Ufficio"/>
+    </nvm>
+</provisioning>

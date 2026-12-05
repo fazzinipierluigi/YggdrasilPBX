@@ -9,6 +9,7 @@ use super::{
     CommonProfile, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage,
     ResolvedKey, Transport,
 };
+use crate::sip_tls::Srtp;
 
 const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 
@@ -23,6 +24,9 @@ const ACCOUNTS: [[u32; 8]; 6] = [
     [1701, 1717, 1702, 1704, 1705, 1706, 1707, 1748],
     [1801, 1817, 1802, 1804, 1805, 1806, 1807, 1848],
 ];
+
+/// P-value SRTP degli account 1...6 (P183 dal template; gli altri dal Task 1 del pezzo 4).
+const SRTP: [u32; 6] = [183, 443, 543, 643, 1743, 1843];
 
 /// Fusi con la stringa POSIX della tabella del template (Task 1, §8).
 const CET: &str = "CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00";
@@ -389,8 +393,12 @@ fn push_keys(out: &mut String, profile: &PhoneProfile, keys: &[ResolvedKey]) {
 /// File `cfg<mac>.xml`: contiene le password SIP delle linee.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = String::new();
-    let server = format!("{}:{}", profile.sip_host, profile.sip_port);
     for line in &profile.accounts {
+        let server = format!(
+            "{}:{}",
+            profile.sip_host,
+            line.server_port(profile.sip_port)
+        );
         let Some(pv) = usize::from(line.line)
             .checked_sub(1)
             .and_then(|i| ACCOUNTS.get(i))
@@ -415,6 +423,20 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         ]) {
             p(&mut out, *pvalue, text);
         }
+        if line.is_secure() {
+            let srtp = match line.srtp {
+                Srtp::Off => "0",
+                Srtp::Optional => "1",
+                Srtp::Mandatory => "2",
+            };
+            p(&mut out, SRTP[usize::from(line.line) - 1], srtp);
+        }
+    }
+    // Verifica del certificato del server: solo i P-value documentati (account 1),
+    // mai disattivata; nessuna chiave dedotta per gli altri account.
+    if profile.any_tls() {
+        p(&mut out, 2311, "1");
+        p(&mut out, 2367, "1");
     }
     push_common(
         &mut out,

@@ -361,6 +361,12 @@ pub fn template_vars(
                 "username": line.account.sip_username,
                 "password": line.account.sip_password,
                 "transport": line.transport,
+                "port": line.port,
+                "srtp": match line.srtp {
+                    crate::sip_tls::Srtp::Off => "off",
+                    crate::sip_tls::Srtp::Optional => "optional",
+                    crate::sip_tls::Srtp::Mandatory => "mandatory",
+                },
             })
         })
         .collect();
