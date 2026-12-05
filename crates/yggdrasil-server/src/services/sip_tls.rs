@@ -10,8 +10,6 @@
 //! con una ricarica lascia 5061 aperta con il certificato vecchio: si
 //! rigenera senza la sezione e si riavvia Asterisk.
 
-use std::time::Duration;
-
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use mongodb::bson::DateTime;
@@ -26,7 +24,7 @@ use super::ServiceError;
 use super::platform_audit;
 use super::security::PlatformCtx;
 use crate::sip_tls::pair::{PairError, cert_source};
-use crate::sip_tls::watch::{Actor, CheckOutcome, check_locked};
+use crate::sip_tls::watch::{Actor, CheckError, CheckOutcome, check_locked, record_failure};
 use crate::tenant::AppState;
 
 /// Senza fonte il TLS non si accende.
@@ -36,8 +34,11 @@ pub const NO_SOURCE: &str =
 pub const RESTART_REQUIRED: &str = "Serve il riavvio di Asterisk: le chiamate in corso cadono";
 /// Spegnimento rifiutato perché un tenant usa il TLS.
 pub const IN_USE: &str = "Il SIP cifrato è in uso: togli la cifratura e il trasporto TLS da interni, telefoni e trunk dei tenant elencati";
-/// Attesa massima dell'arresto di Asterisk nel riavvio dello spegnimento.
-const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Riavvio dello spegnimento non confermato: Asterisk resta fermo.
+pub const RESTART_UNCONFIRMED: &str = "Riavvio di Asterisk non confermato: Asterisk resta fermo con la configurazione senza TLS; avvialo dalla pagina del sistema o ripeti lo spegnimento";
+/// Rigenerazione della configurazione di Asterisk non riuscita.
+pub const GENERATION_FAILED: &str =
+    "Rigenerazione della configurazione di Asterisk non riuscita: nulla è cambiato";
 
 /// Certificato installato, con le date in RFC 3339.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -76,6 +77,8 @@ pub struct SipTlsStatus {
     pub references: Vec<TenantTlsUse>,
     pub updated_at: Option<String>,
     pub updated_by: Option<String>,
+    /// Spegnimento salvato con il riavvio di Asterisk da rifare.
+    pub restart_pending: bool,
 }
 
 /// Esito non riuscito di un'operazione sul SIP cifrato.
@@ -89,7 +92,12 @@ pub enum SipTlsServiceError {
     InUse(Vec<TenantTlsUse>),
     /// Spegnimento senza `restart: true` (409).
     RestartRequired,
-    /// Errore del servizio (MongoDB, rigenerazione).
+    /// Riavvio di Asterisk non confermato entro il tempo (503).
+    RestartUnconfirmed,
+    /// Configurazione non applicata ad Asterisk (rigenerazione o ricarica
+    /// fallite), con il messaggio (500).
+    Apply(String),
+    /// Errore del servizio (MongoDB).
     Service(ServiceError),
 }
 
@@ -102,6 +110,8 @@ impl SipTlsServiceError {
             SipTlsServiceError::InUse(_) | SipTlsServiceError::RestartRequired => {
                 StatusCode::CONFLICT
             }
+            SipTlsServiceError::RestartUnconfirmed => StatusCode::SERVICE_UNAVAILABLE,
+            SipTlsServiceError::Apply(_) => StatusCode::INTERNAL_SERVER_ERROR,
             SipTlsServiceError::Service(error) => error.status(),
         }
     }
@@ -113,7 +123,19 @@ impl SipTlsServiceError {
             SipTlsServiceError::Pair(error) => error.0.clone(),
             SipTlsServiceError::InUse(_) => IN_USE.to_string(),
             SipTlsServiceError::RestartRequired => RESTART_REQUIRED.to_string(),
+            SipTlsServiceError::RestartUnconfirmed => RESTART_UNCONFIRMED.to_string(),
+            SipTlsServiceError::Apply(message) => message.clone(),
             SipTlsServiceError::Service(_) => "Errore interno".to_string(),
+        }
+    }
+}
+
+impl From<CheckError> for SipTlsServiceError {
+    fn from(error: CheckError) -> Self {
+        match error {
+            CheckError::Pair(error) => SipTlsServiceError::Pair(error),
+            CheckError::Apply(message) => SipTlsServiceError::Apply(message),
+            CheckError::Db => SipTlsServiceError::Service(ServiceError::Internal),
         }
     }
 }
@@ -192,6 +214,10 @@ pub async fn status(state: &AppState) -> Result<SipTlsStatus, ServiceError> {
         references,
         updated_at: config.updated_at.map(rfc3339),
         updated_by: config.updated_by.clone(),
+        restart_pending: state
+            .sip_tls
+            .restart_pending
+            .load(std::sync::atomic::Ordering::SeqCst),
     })
 }
 
@@ -211,91 +237,151 @@ async fn audit(
     .await
 }
 
-/// Accende o spegne il SIP cifrato. Già nello stato chiesto: nessun
-/// cambiamento, lo stato.
+/// Accende o spegne il SIP cifrato. Già nello stato chiesto, l'accensione
+/// rigenera e ricarica di nuovo (un tentativo precedente può essere fallito
+/// a metà); lo spegnimento non fa nulla, salvo un riavvio rimasto da fare.
 pub async fn set_enabled(
     state: &AppState,
     ctx: &PlatformCtx,
     enabled: bool,
     restart: bool,
 ) -> Result<SipTlsStatus, SipTlsServiceError> {
-    let _guard = state.sip_tls.check_lock.lock().await;
+    {
+        let _guard = state.sip_tls.check_lock.lock().await;
+        if enabled {
+            enable_locked(state, ctx).await?;
+        } else {
+            disable_locked(state, ctx, restart).await?;
+        }
+    }
+    Ok(status(state).await?)
+}
+
+async fn generate(state: &AppState) -> bool {
+    match yggdrasil_telephony::config_gen::generate_config(
+        &state.mongo,
+        &state.asterisk_config_dir,
+        &state.asterisk_data_dir,
+    )
+    .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!("errore rigenerazione configurazione telefonia: {error}");
+            false
+        }
+    }
+}
+
+async fn enable_locked(state: &AppState, ctx: &PlatformCtx) -> Result<(), SipTlsServiceError> {
+    if state.sip_tls.source.is_none() {
+        return Err(SipTlsServiceError::NoSource);
+    }
+    check_locked(state, Actor::Admin(ctx), true).await?;
     let control = state.mongo.control();
-    if enabled {
-        if state.sip_tls.source.is_none() {
-            return Err(SipTlsServiceError::NoSource);
-        }
-        check_locked(state, Actor::Admin(ctx), true)
-            .await
-            .map_err(SipTlsServiceError::Pair)?;
-        let mut config = load_sip_tls(&control)
-            .await
-            .map_err(ServiceError::internal)?;
-        if config.enabled {
-            drop(_guard);
-            return Ok(status(state).await?);
-        }
-        let Some(short) = config.active.as_ref().map(|a| a.short.clone()) else {
-            return Err(ServiceError::internal("SIP cifrato: nessuna coppia installata").into());
-        };
+    let mut config = load_sip_tls(&control)
+        .await
+        .map_err(ServiceError::internal)?;
+    let Some(short) = config.active.as_ref().map(|a| a.short.clone()) else {
+        return Err(ServiceError::internal("SIP cifrato: nessuna coppia installata").into());
+    };
+    let was_enabled = config.enabled;
+    if !was_enabled {
         config.enabled = true;
         config.updated_at = Some(DateTime::now());
         config.updated_by = Some(ctx.admin.0.clone());
         save_sip_tls(&control, &config)
             .await
             .map_err(ServiceError::internal)?;
-        super::regenerate_and_reload(state).await?;
-        audit(state, ctx, platform_audit::SIP_TLS_ENABLE, &short).await?;
-    } else {
-        let mut config = load_sip_tls(&control)
-            .await
-            .map_err(ServiceError::internal)?;
-        if !config.enabled {
-            drop(_guard);
-            return Ok(status(state).await?);
+    }
+    if super::regenerate_and_reload(state).await.is_err() {
+        // Lo stato torna com'era: il TLS non è nella configurazione.
+        if !was_enabled {
+            config.enabled = false;
+            save_sip_tls(&control, &config)
+                .await
+                .map_err(ServiceError::internal)?;
+            let _ = generate(state).await;
         }
+        record_failure(state, DateTime::now(), GENERATION_FAILED).await?;
+        return Err(SipTlsServiceError::Apply(GENERATION_FAILED.to_string()));
+    }
+    if !was_enabled {
+        audit(state, ctx, platform_audit::SIP_TLS_ENABLE, &short).await?;
+    }
+    Ok(())
+}
+
+async fn disable_locked(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    restart: bool,
+) -> Result<(), SipTlsServiceError> {
+    use std::sync::atomic::Ordering;
+    let control = state.mongo.control();
+    let mut config = load_sip_tls(&control)
+        .await
+        .map_err(ServiceError::internal)?;
+    let pending = state.sip_tls.restart_pending.load(Ordering::SeqCst);
+    if !config.enabled && !pending {
+        return Ok(());
+    }
+    if config.enabled {
         let references = tls_references(control.client())
             .await
             .map_err(ServiceError::internal)?;
         if !references.is_empty() {
             return Err(SipTlsServiceError::InUse(references));
         }
-        if !restart {
-            return Err(SipTlsServiceError::RestartRequired);
-        }
+    }
+    if !restart {
+        return Err(SipTlsServiceError::RestartRequired);
+    }
+    let was_enabled = config.enabled;
+    if was_enabled {
         config.enabled = false;
         config.updated_at = Some(DateTime::now());
         config.updated_by = Some(ctx.admin.0.clone());
         save_sip_tls(&control, &config)
             .await
             .map_err(ServiceError::internal)?;
-        // La cartella `tls/` resta; `pjsip.conf` perde `[transport-tls]`.
-        if let Err(error) = yggdrasil_telephony::config_gen::generate_config(
-            &state.mongo,
-            &state.asterisk_config_dir,
-            &state.asterisk_data_dir,
-        )
-        .await
-        {
-            tracing::error!("errore rigenerazione configurazione telefonia: {error}");
-            return Err(ServiceError::Internal.into());
-        }
-        restart_asterisk(state).await;
-        audit(
-            state,
-            ctx,
-            platform_audit::SIP_TLS_DISABLE,
-            "riavvio di Asterisk",
-        )
-        .await?;
     }
-    drop(_guard);
-    Ok(status(state).await?)
+    // La cartella `tls/` resta; `pjsip.conf` perde `[transport-tls]`.
+    if !generate(state).await {
+        if was_enabled {
+            // Mai «spento» con `[transport-tls]` ancora generato.
+            config.enabled = true;
+            save_sip_tls(&control, &config)
+                .await
+                .map_err(ServiceError::internal)?;
+            let _ = generate(state).await;
+        }
+        record_failure(state, DateTime::now(), GENERATION_FAILED).await?;
+        return Err(SipTlsServiceError::Apply(GENERATION_FAILED.to_string()));
+    }
+    state.sip_tls.restart_pending.store(true, Ordering::SeqCst);
+    let outcome = restart_asterisk(state).await;
+    let subject = match outcome {
+        Restart::Done => "riavvio di Asterisk",
+        Restart::OperatorStopped => "Asterisk fermo: configurazione al prossimo avvio",
+        Restart::NotRunning => "Asterisk non in esecuzione: configurazione al prossimo avvio",
+        Restart::Unconfirmed => "riavvio di Asterisk non confermato",
+    };
+    if outcome == Restart::Unconfirmed {
+        tracing::error!("SIP cifrato spento: {RESTART_UNCONFIRMED}");
+        record_failure(state, DateTime::now(), RESTART_UNCONFIRMED).await?;
+        audit(state, ctx, platform_audit::SIP_TLS_DISABLE, subject).await?;
+        return Err(SipTlsServiceError::RestartUnconfirmed);
+    }
+    state.sip_tls.restart_pending.store(false, Ordering::SeqCst);
+    audit(state, ctx, platform_audit::SIP_TLS_DISABLE, subject).await?;
+    Ok(())
 }
 
 /// «Ricarica ora»: controllo forzato della coppia; una coppia nuova si
 /// installa e si applica come nel controllo periodico. Audit
-/// `sip_tls.reload`.
+/// `sip_tls.reload` solo se riesce: i fallimenti stanno nel log e in
+/// `last_error`.
 pub async fn reload(
     state: &AppState,
     ctx: &PlatformCtx,
@@ -305,9 +391,7 @@ pub async fn reload(
     }
     let outcome = {
         let _guard = state.sip_tls.check_lock.lock().await;
-        check_locked(state, Actor::Admin(ctx), true)
-            .await
-            .map_err(SipTlsServiceError::Pair)?
+        check_locked(state, Actor::Admin(ctx), true).await?
     };
     let subject = match outcome {
         CheckOutcome::Installed(short) => format!("{short} installato"),
@@ -325,40 +409,68 @@ pub async fn reload(
     Ok(status(state).await?)
 }
 
-/// Riavvio di Asterisk dello spegnimento: arresto, attesa dello stato
-/// «fermato» e nuovo avvio. Un processo non vivo (fermo per scelta
-/// dell'operatore, in riavvio, in installazione) parte già con la
-/// configurazione nuova. Senza supervisore (modalità setup, test) non fa
-/// nulla.
-async fn restart_asterisk(state: &AppState) {
-    if *state.asterisk_control.borrow() == AsteriskDesired::Stopped {
-        return;
-    }
+/// Esito del riavvio dello spegnimento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restart {
+    /// Asterisk si è fermato ed è ripartito con la configurazione nuova.
+    Done,
+    /// Fermato dall'operatore: resta fermo, la configurazione vale al
+    /// prossimo avvio.
+    OperatorStopped,
+    /// Nessun processo vivo (o nessun supervisore): parte già con la
+    /// configurazione nuova.
+    NotRunning,
+    /// L'arresto non è arrivato in tempo: Asterisk resta chiesto fermo
+    /// (`Stopped`), così il supervisore lo ferma appena legge il comando e
+    /// 5061 non resta aperta col certificato vecchio.
+    Unconfirmed,
+}
+
+/// Riavvio di Asterisk dello spegnimento: `Stopped`, attesa dello stato
+/// `StoppedByOperator`, poi `Running`. Con un riavvio rimasto da fare
+/// (`restart_pending`) un `Stopped` già chiesto da questo servizio si
+/// completa; uno chiesto dall'operatore no.
+async fn restart_asterisk(state: &AppState) -> Restart {
     if state.asterisk_control.receiver_count() == 0 {
         tracing::warn!("SIP cifrato spento: nessun supervisore di Asterisk da riavviare");
-        return;
+        return Restart::NotRunning;
     }
-    let live = matches!(
-        state.asterisk_status.borrow().state,
-        AsteriskState::Running | AsteriskState::Starting
-    );
-    if !live {
-        return;
+    let desired = *state.asterisk_control.borrow();
+    let current = state.asterisk_status.borrow().state.clone();
+    let ours = state
+        .sip_tls
+        .restart_stopped
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if desired == AsteriskDesired::Stopped && !ours {
+        return Restart::OperatorStopped;
+    }
+    let live = matches!(current, AsteriskState::Running | AsteriskState::Starting);
+    if desired == AsteriskDesired::Running && !live {
+        return Restart::NotRunning;
     }
     tracing::warn!("SIP cifrato spento: riavvio di Asterisk, le chiamate in corso cadono");
+    state
+        .sip_tls
+        .restart_stopped
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     state
         .asterisk_control
         .send_replace(AsteriskDesired::Stopped);
     let mut status = state.asterisk_status.clone();
     let stopped = tokio::time::timeout(
-        STOP_TIMEOUT,
+        state.sip_tls.restart_timeout,
         status.wait_for(|s| s.state == AsteriskState::StoppedByOperator),
     )
     .await;
     if !matches!(stopped, Ok(Ok(_))) {
-        tracing::warn!("SIP cifrato spento: arresto di Asterisk non confermato, riavvio comunque");
+        return Restart::Unconfirmed;
     }
     state
         .asterisk_control
         .send_replace(AsteriskDesired::Running);
+    state
+        .sip_tls
+        .restart_stopped
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    Restart::Done
 }

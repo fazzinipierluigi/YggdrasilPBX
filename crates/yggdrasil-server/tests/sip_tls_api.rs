@@ -19,7 +19,7 @@ use axum::http::{Method, StatusCode, header};
 use mongodb::bson::{Document, doc};
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use yggdrasil_asterisk_supervisor::AsteriskDesired;
+use yggdrasil_asterisk_supervisor::{AsteriskDesired, AsteriskState};
 use yggdrasil_db::{MongoContext, TenantSlug, provision_tenant};
 use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::services::platform_audit::{self, PlatformAuditEntry};
@@ -66,6 +66,7 @@ struct Fixture {
     cert_path: PathBuf,
     key_path: PathBuf,
     control_rx: tokio::sync::watch::Receiver<AsteriskDesired>,
+    status_tx: tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskStatus>,
 }
 
 fn cookie_header(state: &AppState, name: &str, token: String) -> String {
@@ -144,12 +145,14 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
         key: key_path.clone(),
     });
     let (control_tx, control_rx) = yggdrasil_asterisk_supervisor::control_channel();
+    let (status_tx, status_rx) = yggdrasil_asterisk_supervisor::status_channel();
+    status_tx.send_modify(|s| s.state = AsteriskState::Running);
     let state = AppState {
         mongo,
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
         asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        asterisk_status: status_rx,
         active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
         ari: None,
         hotdesk: Default::default(),
@@ -161,6 +164,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
         asterisk_control: control_tx,
         sip_tls: Arc::new(SipTlsShared {
             interval: Duration::from_millis(100),
+            restart_timeout: Duration::from_millis(300),
             ..SipTlsShared::new(source)
         }),
         provisioning: Default::default(),
@@ -204,7 +208,48 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
         cert_path,
         key_path,
         control_rx,
+        status_tx,
     }
+}
+
+/// Supervisore finto: a `Stopped` pubblica `StoppedByOperator`, a `Running`
+/// pubblica `Running`; registra i comandi ricevuti.
+fn fake_supervisor(fx: &Fixture) -> Arc<Mutex<Vec<AsteriskDesired>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut control = fx.state.asterisk_control.subscribe();
+    let status = fx.status_tx.clone();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let desired = *control.borrow_and_update();
+            let state = match desired {
+                AsteriskDesired::Stopped => AsteriskState::StoppedByOperator,
+                AsteriskDesired::Running => AsteriskState::Running,
+            };
+            if status.borrow().state != state {
+                log.lock().unwrap().push(desired);
+                status.send_modify(|s| s.state = state);
+            }
+            if control.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+    seen
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+async fn put_enabled(fx: &Fixture, enabled: bool, restart: bool) -> Reply {
+    send(
+        fx,
+        Method::PUT,
+        "/platform/sip-tls",
+        Some(json!({"enabled": enabled, "restart": restart})),
+    )
+    .await
 }
 
 struct Reply {
@@ -638,6 +683,7 @@ async fn disable_with_references_is_409() {
 async fn disable_removes_transport() {
     let pem = new_pair();
     let fx = fixture(Some(&pem)).await;
+    let seen = fake_supervisor(&fx);
     assert_eq!(enable(&fx).await.status, StatusCode::OK);
     // Senza la conferma del riavvio: 409, nulla cambia.
     let refused = send(
@@ -672,9 +718,15 @@ async fn disable_removes_transport() {
     assert!(fx.config_dir.join("tls").is_dir());
     assert!(fx.control_rx.has_changed().unwrap());
     assert_eq!(*fx.control_rx.borrow(), AsteriskDesired::Running);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [AsteriskDesired::Stopped, AsteriskDesired::Running]
+    );
+    assert_eq!(reply.json()["restart_pending"], json!(false));
     let entries = audit(&fx).await;
     let last = entries.last().unwrap();
     assert_eq!(last.action, platform_audit::SIP_TLS_DISABLE);
+    assert_eq!(last.subject, "riavvio di Asterisk");
     assert_eq!(platform_audit::SIP_TLS_DISABLE, "sip_tls.disable");
     // Di nuovo: già spento.
     let again = send(
@@ -784,4 +836,204 @@ async fn every_platform_route_requires_admin() {
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
     }
     assert!(audit(&fx).await.is_empty());
+}
+
+/// Asterisk non si ferma in tempo: 503, Asterisk resta chiesto fermo (mai
+/// `Running` senza l'arresto), `last_error` e audit del fallimento; un nuovo
+/// spegnimento completa il riavvio.
+#[tokio::test]
+async fn disable_restart_timeout_is_an_error() {
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+    // Nessun supervisore risponde: lo stato resta `Running`.
+    let reply = put_enabled(&fx, false, true).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("Riavvio di Asterisk non confermato"),
+        "{}",
+        reply.body
+    );
+    assert_eq!(*fx.control_rx.borrow(), AsteriskDesired::Stopped);
+    assert!(!pjsip(&fx).contains("[transport-tls]"));
+    let stored = load_sip_tls(&fx.state.mongo.control()).await.unwrap();
+    assert!(
+        stored
+            .last_error
+            .unwrap()
+            .message
+            .contains("Riavvio di Asterisk non confermato")
+    );
+    let status = send(&fx, Method::GET, "/platform/sip-tls", None)
+        .await
+        .json();
+    assert_eq!(status["restart_pending"], json!(true));
+    let last = audit(&fx).await.pop().unwrap();
+    assert_eq!(
+        (last.action.as_str(), last.subject.as_str()),
+        (
+            platform_audit::SIP_TLS_DISABLE,
+            "riavvio di Asterisk non confermato"
+        )
+    );
+    // Senza conferma il riavvio rimasto non si rifà.
+    assert_eq!(
+        put_enabled(&fx, false, false).await.status,
+        StatusCode::CONFLICT
+    );
+
+    // Il supervisore legge il comando: il nuovo spegnimento completa.
+    let seen = fake_supervisor(&fx);
+    let reply = put_enabled(&fx, false, true).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["restart_pending"], json!(false));
+    assert_eq!(*fx.control_rx.borrow(), AsteriskDesired::Running);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [AsteriskDesired::Stopped, AsteriskDesired::Running]
+    );
+    assert_eq!(
+        audit(&fx).await.pop().unwrap().subject,
+        "riavvio di Asterisk"
+    );
+}
+
+/// Rigenerazione fallita all'accensione e allo spegnimento: errore, lo stato
+/// salvato resta quello applicato, e il nuovo tentativo rifà il lavoro.
+#[tokio::test]
+async fn failed_generation_never_leaves_a_false_state() {
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    let _seen = fake_supervisor(&fx);
+    // La coppia è installata (TLS spento); poi `config_dir` in sola lettura.
+    let reply = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    set_mode(&fx.config_dir, 0o500);
+    let reply = enable(&fx).await;
+    set_mode(&fx.config_dir, 0o700);
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("Rigenerazione"), "{}", reply.body);
+    assert!(
+        !load_sip_tls(&fx.state.mongo.control())
+            .await
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        audit(&fx)
+            .await
+            .iter()
+            .all(|e| e.action != platform_audit::SIP_TLS_ENABLE)
+    );
+    // Di nuovo, con la cartella scrivibile: acceso davvero.
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+    assert!(pjsip(&fx).contains("[transport-tls]"));
+
+    set_mode(&fx.config_dir, 0o500);
+    let reply = put_enabled(&fx, false, true).await;
+    set_mode(&fx.config_dir, 0o700);
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        reply.body
+    );
+    // Mai «spento» con `[transport-tls]` ancora generato.
+    assert!(
+        load_sip_tls(&fx.state.mongo.control())
+            .await
+            .unwrap()
+            .enabled
+    );
+    assert!(pjsip(&fx).contains("[transport-tls]"));
+    assert_eq!(*fx.control_rx.borrow(), AsteriskDesired::Running);
+    let reply = put_enabled(&fx, false, true).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!pjsip(&fx).contains("[transport-tls]"));
+
+    // Accensione già fatta ma pjsip.conf senza la sezione: rigenera.
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+    std::fs::write(fx.config_dir.join("pjsip.conf"), "").unwrap();
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+    assert!(pjsip(&fx).contains("[transport-tls]"));
+}
+
+/// Ricarica fallita dopo un rinnovo: `last_error`, nessun audit
+/// `cert_changed`, Asterisk ancora sulla coppia vecchia; il controllo
+/// successivo riprova e completa.
+#[tokio::test]
+async fn failed_reload_after_renewal_is_retried() {
+    let first = new_pair();
+    let fx = fixture(Some(&first)).await;
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+    let old = active_short(&fx).await.unwrap();
+    let audits_before = audit(&fx).await.len();
+
+    let renewed = new_pair();
+    write_source(&fx.cert_path, &fx.key_path, &renewed);
+    set_mode(&fx.config_dir, 0o500);
+    let error = yggdrasil_server::sip_tls::watch::check_now(&fx.state)
+        .await
+        .unwrap_err();
+    let reload = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+    set_mode(&fx.config_dir, 0o700);
+    assert!(
+        error.0.contains("Ricarica di Asterisk non riuscita"),
+        "{}",
+        error.0
+    );
+    assert_eq!(
+        reload.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        reload.body
+    );
+    assert!(reload.body.contains("Ricarica di Asterisk non riuscita"));
+    let new_short = active_short(&fx).await.unwrap();
+    assert_ne!(new_short, old);
+    assert!(pjsip(&fx).contains(&format!("sip-{old}.crt")));
+    let stored = load_sip_tls(&fx.state.mongo.control()).await.unwrap();
+    assert!(
+        stored
+            .last_error
+            .unwrap()
+            .message
+            .contains("Ricarica di Asterisk non riuscita")
+    );
+    assert_eq!(audit(&fx).await.len(), audits_before);
+
+    // Controllo periodico: sorgente invariata, ma la ricarica si riprova.
+    let outcome = yggdrasil_server::sip_tls::watch::check_now(&fx.state)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        yggdrasil_server::sip_tls::watch::CheckOutcome::Installed(new_short.clone())
+    );
+    assert!(pjsip(&fx).contains(&format!("sip-{new_short}.crt")));
+    let stored = load_sip_tls(&fx.state.mongo.control()).await.unwrap();
+    assert_eq!(stored.last_error, None);
+    let entries = audit(&fx).await;
+    let last = entries.last().unwrap();
+    assert_eq!(last.action, platform_audit::SIP_TLS_CERT_CHANGED);
+    assert_eq!(last.user, "sistema");
+    assert!(last.subject.starts_with(&new_short), "{}", last.subject);
+    assert_eq!(entries.len(), audits_before + 1);
+    // Poi nulla da fare.
+    assert_eq!(
+        yggdrasil_server::sip_tls::watch::check_now(&fx.state)
+            .await
+            .unwrap(),
+        yggdrasil_server::sip_tls::watch::CheckOutcome::Unchanged
+    );
 }

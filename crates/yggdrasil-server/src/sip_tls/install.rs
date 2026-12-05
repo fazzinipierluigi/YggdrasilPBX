@@ -3,6 +3,12 @@
 //! scritti in modo atomico (file temporaneo e rinomina). Restano la coppia
 //! attiva e la precedente; le altre si cancellano dopo una ricarica riuscita
 //! ([`prune`]).
+//!
+//! Permessi: Asterisk è un processo figlio del servizio
+//! (`yggdrasil-asterisk-supervisor`, nessun cambio di utente) e gira con lo
+//! stesso utente (`yggdrasil`, `packaging/yggdrasil.service`), come per
+//! `pjsip.conf` (`0600`, `config_gen`). Quindi `0600` basta perché Asterisk
+//! legga la chiave, e nessun altro utente né gruppo la legge.
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

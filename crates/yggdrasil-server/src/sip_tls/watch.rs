@@ -65,42 +65,64 @@ fn stamp(source: &SourcePaths) -> Option<SourceStamp> {
     })
 }
 
-fn db_error(error: impl std::fmt::Display) -> PairError {
-    tracing::error!("SIP cifrato: stato non letto o non salvato: {error}");
-    PairError("Stato del SIP cifrato non letto o non salvato (MongoDB)".to_string())
+/// Controllo non riuscito.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CheckError {
+    /// Coppia sorgente illeggibile o non valida (messaggio di §8.2).
+    #[error("{0}")]
+    Pair(PairError),
+    /// Coppia installata ma non applicata (installazione dei file o
+    /// ricarica di Asterisk fallita): il controllo successivo riprova.
+    #[error("{0}")]
+    Apply(String),
+    /// Stato non letto o non salvato (MongoDB); dettagli solo nel log.
+    #[error("Stato del SIP cifrato non letto o non salvato (MongoDB)")]
+    Db,
 }
 
-/// Controlla ora le sorgenti, come il controllo periodico.
+/// Ricarica di Asterisk fallita dopo l'installazione di una coppia nuova.
+pub const APPLY_FAILED: &str = "Ricarica di Asterisk non riuscita: il certificato nuovo è installato ma Asterisk usa ancora il precedente";
+
+fn db_error(error: impl std::fmt::Display) -> CheckError {
+    tracing::error!("SIP cifrato: stato non letto o non salvato: {error}");
+    CheckError::Db
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Controlla ora le sorgenti, come il controllo periodico. L'errore porta
+/// il messaggio per l'amministratore.
 pub async fn check_now(state: &AppState) -> Result<CheckOutcome, PairError> {
     let _guard = state.sip_tls.check_lock.lock().await;
-    check_locked(state, Actor::System, false).await
+    check_locked(state, Actor::System, false)
+        .await
+        .map_err(|error| match error {
+            CheckError::Pair(error) => error,
+            other => PairError(other.to_string()),
+        })
 }
 
 /// Il controllo, con `check_lock` già preso da chi chiama. `force` salta il
-/// confronto con l'ultimo `mtime` e dimensione letti.
+/// confronto con l'ultimo `mtime` e dimensione letti. Una ricarica di
+/// Asterisk fallita in un controllo precedente si riprova sempre.
 pub(crate) async fn check_locked(
     state: &AppState,
     actor: Actor<'_>,
     force: bool,
-) -> Result<CheckOutcome, PairError> {
+) -> Result<CheckOutcome, CheckError> {
     let Some(source) = state.sip_tls.source.clone() else {
         return Ok(CheckOutcome::Unchanged);
     };
     let now = DateTime::now();
-    *state
-        .sip_tls
-        .last_check
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(now);
+    *lock(&state.sip_tls.last_check) = Some(now);
+    let pending = lock(&state.sip_tls.apply_pending).clone();
     let current = stamp(&source);
     if !force
+        && pending.is_none()
         && current.is_some()
-        && *state
-            .sip_tls
-            .last_seen
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            == current
+        && *lock(&state.sip_tls.last_seen) == current
     {
         return Ok(CheckOutcome::Unchanged);
     }
@@ -114,8 +136,8 @@ pub(crate) async fn check_locked(
     let (pair, info) = match checked {
         Ok(found) => found,
         Err(error) => {
-            record_failure(state, now, &error).await?;
-            return Err(error);
+            record_failure(state, now, &error.0).await?;
+            return Err(CheckError::Pair(error));
         }
     };
 
@@ -124,58 +146,69 @@ pub(crate) async fn check_locked(
         .active
         .as_ref()
         .is_some_and(|active| active.fingerprint == info.fingerprint);
-    if same && is_installed(&state.asterisk_config_dir, &info.short) {
+    let installed = same && is_installed(&state.asterisk_config_dir, &info.short);
+    if installed && pending.is_none() {
         if config.last_error.take().is_some() {
             save_sip_tls(&control, &config).await.map_err(db_error)?;
         }
-        *state
-            .sip_tls
-            .last_seen
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = current;
+        *lock(&state.sip_tls.last_seen) = current;
         return Ok(CheckOutcome::Unchanged);
     }
 
-    if let Err(error) = install(&state.asterisk_config_dir, &pair, &info) {
-        tracing::error!(
-            "SIP cifrato: installazione in {} non riuscita: {error}",
-            tls_dir(&state.asterisk_config_dir).display()
-        );
-        let error = PairError("Installazione del certificato non riuscita".to_string());
-        record_failure(state, now, &error).await?;
-        return Err(error);
+    // Coppia nuova (o file mancanti): installazione e `active`.
+    let mut subject = format!("{} scade il {}", info.short, display_date(info.not_after));
+    let mut previous = None;
+    if !installed {
+        if let Err(error) = install(&state.asterisk_config_dir, &pair, &info) {
+            tracing::error!(
+                "SIP cifrato: installazione in {} non riuscita: {error}",
+                tls_dir(&state.asterisk_config_dir).display()
+            );
+            let message = "Installazione del certificato non riuscita".to_string();
+            record_failure(state, now, &message).await?;
+            return Err(CheckError::Apply(message));
+        }
+        previous = config
+            .active
+            .as_ref()
+            .map(|active| active.short.clone())
+            .filter(|short| *short != info.short);
+        config.active = Some(ActiveCert {
+            fingerprint: info.fingerprint.clone(),
+            short: info.short.clone(),
+            source: cert_source(&source),
+            subject: info.subject.clone(),
+            issuer: info.issuer.clone(),
+            sans: info.sans.clone(),
+            not_before: info.not_before,
+            not_after: info.not_after,
+            installed_at: now,
+        });
+        config.last_error = None;
+        save_sip_tls(&control, &config).await.map_err(db_error)?;
+        tracing::info!("SIP cifrato: certificato {subject} installato");
+    } else if let Some(pending) = &pending {
+        // Ricarica rimasta da fare per la stessa coppia: l'audit è quello
+        // dell'installazione.
+        subject.clone_from(pending);
     }
-    let previous = config
-        .active
-        .as_ref()
-        .map(|active| active.short.clone())
-        .filter(|short| *short != info.short);
-    let subject = format!("{} scade il {}", info.short, display_date(info.not_after));
-    config.active = Some(ActiveCert {
-        fingerprint: info.fingerprint.clone(),
-        short: info.short.clone(),
-        source: cert_source(&source),
-        subject: info.subject.clone(),
-        issuer: info.issuer.clone(),
-        sans: info.sans.clone(),
-        not_before: info.not_before,
-        not_after: info.not_after,
-        installed_at: now,
-    });
-    config.last_error = None;
-    save_sip_tls(&control, &config).await.map_err(db_error)?;
-    tracing::info!("SIP cifrato: certificato {subject} installato");
 
-    // Asterisk prende la coppia nuova con la rigenerazione (nomi dei file
-    // con l'impronta, `pjsip.conf` riscritto) e la ricarica.
-    let applied = if config.enabled {
-        crate::services::regenerate_and_reload(state).await.is_ok()
-    } else {
-        true
-    };
-    if applied
-        && let Err(error) = prune(&state.asterisk_config_dir, &info.short, previous.as_deref())
-    {
+    // Asterisk prende la coppia con la rigenerazione (nomi dei file con
+    // l'impronta, `pjsip.conf` riscritto) e la ricarica.
+    if config.enabled && crate::services::regenerate_and_reload(state).await.is_err() {
+        tracing::error!("SIP cifrato: {APPLY_FAILED} ({})", info.short);
+        *lock(&state.sip_tls.apply_pending) = Some(subject);
+        record_failure(state, now, APPLY_FAILED).await?;
+        return Err(CheckError::Apply(APPLY_FAILED.to_string()));
+    }
+    *lock(&state.sip_tls.apply_pending) = None;
+    if pending.is_some() {
+        let mut config = load_sip_tls(&control).await.map_err(db_error)?;
+        if config.last_error.take().is_some() {
+            save_sip_tls(&control, &config).await.map_err(db_error)?;
+        }
+    }
+    if let Err(error) = prune(&state.asterisk_config_dir, &info.short, previous.as_deref()) {
         tracing::warn!("SIP cifrato: pulizia delle coppie vecchie non riuscita: {error}");
     }
 
@@ -208,26 +241,22 @@ pub(crate) async fn check_locked(
     {
         tracing::warn!("SIP cifrato: audit del cambio di certificato non scritto: {error:?}");
     }
-    *state
-        .sip_tls
-        .last_seen
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = current;
+    *lock(&state.sip_tls.last_seen) = current;
     Ok(CheckOutcome::Installed(info.short))
 }
 
-/// Coppia rifiutata: `last_error` e log; nulla cambia per Asterisk.
-async fn record_failure(
+/// Tentativo fallito: `last_error` e log; nulla cambia per Asterisk.
+pub(crate) async fn record_failure(
     state: &AppState,
     now: DateTime,
-    error: &PairError,
-) -> Result<(), PairError> {
-    tracing::warn!("SIP cifrato: coppia sorgente rifiutata: {error}");
+    message: &str,
+) -> Result<(), CheckError> {
+    tracing::warn!("SIP cifrato: {message}");
     let control = state.mongo.control();
     let mut config: SipTlsConfig = load_sip_tls(&control).await.map_err(db_error)?;
     config.last_error = Some(SipTlsError {
         at: now,
-        message: error.0.clone(),
+        message: message.to_string(),
     });
     save_sip_tls(&control, &config).await.map_err(db_error)
 }

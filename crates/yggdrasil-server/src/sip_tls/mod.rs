@@ -18,6 +18,9 @@ pub use source::{SourcePaths, SourceStamp, resolve_source};
 /// Intervallo fra due controlli delle sorgenti (spec §8.3).
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(600);
 
+/// Attesa massima dell'arresto di Asterisk nel riavvio dello spegnimento.
+pub const RESTART_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Stato condiviso del SIP su TLS, dentro `AppState` (in un `Arc`).
 pub struct SipTlsShared {
     /// Da dove viene la coppia; `None`: nessun certificato configurato.
@@ -33,6 +36,20 @@ pub struct SipTlsShared {
     pub https: Mutex<Option<RustlsConfig>>,
     /// Ora dell'ultimo controllo, per il prossimo mostrato dal pannello.
     pub last_check: Mutex<Option<mongodb::bson::DateTime>>,
+    /// Coppia installata ma non ancora applicata ad Asterisk (ricarica
+    /// fallita): il soggetto dell'audit `sip_tls.cert_changed` da scrivere
+    /// quando la ricarica riesce. Il controllo successivo riprova.
+    pub apply_pending: Mutex<Option<String>>,
+    /// Spegnimento salvato ma riavvio di Asterisk non confermato: un nuovo
+    /// `PUT {"enabled": false, "restart": true}` lo rifà. In memoria: un
+    /// riavvio del servizio riavvia anche Asterisk.
+    pub restart_pending: std::sync::atomic::AtomicBool,
+    /// `Stopped` del riavvio chiesto da questo servizio e non ancora seguito
+    /// da `Running` (per non confonderlo con un arresto dell'operatore).
+    pub restart_stopped: std::sync::atomic::AtomicBool,
+    /// Attesa massima dell'arresto di Asterisk nel riavvio dello
+    /// spegnimento (sostituibile nei test).
+    pub restart_timeout: Duration,
 }
 
 impl SipTlsShared {
@@ -73,6 +90,10 @@ impl Default for SipTlsShared {
             last_seen: Mutex::new(None),
             https: Mutex::new(None),
             last_check: Mutex::new(None),
+            apply_pending: Mutex::new(None),
+            restart_pending: std::sync::atomic::AtomicBool::new(false),
+            restart_stopped: std::sync::atomic::AtomicBool::new(false),
+            restart_timeout: RESTART_TIMEOUT,
         }
     }
 }

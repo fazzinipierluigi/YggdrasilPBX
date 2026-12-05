@@ -787,7 +787,7 @@ pub fn check_sip_tls(input: &CheckInput) -> CheckResult {
         let newer = tls
             .active
             .as_ref()
-            .is_none_or(|active| error.at > active.installed_at);
+            .is_none_or(|active| error.at >= active.installed_at);
         if newer {
             warnings.push(format!(
                 "L'ultimo controllo della coppia sorgente è fallito: {}",
