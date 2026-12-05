@@ -37,10 +37,10 @@ use std::time::Instant;
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::{
-    Account, CommonProfile, FetchScheme, FetchWrite, GeneratedFile, LastFetch, Mac, PhoneProfile,
-    RequestedFile, clean_user_agent, effective, find_model, find_phone, generate, generate_common,
-    is_valid_file_name, is_valid_token, note_unknown, parse_file_name, peek_settings,
-    provisioning_url, record_fetch, record_refused,
+    Account, CommonProfile, FetchScheme, FetchWrite, FilePart, GeneratedFile, LastFetch, Mac,
+    PhoneProfile, RequestedFile, clean_user_agent, effective, find_model, find_phone, generate,
+    generate_common, is_valid_file_name, is_valid_token, note_unknown, parse_file_name,
+    peek_settings, provisioning_url, record_fetch, record_refused,
 };
 use yggdrasil_telephony::security::{Cidr, Verdict, canonical_ip, verdict};
 use yggdrasil_telephony::settings::get_settings;
@@ -429,7 +429,11 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
             Decision::Serve(generate_common(model, &common), None)
         }
         // 9. File del telefono.
-        RequestedFile::MacFile { vendor, mac } => {
+        RequestedFile::MacFile {
+            candidates,
+            part,
+            mac,
+        } => {
             let phone = match find_phone(&db, &mac).await {
                 Ok(Some(phone)) => phone,
                 Ok(None) => {
@@ -441,7 +445,11 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 }
                 Err(error) => return failed(asked, error),
             };
-            if phone.vendor != vendor {
+            if !candidates.contains(&phone.vendor) {
+                return Decision::Refuse(Refusal::not_found());
+            }
+            // `<mac>-yggdrasil.cfg`: il file del telefono Poly arriva con il Task 11.
+            if part == FilePart::PolyPhone {
                 return Decision::Refuse(Refusal::not_found());
             }
             let Some(model) = find_model(phone.vendor, &phone.model) else {

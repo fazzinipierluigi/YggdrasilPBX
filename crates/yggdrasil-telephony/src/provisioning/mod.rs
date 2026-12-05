@@ -9,8 +9,9 @@ pub mod store;
 pub mod yealink;
 
 pub use catalog::{
-    FetchScheme, MODELS, ModelInfo, RequestedFile, Transport, Vendor, find_model,
-    model_from_user_agent, parse_file_name,
+    CFG_VENDORS, DeviceKind, ExpansionInfo, FetchScheme, FilePart, MODELS, ModelInfo,
+    RequestedFile, Transport, Vendor, XML_VENDORS, find_model, model_from_user_agent, models_of,
+    parse_file_name, vendor_hint,
 };
 pub use mac::Mac;
 pub use model::{
@@ -67,6 +68,8 @@ pub fn generate(profile: &PhoneProfile) -> GeneratedFile {
     match profile.model.vendor {
         Vendor::Yealink => yealink::mac_file(profile),
         Vendor::Snom => snom::mac_file(profile),
+        // I generatori degli altri produttori arrivano con il Task 3 e i Task 7-10.
+        _ => pending(),
     }
 }
 
@@ -75,6 +78,15 @@ pub fn generate_common(model: &'static ModelInfo, common: &CommonProfile) -> Gen
     match model.vendor {
         Vendor::Yealink => yealink::common_file(model, common),
         Vendor::Snom => snom::common_file(model, common),
+        _ => pending(),
+    }
+}
+
+/// Corpo vuoto per i produttori ancora senza generatore.
+fn pending() -> GeneratedFile {
+    GeneratedFile {
+        body: Vec::new(),
+        content_type: "text/plain; charset=utf-8",
     }
 }
 

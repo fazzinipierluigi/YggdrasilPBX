@@ -103,10 +103,17 @@ pub const COUNT_LABEL: &str = "Richieste";
 pub const DESK_MARK: &str = "postazione";
 
 /// Produttori: valore (serde del dominio) ed etichetta.
-pub const VENDORS: [(&str, &str); 2] = [("yealink", "Yealink"), ("snom", "Snom")];
+pub const VENDORS: [(&str, &str); 6] = [
+    ("yealink", "Yealink"),
+    ("snom", "Snom"),
+    ("grandstream", "Grandstream"),
+    ("fanvil", "Fanvil"),
+    ("poly", "Poly"),
+    ("gigaset", "Gigaset"),
+];
 
 /// Catalogo dei modelli: (produttore, modello), nell'ordine del dominio.
-pub const MODELS: [(&str, &str); 17] = [
+pub const MODELS: [(&str, &str); 47] = [
     ("yealink", "T31P"),
     ("yealink", "T31G"),
     ("yealink", "T33G"),
@@ -118,12 +125,42 @@ pub const MODELS: [(&str, &str); 17] = [
     ("yealink", "T53W"),
     ("yealink", "T54W"),
     ("yealink", "T57W"),
+    ("yealink", "W60B"),
+    ("yealink", "W70B"),
+    ("yealink", "W80B"),
     ("snom", "D713"),
     ("snom", "D717"),
     ("snom", "D735"),
     ("snom", "D785"),
     ("snom", "D862"),
     ("snom", "D865"),
+    ("grandstream", "GRP2602"),
+    ("grandstream", "GRP2612"),
+    ("grandstream", "GRP2613"),
+    ("grandstream", "GRP2614"),
+    ("grandstream", "GRP2615"),
+    ("grandstream", "GRP2616"),
+    ("grandstream", "GXP1628"),
+    ("grandstream", "GXP1630"),
+    ("grandstream", "GXP2135"),
+    ("grandstream", "GXP2160"),
+    ("grandstream", "GXP2170"),
+    ("fanvil", "X3U"),
+    ("fanvil", "X4U"),
+    ("fanvil", "X5U"),
+    ("fanvil", "X6U"),
+    ("fanvil", "X210"),
+    ("poly", "VVX150"),
+    ("poly", "VVX250"),
+    ("poly", "VVX350"),
+    ("poly", "VVX450"),
+    ("poly", "EdgeE220"),
+    ("poly", "EdgeE350"),
+    ("poly", "EdgeE450"),
+    ("poly", "EdgeE550"),
+    ("gigaset", "N610"),
+    ("gigaset", "N670"),
+    ("gigaset", "N870"),
 ];
 
 /// Trasporti SIP: valore ed etichetta.
@@ -368,7 +405,11 @@ mod tests {
     #[test]
     fn catalog_and_tables() {
         assert_eq!(models_of("snom").count(), 6);
-        assert_eq!(models_of("yealink").count(), 11);
+        assert_eq!(models_of("yealink").count(), 14);
+        assert_eq!(models_of("grandstream").count(), 11);
+        assert_eq!(models_of("fanvil").count(), 5);
+        assert_eq!(models_of("poly").count(), 8);
+        assert_eq!(models_of("gigaset").count(), 3);
         assert!(is_known_model("yealink", "T54W"));
         assert!(!is_known_model("snom", "T54W"));
         for (vendor, _) in MODELS {

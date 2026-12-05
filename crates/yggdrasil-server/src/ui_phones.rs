@@ -85,6 +85,10 @@ fn vendor_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Yealink => "yealink",
         Vendor::Snom => "snom",
+        Vendor::Grandstream => "grandstream",
+        Vendor::Fanvil => "fanvil",
+        Vendor::Poly => "poly",
+        Vendor::Gigaset => "gigaset",
     }
 }
 
@@ -223,6 +227,10 @@ pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
     let vendor = match form.vendor.as_str() {
         "yealink" => Vendor::Yealink,
         "snom" => Vendor::Snom,
+        "grandstream" => Vendor::Grandstream,
+        "fanvil" => Vendor::Fanvil,
+        "poly" => Vendor::Poly,
+        "gigaset" => Vendor::Gigaset,
         _ => return Err(rejected_field("vendor", INVALID_VENDOR)),
     };
     if !is_known_model(&form.vendor, &form.model) {

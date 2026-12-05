@@ -28,7 +28,7 @@ use yggdrasil_telephony::provisioning::{
     self as prov, Account, FetchScheme, LastFetch, Mac, Phone, PhoneInput, PhoneProfile,
     PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile,
     SettingsInput, Transport, Vendor, effective, find_model, model_from_user_agent,
-    parse_file_name, provisioning_url,
+    parse_file_name, provisioning_url, vendor_hint,
 };
 use yggdrasil_telephony::security::Cidr;
 use yggdrasil_telephony::settings::get_settings;
@@ -625,16 +625,17 @@ pub async fn unknown(
         .map_err(internal)?
         .into_iter()
         .map(|u| {
-            let from_file = match parse_file_name(&u.file) {
-                Some(RequestedFile::MacFile { vendor, .. }) => Some(vendor),
-                Some(RequestedFile::Common { model }) => Some(model.vendor),
-                None => None,
+            // Produttori possibili secondo il nome; vuoto: il nome non dice nulla.
+            let candidates: &[Vendor] = match parse_file_name(&u.file) {
+                Some(RequestedFile::MacFile { candidates, .. }) => candidates,
+                Some(RequestedFile::Common { model }) => std::slice::from_ref(&model.vendor),
+                None => &[],
             };
             let model = model_from_user_agent(&u.user_agent)
-                .filter(|info| from_file.is_none_or(|vendor| vendor == info.vendor));
+                .filter(|info| candidates.is_empty() || candidates.contains(&info.vendor));
             UnknownRow {
                 mac: u.mac.display(),
-                vendor_hint: from_file.or(model.map(|info| info.vendor)),
+                vendor_hint: vendor_hint(&u.file).or(model.map(|info| info.vendor)),
                 model_hint: model.map(|info| info.model.to_string()),
                 ip: u.ip,
                 user_agent: u.user_agent,
