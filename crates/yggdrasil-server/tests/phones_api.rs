@@ -2048,6 +2048,40 @@ async fn delete_restores_the_generated_file() {
     assert_eq!(prov_body(&fx, &tok, &file).await, before);
 }
 
+/// Ruling 14 (revisione finale, I1): l'anteprima del telefono applica il
+/// file personalizzato solo per `Scrittura`; con `Lettura` il file generato,
+/// senza i segreti scritti a mano nel template.
+#[tokio::test]
+async fn phone_preview_applies_template_only_for_scrittura() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    let reader = reader(&fx).await;
+    configure_platform(&fx).await;
+    t54w(&fx, &cookie).await;
+    let marker = "pin-admin-scritto-a-mano-4711";
+    let saved = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": format!("static.security.user_password = admin:{marker}\n")})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let uri = format!("/acme/phones/{MAC_HEX}/preview");
+    let full = call(&fx, Method::GET, &uri, &cookie, None).await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert!(full.body.contains(marker), "{}", full.body);
+    let read = call(&fx, Method::GET, &uri, &reader, None).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert!(!read.body.contains(marker), "{}", read.body);
+    assert!(read.body.contains("********"), "{}", read.body);
+    // Il file generato, come senza template.
+    call(&fx, Method::DELETE, FILE_URI, &cookie, None).await;
+    let plain = call(&fx, Method::GET, &uri, &cookie, None).await;
+    assert_eq!(read.body, plain.body);
+}
+
 #[tokio::test]
 async fn firmware_choices_and_effective_view() {
     let fx = fixture().await;
@@ -2202,6 +2236,15 @@ async fn detail_shows_firmware_status_and_new_warnings() {
         Some(json!({"mode": "extra", "source": "features.x = {{ lines[1].number }}\n"})),
     )
     .await;
+    // Il dettaglio non rende (revisione finale, I2): l'avviso viene da
+    // `last_error`, che scrive solo lo scaricamento del telefono.
+    let before = call(&fx, Method::GET, &detail_uri, &cookie, None).await;
+    assert!(
+        !warnings(&before.json()).contains(&"file_personalizzato_non_valido".to_string()),
+        "{}",
+        before.body
+    );
+    prov_body(&fx, &token(&fx).await, &format!("{MAC_HEX}.cfg")).await;
     let detail = call(&fx, Method::GET, &detail_uri, &cookie, None).await;
     assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
     let json = detail.json();

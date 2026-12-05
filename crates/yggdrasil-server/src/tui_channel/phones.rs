@@ -76,21 +76,31 @@ fn tenant_context(
     }
 }
 
-/// Dettaglio del telefono con l'anteprima mascherata.
+/// Dettaglio del telefono con l'anteprima mascherata: il file
+/// personalizzato applicato solo con `with_template` (`Phones: Scrittura`,
+/// Ruling 14); senza, `preview_without_template` dice se il modello ne ha
+/// uno attivo.
 async fn detail(
     state: &crate::tenant::AppState,
     tenant: &TenantContext,
     mac: &str,
+    with_template: bool,
 ) -> Result<Value, ManageError> {
     let detail = service::get(state, tenant, mac)
         .await
         .map_err(phones_error)?;
-    let preview = service::preview(state, tenant, mac)
+    let preview = service::preview(state, tenant, mac, with_template)
         .await
         .map_err(phones_error)?;
+    let without_template =
+        !with_template && detail.file_template != service::FileTemplateKind::None;
     let mut value = json(detail)?;
     if let Some(object) = value.as_object_mut() {
         object.insert("preview".to_string(), Value::String(preview));
+        object.insert(
+            "preview_without_template".to_string(),
+            Value::Bool(without_template),
+        );
     }
     Ok(value)
 }
@@ -213,7 +223,8 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         }
         Op::PhoneGet { mac } => {
             let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
-            detail(&state, &tenant, &mac).await
+            let with_template = also_allowed(&state, &t, PHONES_SCRITTURA).await;
+            detail(&state, &tenant, &mac, with_template).await
         }
         Op::PhoneCreate { input } => {
             let user = require_tenant(&t, PHONES_SCRITTURA).await?;

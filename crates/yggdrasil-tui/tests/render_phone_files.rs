@@ -18,9 +18,10 @@ use yggdrasil_tui::{FirmwareChoice, Identity, InitSystem, LogPaths, Op, Permissi
 use yggdrasil_ui::phones::{
     CHOICE_OFF, CHOICE_PLATFORM, DEFAULTS_TITLE, ERROR_BADGE, FILE_MISSING_BADGE,
     FILE_TEMPLATE_BADGE, LAST_ERROR_TITLE, LIBRARY_TITLE, MODE_EXTRA, MODE_GENERATED,
-    NO_FIRMWARE_VENDOR, PREVIEW_MASKED_NOTE, TAB_FILES, TAB_FIRMWARE, TEMPLATE_ERRORS_TITLE,
-    TUI_SOURCE_READ_ONLY, TUI_UPLOAD_ELSEWHERE, WARNING_TEMPLATE_INVALID, delete_firmware_question,
-    file_editor_title, firmware_missing_text, library_usage_label, reset_template_question,
+    NO_FIRMWARE_VENDOR, PREVIEW_MASKED_NOTE, PREVIEW_WITHOUT_TEMPLATE, TAB_FILES, TAB_FIRMWARE,
+    TEMPLATE_ERRORS_TITLE, TUI_SOURCE_READ_ONLY, TUI_UPLOAD_ELSEWHERE, WARNING_TEMPLATE_INVALID,
+    delete_firmware_question, file_editor_title, firmware_missing_text, library_usage_label,
+    reset_template_question,
 };
 use yggdrasil_ui::server::AccessLevel;
 
@@ -454,10 +455,15 @@ fn phone_detail_shows_firmware_file_badge_and_new_warnings() {
             "file_template": "extra",
             "firmware": {"desired": "96.86.0.80", "source": "tenant",
                          "current": "96.86.0.70", "status": "da_aggiornare"},
-            "preview": "account.1.password = ********"
+            "preview": "account.1.password = ********",
+            "preview_without_template": true
         }),
     );
+    // Solo `Lettura`: l'anteprima senza il file personalizzato, detto con il
+    // testo condiviso (revisione finale, I1).
+    let note = &PREVIEW_WITHOUT_TEMPLATE[..40];
     for text in [
+        note,
         FILE_TEMPLATE_BADGE,
         "96.86.0.80",
         "96.86.0.70",

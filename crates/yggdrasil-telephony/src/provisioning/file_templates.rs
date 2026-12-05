@@ -151,10 +151,14 @@ pub async fn delete_file_template(
 /// Registra l'errore di rendering su un telefono vero (`message` già
 /// ripulito dai segreti) con un solo aggiornamento condizionato: scrive se
 /// `last_error` manca, se il messaggio cambia o se l'ultimo ha almeno un
-/// minuto. `true` se ha scritto; `false` anche per un template assente.
+/// minuto, e solo se il template è ancora la versione resa (`updated_at`):
+/// un rendering della versione vecchia finito dopo un salvataggio non
+/// riscrive l'errore che il salvataggio ha azzerato. `true` se ha scritto;
+/// `false` anche per un template assente o cambiato.
 pub async fn record_template_failure(
     db: &Database,
     id: &str,
+    updated_at: DateTime,
     mac: &Mac,
     message: &str,
     now: DateTime,
@@ -162,6 +166,7 @@ pub async fn record_template_failure(
     let cutoff = DateTime::from_millis(now.timestamp_millis() - FAILURE_WRITE_EVERY_MS);
     let filter = doc! {
         "_id": id,
+        "updated_at": updated_at,
         "$or": [
             { "last_error": Bson::Null },
             { "last_error.message": { "$ne": message } },
@@ -178,6 +183,25 @@ pub async fn record_template_failure(
     let result = db
         .collection::<Document>(PHONE_FILE_TEMPLATES_COLLECTION)
         .update_one(filter, doc! { "$set": { "last_error": failure } })
+        .await?;
+    Ok(result.modified_count > 0)
+}
+
+/// Toglie `last_error` dopo un rendering riuscito sul telefono `mac`, se
+/// l'errore è proprio di quel telefono e il template è ancora la versione
+/// resa (`updated_at`). `true` se ha scritto.
+pub async fn clear_template_failure(
+    db: &Database,
+    id: &str,
+    updated_at: DateTime,
+    mac: &Mac,
+) -> Result<bool, TelephonyError> {
+    let result = db
+        .collection::<Document>(PHONE_FILE_TEMPLATES_COLLECTION)
+        .update_one(
+            doc! { "_id": id, "updated_at": updated_at, "last_error.mac": mac.as_str() },
+            doc! { "$set": { "last_error": Bson::Null } },
+        )
         .await?;
     Ok(result.modified_count > 0)
 }

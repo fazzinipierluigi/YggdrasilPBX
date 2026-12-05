@@ -1206,9 +1206,9 @@ mod file_templates_and_choices {
     use yggdrasil_telephony::provisioning::FirmwareChoice;
     use yggdrasil_telephony::provisioning::custom::TemplateMode;
     use yggdrasil_telephony::provisioning::file_templates::{
-        FIRMWARE_DOC_ID, PHONE_FILE_TEMPLATES_COLLECTION, delete_file_template, get_file_template,
-        get_firmware_choices, list_file_templates, put_file_template, record_template_failure,
-        set_firmware_choice,
+        FIRMWARE_DOC_ID, PHONE_FILE_TEMPLATES_COLLECTION, clear_template_failure,
+        delete_file_template, get_file_template, get_firmware_choices, list_file_templates,
+        put_file_template, record_template_failure, set_firmware_choice,
     };
 
     fn at(ms: i64) -> DateTime {
@@ -1264,33 +1264,33 @@ mod file_templates_and_choices {
         // stesso messaggio, sì con un messaggio diverso o dopo un minuto.
         let m = mac("805ec0aa1601");
         assert!(
-            record_template_failure(&db, "yealink/T54W", &m, "riga 1: errore", at(1_000))
+            record_template_failure(&db, "yealink/T54W", at(0), &m, "riga 1: errore", at(1_000))
                 .await
                 .unwrap()
         );
         assert!(
-            !record_template_failure(&db, "yealink/T54W", &m, "riga 1: errore", at(30_000))
+            !record_template_failure(&db, "yealink/T54W", at(0), &m, "riga 1: errore", at(30_000))
                 .await
                 .unwrap()
         );
         assert!(
-            record_template_failure(&db, "yealink/T54W", &m, "riga 2: errore", at(31_000))
+            record_template_failure(&db, "yealink/T54W", at(0), &m, "riga 2: errore", at(31_000))
                 .await
                 .unwrap()
         );
         assert!(
-            !record_template_failure(&db, "yealink/T54W", &m, "riga 2: errore", at(90_000))
+            !record_template_failure(&db, "yealink/T54W", at(0), &m, "riga 2: errore", at(90_000))
                 .await
                 .unwrap()
         );
         assert!(
-            record_template_failure(&db, "yealink/T54W", &m, "riga 2: errore", at(91_000))
+            record_template_failure(&db, "yealink/T54W", at(0), &m, "riga 2: errore", at(91_000))
                 .await
                 .unwrap()
         );
         // Template assente: niente da scrivere.
         assert!(
-            !record_template_failure(&db, "grandstream/GRP2614", &m, "x", at(0))
+            !record_template_failure(&db, "grandstream/GRP2614", at(0), &m, "x", at(0))
                 .await
                 .unwrap()
         );
@@ -1302,6 +1302,41 @@ mod file_templates_and_choices {
         assert_eq!(error.at, at(91_000));
         assert_eq!(error.mac, "805ec0aa1601");
         assert_eq!(error.message, "riga 2: errore");
+
+        // Un rendering della versione vecchia (`updated_at` diverso) non
+        // scrive né cancella nulla (revisione finale, I2/M2).
+        assert!(
+            !record_template_failure(&db, "yealink/T54W", at(-1), &m, "vecchio", at(500_000))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !clear_template_failure(&db, "yealink/T54W", at(-1), &m)
+                .await
+                .unwrap()
+        );
+        // Un rendering riuscito su un altro telefono non cancella l'errore.
+        assert!(
+            !clear_template_failure(&db, "yealink/T54W", at(0), &mac("805ec0aa1602"))
+                .await
+                .unwrap()
+        );
+        let kept = get_file_template(&db, Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.last_error.unwrap().message, "riga 2: errore");
+        // Riuscito sullo stesso telefono: cancellato.
+        assert!(
+            clear_template_failure(&db, "yealink/T54W", at(0), &m)
+                .await
+                .unwrap()
+        );
+        let cleared = get_file_template(&db, Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(cleared.last_error.is_none());
 
         // Un nuovo salvataggio azzera `last_error`.
         let resaved = put_file_template(

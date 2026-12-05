@@ -28,6 +28,25 @@ pub const RENDER_TIMEOUT: Duration = Duration::from_secs(3);
 /// Tutti i permessi occupati per più di [`RENDER_TIMEOUT`].
 pub const BUSY_MESSAGE: &str = "troppi rendering in corso, riprova fra poco";
 
+/// Rendering non riuscito: per il template o per il servizio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderFailure {
+    /// Errore del template (sorgente, limiti superati, uscita del figlio):
+    /// la rotta pubblica serve il file generato e scrive `last_error`.
+    Template(TemplateError),
+    /// Il servizio non può rendere adesso: tutti i permessi occupati per più
+    /// di [`RENDER_TIMEOUT`], o il processo figlio non si avvia. Non è colpa
+    /// del template: la rotta pubblica risponde 503 con `Retry-After`, mai
+    /// il file generato, e non scrive `last_error` (revisione finale, I3).
+    Busy,
+}
+
+impl From<TemplateError> for RenderFailure {
+    fn from(error: TemplateError) -> Self {
+        RenderFailure::Template(error)
+    }
+}
+
 /// Spazio virtuale concesso al figlio oltre quello che ha all'ingresso.
 const ADDRESS_HEADROOM: u64 = 128 * 1024 * 1024;
 /// Spazio virtuale se `/proc/self/status` non si legge.
@@ -145,27 +164,28 @@ fn own_binary() -> std::io::Result<PathBuf> {
 }
 
 /// Rende `req` in un processo figlio, al massimo [`super::MAX_RENDERS`]
-/// insieme (oltre, attesa di [`RENDER_TIMEOUT`] e poi [`BUSY_MESSAGE`]),
-/// ucciso dopo [`RENDER_TIMEOUT`]. Uscita anomala, segnale o scadenza →
+/// insieme (oltre, attesa di [`RENDER_TIMEOUT`] e poi
+/// [`RenderFailure::Busy`]), ucciso dopo [`RENDER_TIMEOUT`]. Figlio non
+/// avviato → `Busy`; uscita anomala, segnale o scadenza →
 /// [`LIMITS_MESSAGE`].
 pub async fn render_in_child(
     shared: &ProvisioningShared,
     req: &RenderRequest,
-) -> Result<String, TemplateError> {
+) -> Result<String, RenderFailure> {
     let Ok(Ok(_permit)) =
         tokio::time::timeout(RENDER_TIMEOUT, shared.renders.clone().acquire_owned()).await
     else {
-        return Err(error(BUSY_MESSAGE));
+        return Err(RenderFailure::Busy);
     };
     let input = serde_json::to_vec(req).map_err(|_| error("richiesta di rendering non valida"))?;
     if input.len() > MAX_INPUT {
-        return Err(error("richiesta di rendering oltre 4 MiB"));
+        return Err(error("richiesta di rendering oltre 4 MiB").into());
     }
     let binary = match &shared.render_binary {
         Some(path) => path.clone(),
         None => own_binary().map_err(|e| {
             tracing::warn!(error = %e, "rendering del template: binario non trovato");
-            limits()
+            RenderFailure::Busy
         })?,
     };
     let mut child = tokio::process::Command::new(&binary)
@@ -179,7 +199,7 @@ pub async fn render_in_child(
         .spawn()
         .map_err(|e| {
             tracing::warn!(error = %e, "rendering del template: processo figlio non avviato");
-            limits()
+            RenderFailure::Busy
         })?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
@@ -203,7 +223,7 @@ pub async fn render_in_child(
         Ok::<_, std::io::Error>((status, out?))
     };
     // Alla scadenza `child` cade e `kill_on_drop` lo uccide.
-    match tokio::time::timeout(RENDER_TIMEOUT, exchange).await {
+    let outcome = match tokio::time::timeout(RENDER_TIMEOUT, exchange).await {
         Ok(Ok((status, out))) if status.success() => match serde_json::from_slice::<Reply>(&out) {
             Ok(Reply::Ok(text)) => Ok(text),
             Ok(Reply::Error(error)) => Err(error),
@@ -224,5 +244,6 @@ pub async fn render_in_child(
             tracing::warn!("rendering del template: tempo scaduto, figlio ucciso");
             Err(limits())
         }
-    }
+    };
+    outcome.map_err(RenderFailure::Template)
 }

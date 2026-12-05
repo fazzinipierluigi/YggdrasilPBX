@@ -18,7 +18,8 @@
 //!   corpo è facoltativo e, se c'è, deve essere lo stesso);
 //! - `DELETE /{slug}/phones/{mac}` (`Scrittura`) → 204;
 //! - `GET /{slug}/phones/{mac}/preview` (`Lettura`) → `text/plain`, password
-//!   e token mascherati;
+//!   e token mascherati; il file personalizzato del modello è applicato
+//!   solo per `Scrittura` (con `Lettura` il file generato, Ruling 14);
 //! - `GET /{slug}/provisioning` (`Lettura`) → `ProvisioningView`, con il
 //!   token nell'URL solo per `Scrittura`;
 //! - `PUT /{slug}/provisioning` (`Scrittura`) `{sip_host, resync_min,
@@ -345,9 +346,15 @@ async fn preview_phone(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
+    Extension(EffectiveRoles(roles)): Extension<EffectiveRoles>,
+    elevated: Option<Extension<Elevated>>,
     Path(MacPath { mac }): Path<MacPath>,
 ) -> Result<Response, ServiceError> {
-    let text = service::preview(&state, &tenant, &mac).await?;
+    // Il file personalizzato solo con `Scrittura` (Ruling 14): può contenere
+    // segreti scritti a mano.
+    let elevated = elevated.is_some_and(|Extension(Elevated(value))| value);
+    let can_write = check_permission(&roles, elevated, PHONES_SCRITTURA).is_ok();
+    let text = service::preview(&state, &tenant, &mac, can_write).await?;
     let mut response = text.into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,

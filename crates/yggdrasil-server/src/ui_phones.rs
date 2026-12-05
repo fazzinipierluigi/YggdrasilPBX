@@ -285,7 +285,9 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
     }
 }
 
-fn detail_view(detail: PhoneDetail, preview: String) -> PhoneDetailView {
+fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> PhoneDetailView {
+    let preview_without_template =
+        !with_template && detail.file_template != service::FileTemplateKind::None;
     PhoneDetailView {
         phone: phone_row(detail.phone),
         transport: transport_name(detail.transport).to_string(),
@@ -328,6 +330,7 @@ fn detail_view(detail: PhoneDetail, preview: String) -> PhoneDetailView {
             service::FileTemplateKind::Replace => "replace",
         }
         .to_string(),
+        preview_without_template,
         missing_firmware: detail.warnings.iter().find_map(|w| match w {
             PhoneWarning::Firmware(FirmwareWarning::Missing { version }) => Some(version.clone()),
             _ => None,
@@ -586,10 +589,13 @@ fn get(tenant: String, mac: String) -> ManageFuture<Option<PhoneDetailView>> {
             Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(phones_fail(error)),
         };
-        let preview = service::preview(&state, &context, &mac)
+        // Il file personalizzato nell'anteprima solo con `Scrittura`
+        // (Ruling 14): può contenere segreti scritti a mano.
+        let with_template = also_allowed(&state, context.slug.as_str(), PHONES_SCRITTURA).await;
+        let preview = service::preview(&state, &context, &mac, with_template)
             .await
             .map_err(phones_fail)?;
-        Ok(Some(detail_view(detail, preview)))
+        Ok(Some(detail_view(detail, preview, with_template)))
     })
 }
 

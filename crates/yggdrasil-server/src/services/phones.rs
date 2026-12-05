@@ -18,8 +18,10 @@
 
 use super::{ServiceError, audit, non_empty, platform_audit};
 use crate::provisioning::profile::{
-    FirmwareContext, TenantNames, apply_template, custom_part_file, render_phone_file,
+    FirmwareContext, PhoneFileError, TenantNames, apply_template, custom_part_file,
+    render_phone_file,
 };
+use crate::provisioning::render::RenderFailure;
 use crate::provisioning::{BuiltProfile, KeysOrigin, SIP_PORT, build_profile, refresh_tenant};
 use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
@@ -637,7 +639,10 @@ async fn detail(
     let built = profile(state, tenant, &phone, &settings).await?;
     warnings.extend(built.warnings.iter().cloned().map(PhoneWarning::Key));
 
-    // File personalizzato: lo stesso rendering della rotta pubblica.
+    // File personalizzato: l'avviso viene da `last_error`, scritto dalla
+    // rotta pubblica quando il telefono scarica il file e tolto dal primo
+    // scaricamento riuscito. Nessun rendering qui (revisione finale, I2):
+    // `last_error` tiene un solo MAC, l'ultimo telefono che ha fallito.
     let model = built.profile.model;
     let template = file_store::get_file_template(&tenant.db, model.vendor, model.model)
         .await
@@ -645,24 +650,12 @@ async fn detail(
     let file_template = template
         .as_ref()
         .map_or(FileTemplateKind::None, |t| t.mode.into());
-    if template.is_some() {
-        let name = tenant_name(state, tenant).await?;
-        let names = TenantNames {
-            slug: tenant.slug.as_str(),
-            name: &name,
-        };
-        let (_, error) = render_phone_file(
-            &state.provisioning,
-            &tenant.db,
-            &built,
-            custom_part(model.vendor),
-            names,
-        )
-        .await
-        .map_err(internal)?;
-        if error.is_some() {
-            warnings.push(PhoneWarning::TemplateInvalid);
-        }
+    if template
+        .as_ref()
+        .and_then(|t| t.last_error.as_ref())
+        .is_some_and(|failure| failure.mac == phone.mac.as_str())
+    {
+        warnings.push(PhoneWarning::TemplateInvalid);
     }
 
     // Firmware: desiderato (anche se manca dalla libreria), letto dallo
@@ -794,10 +787,15 @@ pub async fn delete(
 /// Anteprima del file del telefono con la password di ogni linea a
 /// `********` e il token a `<token>` (per Poly il file `<mac>-yggdrasil.cfg`).
 /// Con il provisioning spento l'URL e l'host SIP mancanti restano vuoti.
+/// Con `include_template` (solo per chi ha `Phones: Scrittura`) il file
+/// personalizzato del modello è applicato; senza, il file generato (il
+/// template può contenere segreti scritti a mano: spec §10, Ruling 14).
+/// `RenderBusy` (503) se il rendering è occupato.
 pub async fn preview(
     state: &AppState,
     tenant: &TenantContext,
     mac: &str,
+    include_template: bool,
 ) -> Result<String, ServiceError> {
     let mac = path_mac(mac)?;
     let phone = find(tenant, &mac).await?;
@@ -809,12 +807,16 @@ pub async fn preview(
         profile: masked_profile(&built.profile),
         ..built
     };
+    if !include_template {
+        let file = custom_part_file(&masked.profile);
+        return Ok(String::from_utf8_lossy(&file.body).into_owned());
+    }
     let name = tenant_name(state, tenant).await?;
     let names = TenantNames {
         slug: tenant.slug.as_str(),
         name: &name,
     };
-    let (file, _) = render_phone_file(
+    let rendered = render_phone_file(
         &state.provisioning,
         &tenant.db,
         &masked,
@@ -822,8 +824,22 @@ pub async fn preview(
         names,
     )
     .await
-    .map_err(internal)?;
-    Ok(String::from_utf8_lossy(&file.body).into_owned())
+    .map_err(phone_file_error)?;
+    Ok(String::from_utf8_lossy(&rendered.file.body).into_owned())
+}
+
+fn phone_file_error(error: PhoneFileError) -> ServiceError {
+    match error {
+        PhoneFileError::Busy => ServiceError::RenderBusy,
+        PhoneFileError::Store(error) => internal(error),
+    }
+}
+
+fn render_error(error: RenderFailure) -> Result<TemplateError, ServiceError> {
+    match error {
+        RenderFailure::Template(error) => Ok(error),
+        RenderFailure::Busy => Err(ServiceError::RenderBusy),
+    }
 }
 
 // ----------------------------------------------------- catalogo e tasti ----
@@ -1245,19 +1261,23 @@ async fn sample(
     Ok(sample_profile(model, &base))
 }
 
-/// Applica il template al file del telefono di `profile`.
+/// Applica il template al file del telefono di `profile`. `RenderBusy`
+/// (503) se il rendering è occupato: non è un errore del template.
 async fn try_template(
     state: &AppState,
     names: TenantNames<'_>,
     profile: &PhoneProfile,
     label: Option<&str>,
     input: &FileTemplateInput,
-) -> (
-    prov::GeneratedFile,
-    Result<prov::GeneratedFile, TemplateError>,
-) {
+) -> Result<
+    (
+        prov::GeneratedFile,
+        Result<prov::GeneratedFile, TemplateError>,
+    ),
+    ServiceError,
+> {
     let generated = custom_part_file(profile);
-    let result = apply_template(
+    let result = match apply_template(
         &state.provisioning,
         profile,
         label,
@@ -1266,8 +1286,12 @@ async fn try_template(
         &input.source,
         names,
     )
-    .await;
-    (generated, result)
+    .await
+    {
+        Ok(file) => Ok(file),
+        Err(error) => Err(render_error(error)?),
+    };
+    Ok((generated, result))
 }
 
 /// File personalizzati del tenant, senza sorgente.
@@ -1339,7 +1363,7 @@ pub async fn put_file_template(
         name: &name,
     };
     let example = sample(state, tenant, info).await?;
-    if let (_, Err(error)) = try_template(state, names, &example, None, &input).await {
+    if let (_, Err(error)) = try_template(state, names, &example, None, &input).await? {
         return Err(ServiceError::TemplateErrors(vec![error]));
     }
 
@@ -1357,7 +1381,7 @@ pub async fn put_file_template(
         let built = profile_with(state, tenant, &firmware, phone, &settings).await?;
         let label = built.label.clone();
         if let (_, Err(error)) =
-            try_template(state, names, &built.profile, label.as_deref(), &input).await
+            try_template(state, names, &built.profile, label.as_deref(), &input).await?
         {
             warnings.push(format!(
                 "Il template non funziona per il telefono {}: {error}",
@@ -1463,7 +1487,7 @@ pub async fn preview_file_template(
         slug: tenant.slug.as_str(),
         name: &name,
     };
-    let (generated, result) = try_template(state, names, &masked, label.as_deref(), &input).await;
+    let (generated, result) = try_template(state, names, &masked, label.as_deref(), &input).await?;
     Ok(match result {
         Ok(file) => TemplatePreview {
             text: String::from_utf8_lossy(&file.body).into_owned(),

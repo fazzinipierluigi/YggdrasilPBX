@@ -592,6 +592,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::phones::NO_FIRMWARE_VENDOR,
     crate::phones::UPLOAD_NO_MODELS,
     crate::phones::DEFAULT_VERSION_MISSING,
+    crate::phones::RENDER_BUSY,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,

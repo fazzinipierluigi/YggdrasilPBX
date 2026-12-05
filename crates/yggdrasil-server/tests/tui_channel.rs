@@ -4941,6 +4941,27 @@ async fn phone_files_and_firmware_ops_run_the_shared_services() {
         Err(ManageError::general(FILE_TEMPLATE_MISSING))
     );
 
+    // Anteprima del telefono (Ruling 14, revisione finale I1): il file
+    // personalizzato solo con `Scrittura`; con `Lettura` il file generato e
+    // `preview_without_template`.
+    let phone_get = || Op::PhoneGet {
+        mac: "80:5e:c0:aa:16:01".into(),
+    };
+    let full = gestore.call(phone_get()).await.unwrap();
+    assert!(
+        full["preview"]
+            .as_str()
+            .unwrap()
+            .contains("custom.model = T54W"),
+        "{full}"
+    );
+    assert_eq!(full["preview_without_template"], false);
+    let read = lettore.call(phone_get()).await.unwrap();
+    let text = read["preview"].as_str().unwrap();
+    assert!(!text.contains("custom.model"), "{text}");
+    assert!(text.contains("********"), "{text}");
+    assert_eq!(read["preview_without_template"], true);
+
     // Firmware del tenant: il JSON della REST con `Lettura`, la scelta con
     // `Scrittura` e i testi condivisi.
     let rows = lettore.call(Op::FirmwareList).await.unwrap();

@@ -45,12 +45,13 @@ use crate::phones::{
     KEYS_COUNT_LABEL, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL, LAST_REFUSED_LABEL,
     MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER, NO_EXTENSION, NO_PHONES, NO_TEMPLATES,
     NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED, OVERRIDES_DESCRIPTION, OVERRIDES_LABEL, PAGE_TITLE,
-    PHONE_LANGUAGE_LABEL, PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIOUS_UNTIL_LABEL, RESYNC_LABEL,
-    RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES,
-    SIP_HOST_LABEL, TAB_KEYS, TAB_PHONE, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN,
-    TEMPLATE_PHONES_LABEL, TEMPLATES_DESCRIPTION, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_HINT,
-    TIMEZONE_LABEL, TRANSPORT_LABEL, TRANSPORTS, URL_LABEL, VENDOR_LABEL, VENDORS, format_mac,
-    label_of, line_label, parse_mac, settings_notes, time_format_label, warning_label,
+    PHONE_LANGUAGE_LABEL, PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIEW_WITHOUT_TEMPLATE,
+    PREVIOUS_UNTIL_LABEL, RESYNC_LABEL, RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM,
+    ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES, SIP_HOST_LABEL, TAB_KEYS, TAB_PHONE,
+    TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_PHONES_LABEL,
+    TEMPLATES_DESCRIPTION, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_HINT, TIMEZONE_LABEL,
+    TRANSPORT_LABEL, TRANSPORTS, URL_LABEL, VENDOR_LABEL, VENDORS, format_mac, label_of,
+    line_label, parse_mac, settings_notes, time_format_label, warning_label,
 };
 use crate::server::{
     AccessLevel, ExtensionSlot, ExtraLineRow, FileTemplateRowView, FirmwareRowView, KeyErrorRow,
@@ -1650,7 +1651,12 @@ pub fn PhoneEditor(
             <ConnectCard url=url />
         </div>
     };
-    let preview = view! { <PreviewCard preview=detail.preview.clone() /> };
+    let preview = view! {
+        <PreviewCard
+            preview=detail.preview.clone()
+            without_template=detail.preview_without_template
+        />
+    };
     let keys_tab = match keys {
         Ok(view) => view! {
             <KeysTab
@@ -2019,13 +2025,21 @@ fn ConnectCard(url: Option<String>) -> impl IntoView {
 
 /// Anteprima della configurazione, mascherata, in un blocco di codice.
 #[component]
-fn PreviewCard(preview: String) -> impl IntoView {
+fn PreviewCard(preview: String, without_template: bool) -> impl IntoView {
+    let note = without_template.then(|| {
+        view! {
+            <Alert attr:role="status" attr:data-name="PreviewWithoutTemplate">
+                <AlertDescription>{PREVIEW_WITHOUT_TEMPLATE}</AlertDescription>
+            </Alert>
+        }
+    });
     view! {
         <SectionCard
             title=PREVIEW_LABEL
             description="Il file che il telefono scarica, con la password e il token nascosti."
         >
             <div class="flex flex-col gap-2">
+                {note}
                 <pre
                     id="phone-preview"
                     data-name="PhonePreview"

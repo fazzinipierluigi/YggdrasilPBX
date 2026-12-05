@@ -27,7 +27,10 @@
 //!    se il modello non ha un firmware effettivo;
 //! 9. file con MAC con il file personalizzato del modello (spec §8.7): un
 //!    errore del template serve il file generato, scrive un `warn` e
-//!    `last_error`.
+//!    `last_error`; un rendering riuscito toglie il `last_error` di quel
+//!    telefono; il rendering occupato (tutti i permessi presi per 3 s, o il
+//!    figlio che non parte) → 503 con `Retry-After: 5`, senza evento,
+//!    limitatore né `last_error` (revisione finale, I3).
 //!
 //! Il limitatore da 60 al minuto per IP e gli eventi `prov_scan` contano solo
 //! le risposte negative (404/403): un file servito a un token e a un MAC
@@ -35,8 +38,8 @@
 //! Nei log il percorso è sempre [`masked_path`]: mai il token né il corpo.
 
 use crate::provisioning::profile::{
-    FirmwareContext, TenantNames, build_profile, common_firmware, firmware_ref,
-    note_template_failure, render_phone_file,
+    FirmwareContext, PhoneFileError, TenantNames, build_profile, common_firmware, firmware_ref,
+    note_template_failure, note_template_success, render_phone_file,
 };
 use crate::proxy::{ClientAddr, ClientScheme};
 use crate::security::ProvScanNote;
@@ -77,6 +80,10 @@ pub const PLAIN_HTTP_REFUSED: &str = "Provisioning solo in HTTPS";
 
 /// Secondi di `Retry-After` con tutti gli scaricamenti di firmware occupati.
 pub const FIRMWARE_RETRY_AFTER: &str = "120";
+
+/// Secondi di `Retry-After` con il rendering dei file personalizzati
+/// occupato.
+pub const RENDER_RETRY_AFTER: &str = "5";
 
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
@@ -175,6 +182,9 @@ enum Decision {
     Serve(GeneratedFile, Option<Fetch>),
     Firmware(FirmwareFile),
     Refuse(Refusal),
+    /// Rendering del file personalizzato occupato: 503 con
+    /// `Retry-After: 5`, senza evento né limitatore.
+    Busy,
     /// Errore del database: 500, dettagli nel log.
     Failed,
 }
@@ -259,6 +269,14 @@ async fn serve(
             serve_firmware(&state, &asked, firmware, method == Method::HEAD).await
         }
         Decision::Refuse(refusal) => refuse(&state, &asked, refusal).await,
+        Decision::Busy => {
+            let mut response = with_safe_headers(StatusCode::SERVICE_UNAVAILABLE, Body::empty());
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                HeaderValue::from_static(RENDER_RETRY_AFTER),
+            );
+            response
+        }
         Decision::Failed => with_safe_headers(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()),
     };
     tracing::debug!(
@@ -668,15 +686,32 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 slug: &slug,
                 name: &tenant_name,
             };
-            let generated =
+            let rendered =
                 match render_phone_file(&state.provisioning, &db, &built, part, names).await {
-                    Ok((file, None)) => file,
-                    Ok((file, Some(error))) => {
-                        note_template_failure(&db, &slug, &built.profile, &error).await;
-                        file
+                    Ok(rendered) => rendered,
+                    // Rendering occupato: non è colpa del template, il
+                    // telefono riprova (mai il file generato al posto del
+                    // personalizzato, nessun `last_error`).
+                    Err(PhoneFileError::Busy) => {
+                        tracing::info!(
+                            "rendering del file personalizzato occupato per il telefono {} \
+                             del tenant {slug}: 503",
+                            phone.mac.display()
+                        );
+                        return Decision::Busy;
                     }
-                    Err(error) => return failed(asked, error),
+                    Err(PhoneFileError::Store(error)) => return failed(asked, error),
                 };
+            match (&rendered.template, &rendered.error) {
+                (Some(template), Some(error)) => {
+                    note_template_failure(&db, &slug, &built.profile, template, error).await;
+                }
+                (Some(template), None) => {
+                    note_template_success(&db, &built.profile, template).await;
+                }
+                (None, _) => {}
+            }
+            let generated = rendered.file;
             let fetch = Fetch {
                 db,
                 mac: phone.mac,

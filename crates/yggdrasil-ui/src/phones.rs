@@ -89,6 +89,9 @@ pub const LABEL_LABEL: &str = "Etichetta";
 pub const LAST_FETCH_LABEL: &str = "Ultimo scaricamento";
 pub const LAST_REFUSED_LABEL: &str = "Ultima richiesta rifiutata";
 pub const PREVIEW_LABEL: &str = "Anteprima della configurazione";
+/// Anteprima del telefono per chi ha solo `Phones: Lettura` con un file
+/// personalizzato attivo: il file generato, senza il template (Ruling 14).
+pub const PREVIEW_WITHOUT_TEMPLATE: &str = "File personalizzato attivo: l'anteprima con il template richiede il permesso Scrittura sui telefoni";
 pub const URL_LABEL: &str = "URL del provisioning";
 pub const PREVIOUS_UNTIL_LABEL: &str = "Il vecchio URL vale fino al";
 pub const SIP_HOST_LABEL: &str = "Host SIP";
@@ -993,10 +996,14 @@ pub const FIRMWARE_ENTRY_MISSING: &str =
     "Il firmware non è più nella libreria: ricaricare la pagina";
 pub const DEFAULT_VERSION_MISSING: &str =
     "Versione non presente nella libreria per questo modello: sceglierne una dell'elenco";
+/// Rendering dei file personalizzati occupato (503): non è un errore del
+/// template.
+pub const RENDER_BUSY: &str =
+    "Troppi file personalizzati in elaborazione in questo momento: riprovare fra qualche secondo";
 
 /// Tutti i messaggi d'errore dei telefoni che la UI può mostrare (elenco
 /// chiuso: confluiscono in `MANAGE_MESSAGES`).
-pub const MESSAGES: [&str; 50] = [
+pub const MESSAGES: [&str; 51] = [
     INVALID_MAC,
     INVALID_VENDOR,
     INVALID_MODEL,
@@ -1047,6 +1054,7 @@ pub const MESSAGES: [&str; 50] = [
     NO_FIRMWARE_VENDOR,
     UPLOAD_NO_MODELS,
     DEFAULT_VERSION_MISSING,
+    RENDER_BUSY,
 ];
 
 /// Campi dei moduli dei telefoni e del provisioning (gli stessi di

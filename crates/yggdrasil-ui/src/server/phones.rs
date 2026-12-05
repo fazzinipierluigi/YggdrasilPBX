@@ -94,6 +94,11 @@ pub struct PhoneDetailView {
     /// File personalizzato del modello: `none`, `extra` o `replace`.
     #[serde(default = "no_file_template")]
     pub file_template: String,
+    /// L'anteprima è il file generato senza il file personalizzato attivo
+    /// del modello (chi ha solo `Lettura`, Ruling 14): la pagina lo dice con
+    /// `crate::phones::PREVIEW_WITHOUT_TEMPLATE`.
+    #[serde(default)]
+    pub preview_without_template: bool,
     /// Firmware desiderato, attuale e stato.
     #[serde(default)]
     pub firmware: PhoneFirmwareView,

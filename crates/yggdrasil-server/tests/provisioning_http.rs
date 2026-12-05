@@ -1329,7 +1329,7 @@ async fn preview_masks_every_line_and_the_token() {
         slug: yggdrasil_db::TenantSlug::parse("acme").unwrap(),
         db: env.acme.clone(),
     };
-    let text = phone_service::preview(&env.state, &tenant, POLY_MAC)
+    let text = phone_service::preview(&env.state, &tenant, POLY_MAC, true)
         .await
         .unwrap();
     // Il file di Poly con le password è il secondario.
@@ -1346,7 +1346,7 @@ async fn preview_masks_every_line_and_the_token() {
     assert!(!text.contains(&tok), "{text}");
 
     // Yealink: anche il token è nel file, mascherato.
-    let text = phone_service::preview(&env.state, &tenant, "80:5e:c0:aa:16:01")
+    let text = phone_service::preview(&env.state, &tenant, "80:5e:c0:aa:16:01", true)
         .await
         .unwrap();
     assert!(text.contains("/_prov/<token>/"), "{text}");
@@ -1404,7 +1404,7 @@ async fn logs_never_contain_passwords_of_any_line() {
 use sha2::Digest;
 use yggdrasil_telephony::provisioning::custom::TemplateMode;
 use yggdrasil_telephony::provisioning::file_templates::{
-    get_file_template, put_file_template, set_firmware_choice,
+    get_file_template, put_file_template, record_template_failure, set_firmware_choice,
 };
 use yggdrasil_telephony::provisioning::firmware_store::{insert_firmware, set_default};
 use yggdrasil_telephony::provisioning::{FirmwareChoice, FirmwareEntry, firmware_path};
@@ -1948,6 +1948,136 @@ async fn failing_template_falls_back_to_generated() {
     );
     assert!(!text.contains(&secret), "password nel log:\n{text}");
     assert!(!text.contains(&tok), "token nel log:\n{text}");
+}
+
+/// Revisione finale, I3: con tutti i permessi del rendering occupati la
+/// rotta pubblica risponde 503 con `Retry-After: 5`, mai il file generato
+/// al posto del personalizzato, e non scrive `last_error` né `last_fetch`.
+#[tokio::test]
+async fn busy_render_is_503_without_last_error() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    put_file_template(
+        &env.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        TemplateMode::Extra,
+        "features.personalizzato = 1\n",
+        "admin",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let held = env
+        .state
+        .provisioning
+        .renders
+        .clone()
+        .acquire_many_owned(yggdrasil_server::provisioning::MAX_RENDERS as u32)
+        .await
+        .unwrap();
+    let reply = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.headers[header::RETRY_AFTER], "5");
+    assert!(reply.body.is_empty(), "{}", reply.body);
+    let template = get_file_template(&env.acme, Vendor::Yealink, "T54W")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template.last_error.is_none(), "{:?}", template.last_error);
+    let phone = find_phone(&env.acme, &Mac::parse("805ec0aa1601").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(phone.last_fetch.is_none());
+    // Anche l'anteprima con il template: 503, non un errore del template.
+    let tenant = TenantContext {
+        slug: yggdrasil_db::TenantSlug::parse("acme").unwrap(),
+        db: env.acme.clone(),
+    };
+    let preview = phone_service::preview(&env.state, &tenant, "80:5e:c0:aa:16:01", true).await;
+    assert_eq!(
+        preview.unwrap_err(),
+        yggdrasil_server::services::ServiceError::RenderBusy
+    );
+    // Liberati i permessi, il file personalizzato.
+    drop(held);
+    let reply = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(
+        reply.body.ends_with("features.personalizzato = 1\n"),
+        "{}",
+        reply.body
+    );
+}
+
+/// Revisione finale, I2: l'avviso del dettaglio viene da `last_error` del
+/// telefono; uno scaricamento riuscito di quel telefono lo toglie, quello
+/// di un'altra versione del template no.
+#[tokio::test]
+async fn good_fetch_clears_last_error_of_that_phone() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let saved = put_file_template(
+        &env.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        TemplateMode::Extra,
+        "features.ok = 1\n",
+        "admin",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let mac = Mac::parse("805ec0aa1601").unwrap();
+    let tenant = TenantContext {
+        slug: yggdrasil_db::TenantSlug::parse("acme").unwrap(),
+        db: env.acme.clone(),
+    };
+    let invalid = |detail: &phone_service::PhoneDetail| {
+        detail
+            .warnings
+            .contains(&phone_service::PhoneWarning::TemplateInvalid)
+    };
+    let detail = phone_service::get(&env.state, &tenant, "805ec0aa1601")
+        .await
+        .unwrap();
+    assert!(!invalid(&detail));
+    // Un errore registrato da un rendering di un'altra versione: scartato.
+    let older = DateTime::from_millis(saved.updated_at.timestamp_millis() - 1);
+    assert!(
+        !record_template_failure(&env.acme, "yealink/T54W", older, &mac, "x", DateTime::now())
+            .await
+            .unwrap()
+    );
+    // Un errore di questa versione su questo telefono: avviso nel dettaglio.
+    assert!(
+        record_template_failure(
+            &env.acme,
+            "yealink/T54W",
+            saved.updated_at,
+            &mac,
+            "riga 1: errore",
+            DateTime::now()
+        )
+        .await
+        .unwrap()
+    );
+    let detail = phone_service::get(&env.state, &tenant, "805ec0aa1601")
+        .await
+        .unwrap();
+    assert!(invalid(&detail));
+    // Lo scaricamento riuscito lo toglie.
+    let reply = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.ends_with("features.ok = 1\n"), "{}", reply.body);
+    let template = get_file_template(&env.acme, Vendor::Yealink, "T54W")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template.last_error.is_none());
+    let detail = phone_service::get(&env.state, &tenant, "805ec0aa1601")
+        .await
+        .unwrap();
+    assert!(!invalid(&detail));
 }
 
 #[tokio::test]

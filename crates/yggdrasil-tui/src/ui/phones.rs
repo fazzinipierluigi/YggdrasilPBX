@@ -35,15 +35,15 @@ use yggdrasil_ui::phones::{
     LAST_REFUSED_LABEL, LAST_SEEN_LABEL, MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER,
     NO_EXTENSION, NO_PHONES, NO_TEMPLATES, NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED,
     OVERRIDES_LABEL, PAGE_TITLE, PHONE_DELETED, PHONE_LANGUAGE_LABEL, PHONE_SAVED,
-    PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIOUS_UNTIL_LABEL, READING, RESYNC_LABEL,
-    RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES,
-    SETTINGS_SAVED, SIP_HOST_LABEL, TAB_FILES, TAB_FIRMWARE, TAB_KEYS, TAB_PHONES, TAB_SETTINGS,
-    TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_DELETED, TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL,
-    TIME_FORMATS, TIMEZONE_LABEL, TRANSPORT_LABEL, TRANSPORTS, UNKNOWN_DELETED, URL_LABEL,
-    URL_ROTATED, USER_AGENT_LABEL, VENDORS, delete_phone_question, delete_template_question,
-    firmware_missing_text, format_mac, label_of, line_label, parse_mac, parse_networks,
-    remove_unknown_question, settings_notes, time_format_label, validate_label, validate_resync,
-    warning_label,
+    PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIEW_WITHOUT_TEMPLATE, PREVIOUS_UNTIL_LABEL, READING,
+    RESYNC_LABEL, RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE,
+    ROTATE_IMMEDIATE_WARNING, SCHEMES, SETTINGS_SAVED, SIP_HOST_LABEL, TAB_FILES, TAB_FIRMWARE,
+    TAB_KEYS, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_DELETED,
+    TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_LABEL, TRANSPORT_LABEL,
+    TRANSPORTS, UNKNOWN_DELETED, URL_LABEL, URL_ROTATED, USER_AGENT_LABEL, VENDORS,
+    delete_phone_question, delete_template_question, firmware_missing_text, format_mac, label_of,
+    line_label, parse_mac, parse_networks, remove_unknown_question, settings_notes,
+    time_format_label, validate_label, validate_resync, warning_label,
 };
 use yggdrasil_ui::server::phones::mask_prov_url;
 use yggdrasil_ui::server::{
@@ -199,6 +199,10 @@ pub struct DetailItem {
     /// File personalizzato del modello: `none`, `extra` o `replace`.
     #[serde(default)]
     pub file_template: Option<String>,
+    /// L'anteprima è il file generato senza il file personalizzato attivo
+    /// (solo `Phones: Lettura`, Ruling 14).
+    #[serde(default)]
+    pub preview_without_template: bool,
     /// Firmware desiderato, attuale e stato.
     #[serde(default)]
     pub firmware: Option<PhoneFirmwareItem>,
@@ -1398,6 +1402,12 @@ fn detail_lines(detail: &DetailItem, model: Option<&ModelItem>, lines: &mut Vec<
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(PREVIEW_LABEL, bold()));
+    if detail.preview_without_template {
+        lines.push(Line::styled(
+            format!("  {PREVIEW_WITHOUT_TEMPLATE}"),
+            warning_style(),
+        ));
+    }
     for line in detail.preview.lines() {
         lines.push(Line::styled(format!("  {line}"), muted_style()));
     }

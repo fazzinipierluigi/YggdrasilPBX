@@ -9,10 +9,20 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use yggdrasil_server::provisioning::ProvisioningShared;
-use yggdrasil_server::provisioning::render::render_in_child;
-use yggdrasil_telephony::provisioning::custom::{FileFormat, RenderRequest, TemplateMode};
+use yggdrasil_server::provisioning::render::{RenderFailure, render_in_child};
+use yggdrasil_telephony::provisioning::custom::{
+    FileFormat, RenderRequest, TemplateError, TemplateMode,
+};
 
 const LIMITS: &str = "limiti di tempo o di memoria";
+
+/// L'errore del template di un rendering non riuscito.
+fn template(failure: RenderFailure) -> TemplateError {
+    match failure {
+        RenderFailure::Template(error) => error,
+        RenderFailure::Busy => panic!("rendering occupato, atteso un errore del template"),
+    }
+}
 
 fn binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))
@@ -72,9 +82,11 @@ async fn child_renders_and_returns_json() {
     assert_eq!(text, "#!version:1.0.0.1\naccount.1.enable = 1\n");
 
     // Errore del template: nel JSON, uscita 0.
-    let err = render_in_child(&shared, &request("a = 1\nb = {{ phone.nope }}\n"))
-        .await
-        .unwrap_err();
+    let err = template(
+        render_in_child(&shared, &request("a = 1\nb = {{ phone.nope }}\n"))
+            .await
+            .unwrap_err(),
+    );
     assert_eq!(err.line, Some(2), "{err:?}");
     assert!(!err.message.contains(LIMITS), "{err:?}");
 
@@ -111,9 +123,11 @@ async fn hostile_templates_are_contained() {
         "{{ 'x' * 100000000 }}",
     ] {
         let start = Instant::now();
-        let err = render_in_child(&shared, &request(source))
-            .await
-            .unwrap_err();
+        let err = template(
+            render_in_child(&shared, &request(source))
+                .await
+                .unwrap_err(),
+        );
         assert!(start.elapsed() < Duration::from_secs(5), "{source}");
         assert!(err.message.contains(LIMITS), "{source}: {err:?}");
     }
@@ -122,9 +136,11 @@ async fn hostile_templates_are_contained() {
         "{{ debug() }}",
         "{% macro m() %}{% endmacro %}",
     ] {
-        let err = render_in_child(&shared, &request(source))
-            .await
-            .unwrap_err();
+        let err = template(
+            render_in_child(&shared, &request(source))
+                .await
+                .unwrap_err(),
+        );
         assert_eq!(err.line, Some(1), "{source}: {err:?}");
     }
 
@@ -138,7 +154,7 @@ async fn hostile_templates_are_contained() {
         ..ProvisioningShared::default()
     };
     let start = Instant::now();
-    let err = render_in_child(&slow, &request("x")).await.unwrap_err();
+    let err = template(render_in_child(&slow, &request("x")).await.unwrap_err());
     let elapsed = start.elapsed();
     assert!(elapsed >= Duration::from_millis(2900), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
@@ -146,11 +162,11 @@ async fn hostile_templates_are_contained() {
 
     // Uscita anomala (codice diverso da 0, nessun JSON).
     std::fs::write(&script, "#!/bin/sh\nexit 3\n").unwrap();
-    let err = render_in_child(&slow, &request("x")).await.unwrap_err();
+    let err = template(render_in_child(&slow, &request("x")).await.unwrap_err());
     assert!(err.message.contains(LIMITS), "{err:?}");
     // Morte per segnale.
     std::fs::write(&script, "#!/bin/sh\nkill -SEGV $$\n").unwrap();
-    let err = render_in_child(&slow, &request("x")).await.unwrap_err();
+    let err = template(render_in_child(&slow, &request("x")).await.unwrap_err());
     assert!(err.message.contains(LIMITS), "{err:?}");
 
     // Il servizio (qui il processo di test) è vivo e rende ancora.
@@ -159,12 +175,24 @@ async fn hostile_templates_are_contained() {
 }
 
 #[tokio::test]
+async fn child_not_started_is_busy_not_a_template_error() {
+    let shared = ProvisioningShared {
+        render_binary: Some(PathBuf::from("/nonexistent/yggdrasil-render")),
+        ..ProvisioningShared::default()
+    };
+    let err = render_in_child(&shared, &request("x")).await.unwrap_err();
+    assert_eq!(err, RenderFailure::Busy);
+}
+
+#[tokio::test]
 async fn child_has_empty_environment() {
     let shared = shared();
     for source in ["{{ HOME }}", "{{ env }}", "{{ PATH }}", "{{ env.HOME }}"] {
-        let err = render_in_child(&shared, &request(source))
-            .await
-            .unwrap_err();
+        let err = template(
+            render_in_child(&shared, &request(source))
+                .await
+                .unwrap_err(),
+        );
         assert!(err.message.contains("non definit"), "{source}: {err:?}");
     }
 }
@@ -173,12 +201,13 @@ async fn child_has_empty_environment() {
 async fn concurrency_is_capped() {
     let shared = shared();
     // Quattro rendering in corso (i permessi tenuti qui): il quinto aspetta
-    // 3 secondi, poi «troppi rendering in corso».
+    // 3 secondi, poi `RenderFailure::Busy`.
     let held = shared.renders.clone().acquire_many_owned(4).await.unwrap();
     let start = Instant::now();
     let err = render_in_child(&shared, &request("x")).await.unwrap_err();
     let elapsed = start.elapsed();
-    assert!(err.message.contains("troppi rendering in corso"), "{err:?}");
+    // Un errore distinto, mai un errore del template (revisione finale, I3).
+    assert_eq!(err, RenderFailure::Busy);
     assert!(elapsed >= Duration::from_millis(2900), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 

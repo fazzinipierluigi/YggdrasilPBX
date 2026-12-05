@@ -210,6 +210,8 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ),
         // Solo le postazioni (AstDB) restituiscono `Unavailable`.
         ServiceError::Unavailable { .. } => ManageError::general(ui::ASTERISK_DOWN),
+        // Solo dei file personalizzati: rendering occupato, si riprova.
+        ServiceError::RenderBusy => ManageError::general(yggdrasil_ui::phones::RENDER_BUSY),
         // Solo dei backup: il lucchetto preso e le operazioni non riuscite,
         // con i testi condivisi (`yggdrasil_ui::backup`), mai quello del
         // dominio; il nome del backup di sicurezza è l'unico parametro.

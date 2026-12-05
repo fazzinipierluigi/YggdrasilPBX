@@ -11,7 +11,8 @@ use yggdrasil_telephony::provisioning::custom::{
     template_vars,
 };
 use yggdrasil_telephony::provisioning::file_templates::{
-    FirmwareChoices, get_file_template, get_firmware_choices, record_template_failure,
+    FirmwareChoices, clear_template_failure, get_file_template, get_firmware_choices,
+    record_template_failure,
 };
 use yggdrasil_telephony::provisioning::firmware_store::{get_defaults, list_firmware};
 use yggdrasil_telephony::provisioning::{
@@ -24,7 +25,7 @@ use yggdrasil_telephony::provisioning::{
 use yggdrasil_telephony::settings::get_settings;
 
 use super::ProvisioningShared;
-use super::render::render_in_child;
+use super::render::{RenderFailure, render_in_child};
 
 /// Porta SIP dei telefoni: fissa.
 pub const SIP_PORT: u16 = 5060;
@@ -274,8 +275,9 @@ pub fn custom_part_file(profile: &PhoneProfile) -> GeneratedFile {
 
 /// Applica il template `source` a `generated` (il file del telefono di
 /// `profile`): rendering nel processo figlio, controllo dell'uscita e unione
-/// (spec §8.5-§8.7). L'errore è già ripulito da password e token del
-/// profilo.
+/// (spec §8.5-§8.7). L'errore del template è già ripulito da password e
+/// token del profilo; [`RenderFailure::Busy`] se il servizio non può
+/// rendere adesso.
 pub async fn apply_template(
     shared: &ProvisioningShared,
     profile: &PhoneProfile,
@@ -284,7 +286,7 @@ pub async fn apply_template(
     mode: TemplateMode,
     source: &str,
     tenant: TenantNames<'_>,
-) -> Result<GeneratedFile, TemplateError> {
+) -> Result<GeneratedFile, RenderFailure> {
     let vendor = profile.model.vendor;
     let req = RenderRequest {
         format: format_of(vendor),
@@ -296,69 +298,125 @@ pub async fn apply_template(
     let merged = match render_in_child(shared, &req).await {
         Ok(rendered) => check_output(vendor, mode, &rendered)
             .and_then(|()| apply(vendor, mode, &req.generated, &rendered)),
-        Err(error) => Err(error),
+        Err(RenderFailure::Busy) => return Err(RenderFailure::Busy),
+        Err(RenderFailure::Template(error)) => Err(error),
     };
     merged
         .map(|text| GeneratedFile {
             body: text.into_bytes(),
             content_type: generated.content_type,
         })
-        .map_err(|error| TemplateError {
-            line: error.line,
-            message: redact(&error.message, profile),
+        .map_err(|error| {
+            RenderFailure::Template(TemplateError {
+                line: error.line,
+                message: redact(&error.message, profile),
+            })
         })
+}
+
+/// Template del modello usato da [`render_phone_file`]: la versione resa e
+/// il MAC del suo `last_error`, per le scritture condizionate di
+/// [`note_template_failure`] e [`note_template_success`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedTemplate {
+    pub updated_at: DateTime,
+    pub failed_mac: Option<String>,
+}
+
+/// Esito di [`render_phone_file`].
+pub struct PhoneFile {
+    /// Il file da servire: con il template applicato, o il file generato.
+    pub file: GeneratedFile,
+    /// Errore del template (servito il file generato), già ripulito.
+    pub error: Option<TemplateError>,
+    /// Il template del modello, se il tenant ne ha uno per questo file.
+    pub template: Option<RenderedTemplate>,
+}
+
+/// [`render_phone_file`] non riuscito.
+#[derive(Debug)]
+pub enum PhoneFileError {
+    /// Errore dell'archivio.
+    Store(TelephonyError),
+    /// Il servizio non può rendere adesso ([`RenderFailure::Busy`]): né il
+    /// file generato né `last_error`.
+    Busy,
+}
+
+impl From<TelephonyError> for PhoneFileError {
+    fn from(error: TelephonyError) -> Self {
+        PhoneFileError::Store(error)
+    }
 }
 
 /// File con MAC del telefono (`part`), poi il file personalizzato del
 /// modello se il tenant ne ha uno (spec §8.7). Con un errore del template
 /// restituisce il file generato e l'errore già ripulito da password e
-/// token; un errore dell'archivio è l'`Err`. `part` deve essere valido per
-/// il produttore (`PolyPhone` solo per Poly).
+/// token. `part` deve essere valido per il produttore (`PolyPhone` solo
+/// per Poly).
 pub async fn render_phone_file(
     shared: &ProvisioningShared,
     db: &Database,
     built: &BuiltProfile,
     part: FilePart,
     tenant: TenantNames<'_>,
-) -> Result<(GeneratedFile, Option<TemplateError>), TelephonyError> {
+) -> Result<PhoneFile, PhoneFileError> {
     let profile = &built.profile;
     let vendor = profile.model.vendor;
     let generated = match part {
         FilePart::PolyPhone => custom_part_file(profile),
         FilePart::Main => generate(profile),
     };
+    let plain = |file| PhoneFile {
+        file,
+        error: None,
+        template: None,
+    };
     if !is_custom_part(vendor, part) {
-        return Ok((generated, None));
+        return Ok(plain(generated));
     }
     let Some(template) = get_file_template(db, vendor, profile.model.model).await? else {
-        return Ok((generated, None));
+        return Ok(plain(generated));
     };
-    Ok(
-        match apply_template(
-            shared,
-            profile,
-            built.label.as_deref(),
-            &generated,
-            template.mode,
-            &template.source,
-            tenant,
-        )
-        .await
-        {
-            Ok(file) => (file, None),
-            Err(error) => (generated, Some(error)),
-        },
+    let rendered = RenderedTemplate {
+        updated_at: template.updated_at,
+        failed_mac: template.last_error.map(|failure| failure.mac),
+    };
+    match apply_template(
+        shared,
+        profile,
+        built.label.as_deref(),
+        &generated,
+        template.mode,
+        &template.source,
+        tenant,
     )
+    .await
+    {
+        Ok(file) => Ok(PhoneFile {
+            file,
+            error: None,
+            template: Some(rendered),
+        }),
+        Err(RenderFailure::Template(error)) => Ok(PhoneFile {
+            file: generated,
+            error: Some(error),
+            template: Some(rendered),
+        }),
+        Err(RenderFailure::Busy) => Err(PhoneFileError::Busy),
+    }
 }
 
 /// Registra l'errore del file personalizzato su un telefono vero (spec
 /// §8.7): un `warn` con tenant, modello e MAC (mai sorgente né valori) e
-/// `last_error` sul template (al massimo una scrittura al minuto, salvo un
+/// `last_error` sul template, solo se è ancora la versione resa
+/// (`template.updated_at`; al massimo una scrittura al minuto, salvo un
 /// messaggio diverso). Un errore dell'archivio resta nel log.
 pub async fn note_template_failure(
     db: &Database,
     tenant: &str,
     profile: &PhoneProfile,
+    template: &RenderedTemplate,
     error: &TemplateError,
 ) {
     let model = profile.model;
@@ -371,6 +429,7 @@ pub async fn note_template_failure(
     if let Err(store) = record_template_failure(
         db,
         &template_id(model.vendor, model.model),
+        template.updated_at,
         &profile.mac,
         &error.to_string(),
         DateTime::now(),
@@ -381,6 +440,25 @@ pub async fn note_template_failure(
             "errore del file personalizzato di {} non registrato: {store}",
             template_id(model.vendor, model.model)
         );
+    }
+}
+
+/// Rendering riuscito su un telefono vero: se `last_error` del template è
+/// di questo telefono, lo toglie (una scrittura solo in quel caso, e solo
+/// se il template è ancora la versione resa). Senza, l'avviso del dettaglio
+/// resterebbe fino al salvataggio successivo.
+pub async fn note_template_success(
+    db: &Database,
+    profile: &PhoneProfile,
+    template: &RenderedTemplate,
+) {
+    if template.failed_mac.as_deref() != Some(profile.mac.as_str()) {
+        return;
+    }
+    let model = profile.model;
+    let id = template_id(model.vendor, model.model);
+    if let Err(store) = clear_template_failure(db, &id, template.updated_at, &profile.mac).await {
+        tracing::error!("errore del file personalizzato di {id} non tolto: {store}");
     }
 }
 

@@ -90,6 +90,10 @@ pub enum ServiceError {
     /// corpo `{"errors": [{"line", "message"}]}`; messaggi già ripuliti dai
     /// segreti).
     TemplateErrors(Vec<TemplateError>),
+    /// Solo dei file personalizzati: il rendering è occupato (tutti i
+    /// permessi presi) o il processo figlio non parte; non è un errore del
+    /// template (503 con `Retry-After: 5`).
+    RenderBusy,
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -113,7 +117,9 @@ impl ServiceError {
             | ServiceError::LockOut { .. }
             | ServiceError::Busy { .. }
             | ServiceError::Modified => StatusCode::CONFLICT,
-            ServiceError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            ServiceError::Unavailable { .. } | ServiceError::RenderBusy => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             ServiceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             ServiceError::NoSpace { .. } => StatusCode::INSUFFICIENT_STORAGE,
             ServiceError::Failed { .. } | ServiceError::Internal => {
@@ -185,6 +191,15 @@ impl IntoResponse for ServiceError {
             ServiceError::TemplateErrors(errors) => {
                 (status, axum::Json(serde_json::json!({ "errors": errors }))).into_response()
             }
+            ServiceError::RenderBusy => (
+                status,
+                [(
+                    axum::http::header::RETRY_AFTER,
+                    crate::provisioning::http::RENDER_RETRY_AFTER,
+                )],
+                crate::provisioning::render::BUSY_MESSAGE,
+            )
+                .into_response(),
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
                 (status, axum::Json(serde_json::json!({ "in_use_by": by }))).into_response()

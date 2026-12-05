@@ -1435,6 +1435,67 @@ const EDITOR: &str = "/acme/admin/phones/files/yealink/T54W";
 
 /// Provisioning configurato, un interno `201` con un telefono T54W (MAC_A):
 /// il cookie dell'amministratore e la password SIP.
+/// Il telefono `MAC_A` scarica il suo file dalla rotta pubblica.
+async fn phone_fetch(fx: &Fixture) {
+    yggdrasil_server::provisioning::rebuild_index(&fx.state)
+        .await
+        .unwrap();
+    let token = prov::load_settings(&context(&fx.state).db)
+        .await
+        .unwrap()
+        .token;
+    let mut request = axum::http::Request::builder()
+        .uri(format!("/_prov/{token}/805ec0aa1601.cfg"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ClientAddr("203.0.113.10".parse::<IpAddr>().unwrap()));
+    request
+        .extensions_mut()
+        .insert(yggdrasil_server::ClientScheme::Https);
+    let response = yggdrasil_server::provisioning::plain_app(fx.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// Ruling 14 (revisione finale, I1): nella pagina del telefono il file
+/// personalizzato è nell'anteprima solo per chi ha `Phones: Scrittura`;
+/// con `Lettura` il file generato e il testo condiviso.
+#[tokio::test]
+async fn phone_preview_applies_template_only_for_writers() {
+    let fx = fixture().await;
+    let (cookie, _) = phone_setup(&fx).await;
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let marker = "pin-scritto-a-mano-4711";
+    let reply = call_as(
+        &fx,
+        "phone_file_save",
+        &file_body("extra", &format!("custom.pin = {marker}\n")),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let query = "tenant=acme&mac=805ec0aa1601";
+    let full = json(&call_as(&fx, "phone_get", query, &cookie).await);
+    assert!(full["preview"].as_str().unwrap().contains(marker), "{full}");
+    assert_eq!(full["preview_without_template"], false);
+    let read = json(&call_as(&fx, "phone_get", query, &reader).await);
+    let text = read["preview"].as_str().unwrap();
+    assert!(!text.contains(marker), "{text}");
+    assert!(text.contains("********"), "{text}");
+    assert_eq!(read["preview_without_template"], true);
+    let uri = format!("/acme/admin/phones/{MAC_A}");
+    let html = page(&fx, &uri, &reader).await.body;
+    assert!(html.contains(texts::PREVIEW_WITHOUT_TEMPLATE), "{html}");
+    assert!(!html.contains(marker), "{html}");
+    let html = page(&fx, &uri, &cookie).await.body;
+    assert!(!html.contains(texts::PREVIEW_WITHOUT_TEMPLATE), "{html}");
+    assert!(html.contains(marker), "{html}");
+}
+
 async fn phone_setup(fx: &Fixture) -> (String, String) {
     configure_platform(fx).await;
     let cookie = admin(&fx.state).await;
@@ -1687,7 +1748,10 @@ async fn file_save_preview_and_reset_like_the_rest() {
         "{}",
         reply.body
     );
-    // La pagina del telefono: l'avviso nuovo, mai la sorgente né la password.
+    // La pagina del telefono: l'avviso nuovo dopo che il telefono ha
+    // scaricato il file (l'avviso viene da `last_error`, revisione finale
+    // I2), mai la sorgente né la password.
+    phone_fetch(&fx).await;
     let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &cookie).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert!(
