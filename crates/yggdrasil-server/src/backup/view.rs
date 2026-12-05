@@ -208,6 +208,7 @@ mod tests {
             tenant: "acme".to_string(),
             nome: "a.yggbak".to_string(),
             backup_di_sicurezza: "b.yggbak".to_string(),
+            avvisi: Vec::new(),
         };
         assert_eq!(
             restore_done_view(&done),

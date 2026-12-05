@@ -62,6 +62,19 @@ pub const FIRMWARE_DELETE: &str = "firmware.delete";
 /// `<produttore>/<modello> → <versione>` o `→ nessuno`.
 pub const FIRMWARE_DEFAULT: &str = "firmware.default";
 
+/// SIP cifrato acceso; il soggetto è l'impronta corta del certificato.
+pub const SIP_TLS_ENABLE: &str = "sip_tls.enable";
+/// SIP cifrato spento (con il riavvio di Asterisk); il soggetto è
+/// `riavvio di Asterisk`.
+pub const SIP_TLS_DISABLE: &str = "sip_tls.disable";
+/// «Ricarica ora» del certificato; il soggetto è `<short> installato` o
+/// `<short> invariato`.
+pub const SIP_TLS_RELOAD: &str = "sip_tls.reload";
+/// Certificato nuovo installato; il soggetto è `<short> scade il <data>`,
+/// utente `sistema` se il cambio è automatico. I rinnovi falliti non
+/// vengono qui: stanno nel log e in `last_error`.
+pub const SIP_TLS_CERT_CHANGED: &str = "sip_tls.cert_changed";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformAuditEntry {

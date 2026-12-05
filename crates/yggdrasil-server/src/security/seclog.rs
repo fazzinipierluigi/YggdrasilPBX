@@ -379,3 +379,20 @@ async fn read_new(path: &Path, offset: u64, tx: &mpsc::Sender<SecEvent>) -> Opti
     }
     Some(complete as u64)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Riga vera di Asterisk 22.11 su TLS (password sbagliata), registrata
+    /// dalla prova del Task 1 (`docs/progress/tasks/2026-12-05-prova-sip-tls.md`,
+    /// §5): il trasporto `TLS` si ignora come `UDP` e `TCP`.
+    #[test]
+    fn tls_remote_address_is_parsed() {
+        let line = r#"{"hostname":"","timestamp":"2026-12-05 20:42:46.405","identifiers":{"lwp":82,"callid":""},"logmsg":{"location":{"filename":"res_security_log.c","function":"security_event_stasis_cb","line":114},"level":"SECURITY","message":"SecurityEvent=\"ChallengeResponseFailed\",EventTV=\"2026-12-05T20:42:46.405+0000\",Severity=\"Error\",Service=\"PJSIP\",EventVersion=\"1\",AccountID=\"187\",SessionID=\"48a9l2caarq006sh\",LocalAddress=\"IPV4/TLS/10.1.3.10/5061\",RemoteAddress=\"IPV4/TLS/10.1.3.4/55118\",Challenge=\"1796503366/1222c6ba7ed087ba44cbfb74142fb2bc\",Response=\"fa71e5f24af3bedbc49b756112179851\",ExpectedResponse=\"\"\n"}}"#;
+        let event = parse_security_line(line).expect("riga TLS interpretata");
+        assert_eq!(event.kind, SecEventKind::BadPassword);
+        assert_eq!(event.ip, "10.1.3.4".parse::<IpAddr>().unwrap());
+        assert_eq!(event.account_hash, hash_account("187"));
+    }
+}

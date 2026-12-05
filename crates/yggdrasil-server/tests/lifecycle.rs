@@ -104,6 +104,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
             None,
             Default::default(),
             Default::default(),
+            None,
         ),
     )
     .await
@@ -161,6 +162,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         None,
         Default::default(),
         Default::default(),
+        None,
     ));
 
     // Prima dello shutdown, entrambi i sottosistemi devono essere operativi.

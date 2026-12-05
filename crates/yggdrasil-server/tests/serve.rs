@@ -347,3 +347,112 @@ async fn direct_tls_plain_listener_serves_plain_app_routes_and_redirects_the_res
         .unwrap()
         .unwrap();
 }
+
+/// Certificato DER e file PEM di una coppia firmata da sé per `localhost`.
+fn self_signed_pair() -> (Vec<u8>, tempfile::TempPath, tempfile::TempPath) {
+    let CertifiedKey { cert, signing_key } =
+        generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let mut cert_file = tempfile::NamedTempFile::new().unwrap();
+    cert_file.write_all(cert.pem().as_bytes()).unwrap();
+    let mut key_file = tempfile::NamedTempFile::new().unwrap();
+    key_file
+        .write_all(signing_key.serialize_pem().as_bytes())
+        .unwrap();
+    (
+        cert.der().to_vec(),
+        cert_file.into_temp_path(),
+        key_file.into_temp_path(),
+    )
+}
+
+/// Certificato presentato dal listener HTTPS a una connessione nuova.
+async fn served_certificate(https_port: u16) -> Vec<u8> {
+    let client = reqwest::Client::builder()
+        .tls_danger_accept_invalid_certs(true)
+        .tls_info(true)
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("https://127.0.0.1:{https_port}/ping"))
+        .send()
+        .await
+        .unwrap();
+    response
+        .extensions()
+        .get::<reqwest::tls::TlsInfo>()
+        .and_then(|info| info.peer_certificate())
+        .unwrap()
+        .to_vec()
+}
+
+/// Il `RustlsConfig` del listener HTTPS di `direct_tls` è quello tenuto in
+/// `SipTlsShared::https`: ricaricarlo cambia il certificato delle
+/// connessioni nuove senza riavviare il listener (spec del SIP su TLS, §8.3).
+#[tokio::test]
+async fn https_listener_reloads_the_panel_certificate() {
+    let http_port = free_port();
+    let https_port = free_port();
+    let (first_der, cert_path, key_path) = self_signed_pair();
+    let (second_der, second_cert, second_key) = self_signed_pair();
+    let config = Config {
+        mode: Mode::DirectTls {
+            https_port,
+            cert_path: cert_path.to_path_buf(),
+            key_path: key_path.to_path_buf(),
+        },
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        http_port,
+        domain: None,
+        logging: LoggingConfig {
+            path: PathBuf::from("/tmp/test.log"),
+            level: LevelFilter::INFO,
+        },
+        asterisk_release: None,
+        tui_socket: PathBuf::from("/nonexistent/tui.sock"),
+        sip_tls: None,
+        trusted_proxies: Vec::new(),
+    };
+    let tls_config = yggdrasil_server::tls::load_tls_config(&cert_path, &key_path)
+        .await
+        .unwrap();
+    let shared = yggdrasil_server::sip_tls::SipTlsShared::new(None);
+    shared.set_https(tls_config.clone());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(yggdrasil_server::run_with_plain_tls(
+        config,
+        test_app(),
+        Router::new(),
+        Some(tls_config),
+        async move {
+            let _ = shutdown_rx.await;
+        },
+    ));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_eq!(served_certificate(https_port).await, first_der);
+    shared
+        .https()
+        .unwrap()
+        .reload_from_pem_file(&second_cert, &second_key)
+        .await
+        .unwrap();
+    assert_eq!(served_certificate(https_port).await, second_der);
+    // Una coppia rotta non cambia nulla.
+    assert!(
+        shared
+            .https()
+            .unwrap()
+            .reload_from_pem_file(&second_cert, &key_path)
+            .await
+            .is_err()
+    );
+    assert_eq!(served_certificate(https_port).await, second_der);
+
+    let _ = shutdown_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("run_with_plain_tls() did not shut down in time")
+        .unwrap()
+        .unwrap();
+}

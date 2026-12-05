@@ -29,7 +29,10 @@ pub struct SipTlsShared {
     /// Ultimo stato letto dei file sorgente (`mtime` e dimensione).
     pub last_seen: Mutex<Option<SourceStamp>>,
     /// Listener HTTPS di `direct_tls`, ricaricato con la stessa coppia.
-    pub https: Option<RustlsConfig>,
+    /// Lo imposta l'avvio del servizio, dopo la costruzione dello stato.
+    pub https: Mutex<Option<RustlsConfig>>,
+    /// Ora dell'ultimo controllo, per il prossimo mostrato dal pannello.
+    pub last_check: Mutex<Option<mongodb::bson::DateTime>>,
 }
 
 impl SipTlsShared {
@@ -38,6 +41,26 @@ impl SipTlsShared {
             source,
             ..Default::default()
         }
+    }
+
+    /// Listener HTTPS del pannello da ricaricare con la coppia, se c'è.
+    pub fn https(&self) -> Option<RustlsConfig> {
+        self.https.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Collega il listener HTTPS di `direct_tls` (una volta, all'avvio).
+    pub fn set_https(&self, config: RustlsConfig) {
+        *self.https.lock().unwrap_or_else(|e| e.into_inner()) = Some(config);
+    }
+
+    /// Prossimo controllo periodico; `None` senza fonte o prima del primo.
+    pub fn next_check(&self) -> Option<mongodb::bson::DateTime> {
+        self.source.as_ref()?;
+        let last = (*self.last_check.lock().unwrap_or_else(|e| e.into_inner()))?;
+        let interval = i64::try_from(self.interval.as_millis()).unwrap_or(i64::MAX);
+        Some(mongodb::bson::DateTime::from_millis(
+            last.timestamp_millis().saturating_add(interval),
+        ))
     }
 }
 
@@ -48,7 +71,8 @@ impl Default for SipTlsShared {
             check_lock: tokio::sync::Mutex::new(()),
             interval: CHECK_INTERVAL,
             last_seen: Mutex::new(None),
-            https: None,
+            https: Mutex::new(None),
+            last_check: Mutex::new(None),
         }
     }
 }
@@ -59,7 +83,7 @@ impl std::fmt::Debug for SipTlsShared {
         f.debug_struct("SipTlsShared")
             .field("source", &self.source)
             .field("interval", &self.interval)
-            .field("https", &self.https.is_some())
+            .field("https", &self.https().is_some())
             .finish()
     }
 }

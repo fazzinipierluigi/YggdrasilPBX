@@ -72,6 +72,9 @@ rustls = "0.23"
 toml = "1"
 tokio-util = "0.7.19"
 rcgen = "0.14.10"
+# Certificato del SIP su TLS (Fase 3, pezzo 4): soggetto, emittente, SAN e date
+# del foglio. Solo parsing, nessuna feature (prova del Task 1, V13).
+x509-parser = { version = "0.18.1", default-features = false }
 tempfile = "3.27.0"
 rustix = "1.1.5"
 # Template dei file dei telefoni (Fase 3, pezzo 3): `cargo info minijinja@3.1.0`.

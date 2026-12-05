@@ -7832,6 +7832,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "x509-parser",
  "yggdrasil-acl",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
