@@ -664,6 +664,50 @@ async fn extensions_allow_alaw_then_ulaw() {
     }
 }
 
+/// BLF (Fase 3, pezzo 2, Task 11): ogni endpoint di interno cerca gli hint
+/// nel context interno, e lì c'è l'hint di ogni interno.
+#[tokio::test]
+async fn endpoints_have_subscribe_context() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Uno", "acme").await.unwrap();
+    create_extension(&db, "101", "Due", "acme").await.unwrap();
+    create_trunk(&db, "prov", "Provider", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+
+    let (pjsip, dialplan) = generate(&mongo).await;
+
+    for number in ["100", "101"] {
+        let endpoint = typed_section(&pjsip, &format!("acme-{number}"), "endpoint").unwrap();
+        assert!(
+            endpoint.contains("subscribe_context = tenant-acme-sys_internal\n"),
+            "{endpoint}"
+        );
+    }
+    // Il trunk non riceve `SUBSCRIBE` dai telefoni: niente `subscribe_context`.
+    let trunks: Vec<(String, String)> = sections(&pjsip)
+        .into_iter()
+        .filter(|(name, body)| body.contains("type = endpoint\n") && !name.starts_with("acme-1"))
+        .collect();
+    assert_eq!(trunks.len(), 1, "{pjsip}");
+    assert!(
+        !trunks[0].1.contains("subscribe_context"),
+        "{}",
+        trunks[0].1
+    );
+    let internal = context(&dialplan, "tenant-acme-sys_internal");
+    assert!(
+        internal.contains("exten => 100,hint,PJSIP/acme-100\n"),
+        "{internal}"
+    );
+    assert!(
+        internal.contains("exten => 101,hint,PJSIP/acme-101\n"),
+        "{internal}"
+    );
+}
+
 #[tokio::test]
 async fn extension_endpoint_has_callerid_from_name_and_number() {
     let mongo = common::start().await;

@@ -10,14 +10,18 @@
 //! 4. tenant non attivo, provisioning spento, IP fuori dalle reti del tenant,
 //!    nome non riconosciuto → 404 senza evento;
 //! 5. file comune → 200; file con MAC: telefono assente → 404 (sconosciuto
-//!    annotato, oltre 50 MAC per IP un evento), produttore diverso → 404;
-//! 6. altrimenti 200 con il file del telefono e `last_fetch`.
+//!    annotato, oltre 50 MAC per IP un evento), produttore del telefono non
+//!    fra i candidati del nome → 404 senza evento (nomi ambigui, §8.2);
+//! 6. altrimenti 200 con il file del telefono e `last_fetch`: per un Poly
+//!    `<mac>.cfg` è il master senza segreti e `<mac>-yggdrasil.cfg` il file
+//!    con le registrazioni.
 //!
 //! Il limitatore da 60 al minuto per IP e gli eventi `prov_scan` contano solo
 //! le risposte negative (404/403): un file servito a un token e a un MAC
 //! validi non è mai limitato né contato. Gli IP fidati non sono limitati.
 //! Nei log il percorso è sempre [`masked_path`]: mai il token né il corpo.
 
+use crate::provisioning::profile::build_profile;
 use crate::proxy::{ClientAddr, ClientScheme};
 use crate::security::ProvScanNote;
 use crate::security::http_firewall;
@@ -35,11 +39,10 @@ use mongodb::bson::DateTime;
 use std::net::IpAddr;
 use std::time::Instant;
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
-use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::{
-    Account, CommonProfile, FetchScheme, FetchWrite, FilePart, GeneratedFile, LastFetch,
-    LineAccount, Mac, PhoneOverrides, PhoneProfile, RequestedFile, clean_user_agent, effective,
-    effective_settings, find_model, find_phone, generate, generate_common, is_valid_file_name,
+    CommonProfile, FetchScheme, FetchWrite, FilePart, GeneratedFile, LastFetch, Mac,
+    PhoneOverrides, RequestedFile, Vendor, clean_user_agent, effective, effective_settings,
+    find_model, find_phone, generate, generate_common, generate_secondary, is_valid_file_name,
     is_valid_token, note_unknown, parse_file_name, peek_settings, provisioning_url, record_fetch,
     record_refused,
 };
@@ -48,9 +51,6 @@ use yggdrasil_telephony::settings::get_settings;
 
 /// Percorso della rotta pubblica.
 pub const PROV_ROUTE: &str = "/_prov/{token}/{file}";
-
-/// Porta SIP dei telefoni: fissa.
-const SIP_PORT: u16 = 5060;
 
 /// Corpo del 403 per lo schema HTTP rifiutato.
 pub const PLAIN_HTTP_REFUSED: &str = "Provisioning solo in HTTPS";
@@ -413,14 +413,14 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
         return Decision::Refuse(Refusal::not_found());
     };
     let url = provisioning_url(&effective.public_url, &settings.token);
-    let timezone = match get_settings(&db).await {
-        Ok(tenant_settings) => tenant_settings.timezone,
-        Err(error) => return failed(asked, error),
-    };
 
     match requested {
         // 8. File comune: basta il token.
         RequestedFile::Common { model } => {
+            let timezone = match get_settings(&db).await {
+                Ok(tenant_settings) => tenant_settings.timezone,
+                Err(error) => return failed(asked, error),
+            };
             let common = CommonProfile {
                 provisioning_url: url,
                 settings: effective_settings(&timezone, &settings, &PhoneOverrides::default()),
@@ -445,11 +445,9 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 }
                 Err(error) => return failed(asked, error),
             };
+            // Il nome deve essere uno di quelli che il produttore del
+            // telefono chiede: il file nel formato sbagliato non esce mai.
             if !candidates.contains(&phone.vendor) {
-                return Decision::Refuse(Refusal::not_found());
-            }
-            // `<mac>-yggdrasil.cfg`: il file del telefono Poly arriva con il Task 11.
-            if part == FilePart::PolyPhone {
                 return Decision::Refuse(Refusal::not_found());
             }
             let Some(model) = find_model(phone.vendor, &phone.model) else {
@@ -459,35 +457,21 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 );
                 return Decision::Refuse(Refusal::not_found());
             };
-            // 10. Interno assente o non assegnato: file senza account.
-            // Solo la linea 1 e nessun tasto: linee in più e tasti arrivano con il Task 11.
-            let account = match &phone.extension {
-                Some(number) => match find_extension(&db, number).await {
-                    Ok(extension) => extension.map(|extension| LineAccount {
-                        line: 1,
-                        account: Account {
-                            number: extension.number,
-                            display_name: extension.display_name,
-                            sip_username: extension.sip_username,
-                            sip_password: extension.sip_password,
-                        },
-                        transport: phone.transport,
-                    }),
-                    Err(error) => return failed(asked, error),
-                },
-                None => None,
+            // 10. Linee, tasti e impostazioni; un interno assente lascia la
+            // sua linea senza account, un tasto orfano si salta.
+            let built = match build_profile(&db, &phone, model, &effective.sip_host, url, &settings)
+                .await
+            {
+                Ok(built) => built,
+                Err(error) => return failed(asked, error),
             };
-            let profile = PhoneProfile {
-                mac: phone.mac.clone(),
-                model,
-                accounts: account.into_iter().collect(),
-                sip_host: effective.sip_host,
-                sip_port: SIP_PORT,
-                provisioning_url: url,
-                settings: effective_settings(&timezone, &settings, &phone.overrides),
-                resync_min: settings.resync_min,
-                keys: None,
-                expansion_modules: phone.expansion_modules,
+            let generated = match (part, phone.vendor) {
+                (FilePart::Main, _) => generate(&built.profile),
+                (FilePart::PolyPhone, Vendor::Poly) => match generate_secondary(&built.profile) {
+                    Some(file) => file,
+                    None => return Decision::Refuse(Refusal::not_found()),
+                },
+                (FilePart::PolyPhone, _) => return Decision::Refuse(Refusal::not_found()),
             };
             let fetch = Fetch {
                 db,
@@ -503,7 +487,7 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                     },
                 },
             };
-            Decision::Serve(generate(&profile), Some(fetch))
+            Decision::Serve(generated, Some(fetch))
         }
     }
 }

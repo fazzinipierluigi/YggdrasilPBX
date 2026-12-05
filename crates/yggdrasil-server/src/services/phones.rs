@@ -17,7 +17,7 @@
 //! non riesce resta un `warn` e il giro dei 60 s ricostruisce l'indice.
 
 use super::{ServiceError, audit, non_empty, platform_audit};
-use crate::provisioning::refresh_tenant;
+use crate::provisioning::{build_profile, refresh_tenant};
 use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
@@ -25,16 +25,12 @@ use serde::{Serialize, Serializer};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::{
-    self as prov, Account, FetchScheme, LastFetch, LineAccount, Mac, Phone, PhoneInput,
-    PhoneProfile, PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch,
-    RequestedFile, SettingsInput, Transport, Vendor, effective, effective_settings, find_model,
-    model_from_user_agent, parse_file_name, provisioning_url, vendor_hint,
+    self as prov, FetchScheme, LastFetch, Mac, Phone, PhoneInput, PlatformProvisioning,
+    ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile, SettingsInput, Transport,
+    Vendor, effective, find_model, model_from_user_agent, parse_file_name, provisioning_url,
+    vendor_hint,
 };
 use yggdrasil_telephony::security::Cidr;
-use yggdrasil_telephony::settings::get_settings;
-
-/// Porta SIP dei telefoni: fissa.
-const SIP_PORT: u16 = 5060;
 
 /// Token mascherato nell'URL mostrato senza `Phones: Scrittura`.
 pub const MASKED_TOKEN: &str = "********";
@@ -461,9 +457,9 @@ pub async fn delete(
     Ok(())
 }
 
-/// Anteprima del file del telefono con la password a `********` e il token
-/// a `<token>`. Con il provisioning spento l'URL e l'host SIP mancanti
-/// restano vuoti.
+/// Anteprima del file del telefono con la password di ogni linea a
+/// `********` e il token a `<token>` (per Poly il file `<mac>-yggdrasil.cfg`).
+/// Con il provisioning spento l'URL e l'host SIP mancanti restano vuoti.
 pub async fn preview(
     state: &AppState,
     tenant: &TenantContext,
@@ -490,37 +486,17 @@ pub async fn preview(
                 .unwrap_or_default(),
         ),
     };
-    // Solo la linea 1 e nessun tasto: linee in più e tasti arrivano con il Task 11.
-    let account = match &phone.extension {
-        Some(number) => find_extension(&tenant.db, number)
-            .await
-            .map_err(internal)?
-            .map(|extension| LineAccount {
-                line: 1,
-                account: Account {
-                    number: extension.number,
-                    display_name: extension.display_name,
-                    sip_username: extension.sip_username,
-                    sip_password: extension.sip_password,
-                },
-                transport: phone.transport,
-            }),
-        None => None,
-    };
-    let timezone = get_settings(&tenant.db).await.map_err(internal)?.timezone;
-    let profile = PhoneProfile {
-        mac: phone.mac,
+    let built = build_profile(
+        &tenant.db,
+        &phone,
         model,
-        accounts: account.into_iter().collect(),
-        sip_host,
-        sip_port: SIP_PORT,
-        provisioning_url: provisioning_url(&public_url, &settings.token),
-        settings: effective_settings(&timezone, &settings, &phone.overrides),
-        resync_min: settings.resync_min,
-        keys: None,
-        expansion_modules: phone.expansion_modules,
-    };
-    Ok(prov::preview(&profile))
+        &sip_host,
+        provisioning_url(&public_url, &settings.token),
+        &settings,
+    )
+    .await
+    .map_err(internal)?;
+    Ok(prov::preview(&built.profile))
 }
 
 // ------------------------------------------------------- impostazioni ----

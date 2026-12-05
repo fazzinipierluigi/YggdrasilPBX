@@ -1,15 +1,18 @@
 //! Provisioning dei telefoni lato server: la rotta pubblica
 //! `/_prov/{token}/{file}` ([`http`]), l'indice dei token dei tenant
-//! ([`index`]) e i limiti per IP ([`guard`]).
+//! ([`index`]), i limiti per IP ([`guard`]) e il profilo del telefono per i
+//! generatori ([`profile`]).
 
 pub mod guard;
 pub mod http;
 pub mod index;
+pub mod profile;
 pub mod rest;
 
 pub use guard::{Guard, RateLimiter, UnknownMacs};
 pub use http::{PROV_ROUTE, plain_app, router};
 pub use index::{IndexEntry, TokenIndex, rebuild_index, refresh_tenant, run_index_refresh};
+pub use profile::{BuiltProfile, KeysOrigin, SIP_PORT, build_profile};
 
 use std::sync::{Arc, Mutex, RwLock};
 use yggdrasil_telephony::provisioning::PlatformProvisioning;

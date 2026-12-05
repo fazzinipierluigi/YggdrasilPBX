@@ -337,6 +337,7 @@ fn pjsip_extension(
         "[{qualified}]\n\
          type = endpoint\n\
          context = {context}\n\
+         subscribe_context = tenant-{slug}-sys_internal\n\
          disallow = all\n\
          allow = alaw,ulaw\n\
          direct_media = no\n\
@@ -1797,6 +1798,24 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
         )
         .chain(SERVICE_CODES)
         .collect()
+}
+
+/// `hint` dell'interno nel context interno, per il BLF dei telefoni (Fase 3,
+/// pezzo 2, Task 1, vincolo 1): gli endpoint lo trovano con
+/// `subscribe_context`. Come in `agent_context`, l'interno che può occupare
+/// una postazione unisce il device della postazione; un numero che non è un
+/// identificatore non ha hint.
+fn extension_hint(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> String {
+    let number = plan.extension.number.as_str();
+    if validate_identifier(number).is_err() {
+        return String::new();
+    }
+    let device = if has_desks && plan.can_occupy {
+        format!("&{}", apps::desk_device(slug, number))
+    } else {
+        String::new()
+    };
+    format!("exten => {number},hint,PJSIP/{slug}-{number}{device}\n")
 }
 
 /// `exten` di un interno nel context interno. Senza cellulare né postazione
@@ -3337,6 +3356,7 @@ pub async fn generate_config_at(
                 &recording_steps,
                 &recording.dial_options(&recording_steps),
             ));
+            internal_context.push_str(&extension_hint(slug_str, plan, has_desks));
             for context in [
                 occupant_context(slug_str, plan, has_desks, &recording),
                 mobile_context(slug_str, plan),

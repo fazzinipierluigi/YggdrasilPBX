@@ -6,13 +6,12 @@
 //! interno senza classe, postazione), risale le righe `include =>` di
 //! `extensions.conf` dal `context` dell'endpoint in `pjsip.conf`.
 //!
-//! Esito del Task 1: **nessuno dei tre endpoint arriva agli hint degli
-//! interni** (oggi un `exten => N,hint,` per gli interni esiste solo nel
-//! context `sys_agent`, e solo se il tenant ha code), e la postazione non
-//! arriva nemmeno all'hint dello slot (il suo context non include nulla).
-//! Il test fissa lo stato di oggi; il Task 11 lo capovolge
-//! (`endpoint_contexts_reach_the_hints`) quando aggiunge gli hint degli
-//! interni al context interno e `subscribe_context` agli endpoint.
+//! Esito del Task 1: nessuno dei tre endpoint arrivava agli hint degli
+//! interni (c'erano solo nel context `sys_agent`, e solo con le code), e la
+//! postazione non arrivava nemmeno all'hint dello slot. Il Task 11 scrive
+//! l'`hint` di ogni interno nel context interno e `subscribe_context =
+//! tenant-<slug>-sys_internal` su ogni endpoint: Asterisk cerca l'hint di un
+//! `SUBSCRIBE` in `subscribe_context` quando c'è, altrimenti in `context`.
 
 mod common;
 
@@ -60,8 +59,9 @@ fn parse_dialplan(text: &str) -> BTreeMap<String, Context> {
     contexts
 }
 
-/// `context` dell'endpoint `[endpoint]` di `pjsip.conf`.
-fn endpoint_context(pjsip: &str, endpoint: &str) -> String {
+/// Valore della chiave `key` (`context`, `subscribe_context`) dell'endpoint
+/// `[endpoint]` di `pjsip.conf`; `None` se la sezione non la scrive.
+fn endpoint_value(pjsip: &str, endpoint: &str, key: &str) -> Option<String> {
     let header = format!("[{endpoint}]");
     let mut inside = false;
     for line in pjsip.lines().map(str::trim) {
@@ -69,11 +69,14 @@ fn endpoint_context(pjsip: &str, endpoint: &str) -> String {
             inside = line == header;
             continue;
         }
-        if inside && let Some(value) = line.strip_prefix("context =") {
-            return value.trim().to_string();
+        if inside
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim() == key
+        {
+            return Some(value.trim().to_string());
         }
     }
-    panic!("endpoint {endpoint} senza context in pjsip.conf:\n{pjsip}");
+    None
 }
 
 /// Numeri con un `hint` raggiungibili dal context `start` seguendo gli
@@ -139,45 +142,56 @@ async fn generate_tenant(mongo: &common::TestMongo) -> (String, String) {
     )
 }
 
-/// Stato di oggi, osservato nel Task 1 (`cargo test … -- --nocapture`):
+/// Context in cui Asterisk cerca l'hint di un `SUBSCRIBE` dell'endpoint:
+/// `subscribe_context`, se c'è, altrimenti `context`.
+fn subscribe_start(pjsip: &str, endpoint: &str) -> String {
+    endpoint_value(pjsip, endpoint, "subscribe_context")
+        .or_else(|| endpoint_value(pjsip, endpoint, "context"))
+        .unwrap_or_else(|| panic!("endpoint {endpoint} senza context in pjsip.conf:\n{pjsip}"))
+}
+
+/// Prima del Task 11 (osservato nel Task 1):
 ///
 /// ```text
 /// blf-101: context tenant-blf-cos_base, hint raggiungibili {"7161"}
 /// blf-102: context tenant-blf, hint raggiungibili {"7161"}
 /// blf-103: context tenant-blf-desk_103, hint raggiungibili {}
-/// context con hint: ["tenant-blf-sys_internal: {\"7161\"}"]
 /// ```
 ///
-/// Il Task 11 capovolge questo test in `endpoint_contexts_reach_the_hints`:
-/// per ognuno dei tre endpoint, `101` e `7161` raggiungibili.
+/// Dopo: ognuno dei tre endpoint (classe, senza classe, postazione) arriva
+/// agli hint degli interni e dello slot di parcheggio.
 #[tokio::test]
-async fn endpoint_contexts_do_not_reach_the_hints_today() {
+async fn endpoint_contexts_reach_the_hints() {
     let mongo = common::start().await;
     let (pjsip, dialplan) = generate_tenant(&mongo).await;
     let contexts = parse_dialplan(&dialplan);
     for endpoint in ["blf-101", "blf-102", "blf-103"] {
-        let context = endpoint_context(&pjsip, endpoint);
-        let hints = reachable_hints(&contexts, &context);
-        eprintln!("{endpoint}: context {context}, hint raggiungibili {hints:?}");
-        assert!(
-            !hints.contains("101"),
-            "{endpoint} (context {context}) arriva già all'hint di 101: il Task 11 capovolge il test"
-        );
-        // Gli interni con o senza classe includono il context interno,
-        // dove stanno gli hint degli slot; la postazione non include nulla.
         assert_eq!(
-            hints.contains("7161"),
-            endpoint != "blf-103",
-            "{endpoint} (context {context}): {hints:?}"
+            endpoint_value(&pjsip, endpoint, "subscribe_context").as_deref(),
+            Some("tenant-blf-sys_internal"),
+            "{endpoint}"
         );
+        let start = subscribe_start(&pjsip, endpoint);
+        let hints = reachable_hints(&contexts, &start);
+        eprintln!("{endpoint}: subscribe da {start}, hint raggiungibili {hints:?}");
+        for number in ["101", "102", "103", "7161"] {
+            assert!(
+                hints.contains(number),
+                "{endpoint} (da {start}) non arriva all'hint di {number}: {hints:?}"
+            );
+        }
     }
-    // Nessun hint degli interni in nessun context (il tenant non ha code:
-    // niente `sys_agent`); l'unico context con hint è quello interno.
-    let with_hints: Vec<&str> = contexts
-        .iter()
-        .filter(|(_, context)| !context.hints.is_empty())
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(with_hints, ["tenant-blf-sys_internal"]);
-    assert!(!contexts["tenant-blf-sys_internal"].hints.contains("101"));
+    // Gli hint degli interni stanno nel context interno (il tenant non ha
+    // code: niente `sys_agent`).
+    let internal = &contexts["tenant-blf-sys_internal"].hints;
+    for number in ["101", "102", "103", "7161"] {
+        assert!(internal.contains(number), "{internal:?}");
+    }
+    assert!(!contexts.contains_key("tenant-blf-sys_agent"));
+    // La postazione (103) è un interno con il suo endpoint: il suo hint è
+    // solo quello.
+    assert!(
+        dialplan.contains("exten => 103,hint,PJSIP/blf-103\n"),
+        "{dialplan}"
+    );
 }

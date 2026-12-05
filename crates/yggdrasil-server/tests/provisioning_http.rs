@@ -15,17 +15,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower::ServiceExt;
 use yggdrasil_db::apply_pending;
+use yggdrasil_server::TenantContext;
 use yggdrasil_server::provisioning::{plain_app, rebuild_index, refresh_tenant};
 use yggdrasil_server::security::{EventRow, FirewallSnapshot};
+use yggdrasil_server::services::phones as phone_service;
 use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::extension::{
     create_extension, find_extension, regenerate_sip_password, set_extension_options,
 };
 use yggdrasil_telephony::provisioning::{
-    FetchScheme, Mac, PhoneInput, PlatformProvisioning, ProvLanguage, SettingsInput, Transport,
-    Vendor, create_phone, find_phone, list_unknown, load_settings, peek_settings, rotate_token,
-    save_platform, save_settings,
+    ExtraLine, FetchScheme, Key, KeyKind, Mac, PhoneInput, PhoneOverrides, PlatformProvisioning,
+    ProvLanguage, SettingsInput, TimeFormat, Transport, Vendor, create_phone, find_model,
+    find_phone, list_unknown, load_settings, peek_settings, put_template, rotate_token,
+    save_platform, save_settings, set_phone_keys, update_phone,
 };
 use yggdrasil_telephony::security::{
     BanRule, BanScope, Cidr, NetworkEntry, SecuritySettings, Zone, active_bans,
@@ -942,4 +945,447 @@ async fn last_fetch_is_written_at_most_once_a_minute() {
         .last_fetch
         .unwrap();
     assert_eq!(third.ip, "203.0.113.11");
+}
+
+// ------------------------------------------------ pezzo 2 (Task 11) ----
+
+/// Interni `numbers` del tenant acme, con il nome «Interno N».
+async fn extensions(env: &Env, numbers: &[&str]) {
+    for number in numbers {
+        create_extension(&env.acme, number, &format!("Interno {number}"), "acme")
+            .await
+            .unwrap();
+    }
+}
+
+fn with_lines(mut input: PhoneInput, lines: &[(u8, &str)]) -> PhoneInput {
+    input.extra_lines = Some(
+        lines
+            .iter()
+            .map(|(line, extension)| ExtraLine {
+                line: *line,
+                extension: extension.to_string(),
+            })
+            .collect(),
+    );
+    input
+}
+
+fn key(index: u16, kind: KeyKind) -> Key {
+    Key {
+        module: 0,
+        index,
+        kind,
+        label: None,
+    }
+}
+
+const POLY_MAC: &str = "64:16:7F:00:00:01";
+const POLY_HEX: &str = "64167f000001";
+
+/// Poly VVX450 con 191 sulla linea 1, 192 e 193 sulle linee 2 e 3.
+async fn poly_with_three_lines(env: &Env) {
+    extensions(env, &["191", "192", "193"]).await;
+    create_phone(
+        &env.acme,
+        &with_lines(
+            phone(POLY_MAC, Vendor::Poly, "VVX450", Some("191")),
+            &[(2, "192"), (3, "193")],
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn ambiguous_name_serves_the_inventory_vendor_only() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["191"]).await;
+    create_phone(
+        &env.acme,
+        &phone("0C:38:3E:00:00:01", Vendor::Fanvil, "X4U", None),
+    )
+    .await
+    .unwrap();
+    create_phone(
+        &env.acme,
+        &phone(POLY_MAC, Vendor::Poly, "VVX450", Some("191")),
+    )
+    .await
+    .unwrap();
+    create_phone(
+        &env.acme,
+        &phone("7C:2F:80:00:00:01", Vendor::Gigaset, "N870", None),
+    )
+    .await
+    .unwrap();
+
+    // `<mac>.cfg`: Yealink, Fanvil o Poly secondo l'inventario.
+    let fanvil = get(&env, &prov(&tok, "0c383e000001.cfg")).await;
+    assert_eq!(fanvil.status, StatusCode::OK);
+    assert!(fanvil.body.contains("<sysConf>"), "{}", fanvil.body);
+    let poly = get(&env, &prov(&tok, &format!("{POLY_HEX}.cfg"))).await;
+    assert_eq!(poly.status, StatusCode::OK);
+    assert!(
+        poly.body
+            .contains(&format!("CONFIG_FILES=\"{POLY_HEX}-yggdrasil.cfg\"")),
+        "{}",
+        poly.body
+    );
+    let secret = password(&env.acme, "191").await;
+    assert!(!poly.body.contains(&secret), "master con la password");
+    assert!(!poly.body.contains("acme-191"), "master con l'utente");
+    assert!(!poly.body.contains("Interno 191"), "master con il nome");
+    assert_negative(&get(&env, &prov(&tok, "7c2f80000001.cfg")).await);
+
+    // `<MAC>.xml`: Snom o Gigaset.
+    let gigaset = get(&env, &prov(&tok, "7C2F80000001.xml")).await;
+    assert_eq!(gigaset.status, StatusCode::OK);
+    assert!(
+        gigaset.body.contains("productID=\"e2\""),
+        "{}",
+        gigaset.body
+    );
+    let beta = token(&env.beta).await;
+    let snom = get(&env, &prov(&beta, "000413AABBCC.xml")).await;
+    assert_eq!(snom.status, StatusCode::OK);
+    assert!(snom.body.contains("<phone-settings>"), "{}", snom.body);
+    assert_negative(&get(&env, &prov(&tok, "0C383E000001.xml")).await);
+    assert_no_events(&env.state).await;
+}
+
+#[tokio::test]
+async fn poly_phone_file_only_for_poly() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["191"]).await;
+    create_phone(
+        &env.acme,
+        &phone(POLY_MAC, Vendor::Poly, "VVX450", Some("191")),
+    )
+    .await
+    .unwrap();
+    let reply = get(&env, &prov(&tok, &format!("{POLY_HEX}-yggdrasil.cfg"))).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_safe_headers(&reply.headers);
+    assert!(
+        reply.body.contains(&format!(
+            "reg.1.auth.password=\"{}\"",
+            password(&env.acme, "191").await
+        )),
+        "{}",
+        reply.body
+    );
+    // Lo scaricamento del file secondario si annota sul telefono.
+    let fetch = find_phone(&env.acme, &Mac::parse(POLY_HEX).unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .last_fetch
+        .unwrap();
+    assert_eq!(fetch.file, format!("{POLY_HEX}-yggdrasil.cfg"));
+    // Un Yealink non ha il file secondario.
+    assert_negative(&get(&env, &prov(&tok, "805ec0aa1601-yggdrasil.cfg")).await);
+    assert_no_events(&env.state).await;
+}
+
+#[tokio::test]
+async fn grandstream_mac_and_common_files() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["191"]).await;
+    create_phone(
+        &env.acme,
+        &phone(
+            "00:0B:82:00:00:01",
+            Vendor::Grandstream,
+            "GRP2614",
+            Some("191"),
+        ),
+    )
+    .await
+    .unwrap();
+    let secret = password(&env.acme, "191").await;
+    let reply = get(&env, &prov(&tok, "cfg000b82000001.xml")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("<gs_provision"), "{}", reply.body);
+    assert!(reply.body.contains(&secret), "{}", reply.body);
+    let common = get(&env, &prov(&tok, "cfggrp2614.xml")).await;
+    assert_eq!(common.status, StatusCode::OK);
+    assert!(common.body.contains("<gs_provision"), "{}", common.body);
+    assert!(!common.body.contains(&secret));
+    assert!(!common.body.contains("acme-191"));
+    // Il file binario non si serve.
+    assert_negative(&get(&env, &prov(&tok, "cfg000b82000001")).await);
+}
+
+#[tokio::test]
+async fn extra_lines_are_in_the_file() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["194", "195", "196"]).await;
+    create_phone(
+        &env.acme,
+        &with_lines(
+            phone("80:5E:C0:00:00:70", Vendor::Yealink, "W70B", Some("194")),
+            &[(2, "195"), (3, "196")],
+        ),
+    )
+    .await
+    .unwrap();
+    let reply = get(&env, &prov(&tok, "805ec0000070.cfg")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    for (line, number) in [(1, "194"), (2, "195"), (3, "196")] {
+        assert!(
+            reply
+                .body
+                .contains(&format!("account.{line}.user_name = acme-{number}\n")),
+            "{}",
+            reply.body
+        );
+        assert!(reply.body.contains(&password(&env.acme, number).await));
+        assert!(
+            reply
+                .body
+                .contains(&format!("handset.{line}.incoming_lines = {line}\n")),
+            "{}",
+            reply.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn template_keys_are_used_until_custom() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["191"]).await;
+    let model = find_model(Vendor::Yealink, "T54W").unwrap();
+    put_template(
+        &env.acme,
+        model,
+        vec![key(
+            1,
+            KeyKind::Blf {
+                extension: "191".into(),
+            },
+        )],
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let mac = Mac::parse(YEALINK_FILE.trim_end_matches(".cfg")).unwrap();
+
+    // Senza tasti propri: il modello del tenant.
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(body.contains("linekey.1.type = 16\n"), "{body}");
+    assert!(body.contains("linekey.1.value = 191\n"), "{body}");
+    assert!(body.contains("linekey.1.label = Interno 191\n"), "{body}");
+
+    // Tasti propri: il modello non conta più.
+    set_phone_keys(
+        &env.acme,
+        &mac,
+        Some(vec![key(
+            2,
+            KeyKind::SpeedDial {
+                number: "333".into(),
+            },
+        )]),
+    )
+    .await
+    .unwrap();
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(body.contains("linekey.1.type = 0\n"), "{body}");
+    assert!(body.contains("linekey.2.type = 13\n"), "{body}");
+    assert!(body.contains("linekey.2.value = 333\n"), "{body}");
+    assert!(!body.contains("= 191\n"), "{body}");
+
+    // Di nuovo come il modello.
+    set_phone_keys(&env.acme, &mac, None).await.unwrap();
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(body.contains("linekey.1.type = 16\n"), "{body}");
+    assert!(body.contains("linekey.2.type = 0\n"), "{body}");
+}
+
+#[tokio::test]
+async fn orphan_blf_is_skipped_not_500() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["191"]).await;
+    let mac = Mac::parse(YEALINK_FILE.trim_end_matches(".cfg")).unwrap();
+    set_phone_keys(
+        &env.acme,
+        &mac,
+        Some(vec![
+            key(
+                1,
+                KeyKind::Blf {
+                    extension: "191".into(),
+                },
+            ),
+            key(2, KeyKind::Line { line: 1 }),
+        ]),
+    )
+    .await
+    .unwrap();
+    // Cancellato a mano nel DB, senza passare dall'archivio.
+    env.acme
+        .collection::<Document>("extensions")
+        .delete_one(doc! { "_id": "191" })
+        .await
+        .unwrap();
+    let reply = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(
+        reply.body.contains("linekey.1.type = 0\n"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("191"), "{}", reply.body);
+    assert!(
+        reply.body.contains("linekey.2.type = 15\n"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn extension_of_extra_line_missing_is_skipped() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["192", "193"]).await;
+    create_phone(
+        &env.acme,
+        &with_lines(
+            phone("80:5E:C0:AA:16:04", Vendor::Yealink, "T54W", Some("192")),
+            &[(2, "193")],
+        ),
+    )
+    .await
+    .unwrap();
+    let gone = password(&env.acme, "193").await;
+    env.acme
+        .collection::<Document>("extensions")
+        .delete_one(doc! { "_id": "193" })
+        .await
+        .unwrap();
+    let reply = get(&env, &prov(&tok, "805ec0aa1604.cfg")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("account.1.user_name = acme-192\n"));
+    assert!(!reply.body.contains("account.2."), "{}", reply.body);
+    assert!(!reply.body.contains(&gone));
+}
+
+#[tokio::test]
+async fn settings_inheritance_reaches_the_file() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let saved = peek_settings(&env.acme).await.unwrap().unwrap();
+    save_settings(
+        &env.acme,
+        &SettingsInput {
+            sip_host: None,
+            resync_min: saved.resync_min,
+            language: ProvLanguage::It,
+            networks: Vec::new(),
+            timezone: None,
+            time_format: Some(TimeFormat::H12),
+            ringtone: None,
+        },
+    )
+    .await
+    .unwrap();
+    refresh_tenant(&env.state, "acme").await.unwrap();
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(body.contains("local_time.time_format = 0\n"), "{body}");
+
+    let mac = Mac::parse(YEALINK_FILE.trim_end_matches(".cfg")).unwrap();
+    let mut input = phone("80:5E:C0:AA:16:01", Vendor::Yealink, "T54W", Some("190"));
+    input.overrides = Some(PhoneOverrides {
+        time_format: Some(TimeFormat::H24),
+        ..PhoneOverrides::default()
+    });
+    update_phone(&env.acme, &mac, &input).await.unwrap();
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(body.contains("local_time.time_format = 1\n"), "{body}");
+}
+
+#[tokio::test]
+async fn preview_masks_every_line_and_the_token() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    poly_with_three_lines(&env).await;
+    let tenant = TenantContext {
+        slug: yggdrasil_db::TenantSlug::parse("acme").unwrap(),
+        db: env.acme.clone(),
+    };
+    let text = phone_service::preview(&env.state, &tenant, POLY_MAC)
+        .await
+        .unwrap();
+    // Il file di Poly con le password è il secondario.
+    for n in 1..=3 {
+        assert!(
+            text.contains(&format!("reg.{n}.auth.password=\"********\"")),
+            "{text}"
+        );
+    }
+    assert!(!text.contains("CONFIG_FILES"), "{text}");
+    for number in ["191", "192", "193"] {
+        assert!(!text.contains(&password(&env.acme, number).await), "{text}");
+    }
+    assert!(!text.contains(&tok), "{text}");
+
+    // Yealink: anche il token è nel file, mascherato.
+    let text = phone_service::preview(&env.state, &tenant, "80:5e:c0:aa:16:01")
+        .await
+        .unwrap();
+    assert!(text.contains("/_prov/<token>/"), "{text}");
+    assert!(!text.contains(&tok), "{text}");
+    assert!(text.contains("account.1.password = ********\n"), "{text}");
+}
+
+#[tokio::test]
+async fn logs_never_contain_passwords_of_any_line() {
+    let capture = capture();
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    poly_with_three_lines(&env).await;
+    extensions(&env, &["194", "195", "196"]).await;
+    create_phone(
+        &env.acme,
+        &with_lines(
+            phone("80:5E:C0:00:00:70", Vendor::Yealink, "W70B", Some("194")),
+            &[(2, "195"), (3, "196")],
+        ),
+    )
+    .await
+    .unwrap();
+    for file in [
+        format!("{POLY_HEX}.cfg"),
+        format!("{POLY_HEX}-yggdrasil.cfg"),
+        "805ec0000070.cfg".to_string(),
+    ] {
+        assert_eq!(
+            get(&env, &prov(&tok, &file)).await.status,
+            StatusCode::OK,
+            "{file}"
+        );
+    }
+    assert_negative(&get(&env, &prov(&tok, "805ec0000070-yggdrasil.cfg")).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains(&tok), "token nel log:\n{text}");
+    for number in ["191", "192", "193", "194", "195", "196"] {
+        let secret = password(&env.acme, number).await;
+        assert!(
+            !text.contains(&secret),
+            "password di {number} nel log:\n{text}"
+        );
+    }
+    assert!(
+        text.contains(&format!("/_prov/***/{POLY_HEX}-yggdrasil.cfg")),
+        "{text}"
+    );
 }
