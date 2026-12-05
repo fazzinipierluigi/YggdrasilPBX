@@ -2,8 +2,17 @@
 //!
 //! Tenant (sessione del tenant, modulo `Phones`):
 //! - `GET /{slug}/phones` (`Elenco`) → `[PhoneRow]`;
+//! - `GET /{slug}/phones/models` (`Elenco`) → `[ModelRow]`, il catalogo;
 //! - `POST /{slug}/phones` (`Scrittura`) `{mac, vendor, model, extension?,
-//!   transport?, label?}` → 201 con `PhoneDetail`;
+//!   transport?, label?, extra_lines?, expansion_modules?, overrides?}` → 201
+//!   con `PhoneDetail`; in `PUT` un campo nuovo assente tiene il salvato;
+//! - `GET`/`PUT /{slug}/phones/{mac}/keys` (`Lettura`/`Scrittura`) →
+//!   `PhoneKeysView`; corpo `{"mode": "inherit"}` o `{"mode": "custom",
+//!   "keys": [...]}`;
+//! - `GET /{slug}/phone-templates` (`Lettura`) → `[TemplateRow]`;
+//! - `GET`/`PUT`/`DELETE /{slug}/phone-templates/{vendor}/{model}`
+//!   (`Lettura`/`Scrittura`): 404 se non c'è, `PUT {"keys": [...]}` → il
+//!   modello salvato, `DELETE` → 204;
 //! - `GET /{slug}/phones/{mac}` (`Lettura`) → `PhoneDetail`;
 //! - `PUT /{slug}/phones/{mac}` (`Scrittura`) → `PhoneDetail` (il `mac` del
 //!   corpo è facoltativo e, se c'è, deve essere lo stesso);
@@ -23,7 +32,8 @@
 //! /platform/provisioning` `{public_url, sip_host, allow_plain_http}`.
 //!
 //! Codici: 201 creazione, 204 cancellazione, 404 MAC che non c'è, 409 MAC
-//! già presente o interno pieno (con il testo), 422 validazione.
+//! già presente o interno pieno (con il testo), 422 validazione (per i tasti
+//! `{"errors": [{"module", "index", "message"}]}`).
 
 use crate::ClientAddr;
 use crate::auth::TenantUser;
@@ -44,7 +54,8 @@ use yggdrasil_acl::{
     check_permission,
 };
 use yggdrasil_telephony::provisioning::{
-    PhoneInput, PlatformProvisioning, SettingsInput, Transport, Vendor,
+    ExtraLine, Key, PhoneInput, PhoneOverrides, PlatformProvisioning, SettingsInput, Transport,
+    Vendor,
 };
 
 inventory::submit! {
@@ -52,6 +63,27 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phones.create", route: "POST /{tenant}/phones" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "phones.models", route: "GET /{tenant}/phones/models" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "phones.keys.read", route: "GET /{tenant}/phones/{mac}/keys" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phones.keys.update", route: "PUT /{tenant}/phones/{mac}/keys" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "phone_templates.list", route: "GET /{tenant}/phone-templates" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "phone_templates.read", route: "GET /{tenant}/phone-templates/{vendor}/{model}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phone_templates.update", route: "PUT /{tenant}/phone-templates/{vendor}/{model}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phone_templates.delete", route: "DELETE /{tenant}/phone-templates/{vendor}/{model}" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "phones.read", route: "GET /{tenant}/phones/{mac}" }
@@ -106,6 +138,24 @@ struct PhoneBody {
     transport: Transport,
     #[serde(default)]
     label: Option<String>,
+    /// Assenti: in `PUT` tengono il salvato.
+    #[serde(default)]
+    extra_lines: Option<Vec<ExtraLine>>,
+    #[serde(default)]
+    expansion_modules: Option<u8>,
+    #[serde(default)]
+    overrides: Option<PhoneOverrides>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TemplatePath {
+    vendor: String,
+    model: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TemplateBody {
+    keys: Vec<Key>,
 }
 
 impl PhoneBody {
@@ -120,9 +170,9 @@ impl PhoneBody {
             extension: self.extension,
             transport: self.transport,
             label: self.label,
-            extra_lines: None,
-            expansion_modules: None,
-            overrides: None,
+            extra_lines: self.extra_lines,
+            expansion_modules: self.expansion_modules,
+            overrides: self.overrides,
         }
     }
 }
@@ -139,6 +189,73 @@ async fn list_phones(
     Extension(tenant): Extension<TenantContext>,
 ) -> Result<Response, ServiceError> {
     Ok(Json(service::list(&state, &tenant).await?).into_response())
+}
+
+async fn list_models(_auth: Authorized) -> Response {
+    Json(service::models()).into_response()
+}
+
+async fn get_keys(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path(MacPath { mac }): Path<MacPath>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(service::keys(&state, &tenant, &mac).await?).into_response())
+}
+
+async fn put_keys(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(TenantUser(user)): Extension<TenantUser>,
+    Path(MacPath { mac }): Path<MacPath>,
+    Json(input): Json<service::KeysInput>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(service::set_keys(&state, &tenant, &user, &mac, input).await?).into_response())
+}
+
+async fn list_templates(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(service::templates(&state, &tenant).await?).into_response())
+}
+
+async fn get_template(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+) -> Result<Response, ServiceError> {
+    match service::template(&state, &tenant, &vendor, &model).await? {
+        Some(template) => Ok(Json(template).into_response()),
+        None => Err(ServiceError::NotFound),
+    }
+}
+
+async fn put_template(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(TenantUser(user)): Extension<TenantUser>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+    Json(body): Json<TemplateBody>,
+) -> Result<Response, ServiceError> {
+    let saved = service::put_template(&state, &tenant, &user, &vendor, &model, body.keys).await?;
+    Ok(Json(saved).into_response())
+}
+
+async fn delete_template(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(TenantUser(user)): Extension<TenantUser>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+) -> Result<Response, ServiceError> {
+    service::delete_template(&state, &tenant, &user, &vendor, &model).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn create_phone(
@@ -298,6 +415,7 @@ async fn put_platform(
 fn tenant_router(state: AppState) -> Router {
     let list = Router::new()
         .route("/phones", get(list_phones))
+        .route("/phones/models", get(list_models))
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Phones,
             level: Level::Elenco,
@@ -305,6 +423,9 @@ fn tenant_router(state: AppState) -> Router {
     let read = Router::new()
         .route("/phones/{mac}", get(get_phone))
         .route("/phones/{mac}/preview", get(preview_phone))
+        .route("/phones/{mac}/keys", get(get_keys))
+        .route("/phone-templates", get(list_templates))
+        .route("/phone-templates/{vendor}/{model}", get(get_template))
         .route("/provisioning", get(get_settings))
         .route("/provisioning/unknown", get(list_unknown))
         .route_layer(axum::Extension(RequiredPermission {
@@ -316,6 +437,11 @@ fn tenant_router(state: AppState) -> Router {
         .route(
             "/phones/{mac}",
             axum::routing::put(update_phone).delete(delete_phone),
+        )
+        .route("/phones/{mac}/keys", axum::routing::put(put_keys))
+        .route(
+            "/phone-templates/{vendor}/{model}",
+            axum::routing::put(put_template).delete(delete_template),
         )
         .route("/provisioning", axum::routing::put(put_settings))
         .route("/provisioning/token", post(rotate_token))

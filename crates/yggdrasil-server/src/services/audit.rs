@@ -43,6 +43,13 @@ pub const PROVISIONING_SETTINGS: &str = "provisioning.settings";
 pub const PROVISIONING_TOKEN_ROTATE: &str = "provisioning.token.rotate";
 /// Telefono sconosciuto tolto dall'elenco; l'oggetto è il MAC.
 pub const PROVISIONING_UNKNOWN_DELETE: &str = "provisioning.unknown.delete";
+/// Tasti del telefono salvati; l'oggetto è il MAC più `modello` (torna al
+/// modello del tenant) o `propri`.
+pub const PHONE_KEYS: &str = "phone.keys";
+/// Modello dei tasti del tenant salvato; l'oggetto è `<produttore>/<modello>`.
+pub const PHONE_TEMPLATE_SET: &str = "phone_template.set";
+/// Modello dei tasti del tenant cancellato; l'oggetto è `<produttore>/<modello>`.
+pub const PHONE_TEMPLATE_DELETE: &str = "phone_template.delete";
 
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

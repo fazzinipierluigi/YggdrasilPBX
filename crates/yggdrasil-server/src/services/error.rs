@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::provisioning::KeyError;
 use yggdrasil_telephony::trunk::HostHolder;
 
 /// Errore di un'operazione dello strato di servizio.
@@ -78,6 +79,9 @@ pub enum ServiceError {
     /// l'amministratore senza segreti (per esempio quale backup usare a mano
     /// dopo un ripristino fallito) (500).
     Failed { message: String },
+    /// Tasti non validi, con la posizione di ognuno (422, corpo
+    /// `{"errors": [{"module", "index", "message"}]}`).
+    KeyErrors(Vec<KeyError>),
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -88,7 +92,8 @@ impl ServiceError {
         match self {
             ServiceError::Invalid { .. }
             | ServiceError::ReferenceMissing { .. }
-            | ServiceError::TooMany { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            | ServiceError::TooMany { .. }
+            | ServiceError::KeyErrors(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
             ServiceError::NotFound | ServiceError::FileMissing { .. } => StatusCode::NOT_FOUND,
             ServiceError::Duplicate { .. }
@@ -162,6 +167,9 @@ impl IntoResponse for ServiceError {
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::LockOut { ip } => {
                 (status, super::security::lockout_message(&ip)).into_response()
+            }
+            ServiceError::KeyErrors(errors) => {
+                (status, axum::Json(serde_json::json!({ "errors": errors }))).into_response()
             }
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));

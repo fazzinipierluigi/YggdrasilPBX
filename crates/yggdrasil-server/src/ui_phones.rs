@@ -23,7 +23,8 @@ use crate::ui_manage::{
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::provisioning::{
-    FetchScheme, PhoneInput, PlatformProvisioning, ProvLanguage, SettingsInput, Transport, Vendor,
+    FetchScheme, KeyWarning, PhoneInput, PlatformProvisioning, ProvLanguage, SettingsInput,
+    Transport, Vendor,
 };
 use yggdrasil_ui::phones::{
     self as texts, INVALID_LANGUAGE, INVALID_MODEL, INVALID_TRANSPORT, INVALID_VENDOR,
@@ -113,12 +114,17 @@ fn language_name(language: ProvLanguage) -> &'static str {
     }
 }
 
-fn warning_name(warning: PhoneWarning) -> &'static str {
+fn warning_name(warning: &PhoneWarning) -> &'static str {
     match warning {
         PhoneWarning::ProvisioningOff => "provisioning_spento",
         PhoneWarning::FetchedOverHttp => "scaricato_in_http",
         PhoneWarning::OutsideAllowedNetworks => "fuori_reti_ammesse",
         PhoneWarning::NeverFetched => "mai_scaricato",
+        // Il dettaglio con posizione e motivo arriva con la pagina dei tasti (Task 13).
+        PhoneWarning::Key(KeyWarning::Orphan { .. }) => "tasto_orfano",
+        PhoneWarning::Key(KeyWarning::LineWithoutExtension { .. }) => "linea_senza_interno",
+        PhoneWarning::Key(KeyWarning::ModuleNotMounted { .. }) => "modulo_non_montato",
+        PhoneWarning::Key(KeyWarning::QueueCodeWithoutQueues { .. }) => "codice_coda_senza_code",
     }
 }
 
@@ -186,7 +192,7 @@ fn detail_view(detail: PhoneDetail, preview: String) -> PhoneDetailView {
         last_refused: detail.last_refused.map(refused_row),
         warnings: detail
             .warnings
-            .into_iter()
+            .iter()
             .map(|w| warning_name(w).to_string())
             .collect(),
         preview,

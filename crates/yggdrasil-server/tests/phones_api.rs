@@ -436,12 +436,19 @@ async fn mac_is_immutable_on_put() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
 }
 
+/// Nomi degli avvisi: quelli del pezzo 1 sono stringhe, quelli dei tasti
+/// oggetti con `type`.
 fn warnings(detail: &Value) -> Vec<String> {
     detail["warnings"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|w| w.as_str().unwrap().to_string())
+        .map(|w| {
+            w.as_str()
+                .or_else(|| w["type"].as_str())
+                .unwrap()
+                .to_string()
+        })
         .collect()
 }
 
@@ -743,8 +750,15 @@ async fn unknown_list_and_delete() {
     assert_eq!(list.json().as_array().unwrap().len(), 0);
 }
 
-const TENANT_ROUTES: [(&str, &str); 11] = [
+const TENANT_ROUTES: [(&str, &str); 18] = [
     ("GET", "/acme/phones"),
+    ("GET", "/acme/phones/models"),
+    ("GET", "/acme/phones/805ec0aa1601/keys"),
+    ("PUT", "/acme/phones/805ec0aa1601/keys"),
+    ("GET", "/acme/phone-templates"),
+    ("GET", "/acme/phone-templates/yealink/T54W"),
+    ("PUT", "/acme/phone-templates/yealink/T54W"),
+    ("DELETE", "/acme/phone-templates/yealink/T54W"),
     ("POST", "/acme/phones"),
     ("GET", "/acme/phones/805ec0aa1601"),
     ("PUT", "/acme/phones/805ec0aa1601"),
@@ -777,8 +791,8 @@ async fn permissions() {
         let reply = call(&fx, method.clone(), uri, &none, body.clone()).await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
         let reply = call(&fx, method.clone(), uri, &list_only, body).await;
-        if (method.as_str(), uri) == ("GET", "/acme/phones") {
-            assert_eq!(reply.status, StatusCode::OK);
+        if method == Method::GET && (uri == "/acme/phones" || uri == "/acme/phones/models") {
+            assert_eq!(reply.status, StatusCode::OK, "{uri}");
         } else {
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
         }
@@ -963,6 +977,22 @@ async fn platform_settings_validation_and_audit() {
 fn every_phone_route_declares_its_permission() {
     for (route, level) in [
         ("GET /{tenant}/phones", Level::Elenco),
+        ("GET /{tenant}/phones/models", Level::Elenco),
+        ("GET /{tenant}/phones/{mac}/keys", Level::Lettura),
+        ("PUT /{tenant}/phones/{mac}/keys", Level::Scrittura),
+        ("GET /{tenant}/phone-templates", Level::Lettura),
+        (
+            "GET /{tenant}/phone-templates/{vendor}/{model}",
+            Level::Lettura,
+        ),
+        (
+            "PUT /{tenant}/phone-templates/{vendor}/{model}",
+            Level::Scrittura,
+        ),
+        (
+            "DELETE /{tenant}/phone-templates/{vendor}/{model}",
+            Level::Scrittura,
+        ),
         ("POST /{tenant}/phones", Level::Scrittura),
         ("GET /{tenant}/phones/{mac}", Level::Lettura),
         ("PUT /{tenant}/phones/{mac}", Level::Scrittura),
@@ -983,4 +1013,612 @@ fn every_phone_route_declares_its_permission() {
         assert_eq!(declaration.module, Module::Phones, "{route}");
         assert_eq!(declaration.level, level, "{route}");
     }
+}
+
+// ------------------------------------------------ pezzo 2 (Task 12) ----
+
+const W70B_MAC: &str = "80:5e:c0:00:00:70";
+const W70B_HEX: &str = "805ec0000070";
+
+async fn more_extensions(fx: &Fx, numbers: &[&str]) {
+    for number in numbers {
+        create_extension(&fx.acme, number, &format!("Interno {number}"), "acme")
+            .await
+            .unwrap();
+    }
+}
+
+async fn reader(fx: &Fx) -> String {
+    user(fx, "reader", phones(Level::Lettura)).await
+}
+
+fn blf(index: u16, extension: &str) -> Value {
+    json!({"module": 0, "index": index, "kind": {"type": "blf", "extension": extension}})
+}
+
+#[tokio::test]
+async fn models_endpoint_lists_the_catalog() {
+    let fx = fixture().await;
+    let lister = user(&fx, "lister", phones(Level::Elenco)).await;
+    let reply = call(&fx, Method::GET, "/acme/phones/models", &lister, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let models = reply.json();
+    let models = models.as_array().unwrap();
+    assert_eq!(
+        models.len(),
+        yggdrasil_telephony::provisioning::MODELS.len()
+    );
+    let t54w = models
+        .iter()
+        .find(|m| m["vendor"] == "yealink" && m["model"] == "T54W")
+        .unwrap();
+    assert_eq!(t54w["kind"], "desk");
+    assert_eq!(t54w["lines"], 16);
+    assert_eq!(t54w["keys"], 27);
+    assert_eq!(
+        t54w["expansion"],
+        json!({"name": "EXP50", "keys": 60, "max_modules": 3})
+    );
+    let w70b = models.iter().find(|m| m["model"] == "W70B").unwrap();
+    assert_eq!(w70b["kind"], "dect_base");
+    assert_eq!(w70b["expansion"], Value::Null);
+    assert!(models.iter().any(|m| m["vendor"] == "gigaset"));
+}
+
+#[tokio::test]
+async fn create_with_extra_lines_and_codes() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    more_extensions(&fx, &["102", "103"]).await;
+
+    let mut body = phone_body(W70B_MAC, "W70B", Some("101"));
+    body["extra_lines"] = json!([{"line": 2, "extension": "102"}]);
+    let created = call(&fx, Method::POST, "/acme/phones", &cookie, Some(body)).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(
+        created.json()["extra_lines"],
+        json!([{"line": 2, "extension": "102"}])
+    );
+    assert_eq!(created.json()["expansion_modules"], 0);
+
+    // 102 è già sulla linea 2 della base: un altro telefono non ci sta.
+    let full = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body("805ec0aa1602", "T54W", Some("102"))),
+    )
+    .await;
+    assert_eq!(full.status, StatusCode::CONFLICT);
+    assert_eq!(full.body, full_message("102", 1, 1));
+
+    // Linea oltre il modello.
+    let mut body = phone_body("805ec0aa1603", "T31G", None);
+    body["extra_lines"] = json!([{"line": 3, "extension": "103"}]);
+    let reply = call(&fx, Method::POST, "/acme/phones", &cookie, Some(body)).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reply.body.contains("linea 3"), "{}", reply.body);
+
+    // Moduli oltre il massimo.
+    let mut body = phone_body("805ec0aa1604", "T54W", None);
+    body["expansion_modules"] = json!(4);
+    let reply = call(&fx, Method::POST, "/acme/phones", &cookie, Some(body)).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+
+    // Tasti su una base DECT.
+    let reply = call(
+        &fx,
+        Method::PUT,
+        &format!("/acme/phones/{W70B_HEX}/keys"),
+        &cookie,
+        Some(json!({"mode": "custom", "keys": [blf(1, "103")]})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let errors = reply.json()["errors"].clone();
+    assert_eq!(errors[0]["module"], 0);
+    assert_eq!(errors[0]["index"], 1);
+    assert!(
+        errors[0]["message"].as_str().unwrap().contains("DECT"),
+        "{errors}"
+    );
+}
+
+#[tokio::test]
+async fn put_without_new_fields_keeps_them() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    more_extensions(&fx, &["102"]).await;
+    let mut body = phone_body(MAC, "T54W", Some("101"));
+    body["extra_lines"] = json!([{"line": 2, "extension": "102"}]);
+    body["expansion_modules"] = json!(2);
+    body["overrides"] = json!({"time_format": "h12", "ringtone": "ring3"});
+    let created = call(&fx, Method::POST, "/acme/phones", &cookie, Some(body)).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+    let mut body = phone_body(MAC, "T54W", Some("101"));
+    body["label"] = json!("Magazzino");
+    let uri = format!("/acme/phones/{MAC_HEX}");
+    let updated = call(&fx, Method::PUT, &uri, &cookie, Some(body)).await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert_eq!(detail["phone"]["label"], "Magazzino");
+    assert_eq!(
+        detail["extra_lines"],
+        json!([{"line": 2, "extension": "102"}])
+    );
+    assert_eq!(detail["expansion_modules"], 2);
+    assert_eq!(detail["overrides"]["time_format"], "h12");
+    assert_eq!(detail["overrides"]["ringtone"], "ring3");
+
+    // Un campo presente, anche vuoto, sostituisce.
+    let mut body = phone_body(MAC, "T54W", Some("101"));
+    body["extra_lines"] = json!([]);
+    call(&fx, Method::PUT, &uri, &cookie, Some(body)).await;
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert_eq!(detail["extra_lines"], json!([]));
+    assert_eq!(detail["expansion_modules"], 2);
+
+    // Impostazioni del tenant.
+    let reply = call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &cookie,
+        Some(
+            json!({"sip_host": null, "resync_min": 60, "language": "it", "networks": [],
+            "timezone": "Europe/London", "time_format": "h24", "ringtone": "ring2"}),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.cache_control, "no-store");
+    let reply = call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &cookie,
+        Some(json!({"sip_host": null, "resync_min": 90, "language": "en", "networks": []})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let view = call(&fx, Method::GET, "/acme/provisioning", &cookie, None)
+        .await
+        .json();
+    assert_eq!(view["resync_min"], 90);
+    assert_eq!(view["timezone"], "Europe/London");
+    assert_eq!(view["time_format"], "h24");
+    assert_eq!(view["ringtone"], "ring2");
+    // Fuso vuoto: torna a quello del tenant.
+    call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &cookie,
+        Some(
+            json!({"sip_host": null, "resync_min": 90, "language": "en", "networks": [],
+            "timezone": ""}),
+        ),
+    )
+    .await;
+    let view = call(&fx, Method::GET, "/acme/provisioning", &cookie, None)
+        .await
+        .json();
+    assert_eq!(view["timezone"], Value::Null);
+    let reply = call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &cookie,
+        Some(
+            json!({"sip_host": null, "resync_min": 90, "language": "en", "networks": [],
+            "timezone": "Marte/Base"}),
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn keys_inherit_custom_and_validation_errors_by_position() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    let uri = format!("/acme/phones/{MAC_HEX}/keys");
+
+    let view = call(&fx, Method::GET, &uri, &cookie, None).await;
+    assert_eq!(view.status, StatusCode::OK, "{}", view.body);
+    assert_eq!(
+        view.json(),
+        json!({"mode": "inherit", "keys": [], "effective": [], "warnings": []})
+    );
+
+    let reply = call(
+        &fx,
+        Method::PUT,
+        "/acme/phone-templates/yealink/T54W",
+        &cookie,
+        Some(json!({"keys": [blf(1, "101")]})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let view = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert_eq!(view["mode"], "inherit");
+    assert_eq!(view["keys"][0]["kind"]["extension"], "101");
+    assert_eq!(view["effective"][0]["action"]["type"], "blf");
+    assert_eq!(view["effective"][0]["label"], "Mario Rossi");
+
+    let reply = call(
+        &fx,
+        Method::PUT,
+        &uri,
+        &cookie,
+        Some(json!({"mode": "custom", "keys": [
+            {"module": 0, "index": 2, "kind": {"type": "speed_dial", "number": "333"}, "label": "  Bar  "}
+        ]})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let view = reply.json();
+    assert_eq!(view["mode"], "custom");
+    assert_eq!(view["keys"][0]["label"], "Bar");
+    assert_eq!(view["effective"].as_array().unwrap().len(), 1);
+    assert_eq!(view["effective"][0]["index"], 2);
+
+    let reply = call(
+        &fx,
+        Method::PUT,
+        &uri,
+        &cookie,
+        Some(json!({"mode": "custom", "keys": [
+            {"module": 0, "index": 99, "kind": {"type": "line", "line": 1}},
+            blf(3, "999"),
+            {"module": 1, "index": 1, "kind": {"type": "line", "line": 1}},
+        ]})),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    let errors = reply.json()["errors"].as_array().unwrap().clone();
+    let positions: Vec<(u64, u64)> = errors
+        .iter()
+        .map(|e| (e["module"].as_u64().unwrap(), e["index"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(positions, [(0, 99), (0, 3), (1, 1)]);
+    assert!(errors[1]["message"].as_str().unwrap().contains("999"));
+    // I tasti salvati non cambiano.
+    let view = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert_eq!(view["keys"][0]["index"], 2);
+
+    let reply = call(
+        &fx,
+        Method::PUT,
+        &uri,
+        &cookie,
+        Some(json!({"mode": "custom"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let reply = call(
+        &fx,
+        Method::PUT,
+        &uri,
+        &cookie,
+        Some(json!({"mode": "inherit"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["mode"], "inherit");
+    assert_eq!(reply.json()["keys"][0]["index"], 1);
+
+    let missing = call(
+        &fx,
+        Method::GET,
+        "/acme/phones/805ec0aa1699/keys",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn templates_crud_permissions_and_dect_refused() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    let reader = reader(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    let uri = "/acme/phone-templates/yealink/T54W";
+
+    assert_eq!(
+        call(&fx, Method::GET, uri, &cookie, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let reply = call(
+        &fx,
+        Method::PUT,
+        uri,
+        &cookie,
+        Some(json!({"keys": [blf(1, "101"), {"module": 3, "index": 60, "kind": {"type": "park", "slot": 1}}]})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.json()["errors"][0]["module"], 3);
+
+    let reply = call(
+        &fx,
+        Method::PUT,
+        uri,
+        &cookie,
+        Some(json!({"keys": [blf(1, "101"), {"module": 3, "index": 60, "kind": {"type": "service", "code": "voicemail"}}]})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["keys"].as_array().unwrap().len(), 2);
+
+    let list = call(&fx, Method::GET, "/acme/phone-templates", &reader, None).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(
+        list.json(),
+        json!([{"vendor": "yealink", "model": "T54W", "keys": 2, "phones": 1}])
+    );
+    let one = call(&fx, Method::GET, uri, &reader, None).await;
+    assert_eq!(one.status, StatusCode::OK);
+    assert_eq!(one.json()["keys"][1]["kind"]["code"], "voicemail");
+
+    // Lettura non scrive.
+    assert_eq!(
+        call(&fx, Method::PUT, uri, &reader, Some(json!({"keys": []})))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&fx, Method::DELETE, uri, &reader, None).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    // DECT e modelli fuori catalogo.
+    for bad in [
+        "/acme/phone-templates/yealink/W70B",
+        "/acme/phone-templates/yealink/NOPE",
+        "/acme/phone-templates/acme/T54W",
+    ] {
+        let reply = call(&fx, Method::PUT, bad, &cookie, Some(json!({"keys": []}))).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    assert_eq!(
+        call(
+            &fx,
+            Method::GET,
+            "/acme/phone-templates/acme/T54W",
+            &cookie,
+            None
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    let deleted = call(&fx, Method::DELETE, uri, &cookie, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&fx, Method::DELETE, uri, &cookie, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // Il telefono `inherit` torna senza tasti gestiti.
+    let detail = call(
+        &fx,
+        Method::GET,
+        &format!("/acme/phones/{MAC_HEX}"),
+        &cookie,
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(detail["keys_source"], "none");
+}
+
+#[tokio::test]
+async fn detail_shows_effective_settings_source_and_new_warnings() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    more_extensions(&fx, &["102"]).await;
+    let mut body = phone_body(MAC, "T54W", Some("101"));
+    body["overrides"] = json!({"language": "en"});
+    call(&fx, Method::POST, "/acme/phones", &cookie, Some(body)).await;
+    let uri = format!("/acme/phones/{MAC_HEX}");
+
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert_eq!(detail["keys_source"], "none");
+    assert_eq!(detail["effective"]["language"], "en");
+    assert_eq!(detail["effective"]["time_format"], Value::Null);
+    assert_eq!(detail["effective"]["ringtone"], "default");
+    assert!(detail["effective"]["timezone"].is_string(), "{detail}");
+
+    let reply = call(
+        &fx,
+        Method::PUT,
+        &format!("{uri}/keys"),
+        &cookie,
+        Some(json!({"mode": "custom", "keys": [
+            {"module": 0, "index": 1, "kind": {"type": "line", "line": 2}},
+            blf(2, "102"),
+            {"module": 1, "index": 1, "kind": {"type": "service", "code": "voicemail"}},
+            {"module": 0, "index": 3, "kind": {"type": "service", "code": "queue_pause"}},
+        ]})),
+    )
+    .await;
+    // Il modulo 1 non è montato: per il telefono è un errore.
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let reply = call(
+        &fx,
+        Method::PUT,
+        &format!("{uri}/keys"),
+        &cookie,
+        Some(json!({"mode": "custom", "keys": [
+            {"module": 0, "index": 1, "kind": {"type": "line", "line": 2}},
+            blf(2, "102"),
+            {"module": 0, "index": 3, "kind": {"type": "service", "code": "queue_pause"}},
+        ]})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    fx.acme
+        .collection::<Document>("extensions")
+        .delete_one(doc! { "_id": "102" })
+        .await
+        .unwrap();
+
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert_eq!(detail["keys_source"], "custom");
+    let list = detail["warnings"].as_array().unwrap();
+    assert!(
+        list.contains(&json!({"type": "linea_senza_interno", "index": 1, "line": 2})),
+        "{list:?}"
+    );
+    assert!(
+        list.contains(&json!({"type": "codice_coda_senza_code", "index": 3})),
+        "{list:?}"
+    );
+    let orphan = list
+        .iter()
+        .find(|w| w["type"] == "tasto_orfano")
+        .unwrap_or_else(|| panic!("{list:?}"));
+    assert_eq!(orphan["module"], 0);
+    assert_eq!(orphan["index"], 2);
+    assert!(orphan["reason"].is_string());
+    // Gli avvisi del pezzo 1 restano stringhe.
+    assert!(list.contains(&json!("mai_scaricato")), "{list:?}");
+}
+
+#[tokio::test]
+async fn audit_has_keys_and_template_actions_without_secrets() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    let keys = format!("/acme/phones/{MAC_HEX}/keys");
+    let template = "/acme/phone-templates/yealink/T54W";
+    for (method, uri, body) in [
+        (
+            Method::PUT,
+            keys.as_str(),
+            Some(json!({"mode": "custom", "keys": [blf(1, "101")]})),
+        ),
+        (Method::PUT, keys.as_str(), Some(json!({"mode": "inherit"}))),
+        (
+            Method::PUT,
+            template,
+            Some(json!({"keys": [blf(1, "101")]})),
+        ),
+        (Method::DELETE, template, None),
+    ] {
+        let reply = call(&fx, method.clone(), uri, &cookie, body).await;
+        assert!(reply.status.is_success(), "{method} {uri}: {}", reply.body);
+    }
+    // Un salvataggio rifiutato non va nell'audit.
+    call(
+        &fx,
+        Method::PUT,
+        &keys,
+        &cookie,
+        Some(json!({"mode": "custom", "keys": [blf(1, "999")]})),
+    )
+    .await;
+
+    let entries = audit::list(&fx.acme).await.unwrap();
+    let pairs: Vec<(String, String)> = entries
+        .iter()
+        .filter(|e| e.action != audit::PHONE_CREATE)
+        .map(|e| (e.action.clone(), e.subject.clone()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("phone.keys".to_string(), format!("{MAC} propri")),
+            ("phone.keys".to_string(), format!("{MAC} modello")),
+            ("phone_template.set".to_string(), "yealink/T54W".to_string()),
+            (
+                "phone_template.delete".to_string(),
+                "yealink/T54W".to_string()
+            ),
+        ]
+    );
+    assert_eq!(audit::PHONE_KEYS, "phone.keys");
+    assert_eq!(audit::PHONE_TEMPLATE_SET, "phone_template.set");
+    assert_eq!(audit::PHONE_TEMPLATE_DELETE, "phone_template.delete");
+    let dump = format!("{entries:?}");
+    assert!(!dump.contains(&token(&fx).await));
+    assert!(!dump.contains(&sip_password(&fx).await));
+}
+
+#[tokio::test]
+async fn reader_reads_keys_but_cannot_write_them() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    let reader = reader(&fx).await;
+    call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    let uri = format!("/acme/phones/{MAC_HEX}/keys");
+    assert_eq!(
+        call(&fx, Method::GET, &uri, &reader, None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&fx, Method::GET, "/acme/phones/models", &reader, None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &fx,
+            Method::PUT,
+            &uri,
+            &reader,
+            Some(json!({"mode": "inherit"}))
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
 }

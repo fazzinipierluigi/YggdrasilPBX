@@ -77,6 +77,20 @@ pub struct RefusedItem {
 }
 
 /// Risposta di `PhoneGet`: mai la password SIP né il token.
+/// Avvisi del dettaglio: stringhe (pezzo 1) o oggetti con `type` (tasti).
+fn warning_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(values
+        .iter()
+        .filter_map(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("type").and_then(serde_json::Value::as_str))
+                .map(str::to_string)
+        })
+        .collect())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DetailItem {
     pub phone: PhoneItem,
@@ -85,7 +99,8 @@ pub struct DetailItem {
     pub last_fetch: Option<FetchItem>,
     #[serde(default)]
     pub last_refused: Option<RefusedItem>,
-    #[serde(default)]
+    /// Nomi degli avvisi: quelli dei tasti arrivano come oggetti con `type`.
+    #[serde(default, deserialize_with = "warning_names")]
     pub warnings: Vec<String>,
     /// Anteprima mascherata (password `********`, token `<token>`).
     #[serde(default)]

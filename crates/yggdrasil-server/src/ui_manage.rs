@@ -174,6 +174,9 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
             }
         }
         ServiceError::HostUnavailable { .. } => ManageError::at("host", ui::HOST_UNAVAILABLE),
+        // Solo dei tasti dei telefoni: gli errori per posizione li mostra
+        // l'editor dei tasti (Task 13); qui il campo.
+        ServiceError::KeyErrors(_) => ManageError::at("keys", ui::INVALID_VALUE),
         // Solo dei telefoni: interno pieno o MAC già nell'inventario.
         ServiceError::Conflict { field, .. } => {
             ManageError::at(field, yggdrasil_ui::phones::conflict_message(field))

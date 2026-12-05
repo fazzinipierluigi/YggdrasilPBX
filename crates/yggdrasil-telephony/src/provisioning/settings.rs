@@ -48,8 +48,9 @@ impl PhoneOverrides {
     }
 }
 
-/// Impostazioni che i generatori scrivono nel file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Impostazioni che i generatori scrivono nel file (e che il dettaglio del
+/// telefono mostra).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EffectiveSettings {
     pub language: ProvLanguage,
     pub timezone: String,

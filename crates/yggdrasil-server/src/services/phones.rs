@@ -17,18 +17,20 @@
 //! non riesce resta un `warn` e il giro dei 60 s ricostruisce l'indice.
 
 use super::{ServiceError, audit, non_empty, platform_audit};
-use crate::provisioning::{build_profile, refresh_tenant};
+use crate::provisioning::{BuiltProfile, KeysOrigin, build_profile, refresh_tenant};
 use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::{
-    self as prov, FetchScheme, LastFetch, Mac, Phone, PhoneInput, PlatformProvisioning,
-    ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile, SettingsInput, Transport,
-    Vendor, effective, find_model, model_from_user_agent, parse_file_name, provisioning_url,
-    vendor_hint,
+    self as prov, DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, Key, KeyTemplate,
+    KeyWarning, LastFetch, MODELS, Mac, ModelInfo, Phone, PhoneInput, PhoneOverrides,
+    PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile,
+    ResolvedKey, Ringtone, SettingsInput, TimeFormat, Transport, Vendor, effective, find_model,
+    key_context, model_from_user_agent, parse_file_name, provisioning_url, template_id,
+    validate_keys, vendor_hint,
 };
 use yggdrasil_telephony::security::Cidr;
 
@@ -67,8 +69,11 @@ pub struct PhoneRow {
     pub last_fetch_scheme: Option<FetchScheme>,
 }
 
-/// Avviso della pagina del telefono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Avviso della pagina del telefono. Quelli del pezzo 1 sono stringhe nel
+/// JSON; quelli dei tasti ([`KeyWarning`]) oggetti con `type`, posizione e
+/// motivo (`tasto_orfano`, `linea_senza_interno`, `modulo_non_montato`,
+/// `codice_coda_senza_code`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum PhoneWarning {
     /// La piattaforma non ha configurato il provisioning (o manca l'host SIP).
     #[serde(rename = "provisioning_spento")]
@@ -83,6 +88,103 @@ pub enum PhoneWarning {
     /// Il telefono non ha ancora scaricato la configurazione.
     #[serde(rename = "mai_scaricato")]
     NeverFetched,
+    /// Un tasto saltato (o un codice di coda senza code) nella risoluzione.
+    #[serde(untagged)]
+    Key(KeyWarning),
+}
+
+/// Da dove vengono i tasti del telefono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeysSource {
+    /// Il modello dei tasti del tenant.
+    Template,
+    /// I tasti propri del telefono.
+    Custom,
+    /// Nessun tasto gestito: il file non ne scrive.
+    None,
+}
+
+impl From<KeysOrigin> for KeysSource {
+    fn from(origin: KeysOrigin) -> Self {
+        match origin {
+            KeysOrigin::Template => KeysSource::Template,
+            KeysOrigin::Custom => KeysSource::Custom,
+            KeysOrigin::None => KeysSource::None,
+        }
+    }
+}
+
+/// Modulo di espansione di un modello del catalogo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExpansionRow {
+    pub name: String,
+    pub keys: u16,
+    pub max_modules: u8,
+}
+
+/// Modello del catalogo (`GET /{slug}/phones/models`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelRow {
+    pub vendor: Vendor,
+    pub model: String,
+    pub kind: DeviceKind,
+    pub lines: u8,
+    pub keys: u16,
+    /// Posizioni (1…`line_keys`) che accettano un tasto «linea».
+    pub line_keys: u16,
+    pub expansion: Option<ExpansionRow>,
+}
+
+/// I tasti seguono il modello del tenant o sono propri del telefono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeysMode {
+    Inherit,
+    Custom,
+}
+
+/// Tasto risolto come lo scrive il file.
+pub type ResolvedKeyRow = ResolvedKey;
+
+/// Tasti del telefono: quelli salvati (del modello del tenant con
+/// `inherit`, propri con `custom`), quelli che il file scrive e gli avvisi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PhoneKeysView {
+    pub mode: KeysMode,
+    pub keys: Vec<Key>,
+    pub effective: Vec<ResolvedKeyRow>,
+    pub warnings: Vec<KeyWarning>,
+}
+
+/// Corpo di `PUT /{slug}/phones/{mac}/keys`: `{"mode": "inherit"}` o
+/// `{"mode": "custom", "keys": [...]}`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct KeysInput {
+    pub mode: KeysMode,
+    #[serde(default)]
+    pub keys: Option<Vec<Key>>,
+}
+
+/// Modello dei tasti del tenant nell'elenco.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateRow {
+    pub vendor: Vendor,
+    pub model: String,
+    /// Tasti configurati.
+    pub keys: usize,
+    /// Telefoni di quel modello che seguono il modello (`inherit`).
+    pub phones: usize,
+}
+
+/// Modello dei tasti del tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateView {
+    pub vendor: Vendor,
+    pub model: String,
+    pub keys: Vec<Key>,
+    #[serde(serialize_with = "date")]
+    pub updated_at: Option<DateTime>,
 }
 
 /// Ultimo scaricamento come lo mostra il dettaglio.
@@ -123,7 +225,9 @@ fn refused_view(refused: Option<RefusedFetch>) -> Option<RefusedView> {
 
 /// Dettaglio del telefono: la riga, il trasporto, l'ultimo scaricamento
 /// completo, l'ultimo rifiuto per le reti del tenant e gli avvisi (in
-/// quest'ordine: spento, HTTP, reti ammesse, mai scaricato).
+/// quest'ordine: spento, HTTP, reti ammesse, mai scaricato, poi quelli dei
+/// tasti); linee in più, moduli, override, impostazioni effettive e origine
+/// dei tasti.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PhoneDetail {
     pub phone: PhoneRow,
@@ -131,6 +235,12 @@ pub struct PhoneDetail {
     pub last_fetch: Option<FetchView>,
     pub last_refused: Option<RefusedView>,
     pub warnings: Vec<PhoneWarning>,
+    pub extra_lines: Vec<ExtraLine>,
+    pub expansion_modules: u8,
+    pub overrides: PhoneOverrides,
+    /// Impostazioni che il file scrive: override, poi tenant, poi predefinito.
+    pub effective: EffectiveSettings,
+    pub keys_source: KeysSource,
 }
 
 /// Impostazioni del provisioning del tenant come le vede la pagina.
@@ -150,6 +260,11 @@ pub struct ProvisioningView {
     pub resync_min: u32,
     pub language: ProvLanguage,
     pub networks: Vec<String>,
+    /// Fuso dei telefoni; `None`: quello del tenant.
+    pub timezone: Option<String>,
+    /// `None`: il file non scrive il formato dell'ora.
+    pub time_format: Option<TimeFormat>,
+    pub ringtone: Ringtone,
 }
 
 impl std::fmt::Debug for ProvisioningView {
@@ -163,6 +278,9 @@ impl std::fmt::Debug for ProvisioningView {
             .field("resync_min", &self.resync_min)
             .field("language", &self.language)
             .field("networks", &self.networks)
+            .field("timezone", &self.timezone)
+            .field("time_format", &self.time_format)
+            .field("ringtone", &self.ringtone)
             .finish()
     }
 }
@@ -219,18 +337,38 @@ fn validate_input(input: &PhoneInput) -> Result<Mac, ServiceError> {
         },
     };
     let mac = Mac::parse(&input.mac).map_err(|error| invalid("mac", error))?;
-    if find_model(input.vendor, &input.model).is_none() {
+    let Some(model) = find_model(input.vendor, &input.model) else {
         return Err(input
             .validate()
             .err()
             .map_or(ServiceError::Internal, |error| invalid("model", error)));
+    };
+    // Un campo alla volta, per dire quale è sbagliato.
+    PhoneInput {
+        expansion_modules: None,
+        ..input.clone()
+    }
+    .validate_lines(model)
+    .map_err(|error| invalid("extra_lines", error))?;
+    PhoneInput {
+        extra_lines: None,
+        ..input.clone()
+    }
+    .validate_lines(model)
+    .map_err(|error| invalid("expansion_modules", error))?;
+    if let Some(overrides) = &input.overrides {
+        overrides
+            .validate()
+            .map_err(|error| invalid("overrides", error))?;
     }
     input.validate().map_err(|error| invalid("label", error))?;
     Ok(mac)
 }
 
-/// Errori dell'archivio in scrittura di un telefono.
-fn write_error(error: TelephonyError) -> ServiceError {
+/// Errori dell'archivio in scrittura di un telefono. `invalid_field` è il
+/// campo di un `InvalidValue`: `mac` alla creazione, `model` alla modifica
+/// (quello che non ci sta più nel modello: linee, moduli, tasti propri).
+fn write_error(error: TelephonyError, invalid_field: &'static str) -> ServiceError {
     match error {
         // L'interno citato non esiste.
         TelephonyError::NotFound(message) => ServiceError::ReferenceMissing {
@@ -248,7 +386,7 @@ fn write_error(error: TelephonyError) -> ServiceError {
             message,
         },
         TelephonyError::InvalidValue(message) => ServiceError::Invalid {
-            field: "mac",
+            field: invalid_field,
             message,
         },
         other => internal(other),
@@ -334,6 +472,50 @@ fn outside(networks: &[String], ip: &str) -> bool {
         .any(|network| network.contains(ip))
 }
 
+/// Modello del catalogo del telefono: fuori catalogo è un errore interno
+/// (l'archivio lo impedisce).
+fn model_of(phone: &Phone) -> Result<&'static ModelInfo, ServiceError> {
+    find_model(phone.vendor, &phone.model).ok_or_else(|| {
+        ServiceError::internal(format!(
+            "il telefono {} ha un modello fuori catalogo",
+            phone.mac.display()
+        ))
+    })
+}
+
+/// Profilo del telefono come lo genererebbe la rotta pubblica. Con il
+/// provisioning spento l'URL e l'host SIP mancanti restano vuoti.
+async fn profile(
+    state: &AppState,
+    tenant: &TenantContext,
+    phone: &Phone,
+    settings: &ProvisioningSettings,
+) -> Result<BuiltProfile, ServiceError> {
+    let model = model_of(phone)?;
+    let platform = state.provisioning.platform();
+    let (public_url, sip_host) = match effective(&platform, settings) {
+        Some(on) => (on.public_url, on.sip_host),
+        None => (
+            platform.public_url.clone().unwrap_or_default(),
+            settings
+                .sip_host
+                .clone()
+                .or(platform.sip_host.clone())
+                .unwrap_or_default(),
+        ),
+    };
+    build_profile(
+        &tenant.db,
+        phone,
+        model,
+        &sip_host,
+        provisioning_url(&public_url, &settings.token),
+        settings,
+    )
+    .await
+    .map_err(internal)
+}
+
 async fn detail(
     state: &AppState,
     tenant: &TenantContext,
@@ -358,12 +540,19 @@ async fn detail(
     } else {
         warnings.push(PhoneWarning::NeverFetched);
     }
+    let built = profile(state, tenant, &phone, &settings).await?;
+    warnings.extend(built.warnings.into_iter().map(PhoneWarning::Key));
     Ok(PhoneDetail {
         phone: row(&phone),
         transport: phone.transport,
         last_fetch: last_fetch_view(phone.last_fetch),
         last_refused: refused_view(phone.last_refused),
         warnings,
+        extra_lines: phone.extra_lines,
+        expansion_modules: phone.expansion_modules,
+        overrides: phone.overrides,
+        effective: built.profile.settings,
+        keys_source: built.keys_origin.into(),
     })
 }
 
@@ -398,7 +587,7 @@ pub async fn create(
     validate_input(&input)?;
     let phone = prov::create_phone(&tenant.db, &input)
         .await
-        .map_err(write_error)?;
+        .map_err(|error| write_error(error, "mac"))?;
     record(tenant, user, audit::PHONE_CREATE, &phone.mac.display()).await;
     detail(state, tenant, phone).await
 }
@@ -432,7 +621,7 @@ pub async fn update(
         {
             return Err(ServiceError::NotFound);
         }
-        Err(error) => return Err(write_error(error)),
+        Err(error) => return Err(write_error(error, "model")),
     };
     record(tenant, user, audit::PHONE_UPDATE, &phone.mac.display()).await;
     detail(state, tenant, phone).await
@@ -468,35 +657,254 @@ pub async fn preview(
     let mac = path_mac(mac)?;
     let phone = find(tenant, &mac).await?;
     let settings = tenant_settings(state, tenant).await?;
-    let platform = state.provisioning.platform();
-    let model = find_model(phone.vendor, &phone.model).ok_or_else(|| {
-        ServiceError::internal(format!(
-            "il telefono {} ha un modello fuori catalogo",
-            phone.mac.display()
-        ))
-    })?;
-    let (public_url, sip_host) = match effective(&platform, &settings) {
-        Some(on) => (on.public_url, on.sip_host),
-        None => (
-            platform.public_url.clone().unwrap_or_default(),
-            settings
-                .sip_host
-                .clone()
-                .or(platform.sip_host.clone())
-                .unwrap_or_default(),
-        ),
-    };
-    let built = build_profile(
-        &tenant.db,
-        &phone,
-        model,
-        &sip_host,
-        provisioning_url(&public_url, &settings.token),
-        &settings,
-    )
-    .await
-    .map_err(internal)?;
+    let built = profile(state, tenant, &phone, &settings).await?;
     Ok(prov::preview(&built.profile))
+}
+
+// ----------------------------------------------------- catalogo e tasti ----
+
+/// Il catalogo dei modelli, nell'ordine del dominio.
+pub fn models() -> Vec<ModelRow> {
+    MODELS
+        .iter()
+        .map(|m| ModelRow {
+            vendor: m.vendor,
+            model: m.model.to_string(),
+            kind: m.kind,
+            lines: m.lines,
+            keys: m.keys,
+            line_keys: m.line_keys,
+            expansion: m.expansion.map(|e| ExpansionRow {
+                name: e.name.to_string(),
+                keys: e.keys,
+                max_modules: e.max_modules,
+            }),
+        })
+        .collect()
+}
+
+/// Tasti del telefono `mac`. `NotFound` se non c'è.
+pub async fn keys(
+    state: &AppState,
+    tenant: &TenantContext,
+    mac: &str,
+) -> Result<PhoneKeysView, ServiceError> {
+    let mac = path_mac(mac)?;
+    let phone = find(tenant, &mac).await?;
+    keys_view(state, tenant, &phone).await
+}
+
+async fn keys_view(
+    state: &AppState,
+    tenant: &TenantContext,
+    phone: &Phone,
+) -> Result<PhoneKeysView, ServiceError> {
+    let model = model_of(phone)?;
+    let (saved, _) = crate::provisioning::profile::saved_keys(&tenant.db, phone, model)
+        .await
+        .map_err(internal)?;
+    let settings = tenant_settings(state, tenant).await?;
+    let built = profile(state, tenant, phone, &settings).await?;
+    Ok(PhoneKeysView {
+        mode: if phone.keys.is_some() {
+            KeysMode::Custom
+        } else {
+            KeysMode::Inherit
+        },
+        keys: saved.unwrap_or_default(),
+        effective: built.profile.keys.unwrap_or_default(),
+        warnings: built.warnings,
+    })
+}
+
+/// Salva i tasti del telefono: `inherit` torna al modello del tenant,
+/// `custom` salva i tasti dati. `KeyErrors` (422) con gli errori per
+/// posizione; `Invalid` (422, campo `keys`) se `custom` non ha tasti.
+pub async fn set_keys(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    mac: &str,
+    input: KeysInput,
+) -> Result<PhoneKeysView, ServiceError> {
+    let mac = path_mac(mac)?;
+    let phone = find(tenant, &mac).await?;
+    let model = model_of(&phone)?;
+    let (keys, subject) = match input.mode {
+        KeysMode::Inherit => (None, "modello"),
+        KeysMode::Custom => {
+            let keys = input.keys.ok_or_else(|| ServiceError::Invalid {
+                field: "keys",
+                message: "con «custom» servono i tasti (anche un elenco vuoto)".to_string(),
+            })?;
+            let ctx = key_context(&tenant.db).await.map_err(internal)?;
+            let keys = validate_keys(model, phone.expansion_modules, &keys, &ctx)
+                .map_err(ServiceError::KeyErrors)?;
+            (Some(keys), "propri")
+        }
+    };
+    let phone = match prov::set_phone_keys(&tenant.db, &mac, keys).await {
+        Ok(phone) => phone,
+        Err(TelephonyError::NotFound(_)) => return Err(ServiceError::NotFound),
+        // Cambiato fra la validazione e il salvataggio (interno o slot spariti).
+        Err(TelephonyError::InvalidValue(message)) => {
+            return Err(ServiceError::Invalid {
+                field: "keys",
+                message,
+            });
+        }
+        Err(error) => return Err(internal(error)),
+    };
+    record(
+        tenant,
+        user,
+        audit::PHONE_KEYS,
+        &format!("{} {subject}", mac.display()),
+    )
+    .await;
+    keys_view(state, tenant, &phone).await
+}
+
+/// Modello del catalogo per i segmenti `{vendor}/{model}` del percorso
+/// (produttore come nel JSON).
+fn catalog_model(vendor: &str, model: &str) -> Option<&'static ModelInfo> {
+    MODELS
+        .iter()
+        .find(|m| m.model == model && template_id(m.vendor, m.model) == format!("{vendor}/{model}"))
+}
+
+fn template_view(model: &ModelInfo, template: KeyTemplate) -> TemplateView {
+    TemplateView {
+        vendor: model.vendor,
+        model: model.model.to_string(),
+        keys: template.keys,
+        updated_at: Some(template.updated_at),
+    }
+}
+
+/// Modelli dei tasti del tenant, con i telefoni che li seguono.
+pub async fn templates(
+    state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<TemplateRow>, ServiceError> {
+    let _ = state;
+    let phones = prov::list_phones(&tenant.db).await.map_err(internal)?;
+    Ok(prov::list_templates(&tenant.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter_map(|template| {
+            let model = MODELS
+                .iter()
+                .find(|m| template_id(m.vendor, m.model) == template.id)?;
+            Some(TemplateRow {
+                vendor: model.vendor,
+                model: model.model.to_string(),
+                keys: template.keys.len(),
+                phones: phones
+                    .iter()
+                    .filter(|p| {
+                        p.vendor == model.vendor && p.model == model.model && p.keys.is_none()
+                    })
+                    .count(),
+            })
+        })
+        .collect())
+}
+
+/// Modello dei tasti di `vendor/model`; `None` se il tenant non ne ha uno o
+/// il modello non è nel catalogo.
+pub async fn template(
+    state: &AppState,
+    tenant: &TenantContext,
+    vendor: &str,
+    model: &str,
+) -> Result<Option<TemplateView>, ServiceError> {
+    let _ = state;
+    let Some(info) = catalog_model(vendor, model) else {
+        return Ok(None);
+    };
+    Ok(prov::get_template(&tenant.db, info.vendor, info.model)
+        .await
+        .map_err(internal)?
+        .map(|template| template_view(info, template)))
+}
+
+/// Crea o sostituisce il modello dei tasti. `Invalid` (422, campo `model`)
+/// per un modello fuori catalogo o una base DECT; `KeyErrors` (422) per i
+/// tasti, validati con tutti i moduli del modello.
+pub async fn put_template(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    vendor: &str,
+    model: &str,
+    keys: Vec<Key>,
+) -> Result<TemplateView, ServiceError> {
+    let _ = state;
+    let Some(info) = catalog_model(vendor, model) else {
+        return Err(ServiceError::Invalid {
+            field: "model",
+            message: "modello non in catalogo".to_string(),
+        });
+    };
+    if info.kind == DeviceKind::DectBase {
+        return Err(ServiceError::Invalid {
+            field: "model",
+            message: format!(
+                "il {} è una base DECT: non ha tasti programmabili",
+                info.model
+            ),
+        });
+    }
+    let ctx = key_context(&tenant.db).await.map_err(internal)?;
+    let max_modules = info.expansion.map_or(0, |e| e.max_modules);
+    let keys = validate_keys(info, max_modules, &keys, &ctx).map_err(ServiceError::KeyErrors)?;
+    let saved = match prov::put_template(&tenant.db, info, keys, DateTime::now()).await {
+        Ok(saved) => saved,
+        Err(TelephonyError::InvalidValue(message)) => {
+            return Err(ServiceError::Invalid {
+                field: "keys",
+                message,
+            });
+        }
+        Err(error) => return Err(internal(error)),
+    };
+    record(
+        tenant,
+        user,
+        audit::PHONE_TEMPLATE_SET,
+        &template_id(info.vendor, info.model),
+    )
+    .await;
+    Ok(template_view(info, saved))
+}
+
+/// Cancella il modello dei tasti: i telefoni `inherit` di quel modello
+/// tornano senza tasti gestiti. `NotFound` se non c'era.
+pub async fn delete_template(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    vendor: &str,
+    model: &str,
+) -> Result<(), ServiceError> {
+    let _ = state;
+    let info = catalog_model(vendor, model).ok_or(ServiceError::NotFound)?;
+    if !prov::delete_template(&tenant.db, info.vendor, info.model)
+        .await
+        .map_err(internal)?
+    {
+        return Err(ServiceError::NotFound);
+    }
+    record(
+        tenant,
+        user,
+        audit::PHONE_TEMPLATE_DELETE,
+        &template_id(info.vendor, info.model),
+    )
+    .await;
+    Ok(())
 }
 
 // ------------------------------------------------------- impostazioni ----
@@ -525,6 +933,9 @@ fn view(state: &AppState, settings: &ProvisioningSettings, can_write: bool) -> P
         resync_min: settings.resync_min,
         language: settings.language,
         networks: settings.networks.clone(),
+        timezone: settings.timezone.clone(),
+        time_format: settings.time_format,
+        ringtone: settings.ringtone,
     }
 }
 
@@ -760,6 +1171,9 @@ mod tests {
             resync_min: 60,
             language: ProvLanguage::It,
             networks: vec!["10.0.0.0/8".to_string()],
+            timezone: Some("Europe/Rome".to_string()),
+            time_format: Some(TimeFormat::H24),
+            ringtone: Ringtone::Ring2,
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains(token), "{debug}");
