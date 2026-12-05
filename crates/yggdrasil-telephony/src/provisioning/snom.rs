@@ -2,8 +2,11 @@
 
 use std::fmt::Write;
 
-use super::settings::EffectiveSettings;
-use super::{CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport};
+use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
+use super::{
+    CommonProfile, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage, ResolvedKey,
+    Transport,
+};
 
 const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 
@@ -81,8 +84,15 @@ fn start() -> String {
     String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<settings>\n  <phone-settings>\n")
 }
 
-fn end(mut out: String) -> GeneratedFile {
-    out.push_str("  </phone-settings>\n</settings>\n");
+/// Chiude `<phone-settings>`, aggiunge i tasti (se ci sono) e chiude `<settings>`.
+fn end(mut out: String, keys: Option<String>) -> GeneratedFile {
+    out.push_str("  </phone-settings>\n");
+    if let Some(keys) = keys {
+        out.push_str("  <functionKeys>\n");
+        out.push_str(&keys);
+        out.push_str("  </functionKeys>\n");
+    }
+    out.push_str("</settings>\n");
     GeneratedFile {
         body: out.into_bytes(),
         content_type: CONTENT_TYPE,
@@ -108,27 +118,111 @@ fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &Effectiv
         ProvLanguage::En => "English",
     };
     setting(out, "language", None, lang);
+    // Solo se impostato (spec §8.4).
+    if let Some(format) = settings.time_format {
+        let value = match format {
+            TimeFormat::H24 => "on",
+            TimeFormat::H12 => "off",
+        };
+        setting(out, "time_24_format", None, value);
+    }
 }
 
-/// File `<mac>.xml` (e `snom<modello>-<MAC>.htm`): contiene la password SIP.
+fn ringer(ringtone: Ringtone) -> Option<&'static str> {
+    match ringtone {
+        Ringtone::Default => None,
+        Ringtone::Ring1 => Some("Ringer1"),
+        Ringtone::Ring2 => Some("Ringer2"),
+        Ringtone::Ring3 => Some("Ringer3"),
+        Ringtone::Ring4 => Some("Ringer4"),
+        Ringtone::Ring5 => Some("Ringer5"),
+    }
+}
+
+/// `<fkey idx context label perm>argomento</fkey>` (Task 1, §6 e vincolo 7). I tasti
+/// «linea» sono tasti di chiamata e usano l'identità attiva; BLF e chiamate rapide
+/// l'identità `identity`; le posizioni vuote sono `none`.
+fn fkey(out: &mut String, idx: u32, key: Option<&ResolvedKey>, identity: u8, host: &str) {
+    let (context, label, argument) = match key {
+        None => ("active".to_string(), "", "none".to_string()),
+        Some(k) => match &k.action {
+            KeyAction::Line { .. } => ("active".to_string(), k.label.as_str(), "line".into()),
+            KeyAction::Blf { number } => (
+                identity.to_string(),
+                k.label.as_str(),
+                format!("blf sip:{number}@{host}"),
+            ),
+            KeyAction::SpeedDial { number } => (
+                identity.to_string(),
+                k.label.as_str(),
+                format!("speed {number}"),
+            ),
+        },
+    };
+    let _ = writeln!(
+        out,
+        "    <fkey idx=\"{idx}\" context=\"{context}\" label=\"{}\" perm=\"R\">{}</fkey>",
+        value(label),
+        value(&argument)
+    );
+}
+
+/// Tutte le posizioni del telefono (`idx` da 0) e dei moduli D7 montati, che
+/// continuano la numerazione: modulo M, tasto K → `tasti + exp.keys·(M-1) + K - 1`.
+fn function_keys(profile: &PhoneProfile, keys: &[ResolvedKey]) -> String {
+    let model = profile.model;
+    let identity = profile.accounts.first().map_or(1, |a| a.line);
+    let find =
+        |module: u8, index: u16| keys.iter().find(|k| k.module == module && k.index == index);
+    let mut out = String::new();
+    for index in 1..=model.keys {
+        fkey(
+            &mut out,
+            u32::from(index) - 1,
+            find(0, index),
+            identity,
+            &profile.sip_host,
+        );
+    }
+    if let Some(exp) = model.expansion {
+        for module in 1..=profile.expansion_modules.min(exp.max_modules) {
+            for index in 1..=exp.keys {
+                let idx = u32::from(model.keys)
+                    + u32::from(exp.keys) * u32::from(module - 1)
+                    + u32::from(index)
+                    - 1;
+                fkey(
+                    &mut out,
+                    idx,
+                    find(module, index),
+                    identity,
+                    &profile.sip_host,
+                );
+            }
+        }
+    }
+    out
+}
+
+/// File `<mac>.xml` (e `snom<modello>-<MAC>.htm`): contiene le password SIP delle linee.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = start();
-    // Solo la linea 1, come nel pezzo 1: le altre arrivano con il Task 6.
-    if let Some(line) = profile.accounts.first() {
+    let host = format!("{}:{}", profile.sip_host, profile.sip_port);
+    for line in &profile.accounts {
         let a = &line.account;
-        let host = format!("{}:{}", profile.sip_host, profile.sip_port);
-        setting(&mut out, "user_active", Some(1), "on");
+        let idx = Some(line.line);
+        setting(&mut out, "user_active", idx, "on");
         // Solo i primi 50 caratteri sono usati dal telefono.
         let name: String = a.display_name.chars().take(50).collect();
-        setting(&mut out, "user_realname", Some(1), &name);
-        setting(&mut out, "user_name", Some(1), &a.sip_username);
-        setting(&mut out, "user_pass", Some(1), &a.sip_password);
-        setting(&mut out, "user_host", Some(1), &host);
+        setting(&mut out, "user_realname", idx, &name);
+        setting(&mut out, "user_name", idx, &a.sip_username);
+        setting(&mut out, "user_pass", idx, &a.sip_password);
+        setting(&mut out, "user_host", idx, &host);
         if line.transport == Transport::Tcp {
             setting(
                 &mut out,
                 "user_outbound",
-                Some(1),
+                idx,
                 &format!("{host};transport=tcp"),
             );
         }
@@ -139,7 +233,14 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         profile.resync_min,
         &profile.settings,
     );
-    end(out)
+    // La suoneria è per identità: una per linea, solo se impostata.
+    if let Some(ringer) = ringer(profile.settings.ringtone) {
+        for line in &profile.accounts {
+            setting(&mut out, "user_ringer", Some(line.line), ringer);
+        }
+    }
+    let keys = profile.keys.as_deref().map(|k| function_keys(profile, k));
+    end(out, keys)
 }
 
 /// `snom<modello>.htm`: rimanda al file con `{mac}`, nessun segreto.
@@ -151,5 +252,5 @@ pub fn common_file(_model: &'static ModelInfo, common: &CommonProfile) -> Genera
         common.resync_min,
         &common.settings,
     );
-    end(out)
+    end(out, None)
 }

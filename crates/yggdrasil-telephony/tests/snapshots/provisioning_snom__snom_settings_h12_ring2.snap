@@ -1,0 +1,21 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_snom.rs
+expression: text(&generate(&p))
+---
+<?xml version="1.0" encoding="utf-8"?>
+<settings>
+  <phone-settings>
+    <user_active idx="1" perm="R">on</user_active>
+    <user_realname idx="1" perm="R">Mario Rossi</user_realname>
+    <user_name idx="1" perm="R">201</user_name>
+    <user_pass idx="1" perm="R">s3cr3t-sip-pass</user_pass>
+    <user_host idx="1" perm="R">pbx.example:5060</user_host>
+    <setting_server perm="R">https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/{mac}.xml</setting_server>
+    <update_policy perm="R">settings_only</update_policy>
+    <settings_refresh_timer perm="R">3600</settings_refresh_timer>
+    <timezone perm="R">ITA+1</timezone>
+    <language perm="R">Italiano</language>
+    <time_24_format perm="R">off</time_24_format>
+    <user_ringer idx="1" perm="R">Ringer2</user_ringer>
+  </phone-settings>
+</settings>
