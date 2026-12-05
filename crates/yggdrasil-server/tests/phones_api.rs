@@ -2314,3 +2314,260 @@ async fn audit_has_file_and_firmware_actions_without_source() {
     assert_eq!(audit::FIRMWARE_CHOICE, "firmware.choice");
     assert!(!format!("{entries:?}").contains(marker));
 }
+
+// --- SIP su TLS e SRTP (Fase 3, pezzo 4, spec §10 e §14.1) ---
+
+/// Accende o spegne il SIP su TLS; con `sans` c'è un certificato attivo con
+/// quei SAN.
+async fn platform_tls(fx: &Fx, enabled: bool, sans: Option<&[&str]>) {
+    use yggdrasil_telephony::sip_tls::{
+        ActiveCert, CertSource, SipTlsConfig, load_sip_tls, save_sip_tls,
+    };
+    let control = fx.state.mongo.control();
+    let mut config: SipTlsConfig = load_sip_tls(&control).await.unwrap();
+    config.enabled = enabled;
+    config.active = sans.map(|sans| ActiveCert {
+        fingerprint: "ab".repeat(32),
+        short: "ab".repeat(8),
+        source: CertSource::Panel,
+        subject: "CN=pbx".to_string(),
+        issuer: "CN=ca".to_string(),
+        sans: sans.iter().map(|s| s.to_string()).collect(),
+        not_before: DateTime::now(),
+        not_after: DateTime::from_millis(DateTime::now().timestamp_millis() + 86_400_000),
+        installed_at: DateTime::now(),
+    });
+    save_sip_tls(&control, &config).await.unwrap();
+}
+
+fn tls_body(mac: &str, extension: Option<&str>) -> Value {
+    let mut body = phone_body(mac, "T54W", extension);
+    body["transport"] = json!("tls");
+    body
+}
+
+#[tokio::test]
+async fn tls_transport_needs_platform_tls() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    let refused = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(tls_body(MAC, Some("101"))),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        refused.body.contains("Il SIP cifrato non è attivo"),
+        "{}",
+        refused.body
+    );
+    let missing = call(
+        &fx,
+        Method::GET,
+        &format!("/acme/phones/{MAC_HEX}"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    // Un telefono `udp` che passa a `tls` a TLS spento: 422, resta `udp`.
+    let created = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let uri = format!("/acme/phones/{MAC_HEX}");
+    let refused = call(
+        &fx,
+        Method::PUT,
+        &uri,
+        &cookie,
+        Some(tls_body(MAC, Some("101"))),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        call(&fx, Method::GET, &uri, &cookie, None).await.json()["transport"],
+        "udp"
+    );
+
+    platform_tls(&fx, true, None).await;
+    let saved = call(
+        &fx,
+        Method::PUT,
+        &uri,
+        &cookie,
+        Some(tls_body(MAC, Some("101"))),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.json()["transport"], "tls");
+
+    // TLS spento nel frattempo: modificare il resto tiene `tls`.
+    platform_tls(&fx, false, None).await;
+    let mut body = tls_body(MAC, Some("101"));
+    body["label"] = json!("Sala");
+    let kept = call(&fx, Method::PUT, &uri, &cookie, Some(body)).await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    assert_eq!(kept.json()["transport"], "tls");
+}
+
+#[tokio::test]
+async fn detail_shows_effective_lines() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    more_extensions(&fx, &["102"]).await;
+    platform_tls(&fx, true, Some(&["sip.example.it"])).await;
+    yggdrasil_telephony::extension::set_extension_encryption(
+        &fx.acme,
+        "101",
+        Some(yggdrasil_telephony::sip_tls::Encryption::Obbligatoria),
+        true,
+    )
+    .await
+    .unwrap();
+    let mut body = phone_body(MAC, "T54W", Some("101"));
+    body["extra_lines"] = json!([{"line": 2, "extension": "102"}]);
+    let created = call(&fx, Method::POST, "/acme/phones", &cookie, Some(body)).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let uri = format!("/acme/phones/{MAC_HEX}");
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert_eq!(
+        detail["lines"],
+        json!([
+            {"line": 1, "extension": "101", "transport": "tls", "port": 5061, "srtp": "mandatory"},
+            {"line": 2, "extension": "102", "transport": "udp", "port": 5060, "srtp": "off"},
+        ]),
+        "{detail}"
+    );
+    assert!(
+        !warnings(&detail).contains(&"cifrato_rifiutato_in_chiaro".to_string()),
+        "{detail}"
+    );
+
+    // Rifiutato in chiaro: l'avviso finché non c'è uno scaricamento HTTPS
+    // più recente.
+    let mac = Mac::parse(MAC).unwrap();
+    yggdrasil_telephony::provisioning::record_refused(
+        &fx.acme,
+        &mac,
+        "192.0.2.50",
+        Some(yggdrasil_telephony::provisioning::RefusedReason::SecureConfigOverHttp),
+        DateTime::from_millis(DateTime::now().timestamp_millis() - 60_000),
+    )
+    .await
+    .unwrap();
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert!(
+        warnings(&detail).contains(&"cifrato_rifiutato_in_chiaro".to_string()),
+        "{detail}"
+    );
+    assert_eq!(detail["last_refused"]["reason"], "secure_config_over_http");
+    record_fetch(
+        &fx.acme,
+        &mac,
+        &LastFetch {
+            at: DateTime::now(),
+            ip: "192.0.2.50".to_string(),
+            file: format!("{MAC_HEX}.cfg"),
+            user_agent: "Yealink SIP-T54W".to_string(),
+            scheme: FetchScheme::Https,
+        },
+    )
+    .await
+    .unwrap();
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert!(
+        !warnings(&detail).contains(&"cifrato_rifiutato_in_chiaro".to_string()),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
+async fn detail_warns_when_cert_does_not_cover_host() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    platform_tls(&fx, true, Some(&["altro.example.it", "*.example.org"])).await;
+    let created = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(tls_body(MAC, Some("101"))),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let uri = format!("/acme/phones/{MAC_HEX}");
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert!(
+        warnings(&detail).contains(&"certificato_non_copre_host".to_string()),
+        "{detail}"
+    );
+    // Un SAN con il carattere jolly che copre l'host: nessun avviso.
+    platform_tls(&fx, true, Some(&["*.example.it"])).await;
+    let detail = call(&fx, Method::GET, &uri, &cookie, None).await.json();
+    assert!(
+        !warnings(&detail).contains(&"certificato_non_copre_host".to_string()),
+        "{detail}"
+    );
+    // Un telefono in chiaro non riceve l'avviso.
+    platform_tls(&fx, true, Some(&["altro.example.it"])).await;
+    let plain = call(
+        &fx,
+        Method::PUT,
+        &uri,
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+    assert!(
+        !warnings(&plain.json()).contains(&"certificato_non_copre_host".to_string()),
+        "{}",
+        plain.body
+    );
+}
+
+/// I permessi del modulo `Phones` non cambiano: `Lettura` legge il
+/// dettaglio con le linee, non scrive il trasporto.
+#[tokio::test]
+async fn permissions_unchanged() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    platform_tls(&fx, true, None).await;
+    let created = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let reader = reader(&fx).await;
+    let uri = format!("/acme/phones/{MAC_HEX}");
+    let detail = call(&fx, Method::GET, &uri, &reader, None).await;
+    assert_eq!(detail.status, StatusCode::OK);
+    assert!(detail.json()["lines"].is_array(), "{}", detail.body);
+    for (method, uri, body) in [
+        (Method::PUT, uri.as_str(), tls_body(MAC, Some("101"))),
+        (Method::POST, "/acme/phones", tls_body("805ec0aa1602", None)),
+    ] {
+        let reply = call(&fx, method.clone(), uri, &reader, Some(body)).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    assert_eq!(
+        call(&fx, Method::GET, &uri, &cookie, None).await.json()["transport"],
+        "udp"
+    );
+}

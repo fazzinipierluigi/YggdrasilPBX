@@ -218,6 +218,9 @@ fn warning_name(warning: &PhoneWarning) -> &'static str {
         PhoneWarning::OutsideAllowedNetworks => "fuori_reti_ammesse",
         PhoneWarning::NeverFetched => "mai_scaricato",
         PhoneWarning::TemplateInvalid => "file_personalizzato_non_valido",
+        // I testi per il pannello arrivano con il Task 8 del SIP cifrato.
+        PhoneWarning::SecureConfigRefused => "cifrato_rifiutato_in_chiaro",
+        PhoneWarning::CertificateHostMismatch => "certificato_non_copre_host",
         PhoneWarning::Firmware(_) => "firmware_mancante",
         // Il dettaglio con posizione e motivo è in `key_warnings`.
         PhoneWarning::Key(KeyWarning::Orphan { .. }) => "tasto_orfano",

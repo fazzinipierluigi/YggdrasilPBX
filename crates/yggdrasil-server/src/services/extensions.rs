@@ -1,7 +1,7 @@
 //! Interni: elenco, lettura, creazione, modifica, cancellazione,
 //! rigenerazione della password SIP, campi avanzati (classe di servizio,
 //! dispositivi, cellulare, postazione condivisa) e PIN di accesso alle
-//! postazioni.
+//! postazioni, cifratura (SIP su TLS e SRTP, spec §7.3 e §9.4).
 
 use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
@@ -12,6 +12,7 @@ use yggdrasil_telephony::extension::{
 };
 use yggdrasil_telephony::recording::ExtensionRecordMode;
 use yggdrasil_telephony::route::DestinationKind;
+use yggdrasil_telephony::sip_tls::{Encryption, load_sip_tls};
 
 /// Interno come appare in elenco e in dettaglio: mai la password SIP, mai
 /// il PIN né il suo hash (solo se è impostato).
@@ -40,6 +41,9 @@ pub struct ExtensionInfo {
     pub has_pin: bool,
     /// Solo per le postazioni: l'interno che la occupa (specchio di AstDB).
     pub occupant: Option<String>,
+    /// Cifratura del tratto fra telefono e PBX (`nessuna`, `preferita`,
+    /// `obbligatoria`).
+    pub encryption: Encryption,
 }
 
 impl From<Extension> for ExtensionInfo {
@@ -66,6 +70,7 @@ impl From<Extension> for ExtensionInfo {
             allowed_networks: extension.allowed_networks,
             has_pin: extension.pin_hash.is_some(),
             occupant: extension.occupant,
+            encryption: extension.encryption,
         }
     }
 }
@@ -141,6 +146,28 @@ pub struct ExtensionChanges {
     pub outbound_caller_id: Option<String>,
 }
 
+/// Il SIP su TLS della piattaforma è acceso: la disponibilità della
+/// cifratura per i form (web e TUI) e lo stato con cui si applicano le
+/// regole della spec §9.4, §10.1 e §12.
+pub async fn tls_available(state: &AppState) -> Result<bool, ServiceError> {
+    load_sip_tls(&state.mongo.control())
+        .await
+        .map(|config| config.enabled)
+        .map_err(ServiceError::internal)
+}
+
+/// Regola della cifratura violata: 422 sul campo `encryption` con il
+/// messaggio del dominio.
+fn encryption_error(error: TelephonyError) -> ServiceError {
+    match error {
+        TelephonyError::InvalidValue(message) => ServiceError::Invalid {
+            field: "encryption",
+            message,
+        },
+        error => ServiceError::internal(error),
+    }
+}
+
 pub async fn list_extensions(
     _state: &AppState,
     tenant: &TenantContext,
@@ -168,6 +195,24 @@ pub async fn create_extension(
     tenant: &TenantContext,
     input: NewExtension,
 ) -> Result<CreatedExtension, ServiceError> {
+    create_extension_with_encryption(state, tenant, input, None).await
+}
+
+/// [`create_extension`] con la cifratura (`None`: `nessuna`). La regola
+/// della spec §9.4 si controlla prima di creare: un 422 non lascia un
+/// interno a metà (un interno nuovo non ha telefoni).
+pub async fn create_extension_with_encryption(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: NewExtension,
+    encryption: Option<Encryption>,
+) -> Result<CreatedExtension, ServiceError> {
+    if let Some(encryption) = encryption
+        && encryption.requires_tls()
+    {
+        domain::check_encryption(encryption, tls_available(state).await?, &[])
+            .map_err(encryption_error)?;
+    }
     let caller_id = non_empty(input.outbound_caller_id);
     // Il dominio valida il numero (`InvalidIdentifier`) e poi il CallerID
     // (`InvalidValue`): il tipo d'errore dice il campo.
@@ -186,8 +231,13 @@ pub async fn create_extension(
         }
         error => ServiceError::from_validation(error, "number", true),
     })?;
+    // L'interno esiste già: si rigenera anche se la cifratura non si scrive
+    // (TLS spento nel frattempo), così Asterisk e l'archivio restano uguali.
+    let written = apply_encryption(state, tenant, &extension.number, encryption).await;
     super::hotdesk::forget_number(state, tenant, &extension.number).await;
-    regenerate_and_reload(state).await?;
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded?;
     Ok(CreatedExtension::from(extension))
 }
 
@@ -197,8 +247,105 @@ pub async fn update_extension(
     number: &str,
     changes: ExtensionChanges,
 ) -> Result<(), ServiceError> {
+    update_extension_with_encryption(state, tenant, number, changes, None).await
+}
+
+/// [`update_extension`] con la cifratura: `None` tiene il valore salvato.
+/// Prima si controlla la cifratura (senza scrivere), poi si scrivono nome
+/// e CallerID, la cifratura per ultima: un 422 o un 400 lasciano la
+/// cifratura salvata com'era. Dopo una scrittura riuscita la configurazione
+/// si rigenera anche se la cifratura poi non si scrive, così archivio e
+/// Asterisk non divergono.
+pub async fn update_extension_with_encryption(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    changes: ExtensionChanges,
+    encryption: Option<Encryption>,
+) -> Result<(), ServiceError> {
+    check_encryption_change(state, tenant, number, encryption).await?;
     apply_changes(tenant, number, changes).await?;
+    let written = apply_encryption(state, tenant, number, encryption).await;
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded
+}
+
+/// Le regole della cifratura (spec §9.4) senza scrivere: TLS della
+/// piattaforma e modelli dei telefoni dell'interno. `NotFound` se l'interno
+/// non esiste; `None` o lo stesso valore salvato passano.
+async fn check_encryption_change(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    encryption: Option<Encryption>,
+) -> Result<(), ServiceError> {
+    let Some(encryption) = encryption else {
+        return Ok(());
+    };
+    let current = domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    if current.encryption == encryption || !encryption.requires_tls() {
+        return Ok(());
+    }
+    let without: Vec<_> =
+        yggdrasil_telephony::provisioning::phones_of_extension(&tenant.db, number)
+            .await
+            .map_err(ServiceError::internal)?
+            .into_iter()
+            .filter(|phone| {
+                !yggdrasil_telephony::provisioning::find_model(phone.vendor, &phone.model)
+                    .is_some_and(|model| model.secure_sip)
+            })
+            .map(|phone| phone.mac)
+            .collect();
+    domain::check_encryption(encryption, tls_available(state).await?, &without)
+        .map_err(encryption_error)
+}
+
+/// Imposta la cifratura dell'interno (`None` tiene il valore salvato) e
+/// rigenera la configurazione: i file dei telefoni dell'interno seguono
+/// alla richiesta successiva. 422 sul campo `encryption` con il TLS della
+/// piattaforma spento o con un telefono dell'interno di un modello senza
+/// SIP cifrato (spec §9.4); `NotFound` se l'interno non esiste.
+pub async fn set_encryption(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    encryption: Option<Encryption>,
+) -> Result<(), ServiceError> {
+    if encryption.is_none() {
+        domain::find_extension(&tenant.db, number)
+            .await
+            .map_err(ServiceError::internal)?
+            .ok_or(ServiceError::NotFound)?;
+        return Ok(());
+    }
+    apply_encryption(state, tenant, number, encryption).await?;
     regenerate_and_reload(state).await
+}
+
+/// [`set_encryption`] senza rigenerare la configurazione; `None` non fa
+/// nulla. È l'unico punto da cui la cifratura di un interno si scrive.
+pub(crate) async fn apply_encryption(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    encryption: Option<Encryption>,
+) -> Result<(), ServiceError> {
+    if encryption.is_none() {
+        return Ok(());
+    }
+    let tls_enabled = tls_available(state).await?;
+    let found = domain::set_extension_encryption(&tenant.db, number, encryption, tls_enabled)
+        .await
+        .map_err(encryption_error)?;
+    if !found {
+        return Err(ServiceError::NotFound);
+    }
+    Ok(())
 }
 
 /// [`update_extension`] senza rigenerare la configurazione (chi la chiama

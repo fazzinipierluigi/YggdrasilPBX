@@ -25,6 +25,7 @@ use yggdrasil_acl::{
 };
 use yggdrasil_telephony::extension::{MobileForward, MobileMode};
 use yggdrasil_telephony::recording::ExtensionRecordMode;
+use yggdrasil_telephony::sip_tls::Encryption;
 
 /// Numeri esterni completi: lo stesso permesso del registro chiamate.
 const PERSONAL_DATA_LETTURA: RequiredPermission = RequiredPermission {
@@ -142,6 +143,9 @@ struct CreateExtensionForm {
     display_name: String,
     /// Facoltativo; vuoto equivale ad assente.
     outbound_caller_id: Option<String>,
+    /// `nessuna`, `preferita` o `obbligatoria`; assente: `nessuna`. 422 se
+    /// la regola della spec §9.4 non è rispettata.
+    encryption: Option<Encryption>,
 }
 
 async fn create_handler(
@@ -155,7 +159,9 @@ async fn create_handler(
         display_name: form.display_name,
         outbound_caller_id: form.outbound_caller_id,
     };
-    let created = service::create_extension(&state, &tenant_ctx, input).await?;
+    let created =
+        service::create_extension_with_encryption(&state, &tenant_ctx, input, form.encryption)
+            .await?;
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
@@ -168,6 +174,8 @@ struct UpdateExtensionForm {
     display_name: String,
     /// Assente: invariato; vuoto: tolto; altrimenti sostituito.
     outbound_caller_id: Option<String>,
+    /// Assente: tiene il valore salvato (Review Focus 5).
+    encryption: Option<Encryption>,
 }
 
 async fn update_handler(
@@ -181,7 +189,14 @@ async fn update_handler(
         display_name: form.display_name,
         outbound_caller_id: form.outbound_caller_id,
     };
-    service::update_extension(&state, &tenant_ctx, &number, changes).await?;
+    service::update_extension_with_encryption(
+        &state,
+        &tenant_ctx,
+        &number,
+        changes,
+        form.encryption,
+    )
+    .await?;
     Ok(StatusCode::OK.into_response())
 }
 

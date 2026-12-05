@@ -2142,3 +2142,232 @@ async fn logs_never_contain_passwords_or_source() {
         "{text}"
     );
 }
+
+// --- Configurazione cifrata mai in chiaro (Fase 3, pezzo 4, spec §11) ---
+
+use yggdrasil_telephony::provisioning::RefusedReason;
+use yggdrasil_telephony::sip_tls::Encryption;
+
+/// Corpo del 403 della configurazione cifrata in HTTP.
+const SECURE_REFUSED: &str = "Configurazione cifrata: solo in HTTPS";
+/// IP fidato da cui l'HTTP in chiaro è permesso.
+const TRUSTED_IP: &str = "198.51.100.7";
+
+/// TLS della piattaforma acceso, HTTP in chiaro permesso dalle reti fidate.
+async fn plain_allowed_with_tls(env: &Env) {
+    let control = env.state.mongo.control();
+    let mut config = yggdrasil_telephony::sip_tls::load_sip_tls(&control)
+        .await
+        .unwrap();
+    config.enabled = true;
+    yggdrasil_telephony::sip_tls::save_sip_tls(&control, &config)
+        .await
+        .unwrap();
+    trust(&env.state, "198.51.100.0/24");
+    env.state.provisioning.set_platform(PlatformProvisioning {
+        allow_plain_http: true,
+        ..platform()
+    });
+}
+
+async fn encrypt(db: &Database, number: &str, encryption: Encryption) {
+    assert!(
+        yggdrasil_telephony::extension::set_extension_encryption(
+            db,
+            number,
+            Some(encryption),
+            true
+        )
+        .await
+        .unwrap()
+    );
+}
+
+async fn plain(env: &Env, path: &str) -> Reply {
+    call(env, Method::GET, path, TRUSTED_IP, ClientScheme::Http).await
+}
+
+fn assert_secure_refused(reply: &Reply) {
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.body, SECURE_REFUSED);
+    assert_safe_headers(&reply.headers);
+}
+
+/// Review Focus 1: con `allow_plain_http` e un IP fidato, un file con MAC
+/// di un telefono cifrato è sempre 403 in HTTP (Yealink, i due file Poly,
+/// con un file personalizzato, trasporto `tls` senza cifratura); nessun
+/// evento, nessun limitatore, `last_refused` con il motivo.
+#[tokio::test]
+async fn secure_config_is_never_served_plain() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    plain_allowed_with_tls(&env).await;
+    encrypt(&env.acme, "190", Encryption::Preferita).await;
+
+    // L'HTTP in chiaro oltre il passo 1 arriva solo da un IP fidato, che il
+    // limitatore non conta: il rifiuto non passa da `refuse()` e quindi non
+    // genera eventi (controllato alla fine).
+    assert_secure_refused(&plain(&env, &prov(&tok, YEALINK_FILE)).await);
+    let mac = Mac::parse(YEALINK_FILE.trim_end_matches(".cfg")).unwrap();
+    let saved = find_phone(&env.acme, &mac).await.unwrap().unwrap();
+    assert!(saved.last_fetch.is_none());
+    let refused = saved.last_refused.unwrap();
+    assert_eq!(refused.reason, Some(RefusedReason::SecureConfigOverHttp));
+    assert_eq!(refused.ip, TRUSTED_IP);
+    // In HTTPS lo stesso file esce.
+    assert_eq!(
+        get(&env, &prov(&tok, YEALINK_FILE)).await.status,
+        StatusCode::OK
+    );
+
+    // Con un file personalizzato.
+    put_file_template(
+        &env.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        TemplateMode::Extra,
+        "features.test.number = {{ lines[0].number }}\n",
+        "admin",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    assert_secure_refused(&plain(&env, &prov(&tok, YEALINK_FILE)).await);
+
+    // Poly: una sola linea cifrata basta, per i due file con MAC.
+    poly_with_three_lines(&env).await;
+    encrypt(&env.acme, "193", Encryption::Obbligatoria).await;
+    for file in [
+        format!("{POLY_HEX}.cfg"),
+        format!("{POLY_HEX}-yggdrasil.cfg"),
+    ] {
+        assert_secure_refused(&plain(&env, &prov(&tok, &file)).await);
+        assert_eq!(get(&env, &prov(&tok, &file)).await.status, StatusCode::OK);
+    }
+
+    // Trasporto `tls` del telefono con l'interno in chiaro.
+    encrypt(&env.acme, "190", Encryption::Nessuna).await;
+    let mut input = phone("80:5E:C0:AA:16:01", Vendor::Yealink, "T54W", Some("190"));
+    input.transport = Transport::Tls;
+    update_phone(&env.acme, &mac, &input).await.unwrap();
+    assert_secure_refused(&plain(&env, &prov(&tok, YEALINK_FILE)).await);
+
+    assert_no_events(&env.state).await;
+}
+
+#[tokio::test]
+async fn plain_config_still_served_plain() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    plain_allowed_with_tls(&env).await;
+    let reply = plain(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body.contains("acme-190"), "{}", reply.body);
+    let phone = find_phone(&env.acme, &Mac::parse("805ec0aa1601").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.last_fetch.unwrap().scheme, FetchScheme::Http);
+    assert!(phone.last_refused.is_none());
+}
+
+#[tokio::test]
+async fn common_files_still_served_plain() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    plain_allowed_with_tls(&env).await;
+    encrypt(&env.acme, "190", Encryption::Obbligatoria).await;
+    assert_secure_refused(&plain(&env, &prov(&tok, YEALINK_FILE)).await);
+    let reply = plain(&env, &prov(&tok, "y000000000096.cfg")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!reply.body.contains(&password(&env.acme, "190").await));
+}
+
+/// Cambiare la cifratura dell'interno (dal servizio) cambia il file del
+/// telefono alla richiesta successiva; tornare a `nessuna` ridà il file di
+/// prima.
+#[tokio::test]
+async fn files_follow_extension_encryption() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    plain_allowed_with_tls(&env).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = env.state.clone();
+    state.asterisk_config_dir = dir.path().to_path_buf();
+    state.asterisk_data_dir = dir.path().to_path_buf();
+    let tenant = TenantContext {
+        slug: yggdrasil_db::TenantSlug::parse("acme").unwrap(),
+        db: env.acme.clone(),
+    };
+    let before = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(
+        before.contains("account.1.sip_server.1.transport_type = 0"),
+        "{before}"
+    );
+    assert!(!before.contains("srtp_encryption"), "{before}");
+
+    yggdrasil_server::services::extensions::set_encryption(
+        &state,
+        &tenant,
+        "190",
+        Some(Encryption::Obbligatoria),
+    )
+    .await
+    .unwrap();
+    let secure = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(
+        secure.contains("account.1.sip_server.1.transport_type = 2"),
+        "{secure}"
+    );
+    assert!(
+        secure.contains("account.1.sip_server.1.port = 5061"),
+        "{secure}"
+    );
+    assert!(secure.contains("account.1.srtp_encryption = 2"), "{secure}");
+    // La configurazione di Asterisk è rigenerata: senza certificato
+    // installato l'interno «obbligatoria» è chiuso, mai in chiaro.
+    let pjsip = std::fs::read_to_string(dir.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("[acme-190]"), "pjsip senza l'interno 190");
+    assert!(
+        !pjsip.contains("username = acme-190"),
+        "interno obbligatoria aperto in chiaro"
+    );
+
+    yggdrasil_server::services::extensions::set_encryption(
+        &state,
+        &tenant,
+        "190",
+        Some(Encryption::Nessuna),
+    )
+    .await
+    .unwrap();
+    assert_eq!(get(&env, &prov(&tok, YEALINK_FILE)).await.body, before);
+    let pjsip = std::fs::read_to_string(dir.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("username = acme-190"), "interno 190 chiuso");
+    assert_eq!(
+        plain(&env, &prov(&tok, YEALINK_FILE)).await.status,
+        StatusCode::OK
+    );
+}
+
+/// Il rifiuto in chiaro scrive un `warn` con tenant e MAC, mai la password
+/// né il token.
+#[tokio::test]
+async fn logs_never_contain_passwords() {
+    let capture = capture();
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    plain_allowed_with_tls(&env).await;
+    encrypt(&env.acme, "190", Encryption::Preferita).await;
+    let secret = password(&env.acme, "190").await;
+    assert_secure_refused(&plain(&env, &prov(&tok, YEALINK_FILE)).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains(&secret), "password nel log:\n{text}");
+    assert!(!text.contains(&tok), "token nel log:\n{text}");
+    assert!(
+        text.lines().any(|line| line.contains("WARN")
+            && line.contains("acme")
+            && line.contains("80:5e:c0:aa:16:01")),
+        "{text}"
+    );
+}

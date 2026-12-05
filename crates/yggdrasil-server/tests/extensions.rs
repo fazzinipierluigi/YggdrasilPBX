@@ -1008,3 +1008,249 @@ async fn extension_allowed_networks_regenerates_pjsip() {
         "reload notificato"
     );
 }
+
+// --- Cifratura dell'interno (Fase 3, pezzo 4, spec §7.3 e §9.4) ---
+
+/// Accende o spegne il SIP su TLS della piattaforma.
+async fn set_platform_tls(state: &AppState, enabled: bool) {
+    let control = state.mongo.control();
+    let mut config = yggdrasil_telephony::sip_tls::load_sip_tls(&control)
+        .await
+        .unwrap();
+    config.enabled = enabled;
+    yggdrasil_telephony::sip_tls::save_sip_tls(&control, &config)
+        .await
+        .unwrap();
+}
+
+/// Richiesta con un form a una rotta degli interni; stato e corpo.
+async fn send_form(
+    router: &Router,
+    cookie: &str,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (StatusCode, String) {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(axum::http::header::COOKIE, cookie)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn encryption_round_trip_and_422_without_tls() {
+    let (_mongo, tmp, router, cookie, state) = extension_fixture().await;
+    assert_eq!(
+        get_extension(&router, &cookie).await["encryption"],
+        "nessuna"
+    );
+
+    // TLS spento: 422 col messaggio, nulla cambia, l'interno nuovo non nasce.
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Cambiato&encryption=preferita",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("Il SIP cifrato non è attivo"), "{body}");
+    let saved = get_extension(&router, &cookie).await;
+    assert_eq!(saved["encryption"], "nessuna");
+    assert_eq!(saved["display_name"], "Reception");
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "POST",
+        "/acme/extensions",
+        "number=101&display_name=Ufficio&encryption=obbligatoria",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, _) = send_form(&router, &cookie, "GET", "/acme/extensions/101", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // TLS acceso: si salva, si rilegge e la configurazione è rigenerata.
+    set_platform_tls(&state, true).await;
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Reception&encryption=preferita",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        get_extension(&router, &cookie).await["encryption"],
+        "preferita"
+    );
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "POST",
+        "/acme/extensions",
+        "number=101&display_name=Ufficio&encryption=obbligatoria",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // La configurazione è rigenerata con la cifratura: senza certificato
+    // installato l'interno «obbligatoria» è chiuso (endpoint senza `auth`),
+    // mai in chiaro.
+    let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
+    assert!(pjsip.contains("[acme-101]"), "pjsip senza l'interno 101");
+    assert!(
+        !pjsip.contains("username = acme-101"),
+        "interno obbligatoria aperto in chiaro"
+    );
+    assert!(pjsip.contains("username = acme-100"), "interno 100 chiuso");
+    let (status, body) = send_form(&router, &cookie, "GET", "/acme/extensions/101", "").await;
+    assert_eq!(status, StatusCode::OK);
+    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["encryption"], "obbligatoria");
+
+    // Valore sconosciuto: rifiutato, nulla cambia.
+    let (status, _) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Reception&encryption=massima",
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(
+        get_extension(&router, &cookie).await["encryption"],
+        "preferita"
+    );
+}
+
+/// Review Focus 5: un `PUT` senza `encryption` tiene il valore salvato,
+/// anche con il TLS della piattaforma spento nel frattempo.
+#[tokio::test]
+async fn put_without_encryption_keeps_it() {
+    let (_mongo, _tmp, router, cookie, state) = extension_fixture().await;
+    set_platform_tls(&state, true).await;
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Reception&encryption=obbligatoria",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    set_platform_tls(&state, false).await;
+
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Nuovo+nome",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = get_extension(&router, &cookie).await;
+    assert_eq!(saved["encryption"], "obbligatoria");
+    assert_eq!(saved["display_name"], "Nuovo nome");
+
+    // Lo stesso valore di prima non è un cambio: passa anche a TLS spento.
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Nuovo+nome&encryption=obbligatoria",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Tornare a `nessuna` è sempre permesso.
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Nuovo+nome&encryption=nessuna",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        get_extension(&router, &cookie).await["encryption"],
+        "nessuna"
+    );
+}
+
+/// Un telefono dell'interno di un modello senza SIP cifrato blocca la
+/// cifratura: 422 con il MAC del telefono.
+#[tokio::test]
+async fn encryption_refused_for_phone_without_secure_sip() {
+    let (_mongo, _tmp, router, cookie, state) = extension_fixture().await;
+    set_platform_tls(&state, true).await;
+    // Un modello fuori catalogo non ha `secure_sip` (tutti i modelli del
+    // catalogo ce l'hanno).
+    state
+        .mongo
+        .tenant(&TenantSlug::parse("acme").unwrap())
+        .collection::<mongodb::bson::Document>("phones")
+        .insert_one(mongodb::bson::doc! {
+            "_id": "805ec0aa1601",
+            "vendor": "yealink",
+            "model": "T00",
+            "extension": "100",
+            "transport": "udp",
+            "label": null,
+            "created_at": mongodb::bson::DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Reception&encryption=preferita",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("80:5e:c0:aa:16:01"), "{body}");
+    assert_eq!(
+        get_extension(&router, &cookie).await["encryption"],
+        "nessuna"
+    );
+}
+
+/// Revisione del Task 7, I1: la cifratura si scrive solo dopo che tutto il
+/// resto è valido; un CallerID non valido lascia la cifratura salvata
+/// com'era (e nome e CallerID invariati).
+#[tokio::test]
+async fn invalid_caller_id_leaves_encryption_unchanged() {
+    let (_mongo, _tmp, router, cookie, state) = extension_fixture().await;
+    set_platform_tls(&state, true).await;
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Cambiato&outbound_caller_id=abc&encryption=obbligatoria",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let saved = get_extension(&router, &cookie).await;
+    assert_eq!(saved["encryption"], "nessuna");
+    assert_eq!(saved["display_name"], "Reception");
+    assert_eq!(saved["outbound_caller_id"], serde_json::Value::Null);
+}

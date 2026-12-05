@@ -30,7 +30,16 @@
 //!    `last_error`; un rendering riuscito toglie il `last_error` di quel
 //!    telefono; il rendering occupato (tutti i permessi presi per 3 s, o il
 //!    figlio che non parte) → 503 con `Retry-After: 5`, senza evento,
-//!    limitatore né `last_error` (revisione finale, I3).
+//!    limitatore né `last_error` (revisione finale, I3);
+//! 10. configurazione cifrata mai in chiaro (SIP su TLS, spec §11): dopo
+//!     aver costruito il profilo di un file con MAC (token, tenant, reti e
+//!     telefono già controllati; vale per i due file Poly e con il file
+//!     personalizzato), se lo schema è `Http` (passato per
+//!     `allow_plain_http` e IP fidato) e una linea ha trasporto `tls` o SRTP
+//!     → 403 [`SECURE_CONFIG_REFUSED`], `last_refused` con il motivo
+//!     `secure_config_over_http` e un `warn` con tenant e MAC; nessun evento
+//!     `prov_scan` e nessun limitatore (il telefono è noto). I file comuni e
+//!     i firmware restano serviti in chiaro (nessuna password).
 //!
 //! Il limitatore da 60 al minuto per IP e gli eventi `prov_scan` contano solo
 //! le risposte negative (404/403): un file servito a un token e a un MAC
@@ -64,10 +73,10 @@ use yggdrasil_telephony::provisioning::file_templates::get_firmware_choices;
 use yggdrasil_telephony::provisioning::firmware_store::{find_firmware_by_short_id, get_defaults};
 use yggdrasil_telephony::provisioning::{
     CommonProfile, FetchScheme, FetchWrite, FilePart, FirmwareEntry, GeneratedFile, LastFetch, Mac,
-    PhoneOverrides, RequestedFile, Vendor, clean_user_agent, effective, effective_firmware,
-    effective_settings, find_model, find_phone, firmware_path, generate_common, is_valid_file_name,
-    is_valid_token, models_of, note_unknown, parse_file_name, peek_settings, provisioning_url,
-    record_fetch, record_refused, snom, template_id,
+    PhoneOverrides, RefusedReason, RequestedFile, Vendor, clean_user_agent, effective,
+    effective_firmware, effective_settings, find_model, find_phone, firmware_path, generate_common,
+    is_valid_file_name, is_valid_token, models_of, note_unknown, parse_file_name, peek_settings,
+    provisioning_url, record_fetch, record_refused, snom, template_id,
 };
 use yggdrasil_telephony::security::{Cidr, Verdict, canonical_ip, verdict};
 use yggdrasil_telephony::settings::get_settings;
@@ -77,6 +86,10 @@ pub const PROV_ROUTE: &str = "/_prov/{token}/{file}";
 
 /// Corpo del 403 per lo schema HTTP rifiutato.
 pub const PLAIN_HTTP_REFUSED: &str = "Provisioning solo in HTTPS";
+
+/// Corpo del 403 per il file di un telefono cifrato chiesto in HTTP in
+/// chiaro (spec §11).
+pub const SECURE_CONFIG_REFUSED: &str = "Configurazione cifrata: solo in HTTPS";
 
 /// Secondi di `Retry-After` con tutti gli scaricamenti di firmware occupati.
 pub const FIRMWARE_RETRY_AFTER: &str = "120";
@@ -182,6 +195,13 @@ enum Decision {
     Serve(GeneratedFile, Option<Fetch>),
     Firmware(FirmwareFile),
     Refuse(Refusal),
+    /// File con MAC di un telefono con TLS o SRTP chiesto in HTTP in
+    /// chiaro: 403, `last_refused` con il motivo, senza evento né
+    /// limitatore.
+    SecureRefused {
+        db: Database,
+        mac: Mac,
+    },
     /// Rendering del file personalizzato occupato: 503 con
     /// `Retry-After: 5`, senza evento né limitatore.
     Busy,
@@ -269,6 +289,14 @@ async fn serve(
             serve_firmware(&state, &asked, firmware, method == Method::HEAD).await
         }
         Decision::Refuse(refusal) => refuse(&state, &asked, refusal).await,
+        Decision::SecureRefused { db, mac } => {
+            let reason = Some(RefusedReason::SecureConfigOverHttp);
+            let at = DateTime::now();
+            if let Err(error) = record_refused(&db, &mac, &ip.to_string(), reason, at).await {
+                tracing::error!("rifiuto di {masked} non annotato sul telefono: {error}");
+            }
+            text_response(StatusCode::FORBIDDEN, SECURE_CONFIG_REFUSED)
+        }
         Decision::Busy => {
             let mut response = with_safe_headers(StatusCode::SERVICE_UNAVAILABLE, Body::empty());
             response.headers_mut().insert(
@@ -681,7 +709,19 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 Ok(built) => built,
                 Err(error) => return failed(asked, error),
             };
-            // 13. File personalizzato; con un errore il file generato.
+            // 13. Configurazione cifrata: mai in HTTP in chiaro (spec §11),
+            // prima del file personalizzato, che non può togliere TLS o
+            // SRTP dal profilo.
+            if asked.scheme == ClientScheme::Http && built.profile.needs_secure_channel() {
+                tracing::warn!(
+                    "configurazione cifrata del telefono {} del tenant {slug} chiesta in HTTP \
+                     in chiaro da {}: 403",
+                    phone.mac.display(),
+                    asked.ip
+                );
+                return Decision::SecureRefused { db, mac: phone.mac };
+            }
+            // 14. File personalizzato; con un errore il file generato.
             let names = TenantNames {
                 slug: &slug,
                 name: &tenant_name,
