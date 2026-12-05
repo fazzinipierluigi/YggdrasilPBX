@@ -91,6 +91,20 @@ pub struct PhoneDetailView {
     /// Avvisi dei tasti con la posizione.
     #[serde(default)]
     pub key_warnings: Vec<KeyWarningRow>,
+    /// File personalizzato del modello: `none`, `extra` o `replace`.
+    #[serde(default = "no_file_template")]
+    pub file_template: String,
+    /// Firmware desiderato, attuale e stato.
+    #[serde(default)]
+    pub firmware: PhoneFirmwareView,
+    /// Versione desiderata che non è nella libreria (avviso
+    /// `firmware_mancante`, testo con `crate::phones::firmware_missing_text`).
+    #[serde(default)]
+    pub missing_firmware: Option<String>,
+}
+
+fn no_file_template() -> String {
+    "none".to_string()
 }
 
 /// Linea in più del telefono: `line` da 2; `extension` vuoto nel modulo
@@ -269,6 +283,138 @@ pub struct KeyTemplateView {
     /// `None`: il tenant non l'ha ancora salvato.
     pub updated_at_unix: Option<i64>,
     pub choices: KeyChoices,
+}
+
+// ------------------------------------- file personalizzati e firmware ----
+
+/// Riga della scheda «File personalizzati»: i modelli in uso nel tenant o
+/// con un file personalizzato. Mai la sorgente (la vede anche `Lettura`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTemplateRowView {
+    /// Valore serde del produttore (`crate::phones::VENDORS`).
+    pub vendor: String,
+    pub model: String,
+    /// `extra` o `replace` (`crate::phones::FILE_MODES`); `None`: il file
+    /// generato (`crate::phones::MODE_GENERATED`).
+    pub mode: Option<String>,
+    pub updated_at_unix: Option<i64>,
+    /// C'è un errore di rendering su un telefono vero (Badge «Errore»).
+    pub error: bool,
+    /// Telefoni del tenant di quel modello.
+    pub phones: u32,
+}
+
+/// Ultimo errore del template su un telefono vero, già ripulito da
+/// password e token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateFailureRow {
+    pub at_unix: Option<i64>,
+    /// `80:5e:c0:aa:16:01`.
+    pub mac: String,
+    pub message: String,
+}
+
+/// Errore della sorgente con la riga (messaggio del motore già ripulito).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateErrorRow {
+    pub line: Option<u32>,
+    pub message: String,
+}
+
+/// L'editor del file personalizzato (solo con `Phones: Scrittura`).
+/// `Debug` scritto a mano: la sorgente può contenere segreti scritti a mano.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTemplateEditorView {
+    pub model: ModelView,
+    /// Il tenant ha salvato un file personalizzato per il modello.
+    pub saved: bool,
+    /// `extra` o `replace`; `extra` per un file non ancora salvato.
+    pub mode: String,
+    pub source: String,
+    pub updated_at_unix: Option<i64>,
+    pub last_error: Option<TemplateFailureRow>,
+    /// MAC dei telefoni del modello (Select «Anteprima per»).
+    pub phones: Vec<String>,
+}
+
+impl std::fmt::Debug for FileTemplateEditorView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileTemplateEditorView")
+            .field("model", &self.model)
+            .field("saved", &self.saved)
+            .field("mode", &self.mode)
+            .field("source_len", &self.source.len())
+            .field("updated_at_unix", &self.updated_at_unix)
+            .field("last_error", &self.last_error)
+            .field("phones", &self.phones)
+            .finish()
+    }
+}
+
+/// Esito del salvataggio: errori per riga (nulla salvato) oppure avvisi
+/// (salvato: telefoni veri per cui non funziona, «Aggiunte» di Fanvil e
+/// Poly). Vuoto: salvato senza avvisi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TemplateSaveOutcome {
+    pub errors: Vec<TemplateErrorRow>,
+    pub warnings: Vec<String>,
+}
+
+/// Anteprima di un template non salvato: il file come lo riceverebbe il
+/// telefono, con password e token mascherati; con un errore il file
+/// generato e gli errori.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TemplatePreviewView {
+    pub text: String,
+    pub errors: Vec<TemplateErrorRow>,
+    pub warnings: Vec<String>,
+}
+
+/// Riga della scheda «Firmware»: un modello con firmware nella libreria,
+/// un predefinito o una scelta del tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareRowView {
+    pub vendor: String,
+    pub model: String,
+    pub platform_default: Option<String>,
+    /// `platform`, `off` o `version` (con `choice_version`).
+    pub choice: String,
+    pub choice_version: Option<String>,
+    /// Versione effettiva; `None`: nessun firmware.
+    pub effective: Option<String>,
+    /// `platform`, `tenant`, `off` o `none` (`crate::phones::FIRMWARE_SOURCES`).
+    pub source: String,
+    /// Versione desiderata che non è nella libreria (`firmware_mancante`).
+    pub missing: Option<String>,
+    /// Versioni della libreria per il modello.
+    pub available: Vec<String>,
+    pub phones: u32,
+    /// Telefoni con una versione letta diversa da quella effettiva.
+    pub outdated: u32,
+}
+
+/// Firmware del telefono nella sua pagina (spec §9.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneFirmwareView {
+    pub desired: Option<String>,
+    /// `platform`, `tenant`, `off` o `none`.
+    pub source: String,
+    /// Versione letta dallo User-Agent dell'ultimo scaricamento.
+    pub current: Option<String>,
+    /// `aggiornato`, `da_aggiornare` o `sconosciuto`
+    /// (`crate::phones::FIRMWARE_STATUS`).
+    pub status: String,
+}
+
+impl Default for PhoneFirmwareView {
+    fn default() -> Self {
+        Self {
+            desired: None,
+            source: "none".to_string(),
+            current: None,
+            status: "sconosciuto".to_string(),
+        }
+    }
 }
 
 /// Interno proponibile nel select del modulo del telefono: solo quelli con

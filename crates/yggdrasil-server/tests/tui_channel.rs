@@ -4616,3 +4616,464 @@ async fn phone_keys_ops_run_the_shared_service_with_its_permissions_and_messages
     assert!(entries.iter().all(|entry| entry.user == writer_id));
     service.shutdown().await;
 }
+
+// --- File personalizzati e firmware (Fase 3, pezzo 3, Task 9) ----------------
+
+/// Come [`seeded`], con il binario vero per il processo figlio del
+/// rendering (anteprime dei file personalizzati).
+async fn seeded_with_render() -> (common::TestMongo, Service) {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (mut state, control) = state_with(ctx, config_dir);
+    state.provisioning.render_binary = Some(PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil")));
+    state.provisioning.firmware_dir = dir.path().join("firmware");
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    add_tenant(state, "beta", TenantStatus::Active).await;
+    yggdrasil_auth::platform_admin::create_platform_admin(
+        &state.mongo.control(),
+        "Root",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    (mongo, service)
+}
+
+fn firmware_entry(fill: char, vendor: &str, models: &[&str], version: &str) -> serde_json::Value {
+    let sha = fill.to_string().repeat(64);
+    serde_json::json!({
+        "sha256": sha,
+        "short_id": &sha[..16],
+        "vendor": vendor,
+        "models": models,
+        "version": version,
+        "file_name": format!("{vendor}-{version}.bin"),
+        "size": 1024,
+        "uploaded_by": "root",
+    })
+}
+
+async fn add_firmware(state: &AppState, fill: char, vendor: &str, models: &[&str], version: &str) {
+    use yggdrasil_telephony::provisioning::{FirmwareEntry, Vendor, firmware_store};
+    let value = firmware_entry(fill, vendor, models, version);
+    let entry = FirmwareEntry {
+        sha256: value["sha256"].as_str().unwrap().to_string(),
+        short_id: value["short_id"].as_str().unwrap().to_string(),
+        vendor: serde_json::from_value::<Vendor>(value["vendor"].clone()).unwrap(),
+        models: models.iter().map(|m| (*m).to_string()).collect(),
+        version: version.to_string(),
+        file_name: value["file_name"].as_str().unwrap().to_string(),
+        size: 1024,
+        uploaded_at: mongodb::bson::DateTime::now(),
+        uploaded_by: "root".to_string(),
+        note: None,
+    };
+    firmware_store::insert_firmware(&state.mongo.control(), &entry)
+        .await
+        .unwrap();
+}
+
+fn tenant_file_ops() -> Vec<(Op, Level)> {
+    let vendor = || "yealink".to_string();
+    let model = || "T54W".to_string();
+    vec![
+        (Op::PhoneFilesList, Level::Lettura),
+        (
+            Op::PhoneFileGet {
+                vendor: vendor(),
+                model: model(),
+            },
+            Level::Scrittura,
+        ),
+        (
+            Op::PhoneFilePreview {
+                vendor: vendor(),
+                model: model(),
+                mac: None,
+            },
+            Level::Scrittura,
+        ),
+        (
+            Op::PhoneFileDelete {
+                vendor: vendor(),
+                model: model(),
+            },
+            Level::Scrittura,
+        ),
+        (Op::FirmwareList, Level::Lettura),
+        (
+            Op::FirmwareChoiceSet {
+                vendor: vendor(),
+                model: model(),
+                choice: yggdrasil_tui::FirmwareChoice::Off,
+            },
+            Level::Scrittura,
+        ),
+    ]
+}
+
+fn platform_firmware_ops() -> Vec<Op> {
+    vec![
+        Op::FirmwareLibrary,
+        Op::FirmwareDefaultSet {
+            vendor: "yealink".into(),
+            model: "T54W".into(),
+            version: None,
+        },
+        Op::FirmwareDelete {
+            short_id: "aaaaaaaaaaaaaaaa".into(),
+        },
+    ]
+}
+
+/// Ogni operazione nuova passa dal servizio con il permesso della rotta
+/// REST e i testi condivisi: con `Lettura` niente sorgente né anteprima del
+/// template (Ruling 32), la libreria solo dalla sessione di piattaforma;
+/// `phone_files_list`, `firmware_list` e `firmware_library` danno il JSON
+/// del servizio, lo stesso della REST, che usa la prova end-to-end.
+#[tokio::test]
+async fn phone_files_and_firmware_ops_run_the_shared_services() {
+    use serde_json::json;
+    use yggdrasil_server::services::{audit, firmware, phones, platform_audit};
+    use yggdrasil_telephony::provisioning::custom::TemplateMode;
+    use yggdrasil_telephony::provisioning::{Vendor, file_templates, find_model};
+    use yggdrasil_ui::phones::{
+        FILE_TEMPLATE_MISSING, FIRMWARE_ENTRY_MISSING, FIRMWARE_IN_USE, INVALID_FIRMWARE_CHOICE,
+        INVALID_MAC, NO_FIRMWARE_VENDOR, PREVIEW_PHONE_INVALID, PREVIEW_PHONE_MISSING,
+    };
+    let (_mongo, service) = seeded_with_render().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    add_extension(state, "acme", "102").await;
+    let writer_id = add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![(Module::Phones, Level::Lettura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "elenco",
+        vec![(Module::Phones, Level::Elenco)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "senza",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let connect = |tenant: Option<&'static str>, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(tenant, user, "password123").await;
+            assert!(matches!(reply, ServerMsg::LoginOk { .. }), "{reply:?}");
+            client
+        }
+    };
+    let mut gestore = connect(Some("acme"), "gestore").await;
+    let mut lettore = connect(Some("acme"), "lettore").await;
+    let mut elenco = connect(Some("acme"), "elenco").await;
+    let mut senza = connect(Some("acme"), "senza").await;
+    let mut root = connect(None, "root").await;
+
+    // Permessi delle rotte REST; la piattaforma nessuna del tenant e il
+    // tenant nessuna della libreria.
+    for (op, level) in tenant_file_ops() {
+        assert!(!op.is_platform(), "{op:?}");
+        assert_eq!(root.call(op.clone()).await, denied(), "{op:?}");
+        assert_eq!(senza.call(op.clone()).await, denied(), "{op:?}");
+        assert_eq!(elenco.call(op.clone()).await, denied(), "{op:?}");
+        if level > Level::Lettura {
+            assert_eq!(lettore.call(op.clone()).await, denied(), "{op:?}");
+        }
+    }
+    for op in platform_firmware_ops() {
+        assert!(op.is_platform(), "{op:?}");
+        assert_eq!(gestore.call(op.clone()).await, denied(), "{op:?}");
+    }
+
+    // Provisioning, un T54W e uno Snom D785 di acme, il file personalizzato
+    // del T54W e due firmware nella libreria.
+    root.call(Op::PlatformProvisioningSet {
+        input: ui::PlatformProvisioningForm {
+            public_url: "https://pbx.example.org".into(),
+            sip_host: "sip.example.org".into(),
+            allow_plain_http: "false".into(),
+        },
+    })
+    .await
+    .unwrap();
+    gestore
+        .call(Op::PhoneCreate {
+            input: phone_form("80:5e:c0:aa:16:01", "T54W", "101"),
+        })
+        .await
+        .unwrap();
+    let mut snom = phone_form("00:04:13:aa:16:02", "D785", "102");
+    snom.vendor = "snom".into();
+    gestore.call(Op::PhoneCreate { input: snom }).await.unwrap();
+    let slug = TenantSlug::parse("acme").unwrap();
+    let tenant = TenantContext {
+        db: state.mongo.tenant(&slug),
+        slug: slug.clone(),
+    };
+    let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+    file_templates::put_file_template(
+        &tenant.db,
+        t54w,
+        TemplateMode::Extra,
+        "custom.model = {{ phone.model }}",
+        &writer_id,
+        mongodb::bson::DateTime::now(),
+    )
+    .await
+    .unwrap();
+    add_firmware(state, 'a', "yealink", &["T54W", "T57W"], "96.86.0.70").await;
+    add_firmware(state, 'b', "snom", &["D785"], "10.1.2").await;
+
+    // Elenco dei file personalizzati con `Lettura`: il JSON della REST,
+    // senza sorgente.
+    let list = lettore.call(Op::PhoneFilesList).await.unwrap();
+    let rest = serde_json::to_value(phones::file_templates(state, &tenant).await.unwrap()).unwrap();
+    assert_eq!(list, rest);
+    assert_eq!(list[0]["vendor"], "yealink");
+    assert_eq!(list[0]["model"], "T54W");
+    assert_eq!(list[0]["mode"], "extra");
+    assert_eq!(list[0]["error"], false);
+    assert_eq!(list[0]["phones"], 1);
+    assert!(list[0].get("source").is_none(), "{list}");
+    assert!(!list.to_string().contains("custom.model"), "{list}");
+
+    // Sorgente solo con `Scrittura`; il modello senza file: il testo
+    // condiviso.
+    assert_eq!(
+        lettore
+            .call(Op::PhoneFileGet {
+                vendor: "yealink".into(),
+                model: "T54W".into(),
+            })
+            .await,
+        denied()
+    );
+    let source = gestore
+        .call(Op::PhoneFileGet {
+            vendor: "yealink".into(),
+            model: "T54W".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(source["source"], "custom.model = {{ phone.model }}");
+    assert_eq!(source["mode"], "extra");
+    assert_eq!(
+        gestore
+            .call(Op::PhoneFileGet {
+                vendor: "snom".into(),
+                model: "D785".into(),
+            })
+            .await,
+        Err(ManageError::general(FILE_TEMPLATE_MISSING))
+    );
+
+    // Anteprima del template salvato, per il telefono d'esempio e per un
+    // telefono del modello, mascherata.
+    let preview = |mac: Option<&str>| Op::PhoneFilePreview {
+        vendor: "yealink".into(),
+        model: "T54W".into(),
+        mac: mac.map(str::to_string),
+    };
+    let sample = gestore.call(preview(None)).await.unwrap();
+    assert!(
+        sample["text"]
+            .as_str()
+            .unwrap()
+            .contains("custom.model = T54W"),
+        "{sample}"
+    );
+    assert_eq!(sample["errors"], json!([]));
+    let real = gestore
+        .call(preview(Some("80:5e:c0:aa:16:01")))
+        .await
+        .unwrap();
+    let text = real["text"].as_str().unwrap();
+    assert!(text.contains("custom.model = T54W"), "{text}");
+    assert!(text.contains("********"), "{text}");
+    assert_eq!(
+        gestore.call(preview(Some("00:04:13:aa:16:02"))).await,
+        Err(ManageError::at("mac", PREVIEW_PHONE_INVALID))
+    );
+    assert_eq!(
+        gestore.call(preview(Some("80:5e:c0:aa:16:09"))).await,
+        Err(ManageError::at("mac", PREVIEW_PHONE_MISSING))
+    );
+    assert_eq!(
+        gestore.call(preview(Some("non-un-mac"))).await,
+        Err(ManageError::at("mac", INVALID_MAC))
+    );
+    assert_eq!(
+        gestore
+            .call(Op::PhoneFilePreview {
+                vendor: "snom".into(),
+                model: "D785".into(),
+                mac: None,
+            })
+            .await,
+        Err(ManageError::general(FILE_TEMPLATE_MISSING))
+    );
+
+    // Firmware del tenant: il JSON della REST con `Lettura`, la scelta con
+    // `Scrittura` e i testi condivisi.
+    let rows = lettore.call(Op::FirmwareList).await.unwrap();
+    let rest = serde_json::to_value(phones::firmware(state, &tenant).await.unwrap()).unwrap();
+    assert_eq!(rows, rest);
+    let choice = |model: &str, vendor: &str, choice| Op::FirmwareChoiceSet {
+        vendor: vendor.into(),
+        model: model.into(),
+        choice,
+    };
+    let version = |v: &str| yggdrasil_tui::FirmwareChoice::Version {
+        version: v.to_string(),
+    };
+    let row = gestore
+        .call(choice("T54W", "yealink", version("96.86.0.70")))
+        .await
+        .unwrap();
+    assert_eq!(row["effective"], "96.86.0.70");
+    assert_eq!(
+        row["choice"],
+        json!({"type": "version", "version": "96.86.0.70"})
+    );
+    assert_eq!(
+        gestore
+            .call(choice("T54W", "yealink", version("9.9.9")))
+            .await,
+        Err(ManageError::at("choice", INVALID_FIRMWARE_CHOICE))
+    );
+    assert_eq!(
+        gestore
+            .call(choice("X5U", "fanvil", yggdrasil_tui::FirmwareChoice::Off))
+            .await,
+        Err(ManageError::at("choice", NO_FIRMWARE_VENDOR))
+    );
+
+    // Libreria di piattaforma: il JSON del servizio (quello di `GET
+    // /platform/firmware`) con i predefiniti.
+    let set_default = |version: Option<&str>| Op::FirmwareDefaultSet {
+        vendor: "yealink".into(),
+        model: "T54W".into(),
+        version: version.map(str::to_string),
+    };
+    root.call(set_default(Some("96.86.0.70"))).await.unwrap();
+    let library = root.call(Op::FirmwareLibrary).await.unwrap();
+    let rest = serde_json::to_value(firmware::library(state).await.unwrap()).unwrap();
+    assert_eq!(library["entries"], rest["entries"]);
+    assert_eq!(library["total_size"], rest["total_size"]);
+    assert_eq!(library["quota"], rest["quota"]);
+    assert_eq!(library["total_size"], 2048);
+    assert_eq!(library["defaults"], json!({"yealink/T54W": "96.86.0.70"}));
+    let yealink = library["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["short_id"] == "aaaaaaaaaaaaaaaa")
+        .expect("voce Yealink");
+    assert_eq!(yealink["file_present"], false);
+    assert_eq!(
+        yealink["used_by"],
+        json!([{"type": "platform", "model": "yealink/T54W"},
+               {"type": "tenant", "slug": "acme", "model": "yealink/T54W"}])
+    );
+
+    // Cancellazione bloccata da predefinito e scelta, con chi la usa.
+    let delete = || Op::FirmwareDelete {
+        short_id: "aaaaaaaaaaaaaaaa".into(),
+    };
+    let blocked = root.call(delete()).await.unwrap_err();
+    assert!(blocked.message.starts_with(FIRMWARE_IN_USE), "{blocked:?}");
+    assert!(
+        blocked.message.contains("piattaforma yealink/T54W"),
+        "{blocked:?}"
+    );
+    assert!(
+        blocked.message.contains("tenant acme (yealink/T54W)"),
+        "{blocked:?}"
+    );
+    root.call(set_default(None)).await.unwrap();
+    gestore
+        .call(choice(
+            "T54W",
+            "yealink",
+            yggdrasil_tui::FirmwareChoice::Platform,
+        ))
+        .await
+        .unwrap();
+    root.call(delete()).await.unwrap();
+    assert_eq!(
+        root.call(delete()).await,
+        Err(ManageError::general(FIRMWARE_ENTRY_MISSING))
+    );
+
+    // Ritorno al file generato: la seconda volta non c'è più.
+    let reset = || Op::PhoneFileDelete {
+        vendor: "yealink".into(),
+        model: "T54W".into(),
+    };
+    gestore.call(reset()).await.unwrap();
+    assert_eq!(
+        gestore.call(reset()).await,
+        Err(ManageError::general(FILE_TEMPLATE_MISSING))
+    );
+
+    let actions: Vec<String> = audit::list(&tenant.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.user == writer_id)
+        .map(|entry| entry.action)
+        .filter(|action| !action.starts_with("phone."))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            audit::FIRMWARE_CHOICE,
+            audit::FIRMWARE_CHOICE,
+            audit::PHONE_FILE_DELETE
+        ]
+    );
+    let platform: Vec<(String, Option<String>)> = platform_audit::list(&state.mongo.control())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.action.starts_with("firmware."))
+        .map(|entry| (entry.action, entry.ip))
+        .collect();
+    assert_eq!(
+        platform,
+        [
+            (platform_audit::FIRMWARE_DEFAULT.to_string(), None),
+            (platform_audit::FIRMWARE_DEFAULT.to_string(), None),
+            (platform_audit::FIRMWARE_DELETE.to_string(), None),
+        ]
+    );
+    service.shutdown().await;
+}

@@ -11,6 +11,10 @@
 //! il telefono dal server prima di aprire il modulo, e i campi che il
 //! modulo non mostra restano come sono.
 //!
+//! Pezzo 3: le schede «File personalizzati» e «Firmware», la sorgente in
+//! sola lettura e, nel dettaglio, il firmware e il file personalizzato del
+//! telefono (`ui/phone_files.rs`).
+//!
 //! Testi, etichette e validazioni sono quelli di `yggdrasil_ui::phones`. La
 //! password SIP e il token non passano mai di qui: l'URL col token lo manda
 //! il servizio solo a chi ha `Phones: Scrittura`.
@@ -33,15 +37,18 @@ use yggdrasil_ui::phones::{
     OVERRIDES_LABEL, PAGE_TITLE, PHONE_DELETED, PHONE_LANGUAGE_LABEL, PHONE_SAVED,
     PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIOUS_UNTIL_LABEL, READING, RESYNC_LABEL,
     RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES,
-    SETTINGS_SAVED, SIP_HOST_LABEL, TAB_KEYS, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN,
-    TEMPLATE_DELETED, TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_LABEL,
-    TRANSPORT_LABEL, TRANSPORTS, UNKNOWN_DELETED, URL_LABEL, URL_ROTATED, USER_AGENT_LABEL,
-    VENDORS, delete_phone_question, delete_template_question, format_mac, label_of, line_label,
-    parse_mac, parse_networks, remove_unknown_question, settings_notes, time_format_label,
-    validate_label, validate_resync, warning_label,
+    SETTINGS_SAVED, SIP_HOST_LABEL, TAB_FILES, TAB_FIRMWARE, TAB_KEYS, TAB_PHONES, TAB_SETTINGS,
+    TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_DELETED, TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL,
+    TIME_FORMATS, TIMEZONE_LABEL, TRANSPORT_LABEL, TRANSPORTS, UNKNOWN_DELETED, URL_LABEL,
+    URL_ROTATED, USER_AGENT_LABEL, VENDORS, delete_phone_question, delete_template_question,
+    firmware_missing_text, format_mac, label_of, line_label, parse_mac, parse_networks,
+    remove_unknown_question, settings_notes, time_format_label, validate_label, validate_resync,
+    warning_label,
 };
 use yggdrasil_ui::server::phones::mask_prov_url;
-use yggdrasil_ui::server::{ExtraLineRow, ManageError, OverridesForm, PhoneForm, ProvisioningForm};
+use yggdrasil_ui::server::{
+    AccessLevel, ExtraLineRow, ManageError, OverridesForm, PhoneForm, ProvisioningForm,
+};
 
 use crate::protocol::{Identity, Op};
 use crate::ui::app::{Action, Effects, FormOverlay, Notice, Overlay, Purpose, Submit, decode};
@@ -49,6 +56,10 @@ use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style, wrapped};
 use crate::ui::manage::form_overlay;
+use crate::ui::phone_files::{
+    FileLine, FileRowItem, FileView, FirmwareRowItem, PhoneFirmwareItem, choice_form, file_lines,
+    files_lines, firmware_lines, reset_confirm,
+};
 use crate::ui::phone_keys::{KeyWarningItem, KeysView, ModelItem, TemplateRowItem, find_model};
 use crate::ui::poll::Poll;
 use crate::ui::shell::Ctx;
@@ -96,6 +107,8 @@ pub struct RefusedItem {
 pub enum DetailWarning {
     Name(String),
     Key(KeyWarningItem),
+    /// `firmware_mancante` con la versione desiderata (pezzo 3).
+    FirmwareMissing(String),
 }
 
 impl DetailWarning {
@@ -103,6 +116,7 @@ impl DetailWarning {
         match self {
             Self::Name(name) => warning_label(name),
             Self::Key(warning) => warning.text(),
+            Self::FirmwareMissing(version) => firmware_missing_text(version),
         }
     }
 }
@@ -115,6 +129,14 @@ fn detail_warnings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<DetailW
         .into_iter()
         .filter_map(|value| match value {
             Value::String(name) => Some(DetailWarning::Name(name)),
+            Value::Object(object)
+                if object.get("type").and_then(Value::as_str) == Some("firmware_mancante") =>
+            {
+                object
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(|version| DetailWarning::FirmwareMissing(version.to_string()))
+            }
             other => serde_json::from_value(other).ok().map(DetailWarning::Key),
         })
         .collect())
@@ -174,6 +196,12 @@ pub struct DetailItem {
     /// `template`, `custom` o `none`.
     #[serde(default)]
     pub keys_source: Option<String>,
+    /// File personalizzato del modello: `none`, `extra` o `replace`.
+    #[serde(default)]
+    pub file_template: Option<String>,
+    /// Firmware desiderato, attuale e stato.
+    #[serde(default)]
+    pub firmware: Option<PhoneFirmwareItem>,
 }
 
 /// Risposta di `ProvisioningGet`. `Debug` è scritto a mano: mai il token
@@ -254,10 +282,19 @@ pub enum PhonesTab {
     Unknown,
     Settings,
     Templates,
+    Files,
+    Firmware,
 }
 
 impl PhonesTab {
-    const ALL: [Self; 4] = [Self::Phones, Self::Unknown, Self::Settings, Self::Templates];
+    const ALL: [Self; 6] = [
+        Self::Phones,
+        Self::Unknown,
+        Self::Settings,
+        Self::Templates,
+        Self::Files,
+        Self::Firmware,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -265,6 +302,8 @@ impl PhonesTab {
             Self::Unknown => TAB_UNKNOWN,
             Self::Settings => TAB_SETTINGS,
             Self::Templates => TAB_TEMPLATES,
+            Self::Files => TAB_FILES,
+            Self::Firmware => TAB_FIRMWARE,
         }
     }
 
@@ -295,6 +334,14 @@ pub enum PhonesCall {
     },
     /// Tasti salvati da «Personalizza partendo dal modello» (modo `copy`).
     CopyTemplate,
+    /// Scheda «File personalizzati».
+    Files,
+    /// Sorgente del file personalizzato aperto.
+    FileSource,
+    /// Anteprima del file personalizzato aperto.
+    FilePreview,
+    /// Scheda «Firmware».
+    Firmware,
 }
 
 /// Modulo del telefono: nuovo, o modifica del MAC dato.
@@ -318,6 +365,12 @@ pub struct PhonesView {
     detail: Option<DetailItem>,
     /// Vista «Tasti» aperta, sopra il dettaglio o la scheda dei modelli.
     keys: Option<KeysView>,
+    files: Option<Vec<FileRowItem>>,
+    firmware: Option<Vec<FirmwareRowItem>>,
+    /// Sorgente aperta di un file personalizzato.
+    file: Option<FileView>,
+    /// `Phones: Scrittura`: sorgente, ripristino e scelta del firmware.
+    can_write: bool,
     error: Option<String>,
     settings_error: Option<String>,
     poll: Poll,
@@ -342,6 +395,10 @@ impl PhonesView {
             detail_mac: None,
             detail: None,
             keys: None,
+            files: None,
+            firmware: None,
+            file: None,
+            can_write: false,
             error: None,
             settings_error: None,
             poll: Poll::once(),
@@ -356,7 +413,8 @@ impl PhonesView {
         }
     }
 
-    pub fn tick(&mut self, _ctx: &Ctx) -> Vec<Action> {
+    pub fn tick(&mut self, ctx: &Ctx) -> Vec<Action> {
+        self.can_write = can_write(ctx);
         if !self.poll.due(std::time::Instant::now()) {
             return Vec::new();
         }
@@ -376,6 +434,12 @@ impl PhonesView {
             PhonesTab::Templates => {
                 vec![Self::call(PhonesCall::Templates, Op::PhoneTemplatesList)]
             }
+            // I modelli in uso vengono dall'elenco dei telefoni.
+            PhonesTab::Files => vec![
+                Self::call(PhonesCall::Files, Op::PhoneFilesList),
+                Self::call(PhonesCall::List, Op::PhonesList),
+            ],
+            PhonesTab::Firmware => vec![Self::call(PhonesCall::Firmware, Op::FirmwareList)],
         };
         if self.models.is_none() {
             actions.push(Self::call(PhonesCall::Models, Op::PhoneModels));
@@ -389,6 +453,9 @@ impl PhonesView {
         if let Some(fetch) = self.keys.as_ref().and_then(KeysView::fetch) {
             actions.push(fetch);
         }
+        if let Some(file) = &self.file {
+            actions.push(file.fetch());
+        }
         actions
     }
 
@@ -398,7 +465,7 @@ impl PhonesView {
 
     /// Il dettaglio e la vista dei tasti hanno il loro `Esc`.
     pub fn handles_esc(&self) -> bool {
-        self.detail_mac.is_some() || self.keys.is_some()
+        self.detail_mac.is_some() || self.keys.is_some() || self.file.is_some()
     }
 
     fn open_tab(&mut self, tab: PhonesTab) {
@@ -425,7 +492,25 @@ impl PhonesView {
             PhonesTab::Unknown => self.unknown.as_ref().map_or(0, Vec::len),
             PhonesTab::Settings => 0,
             PhonesTab::Templates => self.desk_models().len(),
+            PhonesTab::Files => self.file_rows().len(),
+            PhonesTab::Firmware => self.firmware.as_ref().map_or(0, Vec::len),
         }
+    }
+
+    /// Righe della scheda «File personalizzati».
+    fn file_rows(&self) -> Vec<FileLine> {
+        file_lines(
+            self.files.as_deref().unwrap_or_default(),
+            self.phones.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn selected_file(&self) -> Option<FileLine> {
+        self.file_rows().into_iter().nth(self.selected)
+    }
+
+    fn selected_firmware(&self) -> Option<&FirmwareRowItem> {
+        self.firmware.as_ref()?.get(self.selected)
     }
 
     fn model_of(&self, vendor: &str, model: &str) -> Option<&ModelItem> {
@@ -468,6 +553,44 @@ impl PhonesView {
             PhonesCall::Keys => {
                 if let Some(keys) = &mut self.keys {
                     keys.on_reply(result);
+                }
+            }
+            PhonesCall::Files | PhonesCall::Firmware => {
+                let tab = if call == PhonesCall::Files {
+                    PhonesTab::Files
+                } else {
+                    PhonesTab::Firmware
+                };
+                if self.tab == tab {
+                    self.poll.done();
+                }
+                let outcome = if call == PhonesCall::Files {
+                    result
+                        .and_then(decode::<Vec<FileRowItem>>)
+                        .map(|rows| self.files = Some(rows))
+                } else {
+                    result
+                        .and_then(decode::<Vec<FirmwareRowItem>>)
+                        .map(|rows| self.firmware = Some(rows))
+                };
+                if self.tab == tab {
+                    match outcome {
+                        Ok(()) => {
+                            self.error = None;
+                            self.selected = self.selected.min(self.len().saturating_sub(1));
+                        }
+                        Err(error) => self.error = Some(error.message),
+                    }
+                }
+            }
+            PhonesCall::FileSource => {
+                if let Some(file) = &mut self.file {
+                    file.on_source(result);
+                }
+            }
+            PhonesCall::FilePreview => {
+                if let Some(file) = &mut self.file {
+                    file.on_preview(result);
                 }
             }
             PhonesCall::CopyTemplate => {
@@ -571,6 +694,20 @@ impl PhonesView {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, ctx: &Ctx) -> Effects {
+        self.can_write = can_write(ctx);
+        if let Some(file) = &mut self.file {
+            return match key.code {
+                KeyCode::Esc | KeyCode::Left => {
+                    self.file = None;
+                    Effects::default()
+                }
+                KeyCode::Char('u') => {
+                    self.poll.force();
+                    Effects::default()
+                }
+                _ => file.handle_key(key),
+            };
+        }
         if let Some(keys) = &mut self.keys {
             return match key.code {
                 KeyCode::Esc => {
@@ -599,7 +736,7 @@ impl PhonesView {
                 self.open_tab(PhonesTab::ALL[index]);
                 return Effects::default();
             }
-            KeyCode::Char(digit @ '1'..='4') => {
+            KeyCode::Char(digit @ '1'..='6') => {
                 self.open_tab(PhonesTab::ALL[usize::from(digit as u8 - b'1')]);
                 return Effects::default();
             }
@@ -685,6 +822,35 @@ impl PhonesView {
                 .map_or_else(Effects::default, |model| {
                     Effects::overlay(Overlay::Confirm(template_confirm(model)))
                 }),
+            // Sorgente, ripristino e scelta del firmware solo con
+            // `Scrittura`: con `Lettura` non parte nessuna chiamata.
+            (PhonesTab::Files, KeyCode::Enter) if self.can_write => {
+                let Some(row) = self.selected_file().filter(|row| row.mode.is_some()) else {
+                    return Effects::default();
+                };
+                let macs = self
+                    .phones
+                    .iter()
+                    .flatten()
+                    .filter(|p| p.vendor == row.vendor && p.model == row.model)
+                    .map(|p| p.mac.clone())
+                    .collect();
+                let view = FileView::new(row.vendor, row.model, macs);
+                let fetch = view.fetch();
+                self.file = Some(view);
+                Effects::actions(vec![fetch])
+            }
+            (PhonesTab::Files, KeyCode::Char('x')) if self.can_write => self
+                .selected_file()
+                .filter(|row| row.mode.is_some())
+                .map_or_else(Effects::default, |row| {
+                    Effects::overlay(Overlay::Confirm(reset_confirm(&row)))
+                }),
+            (PhonesTab::Firmware, KeyCode::Char('m')) if self.can_write => self
+                .selected_firmware()
+                .map_or_else(Effects::default, |row| {
+                    Effects::overlay(Overlay::Form(choice_form(row)))
+                }),
             _ => Effects::default(),
         }
     }
@@ -739,6 +905,9 @@ impl PhonesView {
     }
 
     pub fn keys(&self) -> Vec<KeyHint> {
+        if let Some(file) = &self.file {
+            return file.hints();
+        }
         if let Some(keys) = &self.keys {
             return keys.hints();
         }
@@ -779,6 +948,17 @@ impl PhonesView {
                     keys.push(("x", "elimina"));
                 }
             }
+            PhonesTab::Files => {
+                if self.can_write && self.selected_file().is_some_and(|row| row.mode.is_some()) {
+                    keys.push(("Invio", "sorgente"));
+                    keys.push(("x", "ripristina"));
+                }
+            }
+            PhonesTab::Firmware => {
+                if self.can_write && self.selected_firmware().is_some() {
+                    keys.push(("m", "scelta"));
+                }
+            }
         }
         keys.push(("u", "aggiorna"));
         keys
@@ -790,6 +970,16 @@ impl PhonesView {
             lines.push(Line::styled(error.clone(), error_style()));
         }
         let mut selected_line = 0usize;
+        if let Some(file) = &self.file {
+            // Le schede restano in alto: scorre solo la sorgente.
+            let mut body: Vec<Line> = Vec::new();
+            file.lines(&mut body);
+            let height = usize::from(area.height).saturating_sub(lines.len()).max(1);
+            let skip = file.skip(body.len(), height);
+            lines.extend(body.into_iter().skip(skip));
+            frame.render_widget(wrapped(lines), area);
+            return;
+        }
         let loaded = if let Some(keys) = &self.keys {
             keys.lines(&mut lines, &mut selected_line);
             true
@@ -828,6 +1018,25 @@ impl PhonesView {
                         .map(|settings| settings_lines(settings, &mut lines))
                         .is_some()
                 }
+                PhonesTab::Files => self
+                    .files
+                    .as_ref()
+                    .map(|_| {
+                        files_lines(
+                            &self.file_rows(),
+                            self.selected,
+                            &mut lines,
+                            &mut selected_line,
+                        );
+                    })
+                    .is_some(),
+                PhonesTab::Firmware => self
+                    .firmware
+                    .as_ref()
+                    .map(|rows| {
+                        firmware_lines(rows, self.selected, &mut lines, &mut selected_line);
+                    })
+                    .is_some(),
                 PhonesTab::Templates => match (&self.models, &self.templates) {
                     (Some(_), Some(rows)) => {
                         templates_lines(
@@ -852,6 +1061,14 @@ impl PhonesView {
         let skip = (selected_line + 2).saturating_sub(height);
         let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
         frame.render_widget(wrapped(lines), area);
+    }
+}
+
+/// `Phones: Scrittura` nella sessione del tenant.
+fn can_write(ctx: &Ctx) -> bool {
+    match ctx.identity {
+        Identity::Tenant { permissions, .. } => permissions.phones >= AccessLevel::Scrittura,
+        Identity::Platform { .. } => false,
     }
 }
 
@@ -1138,6 +1355,11 @@ fn detail_lines(detail: &DetailItem, model: Option<&ModelItem>, lines: &mut Vec<
             label_of(&KEYS_SOURCES, source)
         )));
     }
+    crate::ui::phone_files::detail_lines(
+        detail.file_template.as_deref(),
+        detail.firmware.as_ref(),
+        lines,
+    );
     if let Some(effective) = &detail.effective {
         // Il valore scritto nel file e, fra parentesi, quello proprio del
         // telefono («Come il tenant» se non c'è).

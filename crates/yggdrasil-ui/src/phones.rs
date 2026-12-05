@@ -127,7 +127,7 @@ pub const SCHEMES: [(&str, &str); 2] = [("https", "HTTPS"), ("http", "HTTP in ch
 /// Avvisi della pagina del telefono: valore (serde di `PhoneWarning`, per
 /// i tasti il `type` di `KeyWarning`) ed etichetta, nell'ordine in cui il
 /// servizio li dà. Il testo con la posizione dei tasti: [`key_warning_text`].
-pub const WARNINGS: [(&str, &str); 8] = [
+pub const WARNINGS: [(&str, &str); 10] = [
     ("provisioning_spento", WARNING_PROVISIONING_OFF),
     ("scaricato_in_http", WARNING_FETCHED_OVER_HTTP),
     ("fuori_reti_ammesse", WARNING_OUTSIDE_NETWORKS),
@@ -136,12 +136,29 @@ pub const WARNINGS: [(&str, &str); 8] = [
     ("linea_senza_interno", WARNING_LINE_WITHOUT_EXTENSION),
     ("modulo_non_montato", WARNING_MODULE_NOT_MOUNTED),
     ("codice_coda_senza_code", WARNING_QUEUE_CODE_WITHOUT_QUEUES),
+    ("file_personalizzato_non_valido", WARNING_TEMPLATE_INVALID),
+    ("firmware_mancante", WARNING_FIRMWARE_MISSING),
 ];
 pub const WARNING_PROVISIONING_OFF: &str =
     "Il provisioning è spento: la piattaforma non ha impostato l'URL pubblico o manca l'host SIP";
 pub const WARNING_FETCHED_OVER_HTTP: &str = "L'ultima configurazione è stata scaricata in HTTP in chiaro: la password SIP è passata leggibile";
 pub const WARNING_OUTSIDE_NETWORKS: &str = "L'ultimo scaricamento viene da un IP fuori dalle «Reti ammesse» dell'interno: il telefono non potrà registrarsi";
 pub const WARNING_NEVER_FETCHED: &str = "Il telefono non ha ancora scaricato la configurazione";
+/// Il file personalizzato del modello non funziona per il telefono: riceve
+/// il file generato (spec §8.7). Nessun dettaglio: la sorgente si vede solo
+/// con `Phones: Scrittura`.
+pub const WARNING_TEMPLATE_INVALID: &str = "Il file personalizzato del modello non funziona per questo telefono: riceve il file generato da YggdrasilPBX";
+/// La versione desiderata del firmware non è nella libreria.
+pub const WARNING_FIRMWARE_MISSING: &str =
+    "La versione del firmware scelta non è nella libreria: il telefono non riceve firmware";
+
+/// Testo dell'avviso `firmware_mancante` con la versione: «La versione
+/// 96.86.0.70 del firmware…».
+pub fn firmware_missing_text(version: &str) -> String {
+    format!(
+        "La versione {version} del firmware scelta non è nella libreria: il telefono non riceve firmware"
+    )
+}
 
 /// Etichetta di un valore di una delle tabelle sopra; il valore stesso se
 /// sconosciuto.
@@ -462,6 +479,384 @@ pub fn validate_expansion_modules(text: &str, max: u8) -> Result<u8, &'static st
 /// Lunghezza massima dell'etichetta di un tasto (`MAX_LABEL` del dominio).
 pub const MAX_KEY_LABEL: usize = 20;
 
+// ------------------------------------- file personalizzati e firmware ----
+//
+// Fase 3, pezzo 3: file personalizzati (template) per modello e firmware.
+// I valori sono quelli serde del dominio e della REST (`extra`, `replace`,
+// `platform`, `off`, `version`, `aggiornato`, `da_aggiornare`,
+// `sconosciuto`).
+
+/// Schede nuove della pagina dei telefoni.
+pub const TAB_FILES: &str = "File personalizzati";
+pub const TAB_FIRMWARE: &str = "Firmware";
+
+/// Modi del file personalizzato.
+pub const MODE_EXTRA: &str = "Aggiunte";
+pub const MODE_REPLACE: &str = "File intero";
+/// Modo del file personalizzato: valore (serde di `TemplateMode`) ed
+/// etichetta.
+pub const FILE_MODES: [(&str, &str); 2] = [("extra", MODE_EXTRA), ("replace", MODE_REPLACE)];
+/// Modello senza file personalizzato: riceve il file generato.
+pub const MODE_GENERATED: &str = "File generato";
+
+/// Spiegazione del modo «Aggiunte» per il produttore (valore serde): dove
+/// finisce il frammento e se può cambiare una chiave già scritta (Task 1,
+/// V7: per Fanvil e Poly serve il «File intero»).
+pub fn insertion_point(vendor: &str) -> &'static str {
+    match vendor {
+        "yealink" => {
+            "Le aggiunte vanno in fondo al file .cfg: nei file Yealink vince l'ultima riga di una chiave, quindi un'aggiunta può anche cambiare una chiave già scritta da YggdrasilPBX."
+        }
+        "snom" => {
+            "Le aggiunte vanno prima di </phone-settings>: un elemento ripetuto più avanti vince sul precedente, quindi un'aggiunta può anche cambiare un valore già scritto."
+        }
+        "grandstream" => {
+            "Le aggiunte vanno prima di </config>: un parametro ripetuto più avanti vince sul precedente, quindi un'aggiunta può anche cambiare un valore già scritto."
+        }
+        "gigaset" => {
+            "Le aggiunte vanno prima di </nvm>: un parametro ripetuto più avanti vince sul precedente, quindi un'aggiunta può anche cambiare un valore già scritto."
+        }
+        "fanvil" => {
+            "Le aggiunte vanno prima di </sysConf>, ma i Fanvil non ammettono di ripetere una chiave già scritta nel file: le aggiunte servono solo per chiavi nuove. Per cambiare una chiave che YggdrasilPBX scrive già usa «File intero»."
+        }
+        "poly" => {
+            "Le aggiunte vanno prima di </polycomConfig> nel file <mac>-yggdrasil.cfg, ma i Poly non ammettono di ripetere una chiave già scritta: le aggiunte servono solo per chiavi nuove. Per cambiare una chiave che YggdrasilPBX scrive già usa «File intero»."
+        }
+        _ => "",
+    }
+}
+
+/// Spiegazione del modo «File intero».
+pub const REPLACE_HINT: &str = "L'uscita del template è il file intero che riceve il telefono. «Parti dal file generato» scrive {{ generated }}, il file di YggdrasilPBX, da completare o da sostituire.";
+/// Mette `{{ generated }}` nella sorgente con il modo «File intero».
+pub const START_FROM_GENERATED: &str = "Parti dal file generato";
+/// Sorgente scritta da «Parti dal file generato».
+pub const GENERATED_SOURCE: &str = "{{ generated }}";
+/// Toglie il file personalizzato: i telefoni ricevono il file generato.
+pub const RESET_TEMPLATE: &str = "Ripristina il predefinito";
+/// Spiegazione della conferma di «Ripristina il predefinito».
+pub const RESET_TEMPLATE_DESCRIPTION: &str = "Dalla prossima richiesta i telefoni di questo modello ricevono il file generato da YggdrasilPBX. La sorgente del template viene cancellata.";
+
+/// Domanda della conferma di «Ripristina il predefinito» («Yealink T54W»).
+pub fn reset_template_question(model: &str) -> String {
+    format!("Tornare al file generato per il {model}?")
+}
+
+/// Titolo dell'editor («File personalizzato: Yealink T54W»).
+pub fn file_editor_title(model: &str) -> String {
+    format!("File personalizzato: {model}")
+}
+
+/// Variabili del template (spec §8.3): nome ed elenco del contenuto, in
+/// sola lettura.
+pub const VARIABLES_LABEL: &str = "Variabili";
+pub const VARIABLES: [(&str, &str); 14] = [
+    ("phone.mac", "MAC in 12 cifre minuscole (805ec0aa1601)"),
+    ("phone.mac_colon", "MAC con i due punti, minuscolo"),
+    (
+        "phone.vendor, phone.model, phone.family",
+        "Produttore, modello e famiglia dal catalogo",
+    ),
+    ("phone.label", "Etichetta del telefono, o testo vuoto"),
+    ("phone.expansion_modules", "Moduli di espansione montati"),
+    (
+        "lines",
+        "Elenco ordinato per linea: line, number, display_name, username, password, transport (udp, tcp)",
+    ),
+    ("sip.host, sip.port", "Registrar dei telefoni"),
+    (
+        "provisioning.url",
+        "URL di provisioning del tenant, con il token",
+    ),
+    (
+        "provisioning.resync_min",
+        "Minuti fra due risincronizzazioni",
+    ),
+    (
+        "settings.language, settings.timezone, settings.time_format, settings.ringtone",
+        "Impostazioni effettive del telefono; time_format può essere none",
+    ),
+    (
+        "keys",
+        "Tasti risolti: module, index, action (line, blf, speed_dial), value (numero o linea), label; elenco vuoto senza tasti gestiti",
+    ),
+    ("firmware", "none, oppure version, url, sha256, file_name"),
+    ("tenant.slug, tenant.name", "Slug e nome del tenant"),
+    (
+        "generated",
+        "Il file generato da YggdrasilPBX, come testo; non passa dall'escape",
+    ),
+];
+/// Escape per formato (spec §8.4) e il caso di un a capo unito a
+/// `generated`.
+pub const ESCAPE_HELP: &str = "Ogni {{ … }} passa dall'escape del formato: nei file .cfg via gli a capo e i caratteri di controllo, nei file XML via i caratteri di controllo e l'escape di & < > \" '. Solo generated e il filtro |safe saltano l'escape: un a capo unito a generated (per esempio {{ (generated ~ \"\\n\")|safe }}) ha bisogno di |safe, altrimenti l'escape lo toglie. I blocchi {% autoescape %} sono rifiutati. Con |safe il testo arriva al telefono così com'è.";
+/// Il motore non ha l'ora corrente: anteprime stabili.
+pub const VARIABLES_NOTE: &str = "Nessuna variabile ha l'ora corrente: lo stesso telefono riceve sempre lo stesso file. Niente include, import, extends né macro.";
+
+pub const MODE_LABEL: &str = "Modo";
+pub const SOURCE_LABEL: &str = "Sorgente del template";
+pub const UPDATED_LABEL: &str = "Modificato";
+pub const PHONES_COUNT_LABEL: &str = "Telefoni";
+/// Badge della riga con un errore su un telefono vero.
+pub const ERROR_BADGE: &str = "Errore";
+/// Badge della pagina del telefono con un file personalizzato.
+pub const FILE_TEMPLATE_BADGE: &str = "File personalizzato";
+/// Select dell'anteprima: il profilo d'esempio del modello.
+pub const SAMPLE_PHONE: &str = "Telefono di esempio";
+pub const PREVIEW_FOR_LABEL: &str = "Anteprima per";
+pub const PREVIEW_BUTTON: &str = "Anteprima";
+pub const SAVE_FILE: &str = "Salva";
+pub const EDIT_FILE: &str = "Modifica";
+/// Titolo dell'Alert con gli errori della sorgente.
+pub const TEMPLATE_ERRORS_TITLE: &str = "Il template non è valido";
+/// Titolo dell'Alert con gli avvisi del salvataggio.
+pub const TEMPLATE_WARNINGS_TITLE: &str = "Salvato, con avvisi";
+/// Titolo dell'Alert dell'ultimo errore su un telefono vero.
+pub const LAST_ERROR_TITLE: &str = "Ultimo errore su un telefono";
+/// Anteprima con password e token mascherati.
+pub const PREVIEW_MASKED_NOTE: &str =
+    "Anteprima con le password e il token mascherati: il telefono riceve i valori veri.";
+/// Esiti (toast).
+pub const FILE_SAVED: &str = "File personalizzato salvato";
+pub const FILE_RESET: &str = "Ripristinato il file generato";
+pub const FIRMWARE_CHOICE_SAVED: &str = "Scelta del firmware salvata";
+/// Elenchi vuoti.
+pub const NO_FILES: &str =
+    "Nessun modello in uso e nessun file personalizzato: aggiungi prima un telefono";
+pub const NO_FIRMWARE_ROWS: &str = "Nessun modello con firmware: la piattaforma non ha ancora caricato firmware per i telefoni del catalogo";
+pub const FILES_DESCRIPTION: &str = "Un file personalizzato per modello: un template che aggiunge righe al file generato da YggdrasilPBX o lo sostituisce. Se non funziona per un telefono, quel telefono riceve il file generato e la riga mostra «Errore».";
+pub const FIRMWARE_DESCRIPTION: &str = "Il firmware che i telefoni scaricano con la configurazione: quello predefinito dalla piattaforma, una versione della libreria scelta qui, oppure nessuno.";
+
+/// Titolo dell'ultimo errore con MAC: «Telefono 80:5e:c0:aa:16:01».
+pub fn last_error_phone(mac: &str) -> String {
+    format!("Telefono {mac}")
+}
+
+/// Lunghezza massima della sorgente (64 KiB, come il dominio).
+pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
+
+/// Scelta del firmware del tenant: segue il predefinito della piattaforma.
+pub const CHOICE_PLATFORM: &str = "Come la piattaforma";
+/// Scelta del firmware del tenant: il provisioning non scrive firmware.
+pub const CHOICE_OFF: &str = "Non gestire";
+/// Prefisso del valore del Select di una versione (`version:96.86.0.70`):
+/// `:` non è ammesso in una versione, quindi i valori non si confondono.
+pub const CHOICE_VERSION_PREFIX: &str = "version:";
+
+/// Valore del Select della scelta: `platform`, `off` o
+/// `version:<versione>`.
+pub fn choice_value(kind: &str, version: Option<&str>) -> String {
+    match (kind, version) {
+        ("version", Some(version)) => format!("{CHOICE_VERSION_PREFIX}{version}"),
+        (kind, _) => kind.to_string(),
+    }
+}
+
+/// Scelta dal valore del Select: (`platform` | `off` | `version`, versione).
+pub fn parse_choice(value: &str) -> Result<(&'static str, Option<String>), &'static str> {
+    match value.trim() {
+        "platform" => Ok(("platform", None)),
+        "off" => Ok(("off", None)),
+        other => {
+            let version = other
+                .strip_prefix(CHOICE_VERSION_PREFIX)
+                .ok_or(INVALID_FIRMWARE_CHOICE)?;
+            validate_version(version).map_err(|_| INVALID_FIRMWARE_CHOICE)?;
+            Ok(("version", Some(version.to_string())))
+        }
+    }
+}
+
+/// Etichetta della scelta salvata del tenant.
+pub fn choice_label(kind: &str, version: Option<&str>) -> String {
+    match (kind, version) {
+        ("off", _) => CHOICE_OFF.to_string(),
+        ("version", Some(version)) => version.to_string(),
+        _ => CHOICE_PLATFORM.to_string(),
+    }
+}
+
+/// Stato del firmware sul telefono: valore (serde di `FirmwareStatus`) ed
+/// etichetta.
+pub const FIRMWARE_STATUS: [(&str, &str); 3] = [
+    ("aggiornato", "Aggiornato"),
+    ("da_aggiornare", "Da aggiornare"),
+    ("sconosciuto", "Sconosciuto"),
+];
+/// Origine del firmware desiderato: valore (serde di `FirmwareSource`) ed
+/// etichetta.
+pub const FIRMWARE_SOURCES: [(&str, &str); 4] = [
+    ("platform", "Predefinito della piattaforma"),
+    ("tenant", "Scelta del tenant"),
+    ("off", "Non gestito dal tenant"),
+    ("none", "Nessun firmware"),
+];
+/// Produttori senza firmware dal provisioning (Task 1, V6).
+pub const NO_FIRMWARE_VENDOR: &str = "Fanvil: aggiornamento dalla pagina web del telefono";
+/// Il produttore riceve firmware dal provisioning (Fanvil no).
+pub fn vendor_has_firmware(vendor: &str) -> bool {
+    vendor != "fanvil"
+}
+
+pub const FIRMWARE_LABEL: &str = "Firmware";
+pub const CURRENT_FIRMWARE_LABEL: &str = "Attuale";
+pub const DESIRED_FIRMWARE_LABEL: &str = "Desiderato";
+pub const FIRMWARE_STATUS_LABEL: &str = "Stato";
+pub const FIRMWARE_SOURCE_LABEL: &str = "Origine";
+pub const PLATFORM_DEFAULT_LABEL: &str = "Predefinito della piattaforma";
+pub const CHOICE_LABEL: &str = "Scelta";
+pub const EFFECTIVE_FIRMWARE_LABEL: &str = "Firmware effettivo";
+pub const OUTDATED_LABEL: &str = "Da aggiornare";
+/// Nessuna versione (predefinito, effettivo, attuale).
+pub const NO_VERSION: &str = "Nessuno";
+
+// ------------------------------------- firmware: pagina di piattaforma ----
+
+pub const FIRMWARE_PAGE_TITLE: &str = "Firmware";
+pub const FIRMWARE_PAGE_DESCRIPTION: &str = "La libreria dei firmware dei telefoni, condivisa da tutti i tenant: i telefoni li scaricano dall'URL di provisioning del loro tenant. Dietro un reverse proxy serve un limite del corpo adeguato (client_max_body_size 600m per nginx).";
+pub const UPLOAD_TITLE: &str = "Carica un firmware";
+pub const LIBRARY_TITLE: &str = "Libreria";
+pub const DEFAULTS_TITLE: &str = "Predefiniti per modello";
+pub const DEFAULTS_DESCRIPTION: &str = "La versione che ricevono i telefoni di ogni tenant che non ha fatto una scelta per quel modello.";
+pub const USAGE_LABEL: &str = "Occupazione della libreria";
+pub const VERSION_LABEL: &str = "Versione";
+pub const MODELS_LABEL: &str = "Modelli";
+pub const FILE_LABEL: &str = "File";
+pub const SHA256_LABEL: &str = "SHA-256";
+pub const SHA256_OPTIONAL_LABEL: &str = "SHA-256 (facoltativo)";
+pub const SHA256_HINT: &str =
+    "Se lo scrivi, il caricamento si ferma quando il file arrivato è diverso.";
+pub const NOTE_LABEL: &str = "Nota";
+pub const SIZE_LABEL: &str = "Dimensione";
+pub const UPLOADED_LABEL: &str = "Caricato il";
+pub const USED_BY_LABEL: &str = "Usato da";
+pub const NOT_USED: &str = "Nessuno";
+/// Badge della voce senza file sul disco.
+pub const FILE_MISSING_BADGE: &str = "File mancante";
+pub const UPLOAD_BUTTON: &str = "Carica";
+pub const UPLOADING: &str = "Caricamento in corso…";
+pub const EDIT_FIRMWARE: &str = "Modifica";
+pub const DELETE_FIRMWARE: &str = "Elimina";
+pub const SAVE_FIRMWARE: &str = "Salva";
+pub const LIBRARY_EMPTY: &str = "Nessun firmware nella libreria";
+pub const SHA_COPIED: &str = "SHA-256 copiato";
+/// Esiti (toast).
+pub const FIRMWARE_UPLOADED: &str = "Firmware caricato";
+pub const FIRMWARE_UPDATED: &str = "Firmware aggiornato";
+pub const FIRMWARE_DELETED: &str = "Firmware eliminato";
+pub const DEFAULT_SAVED: &str = "Predefinito salvato";
+/// Titolo dell'Alert del firmware in uso (409).
+pub const FIRMWARE_IN_USE_TITLE: &str = "Il firmware è in uso";
+pub const FIRMWARE_IN_USE: &str =
+    "Prima cambia i predefiniti e le scelte dei tenant che usano questa versione:";
+/// Titolo del Dialog di modifica di una voce.
+pub fn edit_firmware_title(vendor: &str, version: &str) -> String {
+    format!("Firmware {vendor} {version}")
+}
+/// Domanda della conferma di eliminazione.
+pub fn delete_firmware_question(vendor: &str, version: &str) -> String {
+    format!("Eliminare il firmware {vendor} {version}? Il file viene cancellato dal disco")
+}
+/// Chi usa una voce: `piattaforma yealink/T54W` o `tenant acme
+/// (yealink/T54W)` (come il 409 della REST).
+pub fn firmware_reference_text(tenant: Option<&str>, model: &str) -> String {
+    match tenant {
+        Some(slug) => format!("tenant {slug} ({model})"),
+        None => format!("piattaforma {model}"),
+    }
+}
+
+/// Dimensione leggibile: `830 byte`, `12,5 KiB`, `512 MiB`, `1,5 GiB`.
+pub fn firmware_size_label(bytes: u64) -> String {
+    const UNITS: [&str; 3] = ["KiB", "MiB", "GiB"];
+    if bytes < 1024 {
+        return format!("{bytes} byte");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let text = format!("{value:.1}");
+    let text = text.strip_suffix(".0").unwrap_or(&text).replace('.', ",");
+    format!("{text} {}", UNITS[unit])
+}
+
+/// Occupazione della libreria: «1,5 GiB su 8 GiB».
+pub fn library_usage_label(total: u64, quota: u64) -> String {
+    format!(
+        "{} su {}",
+        firmware_size_label(total),
+        firmware_size_label(quota)
+    )
+}
+
+/// Percentuale (0-100) dell'occupazione, per il Progress.
+pub fn library_usage_percent(total: u64, quota: u64) -> f64 {
+    if quota == 0 {
+        return 100.0;
+    }
+    (total as f64 / quota as f64 * 100.0).clamp(0.0, 100.0)
+}
+
+/// Versione di un firmware: da 1 a 40 caratteri fra lettere, cifre, `.`,
+/// `_` e `-` (come il dominio).
+pub fn validate_version(text: &str) -> Result<(), &'static str> {
+    let valid = (1..=40).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    valid.then_some(()).ok_or(INVALID_VERSION)
+}
+
+/// SHA-256 facoltativo del caricamento: vuoto → `None`, altrimenti 64 cifre
+/// esadecimali (maiuscole ammesse), restituite minuscole.
+pub fn validate_sha256(text: &str) -> Result<Option<String>, &'static str> {
+    let sha = text.trim();
+    if sha.is_empty() {
+        return Ok(None);
+    }
+    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| Some(sha.to_ascii_lowercase()))
+        .ok_or(INVALID_SHA256)
+}
+
+/// Nota di un firmware: al massimo 200 caratteri, nessun carattere di
+/// controllo.
+pub fn validate_firmware_note(text: &str) -> Result<(), &'static str> {
+    let note = text.trim();
+    if note.chars().count() > 200 || note.chars().any(char::is_control) {
+        return Err(INVALID_FIRMWARE_NOTE);
+    }
+    Ok(())
+}
+
+/// Messaggi del caricamento (dalla risposta della REST): il testo della
+/// risposta, quando c'è, si mostra sotto.
+pub const UPLOAD_BUSY_OR_PRESENT: &str = "Caricamento rifiutato: un altro caricamento è in corso, il file è già nella libreria o la libreria è piena";
+pub const UPLOAD_TOO_LARGE: &str = "File troppo grande: al massimo 512 MiB per firmware";
+pub const UPLOAD_INVALID: &str = "Dati del firmware non validi";
+pub const UPLOAD_NO_SPACE: &str = "Spazio libero insufficiente sul disco per questo firmware";
+pub const UPLOAD_INTERRUPTED: &str = "Caricamento interrotto: il file non è arrivato per intero";
+pub const UPLOAD_FAILED: &str = "Caricamento non riuscito, riprovare";
+pub const UPLOAD_NO_FILE: &str = "Scegli il file del firmware";
+pub const UPLOAD_NO_MODELS: &str = "Scegli almeno un modello";
+
+/// Messaggio del caricamento dal codice HTTP della REST.
+pub fn upload_error(status: u16) -> &'static str {
+    match status {
+        409 => UPLOAD_BUSY_OR_PRESENT,
+        413 => UPLOAD_TOO_LARGE,
+        422 => UPLOAD_INVALID,
+        507 => UPLOAD_NO_SPACE,
+        400 => UPLOAD_INTERRUPTED,
+        401 => crate::server::SESSION_MISSING,
+        403 => crate::server::ACCESS_DENIED,
+        _ => UPLOAD_FAILED,
+    }
+}
+
 // ------------------------------------------------------------ errori ----
 
 pub const INVALID_MAC: &str =
@@ -577,9 +972,29 @@ pub const KEY_VALUE_MISSING: &str = "Scegliere il valore del tasto";
 pub const KEY_SERVICE_INVALID: &str = "Codice di servizio non valido: sceglierne uno dell'elenco";
 pub const KEY_KIND_INVALID: &str = "Tipo di tasto non valido: sceglierne uno dell'elenco";
 
+/// File personalizzati e firmware (Fase 3, pezzo 3).
+pub const INVALID_FILE_MODE: &str = "Modo non valido: «Aggiunte» o «File intero»";
+pub const INVALID_FILE_MODEL: &str =
+    "Modello non valido: i file personalizzati valgono solo per i modelli del catalogo";
+pub const FILE_TEMPLATE_MISSING: &str =
+    "Il file personalizzato non esiste: forse è già stato ripristinato il file generato";
+pub const SOURCE_TOO_LONG: &str = "Sorgente troppo lunga: al massimo 64 KiB";
+pub const PREVIEW_PHONE_INVALID: &str = "Il telefono scelto non è di questo modello";
+pub const PREVIEW_PHONE_MISSING: &str = "Il telefono scelto non è più nell'inventario";
+pub const INVALID_FIRMWARE_CHOICE: &str = "Scelta del firmware non valida: «Come la piattaforma», «Non gestire» o una versione della libreria per il modello";
+pub const INVALID_VERSION: &str =
+    "Versione non valida: da 1 a 40 caratteri fra lettere, cifre, punto, trattino e trattino basso";
+pub const INVALID_SHA256: &str = "SHA-256 non valido: 64 cifre esadecimali";
+pub const INVALID_FIRMWARE_NOTE: &str =
+    "Nota non valida: al massimo 200 caratteri, senza caratteri di controllo";
+pub const INVALID_FIRMWARE_MODELS: &str =
+    "Modelli non validi: sceglierne almeno uno del produttore, fra quelli del catalogo";
+pub const FIRMWARE_ENTRY_MISSING: &str =
+    "Il firmware non è più nella libreria: ricaricare la pagina";
+
 /// Tutti i messaggi d'errore dei telefoni che la UI può mostrare (elenco
 /// chiuso: confluiscono in `MANAGE_MESSAGES`).
-pub const MESSAGES: [&str; 35] = [
+pub const MESSAGES: [&str; 49] = [
     INVALID_MAC,
     INVALID_VENDOR,
     INVALID_MODEL,
@@ -615,11 +1030,25 @@ pub const MESSAGES: [&str; 35] = [
     KEY_SERVICE_INVALID,
     KEY_KIND_INVALID,
     DECT_NO_KEYS,
+    INVALID_FILE_MODE,
+    INVALID_FILE_MODEL,
+    FILE_TEMPLATE_MISSING,
+    SOURCE_TOO_LONG,
+    PREVIEW_PHONE_INVALID,
+    PREVIEW_PHONE_MISSING,
+    INVALID_FIRMWARE_CHOICE,
+    INVALID_VERSION,
+    INVALID_SHA256,
+    INVALID_FIRMWARE_NOTE,
+    INVALID_FIRMWARE_MODELS,
+    FIRMWARE_ENTRY_MISSING,
+    NO_FIRMWARE_VENDOR,
+    UPLOAD_NO_MODELS,
 ];
 
 /// Campi dei moduli dei telefoni e del provisioning (gli stessi di
 /// `ServiceError` del servizio e della REST).
-pub const FIELDS: [&str; 20] = [
+pub const FIELDS: [&str; 26] = [
     "mac",
     "vendor",
     "model",
@@ -640,6 +1069,12 @@ pub const FIELDS: [&str; 20] = [
     "ringtone",
     "mode",
     "keys",
+    "source",
+    "choice",
+    "version",
+    "models",
+    "note",
+    "sha256",
 ];
 
 /// Testo di un `ServiceError::Invalid` del servizio dei telefoni, dal campo.
@@ -664,6 +1099,12 @@ pub fn invalid_message(field: &str) -> &'static str {
         "ringtone" => INVALID_RINGTONE,
         "mode" => INVALID_KEYS_MODE,
         "keys" => INVALID_KEYS,
+        "source" => SOURCE_TOO_LONG,
+        "choice" => INVALID_FIRMWARE_CHOICE,
+        "version" => INVALID_VERSION,
+        "models" => INVALID_FIRMWARE_MODELS,
+        "note" => INVALID_FIRMWARE_NOTE,
+        "sha256" => INVALID_SHA256,
         _ => crate::server::INVALID_VALUE,
     }
 }
@@ -736,6 +1177,20 @@ pub fn validate_resync(text: &str) -> Result<u32, &'static str> {
 pub fn parse_networks(text: &str) -> Result<Vec<String>, &'static str> {
     crate::security::parse_networks_lines(text).map_err(|_| INVALID_NETWORKS)
 }
+
+// ------------------------------------------ file e firmware nella TUI ----
+//
+// Fase 3, pezzo 3, Task 9: la TUI non modifica la sorgente dei template e
+// non carica firmware (spec §14).
+
+/// Nota sopra la sorgente del template nella TUI.
+pub const TUI_SOURCE_READ_ONLY: &str = "Sola lettura: la sorgente si modifica dal pannello web o con la REST (PUT /{slug}/phone-files/{vendor}/{model}).";
+/// Nota della sezione di piattaforma «Firmware» nella TUI.
+pub const TUI_UPLOAD_ELSEWHERE: &str = "I firmware si caricano dal pannello web o con la REST (POST /platform/firmware): il file sta sulla macchina dell'amministratore.";
+/// Predefinito di piattaforma con una versione che la libreria non ha per
+/// quel modello (anche per un modello Fanvil: nessun firmware).
+pub const DEFAULT_VERSION_MISSING: &str =
+    "La versione scelta non è nella libreria per questo modello";
 
 #[cfg(test)]
 mod tests {
@@ -944,6 +1399,95 @@ mod tests {
         );
         assert_eq!(key_warning_text("altro", None, None, None, None), "altro");
         assert_eq!(warning_label("tasto_orfano"), WARNING_ORPHAN_KEY);
+    }
+
+    #[test]
+    fn file_and_firmware_texts() {
+        for vendor in [
+            "yealink",
+            "snom",
+            "grandstream",
+            "gigaset",
+            "fanvil",
+            "poly",
+        ] {
+            assert!(!insertion_point(vendor).is_empty(), "{vendor}");
+        }
+        for vendor in ["fanvil", "poly"] {
+            assert!(insertion_point(vendor).contains(MODE_REPLACE), "{vendor}");
+        }
+        for vendor in ["yealink", "snom", "grandstream", "gigaset"] {
+            assert!(!insertion_point(vendor).contains(MODE_REPLACE), "{vendor}");
+        }
+        assert_eq!(insertion_point("altro"), "");
+        assert!(ESCAPE_HELP.contains("|safe") && ESCAPE_HELP.contains("generated"));
+        assert!(VARIABLES.iter().any(|(name, _)| *name == "generated"));
+        assert_eq!(label_of(&FILE_MODES, "replace"), MODE_REPLACE);
+        assert_eq!(label_of(&FIRMWARE_STATUS, "da_aggiornare"), "Da aggiornare");
+        assert_eq!(
+            warning_label("file_personalizzato_non_valido"),
+            WARNING_TEMPLATE_INVALID
+        );
+        assert_eq!(warning_label("firmware_mancante"), WARNING_FIRMWARE_MISSING);
+        assert!(firmware_missing_text("1.2").contains("1.2"));
+        assert!(!vendor_has_firmware("fanvil") && vendor_has_firmware("yealink"));
+    }
+
+    #[test]
+    fn versions_sizes_and_choices() {
+        assert_eq!(validate_version("96.86.0.70"), Ok(()));
+        assert_eq!(validate_version("a_b-C.1"), Ok(()));
+        assert_eq!(validate_version(&"1".repeat(40)), Ok(()));
+        for text in ["", "1 2", "1/2", "v:1", &"1".repeat(41), "è"] {
+            assert_eq!(validate_version(text), Err(INVALID_VERSION), "{text}");
+        }
+        assert_eq!(firmware_size_label(0), "0 byte");
+        assert_eq!(firmware_size_label(1023), "1023 byte");
+        assert_eq!(firmware_size_label(1024), "1 KiB");
+        assert_eq!(firmware_size_label(12 * 1024 + 512), "12,5 KiB");
+        assert_eq!(firmware_size_label(512 * 1024 * 1024), "512 MiB");
+        assert_eq!(firmware_size_label(3 * 1024 * 1024 * 1024 / 2), "1,5 GiB");
+        assert_eq!(
+            library_usage_label(1024 * 1024, 8 * 1024 * 1024 * 1024),
+            "1 MiB su 8 GiB"
+        );
+        assert_eq!(library_usage_percent(1, 4), 25.0);
+        assert_eq!(library_usage_percent(9, 4), 100.0);
+        assert_eq!(library_usage_percent(0, 0), 100.0);
+        assert_eq!(parse_choice("platform"), Ok(("platform", None)));
+        assert_eq!(parse_choice("off"), Ok(("off", None)));
+        assert_eq!(
+            parse_choice(&choice_value("version", Some("1.0"))),
+            Ok(("version", Some("1.0".to_string())))
+        );
+        for value in ["", "version:", "version:1 0", "1.0", "altro"] {
+            assert_eq!(parse_choice(value), Err(INVALID_FIRMWARE_CHOICE), "{value}");
+        }
+        assert_eq!(choice_value("off", None), "off");
+        assert_eq!(choice_label("platform", None), CHOICE_PLATFORM);
+        assert_eq!(choice_label("version", Some("2.0")), "2.0");
+        assert_eq!(validate_sha256(" "), Ok(None));
+        let sha = "AB".repeat(32);
+        assert_eq!(validate_sha256(&sha), Ok(Some("ab".repeat(32))));
+        assert_eq!(validate_sha256("abc"), Err(INVALID_SHA256));
+        assert_eq!(validate_firmware_note(&"a".repeat(200)), Ok(()));
+        assert_eq!(
+            validate_firmware_note(&"a".repeat(201)),
+            Err(INVALID_FIRMWARE_NOTE)
+        );
+        assert_eq!(upload_error(409), UPLOAD_BUSY_OR_PRESENT);
+        assert_eq!(upload_error(413), UPLOAD_TOO_LARGE);
+        assert_eq!(upload_error(422), UPLOAD_INVALID);
+        assert_eq!(upload_error(507), UPLOAD_NO_SPACE);
+        assert_eq!(upload_error(500), UPLOAD_FAILED);
+        assert_eq!(
+            firmware_reference_text(Some("acme"), "yealink/T54W"),
+            "tenant acme (yealink/T54W)"
+        );
+        assert_eq!(
+            firmware_reference_text(None, "yealink/T54W"),
+            "piattaforma yealink/T54W"
+        );
     }
 
     /// I testi passano dalla pulizia di `ManageError` (pannello e TUI).

@@ -576,6 +576,21 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::phones::KEY_SERVICE_INVALID,
     crate::phones::KEY_KIND_INVALID,
     crate::phones::DECT_NO_KEYS,
+    // File personalizzati e firmware (Fase 3, pezzo 3).
+    crate::phones::INVALID_FILE_MODE,
+    crate::phones::INVALID_FILE_MODEL,
+    crate::phones::FILE_TEMPLATE_MISSING,
+    crate::phones::SOURCE_TOO_LONG,
+    crate::phones::PREVIEW_PHONE_INVALID,
+    crate::phones::PREVIEW_PHONE_MISSING,
+    crate::phones::INVALID_FIRMWARE_CHOICE,
+    crate::phones::INVALID_VERSION,
+    crate::phones::INVALID_SHA256,
+    crate::phones::INVALID_FIRMWARE_NOTE,
+    crate::phones::INVALID_FIRMWARE_MODELS,
+    crate::phones::FIRMWARE_ENTRY_MISSING,
+    crate::phones::NO_FIRMWARE_VENDOR,
+    crate::phones::UPLOAD_NO_MODELS,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -701,6 +716,12 @@ pub const MANAGE_MESSAGES: &[&str] = &[
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
 /// `ServiceError` di `yggdrasil-server`).
 pub const MANAGE_FIELDS: &[&str] = &[
+    // File personalizzati e firmware (Fase 3, pezzo 3).
+    "source",
+    "choice",
+    "version",
+    "models",
+    "sha256",
     // Backup: i campi di `ServiceError` del servizio dei backup.
     "ora",
     "conserva",

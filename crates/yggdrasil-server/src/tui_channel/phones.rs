@@ -12,7 +12,15 @@
 //!   Scrittura`;
 //! - catalogo dei modelli (pezzo 2): `Phones: Elenco`; tasti del telefono e
 //!   modelli dei tasti: `Phones: Lettura` per leggerli, `Phones: Scrittura`
-//!   per salvarli o cancellarli.
+//!   per salvarli o cancellarli;
+//! - file personalizzati e firmware (pezzo 3): elenco dei file e firmware
+//!   per modello con `Phones: Lettura`; sorgente, anteprima del template
+//!   salvato, ritorno al file generato e scelta del firmware con `Phones:
+//!   Scrittura` (chi ha solo `Lettura` non vede mai la sorgente né un suo
+//!   frammento, Ruling 32). Nessuna scrittura della sorgente né
+//!   caricamento di firmware dalla TUI (spec §14). Libreria, predefiniti e
+//!   cancellazione dei firmware dalla sessione di piattaforma, con il
+//!   servizio `services::firmware` della REST.
 //!
 //! I tasti arrivano come le righe del modulo condiviso (`KeyRow`, testo) e
 //! si salvano con le stesse funzioni del pannello web
@@ -29,6 +37,7 @@
 //! parte con `ip: None`.
 
 use crate::services::ServiceError;
+use crate::services::firmware;
 use crate::services::phones as service;
 use crate::services::security::PlatformCtx;
 use crate::tenant::TenantContext;
@@ -41,7 +50,8 @@ use crate::ui_phones::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use yggdrasil_tui::{ManageError, Op};
+use yggdrasil_telephony::provisioning::Mac;
+use yggdrasil_tui::{FirmwareChoice, ManageError, Op};
 use yggdrasil_ui::phones as texts;
 use yggdrasil_ui::server::{KeyErrorRow, PhoneForm, SERVICE_UNAVAILABLE};
 
@@ -93,6 +103,104 @@ fn saved<T: Serialize>(
     match result? {
         Ok(view) => json(view),
         Err(rows) => Err(key_errors_error(&rows)),
+    }
+}
+
+fn general(error: &ServiceError, message: &str) -> ManageError {
+    with_status(error.status(), ManageError::general(message))
+}
+
+fn at(error: &ServiceError, field: &str, message: &str) -> ManageError {
+    with_status(error.status(), ManageError::at(field, message))
+}
+
+/// Il file personalizzato non c'è (più): il testo condiviso.
+fn file_missing() -> ManageError {
+    general(&ServiceError::NotFound, texts::FILE_TEMPLATE_MISSING)
+}
+
+/// Anteprima del file personalizzato salvato per il telefono d'esempio o
+/// per il telefono `mac` del modello.
+async fn file_preview(
+    state: &crate::tenant::AppState,
+    tenant: &TenantContext,
+    vendor: &str,
+    model: &str,
+    mac: Option<String>,
+) -> Result<Value, ManageError> {
+    let mac = match mac.as_deref().map(str::trim).filter(|mac| !mac.is_empty()) {
+        Some(mac) => Some(Mac::parse(mac).map_err(|_| ManageError::at("mac", texts::INVALID_MAC))?),
+        None => None,
+    };
+    let saved = service::file_template(state, tenant, vendor, model)
+        .await
+        .map_err(phones_error)?
+        .ok_or_else(file_missing)?;
+    let input = service::FileTemplateInput {
+        mode: saved.mode,
+        source: saved.source,
+    };
+    match service::preview_file_template(state, tenant, vendor, model, input, mac).await {
+        Ok(preview) => json(preview),
+        Err(error @ ServiceError::NotFound) => Err(at(&error, "mac", texts::PREVIEW_PHONE_MISSING)),
+        Err(error @ ServiceError::Invalid { field: "mac", .. }) => {
+            Err(at(&error, "mac", texts::PREVIEW_PHONE_INVALID))
+        }
+        Err(error) => Err(phones_error(error)),
+    }
+}
+
+/// Errori della scelta del firmware: Fanvil (nessun firmware dal
+/// provisioning) e una versione che la libreria non ha per il modello.
+fn choice_error(error: ServiceError) -> ManageError {
+    match &error {
+        ServiceError::Invalid {
+            field: "vendor", ..
+        } => at(&error, "choice", texts::NO_FIRMWARE_VENDOR),
+        ServiceError::Invalid {
+            field: "version", ..
+        } => at(&error, "choice", texts::INVALID_FIRMWARE_CHOICE),
+        _ => phones_error(error),
+    }
+}
+
+/// La libreria con i predefiniti per modello.
+async fn library(state: &crate::tenant::AppState) -> Result<Value, ManageError> {
+    let view = firmware::library(state).await.map_err(phones_error)?;
+    let defaults = firmware::defaults(state).await.map_err(phones_error)?;
+    let mut value = json(view)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("defaults".to_string(), json(defaults.defaults)?);
+    }
+    Ok(value)
+}
+
+/// Errori del predefinito di piattaforma: modello fuori catalogo, Fanvil o
+/// una versione che la libreria non ha per il modello.
+fn default_error(error: ServiceError) -> ManageError {
+    match &error {
+        ServiceError::NotFound => at(&error, "model", texts::INVALID_MODEL),
+        ServiceError::Invalid {
+            field: "vendor", ..
+        } => at(&error, "version", texts::NO_FIRMWARE_VENDOR),
+        ServiceError::Invalid {
+            field: "version", ..
+        } => at(&error, "version", texts::DEFAULT_VERSION_MISSING),
+        _ => phones_error(error),
+    }
+}
+
+/// Errori della cancellazione: voce sparita, o in uso con chi la usa
+/// (`piattaforma yealink/T54W`, `tenant acme (yealink/T57W)`, come il 409
+/// della REST).
+fn delete_error(error: ServiceError) -> ManageError {
+    match &error {
+        ServiceError::NotFound => general(&error, texts::FIRMWARE_ENTRY_MISSING),
+        ServiceError::InUse { by } => general(
+            &error,
+            &format!("{} {}", texts::FIRMWARE_IN_USE, by.join(", ")),
+        ),
+        _ => phones_error(error),
     }
 }
 
@@ -226,6 +334,92 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
                 )),
                 Err(error) => Err(phones_error(error)),
             }
+        }
+        Op::PhoneFilesList => {
+            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            json_of(service::file_templates(&state, &tenant).await)
+        }
+        Op::PhoneFileGet { vendor, model } => {
+            let (state, tenant) = tenant_call(&t, PHONES_SCRITTURA).await?;
+            match service::file_template(&state, &tenant, &vendor, &model).await {
+                Ok(Some(view)) => json(view),
+                Ok(None) => Err(file_missing()),
+                Err(error) => Err(phones_error(error)),
+            }
+        }
+        Op::PhoneFilePreview { vendor, model, mac } => {
+            let (state, tenant) = tenant_call(&t, PHONES_SCRITTURA).await?;
+            file_preview(&state, &tenant, &vendor, &model, mac).await
+        }
+        Op::PhoneFileDelete { vendor, model } => {
+            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
+            let state = app_state()?;
+            let tenant = tenant_context(&state, user.tenant);
+            match service::delete_file_template(&state, &tenant, &user.user_id, &vendor, &model)
+                .await
+            {
+                Ok(()) => Ok(Value::Null),
+                Err(ServiceError::NotFound) => Err(file_missing()),
+                Err(error) => Err(phones_error(error)),
+            }
+        }
+        Op::FirmwareList => {
+            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            json_of(service::firmware(&state, &tenant).await)
+        }
+        Op::FirmwareChoiceSet {
+            vendor,
+            model,
+            choice,
+        } => {
+            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
+            let state = app_state()?;
+            let tenant = tenant_context(&state, user.tenant);
+            let input = match choice {
+                FirmwareChoice::Platform => service::FirmwareChoiceInput::Platform,
+                FirmwareChoice::Off => service::FirmwareChoiceInput::Off,
+                FirmwareChoice::Version { version } => {
+                    service::FirmwareChoiceInput::Version { version }
+                }
+            };
+            let row = service::set_firmware_choice(
+                &state,
+                &tenant,
+                &user.user_id,
+                &vendor,
+                &model,
+                input,
+            )
+            .await
+            .map_err(choice_error)?;
+            json(row)
+        }
+        Op::FirmwareLibrary => {
+            require_platform().await?;
+            let state = app_state()?;
+            library(&state).await
+        }
+        Op::FirmwareDefaultSet {
+            vendor,
+            model,
+            version,
+        } => {
+            let admin = require_platform().await?;
+            let state = app_state()?;
+            let ctx = PlatformCtx { admin, ip: None };
+            let defaults = firmware::set_default(&state, &ctx, &vendor, &model, version)
+                .await
+                .map_err(default_error)?;
+            json(defaults)
+        }
+        Op::FirmwareDelete { short_id } => {
+            let admin = require_platform().await?;
+            let state = app_state()?;
+            let ctx = PlatformCtx { admin, ip: None };
+            firmware::delete(&state, &ctx, &short_id)
+                .await
+                .map_err(delete_error)?;
+            Ok(Value::Null)
         }
         // Le altre operazioni non passano da qui.
         _ => Err(ManageError::general(SERVICE_UNAVAILABLE)),

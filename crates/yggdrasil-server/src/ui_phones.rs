@@ -28,6 +28,7 @@ use yggdrasil_telephony::provisioning::{
     ProvLanguage, ResolvedKey, Ringtone, ServiceCode, SettingsInput, TimeFormat, Transport, Vendor,
     find_model, key_context, validate_keys,
 };
+use yggdrasil_telephony::provisioning::{FirmwareSource, FirmwareStatus, FirmwareWarning};
 use yggdrasil_ui::phones::{
     self as texts, INVALID_LANGUAGE, INVALID_MODEL, INVALID_TRANSPORT, INVALID_VENDOR,
     conflict_message, invalid_message, parse_mac, parse_networks, validate_label, validate_resync,
@@ -35,10 +36,10 @@ use yggdrasil_ui::phones::{
 use yggdrasil_ui::server::{
     EffectiveKeyRow, EffectiveSettingsView, ExpansionView, ExtensionSlot, ExtraLineRow, FetchRow,
     KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow,
-    KeysForm, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView, PhoneForm,
-    PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
-    PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, RefusedRow,
-    UnknownPhoneRow,
+    KeysForm, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView,
+    PhoneFirmwareView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend,
+    PhonesView, PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
+    ProvisioningSettingsView, RefusedRow, UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -311,6 +312,41 @@ fn detail_view(detail: PhoneDetail, preview: String) -> PhoneDetailView {
                 _ => None,
             })
             .collect(),
+        file_template: match detail.file_template {
+            service::FileTemplateKind::None => "none",
+            service::FileTemplateKind::Extra => "extra",
+            service::FileTemplateKind::Replace => "replace",
+        }
+        .to_string(),
+        missing_firmware: detail.warnings.iter().find_map(|w| match w {
+            PhoneWarning::Firmware(FirmwareWarning::Missing { version }) => Some(version.clone()),
+            _ => None,
+        }),
+        firmware: PhoneFirmwareView {
+            desired: detail.firmware.desired,
+            source: firmware_source_name(detail.firmware.source).to_string(),
+            current: detail.firmware.current,
+            status: firmware_status_name(detail.firmware.status).to_string(),
+        },
+    }
+}
+
+/// Valore serde dell'origine del firmware.
+pub(crate) fn firmware_source_name(source: FirmwareSource) -> &'static str {
+    match source {
+        FirmwareSource::Platform => "platform",
+        FirmwareSource::Tenant => "tenant",
+        FirmwareSource::Off => "off",
+        FirmwareSource::None => "none",
+    }
+}
+
+/// Valore serde dello stato del firmware sul telefono.
+pub(crate) fn firmware_status_name(status: FirmwareStatus) -> &'static str {
+    match status {
+        FirmwareStatus::Aggiornato => "aggiornato",
+        FirmwareStatus::DaAggiornare => "da_aggiornare",
+        FirmwareStatus::Sconosciuto => "sconosciuto",
     }
 }
 
