@@ -16,7 +16,10 @@
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
-use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
+use crate::components::ui::field::{
+    Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
+    FieldSet, FieldTitle, FieldVariant,
+};
 use crate::components::ui::input::Input;
 use crate::components::ui::radio_button::{RadioGroup, RadioGroupItem};
 use crate::components::ui::select_native::SelectNative;
@@ -576,6 +579,46 @@ pub fn KeyWarnings(warnings: Vec<KeyWarningRow>) -> impl IntoView {
     .into_any()
 }
 
+/// Scelta del modo dei tasti con le «choice card» del registro rust-ui:
+/// `FieldSet` con la legenda e, nel `RadioGroup`, un `FieldLabel` per
+/// scelta con dentro il `Field` orizzontale (titolo, descrizione e
+/// `RadioGroupItem`). Il bordo e lo sfondo della scelta attiva sono quelli
+/// di `FieldLabel`.
+#[component]
+fn KeysModeChoice(mode: RwSignal<String>) -> impl IntoView {
+    // Dentro il `RadioGroup`, che dà il segnale ai `RadioGroupItem`.
+    let cards = || {
+        [
+            ("inherit", KEYS_INHERIT, KEYS_INHERIT_HINT),
+            ("custom", KEYS_CUSTOM, KEYS_CUSTOM_HINT),
+        ]
+        .into_iter()
+        .map(|(value, label, hint)| {
+            let id = format!("keys-mode-{value}");
+            view! {
+                <FieldLabel html_for=id.clone()>
+                    <Field variant=FieldVariant::Horizontal>
+                        <FieldContent>
+                            <FieldTitle>{label}</FieldTitle>
+                            <FieldDescription>{hint}</FieldDescription>
+                        </FieldContent>
+                        <RadioGroupItem value=value id=id />
+                    </Field>
+                </FieldLabel>
+            }
+        })
+        .collect_view()
+    };
+    view! {
+        <FieldSet class="w-full">
+            <FieldLegend variant=FieldLegendVariant::Label>{KEYS_MODE_LABEL}</FieldLegend>
+            <RadioGroup value=mode class="grid w-full gap-3 sm:grid-cols-2">
+                {cards()}
+            </RadioGroup>
+        </FieldSet>
+    }
+}
+
 /// Scheda «Tasti» della pagina del telefono.
 #[component]
 pub fn KeysTab(
@@ -608,29 +651,6 @@ pub fn KeysTab(
     });
     let mode = RwSignal::new(view.mode.clone());
     let alert_tenant = tenant.clone();
-    let modes = move || {
-        [
-            ("inherit", KEYS_INHERIT, KEYS_INHERIT_HINT),
-            ("custom", KEYS_CUSTOM, KEYS_CUSTOM_HINT),
-        ]
-        .into_iter()
-        .map(|(value, label, hint)| {
-            let id = format!("keys-mode-{value}");
-            view! {
-                <label
-                    for=format!("keys-mode-{value}")
-                    class="flex cursor-pointer items-start gap-3 rounded-md border p-3 hover:bg-accent has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary/5"
-                >
-                    <RadioGroupItem value=value id=id class="mt-0.5" />
-                    <span class="flex flex-col gap-1">
-                        <span class="text-sm font-medium">{label}</span>
-                        <span class="text-xs text-muted-foreground">{hint}</span>
-                    </span>
-                </label>
-            }
-        })
-        .collect_view()
-    };
     let editor = {
         let view = view.clone();
         move || {
@@ -658,13 +678,10 @@ pub fn KeysTab(
     };
     let mode_field = if can_write {
         view! {
-            <Field class="gap-2">
-                <FieldLabel>{KEYS_MODE_LABEL}</FieldLabel>
+            <div class="w-full">
                 <input type="hidden" name="mode" value=view.mode.clone() prop:value=move || mode.get() />
-                <RadioGroup value=mode class="grid gap-2 sm:grid-cols-2">
-                    {modes()}
-                </RadioGroup>
-            </Field>
+                <KeysModeChoice mode=mode />
+            </div>
         }
         .into_any()
     } else {
@@ -1048,5 +1065,59 @@ mod tests {
         }
         let empty = crate::render_ssr(|| view! { <CopySkippedNotice rows=Vec::new() /> }.to_html());
         assert!(!empty.contains("CopySkippedNotice"), "{empty}");
+    }
+
+    /// Scelta del modo dei tasti (m-UI1): le «choice card» del registro
+    /// rust-ui, `FieldLabel` con dentro un `Field` orizzontale,
+    /// `FieldContent` (titolo e descrizione) e il `RadioGroupItem`, senza
+    /// una card fatta a mano.
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn keys_mode_uses_the_registry_choice_cards() {
+        use crate::phones::{KEYS_CUSTOM_HINT, KEYS_INHERIT_HINT, KEYS_MODE_LABEL};
+        let html = crate::render_ssr(|| {
+            let mode = RwSignal::new("inherit".to_string());
+            view! { <KeysModeChoice mode=mode /> }.to_html()
+        });
+        let html = html.replace("&#x27;", "'");
+        assert!(html.contains("data-name=\"FieldSet\""), "{html}");
+        assert!(html.contains("data-slot=\"field-legend\""), "{html}");
+        assert!(html.contains(KEYS_MODE_LABEL), "{html}");
+        assert!(html.contains("data-name=\"RadioGroup\""), "{html}");
+        assert_eq!(
+            html.matches("data-slot=\"field-label\"").count(),
+            2,
+            "{html}"
+        );
+        assert_eq!(html.matches("data-name=\"Field\"").count(), 2, "{html}");
+        assert_eq!(
+            html.matches("data-name=\"FieldContent\"").count(),
+            2,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("data-name=\"FieldTitle\"").count(),
+            2,
+            "{html}"
+        );
+        assert_eq!(
+            html.matches("data-name=\"RadioGroupItem\"").count(),
+            2,
+            "{html}"
+        );
+        for text in [
+            KEYS_INHERIT,
+            KEYS_CUSTOM,
+            KEYS_INHERIT_HINT,
+            KEYS_CUSTOM_HINT,
+        ] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        for id in ["keys-mode-inherit", "keys-mode-custom"] {
+            assert!(html.contains(&format!("for=\"{id}\"")), "{id}: {html}");
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}: {html}");
+        }
+        // Niente card a mano: nessuna classe di stato scritta nella pagina.
+        assert!(!html.contains("has-[[data-state=checked]]"), "{html}");
     }
 }
