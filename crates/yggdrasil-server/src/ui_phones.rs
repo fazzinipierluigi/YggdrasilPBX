@@ -23,19 +23,22 @@ use crate::ui_manage::{
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::provisioning::{
-    EffectiveSettings, ExtraLine, FetchScheme, KeyWarning, PhoneInput, PhoneOverrides,
-    PlatformProvisioning, ProvLanguage, Ringtone, SettingsInput, TimeFormat, Transport, Vendor,
+    DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, Key, KeyAction, KeyContext, KeyError,
+    KeyKind, KeyWarning, MODELS, ModelInfo, PhoneInput, PhoneOverrides, PlatformProvisioning,
+    ProvLanguage, ResolvedKey, Ringtone, ServiceCode, SettingsInput, TimeFormat, Transport, Vendor,
+    find_model, key_context,
 };
 use yggdrasil_ui::phones::{
     self as texts, INVALID_LANGUAGE, INVALID_MODEL, INVALID_TRANSPORT, INVALID_VENDOR,
-    conflict_message, invalid_message, is_known_model, parse_mac, parse_networks, validate_label,
-    validate_resync,
+    conflict_message, invalid_message, parse_mac, parse_networks, validate_label, validate_resync,
 };
 use yggdrasil_ui::server::{
-    EffectiveSettingsView, ExtensionSlot, ExtraLineRow, FetchRow, KeyWarningRow, ManageError,
-    ManageFuture, OverridesForm, PhoneDetailView, PhoneForm, PhoneFormOptions, PhoneRow,
-    PhonesBackend, PhonesView, PlatformProvisioningForm, PlatformProvisioningView,
-    ProvisioningForm, ProvisioningSettingsView, RefusedRow, UnknownPhoneRow,
+    EffectiveKeyRow, EffectiveSettingsView, ExpansionView, ExtensionSlot, ExtraLineRow, FetchRow,
+    KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow,
+    KeysForm, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView, PhoneForm,
+    PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
+    PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, RefusedRow,
+    UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -67,6 +70,13 @@ pub const BACKEND: PhonesBackend = PhonesBackend {
     of_extension,
     platform,
     platform_save,
+    models,
+    keys,
+    keys_save,
+    templates,
+    template,
+    template_save,
+    template_delete,
 };
 
 /// Pagina dei telefoni dopo un'azione riuscita, con la scheda e l'esito
@@ -342,7 +352,7 @@ pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
         "gigaset" => Vendor::Gigaset,
         _ => return Err(rejected_field("vendor", INVALID_VENDOR)),
     };
-    if !is_known_model(&form.vendor, &form.model) {
+    if find_model(vendor, &form.model).is_none() {
         return Err(rejected_field("model", INVALID_MODEL));
     }
     let transport = match form.transport.as_str() {
@@ -549,14 +559,31 @@ fn connect_url(tenant: String) -> ManageFuture<Option<String>> {
 fn form_options(tenant: String, mac: String) -> ManageFuture<PhoneFormOptions> {
     Box::pin(async move {
         let (state, context, _) = user_call(&tenant, PHONES_SCRITTURA).await?;
-        let phones = service::list(&state, &context).await.map_err(phones_fail)?;
-        let own = parse_mac(&mac).ok();
-        let current = own.as_ref().and_then(|own| {
-            phones
+        // Le linee in più occupano un posto dell'interno come la prima.
+        let phones = yggdrasil_telephony::provisioning::list_phones(&context.db)
+            .await
+            .map_err(|error| {
+                tracing::error!("elenco dei telefoni: {error}");
+                fail(ServiceError::Internal, Entity::Settings)
+            })?;
+        let numbers = |phone: &yggdrasil_telephony::provisioning::Phone| -> Vec<String> {
+            phone
+                .extension
                 .iter()
-                .find(|phone| &phone.mac == own)
-                .and_then(|phone| phone.extension.clone())
-        });
+                .cloned()
+                .chain(phone.extra_lines.iter().map(|line| line.extension.clone()))
+                .collect()
+        };
+        let own = parse_mac(&mac).ok();
+        let mine: Vec<String> = own
+            .as_ref()
+            .and_then(|own| {
+                phones
+                    .iter()
+                    .find(|phone| phone.mac.display() == *own)
+                    .map(numbers)
+            })
+            .unwrap_or_default();
         let extensions = extension_service::list_extensions(&state, &context)
             .await
             .map_err(phones_fail)?;
@@ -565,11 +592,11 @@ fn form_options(tenant: String, mac: String) -> ManageFuture<PhoneFormOptions> {
             .filter_map(|extension| {
                 let used = phones
                     .iter()
-                    .filter(|phone| phone.extension.as_deref() == Some(extension.number.as_str()))
+                    .filter(|phone| numbers(phone).contains(&extension.number))
                     .count();
                 let used = u8::try_from(used).unwrap_or(u8::MAX);
-                let mine = current.as_deref() == Some(extension.number.as_str());
-                (mine || used < extension.max_devices).then_some(ExtensionSlot {
+                let is_mine = mine.contains(&extension.number);
+                (is_mine || used < extension.max_devices).then_some(ExtensionSlot {
                     number: extension.number,
                     display_name: extension.display_name,
                     used,
@@ -725,6 +752,440 @@ fn platform_save(form: PlatformProvisioningForm) -> ManageFuture<()> {
             .await
             .map_err(phones_fail)?;
         redirect_to("/platform/admin/provisioning?esito=salvato");
+        Ok(())
+    })
+}
+
+// ------------------------------------------------- catalogo e tasti ----
+
+/// Modello del catalogo per la UI.
+pub(crate) fn model_view(info: &ModelInfo) -> ModelView {
+    ModelView {
+        vendor: vendor_name(info.vendor).to_string(),
+        model: info.model.to_string(),
+        dect: info.kind == DeviceKind::DectBase,
+        lines: info.lines,
+        keys: info.keys,
+        line_keys: info.line_keys,
+        expansion: info.expansion.map(|e| ExpansionView {
+            name: e.name.to_string(),
+            keys: e.keys,
+            max_modules: e.max_modules,
+        }),
+    }
+}
+
+/// Modello del catalogo dai valori della UI (produttore come nel JSON).
+fn catalog_model(vendor: &str, model: &str) -> Option<&'static ModelInfo> {
+    MODELS
+        .iter()
+        .find(|info| vendor_name(info.vendor) == vendor && info.model == model)
+}
+
+fn service_code_name(code: ServiceCode) -> &'static str {
+    match code {
+        ServiceCode::HotdeskLogin => "hotdesk_login",
+        ServiceCode::HotdeskLogout => "hotdesk_logout",
+        ServiceCode::QueueToggle => "queue_toggle",
+        ServiceCode::QueuePause => "queue_pause",
+        ServiceCode::Voicemail => "voicemail",
+    }
+}
+
+fn service_code(value: &str) -> Option<ServiceCode> {
+    [
+        ServiceCode::HotdeskLogin,
+        ServiceCode::HotdeskLogout,
+        ServiceCode::QueueToggle,
+        ServiceCode::QueuePause,
+        ServiceCode::Voicemail,
+    ]
+    .into_iter()
+    .find(|code| service_code_name(*code) == value)
+}
+
+/// Tasto salvato come riga dell'editor (anche per il canale della TUI).
+pub(crate) fn key_row(key: &Key) -> KeyRow {
+    let (kind, value) = match &key.kind {
+        KeyKind::Line { line } => ("line", line.to_string()),
+        KeyKind::Blf { extension } => ("blf", extension.clone()),
+        KeyKind::Park { slot } => ("park", slot.to_string()),
+        KeyKind::SpeedDial { number } => ("speed_dial", number.clone()),
+        KeyKind::Service { code } => ("service", service_code_name(*code).to_string()),
+    };
+    KeyRow {
+        module: key.module,
+        index: key.index,
+        kind: kind.to_string(),
+        value,
+        label: key.label.clone().unwrap_or_default(),
+    }
+}
+
+fn effective_key_row(key: &ResolvedKey) -> EffectiveKeyRow {
+    let (action, value) = match &key.action {
+        KeyAction::Line { line } => ("line", line.to_string()),
+        KeyAction::Blf { number } => ("blf", number.clone()),
+        KeyAction::SpeedDial { number } => ("speed_dial", number.clone()),
+    };
+    EffectiveKeyRow {
+        module: key.module,
+        index: key.index,
+        action: action.to_string(),
+        value,
+        label: key.label.clone(),
+    }
+}
+
+/// Righe dell'editor → tasti del dominio. Le righe senza tipo sono
+/// posizioni vuote; un valore che non si legge è l'errore della riga.
+fn keys_of_rows(rows: &[KeyRow]) -> Result<Vec<Key>, Vec<KeyErrorRow>> {
+    let mut keys = Vec::new();
+    let mut errors = Vec::new();
+    for row in rows {
+        let fail = |message: &str| KeyErrorRow {
+            module: row.module,
+            index: row.index,
+            message: message.to_string(),
+        };
+        let value = row.value.trim();
+        let kind = match row.kind.as_str() {
+            "" => continue,
+            _ if value.is_empty() => Err(texts::KEY_VALUE_MISSING),
+            "line" => value
+                .parse::<u8>()
+                .map(|line| KeyKind::Line { line })
+                .map_err(|_| texts::KEY_LINE_MISSING),
+            "blf" => Ok(KeyKind::Blf {
+                extension: value.to_string(),
+            }),
+            "park" => value
+                .parse::<u32>()
+                .map(|slot| KeyKind::Park { slot })
+                .map_err(|_| texts::KEY_SLOT_MISSING),
+            "speed_dial" => {
+                texts::validate_speed_dial(value).map(|number| KeyKind::SpeedDial { number })
+            }
+            "service" => service_code(value)
+                .map(|code| KeyKind::Service { code })
+                .ok_or(texts::KEY_SERVICE_INVALID),
+            _ => Err(texts::KEY_KIND_INVALID),
+        };
+        let label = texts::validate_key_label(&row.label);
+        match (kind, label) {
+            (Ok(kind), Ok(label)) => keys.push(Key {
+                module: row.module,
+                index: row.index,
+                kind,
+                label,
+            }),
+            (Err(message), _) | (_, Err(message)) => errors.push(fail(message)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(keys)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Posizione esistente sul modello con `modules` moduli montati.
+fn position_exists(model: &ModelInfo, modules: u8, module: u8, index: u16) -> bool {
+    if module == 0 {
+        return (1..=model.keys).contains(&index);
+    }
+    let usable = model.expansion.map_or(0, |e| modules.min(e.max_modules));
+    model
+        .expansion
+        .is_some_and(|e| module <= usable && (1..=e.keys).contains(&index))
+}
+
+/// Errori del dominio → messaggi dell'elenco chiuso, scelti dal tasto della
+/// posizione (mai dal testo del dominio, che può contenere il valore).
+fn key_error_rows(
+    model: &ModelInfo,
+    modules: u8,
+    keys: &[Key],
+    ctx: &KeyContext,
+    errors: &[KeyError],
+) -> Vec<KeyErrorRow> {
+    let mut rows: Vec<KeyErrorRow> = Vec::new();
+    for error in errors {
+        if rows
+            .iter()
+            .any(|row| row.module == error.module && row.index == error.index)
+        {
+            continue;
+        }
+        let at: Vec<&Key> = keys
+            .iter()
+            .filter(|k| k.module == error.module && k.index == error.index)
+            .collect();
+        let message = if model.kind == DeviceKind::DectBase {
+            texts::DECT_NO_KEYS
+        } else if !position_exists(model, modules, error.module, error.index) {
+            texts::KEY_POSITION_MISSING
+        } else if at.len() > 1 {
+            texts::KEY_DUPLICATE
+        } else {
+            match at.first().map(|k| &k.kind) {
+                Some(KeyKind::Line { line }) if *line == 0 || *line > model.lines => {
+                    texts::KEY_LINE_MISSING
+                }
+                Some(KeyKind::Line { .. }) if error.module > 0 || error.index > model.line_keys => {
+                    texts::KEY_LINE_NOT_ALLOWED
+                }
+                Some(KeyKind::Blf { extension }) if !ctx.extensions.contains_key(extension) => {
+                    texts::KEY_EXTENSION_MISSING
+                }
+                Some(KeyKind::Park { slot }) if !ctx.park_slots.contains(slot) => {
+                    texts::KEY_SLOT_MISSING
+                }
+                Some(KeyKind::SpeedDial { number })
+                    if texts::validate_speed_dial(number).is_err() =>
+                {
+                    texts::INVALID_SPEED_DIAL
+                }
+                _ => texts::INVALID_KEY_LABEL,
+            }
+        };
+        rows.push(KeyErrorRow {
+            module: error.module,
+            index: error.index,
+            message: message.to_string(),
+        });
+    }
+    rows
+}
+
+/// Valori dei Select dell'editor.
+fn key_choices(ctx: &KeyContext) -> KeyChoices {
+    let mut extensions: Vec<KeyExtension> = ctx
+        .extensions
+        .iter()
+        .map(|(number, name)| KeyExtension {
+            number: number.clone(),
+            display_name: name.clone(),
+        })
+        .collect();
+    extensions.sort_by(|a, b| {
+        (a.number.len(), a.number.as_str()).cmp(&(b.number.len(), b.number.as_str()))
+    });
+    let mut park_slots: Vec<u32> = ctx.park_slots.iter().copied().collect();
+    park_slots.sort_unstable();
+    KeyChoices {
+        extensions,
+        park_slots,
+        has_queues: ctx.has_queues,
+    }
+}
+
+async fn context_of(context: &TenantContext) -> Result<KeyContext, ManageError> {
+    key_context(&context.db).await.map_err(|error| {
+        tracing::error!("lettura del contesto dei tasti: {error}");
+        fail(ServiceError::Internal, Entity::Settings)
+    })
+}
+
+fn models(tenant: String) -> ManageFuture<Vec<ModelView>> {
+    Box::pin(async move {
+        user_call(&tenant, PHONES_ELENCO).await?;
+        Ok(MODELS.iter().map(model_view).collect())
+    })
+}
+
+/// Tasti del modello del tenant per `info` (vuoto se non ne ha uno).
+async fn template_keys(
+    state: &AppState,
+    context: &TenantContext,
+    info: &ModelInfo,
+) -> Result<Vec<Key>, ManageError> {
+    Ok(
+        service::template(state, context, vendor_name(info.vendor), info.model)
+            .await
+            .map_err(phones_fail)?
+            .map(|template| template.keys)
+            .unwrap_or_default(),
+    )
+}
+
+fn keys(tenant: String, mac: String) -> ManageFuture<PhoneKeysView> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let detail = service::get(&state, &context, &mac)
+            .await
+            .map_err(phones_fail)?;
+        let info = find_model(detail.phone.vendor, &detail.phone.model)
+            .ok_or_else(|| ManageError::at("model", INVALID_MODEL))?;
+        let view = service::keys(&state, &context, &mac)
+            .await
+            .map_err(phones_fail)?;
+        let template = template_keys(&state, &context, info).await?;
+        let ctx = context_of(&context).await?;
+        Ok(PhoneKeysView {
+            mode: match view.mode {
+                service::KeysMode::Inherit => "inherit",
+                service::KeysMode::Custom => "custom",
+            }
+            .to_string(),
+            keys: view.keys.iter().map(key_row).collect(),
+            template: template.iter().map(key_row).collect(),
+            effective: view.effective.iter().map(effective_key_row).collect(),
+            warnings: view.warnings.iter().map(key_warning_row).collect(),
+            model: model_view(info),
+            modules: detail.expansion_modules,
+            choices: key_choices(&ctx),
+        })
+    })
+}
+
+fn keys_save(tenant: String, mac: String, form: KeysForm) -> ManageFuture<Vec<KeyErrorRow>> {
+    Box::pin(async move {
+        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let detail = service::get(&state, &context, &mac)
+            .await
+            .map_err(phones_fail)?;
+        let info = find_model(detail.phone.vendor, &detail.phone.model)
+            .ok_or_else(|| ManageError::at("model", INVALID_MODEL))?;
+        let (mode, keys) = match form.mode.as_str() {
+            "inherit" => (service::KeysMode::Inherit, None),
+            "custom" => match keys_of_rows(&form.keys) {
+                Ok(keys) => (service::KeysMode::Custom, Some(keys)),
+                Err(rows) => return Ok(rows),
+            },
+            "copy" => (
+                service::KeysMode::Custom,
+                Some(template_keys(&state, &context, info).await?),
+            ),
+            _ => return Err(rejected_field("mode", texts::INVALID_KEYS_MODE)),
+        };
+        let sent = keys.clone().unwrap_or_default();
+        let input = service::KeysInput { mode, keys };
+        match service::set_keys(&state, &context, &user, &mac, input).await {
+            Ok(_) => {}
+            Err(ServiceError::KeyErrors(errors)) => {
+                let ctx = context_of(&context).await?;
+                return Ok(key_error_rows(
+                    info,
+                    detail.expansion_modules,
+                    &sent,
+                    &ctx,
+                    &errors,
+                ));
+            }
+            Err(error) => return Err(phones_fail(error)),
+        }
+        redirect_to(&format!(
+            "/{}/admin/phones/{}?scheda=tasti&esito=tasti_salvati",
+            context.slug.as_str(),
+            detail.phone.mac
+        ));
+        Ok(Vec::new())
+    })
+}
+
+fn templates(tenant: String) -> ManageFuture<Vec<KeyTemplateRow>> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let saved = service::templates(&state, &context)
+            .await
+            .map_err(phones_fail)?;
+        Ok(MODELS
+            .iter()
+            .filter(|info| info.kind != DeviceKind::DectBase)
+            .map(|info| {
+                let row = saved
+                    .iter()
+                    .find(|row| row.vendor == info.vendor && row.model == info.model);
+                KeyTemplateRow {
+                    vendor: vendor_name(info.vendor).to_string(),
+                    model: info.model.to_string(),
+                    keys: row.map_or(0, |row| u32::try_from(row.keys).unwrap_or(u32::MAX)),
+                    phones: row.map_or(0, |row| u32::try_from(row.phones).unwrap_or(u32::MAX)),
+                }
+            })
+            .collect())
+    })
+}
+
+fn template(
+    tenant: String,
+    vendor: String,
+    model: String,
+) -> ManageFuture<Option<KeyTemplateView>> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let Some(info) = catalog_model(&vendor, &model).filter(|i| i.kind != DeviceKind::DectBase)
+        else {
+            return Ok(None);
+        };
+        let saved = service::template(&state, &context, &vendor, &model)
+            .await
+            .map_err(phones_fail)?;
+        let ctx = context_of(&context).await?;
+        Ok(Some(KeyTemplateView {
+            model: model_view(info),
+            keys: saved
+                .as_ref()
+                .map(|t| t.keys.iter().map(key_row).collect())
+                .unwrap_or_default(),
+            updated_at_unix: saved.and_then(|t| unix(t.updated_at)),
+            choices: key_choices(&ctx),
+        }))
+    })
+}
+
+fn template_save(
+    tenant: String,
+    vendor: String,
+    model: String,
+    rows: Vec<KeyRow>,
+) -> ManageFuture<Vec<KeyErrorRow>> {
+    Box::pin(async move {
+        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let Some(info) = catalog_model(&vendor, &model).filter(|i| i.kind != DeviceKind::DectBase)
+        else {
+            return Err(rejected_field("model", texts::INVALID_TEMPLATE_MODEL));
+        };
+        let keys = match keys_of_rows(&rows) {
+            Ok(keys) => keys,
+            Err(rows) => return Ok(rows),
+        };
+        match service::put_template(&state, &context, &user, &vendor, &model, keys.clone()).await {
+            Ok(_) => {}
+            Err(ServiceError::KeyErrors(errors)) => {
+                let ctx = context_of(&context).await?;
+                let modules = info.expansion.map_or(0, |e| e.max_modules);
+                return Ok(key_error_rows(info, modules, &keys, &ctx, &errors));
+            }
+            Err(ServiceError::Invalid { field: "model", .. }) => {
+                return Err(rejected_field("model", texts::INVALID_TEMPLATE_MODEL));
+            }
+            Err(error) => return Err(phones_fail(error)),
+        }
+        redirect_to(&format!(
+            "/{}/admin/phones/templates/{vendor}/{model}?esito=modello_salvato",
+            context.slug.as_str(),
+        ));
+        Ok(Vec::new())
+    })
+}
+
+fn template_delete(tenant: String, vendor: String, model: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        match service::delete_template(&state, &context, &user, &vendor, &model).await {
+            Ok(()) => {}
+            Err(ServiceError::NotFound) => {
+                return Err(ManageError::at("model", texts::TEMPLATE_MISSING));
+            }
+            Err(error) => return Err(phones_fail(error)),
+        }
+        redirect_to(&done_path(
+            context.slug.as_str(),
+            "modelli",
+            "modello_eliminato",
+        ));
         Ok(())
     })
 }

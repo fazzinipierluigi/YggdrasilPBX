@@ -471,6 +471,7 @@ pub async fn phone_choices(tenant: String, mac: String) -> Result<PhoneFormOptio
 
 /// Crea il telefono e porta alla sua pagina. Accesso dichiarato:
 /// `Phones: Scrittura`.
+#[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "phone_create")]
 pub async fn phone_create(
     tenant: String,
@@ -480,10 +481,24 @@ pub async fn phone_create(
     #[server(default)] extension: String,
     #[server(default)] transport: String,
     #[server(default)] label: String,
+    #[server(default)] extra_lines: Option<String>,
+    #[server(default)] expansion_modules: Option<String>,
+    #[server(default)] override_language: Option<String>,
+    #[server(default)] override_timezone: Option<String>,
+    #[server(default)] override_time_format: Option<String>,
+    #[server(default)] override_ringtone: Option<String>,
 ) -> Result<(), ManageError> {
+    let extra = PhoneExtras {
+        extra_lines,
+        expansion_modules,
+        language: override_language,
+        timezone: override_timezone,
+        time_format: override_time_format,
+        ringtone: override_ringtone,
+    };
     (phones_backend()?.create)(
         tenant,
-        PhoneForm {
+        extra.into_form(PhoneForm {
             mac,
             vendor,
             model,
@@ -491,12 +506,13 @@ pub async fn phone_create(
             transport,
             label,
             ..PhoneForm::default()
-        },
+        })?,
     )
     .await
 }
 
 /// Modifica il telefono `mac`. Accesso dichiarato: `Phones: Scrittura`.
+#[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "phone_update")]
 pub async fn phone_update(
     tenant: String,
@@ -506,10 +522,24 @@ pub async fn phone_update(
     #[server(default)] extension: String,
     #[server(default)] transport: String,
     #[server(default)] label: String,
+    #[server(default)] extra_lines: Option<String>,
+    #[server(default)] expansion_modules: Option<String>,
+    #[server(default)] override_language: Option<String>,
+    #[server(default)] override_timezone: Option<String>,
+    #[server(default)] override_time_format: Option<String>,
+    #[server(default)] override_ringtone: Option<String>,
 ) -> Result<(), ManageError> {
+    let extra = PhoneExtras {
+        extra_lines,
+        expansion_modules,
+        language: override_language,
+        timezone: override_timezone,
+        time_format: override_time_format,
+        ringtone: override_ringtone,
+    };
     (phones_backend()?.update)(
         tenant,
-        PhoneForm {
+        extra.into_form(PhoneForm {
             mac,
             vendor,
             model,
@@ -517,7 +547,7 @@ pub async fn phone_update(
             transport,
             label,
             ..PhoneForm::default()
-        },
+        })?,
     )
     .await
 }
@@ -554,6 +584,7 @@ pub async fn provisioning_settings(
 
 /// Salva le impostazioni del provisioning. Accesso dichiarato:
 /// `Phones: Scrittura`.
+#[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "provisioning_settings_save")]
 pub async fn provisioning_settings_save(
     tenant: String,
@@ -561,6 +592,9 @@ pub async fn provisioning_settings_save(
     resync_min: String,
     language: String,
     #[server(default)] networks: String,
+    #[server(default)] timezone: Option<String>,
+    #[server(default)] time_format: Option<String>,
+    #[server(default)] ringtone: Option<String>,
 ) -> Result<(), ManageError> {
     (phones_backend()?.settings_save)(
         tenant,
@@ -569,7 +603,9 @@ pub async fn provisioning_settings_save(
             resync_min,
             language,
             networks,
-            ..ProvisioningForm::default()
+            timezone,
+            time_format,
+            ringtone,
         },
     )
     .await
@@ -593,6 +629,156 @@ pub async fn extension_phones(
     number: String,
 ) -> Result<Vec<PhoneRow>, ManageError> {
     (phones_backend()?.of_extension)(tenant, number).await
+}
+
+/// Catalogo dei modelli (dal dominio: la UI non ne tiene una copia).
+/// Accesso dichiarato: `Phones: Elenco`.
+#[server(prefix = "/api", endpoint = "phone_models")]
+pub async fn phone_models(tenant: String) -> Result<Vec<ModelView>, ManageError> {
+    (phones_backend()?.models)(tenant).await
+}
+
+/// Scheda «Tasti» del telefono `mac`. Accesso dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phone_keys")]
+pub async fn phone_keys(tenant: String, mac: String) -> Result<PhoneKeysView, ManageError> {
+    (phones_backend()?.keys)(tenant, mac).await
+}
+
+/// Salva i tasti del telefono: `mode` `inherit`, `custom` (le righe in
+/// `payload`, JSON di [`KeyRow`]) o `copy` (tasti propri copiati dal
+/// modello del tenant). Gli errori di validazione tornano per riga; senza
+/// errori la pagina si ricarica con l'esito. Accesso dichiarato:
+/// `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_keys_save")]
+pub async fn phone_keys_save(
+    tenant: String,
+    mac: String,
+    mode: String,
+    #[server(default)] payload: String,
+) -> Result<Vec<KeyErrorRow>, ManageError> {
+    let keys = key_rows(&payload)?;
+    (phones_backend()?.keys_save)(tenant, mac, KeysForm { mode, keys }).await
+}
+
+/// Scheda «Modelli dei tasti»: i modelli fissi del catalogo. Accesso
+/// dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phone_key_templates")]
+pub async fn phone_key_templates(tenant: String) -> Result<Vec<KeyTemplateRow>, ManageError> {
+    (phones_backend()?.templates)(tenant).await
+}
+
+/// Modello dei tasti di `vendor`/`model` per l'editor; `None` fuori
+/// catalogo o per una base DECT. Accesso dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phone_key_template")]
+pub async fn phone_key_template(
+    tenant: String,
+    vendor: String,
+    model: String,
+) -> Result<Option<KeyTemplateView>, ManageError> {
+    (phones_backend()?.template)(tenant, vendor, model).await
+}
+
+/// Salva il modello dei tasti (righe in `payload`, JSON di [`KeyRow`]):
+/// errori per riga, altrimenti la pagina si ricarica con l'esito. Accesso
+/// dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_key_template_save")]
+pub async fn phone_key_template_save(
+    tenant: String,
+    vendor: String,
+    model: String,
+    #[server(default)] payload: String,
+) -> Result<Vec<KeyErrorRow>, ManageError> {
+    let keys = key_rows(&payload)?;
+    (phones_backend()?.template_save)(tenant, vendor, model, keys).await
+}
+
+/// Cancella il modello dei tasti e torna alla scheda. Accesso dichiarato:
+/// `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_key_template_delete")]
+pub async fn phone_key_template_delete(
+    tenant: String,
+    vendor: String,
+    model: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.template_delete)(tenant, vendor, model).await
+}
+
+/// Righe dell'editor dal campo `payload` (vuoto: nessuna riga).
+// Usati nei corpi delle server function, compilati solo lato server.
+#[cfg_attr(not(feature = "ssr"), allow(dead_code))]
+fn key_rows(payload: &str) -> Result<Vec<KeyRow>, ManageError> {
+    if payload.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(payload).map_err(|_| ManageError::at("keys", crate::phones::INVALID_KEYS))
+}
+
+/// Campi nuovi del modulo del telefono come arrivano dal modulo: assenti,
+/// il telefono tiene i valori salvati.
+// Usati nei corpi delle server function, compilati solo lato server.
+#[cfg_attr(not(feature = "ssr"), allow(dead_code))]
+struct PhoneExtras {
+    /// `2=101,3=102`: linea e interno; interno vuoto, nessuna linea.
+    extra_lines: Option<String>,
+    expansion_modules: Option<String>,
+    language: Option<String>,
+    timezone: Option<String>,
+    time_format: Option<String>,
+    ringtone: Option<String>,
+}
+
+// Usati nei corpi delle server function, compilati solo lato server.
+#[cfg_attr(not(feature = "ssr"), allow(dead_code))]
+impl PhoneExtras {
+    fn into_form(self, form: PhoneForm) -> Result<PhoneForm, ManageError> {
+        let extra_lines = self
+            .extra_lines
+            .map(|text| parse_extra_lines(&text))
+            .transpose()?;
+        let any_override = self.language.is_some()
+            || self.timezone.is_some()
+            || self.time_format.is_some()
+            || self.ringtone.is_some();
+        let overrides = any_override.then(|| {
+            Box::new(OverridesForm {
+                language: self.language.unwrap_or_default(),
+                timezone: self.timezone.unwrap_or_default(),
+                time_format: self.time_format.unwrap_or_default(),
+                ringtone: self.ringtone.unwrap_or_default(),
+            })
+        });
+        Ok(PhoneForm {
+            extra_lines,
+            expansion_modules: self.expansion_modules,
+            overrides,
+            ..form
+        })
+    }
+}
+
+/// Linee in più dal campo `extra_lines` (`2=101,3=102`; vuoto: nessuna).
+pub fn parse_extra_lines(text: &str) -> Result<Vec<ExtraLineRow>, ManageError> {
+    let invalid = || ManageError::at("extra_lines", crate::phones::INVALID_EXTRA_LINES);
+    text.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (line, extension) = part.split_once('=').ok_or_else(invalid)?;
+            let line = line.trim().parse::<u8>().map_err(|_| invalid())?;
+            Ok(ExtraLineRow {
+                line,
+                extension: extension.trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Il campo `extra_lines` delle righe (l'inverso di [`parse_extra_lines`]).
+pub fn format_extra_lines(rows: &[ExtraLineRow]) -> String {
+    rows.iter()
+        .map(|row| format!("{}={}", row.line, row.extension.trim()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Provisioning della piattaforma. Accesso dichiarato: sessione di
@@ -624,9 +810,9 @@ pub use backend::{PhonesBackend, phones_backend};
 #[cfg(feature = "ssr")]
 mod backend {
     use super::{
-        PhoneDetailView, PhoneForm, PhoneFormOptions, PhoneRow, PhonesView,
-        PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
-        ProvisioningSettingsView, UnknownPhoneRow,
+        KeyErrorRow, KeyRow, KeyTemplateRow, KeyTemplateView, KeysForm, ModelView, PhoneDetailView,
+        PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesView, PlatformProvisioningForm,
+        PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, UnknownPhoneRow,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -651,6 +837,14 @@ mod backend {
         pub of_extension: fn(String, String) -> ManageFuture<Vec<PhoneRow>>,
         pub platform: fn() -> ManageFuture<PlatformProvisioningView>,
         pub platform_save: fn(PlatformProvisioningForm) -> ManageFuture<()>,
+        pub models: fn(String) -> ManageFuture<Vec<ModelView>>,
+        pub keys: fn(String, String) -> ManageFuture<PhoneKeysView>,
+        pub keys_save: fn(String, String, KeysForm) -> ManageFuture<Vec<KeyErrorRow>>,
+        pub templates: fn(String) -> ManageFuture<Vec<KeyTemplateRow>>,
+        pub template: fn(String, String, String) -> ManageFuture<Option<KeyTemplateView>>,
+        pub template_save:
+            fn(String, String, String, Vec<KeyRow>) -> ManageFuture<Vec<KeyErrorRow>>,
+        pub template_delete: fn(String, String, String) -> ManageFuture<()>,
     }
 
     /// Backend di `ManageBackend`; se manca dal contesto, un errore generico.
@@ -686,6 +880,32 @@ mod tests {
             debug.contains("https://pbx.example.com/_prov/***/"),
             "{debug}"
         );
+    }
+
+    #[test]
+    fn extra_lines_round_trip() {
+        let rows = parse_extra_lines(" 2=101, 3= ,4=102 ").unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ExtraLineRow {
+                    line: 2,
+                    extension: "101".into()
+                },
+                ExtraLineRow {
+                    line: 3,
+                    extension: String::new()
+                },
+                ExtraLineRow {
+                    line: 4,
+                    extension: "102".into()
+                },
+            ]
+        );
+        assert_eq!(format_extra_lines(&rows), "2=101,3=,4=102");
+        assert_eq!(parse_extra_lines("").unwrap(), Vec::new());
+        assert!(parse_extra_lines("x=101").is_err());
+        assert!(parse_extra_lines("2").is_err());
     }
 
     #[test]

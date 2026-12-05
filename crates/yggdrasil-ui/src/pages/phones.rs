@@ -1,11 +1,14 @@
-//! Pagine dei telefoni del tenant (`/{t}/admin/phones`, Fase 3, pezzo 1).
-//! - **Elenco** con tre schede: «Telefoni» (`Phones: Elenco`),
-//!   «Sconosciuti» e «Impostazioni» (`Phones: Lettura`).
+//! Pagine dei telefoni del tenant (`/{t}/admin/phones`, Fase 3, pezzi 1 e 2).
+//! - **Elenco** con quattro schede: «Telefoni» (`Phones: Elenco`), «Modelli
+//!   dei tasti», «Sconosciuti» e «Impostazioni» (`Phones: Lettura`).
 //! - **Nuovo telefono** (`Scrittura`), anche precompilato dalla scheda
 //!   Sconosciuti (`?mac=…&vendor=…&model=…`).
-//! - **Pagina del telefono** (`Lettura`): avvisi, anteprima mascherata,
-//!   «Come collegarlo» con l'URL mascherato, modifica ed eliminazione con
-//!   `Scrittura`.
+//! - **Pagina del telefono** (`Lettura`) con le schede «Telefono» (avvisi,
+//!   impostazioni effettive, anteprima mascherata, «Come collegarlo»,
+//!   modifica con linee in più, moduli e override, eliminazione con
+//!   `Scrittura`) e «Tasti» ([`crate::pages::phone_keys::KeysTab`]).
+//!
+//! Il catalogo dei modelli arriva dal server (`phone_models`).
 //!
 //! La password SIP e il token non arrivano mai nell'HTML di queste pagine,
 //! salvo l'URL con il token nella scheda Impostazioni per chi ha
@@ -22,6 +25,7 @@ use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::input::InputType;
+use crate::components::ui::select_native::SelectNative;
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::components::ui::textarea::Textarea;
 use crate::pages::dashboard::format_restart;
@@ -32,20 +36,28 @@ use crate::pages::manage::{
     RowEditButton, RowFn, SectionCard, SelectField, SuccessNotice, TextField, encode_query,
     field_error, general_error, link_button_class, use_hydrated,
 };
+use crate::pages::phone_keys::{KeyWarnings, KeysTab};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::phones::{
-    COPY, DESK_MARK, EXTENSION_LABEL, HOW_TO_CONNECT, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES,
-    LAST_FETCH_LABEL, LAST_REFUSED_LABEL, MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER,
-    NO_EXTENSION, NO_PHONES, NO_UNKNOWN, NOT_CONFIGURED, PAGE_TITLE, PREVIEW_LABEL,
-    PREVIOUS_UNTIL_LABEL, RESYNC_LABEL, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING,
-    SCHEMES, SIP_HOST_LABEL, TAB_PHONES, TAB_SETTINGS, TAB_UNKNOWN, TRANSPORT_LABEL, TRANSPORTS,
-    URL_LABEL, VENDOR_LABEL, VENDORS, format_mac, label_of, models_of, parse_mac, warning_label,
+    ADD_LINE, COPY, DESK_MARK, EDIT_TEMPLATE, EFFECTIVE_LABEL, EXPANSION_HINT, EXPANSION_LABEL,
+    EXTENSION_LABEL, EXTRA_LINES_HINT, EXTRA_LINES_LABEL, HOW_TO_CONNECT, INHERIT_FROM_TENANT,
+    KEYS_COUNT_LABEL, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL, LAST_REFUSED_LABEL,
+    MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER, NO_EXTENSION, NO_PHONES, NO_TEMPLATES,
+    NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED, OVERRIDES_DESCRIPTION, OVERRIDES_LABEL, PAGE_TITLE,
+    PHONE_LANGUAGE_LABEL, PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIOUS_UNTIL_LABEL, RESYNC_LABEL,
+    RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES,
+    SIP_HOST_LABEL, TAB_KEYS, TAB_PHONE, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN,
+    TEMPLATE_PHONES_LABEL, TEMPLATES_DESCRIPTION, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_HINT,
+    TIMEZONE_LABEL, TRANSPORT_LABEL, TRANSPORTS, URL_LABEL, VENDOR_LABEL, VENDORS, format_mac,
+    label_of, line_label, parse_mac, settings_notes, time_format_label, warning_label,
 };
 use crate::server::{
-    AccessLevel, ExtensionSlot, ManageError, PhoneCreate, PhoneDelete, PhoneDetailView,
-    PhoneFormOptions, PhoneRow, PhoneUnknownDelete, PhoneUpdate, PhonesView, ProvisioningRotate,
+    AccessLevel, ExtensionSlot, ExtraLineRow, KeyTemplateRow, KeyWarningRow, ManageError,
+    ModelView, OverridesForm, PhoneCreate, PhoneDelete, PhoneDetailView, PhoneFormOptions,
+    PhoneKeysView, PhoneRow, PhoneUnknownDelete, PhoneUpdate, PhonesView, ProvisioningRotate,
     ProvisioningSettingsSave, ProvisioningSettingsView, UnknownPhoneRow, current_permissions,
-    extension_phones, phone_choices, phone_connect_url, phone_get, phones_list, phones_unknown,
+    extension_phones, format_extra_lines, phone_choices, phone_connect_url, phone_get,
+    phone_key_templates, phone_keys, phone_models, phones_list, phones_unknown,
     provisioning_settings,
 };
 use icons::Smartphone;
@@ -55,17 +67,108 @@ use leptos_router::hooks::use_query_map;
 use std::sync::Arc;
 
 /// Campi del modulo del telefono.
-const FIELDS: &[&str] = &["mac", "vendor", "model", "extension", "transport", "label"];
+const FIELDS: &[&str] = &[
+    "mac",
+    "vendor",
+    "model",
+    "extension",
+    "transport",
+    "label",
+    "extra_lines",
+    "expansion_modules",
+    "overrides",
+];
 
 /// Campi del modulo delle impostazioni.
-const SETTINGS_FIELDS: &[&str] = &["sip_host", "resync_min", "language", "networks"];
+const SETTINGS_FIELDS: &[&str] = &[
+    "sip_host",
+    "resync_min",
+    "language",
+    "networks",
+    "timezone",
+    "time_format",
+    "ringtone",
+];
+
+/// Fusi orari proposti per i telefoni (IANA); un valore salvato fuori
+/// elenco resta fra le scelte.
+pub const PHONE_TIMEZONES: &[&str] = &[
+    "Europe/Rome",
+    "Europe/London",
+    "Europe/Dublin",
+    "Europe/Lisbon",
+    "Europe/Madrid",
+    "Europe/Paris",
+    "Europe/Brussels",
+    "Europe/Amsterdam",
+    "Europe/Berlin",
+    "Europe/Zurich",
+    "Europe/Vienna",
+    "Europe/Prague",
+    "Europe/Warsaw",
+    "Europe/Ljubljana",
+    "Europe/Zagreb",
+    "Europe/Malta",
+    "Europe/Athens",
+    "Europe/Bucharest",
+    "Europe/Helsinki",
+    "Europe/Istanbul",
+    "Europe/Moscow",
+    "Atlantic/Canary",
+    "Africa/Cairo",
+    "Asia/Dubai",
+    "Asia/Kolkata",
+    "Asia/Shanghai",
+    "Asia/Tokyo",
+    "Australia/Sydney",
+    "America/New_York",
+    "America/Chicago",
+    "America/Denver",
+    "America/Los_Angeles",
+    "America/Sao_Paulo",
+    "UTC",
+];
+
+/// Opzioni di un Select con «Come il tenant» (valore vuoto) in testa.
+fn with_inherit(table: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut options = vec![(String::new(), INHERIT_FROM_TENANT.to_string())];
+    options.extend(
+        table
+            .iter()
+            .map(|(value, label)| (value.to_string(), label.to_string())),
+    );
+    options
+}
+
+/// Opzioni dei fusi, con `first` (vuoto) in testa e il valore salvato
+/// fuori elenco.
+fn timezone_options(first: &str, current: &str) -> Vec<(String, String)> {
+    let mut options = vec![(String::new(), first.to_string())];
+    options.extend(
+        PHONE_TIMEZONES
+            .iter()
+            .map(|zone| (zone.to_string(), zone.to_string())),
+    );
+    if !current.is_empty() && !PHONE_TIMEZONES.contains(&current) {
+        options.push((current.to_string(), current.to_string()));
+    }
+    options
+}
+
+fn table_options(table: &[(&str, &str)]) -> Vec<(String, String)> {
+    table
+        .iter()
+        .map(|(value, label)| (value.to_string(), label.to_string()))
+        .collect()
+}
 
 /// Id del modulo del telefono (il «Salva» dell'intestazione lo invia).
 const FORM: &str = "phone-form";
 
 /// Le schede della pagina: valore dell'URL ed etichetta.
-pub const TABS: [(&str, &str); 3] = [
+pub const TABS: [(&str, &str); 4] = [
     ("telefoni", TAB_PHONES),
+    ("modelli", TAB_TEMPLATES),
     ("sconosciuti", TAB_UNKNOWN),
     ("impostazioni", TAB_SETTINGS),
 ];
@@ -77,6 +180,7 @@ pub fn phones_notice(outcome: Option<String>) -> Option<&'static str> {
         "sconosciuto_tolto" => crate::phones::UNKNOWN_DELETED,
         "impostazioni_salvate" => crate::phones::SETTINGS_SAVED,
         "url_nuovo" => crate::phones::URL_ROTATED,
+        "modello_eliminato" => crate::phones::TEMPLATE_DELETED,
         _ => return None,
     };
     Some(text)
@@ -162,6 +266,10 @@ pub fn PhonesPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| provisioning_settings(tenant.clone()))
     });
+    let templates = with_read.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| phone_key_templates(tenant.clone()))
+    });
     let actions = can_write.then(|| {
         view! { <NewButton href=format!("/{tenant}/admin/phones/new") label="Nuovo telefono" /> }
             .into_any()
@@ -189,6 +297,10 @@ pub fn PhonesPage() -> impl IntoView {
                                 Some(settings) => Some(settings.await),
                                 None => None,
                             };
+                            let templates = match templates {
+                                Some(templates) => Some(templates.await),
+                                None => None,
+                            };
                             view! {
                                 <PhonesTabs
                                     tab=tab
@@ -196,6 +308,7 @@ pub fn PhonesPage() -> impl IntoView {
                                     phones=phones
                                     unknown=unknown
                                     settings=settings
+                                    templates=templates
                                     can_write=can_write
                                 />
                             }
@@ -217,6 +330,7 @@ pub fn PhonesTabs(
     phones: Result<PhonesView, ManageError>,
     unknown: Option<Result<Vec<UnknownPhoneRow>, ManageError>>,
     settings: Option<Result<ProvisioningSettingsView, ManageError>>,
+    templates: Option<Result<Vec<KeyTemplateRow>, ManageError>>,
     can_write: bool,
 ) -> impl IntoView {
     let phones_view = match phones {
@@ -225,8 +339,12 @@ pub fn PhonesTabs(
         }
         Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
     };
-    let (Some(unknown), Some(settings)) = (unknown, settings) else {
+    let (Some(unknown), Some(settings), Some(templates)) = (unknown, settings, templates) else {
         return phones_view;
+    };
+    let templates = match templates {
+        Ok(rows) => view! { <TemplatesTab rows=rows tenant=tenant.clone() /> }.into_any(),
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
     };
     let unknown = match unknown {
         Ok(rows) => {
@@ -250,6 +368,9 @@ pub fn PhonesTabs(
             </TabsList>
             <TabsContent value="telefoni" class="w-full">
                 {phones_view}
+            </TabsContent>
+            <TabsContent value="modelli" class="w-full">
+                {templates}
             </TabsContent>
             <TabsContent value="sconosciuti" class="w-full">
                 {unknown}
@@ -368,6 +489,65 @@ fn PhonesTab(view: PhonesView, tenant: String, can_write: bool) -> impl IntoView
                 row_href=row_href
                 actions=actions.unwrap_or_else(|| Arc::new(|_: &PhoneRow| ().into_any()))
                 empty=|| NO_PHONES
+                unbounded=true
+            />
+        </div>
+    }
+    .into_any()
+}
+
+/// Pagina dell'editor del modello dei tasti di `vendor`/`model`.
+pub fn template_href(tenant: &str, vendor: &str, model: &str) -> String {
+    format!("/{tenant}/admin/phones/templates/{vendor}/{model}")
+}
+
+/// Scheda «Modelli dei tasti»: un modello per ogni telefono fisso del
+/// catalogo, con i tasti configurati e i telefoni che lo seguono.
+#[component]
+fn TemplatesTab(rows: Vec<KeyTemplateRow>, tenant: String) -> impl IntoView {
+    let columns = vec![
+        GridColumn::new("model", MODEL_LABEL, 170)
+            .primary()
+            .pinned(),
+        GridColumn::new("keys", KEYS_COUNT_LABEL, 130).class("tabular-nums"),
+        GridColumn::new("phones", TEMPLATE_PHONES_LABEL, 180)
+            .grow()
+            .class("tabular-nums"),
+    ];
+    let cell = Arc::new(|row: &KeyTemplateRow, column: &'static str| match column {
+        "model" => model_label(&row.vendor, &row.model).into_any(),
+        "keys" => row.keys.to_string().into_any(),
+        _ => row.phones.to_string().into_any(),
+    });
+    let href = {
+        let tenant = tenant.clone();
+        move |row: &KeyTemplateRow| template_href(&tenant, &row.vendor, &row.model)
+    };
+    let row_href = {
+        let href = href.clone();
+        Arc::new(move |row: &KeyTemplateRow| Some(href(row)))
+    };
+    let actions = Arc::new(move |row: &KeyTemplateRow| {
+        view! {
+            <a href=href(row) rel="external" class=link_button_class(ButtonVariant::Outline)>
+                {EDIT_TEMPLATE}
+            </a>
+        }
+        .into_any()
+    });
+    view! {
+        <div class="flex w-full min-w-0 flex-col gap-3" data-name="TemplatesTab">
+            <p class="text-sm text-muted-foreground">{TEMPLATES_DESCRIPTION}</p>
+            <ListGrid
+                label=TAB_TEMPLATES
+                columns=columns
+                rows=Signal::stored(rows)
+                row_key=Arc::new(|row: &KeyTemplateRow| format!("{}/{}", row.vendor, row.model))
+                cell=cell
+                row_href=row_href
+                actions=actions
+                actions_width=130
+                empty=|| NO_TEMPLATES
                 unbounded=true
             />
         </div>
@@ -614,6 +794,11 @@ fn SettingsRead(view: ProvisioningSettingsView) -> impl IntoView {
                 <DetailItem label=NETWORKS_LABEL>
                     <span class="font-mono">{networks}</span>
                 </DetailItem>
+                <DetailItem label=TIMEZONE_LABEL>
+                    {if view.timezone.is_empty() { INHERIT_FROM_TENANT.to_string() } else { view.timezone.clone() }}
+                </DetailItem>
+                <DetailItem label=TIME_FORMAT_LABEL>{time_format_label(&view.time_format)}</DetailItem>
+                <DetailItem label=RINGTONE_LABEL>{label_of(&RINGTONES, &view.ringtone)}</DetailItem>
             </dl>
         </SectionCard>
     }
@@ -629,10 +814,15 @@ fn SettingsForm(view: ProvisioningSettingsView, tenant: String) -> impl IntoView
     let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let alert_tenant = tenant.clone();
     let networks = RwSignal::new(view.networks.join("\n"));
-    let languages: Vec<(String, String)> = LANGUAGES
-        .iter()
-        .map(|(value, label)| (value.to_string(), label.to_string()))
-        .collect();
+    // Scelte in segnali: un errore del server ridisegna i Select dalla
+    // scelta dell'utente, non dal valore salvato.
+    let language = RwSignal::new(view.language.clone());
+    let timezone = RwSignal::new(view.timezone.clone());
+    let time_format = RwSignal::new(view.time_format.clone());
+    let ringtone = RwSignal::new(view.ringtone.clone());
+    let saved_zone = view.timezone.clone();
+    let mut formats = vec![(String::new(), NOT_MANAGED.to_string())];
+    formats.extend(table_options(&TIME_FORMATS));
     view! {
         <SectionCard
             title="Impostazioni del provisioning"
@@ -665,13 +855,49 @@ fn SettingsForm(view: ProvisioningSettingsView, tenant: String) -> impl IntoView
                             hint="Ogni quanti minuti i telefoni ricontrollano la configurazione, da 15 a 1440."
                             error=error
                         />
-                        <SelectField
-                            name="language"
-                            label=LANGUAGE_LABEL
-                            options=languages
-                            selected=view.language.clone()
-                            error=field_error(error.get_untracked(), "language")
-                        />
+                        {move || view! {
+                            <SelectField
+                                name="language"
+                                label=LANGUAGE_LABEL
+                                options=table_options(&LANGUAGES)
+                                selected=language.get_untracked()
+                                bind=language
+                                error=field_error(error.get(), "language")
+                            />
+                        }}
+                        {move || view! {
+                            <SelectField
+                                name="timezone"
+                                label=TIMEZONE_LABEL
+                                options=timezone_options(INHERIT_FROM_TENANT, &saved_zone)
+                                selected=timezone.get_untracked()
+                                bind=timezone
+                                hint=TIMEZONE_HINT
+                                error=field_error(error.get(), "timezone")
+                            />
+                        }}
+                        {move || view! {
+                            <SelectField
+                                name="time_format"
+                                label=TIME_FORMAT_LABEL
+                                options=formats.clone()
+                                selected=time_format.get_untracked()
+                                bind=time_format
+                                hint=crate::phones::TIME_FORMAT_HINT
+                                error=field_error(error.get(), "time_format")
+                            />
+                        }}
+                        {move || view! {
+                            <SelectField
+                                name="ringtone"
+                                label=RINGTONE_LABEL
+                                options=table_options(&RINGTONES)
+                                selected=ringtone.get_untracked()
+                                bind=ringtone
+                                hint=crate::phones::RINGTONE_HINT
+                                error=field_error(error.get(), "ringtone")
+                            />
+                        }}
                         <Field class="gap-2">
                             <FieldLabel html_for="field-networks">
                                 {NETWORKS_LABEL}
@@ -714,18 +940,34 @@ pub struct PhoneValues {
     pub extension: String,
     pub transport: String,
     pub label: String,
+    pub extra_lines: Vec<ExtraLineRow>,
+    pub expansion_modules: u8,
+    pub overrides: OverridesForm,
+}
+
+/// Modelli di `vendor` nel catalogo del server, nell'ordine del dominio.
+pub fn models_of<'a>(models: &'a [ModelView], vendor: &'a str) -> impl Iterator<Item = &'a str> {
+    models
+        .iter()
+        .filter(move |m| m.vendor == vendor)
+        .map(|m| m.model.as_str())
 }
 
 impl PhoneValues {
     /// Valori di un telefono nuovo dalla query (`mac`, `vendor`, `model`
     /// dalla scheda Sconosciuti): solo valori del catalogo.
-    pub fn from_query(mac: Option<String>, vendor: Option<String>, model: Option<String>) -> Self {
+    pub fn from_query(
+        mac: Option<String>,
+        vendor: Option<String>,
+        model: Option<String>,
+        models: &[ModelView],
+    ) -> Self {
         let vendor = vendor
             .filter(|vendor| VENDORS.iter().any(|(v, _)| v == vendor))
             .unwrap_or_else(|| VENDORS[0].0.to_string());
         let model = model
-            .filter(|model| crate::phones::is_known_model(&vendor, model))
-            .or_else(|| models_of(&vendor).next().map(str::to_string))
+            .filter(|model| models_of(models, &vendor).any(|m| m == model))
+            .or_else(|| models_of(models, &vendor).next().map(str::to_string))
             .unwrap_or_default();
         Self {
             mac: mac.and_then(|mac| parse_mac(&mac).ok()).unwrap_or_default(),
@@ -733,20 +975,22 @@ impl PhoneValues {
             model,
             extension: String::new(),
             transport: "udp".to_string(),
-            label: String::new(),
+            ..Self::default()
         }
     }
 }
 
 /// Modello da mostrare quando il select del produttore passa da `shown` a
 /// `chosen`: il modello iniziale se si torna al produttore iniziale, il
-/// primo del catalogo altrimenti. `None` se il produttore non è cambiato (un
-/// errore del server ridisegna il select): resta la scelta dell'utente.
+/// primo del catalogo (`first`) altrimenti. `None` se il produttore non è
+/// cambiato (un errore del server ridisegna il select): resta la scelta
+/// dell'utente.
 fn model_on_vendor_change(
     shown: &str,
     chosen: &str,
     initial_vendor: &str,
     initial_model: &str,
+    first: &str,
 ) -> Option<String> {
     if shown == chosen {
         return None;
@@ -754,7 +998,121 @@ fn model_on_vendor_change(
     if chosen == initial_vendor {
         return Some(initial_model.to_string());
     }
-    Some(models_of(chosen).next().unwrap_or_default().to_string())
+    Some(first.to_string())
+}
+
+/// Select del registro con etichetta visibile e segnale della scelta, per
+/// i campi senza `name` (le righe delle linee in più).
+fn bound_select(
+    id: String,
+    label: String,
+    options: Vec<(String, String)>,
+    bind: RwSignal<String>,
+) -> AnyView {
+    let selected = bind.get_untracked();
+    let change =
+        Callback::new(move |event: leptos::ev::Event| bind.set(event_target_value(&event)));
+    let options = options
+        .into_iter()
+        .map(|(value, text)| {
+            let chosen = value == selected;
+            view! {
+                <option value=value selected=chosen>
+                    {text}
+                </option>
+            }
+        })
+        .collect_view();
+    view! {
+        <Field class="gap-2">
+            <FieldLabel html_for=id.clone()>{label}</FieldLabel>
+            <SelectNative id=id value=bind.read_only() on_change=change>
+                {options}
+            </SelectNative>
+        </Field>
+    }
+    .into_any()
+}
+
+/// Linee in più: una riga per linea («Linea N», «Portatile N» per una base
+/// DECT) con il Select dell'interno; il campo nascosto `extra_lines`
+/// (`2=101,3=102`).
+#[component]
+fn ExtraLinesField(
+    model: ModelView,
+    rows: RwSignal<Vec<(u8, RwSignal<String>)>>,
+    extensions: Vec<(String, String)>,
+    error: Option<String>,
+) -> impl IntoView {
+    let max = model.lines;
+    let dect = model.dect;
+    let payload = move || {
+        let rows: Vec<ExtraLineRow> = rows
+            .get()
+            .iter()
+            .filter(|(line, _)| *line <= max)
+            .map(|(line, extension)| ExtraLineRow {
+                line: *line,
+                extension: extension.get(),
+            })
+            .collect();
+        format_extra_lines(&rows)
+    };
+    let initial = payload();
+    let add = move |_| {
+        rows.update(|rows| {
+            if let Some(next) = (2..=max).find(|n| !rows.iter().any(|(line, _)| line == n)) {
+                rows.push((next, RwSignal::new(String::new())));
+                rows.sort_by_key(|(line, _)| *line);
+            }
+        })
+    };
+    let full = move || {
+        rows.with(|rows| rows.iter().filter(|(line, _)| *line <= max).count())
+            >= usize::from(max.saturating_sub(1))
+    };
+    view! {
+        <div class="flex flex-col gap-3 md:col-span-2" data-name="ExtraLines">
+            <input type="hidden" name="extra_lines" value=initial prop:value=payload />
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-sm font-medium">{EXTRA_LINES_LABEL}</span>
+                <Button
+                    variant=ButtonVariant::Outline
+                    size=ButtonSize::Sm
+                    attr:r#type="button"
+                    attr:disabled=full
+                    on:click=add
+                >
+                    {ADD_LINE}
+                </Button>
+            </div>
+            <div class="grid gap-3 md:grid-cols-2">
+                <For
+                    each=move || rows.get().into_iter().filter(move |(line, _)| *line <= max)
+                    key=|(line, _)| *line
+                    let:row
+                >
+                    {
+                        let (line, extension) = row;
+                        let mut options = extensions.clone();
+                        let current = extension.get_untracked();
+                        if !current.is_empty() && !options.iter().any(|(value, _)| *value == current) {
+                            options.push((current.clone(), current));
+                        }
+                        bound_select(
+                            format!("field-extra-line-{line}"),
+                            line_label(dect, line),
+                            options,
+                            extension,
+                        )
+                    }
+                </For>
+            </div>
+            <p class="text-xs text-muted-foreground">{EXTRA_LINES_HINT}</p>
+            {error.map(|error| view! { <FieldError>{error}</FieldError> })}
+        </div>
+    }
+    .into_any()
 }
 
 /// Campi del modulo del telefono. In modifica il MAC è di sola lettura.
@@ -762,6 +1120,7 @@ fn model_on_vendor_change(
 fn PhoneFields(
     values: PhoneValues,
     options: PhoneFormOptions,
+    models: Vec<ModelView>,
     editing: bool,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
@@ -799,40 +1158,66 @@ fn PhoneFields(
     let model_choice = RwSignal::new(values.model.clone());
     let extension_choice = RwSignal::new(values.extension.clone());
     let transport_choice = RwSignal::new(values.transport.clone());
+    let expansion_choice = RwSignal::new(values.expansion_modules.to_string());
+    let language_choice = RwSignal::new(values.overrides.language.clone());
+    let timezone_choice = RwSignal::new(values.overrides.timezone.clone());
+    let time_format_choice = RwSignal::new(values.overrides.time_format.clone());
+    let ringtone_choice = RwSignal::new(values.overrides.ringtone.clone());
+    let line_rows = RwSignal::new(
+        values
+            .extra_lines
+            .iter()
+            .map(|row| (row.line, RwSignal::new(row.extension.clone())))
+            .collect::<Vec<_>>(),
+    );
     let initial_model = values.model.clone();
     let initial_vendor = values.vendor.clone();
-    let vendors: Vec<(String, String)> = VENDORS
-        .iter()
-        .map(|(value, label)| (value.to_string(), label.to_string()))
-        .collect();
+    let saved_zone = values.overrides.timezone.clone();
+    let vendors: Vec<(String, String)> = table_options(&VENDORS);
+    let models = Arc::new(models);
+    let chosen_model = {
+        let models = models.clone();
+        Memo::new(move |_| {
+            let (vendor, model) = (vendor.get(), model_choice.get());
+            models
+                .iter()
+                .find(|m| m.vendor == vendor && m.model == model)
+                .cloned()
+        })
+    };
     // Il select del modello segue il produttore scelto: al cambio di
     // produttore riparte dal modello iniziale (stesso produttore) o dal primo
     // della lista; a un errore tiene la scelta.
     let shown_vendor = StoredValue::new(values.vendor.clone());
-    let model = move || {
-        let chosen = vendor.get();
-        let error = error.get();
-        let options: Vec<(String, String)> = models_of(&chosen)
-            .map(|model| (model.to_string(), model.to_string()))
-            .collect();
-        if let Some(reset) = model_on_vendor_change(
-            &shown_vendor.get_value(),
-            &chosen,
-            &initial_vendor,
-            &initial_model,
-        ) {
-            shown_vendor.set_value(chosen.clone());
-            model_choice.set(reset);
-        }
-        view! {
-            <SelectField
-                name="model"
-                label=MODEL_LABEL
-                options=options
-                selected=model_choice.get_untracked()
-                bind=model_choice
-                error=field_error(error, "model")
-            />
+    let model = {
+        let models = models.clone();
+        move || {
+            let chosen = vendor.get();
+            let error = error.get();
+            let options: Vec<(String, String)> = models_of(&models, &chosen)
+                .map(|model| (model.to_string(), model.to_string()))
+                .collect();
+            let first = models_of(&models, &chosen).next().unwrap_or_default();
+            if let Some(reset) = model_on_vendor_change(
+                &shown_vendor.get_value(),
+                &chosen,
+                &initial_vendor,
+                &initial_model,
+                first,
+            ) {
+                shown_vendor.set_value(chosen.clone());
+                model_choice.set(reset);
+            }
+            view! {
+                <SelectField
+                    name="model"
+                    label=MODEL_LABEL
+                    options=options
+                    selected=model_choice.get_untracked()
+                    bind=model_choice
+                    error=field_error(error, "model")
+                />
+            }
         }
     };
     let mut extensions = vec![(String::new(), NO_EXTENSION.to_string())];
@@ -842,10 +1227,88 @@ fn PhoneFields(
             .iter()
             .map(|slot| (slot.number.clone(), slot_label(slot))),
     );
-    let transports: Vec<(String, String)> = TRANSPORTS
-        .iter()
-        .map(|(value, label)| (value.to_string(), label.to_string()))
-        .collect();
+    let transports = table_options(&TRANSPORTS);
+    let extra_lines = {
+        let extensions = extensions.clone();
+        move || {
+            let model = chosen_model.get().filter(|m| m.lines > 1)?;
+            Some(view! {
+                <ExtraLinesField
+                    model=model
+                    rows=line_rows
+                    extensions=extensions.clone()
+                    error=field_error(error.get(), "extra_lines")
+                />
+            })
+        }
+    };
+    let expansion = move || {
+        let expansion = chosen_model.get()?.expansion?;
+        let options: Vec<(String, String)> = (0..=expansion.max_modules)
+            .map(|n| (n.to_string(), format!("{n} × {}", expansion.name)))
+            .collect();
+        if expansion_choice
+            .get_untracked()
+            .parse::<u8>()
+            .map_or(true, |n| n > expansion.max_modules)
+        {
+            expansion_choice.set("0".to_string());
+        }
+        Some(view! {
+            <SelectField
+                name="expansion_modules"
+                label=EXPANSION_LABEL
+                options=options
+                selected=expansion_choice.get_untracked()
+                bind=expansion_choice
+                hint=EXPANSION_HINT
+                error=field_error(error.get(), "expansion_modules")
+            />
+        })
+    };
+    let overrides = move || {
+        let mut formats = vec![(String::new(), INHERIT_FROM_TENANT.to_string())];
+        formats.extend(table_options(&TIME_FORMATS));
+        view! {
+            <div class="flex flex-col gap-3 md:col-span-2" data-name="PhoneOverrides">
+                <div class="flex flex-col gap-1">
+                    <span class="text-sm font-medium">{OVERRIDES_LABEL}</span>
+                    <span class="text-xs text-muted-foreground">{OVERRIDES_DESCRIPTION}</span>
+                </div>
+                <div class="grid gap-4 md:grid-cols-2">
+                    <SelectField
+                        name="override_language"
+                        label=PHONE_LANGUAGE_LABEL
+                        options=with_inherit(&LANGUAGES)
+                        selected=language_choice.get_untracked()
+                        bind=language_choice
+                    />
+                    <SelectField
+                        name="override_timezone"
+                        label=PHONE_TIMEZONE_LABEL
+                        options=timezone_options(INHERIT_FROM_TENANT, &saved_zone)
+                        selected=timezone_choice.get_untracked()
+                        bind=timezone_choice
+                        error=field_error(error.get(), "overrides")
+                    />
+                    <SelectField
+                        name="override_time_format"
+                        label=TIME_FORMAT_LABEL
+                        options=formats
+                        selected=time_format_choice.get_untracked()
+                        bind=time_format_choice
+                    />
+                    <SelectField
+                        name="override_ringtone"
+                        label=RINGTONE_LABEL
+                        options=with_inherit(&RINGTONES)
+                        selected=ringtone_choice.get_untracked()
+                        bind=ringtone_choice
+                    />
+                </div>
+            </div>
+        }
+    };
     view! {
         {mac}
         <SelectField
@@ -893,6 +1356,9 @@ fn PhoneFields(
             hint="Dove sta o di chi è, al massimo 100 caratteri."
             error=error
         />
+        {expansion}
+        {extra_lines}
+        {overrides}
     }
     .into_any()
 }
@@ -902,10 +1368,14 @@ fn PhoneFields(
 pub fn PhoneNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let query = use_query_map().read_untracked();
-    let values = PhoneValues::from_query(query.get("mac"), query.get("vendor"), query.get("model"));
+    let (mac, vendor, model) = (query.get("mac"), query.get("vendor"), query.get("model"));
     let options = {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| phone_choices(tenant.clone(), String::new()))
+    };
+    let models = {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| phone_models(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -913,13 +1383,14 @@ pub fn PhoneNewPage() -> impl IntoView {
                 <Suspense fallback=Loading>
                     {move || {
                         let tenant = tenant.clone();
-                        let values = values.clone();
+                        let (mac, vendor, model) = (mac.clone(), vendor.clone(), model.clone());
                         Suspend::new(async move {
-                            match options.await {
-                                Ok(options) => {
-                                    view! { <PhoneNewForm values=values options=options tenant=tenant /> }.into_any()
+                            match (options.await, models.await) {
+                                (Ok(options), Ok(models)) => {
+                                    let values = PhoneValues::from_query(mac, vendor, model, &models);
+                                    view! { <PhoneNewForm values=values options=options models=models tenant=tenant /> }.into_any()
                                 }
-                                Err(error) => {
+                                (Err(error), _) | (_, Err(error)) => {
                                     view! {
                                         <PageHeader title="Nuovo telefono" />
                                         <ErrorAlert error=error tenant=tenant />
@@ -941,6 +1412,7 @@ pub fn PhoneNewPage() -> impl IntoView {
 pub fn PhoneNewForm(
     values: PhoneValues,
     options: PhoneFormOptions,
+    models: Vec<ModelView>,
     tenant: String,
 ) -> impl IntoView {
     let create = ServerAction::<PhoneCreate>::new();
@@ -970,7 +1442,7 @@ pub fn PhoneNewForm(
                                 }
                             })
                     }}
-                    <PhoneFields values=values options=options editing=false error=error />
+                    <PhoneFields values=values options=options models=models editing=false error=error />
                 </div>
             </SectionCard>
         </ActionForm>
@@ -980,6 +1452,14 @@ pub fn PhoneNewForm(
 
 // ---------------------------------------------------------- telefono ----
 
+/// Schede della pagina del telefono: valore dell'URL ed etichetta.
+pub const PHONE_TABS: [(&str, &str); 2] = [("telefono", TAB_PHONE), ("tasti", TAB_KEYS)];
+
+/// Avviso dell'esito dall'URL della pagina del telefono.
+pub fn phone_notice(outcome: Option<String>) -> Option<&'static str> {
+    (outcome.as_deref() == Some("tasti_salvati")).then_some(crate::phones::KEYS_SAVED)
+}
+
 /// Pagina del telefono (`Phones: Lettura`; modifica ed eliminazione con
 /// `Scrittura`).
 #[component]
@@ -987,7 +1467,14 @@ pub fn PhoneDetailPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let mac = path_param("mac");
     let can_write = current_permissions().phones >= AccessLevel::Scrittura;
-    let created = use_query_map().read_untracked().get("creato").is_some();
+    let query = use_query_map().read_untracked();
+    let created = query.get("creato").is_some();
+    let notice = phone_notice(query.get("esito"));
+    let tab = if query.get("scheda").as_deref() == Some("tasti") {
+        "tasti"
+    } else {
+        "telefono"
+    };
     let title = format!("Telefono {}", format_mac(&mac));
     let detail = {
         let (tenant, mac) = (tenant.clone(), mac.clone());
@@ -997,9 +1484,17 @@ pub fn PhoneDetailPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| phone_connect_url(tenant.clone()))
     };
+    let keys = {
+        let (tenant, mac) = (tenant.clone(), mac.clone());
+        Resource::new(|| (), move |_| phone_keys(tenant.clone(), mac.clone()))
+    };
     let options = can_write.then(|| {
         let (tenant, mac) = (tenant.clone(), mac.clone());
         Resource::new(|| (), move |_| phone_choices(tenant.clone(), mac.clone()))
+    });
+    let models = can_write.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| phone_models(tenant.clone()))
     });
     view! {
         <TenantShell>
@@ -1011,9 +1506,20 @@ pub fn PhoneDetailPage() -> impl IntoView {
                         Suspend::new(async move {
                             let detail = detail.await;
                             let url = url.await;
+                            let keys = keys.await;
                             let options = match options {
                                 Some(options) => Some(options.await),
                                 None => None,
+                            };
+                            let models = match models {
+                                Some(models) => Some(models.await),
+                                None => None,
+                            };
+                            // Il form ha bisogno di interni e catalogo insieme.
+                            let options = match (options, models) {
+                                (Some(Ok(options)), Some(Ok(models))) => Some(Ok((options, models))),
+                                (Some(Err(error)), _) | (_, Some(Err(error))) => Some(Err(error)),
+                                _ => None,
                             };
                             match detail {
                                 Ok(Some(detail)) => {
@@ -1022,8 +1528,11 @@ pub fn PhoneDetailPage() -> impl IntoView {
                                             detail=detail
                                             url=url.ok().flatten()
                                             options=options
+                                            keys=keys
                                             tenant=tenant
                                             created=created
+                                            notice=notice
+                                            tab=tab
                                         />
                                     }
                                         .into_any()
@@ -1055,43 +1564,80 @@ pub fn PhoneDetailPage() -> impl IntoView {
     .into_any()
 }
 
-/// Pagina di un telefono: modulo con `Scrittura`, altrimenti i dati in sola
-/// lettura; accanto avvisi, ultimo scaricamento, «Come collegarlo» e
-/// anteprima.
+/// Pagina di un telefono: schede «Telefono» (modulo con `Scrittura`,
+/// altrimenti i dati in sola lettura; accanto avvisi, impostazioni
+/// effettive, ultimo scaricamento, «Come collegarlo» e anteprima) e «Tasti».
 #[component]
 pub fn PhoneEditor(
     detail: PhoneDetailView,
     url: Option<String>,
-    options: Option<Result<PhoneFormOptions, ManageError>>,
+    options: Option<Result<(PhoneFormOptions, Vec<ModelView>), ManageError>>,
+    keys: Result<PhoneKeysView, ManageError>,
     tenant: String,
     #[prop(optional)] created: bool,
+    #[prop(optional_no_strip)] notice: Option<&'static str>,
+    #[prop(default = "telefono")] tab: &'static str,
 ) -> impl IntoView {
     let mac = format_mac(&detail.phone.mac);
     let title = format!("Telefono {mac}");
-    let notice = created.then(|| view! { <SuccessNotice message=crate::phones::PHONE_SAVED /> });
+    let can_write = options.as_ref().is_some_and(Result::is_ok);
+    let notice = notice
+        .or(created.then_some(crate::phones::PHONE_SAVED))
+        .map(|message| view! { <SuccessNotice message=message /> });
+    let dect = keys.as_ref().is_ok_and(|keys| keys.model.dect);
     let side = view! {
         <div class="flex min-w-0 flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
-            <WarningsCard warnings=detail.warnings.clone() />
+            <WarningsCard warnings=detail.warnings.clone() key_warnings=detail.key_warnings.clone() />
+            <EffectiveCard detail=detail.clone() dect=dect />
             <FetchCard detail=detail.clone() />
             <ConnectCard url=url />
         </div>
     };
     let preview = view! { <PreviewCard preview=detail.preview.clone() /> };
-    let options = match options {
-        Some(Ok(options)) => options,
+    let keys_tab = match keys {
+        Ok(view) => view! {
+            <KeysTab view=view tenant=tenant.clone() mac=detail.phone.mac.clone() can_write=can_write />
+        }
+        .into_any(),
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
+    };
+    let tabs = move |phone_tab: AnyView, keys_tab: AnyView| {
+        view! {
+            <Tabs default_value=tab class="w-full gap-3">
+                <TabsList variant=TabsVariant::Line class="w-full flex-wrap justify-start">
+                    {PHONE_TABS
+                        .iter()
+                        .map(|(value, label)| view! { <TabsTrigger value=*value>{*label}</TabsTrigger> })
+                        .collect_view()}
+                </TabsList>
+                <TabsContent value="telefono" class="w-full">
+                    {phone_tab}
+                </TabsContent>
+                <TabsContent value="tasti" class="w-full">
+                    {keys_tab}
+                </TabsContent>
+            </Tabs>
+        }
+    };
+    let (options, models) = match options {
+        Some(Ok(pair)) => pair,
         other => {
             let error = other.and_then(Result::err);
-            return view! {
-                <PageHeader title=title description=detail.phone.label.clone().unwrap_or_default() />
-                {notice}
+            let phone_tab = view! {
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 <div class=EDIT_LAYOUT>
                     <div class="flex min-w-0 flex-col gap-3">
-                        <PhoneReadCard detail=detail.clone() />
+                        <PhoneReadCard detail=detail.clone() dect=dect />
                         {preview}
                     </div>
                     {side}
                 </div>
+            }
+            .into_any();
+            return view! {
+                <PageHeader title=title description=detail.phone.label.clone().unwrap_or_default() />
+                {notice}
+                {tabs(phone_tab, keys_tab)}
             }
             .into_any();
         }
@@ -1109,17 +1655,13 @@ pub fn PhoneEditor(
         extension: detail.phone.extension.clone().unwrap_or_default(),
         transport: detail.transport.clone(),
         label: detail.phone.label.clone().unwrap_or_default(),
+        extra_lines: detail.extra_lines.clone(),
+        expansion_modules: detail.expansion_modules,
+        overrides: detail.overrides.clone(),
     };
     let delete_tenant = tenant.clone();
-    view! {
-        <EditPageHeader
-            title=format!("Modifica telefono {mac}")
-            form=FORM
-            cancel_href=format!("/{tenant}/admin/phones")
-            pending=pending
-            disabled=Signal::derive(move || !hydrated.get())
-        />
-        {notice}
+    let cancel_href = format!("/{tenant}/admin/phones");
+    let phone_tab = view! {
         <div class=EDIT_LAYOUT>
             <div class="flex min-w-0 flex-col gap-3">
                 <ActionForm action=update attr:id=FORM>
@@ -1146,7 +1688,7 @@ pub fn PhoneEditor(
                                         }
                                     })
                             }}
-                            <PhoneFields values=values options=options editing=true error=error />
+                            <PhoneFields values=values options=options models=models editing=true error=error />
                         </div>
                     </SectionCard>
                     <NoScriptNotice />
@@ -1159,13 +1701,36 @@ pub fn PhoneEditor(
             </div>
         </div>
     }
+    .into_any();
+    view! {
+        <EditPageHeader
+            title=format!("Modifica telefono {mac}")
+            form=FORM
+            cancel_href=cancel_href
+            pending=pending
+            disabled=Signal::derive(move || !hydrated.get())
+        />
+        {notice}
+        {tabs(phone_tab, keys_tab)}
+    }
     .into_any()
 }
 
 /// Dati del telefono in sola lettura.
 #[component]
-fn PhoneReadCard(detail: PhoneDetailView) -> impl IntoView {
+fn PhoneReadCard(detail: PhoneDetailView, dect: bool) -> impl IntoView {
     let phone = detail.phone;
+    let lines = detail
+        .extra_lines
+        .iter()
+        .map(|row| {
+            view! {
+                <DetailItem label=EXTRA_LINES_LABEL>
+                    {format!("{}: {}", line_label(dect, row.line), row.extension)}
+                </DetailItem>
+            }
+        })
+        .collect_view();
     view! {
         <SectionCard title="Dati del telefono">
             <dl class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -1178,16 +1743,29 @@ fn PhoneReadCard(detail: PhoneDetailView) -> impl IntoView {
                 </DetailItem>
                 <DetailItem label=TRANSPORT_LABEL>{label_of(&TRANSPORTS, &detail.transport)}</DetailItem>
                 <DetailItem label=LABEL_LABEL>{phone.label.clone().unwrap_or_else(|| "—".to_string())}</DetailItem>
+                <DetailItem label=EXPANSION_LABEL>{detail.expansion_modules.to_string()}</DetailItem>
+                {lines}
             </dl>
         </SectionCard>
     }
     .into_any()
 }
 
-/// Avvisi del telefono (nessuno: niente riquadro).
+/// Avvisi del telefono (nessuno: niente riquadro); quelli dei tasti con la
+/// posizione.
 #[component]
-fn WarningsCard(warnings: Vec<String>) -> impl IntoView {
-    if warnings.is_empty() {
+fn WarningsCard(warnings: Vec<String>, key_warnings: Vec<KeyWarningRow>) -> impl IntoView {
+    let key_kinds = [
+        "tasto_orfano",
+        "linea_senza_interno",
+        "modulo_non_montato",
+        "codice_coda_senza_code",
+    ];
+    let warnings: Vec<String> = warnings
+        .into_iter()
+        .filter(|w| !key_kinds.contains(&w.as_str()))
+        .collect();
+    if warnings.is_empty() && key_warnings.is_empty() {
         return ().into_any();
     }
     let items = warnings
@@ -1207,7 +1785,40 @@ fn WarningsCard(warnings: Vec<String>) -> impl IntoView {
             }
         })
         .collect_view();
-    view! { <div data-name="PhoneWarnings" class="flex flex-col gap-2">{items}</div> }.into_any()
+    view! {
+        <div data-name="PhoneWarnings" class="flex flex-col gap-2">
+            {items}
+            <KeyWarnings warnings=key_warnings />
+        </div>
+    }
+    .into_any()
+}
+
+/// Impostazioni che il file scrive (override, poi tenant, poi predefinito),
+/// con quello che il produttore non riceve.
+#[component]
+fn EffectiveCard(detail: PhoneDetailView, dect: bool) -> impl IntoView {
+    let effective = detail.effective;
+    let notes = settings_notes(&detail.phone.vendor, dect)
+        .into_iter()
+        .map(|note| view! { <p class="text-xs text-muted-foreground">{note}</p> })
+        .collect_view();
+    view! {
+        <SectionCard title=EFFECTIVE_LABEL>
+            <div class="flex flex-col gap-3" data-name="EffectiveSettings">
+                <dl class="grid gap-3 sm:grid-cols-2">
+                    <DetailItem label=PHONE_LANGUAGE_LABEL>{label_of(&LANGUAGES, &effective.language)}</DetailItem>
+                    <DetailItem label=PHONE_TIMEZONE_LABEL>
+                        <span class="font-mono">{effective.timezone.clone()}</span>
+                    </DetailItem>
+                    <DetailItem label=TIME_FORMAT_LABEL>{time_format_label(&effective.time_format)}</DetailItem>
+                    <DetailItem label=RINGTONE_LABEL>{label_of(&RINGTONES, &effective.ringtone)}</DetailItem>
+                </dl>
+                {notes}
+            </div>
+        </SectionCard>
+    }
+    .into_any()
 }
 
 /// Ultimo scaricamento e ultima richiesta rifiutata.
@@ -1430,11 +2041,11 @@ mod tests {
     fn model_choice_survives_a_redraw_without_vendor_change() {
         // Un errore del server ridisegna il select: la scelta resta.
         assert_eq!(
-            model_on_vendor_change("snom", "snom", "yealink", "T54W"),
+            model_on_vendor_change("snom", "snom", "yealink", "T54W", "D713"),
             None
         );
         assert_eq!(
-            model_on_vendor_change("yealink", "yealink", "yealink", "T54W"),
+            model_on_vendor_change("yealink", "yealink", "yealink", "T54W", "T31P"),
             None
         );
     }
@@ -1442,11 +2053,11 @@ mod tests {
     #[test]
     fn model_follows_a_vendor_change() {
         assert_eq!(
-            model_on_vendor_change("yealink", "snom", "yealink", "T54W").as_deref(),
-            crate::phones::models_of("snom").next()
+            model_on_vendor_change("yealink", "snom", "yealink", "T54W", "D713").as_deref(),
+            Some("D713")
         );
         assert_eq!(
-            model_on_vendor_change("snom", "yealink", "yealink", "T54W").as_deref(),
+            model_on_vendor_change("snom", "yealink", "yealink", "T54W", "T31P").as_deref(),
             Some("T54W")
         );
     }

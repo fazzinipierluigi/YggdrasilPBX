@@ -217,3 +217,29 @@ fn security_page_and_server_fns_are_platform_only() {
         Some(yggdrasil_telephony::security::Service::WebPlatform)
     );
 }
+
+/// Tasti e modelli dei tasti (Fase 3, pezzo 2): le server function e la
+/// pagina dell'editor dei modelli sono dichiarate con il loro permesso.
+#[test]
+fn phone_keys_routes_are_declared() {
+    for path in [
+        "/api/phone_models",
+        "/api/phone_keys",
+        "/api/phone_keys_save",
+        "/api/phone_key_templates",
+        "/api/phone_key_template",
+        "/api/phone_key_template_save",
+        "/api/phone_key_template_delete",
+    ] {
+        assert!(
+            UI_SERVER_FNS.iter().any(|f| f.path == path),
+            "{path} senza voce in UI_SERVER_FNS"
+        );
+    }
+    assert!(
+        UI_PAGES
+            .iter()
+            .any(|page| page.path == "/{tenant}/admin/phones/templates/{vendor}/{model}"),
+        "pagina dell'editor dei modelli dei tasti non dichiarata"
+    );
+}

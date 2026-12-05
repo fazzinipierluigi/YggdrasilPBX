@@ -435,6 +435,13 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
         operation: "ui.phone_detail",
     },
+    // Editor del modello dei tasti (Fase 3, pezzo 2): `Lettura`, salvataggio
+    // con `Scrittura`.
+    UiPage {
+        path: "/{tenant}/admin/phones/templates/{vendor}/{model}",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.phone_key_template",
+    },
     UiPage {
         path: "/platform/admin/provisioning",
         access: UiAccess::PlatformSession,
@@ -1647,6 +1654,49 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.extension_phones",
         probe_body: "tenant=acme&number=100",
     },
+    // Catalogo, tasti e modelli dei tasti (Fase 3, pezzo 2).
+    UiServerFn {
+        path: "/api/phone_models",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_ELENCO),
+        operation: "ui.manage.phone_models",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/phone_keys",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phone_keys",
+        probe_body: "tenant=acme&mac=805ec0aa1601",
+    },
+    UiServerFn {
+        path: "/api/phone_keys_save",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_keys_save",
+        probe_body: "tenant=acme&mac=805ec0aa1601&mode=inherit&payload=",
+    },
+    UiServerFn {
+        path: "/api/phone_key_templates",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phone_key_templates",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/phone_key_template",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.phone_key_template",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W",
+    },
+    UiServerFn {
+        path: "/api/phone_key_template_save",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_key_template_save",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W&payload=%5B%5D",
+    },
+    UiServerFn {
+        path: "/api/phone_key_template_delete",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.phone_key_template_delete",
+        probe_body: "tenant=acme&vendor=yealink&model=T54W",
+    },
     // Provisioning della piattaforma.
     UiServerFn {
         path: "/api/platform_provisioning",
@@ -1724,6 +1774,38 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.phone_detail", route: "GET /{tenant}/admin/phones/{mac}" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.phone_models", route: "POST /api/phone_models" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_keys", route: "POST /api/phone_keys" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_keys_save", route: "POST /api/phone_keys_save" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_key_templates", route: "POST /api/phone_key_templates" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_key_template", route: "POST /api/phone_key_template" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_key_template_save", route: "POST /api/phone_key_template_save" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_key_template_delete", route: "POST /api/phone_key_template_delete" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.phone_key_template", route: "GET /{tenant}/admin/phones/templates/{vendor}/{model}" }
 }
 
 inventory::submit! {

@@ -18,6 +18,7 @@ use crate::pages::outbound_routes::{
 };
 use crate::pages::paging::{PagingDetailPage, PagingNewPage, PagingPage};
 use crate::pages::parking::{ParkingDetailPage, ParkingNewPage, ParkingPage};
+use crate::pages::phone_keys::KeyTemplatePage;
 use crate::pages::phones::{PhoneDetailPage, PhoneNewPage, PhonesPage};
 use crate::pages::platform_trunks::PlatformTrunksPage;
 use crate::pages::provisioning::ProvisioningPage;
@@ -111,6 +112,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/phones") view=PhonesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/new") view=PhoneNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/:mac") view=PhoneDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/phones/templates/:vendor/:model") view=KeyTemplatePage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues") view=QueuesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/new") view=QueueNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/queues/:number") view=QueueDetailPage ssr=SsrMode::Async />

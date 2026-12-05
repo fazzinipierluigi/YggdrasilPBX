@@ -11,7 +11,9 @@
 //! - la pagina di piattaforma valida e chiede conferma per l'HTTP in chiaro;
 //! - la pagina Sicurezza mostra il servizio e la regola del provisioning;
 //! - la pagina dell'interno elenca i telefoni solo con `Phones: Elenco`;
-//! - il catalogo della UI è lo stesso del dominio.
+//! - il catalogo della UI arriva dal server (Fase 3, pezzo 2);
+//! - scheda «Modelli dei tasti», editor dei tasti, scheda «Tasti» del
+//!   telefono, linee in più, moduli, override e impostazioni nuove.
 
 mod common;
 
@@ -32,7 +34,11 @@ use yggdrasil_server::{AppState, ClientAddr, TenantContext, ui};
 use yggdrasil_telephony::provisioning::{self as prov, Mac};
 use yggdrasil_ui::phones::{
     DESK_MARK, EXTENSION_FULL, INVALID_LABEL, INVALID_MAC, INVALID_MODEL, INVALID_PUBLIC_URL,
-    INVALID_RESYNC, MAC_TAKEN, PLAIN_HTTP_WARNING, ROTATE_CONFIRM, ROTATE_IMMEDIATE,
+    INVALID_RESYNC, INVALID_RINGTONE, INVALID_TEMPLATE_MODEL, KEY_EXTENSION_MISSING,
+    KEY_LINE_MISSING, KEY_LINE_NOT_ALLOWED, KEYS_COPY_TEMPLATE, KEYS_CUSTOM, KEYS_INHERIT,
+    MAC_TAKEN, PLAIN_HTTP_WARNING, ROTATE_CONFIRM, ROTATE_IMMEDIATE, SHOW_ALL_POSITIONS,
+    SHOW_USED_POSITIONS, TAB_KEYS, TAB_TEMPLATES, WARNING_ORPHAN_KEY,
+    WARNING_QUEUE_CODE_WITHOUT_QUEUES,
 };
 
 /// L'IP del client dell'amministratore.
@@ -786,8 +792,508 @@ async fn extension_page_lists_phones_only_with_phones_elenco() {
     assert!(!reply.body.contains(MAC_A), "{}", reply.body);
 }
 
-#[test]
-fn catalog_copy_matches_the_domain() {
+/// Percent-encoding di un valore per un corpo `application/x-www-form-urlencoded`.
+fn enc(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// Righe dell'editor dei tasti come JSON (`KeyRow`).
+fn keys_payload(rows: &[(u8, u16, &str, &str, &str)]) -> String {
+    let rows: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(module, index, kind, value, label)| {
+            serde_json::json!({
+                "module": module, "index": index, "kind": kind, "value": value, "label": label
+            })
+        })
+        .collect();
+    enc(&serde_json::Value::Array(rows).to_string())
+}
+
+fn key_errors(reply: &Reply) -> Vec<(u8, u16, String)> {
+    let value: serde_json::Value = serde_json::from_str(&reply.body)
+        .unwrap_or_else(|error| panic!("{error}: {} {}", reply.status, reply.body));
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("{}", reply.body))
+        .iter()
+        .map(|row| {
+            (
+                row["module"].as_u64().unwrap() as u8,
+                row["index"].as_u64().unwrap() as u16,
+                row["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn templates_tab_and_editor_validate_like_the_rest() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    extension(&fx.state, "101", 1, false).await;
+
+    let reply = page(&fx, "/acme/admin/phones?scheda=modelli", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    assert!(html.contains(&format!(">{TAB_TEMPLATES}<")), "{html}");
+    assert!(html.contains("data-name=\"TemplatesTab\""), "{html}");
+    assert!(
+        html.contains("href=\"/acme/admin/phones/templates/yealink/T54W\""),
+        "{html}"
+    );
+    // Le basi DECT non hanno tasti: nessun modello dei tasti.
+    assert!(!html.contains("/templates/yealink/W70B"), "{html}");
+    let other = tenant_user(
+        &fx.state,
+        "mario",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reply = page(&fx, "/acme/admin/phones/templates/yealink/T54W", &other).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    let reply = call_as(&fx, "phone_key_templates", "tenant=acme", &other).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+
+    // L'editor: una riga per posizione, «Tasto N».
+    let reply = page(&fx, "/acme/admin/phones/templates/yealink/T54W", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    // Modello vuoto: tutte le posizioni aperte.
+    for expected in [
+        "Tasto 1",
+        "Tasto 27",
+        SHOW_USED_POSITIONS,
+        "data-name=\"KeysEditor\"",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+
+    // La stessa validazione della REST, errore sulla riga giusta.
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=T54W&payload={}",
+        keys_payload(&[
+            (0, 1, "blf", "101", ""),
+            (0, 3, "blf", "999", ""),
+            (0, 20, "line", "17", ""),
+        ])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &cookie).await;
+    assert_eq!(
+        key_errors(&reply),
+        vec![
+            (0, 3, KEY_EXTENSION_MISSING.to_string()),
+            (0, 20, KEY_LINE_MISSING.to_string()),
+        ],
+        "{}",
+        reply.body
+    );
+    // Grandstream: un tasto «linea» solo sui VPK fissi (V3).
+    let body = format!(
+        "tenant=acme&vendor=grandstream&model=GRP2614&payload={}",
+        keys_payload(&[(0, 2, "line", "1", ""), (0, 5, "line", "1", "")])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &cookie).await;
+    assert_eq!(
+        key_errors(&reply),
+        vec![(0, 5, KEY_LINE_NOT_ALLOWED.to_string())],
+        "{}",
+        reply.body
+    );
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=T54W&payload={}",
+        keys_payload(&[
+            (0, 1, "blf", "101", "Mario"),
+            (0, 2, "service", "voicemail", ""),
+            (1, 4, "speed_dial", "+390212345678", ""),
+        ])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let saved = prov::get_template(&context(&fx.state).db, prov::Vendor::Yealink, "T54W")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.keys.len(), 3);
+    assert_eq!(saved.keys[0].label.as_deref(), Some("Mario"));
+    let reply = call_as(&fx, "phone_key_templates", "tenant=acme", &cookie).await;
+    assert!(
+        reply.body.contains("\"model\":\"T54W\",\"keys\":3"),
+        "{}",
+        reply.body
+    );
+    // Una base DECT non ha un modello dei tasti.
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=W70B&payload={}",
+        keys_payload(&[])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &cookie).await;
+    assert_eq!(
+        reply.error(),
+        (Some("model".into()), INVALID_TEMPLATE_MODEL.into())
+    );
+    // Il lettore vede, non salva né cancella.
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let reply = page(&fx, "/acme/admin/phones/templates/yealink/T54W", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    // Con tasti salvati le righe vuote sono compresse.
+    assert!(reply.body.contains(SHOW_ALL_POSITIONS), "{}", reply.body);
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=T54W&payload={}",
+        keys_payload(&[])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &reader).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    let reply = call_as(
+        &fx,
+        "phone_key_template_delete",
+        "tenant=acme&vendor=yealink&model=T54W",
+        &reader,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    let reply = call_as(
+        &fx,
+        "phone_key_template_delete",
+        "tenant=acme&vendor=yealink&model=T54W",
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert!(
+        prov::get_template(&context(&fx.state).db, prov::Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn keys_tab_inherit_custom_copy_and_warnings() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    extension(&fx.state, "100", 1, false).await;
+    extension(&fx.state, "101", 1, false).await;
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+    // Modello del tenant con un BLF e il codice delle code (il tenant non
+    // ha code: avviso).
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=T54W&payload={}",
+        keys_payload(&[
+            (0, 2, "blf", "101", ""),
+            (0, 3, "service", "queue_toggle", ""),
+        ])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+
+    let uri = format!("/acme/admin/phones/{MAC_A}?scheda=tasti");
+    let reply = page(&fx, &uri, &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    for expected in [
+        format!(">{TAB_KEYS}<"),
+        KEYS_INHERIT.to_string(),
+        KEYS_CUSTOM.to_string(),
+        KEYS_COPY_TEMPLATE.to_string(),
+        format!("Tasto 3: {WARNING_QUEUE_CODE_WITHOUT_QUEUES}"),
+        "data-name=\"EffectiveKeys\"".to_string(),
+    ] {
+        let escaped = expected.replace('\'', "&#x27;");
+        assert!(
+            html.contains(&expected) || html.contains(&escaped),
+            "{expected}: {html}"
+        );
+    }
+    let reply = call_as(&fx, "phone_keys", "tenant=acme&mac=805ec0aa1601", &cookie).await;
+    assert!(
+        reply.body.contains("\"mode\":\"inherit\""),
+        "{}",
+        reply.body
+    );
+
+    // «Personalizza partendo dal modello» copia i tasti nel telefono.
+    let reply = call_as(
+        &fx,
+        "phone_keys_save",
+        &format!(
+            "tenant=acme&mac=805ec0aa1601&mode=copy&payload={}",
+            keys_payload(&[])
+        ),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_A).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.keys.as_ref().map(Vec::len), Some(2));
+    // Tasti propri con un errore sulla riga, poi validi.
+    let reply = call_as(
+        &fx,
+        "phone_keys_save",
+        &format!(
+            "tenant=acme&mac=805ec0aa1601&mode=custom&payload={}",
+            keys_payload(&[(0, 5, "blf", "999", "")])
+        ),
+        &cookie,
+    )
+    .await;
+    assert_eq!(
+        key_errors(&reply),
+        vec![(0, 5, KEY_EXTENSION_MISSING.to_string())]
+    );
+    let reply = call_as(
+        &fx,
+        "phone_keys_save",
+        &format!(
+            "tenant=acme&mac=805ec0aa1601&mode=custom&payload={}",
+            keys_payload(&[(0, 5, "blf", "101", "Anna")])
+        ),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    // L'interno sparisce: il tasto è orfano e la pagina lo dice.
+    yggdrasil_server::services::extensions::delete_extension(&fx.state, &context(&fx.state), "101")
+        .await
+        .unwrap();
+    let reply = page(&fx, &uri, &cookie).await;
+    assert!(
+        reply
+            .body
+            .contains(&format!("Tasto 5: {WARNING_ORPHAN_KEY}")),
+        "{}",
+        reply.body
+    );
+    // Di nuovo come il modello.
+    let reply = call_as(
+        &fx,
+        "phone_keys_save",
+        &format!(
+            "tenant=acme&mac=805ec0aa1601&mode=inherit&payload={}",
+            keys_payload(&[])
+        ),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_A).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(phone.keys.is_none());
+    // Solo con `Scrittura`.
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let reply = call_as(
+        &fx,
+        "phone_keys_save",
+        &format!(
+            "tenant=acme&mac=805ec0aa1601&mode=inherit&payload={}",
+            keys_payload(&[])
+        ),
+        &reader,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn dect_lines_modules_and_overrides_from_the_page() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    let first = extension(&fx.state, "100", 1, false).await;
+    let second = extension(&fx.state, "101", 1, false).await;
+    extension(&fx.state, "102", 1, false).await;
+    // W70B con due portatili.
+    let body = format!(
+        "{}&extra_lines={}",
+        phone_body(MAC_A, "W70B", "100", "Magazzino"),
+        enc("2=101")
+    );
+    let reply = call_as(&fx, "phone_create", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    assert!(html.contains("Portatile 2"), "{html}");
+    assert!(
+        !html.contains(&first),
+        "password della linea 1 nella pagina"
+    );
+    assert!(
+        !html.contains(&second),
+        "password della linea 2 nella pagina"
+    );
+    // Un PUT dalla pagina senza i campi nuovi non li perde.
+    let reply = call_as(
+        &fx,
+        "phone_update",
+        &phone_body(MAC_A, "W70B", "100", "Magazzino nord"),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_A).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.extra_lines.len(), 1);
+    assert_eq!(phone.extra_lines[0].extension, "101");
+    // Linee, override: aggiunte e cambiate.
+    let body = format!(
+        "{}&extra_lines={}&override_language=en&override_timezone=&override_time_format=h12&override_ringtone=",
+        phone_body(MAC_A, "W70B", "100", ""),
+        enc("2=101,3=102")
+    );
+    let reply = call_as(&fx, "phone_update", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_A).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.extra_lines.len(), 2);
+    assert_eq!(
+        phone.overrides.time_format,
+        Some(yggdrasil_telephony::provisioning::TimeFormat::H12)
+    );
+    assert_eq!(
+        phone.overrides.language,
+        Some(yggdrasil_telephony::provisioning::ProvLanguage::En)
+    );
+    assert!(phone.overrides.ringtone.is_none());
+    // Moduli di espansione su un fisso, oltre il massimo: errore del campo.
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &format!("{}&expansion_modules=2", phone_body(MAC_B, "T54W", "", "")),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_B).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.expansion_modules, 2);
+    let reply = call_as(
+        &fx,
+        "phone_update",
+        &format!("{}&expansion_modules=9", phone_body(MAC_B, "T54W", "", "")),
+        &cookie,
+    )
+    .await;
+    assert_eq!(reply.error().0.as_deref(), Some("expansion_modules"));
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_B}"), &cookie).await;
+    assert!(
+        reply.body.contains("Moduli di espansione"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("Impostazioni effettive"),
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn settings_tab_has_timezone_time_format_and_ringtone() {
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    let cookie = admin(&fx.state).await;
+    let reply = page(&fx, "/acme/admin/phones?scheda=impostazioni", &cookie).await;
+    let html = &reply.body;
+    for expected in [
+        "Fuso orario dei telefoni",
+        "Formato dell&#x27;ora",
+        "Suoneria",
+        "Come il tenant",
+        "Non gestito",
+    ] {
+        assert!(
+            html.contains(expected) || html.contains(&expected.replace("&#x27;", "'")),
+            "{expected}: {html}"
+        );
+    }
+    let reply = call_as(
+        &fx,
+        "provisioning_settings_save",
+        "tenant=acme&sip_host=&resync_min=60&language=it&networks=&timezone=Europe%2FRome&time_format=h12&ringtone=ring2",
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let settings = prov::load_settings(&context(&fx.state).db).await.unwrap();
+    assert_eq!(settings.timezone.as_deref(), Some("Europe/Rome"));
+    assert_eq!(
+        settings.time_format,
+        Some(yggdrasil_telephony::provisioning::TimeFormat::H12)
+    );
+    assert_eq!(
+        settings.ringtone,
+        yggdrasil_telephony::provisioning::Ringtone::Ring2
+    );
+    let reply = call_as(
+        &fx,
+        "provisioning_settings_save",
+        "tenant=acme&sip_host=&resync_min=60&language=it&networks=&ringtone=ring9",
+        &cookie,
+    )
+    .await;
+    assert_eq!(
+        reply.error(),
+        (Some("ringtone".into()), INVALID_RINGTONE.into())
+    );
+    // Senza i campi nuovi le scelte salvate restano.
+    let reply = call_as(
+        &fx,
+        "provisioning_settings_save",
+        "tenant=acme&sip_host=&resync_min=30&language=it&networks=",
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let settings = prov::load_settings(&context(&fx.state).db).await.unwrap();
+    assert_eq!(
+        settings.ringtone,
+        yggdrasil_telephony::provisioning::Ringtone::Ring2
+    );
+}
+
+#[tokio::test]
+async fn models_come_from_the_server() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    let reply = call_as(&fx, "phone_models", "tenant=acme", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let models: Vec<serde_json::Value> = serde_json::from_str(&reply.body).unwrap();
+    let served: Vec<(String, String)> = models
+        .iter()
+        .map(|m| {
+            (
+                m["vendor"].as_str().unwrap().to_string(),
+                m["model"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
     let domain: Vec<(String, String)> = prov::MODELS
         .iter()
         .map(|info| {
@@ -795,9 +1301,21 @@ fn catalog_copy_matches_the_domain() {
             (vendor.as_str().unwrap().to_string(), info.model.to_string())
         })
         .collect();
+    assert_eq!(served, domain);
+    // La copia che usa ancora la TUI coincide con il dominio.
     let copy: Vec<(String, String)> = yggdrasil_ui::phones::MODELS
         .iter()
         .map(|(vendor, model)| (vendor.to_string(), model.to_string()))
         .collect();
     assert_eq!(copy, domain);
+    let w70b = models.iter().find(|m| m["model"] == "W70B").unwrap();
+    assert_eq!(w70b["dect"], true);
+    let other = tenant_user(
+        &fx.state,
+        "mario",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let reply = call_as(&fx, "phone_models", "tenant=acme", &other).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
 }

@@ -21,6 +21,7 @@ pub mod outbound_routes;
 pub mod outbound_rules;
 pub mod paging;
 pub mod parking;
+pub mod phone_keys;
 pub mod phones;
 pub mod platform_trunks;
 pub mod provisioning;

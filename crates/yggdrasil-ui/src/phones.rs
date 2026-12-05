@@ -3,10 +3,9 @@
 //! impostazioni), condivisi fra il pannello web, la TUI e il server. Nessuna
 //! dipendenza dal server: si compila anche per il browser.
 //!
-//! [`MODELS`] è una copia del catalogo del dominio
-//! (`yggdrasil_telephony::provisioning::MODELS`): un test del server
-//! verifica che coincidano. [`parse_mac`] accetta le stesse forme di
-//! `Mac::parse`.
+//! Il catalogo dei modelli non è copiato qui: la UI lo riceve dal server
+//! (`server::phones::phone_models`). [`parse_mac`] accetta le stesse forme
+//! di `Mac::parse`.
 
 // ------------------------------------------------------------ titoli ----
 
@@ -117,6 +116,10 @@ pub const VENDORS: [(&str, &str); 6] = [
 ];
 
 /// Catalogo dei modelli: (produttore, modello), nell'ordine del dominio.
+///
+/// Resta solo per la TUI, che lo usa ancora (Task 14 lo sostituisce con
+/// `phone_models`): il pannello web riceve il catalogo dal server. Il test
+/// `models_come_from_the_server` verifica che coincida con il dominio.
 pub const MODELS: [(&str, &str); 47] = [
     ("yealink", "T31P"),
     ("yealink", "T31G"),
@@ -204,19 +207,6 @@ pub fn label_of(table: &[(&str, &str)], value: &str) -> String {
 /// Testo di un avviso dal suo valore serde; il valore stesso se sconosciuto.
 pub fn warning_label(value: &str) -> String {
     label_of(&WARNINGS, value)
-}
-
-/// Modelli di un produttore, nell'ordine del catalogo.
-pub fn models_of(vendor: &str) -> impl Iterator<Item = &'static str> + '_ {
-    MODELS
-        .iter()
-        .filter(move |(v, _)| *v == vendor)
-        .map(|(_, model)| *model)
-}
-
-/// Il modello è nel catalogo per quel produttore.
-pub fn is_known_model(vendor: &str, model: &str) -> bool {
-    MODELS.iter().any(|(v, m)| *v == vendor && *m == model)
 }
 
 // ------------------------------------------- tasti e impostazioni ----
@@ -343,6 +333,40 @@ pub const KEYS_NOT_MANAGED: &str =
 /// Le posizioni 1…N del telefono che accettano un tasto «linea».
 pub const LINE_KEYS_NOTE: &str =
     "Su questo modello un tasto «Linea» è ammesso solo nelle prime posizioni del telefono";
+
+/// Scheda dei dati nella pagina del telefono (accanto a «Tasti»).
+pub const TAB_PHONE: &str = "Telefono";
+/// Pulsante che aggiunge una riga alle linee in più.
+pub const ADD_LINE: &str = "Aggiungi una linea";
+/// Primo valore dei Select del valore di un tasto.
+pub const CHOOSE: &str = "Scegli…";
+pub const SAVE_KEYS: &str = "Salva i tasti";
+pub const SAVE_TEMPLATE: &str = "Salva il modello dei tasti";
+pub const DELETE_TEMPLATE: &str = "Elimina il modello dei tasti";
+pub const EDIT_TEMPLATE: &str = "Modifica";
+/// Titolo dell'editor del modello dei tasti («Modello dei tasti: Yealink T54W»).
+pub fn template_title(model: &str) -> String {
+    format!("Modello dei tasti: {model}")
+}
+pub const TEMPLATES_DESCRIPTION: &str = "Un modello dei tasti per ogni modello di telefono fisso: i telefoni di quel modello che seguono il modello del tenant ricevono questi tasti al prossimo scaricamento.";
+pub const TEMPLATE_EDITOR_DESCRIPTION: &str = "Una riga per posizione del telefono e dei moduli di espansione; le righe senza tipo restano vuote nel file.";
+pub const TEMPLATE_DELETE_DESCRIPTION: &str = "I telefoni di questo modello che seguono il modello del tenant restano senza tasti gestiti: il file non ne scrive.";
+pub const TEMPLATE_NOT_FOUND: &str =
+    "Modello inesistente: i modelli dei tasti valgono solo per i telefoni fissi del catalogo.";
+pub const KEYS_INHERIT_HINT: &str =
+    "Il telefono riceve i tasti del modello dei tasti del tenant per il suo modello.";
+pub const KEYS_CUSTOM_HINT: &str =
+    "Il telefono ha tasti suoi, che non cambiano quando cambia il modello del tenant.";
+pub const KEYS_COPY_HINT: &str =
+    "Copia i tasti del modello del tenant nei tasti propri del telefono, da modificare poi qui.";
+pub const EFFECTIVE_KEYS_DESCRIPTION: &str = "I tasti che il file del telefono scrive davvero, con le etichette predefinite al posto di quelle vuote.";
+pub const EXTRA_LINES_HINT: &str = "Un interno per linea; «Nessun interno» toglie la linea.";
+pub const EXPANSION_HINT: &str = "Quanti moduli sono montati sul telefono.";
+pub const OVERRIDES_DESCRIPTION: &str = "Valori di questo telefono al posto di quelli del tenant.";
+pub const TIMEZONE_HINT: &str = "Vuoto: il fuso orario del tenant.";
+pub const TIME_FORMAT_HINT: &str =
+    "«Non gestito»: il file non scrive il formato e ogni telefono tiene il suo.";
+pub const RINGTONE_HINT: &str = "Le basi DECT e i Grandstream non la ricevono.";
 
 /// Limiti dei produttori sulle impostazioni (spec §8.4, prova del Task 1).
 pub const GRANDSTREAM_NO_RINGTONE: &str =
@@ -762,17 +786,7 @@ mod tests {
 
     #[test]
     fn catalog_and_tables() {
-        assert_eq!(models_of("snom").count(), 6);
-        assert_eq!(models_of("yealink").count(), 14);
-        assert_eq!(models_of("grandstream").count(), 11);
-        assert_eq!(models_of("fanvil").count(), 5);
-        assert_eq!(models_of("poly").count(), 8);
-        assert_eq!(models_of("gigaset").count(), 3);
-        assert!(is_known_model("yealink", "T54W"));
-        assert!(!is_known_model("snom", "T54W"));
-        for (vendor, _) in MODELS {
-            assert!(VENDORS.iter().any(|(v, _)| *v == vendor), "{vendor}");
-        }
+        assert_eq!(label_of(&VENDORS, "grandstream"), "Grandstream");
         assert_eq!(warning_label("mai_scaricato"), WARNING_NEVER_FETCHED);
         assert_eq!(warning_label("altro"), "altro");
     }
