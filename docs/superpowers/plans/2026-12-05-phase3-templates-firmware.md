@@ -106,7 +106,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test template_sandbox -- --nocapture` e riportare l'uscita nel documento.
 - [x] **Step 3: Rispondere alle domande 2-5** nel documento, con i fixture.
 - [x] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione e il task che la applica (feature, limiti, chiavi, produttori senza firmware, Ruling 28-30 della spec).
-- [ ] **Step 5: Commit** `test: prove preliminari dei template e dei firmware`.
+- [x] **Step 5: Commit** `test: prove preliminari dei template e dei firmware`.
 
 ### Task 2: Contratti — tipi, nomi dei file, profilo, stub e cablaggio
 
