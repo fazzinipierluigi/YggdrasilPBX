@@ -2,9 +2,12 @@
 //! pezzo 3):
 //! - occupazione della libreria (Progress, somma sul massimo);
 //! - caricamento: produttore, modelli (Checkbox), versione, file, SHA-256
-//!   facoltativo e nota; il file va come corpo a `POST /platform/firmware`
-//!   con un `XmlHttpRequest` (stessa rotta e stessi errori della REST),
-//!   con il Progress dell'invio;
+//!   facoltativo e nota; prima la dimensione nel client e il controllo
+//!   preventivo senza corpo `POST /platform/firmware/check` (revisione
+//!   finale I4: un rifiuto del caricamento prima del corpo arriva al
+//!   browser come errore di rete), poi il file va come corpo a `POST
+//!   /platform/firmware` con un `XmlHttpRequest` (stessa rotta e stessi
+//!   errori della REST), con il Progress dell'invio;
 //! - libreria (Data Grid) con «File mancante», chi usa ogni voce, modifica
 //!   di modelli e nota in un Dialog e cancellazione con AlertDialog (un 409
 //!   torna con i riferimenti);
@@ -36,7 +39,7 @@ use crate::pages::manage::{
 use crate::pages::phones::model_label;
 use crate::pages::{PageHeader, PlatformShell};
 use crate::phones::{
-    DEFAULTS_DESCRIPTION, DEFAULTS_TITLE, DELETE_FIRMWARE, EDIT_FIRMWARE, FILE_LABEL,
+    CANCEL, DEFAULTS_DESCRIPTION, DEFAULTS_TITLE, DELETE_FIRMWARE, EDIT_FIRMWARE, FILE_LABEL,
     FILE_MISSING_BADGE, FIRMWARE_IN_USE, FIRMWARE_IN_USE_TITLE, FIRMWARE_PAGE_DESCRIPTION,
     FIRMWARE_PAGE_TITLE, LIBRARY_EMPTY, LIBRARY_TITLE, MODEL_LABEL, MODELS_LABEL,
     NO_FIRMWARE_VENDOR, NO_VERSION, NOT_USED, NOTE_LABEL, SAVE_FIRMWARE, SHA256_HINT, SHA256_LABEL,
@@ -62,6 +65,8 @@ use wasm_bindgen::closure::Closure;
 const LOGIN: &str = "platform";
 /// Rotta REST del caricamento.
 pub const UPLOAD_URL: &str = "/platform/firmware";
+/// Rotta REST del controllo preventivo del caricamento, senza corpo.
+pub const CHECK_URL: &str = "/platform/firmware/check";
 
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, testo fisso.
 pub fn firmware_notice(outcome: Option<String>) -> Option<&'static str> {
@@ -116,7 +121,7 @@ fn FirmwareSections(view: FirmwareLibraryView) -> impl IntoView {
                     </span>
                 </div>
             </SectionCard>
-            <UploadCard models=view.models.clone() />
+            <UploadCard models=view.models.clone() max_file=view.max_file />
             <LibraryCard entries=view.entries.clone() models=view.models.clone() />
             <DefaultsCard rows=view.defaults.clone() />
         </div>
@@ -230,9 +235,54 @@ fn send_firmware(
     }
 }
 
+/// Controllo preventivo senza corpo (`check_url`): con 204 manda il file
+/// ([`send_firmware`]); altrimenti lo stesso testo che il caricamento
+/// avrebbe dato prima di leggere il corpo.
+fn check_then_send(
+    check_url: String,
+    url: String,
+    file: web_sys::File,
+    progress: RwSignal<f64>,
+    state: RwSignal<Upload>,
+) {
+    let fail = move |status: u16, detail: Option<String>| {
+        state.set(Upload::Failed(upload_error(status).to_string(), detail));
+    };
+    let Ok(request) = web_sys::XmlHttpRequest::new() else {
+        fail(0, None);
+        return;
+    };
+    if request.open("POST", &check_url).is_err() {
+        fail(0, None);
+        return;
+    }
+    let finished = request.clone();
+    let file = std::cell::RefCell::new(Some(file));
+    let on_done = Closure::<dyn FnMut()>::new(move || {
+        let status = finished.status().unwrap_or(0);
+        if (200..300).contains(&status) {
+            if let Some(file) = file.borrow_mut().take() {
+                send_firmware(url.clone(), file, progress, state);
+            }
+        } else {
+            let text = finished.response_text().ok().flatten().unwrap_or_default();
+            state.set(Upload::Failed(
+                upload_error(status).to_string(),
+                response_detail(status, text),
+            ));
+        }
+    });
+    request.set_onloadend(Some(on_done.as_ref().unchecked_ref()));
+    on_done.forget();
+    state.set(Upload::Sending);
+    if request.send().is_err() {
+        fail(0, None);
+    }
+}
+
 /// Riquadro del caricamento.
 #[component]
-fn UploadCard(models: Vec<ModelView>) -> impl IntoView {
+fn UploadCard(models: Vec<ModelView>, max_file: u64) -> impl IntoView {
     let hydrated = use_hydrated();
     let vendors: Vec<(&str, &str)> = VENDORS
         .iter()
@@ -305,6 +355,12 @@ fn UploadCard(models: Vec<ModelView>) -> impl IntoView {
             state.set(Upload::Failed(UPLOAD_NO_MODELS.to_string(), None));
             return;
         }
+        // Oltre il limite: rifiutato qui, senza inviare nulla.
+        let size = file.size().max(0.0) as u64;
+        if max_file > 0 && size > max_file {
+            state.set(Upload::Failed(upload_error(413).to_string(), None));
+            return;
+        }
         let version = version.get_untracked().trim().to_string();
         let checks = validate_version(&version)
             .and_then(|()| validate_sha256(&sha256.get_untracked()))
@@ -325,11 +381,23 @@ fn UploadCard(models: Vec<ModelView>) -> impl IntoView {
             &note.get_untracked(),
         );
         progress.set(0.0);
-        send_firmware(format!("{UPLOAD_URL}?{query}"), file, progress, state);
+        check_then_send(
+            format!("{CHECK_URL}?{query}&size={size}"),
+            format!("{UPLOAD_URL}?{query}"),
+            file,
+            progress,
+            state,
+        );
     };
     view! {
         <SectionCard title=UPLOAD_TITLE class="w-full">
-            <div class="flex w-full min-w-0 flex-col gap-4" data-name="FirmwareUpload" data-upload-url=UPLOAD_URL>
+            <div
+                class="flex w-full min-w-0 flex-col gap-4"
+                data-name="FirmwareUpload"
+                data-upload-url=UPLOAD_URL
+                data-check-url=CHECK_URL
+                data-max-file=max_file.to_string()
+            >
                 <div class=FORM_GRID>
                     <Field class="gap-2">
                         <FieldLabel html_for="field-firmware-vendor">{VENDOR_LABEL}</FieldLabel>
@@ -615,7 +683,7 @@ fn EditDialog(
                             <Input id=note_id name="note" attr:value=row.note.clone() />
                         </Field>
                         <div class="flex justify-end gap-2">
-                            <DialogClose>"Annulla"</DialogClose>
+                            <DialogClose>{CANCEL}</DialogClose>
                             <Button
                                 attr:r#type="submit"
                                 attr:data-dialog-close=use_dialog_trigger_id()
@@ -655,7 +723,7 @@ fn DeleteDialog(
                                 <AlertDialogDescription>{FIRMWARE_IN_USE}</AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
-                                <AlertDialogClose>"Annulla"</AlertDialogClose>
+                                <AlertDialogClose>{CANCEL}</AlertDialogClose>
                                 <Button
                                     variant=ButtonVariant::Destructive
                                     attr:r#type="submit"

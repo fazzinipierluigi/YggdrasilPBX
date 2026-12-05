@@ -52,6 +52,9 @@ pub struct FirmwareLibraryView {
     pub entries: Vec<FirmwareEntryView>,
     pub total_size: u64,
     pub quota: u64,
+    /// Byte di un file, al massimo: la pagina rifiuta prima di inviare.
+    #[serde(default)]
+    pub max_file: u64,
     pub defaults: Vec<FirmwareDefaultRow>,
     pub models: Vec<ModelView>,
 }

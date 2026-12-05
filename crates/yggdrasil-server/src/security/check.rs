@@ -671,7 +671,7 @@ pub fn check_firmware(input: &CheckInput) -> CheckResult {
     if fw.quota > 0 && u128::from(fw.total_size) * 100 > u128::from(fw.quota) * 80 {
         let percent = u128::from(fw.total_size) * 100 / u128::from(fw.quota);
         warnings.push(format!(
-            "La libreria dei firmware è all'{percent}% del massimo"
+            "La libreria dei firmware supera l'80% del massimo (occupata: {percent}%)"
         ));
     }
     if warnings.is_empty() {

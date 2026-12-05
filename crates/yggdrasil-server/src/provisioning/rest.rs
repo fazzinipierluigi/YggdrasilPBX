@@ -44,7 +44,10 @@
 //! libreria dei firmware (spec del pezzo 3, §11.2): `GET /platform/firmware`
 //! → `LibraryView`; `POST /platform/firmware?vendor=…&version=…&models=…&
 //! file_name=…[&sha256=…][&note=…]` con il corpo grezzo → 201 (unica rotta
-//! senza `DefaultBodyLimit`); `PUT /platform/firmware/{short_id}` `{models,
+//! senza `DefaultBodyLimit`); `POST /platform/firmware/check?…&size=…`
+//! senza corpo → 204 o gli stessi 409/413/422/507 del caricamento prima del
+//! corpo (la pagina lo chiama prima di inviare il file); `PUT
+//! /platform/firmware/{short_id}` `{models,
 //! note}`; `DELETE /platform/firmware/{short_id}` → 204 o 409
 //! `{"in_use_by": […]}`; `GET /platform/firmware/defaults`; `PUT
 //! /platform/firmware/defaults/{vendor}/{model}` `{version | null}`.
@@ -617,21 +620,8 @@ async fn firmware_library(State(state): State<AppState>) -> Result<Response, Ser
     Ok(Json(firmware::library(&state).await?).into_response())
 }
 
-/// Corpo grezzo in streaming, dati nella query (spec §9.1); il corpo non si
-/// legge se i controlli preliminari falliscono.
-async fn firmware_upload(
-    State(state): State<AppState>,
-    Extension(admin): Extension<PlatformAdminId>,
-    Extension(ClientAddr(ip)): Extension<ClientAddr>,
-    query: Result<Query<FirmwareUploadQuery>, axum::extract::rejection::QueryRejection>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<Response, ServiceError> {
-    let Query(query) = query.map_err(|_| ServiceError::Malformed {
-        field: "query",
-        message: "parametri del caricamento non leggibili".to_string(),
-    })?;
-    let params = firmware::UploadParams {
+fn upload_params(query: FirmwareUploadQuery) -> firmware::UploadParams {
+    firmware::UploadParams {
         vendor: query.vendor.unwrap_or_default(),
         version: query.version.unwrap_or_default(),
         models: query
@@ -643,7 +633,64 @@ async fn firmware_upload(
         file_name: query.file_name.unwrap_or_default(),
         sha256: query.sha256,
         note: query.note,
-    };
+    }
+}
+
+fn upload_query(
+    query: Result<Query<FirmwareUploadQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<FirmwareUploadQuery, ServiceError> {
+    query
+        .map(|Query(query)| query)
+        .map_err(|_| ServiceError::Malformed {
+            field: "query",
+            message: "parametri del caricamento non leggibili".to_string(),
+        })
+}
+
+/// Query di `POST /platform/firmware/check`: quella del caricamento più la
+/// dimensione del file.
+#[derive(Debug, Default, Deserialize)]
+struct FirmwareCheckQuery {
+    #[serde(flatten)]
+    upload: FirmwareUploadQuery,
+    size: Option<String>,
+}
+
+/// Controllo preventivo del caricamento, senza corpo (revisione finale,
+/// I4): 204 o lo stesso stato e lo stesso testo che il caricamento
+/// darebbe prima di leggere il corpo.
+async fn firmware_check(
+    State(state): State<AppState>,
+    query: Result<Query<FirmwareCheckQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, ServiceError> {
+    let Query(query) = query.map_err(|_| ServiceError::Malformed {
+        field: "query",
+        message: "parametri del caricamento non leggibili".to_string(),
+    })?;
+    let size = query
+        .size
+        .as_deref()
+        .and_then(|size| size.trim().parse::<u64>().ok())
+        .ok_or_else(|| ServiceError::Invalid {
+            field: "size",
+            message: "serve la dimensione del file in byte".to_string(),
+        })?;
+    firmware::check_upload(&state, upload_params(query.upload), size).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Corpo grezzo in streaming, dati nella query (spec §9.1); il corpo non si
+/// legge se i controlli preliminari falliscono (la pagina chiede prima
+/// `POST /platform/firmware/check`).
+async fn firmware_upload(
+    State(state): State<AppState>,
+    Extension(admin): Extension<PlatformAdminId>,
+    Extension(ClientAddr(ip)): Extension<ClientAddr>,
+    query: Result<Query<FirmwareUploadQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ServiceError> {
+    let params = upload_params(upload_query(query)?);
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -768,6 +815,7 @@ fn platform_router(state: AppState) -> Router {
             "/platform/firmware",
             get(firmware_library).post(firmware_upload.layer(DefaultBodyLimit::disable())),
         )
+        .route("/platform/firmware/check", post(firmware_check))
         .route("/platform/firmware/defaults", get(firmware_defaults))
         .route(
             "/platform/firmware/defaults/{vendor}/{model}",

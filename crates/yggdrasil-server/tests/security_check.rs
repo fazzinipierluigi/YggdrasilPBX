@@ -777,6 +777,15 @@ fn firmware_check_ok_and_warnings() {
         },
         "85%",
     );
+    // Italiano corretto per ogni percentuale (revisione finale, M3): mai
+    // «all'90%».
+    warn(
+        FirmwareCheckInput {
+            total_size: 900,
+            ..firmware_ok()
+        },
+        "La libreria dei firmware supera l'80% del massimo (occupata: 90%)",
+    );
     // All'80% esatto nessun avviso.
     let mut input = healthy();
     input.firmware = FirmwareCheckInput {

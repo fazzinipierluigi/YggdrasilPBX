@@ -568,6 +568,73 @@ async fn upload_limits_and_cleanup() {
     assert_eq!(entries(&fx).await, 1);
 }
 
+/// `POST /platform/firmware/check?{query}` senza corpo.
+async fn check(fx: &Fx, cookie: &str, query: &str) -> Reply {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/platform/firmware/check?{query}"))
+        .header("x-test-ip", OWN_IP)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    send(fx, request).await
+}
+
+/// Revisione finale, I4: il controllo preventivo senza corpo dà gli stessi
+/// esiti che il caricamento darebbe prima di leggere il corpo (204, 422,
+/// 413, 409, 507), senza scrivere nulla.
+#[tokio::test]
+async fn upload_check_answers_like_the_upload_without_a_body() {
+    let mut fx = fixture().await;
+    let (cookie, _) = platform_cookie(&fx).await;
+    let ok = check(&fx, &cookie, &format!("{YEALINK_Q}&size={}", MIB)).await;
+    assert_eq!(ok.status, StatusCode::NO_CONTENT, "{}", ok.body);
+    // Parametri non validi o dimensione mancante: 422.
+    let bad = check(
+        &fx,
+        &cookie,
+        "vendor=fanvil&version=1.0&models=X4&file_name=a&size=1",
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", bad.body);
+    let no_size = check(&fx, &cookie, YEALINK_Q).await;
+    assert_eq!(no_size.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Oltre il limite per file: 413 con il testo del caricamento.
+    let big = check(&fx, &cookie, &format!("{YEALINK_Q}&size={}", 4 * MIB + 1)).await;
+    assert_eq!(big.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", big.body);
+    assert!(big.body.contains("MiB"), "{}", big.body);
+    // Versione già presente su un modello in comune: 422.
+    let created = upload(&fx, &cookie, YEALINK_Q, &data(100_000, 7)).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let present = check(&fx, &cookie, &format!("{YEALINK_Q}&size=1000")).await;
+    assert_eq!(present.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(present.body.contains("c'è già"), "{}", present.body);
+    // Un caricamento in corso: 409.
+    let other = "vendor=yealink&version=9.9&models=T54W&file_name=z.rom";
+    {
+        let _held = fx.state.provisioning.upload_lock.lock().await;
+        let busy = check(&fx, &cookie, &format!("{other}&size=1000")).await;
+        assert_eq!(busy.status, StatusCode::CONFLICT, "{}", busy.body);
+        assert!(busy.body.contains("già in corso"), "{}", busy.body);
+    }
+    // Libreria piena: 409.
+    fx.state.provisioning.firmware_limits.max_library = 150_000;
+    let full = check(&fx, &cookie, &format!("{other}&size=60000")).await;
+    assert_eq!(full.status, StatusCode::CONFLICT, "{}", full.body);
+    assert!(full.body.contains("piena"), "{}", full.body);
+    fx.state.provisioning.firmware_limits.max_library = 16 * MIB;
+    // Spazio libero insufficiente: 507.
+    fx.state.provisioning.free_space_override = Some(MIB + 1000);
+    let no_space = check(&fx, &cookie, &format!("{other}&size=60000")).await;
+    assert_eq!(no_space.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(no_space.body.contains("Spazio libero"), "{}", no_space.body);
+    fx.state.provisioning.free_space_override = None;
+    // Nessuna voce né file in più; il lucchetto resta libero.
+    assert_eq!(entries(&fx).await, 1);
+    assert_eq!(files(&fx.dir).len(), 1);
+    assert!(fx.state.provisioning.upload_lock.try_lock().is_ok());
+}
+
 #[tokio::test]
 async fn bad_params_are_422_before_the_body() {
     let fx = fixture().await;
@@ -974,6 +1041,10 @@ async fn every_platform_route_requires_admin() {
     let routes = [
         (Method::GET, "/platform/firmware"),
         (Method::POST, "/platform/firmware?vendor=yealink"),
+        (
+            Method::POST,
+            "/platform/firmware/check?vendor=yealink&size=1",
+        ),
         (Method::PUT, "/platform/firmware/0123456789abcdef"),
         (Method::DELETE, "/platform/firmware/0123456789abcdef"),
         (Method::GET, "/platform/firmware/defaults"),

@@ -130,6 +130,7 @@ pub(crate) async fn library_view(
         entries,
         total_size: library.total_size,
         quota: library.quota,
+        max_file: state.provisioning.firmware_limits.max_file,
         defaults: rows,
         models: receivers.map(model_view).collect(),
     })

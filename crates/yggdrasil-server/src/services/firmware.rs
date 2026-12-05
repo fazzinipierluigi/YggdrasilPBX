@@ -6,6 +6,7 @@
 use super::ServiceError;
 use super::platform_audit;
 use super::security::PlatformCtx;
+use crate::provisioning::FirmwareLimits;
 use crate::provisioning::firmware_files::{self, UploadError};
 use crate::tenant::AppState;
 use axum::body::Body;
@@ -323,41 +324,37 @@ fn library_full(total: u64, max: u64) -> ServiceError {
     }
 }
 
-/// Carica un firmware (spec §9.1). Prima di leggere il corpo: parametri
-/// (422), `Content-Length` oltre il limite (413), un caricamento alla volta
-/// (409), versione già presente su un modello (422), libreria piena (409),
-/// spazio libero (507). Poi il corpo in streaming nel parziale; alla fine
-/// SHA-256 dichiarato (422), stesso file (409), `rename` e documento (se il
-/// documento non si scrive, il file si cancella).
-pub async fn upload(
-    state: &AppState,
-    ctx: &PlatformCtx,
-    params: UploadParams,
-    body: Body,
-    declared_len: Option<u64>,
-) -> Result<FirmwareEntry, ServiceError> {
-    let shared = &state.provisioning;
-    let limits = shared.firmware_limits;
-    let checked = check_params(params)?;
-    let too_large = || ServiceError::TooLarge {
+fn too_large(limits: FirmwareLimits) -> ServiceError {
+    ServiceError::TooLarge {
         field: "size",
         message: format!(
             "Il file supera il limite di {} MiB per firmware",
             mib(limits.max_file)
         ),
-    };
-    if declared_len.is_some_and(|len| len > limits.max_file) {
-        return Err(too_large());
     }
-    let Ok(_upload) = shared.upload_lock.try_lock() else {
-        return Err(ServiceError::Conflict {
-            field: "file",
-            message: "Un caricamento è già in corso: riprova quando è finito".to_string(),
-        });
-    };
-    let control = state.mongo.control();
-    let library = store::list_firmware(&control).await.map_err(internal)?;
-    shared_version(&library, &checked)?;
+}
+
+fn upload_busy() -> ServiceError {
+    ServiceError::Conflict {
+        field: "file",
+        message: "Un caricamento è già in corso: riprova quando è finito".to_string(),
+    }
+}
+
+/// Controlli che non leggono il corpo, dopo i parametri e il lucchetto:
+/// versione già presente su un modello (422), libreria piena (409), spazio
+/// libero (507). Restituisce la libreria e i byte usati.
+async fn library_checks(
+    state: &AppState,
+    checked: &Checked,
+    declared_len: Option<u64>,
+) -> Result<(Vec<FirmwareEntry>, u64), ServiceError> {
+    let shared = &state.provisioning;
+    let limits = shared.firmware_limits;
+    let library = store::list_firmware(&state.mongo.control())
+        .await
+        .map_err(internal)?;
+    shared_version(&library, checked)?;
     let total: u64 = library.iter().map(|e| e.size).sum();
     if total.saturating_add(declared_len.unwrap_or(0)) > limits.max_library
         || total >= limits.max_library
@@ -379,6 +376,63 @@ pub async fn upload(
             ),
         });
     }
+    Ok((library, total))
+}
+
+/// Controllo preventivo del caricamento, senza corpo (`POST
+/// /platform/firmware/check`, revisione finale I4): gli stessi controlli
+/// che [`upload`] fa prima di leggere il corpo, con la dimensione `size`
+/// al posto di `Content-Length`, e gli stessi esiti (422, 413, 409, 507).
+/// Un rifiuto di [`upload`] prima del corpo chiude la connessione mentre
+/// il client sta ancora inviando, e il browser vede solo un errore di
+/// rete: la pagina chiede prima qui. Non prende il lucchetto: dice solo
+/// se adesso è libero.
+pub async fn check_upload(
+    state: &AppState,
+    params: UploadParams,
+    size: u64,
+) -> Result<(), ServiceError> {
+    let limits = state.provisioning.firmware_limits;
+    let checked = check_params(params)?;
+    if size > limits.max_file {
+        return Err(too_large(limits));
+    }
+    if state.provisioning.upload_lock.try_lock().is_err() {
+        return Err(upload_busy());
+    }
+    library_checks(state, &checked, Some(size)).await?;
+    Ok(())
+}
+
+/// Carica un firmware (spec §9.1). Prima di leggere il corpo: parametri
+/// (422), `Content-Length` oltre il limite (413), un caricamento alla volta
+/// (409), versione già presente su un modello (422), libreria piena (409),
+/// spazio libero (507); gli stessi di [`check_upload`], che la pagina
+/// chiama prima: qui restano la difesa contro una corsa fra i due. Il
+/// corpo non letto non si scarica: hyper chiude la connessione. Poi il
+/// corpo in streaming nel parziale; alla fine SHA-256 dichiarato (422),
+/// stesso file (409), `rename` e documento (se il documento non si scrive,
+/// il file si cancella).
+pub async fn upload(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    params: UploadParams,
+    body: Body,
+    declared_len: Option<u64>,
+) -> Result<FirmwareEntry, ServiceError> {
+    let shared = &state.provisioning;
+    let limits = shared.firmware_limits;
+    let checked = check_params(params)?;
+    let too_large = || too_large(limits);
+    if declared_len.is_some_and(|len| len > limits.max_file) {
+        return Err(too_large());
+    }
+    let Ok(_upload) = shared.upload_lock.try_lock() else {
+        return Err(upload_busy());
+    };
+    let control = state.mongo.control();
+    let (library, total) = library_checks(state, &checked, declared_len).await?;
+    let dir = &shared.firmware_dir;
 
     let received = firmware_files::receive(shared, body, declared_len)
         .await

@@ -37,20 +37,22 @@ use crate::pages::manage::{
 use crate::pages::phones::model_label;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::phones::{
-    CHOICE_LABEL, CHOICE_OFF, CHOICE_PLATFORM, EDIT_FILE, EFFECTIVE_FIRMWARE_LABEL, ERROR_BADGE,
-    ESCAPE_HELP, FILE_MODES, FILES_DESCRIPTION, FIRMWARE_DESCRIPTION, FIRMWARE_SOURCES,
-    GENERATED_SOURCE, LAST_ERROR_TITLE, MODE_GENERATED, MODE_LABEL, MODE_REPLACE, MODEL_LABEL,
-    NO_FILES, NO_FIRMWARE_ROWS, NO_FIRMWARE_VENDOR, NO_VERSION, OUTDATED_LABEL, PHONES_COUNT_LABEL,
-    PLATFORM_DEFAULT_LABEL, PREVIEW_BUTTON, PREVIEW_FOR_LABEL, PREVIEW_MASKED_NOTE, REPLACE_HINT,
-    RESET_TEMPLATE, RESET_TEMPLATE_DESCRIPTION, SAMPLE_PHONE, SAVE_FILE, SOURCE_LABEL,
-    START_FROM_GENERATED, TAB_FILES, TAB_FIRMWARE, TEMPLATE_ERRORS_TITLE, TEMPLATE_WARNINGS_TITLE,
-    UPDATED_LABEL, VARIABLES, VARIABLES_LABEL, VARIABLES_NOTE, choice_label, choice_value,
-    file_editor_title, firmware_missing_text, format_mac, insertion_point, label_of,
-    last_error_phone, reset_template_question,
+    CANCEL, CHOICE_LABEL, CHOICE_OFF, CHOICE_PLATFORM, EDIT_FILE, EFFECTIVE_FIRMWARE_LABEL,
+    ERROR_BADGE, ESCAPE_HELP, FILE_MODES, FILES_DESCRIPTION, FIRMWARE_DESCRIPTION,
+    FIRMWARE_SOURCES, GENERATED_SOURCE, LAST_ERROR_TITLE, MODE_GENERATED, MODE_LABEL, MODE_REPLACE,
+    MODEL_LABEL, MODEL_MISSING_TITLE, NO_FILES, NO_FIRMWARE_ROWS, NO_FIRMWARE_VENDOR, NO_VERSION,
+    OUTDATED_LABEL, PHONES_COUNT_LABEL, PLATFORM_DEFAULT_LABEL, PREVIEW_BUTTON, PREVIEW_FOR_LABEL,
+    PREVIEW_MASKED_NOTE, PREVIEWING, REPLACE_HINT, RESET_TEMPLATE, RESET_TEMPLATE_DESCRIPTION,
+    SAMPLE_PHONE, SAVE_FILE, SAVING, SOURCE_LABEL, START_FROM_GENERATED, TAB_FILES, TAB_FIRMWARE,
+    TEMPLATE_ERRORS_TITLE, TEMPLATE_WARNINGS_TITLE, UPDATED_LABEL, VARIABLES, VARIABLES_LABEL,
+    VARIABLES_NOTE, choice_label, choice_value, file_editor_title, firmware_missing_text,
+    format_mac, insertion_point, label_of, last_error_phone, line_error_text,
+    reset_template_question,
 };
 use crate::server::{
     FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, PhoneFileDelete,
-    PhoneFilePreview, PhoneFileSave, PhoneFirmwareChoice, TemplateErrorRow, phone_file,
+    PhoneFilePreview, PhoneFileSave, PhoneFirmwareChoice, TemplateErrorRow, TemplateSaveOutcome,
+    phone_file,
 };
 use icons::{ChevronRight, FileCode};
 use leptos::form::ActionForm;
@@ -65,10 +67,14 @@ pub fn file_href(tenant: &str, vendor: &str, model: &str) -> String {
 
 /// Testo di un errore della sorgente: «Riga 3: …».
 pub fn template_error_text(error: &TemplateErrorRow) -> String {
-    match error.line {
-        Some(line) => format!("Riga {line}: {}", error.message),
-        None => error.message.clone(),
-    }
+    line_error_text(error.line, &error.message)
+}
+
+/// «Ripristina il predefinito» c'è se il file personalizzato era già
+/// salvato all'apertura o se un salvataggio di questa pagina è riuscito
+/// (anche con avvisi, quando la pagina non si ricarica).
+pub fn shows_reset(saved: bool, outcome: Option<&TemplateSaveOutcome>) -> bool {
+    saved || outcome.is_some_and(|outcome| outcome.errors.is_empty())
 }
 
 /// Data di un aggiornamento, o «—».
@@ -362,7 +368,7 @@ pub fn FileEditorPage() -> impl IntoView {
                                 }
                                 .into_any(),
                                 Ok(None) => view! {
-                                    <EmptyState title="Modello inesistente" description=crate::phones::INVALID_FILE_MODEL />
+                                    <EmptyState title=MODEL_MISSING_TITLE description=crate::phones::INVALID_FILE_MODEL />
                                 }
                                 .into_any(),
                                 Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
@@ -513,15 +519,23 @@ fn FileEditor(
             </Alert>
         }
     });
-    let reset = view.saved.then(|| {
-        view! {
-            <ResetCard
-                tenant=tenant.clone()
-                vendor=vendor.clone()
-                model=model.clone()
-            />
+    // Dopo il primo salvataggio con avvisi la pagina non si ricarica: il
+    // ripristino compare lo stesso (revisione finale, M4).
+    let already_saved = view.saved;
+    let reset = {
+        let (tenant, vendor, model) = (tenant.clone(), vendor.clone(), model.clone());
+        move || {
+            shows_reset(already_saved, outcome.get().as_ref()).then(|| {
+                view! {
+                    <ResetCard
+                        tenant=tenant.clone()
+                        vendor=vendor.clone()
+                        model=model.clone()
+                    />
+                }
+            })
         }
-    });
+    };
     let preview_result = move || {
         let tenant = preview_tenant.clone();
         match preview.value().get() {
@@ -640,7 +654,7 @@ fn FileEditor(
                                     size=ButtonSize::Sm
                                     attr:disabled=move || !hydrated.get() || saving.get()
                                 >
-                                    {move || if saving.get() { "Salvataggio…" } else { SAVE_FILE }}
+                                    {move || if saving.get() { SAVING } else { SAVE_FILE }}
                                 </Button>
                             </div>
                         </div>
@@ -668,7 +682,7 @@ fn FileEditor(
                             attr:disabled=move || !hydrated.get() || previewing.get()
                             on:click=run_preview
                         >
-                            {move || if previewing.get() { "Anteprima…" } else { PREVIEW_BUTTON }}
+                            {move || if previewing.get() { PREVIEWING } else { PREVIEW_BUTTON }}
                         </Button>
                     </div>
                     {preview_result}
@@ -709,7 +723,7 @@ fn ResetCard(tenant: String, vendor: String, model: String) -> impl IntoView {
                                         <AlertDialogDescription>{RESET_TEMPLATE_DESCRIPTION}</AlertDialogDescription>
                                     </AlertDialogHeader>
                                     <AlertDialogFooter>
-                                        <AlertDialogClose>"Annulla"</AlertDialogClose>
+                                        <AlertDialogClose>{CANCEL}</AlertDialogClose>
                                         <Button
                                             variant=ButtonVariant::Destructive
                                             attr:r#type="submit"
@@ -728,4 +742,32 @@ fn ResetCard(tenant: String, vendor: String, model: String) -> impl IntoView {
         </SectionCard>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Revisione finale, M4: il ripristino compare dopo il primo
+    /// salvataggio riuscito con avvisi, senza ricaricare la pagina.
+    #[test]
+    fn reset_shows_after_a_save_with_warnings() {
+        let with_warnings = TemplateSaveOutcome {
+            errors: Vec::new(),
+            warnings: vec!["avviso".into()],
+        };
+        let refused = TemplateSaveOutcome {
+            errors: vec![TemplateErrorRow {
+                line: Some(2),
+                message: "errore".into(),
+            }],
+            warnings: Vec::new(),
+        };
+        assert!(!shows_reset(false, None));
+        assert!(shows_reset(false, Some(&with_warnings)));
+        assert!(!shows_reset(false, Some(&refused)));
+        assert!(shows_reset(true, None));
+        assert!(shows_reset(true, Some(&refused)));
+        assert_eq!(template_error_text(&refused.errors[0]), "Riga 2: errore");
+    }
 }

@@ -608,6 +608,23 @@ pub const FILE_TEMPLATE_BADGE: &str = "File personalizzato";
 pub const SAMPLE_PHONE: &str = "Telefono di esempio";
 pub const PREVIEW_FOR_LABEL: &str = "Anteprima per";
 pub const PREVIEW_BUTTON: &str = "Anteprima";
+/// Pulsante dell'anteprima mentre aspetta la risposta.
+pub const PREVIEWING: &str = "Anteprima…";
+/// Pulsante di salvataggio mentre aspetta la risposta.
+pub const SAVING: &str = "Salvataggio…";
+/// Chiude un dialogo senza fare nulla.
+pub const CANCEL: &str = "Annulla";
+/// Titolo dell'editor per un modello fuori catalogo.
+pub const MODEL_MISSING_TITLE: &str = "Modello inesistente";
+
+/// Errore della sorgente con la riga: «Riga 3: …» (senza riga, il
+/// messaggio).
+pub fn line_error_text(line: Option<u32>, message: &str) -> String {
+    match line {
+        Some(line) => format!("Riga {line}: {message}"),
+        None => message.to_string(),
+    }
+}
 pub const SAVE_FILE: &str = "Salva";
 pub const EDIT_FILE: &str = "Modifica";
 /// Titolo dell'Alert con gli errori della sorgente.
@@ -1201,6 +1218,12 @@ pub const TUI_UPLOAD_ELSEWHERE: &str = "I firmware si caricano dal pannello web 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_error_text_puts_the_line_first() {
+        assert_eq!(line_error_text(Some(3), "errore"), "Riga 3: errore");
+        assert_eq!(line_error_text(None, "errore"), "errore");
+    }
+
     use super::*;
 
     #[test]
