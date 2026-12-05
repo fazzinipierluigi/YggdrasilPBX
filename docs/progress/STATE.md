@@ -1,9 +1,9 @@
 # STATE
 
 Aggiornato: 2026-12-05 (Fase 3, pezzo 2 — catalogo dei modelli e tasti programmabili — completato
-sul branch `feat/phase3-catalog-keys` con la prova end-to-end 16p verde su debian-12 e
-alpine-3.22; prossimo: l'ondata di correzioni finale, la revisione finale e il merge in
-`develop`; il pezzo 1 è unito in `develop` dal 2026-12-05, la Fase 2 è chiusa dal 2026-12-04)
+e unito in `develop` il 2026-12-05 dopo la revisione finale e l'ondata di correzioni; prossimo:
+il pezzo 3 della Fase 3; il pezzo 1 è unito in `develop` dal 2026-12-05, la Fase 2 è chiusa dal
+2026-12-04)
 
 ## Fase corrente
 Fase 3 — Provisioning e rubriche, in pezzi (scomposizione in
@@ -17,8 +17,7 @@ Pezzo 2 (catalogo dei modelli e tasti programmabili: 47 modelli di Yealink, Snom
 Fanvil, Poly e Gigaset, basi DECT, linee in più, tasti con modelli dei tasti per tenant, BLF
 con hint e `subscribe_context`, fuso, lingua, ora e suoneria con override per telefono; REST,
 web e TUI; spec `docs/superpowers/specs/2026-12-05-phase3-catalog-keys-design.md`) completato
-sul branch `feat/phase3-catalog-keys` il 2026-12-05, merge in `develop` non ancora eseguito
-(dettaglio nel JOURNAL del 2026-12-05, «Fase 3, pezzo 2»).
+e unito in `develop` il 2026-12-05 (dettaglio nel JOURNAL del 2026-12-05, «Fase 3, pezzo 2»).
 
 Fase 2 (chiusa):
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,
@@ -658,11 +657,12 @@ Fase 3, pezzo 2 (catalogo dei modelli e tasti programmabili; spec
 `feat/phase3-catalog-keys` il 2026-12-05: quindici task e la prova end-to-end (sezione 16p),
 verde su debian-12 (2733 verifiche, 161 della 16p) e alpine-3.22 (2734 verifiche, 161 della
 16p). La prova non ha trovato difetti del prodotto; il `SUBSCRIBE` di un telefono e di una
-postazione arriva agli hint di un interno e di uno slot. Prossimo: l'ondata di correzioni finale
-(rilievi rimandati nel registro SDD `.superpowers/sdd/2026-12-05-phase3-catalog-keys/progress.md`,
-fra cui il test a due tenant sull'isolamento BLF, il 500 per un modello uscito dal catalogo, il
-trasporto nel `PUT` parziale e i minori dei Task 2-14), poi la revisione finale e il merge in
-`develop`. Limiti dichiarati: nessun telefono fisico (prova a mano di tasti, BLF e DECT nel report
+postazione arriva agli hint di un interno e di uno slot. Revisione finale su opus: «pronto con correzioni», 2 Important e nessun Critical; corretti
+nell'ondata finale (test a due tenant sull'isolamento BLF; «Personalizza partendo dal modello»
+copia solo i tasti validi per il telefono e segnala gli altri; scelta del modo dei tasti con i
+componenti rust-ui), confermati da una re-review mirata. Unito in `develop` il 2026-12-05 con un
+fast-forward, senza push. Minori rimandati alla Fase 11 (registro in
+`.superpowers/archive/2026-12-05-phase3-catalog-keys-final-review.md`). Limiti dichiarati: nessun telefono fisico (prova a mano di tasti, BLF e DECT nel report
 del mattino se l'utente ha uno dei modelli); le parti **[ASSUNZIONE]** del Task 1 (chiavi
 Fanvil, parametri Gigaset, file comune del W80B, indici delle lingue Poly) vanno confermate su
 hardware. Poi il pezzo 3 della Fase 3.
