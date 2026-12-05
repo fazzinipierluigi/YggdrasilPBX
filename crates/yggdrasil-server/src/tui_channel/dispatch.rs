@@ -303,10 +303,18 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::PhoneTemplatesList
         | Op::PhoneTemplateGet { .. }
         | Op::PhoneTemplateSet { .. }
-        | Op::PhoneTemplateDelete { .. }) => super::phones::run(op, t).await,
-        op @ (Op::PlatformProvisioningGet | Op::PlatformProvisioningSet { .. }) => {
-            super::phones::run(op, t).await
-        }
+        | Op::PhoneTemplateDelete { .. }
+        | Op::PhoneFilesList
+        | Op::PhoneFileGet { .. }
+        | Op::PhoneFilePreview { .. }
+        | Op::PhoneFileDelete { .. }
+        | Op::FirmwareList
+        | Op::FirmwareChoiceSet { .. }) => super::phones::run(op, t).await,
+        op @ (Op::PlatformProvisioningGet
+        | Op::PlatformProvisioningSet { .. }
+        | Op::FirmwareLibrary
+        | Op::FirmwareDefaultSet { .. }
+        | Op::FirmwareDelete { .. }) => super::phones::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }

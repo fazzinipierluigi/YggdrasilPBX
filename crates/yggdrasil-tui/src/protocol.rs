@@ -673,6 +673,64 @@ pub enum Op {
         vendor: String,
         model: String,
     },
+    /// File personalizzati del tenant (Fase 3, pezzo 3): `[{vendor, model,
+    /// mode, updated_at, error, phones}]`, senza sorgente (`Phones:
+    /// Lettura`), lo stesso JSON di `GET /{slug}/phone-files`.
+    PhoneFilesList,
+    /// Sorgente del file personalizzato `{vendor, model, mode, source,
+    /// updated_at, last_error}`: solo con `Phones: Scrittura`. La TUI la
+    /// mostra in sola lettura (spec §14).
+    PhoneFileGet {
+        vendor: String,
+        model: String,
+    },
+    /// Anteprima del file personalizzato salvato `{text, errors, warnings}`
+    /// per il telefono d'esempio (`mac` assente) o per un telefono del
+    /// modello, mascherata (`Phones: Scrittura`).
+    PhoneFilePreview {
+        vendor: String,
+        model: String,
+        mac: Option<String>,
+    },
+    /// Ritorno al file generato.
+    PhoneFileDelete {
+        vendor: String,
+        model: String,
+    },
+    /// Firmware per modello del tenant, lo stesso JSON di `GET
+    /// /{slug}/firmware` (`Phones: Lettura`).
+    FirmwareList,
+    /// Scelta del firmware del tenant per un modello.
+    FirmwareChoiceSet {
+        vendor: String,
+        model: String,
+        choice: FirmwareChoice,
+    },
+    /// Libreria dei firmware della piattaforma: il JSON di `GET
+    /// /platform/firmware` più `defaults` (`{"<vendor>/<modello>":
+    /// versione}`). Nessun caricamento dalla TUI (spec §14).
+    FirmwareLibrary,
+    /// Predefinito di piattaforma di un modello; `None` lo toglie.
+    FirmwareDefaultSet {
+        vendor: String,
+        model: String,
+        version: Option<String>,
+    },
+    FirmwareDelete {
+        short_id: String,
+    },
+}
+
+/// Scelta del firmware del tenant per un modello, come il corpo di `PUT
+/// /{slug}/firmware/{vendor}/{model}`: `{"type": "platform"}` (segue il
+/// predefinito della piattaforma), `{"type": "off"}`, `{"type": "version",
+/// "version": …}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FirmwareChoice {
+    Platform,
+    Off,
+    Version { version: String },
 }
 
 /// Oggetto che si può registrare.
@@ -1064,6 +1122,15 @@ impl Op {
             Self::PhoneTemplateGet { .. } => "phone_template_get",
             Self::PhoneTemplateSet { .. } => "phone_template_set",
             Self::PhoneTemplateDelete { .. } => "phone_template_delete",
+            Self::PhoneFilesList => "phone_files_list",
+            Self::PhoneFileGet { .. } => "phone_file_get",
+            Self::PhoneFilePreview { .. } => "phone_file_preview",
+            Self::PhoneFileDelete { .. } => "phone_file_delete",
+            Self::FirmwareList => "firmware_list",
+            Self::FirmwareChoiceSet { .. } => "firmware_choice_set",
+            Self::FirmwareLibrary => "firmware_library",
+            Self::FirmwareDefaultSet { .. } => "firmware_default_set",
+            Self::FirmwareDelete { .. } => "firmware_delete",
         }
     }
 
@@ -1096,7 +1163,10 @@ impl Op {
             | Self::PlatformBackupDelete { .. }
             | Self::PlatformBackupRestore { .. }
             | Self::PlatformProvisioningGet
-            | Self::PlatformProvisioningSet { .. } => true,
+            | Self::PlatformProvisioningSet { .. }
+            | Self::FirmwareLibrary
+            | Self::FirmwareDefaultSet { .. }
+            | Self::FirmwareDelete { .. } => true,
             Self::TenantSystemStatus
             | Self::ExtensionsList
             | Self::ExtensionGet { .. }
@@ -1244,7 +1314,13 @@ impl Op {
             | Self::PhoneTemplatesList
             | Self::PhoneTemplateGet { .. }
             | Self::PhoneTemplateSet { .. }
-            | Self::PhoneTemplateDelete { .. } => false,
+            | Self::PhoneTemplateDelete { .. }
+            | Self::PhoneFilesList
+            | Self::PhoneFileGet { .. }
+            | Self::PhoneFilePreview { .. }
+            | Self::PhoneFileDelete { .. }
+            | Self::FirmwareList
+            | Self::FirmwareChoiceSet { .. } => false,
         }
     }
 }
@@ -2037,13 +2113,40 @@ mod tests {
                 vendor: s(),
                 model: s(),
             },
+            Op::PhoneFilesList,
+            Op::PhoneFileGet {
+                vendor: s(),
+                model: s(),
+            },
+            Op::PhoneFilePreview {
+                vendor: s(),
+                model: s(),
+                mac: Some(s()),
+            },
+            Op::PhoneFileDelete {
+                vendor: s(),
+                model: s(),
+            },
+            Op::FirmwareList,
+            Op::FirmwareChoiceSet {
+                vendor: s(),
+                model: s(),
+                choice: FirmwareChoice::Version { version: s() },
+            },
+            Op::FirmwareLibrary,
+            Op::FirmwareDefaultSet {
+                vendor: s(),
+                model: s(),
+                version: None,
+            },
+            Op::FirmwareDelete { short_id: s() },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 174);
+        assert_eq!(ops.len(), 183);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -2052,15 +2155,53 @@ mod tests {
         }
     }
 
-    /// Piattaforma: le operazioni `platform_*` e l'avvio/arresto di
-    /// Asterisk; tutte le altre sono del tenant.
+    /// Piattaforma: le operazioni `platform_*`, l'avvio/arresto di
+    /// Asterisk e la libreria dei firmware (pezzo 3: i nomi della spec);
+    /// tutte le altre sono del tenant.
     #[test]
     fn platform_ops_are_classified_for_every_variant() {
         for op in all_ops() {
             let name = op.name();
-            let expected = name.starts_with("platform_") || name.starts_with("asterisk_");
+            let expected = name.starts_with("platform_")
+                || name.starts_with("asterisk_")
+                || matches!(
+                    name,
+                    "firmware_library" | "firmware_default_set" | "firmware_delete"
+                );
             assert_eq!(op.is_platform(), expected, "{name}");
         }
+    }
+
+    /// File personalizzati e firmware nella TUI: niente scrittura della
+    /// sorgente e niente caricamento (spec §14).
+    #[test]
+    fn files_and_firmware_never_write_the_source_nor_upload() {
+        let names: Vec<&str> = all_ops()
+            .iter()
+            .map(Op::name)
+            .filter(|name| name.starts_with("phone_file") || name.starts_with("firmware"))
+            .collect();
+        assert_eq!(names.len(), 9);
+        for name in names {
+            assert!(!name.contains("upload"), "{name}");
+            assert!(
+                !name.ends_with("_set") || name.starts_with("firmware_"),
+                "{name}"
+            );
+        }
+        let wire = serde_json::to_value(Op::FirmwareChoiceSet {
+            vendor: "yealink".into(),
+            model: "T54W".into(),
+            choice: FirmwareChoice::Version {
+                version: "96.86.0.70".into(),
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"op": "firmware_choice_set", "vendor": "yealink", "model": "T54W",
+                "choice": {"type": "version", "version": "96.86.0.70"}})
+        );
     }
 
     /// Backup nella TUI: niente download e niente chiave di recupero

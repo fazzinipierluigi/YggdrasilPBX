@@ -21,6 +21,7 @@ use crate::ui::app::{Action, Effects, Env, Purpose, STATUS_PERIOD, decode};
 use crate::ui::backup::BackupView;
 use crate::ui::calls::CallsView;
 use crate::ui::cdr::CdrView;
+use crate::ui::firmware::FirmwareView;
 use crate::ui::layout::{KeyHint, muted_style, wrapped};
 use crate::ui::logs::LogView;
 use crate::ui::manage::ManageView;
@@ -55,6 +56,7 @@ pub enum Section {
     PlatformTrunks,
     Security,
     Provisioning,
+    Firmware,
     Backup,
     LogAsterisk,
     LogYggdrasil,
@@ -86,6 +88,7 @@ impl Section {
             Self::PlatformTrunks => "Trunk IP",
             Self::Security => "Sicurezza",
             Self::Provisioning => yggdrasil_ui::phones::PLATFORM_TITLE,
+            Self::Firmware => yggdrasil_ui::phones::FIRMWARE_PAGE_TITLE,
             Self::Backup => yggdrasil_ui::backup::PAGE_TITLE,
             Self::LogAsterisk => "Log Asterisk",
             Self::LogYggdrasil => "Log Yggdrasil",
@@ -135,6 +138,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             Section::PlatformTrunks,
             Section::Security,
             Section::Provisioning,
+            Section::Firmware,
             Section::Backup,
             Section::LogAsterisk,
             Section::LogYggdrasil,
@@ -230,6 +234,7 @@ pub enum Content {
     PlatformTrunks(TrunksView),
     Security(SecurityView),
     Provisioning(ProvisioningView),
+    Firmware(Box<FirmwareView>),
     Phones(Box<PhonesView>),
     Backup(BackupView),
     /// Interni, code, audio, IVR, ring group, trunk, rotte, orari e classi
@@ -252,6 +257,7 @@ impl Content {
             Section::PlatformTrunks => (Self::PlatformTrunks(TrunksView::new()), Vec::new()),
             Section::Security => (Self::Security(SecurityView::new()), Vec::new()),
             Section::Provisioning => (Self::Provisioning(ProvisioningView::new()), Vec::new()),
+            Section::Firmware => (Self::Firmware(Box::default()), Vec::new()),
             Section::Phones => (Self::Phones(Box::default()), Vec::new()),
             Section::Backup => (Self::Backup(BackupView::new()), Vec::new()),
             Section::LogAsterisk => (
@@ -298,6 +304,7 @@ impl Content {
             Self::PlatformTrunks(view) => view.tick(ctx),
             Self::Security(view) => view.tick(ctx),
             Self::Provisioning(view) => view.tick(),
+            Self::Firmware(view) => view.tick(),
             Self::Phones(view) => view.tick(ctx),
             Self::Backup(view) => view.tick(ctx),
             Self::Manage(view) => view.tick(ctx),
@@ -314,6 +321,7 @@ impl Content {
             Self::PlatformTrunks(view) => view.refresh(),
             Self::Security(view) => view.refresh(),
             Self::Provisioning(view) => view.refresh(),
+            Self::Firmware(view) => view.refresh(),
             Self::Phones(view) => view.refresh(),
             Self::Backup(view) => view.refresh(),
             Self::Manage(view) => view.refresh(),
@@ -351,6 +359,7 @@ impl Content {
             Self::PlatformTrunks(view) => view.handle_key(key),
             Self::Security(view) => view.handle_key(key),
             Self::Provisioning(view) => view.handle_key(key),
+            Self::Firmware(view) => view.handle_key(key),
             Self::Phones(view) => view.handle_key(key, ctx),
             Self::Backup(view) => view.handle_key(key),
             Self::Manage(view) => view.handle_key(key, ctx),
@@ -376,6 +385,7 @@ impl Content {
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
             (Self::Security(view), Purpose::Security(tab)) => view.on_reply(tab, result),
             (Self::Provisioning(view), Purpose::Provisioning) => view.on_reply(result),
+            (Self::Firmware(view), Purpose::Firmware) => view.on_reply(result),
             (Self::Phones(view), Purpose::Phones(call)) => return view.on_reply(call, result),
             (Self::Backup(view), Purpose::Backup(call)) => return view.on_reply(call, result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
@@ -398,6 +408,7 @@ impl Content {
             Self::PlatformTrunks(view) => view.keys(),
             Self::Security(view) => view.keys(),
             Self::Provisioning(view) => view.keys(),
+            Self::Firmware(view) => view.keys(),
             Self::Phones(view) => view.keys(),
             Self::Backup(view) => view.keys(),
             Self::Manage(view) => view.keys(ctx),
@@ -415,6 +426,7 @@ impl Content {
             Self::PlatformTrunks(view) => view.render(frame, area),
             Self::Security(view) => view.render(frame, area),
             Self::Provisioning(view) => view.render(frame, area),
+            Self::Firmware(view) => view.render(frame, area),
             Self::Phones(view) => view.render(frame, area),
             Self::Backup(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),

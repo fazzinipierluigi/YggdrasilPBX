@@ -169,6 +169,8 @@ pub enum Purpose {
     Phones(crate::ui::phones::PhonesCall),
     /// Lettura del provisioning di piattaforma.
     Provisioning,
+    /// Libreria dei firmware della piattaforma.
+    Firmware,
     /// Rilettura dell'HTTP in chiaro prima di salvare il modulo aperto del
     /// provisioning: se sul server era spento si chiede la conferma.
     PlainHttpCheck,
@@ -283,6 +285,10 @@ pub enum Submit {
     PlatformProvisioning,
     /// Un tasto di un telefono o di un modello dei tasti.
     Key(Box<crate::ui::phone_keys::KeySave>),
+    /// Scelta del firmware del tenant per un modello.
+    FirmwareChoice(crate::ui::phone_files::ChoiceSave),
+    /// Predefinito di piattaforma del firmware di un modello.
+    FirmwareDefault(crate::ui::firmware::DefaultSave),
 }
 
 impl Submit {
@@ -334,6 +340,8 @@ impl Submit {
             Self::ProvisioningRotate(slug) => phones::rotate_op(slug, form),
             Self::PlatformProvisioning => Ok(provisioning::op(form)),
             Self::Key(save) => phone_keys::key_op(save, form),
+            Self::FirmwareChoice(save) => crate::ui::phone_files::choice_op(save, form),
+            Self::FirmwareDefault(save) => Ok(crate::ui::firmware::default_op(save, form)),
         }
     }
 
@@ -402,6 +410,8 @@ impl Submit {
             Self::ProvisioningRotate(_) => phones::rotate_done(),
             Self::PlatformProvisioning => provisioning::done(),
             Self::Key(save) => phone_keys::done(save),
+            Self::FirmwareChoice(_) => crate::ui::phone_files::choice_done(),
+            Self::FirmwareDefault(_) => crate::ui::firmware::default_done(),
         }
     }
 
@@ -823,6 +833,7 @@ impl App {
             | Purpose::Language
             | Purpose::Phones(..)
             | Purpose::Provisioning
+            | Purpose::Firmware
             | Purpose::Manage(..) => {
                 let ctx = Ctx {
                     identity: &main.identity,
