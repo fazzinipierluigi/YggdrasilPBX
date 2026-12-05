@@ -28,7 +28,26 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 - Docker usato solo come strumento di test (container MongoDB della suite, test di
   installazione su matrice di distribuzioni); il prodotto non usa container.
 
-## Fase 3, pezzo 2: catalogo dei modelli e tasti programmabili (branch `feat/phase3-catalog-keys`, merge non ancora eseguito)
+## Fase 3, pezzo 3: file personalizzati e firmware (branch `feat/phase3-templates-firmware`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-12-05-phase3-templates-firmware-design.md`, piano
+`docs/superpowers/plans/2026-12-05-phase3-templates-firmware.md`, prove preliminari
+`docs/progress/tasks/2026-12-05-prova-template-firmware.md`. File personalizzati per tenant e
+modello di telefono: template `minijinja` in una sandbox (niente caricatore né `debug()`,
+`fuel`, ricorsione, limiti di sorgente e uscita, escape del formato) reso nel sottocomando
+`yggdrasil render-template` con `RLIMIT_AS` e `RLIMIT_CPU`; modi «Aggiunte» e «File intero»,
+validazione al salvataggio, ripiego sul file generato, anteprima mascherata. Libreria dei
+firmware della piattaforma con caricamento in streaming e SHA-256, predefinito per modello e
+scelta del tenant; firmware nei file di Yealink, Snom, Grandstream, Poly e Gigaset (Fanvil
+dalla pagina web del telefono); scaricamento solo con il token e solo se effettivo per il
+tenant; stato del firmware dallo User-Agent. REST, pannello, TUI, audit, controllo 15 di
+`check-security`, migrazioni; template nel backup, firmware no. Test di installazione con la
+sezione 16q nuova (verde su debian-12, 2913 verifiche, 180 della 16q, e alpine-3.22,
+2914 verifiche, 180 della 16q). Limiti: nessun telefono fisico né firmware vero; le parti
+**[ASSUNZIONE]** (blocco Gigaset, master Poly comune, «Aggiunte» ripetute, riscaricamento
+Yealink) vanno confermate su hardware.
+
+## Fase 3, pezzo 2: catalogo dei modelli e tasti programmabili (branch `feat/phase3-catalog-keys`, merge in `develop` il 2026-12-05)
 
 Spec `docs/superpowers/specs/2026-12-05-phase3-catalog-keys-design.md`, piano
 `docs/superpowers/plans/2026-12-05-phase3-catalog-keys.md`, prove preliminari
@@ -92,7 +111,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) chiuso (merge in `develop` il 2026-11-30). Pezzo 6 (registrazioni ed esportazione del registro, §5, spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) chiuso (merge in `develop` il 2026-12-01), con la prova end-to-end (sezione 16l) verde su debian-12 e alpine-3.22. Pezzo 7 (sicurezza, §9: firewall applicativo, rilevamento delle intrusioni, controllo dell'hardening, spec `docs/superpowers/specs/2026-12-01-phase2-security-design.md`) chiuso (merge in `develop` il 2026-12-02), con la prova end-to-end (sezione 16m) verde su debian-12 e alpine-3.22. Pezzo 8 (backup e ripristino, §11, spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`) chiuso (merge in `develop` il 2026-12-04): backup interni opzionali e spenti di default, ripristino di un tenant a caldo e ripristino completo a freddo, prova end-to-end nella sezione 16n verde su debian-12 e alpine-3.22. La Fase 2 è chiusa |
-| 3 | Provisioning e rubriche | In corso, in pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning HTTPS, sezione 16o) chiuso (merge in `develop` il 2026-12-05). Pezzo 2 (catalogo dei modelli e tasti programmabili, sezione 16p) completato sul branch `feat/phase3-catalog-keys`, prova end-to-end verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito |
+| 3 | Provisioning e rubriche | In corso, in pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning HTTPS, sezione 16o) chiuso (merge in `develop` il 2026-12-05). Pezzo 2 (catalogo dei modelli e tasti programmabili, sezione 16p) chiuso (merge in `develop` il 2026-12-05). Pezzo 3 (file personalizzati e firmware, sezione 16q) completato sul branch `feat/phase3-templates-firmware`, prova end-to-end verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito |
 | 4 | API/WebSocket/Web CTI | Da fare |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
 | 6 | AI Agents v1: vault, tre tipi di tool, tool di sistema, tre fasi, Agent Studio | Da fare; `yggdrasil-bifrost`, `yggdrasil-vault`, `yggdrasil-sandbox`, `muspell` vuoti |

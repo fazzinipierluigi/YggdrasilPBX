@@ -291,13 +291,13 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: tutto.
 - Produces: la sezione 16q con i 21 casi della spec §17; riuso di `prov-ca`, `prov-get` e della configurazione `direct_tls` della 16o (con lo stesso ripristino finale); helper `prov-head` se `prov-get` non basta per `HEAD`.
 
-- [ ] **Step 1: Scrivere la sezione 16q**: preparazione (SHA-256 dei quattro file con MAC, quattro firmware finti con `head -c … /dev/urandom` e `sha256sum`, sessione di piattaforma) e i 21 casi; controlli XML con `python3 -c 'import xml.etree.ElementTree'`; il caso 12 misura il tempo di risposta e verifica che il PID del servizio non cambi.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o, 16p e 16q verdi.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o, 16p e 16q verdi.
-- [ ] **Step 5: Eseguire i test per crate e per suite, uno alla volta, più clippy e fmt.** Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
-- [ ] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico né firmware vero; parti **[ASSUNZIONE]** del Task 1 da confermare su hardware) e i Ruling di questo piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end dei file personalizzati e dei firmware`.
+- [x] **Step 1: Scrivere la sezione 16q**: preparazione (SHA-256 dei quattro file con MAC, quattro firmware finti con `head -c … /dev/urandom` e `sha256sum`, sessione di piattaforma) e i 21 casi; controlli XML con `python3 -c 'import xml.etree.ElementTree'`; il caso 12 misura il tempo di risposta e verifica che il PID del servizio non cambi.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o, 16p e 16q verdi.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o, 16p e 16q verdi.
+- [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta, più clippy e fmt.** Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
+- [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico né firmware vero; parti **[ASSUNZIONE]** del Task 1 da confermare su hardware) e i Ruling di questo piano.
+- [x] **Step 7: Commit** `test: prova end-to-end dei file personalizzati e dei firmware`.
 
 ---
 

@@ -3245,3 +3245,93 @@ esempio; nessuna lingua né provisioning periodico), file comune del W80B (`y000
 W80B. La base Gigaset va messa a mano nel ruolo «All-in-one». I rilievi rimandati all'ondata di
 correzioni finale (fra cui il test a due tenant sull'isolamento BLF e i minori del registro SDD)
 restano aperti.
+
+## 2026-12-05 — Fase 3, pezzo 3: file personalizzati e firmware (Task 10, prova end-to-end)
+
+Branch `feat/phase3-templates-firmware`, spec
+`docs/superpowers/specs/2026-12-05-phase3-templates-firmware-design.md`, piano
+`docs/superpowers/plans/2026-12-05-phase3-templates-firmware.md` (Task 1-10), prove preliminari
+`docs/progress/tasks/2026-12-05-prova-template-firmware.md` (i loro «Vincoli per i task
+successivi» prevalgono su spec e piano).
+
+**Cosa c'è.** File personalizzati per tenant e modello di telefono (`phone_file_templates`):
+template `minijinja` 3.1.0 senza caricatore, `debug()`, macro né `include`, variabili non
+definite come errore, `fuel` 150 000, ricorsione 16, sorgente 64 KiB, uscita 1 MiB, escape del
+formato (`Cfg` senza a capo e caratteri di controllo, `Xml` con le entità); modi «Aggiunte»
+(nel punto del produttore) e «File intero» con `{{ generated }}`. Il rendering gira nel
+sottocomando nascosto `yggdrasil render-template` dello stesso binario (`/proc/self/exe`),
+riconosciuto prima del runtime di tokio, che si limita con `setrlimit` (`RLIMIT_AS` =
+`VmSize` + 128 MiB, `RLIMIT_CPU` 2 s), ucciso dopo 3 s, al massimo 4 insieme. Validazione al
+salvataggio con il profilo d'esempio (422 `{"errors": [{line, message}]}`) e con i telefoni
+veri (avvisi); ripiego sul file generato con `last_error` e l'avviso
+`file_personalizzato_non_valido`; anteprima con il profilo mascherato prima del rendering.
+Libreria dei firmware della piattaforma (`/var/lib/yggdrasil/firmware`, `0700`, file
+`<sha256>.bin` `0600`, caricamento in streaming con SHA-256, limiti 512 MiB / 8 GiB / 1 GiB
+libero, 507 senza spazio), predefinito per modello, scelta del tenant (`platform`, `off`,
+`version`); firmware nei file di Yealink, Snom (con `snom<modello>-firmware.htm`), Grandstream
+(`P6767`, non `P212`), Poly (master del telefono e comune) e Gigaset; Fanvil senza (422 nella
+libreria). Scaricamento da `/_prov/<token>/fw-<short_id>-…` solo se effettivo per il tenant,
+sempre 200 col corpo intero (`Range` ignorato), `ETag`, 16 scaricamenti insieme. Stato dallo
+User-Agent (`aggiornato`, `da_aggiornare`, `sconosciuto`). REST, pannello (schede «File
+personalizzati» e «Firmware», editor, pagina di piattaforma «Firmware»), TUI (senza scrittura
+della sorgente né caricamento); audit `phone_file.set`, `phone_file.delete`, `firmware.choice`,
+`firmware.upload`, `firmware.update`, `firmware.delete`, `firmware.default`; controllo 15 di
+`check-security`; migrazioni telefonia 15 e controllo `yggdrasil-firmware` v1; libreria fuori
+dal backup, template dentro.
+
+**Prova end-to-end (16q).** Gira dentro la 16o e prima della pulizia della 16p (Ruling 6): ne
+riusa `direct_tls`, la CA nei container SIPp, l'URL del token e i telefoni (T54W di 190, Snom
+D785 di 191, GRP2614 di 192, VVX450 di 194). Un sottocomando nuovo di
+`packaging/test/sipp/run.sh`, `prov-sum`, scarica in GET o `HEAD` (con un'intestazione in più
+facoltativa) e stampa intestazioni, dimensione e SHA-256 del corpo, che non passa dal relay;
+nessuna operazione nuova del relay di MongoDB. I 21 casi della spec §17 sono verdi, più: il
+sottocomando `render-template` del binario di release (musl statico) risponde in JSON; un
+firmware Fanvil è rifiutato con 422; `Range` e `If-None-Match` ricevono 200 col corpo intero.
+Il raddoppio di stringhe (40 volte) risponde 422 in meno di 100 ms con il PID del servizio
+invariato. V4 del Task 1: il server non dà mai 304 e Yealink non ha chiave di confronto, quindi
+un telefono che controlla due volte di fila riceve due volte il file; se il telefono lo
+riscarica davvero si sa solo con l'hardware, e README e documenti lo dichiarano come limite.
+
+Difetti trovati dalla prova, tutti del test: la 16m contava 14 controlli di `check-security`
+(ora 15, con «Firmware»); le richieste rifiutate prima del corpo con qualche MiB di corpo
+tornavano con stato 000 da curl (il servizio risponde 422 senza leggere il corpo e chiude la
+connessione mentre curl invia): ora mandano 1 KiB; il token di acme nelle pagine
+dell'amministratore del tenant è atteso (l'URL in chiaro per chi ha `Scrittura`, pezzo 1),
+quindi si cerca solo nella pagina di piattaforma; su alpine il tempo del raddoppio usciva 0 ms
+(il `date` di busybox non ha `%N`): ora si misura con `python3` (95 ms su alpine, 89 ms su
+debian con `date`; il giro verde di debian è con la misura precedente, uguale su GNU).
+
+Scostamenti della 16q dalla spec: il «telefono di 190» è il T54W `80:5E:C0:AA:16:09` e il
+secondo tenant è beta (non globex); «lo stesso file di nuovo» si carica con un'altra versione
+(409, file già presente), perché con la stessa versione per lo stesso modello il servizio
+risponde 422 prima del confronto dei file (spec §9.1), provato a parte; il caso 8 alterna gli
+IP dei due container SIPp (`last_fetch` si riscrive solo con IP o file cambiati, al più una
+volta al minuto); il backup (caso 20) gira prima del ritorno al predefinito (caso 15), quando i
+template ci sono, e i segreti (caso 19) alla fine; il nome ostile del caso 11 per Snom è
+quello di 191 (il telefono Snom), con `<`, `&`, `"`, a capo e `</phone-settings>`.
+
+Esito: debian-12 verde, 2913 verifiche (180 della 16q); alpine-3.22 verde, 2914 verifiche
+(180 della 16q).
+
+**Ruling del piano** (dettaglio nel piano):
+1. il Task 2 crea tutti i contratti, così i Task 3-5 e 6-7 lavorano in parallelo;
+2. una suite nuova per ogni blocco; gli snapshot dei pezzi 1 e 2 non cambiano;
+3. il firmware entra nei sei generatori in un solo task;
+4. motore e processo figlio nello stesso task (la sandbox si giudica con entrambi);
+5. lato piattaforma e lato tenant si dividono i file del server;
+6. la 16q riusa preparazione e telefoni delle 16o e 16p;
+7. il raddoppio e i cicli nella 16q si giudicano dal tempo di risposta e dal PID, la memoria
+   nei test del Task 3;
+8. limiti dei firmware come campi di `ProvisioningShared` sostituibili nei test.
+Dal registro SDD: `RLIMIT_AS` dinamico e `fuel` 150 000 misurati sul binario reale; Fanvil senza
+firmware e Gigaset con; escape `Cfg` senza taglio a 99 caratteri; anteprima di chi ha `Lettura`
+senza template (Ruling 14 della spec) e avviso `file_personalizzato_non_valido` del dettaglio
+derivato da `last_error` invece che da un rendering a ogni GET: entrambi per l'ondata finale.
+
+**Limiti.** Nessun telefono fisico e nessun firmware vero: i firmware sono file casuali, i nomi
+delle chiavi vengono dalla documentazione dei produttori (prove preliminari). Da confermare su
+hardware le parti **[ASSUNZIONE]**: blocco firmware Gigaset (template wazo Nx70),
+`APP_FILE_PATH_<modello>` del master Poly comune, «Aggiunte» che ripetono una chiave su Snom,
+Grandstream e Gigaset, se Yealink riscarica lo stesso firmware a ogni controllo. Il servizio
+chiude la connessione quando rifiuta un caricamento prima di leggerne il corpo: un client che
+sta inviando molti MiB può vedere un errore di rete invece del 422. I minori del registro SDD restano per l'ondata di correzioni finale.

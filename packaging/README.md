@@ -1223,6 +1223,157 @@ Nell'audit del tenant: `phone.keys` (tasti del telefono), `phone_template.set` e
 campi nuovi dei telefoni hanno un valore predefinito, nessun documento cambia). Tutte le rotte nuove sono nel
 modulo `Phones` (lettura per vedere tasti e modelli, scrittura per cambiarli).
 
+## File personalizzati e firmware (Fase 3, pezzo 3)
+
+Spec `docs/superpowers/specs/2026-12-05-phase3-templates-firmware-design.md`, piano
+`docs/superpowers/plans/2026-12-05-phase3-templates-firmware.md`, prove preliminari
+`docs/progress/tasks/2026-12-05-prova-template-firmware.md` (i «Vincoli per i task successivi»
+di quel documento prevalgono su spec e piano).
+
+### File personalizzati
+
+Un tenant può avere, per ogni modello di telefono, un **file personalizzato**: un template
+[minijinja](https://docs.rs/minijinja) che cambia il file con il MAC che YggdrasilPBX genera
+(per Poly `<mac>-yggdrasil.cfg`). Si scrive dalla scheda «File personalizzati» della pagina
+«Telefoni» (editor `/{slug}/admin/phones/files/{vendor}/{model}`) o con la REST
+`PUT /{slug}/phone-files/{vendor}/{model}` (`{"mode": …, "source": …}`). Due modi:
+
+- **«Aggiunte»** (`extra`): l'uscita del template si inserisce nel file generato. Yealink: in
+  fondo al file; Snom: prima di `</phone-settings>`; Grandstream: prima di `</config>`; Fanvil:
+  prima di `</sysConf>`; Poly: prima di `</polycomConfig>`; Gigaset: prima di `</nvm>`.
+  Ripetere una chiave già scritta funziona (vince l'ultima) per Yealink e, **[ASSUNZIONE]** da
+  confermare su un telefono, per Snom, Grandstream e Gigaset; **Fanvil e Poly no**: per
+  cambiare una chiave che il file generato scrive già serve il «File intero» (il salvataggio lo
+  ricorda con un avviso).
+- **«File intero»** (`replace`): l'uscita del template è il file. `{{ generated }}` è il file
+  generato (senza escape): si parte da lì e si aggiunge o si toglie.
+
+**Variabili** (in sola lettura):
+
+| Variabile | Contenuto |
+|---|---|
+| `phone.mac`, `phone.mac_colon` | MAC in 12 cifre minuscole (`805ec0aa1601`) o con i due punti |
+| `phone.vendor`, `phone.model`, `phone.family` | dal catalogo |
+| `phone.label`, `phone.expansion_modules` | etichetta (o vuota) e moduli montati |
+| `lines` | per linea: `line`, `number`, `display_name`, `username`, `password`, `transport` |
+| `sip.host`, `sip.port` | registrar dei telefoni |
+| `provisioning.url`, `provisioning.resync_min` | URL con il token, minuti fra due risincronizzazioni |
+| `settings.language`, `settings.timezone`, `settings.time_format`, `settings.ringtone` | impostazioni effettive |
+| `keys` | tasti risolti: `module`, `index`, `action` (`line`, `blf`, `speed_dial`), `value`, `label` |
+| `firmware` | `none`, oppure `version`, `url`, `sha256`, `file_name` |
+| `tenant.slug`, `tenant.name` | |
+| `generated` | il file generato, come testo |
+
+Esempio («Aggiunte» Yealink): `phone.label_extra = {{ lines[0].number }}-{{ phone.mac }}`.
+
+**Escape.** Ogni `{{ … }}` passa dall'escape del formato: nei `.cfg` Yealink spariscono a capo e
+caratteri di controllo (un valore non apre mai una riga nuova), negli XML anche `&`, `<`, `>`,
+`"` e `'` diventano entità. Saltano l'escape solo `generated` e il filtro `|safe`: chi scrive
+`|safe` sceglie di non averlo. I blocchi `{% autoescape %}` sono rifiutati.
+
+**Sandbox e limiti.** Nessun `include`, `import`, `extends`, macro né `debug()`; una variabile
+sconosciuta è un errore; sorgente 64 KiB, file reso 1 MiB, ricorsione 16, `fuel` 150 000 (un
+template realistico di 298 righe ne usa l'8,3%). Il rendering gira in un processo figlio dello
+stesso binario (`yggdrasil render-template`) che si limita da solo con `setrlimit`
+(`RLIMIT_AS` = memoria virtuale all'avvio + 128 MiB, `RLIMIT_CPU` 2 s), con l'ambiente vuoto,
+ucciso dopo 3 s, al massimo 4 insieme: un ciclo infinito o una stringa che raddoppia finiscono
+in un errore «limiti di tempo o di memoria», il servizio resta in piedi (la 16q lo prova con il
+PID e il tempo di risposta). Nessuna capability e nessun cambio alla unit.
+
+**Validazione al salvataggio.** Il template si rende con un profilo d'esempio del modello (due
+linee, password `campione-1`/`campione-2`, un firmware d'esempio) e l'uscita si controlla:
+nei `.cfg` ogni riga è un commento `#…` o `chiave = valore` (in «File intero» la prima riga è
+`#!version:1.0.0.1`); negli XML il frammento è ben formato e il «File intero» ha la radice del
+produttore (`settings`, `gs_provision`, `sysConf`, `polycomConfig`, `provisioning`). Un errore
+è un 422 `{"errors": [{"line": 2, "message": "…"}]}`. Poi il template si rende con i telefoni
+veri del modello (al massimo 50): se non funziona per uno (per esempio `lines[1]` su un
+telefono con una linea) si salva lo stesso, con un avviso che nomina il MAC.
+
+**Ripiego.** Se sul telefono il rendering fallisce, il telefono riceve il file generato (200),
+il log scrive un `warn` con tenant, modello e MAC (mai sorgente né valori), il template salva
+l'ultimo errore (con password e token sostituiti da `********`) e il dettaglio del telefono ha
+l'avviso `file_personalizzato_non_valido`. Cancellato il template, il telefono riceve di nuovo
+il file generato, identico byte per byte a quello di prima.
+
+**Anteprima e segreti.** L'anteprima (`POST …/preview`, per il profilo d'esempio o per un
+telefono) rende con il profilo già mascherato: `{{ lines[0].password }}` mostra `********`, il
+token `<token>`. La sorgente può contenere segreti scritti a mano (per esempio la password di
+amministrazione del telefono): si legge solo con `Phones: Scrittura` (con `Lettura` solo
+l'elenco), non va mai nei log né nell'audit, ed è nel backup cifrato (`phone_file_templates`).
+La TUI mostra elenco, sorgente in sola lettura e anteprima, ma non modifica il testo.
+
+### Firmware
+
+L'amministratore di piattaforma tiene una **libreria dei firmware** (pagina «Firmware» di
+piattaforma, `/platform/admin/firmware`, o REST `/platform/firmware`); i file stanno in
+`/var/lib/yggdrasil/firmware` (`0700`, dell'utente di servizio), uno per SHA-256
+(`<sha256>.bin`, `0600`). Limiti: 512 MiB per file, 8 GiB per la libreria, almeno 1 GiB libero
+dopo il caricamento (altrimenti 507), un caricamento alla volta. Caricamento con `curl`, il
+file come corpo grezzo e i dati nella query (`models` separati da virgola, `sha256` facoltativo
+ma consigliato: se non corrisponde, 422 e niente resta sul disco):
+
+```bash
+curl --fail -X POST -H "Cookie: ygg_platform_session=…" \
+  -H 'Content-Type: application/octet-stream' \
+  --data-binary @T54W-96.86.0.70.rom \
+  "https://pbx.example.org/platform/firmware?vendor=yealink&models=T54W,T57W&version=96.86.0.70&file_name=T54W-96.86.0.70.rom&sha256=$(sha256sum T54W-96.86.0.70.rom | cut -d' ' -f1)"
+```
+
+Dietro un reverse proxy serve un limite del corpo adeguato sulla rotta `/platform/firmware`:
+per nginx `client_max_body_size 600m;` (il default di 1 MiB rifiuta ogni firmware con 413),
+per Caddy `request_body { max_size 600MB }`, per Apache `LimitRequestBody 629145600`. Il file
+già presente è un 409; la stessa versione per lo stesso modello un 422.
+
+**Quale firmware riceve un telefono.** La piattaforma sceglie un **predefinito** per modello
+(`PUT /platform/firmware/defaults/{vendor}/{model}`); ogni tenant può seguirlo («Come la
+piattaforma», `{"type": "platform"}`), spegnerlo per quel modello («Non gestire»,
+`{"type": "off"}`) o scegliere un'altra versione della libreria
+(`{"type": "version", "version": …}`), con la scheda «Firmware» della pagina «Telefoni» o
+`PUT /{slug}/firmware/{vendor}/{model}`. Con un firmware effettivo il file del telefono porta
+l'indirizzo `<public_url>/_prov/<token>/fw-<short_id>-<file_name>`:
+
+| Produttore | Nel file |
+|---|---|
+| Yealink | `static.firmware.url` nel `<mac>.cfg` |
+| Snom | `update_policy` `auto_update` e `firmware_status` verso `snom<modello>-firmware.htm` (che riceve 404 senza firmware effettivo) |
+| Grandstream | `P192` (cartella), `P232` (`fw-<short_id>-`), `P233` vuoto, `P238` = 1, `P6767` = 2 in HTTPS; il telefono chiede `fw-<short_id>-<nome fisso del modello>` |
+| Poly | `APP_FILE_PATH` relativo nel master `<mac>.cfg` (senza token) e `APP_FILE_PATH_<modello>` nel master comune |
+| Gigaset | blocco `<firmware><file version=… url=…/></firmware>` nel `<MAC>.xml` (**[ASSUNZIONE]**) |
+| Fanvil | nessuno: il formato `sysConf` non ha una chiave documentata; la libreria rifiuta i firmware Fanvil (422) e la pagina dice di aggiornarli dalla pagina web del telefono |
+
+Il firmware si scarica solo con il token del tenant e solo se è effettivo per almeno un modello
+di quel tenant (altrimenti 404 senza evento); un token inventato è un 404 con l'evento
+`prov_scan`, come per i file. Sempre 200 con il corpo intero (`Range` ignorato, nessun 304),
+`ETag` con lo SHA-256, al massimo 16 scaricamenti insieme (oltre, 503 con `Retry-After: 120`).
+Yealink non ha una chiave di confronto: se il telefono riscaricasse il file a ogni controllo lo
+riceverebbe intero ogni volta; con l'hardware non è stato provato (limite dichiarato).
+
+**Stato.** Il dettaglio del telefono dice la versione desiderata e da dove viene (`platform`,
+`tenant`, `off`), quella letta dallo User-Agent dell'ultimo scaricamento e lo stato
+(`aggiornato`, `da_aggiornare`, `sconosciuto`); l'avviso `firmware_mancante` se la versione
+desiderata non è più nella libreria. Lo User-Agent lo sceglie il client: è un'indicazione,
+non una prova.
+
+**Cancellazione.** Un firmware usato da un predefinito o dalla scelta di un tenant non si
+cancella: 409 `{"in_use_by": ["piattaforma yealink/T54W", "tenant acme (yealink/T54W)"]}`.
+
+**Backup.** La libreria non è nel backup: né la collezione `firmware` né la cartella (i file
+sono grandi e si riscaricano dal produttore). Dopo un ripristino su una macchina nuova i
+predefiniti e le scelte dei tenant restano, i firmware vanno ricaricati: finché mancano i
+telefoni non ricevono l'indirizzo e la pagina mostra `firmware_mancante`.
+
+### Audit, permessi, `check-security`
+
+Audit del tenant: `phone_file.set`, `phone_file.delete`, `firmware.choice`; di piattaforma:
+`firmware.upload`, `firmware.update`, `firmware.delete`, `firmware.default`; mai la sorgente di
+un template. Tutto nel modulo `Phones` (seed invariato): `Lettura` vede elenco dei template,
+firmware effettivo e anteprime dei telefoni; `Scrittura` legge e scrive la sorgente, fa
+l'anteprima dei template e sceglie i firmware. La libreria è solo della piattaforma.
+`check-security` ha il controllo 15 «Firmware», solo avvisi: cartella con un modo diverso da
+`0700` o di un altro proprietario, voce senza file o file senza voce, libreria oltre l'80%.
+Migrazioni: telefonia 15 (nessun indice), controllo `yggdrasil-firmware` v1 (indice unico
+`short_id`, indice `vendor`).
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1936,7 +2087,7 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     - durata base di 1 minuto: il blocco scade da solo e la registrazione torna a funzionare;
     - `security.log` gonfiato oltre 10 MiB: il supervisore lo ruota (`security.log.1`, 0600) e
       il conteggio della scansione attraversa la rotazione (un account prima, due dopo);
-    - `yggdrasil check-security --config /etc/yggdrasil/config.toml` esce con 0, 14 controlli
+    - `yggdrasil check-security --config /etc/yggdrasil/config.toml` esce con 0, 15 controlli
       (il 14, provisioning, è `ok` a provisioning spento), nessun errore e nessun avviso
       (l'elenco degli avvisi attesi nello script è vuoto); la REST `/check` dà lo stesso;
     - privacy: utenti SIP, account inesistenti, password errata e password SIP assenti dal log
@@ -2054,6 +2205,46 @@ differenze dell'init isolate nelle funzioni `svc_*`):
       `phone_template.set`, `phone_template.delete` presenti.
     Limiti: nessun telefono fisico (SIPp e `python3`): i nomi delle chiavi e i tasti sono
     provati sui file, non su un firmware.
+16q. file personalizzati e firmware (Fase 3, pezzo 3). Gira dentro la 16o e prima della pulizia
+    della 16p (che segue la 16q): riusa `direct_tls`, la CA nei container SIPp, l'URL del token
+    e i telefoni T54W di 190 (`80:5E:C0:AA:16:09`), Snom D785 di 191, GRP2614 di 192 e VVX450
+    di 194; il secondo tenant è beta. Un sottocomando nuovo, `run.sh prov-sum <nome> <GET|HEAD>
+    <url> [user-agent] [intestazione]`, stampa intestazioni, dimensione e SHA-256 del corpo
+    (un firmware non passa dal relay). Quattro firmware finti (5, 3, 2 e 1 MiB da
+    `/dev/urandom`). Casi provati:
+    - caricamento: 201 con lo SHA-256 di `sha256sum`, `<sha256>.bin` 0600 in una cartella 0700
+      dell'utente di servizio, nessun `.upload-*` rimasto; lo stesso file con un'altra versione
+      409, la stessa versione per lo stesso modello 422, SHA-256 sbagliato 422 senza file nuovo,
+      versione con `/` 422, Fanvil 422;
+    - predefinito per il T54W: `static.firmware.url` nel file di 190; GET 200 con lo stesso
+      SHA-256, `ETag`, `no-store`, nessun `Accept-Ranges`; `HEAD` con `Content-Length`; `Range` e
+      `If-None-Match` ricevono 200 col corpo intero;
+    - scelte del tenant (`off` toglie l'indirizzo e l'URL dà 404, `platform` lo rimette);
+      isolamento con il token di beta; token inventato 404 con `prov_scan`, `short_id` inventato
+      404 senza evento;
+    - Grandstream (`P192`, `P232`, `P238`, `P6767`, il nome fisso `grp2600fw.bin`), Poly
+      (`APP_FILE_PATH` senza token, `APP_FILE_PATH_VVX450` nel master comune), Snom
+      (`snomD785-firmware.htm` 404 e poi 200, `update_policy` `auto_update`, nessuna chiave
+      `firmware`); firmware scaricati con lo SHA-256 giusto;
+    - stato dallo User-Agent (`da_aggiornare`, poi `aggiornato`); cancellazione in uso 409 con
+      `in_use_by`, poi 204 e il file sparisce;
+    - file personalizzati: «Aggiunte» Yealink in fondo al file, anteprima con `********`, la
+      password vera solo nel file scaricato, editor senza password; nomi ostili (a capo, `<`,
+      `&`, `"`) su una riga nel `.cfg` e XML Snom ben formato; 422 per sintassi (con la riga),
+      `include`, `debug()`, variabile sconosciuta, cicli annidati, raddoppio di stringhe (in meno
+      di 5 s, PID del servizio invariato), radice Snom sbagliata, frammento XML malformato, riga
+      Yealink senza `=`; «File intero» Snom con `{{ generated }}`; ripiego Grandstream con
+      `lines[1]` e l'avviso `file_personalizzato_non_valido`; il sottocomando
+      `render-template` del binario di release risponde in JSON;
+    - backup: `phone_file_templates` dentro, collezione `firmware` e cartella fuori;
+    - ritorno al predefinito: cancellati i template e tolte le scelte, gli SHA-256 dei file dei
+      quattro telefoni sono quelli di prima;
+    - permessi (`Phones: Lettura` vede l'elenco, 403 su sorgente, `PUT`, anteprima e scelta),
+      pannello (schede e pagina di piattaforma 200, senza password), TUI `--raw` con
+      `phone_files_list` e `firmware_library`, `check-security` (15 ok, avviso con la cartella
+      0755, di nuovo ok), segreti e audit.
+    Limiti: nessun telefono fisico e nessun firmware vero (file casuali); se un Yealink
+    riscarica lo stesso firmware a ogni controllo si sa solo con l'hardware.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -2609,6 +2800,14 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   `handset.X.*` nel file con il MAC, gli indici delle lingue Poly, le linee delle basi Gigaset
   e del W80B. Non sono provati il comportamento dei tasti su un firmware, il BLF che si accende
   davvero e la registrazione dei portatili DECT.
+- File personalizzati e firmware (sezione 16q): provati sui file generati e con firmware
+  casuali, non su telefoni veri. Da confermare su hardware le parti **[ASSUNZIONE]** di
+  `docs/progress/tasks/2026-12-05-prova-template-firmware.md`: il blocco firmware Gigaset, gli
+  `APP_FILE_PATH_<modello>` del master Poly comune, le «Aggiunte» che ripetono una chiave su
+  Snom, Grandstream e Gigaset, e se un Yealink riscarica lo stesso firmware a ogni controllo
+  (il server risponde sempre 200 col corpo intero). Un caricamento rifiutato prima della
+  lettura del corpo (parametri sbagliati) con un corpo di molti MiB può arrivare al client
+  come errore di rete invece che come 422.
 - HTTPS nel test: provato con una CA locale aggiunta allo store di sistema e un server
   `python3` su `localhost`; non contro un server pubblico con una catena reale.
 - `install.sh` con i default compilati esiste solo in una release: nessuna è stata ancora

@@ -28,7 +28,13 @@
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più
   linee per telefono, tasti programmabili (linea, BLF, parcheggio, chiamata rapida, codici di
   servizio) con modelli dei tasti per tenant e BLF sugli hint di Asterisk; fuso, lingua,
-  formato dell'ora e suoneria ereditati dal tenant o propri del telefono.
+  formato dell'ora e suoneria ereditati dal tenant o propri del telefono; **file
+  personalizzati** per modello (template minijinja in una sandbox, «Aggiunte» al file generato
+  o «File intero», con anteprima mascherata e ripiego sul file generato) e **firmware** da una
+  libreria della piattaforma, con un predefinito per modello e la scelta di ogni tenant
+  (Yealink, Snom, Grandstream, Poly e Gigaset; Fanvil si aggiorna dalla pagina web del
+  telefono). Variabili, limiti, caricamento con `curl` e reverse proxy: `packaging/README.md`,
+  «File personalizzati e firmware».
 - **Registro chiamate (CDR)**: ricerca per numero, date, direzione ed esito; percorso di ogni
   chiamata passo per passo, come linea del tempo con diagramma di Gantt o come tabella;
   conservazione configurabile per tenant; numeri e nomi esterni censurati per chi non ha il
