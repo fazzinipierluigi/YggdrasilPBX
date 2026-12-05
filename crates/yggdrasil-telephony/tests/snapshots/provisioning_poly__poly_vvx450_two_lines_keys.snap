@@ -1,0 +1,16 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_poly.rs
+expression: phone(&p)
+---
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<polycomConfig>
+  <reg reg.1.address="194" reg.1.auth.userId="194" reg.1.auth.password="s3cr3t-sip-pass" reg.1.displayName="Mario Rossi" reg.1.label="194" reg.1.server.1.address="pbx.example" reg.1.server.1.port="5060" reg.1.server.1.transport="TCPOnly" reg.1.ringType="ringer3" reg.2.address="195" reg.2.auth.userId="195" reg.2.auth.password="s3cr3t-sip-pass-2" reg.2.displayName="Luca Verdi" reg.2.label="195" reg.2.server.1.address="pbx.example" reg.2.server.1.port="5060" reg.2.server.1.transport="TCPOnly" reg.2.ringType="ringer3"/>
+  <prov prov.polling.enabled="1" prov.polling.mode="rel" prov.polling.period="3600"/>
+  <tcpIpApp tcpIpApp.sntp.gmtOffset="3600" tcpIpApp.sntp.daylightSavings.enable="1" tcpIpApp.sntp.daylightSavings.fixedDayEnable="0" tcpIpApp.sntp.daylightSavings.start.month="3" tcpIpApp.sntp.daylightSavings.start.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.start.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.start.time="2" tcpIpApp.sntp.daylightSavings.stop.month="10" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.stop.time="3"/>
+  <lcl lcl.ml.lang="Italian_Italy" lcl.datetime.time.24HourClock="1" lcl.ml.lang.clock.10.24HourClock="1"/>
+  <lineKey lineKey.reassignment.enabled="1" lineKey.1.category="Line" lineKey.1.index="1" lineKey.2.category="BLF" lineKey.2.index="1" lineKey.3.category="EFK" lineKey.3.index="1" lineKey.4.category="Line" lineKey.4.index="2" lineKey.5.category="BLF" lineKey.5.index="2" lineKey.6.category="Unassigned" lineKey.7.category="Unassigned" lineKey.8.category="Unassigned" lineKey.9.category="Unassigned" lineKey.10.category="Unassigned" lineKey.11.category="Unassigned" lineKey.12.category="EFK" lineKey.12.index="2"/>
+  <up up.staticBLF.FLKIndexRequired="1" up.EFK.FLKIndexRequired="1"/>
+  <attendant attendant.reg="1" attendant.resourceList.1.address="191" attendant.resourceList.1.label="Anna Bianchi" attendant.resourceList.1.type="normal" attendant.resourceList.2.address="7161" attendant.resourceList.2.label="Parcheggio 1" attendant.resourceList.2.type="normal"/>
+  <feature feature.enhancedFeatureKeys.enabled="1"/>
+  <efk efk.efklist.1.mname="ygg1" efk.efklist.1.status="1" efk.efklist.1.label="0612345678" efk.efklist.1.action.string="0612345678$Tinvite$" efk.efklist.2.mname="ygg2" efk.efklist.2.status="1" efk.efklist.2.label="Segreteria" efk.efklist.2.action.string="*97$Tinvite$"/>
+</polycomConfig>

@@ -1,0 +1,6 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_poly.rs
+expression: text(&generate(&vvx450()))
+---
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<APPLICATION APP_FILE_PATH="" CONFIG_FILES="64167faa1613-yggdrasil.cfg" MISC_FILES="" LOG_FILE_DIRECTORY="" OVERRIDES_DIRECTORY="" CONTACTS_DIRECTORY="" LICENSE_DIRECTORY="" USER_PROFILES_DIRECTORY="" CALL_LISTS_DIRECTORY=""/>
