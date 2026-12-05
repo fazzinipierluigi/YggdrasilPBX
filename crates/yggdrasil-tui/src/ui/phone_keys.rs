@@ -20,12 +20,12 @@ use yggdrasil_ui::phones::{
     KEY_KIND_INVALID, KEY_KIND_LABEL, KEY_KINDS, KEY_LABEL_LABEL, KEY_LINE_LABEL, KEY_LINE_MISSING,
     KEY_LINE_NOT_ALLOWED, KEY_NUMBER_LABEL, KEY_POSITION_MISSING, KEY_SERVICE_INVALID,
     KEY_SERVICE_LABEL, KEY_SLOT_LABEL, KEY_SLOT_MISSING, KEY_VALUE_MISSING, KEYS_COPY_TEMPLATE,
-    KEYS_INHERIT, KEYS_MODE_LABEL, KEYS_MODES, KEYS_SAVED, LINE_KEYS_NOTE, MAX_KEY_LABEL, NO_KEYS,
-    POSITION_LABEL, READING, SERVICE_CODES, TAB_KEYS, TAB_TEMPLATES, TEMPLATE_SAVED,
-    WARNINGS_LABEL, format_mac, key_warning_text, label_of, line_label, position_label,
-    service_code_label, validate_key_label, validate_speed_dial,
+    KEYS_INHERIT, KEYS_MODE_LABEL, KEYS_MODES, KEYS_NOT_COPIED, KEYS_SAVED, LINE_KEYS_NOTE,
+    MAX_KEY_LABEL, NO_KEYS, POSITION_LABEL, READING, SERVICE_CODES, TAB_KEYS, TAB_TEMPLATES,
+    TEMPLATE_SAVED, WARNINGS_LABEL, format_mac, key_error_text, key_warning_text, label_of,
+    line_label, position_label, service_code_label, validate_key_label, validate_speed_dial,
 };
-use yggdrasil_ui::server::{KeyRow, KeysForm, ManageError};
+use yggdrasil_ui::server::{KeyErrorRow, KeyRow, KeysForm, ManageError};
 
 use crate::protocol::Op;
 use crate::ui::app::{Action, Effects, FormOverlay, Notice, Overlay, Purpose, Submit, decode};
@@ -476,10 +476,21 @@ impl KeysView {
                     },
                 )))
             }
+            // La copia la fa il server (modo `copy`, come il pulsante del
+            // web): porta solo i tasti del modello che il telefono usa.
             KeyCode::Char('p') if self.mode.as_deref() == Some("inherit") => {
+                let KeysTarget::Phone { mac } = &self.target else {
+                    return Effects::default();
+                };
                 Effects::actions(vec![Action::Call {
                     purpose: Purpose::Phones(PhonesCall::CopyTemplate),
-                    op: self.target.fetch_op(),
+                    op: Op::PhoneKeysSet {
+                        mac: mac.clone(),
+                        input: KeysForm {
+                            mode: "copy".to_string(),
+                            keys: Vec::new(),
+                        },
+                    },
                 }])
             }
             KeyCode::Char('i') if self.mode.as_deref() == Some("custom") => {
@@ -506,8 +517,37 @@ impl KeysView {
         }
     }
 
-    /// Risposta della rilettura che precede «togli» e «Personalizza
-    /// partendo dal modello»: il salvataggio parte dai tasti appena letti.
+    /// Risposta di «Personalizza partendo dal modello»: la vista dei tasti
+    /// salvati, e l'esito con i tasti del modello non copiati (`skipped`).
+    pub fn on_copied(&mut self, result: Result<Value, ManageError>) -> Effects {
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => return Effects::notice(Notice::error(error.message)),
+        };
+        let skipped = value
+            .get("skipped")
+            .cloned()
+            .map(decode::<Vec<KeyErrorRow>>)
+            .transpose();
+        let skipped = match skipped {
+            Ok(skipped) => skipped.unwrap_or_default(),
+            Err(error) => return Effects::notice(Notice::error(error.message)),
+        };
+        self.on_reply(Ok(value));
+        if skipped.is_empty() {
+            return Effects::notice(Notice::ok(KEYS_SAVED));
+        }
+        let list = skipped
+            .iter()
+            .map(|row| key_error_text(row.module, row.index, &row.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        // Salvati comunque (✓): l'avviso dice solo cosa manca.
+        Effects::notice(Notice::ok(format!("{KEYS_NOT_COPIED} ({list})")))
+    }
+
+    /// Risposta della rilettura che precede «togli»: il salvataggio parte
+    /// dai tasti appena letti.
     pub fn on_fresh(&self, call: PhonesCall, result: Result<Value, ManageError>) -> Effects {
         let (mode, rows) = match result.and_then(|value| self.target.fresh(value)) {
             Ok(fresh) => fresh,
@@ -523,10 +563,6 @@ impl KeysView {
                     .filter(|row| (row.module, row.index) != (module, index))
                     .collect();
                 Effects::command(self.target.save_op(rest), self.target.done())
-            }
-            // Con `inherit` i tasti letti sono quelli del modello del tenant.
-            PhonesCall::CopyTemplate if mode.as_deref() == Some("inherit") => {
-                Effects::command(self.target.save_op(rows), self.target.done())
             }
             _ => Effects::notice(Notice::error(ITEM_CHANGED)),
         }

@@ -26,7 +26,7 @@ use yggdrasil_telephony::provisioning::{
     DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, Key, KeyAction, KeyContext, KeyError,
     KeyKind, KeyWarning, MODELS, ModelInfo, PhoneInput, PhoneOverrides, PlatformProvisioning,
     ProvLanguage, ResolvedKey, Ringtone, ServiceCode, SettingsInput, TimeFormat, Transport, Vendor,
-    find_model, key_context,
+    find_model, key_context, validate_keys,
 };
 use yggdrasil_ui::phones::{
     self as texts, INVALID_LANGUAGE, INVALID_MODEL, INVALID_TRANSPORT, INVALID_VENDOR,
@@ -1051,37 +1051,84 @@ fn keys(tenant: String, mac: String) -> ManageFuture<PhoneKeysView> {
     })
 }
 
+/// Tasti salvati di un telefono: il MAC, la vista del servizio e, per la
+/// copia dal modello, i tasti del modello non copiati.
+pub(crate) struct SavedKeys {
+    pub mac: String,
+    pub view: service::PhoneKeysView,
+    /// Posizioni del modello che il telefono non usa (moduli non montati,
+    /// interni o slot che non esistono più), con il testo dell'elenco
+    /// chiuso; vuoto fuori dalla copia.
+    pub skipped: Vec<KeyErrorRow>,
+}
+
+/// Tasti del modello del tenant che il telefono usa, e quelli che salta
+/// con il motivo: come il telefono che segue il modello salta i tasti dei
+/// moduli che non ha e quelli orfani, la copia non li porta con sé.
+async fn copy_of_template(
+    state: &AppState,
+    context: &TenantContext,
+    info: &ModelInfo,
+    modules: u8,
+) -> Result<(Vec<Key>, Vec<KeyErrorRow>), ManageError> {
+    let template = template_keys(state, context, info).await?;
+    let ctx = context_of(context).await?;
+    let errors = match validate_keys(info, modules, &template, &ctx) {
+        Ok(_) => return Ok((template, Vec::new())),
+        Err(errors) => errors,
+    };
+    let skipped = key_error_rows(info, modules, &template, &ctx, &errors);
+    let kept = template
+        .into_iter()
+        .filter(|key| {
+            !errors
+                .iter()
+                .any(|error| (error.module, error.index) == (key.module, key.index))
+        })
+        .collect();
+    Ok((kept, skipped))
+}
+
 /// Salva i tasti di un telefono dalle righe del modulo condiviso (pannello
-/// web e TUI): `Ok(Ok((mac, vista)))` con il MAC del telefono se salvati,
-/// `Ok(Err(righe))` con gli errori per posizione (testi dell'elenco chiuso).
+/// web e TUI): `Ok(Ok(salvati))` se salvati, `Ok(Err(righe))` con gli
+/// errori per posizione (testi dell'elenco chiuso). `copy` salva come tasti
+/// propri i tasti del modello che il telefono usa e riporta gli altri in
+/// `skipped`, senza fallire.
 pub(crate) async fn save_phone_keys(
     state: &AppState,
     context: &TenantContext,
     user: &str,
     mac: &str,
     form: KeysForm,
-) -> Result<Result<(String, service::PhoneKeysView), Vec<KeyErrorRow>>, ManageError> {
+) -> Result<Result<SavedKeys, Vec<KeyErrorRow>>, ManageError> {
     let detail = service::get(state, context, mac)
         .await
         .map_err(phones_fail)?;
     let info = find_model(detail.phone.vendor, &detail.phone.model)
         .ok_or_else(|| ManageError::at("model", INVALID_MODEL))?;
+    let mut skipped = Vec::new();
     let (mode, keys) = match form.mode.as_str() {
         "inherit" => (service::KeysMode::Inherit, None),
         "custom" => match keys_of_rows(&form.keys) {
             Ok(keys) => (service::KeysMode::Custom, Some(keys)),
             Err(rows) => return Ok(Err(rows)),
         },
-        "copy" => (
-            service::KeysMode::Custom,
-            Some(template_keys(state, context, info).await?),
-        ),
+        "copy" => {
+            let (keys, rows) =
+                copy_of_template(state, context, info, detail.expansion_modules).await?;
+            skipped = rows;
+            (service::KeysMode::Custom, Some(keys))
+        }
         _ => return Err(rejected_field("mode", texts::INVALID_KEYS_MODE)),
     };
     let sent = keys.clone().unwrap_or_default();
     let input = service::KeysInput { mode, keys };
     match service::set_keys(state, context, user, mac, input).await {
-        Ok(view) => Ok(Ok((detail.phone.mac.to_string(), view))),
+        Ok(view) => Ok(Ok(SavedKeys {
+            mac: detail.phone.mac.to_string(),
+            view,
+            skipped,
+        })),
         Err(ServiceError::KeyErrors(errors)) => {
             let ctx = context_of(context).await?;
             Ok(Err(key_error_rows(
@@ -1099,14 +1146,21 @@ pub(crate) async fn save_phone_keys(
 fn keys_save(tenant: String, mac: String, form: KeysForm) -> ManageFuture<Vec<KeyErrorRow>> {
     Box::pin(async move {
         let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
-        let mac = match save_phone_keys(&state, &context, &user, &mac, form).await? {
-            Ok((mac, _)) => mac,
+        let saved = match save_phone_keys(&state, &context, &user, &mac, form).await? {
+            Ok(saved) => saved,
             Err(rows) => return Ok(rows),
         };
-        redirect_to(&format!(
-            "/{}/admin/phones/{mac}?scheda=tasti&esito=tasti_salvati",
+        let mut path = format!(
+            "/{}/admin/phones/{}?scheda=tasti&esito=tasti_salvati",
             context.slug.as_str(),
-        ));
+            saved.mac,
+        );
+        let skipped = texts::skipped_query(&saved.skipped);
+        if !skipped.is_empty() {
+            path.push_str("&non_copiati=");
+            path.push_str(&skipped);
+        }
+        redirect_to(&path);
         Ok(Vec::new())
     })
 }

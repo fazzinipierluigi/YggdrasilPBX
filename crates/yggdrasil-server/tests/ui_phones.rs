@@ -1336,12 +1336,13 @@ async fn models_come_from_the_server() {
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
 }
 
-/// I1: «Personalizza partendo dal modello» con tasti del modello che non
-/// entrano nel telefono (modulo 1 su un T54W senza moduli) torna gli
-/// errori per posizione, che la pagina mostra (`CopyErrorsNotice`), e non
-/// salva niente.
+/// «Personalizza partendo dal modello» con un tasto del modello che il
+/// telefono non usa (modulo 1 su un T54W senza moduli, che seguendo il
+/// modello salta con `modulo_non_montato`): copia solo i tasti che il
+/// telefono usa e torna alla pagina con le posizioni non copiate e il
+/// motivo (`non_copiati`), che la scheda «Tasti» mostra come avviso.
 #[tokio::test]
-async fn copy_from_template_returns_the_position_errors() {
+async fn copy_from_template_skips_the_keys_the_phone_does_not_use() {
     let fx = fixture().await;
     let cookie = admin(&fx.state).await;
     extension(&fx.state, "100", 1, false).await;
@@ -1370,13 +1371,49 @@ async fn copy_from_template_returns_the_position_errors() {
         &cookie,
     )
     .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let skipped = yggdrasil_ui::phones::skipped_query(&[yggdrasil_ui::server::KeyErrorRow {
+        module: 1,
+        index: 3,
+        message: yggdrasil_ui::phones::KEY_POSITION_MISSING.to_string(),
+    }]);
     assert_eq!(
-        key_errors(&reply),
-        vec![(1, 3, yggdrasil_ui::phones::KEY_POSITION_MISSING.to_string())]
+        reply.location.as_deref(),
+        Some(
+            format!(
+                "/acme/admin/phones/80:5e:c0:aa:16:01?scheda=tasti&esito=tasti_salvati&non_copiati={skipped}"
+            )
+            .as_str()
+        )
     );
     let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_A).unwrap())
         .await
         .unwrap()
         .unwrap();
-    assert!(phone.keys.is_none(), "{:?}", phone.keys);
+    let keys = phone.keys.expect("tasti propri");
+    assert_eq!(
+        keys.iter().map(|k| (k.module, k.index)).collect::<Vec<_>>(),
+        vec![(0, 2)]
+    );
+    // Tutti i tasti usati: nessun `non_copiati`.
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=T54W&payload={}",
+        keys_payload(&[(0, 2, "blf", "101", "")])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let reply = call_as(
+        &fx,
+        "phone_keys_save",
+        &format!(
+            "tenant=acme&mac=805ec0aa1601&mode=copy&payload={}",
+            keys_payload(&[])
+        ),
+        &cookie,
+    )
+    .await;
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/phones/80:5e:c0:aa:16:01?scheda=tasti&esito=tasti_salvati")
+    );
 }

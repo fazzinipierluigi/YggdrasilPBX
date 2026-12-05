@@ -30,11 +30,12 @@ use crate::phones::{
     CHOOSE, DECT_NO_KEYS, DELETE_TEMPLATE, EFFECTIVE_KEYS_DESCRIPTION, EFFECTIVE_KEYS_LABEL,
     INVALID_KEYS, KEY_ACTIONS, KEY_EMPTY, KEY_KIND_LABEL, KEY_KINDS, KEY_LABEL_LABEL,
     KEY_VALUE_LABEL, KEYS_COPY_FAILED, KEYS_COPY_HINT, KEYS_COPY_TEMPLATE, KEYS_CUSTOM,
-    KEYS_CUSTOM_HINT, KEYS_INHERIT, KEYS_INHERIT_HINT, KEYS_MODE_LABEL, KEYS_NOT_MANAGED,
-    LINE_KEYS_NOTE, MAX_KEY_LABEL, NO_KEYS, POSITION_LABEL, SAVE_KEYS, SAVE_TEMPLATE,
-    SERVICE_CODES, SHOW_ALL_POSITIONS, SHOW_USED_POSITIONS, TEMPLATE_DELETE_DESCRIPTION,
-    TEMPLATE_EDITOR_DESCRIPTION, TEMPLATE_NOT_FOUND, TEMPLATE_SAVED, WARNINGS_LABEL,
-    key_error_text, key_warning_text, label_of, line_label, position_label, service_code_label,
+    KEYS_CUSTOM_HINT, KEYS_INHERIT, KEYS_INHERIT_HINT, KEYS_MODE_LABEL, KEYS_NOT_COPIED,
+    KEYS_NOT_MANAGED, LINE_KEYS_NOTE, MAX_KEY_LABEL, NO_KEYS, POSITION_LABEL, SAVE_KEYS,
+    SAVE_TEMPLATE, SERVICE_CODES, SHOW_ALL_POSITIONS, SHOW_USED_POSITIONS,
+    TEMPLATE_DELETE_DESCRIPTION, TEMPLATE_EDITOR_DESCRIPTION, TEMPLATE_NOT_FOUND, TEMPLATE_SAVED,
+    WARNINGS_LABEL, key_error_text, key_warning_text, label_of, line_label, position_label,
+    service_code_label,
 };
 use crate::server::{
     AccessLevel, EffectiveKeyRow, KeyChoices, KeyErrorRow, KeyRow, KeyTemplateView, KeyWarningRow,
@@ -487,6 +488,31 @@ pub fn CopyErrorsNotice(#[prop(into)] errors: Signal<Vec<KeyErrorRow>>) -> impl 
     }
 }
 
+/// Tasti del modello che «Personalizza partendo dal modello» non ha copiato
+/// (il telefono non li usa), con la posizione e il motivo: i tasti propri
+/// sono salvati, l'avviso dice cosa manca.
+#[component]
+pub fn CopySkippedNotice(rows: Vec<KeyErrorRow>) -> impl IntoView {
+    (!rows.is_empty()).then(|| {
+        let items = rows
+            .iter()
+            .map(|row| view! { <li>{key_error_text(row.module, row.index, &row.message)}</li> })
+            .collect_view();
+        view! {
+            <Alert
+                class="border-amber-500/60 text-amber-800 dark:text-amber-300"
+                attr:role="status"
+                attr:data-name="CopySkippedNotice"
+            >
+                <AlertTitle>{KEYS_NOT_COPIED}</AlertTitle>
+                <AlertDescription>
+                    <ul class="list-disc pl-4">{items}</ul>
+                </AlertDescription>
+            </Alert>
+        }
+    })
+}
+
 /// Tasti che il file scrive, in sola lettura.
 #[component]
 pub fn EffectiveKeys(rows: Vec<EffectiveKeyRow>) -> impl IntoView {
@@ -552,7 +578,15 @@ pub fn KeyWarnings(warnings: Vec<KeyWarningRow>) -> impl IntoView {
 
 /// Scheda «Tasti» della pagina del telefono.
 #[component]
-pub fn KeysTab(view: PhoneKeysView, tenant: String, mac: String, can_write: bool) -> impl IntoView {
+pub fn KeysTab(
+    view: PhoneKeysView,
+    tenant: String,
+    mac: String,
+    can_write: bool,
+    /// Tasti del modello non copiati dall'ultima copia (`?non_copiati=`).
+    #[prop(optional)]
+    skipped: Vec<KeyErrorRow>,
+) -> impl IntoView {
     if view.model.dect {
         return view! {
             <EmptyState title=crate::phones::TAB_KEYS description=DECT_NO_KEYS />
@@ -683,6 +717,7 @@ pub fn KeysTab(view: PhoneKeysView, tenant: String, mac: String, can_write: bool
     });
     view! {
         <div class="flex w-full min-w-0 flex-col gap-3" data-name="KeysTab">
+            <CopySkippedNotice rows=skipped />
             <KeyWarnings warnings=view.warnings.clone() />
             <SectionCard title=crate::phones::TAB_KEYS>
                 <div class="flex flex-col gap-4">
@@ -987,5 +1022,31 @@ mod tests {
             view! { <CopyErrorsNotice errors=Signal::stored(Vec::new()) /> }.to_html()
         });
         assert!(!empty.contains("CopyErrorsNotice"), "{empty}");
+    }
+
+    /// Tasti del modello non copiati (dall'URL della pagina): un avviso con
+    /// la posizione e il motivo di ognuno, non un errore.
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn skipped_keys_show_each_position_as_a_notice() {
+        use crate::phones::{KEY_POSITION_MISSING, KEYS_NOT_COPIED, parse_skipped};
+        let rows = parse_skipped(Some(&crate::phones::skipped_query(&[KeyErrorRow {
+            module: 1,
+            index: 3,
+            message: KEY_POSITION_MISSING.to_string(),
+        }])));
+        assert_eq!(rows.len(), 1);
+        let html = crate::render_ssr(move || view! { <CopySkippedNotice rows=rows /> }.to_html());
+        let html = html.replace("&#x27;", "'");
+        for expected in [
+            "data-name=\"CopySkippedNotice\"".to_string(),
+            "role=\"status\"".to_string(),
+            KEYS_NOT_COPIED.to_string(),
+            key_error_text(1, 3, KEY_POSITION_MISSING),
+        ] {
+            assert!(html.contains(&expected), "{expected}: {html}");
+        }
+        let empty = crate::render_ssr(|| view! { <CopySkippedNotice rows=Vec::new() /> }.to_html());
+        assert!(!empty.contains("CopySkippedNotice"), "{empty}");
     }
 }

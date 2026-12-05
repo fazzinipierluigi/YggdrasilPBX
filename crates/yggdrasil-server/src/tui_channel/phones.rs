@@ -183,11 +183,18 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             let user = require_tenant(&t, PHONES_SCRITTURA).await?;
             let state = app_state()?;
             let tenant = tenant_context(&state, user.tenant);
-            saved(
-                save_phone_keys(&state, &tenant, &user.user_id, &mac, input)
-                    .await
-                    .map(|result| result.map(|(_, view)| view)),
-            )
+            // La vista del servizio, con `skipped`: i tasti del modello che
+            // la copia (`p`) non ha portato, come nell'avviso del web.
+            match save_phone_keys(&state, &tenant, &user.user_id, &mac, input).await? {
+                Ok(saved) => {
+                    let mut value = json(saved.view)?;
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("skipped".to_string(), json(saved.skipped)?);
+                    }
+                    Ok(value)
+                }
+                Err(rows) => Err(key_errors_error(&rows)),
+            }
         }
         Op::PhoneTemplatesList => {
             let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;

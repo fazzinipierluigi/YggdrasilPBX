@@ -511,6 +511,50 @@ pub fn key_error_text(module: u8, index: u16, message: &str) -> String {
     format!("{}: {message}", position_label(module, index))
 }
 
+/// «Personalizza partendo dal modello» riuscito senza alcuni tasti del
+/// modello: quelli che il telefono non usa (moduli non montati, interni o
+/// slot che non esistono più) non si copiano.
+pub const KEYS_NOT_COPIED: &str = "Tasti del modello non copiati: questo telefono non li usa";
+
+/// Al massimo tante posizioni non copiate nell'URL della pagina.
+const MAX_SKIPPED: usize = 256;
+
+/// Posizioni non copiate dal modello per l'URL della pagina del telefono
+/// (`non_copiati`): `modulo-tasto-messaggio` separati da `,`, con il
+/// messaggio come indice in [`MESSAGES`] (un messaggio fuori elenco non si
+/// scrive).
+pub fn skipped_query(rows: &[crate::server::KeyErrorRow]) -> String {
+    rows.iter()
+        .filter_map(|row| {
+            let message = MESSAGES.iter().position(|m| *m == row.message)?;
+            Some(format!("{}-{}-{message}", row.module, row.index))
+        })
+        .take(MAX_SKIPPED)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Posizioni non copiate lette dall'URL (`non_copiati`): solo voci ben
+/// formate con un messaggio dell'elenco chiuso.
+pub fn parse_skipped(value: Option<&str>) -> Vec<crate::server::KeyErrorRow> {
+    value
+        .unwrap_or_default()
+        .split(',')
+        .take(MAX_SKIPPED)
+        .filter_map(|entry| {
+            let mut parts = entry.split('-');
+            let module = parts.next()?.parse::<u8>().ok()?;
+            let index = parts.next()?.parse::<u16>().ok()?;
+            let message = MESSAGES.get(parts.next()?.parse::<usize>().ok()?)?;
+            parts.next().is_none().then(|| crate::server::KeyErrorRow {
+                module,
+                index,
+                message: (*message).to_string(),
+            })
+        })
+        .collect()
+}
+
 /// Modello dei tasti per un modello fuori catalogo o una base DECT.
 pub const INVALID_TEMPLATE_MODEL: &str =
     "Modello non valido: i modelli dei tasti valgono solo per i telefoni fissi del catalogo";
@@ -696,6 +740,52 @@ pub fn parse_networks(text: &str) -> Result<Vec<String>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_positions_round_trip_through_the_url() {
+        use crate::server::KeyErrorRow;
+        let rows = vec![
+            KeyErrorRow {
+                module: 1,
+                index: 3,
+                message: KEY_POSITION_MISSING.to_string(),
+            },
+            KeyErrorRow {
+                module: 0,
+                index: 7,
+                message: KEY_EXTENSION_MISSING.to_string(),
+            },
+        ];
+        let query = skipped_query(&rows);
+        let position = MESSAGES
+            .iter()
+            .position(|m| *m == KEY_POSITION_MISSING)
+            .unwrap();
+        assert!(
+            query.starts_with(&format!("1-3-{position},0-7-")),
+            "{query}"
+        );
+        assert_eq!(parse_skipped(Some(&query)), rows);
+        // Voci malformate o con un messaggio fuori elenco: scartate.
+        assert_eq!(
+            parse_skipped(Some(&format!(
+                "1-3-999,x-1-{position},1-2,1-2-{position}-9,0-4-{position}"
+            ))),
+            vec![KeyErrorRow {
+                module: 0,
+                index: 4,
+                message: KEY_POSITION_MISSING.to_string(),
+            }]
+        );
+        assert!(parse_skipped(None).is_empty());
+        // Un messaggio fuori elenco non si scrive.
+        let other = KeyErrorRow {
+            module: 0,
+            index: 1,
+            message: "altro".to_string(),
+        };
+        assert_eq!(skipped_query(&[other]), "");
+    }
 
     #[test]
     fn mac_forms() {

@@ -4489,6 +4489,31 @@ async fn phone_keys_ops_run_the_shared_service_with_its_permissions_and_messages
         Err(ManageError::general(ui::NOT_FOUND))
     );
 
+    // «Personalizza partendo dal modello» (`p` della TUI, modo `copy`): un
+    // tasto del modello su un modulo che il telefono non ha non si copia e
+    // torna in `skipped` con il testo del pannello web.
+    let mut with_module = key_row(3, "blf", "102", "");
+    with_module.module = 1;
+    gestore
+        .call(Op::PhoneTemplateSet {
+            vendor: "yealink".into(),
+            model: "T54W".into(),
+            keys: vec![key_row(1, "blf", "102", ""), with_module],
+        })
+        .await
+        .unwrap();
+    let copied = gestore.call(keys_set("copy", Vec::new())).await.unwrap();
+    assert_eq!(copied["mode"], "custom");
+    assert_eq!(
+        copied["keys"],
+        json!([{"module": 0, "index": 1, "kind": {"type": "blf", "extension": "102"}, "label": null}])
+    );
+    assert_eq!(
+        copied["skipped"],
+        json!([{"module": 1, "index": 3, "message": KEY_POSITION_MISSING}])
+    );
+    gestore.call(keys_set("inherit", Vec::new())).await.unwrap();
+
     // Cancellazione del modello: la seconda volta non c'è più.
     let delete = || Op::PhoneTemplateDelete {
         vendor: "yealink".into(),
@@ -4574,6 +4599,10 @@ async fn phone_keys_ops_run_the_shared_service_with_its_permissions_and_messages
         actions,
         [
             audit::PHONE_CREATE,
+            audit::PHONE_TEMPLATE_SET,
+            audit::PHONE_KEYS,
+            audit::PHONE_KEYS,
+            // Modello con il tasto sul modulo, copia e ritorno al modello.
             audit::PHONE_TEMPLATE_SET,
             audit::PHONE_KEYS,
             audit::PHONE_KEYS,

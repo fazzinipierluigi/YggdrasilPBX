@@ -293,7 +293,7 @@ pub enum PhonesCall {
         module: u8,
         index: u16,
     },
-    /// Tasti del modello riletti per «Personalizza partendo dal modello».
+    /// Tasti salvati da «Personalizza partendo dal modello» (modo `copy`).
     CopyTemplate,
 }
 
@@ -470,7 +470,13 @@ impl PhonesView {
                     keys.on_reply(result);
                 }
             }
-            PhonesCall::RemoveKey { .. } | PhonesCall::CopyTemplate => {
+            PhonesCall::CopyTemplate => {
+                return self
+                    .keys
+                    .as_mut()
+                    .map_or_else(Effects::default, |keys| keys.on_copied(result));
+            }
+            PhonesCall::RemoveKey { .. } => {
                 return self
                     .keys
                     .as_ref()

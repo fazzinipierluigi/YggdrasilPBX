@@ -52,12 +52,12 @@ use crate::phones::{
     label_of, line_label, parse_mac, settings_notes, time_format_label, warning_label,
 };
 use crate::server::{
-    AccessLevel, ExtensionSlot, ExtraLineRow, KeyTemplateRow, KeyWarningRow, ManageError,
-    ModelView, OverridesForm, PhoneCreate, PhoneDelete, PhoneDetailView, PhoneFormOptions,
-    PhoneKeysView, PhoneRow, PhoneUnknownDelete, PhoneUpdate, PhonesView, ProvisioningRotate,
-    ProvisioningSettingsSave, ProvisioningSettingsView, UnknownPhoneRow, current_permissions,
-    extension_phones, format_extra_lines, phone_choices, phone_connect_url, phone_get,
-    phone_key_templates, phone_keys, phone_models, phones_list, phones_unknown,
+    AccessLevel, ExtensionSlot, ExtraLineRow, KeyErrorRow, KeyTemplateRow, KeyWarningRow,
+    ManageError, ModelView, OverridesForm, PhoneCreate, PhoneDelete, PhoneDetailView,
+    PhoneFormOptions, PhoneKeysView, PhoneRow, PhoneUnknownDelete, PhoneUpdate, PhonesView,
+    ProvisioningRotate, ProvisioningSettingsSave, ProvisioningSettingsView, UnknownPhoneRow,
+    current_permissions, extension_phones, format_extra_lines, phone_choices, phone_connect_url,
+    phone_get, phone_key_templates, phone_keys, phone_models, phones_list, phones_unknown,
     provisioning_settings,
 };
 use icons::Smartphone;
@@ -1470,6 +1470,7 @@ pub fn PhoneDetailPage() -> impl IntoView {
     let query = use_query_map().read_untracked();
     let created = query.get("creato").is_some();
     let notice = phone_notice(query.get("esito"));
+    let skipped = crate::phones::parse_skipped(query.get("non_copiati").as_deref());
     let tab = if query.get("scheda").as_deref() == Some("tasti") {
         "tasti"
     } else {
@@ -1503,6 +1504,7 @@ pub fn PhoneDetailPage() -> impl IntoView {
                     {move || {
                         let tenant = tenant.clone();
                         let title = title.clone();
+                        let skipped = skipped.clone();
                         Suspend::new(async move {
                             let detail = detail.await;
                             let url = url.await;
@@ -1533,6 +1535,7 @@ pub fn PhoneDetailPage() -> impl IntoView {
                                             created=created
                                             notice=notice
                                             tab=tab
+                                            skipped=skipped
                                         />
                                     }
                                         .into_any()
@@ -1577,6 +1580,9 @@ pub fn PhoneEditor(
     #[prop(optional)] created: bool,
     #[prop(optional_no_strip)] notice: Option<&'static str>,
     #[prop(default = "telefono")] tab: &'static str,
+    /// Tasti del modello non copiati dall'ultima copia (`?non_copiati=`).
+    #[prop(optional)]
+    skipped: Vec<KeyErrorRow>,
 ) -> impl IntoView {
     let mac = format_mac(&detail.phone.mac);
     let title = format!("Telefono {mac}");
@@ -1596,7 +1602,13 @@ pub fn PhoneEditor(
     let preview = view! { <PreviewCard preview=detail.preview.clone() /> };
     let keys_tab = match keys {
         Ok(view) => view! {
-            <KeysTab view=view tenant=tenant.clone() mac=detail.phone.mac.clone() can_write=can_write />
+            <KeysTab
+                view=view
+                tenant=tenant.clone()
+                mac=detail.phone.mac.clone()
+                can_write=can_write
+                skipped=skipped
+            />
         }
         .into_any(),
         Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),

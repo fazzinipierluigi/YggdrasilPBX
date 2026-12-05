@@ -663,3 +663,52 @@ fn new_key_before_the_keys_arrive_says_it_is_reading() {
     // Non solo la riga «Lettura in corso…» della vista: anche l'avviso.
     assert!(out.matches(READING).count() >= 2, "{out}");
 }
+
+/// «p» (Personalizza partendo dal modello) chiede la copia al server (modo
+/// `copy`, come il pulsante del web): il server copia solo i tasti che il
+/// telefono usa e la TUI mostra quelli non copiati con il motivo.
+#[test]
+fn copy_from_template_shows_the_keys_not_copied() {
+    use yggdrasil_ui::phones::{KEY_POSITION_MISSING, KEYS_NOT_COPIED, key_error_text};
+    let mut app = tenant();
+    let mut inherit = keys_json();
+    inherit["mode"] = json!("inherit");
+    open_keys(&mut app, inherit);
+    let actions = press(&mut app, KeyCode::Char('p'));
+    assert_eq!(
+        actions,
+        vec![Action::Call {
+            purpose: Purpose::Phones(PhonesCall::CopyTemplate),
+            op: Op::PhoneKeysSet {
+                mac: T54W.into(),
+                input: KeysForm {
+                    mode: "copy".into(),
+                    keys: Vec::new(),
+                },
+            },
+        }]
+    );
+    let mut copied = keys_json();
+    copied["skipped"] = json!([{"module": 1, "index": 3, "message": KEY_POSITION_MISSING}]);
+    assert!(call(&mut app, PhonesCall::CopyTemplate, copied).is_empty());
+    let out = screen(&app);
+    assert!(
+        out.contains(&format!(
+            "✓ {KEYS_NOT_COPIED} ({}",
+            &key_error_text(1, 3, KEY_POSITION_MISSING)[..18]
+        )),
+        "{out}"
+    );
+    // La vista è già quella dei tasti propri salvati.
+    assert!(out.contains(KEYS_CUSTOM), "{out}");
+    // Senza tasti saltati: solo l'esito.
+    let mut app = tenant();
+    let mut inherit = keys_json();
+    inherit["mode"] = json!("inherit");
+    open_keys(&mut app, inherit);
+    press(&mut app, KeyCode::Char('p'));
+    call(&mut app, PhonesCall::CopyTemplate, keys_json());
+    let out = screen(&app);
+    assert!(out.contains(&format!("✓ {KEYS_SAVED}")), "{out}");
+    assert!(!out.contains(KEYS_NOT_COPIED), "{out}");
+}
