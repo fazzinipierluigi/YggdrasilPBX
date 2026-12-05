@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio di riferimento (Task 1, Fase 3 pezzo 4): contenuto del file con MAC
+     <mac>.cfg (formato XML «sysConf», servito con il nome .cfg come nel pezzo 2)
+     di un Fanvil X4U con la linea 1 su un interno «preferita». Composto a mano,
+     non catturato da un telefono vero: è fanvil-x4u.cfg del pezzo 2 senza i
+     tasti, con TLS e SRTP. <Transport> 0 UDP, 1 TCP, 3 TLS (template X4U di
+     FusionPBX e plugin Fanvil di wazo-provd-plugins concordano su 3);
+     <RegisterPort> 5061; SRTP per linea in <MediaCrypto> (tag del template
+     FusionPBX, valore 0 di fabbrica): 0 spento, 1 facoltativo, 2 obbligatorio
+     come il menu «RTP Encryption (SRTP)» della pagina web [ASSUNZIONE], nessuna
+     documentazione Fanvil raggiungibile. Verifica del certificato del server:
+     nessuna chiave documentata in sysConf, [ASSUNZIONE]; il generatore non
+     scrive nulla. -->
+<sysConf>
+    <Version>2.0000000000</Version>
+    <sip>
+        <line index="1">
+            <PhoneNumber>193</PhoneNumber>
+            <DisplayName>Luca Verdi</DisplayName>
+            <RegisterAddr>pbx.example</RegisterAddr>
+            <RegisterPort>5061</RegisterPort>
+            <RegisterUser>193</RegisterUser>
+            <RegisterPswd>s3cr3t-sip-pass</RegisterPswd>
+            <EnableReg>1</EnableReg>
+            <Transport>3</Transport>
+            <MediaCrypto>1</MediaCrypto>
+            <RingType>Type 2</RingType>
+        </line>
+    </sip>
+    <ap>
+        <DownloadCommonConf>1</DownloadCommonConf>
+        <FlashServerIP>https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</FlashServerIP>
+        <FlashFileName>$mac.cfg</FlashFileName>
+        <FlashProtocol>5</FlashProtocol>
+        <FlashMode>1</FlashMode>
+        <FlashInterval>1</FlashInterval>
+    </ap>
+</sysConf>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Esempio di riferimento (Task 1, Fase 3 pezzo 4): <mac>.xml di uno Snom D785
+     con la linea 1 su un interno «preferita». Composto a mano, non catturato da
+     un telefono vero: è snom-d785.xml del pezzo 1 con TLS e SRTP facoltativo.
+     Chiavi per linea (idx): trasporto e porta nel valore di user_host e
+     user_outbound («host:5061;transport=tls»), user_srtp on/off e user_savp
+     off/optional/mandatory, dal template common_v10 di wazo-provd-plugins (vedi
+     docs/progress/tasks/2026-12-05-prova-sip-tls.md). Verifica del certificato
+     del server: tls_server_authentication («Only accept trusted certificates»
+     nella pagina web); il valore di fabbrica non è documentato in modo
+     raggiungibile, [ASSUNZIONE] spento: il generatore lo scrive «on» [scelta mia]. -->
+<settings>
+  <phone-settings>
+    <user_active idx="1" perm="R">on</user_active>
+    <user_realname idx="1" perm="R">Mario Rossi</user_realname>
+    <user_name idx="1" perm="R">201</user_name>
+    <user_pass idx="1" perm="R">s3cr3t-sip-pass</user_pass>
+    <user_host idx="1" perm="R">pbx.example:5061</user_host>
+    <user_outbound idx="1" perm="R">pbx.example:5061;transport=tls</user_outbound>
+    <user_srtp idx="1" perm="R">on</user_srtp>
+    <user_savp idx="1" perm="R">optional</user_savp>
+    <tls_server_authentication perm="R">on</tls_server_authentication>
+    <setting_server perm="R">https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/{mac}.xml</setting_server>
+    <update_policy perm="R">settings_only</update_policy>
+    <settings_refresh_timer perm="R">3600</settings_refresh_timer>
+    <timezone perm="R">ITA+1</timezone>
+    <language perm="R">Italiano</language>
+  </phone-settings>
+</settings>

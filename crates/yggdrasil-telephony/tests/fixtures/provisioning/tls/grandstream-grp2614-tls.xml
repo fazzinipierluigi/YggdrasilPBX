@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio di riferimento (Task 1, Fase 3 pezzo 4): cfg<mac>.xml di un
+     Grandstream GRP2614 con l'account 1 su un interno «obbligatoria». Composto
+     a mano, non catturato da un telefono vero: è grandstream-grp2614.xml del
+     pezzo 2 senza i tasti, con TLS e SRTP. P130 «SIP Transport» 0 UDP, 1 TCP,
+     2 TLS/TCP; P183 «SRTP Mode» 0 spento, 1 attivo non forzato, 2 attivo e
+     forzato, 3 facoltativo (esempio XML della guida Grandstream GRP261x per Zoom
+     e template GRP2614 di FusionPBX 1.0.9.103); porta nel server (P47
+     host:5061). Verifica del certificato del server: P2311 «Check Domain
+     Certificates» e P2367 «Validate Certification Chain» valgono No di fabbrica
+     (template FusionPBX): il generatore le scrive 1 [scelta mia]. P-value degli
+     account 2-6 (SRTP P443/P543/P643/P1743/P1843, verifica P2411/P2467 …):
+     [ASSUNZIONE] per analogia, non trovati in una fonte raggiungibile.
+     «Facoltativo» = P183 1 («Enabled but not forced»): offre SRTP e accetta RTP
+     [ASSUNZIONE]. -->
+<gs_provision version="1">
+  <mac>000b82aa1611</mac>
+  <config version="1">
+    <P271>1</P271>
+    <P270>192</P270>
+    <P47>pbx.example:5061</P47>
+    <P35>192</P35>
+    <P36>192</P36>
+    <P34>s3cr3t-sip-pass</P34>
+    <P3>Mario Rossi</P3>
+    <P130>2</P130>
+    <P183>2</P183>
+    <P2311>1</P2311>
+    <P2367>1</P2367>
+    <P212>2</P212>
+    <P237>pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</P237>
+    <P194>1</P194>
+    <P193>60</P193>
+    <P238>2</P238>
+    <P64>CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00</P64>
+    <P1362>it</P1362>
+    <P122>1</P122>
+  </config>
+</gs_provision>
