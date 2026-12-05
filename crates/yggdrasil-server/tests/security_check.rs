@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use yggdrasil_server::Mode;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
-    BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, ProvisioningCheckInput,
-    exit_code, is_weak_password, logger_security_is_json, mongodb_uri, parse_proc_status,
-    parse_runtime_doc, render_report, run_checks, startup_findings,
+    BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, FirmwareCheckInput,
+    ProvisioningCheckInput, exit_code, is_weak_password, logger_security_is_json, mongodb_uri,
+    parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -59,6 +59,7 @@ fn healthy() -> CheckInput {
         unverifiable: Vec::new(),
         backup: healthy_backup(),
         provisioning: ProvisioningCheckInput::default(),
+        firmware: FirmwareCheckInput::default(),
         now: now(),
     }
 }
@@ -88,12 +89,13 @@ fn find(results: &[CheckResult], id: u8) -> &CheckResult {
 }
 
 #[test]
-fn fourteen_checks() {
+fn fifteen_checks() {
     let results = run_checks(&healthy());
     let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
-    assert_eq!(ids, (1..=14).collect::<Vec<u8>>());
-    assert_eq!(CHECK_TEXTS.len(), 14);
+    assert_eq!(ids, (1..=15).collect::<Vec<u8>>());
+    assert_eq!(CHECK_TEXTS.len(), 15);
     assert_eq!(find(&results, 14).title, "Provisioning");
+    assert_eq!(find(&results, 15).title, "Firmware");
     assert!(results.iter().all(|r| r.level == CheckLevel::Ok));
     for (result, (id, title, _)) in results.iter().zip(CHECK_TEXTS) {
         assert_eq!((result.id, result.title.as_str()), (id, title));
@@ -376,7 +378,7 @@ fn exit_code_is_1_only_with_errors() {
     let results = run_checks(&error);
     assert_eq!(exit_code(&results), 1);
     let report = render_report(&results);
-    assert_eq!(report.lines().count(), 14);
+    assert_eq!(report.lines().count(), 15);
     assert!(report.contains("[errore] 9."));
     assert!(report.contains("[ok] 1."));
 }
@@ -702,4 +704,93 @@ fn provisioning_check_errors_on_plain_http_with_wide_trusted_network() {
     };
     assert_eq!(level(&run_checks(&input), 14), CheckLevel::Ok);
     assert_eq!(exit_code(&run_checks(&input)), 0);
+}
+
+// ------------------------------------------------ controllo 15 ----
+
+/// Libreria con una voce e il suo file, cartella 0700 del servizio.
+fn firmware_ok() -> FirmwareCheckInput {
+    FirmwareCheckInput {
+        dir_mode: Some(0o700),
+        dir_owner: Some(998),
+        entries: 1,
+        missing_files: Vec::new(),
+        orphan_files: Vec::new(),
+        total_size: 100,
+        quota: 1000,
+    }
+}
+
+#[test]
+fn firmware_check_ok_and_warnings() {
+    // Libreria vuota e cartella assente: ok.
+    let results = run_checks(&healthy());
+    assert_eq!(level(&results, 15), CheckLevel::Ok);
+    let mut input = healthy();
+    input.firmware = firmware_ok();
+    let results = run_checks(&input);
+    assert_eq!(level(&results, 15), CheckLevel::Ok);
+    assert!(find(&results, 15).remedy.is_empty());
+
+    let warn = |firmware: FirmwareCheckInput, text: &str| {
+        let mut input = healthy();
+        input.firmware = firmware;
+        let results = run_checks(&input);
+        let check = find(&results, 15);
+        assert_eq!(check.level, CheckLevel::Warning, "{text}");
+        assert!(check.remedy.contains(text), "{}", check.remedy);
+        // Mai un errore: il controllo non cambia il codice d'uscita.
+        assert_eq!(exit_code(&results), 0);
+    };
+    warn(
+        FirmwareCheckInput {
+            dir_mode: Some(0o755),
+            ..firmware_ok()
+        },
+        "modo 0755",
+    );
+    warn(
+        FirmwareCheckInput {
+            dir_owner: Some(0),
+            ..firmware_ok()
+        },
+        "proprietario",
+    );
+    warn(
+        FirmwareCheckInput {
+            missing_files: vec!["yealink 96.86.0.70".to_string()],
+            ..firmware_ok()
+        },
+        "senza file: yealink 96.86.0.70",
+    );
+    warn(
+        FirmwareCheckInput {
+            orphan_files: vec![format!("{}.bin", "a".repeat(64))],
+            ..firmware_ok()
+        },
+        "senza voce",
+    );
+    warn(
+        FirmwareCheckInput {
+            total_size: 850,
+            ..firmware_ok()
+        },
+        "85%",
+    );
+    // All'80% esatto nessun avviso.
+    let mut input = healthy();
+    input.firmware = FirmwareCheckInput {
+        total_size: 800,
+        ..firmware_ok()
+    };
+    assert_eq!(level(&run_checks(&input), 15), CheckLevel::Ok);
+    // Proprietario del servizio sconosciuto (CLI senza documento): nessun
+    // avviso sul proprietario.
+    let mut input = healthy();
+    input.uid = None;
+    input.firmware = FirmwareCheckInput {
+        dir_owner: Some(0),
+        ..firmware_ok()
+    };
+    assert_eq!(level(&run_checks(&input), 15), CheckLevel::Ok);
 }

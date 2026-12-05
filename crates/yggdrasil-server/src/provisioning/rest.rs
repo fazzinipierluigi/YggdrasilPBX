@@ -29,7 +29,14 @@
 //! - `DELETE /{slug}/provisioning/unknown/{mac}` (`Scrittura`) → 204.
 //!
 //! Piattaforma (sessione di piattaforma): `GET` e `PUT
-//! /platform/provisioning` `{public_url, sip_host, allow_plain_http}`.
+//! /platform/provisioning` `{public_url, sip_host, allow_plain_http}`; la
+//! libreria dei firmware (spec del pezzo 3, §11.2): `GET /platform/firmware`
+//! → `LibraryView`; `POST /platform/firmware?vendor=…&version=…&models=…&
+//! file_name=…[&sha256=…][&note=…]` con il corpo grezzo → 201 (unica rotta
+//! senza `DefaultBodyLimit`); `PUT /platform/firmware/{short_id}` `{models,
+//! note}`; `DELETE /platform/firmware/{short_id}` → 204 o 409
+//! `{"in_use_by": […]}`; `GET /platform/firmware/defaults`; `PUT
+//! /platform/firmware/defaults/{vendor}/{model}` `{version | null}`.
 //!
 //! Codici: 201 creazione, 204 cancellazione, 404 MAC che non c'è, 409 MAC
 //! già presente o interno pieno (con il testo), 422 validazione (per i tasti
@@ -39,12 +46,14 @@ use crate::ClientAddr;
 use crate::auth::TenantUser;
 use crate::platform_auth::PlatformAdminId;
 use crate::services::ServiceError;
+use crate::services::firmware;
 use crate::services::phones as service;
 use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
-use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
+use axum::handler::Handler;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -412,6 +421,125 @@ async fn put_platform(
     Ok(Json(service::platform(&state).await?).into_response())
 }
 
+/// Query di `POST /platform/firmware`: tutto facoltativo qui, la
+/// validazione (422) è del servizio.
+#[derive(Debug, Default, Deserialize)]
+struct FirmwareUploadQuery {
+    vendor: Option<String>,
+    version: Option<String>,
+    models: Option<String>,
+    file_name: Option<String>,
+    sha256: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FirmwarePath {
+    short_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct FirmwareUpdateBody {
+    models: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FirmwareDefaultBody {
+    #[serde(default)]
+    version: Option<String>,
+}
+
+fn platform_ctx(admin: PlatformAdminId, ip: std::net::IpAddr) -> PlatformCtx {
+    PlatformCtx {
+        admin,
+        ip: Some(ip),
+    }
+}
+
+async fn firmware_library(State(state): State<AppState>) -> Result<Response, ServiceError> {
+    Ok(Json(firmware::library(&state).await?).into_response())
+}
+
+/// Corpo grezzo in streaming, dati nella query (spec §9.1); il corpo non si
+/// legge se i controlli preliminari falliscono.
+async fn firmware_upload(
+    State(state): State<AppState>,
+    Extension(admin): Extension<PlatformAdminId>,
+    Extension(ClientAddr(ip)): Extension<ClientAddr>,
+    query: Result<Query<FirmwareUploadQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ServiceError> {
+    let Query(query) = query.map_err(|_| ServiceError::Malformed {
+        field: "query",
+        message: "parametri del caricamento non leggibili".to_string(),
+    })?;
+    let params = firmware::UploadParams {
+        vendor: query.vendor.unwrap_or_default(),
+        version: query.version.unwrap_or_default(),
+        models: query
+            .models
+            .unwrap_or_default()
+            .split(',')
+            .map(str::to_string)
+            .collect(),
+        file_name: query.file_name.unwrap_or_default(),
+        sha256: query.sha256,
+        note: query.note,
+    };
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    let ctx = platform_ctx(admin, ip);
+    let entry = firmware::upload(&state, &ctx, params, body, declared).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(firmware::entry_row(&state, entry)),
+    )
+        .into_response())
+}
+
+async fn firmware_update(
+    State(state): State<AppState>,
+    Extension(admin): Extension<PlatformAdminId>,
+    Extension(ClientAddr(ip)): Extension<ClientAddr>,
+    Path(FirmwarePath { short_id }): Path<FirmwarePath>,
+    Json(body): Json<FirmwareUpdateBody>,
+) -> Result<Response, ServiceError> {
+    let ctx = platform_ctx(admin, ip);
+    let entry = firmware::update(&state, &ctx, &short_id, body.models, body.note).await?;
+    Ok(Json(firmware::entry_row(&state, entry)).into_response())
+}
+
+async fn firmware_delete(
+    State(state): State<AppState>,
+    Extension(admin): Extension<PlatformAdminId>,
+    Extension(ClientAddr(ip)): Extension<ClientAddr>,
+    Path(FirmwarePath { short_id }): Path<FirmwarePath>,
+) -> Result<Response, ServiceError> {
+    firmware::delete(&state, &platform_ctx(admin, ip), &short_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn firmware_defaults(State(state): State<AppState>) -> Result<Response, ServiceError> {
+    Ok(Json(firmware::defaults(&state).await?).into_response())
+}
+
+async fn firmware_set_default(
+    State(state): State<AppState>,
+    Extension(admin): Extension<PlatformAdminId>,
+    Extension(ClientAddr(ip)): Extension<ClientAddr>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+    Json(body): Json<FirmwareDefaultBody>,
+) -> Result<Response, ServiceError> {
+    let ctx = platform_ctx(admin, ip);
+    let defaults = firmware::set_default(&state, &ctx, &vendor, &model, body.version).await?;
+    Ok(Json(defaults).into_response())
+}
+
 fn tenant_router(state: AppState) -> Router {
     let list = Router::new()
         .route("/phones", get(list_phones))
@@ -464,6 +592,19 @@ fn platform_router(state: AppState) -> Router {
         .route(
             "/platform/provisioning",
             get(get_platform).put(put_platform),
+        )
+        .route(
+            "/platform/firmware",
+            get(firmware_library).post(firmware_upload.layer(DefaultBodyLimit::disable())),
+        )
+        .route("/platform/firmware/defaults", get(firmware_defaults))
+        .route(
+            "/platform/firmware/defaults/{vendor}/{model}",
+            axum::routing::put(firmware_set_default),
+        )
+        .route(
+            "/platform/firmware/{short_id}",
+            axum::routing::put(firmware_update).delete(firmware_delete),
         )
         .layer(axum::middleware::from_fn(
             crate::security::rest::require_client_addr,

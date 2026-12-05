@@ -499,12 +499,14 @@ fn backup_names(dir: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// Spazio libero nella cartella dei backup, in byte.
-fn free_space(ctx: &BackupCtx) -> io::Result<u64> {
-    if let Some(free) = ctx.free_space_override {
+/// Spazio libero nel file system di `dir`, in byte; `override_free` (per le
+/// prove) prende il posto della misura. Usato anche dalla libreria dei
+/// firmware.
+pub(crate) fn free_space(dir: &Path, override_free: Option<u64>) -> io::Result<u64> {
+    if let Some(free) = override_free {
         return Ok(free);
     }
-    let stat = rustix::fs::statvfs(&ctx.dir).map_err(io::Error::from)?;
+    let stat = rustix::fs::statvfs(dir).map_err(io::Error::from)?;
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
@@ -515,7 +517,7 @@ fn check_space(ctx: &BackupCtx) -> Result<(), BackupError> {
         .and_then(|name| std::fs::metadata(ctx.dir.join(name)).ok())
         .map(|meta| meta.len());
     let need = last.map_or(MIN_FREE_WITHOUT_BACKUPS, |size| size.saturating_mul(2));
-    let free = free_space(ctx)?;
+    let free = free_space(&ctx.dir, ctx.free_space_override)?;
     if free < need {
         return Err(BackupError::NoSpace { need, free });
     }

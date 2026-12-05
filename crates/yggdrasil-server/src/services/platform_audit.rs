@@ -49,6 +49,19 @@ pub const BACKUP_KEY_VIEW: &str = "backup.key.view";
 /// senza valori.
 pub const PROVISIONING_SETTINGS_SET: &str = "provisioning.settings.set";
 
+/// Firmware caricato nella libreria; il soggetto è `<produttore> <versione>
+/// <modelli separati da virgola> sha256:<short_id> <byte> byte`.
+pub const FIRMWARE_UPLOAD: &str = "firmware.upload";
+/// Modelli o nota di un firmware cambiati; il soggetto è `<produttore>
+/// <versione>`.
+pub const FIRMWARE_UPDATE: &str = "firmware.update";
+/// Firmware cancellato dalla libreria; il soggetto è `<produttore>
+/// <versione>`.
+pub const FIRMWARE_DELETE: &str = "firmware.delete";
+/// Versione predefinita di un modello cambiata; il soggetto è
+/// `<produttore>/<modello> → <versione>` o `→ nessuno`.
+pub const FIRMWARE_DEFAULT: &str = "firmware.default";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformAuditEntry {

@@ -72,6 +72,9 @@ pub struct ProvisioningShared {
     /// cartella temporanea).
     pub firmware_dir: PathBuf,
     pub firmware_limits: FirmwareLimits,
+    /// Spazio libero da usare al posto di quello misurato nella cartella dei
+    /// firmware (solo per le prove).
+    pub free_space_override: Option<u64>,
     /// Scaricamenti di firmware in corso (`firmware_limits.max_downloads`
     /// permessi; il permesso resta nel corpo fino alla fine).
     pub downloads: Arc<tokio::sync::Semaphore>,
@@ -94,6 +97,7 @@ impl Default for ProvisioningShared {
             refresh_lock: Arc::default(),
             firmware_dir: PathBuf::from(FIRMWARE_DIR),
             firmware_limits,
+            free_space_override: None,
             downloads: Arc::new(tokio::sync::Semaphore::new(firmware_limits.max_downloads)),
             upload_lock: Arc::default(),
             renders: Arc::new(tokio::sync::Semaphore::new(MAX_RENDERS)),

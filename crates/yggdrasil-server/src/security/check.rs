@@ -111,6 +111,8 @@ pub struct CheckInput {
     pub backup: BackupCheckInput,
     /// Stato del provisioning dei telefoni (controllo 14).
     pub provisioning: ProvisioningCheckInput,
+    /// Cartella, libreria e quota dei firmware (controllo 15).
+    pub firmware: FirmwareCheckInput,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
 }
@@ -148,6 +150,26 @@ pub struct ProvisioningCheckInput {
     pub any_tenant_has_phones: bool,
     /// Le reti fidate della piattaforma.
     pub widest_trusted: Vec<Cidr>,
+}
+
+/// Quello che serve al controllo dei firmware (spec del pezzo 3, §16): la
+/// cartella, la libreria confrontata con i file e la quota.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirmwareCheckInput {
+    /// Modo (`& 0o777`) della cartella dei firmware; `None` se non esiste.
+    pub dir_mode: Option<u32>,
+    /// Proprietario della cartella.
+    pub dir_owner: Option<u32>,
+    /// Voci nella libreria.
+    pub entries: usize,
+    /// Voci senza il file `<sha256>.bin` (`<produttore> <versione>`).
+    pub missing_files: Vec<String>,
+    /// File `<sha256>.bin` senza una voce.
+    pub orphan_files: Vec<String>,
+    /// Byte occupati dalla libreria (somma di `size`).
+    pub total_size: u64,
+    /// Byte massimi della libreria.
+    pub quota: u64,
 }
 
 fn text(id: u8) -> (&'static str, &'static str) {
@@ -211,6 +233,7 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_unresolved_trunks(input),
         check_backup(input),
         check_provisioning(input),
+        check_firmware(input),
     ];
     for (id, reason) in &input.unverifiable {
         if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
@@ -613,6 +636,51 @@ pub fn check_provisioning(input: &CheckInput) -> CheckResult {
     }
 }
 
+/// Controllo 15: `ok` con la libreria vuota e la cartella assente, o con
+/// tutto in ordine; avviso per la cartella con un modo diverso da `0700` o di
+/// un proprietario diverso dall'utente del servizio (se noto), per una voce
+/// senza file o un file senza voce, per la libreria oltre l'80% del massimo.
+/// Mai un errore: un firmware non è un segreto.
+pub fn check_firmware(input: &CheckInput) -> CheckResult {
+    let fw = &input.firmware;
+    let mut warnings = Vec::new();
+    match fw.dir_mode {
+        Some(0o700) | None => {}
+        Some(mode) => warnings.push(format!("La cartella dei firmware ha modo {mode:04o}")),
+    }
+    if let (Some(owner), Some(uid)) = (fw.dir_owner, input.uid)
+        && owner != uid
+    {
+        warnings.push(format!(
+            "La cartella dei firmware ha il proprietario {owner}, non l'utente del servizio ({uid})"
+        ));
+    }
+    if !fw.missing_files.is_empty() {
+        warnings.push(format!(
+            "Firmware senza file: {}",
+            fw.missing_files.join(", ")
+        ));
+    }
+    if !fw.orphan_files.is_empty() {
+        warnings.push(format!(
+            "File senza voce nella libreria: {}",
+            fw.orphan_files.join(", ")
+        ));
+    }
+    // Oltre l'80% (in centesimi, senza virgola mobile).
+    if fw.quota > 0 && u128::from(fw.total_size) * 100 > u128::from(fw.quota) * 80 {
+        let percent = u128::from(fw.total_size) * 100 / u128::from(fw.quota);
+        warnings.push(format!(
+            "La libreria dei firmware è all'{percent}% del massimo"
+        ));
+    }
+    if warnings.is_empty() {
+        result(15, CheckLevel::Ok, None)
+    } else {
+        result(15, CheckLevel::Warning, Some(warnings.join("; ")))
+    }
+}
+
 /// Una riga per controllo: esito, titolo e, se non è `ok`, il rimedio.
 pub fn render_report(results: &[CheckResult]) -> String {
     let mut out = String::new();
@@ -775,6 +843,7 @@ async fn gather_common(
     mongo: &MongoContext,
     asterisk_config_dir: Option<&Path>,
     backup_dir: &Path,
+    firmware: (&Path, u64),
 ) -> CheckInput {
     // Una lettura fallita non vale mai «ok» né un valore predefinito: il
     // controllo che ne dipende diventa un avviso «non verificabile». Il
@@ -811,6 +880,13 @@ async fn gather_common(
         Err(()) => {
             unverifiable.push((14, READ_FAILED.to_string()));
             ProvisioningCheckInput::default()
+        }
+    };
+    let firmware = match gather_firmware(mongo, firmware.0, firmware.1).await {
+        Ok(firmware) => firmware,
+        Err(reason) => {
+            unverifiable.push((15, reason.to_string()));
+            FirmwareCheckInput::default()
         }
     };
     let (weak, weak_failed) = weak_passwords(mongo).await;
@@ -864,8 +940,56 @@ async fn gather_common(
         unverifiable,
         backup,
         provisioning,
+        firmware,
         now: jiff::Timestamp::now(),
     }
+}
+
+/// Libreria da MongoDB, file e modo dalla cartella. Una cartella che esiste
+/// ma non si legge (la CLI con un altro utente) rende il controllo «non
+/// verificabile», mai una lista di file mancanti falsa.
+async fn gather_firmware(
+    mongo: &MongoContext,
+    dir: &Path,
+    quota: u64,
+) -> Result<FirmwareCheckInput, &'static str> {
+    use crate::provisioning::firmware_files;
+    use std::os::unix::fs::MetadataExt;
+    let library =
+        yggdrasil_telephony::provisioning::firmware_store::list_firmware(&mongo.control())
+            .await
+            .map_err(|error| {
+                tracing::warn!("controllo firmware: libreria non letta: {error}");
+                "lettura da MongoDB non riuscita"
+            })?;
+    let meta = match std::fs::metadata(dir) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err("cartella dei firmware non leggibile"),
+    };
+    if meta.is_some() && std::fs::read_dir(dir).is_err() {
+        return Err("cartella dei firmware non leggibile");
+    }
+    let missing_files = library
+        .iter()
+        .filter(|entry| !firmware_files::file_present(dir, &entry.sha256))
+        .map(|entry| {
+            let vendor = match serde_json::to_value(entry.vendor) {
+                Ok(serde_json::Value::String(name)) => name,
+                _ => format!("{:?}", entry.vendor).to_lowercase(),
+            };
+            format!("{vendor} {}", entry.version)
+        })
+        .collect();
+    Ok(FirmwareCheckInput {
+        dir_mode: meta.as_ref().map(|m| m.permissions().mode() & 0o777),
+        dir_owner: meta.as_ref().map(MetadataExt::uid),
+        entries: library.len(),
+        missing_files,
+        orphan_files: firmware_files::orphan_files(dir, &library),
+        total_size: library.iter().map(|e| e.size).sum(),
+        quota,
+    })
 }
 
 /// Impostazioni di piattaforma del provisioning, reti fidate e presenza di
@@ -955,6 +1079,10 @@ pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput 
         &state.mongo,
         Some(&state.asterisk_config_dir),
         state.backup.dir(),
+        (
+            &state.provisioning.firmware_dir,
+            state.provisioning.firmware_limits.max_library,
+        ),
     )
     .await;
     let runtime = state.security.runtime();
@@ -1091,6 +1219,10 @@ pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
         mongo,
         asterisk_config_dir.as_deref(),
         Path::new(crate::backup::ops::BACKUP_DIR),
+        (
+            Path::new(crate::provisioning::FIRMWARE_DIR),
+            crate::provisioning::FirmwareLimits::default().max_library,
+        ),
     )
     .await;
     let stored = mongo

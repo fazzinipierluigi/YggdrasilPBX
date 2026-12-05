@@ -217,6 +217,7 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         // Solo il caricamento degli audio, che il pannello limita prima di
         // inviare (Task 9). `TooMany` è solo dell'esportazione REST.
         ServiceError::TooLarge { .. }
+        | ServiceError::NoSpace { .. }
         | ServiceError::TooMany { .. }
         | ServiceError::FileMissing { .. }
         | ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
