@@ -1,0 +1,6 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_firmware.rs
+expression: "text(&generate_common(m, &poly_common_two()))"
+---
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<APPLICATION APP_FILE_PATH="" APP_FILE_PATH_VVX450="fw-0123456789abcdef-3111-48400-001.sip.ld" APP_FILE_PATH_EdgeE450="fw-fedcba9876543210-3111-87030-001.sip.ld" CONFIG_FILES="[PHONE_MAC_ADDRESS]-yggdrasil.cfg" MISC_FILES="" LOG_FILE_DIRECTORY="" OVERRIDES_DIRECTORY="" CONTACTS_DIRECTORY="" LICENSE_DIRECTORY="" USER_PROFILES_DIRECTORY="" CALL_LISTS_DIRECTORY=""/>

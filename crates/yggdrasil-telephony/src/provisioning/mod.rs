@@ -140,9 +140,16 @@ pub fn preview(profile: &PhoneProfile) -> String {
     for line in &mut p.accounts {
         line.account.sip_password = "********".into();
     }
-    if let Some((head, rest)) = p.provisioning_url.split_once("/_prov/") {
-        let tail = rest.split_once('/').map_or("", |(_, t)| t);
-        p.provisioning_url = format!("{head}/_prov/<token>/{tail}");
+    let hide = |url: &mut String| {
+        if let Some((head, rest)) = url.split_once("/_prov/") {
+            let tail = rest.split_once('/').map_or("", |(_, t)| t);
+            *url = format!("{head}/_prov/<token>/{tail}");
+        }
+    };
+    hide(&mut p.provisioning_url);
+    // Anche l'URL del firmware porta il token.
+    if let Some(firmware) = &mut p.firmware {
+        hide(&mut firmware.url);
     }
     let file = generate_secondary(&p).unwrap_or_else(|| generate(&p));
     String::from_utf8_lossy(&file.body).into_owned()

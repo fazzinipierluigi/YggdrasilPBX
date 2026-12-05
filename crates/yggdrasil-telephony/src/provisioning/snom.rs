@@ -4,8 +4,8 @@ use std::fmt::Write;
 
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
 use super::{
-    CommonProfile, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage, ResolvedKey,
-    Transport,
+    CommonProfile, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage,
+    ResolvedKey, Transport,
 };
 
 const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
@@ -99,11 +99,26 @@ fn end(mut out: String, keys: Option<String>) -> GeneratedFile {
     }
 }
 
-fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &EffectiveSettings) {
+/// `firmware_status`: URL del file di stato `snom<modello>-firmware.htm`, solo
+/// con un firmware effettivo (Ruling 29, Task 1 V11).
+fn push_common(
+    out: &mut String,
+    url: &str,
+    resync_min: u32,
+    settings: &EffectiveSettings,
+    firmware_status: Option<&str>,
+) {
     let timezone = settings.timezone.as_str();
     let language = settings.language;
     setting(out, "setting_server", None, &format!("{url}{{mac}}.xml"));
-    setting(out, "update_policy", None, "settings_only");
+    match firmware_status {
+        // Mai la chiave `firmware`: se c'è, il telefono ignora `firmware_status`.
+        Some(status) => {
+            setting(out, "update_policy", None, "auto_update");
+            setting(out, "firmware_status", None, status);
+        }
+        None => setting(out, "update_policy", None, "settings_only"),
+    }
     setting(
         out,
         "settings_refresh_timer",
@@ -227,11 +242,19 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             );
         }
     }
+    let status = profile.firmware.as_ref().map(|_| {
+        format!(
+            "{}{}",
+            profile.provisioning_url,
+            firmware_status_name(profile.model)
+        )
+    });
     push_common(
         &mut out,
         &profile.provisioning_url,
         profile.resync_min,
         &profile.settings,
+        status.as_deref(),
     );
     // La suoneria è per identità: una per linea, solo se impostata.
     if let Some(ringer) = ringer(profile.settings.ringtone) {
@@ -251,6 +274,30 @@ pub fn common_file(_model: &'static ModelInfo, common: &CommonProfile) -> Genera
         &common.provisioning_url,
         common.resync_min,
         &common.settings,
+        // Il firmware va solo nel `<mac>.xml` (spec §9.4).
+        None,
     );
     end(out, None)
+}
+
+/// `snom<modello>-firmware.htm`: il nome che i telefoni chiedono da soli.
+fn firmware_status_name(model: &ModelInfo) -> String {
+    format!("snom{}-firmware.htm", model.model)
+}
+
+/// File di stato `snom<modello>-firmware.htm` di un firmware effettivo
+/// (Task 1, V11; formato [ASSUNZIONE] dalla documentazione «Mass
+/// Deployment»). Senza firmware effettivo la rotta risponde 404.
+pub fn firmware_status_file(_model: &'static ModelInfo, firmware: &FirmwareRef) -> GeneratedFile {
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<firmware-settings>\n");
+    let _ = writeln!(
+        out,
+        "  <firmware perm=\"\">{}</firmware>",
+        value(&firmware.url)
+    );
+    out.push_str("</firmware-settings>\n");
+    GeneratedFile {
+        body: out.into_bytes(),
+        content_type: CONTENT_TYPE,
+    }
 }
