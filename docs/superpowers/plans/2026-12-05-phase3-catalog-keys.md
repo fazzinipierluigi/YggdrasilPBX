@@ -431,8 +431,8 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - [x] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones`. Atteso: PASS.
 - [x] **Step 5: Commit** `feat: tasti e modelli dei tasti nella TUI`.
 - [x] Fusione con il Task 13: la TUI usa la conversione dei tasti del pannello (errori per posizione), `MODELS` tolto, avviso se il catalogo non è letto
-- [ ] Correzioni della revisione del Task 13: I1 (errori della copia dal modello) e M2 (override parziali), con i test
-- [ ] Verifica: check, test per suite, clippy, fmt; 0 container
+- [x] Correzioni della revisione del Task 13: I1 (errori della copia dal modello) e M2 (override parziali), con i test
+- [x] Verifica: check, test per suite, clippy, fmt; 0 container
 
 ### Task 15: Prova end-to-end 16p e documenti
 
@@ -447,13 +447,13 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `run.sh sipp-subscribe <nome> <utente> <password> <numero>`: esegue lo scenario dal container scelto verso `PBX_IP` e stampa il corpo del primo `NOTIFY`; codice d'uscita 0 se lo scenario è riuscito.
   - Riuso di `prov-ca`, `prov-get` e della configurazione `direct_tls` della 16o (con lo stesso ripristino finale).
 
-- [ ] **Step 1: Scrivere la sezione 16p** con la preparazione e i 18 casi del §16 della spec: interni `192`-`197`, lotto `p16p` con slot `7161`-`7163`, telefoni dei sei produttori; registrazioni SIPp con le credenziali estratte dai file Grandstream, Fanvil e dalla linea 2 del W70B; `SUBSCRIBE` per `191` e `7161`; controlli XML con `python3 -c 'import xml.etree.ElementTree'` sui file Grandstream, Poly e Gigaset.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o e 16p verdi.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o e 16p verdi.
-- [ ] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti, nessun container rimasto, nessun `.snap` del pezzo 1 modificato.
-- [ ] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico: prova a mano dei tasti e del DECT nel report del mattino; parti **[ASSUNZIONE]** del Task 1 ancora da confermare su hardware) e i Ruling di questo piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end del catalogo e dei tasti`.
+- [x] **Step 1: Scrivere la sezione 16p** con la preparazione e i 18 casi del §16 della spec: interni `192`-`197`, lotto `p16p` con slot `7161`-`7163`, telefoni dei sei produttori; registrazioni SIPp con le credenziali estratte dai file Grandstream, Fanvil e dalla linea 2 del W70B; `SUBSCRIBE` per `191` e `7161`; controlli XML con `python3 -c 'import xml.etree.ElementTree'` sui file Grandstream, Poly e Gigaset.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o e 16p verdi.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o e 16p verdi.
+- [x] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti, nessun container rimasto, nessun `.snap` del pezzo 1 modificato.
+- [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico: prova a mano dei tasti e del DECT nel report del mattino; parti **[ASSUNZIONE]** del Task 1 ancora da confermare su hardware) e i Ruling di questo piano.
+- [x] **Step 7: Commit** `test: prova end-to-end del catalogo e dei tasti`.
 
 ---
 

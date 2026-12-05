@@ -3263,8 +3263,11 @@ ca_log=/var/log/yggdrasil/asterisk-16i.log
 ca_mark() {
     ca_log_start=$(($(wc -l <"$ca_log") + 1))
 }
+# grep senza -q legge tutto: con pipefail, un grep -q che esce al primo
+# riscontro lascia tail ucciso da SIGPIPE (141) e la pipeline fallisce anche
+# se il testo c'è, tanto più spesso quanto più il log è cresciuto dopo.
 ca_log_has() {
-    tail -n "+$ca_log_start" "$ca_log" | grep -qF -- "$1"
+    tail -n "+$ca_log_start" "$ca_log" | grep -F -- "$1" >/dev/null
 }
 ca_log_lacks() {
     ! ca_log_has "$1"
@@ -5450,7 +5453,8 @@ rec_prov() {
 # dell'interno (PJSIP/acme-<interno>-…) ha riprodotto l'audio (nome senza
 # estensione, anche un percorso assoluto).
 ca_played_on() {
-    tail -n "+$ca_log_start" "$ca_log" | grep -F -- "$tenant_slug-$1-" | grep -qF -- "Playing '$2."
+    # Niente grep -q: vedi ca_log_has.
+    tail -n "+$ca_log_start" "$ca_log" | grep -F -- "$tenant_slug-$1-" | grep -F -- "Playing '$2." >/dev/null
 }
 # ca_heard <interno> <audio>: come ca_played_on, riprovando per 5 s (il
 # canale di log scrive in modo asincrono); se no stampa le riproduzioni
@@ -7710,6 +7714,415 @@ for i in "${!pv_private_values[@]}"; do
         not grep -qF -- "${pv_private_values[$i]}" /var/log/yggdrasil/asterisk.log
 done
 
+echo "== 16p. catalogo dei modelli e tasti programmabili: sei produttori, file e credenziali, nomi ambigui, DECT, modelli dei tasti, tasti propri, BLF su Asterisk (anche dalla postazione e verso lo slot), validazione, orfani, impostazioni ereditate, PUT parziale, pezzo 1 intatto, pannello, TUI, segreti"
+# Gira dentro la 16o (Ruling 8 del piano): riusa la configurazione
+# direct_tls, la CA nei container SIPp, prov-get e l'URL del token ($pv_url),
+# e lascia alla pulizia della 16o il ritorno a direct_http. Interni nuovi
+# 192-196 (e 197, creato e cancellato nel caso 12); lotto p16p (7160, slot
+# 7161-7163); telefoni dei produttori nuovi e di due basi DECT. Il «telefono
+# di 190» è il Yealink T54W 80:5e:c0:aa:16:09 della 16o: il T54W
+# 80:5e:c0:aa:16:01 è già stato cancellato dal caso 15 della 16o.
+# Le password SIP non compaiono mai nelle descrizioni dei controlli.
+kp_ua_grandstream="Grandstream Model HW GRP2614 SW 1.0.5.15 DevId 000b82aa1611"
+kp_ua_fanvil="Fanvil X4U 2.12.1 0c383eaa1612"
+kp_ua_vvx="PolycomVVX-VVX_450-UA/6.4.0.1234"
+kp_ua_edge="PolycomEdgeE-Edge_E450-UA/8.0.0.1234"
+kp_ua_w70b="Yealink W70B 146.85.0.20 80:5e:c0:aa:16:15"
+kp_ua_gigaset="Gigaset N870 IP PRO/83.V2.11.0+build.a546b91;7C2F80AA1616"
+kp_ua_t54w="$pv_ua_unknown"
+# kp_file <nome> <file> <user-agent>: GET del file con il token della 16o;
+# stampa lo stato, il corpo in /root/prov-<nome>.out.
+kp_file() {
+    local status
+    status=$(pv_fetch tel "$1" "${pv_url}$2" "$3") || return 1
+    pv_body "$1" >"/root/prov-$1.out"
+    echo "$status"
+}
+# kp_yealink_keys <file>: i tasti del file Yealink, «indice:tipo:valore» per
+# quelli con un tipo diverso da 0, poi «vuoti=N» e «totale=N».
+kp_yealink_keys() {
+    python3 - "$1" <<'PYEOF'
+import re, sys
+keys = {}
+for line in open(sys.argv[1]):
+    m = re.match(r"^linekey\.(\d+)\.(type|value) = (.*)$", line.rstrip("\n"))
+    if m:
+        keys.setdefault(int(m.group(1)), {})[m.group(2)] = m.group(3)
+used = ["%d:%s:%s" % (i, k["type"], k.get("value", "")) for i, k in sorted(keys.items()) if k["type"] != "0"]
+print(" ".join(used + ["vuoti=%d" % sum(1 for k in keys.values() if k["type"] == "0"), "totale=%d" % len(keys)]))
+PYEOF
+}
+# kp_xml <file> <espressione Python su root>: il valore, o nulla se l'XML
+# non è ben formato.
+kp_xml() {
+    python3 -c '
+import sys
+import xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+print(eval(sys.argv[2]))
+' "$1" "$2" 2>/dev/null || true
+}
+# kp_subscribe <nome> <utente> <password> <numero>: SUBSCRIBE dal container dei
+# telefoni (run.sh sipp-subscribe), corpo del primo NOTIFY in /root/prov-<nome>.notify.
+kp_subscribe() {
+    local out status=0
+    out=$(sipp_relay tel sipp-subscribe "$1" "$2" "$3" "$4" "$pbx") || status=$?
+    printf '%s\n' "$out"
+    sed -n '/^   | notify$/,$p' <<<"$out" | sed '1d; s/^   | //' >"/root/prov-$1.notify"
+    return "$status"
+}
+# kp_hint_loaded <numero>: «dialplan show» del context interno ha l'hint del
+# numero nel blocco del context stesso (non in uno incluso).
+kp_hint_loaded() {
+    ast_cli "dialplan show $1@tenant-$tenant_slug-sys_internal" 2>/dev/null |
+        awk -v ctx="[ Context 'tenant-$tenant_slug-sys_internal'" -v ext="'$1' =>" '
+            index($0, "[ ") == 1 { inside = (index($0, ctx) == 1) }
+            inside && index($0, ext) && /hint:/ { found = 1 }
+            END { exit !found }'
+}
+kp_keys() {
+    api_json "$1" PUT "/$tenant_slug/phones/$2/keys" "$acme_cookie" "$3"
+}
+
+echo "-- 0. preparazione: interni 192-196, lotto p16p, Telefoni registrabili 2 su 192, 194 e 196, sei telefoni"
+kp_time=$(date +%s)
+for x in 192 193 194 195 196; do
+    ui_status=$(api "kp-int-$x" POST "/$tenant_slug/extensions" "$acme_cookie" "number=$x&display_name=Telefono+$x")
+    check "POST /$tenant_slug/extensions $x -> 201 (stato $ui_status)" test "$ui_status" = "201"
+    printf -v "kp_pass_$x" '%s' "$(json_get "/root/ui-kp-int-$x.body" 'd["sip_password"]')"
+done
+check "password SIP di 192-196 presenti e tutte diverse" \
+    test "$(printf '%s\n' "$kp_pass_192" "$kp_pass_193" "$kp_pass_194" "$kp_pass_195" "$kp_pass_196" | grep . | sort -u | wc -l)" -eq 5
+for x in 192 194 196; do
+    ui_status=$(api "kp-opz-$x" PUT "/$tenant_slug/extensions/$x/options" "$acme_cookie" 'max_devices=2')
+    check "PUT /$tenant_slug/extensions/$x/options max_devices=2 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+done
+ui_status=$(api_json kp-lotto POST "/$tenant_slug/parking-lots" "$acme_cookie" \
+    '{"name":"p16p","number":"7160","first_slot":7161,"slot_count":3,"fallback":{"kind":"extension","number":"190"}}')
+check "POST /$tenant_slug/parking-lots p16p (7160, slot 7161-7163) -> 201 (stato $ui_status: $(head -c 200 /root/ui-kp-lotto.body))" \
+    test "$ui_status" = "201"
+check "reload riuscito dopo interni e lotto, entro 30 s" wait_for 30 reload_ok_since "$kp_time"
+for x in 192 193 194 195 196; do
+    check "endpoint $tenant_slug-$x caricato" wait_for 30 ca_endpoint_loaded "$tenant_slug-$x"
+done
+kp_phone() {
+    ui_status=$(pv_phone "kp-tel-$1" POST "/$tenant_slug/phones" "$2")
+    check "POST /$tenant_slug/phones $3: 201 (stato $ui_status: $(head -c 200 "/root/ui-kp-tel-$1.body"))" test "$ui_status" = "201"
+}
+kp_phone 1611 '{"mac":"00:0B:82:AA:16:11","vendor":"grandstream","model":"GRP2614","extension":"192"}' "Grandstream GRP2614 -> 192"
+kp_phone 1612 '{"mac":"0C:38:3E:AA:16:12","vendor":"fanvil","model":"X4U","extension":"193"}' "Fanvil X4U -> 193"
+kp_phone 1613 '{"mac":"64:16:7F:AA:16:13","vendor":"poly","model":"VVX450","extension":"194"}' "Poly VVX450 -> 194"
+kp_phone 1614 '{"mac":"48:25:67:AA:16:14","vendor":"poly","model":"EdgeE450","extension":"194"}' "Poly EdgeE450 -> 194 (secondo dispositivo)"
+kp_phone 1615 '{"mac":"80:5E:C0:AA:16:15","vendor":"yealink","model":"W70B","extension":"195","extra_lines":[{"line":2,"extension":"196"}]}' \
+    "Yealink W70B -> 195, linea 2 -> 196"
+kp_phone 1616 '{"mac":"7C:2F:80:AA:16:16","vendor":"gigaset","model":"N870","extension":"196","extra_lines":[{"line":2,"extension":"192"}]}' \
+    "Gigaset N870 -> 196, linea 2 -> 192"
+check "il W70B ha la linea 2 su 196 nel dettaglio" \
+    test "$(json_get /root/ui-kp-tel-1615.body '[(l["line"], l["extension"]) for l in d["extra_lines"]]')" = "[(2, '196')]"
+
+echo "-- 1. catalogo: sei produttori con linee e tasti, le basi DECT senza tasti"
+ui_status=$(api kp-modelli GET "/$tenant_slug/phones/models" "$acme_cookie")
+check "GET /$tenant_slug/phones/models -> 200 con i sei produttori (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-kp-modelli.body 'sorted(set(m["vendor"] for m in d))')" \
+    = "200 ['fanvil', 'gigaset', 'grandstream', 'poly', 'snom', 'yealink']"
+check "GRP2614: 4 linee, 16 tasti, 4 posizioni di linea; T54W: 16 linee, 27 tasti" \
+    test "$(json_get /root/ui-kp-modelli.body '[(m["lines"], m["keys"], m["line_keys"]) for m in d if m["model"] in ("GRP2614", "T54W")]')" \
+    = "[(16, 27, 27), (4, 16, 4)]"
+check "W70B e N870 sono basi DECT con 0 tasti (10 e 20 portatili)" \
+    test "$(json_get /root/ui-kp-modelli.body '[(m["model"], m["kind"], m["lines"], m["keys"]) for m in d if m["model"] in ("W70B", "N870")]')" \
+    = "[('W70B', 'dect_base', 10, 0), ('N870', 'dect_base', 20, 0)]"
+
+echo "-- 15. pezzo 1 intatto (prima dei tasti e delle impostazioni nuove): Snom di 191 senza fkey, time_24_format, user_ringer; Yealink di 190 senza linekey"
+check "GET del file Snom di 191 -> 200" test "$(kp_file kp-snom-prima 000413aa1602.xml "$pv_ua_snom")" = "200"
+check "il file Snom di 191 non contiene fkey, time_24_format né user_ringer" \
+    test "$(grep -cE 'fkey|time_24_format|user_ringer' /root/prov-kp-snom-prima.out || true)" = "0"
+check "GET del file Yealink di 190 (80:5e:c0:aa:16:09) -> 200" \
+    test "$(kp_file kp-t54w-prima 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
+check "il file Yealink di 190 non contiene linekey, local_time.time_format né phone_setting.ring_type" \
+    test "$(grep -cE '^(linekey|local_time\.time_format|phone_setting\.ring_type)' /root/prov-kp-t54w-prima.out || true)" = "0"
+
+echo "-- 2. Grandstream: file del telefono in HTTPS, XML ben formato con l'account di 192; file comune senza password; 192 si registra"
+check "GET cfg000b82aa1611.xml -> 200" test "$(kp_file kp-gs cfg000b82aa1611.xml "$kp_ua_grandstream")" = "200"
+kp_gs_creds=$(kp_xml /root/prov-kp-gs.out '" ".join(root.find("config").find(p).text or "" for p in ("P35", "P36", "P34"))')
+check "XML ben formato (xml.etree): P35 e P36 sono $tenant_slug-192" \
+    test "$(cut -d ' ' -f 1,2 <<<"$kp_gs_creds")" = "$tenant_slug-192 $tenant_slug-192"
+check "P34 è la password di 192" test "$(cut -d ' ' -f 3 <<<"$kp_gs_creds")" = "$kp_pass_192"
+check "Content-Type XML ($(pv_header kp-gs content-type))" grep -qi xml <<<"$(pv_header kp-gs content-type)"
+check "GET del file comune cfggrp2614.xml -> 200" test "$(kp_file kp-gs-comune cfggrp2614.xml "$kp_ua_grandstream")" = "200"
+check "il file comune è XML ben formato, senza P34 né password" \
+    test "$(kp_xml /root/prov-kp-gs-comune.out 'root.tag') $(grep -c '<P34>' /root/prov-kp-gs-comune.out || true) $(grep -cF -e "$kp_pass_192" -e "$kp_pass_196" /root/prov-kp-gs-comune.out || true)" \
+    = "gs_provision 0 0"
+check "192 (credenziali dal file Grandstream) si registra da $SIPP_PHONE_IP: 200 OK" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$(cut -d ' ' -f 1 <<<"$kp_gs_creds")" \
+    -au "$(cut -d ' ' -f 2 <<<"$kp_gs_creds")" -ap "$(cut -d ' ' -f 3 <<<"$kp_gs_creds")" \
+    -key contact_port 5101 -p 5101 -m 1 "$pbx"
+
+echo "-- 3. Fanvil: XML sysConf con la password di 193 su una riga; 193 si registra"
+check "GET 0c383eaa1612.cfg -> 200" test "$(kp_file kp-fv 0c383eaa1612.cfg "$kp_ua_fanvil")" = "200"
+kp_fv_creds=$(kp_xml /root/prov-kp-fv.out '" ".join(root.find("sip/line[@index=\"1\"]/" + t).text or "" for t in ("RegisterUser", "RegisterPswd"))')
+check "XML ben formato (sysConf): RegisterUser è $tenant_slug-193" test "${kp_fv_creds%% *}" = "$tenant_slug-193"
+check "RegisterPswd è la password di 193, su una riga sola" \
+    test "${kp_fv_creds#* }|$(grep -cF "<RegisterPswd>$kp_pass_193</RegisterPswd>" /root/prov-kp-fv.out)" = "$kp_pass_193|1"
+check "193 (credenziali dal file Fanvil) si registra da $SIPP_PHONE_IP: 200 OK" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "${kp_fv_creds%% *}" -au "${kp_fv_creds%% *}" -ap "${kp_fv_creds#* }" \
+    -key contact_port 5102 -p 5102 -m 1 "$pbx"
+
+echo "-- 4. Poly: master e 000000000000.cfg senza password che citano -yggdrasil.cfg; il file del telefono XML con la password di 194 (VVX450 ed Edge E450)"
+for kp_pair in 64167faa1613:"$kp_ua_vvx" 482567aa1614:"$kp_ua_edge"; do
+    kp_mac=${kp_pair%%:*}
+    kp_ua=${kp_pair#*:}
+    check "GET $kp_mac.cfg (master) -> 200" test "$(kp_file "kp-poly-$kp_mac" "$kp_mac.cfg" "$kp_ua")" = "200"
+    check "il master di $kp_mac cita $kp_mac-yggdrasil.cfg e non ha password" \
+        test "$(kp_xml "/root/prov-kp-poly-$kp_mac.out" 'root.get("CONFIG_FILES")') $(grep -cF -e password -e "$kp_pass_194" "/root/prov-kp-poly-$kp_mac.out" || true)" \
+        = "$kp_mac-yggdrasil.cfg 0"
+    check "GET $kp_mac-yggdrasil.cfg -> 200" \
+        test "$(kp_file "kp-polyf-$kp_mac" "$kp_mac-yggdrasil.cfg" "$kp_ua")" = "200"
+    check "$kp_mac-yggdrasil.cfg è XML ben formato con l'utente $tenant_slug-194 e la sua password" \
+        test "$(kp_xml "/root/prov-kp-polyf-$kp_mac.out" 'root.find("reg").get("reg.1.auth.userId") + " " + root.find("reg").get("reg.1.auth.password")')" \
+        = "$tenant_slug-194 $kp_pass_194"
+done
+check "GET 000000000000.cfg -> 200" test "$(kp_file kp-poly-comune 000000000000.cfg "$kp_ua_vvx")" = "200"
+check "000000000000.cfg cita [PHONE_MAC_ADDRESS]-yggdrasil.cfg e non ha password" \
+    test "$(kp_xml /root/prov-kp-poly-comune.out 'root.get("CONFIG_FILES")') $(grep -c password /root/prov-kp-poly-comune.out || true)" \
+    = "[PHONE_MAC_ADDRESS]-yggdrasil.cfg 0"
+
+echo "-- 5. nomi ambigui: un nome Poly per il MAC Yealink e un nome Yealink/Fanvil/Poly per il MAC Gigaset ricevono 404, senza prov_scan"
+kp_events_before=$(pv_events "$SIPP_PHONE_IP")
+check "805ec0aa1615-yggdrasil.cfg (MAC del W70B): 404" \
+    test "$(kp_file kp-ambiguo-1 805ec0aa1615-yggdrasil.cfg "$kp_ua_w70b")" = "404"
+check "7c2f80aa1616.cfg (MAC del Gigaset): 404" \
+    test "$(kp_file kp-ambiguo-2 7c2f80aa1616.cfg "$kp_ua_gigaset")" = "404"
+check "nessun evento prov_scan in più per $SIPP_PHONE_IP" test "$(pv_events "$SIPP_PHONE_IP")" = "$kp_events_before"
+
+echo "-- 6. DECT Yealink: il W70B ha 195 sulla linea 1 e 196 sulla linea 2 (portatile 2); 196 si registra con la linea 2"
+check "GET 805ec0aa1615.cfg -> 200" test "$(kp_file kp-w70b 805ec0aa1615.cfg "$kp_ua_w70b")" = "200"
+check "account.1 è $tenant_slug-195 e account.2 è $tenant_slug-196" \
+    test "$(sed -n 's/^account\.1\.user_name = //p' /root/prov-kp-w70b.out) $(sed -n 's/^account\.2\.user_name = //p' /root/prov-kp-w70b.out)" \
+    = "$tenant_slug-195 $tenant_slug-196"
+check "handset.2.incoming_lines = 2, nessun linekey" \
+    test "$(grep -cxF 'handset.2.incoming_lines = 2' /root/prov-kp-w70b.out) $(grep -c '^linekey' /root/prov-kp-w70b.out || true)" = "1 0"
+check "le password della linea 1 e della linea 2 sono quelle di 195 e 196" \
+    test "$(sed -n 's/^account\.1\.password = //p' /root/prov-kp-w70b.out)|$(sed -n 's/^account\.2\.password = //p' /root/prov-kp-w70b.out)" \
+    = "$kp_pass_195|$kp_pass_196"
+kp_w70b_user_2=$(sed -n 's/^account\.2\.auth_name = //p' /root/prov-kp-w70b.out)
+check "196 (credenziali della linea 2 del W70B) si registra da $SIPP_PHONE_IP: 200 OK" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$kp_w70b_user_2" -au "$kp_w70b_user_2" \
+    -ap "$(sed -n 's/^account\.2\.password = //p' /root/prov-kp-w70b.out)" \
+    -key contact_port 5103 -p 5103 -m 1 "$pbx"
+
+echo "-- 7. DECT Gigaset: 7C2F80AA1616.xml è XML ben formato con le password di 196 e 192"
+check "GET 7C2F80AA1616.xml -> 200" test "$(kp_file kp-gigaset 7C2F80AA1616.xml "$kp_ua_gigaset")" = "200"
+check "XML ben formato: SipAccount.00001 è $tenant_slug-196, SipAccount.00002 è $tenant_slug-192" \
+    test "$(kp_xml /root/prov-kp-gigaset.out '" ".join(p.get("value") for p in root.iter("param") if p.get("name").endswith(".UserName"))')" \
+    = "$tenant_slug-196 $tenant_slug-192"
+check "le password dei due portatili sono quelle di 196 e 192" \
+    test "$(kp_xml /root/prov-kp-gigaset.out '"|".join(p.get("value") for p in root.iter("param") if p.get("name").endswith(".AuthPassword"))')" \
+    = "$kp_pass_196|$kp_pass_192"
+
+echo "-- 8. modello dei tasti del tenant per il T54W: BLF 191, parcheggio 7161, chiamata rapida, segreteria, linea 1"
+kp_template='{"keys":[{"module":0,"index":1,"kind":{"type":"blf","extension":"191"}},{"module":0,"index":2,"kind":{"type":"park","slot":7161}},{"module":0,"index":3,"kind":{"type":"speed_dial","number":"0612345678"}},{"module":0,"index":4,"kind":{"type":"service","code":"voicemail"}},{"module":0,"index":5,"kind":{"type":"line","line":1}}]}'
+ui_status=$(api_json kp-modello PUT "/$tenant_slug/phone-templates/yealink/T54W" "$acme_cookie" "$kp_template")
+check "PUT /$tenant_slug/phone-templates/yealink/T54W -> 200 con 5 tasti (stato $ui_status: $(head -c 200 /root/ui-kp-modello.body))" \
+    test "$ui_status $(json_get /root/ui-kp-modello.body 'len(d["keys"])')" = "200 5"
+kp_template_keys="1:16:191 2:16:7161 3:13:0612345678 4:13:*97 5:15: vuoti=22 totale=27"
+check "GET del file di 190 -> 200" test "$(kp_file kp-t54w-modello 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
+check "il file ha i cinque tasti e «nessuna funzione» nelle altre 22 posizioni ($(kp_yealink_keys /root/prov-kp-t54w-modello.out))" \
+    test "$(kp_yealink_keys /root/prov-kp-t54w-modello.out)" = "$kp_template_keys"
+check "il tasto 5 è la linea 1" grep -qxF 'linekey.5.line = 1' /root/prov-kp-t54w-modello.out
+ui_status=$(api kp-dettaglio-1609 GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+check "il dettaglio del telefono di 190 dice che i tasti vengono dal modello (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-kp-dettaglio-1609.body 'd["keys_source"]')" = "200 template"
+
+echo "-- 9. tasti propri: un solo BLF 192, poi il ritorno al modello"
+ui_status=$(kp_keys kp-propri 805ec0aa1609 '{"mode":"custom","keys":[{"module":0,"index":1,"kind":{"type":"blf","extension":"192"}}]}')
+check "PUT /$tenant_slug/phones/805ec0aa1609/keys custom con BLF 192 -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-propri.body))" \
+    test "$ui_status $(json_get /root/ui-kp-propri.body 'd["mode"]')" = "200 custom"
+check "GET del file di 190 -> 200" test "$(kp_file kp-t54w-propri 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
+check "il file ha solo il BLF 192 ($(kp_yealink_keys /root/prov-kp-t54w-propri.out))" \
+    test "$(kp_yealink_keys /root/prov-kp-t54w-propri.out)" = "1:16:192 vuoti=26 totale=27"
+ui_status=$(kp_keys kp-eredita 805ec0aa1609 '{"mode":"inherit"}')
+check "PUT .../keys inherit -> 200 (stato $ui_status)" test "$ui_status $(json_get /root/ui-kp-eredita.body 'd["mode"]')" = "200 inherit"
+check "GET del file di 190 -> 200" test "$(kp_file kp-t54w-eredita 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
+check "il file ha di nuovo i cinque tasti del modello" \
+    test "$(kp_yealink_keys /root/prov-kp-t54w-eredita.out)" = "$kp_template_keys"
+
+echo "-- 10. BLF su Asterisk: SUBSCRIBE con Event: dialog da 190 e dalla postazione 193 verso 191 e lo slot 7161"
+check "hint di 191 nel context tenant-$tenant_slug-sys_internal" wait_for 10 kp_hint_loaded 191
+check "hint dello slot 7161 nel context tenant-$tenant_slug-sys_internal" kp_hint_loaded 7161
+check "subscribe_context di $tenant_slug-190 è tenant-$tenant_slug-sys_internal" \
+    grep -qE "^ *subscribe_context *: tenant-$tenant_slug-sys_internal *$" <<<"$(ast_cli "pjsip show endpoint $tenant_slug-190")"
+kp_user_190=$(sed -n 's/^account\.1\.auth_name = //p' /root/prov-kp-t54w-eredita.out)
+kp_pass_190=$(sed -n 's/^account\.1\.password = //p' /root/prov-kp-t54w-eredita.out)
+for kp_target in 191 7161; do
+    check "SUBSCRIBE di 190 (credenziali dal file) per $kp_target: 200 OK e NOTIFY" \
+        kp_subscribe "kp-sub-190-$kp_target" "$kp_user_190" "$kp_pass_190" "$kp_target"
+    check "il NOTIFY per $kp_target è un dialog-info di $kp_target ($(tr -d '\n' <"/root/prov-kp-sub-190-$kp_target.notify" | head -c 300))" \
+        test "$(kp_xml "/root/prov-kp-sub-190-$kp_target.notify" 'root.tag.endswith("dialog-info") and ("sip:" + "'"$kp_target"'@") in root.get("entity", "")')" = "True"
+done
+kp_time=$(date +%s)
+ui_status=$(api kp-postazione PUT "/$tenant_slug/extensions/193/options" "$acme_cookie" 'hot_desk=true&max_devices=1')
+check "PUT /$tenant_slug/extensions/193/options hot_desk=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la postazione, entro 30 s" wait_for 30 reload_ok_since "$kp_time"
+kp_desk_endpoint() {
+    ast_cli "pjsip show endpoint $tenant_slug-193" >/root/prov-kp-desk-endpoint.txt 2>&1
+    grep -qE "^ *context *: tenant-$tenant_slug-desk_193 *$" /root/prov-kp-desk-endpoint.txt &&
+        grep -qE "^ *subscribe_context *: tenant-$tenant_slug-sys_internal *$" /root/prov-kp-desk-endpoint.txt
+}
+check "l'endpoint della postazione 193 ha context desk_193 e subscribe_context sys_internal entro 30 s" wait_for 30 kp_desk_endpoint
+for kp_target in 191 7161; do
+    check "SUBSCRIBE della postazione 193 per $kp_target: 200 OK e NOTIFY" \
+        kp_subscribe "kp-sub-193-$kp_target" "${kp_fv_creds%% *}" "${kp_fv_creds#* }" "$kp_target"
+    check "il NOTIFY per $kp_target dalla postazione è un dialog-info di $kp_target" \
+        test "$(kp_xml "/root/prov-kp-sub-193-$kp_target.notify" 'root.tag.endswith("dialog-info") and ("sip:" + "'"$kp_target"'@") in root.get("entity", "")')" = "True"
+done
+kp_time=$(date +%s)
+ui_status=$(api kp-postazione-no PUT "/$tenant_slug/extensions/193/options" "$acme_cookie" 'hot_desk=false&max_devices=1')
+check "193 torna un interno normale -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$kp_time"
+
+echo "-- 11. validazione: 422 per BLF, slot, posizione, linea e DECT; 409 per una linea in più verso un interno pieno"
+kp_one_key() {
+    printf '{"mode":"custom","keys":[{"module":0,"index":%s,"kind":%s}]}' "$1" "$2"
+}
+ui_status=$(kp_keys kp-v-blf 805ec0aa1609 "$(kp_one_key 1 '{"type":"blf","extension":"199"}')")
+check "BLF verso l'interno inesistente 199: 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-blf.body))" test "$ui_status" = "422"
+ui_status=$(kp_keys kp-v-slot 805ec0aa1609 "$(kp_one_key 1 '{"type":"park","slot":7170}')")
+check "slot 7170, fuori dai lotti: 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-slot.body))" test "$ui_status" = "422"
+ui_status=$(kp_keys kp-v-pos 805ec0aa1609 "$(kp_one_key 30 '{"type":"blf","extension":"191"}')")
+check "tasto 30 su un T54W (27 tasti): 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-pos.body))" test "$ui_status" = "422"
+check "il 422 indica la posizione 30" test "$(json_get /root/ui-kp-v-pos.body '[e["index"] for e in d["errors"]]')" = "[30]"
+ui_status=$(api_json kp-v-linea PUT "/$tenant_slug/phone-templates/yealink/T31G" "$acme_cookie" \
+    '{"keys":[{"module":0,"index":1,"kind":{"type":"line","line":3}}]}')
+check "linea 3 su un T31G (2 linee): 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-linea.body))" test "$ui_status" = "422"
+ui_status=$(pv_phone kp-v-pieno PUT "/$tenant_slug/phones/805ec0aa1615" \
+    '{"vendor":"yealink","model":"W70B","extension":"195","extra_lines":[{"line":2,"extension":"196"},{"line":3,"extension":"191"}]}')
+check "linea 3 del W70B verso 191 (1 telefono su 1): 409 (stato $ui_status)" test "$ui_status" = "409"
+check "il 409 dice «L'interno 191 ha già 1 telefono su 1»" grep -qF "L'interno 191 ha già 1 telefono su 1" /root/ui-kp-v-pieno.body
+ui_status=$(kp_keys kp-v-dect 805ec0aa1615 "$(kp_one_key 1 '{"type":"blf","extension":"191"}')")
+check "tasti su un W70B: 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-dect.body))" test "$ui_status" = "422"
+check "il file di 190 non è cambiato dopo i rifiuti" \
+    test "$(kp_file kp-t54w-dopo-422 805ec0aa1609.cfg "$kp_ua_t54w") $(kp_yealink_keys /root/prov-kp-t54w-dopo-422.out)" = "200 $kp_template_keys"
+
+echo "-- 12. orfani: 192 non si cancella (Grandstream e linea 2 del Gigaset); un BLF verso 197 cancellato sparisce dal file con l'avviso tasto_orfano"
+ui_status=$(api kp-del-192 DELETE "/$tenant_slug/extensions/192" "$acme_cookie")
+check "DELETE /$tenant_slug/extensions/192: 409 (stato $ui_status)" test "$ui_status" = "409"
+check "il 409 nomina il Grandstream 00:0b:82:aa:16:11 e il Gigaset 7c:2f:80:aa:16:16" \
+    body_has kp-del-192 'phone 00:0b:82:aa:16:11' 'phone 7c:2f:80:aa:16:16'
+kp_time=$(date +%s)
+ui_status=$(api kp-int-197 POST "/$tenant_slug/extensions" "$acme_cookie" "number=197&display_name=Telefono+197")
+check "POST /$tenant_slug/extensions 197 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(kp_keys kp-blf-197 805ec0aa1609 '{"mode":"custom","keys":[{"module":0,"index":1,"kind":{"type":"blf","extension":"191"}},{"module":0,"index":2,"kind":{"type":"blf","extension":"197"}}]}')
+check "tasti propri del telefono di 190: BLF 191 e BLF 197 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il file ha i BLF 191 e 197" \
+    test "$(kp_file kp-t54w-197 805ec0aa1609.cfg "$kp_ua_t54w") $(kp_yealink_keys /root/prov-kp-t54w-197.out)" = "200 1:16:191 2:16:197 vuoti=25 totale=27"
+ui_status=$(api kp-del-197 DELETE "/$tenant_slug/extensions/197" "$acme_cookie")
+check "DELETE dell'interno 197 con un BLF verso di lui: non bloccato (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+check "il file non ha più il BLF 197" \
+    test "$(kp_file kp-t54w-orfano 805ec0aa1609.cfg "$kp_ua_t54w") $(kp_yealink_keys /root/prov-kp-t54w-orfano.out)" = "200 1:16:191 vuoti=26 totale=27"
+ui_status=$(api kp-orfano GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+check "il dettaglio ha l'avviso tasto_orfano sulla posizione 2 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-kp-orfano.body '[(w["module"], w["index"]) for w in d["warnings"] if isinstance(w, dict) and w.get("type") == "tasto_orfano"]')" \
+    = "200 [(0, 2)]"
+ui_status=$(kp_keys kp-eredita-2 805ec0aa1609 '{"mode":"inherit"}')
+check "il telefono di 190 torna al modello (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo 197, entro 30 s" wait_for 30 reload_ok_since "$kp_time"
+
+echo "-- 13. impostazioni ereditate: 12 ore e suoneria 2 nel tenant, 24 ore solo sul Grandstream"
+ui_status=$(api_json kp-imp PUT "/$tenant_slug/provisioning" "$acme_cookie" \
+    '{"sip_host":null,"resync_min":60,"language":"it","networks":[],"time_format":"h12","ringtone":"ring2"}')
+check "PUT /$tenant_slug/provisioning time_format h12, ringtone ring2 -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-imp.body))" \
+    test "$ui_status" = "200"
+kp_fetch_all() {
+    kp_file "kp-$1-y" 805ec0aa1609.cfg "$kp_ua_t54w" >/dev/null &&
+        kp_file "kp-$1-gs" cfg000b82aa1611.xml "$kp_ua_grandstream" >/dev/null &&
+        kp_file "kp-$1-poly" 64167faa1613-yggdrasil.cfg "$kp_ua_vvx" >/dev/null &&
+        kp_file "kp-$1-fv" 0c383eaa1612.cfg "$kp_ua_fanvil" >/dev/null &&
+        kp_file "kp-$1-w70b" 805ec0aa1615.cfg "$kp_ua_w70b" >/dev/null &&
+        kp_file "kp-$1-gigaset" 7C2F80AA1616.xml "$kp_ua_gigaset" >/dev/null
+}
+kp_hours() {
+    printf '%s %s %s' \
+        "$(sed -n 's/^local_time\.time_format = //p' "/root/prov-kp-$1-y.out")" \
+        "$(kp_xml "/root/prov-kp-$1-gs.out" 'root.find("config").find("P122").text')" \
+        "$(kp_xml "/root/prov-kp-$1-poly.out" 'root.find("lcl").get("lcl.datetime.time.24HourClock")')"
+}
+check "i sei file scaricati" kp_fetch_all h12
+check "Yealink, Grandstream e Poly a 12 ore (0 0 0: $(kp_hours h12))" test "$(kp_hours h12)" = "0 0 0"
+check "suoneria 2 nei fissi: Yealink Ring2.wav, Poly ringer3, Fanvil Type 2" \
+    test "$(sed -n 's/^phone_setting\.ring_type = //p' /root/prov-kp-h12-y.out) $(kp_xml /root/prov-kp-h12-poly.out 'root.find("reg").get("reg.1.ringType")') $(kp_xml /root/prov-kp-h12-fv.out 'root.find("sip/line[@index=\"1\"]/RingType").text')" \
+    = "Ring2.wav ringer3 Type 2"
+check "nessuna suoneria nei file DECT (W70B e Gigaset)" \
+    test "$(grep -cE 'ring_type|RingType|ringType|Ring[0-9]' /root/prov-kp-h12-w70b.out /root/prov-kp-h12-gigaset.out | awk -F: '{s += $NF} END {print s}')" = "0"
+ui_status=$(pv_phone kp-override PUT "/$tenant_slug/phones/000b82aa1611" \
+    '{"vendor":"grandstream","model":"GRP2614","extension":"192","overrides":{"time_format":"h24"}}')
+check "override h24 sul Grandstream -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-override.body))" \
+    test "$ui_status $(json_get /root/ui-kp-override.body 'd["effective"]["time_format"]')" = "200 h24"
+check "i sei file scaricati di nuovo" kp_fetch_all h24
+check "solo il Grandstream torna a 24 ore (0 1 0: $(kp_hours h24))" test "$(kp_hours h24)" = "0 1 0"
+
+echo "-- 14. PUT parziale: senza extra_lines il W70B tiene la linea 2"
+ui_status=$(pv_phone kp-parziale PUT "/$tenant_slug/phones/805ec0aa1615" '{"vendor":"yealink","model":"W70B","extension":"195","label":"Base DECT"}')
+check "PUT /$tenant_slug/phones/805ec0aa1615 senza extra_lines -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il dettaglio ha ancora la linea 2 su 196" \
+    test "$(json_get /root/ui-kp-parziale.body '([(l["line"], l["extension"]) for l in d["extra_lines"]], d["phone"]["label"])')" = "([(2, '196')], 'Base DECT')"
+check "il file del W70B ha ancora account.2 di 196" \
+    test "$(kp_file kp-w70b-parziale 805ec0aa1615.cfg "$kp_ua_w70b") $(sed -n 's/^account\.2\.user_name = //p' /root/prov-kp-w70b-parziale.out)" \
+    = "200 $tenant_slug-196"
+
+echo "-- 16. pannello e permessi: scheda «Modelli dei tasti», 403 senza Phones e in sola lettura, pagina del W70B senza password"
+ui_status=$(ui_request kp-pagina -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=modelli")
+check "GET /$tenant_slug/admin/phones?scheda=modelli (amministratore) -> 200 con «Modelli dei tasti» (stato $ui_status)" \
+    test "$ui_status $(body_has kp-pagina 'Modelli dei tasti' && echo scheda)" = "200 scheda"
+ui_status=$(ui_request kp-pagina-negata -H "Cookie: $pv_no_phones_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=modelli")
+check "la stessa pagina senza Phones -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api_json kp-tasti-lettura PUT "/$tenant_slug/phones/805ec0aa1609/keys" "$pv_reader_cookie" '{"mode":"inherit"}')
+check "PUT .../keys con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api kp-modello-lettura GET "/$tenant_slug/phone-templates/yealink/T54W" "$pv_reader_cookie")
+check "GET del modello T54W con Phones: Lettura -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request kp-pagina-w70b -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/805ec0aa1615")
+check "GET /$tenant_slug/admin/phones/805ec0aa1615 -> 200 con il MAC (stato $ui_status)" \
+    test "$ui_status $(body_has kp-pagina-w70b '80:5e:c0:aa:16:15' && echo mac)" = "200 mac"
+check "la pagina del W70B non contiene le password di 195 e 196" \
+    test "$(grep -cF -e "$kp_pass_195" -e "$kp_pass_196" /root/ui-kp-pagina-w70b.body || true)" = "0"
+
+echo "-- 17. TUI: phone_keys_get sul telefono di 190 dà i tasti effettivi"
+tui_input kp-tui "$ca_tenant_login" '{"Call":{"id":1,"op":{"op":"phone_keys_get","mac":"80:5e:c0:aa:16:09"}}}'
+check "tui --raw con phone_keys_get: codice 0" test "$(tui_raw kp-tui "$tui_bin" tui --raw)" = "0"
+check "modo inherit e i cinque tasti effettivi (BLF 191, BLF 7161, rapida, *97, linea 1)" \
+    test "$(tui_reply kp-tui 1 '(r["Ok"]["mode"], [(k["index"], k["action"]["type"]) for k in r["Ok"]["effective"]])')" \
+    = "('inherit', [(1, 'blf'), (2, 'blf'), (3, 'speed_dial'), (4, 'speed_dial'), (5, 'line')])"
+
+echo "-- pulizia della 16p: modello dei tasti, telefoni, interni, lotto"
+ui_status=$(api kp-modello-del DELETE "/$tenant_slug/phone-templates/yealink/T54W" "$acme_cookie")
+check "DELETE /$tenant_slug/phone-templates/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "senza modello il file di 190 non ha più linekey" \
+    test "$(kp_file kp-t54w-fine 805ec0aa1609.cfg "$kp_ua_t54w") $(grep -c '^linekey' /root/prov-kp-t54w-fine.out || true)" = "200 0"
+for mac in 000b82aa1611 0c383eaa1612 64167faa1613 482567aa1614 805ec0aa1615 7c2f80aa1616; do
+    ui_status=$(api kp-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
+    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+done
+kp_time=$(date +%s)
+for x in 192 193 194 195 196; do
+    ui_status=$(api kp-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+ui_status=$(api kp-x DELETE "/$tenant_slug/parking-lots/p16p" "$acme_cookie")
+check "DELETE /$tenant_slug/parking-lots/p16p (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$kp_time"
+
+echo "-- 18. segreti e audit: password di 192-196 assenti da log e audit; phone.keys, phone_template.set e phone_template.delete presenti"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+for action in phone.keys phone_template.set phone_template.delete; do
+    check "audit_log di acme: $action" grep -q "^acme .*\"action\":\"$action\"" "$rec_relay_file"
+done
+for x in 192 193 194 195 196; do
+    kp_secret_var="kp_pass_$x"
+    check "password di $x: assente da audit_log e platform_audit" not grep -qF -- "${!kp_secret_var}" "$rec_relay_file"
+    check "password di $x: assente dal log del servizio" absent_from_logs "${!kp_secret_var}"
+    check "password di $x: assente da asterisk.log" not grep -qF -- "${!kp_secret_var}" /var/log/yggdrasil/asterisk.log
+done
+
+echo "== 16o (fine). ritorno della configurazione"
 echo "-- pulizia: telefoni, interni, provisioning di piattaforma, config.toml di nuovo direct_http su 127.0.0.1"
 for mac in 805ec0aa1609 000413aa1602; do
     ui_status=$(api pv-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")

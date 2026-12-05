@@ -1007,7 +1007,9 @@ Spec `docs/superpowers/specs/2026-12-04-phase3-provisioning-design.md`, piano
 
 I telefoni Yealink e Snom del catalogo (Yealink T31P, T31G, T33G, T43U, T44U, T46U, T48U, T53,
 T53W, T54W, T57W; Snom D713, D717, D735, D785, D862, D865) scaricano la loro configurazione
-(account SIP, server, risincronizzazione, fuso, lingua) da un URL del tenant:
+(account SIP, server, risincronizzazione, fuso, lingua) da un URL del tenant. Il pezzo 2 aggiunge
+Grandstream, Fanvil, Poly, Gigaset e le basi DECT Yealink, le linee in più e i tasti (vedi
+«Catalogo dei modelli e tasti programmabili»):
 
 ```
 https://pbx.azienda.it/_prov/<token>/
@@ -1129,6 +1131,97 @@ dei campi cambiati.
 `phones` e `provisioning` (impostazioni e token in chiaro, come le password SIP) sono nel
 backup cifrato; i telefoni sconosciuti no. Le impostazioni di piattaforma del provisioning si
 ripristinano come quelle di sicurezza.
+
+## Catalogo dei modelli e tasti programmabili (Fase 3, pezzo 2)
+
+Spec `docs/superpowers/specs/2026-12-05-phase3-catalog-keys-design.md`, piano
+`docs/superpowers/plans/2026-12-05-phase3-catalog-keys.md`, prove preliminari
+`docs/progress/tasks/2026-12-05-prova-catalogo-tasti.md`.
+
+### Produttori e nomi dei file
+
+Il catalogo (`GET /{slug}/phones/models`, pagina «Telefoni», TUI) ha 47 modelli di sei
+produttori, ognuno con le sue linee, i suoi tasti, le posizioni che accettano un tasto «linea» e
+gli eventuali moduli di espansione:
+
+| Produttore | Modelli | File del telefono | File comune |
+|---|---|---|---|
+| Yealink | T31P, T31G, T33G, T43U, T44U, T46U, T48U, T53, T53W, T54W, T57W; basi DECT W60B, W70B, W80B | `<mac>.cfg` | `y000000000<codice>.cfg` (W60B 077, W70B 146, W80B 103) |
+| Snom | D713, D717, D735, D785, D862, D865 | `<mac>.xml` | `snom<modello>.htm` |
+| Grandstream | GRP2602, GRP2612, GRP2613, GRP2614, GRP2615, GRP2616, GXP1628, GXP1630, GXP2135, GXP2160, GXP2170 | `cfg<mac>.xml` | `cfg<modello>.xml` |
+| Fanvil | X3U, X4U, X5U, X6U, X210 | `<mac>.cfg` (XML `sysConf`) | `F0V0<modello>00000.cfg` (X210: `F0VX21000000.cfg`) |
+| Poly | VVX150, VVX250, VVX350, VVX450, EdgeE220, EdgeE350, EdgeE450, EdgeE550 | `<mac>.cfg` (master) e `<mac>-yggdrasil.cfg` | `000000000000.cfg` (master con `[PHONE_MAC_ADDRESS]`) |
+| Gigaset | basi DECT N610, N670, N870 | `<MAC>.xml` (anche in minuscolo) | nessuno (`provisioning.xml` riceve 404) |
+
+Il MAC è minuscolo e senza separatori, salvo Gigaset. `<mac>.cfg` è un nome di tre produttori
+(Yealink, Fanvil, Poly): decide il produttore del telefono registrato con quel MAC; un nome che
+non è del suo produttore (per esempio `<mac>-yggdrasil.cfg` per un Yealink) riceve 404, come un
+MAC sconosciuto, senza evento `prov_scan`. Solo i file con il MAC contengono password; i file
+comuni e il master Poly no. Moduli di espansione: Yealink EXP43 ed EXP50, Snom D7,
+Grandstream GBX20 (GRP2615) e GXP2200EXT (GXP2170), fino al massimo del modello.
+
+### Linee e basi DECT
+
+Un telefono ha l'interno sulla linea 1 e, se il modello lo permette, **linee in più**
+(`extra_lines`, `{line, extension}`) verso altri interni; ogni linea conta nei «Telefoni
+registrabili» del suo interno (409 con il testo del limite se è pieno). Una base DECT non ha
+tasti: la linea N va al portatile N (Yealink `handset.N.*`; Gigaset `SipAccount.0000N.*`). Un
+`PUT` del telefono senza `extra_lines`, `expansion_modules` o `overrides` tiene i valori
+salvati. Un interno con un telefono su una linea qualunque non si cancella (409 che nomina i
+telefoni).
+
+**Gigaset.** I file Gigaset non scrivono lingua né provisioning periodico (nessun parametro
+documentato), e la base va messa a mano nel ruolo «All-in-one» (di fabbrica è solo «base»):
+pagina web della base, impostazioni del sistema DECT. I portatili si registrano sulla base
+dalla sua pagina web (o dal portatile in modalità di registrazione); il file assegna poi gli
+account ai portatili 1…N.
+
+### Tasti
+
+Un tasto è `{module, index, kind, label?}`: `module` 0 è il telefono, 1… i moduli; `index` parte
+da 1; `label` al massimo 20 caratteri (vuota: il nome dell'interno o un testo predefinito).
+Tipi di `kind`:
+
+- `line` (`{"type": "line", "line": N}`): la linea N del telefono; Grandstream solo sulle
+  posizioni fisse VPK (`line_keys` nel catalogo);
+- `blf` (`{"type": "blf", "extension": "191"}`): stato e chiamata di un interno;
+- `park` (`{"type": "park", "slot": 7161}`): uno slot di un lotto di parcheggio (BLF sullo slot);
+- `speed_dial` (`{"type": "speed_dial", "number": "0612345678"}`);
+- `service` (`{"type": "service", "code": …}`): `hotdesk_login` (`*11`), `hotdesk_logout`
+  (`*12`), `queue_toggle` (`*45`), `queue_pause` (`*46`), `voicemail` (`*97`).
+
+Ogni tenant ha al più un **modello dei tasti** per modello di telefono (scheda «Modelli dei
+tasti» della pagina «Telefoni», REST `/{slug}/phone-templates/{vendor}/{model}`); un telefono
+lo segue (`inherit`, il default) o ha tasti propri (`custom`, `PUT /{slug}/phones/{mac}/keys`).
+Senza modello e senza tasti propri il file non scrive nessun tasto, come nel pezzo 1. Con tasti
+gestiti il file scrive tutte le posizioni del telefono e dei moduli montati: quelle senza tasto
+diventano «nessuna funzione». Il salvataggio rifiuta con 422 (con la posizione) un BLF verso
+un interno che non c'è, uno slot fuori dai lotti, una posizione oltre i tasti del modello, una
+linea oltre le linee del modello o fuori dalle posizioni di linea, qualsiasi tasto su una base
+DECT. Un BLF verso un interno cancellato **dopo** non blocca niente: il tasto sparisce dal file
+e la pagina del telefono mostra l'avviso `tasto_orfano`.
+
+**BLF in Asterisk.** Ogni interno ha un `hint` nel context interno del tenant
+(`tenant-<slug>-sys_internal`, accanto a quelli degli slot), e ogni endpoint degli interni ha
+`subscribe_context = tenant-<slug>-sys_internal`: una sottoscrizione `Event: dialog` arriva
+agli hint anche dalle postazioni condivise, il cui context non include nulla. Con le code,
+gli hint degli interni restano anche nel context `sys_agent` degli operatori.
+
+### Impostazioni del tenant e del telefono
+
+Fuso (IANA), lingua (`it`, `en`), formato dell'ora (`h24`, `h12`) e suoneria (`default`,
+`ring1`…`ring5`) si impostano per il tenant (scheda «Impostazioni») e si possono sovrascrivere
+per telefono (`overrides`); un campo assente eredita dal tenant, e un valore non impostato non
+si scrive nel file (il telefono tiene il suo). Non supportati, e la pagina lo dice: la suoneria
+su Grandstream e sulle basi DECT, il fuso su Fanvil, la lingua su Gigaset.
+
+### Audit, backup, permessi
+
+Nell'audit del tenant: `phone.keys` (tasti del telefono), `phone_template.set` e
+`phone_template.delete`; `phone.update` copre linee, moduli e override. `phone_key_templates`
+è nel backup cifrato; la migrazione 14 della telefonia aggiunge l'indice delle linee in più (i
+campi nuovi dei telefoni hanno un valore predefinito, nessun documento cambia). Tutte le rotte nuove sono nel
+modulo `Phones` (lettura per vedere tasti e modelli, scrittura per cambiarli).
 
 ## La unit (systemd)
 
@@ -1924,6 +2017,43 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     - tenant sospeso: 404, riattivato: 200.
     Limiti: nessun telefono fisico (SIPp e `python3`); il caso 14 usa un nome non riconosciuto,
     perché un file comune servito non conta per il limitatore.
+16p. catalogo dei modelli e tasti programmabili (Fase 3, pezzo 2). Gira dentro la 16o, prima
+    della sua pulizia: riusa `direct_tls`, la CA nei container SIPp, `prov-get` e l'URL del
+    token. Interni 192-196 (e 197, creato e cancellato), lotto `p16p` (7160, slot 7161-7163),
+    telefoni Grandstream GRP2614 -> 192, Fanvil X4U -> 193, Poly VVX450 ed EdgeE450 -> 194,
+    Yealink W70B -> 195 con la linea 2 -> 196, Gigaset N870 -> 196 con la linea 2 -> 192; il
+    «telefono di 190» è il T54W `80:5E:C0:AA:16:09` della 16o. Un sottocomando nuovo,
+    `run.sh sipp-subscribe`, con lo scenario `subscribe.xml` (`SUBSCRIBE` con `Event: dialog`,
+    digest, attesa del `NOTIFY`, poi `Expires: 0`). Casi provati:
+    - catalogo con i sei produttori, linee, tasti e posizioni di linea; le basi DECT con 0 tasti;
+    - pezzo 1 intatto: senza modelli né impostazioni nuove il file Snom non ha `fkey`,
+      `time_24_format`, `user_ringer` e quello Yealink non ha `linekey`;
+    - Grandstream, Fanvil, Poly (VVX ed Edge E) e Gigaset: file del telefono XML ben formati
+      (`xml.etree`) con utente e password giusti, file comuni e master Poly senza password;
+      192, 193 e 196 (linea 2 del W70B) si registrano con le credenziali **lette dai file**;
+    - nomi ambigui: un nome Poly per il MAC Yealink e `<mac>.cfg` per il MAC Gigaset: 404, senza
+      `prov_scan`;
+    - W70B con `account.1` di 195, `account.2` di 196 e `handset.2.incoming_lines = 2`;
+    - modello dei tasti del T54W (BLF 191, parcheggio 7161, chiamata rapida, segreteria, linea 1):
+      il file ha i cinque tasti e 22 posizioni «nessuna funzione»; tasti propri con un solo BLF,
+      poi il ritorno al modello;
+    - BLF su Asterisk: hint di 191 e 7161 nel context `sys_internal` (acme ha anche le code,
+      quindi gli hint degli interni stanno anche in `sys_agent`), `subscribe_context` sugli
+      endpoint; `SUBSCRIBE` di 190 e della postazione 193 (context `desk_193`) per 191 e 7161:
+      200 e un `NOTIFY` `dialog-info` con l'entità giusta;
+    - validazione: 422 per BLF a un interno inesistente, slot fuori dai lotti, tasto 30 su un
+      T54W, linea 3 su un T31G, tasti su un W70B; 409 per una linea in più verso un interno pieno;
+    - orfani: 192 non si cancella (Grandstream e linea 2 del Gigaset); il BLF verso 197 cancellato
+      sparisce dal file con l'avviso `tasto_orfano`;
+    - impostazioni: `h12` e `ring2` nel tenant cambiano Yealink, Grandstream, Poly e Fanvil e non
+      le basi DECT; l'override `h24` riporta solo il Grandstream a 24 ore; `PUT` senza
+      `extra_lines` tiene la linea 2 del W70B;
+    - pannello: scheda «Modelli dei tasti» 200, 403 senza `Phones`, `PUT .../keys` 403 con
+      `Phones: Lettura`, pagina del W70B senza password; TUI `--raw` con `phone_keys_get`;
+    - segreti e audit: password di 192-196 assenti dai log e dagli audit; `phone.keys`,
+      `phone_template.set`, `phone_template.delete` presenti.
+    Limiti: nessun telefono fisico (SIPp e `python3`): i nomi delle chiavi e i tasti sono
+    provati sui file, non su un firmware.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -2470,8 +2600,15 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
   il comportamento di un firmware davanti a 404, 403 e 429 o a un certificato di una CA locale
   non è provato. Il token si conserva in chiaro in MongoDB (serve a mostrare l'URL) ed è nel
   backup cifrato; dopo un ripristino che cambia il token l'indice in memoria si aggiorna entro
-  60 s. Nessun template per tenant, nessuna CA propria caricata sui telefoni, catalogo di 17
-  modelli (pezzi successivi della Fase 3).
+  60 s. Nessuna CA propria caricata sui telefoni.
+- Catalogo e tasti (sezione 16p): provati sui file generati, con SIPp per registrazioni e BLF,
+  non su telefoni veri. Le parti marcate **[ASSUNZIONE]** in
+  `docs/progress/tasks/2026-12-05-prova-catalogo-tasti.md` vanno confermate su hardware: le
+  chiavi Fanvil (dai template FusionPBX), i parametri Gigaset (dal template wazo, firmware 2.48,
+  e il MAC maiuscolo da un solo esempio), il file comune del W80B (`y000000000103.cfg`) e
+  `handset.X.*` nel file con il MAC, gli indici delle lingue Poly, le linee delle basi Gigaset
+  e del W80B. Non sono provati il comportamento dei tasti su un firmware, il BLF che si accende
+  davvero e la registrazione dei portatili DECT.
 - HTTPS nel test: provato con una CA locale aggiunta allo store di sistema e un server
   `python3` su `localhost`; non contro un server pubblico con una catena reale.
 - `install.sh` con i default compilati esiste solo in una release: nessuna è stata ancora

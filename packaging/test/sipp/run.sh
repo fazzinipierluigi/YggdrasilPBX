@@ -42,6 +42,12 @@
 #       percorso «{i}» diventa il numero della richiesta su due cifre (01,
 #       02, …). Stampa una riga «<n> <stato> <Retry-After o ->» per
 #       richiesta. Codice 0 se tutte sono avvenute.
+#   run.sh sipp-subscribe <nome> <utente> <password> <numero> <pbx>
+#       sottoscrizione BLF (subscribe.xml): SUBSCRIBE con Event: dialog per
+#       <numero> come l'utente SIP <utente> (digest con <password>) verso
+#       <pbx> (indirizzo:porta del PBX: questi container non conoscono
+#       PBX_IP); stampa il corpo del primo NOTIFY ricevuto dopo una riga
+#       «notify». Codice d'uscita di sipp (0: scenario riuscito).
 # Ogni sipp scrive i messaggi in /work/<nome>.msg e gli errori in
 # /work/<nome>.err; su un esito diverso da 0 run e wait ne stampano la coda.
 set -eu
@@ -239,8 +245,40 @@ else:
         print("%d %d %s" % (i, response.status, response.getheader("Retry-After") or "-"))
 PYEOF
     ;;
+sipp-subscribe)
+    name=$1
+    valid_name "$name"
+    rm -f "$work/$name".*
+    status=0
+    timeout -k 5 40 sipp "$5" -sf /sipp/subscribe.xml -s "$4" -key user "$2" -au "$2" -ap "$3" \
+        -m 1 -nostdin -trace_msg -message_file "$work/$name.msg" \
+        -trace_err -error_file "$work/$name.err" \
+        >"$work/$name.out" 2>&1 </dev/null || status=$?
+    report "$name" "$status"
+    echo "notify"
+    # Il primo NOTIFY ricevuto nel file dei messaggi: il corpo, dopo la
+    # riga vuota che chiude le intestazioni.
+    if [ -f "$work/$name.msg" ]; then
+        python3 -I - "$work/$name.msg" <<'PYEOF'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+for chunk in text.split("\n-----------------------------------------------"):
+    lines = chunk.split("\n")
+    if not any("message received" in line for line in lines[:2]):
+        continue
+    rest = "\n".join(lines[2:]).lstrip("\n")
+    if not rest.startswith("NOTIFY "):
+        continue
+    parts = rest.replace("\r\n", "\n").split("\n\n", 1)
+    sys.stdout.write(parts[1].strip() + "\n" if len(parts) > 1 else "")
+    break
+PYEOF
+    fi
+    exit "$status"
+    ;;
 *)
-    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count|prov-ca|prov-get|prov-burst …" >&2
+    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count|prov-ca|prov-get|prov-burst|sipp-subscribe …" >&2
     exit 2
     ;;
 esac

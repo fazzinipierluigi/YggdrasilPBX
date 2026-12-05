@@ -3154,3 +3154,94 @@ comportamento davanti a 404/403/429 e a un certificato non pubblico). I rilievi 
 all'ondata di correzioni finale (select resettati in `PhoneFields` dopo un errore, `Debug`
 derivato su `ProvisioningSettingsView` e `ProvisioningView` con l'URL e il token, i minori del
 registro SDD) restano aperti.
+
+## 2026-12-05 — Fase 3, pezzo 2: catalogo dei modelli e tasti programmabili (Task 15, prova end-to-end)
+
+Branch `feat/phase3-catalog-keys`, spec `docs/superpowers/specs/2026-12-05-phase3-catalog-keys-design.md`,
+piano `docs/superpowers/plans/2026-12-05-phase3-catalog-keys.md` (Task 1-15), prove preliminari
+`docs/progress/tasks/2026-12-05-prova-catalogo-tasti.md`.
+
+**Cosa c'è.** Catalogo di 47 modelli di sei produttori, con linee, tasti, posizioni di linea
+(`line_keys`, i VPK fissi Grandstream) e moduli di espansione, servito dal server a REST, web e
+TUI. Generatori puri nuovi per Grandstream (`cfg<mac>.xml`, P-value uguali su GRP e GXP, codici
+di modalità per famiglia), Fanvil (XML `sysConf` in `<mac>.cfg`, file comune
+`F0V0<modello>00000.cfg`), Poly (master `<mac>.cfg` e `<mac>-yggdrasil.cfg`, EFK per chiamate
+rapide e codici) e Gigaset (`<MAC>.xml`, `SipAccount.0000N.*`); Yealink e Snom con linee, tasti,
+moduli, ora e suoneria; basi DECT Yealink W60B, W70B, W80B con `handset.N.*`. Linee in più per
+telefono (contano nel limite per interno, bloccano la cancellazione dell'interno). Tasti linea,
+BLF, parcheggio, chiamata rapida e codici di servizio, con un modello dei tasti per tenant e
+modello di telefono (`phone_key_templates`) o tasti propri (`inherit`/`custom`); validazione al
+salvataggio (422 con la posizione), avviso `tasto_orfano` per un BLF verso un interno cancellato
+dopo. Fuso, lingua, formato dell'ora e suoneria del tenant, con override per telefono e `PUT`
+parziale. BLF in Asterisk: `hint` di ogni interno nel context `sys_internal` e
+`subscribe_context` su tutti gli endpoint degli interni (vincolo V1 del Task 1: prima nessun
+endpoint arrivava all'hint di un interno, e la postazione nemmeno a quello dello slot). Profilo
+condiviso fra rotta pubblica e anteprima; REST, pannello (scheda «Modelli dei tasti», pagina dei
+tasti) e TUI; audit `phone.keys`, `phone_template.set`, `phone_template.delete`; migrazione 14
+della telefonia e backup.
+
+**Prova end-to-end (16p).** Gira dentro la 16o, dopo il suo caso 18 e prima della sua pulizia
+(Ruling 8): riusa `direct_tls`, la CA nei container SIPp e `prov-get`. Un sottocomando nuovo di
+`packaging/test/sipp/run.sh`, `sipp-subscribe`, con lo scenario `subscribe.xml` (`SUBSCRIBE`
+`Event: dialog` con digest, 200, primo `NOTIFY` stampato, poi `Expires: 0`); nessuna operazione
+nuova del relay di MongoDB (Ruling 10: bastano `telefoni-ruoli` e `prov-registri`). I 18 casi
+della spec §16 sono verdi: 192, 193 e 196 si registrano con le credenziali lette dai file
+Grandstream, Fanvil e dalla linea 2 del W70B; i file Grandstream, Fanvil, Poly e Gigaset sono XML
+ben formati; il `SUBSCRIBE` di 190 e della postazione 193 (context `desk_193`) per 191 e per lo
+slot 7161 riceve 200 e un `NOTIFY` `dialog-info` con l'entità giusta, con acme che ha anche le
+code (gli hint degli interni stanno pure in `sys_agent`, senza effetto sulla risoluzione). La
+prova non ha trovato difetti del prodotto. Ha trovato un difetto del test: i cicli della 16p
+usavano `target` e `pair`, e `target` è il bersaglio di root della sezione 19, che falliva su
+entrambi i sistemi («l'errore del comando dell'utente yggdrasil è ristampato da root nel log»,
+il symlink puntava a `7161`); le variabili della 16p hanno ora il prefisso `kp_`. Ha trovato
+anche la causa dei due difetti intermittenti della 16l («log: l'avviso a 140», «log: il bip a
+140»), diventati fissi su alpine in questo branch (probabilmente per le righe in più che gli
+hint di ogni interno scrivono nel log verboso di Asterisk): `ca_log_has` e `ca_played_on` finivano con `grep -q`, che esce al primo riscontro e
+lascia `tail` ucciso da SIGPIPE; con `set -o pipefail` la pipeline falliva anche se la riga
+c'era, tanto più spesso quanto più il log era cresciuto dopo `ca_mark`. Ora quel `grep` legge
+tutto (`>/dev/null`).
+
+Scostamenti della 16p dalla spec: il «telefono di 190» è il T54W `80:5E:C0:AA:16:09` adottato
+nella 16o, perché `80:5E:C0:AA:16:01` è già cancellato dal caso 15 della 16o; `run.sh
+sipp-subscribe` ha un quinto argomento, l'indirizzo del PBX (i container SIPp non conoscono
+`PBX_IP`); il caso 3 controlla la riga `<RegisterPswd>` del XML Fanvil (V4: niente più testo
+`<<VOIP CONFIG FILE>>`); il caso 13 controlla anche Fanvil (`RingType`) e che le basi DECT non
+abbiano suoneria; il caso 12 rende orfano un BLF dei tasti propri del telefono di 190; il caso
+11 prova la linea 3 su un T31G con il modello dei tasti del T31G e l'interno pieno con la linea
+3 del W70B verso 191; il caso 16 apre la scheda con `?scheda=modelli`; la postazione del caso 10
+è 193 resa condivisa per la prova e poi riportata normale.
+
+Esito: debian-12 verde, 2733 verifiche (161 della 16p, 194 della 16o); alpine-3.22 verde, 2734
+verifiche (161 della 16p, 194 della 16o). Prima delle due correzioni del test i giri si sono
+fermati nella sezione 19 (entrambi i sistemi, variabile `target`) e quattro volte su alpine nella
+16l (`grep -q` con `pipefail`).
+
+**Ruling del piano** (dettaglio nel piano):
+1. il Task 3 crea gli stub dei generatori nuovi e il dispatch, i Task 5-10 toccano solo il loro
+   file;
+2. una suite di test e una cartella di snapshot per produttore; gli snapshot del pezzo 1 non
+   cambiano;
+3. il profilo si costruisce in `provisioning/profile.rs`, usato da rotta pubblica e anteprima;
+4. `RequestedFile::MacFile` porta i produttori candidati e la parte del file;
+5. la verifica BLF del Task 1 è un test sui context generati, la 16p prova il `SUBSCRIBE` vero
+   (confermata: Asterisk risolve gli hint come le regole di `include`);
+6. il catalogo della UI è una copia fino al Task 13, poi arriva dal server;
+7. `PUT` parziale con campi `Option` e `merge_into` nel dominio;
+8. la 16p riusa la configurazione `direct_tls` e i sottocomandi della 16o;
+9. il caso «pezzo 1 intatto» controlla l'assenza delle chiavi nuove, l'identità byte per byte
+   resta agli snapshot;
+10. nessuna operazione nuova di `recordings_js`.
+In più, dalle prove del Task 1 (V1-V9): hint e `subscribe_context` per il BLF; catalogo
+corretto in più righe; Fanvil in XML con il file comune; Poly senza `device.*` e con gli EFK;
+Gigaset con `productID="e2"`; Snom con l'attributo `label`; `line_keys` per i VPK Grandstream;
+suoneria ignorata da Grandstream e fuso non scritto da Fanvil.
+
+**Limiti.** Nessun telefono fisico: la prova usa SIPp e `python3` sui file; tasti, BLF che si
+accende e DECT vanno provati a mano (report del mattino) se l'utente ha uno dei modelli. Le
+parti **[ASSUNZIONE]** delle prove preliminari restano da confermare su hardware: chiavi Fanvil
+(template FusionPBX), parametri Gigaset (template wazo, firmware 2.48; MAC maiuscolo da un solo
+esempio; nessuna lingua né provisioning periodico), file comune del W80B (`y000000000103.cfg`) e
+`handset.X.*` nel file con il MAC, indici delle lingue Poly, linee delle basi Gigaset e del
+W80B. La base Gigaset va messa a mano nel ruolo «All-in-one». I rilievi rimandati all'ondata di
+correzioni finale (fra cui il test a due tenant sull'isolamento BLF e i minori del registro SDD)
+restano aperti.

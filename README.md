@@ -23,6 +23,12 @@
   (con registrazione o per indirizzo IP), rotte in uscita e in entrata con anteprima,
   chiamate attive in tempo reale. Asterisk è scaricato, verificato (firma ed25519) e
   supervisionato dal servizio; la configurazione si ricarica via ARI.
+- **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
+  scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
+  W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più
+  linee per telefono, tasti programmabili (linea, BLF, parcheggio, chiamata rapida, codici di
+  servizio) con modelli dei tasti per tenant e BLF sugli hint di Asterisk; fuso, lingua,
+  formato dell'ora e suoneria ereditati dal tenant o propri del telefono.
 - **Registro chiamate (CDR)**: ricerca per numero, date, direzione ed esito; percorso di ogni
   chiamata passo per passo, come linea del tempo con diagramma di Gantt o come tabella;
   conservazione configurabile per tenant; numeri e nomi esterni censurati per chi non ha il
