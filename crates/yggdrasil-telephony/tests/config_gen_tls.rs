@@ -35,7 +35,9 @@ const TRUNK_PASSWORD: &str = "SegretoDelTrunk42";
 const KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\nQUFBQQ==\n-----END PRIVATE KEY-----\n";
 const GUARD: &str = "exten => _[*#+0-9]!,1,GotoIf($[\"${CHANNEL(pjsip,secure)}\" = \"1\"]?ok)\n \
                      same => n,Hangup(58)\n \
-                     same => n(ok),Goto(${YGG_SECURE_CTX},${EXTEN},1)\n";
+                     same => n(ok),GotoIf($[\"${YGG_SECURE_CTX}\" = \"\"]?closed)\n \
+                     same => n,Goto(${YGG_SECURE_CTX},${EXTEN},1)\n \
+                     same => n(closed),Hangup(58)\n";
 
 /// Le generazioni di questa suite passano una alla volta: le statistiche
 /// dell'ultima generazione sono globali al processo.
@@ -405,6 +407,11 @@ async fn required_extension_is_never_plain() {
         section.contains("set_var = YGG_SECURE_CTX=tenant-acme\n"),
         "{section}"
     );
+    // Il trasferimento cieco (REFER) non passa dalla guardia.
+    assert!(
+        section.contains("set_var = TRANSFER_CONTEXT=tenant-acme\n"),
+        "{section}"
+    );
     assert!(
         generated
             .dialplan
@@ -465,6 +472,10 @@ async fn guard_keeps_class_and_desk_contexts() {
             section.contains(&format!("set_var = YGG_SECURE_CTX={context}\n")),
             "{section}"
         );
+        assert!(
+            section.contains(&format!("set_var = TRANSFER_CONTEXT={context}\n")),
+            "{section}"
+        );
         // Il context di sempre esiste ancora nel dialplan.
         assert!(
             generated.dialplan.contains(&format!("[{context}]\n")),
@@ -484,10 +495,19 @@ async fn guard_keeps_class_and_desk_contexts() {
         generated.dialplan.matches("exten => _[*#+0-9]!,").count(),
         1
     );
-    for dialed in ["*45", "#1", "+390612345", "0612345", "100"] {
-        let first = dialed.chars().next().unwrap();
-        assert!("*#+0123456789".contains(first), "{dialed}");
-    }
+    // Senza `YGG_SECURE_CTX` la guardia chiude invece di ripetersi.
+    assert!(
+        generated
+            .dialplan
+            .contains("same => n(ok),GotoIf($[\"${YGG_SECURE_CTX}\" = \"\"]?closed)\n"),
+        "{}",
+        generated.dialplan
+    );
+    assert!(
+        generated
+            .dialplan
+            .contains("same => n(closed),Hangup(58)\n")
+    );
 }
 
 #[tokio::test]
@@ -751,4 +771,75 @@ async fn extension_passwords(db: &mongodb::Database) -> Vec<String> {
         .iter()
         .map(|document| document.get_str("sip_password").unwrap().to_string())
         .collect()
+}
+
+#[tokio::test]
+async fn invalid_short_fingerprint_writes_no_transport() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    set_extension(&db, "100", doc! { "encryption": "obbligatoria" }).await;
+    let fingerprint = format!("{SHORT}{}", "f".repeat(48));
+    for (short, fingerprint) in [
+        (format!("{}\n[evil]", &SHORT[..10]), fingerprint.clone()),
+        ("../../../etc/x".to_string(), fingerprint.clone()),
+        (SHORT.to_uppercase(), fingerprint.to_uppercase()),
+        (SHORT[..15].to_string(), fingerprint.clone()),
+        (format!("{SHORT}0"), format!("{SHORT}0{}", "f".repeat(47))),
+        ("fedcba9876543210".to_string(), fingerprint.clone()),
+    ] {
+        let env = Env::new();
+        env.install_ca_bundle();
+        // I file con il nome che quell'impronta darebbe, dove si può.
+        let dir = env.config.path().join(TLS_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (crt, key) = cert_file_names(&short);
+        if !short.contains(['/', '\n']) {
+            std::fs::write(dir.join(crt), "CERT").unwrap();
+            std::fs::write(dir.join(key), KEY_PEM).unwrap();
+        }
+        let config = SipTlsConfig {
+            enabled: true,
+            active: Some(ActiveCert {
+                short: short.clone(),
+                fingerprint,
+                ..active()
+            }),
+            ..SipTlsConfig::default()
+        };
+        save_sip_tls(&mongo.ctx.control(), &config).await.unwrap();
+
+        let generated = generate(&mongo, &env).await;
+
+        assert!(
+            !generated.pjsip.contains("transport-tls"),
+            "{short:?}: {}",
+            generated.pjsip
+        );
+        assert!(!generated.pjsip.contains("[evil]"), "{short:?}");
+        assert!(!generated.pjsip.contains("etc/x"), "{short:?}");
+        // Senza trasporto l'interno «obbligatoria» resta chiuso.
+        assert_eq!(generated.stats.required_closed, 1, "{short:?}");
+    }
+}
+
+#[tokio::test]
+async fn closed_extension_drops_allowed_networks() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    set_extension(
+        &db,
+        "100",
+        doc! { "encryption": "obbligatoria", "allowed_networks": ["192.168.77.0/24"] },
+    )
+    .await;
+    let env = Env::new();
+
+    let generated = generate(&mongo, &env).await;
+
+    let closed = endpoint(&generated.pjsip, "100");
+    assert!(!closed.contains("permit"), "{closed}");
+    assert!(
+        closed.ends_with("deny = 0.0.0.0/0.0.0.0\ndeny = ::/0\n"),
+        "{closed}"
+    );
 }

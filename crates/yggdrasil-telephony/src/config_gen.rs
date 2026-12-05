@@ -283,6 +283,18 @@ pub fn tls_transport(active: &ActiveCert, config_dir: &Path, ca_bundle: Option<&
     )
 }
 
+/// L'impronta corta entra nei percorsi di `pjsip.conf`: solo 16 cifre
+/// esadecimali minuscole, inizio dell'impronta intera (un documento scritto
+/// a mano non deve portare `\n`, `/` o `..` nella configurazione).
+fn valid_short(active: &ActiveCert) -> bool {
+    active.short.len() == 16
+        && active
+            .short
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && active.fingerprint.starts_with(&active.short)
+}
+
 /// Stato del SIP cifrato per una generazione.
 struct TlsState {
     /// Sezione `[transport-tls]`, se scritta: TLS acceso, coppia attiva e i
@@ -302,6 +314,12 @@ impl TlsState {
         let config = load_sip_tls(&mongo.control()).await?;
         let ca_bundle = find_ca_bundle(ca_root);
         let transport = match (config.enabled, &config.active) {
+            (true, Some(active)) if !valid_short(active) => {
+                tracing::warn!(
+                    "SIP cifrato acceso ma l'impronta corta del certificato installato non è valida: nessun trasporto TLS"
+                );
+                None
+            }
             (true, Some(active)) => {
                 let dir = config_dir.join(TLS_DIR);
                 let (cert, key) = cert_file_names(&active.short);
@@ -391,13 +409,17 @@ pub fn secure_context(slug: &str) -> String {
 /// `*`, `#` e `+` (non `_X.`, che perde una cifra e i simboli, né classi con
 /// lettere, che prenderebbero `h`). Una chiamata non arrivata su TLS chiude
 /// con la causa 58 (il telefono riceve 488); le altre proseguono nel context
-/// di sempre (classe di servizio o postazione) in `YGG_SECURE_CTX`.
+/// di sempre (classe di servizio o postazione) in `YGG_SECURE_CTX`. Un canale
+/// senza `YGG_SECURE_CTX` (arrivato qui per altre vie) chiude anch'esso:
+/// `Goto` con un context vuoto tornerebbe nella guardia, in un ciclo.
 fn secure_guard_context(slug: &str) -> String {
     format!(
         "[{context}]\n\
          exten => _[*#+0-9]!,1,GotoIf($[\"${{CHANNEL(pjsip,secure)}}\" = \"1\"]?ok)\n \
          same => n,Hangup(58)\n \
-         same => n(ok),Goto(${{YGG_SECURE_CTX}},${{EXTEN}},1)\n\n",
+         same => n(ok),GotoIf($[\"${{YGG_SECURE_CTX}}\" = \"\"]?closed)\n \
+         same => n,Goto(${{YGG_SECURE_CTX}},${{EXTEN}},1)\n \
+         same => n(closed),Hangup(58)\n\n",
         context = secure_context(slug)
     )
 }
@@ -522,8 +544,12 @@ fn pjsip_extension(
             encryption.push_str(media_encryption_lines(Encryption::Preferita));
         }
         EndpointSecurity::Required => {
+            // Un trasferimento cieco (REFER) va in `TRANSFER_CONTEXT`,
+            // altrimenti nel context dell'endpoint: la guardia girerebbe sul
+            // canale di chi è trasferito.
             encryption = format!(
                 "set_var = YGG_SECURE_CTX={context}\n\
+                 set_var = TRANSFER_CONTEXT={context}\n\
                  {media}\
                  transport = transport-tls\n",
                 media = media_encryption_lines(Encryption::Obbligatoria),
