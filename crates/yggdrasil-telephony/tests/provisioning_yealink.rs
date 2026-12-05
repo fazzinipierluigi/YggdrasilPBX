@@ -58,6 +58,7 @@ fn profile(model: &str, mac: &str, accounts: Vec<LineAccount>) -> PhoneProfile {
         resync_min: 60,
         keys: None,
         expansion_modules: 0,
+        firmware: None,
     }
 }
 
@@ -210,6 +211,7 @@ fn yealink_common_w70b_h24() {
         provisioning_url: url(),
         settings: s,
         resync_min: 60,
+        firmware: vec![],
     };
     insta::assert_snapshot!(text(&generate_common(m, &c)));
 }
@@ -294,6 +296,7 @@ fn dect_has_handsets_and_no_keys() {
         provisioning_url: url(),
         settings: p.settings.clone(),
         resync_min: 60,
+        firmware: vec![],
     };
     assert!(!text(&generate_common(m, &c)).contains("ring_type"));
 }
@@ -333,6 +336,7 @@ fn piece1_output_unchanged() {
         provisioning_url: url(),
         settings: settings(),
         resync_min: 60,
+        firmware: vec![],
     };
     assert_eq!(
         text(&generate_common(m, &c)),

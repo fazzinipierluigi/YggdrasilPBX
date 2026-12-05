@@ -297,9 +297,27 @@ fn init_cli_logging() {
     tracing_subscriber::registry().with(layer).init();
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// `main` sincrono: il processo figlio `render-template` non deve avviare i
+/// thread di tokio né leggere la configurazione (spec §8.2, Task 1 V3); gli
+/// altri sottocomandi e il servizio girano nel runtime come prima.
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("render-template") {
+        return yggdrasil_server::provisioning::render::child_main();
+    }
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(async_main(args)),
+        Err(error) => {
+            eprintln!("impossibile avviare il runtime: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn async_main(args: Vec<String>) -> ExitCode {
     if args.first().map(String::as_str) == Some("tui") {
         return tui_main(&args[1..]).await;
     }
@@ -534,6 +552,16 @@ async fn service_main() {
         tracing::error!("errore nelle migrazioni della sicurezza all'avvio: {error}");
         std::process::exit(1);
     }
+    // Indici della libreria dei firmware.
+    if let Err(error) = yggdrasil_db::apply_pending(
+        &mongo.control(),
+        &yggdrasil_telephony::provisioning::FIRMWARE_MIGRATIONS,
+    )
+    .await
+    {
+        tracing::error!("errore nelle migrazioni dei firmware all'avvio: {error}");
+        std::process::exit(1);
+    }
     // Indice TTL del registro chiamate allineato alla conservazione salvata
     // (un cambio interrotto può averlo lasciato assente); mai bloccante.
     yggdrasil_server::reconcile_cdr_retention(&mongo).await;
@@ -597,6 +625,9 @@ async fn service_main() {
         tracing::error!("impossibile costruire l'istantanea del firewall all'avvio: {error:?}");
         std::process::exit(1);
     }
+    // Caricamenti di firmware interrotti da un arresto: mai bloccante.
+    yggdrasil_server::provisioning::firmware_files::clean_partial(&state.provisioning.firmware_dir)
+        .await;
     // Indice dei token del provisioning e impostazioni di piattaforma, dopo
     // le migrazioni: senza, nessun telefono riceverebbe il suo file.
     if let Err(error) = yggdrasil_server::provisioning::rebuild_index(&state).await {

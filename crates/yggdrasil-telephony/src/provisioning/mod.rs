@@ -2,7 +2,11 @@
 //! nomi dei file; archivio MongoDB in [`store`].
 
 mod catalog;
+pub mod custom;
 pub mod fanvil;
+pub mod file_templates;
+mod firmware;
+pub mod firmware_store;
 pub mod gigaset;
 pub mod grandstream;
 pub mod keys;
@@ -19,6 +23,15 @@ pub use catalog::{
     CFG_VENDORS, DeviceKind, ExpansionInfo, FetchScheme, FilePart, MODELS, ModelInfo,
     RequestedFile, Transport, Vendor, XML_VENDORS, find_model, model_from_user_agent, models_of,
     parse_file_name, vendor_hint,
+};
+pub use firmware::{
+    FirmwareChoice, FirmwareEntry, FirmwareRef, FirmwareSource, FirmwareStatus, FirmwareWarning,
+    MAX_FILE_NAME, ModelFirmware, SHORT_ID_LEN, clean_file_name, effective_firmware,
+    firmware_from_user_agent, firmware_path, firmware_status, firmware_url, served_name,
+    validate_entry_models, validate_version,
+};
+pub use firmware_store::{
+    FIRMWARE_COLLECTION, FIRMWARE_MIGRATIONS, FirmwareDefaults, PLATFORM_FIRMWARE_ID,
 };
 pub use keys::{
     Key, KeyAction, KeyContext, KeyError, KeyKind, KeyWarning, ResolvedKey, ServiceCode,
@@ -67,6 +80,10 @@ pub struct CommonProfile {
     /// Impostazioni del tenant (nessun override: il file è di tutti i telefoni del modello).
     pub settings: EffectiveSettings,
     pub resync_min: u32,
+    /// Firmware effettivi dei modelli del file (il modello del file comune;
+    /// per il master Poly comune tutti i modelli Poly); vuoto: file identico
+    /// a quello dei pezzi 1 e 2.
+    pub firmware: Vec<ModelFirmware>,
 }
 
 // Mai il token nei log.
@@ -76,6 +93,7 @@ impl std::fmt::Debug for CommonProfile {
             .field("provisioning_url", &mask_url(&self.provisioning_url))
             .field("settings", &self.settings)
             .field("resync_min", &self.resync_min)
+            .field("firmware", &self.firmware)
             .finish()
     }
 }
@@ -193,6 +211,44 @@ mod tests {
         assert!(!is_valid_file_name("a..b"));
         assert!(!is_valid_file_name("a/b"));
         assert!(!is_valid_file_name("a+b"));
+    }
+
+    #[test]
+    fn common_profile_debug_hides_firmware_token() {
+        let token = "Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a";
+        let model = find_model(Vendor::Grandstream, "GRP2614").unwrap();
+        let common = CommonProfile {
+            provisioning_url: provisioning_url("https://pbx.example.it", token),
+            settings: EffectiveSettings {
+                language: ProvLanguage::It,
+                timezone: "Europe/Rome".into(),
+                time_format: None,
+                ringtone: Ringtone::Default,
+            },
+            resync_min: 60,
+            firmware: vec![ModelFirmware {
+                model,
+                firmware: FirmwareRef {
+                    short_id: "0123456789abcdef".into(),
+                    sha256: "0123456789abcdef".repeat(4),
+                    version: "1.0.13.21".into(),
+                    file_name: "grp2600fw.bin".into(),
+                    url: firmware_url(
+                        "https://pbx.example.it",
+                        token,
+                        "0123456789abcdef",
+                        "grp2600fw.bin",
+                    ),
+                },
+            }],
+        };
+        for text in [format!("{common:?}"), format!("{common:#?}")] {
+            assert!(!text.contains(token), "{text}");
+            assert!(
+                text.contains("1.0.13.21") && text.contains("GRP2614"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

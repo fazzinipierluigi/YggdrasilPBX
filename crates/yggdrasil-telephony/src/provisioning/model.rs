@@ -7,6 +7,7 @@ use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{FetchScheme, ModelInfo, Transport, Vendor, find_model};
+use super::firmware::FirmwareRef;
 use super::keys::{Key, ResolvedKey};
 use super::mac::Mac;
 use super::settings::{EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, validate_timezone};
@@ -476,6 +477,8 @@ pub struct PhoneProfile {
     /// `None`: il telefono non ha tasti gestiti e il file non ne scrive.
     pub keys: Option<Vec<ResolvedKey>>,
     pub expansion_modules: u8,
+    /// Firmware effettivo; `None`: il file è identico a quello dei pezzi 1 e 2.
+    pub firmware: Option<FirmwareRef>,
 }
 
 // Mai il token dell'URL né le password delle linee.
@@ -492,6 +495,7 @@ impl fmt::Debug for PhoneProfile {
             .field("resync_min", &self.resync_min)
             .field("keys", &self.keys)
             .field("expansion_modules", &self.expansion_modules)
+            .field("firmware", &self.firmware)
             .finish()
     }
 }
@@ -898,6 +902,7 @@ mod tests {
             resync_min: 60,
             keys: None,
             expansion_modules: 0,
+            firmware: None,
         };
         let d = format!("{profile:?}");
         for n in 1..=3 {
@@ -907,6 +912,41 @@ mod tests {
         assert!(!d.contains("tok_segreto_123"), "{d}");
         assert!(d.contains("/_prov/***/"), "{d}");
         assert_eq!(d.matches("********").count(), 3, "{d}");
+    }
+
+    #[test]
+    fn profile_debug_hides_firmware_token() {
+        let token = "Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a";
+        let url = format!("https://pbx.example.it/_prov/{token}/");
+        let profile = PhoneProfile {
+            mac: Mac::parse("805ec0aa1601").unwrap(),
+            model: find_model(Vendor::Yealink, "T54W").unwrap(),
+            accounts: vec![],
+            sip_host: "pbx.example.it".into(),
+            sip_port: 5060,
+            provisioning_url: url.clone(),
+            settings: EffectiveSettings {
+                language: ProvLanguage::It,
+                timezone: "Europe/Rome".into(),
+                time_format: None,
+                ringtone: Ringtone::Default,
+            },
+            resync_min: 60,
+            keys: None,
+            expansion_modules: 0,
+            firmware: Some(FirmwareRef {
+                short_id: "0123456789abcdef".into(),
+                sha256: "0123456789abcdef".repeat(4),
+                version: "96.86.0.70".into(),
+                file_name: "T54W.rom".into(),
+                url: format!("{url}fw-0123456789abcdef-T54W.rom"),
+            }),
+        };
+        for text in [format!("{profile:?}"), format!("{profile:#?}")] {
+            assert!(!text.contains(token), "{text}");
+            assert!(text.contains("fw-0123456789abcdef-T54W.rom"), "{text}");
+            assert!(text.contains("96.86.0.70"), "{text}");
+        }
     }
 
     #[test]

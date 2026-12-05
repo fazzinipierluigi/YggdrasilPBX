@@ -415,6 +415,11 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
     let url = provisioning_url(&effective.public_url, &settings.token);
 
     match requested {
+        // Firmware e stato del firmware Snom: 404 senza evento, come un nome
+        // non riconosciuto, finché la rotta non li serve (Task 7).
+        RequestedFile::Firmware { .. } | RequestedFile::FirmwareStatus { .. } => {
+            Decision::Refuse(Refusal::not_found())
+        }
         // 8. File comune: basta il token.
         RequestedFile::Common { model } => {
             let timezone = match get_settings(&db).await {
@@ -425,6 +430,7 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 provisioning_url: url,
                 settings: effective_settings(&timezone, &settings, &PhoneOverrides::default()),
                 resync_min: settings.resync_min,
+                firmware: vec![],
             };
             Decision::Serve(generate_common(model, &common), None)
         }

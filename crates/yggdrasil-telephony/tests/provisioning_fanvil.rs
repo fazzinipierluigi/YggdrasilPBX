@@ -65,6 +65,7 @@ fn x4u() -> PhoneProfile {
         resync_min: 60,
         keys: None,
         expansion_modules: 0,
+        firmware: None,
     }
 }
 
@@ -103,6 +104,7 @@ fn common() -> CommonProfile {
         provisioning_url: url(),
         settings: settings(),
         resync_min: 60,
+        firmware: vec![],
     }
 }
 

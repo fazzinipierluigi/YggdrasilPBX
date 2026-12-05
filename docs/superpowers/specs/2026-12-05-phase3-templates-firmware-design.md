@@ -336,8 +336,12 @@ oppure dopo un ripristino), il firmware effettivo è «nessuno» e il dettaglio 
 ### 8.2 Processo figlio
 
 - Sottocomando nascosto `yggdrasil render-template` dello stesso binario **[scelta mia]**:
-  1. `setrlimit(RLIMIT_AS, 256 MiB)` e `setrlimit(RLIMIT_CPU, 2 s)` su sé stesso, con `rustix`,
-     prima di leggere l'ingresso (valori da tarare nel Task 1 sul binario reale);
+  1. `setrlimit(RLIMIT_AS, VmSize + 128 MiB)` (`VmSize` letto da `/proc/self/status`
+     all'ingresso del sottocomando; 256 MiB se `/proc` non si legge) e `setrlimit(RLIMIT_CPU,
+     2 s)` (morbido e duro uguali) su sé stesso, con `rustix`, prima di leggere l'ingresso
+     (tarati nel Task 1, V3: il binario di release usa ~134 MiB di spazio virtuale solo per
+     partire). `main` è un `fn main` sincrono che riconosce `render-template` prima di
+     costruire il runtime di tokio;
   2. legge da stdin un JSON `{format, mode, source, vars, generated}` (al massimo 4 MiB);
   3. scrive su stdout un JSON `{ok: text}` oppure `{error: {line, message}}`;
   4. non avvia tokio, non apre MongoDB, non legge la configurazione.
@@ -524,15 +528,15 @@ Chiavi per produttore (tutte **[da verificare]** nel Task 1):
 | Yealink | `<mac>.cfg` | `static.firmware.url = <url>` |
 | Snom | `<mac>.xml` | `update_policy` = `auto_update` al posto di `settings_only`; `firmware_status` = `<base>/snom<modello>-firmware.htm` |
 | Snom | `snom<modello>-firmware.htm` | `<firmware-settings><firmware perm="">URL</firmware></firmware-settings>`; 404 senza firmware effettivo |
-| Grandstream | `cfg<mac>.xml` e `cfg<modello>.xml` | `P192` = percorso `host/_prov/<token>`, `P232` = `fw-<short_id>-`, `P233` vuoto, `P238` = 1 («controlla quando cambia il prefisso») al posto di 2; il protocollo segue `P212` |
-| Fanvil | `<mac>.cfg` (XML `sysConf`) | URL del firmware nel blocco di aggiornamento automatico |
+| Grandstream | `cfg<mac>.xml` e `cfg<modello>.xml` | `P192` = percorso `host/_prov/<token>`, `P232` = `fw-<short_id>-`, `P233` vuoto, `P238` = 1 («controlla quando cambia il prefisso») al posto di 2; protocollo del firmware `P6767` = 2 con `public_url` `https`, 1 con `http` (`P212` resta il protocollo della configurazione, Task 1 V5). Il telefono chiede `fw-<short_id>-<nome fisso del modello>`: la rotta riconosce il firmware dal solo `short_id` |
+| Fanvil | `<mac>.cfg` (XML `sysConf`) | nessuna chiave documentata nel formato `sysConf`: ripiego del Ruling 30, file identico (Task 1, V6) |
 | Poly | `<mac>.cfg` (master del telefono) | `APP_FILE_PATH="fw-<short_id>-<file_name>"`, relativo al percorso di provisioning (così il master non porta il token) |
 | Poly | `000000000000.cfg` (master comune) | `APP_FILE_PATH_<modello>` per ogni modello Poly con firmware effettivo |
-| Gigaset | `<MAC>.xml` | parametro dell'URL del firmware, se il Task 1 lo trova |
+| Gigaset | `<MAC>.xml` | blocco `<firmware><file version="<versione>" url="<url>"/></firmware>` subito dopo `<provisioning …>` e prima di `<nvm>` (**[ASSUNZIONE]** dal template wazo Nx70, Task 1 V6) |
 
 - Ripiego dichiarato: un produttore per cui il Task 1 non trova un meccanismo documentato
-  (probabilmente Gigaset) non riceve firmware dal provisioning; la pagina del tenant lo dice
-  («Gigaset: aggiornamento dalla pagina web della base»), e la libreria rifiuta i firmware di
+  (**Fanvil**, Task 1 V6) non riceve firmware dal provisioning; la pagina del tenant lo dice
+  («Fanvil: aggiornamento dalla pagina web del telefono»), e la libreria rifiuta i firmware di
   quel produttore con 422.
 - Yealink potrebbe confrontare il nome del file con la versione installata per decidere se
   scaricare **[da verificare]**: il nome originale resta dopo `fw-<id>-` apposta. Se il Task 1
@@ -921,9 +925,9 @@ l'utente ha uno dei modelli, l'aggiornamento vero va nel report del mattino.
     è il nome che i telefoni Snom chiedono già (404 oggi, prova del pezzo 1) — costo: se il Task
     1 trova che basta la chiave `firmware` nel file del telefono, il file di stato resta 404 e
     sparisce dal piano.
-30. Ruling 30: un produttore senza meccanismo documentato (probabilmente Gigaset) non riceve
-    firmware e la libreria rifiuta i suoi file — meglio nessuna funzione che una chiave
-    inventata — costo: le basi Gigaset si aggiornano dalla loro pagina web.
+30. Ruling 30: un produttore senza meccanismo documentato (Fanvil, dal Task 1; Gigaset riceve
+    il firmware) non riceve firmware e la libreria rifiuta i suoi file — meglio nessuna
+    funzione che una chiave inventata — costo: i Fanvil si aggiornano dalla loro pagina web.
 31. Ruling 31: stato del firmware dallo User-Agent dell'ultimo scaricamento — informazione già
     registrata, nessuna richiesta in più al telefono — costo: uno User-Agent falso mostra uno
     stato falso, ed è solo un'indicazione.

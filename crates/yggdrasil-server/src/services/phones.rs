@@ -1020,8 +1020,10 @@ pub async fn unknown(
             // Produttori possibili secondo il nome; vuoto: il nome non dice nulla.
             let candidates: &[Vendor] = match parse_file_name(&u.file) {
                 Some(RequestedFile::MacFile { candidates, .. }) => candidates,
-                Some(RequestedFile::Common { model }) => std::slice::from_ref(&model.vendor),
-                None => &[],
+                Some(RequestedFile::Common { model } | RequestedFile::FirmwareStatus { model }) => {
+                    std::slice::from_ref(&model.vendor)
+                }
+                Some(RequestedFile::Firmware { .. }) | None => &[],
             };
             let model = model_from_user_agent(&u.user_agent)
                 .filter(|info| candidates.is_empty() || candidates.contains(&info.vendor));

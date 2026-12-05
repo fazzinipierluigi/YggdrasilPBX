@@ -41,12 +41,13 @@ pub enum BackupDbError {
 
 /// Tutte le migrazioni che il binario può applicare, come `(owner, versione)`.
 pub fn known_migrations() -> Vec<(&'static str, u32)> {
-    let sets: [&yggdrasil_db::MigrationSet; 5] = [
+    let sets: [&yggdrasil_db::MigrationSet; 6] = [
         &yggdrasil_acl::SEED_MIGRATIONS,
         &yggdrasil_telephony::TELEPHONY_MIGRATIONS,
         &yggdrasil_auth::user::USER_MIGRATIONS,
         &yggdrasil_telephony::security::SECURITY_MIGRATIONS,
         &yggdrasil_auth::platform_admin::PLATFORM_ADMIN_MIGRATIONS,
+        &yggdrasil_telephony::provisioning::FIRMWARE_MIGRATIONS,
     ];
     sets.iter()
         .flat_map(|set| set.steps.iter().map(|step| (set.owner, step.version)))

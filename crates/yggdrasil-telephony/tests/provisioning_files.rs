@@ -51,6 +51,7 @@ fn profile(vendor: Vendor, model: &str, mac: &str, transport: Transport) -> Phon
         resync_min: 60,
         keys: None,
         expansion_modules: 0,
+        firmware: None,
     }
 }
 
@@ -77,6 +78,7 @@ fn common(vendor: Vendor, model: &str) -> CommonProfile {
         provisioning_url: url(),
         settings: settings(),
         resync_min: 60,
+        firmware: vec![],
     }
 }
 
@@ -352,6 +354,7 @@ fn profiles_debug_hides_token_and_password() {
         provisioning_url: url,
         settings: settings(),
         resync_min: 60,
+        firmware: vec![],
     };
     for d in [format!("{p:?}"), format!("{c:?}")] {
         assert!(

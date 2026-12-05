@@ -57,6 +57,7 @@ fn d785(transport: Transport) -> PhoneProfile {
         resync_min: 60,
         keys: None,
         expansion_modules: 0,
+        firmware: None,
     }
 }
 
@@ -239,6 +240,7 @@ fn snom_common_d785_h24() {
         provisioning_url: url(),
         settings: s,
         resync_min: 60,
+        firmware: vec![],
     };
     let t = text(&generate_common(m, &c));
     // La suoneria è per identità: solo nel file con MAC.
@@ -361,6 +363,7 @@ fn piece1_output_unchanged() {
         provisioning_url: url(),
         settings: settings(),
         resync_min: 60,
+        firmware: vec![],
     };
     assert_eq!(
         text(&generate_common(m, &c)),

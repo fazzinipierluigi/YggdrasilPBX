@@ -56,6 +56,7 @@ fn profile(model: &str, mac: &str, accounts: Vec<LineAccount>) -> PhoneProfile {
         resync_min: 60,
         keys: None,
         expansion_modules: 0,
+        firmware: None,
     }
 }
 
@@ -133,6 +134,7 @@ fn common_grp2614() -> String {
         provisioning_url: url(),
         settings: rome_h24(),
         resync_min: 60,
+        firmware: vec![],
     };
     text(&generate_common(m, &c))
 }

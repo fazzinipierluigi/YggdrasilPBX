@@ -384,6 +384,16 @@ pub enum RequestedFile {
     Common {
         model: &'static ModelInfo,
     },
+    /// `fw-<short_id>-<resto>`: il firmware si riconosce dal solo `short_id`
+    /// (il resto è il nome del file o, per Grandstream, il nome fisso del
+    /// modello: Task 1, V5).
+    Firmware {
+        short_id: String,
+    },
+    /// `snom<modello>-firmware.htm`: stato del firmware Snom.
+    FirmwareStatus {
+        model: &'static ModelInfo,
+    },
 }
 
 fn mac_file(candidates: &'static [Vendor], part: FilePart, mac: Mac) -> Option<RequestedFile> {
@@ -407,7 +417,9 @@ fn mac_stem(stem: &str) -> Option<Mac> {
 /// (Grandstream), `<mac>-yggdrasil.cfg` (Poly), più i file comuni del
 /// catalogo, senza distinzione di maiuscole. Ogni altro nome è `None`
 /// (`cfg<mac>`, `cfg.xml`, `provisioning.xml`, `<mac>-phone.cfg`…). Un nome
-/// comune condiviso da più modelli torna il primo della famiglia.
+/// comune condiviso da più modelli torna il primo della famiglia. In più i
+/// firmware `fw-<16 cifre esadecimali minuscole>-<almeno un carattere>` e lo
+/// stato del firmware Snom `snom<modello>-firmware.htm`.
 pub fn parse_file_name(name: &str) -> Option<RequestedFile> {
     if !super::is_valid_file_name(name) {
         return None;
@@ -419,7 +431,25 @@ pub fn parse_file_name(name: &str) -> Option<RequestedFile> {
     {
         return Some(RequestedFile::Common { model });
     }
+    if let Some(rest) = name.strip_prefix("fw-")
+        && let Some((short_id, tail)) = rest.split_once('-')
+    {
+        let hex = short_id.len() == super::SHORT_ID_LEN
+            && short_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        return (hex && !tail.is_empty()).then(|| RequestedFile::Firmware {
+            short_id: short_id.to_string(),
+        });
+    }
     let lower = name.to_ascii_lowercase();
+    if let Some(model) = lower
+        .strip_prefix("snom")
+        .and_then(|r| r.strip_suffix("-firmware.htm"))
+    {
+        let model = models_of(Vendor::Snom).find(|m| m.model.eq_ignore_ascii_case(model))?;
+        return Some(RequestedFile::FirmwareStatus { model });
+    }
     if let Some(stem) = lower.strip_suffix("-yggdrasil.cfg") {
         return mac_file(&[Vendor::Poly], FilePart::PolyPhone, mac_stem(stem)?);
     }
@@ -458,7 +488,10 @@ pub fn vendor_hint(name: &str) -> Option<Vendor> {
             ..
         } => Some(*vendor),
         RequestedFile::MacFile { .. } => None,
-        RequestedFile::Common { model } => Some(model.vendor),
+        RequestedFile::Common { model } | RequestedFile::FirmwareStatus { model } => {
+            Some(model.vendor)
+        }
+        RequestedFile::Firmware { .. } => None,
     }
 }
 
@@ -507,6 +540,49 @@ mod tests {
             );
         }
         assert_eq!(parse_file_name("snomD999-000413AABBCC.htm"), None);
+    }
+
+    #[test]
+    fn firmware_names() {
+        for name in [
+            "fw-0123456789abcdef-T54W-96.86.0.70.rom",
+            "fw-0123456789abcdef-grp2600fw.bin",
+            "fw-0123456789abcdef-x",
+        ] {
+            assert_eq!(
+                parse_file_name(name),
+                Some(RequestedFile::Firmware {
+                    short_id: "0123456789abcdef".into()
+                }),
+                "{name}"
+            );
+        }
+        for name in [
+            "fw-0123456789ABCDEF-x",
+            "fw-0123-x",
+            "fw-0123456789abcdef-",
+            "fw-0123456789abcdef",
+            "fw-0123456789abcdefx-y",
+            "FW-0123456789abcdef-x",
+            "fw-0123456789abcdeg-x",
+            "fw-0123456789abcdef-a..b",
+        ] {
+            assert_eq!(parse_file_name(name), None, "{name}");
+        }
+        let d785 = find_model(Vendor::Snom, "D785").unwrap();
+        for name in ["snomD785-firmware.htm", "SNOMd785-FIRMWARE.HTM"] {
+            assert_eq!(
+                parse_file_name(name),
+                Some(RequestedFile::FirmwareStatus { model: d785 }),
+                "{name}"
+            );
+        }
+        assert_eq!(parse_file_name("snomD999-firmware.htm"), None);
+        assert_eq!(parse_file_name("snom-firmware.htm"), None);
+        // Il comune `snomD785.htm` e il file del telefono restano quelli di prima.
+        assert_eq!(common_model("snomD785.htm").model, "D785");
+        assert_eq!(vendor_hint("snomD785-firmware.htm"), Some(Vendor::Snom));
+        assert_eq!(vendor_hint("fw-0123456789abcdef-x"), None);
     }
 
     #[test]

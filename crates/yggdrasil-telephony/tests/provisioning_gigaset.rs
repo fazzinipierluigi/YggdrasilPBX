@@ -61,6 +61,7 @@ fn n870() -> PhoneProfile {
         resync_min: 60,
         keys: None,
         expansion_modules: 0,
+        firmware: None,
     }
 }
 
