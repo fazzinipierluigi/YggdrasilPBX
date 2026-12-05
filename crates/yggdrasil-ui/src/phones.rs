@@ -1190,10 +1190,6 @@ pub fn parse_networks(text: &str) -> Result<Vec<String>, &'static str> {
 pub const TUI_SOURCE_READ_ONLY: &str = "Sola lettura: la sorgente si modifica dal pannello web o con la REST (PUT /{slug}/phone-files/{vendor}/{model}).";
 /// Nota della sezione di piattaforma «Firmware» nella TUI.
 pub const TUI_UPLOAD_ELSEWHERE: &str = "I firmware si caricano dal pannello web o con la REST (POST /platform/firmware): il file sta sulla macchina dell'amministratore.";
-/// Predefinito di piattaforma con una versione che la libreria non ha per
-/// quel modello (anche per un modello Fanvil: nessun firmware).
-pub const DEFAULT_VERSION_MISSING: &str =
-    "La versione scelta non è nella libreria per questo modello";
 
 #[cfg(test)]
 mod tests {
