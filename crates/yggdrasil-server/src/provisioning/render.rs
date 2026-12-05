@@ -7,6 +7,7 @@
 //! prima di costruire il runtime.
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
@@ -129,6 +130,20 @@ pub fn child_main() -> ExitCode {
     }
 }
 
+/// Il binario del servizio per il processo figlio. `/proc/self/exe` resta
+/// valido anche dopo un aggiornamento sul posto (il binario sostituito sul
+/// disco): `current_exe()` darebbe `… (deleted)`, un percorso che non
+/// esiste, o il binario nuovo con un protocollo forse diverso. Senza
+/// `/proc`, `current_exe()`.
+fn own_binary() -> std::io::Result<PathBuf> {
+    let proc_exe = Path::new("/proc/self/exe");
+    if proc_exe.exists() {
+        Ok(proc_exe.to_path_buf())
+    } else {
+        std::env::current_exe()
+    }
+}
+
 /// Rende `req` in un processo figlio, al massimo [`super::MAX_RENDERS`]
 /// insieme (oltre, attesa di [`RENDER_TIMEOUT`] e poi [`BUSY_MESSAGE`]),
 /// ucciso dopo [`RENDER_TIMEOUT`]. Uscita anomala, segnale o scadenza →
@@ -148,7 +163,7 @@ pub async fn render_in_child(
     }
     let binary = match &shared.render_binary {
         Some(path) => path.clone(),
-        None => std::env::current_exe().map_err(|e| {
+        None => own_binary().map_err(|e| {
             tracing::warn!(error = %e, "rendering del template: binario non trovato");
             limits()
         })?,

@@ -75,7 +75,11 @@ async fn fixture() -> Fx {
         services: Default::default(),
         security: Default::default(),
         backup: Default::default(),
-        provisioning: Default::default(),
+        // Il figlio del rendering è il binario vero, non quello dei test.
+        provisioning: yggdrasil_server::provisioning::ProvisioningShared {
+            render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
+            ..Default::default()
+        },
         asterisk_config_dir: dir.path().to_path_buf(),
         asterisk_data_dir: dir.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
@@ -750,7 +754,7 @@ async fn unknown_list_and_delete() {
     assert_eq!(list.json().as_array().unwrap().len(), 0);
 }
 
-const TENANT_ROUTES: [(&str, &str); 18] = [
+const TENANT_ROUTES: [(&str, &str); 25] = [
     ("GET", "/acme/phones"),
     ("GET", "/acme/phones/models"),
     ("GET", "/acme/phones/805ec0aa1601/keys"),
@@ -769,6 +773,13 @@ const TENANT_ROUTES: [(&str, &str); 18] = [
     ("POST", "/acme/provisioning/token"),
     ("GET", "/acme/provisioning/unknown"),
     ("DELETE", "/acme/provisioning/unknown/805ec0aa1601"),
+    ("GET", "/acme/phone-files"),
+    ("GET", "/acme/phone-files/yealink/T54W"),
+    ("PUT", "/acme/phone-files/yealink/T54W"),
+    ("DELETE", "/acme/phone-files/yealink/T54W"),
+    ("POST", "/acme/phone-files/yealink/T54W/preview"),
+    ("GET", "/acme/firmware"),
+    ("PUT", "/acme/firmware/yealink/T54W"),
 ];
 
 #[tokio::test]
@@ -796,6 +807,44 @@ async fn permissions() {
         } else {
             assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
         }
+    }
+
+    // `Lettura`: l'elenco dei file personalizzati e i firmware sì; la
+    // sorgente, l'anteprima dei template e le scritture no (spec §12).
+    let reader = user(&fx, "reader", phones(Level::Lettura)).await;
+    for (method, uri, expected) in [
+        (Method::GET, "/acme/phone-files", StatusCode::OK),
+        (Method::GET, "/acme/firmware", StatusCode::OK),
+        (
+            Method::GET,
+            "/acme/phone-files/yealink/T54W",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::PUT,
+            "/acme/phone-files/yealink/T54W",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::DELETE,
+            "/acme/phone-files/yealink/T54W",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::POST,
+            "/acme/phone-files/yealink/T54W/preview",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Method::PUT,
+            "/acme/firmware/yealink/T54W",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let body = (method == Method::POST || method == Method::PUT)
+            .then(|| json!({"mode": "extra", "source": "a.b = 1\n", "type": "off"}));
+        let reply = call(&fx, method.clone(), uri, &reader, body).await;
+        assert_eq!(reply.status, expected, "{method} {uri}: {}", reply.body);
     }
 }
 
@@ -1006,6 +1055,25 @@ fn every_phone_route_declares_its_permission() {
             "DELETE /{tenant}/provisioning/unknown/{mac}",
             Level::Scrittura,
         ),
+        ("GET /{tenant}/phone-files", Level::Lettura),
+        (
+            "GET /{tenant}/phone-files/{vendor}/{model}",
+            Level::Scrittura,
+        ),
+        (
+            "PUT /{tenant}/phone-files/{vendor}/{model}",
+            Level::Scrittura,
+        ),
+        (
+            "DELETE /{tenant}/phone-files/{vendor}/{model}",
+            Level::Scrittura,
+        ),
+        (
+            "POST /{tenant}/phone-files/{vendor}/{model}/preview",
+            Level::Scrittura,
+        ),
+        ("GET /{tenant}/firmware", Level::Lettura),
+        ("PUT /{tenant}/firmware/{vendor}/{model}", Level::Scrittura),
     ] {
         let declaration = inventory::iter::<PermissionDeclaration>()
             .find(|declaration| declaration.route == route)
@@ -1621,4 +1689,584 @@ async fn reader_reads_keys_but_cannot_write_them() {
         .status,
         StatusCode::FORBIDDEN
     );
+}
+
+// ------------------------------------------- pezzo 3 (Task 7): tenant ----
+
+use sha2::Digest;
+use yggdrasil_telephony::provisioning::file_templates::{
+    get_firmware_choices, set_firmware_choice,
+};
+use yggdrasil_telephony::provisioning::firmware_store::{
+    insert_firmware, list_firmware, set_default,
+};
+use yggdrasil_telephony::provisioning::{FirmwareChoice, FirmwareEntry, Vendor, find_model};
+
+/// Voce della libreria (senza file sul disco), con il predefinito di
+/// piattaforma per i suoi modelli se `default`.
+async fn library_entry(
+    fx: &Fx,
+    vendor: Vendor,
+    models: &[&str],
+    version: &str,
+    default: bool,
+) -> FirmwareEntry {
+    let sha256: String = sha2::Sha256::digest(format!("{vendor:?}{models:?}{version}"))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let entry = FirmwareEntry {
+        short_id: sha256[..16].to_string(),
+        sha256,
+        vendor,
+        models: models.iter().map(|m| m.to_string()).collect(),
+        version: version.to_string(),
+        file_name: format!("{}.rom", models[0]),
+        size: 1024,
+        uploaded_at: DateTime::now(),
+        uploaded_by: "root".to_string(),
+        note: None,
+    };
+    let control = fx.state.mongo.control();
+    insert_firmware(&control, &entry).await.unwrap();
+    if default {
+        let library = list_firmware(&control).await.unwrap();
+        for model in models {
+            set_default(
+                &control,
+                find_model(vendor, model).unwrap(),
+                Some(version),
+                &library,
+            )
+            .await
+            .unwrap();
+        }
+    }
+    entry
+}
+
+/// Corpo di un file della rotta pubblica.
+async fn prov_body(fx: &Fx, token: &str, file: &str) -> Vec<u8> {
+    let mut request = Request::builder()
+        .uri(format!("/_prov/{token}/{file}"))
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ClientAddr("203.0.113.10".parse::<IpAddr>().unwrap()));
+    request.extensions_mut().insert(ClientScheme::Https);
+    let response = yggdrasil_server::provisioning::plain_app(fx.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{file}");
+    to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+/// Telefono T54W con l'interno 101 (una sola linea configurata).
+async fn t54w(fx: &Fx, cookie: &str) {
+    let created = call(
+        fx,
+        Method::POST,
+        "/acme/phones",
+        cookie,
+        Some(phone_body(MAC, "T54W", Some("101"))),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+}
+
+const FILE_URI: &str = "/acme/phone-files/yealink/T54W";
+
+#[tokio::test]
+async fn file_templates_crud_and_validation_errors_with_line() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    t54w(&fx, &cookie).await;
+
+    let missing = call(&fx, Method::GET, FILE_URI, &cookie, None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let source = "# del tenant\nfeatures.test = {{ lines[0].number }}\n";
+    let saved = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": source})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.json()["template"]["mode"], "extra");
+    assert_eq!(saved.json()["template"]["source"], source);
+    assert_eq!(saved.json()["warnings"], json!([]));
+
+    let list = call(&fx, Method::GET, "/acme/phone-files", &cookie, None).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let rows = list.json();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["vendor"], "yealink");
+    assert_eq!(rows[0]["model"], "T54W");
+    assert_eq!(rows[0]["mode"], "extra");
+    assert_eq!(rows[0]["error"], false);
+    assert_eq!(rows[0]["phones"], 1);
+    assert!(rows[0]["updated_at"].is_string());
+    assert!(!list.body.contains("features.test"), "{}", list.body);
+
+    let one = call(&fx, Method::GET, FILE_URI, &cookie, None).await;
+    assert_eq!(one.status, StatusCode::OK);
+    assert_eq!(one.json()["source"], source);
+    assert_eq!(one.json()["last_error"], Value::Null);
+
+    // Errori con la riga: sintassi (riga 2), forma dell'uscita (riga 3).
+    let syntax = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "# ok\n{% if %}\n"})),
+    )
+    .await;
+    assert_eq!(
+        syntax.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        syntax.body
+    );
+    assert_eq!(syntax.json()["errors"][0]["line"], 2, "{}", syntax.body);
+    assert!(syntax.json()["errors"][0]["message"].is_string());
+    let shape = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "# a\nb.c = 1\nnon una chiave\n"})),
+    )
+    .await;
+    assert_eq!(
+        shape.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        shape.body
+    );
+    assert_eq!(shape.json()["errors"][0]["line"], 3, "{}", shape.body);
+    // Il salvato non cambia dopo un 422.
+    let one = call(&fx, Method::GET, FILE_URI, &cookie, None).await;
+    assert_eq!(one.json()["source"], source);
+    // Fuori catalogo.
+    let unknown = call(
+        &fx,
+        Method::PUT,
+        "/acme/phone-files/yealink/T99X",
+        &cookie,
+        Some(json!({"mode": "extra", "source": "a.b = 1\n"})),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Troppo grande.
+    let big = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "#".repeat(64 * 1024 + 1)})),
+    )
+    .await;
+    assert_eq!(big.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let deleted = call(&fx, Method::DELETE, FILE_URI, &cookie, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let again = call(&fx, Method::DELETE, FILE_URI, &cookie, None).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+    let gone = call(&fx, Method::GET, FILE_URI, &cookie, None).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn save_warns_for_real_phones_that_fail() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    t54w(&fx, &cookie).await;
+    let saved = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "features.x = {{ lines[1].number }}\n"})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let warnings = saved.json()["warnings"].clone();
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .starts_with("Il template non funziona per il telefono 80:5e:c0:aa:16:01: "),
+        "{warnings}"
+    );
+    // Il telefono riceve comunque il file generato.
+    assert!(
+        !prov_body(&fx, &token(&fx).await, &format!("{MAC_HEX}.cfg"))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn preview_never_shows_passwords() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    t54w(&fx, &cookie).await;
+    let secret = sip_password(&fx).await;
+    let tok = token(&fx).await;
+    let reversed: String = secret.chars().rev().collect();
+    let preview_uri = format!("{FILE_URI}/preview");
+
+    let leaks = |text: &str| {
+        text.contains(&secret)
+            || text.contains(&reversed)
+            || text.contains(&secret.to_uppercase())
+            || text.contains(&tok)
+    };
+    // Trasformazioni e `generated`: vedono solo i valori mascherati.
+    for (mode, source) in [
+        (
+            "extra",
+            "a.b = {{ lines[0].password|reverse }}\nc.d = {{ lines[0].password|upper }}\ne.f = {{ provisioning.url }}\n",
+        ),
+        ("replace", "{{ generated }}"),
+    ] {
+        for mac in [Value::Null, json!(MAC)] {
+            let reply = call(
+                &fx,
+                Method::POST,
+                &preview_uri,
+                &cookie,
+                Some(json!({"mode": mode, "source": source, "mac": mac})),
+            )
+            .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+            let text = reply.json()["text"].as_str().unwrap().to_string();
+            assert!(!leaks(&text), "{text}");
+            assert!(!text.contains("campione-1"), "{text}");
+            assert_eq!(reply.json()["errors"], json!([]), "{}", reply.body);
+            if mode == "extra" {
+                assert!(text.contains("a.b = ********"), "{text}");
+            }
+        }
+    }
+    // Un errore che citerebbe il valore.
+    let reply = call(
+        &fx,
+        Method::POST,
+        &preview_uri,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "a.b = {{ lines[0].password|int }}\n", "mac": MAC})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        !reply.json()["errors"].as_array().unwrap().is_empty(),
+        "{}",
+        reply.body
+    );
+    assert!(!leaks(&reply.body), "{}", reply.body);
+
+    // L'anteprima del telefono con il template salvato.
+    call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "a.b = {{ lines[0].password|reverse }}\n"})),
+    )
+    .await;
+    let phone_preview = call(
+        &fx,
+        Method::GET,
+        &format!("/acme/phones/{MAC_HEX}/preview"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(phone_preview.status, StatusCode::OK);
+    assert!(
+        phone_preview.body.contains("a.b = ********"),
+        "{}",
+        phone_preview.body
+    );
+    assert!(!leaks(&phone_preview.body), "{}", phone_preview.body);
+    // Un MAC che non è di quel modello: 422; che non c'è: 404.
+    let wrong = call(
+        &fx,
+        Method::POST,
+        "/acme/phone-files/yealink/T46U/preview",
+        &cookie,
+        Some(json!({"mode": "extra", "source": "a.b = 1\n", "mac": MAC})),
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let absent = call(
+        &fx,
+        Method::POST,
+        &preview_uri,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "a.b = 1\n", "mac": "80:5e:c0:aa:16:99"})),
+    )
+    .await;
+    assert_eq!(absent.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn delete_restores_the_generated_file() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    t54w(&fx, &cookie).await;
+    let tok = token(&fx).await;
+    let file = format!("{MAC_HEX}.cfg");
+    let before = prov_body(&fx, &tok, &file).await;
+    let saved = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "features.z = 1\n"})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_ne!(prov_body(&fx, &tok, &file).await, before);
+    let deleted = call(&fx, Method::DELETE, FILE_URI, &cookie, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    assert_eq!(prov_body(&fx, &tok, &file).await, before);
+}
+
+#[tokio::test]
+async fn firmware_choices_and_effective_view() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    t54w(&fx, &cookie).await;
+    library_entry(&fx, Vendor::Yealink, &["T54W", "T57W"], "96.86.0.70", true).await;
+    library_entry(&fx, Vendor::Yealink, &["T54W"], "96.86.0.80", false).await;
+
+    let row = |rows: &Value, model: &str| -> Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["vendor"] == "yealink" && r["model"] == model)
+            .cloned()
+            .unwrap_or_else(|| panic!("nessuna riga per {model}: {rows}"))
+    };
+    let list = call(&fx, Method::GET, "/acme/firmware", &cookie, None).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let t54 = row(&list.json(), "T54W");
+    assert_eq!(t54["platform_default"], "96.86.0.70");
+    assert_eq!(t54["choice"], json!({"type": "platform"}));
+    assert_eq!(t54["effective"], "96.86.0.70");
+    assert_eq!(t54["available"], json!(["96.86.0.70", "96.86.0.80"]));
+    assert_eq!(t54["phones"], 1);
+    assert_eq!(row(&list.json(), "T57W")["phones"], 0);
+
+    let put = |body: Value| {
+        call(
+            &fx,
+            Method::PUT,
+            "/acme/firmware/yealink/T54W",
+            &cookie,
+            Some(body),
+        )
+    };
+    let chosen = put(json!({"type": "version", "version": "96.86.0.80"})).await;
+    assert_eq!(chosen.status, StatusCode::OK, "{}", chosen.body);
+    assert_eq!(chosen.json()["effective"], "96.86.0.80");
+    assert_eq!(
+        chosen.json()["choice"],
+        json!({"type": "version", "version": "96.86.0.80"})
+    );
+    let absent = put(json!({"type": "version", "version": "1.2.3"})).await;
+    assert_eq!(absent.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let off = put(json!({"type": "off"})).await;
+    assert_eq!(off.status, StatusCode::OK);
+    assert_eq!(off.json()["effective"], Value::Null);
+    let back = put(json!({"type": "platform"})).await;
+    assert_eq!(back.status, StatusCode::OK);
+    assert_eq!(back.json()["effective"], "96.86.0.70");
+    assert_eq!(
+        get_firmware_choices(&fx.acme).await.unwrap().choices.len(),
+        0
+    );
+    // Fanvil non riceve firmware dal provisioning; fuori catalogo: 422.
+    let fanvil = call(
+        &fx,
+        Method::PUT,
+        "/acme/firmware/fanvil/X4U",
+        &cookie,
+        Some(json!({"type": "off"})),
+    )
+    .await;
+    assert_eq!(
+        fanvil.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        fanvil.body
+    );
+    let unknown = call(
+        &fx,
+        Method::PUT,
+        "/acme/firmware/yealink/T99X",
+        &cookie,
+        Some(json!({"type": "off"})),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn provisioning_put_keeps_firmware_choices() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+    set_firmware_choice(&fx.acme, t54w, Some(FirmwareChoice::Off))
+        .await
+        .unwrap();
+    let before = get_firmware_choices(&fx.acme).await.unwrap();
+    let saved = call(
+        &fx,
+        Method::PUT,
+        "/acme/provisioning",
+        &cookie,
+        Some(json!({"sip_host": null, "resync_min": 30, "language": "it", "networks": []})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(get_firmware_choices(&fx.acme).await.unwrap(), before);
+    assert_eq!(before.choices.len(), 1);
+}
+
+#[tokio::test]
+async fn detail_shows_firmware_status_and_new_warnings() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    t54w(&fx, &cookie).await;
+    library_entry(&fx, Vendor::Yealink, &["T54W"], "96.86.0.70", true).await;
+    record_fetch(
+        &fx.acme,
+        &Mac::parse(MAC).unwrap(),
+        &LastFetch {
+            at: DateTime::now(),
+            ip: "203.0.113.10".to_string(),
+            file: format!("{MAC_HEX}.cfg"),
+            user_agent: "Yealink SIP-T54W 96.85.0.5 80:5e:c0:aa:16:01".to_string(),
+            scheme: FetchScheme::Https,
+        },
+    )
+    .await
+    .unwrap();
+    let detail_uri = format!("/acme/phones/{MAC_HEX}");
+    let detail = call(&fx, Method::GET, &detail_uri, &cookie, None).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let json = detail.json();
+    assert_eq!(json["file_template"], "none");
+    assert_eq!(
+        json["firmware"],
+        json!({"desired": "96.86.0.70", "source": "platform", "current": "96.85.0.5", "status": "da_aggiornare"})
+    );
+    assert!(!warnings(&json).contains(&"firmware_mancante".to_string()));
+
+    // Versione scelta che non è nella libreria: avviso, mai 500.
+    set_firmware_choice(
+        &fx.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        Some(FirmwareChoice::Version {
+            version: "96.99.0.1".to_string(),
+        }),
+    )
+    .await
+    .unwrap();
+    // Template che fallisce sul telefono vero (una linea).
+    call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": "features.x = {{ lines[1].number }}\n"})),
+    )
+    .await;
+    let detail = call(&fx, Method::GET, &detail_uri, &cookie, None).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    let json = detail.json();
+    assert_eq!(json["file_template"], "extra");
+    assert_eq!(json["firmware"]["desired"], "96.99.0.1");
+    assert_eq!(json["firmware"]["source"], "tenant");
+    let names = warnings(&json);
+    assert!(
+        names.contains(&"firmware_mancante".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"file_personalizzato_non_valido".to_string()),
+        "{names:?}"
+    );
+}
+
+#[tokio::test]
+async fn audit_has_file_and_firmware_actions_without_source() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    configure_platform(&fx).await;
+    library_entry(&fx, Vendor::Yealink, &["T54W"], "96.86.0.70", false).await;
+    let marker = "sorgente-segreta-audit";
+    let saved = call(
+        &fx,
+        Method::PUT,
+        FILE_URI,
+        &cookie,
+        Some(json!({"mode": "extra", "source": format!("# {marker}\na.b = 1\n")})),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    call(&fx, Method::DELETE, FILE_URI, &cookie, None).await;
+    let put = |body: Value| {
+        call(
+            &fx,
+            Method::PUT,
+            "/acme/firmware/yealink/T54W",
+            &cookie,
+            Some(body),
+        )
+    };
+    put(json!({"type": "version", "version": "96.86.0.70"})).await;
+    put(json!({"type": "off"})).await;
+    put(json!({"type": "platform"})).await;
+
+    let entries = audit::list(&fx.acme).await.unwrap();
+    let pairs: Vec<(String, String)> = entries
+        .iter()
+        .map(|e| (e.action.clone(), e.subject.clone()))
+        .collect();
+    let expected: Vec<(String, String)> = [
+        (audit::PHONE_FILE_SET, "yealink/T54W extra"),
+        (audit::PHONE_FILE_DELETE, "yealink/T54W"),
+        (audit::FIRMWARE_CHOICE, "yealink/T54W → 96.86.0.70"),
+        (audit::FIRMWARE_CHOICE, "yealink/T54W → nessuno"),
+        (audit::FIRMWARE_CHOICE, "yealink/T54W → piattaforma"),
+    ]
+    .into_iter()
+    .map(|(a, s)| (a.to_string(), s.to_string()))
+    .collect();
+    assert_eq!(pairs, expected);
+    assert_eq!(audit::PHONE_FILE_SET, "phone_file.set");
+    assert_eq!(audit::PHONE_FILE_DELETE, "phone_file.delete");
+    assert_eq!(audit::FIRMWARE_CHOICE, "firmware.choice");
+    assert!(!format!("{entries:?}").contains(marker));
 }

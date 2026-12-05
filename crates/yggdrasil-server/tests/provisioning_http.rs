@@ -42,6 +42,8 @@ const DAY_MS: i64 = 86_400_000;
 
 struct Env {
     _mongo: common::TestMongo,
+    /// Cartella dei firmware (`provisioning.firmware_dir`).
+    fw_dir: tempfile::TempDir,
     state: AppState,
     acme: Database,
     beta: Database,
@@ -60,7 +62,11 @@ async fn state_on(uri: &str) -> AppState {
         services: Default::default(),
         security: Default::default(),
         backup: Default::default(),
-        provisioning: Default::default(),
+        // Il figlio del rendering è il binario vero, non quello dei test.
+        provisioning: yggdrasil_server::provisioning::ProvisioningShared {
+            render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
+            ..Default::default()
+        },
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
@@ -114,7 +120,9 @@ fn platform() -> PlatformProvisioning {
 /// D785. Con `configured` la piattaforma ha URL pubblico e host SIP.
 async fn env_with(configured: bool) -> Env {
     let mongo = common::start().await;
-    let state = state_on(&mongo.uri).await;
+    let mut state = state_on(&mongo.uri).await;
+    let fw_dir = tempfile::tempdir().unwrap();
+    state.provisioning.firmware_dir = fw_dir.path().to_path_buf();
     let acme = add_tenant(&state, "acme").await;
     let beta = add_tenant(&state, "beta").await;
     create_extension(&acme, "190", "Mario Rossi", "acme")
@@ -145,6 +153,7 @@ async fn env_with(configured: bool) -> Env {
     rebuild_index(&state).await.unwrap();
     Env {
         _mongo: mongo,
+        fw_dir,
         state,
         acme,
         beta,
@@ -1386,6 +1395,619 @@ async fn logs_never_contain_passwords_of_any_line() {
     }
     assert!(
         text.contains(&format!("/_prov/***/{POLY_HEX}-yggdrasil.cfg")),
+        "{text}"
+    );
+}
+
+// ------------------------------------ pezzo 3 (Task 7): firmware e file ----
+
+use sha2::Digest;
+use yggdrasil_telephony::provisioning::custom::TemplateMode;
+use yggdrasil_telephony::provisioning::file_templates::{
+    get_file_template, put_file_template, set_firmware_choice,
+};
+use yggdrasil_telephony::provisioning::firmware_store::{insert_firmware, set_default};
+use yggdrasil_telephony::provisioning::{FirmwareChoice, FirmwareEntry, firmware_path};
+
+const T54W_VERSION: &str = "96.86.0.70";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Contenuto d'esempio di `size` byte, non ripetitivo.
+fn firmware_bytes(size: usize, seed: u8) -> Vec<u8> {
+    (0..size)
+        .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0] ^ seed)
+        .collect()
+}
+
+/// Voce della libreria (e il file, con `write_file`), predefinita di
+/// piattaforma per i suoi modelli con `default`.
+async fn add_firmware(
+    env: &Env,
+    vendor: Vendor,
+    models: &[&str],
+    version: &str,
+    content: &[u8],
+    write_file: bool,
+    default: bool,
+) -> FirmwareEntry {
+    let sha256 = sha256_hex(content);
+    let entry = FirmwareEntry {
+        short_id: sha256[..16].to_string(),
+        sha256: sha256.clone(),
+        vendor,
+        models: models.iter().map(|m| m.to_string()).collect(),
+        version: version.to_string(),
+        file_name: format!("{}-{version}.rom", models[0]),
+        size: content.len() as u64,
+        uploaded_at: DateTime::now(),
+        uploaded_by: "root".to_string(),
+        note: None,
+    };
+    let control = env.state.mongo.control();
+    insert_firmware(&control, &entry).await.unwrap();
+    if write_file {
+        std::fs::write(firmware_path(env.fw_dir.path(), &sha256).unwrap(), content).unwrap();
+    }
+    if default {
+        let library = yggdrasil_telephony::provisioning::firmware_store::list_firmware(&control)
+            .await
+            .unwrap();
+        for model in models {
+            set_default(
+                &control,
+                find_model(vendor, model).unwrap(),
+                Some(version),
+                &library,
+            )
+            .await
+            .unwrap();
+        }
+    }
+    entry
+}
+
+fn served(entry: &FirmwareEntry) -> String {
+    format!("fw-{}-{}", entry.short_id, entry.file_name)
+}
+
+struct RawReply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+async fn raw(env: &Env, method: Method, path: &str, range: bool) -> RawReply {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::USER_AGENT, USER_AGENT);
+    if range {
+        request = request.header(header::RANGE, "bytes=0-99");
+    }
+    let mut request = request.body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(ClientAddr(IP.parse::<IpAddr>().unwrap()));
+    request.extensions_mut().insert(ClientScheme::Https);
+    let response = app(&env.state).oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
+    RawReply {
+        status,
+        headers,
+        body,
+    }
+}
+
+#[tokio::test]
+async fn firmware_download_streams_with_headers() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let content = firmware_bytes(300 * 1024 + 17, 7);
+    let entry = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        T54W_VERSION,
+        &content,
+        true,
+        true,
+    )
+    .await;
+
+    for range in [false, true] {
+        let reply = raw(&env, Method::GET, &prov(&tok, &served(&entry)), range).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_safe_headers(&reply.headers);
+        assert_eq!(
+            reply.headers[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            reply.headers[header::CONTENT_LENGTH],
+            content.len().to_string()
+        );
+        assert_eq!(reply.headers[header::ETAG], format!("\"{}\"", entry.sha256));
+        // `Range` ignorato: sempre il corpo intero (Task 1, V8).
+        assert!(reply.headers.get(header::ACCEPT_RANGES).is_none());
+        assert_eq!(reply.body.len(), content.len());
+        assert_eq!(sha256_hex(&reply.body), entry.sha256);
+    }
+
+    // Grandstream aggiunge il suo nome dopo `fw-<short_id>-` (V5).
+    let reply = raw(
+        &env,
+        Method::GET,
+        &prov(&tok, &format!("fw-{}-grp2600fw.bin", entry.short_id)),
+        false,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(sha256_hex(&reply.body), entry.sha256);
+
+    let head = raw(&env, Method::HEAD, &prov(&tok, &served(&entry)), false).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(
+        head.headers[header::CONTENT_LENGTH],
+        content.len().to_string()
+    );
+    assert_eq!(head.headers[header::ETAG], format!("\"{}\"", entry.sha256));
+    assert!(head.body.is_empty());
+    assert_no_events(&env.state).await;
+}
+
+#[tokio::test]
+async fn firmware_not_effective_is_404_without_event() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    // Nella libreria ma senza predefinito né scelta del tenant.
+    let entry = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        T54W_VERSION,
+        &firmware_bytes(1024, 1),
+        true,
+        false,
+    )
+    .await;
+    assert_negative(&get(&env, &prov(&tok, &served(&entry))).await);
+    // Voce che non c'è.
+    assert_negative(&get(&env, &prov(&tok, "fw-0123456789abcdef-x.rom")).await);
+
+    // Predefinito di piattaforma, ma il tenant ha scelto `off`.
+    let other = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        "96.86.0.80",
+        &firmware_bytes(1024, 2),
+        true,
+        true,
+    )
+    .await;
+    let t54w = find_model(Vendor::Yealink, "T54W").unwrap();
+    set_firmware_choice(&env.acme, t54w, Some(FirmwareChoice::Off))
+        .await
+        .unwrap();
+    assert_negative(&get(&env, &prov(&tok, &served(&other))).await);
+    // Per beta (nessun Yealink scelto `off`) il predefinito vale.
+    let beta_tok = token(&env.beta).await;
+    assert_eq!(
+        get(&env, &prov(&beta_tok, &served(&other))).await.status,
+        StatusCode::OK
+    );
+    // La versione scelta dal tenant vale al posto del predefinito.
+    set_firmware_choice(
+        &env.acme,
+        t54w,
+        Some(FirmwareChoice::Version {
+            version: T54W_VERSION.to_string(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get(&env, &prov(&tok, &served(&entry))).await.status,
+        StatusCode::OK
+    );
+    assert_negative(&get(&env, &prov(&tok, &served(&other))).await);
+    assert_no_events(&env.state).await;
+}
+
+#[tokio::test]
+async fn firmware_with_unknown_token_is_an_event() {
+    let env = env().await;
+    let entry = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        T54W_VERSION,
+        &firmware_bytes(1024, 3),
+        true,
+        true,
+    )
+    .await;
+    assert_negative(&get(&env, &prov(&"C".repeat(32), &served(&entry))).await);
+    let events = wait_events(&env.state, 1).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+}
+
+#[tokio::test]
+async fn missing_firmware_file_is_404_not_500() {
+    let capture = capture();
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let entry = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        T54W_VERSION,
+        &firmware_bytes(2048, 4),
+        false,
+        true,
+    )
+    .await;
+    assert_negative(&get(&env, &prov(&tok, &served(&entry))).await);
+    let head = raw(&env, Method::HEAD, &prov(&tok, &served(&entry)), false).await;
+    assert_eq!(head.status, StatusCode::NOT_FOUND);
+    assert_no_events(&env.state).await;
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line.contains("ERROR") && line.contains(&entry.short_id)),
+        "{text}"
+    );
+    assert!(!text.contains(&tok), "{text}");
+}
+
+#[tokio::test]
+async fn firmware_downloads_are_capped() {
+    let mut env = env().await;
+    env.state.provisioning.downloads = Arc::new(tokio::sync::Semaphore::new(1));
+    let tok = token(&env.acme).await;
+    let content = firmware_bytes(256 * 1024, 5);
+    let entry = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        T54W_VERSION,
+        &content,
+        true,
+        true,
+    )
+    .await;
+    let request = || {
+        let mut request = Request::builder()
+            .uri(prov(&tok, &served(&entry)))
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ClientAddr(IP.parse::<IpAddr>().unwrap()));
+        request.extensions_mut().insert(ClientScheme::Https);
+        request
+    };
+    // Il primo scaricamento tiene il permesso finché il corpo è aperto.
+    let first = app(&env.state).oneshot(request()).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let second = app(&env.state).oneshot(request()).await.unwrap();
+    assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(second.headers()[header::RETRY_AFTER], "120");
+    // `HEAD` non prende il permesso.
+    let head = raw(&env, Method::HEAD, &prov(&tok, &served(&entry)), false).await;
+    assert_eq!(head.status, StatusCode::OK);
+    // Il client chiude prima della fine: il permesso torna.
+    drop(first);
+    let third = raw(&env, Method::GET, &prov(&tok, &served(&entry)), false).await;
+    assert_eq!(third.status, StatusCode::OK);
+    assert_eq!(third.body.len(), content.len());
+    // Letto tutto: il permesso torna anche così.
+    let fourth = raw(&env, Method::GET, &prov(&tok, &served(&entry)), false).await;
+    assert_eq!(fourth.status, StatusCode::OK);
+    assert_eq!(env.state.provisioning.downloads.available_permits(), 1);
+    // Il 503 non è un evento né conta nel limitatore.
+    assert_no_events(&env.state).await;
+}
+
+#[tokio::test]
+async fn snom_firmware_status_file() {
+    let env = env().await;
+    let tok = token(&env.beta).await;
+    // Senza firmware effettivo: 404 senza evento (V11).
+    assert_negative(&get(&env, &prov(&tok, "snomD785-firmware.htm")).await);
+    let xml = get(&env, &prov(&tok, "000413aabbcc.xml")).await.body;
+    assert!(!xml.contains("firmware_status"), "{xml}");
+
+    let entry = add_firmware(
+        &env,
+        Vendor::Snom,
+        &["D785"],
+        "10.1.73.16",
+        &firmware_bytes(1024, 6),
+        true,
+        true,
+    )
+    .await;
+    let reply = get(&env, &prov(&tok, "snomD785-firmware.htm")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_safe_headers(&reply.headers);
+    let url = format!("https://pbx.example.it/_prov/{tok}/{}", served(&entry));
+    assert!(
+        reply
+            .body
+            .contains(&format!("<firmware perm=\"\">{url}</firmware>")),
+        "{}",
+        reply.body
+    );
+    let xml = get(&env, &prov(&tok, "000413aabbcc.xml")).await.body;
+    assert!(xml.contains("snomD785-firmware.htm"), "{xml}");
+    assert!(!xml.contains(&served(&entry)), "{xml}");
+    // Un altro modello Snom senza firmware: 404.
+    assert_negative(&get(&env, &prov(&tok, "snomD735-firmware.htm")).await);
+    assert_no_events(&env.state).await;
+}
+
+#[tokio::test]
+async fn files_point_to_effective_firmware() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    extensions(&env, &["191", "192"]).await;
+    create_phone(
+        &env.acme,
+        &phone(
+            "00:0B:82:00:00:01",
+            Vendor::Grandstream,
+            "GRP2614",
+            Some("191"),
+        ),
+    )
+    .await
+    .unwrap();
+    create_phone(
+        &env.acme,
+        &phone(POLY_MAC, Vendor::Poly, "VVX450", Some("192")),
+    )
+    .await
+    .unwrap();
+    let yealink = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        T54W_VERSION,
+        &firmware_bytes(1024, 8),
+        true,
+        true,
+    )
+    .await;
+    let grandstream = add_firmware(
+        &env,
+        Vendor::Grandstream,
+        &["GRP2614"],
+        "1.0.13.21",
+        &firmware_bytes(1024, 9),
+        true,
+        true,
+    )
+    .await;
+    let poly = add_firmware(
+        &env,
+        Vendor::Poly,
+        &["VVX450"],
+        "6.4.6.2100",
+        &firmware_bytes(1024, 10),
+        true,
+        true,
+    )
+    .await;
+
+    let base = format!("https://pbx.example.it/_prov/{tok}/");
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(
+        body.contains(&format!(
+            "static.firmware.url = {base}{}\n",
+            served(&yealink)
+        )),
+        "{body}"
+    );
+    let gs_prefix = format!("fw-{}-", grandstream.short_id);
+    let gs = get(&env, &prov(&tok, "cfg000b82000001.xml")).await.body;
+    assert!(gs.contains(&gs_prefix), "{gs}");
+    let gs_common = get(&env, &prov(&tok, "cfggrp2614.xml")).await.body;
+    assert!(gs_common.contains(&gs_prefix), "{gs_common}");
+    let poly_master = get(&env, &prov(&tok, &format!("{POLY_HEX}.cfg")))
+        .await
+        .body;
+    assert!(
+        poly_master.contains(&format!("APP_FILE_PATH=\"{}\"", served(&poly))),
+        "{poly_master}"
+    );
+    let poly_common = get(&env, &prov(&tok, "000000000000.cfg")).await.body;
+    assert!(
+        poly_common.contains(&format!("APP_FILE_PATH_VVX450=\"{}\"", served(&poly))),
+        "{poly_common}"
+    );
+
+    // `off` per ognuno: le chiavi spariscono.
+    for (vendor, model) in [
+        (Vendor::Yealink, "T54W"),
+        (Vendor::Grandstream, "GRP2614"),
+        (Vendor::Poly, "VVX450"),
+    ] {
+        set_firmware_choice(
+            &env.acme,
+            find_model(vendor, model).unwrap(),
+            Some(FirmwareChoice::Off),
+        )
+        .await
+        .unwrap();
+    }
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(!body.contains("static.firmware.url"), "{body}");
+    let gs = get(&env, &prov(&tok, "cfg000b82000001.xml")).await.body;
+    assert!(!gs.contains(&gs_prefix), "{gs}");
+    let gs_common = get(&env, &prov(&tok, "cfggrp2614.xml")).await.body;
+    assert!(!gs_common.contains(&gs_prefix), "{gs_common}");
+    let poly_master = get(&env, &prov(&tok, &format!("{POLY_HEX}.cfg")))
+        .await
+        .body;
+    assert!(!poly_master.contains(&poly.short_id), "{poly_master}");
+    let poly_common = get(&env, &prov(&tok, "000000000000.cfg")).await.body;
+    assert!(
+        !poly_common.contains("APP_FILE_PATH_VVX450"),
+        "{poly_common}"
+    );
+}
+
+#[tokio::test]
+async fn template_extra_is_applied() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let before = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    put_file_template(
+        &env.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        TemplateMode::Extra,
+        "# aggiunta del tenant\nfeatures.test.number = {{ lines[0].number }}\nfeatures.test.tenant = {{ tenant.slug }}\n",
+        "admin",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let reply = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.body,
+        format!(
+            "{before}# aggiunta del tenant\nfeatures.test.number = 190\nfeatures.test.tenant = acme\n"
+        )
+    );
+    // Il file comune non è personalizzabile.
+    let common = get(&env, &prov(&tok, "y000000000096.cfg")).await;
+    assert!(!common.body.contains("features.test"), "{}", common.body);
+}
+
+#[tokio::test]
+async fn failing_template_falls_back_to_generated() {
+    let capture = capture();
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let secret = password(&env.acme, "190").await;
+    let before = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    // Valido con il profilo d'esempio (due linee), non con il telefono vero
+    // (una linea): Review Focus 3.
+    put_file_template(
+        &env.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        TemplateMode::Extra,
+        "features.x = {{ lines[0].password ~ lines[1].number }}\n",
+        "admin",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let first = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(first.body, before);
+    let stored = get_file_template(&env.acme, Vendor::Yealink, "T54W")
+        .await
+        .unwrap()
+        .unwrap()
+        .last_error
+        .unwrap();
+    assert_eq!(stored.mac, "805ec0aa1601");
+    assert!(!stored.message.contains(&secret), "{}", stored.message);
+    let second = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert_eq!(second.body, before);
+    let again = get_file_template(&env.acme, Vendor::Yealink, "T54W")
+        .await
+        .unwrap()
+        .unwrap()
+        .last_error
+        .unwrap();
+    // Una sola scrittura per due richieste ravvicinate.
+    assert_eq!(again.at, stored.at);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.lines().any(|line| line.contains("WARN")
+            && line.contains("acme")
+            && line.contains("T54W")
+            && line.contains("80:5e:c0:aa:16:01")),
+        "{text}"
+    );
+    assert!(!text.contains(&secret), "password nel log:\n{text}");
+    assert!(!text.contains(&tok), "token nel log:\n{text}");
+}
+
+#[tokio::test]
+async fn logs_never_contain_passwords_or_source() {
+    let capture = capture();
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let secret = password(&env.acme, "190").await;
+    let marker = "sorgente-segreta-7Qx";
+    put_file_template(
+        &env.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        TemplateMode::Extra,
+        &format!("# {marker}\nfeatures.y = {{{{ lines[0].password }}}}\n"),
+        "admin",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    let reply = get(&env, &prov(&tok, YEALINK_FILE)).await;
+    assert!(reply.body.contains(&format!("features.y = {secret}\n")));
+    put_file_template(
+        &env.acme,
+        find_model(Vendor::Yealink, "T54W").unwrap(),
+        TemplateMode::Extra,
+        &format!("# {marker}\nfeatures.y = {{{{ lines[0].password|int }}}}\n"),
+        "admin",
+        DateTime::now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get(&env, &prov(&tok, YEALINK_FILE)).await.status,
+        StatusCode::OK
+    );
+    let entry = add_firmware(
+        &env,
+        Vendor::Yealink,
+        &["T54W"],
+        T54W_VERSION,
+        &firmware_bytes(4096, 11),
+        true,
+        true,
+    )
+    .await;
+    assert_eq!(
+        raw(&env, Method::GET, &prov(&tok, &served(&entry)), false)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    for leak in [&tok, &secret, &marker.to_string()] {
+        assert!(!text.contains(leak.as_str()), "{leak} nel log:\n{text}");
+    }
+    assert!(
+        text.contains(&format!(
+            "firmware yealink {T54W_VERSION} scaricato da {IP}"
+        )),
         "{text}"
     );
 }

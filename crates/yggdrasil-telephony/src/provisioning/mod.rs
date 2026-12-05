@@ -136,6 +136,15 @@ pub fn generate_common(model: &'static ModelInfo, common: &CommonProfile) -> Gen
 /// `<token>`, sostituiti nel profilo prima di generare. Per Poly è il file
 /// `<mac>-yggdrasil.cfg`, quello con le password.
 pub fn preview(profile: &PhoneProfile) -> String {
+    let p = masked_profile(profile);
+    let file = generate_secondary(&p).unwrap_or_else(|| generate(&p));
+    String::from_utf8_lossy(&file.body).into_owned()
+}
+
+/// Profilo per le anteprime: password di ogni linea a `********`, token a
+/// `<token>` nell'URL di provisioning e in quello del firmware. Un template
+/// reso con questo profilo non può rivelare i segreti (spec §8.8).
+pub fn masked_profile(profile: &PhoneProfile) -> PhoneProfile {
     let mut p = profile.clone();
     for line in &mut p.accounts {
         line.account.sip_password = "********".into();
@@ -151,8 +160,7 @@ pub fn preview(profile: &PhoneProfile) -> String {
     if let Some(firmware) = &mut p.firmware {
         hide(&mut firmware.url);
     }
-    let file = generate_secondary(&p).unwrap_or_else(|| generate(&p));
-    String::from_utf8_lossy(&file.body).into_owned()
+    p
 }
 
 fn url_safe(text: &str, min: usize, max: usize) -> bool {

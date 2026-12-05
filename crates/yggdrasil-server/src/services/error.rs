@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::provisioning::KeyError;
+use yggdrasil_telephony::provisioning::custom::TemplateError;
 use yggdrasil_telephony::trunk::HostHolder;
 
 /// Errore di un'operazione dello strato di servizio.
@@ -85,6 +86,10 @@ pub enum ServiceError {
     /// Tasti non validi, con la posizione di ognuno (422, corpo
     /// `{"errors": [{"module", "index", "message"}]}`).
     KeyErrors(Vec<KeyError>),
+    /// File personalizzato non valido, con la riga di ogni errore (422,
+    /// corpo `{"errors": [{"line", "message"}]}`; messaggi già ripuliti dai
+    /// segreti).
+    TemplateErrors(Vec<TemplateError>),
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -96,7 +101,8 @@ impl ServiceError {
             ServiceError::Invalid { .. }
             | ServiceError::ReferenceMissing { .. }
             | ServiceError::TooMany { .. }
-            | ServiceError::KeyErrors(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            | ServiceError::KeyErrors(_)
+            | ServiceError::TemplateErrors(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
             ServiceError::NotFound | ServiceError::FileMissing { .. } => StatusCode::NOT_FOUND,
             ServiceError::Duplicate { .. }
@@ -174,6 +180,9 @@ impl IntoResponse for ServiceError {
                 (status, super::security::lockout_message(&ip)).into_response()
             }
             ServiceError::KeyErrors(errors) => {
+                (status, axum::Json(serde_json::json!({ "errors": errors }))).into_response()
+            }
+            ServiceError::TemplateErrors(errors) => {
                 (status, axum::Json(serde_json::json!({ "errors": errors }))).into_response()
             }
             ServiceError::InUse { by } => {

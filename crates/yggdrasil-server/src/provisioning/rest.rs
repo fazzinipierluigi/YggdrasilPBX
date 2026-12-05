@@ -26,7 +26,17 @@
 //! - `POST /{slug}/provisioning/token` (`Scrittura`), corpo facoltativo
 //!   `{"immediate": bool}`;
 //! - `GET /{slug}/provisioning/unknown` (`Lettura`) → `[UnknownRow]`;
-//! - `DELETE /{slug}/provisioning/unknown/{mac}` (`Scrittura`) → 204.
+//! - `DELETE /{slug}/provisioning/unknown/{mac}` (`Scrittura`) → 204;
+//! - `GET /{slug}/phone-files` (`Lettura`) → `[FileTemplateRow]`, senza
+//!   sorgente;
+//! - `GET`/`PUT`/`DELETE /{slug}/phone-files/{vendor}/{model}` (tutte
+//!   `Scrittura`: la sorgente può contenere segreti): `PUT {mode, source}` →
+//!   `{template, warnings}`, 422 `{"errors": [{"line", "message"}]}`;
+//! - `POST /{slug}/phone-files/{vendor}/{model}/preview` (`Scrittura`)
+//!   `{mode, source, mac?}` → `{text, errors, warnings}`;
+//! - `GET /{slug}/firmware` (`Lettura`) → `[FirmwareRow]`;
+//! - `PUT /{slug}/firmware/{vendor}/{model}` (`Scrittura`) `{"type":
+//!   "platform" | "off"}` o `{"type": "version", "version": …}`.
 //!
 //! Piattaforma (sessione di piattaforma): `GET` e `PUT
 //! /platform/provisioning` `{public_url, sip_host, allow_plain_http}`; la
@@ -120,6 +130,27 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "provisioning.unknown.delete", route: "DELETE /{tenant}/provisioning/unknown/{mac}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "phone_files.list", route: "GET /{tenant}/phone-files" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phone_files.read", route: "GET /{tenant}/phone-files/{vendor}/{model}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phone_files.update", route: "PUT /{tenant}/phone-files/{vendor}/{model}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phone_files.delete", route: "DELETE /{tenant}/phone-files/{vendor}/{model}" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "phone_files.preview", route: "POST /{tenant}/phone-files/{vendor}/{model}/preview" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "firmware.list", route: "GET /{tenant}/firmware" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "firmware.choice", route: "PUT /{tenant}/firmware/{vendor}/{model}" }
 }
 
 /// L'URL con il token solo con `Phones: Scrittura`.
@@ -403,6 +434,123 @@ async fn delete_unknown(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// Corpo dell'anteprima di un file personalizzato: `mac` assente o nullo =
+/// il profilo d'esempio. `Debug` a mano: mai la sorgente.
+#[derive(Deserialize)]
+struct FilePreviewBody {
+    mode: yggdrasil_telephony::provisioning::custom::TemplateMode,
+    source: String,
+    #[serde(default)]
+    mac: Option<String>,
+}
+
+impl std::fmt::Debug for FilePreviewBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FilePreviewBody")
+            .field("mode", &self.mode)
+            .field("source_len", &self.source.len())
+            .field("mac", &self.mac)
+            .finish()
+    }
+}
+
+/// Risposte con la sorgente o con l'anteprima: mai in cache.
+fn no_store(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn list_file_templates(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(service::file_templates(&state, &tenant).await?).into_response())
+}
+
+async fn get_file_template(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+) -> Result<Response, ServiceError> {
+    match service::file_template(&state, &tenant, &vendor, &model).await? {
+        Some(template) => Ok(no_store(Json(template).into_response())),
+        None => Err(ServiceError::NotFound),
+    }
+}
+
+async fn put_file_template(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(TenantUser(user)): Extension<TenantUser>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+    Json(input): Json<service::FileTemplateInput>,
+) -> Result<Response, ServiceError> {
+    let saved = service::put_file_template(&state, &tenant, &user, &vendor, &model, input).await?;
+    Ok(no_store(Json(saved).into_response()))
+}
+
+async fn delete_file_template(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(TenantUser(user)): Extension<TenantUser>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+) -> Result<Response, ServiceError> {
+    service::delete_file_template(&state, &tenant, &user, &vendor, &model).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn preview_file_template(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+    Json(body): Json<FilePreviewBody>,
+) -> Result<Response, ServiceError> {
+    let mac =
+        match body.mac.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            Some(mac) => Some(yggdrasil_telephony::provisioning::Mac::parse(mac).map_err(
+                |_| ServiceError::Invalid {
+                    field: "mac",
+                    message: "MAC non valido".to_string(),
+                },
+            )?),
+            None => None,
+        };
+    let input = service::FileTemplateInput {
+        mode: body.mode,
+        source: body.source,
+    };
+    let preview =
+        service::preview_file_template(&state, &tenant, &vendor, &model, input, mac).await?;
+    Ok(no_store(Json(preview).into_response()))
+}
+
+async fn list_firmware(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(service::firmware(&state, &tenant).await?).into_response())
+}
+
+async fn put_firmware_choice(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(TenantUser(user)): Extension<TenantUser>,
+    Path(TemplatePath { vendor, model }): Path<TemplatePath>,
+    Json(input): Json<service::FirmwareChoiceInput>,
+) -> Result<Response, ServiceError> {
+    let row = service::set_firmware_choice(&state, &tenant, &user, &vendor, &model, input).await?;
+    Ok(Json(row).into_response())
+}
+
 async fn get_platform(State(state): State<AppState>) -> Result<Response, ServiceError> {
     Ok(Json(service::platform(&state).await?).into_response())
 }
@@ -556,6 +704,8 @@ fn tenant_router(state: AppState) -> Router {
         .route("/phone-templates/{vendor}/{model}", get(get_template))
         .route("/provisioning", get(get_settings))
         .route("/provisioning/unknown", get(list_unknown))
+        .route("/phone-files", get(list_file_templates))
+        .route("/firmware", get(list_firmware))
         .route_layer(axum::Extension(RequiredPermission {
             module: Module::Phones,
             level: Level::Lettura,
@@ -574,6 +724,20 @@ fn tenant_router(state: AppState) -> Router {
         .route("/provisioning", axum::routing::put(put_settings))
         .route("/provisioning/token", post(rotate_token))
         .route("/provisioning/unknown/{mac}", delete(delete_unknown))
+        .route(
+            "/phone-files/{vendor}/{model}",
+            get(get_file_template)
+                .put(put_file_template)
+                .delete(delete_file_template),
+        )
+        .route(
+            "/phone-files/{vendor}/{model}/preview",
+            post(preview_file_template),
+        )
+        .route(
+            "/firmware/{vendor}/{model}",
+            axum::routing::put(put_firmware_choice),
+        )
         .route_layer(axum::Extension(PHONES_SCRITTURA));
     crate::mount_with_tenant_prefix(list.merge(read).merge(write))
         .layer(axum::middleware::from_fn_with_state(

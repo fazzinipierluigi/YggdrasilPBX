@@ -83,7 +83,8 @@ pub struct ProvisioningShared {
     /// Rendering dei file personalizzati insieme ([`MAX_RENDERS`] permessi).
     pub renders: Arc<tokio::sync::Semaphore>,
     /// Binario del processo figlio `render-template`; `None`:
-    /// `std::env::current_exe()` (nei test `env!("CARGO_BIN_EXE_yggdrasil")`).
+    /// `/proc/self/exe`, valido anche dopo un aggiornamento sul posto (nei
+    /// test `env!("CARGO_BIN_EXE_yggdrasil")`).
     pub render_binary: Option<PathBuf>,
 }
 

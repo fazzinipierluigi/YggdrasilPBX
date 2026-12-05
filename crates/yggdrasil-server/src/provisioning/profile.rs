@@ -3,13 +3,28 @@
 //! tasti risolti e impostazioni effettive (spec §7.6 e §8, Ruling 3 del piano).
 
 use mongodb::Database;
+use mongodb::bson::DateTime;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::find_extension;
+use yggdrasil_telephony::provisioning::custom::{
+    RenderRequest, TemplateError, TemplateMode, apply, check_output, format_of, redact,
+    template_vars,
+};
+use yggdrasil_telephony::provisioning::file_templates::{
+    FirmwareChoices, get_file_template, get_firmware_choices, record_template_failure,
+};
+use yggdrasil_telephony::provisioning::firmware_store::{get_defaults, list_firmware};
 use yggdrasil_telephony::provisioning::{
-    Account, DeviceKind, Key, KeyWarning, LineAccount, ModelInfo, Phone, PhoneProfile,
-    ProvisioningSettings, effective_settings, get_template, key_context, resolve_keys,
+    Account, DeviceKind, FilePart, FirmwareDefaults, FirmwareEntry, FirmwareRef, FirmwareSource,
+    FirmwareWarning, GeneratedFile, Key, KeyWarning, LineAccount, ModelFirmware, ModelInfo, Phone,
+    PhoneProfile, ProvisioningSettings, Vendor, effective_firmware, effective_settings, generate,
+    generate_secondary, get_template, key_context, models_of, resolve_keys, served_name,
+    template_id,
 };
 use yggdrasil_telephony::settings::get_settings;
+
+use super::ProvisioningShared;
+use super::render::render_in_child;
 
 /// Porta SIP dei telefoni: fissa.
 pub const SIP_PORT: u16 = 5060;
@@ -31,6 +46,12 @@ pub struct BuiltProfile {
     pub profile: PhoneProfile,
     pub warnings: Vec<KeyWarning>,
     pub keys_origin: KeysOrigin,
+    /// Etichetta del telefono (variabile `phone.label` dei template).
+    pub label: Option<String>,
+    /// Da dove viene la versione desiderata del firmware.
+    pub firmware_source: FirmwareSource,
+    /// Versione desiderata assente dalla libreria (`firmware_mancante`).
+    pub firmware_warning: Option<FirmwareWarning>,
 }
 
 // Delega a `PhoneProfile`, che non mostra password né token.
@@ -40,8 +61,92 @@ impl std::fmt::Debug for BuiltProfile {
             .field("profile", &self.profile)
             .field("warnings", &self.warnings)
             .field("keys_origin", &self.keys_origin)
+            .field("label", &self.label)
+            .field("firmware_source", &self.firmware_source)
+            .field("firmware_warning", &self.firmware_warning)
             .finish()
     }
+}
+
+/// Dati per il firmware effettivo di un tenant (spec §7.5): scelte del
+/// tenant, predefiniti di piattaforma e libreria, letti una volta per
+/// richiesta.
+#[derive(Debug, Clone, Default)]
+pub struct FirmwareContext {
+    pub choices: FirmwareChoices,
+    pub defaults: FirmwareDefaults,
+    pub library: Vec<FirmwareEntry>,
+}
+
+impl FirmwareContext {
+    /// Scelte dal database del tenant, predefiniti e libreria da quello di
+    /// controllo.
+    pub async fn load(control: &Database, db: &Database) -> Result<Self, TelephonyError> {
+        Ok(Self {
+            choices: get_firmware_choices(db).await?,
+            defaults: get_defaults(control).await?,
+            library: list_firmware(control).await?,
+        })
+    }
+
+    /// Firmware effettivo di `model`, con la sua origine e l'avviso.
+    pub fn effective(
+        &self,
+        model: &ModelInfo,
+    ) -> (
+        Option<&FirmwareEntry>,
+        FirmwareSource,
+        Option<FirmwareWarning>,
+    ) {
+        let key = template_id(model.vendor, model.model);
+        effective_firmware(
+            model,
+            self.choices.choices.get(&key),
+            self.defaults.defaults.get(&key).map(String::as_str),
+            &self.library,
+        )
+    }
+
+    /// Riferimento per i generatori, con l'URL sotto `url` (l'URL di
+    /// provisioning del tenant, `…/_prov/<token>/`).
+    pub fn reference(&self, model: &ModelInfo, url: &str) -> Option<FirmwareRef> {
+        self.effective(model)
+            .0
+            .map(|entry| firmware_ref(entry, url))
+    }
+}
+
+/// `FirmwareRef` di una voce della libreria sotto l'URL di provisioning.
+pub fn firmware_ref(entry: &FirmwareEntry, url: &str) -> FirmwareRef {
+    FirmwareRef {
+        short_id: entry.short_id.clone(),
+        sha256: entry.sha256.clone(),
+        version: entry.version.clone(),
+        file_name: entry.file_name.clone(),
+        url: format!("{url}{}", served_name(&entry.short_id, &entry.file_name)),
+    }
+}
+
+/// Firmware effettivi per il file comune di `model`: il modello stesso; per
+/// il master Poly comune tutti i modelli Poly del catalogo.
+pub fn common_firmware(
+    firmware: &FirmwareContext,
+    model: &'static ModelInfo,
+    url: &str,
+) -> Vec<ModelFirmware> {
+    let models: Vec<&'static ModelInfo> = if model.vendor == Vendor::Poly {
+        models_of(Vendor::Poly).collect()
+    } else {
+        vec![model]
+    };
+    models
+        .into_iter()
+        .filter_map(|model| {
+            firmware
+                .reference(model, url)
+                .map(|firmware| ModelFirmware { model, firmware })
+        })
+        .collect()
 }
 
 /// Tasti salvati del telefono: i suoi se ne ha (anche vuoti), altrimenti il
@@ -71,6 +176,7 @@ pub async fn saved_keys(
 /// - impostazioni: override del telefono, poi tenant, poi predefinito.
 pub async fn build_profile(
     db: &Database,
+    firmware: &FirmwareContext,
     phone: &Phone,
     model: &'static ModelInfo,
     sip_host: &str,
@@ -119,6 +225,8 @@ pub async fn build_profile(
     };
 
     let timezone = get_settings(db).await?.timezone;
+    let (_, firmware_source, firmware_warning) = firmware.effective(model);
+    let firmware = firmware.reference(model, &url);
     Ok(BuiltProfile {
         profile: PhoneProfile {
             mac: phone.mac.clone(),
@@ -131,11 +239,149 @@ pub async fn build_profile(
             resync_min: prov.resync_min,
             keys,
             expansion_modules: phone.expansion_modules,
-            firmware: None,
+            firmware,
         },
         warnings,
         keys_origin,
+        label: phone.label.clone(),
+        firmware_source,
+        firmware_warning,
     })
+}
+
+/// Il file con MAC di `part` porta il file personalizzato: il file con le
+/// password (`<mac>-yggdrasil.cfg` per Poly, il file principale per gli
+/// altri; spec §7.1).
+pub fn is_custom_part(vendor: Vendor, part: FilePart) -> bool {
+    match part {
+        FilePart::Main => vendor != Vendor::Poly,
+        FilePart::PolyPhone => vendor == Vendor::Poly,
+    }
+}
+
+/// Tenant per le variabili `tenant.slug` e `tenant.name` dei template.
+#[derive(Debug, Clone, Copy)]
+pub struct TenantNames<'a> {
+    pub slug: &'a str,
+    pub name: &'a str,
+}
+
+/// File con MAC che il file personalizzato modifica: `<mac>-yggdrasil.cfg`
+/// per Poly, il file principale per gli altri.
+pub fn custom_part_file(profile: &PhoneProfile) -> GeneratedFile {
+    generate_secondary(profile).unwrap_or_else(|| generate(profile))
+}
+
+/// Applica il template `source` a `generated` (il file del telefono di
+/// `profile`): rendering nel processo figlio, controllo dell'uscita e unione
+/// (spec §8.5-§8.7). L'errore è già ripulito da password e token del
+/// profilo.
+pub async fn apply_template(
+    shared: &ProvisioningShared,
+    profile: &PhoneProfile,
+    label: Option<&str>,
+    generated: &GeneratedFile,
+    mode: TemplateMode,
+    source: &str,
+    tenant: TenantNames<'_>,
+) -> Result<GeneratedFile, TemplateError> {
+    let vendor = profile.model.vendor;
+    let req = RenderRequest {
+        format: format_of(vendor),
+        mode,
+        source: source.to_string(),
+        vars: template_vars(profile, tenant.slug, tenant.name, label),
+        generated: String::from_utf8_lossy(&generated.body).into_owned(),
+    };
+    let merged = match render_in_child(shared, &req).await {
+        Ok(rendered) => check_output(vendor, mode, &rendered)
+            .and_then(|()| apply(vendor, mode, &req.generated, &rendered)),
+        Err(error) => Err(error),
+    };
+    merged
+        .map(|text| GeneratedFile {
+            body: text.into_bytes(),
+            content_type: generated.content_type,
+        })
+        .map_err(|error| TemplateError {
+            line: error.line,
+            message: redact(&error.message, profile),
+        })
+}
+
+/// File con MAC del telefono (`part`), poi il file personalizzato del
+/// modello se il tenant ne ha uno (spec §8.7). Con un errore del template
+/// restituisce il file generato e l'errore già ripulito da password e
+/// token; un errore dell'archivio è l'`Err`. `part` deve essere valido per
+/// il produttore (`PolyPhone` solo per Poly).
+pub async fn render_phone_file(
+    shared: &ProvisioningShared,
+    db: &Database,
+    built: &BuiltProfile,
+    part: FilePart,
+    tenant: TenantNames<'_>,
+) -> Result<(GeneratedFile, Option<TemplateError>), TelephonyError> {
+    let profile = &built.profile;
+    let vendor = profile.model.vendor;
+    let generated = match part {
+        FilePart::PolyPhone => custom_part_file(profile),
+        FilePart::Main => generate(profile),
+    };
+    if !is_custom_part(vendor, part) {
+        return Ok((generated, None));
+    }
+    let Some(template) = get_file_template(db, vendor, profile.model.model).await? else {
+        return Ok((generated, None));
+    };
+    Ok(
+        match apply_template(
+            shared,
+            profile,
+            built.label.as_deref(),
+            &generated,
+            template.mode,
+            &template.source,
+            tenant,
+        )
+        .await
+        {
+            Ok(file) => (file, None),
+            Err(error) => (generated, Some(error)),
+        },
+    )
+}
+
+/// Registra l'errore del file personalizzato su un telefono vero (spec
+/// §8.7): un `warn` con tenant, modello e MAC (mai sorgente né valori) e
+/// `last_error` sul template (al massimo una scrittura al minuto, salvo un
+/// messaggio diverso). Un errore dell'archivio resta nel log.
+pub async fn note_template_failure(
+    db: &Database,
+    tenant: &str,
+    profile: &PhoneProfile,
+    error: &TemplateError,
+) {
+    let model = profile.model;
+    tracing::warn!(
+        "file personalizzato non valido per il telefono {} ({}) del tenant {tenant}: \
+         servito il file generato",
+        profile.mac.display(),
+        template_id(model.vendor, model.model),
+    );
+    if let Err(store) = record_template_failure(
+        db,
+        &template_id(model.vendor, model.model),
+        &profile.mac,
+        &error.to_string(),
+        DateTime::now(),
+    )
+    .await
+    {
+        tracing::error!(
+            "errore del file personalizzato di {} non registrato: {store}",
+            template_id(model.vendor, model.model)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -179,6 +425,9 @@ mod tests {
             },
             warnings: Vec::new(),
             keys_origin: KeysOrigin::None,
+            label: Some("Reception".into()),
+            firmware_source: FirmwareSource::None,
+            firmware_warning: None,
         };
         for text in [format!("{built:?}"), format!("{built:#?}")] {
             assert!(!text.contains(password), "{text}");
