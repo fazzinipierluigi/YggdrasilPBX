@@ -231,9 +231,13 @@ pub async fn create_extension_with_encryption(
         }
         error => ServiceError::from_validation(error, "number", true),
     })?;
-    apply_encryption(state, tenant, &extension.number, encryption).await?;
+    // L'interno esiste già: si rigenera anche se la cifratura non si scrive
+    // (TLS spento nel frattempo), così Asterisk e l'archivio restano uguali.
+    let written = apply_encryption(state, tenant, &extension.number, encryption).await;
     super::hotdesk::forget_number(state, tenant, &extension.number).await;
-    regenerate_and_reload(state).await?;
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded?;
     Ok(CreatedExtension::from(extension))
 }
 
@@ -247,8 +251,11 @@ pub async fn update_extension(
 }
 
 /// [`update_extension`] con la cifratura: `None` tiene il valore salvato.
-/// La cifratura si controlla e si scrive per prima: con un 422 nome e
-/// CallerID restano com'erano.
+/// Prima si controlla la cifratura (senza scrivere), poi si scrivono nome
+/// e CallerID, la cifratura per ultima: un 422 o un 400 lasciano la
+/// cifratura salvata com'era. Dopo una scrittura riuscita la configurazione
+/// si rigenera anche se la cifratura poi non si scrive, così archivio e
+/// Asterisk non divergono.
 pub async fn update_extension_with_encryption(
     state: &AppState,
     tenant: &TenantContext,
@@ -256,9 +263,46 @@ pub async fn update_extension_with_encryption(
     changes: ExtensionChanges,
     encryption: Option<Encryption>,
 ) -> Result<(), ServiceError> {
-    apply_encryption(state, tenant, number, encryption).await?;
+    check_encryption_change(state, tenant, number, encryption).await?;
     apply_changes(tenant, number, changes).await?;
-    regenerate_and_reload(state).await
+    let written = apply_encryption(state, tenant, number, encryption).await;
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded
+}
+
+/// Le regole della cifratura (spec §9.4) senza scrivere: TLS della
+/// piattaforma e modelli dei telefoni dell'interno. `NotFound` se l'interno
+/// non esiste; `None` o lo stesso valore salvato passano.
+async fn check_encryption_change(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    encryption: Option<Encryption>,
+) -> Result<(), ServiceError> {
+    let Some(encryption) = encryption else {
+        return Ok(());
+    };
+    let current = domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    if current.encryption == encryption || !encryption.requires_tls() {
+        return Ok(());
+    }
+    let without: Vec<_> =
+        yggdrasil_telephony::provisioning::phones_of_extension(&tenant.db, number)
+            .await
+            .map_err(ServiceError::internal)?
+            .into_iter()
+            .filter(|phone| {
+                !yggdrasil_telephony::provisioning::find_model(phone.vendor, &phone.model)
+                    .is_some_and(|model| model.secure_sip)
+            })
+            .map(|phone| phone.mac)
+            .collect();
+    domain::check_encryption(encryption, tls_available(state).await?, &without)
+        .map_err(encryption_error)
 }
 
 /// Imposta la cifratura dell'interno (`None` tiene il valore salvato) e

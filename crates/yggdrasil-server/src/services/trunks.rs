@@ -403,13 +403,21 @@ pub async fn create_trunk_with_tls(
     .await
     .map_err(write_error)?;
     let mut trunk = trunk;
-    if !tls.is_empty() {
-        write_tls(tenant, &trunk.name, tls, tls_enabled).await?;
+    // Il trunk esiste già: si rigenera anche se trasporto e cifratura non
+    // si scrivono (TLS spento nel frattempo).
+    let written = if tls.is_empty() {
+        Ok(())
+    } else {
+        write_tls(tenant, &trunk.name, tls, tls_enabled).await
+    };
+    if written.is_ok() && !tls.is_empty() {
         trunk.transport = tls.transport.unwrap_or_default();
         trunk.encryption = tls.encryption.unwrap_or_default();
     }
     crate::security::trunk_dns::resolve_before_generation(state).await;
-    regenerate_and_reload(state).await?;
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded?;
     Ok(TrunkInfo::from(trunk))
 }
 
@@ -464,11 +472,17 @@ pub async fn update_trunk_with_tls(
     )
     .await
     .map_err(write_error)?;
-    if !tls.is_empty() {
-        write_tls(tenant, name, tls, tls_enabled).await?;
-    }
+    // Trasporto e cifratura per ultimi, già controllati sopra; dopo la
+    // scrittura del trunk si rigenera comunque.
+    let written = if tls.is_empty() {
+        Ok(())
+    } else {
+        write_tls(tenant, name, tls, tls_enabled).await
+    };
     crate::security::trunk_dns::resolve_before_generation(state).await;
-    regenerate_and_reload(state).await
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded
 }
 
 /// Il tenant chiede di nuovo l'approvazione di un trunk `ip` rifiutato:

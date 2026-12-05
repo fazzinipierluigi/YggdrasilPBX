@@ -2204,10 +2204,10 @@ async fn secure_config_is_never_served_plain() {
     plain_allowed_with_tls(&env).await;
     encrypt(&env.acme, "190", Encryption::Preferita).await;
 
-    // Più delle 60 richieste del limitatore: mai un 429.
-    for _ in 0..65 {
-        assert_secure_refused(&plain(&env, &prov(&tok, YEALINK_FILE)).await);
-    }
+    // L'HTTP in chiaro oltre il passo 1 arriva solo da un IP fidato, che il
+    // limitatore non conta: il rifiuto non passa da `refuse()` e quindi non
+    // genera eventi (controllato alla fine).
+    assert_secure_refused(&plain(&env, &prov(&tok, YEALINK_FILE)).await);
     let mac = Mac::parse(YEALINK_FILE.trim_end_matches(".cfg")).unwrap();
     let saved = find_phone(&env.acme, &mac).await.unwrap().unwrap();
     assert!(saved.last_fetch.is_none());

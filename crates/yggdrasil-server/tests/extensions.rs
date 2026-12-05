@@ -1232,3 +1232,25 @@ async fn encryption_refused_for_phone_without_secure_sip() {
         "nessuna"
     );
 }
+
+/// Revisione del Task 7, I1: la cifratura si scrive solo dopo che tutto il
+/// resto è valido; un CallerID non valido lascia la cifratura salvata
+/// com'era (e nome e CallerID invariati).
+#[tokio::test]
+async fn invalid_caller_id_leaves_encryption_unchanged() {
+    let (_mongo, _tmp, router, cookie, state) = extension_fixture().await;
+    set_platform_tls(&state, true).await;
+    let (status, body) = send_form(
+        &router,
+        &cookie,
+        "PUT",
+        "/acme/extensions/100",
+        "display_name=Cambiato&outbound_caller_id=abc&encryption=obbligatoria",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let saved = get_extension(&router, &cookie).await;
+    assert_eq!(saved["encryption"], "nessuna");
+    assert_eq!(saved["display_name"], "Reception");
+    assert_eq!(saved["outbound_caller_id"], serde_json::Value::Null);
+}
