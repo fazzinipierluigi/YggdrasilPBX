@@ -895,13 +895,7 @@ fn keys_of_rows(rows: &[KeyRow]) -> Result<Vec<Key>, Vec<KeyErrorRow>> {
 pub(crate) fn key_errors_error(rows: &[KeyErrorRow]) -> ManageError {
     let message = rows
         .iter()
-        .map(|row| {
-            format!(
-                "{}: {}",
-                texts::position_label(row.module, row.index),
-                row.message
-            )
-        })
+        .map(|row| texts::key_error_text(row.module, row.index, &row.message))
         .collect::<Vec<_>>()
         .join("; ");
     ManageError::at("keys", &message)

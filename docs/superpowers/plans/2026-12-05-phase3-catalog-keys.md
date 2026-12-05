@@ -430,7 +430,7 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - [x] **Step 3: Implementare** con i testi di `yggdrasil-ui/src/phones.rs`.
 - [x] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones`. Atteso: PASS.
 - [x] **Step 5: Commit** `feat: tasti e modelli dei tasti nella TUI`.
-- [ ] Fusione con il Task 13: la TUI usa la conversione dei tasti del pannello (errori per posizione), `MODELS` tolto, avviso se il catalogo non è letto
+- [x] Fusione con il Task 13: la TUI usa la conversione dei tasti del pannello (errori per posizione), `MODELS` tolto, avviso se il catalogo non è letto
 - [ ] Correzioni della revisione del Task 13: I1 (errori della copia dal modello) e M2 (override parziali), con i test
 - [ ] Verifica: check, test per suite, clippy, fmt; 0 container
 

@@ -501,6 +501,16 @@ pub const INVALID_RINGTONE: &str = "Suoneria non valida: sceglierne una dell'ele
 pub const INVALID_KEYS_MODE: &str = "Scegliere «Come il modello del tenant» o «Tasti propri»";
 /// Riassunto degli errori dei tasti: il dettaglio è sulle righe.
 pub const INVALID_KEYS: &str = "Alcuni tasti non sono validi: correggere le righe segnate";
+/// «Personalizza partendo dal modello» rifiutato: il dettaglio è per
+/// posizione (i tasti del modello possono stare su moduli che il telefono
+/// non ha, quindi fuori dalle righe dell'editor).
+pub const KEYS_COPY_FAILED: &str = "I tasti del modello non entrano in questo telefono: correggere il modello dei tasti o i moduli montati";
+
+/// Errore di un tasto con la sua posizione: «Tasto N: messaggio».
+pub fn key_error_text(module: u8, index: u16, message: &str) -> String {
+    format!("{}: {message}", position_label(module, index))
+}
+
 /// Modello dei tasti per un modello fuori catalogo o una base DECT.
 pub const INVALID_TEMPLATE_MODEL: &str =
     "Modello non valido: i modelli dei tasti valgono solo per i telefoni fissi del catalogo";

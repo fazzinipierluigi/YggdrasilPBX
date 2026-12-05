@@ -13,7 +13,7 @@
 //! vivono in segnali, quindi un errore del server lascia ogni Select sulla
 //! scelta dell'utente.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
@@ -29,12 +29,12 @@ use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::phones::{
     CHOOSE, DECT_NO_KEYS, DELETE_TEMPLATE, EFFECTIVE_KEYS_DESCRIPTION, EFFECTIVE_KEYS_LABEL,
     INVALID_KEYS, KEY_ACTIONS, KEY_EMPTY, KEY_KIND_LABEL, KEY_KINDS, KEY_LABEL_LABEL,
-    KEY_VALUE_LABEL, KEYS_COPY_HINT, KEYS_COPY_TEMPLATE, KEYS_CUSTOM, KEYS_CUSTOM_HINT,
-    KEYS_INHERIT, KEYS_INHERIT_HINT, KEYS_MODE_LABEL, KEYS_NOT_MANAGED, LINE_KEYS_NOTE,
-    MAX_KEY_LABEL, NO_KEYS, POSITION_LABEL, SAVE_KEYS, SAVE_TEMPLATE, SERVICE_CODES,
-    SHOW_ALL_POSITIONS, SHOW_USED_POSITIONS, TEMPLATE_DELETE_DESCRIPTION,
+    KEY_VALUE_LABEL, KEYS_COPY_FAILED, KEYS_COPY_HINT, KEYS_COPY_TEMPLATE, KEYS_CUSTOM,
+    KEYS_CUSTOM_HINT, KEYS_INHERIT, KEYS_INHERIT_HINT, KEYS_MODE_LABEL, KEYS_NOT_MANAGED,
+    LINE_KEYS_NOTE, MAX_KEY_LABEL, NO_KEYS, POSITION_LABEL, SAVE_KEYS, SAVE_TEMPLATE,
+    SERVICE_CODES, SHOW_ALL_POSITIONS, SHOW_USED_POSITIONS, TEMPLATE_DELETE_DESCRIPTION,
     TEMPLATE_EDITOR_DESCRIPTION, TEMPLATE_NOT_FOUND, TEMPLATE_SAVED, WARNINGS_LABEL,
-    key_warning_text, label_of, line_label, position_label, service_code_label,
+    key_error_text, key_warning_text, label_of, line_label, position_label, service_code_label,
 };
 use crate::server::{
     AccessLevel, EffectiveKeyRow, KeyChoices, KeyErrorRow, KeyRow, KeyTemplateView, KeyWarningRow,
@@ -459,6 +459,34 @@ fn RowErrorsNotice(#[prop(into)] errors: Signal<Vec<KeyErrorRow>>) -> impl IntoV
     }
 }
 
+/// Errori della copia dal modello, con la posizione di ogni tasto: possono
+/// riguardare posizioni che l'editor del telefono non mostra (tasti sui
+/// moduli di un telefono senza moduli).
+#[component]
+pub fn CopyErrorsNotice(#[prop(into)] errors: Signal<Vec<KeyErrorRow>>) -> impl IntoView {
+    move || {
+        let rows = errors.get();
+        (!rows.is_empty()).then(|| {
+            let items = rows
+                .iter()
+                .map(|row| view! { <li>{key_error_text(row.module, row.index, &row.message)}</li> })
+                .collect_view();
+            view! {
+                <Alert
+                    class="border-destructive/50 text-destructive"
+                    attr:role="alert"
+                    attr:data-name="CopyErrorsNotice"
+                >
+                    <AlertTitle>{KEYS_COPY_FAILED}</AlertTitle>
+                    <AlertDescription>
+                        <ul class="list-disc pl-4">{items}</ul>
+                    </AlertDescription>
+                </Alert>
+            }
+        })
+    }
+}
+
 /// Tasti che il file scrive, in sola lettura.
 #[component]
 pub fn EffectiveKeys(rows: Vec<EffectiveKeyRow>) -> impl IntoView {
@@ -536,6 +564,9 @@ pub fn KeysTab(view: PhoneKeysView, tenant: String, mac: String, can_write: bool
     let hydrated = use_hydrated();
     let pending = save.pending();
     let errors = Signal::derive(move || save_outcome(save.value().get()).0);
+    // La copia dal modello torna gli errori per posizione come il
+    // salvataggio: senza mostrarli, il pulsante non farebbe niente.
+    let copy_errors = Signal::derive(move || save_outcome(copy.value().get()).0);
     let general = Signal::derive(move || {
         save_outcome(save.value().get())
             .1
@@ -657,6 +688,7 @@ pub fn KeysTab(view: PhoneKeysView, tenant: String, mac: String, can_write: bool
                 <div class="flex flex-col gap-4">
                     {move || general.get().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
                     <RowErrorsNotice errors=errors />
+                    <CopyErrorsNotice errors=copy_errors />
                     <ActionForm action=save>
                         <input type="hidden" name="tenant" value=tenant.clone() />
                         <input type="hidden" name="mac" value=mac.clone() />
@@ -917,5 +949,43 @@ mod tests {
         let options = value_options("service", "", &m, &choices);
         assert_eq!(options[0].1, CHOOSE);
         assert_eq!(options.len(), 6);
+    }
+
+    /// I1: la copia dal modello rifiutata mostra ogni posizione con il suo
+    /// errore, anche fuori dalle righe dell'editor (modulo 1 su un
+    /// telefono senza moduli).
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn copy_errors_show_each_position() {
+        use crate::phones::{KEY_EXTENSION_MISSING, KEY_POSITION_MISSING};
+        let rows = vec![
+            KeyErrorRow {
+                module: 1,
+                index: 3,
+                message: KEY_POSITION_MISSING.to_string(),
+            },
+            KeyErrorRow {
+                module: 0,
+                index: 2,
+                message: KEY_EXTENSION_MISSING.to_string(),
+            },
+        ];
+        let html = crate::render_ssr(move || {
+            let errors = Signal::stored(rows);
+            view! { <CopyErrorsNotice errors=errors /> }.to_html()
+        });
+        let html = html.replace("&#x27;", "'");
+        for expected in [
+            "data-name=\"CopyErrorsNotice\"".to_string(),
+            KEYS_COPY_FAILED.to_string(),
+            key_error_text(1, 3, KEY_POSITION_MISSING),
+            key_error_text(0, 2, KEY_EXTENSION_MISSING),
+        ] {
+            assert!(html.contains(&expected), "{expected}: {html}");
+        }
+        let empty = crate::render_ssr(|| {
+            view! { <CopyErrorsNotice errors=Signal::stored(Vec::new()) /> }.to_html()
+        });
+        assert!(!empty.contains("CopyErrorsNotice"), "{empty}");
     }
 }

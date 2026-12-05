@@ -537,17 +537,29 @@ pub async fn phone_update(
         time_format: override_time_format,
         ringtone: override_ringtone,
     };
+    // Un gruppo di override parziale tiene i valori salvati dei campi che
+    // non arrivano: si leggono dal telefono.
+    let saved = if extra.partial_overrides() {
+        (phones_backend()?.get)(tenant.clone(), mac.clone())
+            .await?
+            .map(|detail| detail.overrides)
+    } else {
+        None
+    };
     (phones_backend()?.update)(
         tenant,
-        extra.into_form(PhoneForm {
-            mac,
-            vendor,
-            model,
-            extension,
-            transport,
-            label,
-            ..PhoneForm::default()
-        })?,
+        extra.into_form_keeping(
+            saved,
+            PhoneForm {
+                mac,
+                vendor,
+                model,
+                extension,
+                transport,
+                label,
+                ..PhoneForm::default()
+            },
+        )?,
     )
     .await
 }
@@ -730,21 +742,47 @@ struct PhoneExtras {
 // Usati nei corpi delle server function, compilati solo lato server.
 #[cfg_attr(not(feature = "ssr"), allow(dead_code))]
 impl PhoneExtras {
+    /// Override presenti: quanti dei quattro campi sono arrivati.
+    fn overrides_sent(&self) -> usize {
+        [
+            &self.language,
+            &self.timezone,
+            &self.time_format,
+            &self.ringtone,
+        ]
+        .iter()
+        .filter(|field| field.is_some())
+        .count()
+    }
+
+    /// Arriva solo una parte del gruppo di override.
+    fn partial_overrides(&self) -> bool {
+        (1..4).contains(&self.overrides_sent())
+    }
+
     fn into_form(self, form: PhoneForm) -> Result<PhoneForm, ManageError> {
+        self.into_form_keeping(None, form)
+    }
+
+    /// Come `into_form`; i campi di override che non arrivano prendono il
+    /// valore di `saved` (gli override salvati), vuoto se manca.
+    fn into_form_keeping(
+        self,
+        saved: Option<OverridesForm>,
+        form: PhoneForm,
+    ) -> Result<PhoneForm, ManageError> {
+        let any_override = self.overrides_sent() > 0;
         let extra_lines = self
             .extra_lines
             .map(|text| parse_extra_lines(&text))
             .transpose()?;
-        let any_override = self.language.is_some()
-            || self.timezone.is_some()
-            || self.time_format.is_some()
-            || self.ringtone.is_some();
+        let saved = saved.unwrap_or_default();
         let overrides = any_override.then(|| {
             Box::new(OverridesForm {
-                language: self.language.unwrap_or_default(),
-                timezone: self.timezone.unwrap_or_default(),
-                time_format: self.time_format.unwrap_or_default(),
-                ringtone: self.ringtone.unwrap_or_default(),
+                language: self.language.unwrap_or(saved.language),
+                timezone: self.timezone.unwrap_or(saved.timezone),
+                time_format: self.time_format.unwrap_or(saved.time_format),
+                ringtone: self.ringtone.unwrap_or(saved.ringtone),
             })
         });
         Ok(PhoneForm {

@@ -1179,6 +1179,28 @@ async fn dect_lines_modules_and_overrides_from_the_page() {
         Some(yggdrasil_telephony::provisioning::ProvLanguage::En)
     );
     assert!(phone.overrides.ringtone.is_none());
+    // Un gruppo di override parziale tiene i valori salvati degli altri.
+    let body = format!(
+        "{}&override_timezone={}",
+        phone_body(MAC_A, "W70B", "100", ""),
+        enc("Europe/Rome")
+    );
+    let reply = call_as(&fx, "phone_update", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_A).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.overrides.timezone.as_deref(), Some("Europe/Rome"));
+    assert_eq!(
+        phone.overrides.time_format,
+        Some(yggdrasil_telephony::provisioning::TimeFormat::H12)
+    );
+    assert_eq!(
+        phone.overrides.language,
+        Some(yggdrasil_telephony::provisioning::ProvLanguage::En)
+    );
+    assert!(phone.overrides.ringtone.is_none());
     // Moduli di espansione su un fisso, oltre il massimo: errore del campo.
     let reply = call_as(
         &fx,
@@ -1312,4 +1334,49 @@ async fn models_come_from_the_server() {
     .await;
     let reply = call_as(&fx, "phone_models", "tenant=acme", &other).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+}
+
+/// I1: «Personalizza partendo dal modello» con tasti del modello che non
+/// entrano nel telefono (modulo 1 su un T54W senza moduli) torna gli
+/// errori per posizione, che la pagina mostra (`CopyErrorsNotice`), e non
+/// salva niente.
+#[tokio::test]
+async fn copy_from_template_returns_the_position_errors() {
+    let fx = fixture().await;
+    let cookie = admin(&fx.state).await;
+    extension(&fx.state, "100", 1, false).await;
+    extension(&fx.state, "101", 1, false).await;
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{}", reply.body);
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=T54W&payload={}",
+        keys_payload(&[(0, 2, "blf", "101", ""), (1, 3, "blf", "101", "")])
+    );
+    let reply = call_as(&fx, "phone_key_template_save", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let reply = call_as(
+        &fx,
+        "phone_keys_save",
+        &format!(
+            "tenant=acme&mac=805ec0aa1601&mode=copy&payload={}",
+            keys_payload(&[])
+        ),
+        &cookie,
+    )
+    .await;
+    assert_eq!(
+        key_errors(&reply),
+        vec![(1, 3, yggdrasil_ui::phones::KEY_POSITION_MISSING.to_string())]
+    );
+    let phone = prov::find_phone(&context(&fx.state).db, &Mac::parse(MAC_A).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(phone.keys.is_none(), "{:?}", phone.keys);
 }
