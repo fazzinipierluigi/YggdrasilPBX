@@ -102,10 +102,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 4. **Punti d'inserimento delle «Aggiunte»** (spec §8.5): elemento ripetuto dopo vince?
 5. **`Range`** e dimensioni tipiche dei firmware del catalogo.
 
-- [ ] **Step 1: Aggiungere `minijinja`** con le feature dei Valori e scrivere `template_sandbox.rs` (puro): `features_compile`, `include_import_extends_are_errors`, `no_global_reads_state` (elenco delle globali e dei filtri stampato nel documento), `strict_undefined`, `formatter_escapes_unsafe_values_only`, `capped_writer_stops_output`, `fuel_stops_nested_loops`, `doubling_memory_is_measured` (registra la memoria, non asserisce), `error_messages_and_values` (registra se un errore cita un valore).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test template_sandbox -- --nocapture` e riportare l'uscita nel documento.
-- [ ] **Step 3: Rispondere alle domande 2-5** nel documento, con i fixture.
-- [ ] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione e il task che la applica (feature, limiti, chiavi, produttori senza firmware, Ruling 28-30 della spec).
+- [x] **Step 1: Aggiungere `minijinja`** con le feature dei Valori e scrivere `template_sandbox.rs` (puro): `features_compile`, `include_import_extends_are_errors`, `no_global_reads_state` (elenco delle globali e dei filtri stampato nel documento), `strict_undefined`, `formatter_escapes_unsafe_values_only`, `capped_writer_stops_output`, `fuel_stops_nested_loops`, `doubling_memory_is_measured` (registra la memoria, non asserisce), `error_messages_and_values` (registra se un errore cita un valore).
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test template_sandbox -- --nocapture` e riportare l'uscita nel documento.
+- [x] **Step 3: Rispondere alle domande 2-5** nel documento, con i fixture.
+- [x] **Step 4: Se una risposta contraddice la spec o questo piano**, scriverlo in fondo al documento sotto «Vincoli per i task successivi», con la correzione e il task che la applica (feature, limiti, chiavi, produttori senza firmware, Ruling 28-30 della spec).
 - [ ] **Step 5: Commit** `test: prove preliminari dei template e dei firmware`.
 
 ### Task 2: Contratti — tipi, nomi dei file, profilo, stub e cablaggio

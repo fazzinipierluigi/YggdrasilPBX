@@ -21,6 +21,8 @@ sha2 = { workspace = true }
 jiff = { workspace = true }
 symphonia = { workspace = true }
 rubato = { workspace = true }
+minijinja = { workspace = true }
+quick-xml = "0.41.0"
 
 [dev-dependencies]
 testcontainers-modules = { version = "0.15.0", features = ["mongo", "watchdog"] }
@@ -29,4 +31,3 @@ tempfile = { workspace = true }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
 insta = "1.49.0"
-quick-xml = "0.41.0"

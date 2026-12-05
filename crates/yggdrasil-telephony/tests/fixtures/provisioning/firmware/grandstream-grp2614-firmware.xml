@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio di riferimento (Task 1, Fase 3 pezzo 3): cfg<mac>.xml di un
+     Grandstream GRP2614 con firmware effettivo. Composto a mano: è il file
+     grandstream_grp2614_one_line del pezzo 2 con le chiavi del firmware dal
+     template ufficiale grp26xx_config_1.0.15.23.txt (config-template-12022026.zip):
+     P6767 «Firmware Upgrade Via. 0 - TFTP, 1 - HTTP, 2 - HTTPS» (non P212, che è
+     solo «Config Upgrade Via»), P192 «Firmware Server Path» (senza schema, come
+     P237), P232 «Firmware File Prefix», P233 «Firmware File Postfix», P238
+     «1 - Check new firmware only when F/W pre/suffix changes». Il telefono chiede
+     <P192>/<P232><nome fisso><P233>: qui fw-0123456789abcdef-grp2600fw.bin
+     (nome fisso dalla «GRP26XX Firmware Upgrade Guide»: «requested firmware file
+     will be 1.0.0.31grp2610fw.bin» con il prefisso 1.0.0.31). Il resto dopo
+     fw-<short_id>- non serve alla rotta. -->
+<gs_provision version="1">
+  <mac>000b82aa1611</mac>
+  <config version="1">
+    <P271>1</P271>
+    <P270>192</P270>
+    <P47>pbx.example:5060</P47>
+    <P35>192</P35>
+    <P36>192</P36>
+    <P34>s3cr3t-sip-pass</P34>
+    <P3>Mario Rossi</P3>
+    <P130>1</P130>
+    <P212>2</P212>
+    <P237>pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</P237>
+    <P194>1</P194>
+    <P193>60</P193>
+    <P238>1</P238>
+    <P6767>2</P6767>
+    <P192>pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</P192>
+    <P232>fw-0123456789abcdef-</P232>
+    <P233></P233>
+    <P64>CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00</P64>
+    <P1362>it</P1362>
+    <P122>1</P122>
+  </config>
+</gs_provision>

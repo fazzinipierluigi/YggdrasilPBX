@@ -74,6 +74,11 @@ tokio-util = "0.7.19"
 rcgen = "0.14.10"
 tempfile = "3.27.0"
 rustix = "1.1.5"
+# Template dei file dei telefoni (Fase 3, pezzo 3): `cargo info minijinja@3.1.0`.
+# Senza le feature predefinite: niente `debug`, `macros`, `multi_template`
+# (include, import, extends), `json`, `urlencode`. `serde` per il contesto
+# costruito dal JSON del processo figlio (prova del Task 1).
+minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "adjacent_loop_items", "std_collections", "serde"] }
 argon2 = "0.5"
 axum-extra = { version = "0.12", features = ["cookie-signed"] }
 rand = "0.8"
