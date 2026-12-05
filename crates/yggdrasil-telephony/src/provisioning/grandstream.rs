@@ -6,8 +6,8 @@ use std::fmt::Write;
 use super::settings::{EffectiveSettings, TimeFormat};
 use super::snom::xml_escape;
 use super::{
-    CommonProfile, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage, ResolvedKey,
-    Transport,
+    CommonProfile, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage,
+    ResolvedKey, Transport,
 };
 
 const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
@@ -109,7 +109,13 @@ fn file(mac: Option<&str>, config: String) -> GeneratedFile {
 }
 
 /// Provisioning e impostazioni: comuni al file con MAC e al file del modello.
-fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &EffectiveSettings) {
+fn push_common(
+    out: &mut String,
+    url: &str,
+    resync_min: u32,
+    settings: &EffectiveSettings,
+    firmware: Option<&FirmwareRef>,
+) {
     // P212: 1 HTTP, 2 HTTPS; P237 è il percorso senza schema né `/` finale.
     let (scheme, rest) = match url.split_once("://") {
         Some((scheme, rest)) => (scheme, rest),
@@ -124,8 +130,12 @@ fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &Effectiv
     p(out, 237, rest.trim_end_matches('/'));
     p(out, 194, "1");
     p(out, 193, &resync_min.clamp(60, 86400).to_string());
-    // Salta sempre il controllo del firmware (Task 1, deviazione 6).
-    p(out, 238, "2");
+    match firmware {
+        Some(firmware) => push_firmware(out, firmware),
+        // Senza firmware effettivo salta sempre il controllo (pezzo 2, Task 1,
+        // deviazione 6).
+        None => p(out, 238, "2"),
+    }
     let zone = settings.timezone.as_str();
     let posix = ZONES
         .iter()
@@ -146,6 +156,30 @@ fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &Effectiv
     }
     // Nessuna suoneria: P104 è la suoneria dell'account, non una suoneria
     // incorporata (Task 1, deviazione 5).
+}
+
+/// Firmware effettivo (Task 1, V5): `P238` 1 («controlla quando cambia il
+/// prefisso»), `P6767` protocollo del firmware (1 HTTP, 2 HTTPS; `P212` resta
+/// quello della configurazione), `P192` cartella senza schema come `P237`,
+/// `P232` prefisso `fw-<short_id>-`, `P233` vuoto. Il telefono chiede
+/// `<P192>/fw-<short_id>-<nome fisso del modello>`: la rotta riconosce il
+/// firmware dal solo `short_id`.
+fn push_firmware(out: &mut String, firmware: &FirmwareRef) {
+    let (scheme, rest) = firmware
+        .url
+        .split_once("://")
+        .unwrap_or(("https", firmware.url.as_str()));
+    let via = if scheme.eq_ignore_ascii_case("http") {
+        "1"
+    } else {
+        "2"
+    };
+    let dir = rest.rsplit_once('/').map_or(rest, |(dir, _)| dir);
+    p(out, 238, "1");
+    p(out, 6767, via);
+    p(out, 192, dir);
+    p(out, 232, &format!("fw-{}-", firmware.short_id));
+    p(out, 233, "");
 }
 
 /// P-value di un tasto: modo, account, descrizione, valore.
@@ -386,6 +420,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         &profile.provisioning_url,
         profile.resync_min,
         &profile.settings,
+        profile.firmware.as_ref(),
     );
     if let Some(keys) = &profile.keys {
         push_keys(&mut out, profile, keys);
@@ -395,13 +430,20 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
 
 /// File comune `cfg<modello>.xml`: provisioning e impostazioni, senza `<mac>`,
 /// senza account e senza segreti.
-pub fn common_file(_model: &'static ModelInfo, common: &CommonProfile) -> GeneratedFile {
+pub fn common_file(model: &'static ModelInfo, common: &CommonProfile) -> GeneratedFile {
     let mut out = String::new();
+    // Solo il firmware del modello del file.
+    let firmware = common
+        .firmware
+        .iter()
+        .find(|f| f.model.vendor == model.vendor && f.model.model == model.model)
+        .map(|f| &f.firmware);
     push_common(
         &mut out,
         &common.provisioning_url,
         common.resync_min,
         &common.settings,
+        firmware,
     );
     file(None, out)
 }

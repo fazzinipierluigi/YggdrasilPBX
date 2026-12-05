@@ -238,11 +238,70 @@ pub fn firmware_path(dir: &Path, sha256: &str) -> Option<PathBuf> {
     ok.then(|| dir.join(format!("{sha256}.bin")))
 }
 
-/// Versione del firmware dallo User-Agent del telefono (spec §9.5); `None`
-/// se il formato non corrisponde. Regole nel Task 4.
+/// Versione del firmware dallo User-Agent del telefono (spec §9.5, regole del
+/// Task 1 §3 e V9, [ASSUNZIONE]: nessun produttore documenta il formato);
+/// `None` se il formato non corrisponde o la versione non rispetta
+/// [`validate_version`]. È un'informazione, non una prova.
+///
+/// - Yealink `Yealink SIP-T54W 96.86.0.100 …`: il token dopo `SIP-<modello>`.
+/// - Snom `… snomD785-SIP 10.1.73.16 …`: il token dopo `snom<modello>-SIP`
+///   (anche `snomD785/10.1.73.16`, la forma della spec §9.5).
+/// - Grandstream `Grandstream Model HW GRP2614 SW 1.0.15.23 …`: dopo `SW`.
+/// - Fanvil `Fanvil X4U 2.12.1 …`: il terzo token.
+/// - Poly `…-UA/6.4.6.2100_…`: dopo `-UA/` fino allo spazio o a `_`.
+/// - Gigaset `Gigaset N870 IP PRO/83.V2.11.0+build…;…`: dopo `/` fino a `+`
+///   o `;`.
 pub fn firmware_from_user_agent(vendor: Vendor, ua: &str) -> Option<String> {
-    let _ = (vendor, ua);
-    None
+    let after = |tokens: &[&str], is_marker: &dyn Fn(&str) -> bool| -> Option<String> {
+        let at = tokens.iter().position(|t| is_marker(t))?;
+        tokens.get(at + 1).map(|t| t.to_string())
+    };
+    let tokens: Vec<&str> = ua.split_whitespace().collect();
+    let found = match vendor {
+        Vendor::Yealink => after(&tokens, &|t| {
+            t.len() > 4 && t.get(..4).is_some_and(|h| h.eq_ignore_ascii_case("SIP-"))
+        }),
+        Vendor::Snom => {
+            let is_snom =
+                |t: &str| t.len() > 4 && t.get(..4).is_some_and(|h| h.eq_ignore_ascii_case("snom"));
+            after(&tokens, &|t| {
+                is_snom(t)
+                    && t.len() > 8
+                    && t.get(t.len() - 4..)
+                        .is_some_and(|tail| tail.eq_ignore_ascii_case("-SIP"))
+            })
+            .or_else(|| {
+                tokens.iter().find_map(|t| {
+                    let (head, version) = t.split_once('/')?;
+                    is_snom(head).then(|| version.trim_end_matches(')').to_string())
+                })
+            })
+        }
+        Vendor::Grandstream => after(&tokens, &|t| t == "SW"),
+        Vendor::Fanvil => tokens
+            .first()
+            .filter(|t| t.eq_ignore_ascii_case("Fanvil"))
+            .and(tokens.get(2))
+            .map(|t| t.to_string()),
+        Vendor::Poly => ua.split_once("-UA/").map(|(_, rest)| {
+            rest.split([' ', '_'])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        }),
+        Vendor::Gigaset => {
+            let starts = ua
+                .get(..7)
+                .is_some_and(|head| head.eq_ignore_ascii_case("Gigaset"));
+            ua.split_once('/').filter(|_| starts).map(|(_, rest)| {
+                rest.split(['+', ';'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+        }
+    };
+    found.filter(|version| validate_version(version).is_ok())
 }
 
 /// Stato del firmware sul telefono.
@@ -524,11 +583,30 @@ mod tests {
     }
 
     #[test]
-    fn user_agent_stub_reads_nothing_yet() {
-        assert_eq!(
-            firmware_from_user_agent(Vendor::Yealink, "Yealink SIP-T54W 96.86.0.70"),
-            None
+    fn user_agent_versions_and_status() {
+        let current = firmware_from_user_agent(
+            Vendor::Yealink,
+            "Yealink SIP-T54W 96.85.0.5 80:5e:c0:aa:16:01",
         );
+        assert_eq!(current.as_deref(), Some("96.85.0.5"));
+        assert_eq!(
+            firmware_status(Some("96.86.0.70"), current.as_deref()),
+            FirmwareStatus::DaAggiornare
+        );
+        assert_eq!(
+            firmware_from_user_agent(Vendor::Snom, "snomD785/10.1.73.16").as_deref(),
+            Some("10.1.73.16")
+        );
+        // Gigaset: numerazione diversa da quella della libreria, mai «aggiornato».
+        let gigaset = firmware_from_user_agent(
+            Vendor::Gigaset,
+            "Gigaset N870 IP PRO/83.V2.48.0+build.a546b91;7C2F80E0D605",
+        );
+        assert_eq!(
+            firmware_status(Some("2.48.0"), gigaset.as_deref()),
+            FirmwareStatus::DaAggiornare
+        );
+        assert_eq!(firmware_from_user_agent(Vendor::Yealink, ""), None);
     }
 
     #[test]

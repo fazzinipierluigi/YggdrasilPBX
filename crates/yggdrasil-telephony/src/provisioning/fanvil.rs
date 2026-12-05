@@ -1,6 +1,11 @@
 //! File di provisioning Fanvil X-U: XML `<sysConf>` servito come `<mac>.cfg`
 //! e come file comune `F0V0<modello>00000.cfg` (Task 1, vincolo 4; nomi dei
 //! tag dai template FusionPBX, [ASSUNZIONE]).
+//!
+//! Nessun firmware: il formato `sysConf` non ha una chiave documentata per
+//! l'URL dell'immagine (Task 1, V6, Ruling 30). `PhoneProfile::firmware` e
+//! `CommonProfile::firmware` sono ignorati; l'aggiornamento si fa dalla pagina
+//! web del telefono.
 
 use std::fmt::Write;
 

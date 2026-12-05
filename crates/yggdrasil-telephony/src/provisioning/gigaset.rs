@@ -175,8 +175,20 @@ fn param(out: &mut String, name: &str, val: &str) {
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-         <provisioning version=\"1.1\" productID=\"e2\">\n    <nvm>\n",
+         <provisioning version=\"1.1\" productID=\"e2\">\n",
     );
+    // Firmware effettivo: blocco prima di `<nvm>`, con la versione della
+    // libreria per il confronto della base ([ASSUNZIONE] dal template wazo
+    // Nx70, Task 1 V6).
+    if let Some(firmware) = &profile.firmware {
+        let _ = write!(
+            out,
+            "    <firmware>\n        <file version=\"{}\" url=\"{}\"/>\n    </firmware>\n",
+            value(&firmware.version),
+            value(&firmware.url)
+        );
+    }
+    out.push_str("    <nvm>\n");
     param(
         &mut out,
         "Provisioning.global.ProvisioningServer",

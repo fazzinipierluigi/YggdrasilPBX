@@ -8,7 +8,10 @@ use std::fmt::Write;
 use super::keys::{KeyAction, ResolvedKey};
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
 use super::snom::xml_escape;
-use super::{CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport};
+use super::{
+    CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport, Vendor,
+    served_name,
+};
 
 const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 
@@ -28,23 +31,69 @@ fn file(body: String) -> GeneratedFile {
 
 /// Master con i file di configurazione in `CONFIG_FILES`: nessun dato del tenant.
 pub fn master_file(config_files: &str) -> GeneratedFile {
+    master_with_firmware(config_files, "", &[])
+}
+
+/// Master con `APP_FILE_PATH` e gli `APP_FILE_PATH_<modello>` (nome e valore)
+/// subito dopo. I firmware sono nomi relativi alla cartella di provisioning
+/// (`fw-<short_id>-<file_name>`): il master non porta mai il token (Ruling 28,
+/// Task 1 V10).
+fn master_with_firmware(
+    config_files: &str,
+    app_file_path: &str,
+    per_model: &[(String, String)],
+) -> GeneratedFile {
+    let mut extra = String::new();
+    for (name, path) in per_model {
+        let _ = write!(extra, " APP_FILE_PATH_{name}=\"{}\"", value(path));
+    }
     file(format!(
-        "{XML_DECL}<APPLICATION APP_FILE_PATH=\"\" CONFIG_FILES=\"{}\" MISC_FILES=\"\" \
+        "{XML_DECL}<APPLICATION APP_FILE_PATH=\"{}\"{extra} CONFIG_FILES=\"{}\" MISC_FILES=\"\" \
          LOG_FILE_DIRECTORY=\"\" OVERRIDES_DIRECTORY=\"\" CONTACTS_DIRECTORY=\"\" \
          LICENSE_DIRECTORY=\"\" USER_PROFILES_DIRECTORY=\"\" CALL_LISTS_DIRECTORY=\"\"/>\n",
+        value(app_file_path),
         value(config_files)
     ))
 }
 
-/// Master `<mac>.cfg`: rimanda al nome letterale `<mac>-yggdrasil.cfg`, nessun segreto.
+/// Master `<mac>.cfg`: rimanda al nome letterale `<mac>-yggdrasil.cfg`, nessun
+/// segreto; con un firmware effettivo `APP_FILE_PATH` relativo.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
-    master_file(&format!("{}-yggdrasil.cfg", profile.mac.as_str()))
+    let app_file_path = profile
+        .firmware
+        .as_ref()
+        .map(|f| served_name(&f.short_id, &f.file_name))
+        .unwrap_or_default();
+    master_with_firmware(
+        &format!("{}-yggdrasil.cfg", profile.mac.as_str()),
+        &app_file_path,
+        &[],
+    )
 }
 
 /// Master `000000000000.cfg`: `[PHONE_MAC_ADDRESS]-yggdrasil.cfg` ([ASSUNZIONE]
-/// sulla variabile), nessun segreto.
-pub fn common_file(_model: &'static ModelInfo, _common: &CommonProfile) -> GeneratedFile {
-    master_file("[PHONE_MAC_ADDRESS]-yggdrasil.cfg")
+/// sulla variabile), nessun segreto. `APP_FILE_PATH_<modello>` per ogni modello
+/// Poly con un firmware effettivo, nell'ordine del profilo; il suffisso è il
+/// nome del catalogo senza spazi ([ASSUNZIONE] per VVX ed Edge E, Task 1 V10).
+pub fn common_file(_model: &'static ModelInfo, common: &CommonProfile) -> GeneratedFile {
+    let per_model: Vec<(String, String)> = common
+        .firmware
+        .iter()
+        .filter(|f| f.model.vendor == Vendor::Poly)
+        .map(|f| {
+            let name: String = f
+                .model
+                .model
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect();
+            (
+                name,
+                served_name(&f.firmware.short_id, &f.firmware.file_name),
+            )
+        })
+        .collect();
+    master_with_firmware("[PHONE_MAC_ADDRESS]-yggdrasil.cfg", "", &per_model)
 }
 
 /// Elemento `<name a="v" …/>` con i suoi attributi, in ordine.

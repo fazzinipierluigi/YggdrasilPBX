@@ -4,8 +4,8 @@ use std::fmt::Write;
 
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
 use super::{
-    CommonProfile, DeviceKind, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage,
-    ResolvedKey, Transport,
+    CommonProfile, DeviceKind, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile,
+    ProvLanguage, ResolvedKey, Transport,
 };
 
 const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
@@ -66,12 +66,20 @@ fn push(out: &mut String, key: &str, value: &str) {
     let _ = writeln!(out, "{key} = {}", yealink_value(value));
 }
 
+/// URL del firmware: fino a 511 caratteri (guida di Yealink), non i 99 di
+/// [`yealink_value`], che lo taglierebbe; via i caratteri di controllo.
+fn push_url(out: &mut String, key: &str, url: &str) {
+    let url: String = url.chars().filter(|c| !c.is_control()).take(511).collect();
+    let _ = writeln!(out, "{key} = {url}");
+}
+
 fn push_common(
     out: &mut String,
     kind: DeviceKind,
     url: &str,
     resync_min: u32,
     settings: &EffectiveSettings,
+    firmware: Option<&FirmwareRef>,
 ) {
     let timezone = settings.timezone.as_str();
     let language = settings.language;
@@ -83,6 +91,11 @@ fn push_common(
         "static.auto_provision.repeat.minutes",
         &resync_min.to_string(),
     );
+    // Solo con un firmware effettivo; nessuna chiave di confronto documentata
+    // (Task 1, V4).
+    if let Some(firmware) = firmware {
+        push_url(out, "static.firmware.url", &firmware.url);
+    }
     if timezone == "UTC" {
         push(out, "local_time.time_zone", "0");
         push(out, "local_time.summer_time", "0");
@@ -236,6 +249,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         &profile.provisioning_url,
         profile.resync_min,
         &profile.settings,
+        profile.firmware.as_ref(),
     );
     file(out)
 }
@@ -249,6 +263,8 @@ pub fn common_file(model: &'static ModelInfo, common: &CommonProfile) -> Generat
         &common.provisioning_url,
         common.resync_min,
         &common.settings,
+        // Il firmware va solo nel `<mac>.cfg` (spec §9.4).
+        None,
     );
     file(out)
 }
