@@ -454,6 +454,10 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - [x] **Step 5: Eseguire i test per crate, uno alla volta, più clippy e fmt.** Atteso: 0 falliti, nessun container rimasto, nessun `.snap` del pezzo 1 modificato.
 - [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico: prova a mano dei tasti e del DECT nel report del mattino; parti **[ASSUNZIONE]** del Task 1 ancora da confermare su hardware) e i Ruling di questo piano.
 - [x] **Step 7: Commit** `test: prova end-to-end del catalogo e dei tasti`.
+- [x] Revisione finale I1: prova BLF a due tenant (blf_context.rs)
+- [x] Revisione finale I2: «Personalizza partendo dal modello» copia solo i tasti risolti (ui_phones.rs, TUI p)
+- [x] Revisione finale m-UI1: scelta dei tasti con RadioGroup + Field di rust-ui (phone_keys.rs)
+- [x] Revisione finale: suite, clippy, fmt e rapporto final-fix-report.md
 
 ---
 
