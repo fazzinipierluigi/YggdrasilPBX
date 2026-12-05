@@ -29,6 +29,7 @@ pub mod schedules;
 pub mod security;
 pub mod session;
 pub mod setup;
+pub mod sip_tls;
 pub mod status;
 pub mod trunks;
 pub mod voicemail;
@@ -56,6 +57,7 @@ pub use setup::{
     NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,
     SetupCreateTenant, SetupOutcome, SetupSaveConfig, SetupStep,
 };
+pub use sip_tls::*;
 pub use status::{
     AsteriskState, AsteriskStatus, ReloadOutcome, SystemStatus, platform_system_status,
     tenant_system_status,

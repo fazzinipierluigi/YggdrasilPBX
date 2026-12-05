@@ -116,3 +116,64 @@ fn duration_label_uses_the_largest_exact_unit() {
     assert_eq!(duration_label(90_000), "25 h");
     assert_eq!(duration_label(0), "0 s");
 }
+
+// --- SIP cifrato (Fase 3, pezzo 4) ----------------------------------------
+
+use yggdrasil_ui::security::{
+    ENCRYPTION_CHOICES, ENCRYPTION_LABEL, EXPIRY_WARN_DAYS, RELOAD_NOW, SIP_TLS_MESSAGES,
+    SIP_TLS_TITLE, encryption_label, expiry_label, phone_no_secure_sip_mac, secure_sip_message,
+};
+use yggdrasil_ui::server::{MANAGE_MESSAGES, is_manage_message};
+
+#[test]
+fn sip_tls_texts_keep_the_values_of_the_spec() {
+    assert_eq!(SIP_TLS_TITLE, "SIP cifrato");
+    assert_eq!(ENCRYPTION_LABEL, "Cifratura");
+    assert_eq!(RELOAD_NOW, "Ricarica ora");
+    let values: Vec<&str> = ENCRYPTION_CHOICES.iter().map(|(v, _, _)| *v).collect();
+    assert_eq!(values, ["nessuna", "preferita", "obbligatoria"]);
+    assert!(
+        ENCRYPTION_CHOICES
+            .iter()
+            .all(|(_, l, e)| !l.is_empty() && !e.is_empty())
+    );
+    assert_eq!(encryption_label("preferita"), "Preferita");
+    assert_eq!(encryption_label("altro"), "altro");
+    assert_eq!(EXPIRY_WARN_DAYS, 21);
+}
+
+#[test]
+fn expiry_is_in_words() {
+    assert_eq!(expiry_label(12), "scade fra 12 giorni");
+    assert_eq!(expiry_label(1), "scade domani");
+    assert_eq!(expiry_label(0), "scade oggi");
+    assert_eq!(expiry_label(-1), "scaduto ieri");
+    assert_eq!(expiry_label(-9), "scaduto da 9 giorni");
+}
+
+#[test]
+fn every_sip_tls_message_reaches_the_browser() {
+    for message in SIP_TLS_MESSAGES {
+        assert!(MANAGE_MESSAGES.contains(&message), "{message}");
+        if !message.contains("{}") {
+            assert!(is_manage_message(message), "{message}");
+        }
+    }
+    assert!(is_manage_message(
+        "Il telefono 00:11:22:33:44:55 non supporta il SIP cifrato"
+    ));
+}
+
+#[test]
+fn domain_refusals_map_to_shared_texts() {
+    assert_eq!(
+        secure_sip_message("Il SIP cifrato non è attivo sulla piattaforma"),
+        Some("Il SIP cifrato non è attivo sulla piattaforma")
+    );
+    assert_eq!(secure_sip_message("segreto"), None);
+    assert_eq!(
+        phone_no_secure_sip_mac("Il telefono 00:11:22:33:44:55 non supporta il SIP cifrato"),
+        Some("00:11:22:33:44:55")
+    );
+    assert_eq!(phone_no_secure_sip_mac("altro"), None);
+}
