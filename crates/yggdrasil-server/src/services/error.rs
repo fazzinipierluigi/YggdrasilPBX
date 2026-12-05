@@ -63,6 +63,9 @@ pub enum ServiceError {
         field: &'static str,
         message: String,
     },
+    /// Solo dalla libreria dei firmware: lo spazio libero sul disco non
+    /// basta per il caricamento (507, con il messaggio).
+    NoSpace { message: String },
     /// L'esportazione supera il numero massimo di righe: va ristretto il
     /// filtro (422).
     TooMany { message: String },
@@ -106,6 +109,7 @@ impl ServiceError {
             | ServiceError::Modified => StatusCode::CONFLICT,
             ServiceError::Unavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             ServiceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            ServiceError::NoSpace { .. } => StatusCode::INSUFFICIENT_STORAGE,
             ServiceError::Failed { .. } | ServiceError::Internal => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -164,6 +168,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::Busy { message }
             | ServiceError::Conflict { message, .. }
             | ServiceError::Failed { message }
+            | ServiceError::NoSpace { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::LockOut { ip } => {
                 (status, super::security::lockout_message(&ip)).into_response()

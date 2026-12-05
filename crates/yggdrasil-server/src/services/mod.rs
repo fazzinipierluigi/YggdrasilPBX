@@ -19,6 +19,7 @@ pub mod classes;
 pub mod conferences;
 mod error;
 pub mod extensions;
+pub mod firmware;
 pub mod follow_me;
 pub mod hotdesk;
 pub mod ivrs;
