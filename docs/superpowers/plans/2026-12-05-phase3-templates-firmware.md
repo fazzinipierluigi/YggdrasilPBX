@@ -301,6 +301,16 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 
 ---
 
+### Task 11: Ondata finale della revisione
+
+- [ ] **Step 1: I2+M2 — avviso del dettaglio da `last_error`, pulizia dopo render riuscito, guardia `updated_at`**
+- [ ] **Step 2: I3 — render occupato: 503 con `Retry-After` sulla rotta pubblica, errore distinto, niente `last_error`**
+- [ ] **Step 3: I1 — anteprima senza template per Lettura (REST, web, TUI)**
+- [ ] **Step 4: I4 — controllo preventivo senza corpo `POST /platform/firmware/check` e controllo dimensione nel client**
+- [ ] **Step 5: M1, M3, M4 — testi in MESSAGES, «al N%», «Ripristina il predefinito» dopo il primo salvataggio**
+- [ ] **Step 6: nuovi controlli 16q, prova su debian-12, test per crate, clippy e fmt**
+- [ ] **Step 7: commit**
+
 ## Ruling del piano
 
 1. Ruling: il Task 2 crea tutti i contratti (tipi, stub, campi del profilo, cablaggio di `main.rs`, `backup/mongo.rs` e `ProvisioningShared`) — così i Task 3, 4 e 5 e poi 6 e 7 lavorano in parallelo senza toccare gli stessi file — costo: fra il Task 2 e il Task 7 il branch risponde 404 ai nomi nuovi, ma il branch non va in `develop` prima della fine.
