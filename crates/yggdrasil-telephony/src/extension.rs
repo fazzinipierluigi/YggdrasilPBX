@@ -255,6 +255,75 @@ fn ensure_numeric(number: &str, what: &str) -> Result<(), TelephonyError> {
 /// follow-me); una postazione ha un solo dispositivo, nessun PIN, nessun
 /// cellulare e nessun follow-me. PIN e postazione solo per interni con un
 /// numero di sole cifre.
+pub const ENCRYPTION_OFF_MESSAGE: &str = "Il SIP cifrato non è attivo sulla piattaforma";
+
+/// Regole della cifratura di un interno (spec §9.4): `preferita` e
+/// `obbligatoria` chiedono il TLS della piattaforma acceso e nessun telefono
+/// dell'interno di un modello senza SIP cifrato (`phones_without_tls`).
+pub fn check_encryption(
+    encryption: Encryption,
+    tls_enabled: bool,
+    phones_without_tls: &[crate::provisioning::Mac],
+) -> Result<(), TelephonyError> {
+    if !encryption.requires_tls() {
+        return Ok(());
+    }
+    if !tls_enabled {
+        return Err(TelephonyError::InvalidValue(
+            ENCRYPTION_OFF_MESSAGE.to_string(),
+        ));
+    }
+    if let Some(mac) = phones_without_tls.first() {
+        return Err(TelephonyError::InvalidValue(format!(
+            "Il telefono {} non supporta il SIP cifrato",
+            mac.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Imposta la cifratura dell'interno; `None` tiene il valore salvato.
+/// `false` se l'interno non esiste. 422 (`InvalidValue`) secondo
+/// [`check_encryption`]; i telefoni dell'interno di un modello senza
+/// `secure_sip` si cercano qui.
+pub async fn set_extension_encryption(
+    db: &Database,
+    number: &str,
+    encryption: Option<Encryption>,
+    tls_enabled: bool,
+) -> Result<bool, TelephonyError> {
+    let Some(extension) = find_extension(db, number).await? else {
+        return Ok(false);
+    };
+    let Some(encryption) = encryption else {
+        return Ok(true);
+    };
+    if encryption == extension.encryption {
+        return Ok(true);
+    }
+    let without: Vec<crate::provisioning::Mac> =
+        crate::provisioning::phones_of_extension(db, number)
+            .await?
+            .into_iter()
+            .filter(|phone| {
+                !crate::provisioning::find_model(phone.vendor, &phone.model)
+                    .is_some_and(|model| model.secure_sip)
+            })
+            .map(|phone| phone.mac)
+            .collect();
+    check_encryption(encryption, tls_enabled, &without)?;
+    let value = mongodb::bson::to_bson(&encryption)
+        .map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": { "encryption": value } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
+}
+
 pub fn validate_extension_options(extension: &Extension) -> Result<(), TelephonyError> {
     if let Some(class) = &extension.class_of_service {
         validate_name(class)?;

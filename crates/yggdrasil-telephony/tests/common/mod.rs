@@ -7,6 +7,9 @@ use yggdrasil_db::MongoContext;
 pub struct TestMongo {
     _container: ContainerAsync<Mongo>,
     pub ctx: MongoContext,
+    /// URI del container, per chi ha bisogno di un `mongodb::Client`.
+    #[allow(dead_code)]
+    pub uri: String,
 }
 
 pub async fn start() -> TestMongo {
@@ -30,5 +33,6 @@ pub async fn start() -> TestMongo {
     TestMongo {
         _container: container,
         ctx,
+        uri,
     }
 }

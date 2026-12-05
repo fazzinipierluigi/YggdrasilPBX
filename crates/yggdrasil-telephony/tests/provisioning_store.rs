@@ -355,7 +355,7 @@ async fn record_fetch_writes_at_most_once_a_minute_unless_ip_or_file_change() {
     .unwrap();
     assert_eq!(ghost, FetchWrite::Skipped);
 
-    record_refused(&db, &m, "203.0.113.9", DateTime::from_millis(t0))
+    record_refused(&db, &m, "203.0.113.9", None, DateTime::from_millis(t0))
         .await
         .unwrap();
     let refused = find_phone(&db, &m)
@@ -656,7 +656,7 @@ async fn migration_13_up_and_down() {
 
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![13, 14, 15]
+        vec![13, 14, 15, 16]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1189,7 +1189,7 @@ async fn migration_14_up_and_down() {
     assert_eq!(list_phones(&db).await.unwrap().len(), 1);
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![14, 15]
+        vec![14, 15, 16]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1499,8 +1499,160 @@ mod file_templates_and_choices {
         );
         assert_eq!(
             apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-            vec![15]
+            vec![15, 16]
         );
         assert!(get_firmware_choices(&db).await.unwrap().choices.is_empty());
+    }
+}
+
+// --- Fase 3, pezzo 4, Task 5: SIP su TLS ---
+
+mod sip_tls_phones {
+    use super::*;
+    use yggdrasil_telephony::provisioning::{RefusedReason, check_phone_transport};
+    use yggdrasil_telephony::sip_tls::Encryption;
+
+    #[tokio::test]
+    async fn phone_tls_transport_round_trip() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        let mut i = input("805ec0aa1601", None);
+        i.transport = Transport::Tls;
+        create_phone(&db, &i).await.unwrap();
+        let found = find_phone(&db, &mac("805ec0aa1601"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.transport, Transport::Tls);
+        let raw = db
+            .collection::<Document>(PHONES_COLLECTION)
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(raw.get_str("transport").unwrap(), "tls");
+        i.transport = Transport::Udp;
+        let updated = update_phone(&db, &mac("805ec0aa1601"), &i).await.unwrap();
+        assert_eq!(updated.transport, Transport::Udp);
+    }
+
+    #[test]
+    fn phone_transport_rules() {
+        let model = find_model(Vendor::Yealink, "T54W").unwrap();
+        assert!(check_phone_transport(model, Transport::Tls, &[], true).is_ok());
+        assert!(check_phone_transport(model, Transport::Tls, &[], false).is_err());
+        assert!(
+            check_phone_transport(model, Transport::Udp, &[Encryption::Preferita], true).is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_reason_is_recorded() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        create_phone(&db, &input("805ec0aa1601", None))
+            .await
+            .unwrap();
+        let m = mac("805ec0aa1601");
+        record_refused(
+            &db,
+            &m,
+            "203.0.113.9",
+            Some(RefusedReason::SecureConfigOverHttp),
+            DateTime::now(),
+        )
+        .await
+        .unwrap();
+        let refused = find_phone(&db, &m)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_refused
+            .unwrap();
+        assert_eq!(refused.reason, Some(RefusedReason::SecureConfigOverHttp));
+        record_refused(&db, &m, "203.0.113.9", None, DateTime::now())
+            .await
+            .unwrap();
+        let refused = find_phone(&db, &m)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_refused
+            .unwrap();
+        assert_eq!(refused.reason, None);
+    }
+
+    #[tokio::test]
+    async fn migration_16_up_and_down() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        // Documenti scritti prima della migrazione 16.
+        rollback_to(&db, &TELEPHONY_MIGRATIONS, 15).await.unwrap();
+        db.collection::<Document>("extensions")
+            .insert_one(doc! { "_id": "100", "number": "100" })
+            .await
+            .unwrap();
+        db.collection::<Document>("trunks")
+            .insert_one(doc! { "_id": "t", "port": 5060 })
+            .await
+            .unwrap();
+        let mut i = input("805ec0aa1601", None);
+        i.transport = Transport::Tls;
+        create_phone(&db, &i).await.unwrap();
+        let mut j = input("805ec0aa1602", None);
+        j.transport = Transport::Tcp;
+        create_phone(&db, &j).await.unwrap();
+
+        assert_eq!(
+            apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
+            vec![16]
+        );
+        let ext = db
+            .collection::<Document>("extensions")
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ext.get_str("encryption").unwrap(), "nessuna");
+        let trunk = db
+            .collection::<Document>("trunks")
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(trunk.get_str("transport").unwrap(), "udp");
+        assert_eq!(trunk.get_str("encryption").unwrap(), "nessuna");
+
+        rollback_to(&db, &TELEPHONY_MIGRATIONS, 15).await.unwrap();
+        let ext = db
+            .collection::<Document>("extensions")
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!ext.contains_key("encryption"));
+        let trunk = db
+            .collection::<Document>("trunks")
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!trunk.contains_key("transport") && !trunk.contains_key("encryption"));
+        assert_eq!(
+            find_phone(&db, &mac("805ec0aa1601"))
+                .await
+                .unwrap()
+                .unwrap()
+                .transport,
+            Transport::Udp
+        );
+        assert_eq!(
+            find_phone(&db, &mac("805ec0aa1602"))
+                .await
+                .unwrap()
+                .unwrap()
+                .transport,
+            Transport::Tcp
+        );
     }
 }

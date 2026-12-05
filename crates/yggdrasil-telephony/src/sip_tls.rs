@@ -14,6 +14,8 @@ use crate::settings::PLATFORM_CONFIG_COLLECTION;
 
 /// Porta del trasporto TLS (fissa, solo IPv4).
 pub const SIP_TLS_PORT: u16 = 5061;
+/// Database di controllo (lo stesso di `MongoContext::control`).
+const CONTROL_DATABASE: &str = "yggdrasil_control";
 /// `_id` del documento in `platform_config`.
 pub const PLATFORM_SIP_TLS_ID: &str = "sip_tls";
 /// Cartella dei file installati, sotto `<config_dir>`.
@@ -168,9 +170,66 @@ pub struct TenantTlsUse {
     pub trunks: u32,
 }
 
-/// Tenant attivi o sospesi che usano il TLS. Stub: vuoto (Task 5).
-pub async fn tls_references(_mongo: &mongodb::Client) -> Result<Vec<TenantTlsUse>, TelephonyError> {
-    Ok(Vec::new())
+/// Tenant attivi o sospesi che usano il TLS: interni con cifratura diversa
+/// da `nessuna`, telefoni con trasporto `tls` e trunk con trasporto `tls`
+/// o cifratura. Solo i tenant con almeno un uso, in ordine di slug.
+pub async fn tls_references(mongo: &mongodb::Client) -> Result<Vec<TenantTlsUse>, TelephonyError> {
+    use futures::TryStreamExt;
+    use mongodb::bson::Document;
+
+    let mut slugs: Vec<String> = mongo
+        .database(CONTROL_DATABASE)
+        .collection::<Document>("tenants")
+        .find(doc! { "status": { "$in": ["active", "suspended"] } })
+        .projection(doc! { "_id": 1 })
+        .await?
+        .try_collect::<Vec<Document>>()
+        .await?
+        .iter()
+        .filter_map(|d| d.get_str("_id").ok().map(str::to_string))
+        .collect();
+    slugs.sort();
+    let mut out = Vec::new();
+    for slug in slugs {
+        let db = mongo.database(&format!("tenant_{slug}"));
+        let count = |collection: &'static str, filter: Document| {
+            let db = db.clone();
+            async move {
+                let n = db
+                    .collection::<Document>(collection)
+                    .count_documents(filter)
+                    .await?;
+                Ok::<u32, TelephonyError>(u32::try_from(n).unwrap_or(u32::MAX))
+            }
+        };
+        let extensions = count(
+            crate::extension::EXTENSIONS_COLLECTION,
+            doc! { "encryption": { "$in": ["preferita", "obbligatoria"] } },
+        )
+        .await?;
+        let phones = count(
+            crate::provisioning::PHONES_COLLECTION,
+            doc! { "transport": "tls" },
+        )
+        .await?;
+        let trunks = count(
+            crate::trunk::TRUNKS_COLLECTION,
+            doc! { "$or": [
+                { "transport": "tls" },
+                { "encryption": { "$in": ["preferita", "obbligatoria"] } },
+            ] },
+        )
+        .await?;
+        if extensions + phones + trunks > 0 {
+            out.push(TenantTlsUse {
+                tenant: slug,
+                extensions,
+                phones,
+                trunks,
+            });
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
