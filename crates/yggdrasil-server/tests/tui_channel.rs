@@ -4197,3 +4197,374 @@ async fn phones_ops_run_the_shared_service_with_its_permissions_and_messages() {
     assert!(entries.iter().all(|entry| entry.user == writer_id));
     service.shutdown().await;
 }
+
+// --- Tasti e modelli dei tasti (Fase 3, pezzo 2, Task 14) -------------------
+
+fn key_row(index: u16, kind: &str, value: &str, label: &str) -> ui::KeyRow {
+    ui::KeyRow {
+        module: 0,
+        index,
+        kind: kind.into(),
+        value: value.into(),
+        label: label.into(),
+    }
+}
+
+fn tenant_key_ops() -> Vec<(Op, Level)> {
+    let mac = || "80:5e:c0:aa:16:01".to_string();
+    let t54w = |op: fn(String, String) -> Op| op("yealink".into(), "T54W".into());
+    vec![
+        (Op::PhoneModels, Level::Elenco),
+        (Op::PhoneKeysGet { mac: mac() }, Level::Lettura),
+        (
+            Op::PhoneKeysSet {
+                mac: mac(),
+                input: ui::KeysForm {
+                    mode: "inherit".into(),
+                    keys: Vec::new(),
+                },
+            },
+            Level::Scrittura,
+        ),
+        (Op::PhoneTemplatesList, Level::Lettura),
+        (
+            t54w(|vendor, model| Op::PhoneTemplateGet { vendor, model }),
+            Level::Lettura,
+        ),
+        (
+            t54w(|vendor, model| Op::PhoneTemplateSet {
+                vendor,
+                model,
+                keys: Vec::new(),
+            }),
+            Level::Scrittura,
+        ),
+        (
+            t54w(|vendor, model| Op::PhoneTemplateDelete { vendor, model }),
+            Level::Scrittura,
+        ),
+    ]
+}
+
+/// Ogni operazione nuova dei tasti passa dal servizio dei telefoni con il
+/// permesso della rotta REST e i testi condivisi; `phone_keys_get` dà lo
+/// stesso JSON della REST (quello che usa la prova end-to-end). Telefono,
+/// provisioning e linee in più portano i campi nuovi, e un client che non
+/// li manda non azzera niente.
+#[tokio::test]
+async fn phone_keys_ops_run_the_shared_service_with_its_permissions_and_messages() {
+    use serde_json::json;
+    use yggdrasil_server::services::audit;
+    use yggdrasil_ui::phones::{
+        INVALID_KEY_LABEL, INVALID_KEYS, INVALID_KEYS_MODE, INVALID_SPEED_DIAL,
+        INVALID_TEMPLATE_MODEL, KEY_KIND_INVALID, KEY_SERVICE_INVALID, KEY_VALUE_MISSING,
+        TEMPLATE_MISSING,
+    };
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    for number in ["101", "102", "103", "104"] {
+        add_extension(state, "acme", number).await;
+    }
+    let writer_id = add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![(Module::Phones, Level::Lettura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "elenco",
+        vec![(Module::Phones, Level::Elenco)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "senza",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let connect = |tenant: Option<&'static str>, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(tenant, user, "password123").await;
+            assert!(matches!(reply, ServerMsg::LoginOk { .. }), "{reply:?}");
+            client
+        }
+    };
+    let mut gestore = connect(Some("acme"), "gestore").await;
+    let mut lettore = connect(Some("acme"), "lettore").await;
+    let mut elenco = connect(Some("acme"), "elenco").await;
+    let mut senza = connect(Some("acme"), "senza").await;
+    let mut root = connect(None, "root").await;
+
+    for (op, level) in tenant_key_ops() {
+        assert!(!op.is_platform());
+        assert_eq!(root.call(op.clone()).await, denied(), "{op:?}");
+        assert_eq!(senza.call(op.clone()).await, denied(), "{op:?}");
+        if level > Level::Elenco {
+            assert_eq!(elenco.call(op.clone()).await, denied(), "{op:?}");
+        }
+        if level > Level::Lettura {
+            assert_eq!(lettore.call(op.clone()).await, denied(), "{op:?}");
+        }
+    }
+
+    // Il catalogo viene dal servizio, come per la REST.
+    let models = elenco.call(Op::PhoneModels).await.unwrap();
+    let models = models.as_array().unwrap();
+    let t54w = models.iter().find(|m| m["model"] == "T54W").unwrap();
+    assert_eq!(t54w["vendor"], "yealink");
+    assert_eq!(t54w["kind"], "desk");
+    assert_eq!(t54w["keys"], 27);
+    let w70b = models.iter().find(|m| m["model"] == "W70B").unwrap();
+    assert_eq!(w70b["kind"], "dect_base");
+    assert_eq!(w70b["lines"], 10);
+
+    gestore
+        .call(Op::PhoneCreate {
+            input: phone_form("80:5e:c0:aa:16:01", "T54W", "101"),
+        })
+        .await
+        .unwrap();
+
+    // Modello dei tasti: errori con i testi condivisi, mai quelli del dominio.
+    let template_set = |keys: Vec<ui::KeyRow>| Op::PhoneTemplateSet {
+        vendor: "yealink".into(),
+        model: "T54W".into(),
+        keys,
+    };
+    let error = |field: &str, message: &str| Err(ManageError::at(field, message));
+    for (row, expected) in [
+        (key_row(99, "blf", "102", ""), error("keys", INVALID_KEYS)),
+        (key_row(1, "blf", "999", ""), error("keys", INVALID_KEYS)),
+        (key_row(1, "boh", "1", ""), error("keys", KEY_KIND_INVALID)),
+        (key_row(1, "blf", " ", ""), error("keys", KEY_VALUE_MISSING)),
+        (
+            key_row(1, "service", "boh", ""),
+            error("keys", KEY_SERVICE_INVALID),
+        ),
+        (
+            key_row(1, "speed_dial", "12a", ""),
+            error("keys", INVALID_SPEED_DIAL),
+        ),
+        (
+            key_row(1, "blf", "102", &"x".repeat(21)),
+            error("keys", INVALID_KEY_LABEL),
+        ),
+    ] {
+        assert_eq!(gestore.call(template_set(vec![row])).await, expected);
+    }
+    assert_eq!(
+        gestore
+            .call(Op::PhoneTemplateSet {
+                vendor: "yealink".into(),
+                model: "W70B".into(),
+                keys: Vec::new(),
+            })
+            .await,
+        error("model", INVALID_TEMPLATE_MODEL)
+    );
+    let saved = gestore
+        .call(template_set(vec![
+            key_row(1, "blf", "102", ""),
+            key_row(2, "service", "voicemail", "VM"),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(saved["keys"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        lettore.call(Op::PhoneTemplatesList).await.unwrap(),
+        json!([{"vendor": "yealink", "model": "T54W", "keys": 2, "phones": 1}])
+    );
+    let template = lettore
+        .call(Op::PhoneTemplateGet {
+            vendor: "yealink".into(),
+            model: "T54W".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        template["keys"][1],
+        json!({"module": 0, "index": 2, "kind": {"type": "service", "code": "voicemail"}, "label": "VM"})
+    );
+    assert_eq!(
+        lettore
+            .call(Op::PhoneTemplateGet {
+                vendor: "yealink".into(),
+                model: "T46U".into(),
+            })
+            .await,
+        Ok(serde_json::Value::Null)
+    );
+
+    // `phone_keys_get`: lo stesso JSON della REST.
+    let keys = lettore
+        .call(Op::PhoneKeysGet {
+            mac: "80:5e:c0:aa:16:01".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(keys["mode"], "inherit");
+    assert_eq!(
+        keys["keys"][0],
+        json!({"module": 0, "index": 1, "kind": {"type": "blf", "extension": "102"}, "label": null})
+    );
+    assert_eq!(
+        keys["effective"][0]["action"],
+        json!({"type": "blf", "number": "102"})
+    );
+    assert_eq!(
+        keys["effective"][1]["action"],
+        json!({"type": "speed_dial", "number": "*97"})
+    );
+    assert_eq!(keys["effective"][1]["label"], "VM");
+    assert_eq!(keys["warnings"], json!([]));
+
+    // Tasti propri, errori e ritorno al modello.
+    let keys_set = |mode: &str, keys: Vec<ui::KeyRow>| Op::PhoneKeysSet {
+        mac: "80:5e:c0:aa:16:01".into(),
+        input: ui::KeysForm {
+            mode: mode.into(),
+            keys,
+        },
+    };
+    assert_eq!(
+        gestore.call(keys_set("boh", Vec::new())).await,
+        error("mode", INVALID_KEYS_MODE)
+    );
+    assert_eq!(
+        gestore
+            .call(keys_set("custom", vec![key_row(1, "line", "17", "")]))
+            .await,
+        error("keys", INVALID_KEYS)
+    );
+    let custom = gestore
+        .call(keys_set(
+            "custom",
+            vec![key_row(3, "speed_dial", "0612345", "Ufficio")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(custom["mode"], "custom");
+    assert_eq!(custom["effective"][0]["index"], 3);
+    let inherit = gestore.call(keys_set("inherit", Vec::new())).await.unwrap();
+    assert_eq!(inherit["mode"], "inherit");
+    assert_eq!(inherit["keys"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        gestore
+            .call(Op::PhoneKeysGet {
+                mac: "80:5e:c0:aa:16:99".into()
+            })
+            .await,
+        Err(ManageError::general(ui::NOT_FOUND))
+    );
+
+    // Cancellazione del modello: la seconda volta non c'è più.
+    let delete = || Op::PhoneTemplateDelete {
+        vendor: "yealink".into(),
+        model: "T54W".into(),
+    };
+    gestore.call(delete()).await.unwrap();
+    assert_eq!(
+        gestore.call(delete()).await,
+        Err(ManageError::general(TEMPLATE_MISSING))
+    );
+
+    // Base DECT con «Portatile 2» e impostazioni proprie; un client che non
+    // manda i campi nuovi non li azzera.
+    let mut w70b = phone_form("80:5e:c0:aa:16:02", "W70B", "103");
+    w70b.extra_lines = Some(vec![ui::ExtraLineRow {
+        line: 2,
+        extension: "104".into(),
+    }]);
+    w70b.overrides = Some(Box::new(ui::OverridesForm {
+        language: "en".into(),
+        timezone: String::new(),
+        time_format: "h12".into(),
+        ringtone: String::new(),
+    }));
+    gestore.call(Op::PhoneCreate { input: w70b }).await.unwrap();
+    let mut old_client = phone_form("", "W70B", "103");
+    old_client.label = "Magazzino".into();
+    gestore
+        .call(Op::PhoneUpdate {
+            mac: "80:5e:c0:aa:16:02".into(),
+            input: old_client,
+        })
+        .await
+        .unwrap();
+    let detail = lettore
+        .call(Op::PhoneGet {
+            mac: "80:5e:c0:aa:16:02".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        detail["extra_lines"],
+        json!([{"line": 2, "extension": "104"}])
+    );
+    assert_eq!(detail["overrides"]["language"], "en");
+    assert_eq!(detail["overrides"]["time_format"], "h12");
+    assert_eq!(detail["effective"]["time_format"], "h12");
+
+    // Impostazioni del tenant con fuso, formato dell'ora e suoneria.
+    let settings = |timezone: Option<&str>, time_format: Option<&str>, ringtone: Option<&str>| {
+        Op::ProvisioningSet {
+            input: ui::ProvisioningForm {
+                sip_host: String::new(),
+                resync_min: "60".into(),
+                language: "it".into(),
+                networks: String::new(),
+                timezone: timezone.map(str::to_string),
+                time_format: time_format.map(str::to_string),
+                ringtone: ringtone.map(str::to_string),
+            },
+        }
+    };
+    let saved = gestore
+        .call(settings(Some("Europe/Rome"), Some("h24"), Some("ring2")))
+        .await
+        .unwrap();
+    assert_eq!(saved["timezone"], "Europe/Rome");
+    assert_eq!(saved["time_format"], "h24");
+    assert_eq!(saved["ringtone"], "ring2");
+    assert_eq!(
+        gestore.call(settings(None, Some("h36"), None)).await,
+        error("time_format", yggdrasil_ui::phones::INVALID_TIME_FORMAT)
+    );
+    let kept = gestore.call(settings(None, None, None)).await.unwrap();
+    assert_eq!(kept["timezone"], "Europe/Rome");
+    assert_eq!(kept["time_format"], "h24");
+    assert_eq!(kept["ringtone"], "ring2");
+
+    let slug = TenantSlug::parse("acme").unwrap();
+    let entries = audit::list(&state.mongo.tenant(&slug)).await.unwrap();
+    let actions: Vec<&str> = entries.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            audit::PHONE_CREATE,
+            audit::PHONE_TEMPLATE_SET,
+            audit::PHONE_KEYS,
+            audit::PHONE_KEYS,
+            audit::PHONE_TEMPLATE_DELETE,
+            audit::PHONE_CREATE,
+            audit::PHONE_UPDATE,
+            audit::PROVISIONING_SETTINGS,
+            audit::PROVISIONING_SETTINGS,
+        ]
+    );
+    assert!(entries.iter().all(|entry| entry.user == writer_id));
+    service.shutdown().await;
+}

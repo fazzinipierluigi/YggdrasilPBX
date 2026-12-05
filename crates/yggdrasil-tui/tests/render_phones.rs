@@ -101,6 +101,17 @@ fn call(app: &mut App, call: PhonesCall, value: Value) -> Vec<Action> {
     app.on_reply(Purpose::Phones(call), Ok(value))
 }
 
+/// Catalogo dei modelli (`PhoneModels`): il modulo del telefono lo prende
+/// dal servizio.
+fn models_json() -> Value {
+    json!([
+        {"vendor": "yealink", "model": "T31P", "kind": "desk", "lines": 2, "keys": 0,
+         "line_keys": 0, "expansion": null},
+        {"vendor": "yealink", "model": "T54W", "kind": "desk", "lines": 16, "keys": 27,
+         "line_keys": 27, "expansion": {"name": "EXP50", "keys": 60, "max_modules": 3}}
+    ])
+}
+
 fn phones_json() -> Value {
     json!([
         {
@@ -234,6 +245,7 @@ fn create_form_uses_the_shared_validation_and_builds_the_operation() {
     let mut app = tenant(AccessLevel::Scrittura);
     open(&mut app, "Telefoni");
     call(&mut app, PhonesCall::List, json!([]));
+    call(&mut app, PhonesCall::Models, models_json());
 
     // MAC non valido: niente parte e il campo mostra il testo condiviso.
     press(&mut app, KeyCode::Char('n'));
@@ -274,6 +286,7 @@ fn create_form_uses_the_shared_validation_and_builds_the_operation() {
 fn unknown_phone_prefills_the_create_form() {
     let mut app = tenant(AccessLevel::Scrittura);
     open(&mut app, "Telefoni");
+    call(&mut app, PhonesCall::Models, models_json());
     press(&mut app, KeyCode::Right);
     let now = app.now;
     assert!(app.on_tick(now).contains(&Action::Call {
@@ -355,7 +368,11 @@ fn settings_tab_shows_the_url_and_saves_with_shared_checks() {
                 resync_min: "60".into(),
                 language: "it".into(),
                 networks: "192.168.1.0/24".into(),
-                ..ProvisioningForm::default()
+                // Il modulo mostra anche fuso, formato dell'ora e suoneria:
+                // partono come li ha letti (un servizio vecchio non li dà).
+                timezone: Some(String::new()),
+                time_format: Some(String::new()),
+                ringtone: Some("default".into()),
             },
         }
     );

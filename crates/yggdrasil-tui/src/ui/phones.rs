@@ -3,6 +3,14 @@
 //! l'anteprima mascherata della configurazione e la rotazione dell'URL del
 //! provisioning (si conferma scrivendo lo slug del tenant).
 //!
+//! Pezzo 2: la scheda «Modelli dei tasti», la vista «Tasti» del telefono
+//! (`ui/phone_keys.rs`), le linee in più («Portatile N» per una base DECT),
+//! i moduli di espansione e le impostazioni proprie del telefono, il fuso,
+//! il formato dell'ora e la suoneria del tenant. Il catalogo dei modelli
+//! viene dal servizio (`PhoneModels`); la modifica di un telefono rilegge
+//! il telefono dal server prima di aprire il modulo, e i campi che il
+//! modulo non mostra restano come sono.
+//!
 //! Testi, etichette e validazioni sono quelli di `yggdrasil_ui::phones`. La
 //! password SIP e il token non passano mai di qui: l'URL col token lo manda
 //! il servizio solo a chi ha `Phones: Scrittura`.
@@ -17,25 +25,31 @@ use serde_json::Value;
 
 use yggdrasil_ui::backup::{NO, RESTORE_SLUG_LABEL, SLUG_MISMATCH, YES, restore_confirmed};
 use yggdrasil_ui::phones::{
-    COUNT_LABEL, EXTENSION_LABEL, FIRST_SEEN_LABEL, HOW_TO_CONNECT, IP_LABEL, LABEL_LABEL,
-    LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL, LAST_REFUSED_LABEL, LAST_SEEN_LABEL, MAC_LABEL,
-    MODEL_LABEL, MODELS, NETWORKS_LABEL, NEVER, NO_EXTENSION, NO_PHONES, NO_UNKNOWN,
-    NOT_CONFIGURED, PAGE_TITLE, PHONE_DELETED, PHONE_SAVED, PREVIEW_LABEL, PREVIOUS_UNTIL_LABEL,
-    READING, RESYNC_LABEL, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES,
-    SETTINGS_SAVED, SIP_HOST_LABEL, TAB_PHONES, TAB_SETTINGS, TAB_UNKNOWN, TRANSPORT_LABEL,
-    TRANSPORTS, UNKNOWN_DELETED, URL_LABEL, URL_ROTATED, USER_AGENT_LABEL, VENDORS,
-    delete_phone_question, format_mac, label_of, parse_mac, parse_networks,
-    remove_unknown_question, validate_label, validate_resync, warning_label,
+    COUNT_LABEL, EFFECTIVE_LABEL, EXPANSION_LABEL, EXTENSION_LABEL, EXTRA_LINES_LABEL,
+    FIRST_SEEN_LABEL, HOW_TO_CONNECT, INHERIT_FROM_TENANT, IP_LABEL, KEYS_COUNT_LABEL,
+    KEYS_SOURCE_LABEL, KEYS_SOURCES, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL,
+    LAST_REFUSED_LABEL, LAST_SEEN_LABEL, MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER,
+    NO_EXTENSION, NO_PHONES, NO_TEMPLATES, NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED,
+    OVERRIDES_LABEL, PAGE_TITLE, PHONE_DELETED, PHONE_LANGUAGE_LABEL, PHONE_SAVED,
+    PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIOUS_UNTIL_LABEL, READING, RESYNC_LABEL,
+    RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES,
+    SETTINGS_SAVED, SIP_HOST_LABEL, TAB_KEYS, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN,
+    TEMPLATE_DELETED, TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_LABEL,
+    TRANSPORT_LABEL, TRANSPORTS, UNKNOWN_DELETED, URL_LABEL, URL_ROTATED, USER_AGENT_LABEL,
+    VENDORS, delete_phone_question, delete_template_question, format_mac, label_of, line_label,
+    parse_mac, parse_networks, remove_unknown_question, settings_notes, time_format_label,
+    validate_label, validate_resync, warning_label,
 };
 use yggdrasil_ui::server::phones::mask_prov_url;
-use yggdrasil_ui::server::{ManageError, PhoneForm, ProvisioningForm};
+use yggdrasil_ui::server::{ExtraLineRow, ManageError, OverridesForm, PhoneForm, ProvisioningForm};
 
 use crate::protocol::{Identity, Op};
-use crate::ui::app::{Action, Effects, FormOverlay, Overlay, Purpose, Submit, decode};
+use crate::ui::app::{Action, Effects, FormOverlay, Notice, Overlay, Purpose, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style, wrapped};
 use crate::ui::manage::form_overlay;
+use crate::ui::phone_keys::{KeyWarningItem, KeysView, ModelItem, TemplateRowItem, find_model};
 use crate::ui::poll::Poll;
 use crate::ui::shell::Ctx;
 
@@ -76,21 +90,66 @@ pub struct RefusedItem {
     pub ip: String,
 }
 
-/// Risposta di `PhoneGet`: mai la password SIP né il token.
-/// Avvisi del dettaglio: stringhe (pezzo 1) o oggetti con `type` (tasti).
-fn warning_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    let values = Vec::<serde_json::Value>::deserialize(d)?;
+/// Avviso del dettaglio: un nome (pezzo 1) o un avviso dei tasti con la
+/// posizione.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetailWarning {
+    Name(String),
+    Key(KeyWarningItem),
+}
+
+impl DetailWarning {
+    fn text(&self) -> String {
+        match self {
+            Self::Name(name) => warning_label(name),
+            Self::Key(warning) => warning.text(),
+        }
+    }
+}
+
+/// Avvisi del dettaglio: stringhe (pezzo 1) o oggetti con `type` (tasti);
+/// una forma sconosciuta si salta.
+fn detail_warnings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<DetailWarning>, D::Error> {
+    let values = Vec::<Value>::deserialize(d)?;
     Ok(values
-        .iter()
-        .filter_map(|value| {
-            value
-                .as_str()
-                .or_else(|| value.get("type").and_then(serde_json::Value::as_str))
-                .map(str::to_string)
+        .into_iter()
+        .filter_map(|value| match value {
+            Value::String(name) => Some(DetailWarning::Name(name)),
+            other => serde_json::from_value(other).ok().map(DetailWarning::Key),
         })
         .collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ExtraLineItem {
+    pub line: u8,
+    pub extension: String,
+}
+
+/// Impostazioni proprie del telefono: assente vuol dire «Come il tenant».
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct OverridesItem {
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub time_format: Option<String>,
+    #[serde(default)]
+    pub ringtone: Option<String>,
+}
+
+/// Impostazioni che il file scrive.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EffectiveSettingsItem {
+    pub language: String,
+    pub timezone: String,
+    #[serde(default)]
+    pub time_format: Option<String>,
+    pub ringtone: String,
+}
+
+/// Risposta di `PhoneGet`: mai la password SIP né il token.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DetailItem {
     pub phone: PhoneItem,
@@ -99,12 +158,22 @@ pub struct DetailItem {
     pub last_fetch: Option<FetchItem>,
     #[serde(default)]
     pub last_refused: Option<RefusedItem>,
-    /// Nomi degli avvisi: quelli dei tasti arrivano come oggetti con `type`.
-    #[serde(default, deserialize_with = "warning_names")]
-    pub warnings: Vec<String>,
+    #[serde(default, deserialize_with = "detail_warnings")]
+    pub warnings: Vec<DetailWarning>,
     /// Anteprima mascherata (password `********`, token `<token>`).
     #[serde(default)]
     pub preview: String,
+    #[serde(default)]
+    pub extra_lines: Vec<ExtraLineItem>,
+    #[serde(default)]
+    pub expansion_modules: u8,
+    #[serde(default)]
+    pub overrides: OverridesItem,
+    #[serde(default)]
+    pub effective: Option<EffectiveSettingsItem>,
+    /// `template`, `custom` o `none`.
+    #[serde(default)]
+    pub keys_source: Option<String>,
 }
 
 /// Risposta di `ProvisioningGet`. `Debug` è scritto a mano: mai il token
@@ -124,6 +193,14 @@ pub struct SettingsItem {
     pub language: String,
     #[serde(default)]
     pub networks: Vec<String>,
+    /// Fuso dei telefoni; `None`: quello del tenant.
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// `h24`, `h12`; `None`: non gestito.
+    #[serde(default)]
+    pub time_format: Option<String>,
+    #[serde(default)]
+    pub ringtone: Option<String>,
 }
 
 impl std::fmt::Debug for SettingsItem {
@@ -137,6 +214,9 @@ impl std::fmt::Debug for SettingsItem {
             .field("resync_min", &self.resync_min)
             .field("language", &self.language)
             .field("networks", &self.networks)
+            .field("timezone", &self.timezone)
+            .field("time_format", &self.time_format)
+            .field("ringtone", &self.ringtone)
             .finish()
     }
 }
@@ -173,16 +253,18 @@ pub enum PhonesTab {
     Phones,
     Unknown,
     Settings,
+    Templates,
 }
 
 impl PhonesTab {
-    const ALL: [Self; 3] = [Self::Phones, Self::Unknown, Self::Settings];
+    const ALL: [Self; 4] = [Self::Phones, Self::Unknown, Self::Settings, Self::Templates];
 
     fn label(self) -> &'static str {
         match self {
             Self::Phones => TAB_PHONES,
             Self::Unknown => TAB_UNKNOWN,
             Self::Settings => TAB_SETTINGS,
+            Self::Templates => TAB_TEMPLATES,
         }
     }
 
@@ -198,6 +280,21 @@ pub enum PhonesCall {
     Detail,
     Unknown,
     Settings,
+    /// Catalogo dei modelli (una volta).
+    Models,
+    /// Scheda «Modelli dei tasti».
+    Templates,
+    /// Tasti della vista «Tasti» aperta (telefono o modello dei tasti).
+    Keys,
+    /// Telefono riletto per il modulo di modifica.
+    Edit,
+    /// Tasti riletti per togliere quello in questa posizione.
+    RemoveKey {
+        module: u8,
+        index: u16,
+    },
+    /// Tasti del modello riletti per «Personalizza partendo dal modello».
+    CopyTemplate,
 }
 
 /// Modulo del telefono: nuovo, o modifica del MAC dato.
@@ -213,9 +310,14 @@ pub struct PhonesView {
     phones: Option<Vec<PhoneItem>>,
     unknown: Option<Vec<UnknownItem>>,
     settings: Option<SettingsItem>,
+    /// Catalogo dei modelli, dal servizio.
+    models: Option<Vec<ModelItem>>,
+    templates: Option<Vec<TemplateRowItem>>,
     /// Dettaglio aperto (MAC, poi la risposta).
     detail_mac: Option<String>,
     detail: Option<DetailItem>,
+    /// Vista «Tasti» aperta, sopra il dettaglio o la scheda dei modelli.
+    keys: Option<KeysView>,
     error: Option<String>,
     settings_error: Option<String>,
     poll: Poll,
@@ -235,8 +337,11 @@ impl PhonesView {
             phones: None,
             unknown: None,
             settings: None,
+            models: None,
+            templates: None,
             detail_mac: None,
             detail: None,
+            keys: None,
             error: None,
             settings_error: None,
             poll: Poll::once(),
@@ -268,12 +373,21 @@ impl PhonesView {
             PhonesTab::Settings => {
                 vec![Self::call(PhonesCall::Settings, Op::ProvisioningGet)]
             }
+            PhonesTab::Templates => {
+                vec![Self::call(PhonesCall::Templates, Op::PhoneTemplatesList)]
+            }
         };
+        if self.models.is_none() {
+            actions.push(Self::call(PhonesCall::Models, Op::PhoneModels));
+        }
         if let Some(mac) = &self.detail_mac {
             actions.push(Self::call(
                 PhonesCall::Detail,
                 Op::PhoneGet { mac: mac.clone() },
             ));
+        }
+        if let Some(fetch) = self.keys.as_ref().and_then(KeysView::fetch) {
+            actions.push(fetch);
         }
         actions
     }
@@ -282,9 +396,9 @@ impl PhonesView {
         self.poll.force();
     }
 
-    /// Il dettaglio ha il suo `Esc`.
+    /// Il dettaglio e la vista dei tasti hanno il loro `Esc`.
     pub fn handles_esc(&self) -> bool {
-        self.detail_mac.is_some()
+        self.detail_mac.is_some() || self.keys.is_some()
     }
 
     fn open_tab(&mut self, tab: PhonesTab) {
@@ -296,15 +410,29 @@ impl PhonesView {
         }
     }
 
+    /// Modelli fissi del catalogo: le righe della scheda «Modelli dei tasti».
+    fn desk_models(&self) -> Vec<&ModelItem> {
+        self.models
+            .iter()
+            .flatten()
+            .filter(|model| !model.dect())
+            .collect()
+    }
+
     fn len(&self) -> usize {
         match self.tab {
             PhonesTab::Phones => self.phones.as_ref().map_or(0, Vec::len),
             PhonesTab::Unknown => self.unknown.as_ref().map_or(0, Vec::len),
             PhonesTab::Settings => 0,
+            PhonesTab::Templates => self.desk_models().len(),
         }
     }
 
-    pub fn on_reply(&mut self, call: PhonesCall, result: Result<Value, ManageError>) {
+    fn model_of(&self, vendor: &str, model: &str) -> Option<&ModelItem> {
+        find_model(self.models.as_deref().unwrap_or_default(), vendor, model)
+    }
+
+    pub fn on_reply(&mut self, call: PhonesCall, result: Result<Value, ManageError>) -> Effects {
         match call {
             PhonesCall::Settings => {
                 match result.and_then(decode::<SettingsItem>) {
@@ -318,6 +446,47 @@ impl PhonesView {
                     self.poll.done();
                 }
             }
+            PhonesCall::Models => match result.and_then(decode::<Vec<ModelItem>>) {
+                Ok(models) => self.models = Some(models),
+                Err(error) => self.error = Some(error.message),
+            },
+            PhonesCall::Templates => {
+                if self.tab == PhonesTab::Templates {
+                    self.poll.done();
+                }
+                match result.and_then(decode::<Vec<TemplateRowItem>>) {
+                    Ok(rows) => {
+                        self.templates = Some(rows);
+                        if self.tab == PhonesTab::Templates {
+                            self.error = None;
+                            self.selected = self.selected.min(self.len().saturating_sub(1));
+                        }
+                    }
+                    Err(error) => self.error = Some(error.message),
+                }
+            }
+            PhonesCall::Keys => {
+                if let Some(keys) = &mut self.keys {
+                    keys.on_reply(result);
+                }
+            }
+            PhonesCall::RemoveKey { .. } | PhonesCall::CopyTemplate => {
+                return self
+                    .keys
+                    .as_ref()
+                    .map_or_else(Effects::default, |keys| keys.on_fresh(call, result));
+            }
+            PhonesCall::Edit => {
+                return match result.and_then(decode::<DetailItem>) {
+                    Ok(detail) => Effects::overlay(Overlay::Form(phone_form(
+                        PhoneSave::Update(detail.phone.mac.clone()),
+                        Some(&detail),
+                        None,
+                        self.models.as_deref().unwrap_or_default(),
+                    ))),
+                    Err(error) => Effects::notice(Notice::error(error.message)),
+                };
+            }
             PhonesCall::Detail => match result.and_then(decode::<DetailItem>) {
                 Ok(detail) => {
                     if self.detail_mac.as_deref() == Some(detail.phone.mac.as_str()) {
@@ -329,6 +498,7 @@ impl PhonesView {
                     // Il telefono non c'è più: si torna all'elenco.
                     self.detail_mac = None;
                     self.detail = None;
+                    self.keys = None;
                     self.error = Some(error.message);
                 }
             },
@@ -347,7 +517,7 @@ impl PhonesView {
                         .map(|rows| self.unknown = Some(rows))
                 };
                 if !current {
-                    return;
+                    return Effects::default();
                 }
                 match outcome {
                     Ok(()) => {
@@ -358,6 +528,7 @@ impl PhonesView {
                 }
             }
         }
+        Effects::default()
     }
 
     fn selected_phone(&self) -> Option<&PhoneItem> {
@@ -366,6 +537,20 @@ impl PhonesView {
 
     fn selected_unknown(&self) -> Option<&UnknownItem> {
         self.unknown.as_ref()?.get(self.selected)
+    }
+
+    fn selected_model(&self) -> Option<&ModelItem> {
+        self.desk_models().get(self.selected).copied()
+    }
+
+    /// Il modello scelto ha un modello dei tasti salvato.
+    fn selected_template(&self) -> Option<&ModelItem> {
+        let model = self.selected_model()?;
+        self.templates
+            .iter()
+            .flatten()
+            .any(|row| row.vendor == model.vendor && row.model == model.model)
+            .then_some(model)
     }
 
     /// Il telefono su cui agiscono modifica ed eliminazione: quello del
@@ -380,6 +565,19 @@ impl PhonesView {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, ctx: &Ctx) -> Effects {
+        if let Some(keys) = &mut self.keys {
+            return match key.code {
+                KeyCode::Esc => {
+                    self.keys = None;
+                    Effects::default()
+                }
+                KeyCode::Char('u') => {
+                    self.poll.force();
+                    Effects::default()
+                }
+                _ => keys.handle_key(key),
+            };
+        }
         if self.detail_mac.is_some() {
             return self.detail_key(key);
         }
@@ -395,7 +593,7 @@ impl PhonesView {
                 self.open_tab(PhonesTab::ALL[index]);
                 return Effects::default();
             }
-            KeyCode::Char(digit @ '1'..='3') => {
+            KeyCode::Char(digit @ '1'..='4') => {
                 self.open_tab(PhonesTab::ALL[usize::from(digit as u8 - b'1')]);
                 return Effects::default();
             }
@@ -428,20 +626,27 @@ impl PhonesView {
                 }
                 Effects::default()
             }
-            (PhonesTab::Phones, KeyCode::Char('n')) => {
-                Effects::overlay(Overlay::Form(phone_form(PhoneSave::Create, None, None)))
-            }
+            (PhonesTab::Phones, KeyCode::Char('n')) => match &self.models {
+                Some(models) => Effects::overlay(Overlay::Form(phone_form(
+                    PhoneSave::Create,
+                    None,
+                    None,
+                    models,
+                ))),
+                None => Effects::default(),
+            },
             (PhonesTab::Phones, KeyCode::Char('e')) => self.edit_effects(),
             (PhonesTab::Phones, KeyCode::Char('x')) => self.delete_effects(),
             (PhonesTab::Unknown, KeyCode::Char('a')) => {
-                self.selected_unknown()
-                    .map_or_else(Effects::default, |row| {
-                        Effects::overlay(Overlay::Form(phone_form(
-                            PhoneSave::Create,
-                            None,
-                            Some(row),
-                        )))
-                    })
+                match (self.selected_unknown(), &self.models) {
+                    (Some(row), Some(models)) => Effects::overlay(Overlay::Form(phone_form(
+                        PhoneSave::Create,
+                        None,
+                        Some(row),
+                        models,
+                    ))),
+                    _ => Effects::default(),
+                }
             }
             (PhonesTab::Unknown, KeyCode::Char('x')) => self
                 .selected_unknown()
@@ -460,6 +665,20 @@ impl PhonesView {
                 }
                 _ => Effects::default(),
             },
+            (PhonesTab::Templates, KeyCode::Enter) => {
+                let Some(model) = self.selected_model().cloned() else {
+                    return Effects::default();
+                };
+                let view = KeysView::for_template(model);
+                let fetch = view.fetch();
+                self.keys = Some(view);
+                Effects::actions(fetch.into_iter().collect())
+            }
+            (PhonesTab::Templates, KeyCode::Char('x')) => self
+                .selected_template()
+                .map_or_else(Effects::default, |model| {
+                    Effects::overlay(Overlay::Confirm(template_confirm(model)))
+                }),
             _ => Effects::default(),
         }
     }
@@ -477,17 +696,33 @@ impl PhonesView {
             }
             KeyCode::Char('e') => self.edit_effects(),
             KeyCode::Char('x') => self.delete_effects(),
+            KeyCode::Char('t') => {
+                let Some(detail) = &self.detail else {
+                    return Effects::default();
+                };
+                let model = self
+                    .model_of(&detail.phone.vendor, &detail.phone.model)
+                    .cloned();
+                let view =
+                    KeysView::for_phone(detail.phone.mac.clone(), model, detail.expansion_modules);
+                let fetch = view.fetch();
+                self.keys = Some(view);
+                Effects::actions(fetch.into_iter().collect())
+            }
             _ => Effects::default(),
         }
     }
 
+    /// La modifica rilegge il telefono: il modulo parte dai valori del
+    /// server, con linee in più e impostazioni proprie.
     fn edit_effects(&self) -> Effects {
         self.target_phone().map_or_else(Effects::default, |phone| {
-            Effects::overlay(Overlay::Form(phone_form(
-                PhoneSave::Update(phone.mac.clone()),
-                Some((phone, self.detail.as_ref().map(|d| d.transport.as_str()))),
-                None,
-            )))
+            Effects::actions(vec![Self::call(
+                PhonesCall::Edit,
+                Op::PhoneGet {
+                    mac: phone.mac.clone(),
+                },
+            )])
         })
     }
 
@@ -498,9 +733,13 @@ impl PhonesView {
     }
 
     pub fn keys(&self) -> Vec<KeyHint> {
+        if let Some(keys) = &self.keys {
+            return keys.hints();
+        }
         if self.detail_mac.is_some() {
             return vec![
                 ("e", "modifica"),
+                ("t", TAB_KEYS),
                 ("x", "elimina"),
                 ("u", "aggiorna"),
                 ("Esc", "elenco"),
@@ -526,6 +765,14 @@ impl PhonesView {
                 keys.push(("m", "modifica"));
                 keys.push(("r", "nuovo URL"));
             }
+            PhonesTab::Templates => {
+                if self.selected_model().is_some() {
+                    keys.push(("Invio", TAB_KEYS));
+                }
+                if self.selected_template().is_some() {
+                    keys.push(("x", "elimina"));
+                }
+            }
         }
         keys.push(("u", "aggiorna"));
         keys
@@ -537,10 +784,16 @@ impl PhonesView {
             lines.push(Line::styled(error.clone(), error_style()));
         }
         let mut selected_line = 0usize;
-        let loaded = if self.detail_mac.is_some() {
+        let loaded = if let Some(keys) = &self.keys {
+            keys.lines(&mut lines, &mut selected_line);
+            true
+        } else if self.detail_mac.is_some() {
             self.detail
                 .as_ref()
-                .map(|detail| detail_lines(detail, &mut lines))
+                .map(|detail| {
+                    let model = self.model_of(&detail.phone.vendor, &detail.phone.model);
+                    detail_lines(detail, model, &mut lines);
+                })
                 .is_some()
         } else {
             match self.tab {
@@ -569,6 +822,19 @@ impl PhonesView {
                         .map(|settings| settings_lines(settings, &mut lines))
                         .is_some()
                 }
+                PhonesTab::Templates => match (&self.models, &self.templates) {
+                    (Some(_), Some(rows)) => {
+                        templates_lines(
+                            &self.desk_models(),
+                            rows,
+                            self.selected,
+                            &mut lines,
+                            &mut selected_line,
+                        );
+                        true
+                    }
+                    _ => false,
+                },
             }
         };
         let failed = self.error.is_some() || self.settings_error.is_some();
@@ -624,7 +890,8 @@ fn tab_bar(current: PhonesTab) -> Line<'static> {
     Line::from(spans)
 }
 
-fn model_name(vendor: &str, model: &str) -> String {
+/// «Yealink T54W».
+pub(crate) fn model_name(vendor: &str, model: &str) -> String {
     format!("{} {model}", label_of(&VENDORS, vendor))
 }
 
@@ -744,11 +1011,61 @@ fn settings_lines(settings: &SettingsItem, lines: &mut Vec<Line<'static>>) {
         settings.networks.join(", ")
     };
     lines.push(Line::raw(format!("{NETWORKS_LABEL}: {networks}")));
+    lines.push(Line::raw(format!(
+        "{TIMEZONE_LABEL}: {}",
+        settings
+            .timezone
+            .clone()
+            .unwrap_or_else(|| INHERIT_FROM_TENANT.to_string())
+    )));
+    lines.push(Line::raw(format!(
+        "{TIME_FORMAT_LABEL}: {}",
+        time_format_label(settings.time_format.as_deref().unwrap_or_default())
+    )));
+    lines.push(Line::raw(format!(
+        "{RINGTONE_LABEL}: {}",
+        label_of(
+            &RINGTONES,
+            settings.ringtone.as_deref().unwrap_or("default")
+        )
+    )));
     lines.push(Line::raw(""));
     lines.push(Line::styled(HOW_TO_CONNECT, muted_style()));
 }
 
-fn detail_lines(detail: &DetailItem, lines: &mut Vec<Line<'static>>) {
+/// Righe della scheda «Modelli dei tasti»: ogni modello fisso del catalogo,
+/// con i tasti del modello del tenant e i telefoni che lo seguono.
+fn templates_lines(
+    models: &[&ModelItem],
+    rows: &[TemplateRowItem],
+    selected: usize,
+    lines: &mut Vec<Line<'static>>,
+    selected_line: &mut usize,
+) {
+    if models.is_empty() {
+        lines.push(Line::styled(NO_TEMPLATES, muted_style()));
+    }
+    for (index, model) in models.iter().enumerate() {
+        let is_selected = index == selected;
+        if is_selected {
+            *selected_line = lines.len();
+        }
+        let (keys, phones) = rows
+            .iter()
+            .find(|row| row.vendor == model.vendor && row.model == model.model)
+            .map_or((0, 0), |row| (row.keys, row.phones));
+        lines.push(Line::styled(
+            format!(
+                "{} {}  {KEYS_COUNT_LABEL}: {keys} · {TEMPLATE_PHONES_LABEL}: {phones}",
+                pointer(is_selected),
+                model_name(&model.vendor, &model.model),
+            ),
+            row_style(is_selected),
+        ));
+    }
+}
+
+fn detail_lines(detail: &DetailItem, model: Option<&ModelItem>, lines: &mut Vec<Line<'static>>) {
     let phone = &detail.phone;
     lines.push(Line::styled(
         format!("{MAC_LABEL}: {}", format_mac(&phone.mac)),
@@ -788,9 +1105,68 @@ fn detail_lines(detail: &DetailItem, lines: &mut Vec<Line<'static>>) {
     }
     for warning in &detail.warnings {
         lines.push(Line::styled(
-            format!("! {}", warning_label(warning)),
+            format!("! {}", warning.text()),
             warning_style(),
         ));
+    }
+    let dect = model.is_some_and(ModelItem::dect);
+    if !detail.extra_lines.is_empty() {
+        lines.push(Line::raw(format!("{EXTRA_LINES_LABEL}:")));
+        for line in &detail.extra_lines {
+            lines.push(Line::raw(format!(
+                "  {}: {}",
+                line_label(dect, line.line),
+                line.extension
+            )));
+        }
+    }
+    if model.is_some_and(|m| m.expansion.is_some()) {
+        lines.push(Line::raw(format!(
+            "{EXPANSION_LABEL}: {}",
+            detail.expansion_modules
+        )));
+    }
+    if let Some(source) = &detail.keys_source {
+        lines.push(Line::raw(format!(
+            "{KEYS_SOURCE_LABEL}: {}",
+            label_of(&KEYS_SOURCES, source)
+        )));
+    }
+    if let Some(effective) = &detail.effective {
+        // Il valore scritto nel file e, fra parentesi, quello proprio del
+        // telefono («Come il tenant» se non c'è).
+        let own = |value: &Option<String>, shown: &dyn Fn(&str) -> String| {
+            let value = value
+                .as_deref()
+                .map_or_else(|| INHERIT_FROM_TENANT.to_string(), shown);
+            format!("{OVERRIDES_LABEL}: {value}")
+        };
+        let overrides = &detail.overrides;
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(EFFECTIVE_LABEL, bold()));
+        lines.push(Line::raw(format!(
+            "  {PHONE_LANGUAGE_LABEL}: {} ({})",
+            label_of(&LANGUAGES, &effective.language),
+            own(&overrides.language, &|v| label_of(&LANGUAGES, v))
+        )));
+        lines.push(Line::raw(format!(
+            "  {PHONE_TIMEZONE_LABEL}: {} ({})",
+            effective.timezone,
+            own(&overrides.timezone, &str::to_string)
+        )));
+        lines.push(Line::raw(format!(
+            "  {TIME_FORMAT_LABEL}: {} ({})",
+            time_format_label(effective.time_format.as_deref().unwrap_or_default()),
+            own(&overrides.time_format, &time_format_label)
+        )));
+        lines.push(Line::raw(format!(
+            "  {RINGTONE_LABEL}: {} ({})",
+            label_of(&RINGTONES, &effective.ringtone),
+            own(&overrides.ringtone, &|v| label_of(&RINGTONES, v))
+        )));
+        for note in settings_notes(&detail.phone.vendor, dect) {
+            lines.push(Line::styled(format!("  {note}"), muted_style()));
+        }
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(PREVIEW_LABEL, bold()));
@@ -801,29 +1177,68 @@ fn detail_lines(detail: &DetailItem, lines: &mut Vec<Line<'static>>) {
 
 // --- Moduli e conferme ------------------------------------------------------
 
-fn options(table: &[(&str, &str)]) -> Vec<(String, String)> {
+fn options_of(table: &[(&str, &str)]) -> Vec<(String, String)> {
     table
         .iter()
         .map(|(value, label)| ((*value).to_string(), (*label).to_string()))
         .collect()
 }
 
-/// Il modello è un solo campo («yealink:T54W»): il produttore segue.
-fn model_options() -> Vec<(String, String)> {
-    MODELS
+/// Il modello è un solo campo («yealink:T54W»): il produttore segue. Il
+/// catalogo viene dal servizio.
+fn model_options(models: &[ModelItem]) -> Vec<(String, String)> {
+    models
         .iter()
-        .map(|(vendor, model)| (format!("{vendor}:{model}"), model_name(vendor, model)))
+        .map(|m| {
+            (
+                format!("{}:{}", m.vendor, m.model),
+                model_name(&m.vendor, &m.model),
+            )
+        })
         .collect()
 }
 
+/// Nomi dei campi delle linee in più: `line_N` per la linea N (da 2 a
+/// 100, il massimo del catalogo).
+const LINE_FIELDS: [&str; 99] = [
+    "line_2", "line_3", "line_4", "line_5", "line_6", "line_7", "line_8", "line_9", "line_10",
+    "line_11", "line_12", "line_13", "line_14", "line_15", "line_16", "line_17", "line_18",
+    "line_19", "line_20", "line_21", "line_22", "line_23", "line_24", "line_25", "line_26",
+    "line_27", "line_28", "line_29", "line_30", "line_31", "line_32", "line_33", "line_34",
+    "line_35", "line_36", "line_37", "line_38", "line_39", "line_40", "line_41", "line_42",
+    "line_43", "line_44", "line_45", "line_46", "line_47", "line_48", "line_49", "line_50",
+    "line_51", "line_52", "line_53", "line_54", "line_55", "line_56", "line_57", "line_58",
+    "line_59", "line_60", "line_61", "line_62", "line_63", "line_64", "line_65", "line_66",
+    "line_67", "line_68", "line_69", "line_70", "line_71", "line_72", "line_73", "line_74",
+    "line_75", "line_76", "line_77", "line_78", "line_79", "line_80", "line_81", "line_82",
+    "line_83", "line_84", "line_85", "line_86", "line_87", "line_88", "line_89", "line_90",
+    "line_91", "line_92", "line_93", "line_94", "line_95", "line_96", "line_97", "line_98",
+    "line_99", "line_100",
+];
+
+fn line_field(line: u8) -> Option<&'static str> {
+    LINE_FIELDS.get(usize::from(line).checked_sub(2)?).copied()
+}
+
+/// Opzioni di un'impostazione propria: «Come il tenant» (vuoto), poi i
+/// valori.
+fn own_options(table: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut options = vec![(String::new(), INHERIT_FROM_TENANT.to_string())];
+    options.extend(options_of(table));
+    options
+}
+
 /// Modulo del telefono. Nella modifica il MAC non cambia (è l'identità
-/// del telefono); `current` porta il telefono e il suo trasporto, `unknown`
-/// precompila la creazione da uno sconosciuto.
+/// del telefono) e `detail` è il telefono appena riletto, con le linee in
+/// più («Portatile N» per una base DECT), i moduli e le impostazioni
+/// proprie; `unknown` precompila la creazione da uno sconosciuto.
 fn phone_form(
     save: PhoneSave,
-    current: Option<(&PhoneItem, Option<&str>)>,
+    detail: Option<&DetailItem>,
     unknown: Option<&UnknownItem>,
+    models: &[ModelItem],
 ) -> FormOverlay {
+    let current = detail.map(|d| &d.phone);
     let mut fields: Vec<Field> = Vec::new();
     let mut intro = Vec::new();
     match &save {
@@ -833,17 +1248,18 @@ fn phone_form(
         }
         PhoneSave::Update(mac) => intro.push(format!("{MAC_LABEL}: {}", format_mac(mac))),
     }
+    let options = model_options(models);
     let model = match (current, unknown) {
-        (Some((phone, _)), _) => Some(format!("{}:{}", phone.vendor, phone.model)),
+        (Some(phone), _) => Some(format!("{}:{}", phone.vendor, phone.model)),
         (None, Some(row)) => row
             .vendor_hint
             .as_ref()
             .zip(row.model_hint.as_ref())
             .map(|(vendor, model)| format!("{vendor}:{model}"))
-            .filter(|value| model_options().iter().any(|(key, _)| key == value)),
+            .filter(|value| options.iter().any(|(key, _)| key == value)),
         _ => None,
     };
-    let mut model_field = Field::select("model", MODEL_LABEL, model_options());
+    let mut model_field = Field::select("model", MODEL_LABEL, options);
     if let Some(model) = model {
         model_field = model_field.with_value(model);
     }
@@ -852,25 +1268,71 @@ fn phone_form(
         Field::text("extension", EXTENSION_LABEL)
             .with_value(
                 current
-                    .and_then(|(phone, _)| phone.extension.clone())
+                    .and_then(|phone| phone.extension.clone())
                     .unwrap_or_default(),
             )
             .hint(NO_EXTENSION),
     );
     fields.push(
-        Field::select("transport", TRANSPORT_LABEL, options(&TRANSPORTS)).with_value(
-            current
-                .and_then(|(_, transport)| transport)
-                .unwrap_or("udp"),
-        ),
+        Field::select("transport", TRANSPORT_LABEL, options_of(&TRANSPORTS))
+            .with_value(detail.map_or("udp", |d| d.transport.as_str())),
     );
     fields.push(
         Field::text("label", LABEL_LABEL).with_value(
             current
-                .and_then(|(phone, _)| phone.label.clone())
+                .and_then(|phone| phone.label.clone())
                 .unwrap_or_default(),
         ),
     );
+    if let Some(detail) = detail {
+        let info = find_model(models, &detail.phone.vendor, &detail.phone.model);
+        if let Some(info) = info {
+            for line in 2..=info.lines {
+                let Some(name) = line_field(line) else {
+                    continue;
+                };
+                let extension = detail
+                    .extra_lines
+                    .iter()
+                    .find(|row| row.line == line)
+                    .map_or("", |row| row.extension.as_str());
+                fields.push(
+                    Field::text(name, &line_label(info.dect(), line))
+                        .with_value(extension)
+                        .hint(NO_EXTENSION),
+                );
+            }
+            if info.expansion.is_some() {
+                fields.push(
+                    Field::text("expansion_modules", EXPANSION_LABEL)
+                        .with_value(detail.expansion_modules.to_string()),
+                );
+            }
+            intro.extend(
+                settings_notes(&info.vendor, info.dect())
+                    .into_iter()
+                    .map(str::to_string),
+            );
+        }
+        let own = &detail.overrides;
+        fields.push(
+            Field::select("language", PHONE_LANGUAGE_LABEL, own_options(&LANGUAGES))
+                .with_value(own.language.clone().unwrap_or_default()),
+        );
+        fields.push(
+            Field::text("timezone", PHONE_TIMEZONE_LABEL)
+                .with_value(own.timezone.clone().unwrap_or_default())
+                .hint(INHERIT_FROM_TENANT),
+        );
+        fields.push(
+            Field::select("time_format", TIME_FORMAT_LABEL, own_options(&TIME_FORMATS))
+                .with_value(own.time_format.clone().unwrap_or_default()),
+        );
+        fields.push(
+            Field::select("ringtone", RINGTONE_LABEL, own_options(&RINGTONES))
+                .with_value(own.ringtone.clone().unwrap_or_default()),
+        );
+    }
     let title = match save {
         PhoneSave::Create => format!("{PAGE_TITLE}: nuovo"),
         PhoneSave::Update(_) => format!("{PAGE_TITLE}: modifica"),
@@ -878,13 +1340,35 @@ fn phone_form(
     form_overlay(intro, Form::new(&title, fields), Submit::Phone(save))
 }
 
-/// Operazione dal modulo del telefono, con le validazioni condivise.
+/// Operazione dal modulo del telefono, con le validazioni condivise. Linee
+/// in più, moduli e impostazioni proprie partono solo se il modulo li
+/// mostra: altrimenti il servizio tiene quelli salvati.
 pub fn phone_op(save: &PhoneSave, form: &Form) -> Result<Op, ManageError> {
     let (vendor, model) = form
         .value("model")
         .split_once(':')
         .ok_or_else(|| ManageError::at("model", yggdrasil_ui::phones::INVALID_MODEL))?;
     validate_label(form.value("label")).map_err(|message| ManageError::at("label", message))?;
+    let has_lines = LINE_FIELDS.iter().any(|name| form.field(name).is_some());
+    let extra_lines = has_lines.then(|| {
+        (2..=100u8)
+            .filter_map(|line| {
+                let value = form.field(line_field(line)?)?.value.trim();
+                (!value.is_empty()).then(|| ExtraLineRow {
+                    line,
+                    extension: value.to_string(),
+                })
+            })
+            .collect()
+    });
+    let overrides = form.field("ringtone").map(|_| {
+        Box::new(OverridesForm {
+            language: form.value("language").to_string(),
+            timezone: form.value("timezone").trim().to_string(),
+            time_format: form.value("time_format").to_string(),
+            ringtone: form.value("ringtone").to_string(),
+        })
+    });
     let input = |mac: String| PhoneForm {
         mac,
         vendor: vendor.to_string(),
@@ -892,7 +1376,11 @@ pub fn phone_op(save: &PhoneSave, form: &Form) -> Result<Op, ManageError> {
         extension: form.value("extension").trim().to_string(),
         transport: form.value("transport").to_string(),
         label: form.value("label").trim().to_string(),
-        ..PhoneForm::default()
+        extra_lines: extra_lines.clone(),
+        expansion_modules: form
+            .field("expansion_modules")
+            .map(|field| field.value.trim().to_string()),
+        overrides: overrides.clone(),
     };
     match save {
         PhoneSave::Create => {
@@ -952,12 +1440,30 @@ fn settings_form(settings: &SettingsItem) -> FormOverlay {
             Field::text("sip_host", SIP_HOST_LABEL)
                 .with_value(settings.sip_host.clone().unwrap_or_default()),
             Field::text("resync_min", RESYNC_LABEL).with_value(settings.resync_min.to_string()),
-            Field::select("language", LANGUAGE_LABEL, options(&LANGUAGES))
+            Field::select("language", LANGUAGE_LABEL, options_of(&LANGUAGES))
                 .with_value(settings.language.clone()),
             Field::text("networks", NETWORKS_LABEL).with_value(settings.networks.join(", ")),
+            Field::text("timezone", TIMEZONE_LABEL)
+                .with_value(settings.timezone.clone().unwrap_or_default())
+                .hint(INHERIT_FROM_TENANT),
+            time_format_field(settings.time_format.as_deref()),
+            Field::select("ringtone", RINGTONE_LABEL, options_of(&RINGTONES))
+                .with_value(settings.ringtone.as_deref().unwrap_or("default")),
         ],
     );
     form_overlay(Vec::new(), form, Submit::ProvisioningSettings)
+}
+
+/// Formato dell'ora del tenant: una volta scelto non torna «Non gestito»
+/// (il servizio tiene il salvato), quindi l'opzione c'è solo finché non è
+/// impostato.
+fn time_format_field(current: Option<&str>) -> Field {
+    let mut options = Vec::new();
+    if current.is_none() {
+        options.push((String::new(), NOT_MANAGED.to_string()));
+    }
+    options.extend(options_of(&TIME_FORMATS));
+    Field::select("time_format", TIME_FORMAT_LABEL, options).with_value(current.unwrap_or_default())
 }
 
 pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
@@ -971,9 +1477,27 @@ pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
             resync_min: form.value("resync_min").trim().to_string(),
             language: form.value("language").to_string(),
             networks: form.value("networks").to_string(),
-            ..ProvisioningForm::default()
+            timezone: Some(form.value("timezone").trim().to_string()),
+            time_format: Some(form.value("time_format").to_string()),
+            ringtone: Some(form.value("ringtone").to_string()),
         },
     })
+}
+
+/// Cancellazione del modello dei tasti di un modello di telefono.
+fn template_confirm(model: &ModelItem) -> Confirm {
+    Confirm::new(
+        delete_template_question(&model.model),
+        vec![model_name(&model.vendor, &model.model)],
+        "elimina",
+        Then::Call {
+            done: TEMPLATE_DELETED.to_string(),
+            op: Box::new(Op::PhoneTemplateDelete {
+                vendor: model.vendor.clone(),
+                model: model.model.clone(),
+            }),
+        },
+    )
 }
 
 pub fn settings_done() -> String {
@@ -1033,6 +1557,9 @@ mod debug_tests {
             resync_min: 60,
             language: "it".to_string(),
             networks: Vec::new(),
+            timezone: None,
+            time_format: None,
+            ringtone: None,
         };
         let debug = format!("{item:?}");
         assert!(!debug.contains(token), "{debug}");
