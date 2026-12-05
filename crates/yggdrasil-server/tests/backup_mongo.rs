@@ -64,6 +64,12 @@ async fn every_collection_is_classified_exactly_once() {
     )
     .await
     .unwrap();
+    apply_pending(
+        &control,
+        &yggdrasil_telephony::provisioning::FIRMWARE_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     let tenant = ctx.tenant(&TenantSlug::parse("acme").unwrap());
     for set in [
         &yggdrasil_acl::SEED_MIGRATIONS,
@@ -88,19 +94,28 @@ async fn every_collection_is_classified_exactly_once() {
             .ok();
     }
     // Le collezioni create a runtime (non dalle migrazioni) vanno classificate anche loro.
-    for name in [yggdrasil_telephony::provisioning::PHONE_KEY_TEMPLATES_COLLECTION] {
+    for name in [
+        yggdrasil_telephony::provisioning::PHONE_KEY_TEMPLATES_COLLECTION,
+        yggdrasil_telephony::provisioning::file_templates::PHONE_FILE_TEMPLATES_COLLECTION,
+    ] {
         tenant
             .collection::<Document>(name)
             .insert_one(doc! { "_id": "prova" })
             .await
             .ok();
+        assert_eq!(classify(DbKind::Tenant, name), Classification::Included);
     }
+    control
+        .collection::<Document>(yggdrasil_telephony::provisioning::FIRMWARE_COLLECTION)
+        .insert_one(doc! { "_id": "prova" })
+        .await
+        .ok();
     assert_eq!(
         classify(
-            DbKind::Tenant,
-            yggdrasil_telephony::provisioning::PHONE_KEY_TEMPLATES_COLLECTION
+            DbKind::Control,
+            yggdrasil_telephony::provisioning::FIRMWARE_COLLECTION
         ),
-        Classification::Included
+        Classification::Excluded
     );
     for (db, kind, included, excluded) in [
         (

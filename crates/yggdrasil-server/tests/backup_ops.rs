@@ -120,6 +120,12 @@ async fn env() -> Env {
     )
     .await
     .unwrap();
+    yggdrasil_db::apply_pending(
+        &control,
+        &yggdrasil_telephony::provisioning::FIRMWARE_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     control
         .collection::<Document>("platform_config")
         .insert_one(asterisk_document(&data_dir, &config_dir))
