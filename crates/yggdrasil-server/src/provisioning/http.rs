@@ -16,12 +16,28 @@
 //!    `<mac>.cfg` è il master senza segreti e `<mac>-yggdrasil.cfg` il file
 //!    con le registrazioni.
 //!
+//! 7. firmware `fw-<short_id>-…` (spec §9.3, Task 1 V5 e V8): voce assente
+//!    o non effettiva per nessun modello del tenant → 404 senza evento; file
+//!    assente dal disco → 404 e un `error` nel log; oltre i 16 scaricamenti
+//!    insieme → 503 con `Retry-After: 120`, senza evento né limitatore;
+//!    altrimenti 200 con il corpo intero in streaming (`Range` ignorato), il
+//!    permesso tenuto dal corpo fino alla fine o alla chiusura del client;
+//!    `HEAD` senza aprire il file né prendere il permesso;
+//! 8. stato del firmware Snom `snom<modello>-firmware.htm`: 404 senza evento
+//!    se il modello non ha un firmware effettivo;
+//! 9. file con MAC con il file personalizzato del modello (spec §8.7): un
+//!    errore del template serve il file generato, scrive un `warn` e
+//!    `last_error`.
+//!
 //! Il limitatore da 60 al minuto per IP e gli eventi `prov_scan` contano solo
 //! le risposte negative (404/403): un file servito a un token e a un MAC
 //! validi non è mai limitato né contato. Gli IP fidati non sono limitati.
 //! Nei log il percorso è sempre [`masked_path`]: mai il token né il corpo.
 
-use crate::provisioning::profile::build_profile;
+use crate::provisioning::profile::{
+    FirmwareContext, TenantNames, build_profile, common_firmware, firmware_ref,
+    note_template_failure, render_phone_file,
+};
 use crate::proxy::{ClientAddr, ClientScheme};
 use crate::security::ProvScanNote;
 use crate::security::http_firewall;
@@ -30,21 +46,25 @@ use crate::tenant::AppState;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware;
 use axum::response::Response;
 use axum::routing::get;
+use futures::StreamExt;
 use mongodb::Database;
 use mongodb::bson::DateTime;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::time::Instant;
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_telephony::provisioning::file_templates::get_firmware_choices;
+use yggdrasil_telephony::provisioning::firmware_store::{find_firmware_by_short_id, get_defaults};
 use yggdrasil_telephony::provisioning::{
-    CommonProfile, FetchScheme, FetchWrite, FilePart, GeneratedFile, LastFetch, Mac,
-    PhoneOverrides, RequestedFile, Vendor, clean_user_agent, effective, effective_settings,
-    find_model, find_phone, generate, generate_common, generate_secondary, is_valid_file_name,
-    is_valid_token, note_unknown, parse_file_name, peek_settings, provisioning_url, record_fetch,
-    record_refused,
+    CommonProfile, FetchScheme, FetchWrite, FilePart, FirmwareEntry, GeneratedFile, LastFetch, Mac,
+    PhoneOverrides, RequestedFile, Vendor, clean_user_agent, effective, effective_firmware,
+    effective_settings, find_model, find_phone, firmware_path, generate_common, is_valid_file_name,
+    is_valid_token, models_of, note_unknown, parse_file_name, peek_settings, provisioning_url,
+    record_fetch, record_refused, snom, template_id,
 };
 use yggdrasil_telephony::security::{Cidr, Verdict, canonical_ip, verdict};
 use yggdrasil_telephony::settings::get_settings;
@@ -54,6 +74,9 @@ pub const PROV_ROUTE: &str = "/_prov/{token}/{file}";
 
 /// Corpo del 403 per lo schema HTTP rifiutato.
 pub const PLAIN_HTTP_REFUSED: &str = "Provisioning solo in HTTPS";
+
+/// Secondi di `Retry-After` con tutti gli scaricamenti di firmware occupati.
+pub const FIRMWARE_RETRY_AFTER: &str = "120";
 
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
@@ -142,8 +165,15 @@ struct Fetch {
     last: LastFetch,
 }
 
+/// Firmware da servire: la voce e il file sul disco.
+struct FirmwareFile {
+    entry: FirmwareEntry,
+    path: PathBuf,
+}
+
 enum Decision {
     Serve(GeneratedFile, Option<Fetch>),
+    Firmware(FirmwareFile),
     Refuse(Refusal),
     /// Errore del database: 500, dettagli nel log.
     Failed,
@@ -183,6 +213,7 @@ pub(crate) fn text_response(status: StatusCode, text: &'static str) -> Response 
 /// Gestore della rotta.
 async fn serve(
     State(state): State<AppState>,
+    method: Method,
     Path((token, file)): Path<(String, String)>,
     addr: Option<axum::Extension<ClientAddr>>,
     scheme: Option<axum::Extension<ClientScheme>>,
@@ -224,6 +255,9 @@ async fn serve(
             }
             response
         }
+        Decision::Firmware(firmware) => {
+            serve_firmware(&state, &asked, firmware, method == Method::HEAD).await
+        }
         Decision::Refuse(refusal) => refuse(&state, &asked, refusal).await,
         Decision::Failed => with_safe_headers(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()),
     };
@@ -232,6 +266,95 @@ async fn serve(
         response.status().as_u16()
     );
     response
+}
+
+/// Nome del produttore come nel JSON (`yealink`).
+fn vendor_name(vendor: Vendor) -> String {
+    format!("{vendor:?}").to_lowercase()
+}
+
+/// File del firmware assente o illeggibile: 404 (contato dal limitatore)
+/// e un `error` nel log, mai un 500 (spec §9.3, Review Focus 5).
+async fn firmware_missing(
+    state: &AppState,
+    asked: &Asked<'_>,
+    entry: &FirmwareEntry,
+    error: &std::io::Error,
+) -> Response {
+    tracing::error!(
+        "firmware {} {} (sha256:{}): file non leggibile nella libreria: {error}",
+        vendor_name(entry.vendor),
+        entry.version,
+        entry.short_id
+    );
+    refuse(state, asked, Refusal::not_found()).await
+}
+
+/// Intestazioni del firmware (spec §9.3); `Range` ignorato, nessun
+/// `Accept-Ranges` (Task 1, V8).
+fn firmware_response(entry: &FirmwareEntry, len: u64, body: Body) -> Response {
+    let mut response = with_safe_headers(StatusCode::OK, body);
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if let Ok(etag) = HeaderValue::from_str(&format!("\"{}\"", entry.sha256)) {
+        headers.insert(header::ETAG, etag);
+    }
+    response
+}
+
+/// Serve il firmware: `HEAD` legge solo la dimensione; `GET` prende un
+/// permesso degli scaricamenti (altrimenti 503, senza evento né limitatore)
+/// e lo lascia nel corpo, che lo rilascia alla fine o quando il client
+/// chiude.
+async fn serve_firmware(
+    state: &AppState,
+    asked: &Asked<'_>,
+    firmware: FirmwareFile,
+    head: bool,
+) -> Response {
+    let FirmwareFile { entry, path } = firmware;
+    if head {
+        return match tokio::fs::metadata(&path).await {
+            Ok(meta) => firmware_response(&entry, meta.len(), Body::empty()),
+            Err(error) => firmware_missing(state, asked, &entry, &error).await,
+        };
+    }
+    let Ok(permit) = state.provisioning.downloads.clone().try_acquire_owned() else {
+        let mut response = with_safe_headers(StatusCode::SERVICE_UNAVAILABLE, Body::empty());
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from_static(FIRMWARE_RETRY_AFTER),
+        );
+        return response;
+    };
+    let opened = match tokio::fs::File::open(&path).await {
+        Ok(file) => file.metadata().await.map(|meta| (file, meta.len())),
+        Err(error) => Err(error),
+    };
+    let (file, len) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            drop(permit);
+            return firmware_missing(state, asked, &entry, &error).await;
+        }
+    };
+    tracing::info!(
+        "firmware {} {} scaricato da {}",
+        vendor_name(entry.vendor),
+        entry.version,
+        asked.ip
+    );
+    // Il permesso vive quanto lo stream: alla fine del corpo o alla
+    // chiusura del client lo stream cade e il permesso torna.
+    let stream = tokio_util::io::ReaderStream::new(file).map(move |chunk| {
+        let _held = &permit;
+        chunk
+    });
+    firmware_response(&entry, len, Body::from_stream(stream))
 }
 
 /// Annota lo scaricamento e scrive nel log un cambio di IP del telefono.
@@ -371,11 +494,11 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
     let Ok(tenant) = TenantSlug::parse(&slug) else {
         return Decision::Refuse(Refusal::not_found());
     };
-    match get_tenant(&state.mongo, &tenant).await {
-        Ok(Some(document)) if document.status == TenantStatus::Active => {}
+    let tenant_name = match get_tenant(&state.mongo, &tenant).await {
+        Ok(Some(document)) if document.status == TenantStatus::Active => document.display_name,
         Ok(_) => return Decision::Refuse(Refusal::not_found()),
         Err(error) => return failed(asked, error),
-    }
+    };
     let db = state.mongo.tenant(&tenant);
     let settings = match peek_settings(&db).await {
         Ok(Some(settings)) => settings,
@@ -414,27 +537,81 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
     };
     let url = provisioning_url(&effective.public_url, &settings.token);
 
+    let control = state.mongo.control();
     match requested {
-        // Firmware e stato del firmware Snom: 404 senza evento, come un nome
-        // non riconosciuto, finché la rotta non li serve (Task 7).
-        RequestedFile::Firmware { .. } | RequestedFile::FirmwareStatus { .. } => {
-            Decision::Refuse(Refusal::not_found())
+        // 8. Firmware: la voce, effettiva per almeno un modello del tenant.
+        RequestedFile::Firmware { short_id } => {
+            let entry = match find_firmware_by_short_id(&control, &short_id).await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return Decision::Refuse(Refusal::not_found()),
+                Err(error) => return failed(asked, error),
+            };
+            let (choices, defaults) = match (
+                get_firmware_choices(&db).await,
+                get_defaults(&control).await,
+            ) {
+                (Ok(choices), Ok(defaults)) => (choices, defaults),
+                (Err(error), _) | (_, Err(error)) => return failed(asked, error),
+            };
+            let library = std::slice::from_ref(&entry);
+            let effective_somewhere = models_of(entry.vendor)
+                .filter(|model| entry.models.iter().any(|m| m == model.model))
+                .any(|model| {
+                    let key = template_id(model.vendor, model.model);
+                    effective_firmware(
+                        model,
+                        choices.choices.get(&key),
+                        defaults.defaults.get(&key).map(String::as_str),
+                        library,
+                    )
+                    .0
+                    .is_some()
+                });
+            if !effective_somewhere {
+                return Decision::Refuse(Refusal::not_found());
+            }
+            let Some(path) = firmware_path(&state.provisioning.firmware_dir, &entry.sha256) else {
+                tracing::error!(
+                    "firmware sha256:{}: SHA-256 non valido nella libreria",
+                    entry.short_id
+                );
+                return Decision::Refuse(Refusal::not_found());
+            };
+            Decision::Firmware(FirmwareFile { entry, path })
         }
-        // 8. File comune: basta il token.
+        // 9. Stato del firmware Snom: solo con un firmware effettivo.
+        RequestedFile::FirmwareStatus { model } => {
+            let firmware = match FirmwareContext::load(&control, &db).await {
+                Ok(firmware) => firmware,
+                Err(error) => return failed(asked, error),
+            };
+            match firmware.effective(model).0 {
+                Some(entry) => Decision::Serve(
+                    snom::firmware_status_file(model, &firmware_ref(entry, &url)),
+                    None,
+                ),
+                None => Decision::Refuse(Refusal::not_found()),
+            }
+        }
+        // 10. File comune: basta il token.
         RequestedFile::Common { model } => {
             let timezone = match get_settings(&db).await {
                 Ok(tenant_settings) => tenant_settings.timezone,
+                Err(error) => return failed(asked, error),
+            };
+            let firmware = match FirmwareContext::load(&control, &db).await {
+                Ok(firmware) => common_firmware(&firmware, model, &url),
                 Err(error) => return failed(asked, error),
             };
             let common = CommonProfile {
                 provisioning_url: url,
                 settings: effective_settings(&timezone, &settings, &PhoneOverrides::default()),
                 resync_min: settings.resync_min,
-                firmware: vec![],
+                firmware,
             };
             Decision::Serve(generate_common(model, &common), None)
         }
-        // 9. File del telefono.
+        // 11. File del telefono.
         RequestedFile::MacFile {
             candidates,
             part,
@@ -463,22 +640,43 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 );
                 return Decision::Refuse(Refusal::not_found());
             };
-            // 10. Linee, tasti e impostazioni; un interno assente lascia la
-            // sua linea senza account, un tasto orfano si salta.
-            let built = match build_profile(&db, &phone, model, &effective.sip_host, url, &settings)
-                .await
+            if part == FilePart::PolyPhone && phone.vendor != Vendor::Poly {
+                return Decision::Refuse(Refusal::not_found());
+            }
+            // 12. Linee, tasti, impostazioni e firmware; un interno assente
+            // lascia la sua linea senza account, un tasto orfano si salta.
+            let firmware = match FirmwareContext::load(&control, &db).await {
+                Ok(firmware) => firmware,
+                Err(error) => return failed(asked, error),
+            };
+            let built = match build_profile(
+                &db,
+                &firmware,
+                &phone,
+                model,
+                &effective.sip_host,
+                url,
+                &settings,
+            )
+            .await
             {
                 Ok(built) => built,
                 Err(error) => return failed(asked, error),
             };
-            let generated = match (part, phone.vendor) {
-                (FilePart::Main, _) => generate(&built.profile),
-                (FilePart::PolyPhone, Vendor::Poly) => match generate_secondary(&built.profile) {
-                    Some(file) => file,
-                    None => return Decision::Refuse(Refusal::not_found()),
-                },
-                (FilePart::PolyPhone, _) => return Decision::Refuse(Refusal::not_found()),
+            // 13. File personalizzato; con un errore il file generato.
+            let names = TenantNames {
+                slug: &slug,
+                name: &tenant_name,
             };
+            let generated =
+                match render_phone_file(&state.provisioning, &db, &built, part, names).await {
+                    Ok((file, None)) => file,
+                    Ok((file, Some(error))) => {
+                        note_template_failure(&db, &slug, &built.profile, &error).await;
+                        file
+                    }
+                    Err(error) => return failed(asked, error),
+                };
             let fetch = Fetch {
                 db,
                 mac: phone.mac,

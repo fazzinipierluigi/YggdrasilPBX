@@ -50,6 +50,14 @@ pub const PHONE_KEYS: &str = "phone.keys";
 pub const PHONE_TEMPLATE_SET: &str = "phone_template.set";
 /// Modello dei tasti del tenant cancellato; l'oggetto è `<produttore>/<modello>`.
 pub const PHONE_TEMPLATE_DELETE: &str = "phone_template.delete";
+/// File personalizzato salvato; l'oggetto è `<produttore>/<modello> <modo>`
+/// (`yealink/T54W extra`), mai la sorgente.
+pub const PHONE_FILE_SET: &str = "phone_file.set";
+/// File personalizzato cancellato; l'oggetto è `<produttore>/<modello>`.
+pub const PHONE_FILE_DELETE: &str = "phone_file.delete";
+/// Scelta del firmware di un modello; l'oggetto è `<produttore>/<modello> →
+/// <versione>`, `→ piattaforma` o `→ nessuno`.
+pub const FIRMWARE_CHOICE: &str = "firmware.choice";
 
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

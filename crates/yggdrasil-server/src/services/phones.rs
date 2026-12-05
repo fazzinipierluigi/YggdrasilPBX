@@ -17,20 +17,28 @@
 //! non riesce resta un `warn` e il giro dei 60 s ricostruisce l'indice.
 
 use super::{ServiceError, audit, non_empty, platform_audit};
-use crate::provisioning::{BuiltProfile, KeysOrigin, build_profile, refresh_tenant};
+use crate::provisioning::profile::{
+    FirmwareContext, TenantNames, apply_template, custom_part_file, render_phone_file,
+};
+use crate::provisioning::{BuiltProfile, KeysOrigin, SIP_PORT, build_profile, refresh_tenant};
 use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize, Serializer};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::find_extension;
+use yggdrasil_telephony::provisioning::custom::{
+    TemplateError, TemplateMode, check_source, sample_profile,
+};
+use yggdrasil_telephony::provisioning::file_templates::{self as file_store, FileTemplate};
 use yggdrasil_telephony::provisioning::{
-    self as prov, DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, Key, KeyTemplate,
-    KeyWarning, LastFetch, MODELS, Mac, ModelInfo, Phone, PhoneInput, PhoneOverrides,
-    PlatformProvisioning, ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile,
-    ResolvedKey, Ringtone, SettingsInput, TimeFormat, Transport, Vendor, effective, find_model,
-    key_context, model_from_user_agent, parse_file_name, provisioning_url, template_id,
-    validate_keys, vendor_hint,
+    self as prov, DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, FilePart, FirmwareChoice,
+    FirmwareSource, FirmwareStatus, FirmwareWarning, Key, KeyTemplate, KeyWarning, LastFetch,
+    MODELS, Mac, ModelInfo, Phone, PhoneInput, PhoneOverrides, PhoneProfile, PlatformProvisioning,
+    ProvLanguage, ProvisioningSettings, RefusedFetch, RequestedFile, ResolvedKey, Ringtone,
+    SettingsInput, TimeFormat, Transport, Vendor, effective, effective_settings, find_model,
+    firmware_from_user_agent, firmware_status, key_context, masked_profile, model_from_user_agent,
+    parse_file_name, provisioning_url, template_id, validate_keys, validate_version, vendor_hint,
 };
 use yggdrasil_telephony::security::Cidr;
 
@@ -88,9 +96,46 @@ pub enum PhoneWarning {
     /// Il telefono non ha ancora scaricato la configurazione.
     #[serde(rename = "mai_scaricato")]
     NeverFetched,
+    /// Il file personalizzato del modello non funziona per questo telefono:
+    /// riceve il file generato (spec §8.7). Il messaggio non c'è: chi ha
+    /// solo `Lettura` non vede la sorgente.
+    #[serde(rename = "file_personalizzato_non_valido")]
+    TemplateInvalid,
     /// Un tasto saltato (o un codice di coda senza code) nella risoluzione.
     #[serde(untagged)]
     Key(KeyWarning),
+    /// La versione desiderata del firmware non è nella libreria
+    /// (`{"type": "firmware_mancante", "version": …}`).
+    #[serde(untagged)]
+    Firmware(FirmwareWarning),
+}
+
+/// File personalizzato del modello del telefono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileTemplateKind {
+    None,
+    Extra,
+    Replace,
+}
+
+impl From<TemplateMode> for FileTemplateKind {
+    fn from(mode: TemplateMode) -> Self {
+        match mode {
+            TemplateMode::Extra => FileTemplateKind::Extra,
+            TemplateMode::Replace => FileTemplateKind::Replace,
+        }
+    }
+}
+
+/// Firmware del telefono (spec §9.5): versione desiderata e sua origine,
+/// versione letta dallo User-Agent dell'ultimo scaricamento, stato.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FirmwareDetail {
+    pub desired: Option<String>,
+    pub source: FirmwareSource,
+    pub current: Option<String>,
+    pub status: FirmwareStatus,
 }
 
 /// Da dove vengono i tasti del telefono.
@@ -241,6 +286,9 @@ pub struct PhoneDetail {
     /// Impostazioni che il file scrive: override, poi tenant, poi predefinito.
     pub effective: EffectiveSettings,
     pub keys_source: KeysSource,
+    /// File personalizzato del modello (`none`, `extra`, `replace`).
+    pub file_template: FileTemplateKind,
+    pub firmware: FirmwareDetail,
 }
 
 /// Impostazioni del provisioning del tenant come le vede la pagina.
@@ -491,9 +539,25 @@ async fn profile(
     phone: &Phone,
     settings: &ProvisioningSettings,
 ) -> Result<BuiltProfile, ServiceError> {
-    let model = model_of(phone)?;
+    let firmware = firmware_context(state, tenant).await?;
+    profile_with(state, tenant, &firmware, phone, settings).await
+}
+
+/// Scelte dei firmware del tenant, predefiniti e libreria.
+async fn firmware_context(
+    state: &AppState,
+    tenant: &TenantContext,
+) -> Result<FirmwareContext, ServiceError> {
+    FirmwareContext::load(&state.mongo.control(), &tenant.db)
+        .await
+        .map_err(internal)
+}
+
+/// URL pubblico e host SIP del tenant; con il provisioning spento quelli
+/// che ci sono (o vuoti).
+fn addresses(state: &AppState, settings: &ProvisioningSettings) -> (String, String) {
     let platform = state.provisioning.platform();
-    let (public_url, sip_host) = match effective(&platform, settings) {
+    match effective(&platform, settings) {
         Some(on) => (on.public_url, on.sip_host),
         None => (
             platform.public_url.clone().unwrap_or_default(),
@@ -503,9 +567,21 @@ async fn profile(
                 .or(platform.sip_host.clone())
                 .unwrap_or_default(),
         ),
-    };
+    }
+}
+
+async fn profile_with(
+    state: &AppState,
+    tenant: &TenantContext,
+    firmware: &FirmwareContext,
+    phone: &Phone,
+    settings: &ProvisioningSettings,
+) -> Result<BuiltProfile, ServiceError> {
+    let model = model_of(phone)?;
+    let (public_url, sip_host) = addresses(state, settings);
     build_profile(
         &tenant.db,
+        firmware,
         phone,
         model,
         &sip_host,
@@ -514,6 +590,24 @@ async fn profile(
     )
     .await
     .map_err(internal)
+}
+
+/// Nome del tenant per la variabile `tenant.name` dei template (lo slug se
+/// il documento non si legge).
+async fn tenant_name(state: &AppState, tenant: &TenantContext) -> Result<String, ServiceError> {
+    Ok(yggdrasil_db::get_tenant(&state.mongo, &tenant.slug)
+        .await
+        .map_err(ServiceError::internal)?
+        .map_or_else(|| tenant.slug.as_str().to_string(), |t| t.display_name))
+}
+
+/// Il file con MAC che il file personalizzato modifica.
+fn custom_part(vendor: Vendor) -> FilePart {
+    if vendor == Vendor::Poly {
+        FilePart::PolyPhone
+    } else {
+        FilePart::Main
+    }
 }
 
 async fn detail(
@@ -541,7 +635,56 @@ async fn detail(
         warnings.push(PhoneWarning::NeverFetched);
     }
     let built = profile(state, tenant, &phone, &settings).await?;
-    warnings.extend(built.warnings.into_iter().map(PhoneWarning::Key));
+    warnings.extend(built.warnings.iter().cloned().map(PhoneWarning::Key));
+
+    // File personalizzato: lo stesso rendering della rotta pubblica.
+    let model = built.profile.model;
+    let template = file_store::get_file_template(&tenant.db, model.vendor, model.model)
+        .await
+        .map_err(internal)?;
+    let file_template = template
+        .as_ref()
+        .map_or(FileTemplateKind::None, |t| t.mode.into());
+    if template.is_some() {
+        let name = tenant_name(state, tenant).await?;
+        let names = TenantNames {
+            slug: tenant.slug.as_str(),
+            name: &name,
+        };
+        let (_, error) = render_phone_file(
+            &state.provisioning,
+            &tenant.db,
+            &built,
+            custom_part(model.vendor),
+            names,
+        )
+        .await
+        .map_err(internal)?;
+        if error.is_some() {
+            warnings.push(PhoneWarning::TemplateInvalid);
+        }
+    }
+
+    // Firmware: desiderato (anche se manca dalla libreria), letto dallo
+    // User-Agent dell'ultimo scaricamento, stato.
+    let desired = match (&built.profile.firmware, &built.firmware_warning) {
+        (Some(firmware), _) => Some(firmware.version.clone()),
+        (None, Some(FirmwareWarning::Missing { version })) => Some(version.clone()),
+        (None, None) => None,
+    };
+    let current = phone
+        .last_fetch
+        .as_ref()
+        .and_then(|fetch| firmware_from_user_agent(model.vendor, &fetch.user_agent));
+    let firmware = FirmwareDetail {
+        status: firmware_status(desired.as_deref(), current.as_deref()),
+        desired,
+        source: built.firmware_source,
+        current,
+    };
+    if let Some(warning) = built.firmware_warning.clone() {
+        warnings.push(PhoneWarning::Firmware(warning));
+    }
     Ok(PhoneDetail {
         phone: row(&phone),
         transport: phone.transport,
@@ -553,6 +696,8 @@ async fn detail(
         overrides: phone.overrides,
         effective: built.profile.settings,
         keys_source: built.keys_origin.into(),
+        file_template,
+        firmware,
     })
 }
 
@@ -658,7 +803,27 @@ pub async fn preview(
     let phone = find(tenant, &mac).await?;
     let settings = tenant_settings(state, tenant).await?;
     let built = profile(state, tenant, &phone, &settings).await?;
-    Ok(prov::preview(&built.profile))
+    // Il profilo si maschera prima del rendering (spec §8.8): il template
+    // vede solo i valori mascherati.
+    let masked = BuiltProfile {
+        profile: masked_profile(&built.profile),
+        ..built
+    };
+    let name = tenant_name(state, tenant).await?;
+    let names = TenantNames {
+        slug: tenant.slug.as_str(),
+        name: &name,
+    };
+    let (file, _) = render_phone_file(
+        &state.provisioning,
+        &tenant.db,
+        &masked,
+        custom_part(masked.profile.model.vendor),
+        names,
+    )
+    .await
+    .map_err(internal)?;
+    Ok(String::from_utf8_lossy(&file.body).into_owned())
 }
 
 // ----------------------------------------------------- catalogo e tasti ----
@@ -905,6 +1070,598 @@ pub async fn delete_template(
     )
     .await;
     Ok(())
+}
+
+// ----------------------------------------- file personalizzati ----
+
+/// Telefoni veri provati al salvataggio di un file personalizzato, al
+/// massimo (spec §8.6, punto 5).
+pub const MAX_TEMPLATE_PHONES: usize = 50;
+
+/// Avviso per le «Aggiunte» di Fanvil e Poly (Task 1, V7).
+pub const EXTRA_REPEAT_WARNING: &str = "Fanvil e Poly non ammettono di ripetere una chiave già \
+     scritta nel file: per cambiarla usa «File intero»";
+
+/// Riga dell'elenco dei file personalizzati: mai la sorgente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileTemplateRow {
+    pub vendor: Vendor,
+    pub model: String,
+    pub mode: TemplateMode,
+    #[serde(serialize_with = "date")]
+    pub updated_at: Option<DateTime>,
+    /// C'è un errore di rendering su un telefono vero (`last_error`).
+    pub error: bool,
+    /// Telefoni del tenant di quel modello.
+    pub phones: usize,
+}
+
+/// Ultimo errore di rendering su un telefono vero, già ripulito.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplateFailureView {
+    #[serde(serialize_with = "date")]
+    pub at: Option<DateTime>,
+    /// `80:5e:c0:aa:16:01`.
+    pub mac: String,
+    pub message: String,
+}
+
+/// File personalizzato con la sorgente (solo con `Phones: Scrittura`).
+/// `Debug` scritto a mano: la sorgente può contenere segreti.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct FileTemplateView {
+    pub vendor: Vendor,
+    pub model: String,
+    pub mode: TemplateMode,
+    pub source: String,
+    #[serde(serialize_with = "date")]
+    pub updated_at: Option<DateTime>,
+    pub last_error: Option<TemplateFailureView>,
+}
+
+impl std::fmt::Debug for FileTemplateView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileTemplateView")
+            .field("vendor", &self.vendor)
+            .field("model", &self.model)
+            .field("mode", &self.mode)
+            .field("source_len", &self.source.len())
+            .field("updated_at", &self.updated_at)
+            .field("last_error", &self.last_error)
+            .finish()
+    }
+}
+
+/// Corpo di `PUT /{slug}/phone-files/{vendor}/{model}`. `Debug` a mano:
+/// mai la sorgente.
+#[derive(Clone, Deserialize)]
+pub struct FileTemplateInput {
+    pub mode: TemplateMode,
+    pub source: String,
+}
+
+impl std::fmt::Debug for FileTemplateInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileTemplateInput")
+            .field("mode", &self.mode)
+            .field("source_len", &self.source.len())
+            .finish()
+    }
+}
+
+/// File personalizzato salvato e gli avvisi (telefoni veri per cui non
+/// funziona, «Aggiunte» di Fanvil e Poly).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SavedTemplate {
+    pub template: FileTemplateView,
+    pub warnings: Vec<String>,
+}
+
+/// Anteprima di un file personalizzato non salvato: il file come lo
+/// riceverebbe il telefono, con password e token mascherati; con un errore
+/// il file generato e gli errori.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TemplatePreview {
+    pub text: String,
+    pub errors: Vec<TemplateError>,
+    pub warnings: Vec<String>,
+}
+
+fn failure_view(failure: file_store::TemplateFailure) -> TemplateFailureView {
+    TemplateFailureView {
+        at: Some(failure.at),
+        mac: Mac::parse(&failure.mac).map_or(failure.mac, |mac| mac.display()),
+        message: failure.message,
+    }
+}
+
+fn file_template_view(model: &ModelInfo, template: FileTemplate) -> FileTemplateView {
+    FileTemplateView {
+        vendor: model.vendor,
+        model: model.model.to_string(),
+        mode: template.mode,
+        source: template.source,
+        updated_at: Some(template.updated_at),
+        last_error: template.last_error.map(failure_view),
+    }
+}
+
+/// Modello del catalogo del percorso; fuori catalogo `Invalid` (422).
+fn file_model(vendor: &str, model: &str) -> Result<&'static ModelInfo, ServiceError> {
+    catalog_model(vendor, model).ok_or_else(|| ServiceError::Invalid {
+        field: "model",
+        message: "modello non in catalogo".to_string(),
+    })
+}
+
+/// `yealink/T54W` (soggetto dell'audit, chiave delle scelte).
+fn model_key(model: &ModelInfo) -> String {
+    template_id(model.vendor, model.model)
+}
+
+fn mode_name(mode: TemplateMode) -> &'static str {
+    match mode {
+        TemplateMode::Extra => "extra",
+        TemplateMode::Replace => "replace",
+    }
+}
+
+fn extra_warnings(model: &ModelInfo, mode: TemplateMode) -> Vec<String> {
+    let repeats = matches!(model.vendor, Vendor::Fanvil | Vendor::Poly);
+    if repeats && mode == TemplateMode::Extra {
+        vec![EXTRA_REPEAT_WARNING.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Profilo d'esempio del modello con gli indirizzi e le impostazioni del
+/// tenant (spec §8.6, punto 3).
+async fn sample(
+    state: &AppState,
+    tenant: &TenantContext,
+    model: &'static ModelInfo,
+) -> Result<PhoneProfile, ServiceError> {
+    let settings = tenant_settings(state, tenant).await?;
+    let (public_url, sip_host) = addresses(state, &settings);
+    let timezone = yggdrasil_telephony::settings::get_settings(&tenant.db)
+        .await
+        .map_err(internal)?
+        .timezone;
+    let mac = Mac::parse("000000000001").map_err(internal)?;
+    let base = PhoneProfile {
+        mac,
+        model,
+        accounts: Vec::new(),
+        sip_host,
+        sip_port: SIP_PORT,
+        provisioning_url: provisioning_url(&public_url, &settings.token),
+        settings: effective_settings(&timezone, &settings, &PhoneOverrides::default()),
+        resync_min: settings.resync_min,
+        keys: None,
+        expansion_modules: 0,
+        firmware: None,
+    };
+    Ok(sample_profile(model, &base))
+}
+
+/// Applica il template al file del telefono di `profile`.
+async fn try_template(
+    state: &AppState,
+    names: TenantNames<'_>,
+    profile: &PhoneProfile,
+    label: Option<&str>,
+    input: &FileTemplateInput,
+) -> (
+    prov::GeneratedFile,
+    Result<prov::GeneratedFile, TemplateError>,
+) {
+    let generated = custom_part_file(profile);
+    let result = apply_template(
+        &state.provisioning,
+        profile,
+        label,
+        &generated,
+        input.mode,
+        &input.source,
+        names,
+    )
+    .await;
+    (generated, result)
+}
+
+/// File personalizzati del tenant, senza sorgente.
+pub async fn file_templates(
+    state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<FileTemplateRow>, ServiceError> {
+    let _ = state;
+    let phones = prov::list_phones(&tenant.db).await.map_err(internal)?;
+    Ok(file_store::list_file_templates(&tenant.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter_map(|template| {
+            let model = MODELS.iter().find(|m| model_key(m) == template.id)?;
+            Some(FileTemplateRow {
+                vendor: model.vendor,
+                model: model.model.to_string(),
+                mode: template.mode,
+                updated_at: Some(template.updated_at),
+                error: template.last_error.is_some(),
+                phones: phones
+                    .iter()
+                    .filter(|p| p.vendor == model.vendor && p.model == model.model)
+                    .count(),
+            })
+        })
+        .collect())
+}
+
+/// File personalizzato di `vendor/model` con la sorgente; `None` se non
+/// c'è o il modello è fuori catalogo.
+pub async fn file_template(
+    state: &AppState,
+    tenant: &TenantContext,
+    vendor: &str,
+    model: &str,
+) -> Result<Option<FileTemplateView>, ServiceError> {
+    let _ = state;
+    let Some(info) = catalog_model(vendor, model) else {
+        return Ok(None);
+    };
+    Ok(
+        file_store::get_file_template(&tenant.db, info.vendor, info.model)
+            .await
+            .map_err(internal)?
+            .map(|template| file_template_view(info, template)),
+    )
+}
+
+/// Valida e salva il file personalizzato (spec §8.6): sorgente, rendering
+/// con il profilo d'esempio nel processo figlio, forma dell'uscita; poi i
+/// telefoni veri del modello (al massimo [`MAX_TEMPLATE_PHONES`]), che
+/// danno solo avvisi. `TemplateErrors` (422) con la riga; `Invalid` (422)
+/// per un modello fuori catalogo. Audit `phone_file.set` senza la sorgente.
+pub async fn put_file_template(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    vendor: &str,
+    model: &str,
+    input: FileTemplateInput,
+) -> Result<SavedTemplate, ServiceError> {
+    let info = file_model(vendor, model)?;
+    check_source(&input.source).map_err(|error| ServiceError::TemplateErrors(vec![error]))?;
+    let name = tenant_name(state, tenant).await?;
+    let names = TenantNames {
+        slug: tenant.slug.as_str(),
+        name: &name,
+    };
+    let example = sample(state, tenant, info).await?;
+    if let (_, Err(error)) = try_template(state, names, &example, None, &input).await {
+        return Err(ServiceError::TemplateErrors(vec![error]));
+    }
+
+    let mut warnings = extra_warnings(info, input.mode);
+    let settings = tenant_settings(state, tenant).await?;
+    let firmware = firmware_context(state, tenant).await?;
+    let phones: Vec<Phone> = prov::list_phones(&tenant.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .filter(|p| p.vendor == info.vendor && p.model == info.model)
+        .take(MAX_TEMPLATE_PHONES)
+        .collect();
+    for phone in &phones {
+        let built = profile_with(state, tenant, &firmware, phone, &settings).await?;
+        let label = built.label.clone();
+        if let (_, Err(error)) =
+            try_template(state, names, &built.profile, label.as_deref(), &input).await
+        {
+            warnings.push(format!(
+                "Il template non funziona per il telefono {}: {error}",
+                phone.mac.display()
+            ));
+        }
+    }
+
+    let saved = match file_store::put_file_template(
+        &tenant.db,
+        info,
+        input.mode,
+        &input.source,
+        user,
+        DateTime::now(),
+    )
+    .await
+    {
+        Ok(saved) => saved,
+        Err(TelephonyError::InvalidValue(message)) => {
+            return Err(ServiceError::TemplateErrors(vec![TemplateError {
+                line: None,
+                message,
+            }]));
+        }
+        Err(error) => return Err(internal(error)),
+    };
+    record(
+        tenant,
+        user,
+        audit::PHONE_FILE_SET,
+        &format!("{} {}", model_key(info), mode_name(input.mode)),
+    )
+    .await;
+    Ok(SavedTemplate {
+        template: file_template_view(info, saved),
+        warnings,
+    })
+}
+
+/// Toglie il file personalizzato: dalla richiesta successiva i telefoni
+/// ricevono il file generato (spec §8.9). `NotFound` se non c'era.
+pub async fn delete_file_template(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    vendor: &str,
+    model: &str,
+) -> Result<(), ServiceError> {
+    let _ = state;
+    let info = catalog_model(vendor, model).ok_or(ServiceError::NotFound)?;
+    if !file_store::delete_file_template(&tenant.db, info.vendor, info.model)
+        .await
+        .map_err(internal)?
+    {
+        return Err(ServiceError::NotFound);
+    }
+    record(tenant, user, audit::PHONE_FILE_DELETE, &model_key(info)).await;
+    Ok(())
+}
+
+/// Anteprima di un file personalizzato non salvato (spec §8.8) per il
+/// profilo d'esempio o per il telefono `mac` (dello stesso modello): il
+/// profilo si maschera prima del rendering. Gli errori del template sono
+/// nella risposta, non un 422. `NotFound` se il telefono non c'è,
+/// `Invalid` se è di un altro modello.
+pub async fn preview_file_template(
+    state: &AppState,
+    tenant: &TenantContext,
+    vendor: &str,
+    model: &str,
+    input: FileTemplateInput,
+    mac: Option<Mac>,
+) -> Result<TemplatePreview, ServiceError> {
+    let info = file_model(vendor, model)?;
+    let (profile, label) = match &mac {
+        Some(mac) => {
+            let phone = find(tenant, mac).await?;
+            if phone.vendor != info.vendor || phone.model != info.model {
+                return Err(ServiceError::Invalid {
+                    field: "mac",
+                    message: format!("il telefono {} non è un {}", mac.display(), info.model),
+                });
+            }
+            let settings = tenant_settings(state, tenant).await?;
+            let built = profile(state, tenant, &phone, &settings).await?;
+            (built.profile, built.label)
+        }
+        None => (sample(state, tenant, info).await?, None),
+    };
+    let masked = masked_profile(&profile);
+    let warnings = extra_warnings(info, input.mode);
+    if let Err(error) = check_source(&input.source) {
+        let text = String::from_utf8_lossy(&custom_part_file(&masked).body).into_owned();
+        return Ok(TemplatePreview {
+            text,
+            errors: vec![error],
+            warnings,
+        });
+    }
+    let name = tenant_name(state, tenant).await?;
+    let names = TenantNames {
+        slug: tenant.slug.as_str(),
+        name: &name,
+    };
+    let (generated, result) = try_template(state, names, &masked, label.as_deref(), &input).await;
+    Ok(match result {
+        Ok(file) => TemplatePreview {
+            text: String::from_utf8_lossy(&file.body).into_owned(),
+            errors: Vec::new(),
+            warnings,
+        },
+        Err(error) => TemplatePreview {
+            text: String::from_utf8_lossy(&generated.body).into_owned(),
+            errors: vec![error],
+            warnings,
+        },
+    })
+}
+
+// ----------------------------------------------------------- firmware ----
+
+/// Scelta del tenant per un modello come la mostra e la riceve la REST:
+/// `{"type": "platform"}` (nessuna scelta), `{"type": "off"}`,
+/// `{"type": "version", "version": …}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FirmwareChoiceInput {
+    Platform,
+    Off,
+    Version { version: String },
+}
+
+impl From<Option<&FirmwareChoice>> for FirmwareChoiceInput {
+    fn from(choice: Option<&FirmwareChoice>) -> Self {
+        match choice {
+            None => FirmwareChoiceInput::Platform,
+            Some(FirmwareChoice::Off) => FirmwareChoiceInput::Off,
+            Some(FirmwareChoice::Version { version }) => FirmwareChoiceInput::Version {
+                version: version.clone(),
+            },
+        }
+    }
+}
+
+/// Firmware di un modello per il tenant (`GET /{slug}/firmware`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FirmwareRow {
+    pub vendor: Vendor,
+    pub model: String,
+    pub platform_default: Option<String>,
+    pub choice: FirmwareChoiceInput,
+    /// Versione effettiva; `None`: nessun firmware.
+    pub effective: Option<String>,
+    pub source: FirmwareSource,
+    /// La versione desiderata non è nella libreria.
+    pub warning: Option<FirmwareWarning>,
+    /// Versioni della libreria per il modello.
+    pub available: Vec<String>,
+    /// Telefoni del tenant di quel modello.
+    pub phones: usize,
+    /// Telefoni con una versione letta diversa da quella effettiva.
+    pub outdated: usize,
+}
+
+fn firmware_row(model: &ModelInfo, firmware: &FirmwareContext, phones: &[Phone]) -> FirmwareRow {
+    let key = model_key(model);
+    let (entry, source, warning) = firmware.effective(model);
+    let effective = entry.map(|entry| entry.version.clone());
+    let phones: Vec<&Phone> = phones
+        .iter()
+        .filter(|p| p.vendor == model.vendor && p.model == model.model)
+        .collect();
+    let outdated = phones
+        .iter()
+        .filter(|p| {
+            let current = p
+                .last_fetch
+                .as_ref()
+                .and_then(|fetch| firmware_from_user_agent(model.vendor, &fetch.user_agent));
+            effective.is_some()
+                && firmware_status(effective.as_deref(), current.as_deref())
+                    == FirmwareStatus::DaAggiornare
+        })
+        .count();
+    FirmwareRow {
+        vendor: model.vendor,
+        model: model.model.to_string(),
+        platform_default: firmware.defaults.defaults.get(&key).cloned(),
+        choice: firmware.choices.choices.get(&key).into(),
+        effective,
+        source,
+        warning,
+        available: firmware
+            .library
+            .iter()
+            .filter(|e| e.vendor == model.vendor && e.models.iter().any(|m| m == model.model))
+            .map(|e| e.version.clone())
+            .collect(),
+        phones: phones.len(),
+        outdated,
+    }
+}
+
+/// Un modello entra nell'elenco se ha firmware nella libreria, un
+/// predefinito o una scelta del tenant. Fanvil mai (Task 1, V6).
+fn has_firmware(model: &ModelInfo, firmware: &FirmwareContext) -> bool {
+    let key = model_key(model);
+    model.vendor != Vendor::Fanvil
+        && (firmware.choices.choices.contains_key(&key)
+            || firmware.defaults.defaults.contains_key(&key)
+            || firmware
+                .library
+                .iter()
+                .any(|e| e.vendor == model.vendor && e.models.iter().any(|m| m == model.model)))
+}
+
+/// Firmware dei modelli del tenant, nell'ordine del catalogo.
+pub async fn firmware(
+    state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<FirmwareRow>, ServiceError> {
+    let firmware = firmware_context(state, tenant).await?;
+    let phones = prov::list_phones(&tenant.db).await.map_err(internal)?;
+    Ok(MODELS
+        .iter()
+        .filter(|model| has_firmware(model, &firmware))
+        .map(|model| firmware_row(model, &firmware, &phones))
+        .collect())
+}
+
+/// Scelta del firmware di un modello. `Invalid` (422) per un modello fuori
+/// catalogo, per Fanvil (nessun firmware dal provisioning) e per una
+/// versione che non è nella libreria per quel modello. Audit
+/// `firmware.choice`.
+pub async fn set_firmware_choice(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    vendor: &str,
+    model: &str,
+    input: FirmwareChoiceInput,
+) -> Result<FirmwareRow, ServiceError> {
+    let info = file_model(vendor, model)?;
+    if info.vendor == Vendor::Fanvil {
+        return Err(ServiceError::Invalid {
+            field: "vendor",
+            message: "Fanvil: aggiornamento dalla pagina web del telefono".to_string(),
+        });
+    }
+    let firmware = firmware_context(state, tenant).await?;
+    let (choice, target) = match input {
+        FirmwareChoiceInput::Platform => (None, "piattaforma".to_string()),
+        FirmwareChoiceInput::Off => (Some(FirmwareChoice::Off), "nessuno".to_string()),
+        FirmwareChoiceInput::Version { version } => {
+            validate_version(&version).map_err(|error| ServiceError::Invalid {
+                field: "version",
+                message: error.message,
+            })?;
+            let present = firmware.library.iter().any(|e| {
+                e.vendor == info.vendor
+                    && e.version == version
+                    && e.models.iter().any(|m| m == info.model)
+            });
+            if !present {
+                return Err(ServiceError::Invalid {
+                    field: "version",
+                    message: format!(
+                        "la versione {version} non è nella libreria per il {}",
+                        info.model
+                    ),
+                });
+            }
+            (
+                Some(FirmwareChoice::Version {
+                    version: version.clone(),
+                }),
+                version,
+            )
+        }
+    };
+    let choices = match file_store::set_firmware_choice(&tenant.db, info, choice).await {
+        Ok(choices) => choices,
+        Err(TelephonyError::InvalidValue(message)) => {
+            return Err(ServiceError::Invalid {
+                field: "version",
+                message,
+            });
+        }
+        Err(error) => return Err(internal(error)),
+    };
+    record(
+        tenant,
+        user,
+        audit::FIRMWARE_CHOICE,
+        &format!("{} → {target}", model_key(info)),
+    )
+    .await;
+    let firmware = FirmwareContext {
+        choices,
+        ..firmware
+    };
+    let phones = prov::list_phones(&tenant.db).await.map_err(internal)?;
+    Ok(firmware_row(info, &firmware, &phones))
 }
 
 // ------------------------------------------------------- impostazioni ----
