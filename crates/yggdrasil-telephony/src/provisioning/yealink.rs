@@ -2,8 +2,11 @@
 
 use std::fmt::Write;
 
-use super::settings::EffectiveSettings;
-use super::{CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport};
+use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
+use super::{
+    CommonProfile, DeviceKind, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage,
+    ResolvedKey, Transport,
+};
 
 const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
@@ -63,7 +66,13 @@ fn push(out: &mut String, key: &str, value: &str) {
     let _ = writeln!(out, "{key} = {}", yealink_value(value));
 }
 
-fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &EffectiveSettings) {
+fn push_common(
+    out: &mut String,
+    kind: DeviceKind,
+    url: &str,
+    resync_min: u32,
+    settings: &EffectiveSettings,
+) {
     let timezone = settings.timezone.as_str();
     let language = settings.language;
     push(out, "static.auto_provision.server.url", url);
@@ -94,6 +103,78 @@ fn push_common(out: &mut String, url: &str, resync_min: u32, settings: &Effectiv
     };
     push(out, "lang.gui", lang);
     push(out, "lang.wui", lang);
+    // Solo se impostati (spec §8.4): altrimenti il telefono tiene i suoi.
+    if let Some(format) = settings.time_format {
+        let value = match format {
+            TimeFormat::H24 => "1",
+            TimeFormat::H12 => "0",
+        };
+        push(out, "local_time.time_format", value);
+    }
+    // Le basi DECT non hanno una suoneria da scegliere qui.
+    if kind == DeviceKind::Desk
+        && let Some(n) = ring_number(settings.ringtone)
+    {
+        push(out, "phone_setting.ring_type", &format!("Ring{n}.wav"));
+    }
+}
+
+fn ring_number(ringtone: Ringtone) -> Option<u8> {
+    match ringtone {
+        Ringtone::Default => None,
+        Ringtone::Ring1 => Some(1),
+        Ringtone::Ring2 => Some(2),
+        Ringtone::Ring3 => Some(3),
+        Ringtone::Ring4 => Some(4),
+        Ringtone::Ring5 => Some(5),
+    }
+}
+
+/// Tipo, linea, valore ed etichetta di un tasto (Task 1, §6): 15 linea, 16 BLF,
+/// 13 chiamata rapida, 0 nessuna. I tasti non di linea usano la linea `default_line`.
+fn push_key(out: &mut String, prefix: &str, key: Option<&ResolvedKey>, default_line: u8) {
+    let (kind, line, value, label) = match key {
+        None => ("0", default_line, "", ""),
+        Some(k) => match &k.action {
+            KeyAction::Line { line } => ("15", *line, "", k.label.as_str()),
+            KeyAction::Blf { number } => ("16", default_line, number.as_str(), k.label.as_str()),
+            KeyAction::SpeedDial { number } => {
+                ("13", default_line, number.as_str(), k.label.as_str())
+            }
+        },
+    };
+    push(out, &format!("{prefix}.type"), kind);
+    push(out, &format!("{prefix}.line"), &line.to_string());
+    push(out, &format!("{prefix}.value"), value);
+    push(out, &format!("{prefix}.label"), label);
+}
+
+/// Con tasti gestiti, tutte le posizioni del telefono e dei moduli montati.
+fn push_keys(out: &mut String, profile: &PhoneProfile, keys: &[ResolvedKey]) {
+    let model = profile.model;
+    let default_line = profile.accounts.first().map_or(1, |a| a.line);
+    let find =
+        |module: u8, index: u16| keys.iter().find(|k| k.module == module && k.index == index);
+    for index in 1..=model.keys {
+        push_key(
+            out,
+            &format!("linekey.{index}"),
+            find(0, index),
+            default_line,
+        );
+    }
+    if let Some(exp) = model.expansion {
+        for module in 1..=profile.expansion_modules.min(exp.max_modules) {
+            for index in 1..=exp.keys {
+                push_key(
+                    out,
+                    &format!("expansion_module.{module}.key.{index}"),
+                    find(module, index),
+                    default_line,
+                );
+            }
+        }
+    }
 }
 
 fn file(body: String) -> GeneratedFile {
@@ -103,36 +184,55 @@ fn file(body: String) -> GeneratedFile {
     }
 }
 
-/// File `<mac>.cfg`: contiene la password SIP se il telefono ha un interno.
+/// File `<mac>.cfg`: contiene le password SIP delle linee con un interno.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = String::from("#!version:1.0.0.1\n");
-    // Solo la linea 1, come nel pezzo 1: le altre arrivano con il Task 5.
-    if let Some(line) = profile.accounts.first() {
+    for line in &profile.accounts {
         let a = &line.account;
-        push(&mut out, "account.1.enable", "1");
-        push(&mut out, "account.1.label", &a.number);
-        push(&mut out, "account.1.display_name", &a.display_name);
-        push(&mut out, "account.1.auth_name", &a.sip_username);
-        push(&mut out, "account.1.user_name", &a.sip_username);
-        push(&mut out, "account.1.password", &a.sip_password);
+        let n = line.line;
+        let key = |name: &str| format!("account.{n}.{name}");
+        push(&mut out, &key("enable"), "1");
+        push(&mut out, &key("label"), &a.number);
+        push(&mut out, &key("display_name"), &a.display_name);
+        push(&mut out, &key("auth_name"), &a.sip_username);
+        push(&mut out, &key("user_name"), &a.sip_username);
+        push(&mut out, &key("password"), &a.sip_password);
+        push(&mut out, &key("sip_server.1.address"), &profile.sip_host);
         push(
             &mut out,
-            "account.1.sip_server.1.address",
-            &profile.sip_host,
-        );
-        push(
-            &mut out,
-            "account.1.sip_server.1.port",
+            &key("sip_server.1.port"),
             &profile.sip_port.to_string(),
         );
         let transport = match line.transport {
             Transport::Udp => "0",
             Transport::Tcp => "1",
         };
-        push(&mut out, "account.1.sip_server.1.transport_type", transport);
+        push(&mut out, &key("sip_server.1.transport_type"), transport);
+    }
+    match profile.model.kind {
+        // Base DECT: la linea N va al portatile N (Task 1, §5), nessun tasto.
+        DeviceKind::DectBase => {
+            for line in &profile.accounts {
+                let n = line.line;
+                push(
+                    &mut out,
+                    &format!("handset.{n}.name"),
+                    &line.account.display_name,
+                );
+                for name in ["incoming_lines", "dial_out_lines", "dial_out_default_line"] {
+                    push(&mut out, &format!("handset.{n}.{name}"), &n.to_string());
+                }
+            }
+        }
+        DeviceKind::Desk => {
+            if let Some(keys) = &profile.keys {
+                push_keys(&mut out, profile, keys);
+            }
+        }
     }
     push_common(
         &mut out,
+        profile.model.kind,
         &profile.provisioning_url,
         profile.resync_min,
         &profile.settings,
@@ -141,10 +241,11 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
 }
 
 /// File comune del modello: nessun account, nessun segreto.
-pub fn common_file(_model: &'static ModelInfo, common: &CommonProfile) -> GeneratedFile {
+pub fn common_file(model: &'static ModelInfo, common: &CommonProfile) -> GeneratedFile {
     let mut out = String::from("#!version:1.0.0.1\n");
     push_common(
         &mut out,
+        model.kind,
         &common.provisioning_url,
         common.resync_min,
         &common.settings,
