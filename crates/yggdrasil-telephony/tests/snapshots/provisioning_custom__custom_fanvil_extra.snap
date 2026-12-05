@@ -1,0 +1,206 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_custom.rs
+expression: file
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<sysConf>
+    <Version>2.0000000000</Version>
+    <sip>
+        <line index="1">
+            <PhoneNumber>201</PhoneNumber>
+            <DisplayName>Linea 1</DisplayName>
+            <RegisterAddr>pbx.example.it</RegisterAddr>
+            <RegisterPort>5060</RegisterPort>
+            <RegisterUser>201</RegisterUser>
+            <RegisterPswd>campione-1</RegisterPswd>
+            <EnableReg>1</EnableReg>
+            <Transport>0</Transport>
+        </line>
+        <line index="2">
+            <PhoneNumber>202</PhoneNumber>
+            <DisplayName>Linea 2</DisplayName>
+            <RegisterAddr>pbx.example.it</RegisterAddr>
+            <RegisterPort>5060</RegisterPort>
+            <RegisterUser>202</RegisterUser>
+            <RegisterPswd>campione-2</RegisterPswd>
+            <EnableReg>1</EnableReg>
+            <Transport>0</Transport>
+        </line>
+    </sip>
+    <phone>
+        <display>
+            <DefaultLanguage>it</DefaultLanguage>
+        </display>
+    </phone>
+    <dsskey>
+        <internal index="1">
+            <Fkey index="1">
+                <Type>2</Type>
+                <Value>SIP1</Value>
+                <Title>Linea 1</Title>
+            </Fkey>
+            <Fkey index="2">
+                <Type>1</Type>
+                <Value>202@1/bc</Value>
+                <Title>Interno 202</Title>
+            </Fkey>
+            <Fkey index="3">
+                <Type>1</Type>
+                <Value>0612345678@1/f</Value>
+                <Title>Chiamata rapida</Title>
+            </Fkey>
+            <Fkey index="4">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="5">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="6">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+        </internal>
+        <internal index="2">
+            <Fkey index="1">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="2">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="3">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="4">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="5">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="6">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+        </internal>
+        <internal index="3">
+            <Fkey index="1">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="2">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="3">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="4">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="5">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="6">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+        </internal>
+        <internal index="4">
+            <Fkey index="1">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="2">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="3">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="4">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="5">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="6">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+        </internal>
+        <internal index="5">
+            <Fkey index="1">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="2">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="3">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="4">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="5">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+            <Fkey index="6">
+                <Type>0</Type>
+                <Value></Value>
+                <Title></Title>
+            </Fkey>
+        </internal>
+    </dsskey>
+    <ap>
+        <DownloadCommonConf>1</DownloadCommonConf>
+        <FlashServerIP>https://pbx.example.it/_prov/Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a</FlashServerIP>
+        <FlashFileName>$mac.cfg</FlashFileName>
+        <FlashProtocol>5</FlashProtocol>
+        <FlashMode>1</FlashMode>
+        <FlashInterval>1</FlashInterval>
+    </ap>
+<customModel>X4U</customModel>
+</sysConf>

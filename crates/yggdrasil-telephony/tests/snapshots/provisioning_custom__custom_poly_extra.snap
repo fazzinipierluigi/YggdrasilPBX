@@ -1,0 +1,17 @@
+---
+source: crates/yggdrasil-telephony/tests/provisioning_custom.rs
+expression: file
+---
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<polycomConfig>
+  <reg reg.1.address="201" reg.1.auth.userId="201" reg.1.auth.password="campione-1" reg.1.displayName="Linea 1" reg.1.label="201" reg.1.server.1.address="pbx.example.it" reg.1.server.1.port="5060" reg.1.server.1.transport="UDPOnly" reg.2.address="202" reg.2.auth.userId="202" reg.2.auth.password="campione-2" reg.2.displayName="Linea 2" reg.2.label="202" reg.2.server.1.address="pbx.example.it" reg.2.server.1.port="5060" reg.2.server.1.transport="UDPOnly"/>
+  <prov prov.polling.enabled="1" prov.polling.mode="rel" prov.polling.period="3600"/>
+  <tcpIpApp tcpIpApp.sntp.gmtOffset="3600" tcpIpApp.sntp.daylightSavings.enable="1" tcpIpApp.sntp.daylightSavings.fixedDayEnable="0" tcpIpApp.sntp.daylightSavings.start.month="3" tcpIpApp.sntp.daylightSavings.start.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.start.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.start.time="2" tcpIpApp.sntp.daylightSavings.stop.month="10" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.stop.time="3"/>
+  <lcl lcl.ml.lang="Italian_Italy"/>
+  <lineKey lineKey.reassignment.enabled="1" lineKey.1.category="Line" lineKey.1.index="1" lineKey.2.category="BLF" lineKey.2.index="1" lineKey.3.category="EFK" lineKey.3.index="1" lineKey.4.category="Unassigned" lineKey.5.category="Unassigned" lineKey.6.category="Unassigned" lineKey.7.category="Unassigned" lineKey.8.category="Unassigned" lineKey.9.category="Unassigned" lineKey.10.category="Unassigned" lineKey.11.category="Unassigned" lineKey.12.category="Unassigned" lineKey.13.category="Unassigned" lineKey.14.category="Unassigned" lineKey.15.category="Unassigned" lineKey.16.category="Unassigned" lineKey.17.category="Unassigned" lineKey.18.category="Unassigned" lineKey.19.category="Unassigned" lineKey.20.category="Unassigned" lineKey.21.category="Unassigned" lineKey.22.category="Unassigned" lineKey.23.category="Unassigned" lineKey.24.category="Unassigned" lineKey.25.category="Unassigned" lineKey.26.category="Unassigned" lineKey.27.category="Unassigned" lineKey.28.category="Unassigned" lineKey.29.category="Unassigned" lineKey.30.category="Unassigned" lineKey.31.category="Unassigned" lineKey.32.category="Unassigned" lineKey.33.category="Unassigned" lineKey.34.category="Unassigned" lineKey.35.category="Unassigned" lineKey.36.category="Unassigned" lineKey.37.category="Unassigned" lineKey.38.category="Unassigned" lineKey.39.category="Unassigned" lineKey.40.category="Unassigned" lineKey.41.category="Unassigned" lineKey.42.category="Unassigned" lineKey.43.category="Unassigned" lineKey.44.category="Unassigned"/>
+  <up up.staticBLF.FLKIndexRequired="1" up.EFK.FLKIndexRequired="1"/>
+  <attendant attendant.reg="1" attendant.resourceList.1.address="202" attendant.resourceList.1.label="Interno 202" attendant.resourceList.1.type="normal"/>
+  <feature feature.enhancedFeatureKeys.enabled="1"/>
+  <efk efk.efklist.1.mname="ygg1" efk.efklist.1.status="1" efk.efklist.1.label="Chiamata rapida" efk.efklist.1.action.string="0612345678$Tinvite$"/>
+<custom reg.1.label="Linea 1"/>
+</polycomConfig>
