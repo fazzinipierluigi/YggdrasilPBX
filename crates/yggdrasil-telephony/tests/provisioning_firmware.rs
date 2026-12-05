@@ -820,3 +820,64 @@ fn user_agent_versions() {
         );
     }
 }
+
+/// Lo User-Agent è testo del client: caratteri multibyte su ogni confine
+/// controllato non devono mai far cadere il server.
+#[test]
+fn user_agent_non_ascii_never_panics() {
+    let hostile = [
+        "SIè",
+        "SIPè",
+        "èSIP-",
+        "SI€-T54W 1.0",
+        "sno€",
+        "snoè-SIP 1.0",
+        "snomD785-SIè 1.0",
+        "snomD785€SIP 1.0",
+        "snomè/1.0",
+        "è/1.0",
+        "Gigasè/1.0",
+        "Gigaseè",
+        "Gigaset N870/è",
+        "€€€€€€€€",
+        "-UA/è",
+        "-UA/1.0è",
+        "Fanvil X4U è",
+        "Fanvil è 1.0",
+        "SW è",
+        "è SW 1.0",
+        "Grandstream SW 1.0€",
+        "Yealink SIP-T54W 96.86€",
+        "Yealink SIP-€ 1.0",
+    ];
+    let vendors = [
+        Vendor::Yealink,
+        Vendor::Snom,
+        Vendor::Grandstream,
+        Vendor::Fanvil,
+        Vendor::Poly,
+        Vendor::Gigaset,
+    ];
+    for vendor in vendors {
+        for ua in hostile {
+            for text in [ua.to_string(), format!("x {ua} y"), format!("{ua}{ua}")] {
+                if let Some(version) = firmware_from_user_agent(vendor, &text) {
+                    assert!(version.is_ascii(), "{vendor:?} {text} → {version}");
+                }
+            }
+        }
+    }
+    // Le regole restano valide con testo non ASCII intorno.
+    assert_eq!(
+        firmware_from_user_agent(Vendor::Yealink, "è Yealink SIP-T54W 96.86.0.70 è").as_deref(),
+        Some("96.86.0.70")
+    );
+    assert_eq!(
+        firmware_from_user_agent(Vendor::Snom, "è snomD785-SIP 10.1.73.16 €").as_deref(),
+        Some("10.1.73.16")
+    );
+    assert_eq!(
+        firmware_from_user_agent(Vendor::Gigaset, "Gigaset N870 è/83.V2.11.0;€").as_deref(),
+        Some("83.V2.11.0")
+    );
+}

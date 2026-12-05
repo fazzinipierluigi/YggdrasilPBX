@@ -259,12 +259,16 @@ pub fn firmware_from_user_agent(vendor: Vendor, ua: &str) -> Option<String> {
     let tokens: Vec<&str> = ua.split_whitespace().collect();
     let found = match vendor {
         Vendor::Yealink => after(&tokens, &|t| {
-            t.len() > 4 && t[..4].eq_ignore_ascii_case("SIP-")
+            t.len() > 4 && t.get(..4).is_some_and(|h| h.eq_ignore_ascii_case("SIP-"))
         }),
         Vendor::Snom => {
-            let is_snom = |t: &str| t.len() > 4 && t[..4].eq_ignore_ascii_case("snom");
+            let is_snom =
+                |t: &str| t.len() > 4 && t.get(..4).is_some_and(|h| h.eq_ignore_ascii_case("snom"));
             after(&tokens, &|t| {
-                is_snom(t) && t.len() > 8 && t[t.len() - 4..].eq_ignore_ascii_case("-SIP")
+                is_snom(t)
+                    && t.len() > 8
+                    && t.get(t.len() - 4..)
+                        .is_some_and(|tail| tail.eq_ignore_ascii_case("-SIP"))
             })
             .or_else(|| {
                 tokens.iter().find_map(|t| {
