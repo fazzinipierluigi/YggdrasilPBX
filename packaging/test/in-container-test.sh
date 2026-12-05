@@ -6590,16 +6590,16 @@ check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
 sed 's/^/   | /' /root/check-security.out
 check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
-check "check-security: 14 controlli, nessun errore" \
-    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "14 0"
+check "check-security: 15 controlli (il 15 «Firmware» dal pezzo 3 della Fase 3), nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "15 0"
 sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
     case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
 ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: 14 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (14, 0)"
+check "GET /platform/security/check: 15 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (15, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -8092,6 +8092,565 @@ check "modo inherit e i cinque tasti effettivi (BLF 191, BLF 7161, rapida, *97, 
     test "$(tui_reply kp-tui 1 '(r["Ok"]["mode"], [(k["index"], k["action"]["type"]) for k in r["Ok"]["effective"]])')" \
     = "('inherit', [(1, 'blf'), (2, 'blf'), (3, 'speed_dial'), (4, 'speed_dial'), (5, 'line')])"
 
+echo "== 16q. file personalizzati e firmware: caricamento, predefinito, scelte del tenant, isolamento, Grandstream, Poly, Snom, stato, cancellazione, Aggiunte, escape, validazione e sandbox, File intero, ripiego, ritorno al predefinito, permessi, pannello, TUI, backup, check-security, segreti"
+# Spec del pezzo 3 della Fase 3, §17 (Ruling 6 del piano): gira dentro la 16o
+# e prima della pulizia della 16p, perché riusa la configurazione direct_tls,
+# la CA nei container SIPp, l'URL del token ($pv_url) e i telefoni delle due
+# sezioni: Yealink T54W 80:5e:c0:aa:16:09 di 190 (il T54W della spec,
+# 80:5e:c0:aa:16:01, l'ha già cancellato la 16o), Snom D785 di 191,
+# Grandstream GRP2614 di 192 e Poly VVX450 di 194. Il «secondo tenant» della
+# spec (globex) qui è beta. I firmware sono file casuali (nessun firmware
+# vero, nessun telefono fisico): si scaricano con «run.sh prov-sum», che
+# stampa dimensione e SHA-256 del corpo invece del corpo.
+# Scostamenti dalla spec: «lo stesso file di nuovo» (caso 1) si carica con
+# un'altra versione, perché la stessa versione per lo stesso modello è un 422
+# prima del confronto dei file (spec §9.1); il 422 si prova a parte. Ordine: il backup (caso 20) gira prima del
+# ritorno al predefinito (caso 15), quando i file personalizzati ci sono; i
+# segreti e l'audit (caso 19) alla fine, dopo le cancellazioni. Il caso 8
+# alterna gli IP dei due container SIPp: last_fetch si riscrive solo con IP o
+# file cambiati (una volta al minuto altrimenti).
+# Le password SIP, il token e le sorgenti dei template non compaiono mai nelle
+# descrizioni dei controlli.
+fq_dir=/var/lib/yggdrasil/firmware
+fq_tmp=/var/tmp/fq16q
+rm -rf "$fq_tmp"
+mkdir -p "$fq_tmp"
+fq_ua_t54w_old="Yealink SIP-T54W 96.85.0.5 805ec0aa1609"
+fq_ua_t54w_new="Yealink SIP-T54W 96.86.0.70 805ec0aa1609"
+fq_fake_short=0123456789abcdef
+fq_fake_token=inventatoinventatoinventato16q01
+# fq_sum <tel|alt> <nome> <GET|HEAD> <url> [user-agent] [intestazione]: run.sh
+# prov-sum; stato, intestazioni, size e sha256 in /root/prov-<nome>.txt.
+fq_sum() {
+    local out
+    out=$(sipp_relay "$1" prov-sum "$2" "$3" "$4" "${5:-}" "${6:-}") || return 1
+    sed -n 's/^   | //p' <<<"$out" >"/root/prov-$2.txt"
+}
+# fq_sum_line <nome> <campo>: «status», «size» o «sha256» da fq_sum.
+fq_sum_line() {
+    sed -n "s/^$2 //p" "/root/prov-$1.txt" | head -n 1
+}
+# fq_download <nome> <url>: GET dal container dei telefoni; stampa
+# «<stato> <size> <sha256>».
+fq_download() {
+    fq_sum tel "$1" GET "$2" "$kp_ua_t54w" || return 1
+    printf '%s %s %s' "$(fq_sum_line "$1" status)" "$(fq_sum_line "$1" size)" "$(fq_sum_line "$1" sha256)"
+}
+# fq_upload <nome> <file> <query>: POST /platform/firmware con il corpo grezzo;
+# stampa il codice.
+fq_upload() {
+    ui_request "$1" -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+        --data-binary "@$2" "$ui_base/platform/firmware?$3"
+}
+# fq_template_json <modo> <sorgente>: il corpo JSON di un file personalizzato.
+fq_template_json() {
+    python3 -c 'import json, sys; print(json.dumps({"mode": sys.argv[1], "source": sys.argv[2]}))' "$1" "$2"
+}
+# fq_put_template <nome> <produttore/modello> <modo> <sorgente>: PUT; stampa il codice.
+fq_put_template() {
+    api_json "$1" PUT "/$tenant_slug/phone-files/$2" "$acme_cookie" "$(fq_template_json "$3" "$4")"
+}
+# fq_choice <nome> <slug> <cookie> <produttore/modello> <JSON>: PUT della scelta.
+fq_choice() {
+    api_json "$1" PUT "/$2/firmware/$4" "$3" "$5"
+}
+# fq_default <nome> <produttore/modello> <JSON>: PUT del predefinito.
+fq_default() {
+    api_json "$1" PUT "/platform/firmware/defaults/$2" "$platform_cookie" "$3"
+}
+# fq_files_snapshot <nome>: scarica i file con MAC dei quattro telefoni (più
+# il master comune Poly) e ne scrive gli SHA-256 in $fq_tmp/<nome>.sha; i
+# corpi in /root/prov-fq-<nome>-<n>.out (1 è il Yealink di 190, 2 lo Snom).
+fq_files_snapshot() {
+    local f n=0
+    : >"$fq_tmp/$1.sha"
+    for f in "805ec0aa1609.cfg|$kp_ua_t54w" "000413aa1602.xml|$pv_ua_snom" \
+        "cfg000b82aa1611.xml|$kp_ua_grandstream" "64167faa1613.cfg|$kp_ua_vvx" \
+        "64167faa1613-yggdrasil.cfg|$kp_ua_vvx" "000000000000.cfg|$kp_ua_vvx"; do
+        n=$((n + 1))
+        [ "$(kp_file "fq-$1-$n" "${f%%|*}" "${f#*|}")" = "200" ] || return 1
+        printf '%s %s\n' "${f%%|*}" "$(sha256sum <"/root/prov-fq-$1-$n.out" | cut -d' ' -f1)" >>"$fq_tmp/$1.sha"
+    done
+}
+# fq_check15 <file>: la riga del controllo 15 di check-security, o nulla.
+fq_check15() {
+    grep -E '^\[(ok|avviso|errore)\] 15\. ' "$1" | head -n 1 || true
+}
+fq_check_security() {
+    local status=0
+    "$tui_bin" check-security --config "$config_file" >"/root/fq-$1.out" 2>&1 || status=$?
+    echo "$status"
+}
+# fq_parts: i caricamenti parziali rimasti nella cartella dei firmware.
+fq_parts() {
+    find "$fq_dir" -maxdepth 1 -name '.upload-*' 2>/dev/null | wc -l
+}
+fq_bins() {
+    find "$fq_dir" -maxdepth 1 -type f -name '*.bin' 2>/dev/null | wc -l
+}
+
+echo "-- 0. preparazione: SHA-256 dei file dei quattro telefoni, quattro firmware finti, nomi degli interni"
+check "i file con MAC dei quattro telefoni e il master comune Poly scaricati (prima)" fq_files_snapshot prima
+sed 's/^/   | /' "$fq_tmp/prima.sha"
+check "prima: il file di 190 non ha static.firmware.url, il file Snom ha update_policy settings_only" \
+    test "$(grep -c '^static\.firmware\.url' /root/prov-fq-prima-1.out || true) $(kp_xml /root/prov-fq-prima-2.out 'root.find(".//update_policy").text')" \
+    = "0 settings_only"
+check "prima: snomD785-firmware.htm riceve 404 (nessun firmware effettivo)" \
+    test "$(pv_fetch tel fq-snom-stato-prima "${pv_url}snomD785-firmware.htm" "$pv_ua_snom")" = "404"
+api fq-int-190 GET "/$tenant_slug/extensions/190" "$acme_cookie" >/dev/null
+api fq-int-191 GET "/$tenant_slug/extensions/191" "$acme_cookie" >/dev/null
+fq_name_190=$(json_get /root/ui-fq-int-190.body 'd["display_name"]')
+fq_name_191=$(json_get /root/ui-fq-int-191.body 'd["display_name"]')
+check "nomi di 190 e 191 letti ($fq_name_190, $fq_name_191)" test -n "$fq_name_190" -a -n "$fq_name_191"
+for fw in yealink:5 grandstream:3 poly:2 snom:1; do
+    head -c "$((${fw#*:} * 1024 * 1024))" /dev/urandom >"$fq_tmp/${fw%%:*}.bin"
+    printf -v "fq_sha_${fw%%:*}" '%s' "$(sha256sum "$fq_tmp/${fw%%:*}.bin" | cut -d' ' -f1)"
+done
+# Le richieste rifiutate prima del corpo (parametri) mandano un corpo di 1 KiB:
+# con un corpo di qualche MiB il servizio risponde 422 senza leggerlo e chiude
+# la connessione mentre curl sta ancora inviando, e curl riporta 000.
+head -c 1024 /dev/urandom >"$fq_tmp/piccolo.bin"
+check "quattro firmware finti da 5, 3, 2 e 1 MiB con i loro SHA-256" \
+    test "$(stat -c %s "$fq_tmp/yealink.bin" "$fq_tmp/grandstream.bin" "$fq_tmp/poly.bin" "$fq_tmp/snom.bin" | tr '\n' ' ')" \
+    = "5242880 3145728 2097152 1048576 " -a "${#fq_sha_yealink}${#fq_sha_snom}" = "6464"
+
+echo "-- 1. caricamento: 201 con lo SHA-256 giusto, file 0600 in una cartella 0700; doppione 409; SHA-256 sbagliato 422; versione con / 422; Fanvil 422"
+fq_q_yealink="vendor=yealink&models=T54W&version=96.86.0.70&file_name=T54W-96.86.0.70.rom&note=prova+16q"
+ui_status=$(fq_upload fq-up-yealink "$fq_tmp/yealink.bin" "$fq_q_yealink&sha256=$fq_sha_yealink")
+check "POST /platform/firmware Yealink T54W 96.86.0.70 (5 MiB) -> 201 (stato $ui_status: $(head -c 300 /root/ui-fq-up-yealink.body))" \
+    test "$ui_status" = "201"
+fq_short_yealink=$(json_get /root/ui-fq-up-yealink.body 'd["short_id"]')
+fq_name_yealink=$(json_get /root/ui-fq-up-yealink.body 'd["file_name"]')
+check "la risposta ha lo SHA-256 di sha256sum, 5242880 byte, short_id di 16 cifre esadecimali, file presente" \
+    test "$(json_get /root/ui-fq-up-yealink.body '(d["sha256"], d["size"], d["file_present"])') ${#fq_short_yealink}" \
+    = "('$fq_sha_yealink', 5242880, True) 16"
+check "file $fq_dir/$fq_sha_yealink.bin yggdrasil:yggdrasil 600" owner_mode_is "$fq_dir/$fq_sha_yealink.bin" "yggdrasil:yggdrasil 600"
+check "cartella $fq_dir yggdrasil:yggdrasil 700" owner_mode_is "$fq_dir" "yggdrasil:yggdrasil 700"
+check "il file sul disco è identico a quello caricato" cmp -s "$fq_tmp/yealink.bin" "$fq_dir/$fq_sha_yealink.bin"
+check "nessun caricamento parziale (.upload-*) rimasto" test "$(fq_parts)" = "0"
+ui_status=$(fq_upload fq-up-doppio "$fq_tmp/yealink.bin" "vendor=yealink&models=T54W&version=96.86.0.71&file_name=T54W-96.86.0.71.rom")
+check "lo stesso file di nuovo (con un'altra versione) -> 409, file già presente (stato $ui_status: $(head -c 200 /root/ui-fq-up-doppio.body))" \
+    test "$ui_status" = "409"
+ui_status=$(fq_upload fq-up-versione "$fq_tmp/piccolo.bin" "vendor=yealink&models=T54W&version=96.86.0.70&file_name=altro.rom")
+check "un altro file con la stessa versione per il T54W -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-versione.body))" \
+    test "$ui_status" = "422"
+fq_q_grandstream="vendor=grandstream&models=GRP2614&version=1.0.13.21&file_name=grp2600fw.bin"
+ui_status=$(fq_upload fq-up-sha "$fq_tmp/grandstream.bin" "$fq_q_grandstream&sha256=$(printf '0%.0s' $(seq 64))")
+check "Grandstream con uno SHA-256 sbagliato -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-sha.body))" test "$ui_status" = "422"
+check "nessun file nuovo nella cartella (un solo .bin) e nessun parziale" test "$(fq_bins) $(fq_parts)" = "1 0"
+ui_status=$(fq_upload fq-up-barra "$fq_tmp/piccolo.bin" "vendor=grandstream&models=GRP2614&version=1.0%2F13&file_name=grp2600fw.bin")
+check "una versione con / -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-barra.body))" test "$ui_status" = "422"
+ui_status=$(fq_upload fq-up-fanvil "$fq_tmp/piccolo.bin" "vendor=fanvil&models=X4U&version=2.12.1&file_name=x4u.z")
+check "un firmware Fanvil -> 422: Fanvil si aggiorna dalla pagina web del telefono (stato $ui_status)" test "$ui_status" = "422"
+check "ancora un solo .bin e nessun parziale" test "$(fq_bins) $(fq_parts)" = "1 0"
+ui_status=$(fq_upload fq-up-grandstream "$fq_tmp/grandstream.bin" "$fq_q_grandstream&sha256=$fq_sha_grandstream")
+check "POST Grandstream GRP2614 1.0.13.21 -> 201 (stato $ui_status: $(head -c 200 /root/ui-fq-up-grandstream.body))" test "$ui_status" = "201"
+ui_status=$(fq_upload fq-up-poly "$fq_tmp/poly.bin" "vendor=poly&models=VVX450&version=6.4.6.2012&file_name=VVX450-6.4.6.2012.sip.ld&sha256=$fq_sha_poly")
+check "POST Poly VVX450 6.4.6.2012 -> 201 (stato $ui_status: $(head -c 200 /root/ui-fq-up-poly.body))" test "$ui_status" = "201"
+ui_status=$(fq_upload fq-up-snom "$fq_tmp/snom.bin" "vendor=snom&models=D785&version=10.1.175.12&file_name=snomD785-10.1.175.12-r.bin&sha256=$fq_sha_snom")
+check "POST Snom D785 10.1.175.12 -> 201 (stato $ui_status: $(head -c 200 /root/ui-fq-up-snom.body))" test "$ui_status" = "201"
+for v in grandstream poly snom; do
+    printf -v "fq_short_$v" '%s' "$(json_get "/root/ui-fq-up-$v.body" 'd["short_id"]')"
+    printf -v "fq_name_$v" '%s' "$(json_get "/root/ui-fq-up-$v.body" 'd["file_name"]')"
+done
+check "quattro .bin nella cartella, tutti 600, nessun parziale" \
+    test "$(fq_bins) $(fq_parts) $(stat -c %a "$fq_dir"/*.bin | sort -u)" = "4 0 600"
+ui_status=$(api fq-libreria GET /platform/firmware "$platform_cookie")
+check "GET /platform/firmware: quattro voci, 11 MiB in tutto (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-libreria.body '(len(d["entries"]), d["total_size"])')" = "200 (4, 11534336)"
+
+echo "-- 2. predefinito di piattaforma per Yealink T54W: il file di 190 ha static.firmware.url; GET 200 con lo stesso SHA-256; HEAD con Content-Length ed ETag; Range ignorato"
+ui_status=$(fq_default fq-def-yealink yealink/T54W '{"version":"96.86.0.70"}')
+check "PUT /platform/firmware/defaults/yealink/T54W 96.86.0.70 -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-def-yealink.body))" \
+    test "$ui_status" = "200"
+fq_url_yealink="${pv_url}fw-$fq_short_yealink-$fq_name_yealink"
+check "GET del file di 190 -> 200" test "$(kp_file fq-y190-def 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
+check "static.firmware.url è l'URL del token con fw-<short_id>-$fq_name_yealink" \
+    grep -qxF "static.firmware.url = $fq_url_yealink" /root/prov-fq-y190-def.out
+check "il firmware Yealink dal container dei telefoni: 200, 5242880 byte, lo stesso SHA-256" \
+    test "$(fq_download fq-dl-yealink "$fq_url_yealink")" = "200 5242880 $fq_sha_yealink"
+check "intestazioni: application/octet-stream, no-store, ETag con lo SHA-256, nessun Accept-Ranges" \
+    test "$(pv_header fq-dl-yealink content-type)|$(pv_header fq-dl-yealink cache-control)|$(pv_header fq-dl-yealink etag)|$(pv_header fq-dl-yealink accept-ranges | wc -l)" \
+    = "application/octet-stream|no-store|\"$fq_sha_yealink\"|0"
+check "HEAD: 200, Content-Length 5242880, ETag, corpo vuoto" \
+    test "$(fq_sum tel fq-head-yealink HEAD "$fq_url_yealink" "$kp_ua_t54w" && echo "$(fq_sum_line fq-head-yealink status) $(pv_header fq-head-yealink content-length) $(pv_header fq-head-yealink etag) $(fq_sum_line fq-head-yealink size)")" \
+    = "200 5242880 \"$fq_sha_yealink\" 0"
+check "Range: bytes=0-99 ignorato: 200 con il corpo intero (Task 1, V8)" \
+    test "$(fq_sum tel fq-range GET "$fq_url_yealink" "$kp_ua_t54w" "Range: bytes=0-99" && echo "$(fq_sum_line fq-range status) $(fq_sum_line fq-range size)")" \
+    = "200 5242880"
+# Task 1, V4: Yealink non ha una chiave di confronto; il server non risponde
+# mai 304, quindi un telefono che controlla due volte di fila riceve due
+# volte il corpo intero. Se il telefono lo riscarica si sa solo con
+# l'hardware: qui si registra il comportamento del server.
+check "If-None-Match con l'ETag: ancora 200 con il corpo intero (nessun 304: un secondo check-sync riceve di nuovo il file)" \
+    test "$(fq_sum tel fq-inm GET "$fq_url_yealink" "$kp_ua_t54w" "If-None-Match: \"$fq_sha_yealink\"" && echo "$(fq_sum_line fq-inm status) $(fq_sum_line fq-inm size)")" \
+    = "200 5242880"
+echo "   | V4: due richieste di fila del firmware Yealink ricevono due volte 200 con il corpo intero (nessuna chiave di confronto nel file, nessun 304)"
+
+echo "-- 3. scelta del tenant: off toglie static.firmware.url e l'URL dà 404; platform lo rimette"
+ui_status=$(fq_choice fq-off-acme "$tenant_slug" "$acme_cookie" yealink/T54W '{"type":"off"}')
+check "PUT /$tenant_slug/firmware/yealink/T54W off -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-off-acme.body))" test "$ui_status" = "200"
+check "il file di 190 non ha più static.firmware.url" \
+    test "$(kp_file fq-y190-off 805ec0aa1609.cfg "$kp_ua_t54w") $(grep -c '^static\.firmware\.url' /root/prov-fq-y190-off.out || true)" = "200 0"
+check "l'URL del firmware con il token di acme: 404 (non è effettivo per acme)" \
+    test "$(fq_download fq-dl-off "$fq_url_yealink" | cut -d' ' -f1)" = "404"
+ui_status=$(fq_choice fq-platform-acme "$tenant_slug" "$acme_cookie" yealink/T54W '{"type":"platform"}')
+check "PUT ... platform -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "static.firmware.url torna e l'URL dà di nuovo 200" \
+    test "$(kp_file fq-y190-torna 805ec0aa1609.cfg "$kp_ua_t54w") $(grep -cxF "static.firmware.url = $fq_url_yealink" /root/prov-fq-y190-torna.out || true) $(fq_download fq-dl-torna "$fq_url_yealink" | cut -d' ' -f1)" \
+    = "200 1 200"
+
+echo "-- 4. isolamento: beta (nessuna scelta) riceve il predefinito, con off 404; token inventato 404 ed evento; short_id inventato 404 senza evento"
+fq_url_beta="${pv_url_beta}fw-$fq_short_yealink-$fq_name_yealink"
+check "il firmware con il token di beta: 200 e lo stesso SHA-256" \
+    test "$(fq_download fq-dl-beta "$fq_url_beta")" = "200 5242880 $fq_sha_yealink"
+ui_status=$(fq_choice fq-off-beta beta "$beta_cookie" yealink/T54W '{"type":"off"}')
+check "PUT /beta/firmware/yealink/T54W off -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "con off di beta il token di beta riceve 404" test "$(fq_download fq-dl-beta-off "$fq_url_beta" | cut -d' ' -f1)" = "404"
+check "acme riceve ancora 200 (la scelta di beta non tocca acme)" test "$(fq_download fq-dl-acme-ancora "$fq_url_yealink" | cut -d' ' -f1)" = "200"
+ui_status=$(fq_choice fq-platform-beta beta "$beta_cookie" yealink/T54W '{"type":"platform"}')
+check "beta torna al predefinito -> 200 (stato $ui_status)" test "$ui_status" = "200"
+fq_events_before=$(pv_events "$SIPP_PHONE_IP")
+check "token inventato con il nome del firmware: 404" \
+    test "$(fq_download fq-dl-inventato "$pv_https/_prov/$fq_fake_token/fw-$fq_short_yealink-$fq_name_yealink" | cut -d' ' -f1)" = "404"
+check "un evento prov_scan in più per $SIPP_PHONE_IP" test "$(pv_events "$SIPP_PHONE_IP")" = "$((fq_events_before + 1))"
+check "short_id inventato con il token giusto: 404" \
+    test "$(fq_download fq-dl-short "${pv_url}fw-$fq_fake_short-$fq_name_yealink" | cut -d' ' -f1)" = "404"
+check "nessun evento prov_scan per lo short_id inventato" test "$(pv_events "$SIPP_PHONE_IP")" = "$((fq_events_before + 1))"
+
+echo "-- 5. Grandstream: con la scelta di acme P192, P232, P238 e P6767; il firmware con il nome fisso del telefono"
+ui_status=$(fq_choice fq-gs-scelta "$tenant_slug" "$acme_cookie" grandstream/GRP2614 '{"type":"version","version":"1.0.13.21"}')
+check "PUT /$tenant_slug/firmware/grandstream/GRP2614 1.0.13.21 -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-gs-scelta.body))" test "$ui_status" = "200"
+check "GET cfg000b82aa1611.xml -> 200" test "$(kp_file fq-gs cfg000b82aa1611.xml "$kp_ua_grandstream")" = "200"
+fq_gs_p=$(kp_xml /root/prov-fq-gs.out '"|".join((root.find("config").find(p).text or "") for p in ("P192", "P232", "P238", "P6767"))')
+check "XML ben formato: P192 = $PBX_IP:8443/_prov/<token> senza schema, P232 = fw-<short_id>-, P238 = 1, P6767 = 2 (HTTPS)" \
+    test "$fq_gs_p" = "$PBX_IP:8443/_prov/$pv_tok_3|fw-$fq_short_grandstream-|1|2"
+check "fw-<short_id>-grp2600fw.bin (il nome che chiede il telefono): 200 e lo SHA-256 giusto" \
+    test "$(fq_download fq-dl-gs "${pv_url}fw-$fq_short_grandstream-grp2600fw.bin")" = "200 3145728 $fq_sha_grandstream"
+
+echo "-- 6. Poly: il master del VVX450 ha APP_FILE_PATH relativo senza token; 000000000000.cfg ha APP_FILE_PATH_VVX450"
+ui_status=$(fq_choice fq-poly-scelta "$tenant_slug" "$acme_cookie" poly/VVX450 '{"type":"version","version":"6.4.6.2012"}')
+check "PUT /$tenant_slug/firmware/poly/VVX450 6.4.6.2012 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "GET del master 64167faa1613.cfg -> 200" test "$(kp_file fq-poly-master 64167faa1613.cfg "$kp_ua_vvx")" = "200"
+check "APP_FILE_PATH = fw-<short_id>-$fq_name_poly, nessun token nel master" \
+    test "$(kp_xml /root/prov-fq-poly-master.out 'root.get("APP_FILE_PATH")') $(grep -cF -- "$pv_tok_3" /root/prov-fq-poly-master.out || true)" \
+    = "fw-$fq_short_poly-$fq_name_poly 0"
+check "GET 000000000000.cfg -> 200 con APP_FILE_PATH_VVX450 = fw-<short_id>-$fq_name_poly" \
+    test "$(kp_file fq-poly-comune 000000000000.cfg "$kp_ua_vvx") $(kp_xml /root/prov-fq-poly-comune.out 'root.get("APP_FILE_PATH_VVX450")')" \
+    = "200 fw-$fq_short_poly-$fq_name_poly"
+check "il firmware Poly con il token: 200 e lo SHA-256 giusto" \
+    test "$(fq_download fq-dl-poly "${pv_url}fw-$fq_short_poly-$fq_name_poly")" = "200 2097152 $fq_sha_poly"
+
+echo "-- 7. Snom: senza firmware effettivo snomD785-firmware.htm 404; con la scelta 200 con l'URL del file, e il file di 191 ha update_policy auto_update"
+check "snomD785-firmware.htm senza firmware effettivo: 404" \
+    test "$(pv_fetch tel fq-snom-stato-404 "${pv_url}snomD785-firmware.htm" "$pv_ua_snom")" = "404"
+ui_status=$(fq_choice fq-snom-scelta "$tenant_slug" "$acme_cookie" snom/D785 '{"type":"version","version":"10.1.175.12"}')
+check "PUT /$tenant_slug/firmware/snom/D785 10.1.175.12 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+fq_url_snom="${pv_url}fw-$fq_short_snom-$fq_name_snom"
+check "snomD785-firmware.htm: 200, XML ben formato con <firmware> = URL del firmware Snom" \
+    test "$(pv_fetch tel fq-snom-stato "${pv_url}snomD785-firmware.htm" "$pv_ua_snom") $(pv_body fq-snom-stato >/root/prov-fq-snom-stato.out; kp_xml /root/prov-fq-snom-stato.out 'root.find("firmware").text')" \
+    = "200 $fq_url_snom"
+check "GET del file di 191 -> 200" test "$(kp_file fq-snom 000413aa1602.xml "$pv_ua_snom")" = "200"
+check "update_policy auto_update, firmware_status = l'URL di snomD785-firmware.htm, nessuna chiave firmware" \
+    test "$(kp_xml /root/prov-fq-snom.out '(root.find(".//update_policy").text, root.find(".//firmware_status").text, root.find(".//firmware"))')" \
+    = "('auto_update', '${pv_url}snomD785-firmware.htm', None)"
+check "il firmware Snom con il token: 200 e lo SHA-256 giusto" \
+    test "$(fq_download fq-dl-snom "$fq_url_snom")" = "200 1048576 $fq_sha_snom"
+
+echo "-- 8. stato del firmware dallo User-Agent: 96.85.0.5 da_aggiornare, 96.86.0.70 aggiornato"
+ui_status=$(fq_choice fq-y-scelta "$tenant_slug" "$acme_cookie" yealink/T54W '{"type":"version","version":"96.86.0.70"}')
+check "acme sceglie 96.86.0.70 per il T54W -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "richiesta di 190 da $SIPP_ALT_IP con User-Agent 96.85.0.5 -> 200" \
+    test "$(pv_fetch alt fq-ua-vecchio "${pv_url}805ec0aa1609.cfg" "$fq_ua_t54w_old")" = "200"
+ui_status=$(api fq-det-vecchio GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+check "il dettaglio dice da_aggiornare: desiderata 96.86.0.70 del tenant, letta 96.85.0.5 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-det-vecchio.body '(d["firmware"]["status"], d["firmware"]["desired"], d["firmware"]["source"], d["firmware"]["current"])')" \
+    = "200 ('da_aggiornare', '96.86.0.70', 'tenant', '96.85.0.5')"
+check "richiesta di 190 da $SIPP_PHONE_IP con User-Agent 96.86.0.70 -> 200" \
+    test "$(pv_fetch tel fq-ua-nuovo "${pv_url}805ec0aa1609.cfg" "$fq_ua_t54w_new")" = "200"
+ui_status=$(api fq-det-nuovo GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+check "il dettaglio dice aggiornato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-det-nuovo.body '(d["firmware"]["status"], d["firmware"]["current"])')" = "200 ('aggiornato', '96.86.0.70')"
+
+echo "-- 9. cancellazione: in uso 409 con la piattaforma e il tenant; tolti i riferimenti 204 e il file sparisce"
+ui_status=$(api fq-del-uso DELETE "/platform/firmware/$fq_short_yealink" "$platform_cookie")
+check "DELETE del firmware T54W in uso -> 409 (stato $ui_status: $(head -c 300 /root/ui-fq-del-uso.body))" test "$ui_status" = "409"
+check "in_use_by nomina la piattaforma e il tenant acme per yealink/T54W" \
+    test "$(json_get /root/ui-fq-del-uso.body 'sorted(d["in_use_by"])')" = "['piattaforma yealink/T54W', 'tenant acme (yealink/T54W)']"
+check "il file è ancora sul disco" test -f "$fq_dir/$fq_sha_yealink.bin"
+ui_status=$(fq_choice fq-y-platform "$tenant_slug" "$acme_cookie" yealink/T54W '{"type":"platform"}')
+check "acme torna al predefinito per il T54W -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(fq_default fq-def-via yealink/T54W '{"version":null}')
+check "predefinito del T54W tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api fq-del DELETE "/platform/firmware/$fq_short_yealink" "$platform_cookie")
+check "DELETE del firmware T54W senza riferimenti -> 204 (stato $ui_status: $(head -c 200 /root/ui-fq-del.body))" test "$ui_status" = "204"
+check "il file $fq_sha_yealink.bin non c'è più; restano tre .bin" test ! -e "$fq_dir/$fq_sha_yealink.bin" -a "$(fq_bins)" = "3"
+check "l'URL del firmware cancellato dà 404" test "$(fq_download fq-dl-cancellato "$fq_url_yealink" | cut -d' ' -f1)" = "404"
+check "il file di 190 non ha più static.firmware.url" \
+    test "$(kp_file fq-y190-senza 805ec0aa1609.cfg "$kp_ua_t54w") $(grep -c '^static\.firmware\.url' /root/prov-fq-y190-senza.out || true)" = "200 0"
+
+echo "-- 10. file personalizzato «Aggiunte» Yealink T54W: le due righe in fondo; anteprima senza password; la password vera solo nel file scaricato"
+# Il sottocomando nascosto del binario di release (musl statico): si limita
+# con setrlimit, legge una richiesta JSON e risponde in JSON, codice 0 anche
+# per una richiesta sbagliata.
+fq_child_status=0
+printf '{}' | timeout 10 "$tui_bin" render-template >/root/fq-figlio.out 2>/dev/null || fq_child_status=$?
+check "yggdrasil render-template (binario di release) risponde in JSON a una richiesta non valida, codice 0 ($(head -c 200 /root/fq-figlio.out))" \
+    test "$fq_child_status $(json_get /root/fq-figlio.out 'd["error"]["message"]')" = "0 richiesta di rendering non valida"
+fq_src_y1=$'# sorgente16q-yealink-uno\nfeatures.dnd.enable = 1\nphone.label_extra = {{ lines[0].number }}-{{ phone.mac }}\n'
+ui_status=$(fq_put_template fq-y-extra yealink/T54W extra "$fq_src_y1")
+check "PUT /$tenant_slug/phone-files/yealink/T54W extra -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-y-extra.body))" \
+    test "$ui_status" = "200"
+check "la risposta: modo extra, nessun avviso, Cache-Control no-store" \
+    test "$(json_get /root/ui-fq-y-extra.body '(d["template"]["mode"], d["warnings"])') $(header_values fq-y-extra cache-control)" = "('extra', []) no-store"
+check "GET del file di 190 -> 200 (il processo figlio render-template del binario di release ha reso il template)" \
+    test "$(kp_file fq-y190-extra 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
+check "il file finisce con features.dnd.enable = 1 e phone.label_extra = 190-805ec0aa1609" \
+    test "$(tail -n 2 /root/prov-fq-y190-extra.out | tr '\n' '|')" = "features.dnd.enable = 1|phone.label_extra = 190-805ec0aa1609|"
+check "le righe del file generato ci sono ancora (account.1.user_name di 190)" \
+    grep -qxF "account.1.user_name = $tenant_slug-190" /root/prov-fq-y190-extra.out
+ui_status=$(api fq-anteprima-tel GET "/$tenant_slug/phones/805ec0aa1609/preview" "$acme_cookie")
+check "anteprima del telefono di 190 -> 200 senza la password di 190 (stato $ui_status)" \
+    test "$ui_status $(grep -cF -- "$pv_new_pass_190" /root/ui-fq-anteprima-tel.body || true)" = "200 0"
+fq_src_y2=$'# sorgente16q-yealink-due\nphone.label_secret = {{ lines[0].password }}\n'
+ui_status=$(api_json fq-y-anteprima POST "/$tenant_slug/phone-files/yealink/T54W/preview" "$acme_cookie" \
+    "$(python3 -c 'import json, sys; print(json.dumps({"mode": "extra", "source": sys.argv[1], "mac": "80:5e:c0:aa:16:09"}))' "$fq_src_y2")")
+check "anteprima del template con {{ lines[0].password }} sul telefono di 190 -> 200 con ******** (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-y-anteprima.body '("phone.label_secret = ********" in d["text"].splitlines(), d["errors"])')" = "200 (True, [])"
+check "l'anteprima non contiene la password di 190" not grep -qF -- "$pv_new_pass_190" /root/ui-fq-y-anteprima.body
+ui_status=$(fq_put_template fq-y-segreto yealink/T54W extra "$fq_src_y2")
+check "PUT del template con la password -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il file scaricato con il token ha la password vera di 190 in phone.label_secret" \
+    test "$(kp_file fq-y190-segreto 805ec0aa1609.cfg "$kp_ua_t54w") $(grep -cxF "phone.label_secret = $pv_new_pass_190" /root/prov-fq-y190-segreto.out || true)" = "200 1"
+ui_status=$(ui_request fq-editor -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/files/yealink/T54W")
+check "pagina dell'editor /$tenant_slug/admin/phones/files/yealink/T54W -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "l'HTML dell'editor non contiene la password di 190" not grep -qF -- "$pv_new_pass_190" /root/ui-fq-editor.body
+
+echo "-- 11. escape: un nome ostile con a capo resta su una riga nel Yealink; nel Snom l'XML resta ben formato"
+fq_time=$(date +%s)
+ui_status=$(api fq-ostile-190 PUT "/$tenant_slug/extensions/190" "$acme_cookie" 'display_name=Ostile%0Aaccount.1.password+%3D+x')
+check "PUT /$tenant_slug/extensions/190 con il nome «Ostile\\naccount.1.password = x» -> 200 (stato $ui_status)" test "$ui_status" = "200"
+fq_src_y3=$'# sorgente16q-yealink-tre\nphone.label_name = {{ lines[0].display_name }}\n'
+ui_status=$(fq_put_template fq-y-nome yealink/T54W extra "$fq_src_y3")
+check "PUT del template Yealink che stampa il nome -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "GET del file di 190 -> 200" test "$(kp_file fq-y190-ostile 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
+check "una sola riga phone.label_name, senza a capo, e nessuna riga account.1.password = x" \
+    test "$(grep -c '^phone\.label_name = ' /root/prov-fq-y190-ostile.out || true) $(grep -cxF 'phone.label_name = Ostileaccount.1.password = x' /root/prov-fq-y190-ostile.out || true) $(grep -cxF 'account.1.password = x' /root/prov-fq-y190-ostile.out || true)" \
+    = "1 1 0"
+ui_status=$(api fq-ostile-191 PUT "/$tenant_slug/extensions/191" "$acme_cookie" 'display_name=Ostile+%3Cx%3E+%26+%22y%22%0A%3C%2Fphone-settings%3E')
+check "PUT /$tenant_slug/extensions/191 con un nome con <, &, \" e a capo -> 200 (stato $ui_status)" test "$ui_status" = "200"
+fq_src_s1=$'<!-- sorgente16q-snom-uno -->\n<yggdrasil_prova16q perm="">{{ lines[0].display_name }}</yggdrasil_prova16q>\n'
+ui_status=$(fq_put_template fq-s-nome snom/D785 extra "$fq_src_s1")
+check "PUT /$tenant_slug/phone-files/snom/D785 extra che stampa il nome -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-s-nome.body))" test "$ui_status" = "200"
+check "GET del file di 191 -> 200" test "$(kp_file fq-snom-ostile 000413aa1602.xml "$pv_ua_snom")" = "200"
+check "XML ben formato (xml.etree) e il nome arriva intero, senza a capo, come testo" \
+    test "$(kp_xml /root/prov-fq-snom-ostile.out 'root.find(".//yggdrasil_prova16q").text')" = 'Ostile <x> & "y"</phone-settings>'
+fq_restore_names() {
+    local s1 s2
+    s1=$(api fq-nome-190 PUT "/$tenant_slug/extensions/190" "$acme_cookie" "display_name=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote_plus(sys.argv[1]))' "$fq_name_190")")
+    s2=$(api fq-nome-191 PUT "/$tenant_slug/extensions/191" "$acme_cookie" "display_name=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote_plus(sys.argv[1]))' "$fq_name_191")")
+    [ "$s1 $s2" = "200 200" ]
+}
+check "nomi di 190 e 191 rimessi come prima" fq_restore_names
+check "reload riuscito dopo i nomi, entro 30 s" wait_for 30 reload_ok_since "$fq_time"
+
+echo "-- 12. validazione: 422 con la riga; include, debug, variabile sconosciuta, cicli e raddoppi (processo figlio) senza fermare il servizio; XML e righe sbagliate"
+# fq_invalid <nome> <produttore/modello> <modo> <sorgente>: PUT che deve dare
+# 422 con almeno un errore; stampa «<stato> <riga del primo errore>».
+fq_invalid() {
+    local status
+    status=$(fq_put_template "$1" "$2" "$3" "$4")
+    printf '%s %s' "$status" "$(json_get "/root/ui-$1.body" 'd["errors"][0]["line"] if d["errors"] else "nessuno"')"
+}
+check "sintassi rotta alla riga 2 -> 422 con la riga 2" \
+    test "$(fq_invalid fq-v-sintassi yealink/T54W extra $'features.dnd.enable = 1\n{% if %}\n')" = "422 2"
+check "{% include 'x' %} -> 422" test "$(fq_invalid fq-v-include yealink/T54W extra "{% include 'x' %}" | cut -d' ' -f1)" = "422"
+check "{{ debug() }} -> 422" test "$(fq_invalid fq-v-debug yealink/T54W extra $'phone.x = {{ debug() }}\n' | cut -d' ' -f1)" = "422"
+check "{{ non_esiste }} -> 422" test "$(fq_invalid fq-v-sconosciuta yealink/T54W extra $'phone.x = {{ non_esiste }}\n' | cut -d' ' -f1)" = "422"
+check "ciclo annidato range(100000) (fuel) -> 422" \
+    test "$(fq_invalid fq-v-ciclo yealink/T54W extra '{% for i in range(100000) %}{% for j in range(100000) %}{% endfor %}{% endfor %}' | cut -d' ' -f1)" = "422"
+fq_doubling="{% set a = 'xxxxxxxxxxxxxxxx' %}"
+for _ in $(seq 40); do
+    fq_doubling="$fq_doubling{% set a = a ~ a %}"
+done
+fq_doubling="${fq_doubling}phone.x = {{ a|length }}"
+fq_pid_before=$(svc_pid)
+# Millisecondi con python3: il date di busybox (Alpine) non ha %N.
+fq_now_ms() {
+    python3 -c 'import time; print(int(time.time() * 1000))'
+}
+fq_start=$(fq_now_ms)
+fq_doubling_out=$(fq_invalid fq-v-raddoppio yealink/T54W extra "$fq_doubling")
+fq_ms=$(($(fq_now_ms) - fq_start))
+check "stringa che raddoppia quaranta volte -> 422 in $fq_ms ms (entro 5 s)" \
+    test "$(cut -d' ' -f1 <<<"$fq_doubling_out")" = "422" -a "$fq_ms" -lt 5000
+check "il servizio è vivo: stesso PID ($fq_pid_before) e /healthz 200" \
+    test "$(svc_pid)" = "$fq_pid_before" -a "$(http_status "$health_url")" = "200"
+check "Snom «File intero» con la radice sbagliata -> 422" \
+    test "$(fq_invalid fq-v-radice snom/D785 replace '<?xml version="1.0"?><altro/>' | cut -d' ' -f1)" = "422"
+check "Snom «Aggiunte» con un frammento XML malformato -> 422" \
+    test "$(fq_invalid fq-v-frammento snom/D785 extra '<user_realname perm="">aperto' | cut -d' ' -f1)" = "422"
+check "Yealink con una riga senza = alla riga 2 -> 422 con la riga 2" \
+    test "$(fq_invalid fq-v-uguale yealink/T54W extra $'features.dnd.enable = 1\nriga senza uguale\n')" = "422 2"
+check "i messaggi d'errore non contengono la password di 190" \
+    test "$(cat /root/ui-fq-v-*.body | grep -cF -- "$pv_new_pass_190" || true)" = "0"
+ui_status=$(api fq-y-dopo GET "/$tenant_slug/phone-files/yealink/T54W" "$acme_cookie")
+check "il template salvato è ancora quello di prima (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-y-dopo.body '"sorgente16q-yealink-tre" in d["source"]')" = "200 True"
+
+echo "-- 13. «File intero» Snom D785: {{ generated }} più un commento XML"
+fq_src_s2=$'{{ generated }}\n<!-- sorgente16q-snom-due -->\n'
+ui_status=$(fq_put_template fq-s-intero snom/D785 replace "$fq_src_s2")
+check "PUT /$tenant_slug/phone-files/snom/D785 replace -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-s-intero.body))" test "$ui_status" = "200"
+check "GET del file di 191 -> 200" test "$(kp_file fq-snom-intero 000413aa1602.xml "$pv_ua_snom")" = "200"
+check "XML ben formato con radice settings, con il commento e l'account di 191" \
+    test "$(kp_xml /root/prov-fq-snom-intero.out 'root.tag') $(grep -c 'sorgente16q-snom-due' /root/prov-fq-snom-intero.out || true) $(grep -cF "$tenant_slug-191" /root/prov-fq-snom-intero.out | sed 's/^[1-9][0-9]*$/si/')" \
+    = "settings 1 si"
+
+echo "-- 14. ripiego: un template Grandstream con lines[1] su un telefono con una linea serve il file generato"
+fq_src_g1=$'<!-- sorgente16q-grandstream -->\n<P20000>{{ lines[1].number }}</P20000>\n'
+ui_status=$(fq_put_template fq-g-ripiego grandstream/GRP2614 extra "$fq_src_g1")
+check "PUT /$tenant_slug/phone-files/grandstream/GRP2614 -> 200 con l'avviso per il telefono di 192 (stato $ui_status: $(head -c 300 /root/ui-fq-g-ripiego.body))" \
+    test "$ui_status $(json_get /root/ui-fq-g-ripiego.body 'any("00:0b:82:aa:16:11" in w for w in d["warnings"])')" = "200 True"
+check "GET cfg000b82aa1611.xml -> 200, il file generato (nessun P20000, l'account di 192)" \
+    test "$(kp_file fq-gs-ripiego cfg000b82aa1611.xml "$kp_ua_grandstream") $(grep -c 'P20000' /root/prov-fq-gs-ripiego.out || true) $(kp_xml /root/prov-fq-gs-ripiego.out 'root.find("config").find("P35").text')" \
+    = "200 0 $tenant_slug-192"
+ui_status=$(api fq-det-gs GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+check "il dettaglio del telefono di 192 ha file_personalizzato_non_valido (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-det-gs.body '("file_personalizzato_non_valido" in d["warnings"], d["file_template"])')" = "200 (True, 'extra')"
+ui_status=$(api fq-g-errore GET "/$tenant_slug/phone-files/grandstream/GRP2614" "$acme_cookie")
+check "il template ha last_error sul telefono di 192, senza la password (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-g-errore.body 'd["last_error"]["mac"]') $(grep -cF -- "$kp_pass_192" /root/ui-fq-g-errore.body || true)" = "200 00:0b:82:aa:16:11 0"
+check "la password di 192 non è nel log del servizio" absent_from_logs "$kp_pass_192"
+
+echo "-- 20. backup manuale: phone_file_templates dentro, collezione firmware e cartella dei firmware fuori"
+ui_status=$(bk_send fq-esegui POST /platform/backup/esegui)
+check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
+fq_backup=$(json_get /root/ui-bk-fq-esegui.body 'd["nome"]')
+check "il backup $fq_backup finisce entro 60 s ed è leggibile" \
+    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$fq_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+fq_age=$(bk_age_dir || true)
+check "age disponibile per leggere il backup (${fq_age:-manca})" test -n "$fq_age"
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$fq_tmp/identita.txt"
+chmod 0600 "$fq_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$fq_age/age" -d -i "$fq_tmp/identita.txt" -o "$fq_tmp/backup.tar.gz" "$bk_dir/$fq_backup"
+tar -tzf "$fq_tmp/backup.tar.gz" >"$fq_tmp/backup.list" 2>/dev/null || true
+rm -f "$fq_tmp/identita.txt"
+check "il backup contiene mongo/tenant_acme/phone_file_templates.bson" grep -qxF mongo/tenant_acme/phone_file_templates.bson "$fq_tmp/backup.list"
+check "il backup non contiene la collezione firmware né file della cartella dei firmware" \
+    test "$(grep -cE '^mongo/yggdrasil_control/firmware\.bson$|(^|/)firmware/|\.bin$' "$fq_tmp/backup.list" || true)" = "0"
+check "nessun firmware (per SHA-256) nel tar.gz" \
+    test "$(grep -caF -e "$fq_sha_grandstream" -e "$fq_sha_poly" -e "$fq_sha_snom" "$fq_tmp/backup.list" || true)" = "0"
+rm -f "$fq_tmp/backup.tar.gz"
+
+echo "-- 16. permessi: Phones: Lettura vede l'elenco, 403 su sorgente, PUT, anteprima e scelta del firmware; il tenant non entra in /platform/firmware"
+ui_status=$(api fq-l-elenco GET "/$tenant_slug/phone-files" "$pv_reader_cookie")
+check "GET /$tenant_slug/phone-files con Phones: Lettura -> 200 con i tre template e senza sorgenti (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-l-elenco.body 'sorted((r["vendor"], r["model"], r["mode"]) for r in d)') $(grep -c sorgente16q /root/ui-fq-l-elenco.body || true)" \
+    = "200 [('grandstream', 'GRP2614', 'extra'), ('snom', 'D785', 'replace'), ('yealink', 'T54W', 'extra')] 0"
+ui_status=$(api fq-l-firmware GET "/$tenant_slug/firmware" "$pv_reader_cookie")
+check "GET /$tenant_slug/firmware con Phones: Lettura -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api fq-l-sorgente GET "/$tenant_slug/phone-files/yealink/T54W" "$pv_reader_cookie")
+check "GET della sorgente con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api_json fq-l-put PUT "/$tenant_slug/phone-files/yealink/T54W" "$pv_reader_cookie" "$(fq_template_json extra 'phone.x = 1')")
+check "PUT del template con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api_json fq-l-anteprima POST "/$tenant_slug/phone-files/yealink/T54W/preview" "$pv_reader_cookie" "$(fq_template_json extra 'phone.x = 1')")
+check "anteprima del template con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(fq_choice fq-l-scelta "$tenant_slug" "$pv_reader_cookie" yealink/T54W '{"type":"off"}')
+check "PUT della scelta del firmware con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api fq-tenant-piattaforma GET /platform/firmware "$acme_cookie")
+check "l'amministratore di acme su /platform/firmware -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+
+echo "-- 17. pannello: schede «File personalizzati» e «Firmware», pagina di piattaforma «Firmware»"
+ui_status=$(ui_request fq-scheda-file -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=file")
+check "GET /$tenant_slug/admin/phones?scheda=file -> 200 con «File personalizzati» (stato $ui_status)" \
+    test "$ui_status $(body_has fq-scheda-file 'File personalizzati' && echo scheda)" = "200 scheda"
+ui_status=$(ui_request fq-scheda-fw -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=firmware")
+check "GET /$tenant_slug/admin/phones?scheda=firmware -> 200 con «Firmware» (stato $ui_status)" \
+    test "$ui_status $(body_has fq-scheda-fw 'Firmware' && echo scheda)" = "200 scheda"
+ui_status=$(ui_request fq-pagina-fw -H "Cookie: $platform_cookie" "$ui_base/platform/admin/firmware")
+check "GET /platform/admin/firmware -> 200 con la libreria (stato $ui_status)" \
+    test "$ui_status $(body_has fq-pagina-fw 'Libreria' '10.1.175.12' && echo libreria)" = "200 libreria"
+for fq_page in scheda-file scheda-fw pagina-fw; do
+    echo "   | $fq_page: token $(grep -cF -- "$pv_tok_3" "/root/ui-fq-$fq_page.body" || true), password 190 $(grep -cF -- "$pv_new_pass_190" "/root/ui-fq-$fq_page.body" || true), 191 $(grep -cF -- "$pv_pass_191" "/root/ui-fq-$fq_page.body" || true), 192 $(grep -cF -- "$kp_pass_192" "/root/ui-fq-$fq_page.body" || true), 194 $(grep -cF -- "$kp_pass_194" "/root/ui-fq-$fq_page.body" || true)"
+done
+check "nessuna password di 190-194 nelle tre pagine" \
+    test "$(cat /root/ui-fq-scheda-file.body /root/ui-fq-scheda-fw.body /root/ui-fq-pagina-fw.body | grep -cF -e "$pv_new_pass_190" -e "$pv_pass_191" -e "$kp_pass_192" -e "$kp_pass_193" -e "$kp_pass_194" || true)" = "0"
+# L'amministratore del tenant vede l'URL con il token (pezzo 1): il token si
+# cerca solo nella pagina di piattaforma, che non lo deve avere.
+check "il token di acme non compare nella pagina di piattaforma «Firmware»" \
+    not grep -qF -- "$pv_tok_3" /root/ui-fq-pagina-fw.body
+
+echo "-- 18. TUI: phone_files_list (acme) e firmware_library (piattaforma)"
+tui_input fq-tui-file "$ca_tenant_login" '{"Call":{"id":1,"op":{"op":"phone_files_list"}}}'
+check "tui --raw con phone_files_list: codice 0" test "$(tui_raw fq-tui-file "$tui_bin" tui --raw)" = "0"
+check "i tre template, il Grandstream con l'errore" \
+    test "$(tui_reply fq-tui-file 1 'sorted((x["vendor"], x["model"], x["mode"], x["error"]) for x in r["Ok"])')" \
+    = "[('grandstream', 'GRP2614', 'extra', True), ('snom', 'D785', 'replace', False), ('yealink', 'T54W', 'extra', False)]"
+tui_input fq-tui-fw "$platform_login" '{"Call":{"id":1,"op":{"op":"firmware_library"}}}'
+check "tui --raw con firmware_library: codice 0" test "$(tui_raw fq-tui-fw "$tui_bin" tui --raw)" = "0"
+check "tre voci (Grandstream, Poly, Snom) con le versioni e nessun predefinito" \
+    test "$(tui_reply fq-tui-fw 1 '(sorted((e["vendor"], e["version"]) for e in r["Ok"]["entries"]), r["Ok"]["defaults"])')" \
+    = "([('grandstream', '1.0.13.21'), ('poly', '6.4.6.2012'), ('snom', '10.1.175.12')], {})"
+
+echo "-- 15. ritorno al predefinito: cancellati i template e tolte le scelte, i file sono quelli di prima"
+for vm in yealink/T54W snom/D785 grandstream/GRP2614; do
+    ui_status=$(api fq-t-del DELETE "/$tenant_slug/phone-files/$vm" "$acme_cookie")
+    check "DELETE /$tenant_slug/phone-files/$vm -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for vm in grandstream/GRP2614 poly/VVX450 snom/D785; do
+    ui_status=$(fq_choice fq-c-platform "$tenant_slug" "$acme_cookie" "$vm" '{"type":"platform"}')
+    check "scelta di $vm tolta (platform) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+done
+check "i file scaricati di nuovo (dopo)" fq_files_snapshot dopo
+check "gli SHA-256 dei file sono quelli della preparazione" cmp -s "$fq_tmp/prima.sha" "$fq_tmp/dopo.sha"
+check "snomD785-firmware.htm di nuovo 404" \
+    test "$(pv_fetch tel fq-snom-stato-fine "${pv_url}snomD785-firmware.htm" "$pv_ua_snom")" = "404"
+
+echo "-- 21. check-security: controllo 15 ok; con la cartella 0755 un avviso; ripristinata, ok"
+fq_status=$(fq_check_security cs-1)
+check "check-security (codice $fq_status): controllo 15 ok ($(fq_check15 /root/fq-cs-1.out))" \
+    test "$(fq_check15 /root/fq-cs-1.out | cut -c1-8)" = "[ok] 15."
+chmod 0755 "$fq_dir"
+fq_status=$(fq_check_security cs-2)
+check "con $fq_dir a 0755 (codice $fq_status) il controllo 15 è un avviso sul modo ($(fq_check15 /root/fq-cs-2.out))" \
+    test "$(fq_check15 /root/fq-cs-2.out | cut -c1-12) $(fq_check15 /root/fq-cs-2.out | grep -c 'modo 0755' || true)" = "[avviso] 15. 1"
+chmod 0700 "$fq_dir"
+fq_status=$(fq_check_security cs-3)
+check "ripristinata a 0700 (codice $fq_status): il controllo 15 torna ok ($(fq_check15 /root/fq-cs-3.out))" \
+    test "$(fq_check15 /root/fq-cs-3.out | cut -c1-8)" = "[ok] 15."
+
+echo "-- pulizia della 16q: i tre firmware rimasti"
+for v in grandstream poly snom; do
+    fq_short_var="fq_short_$v"
+    ui_status=$(api fq-x DELETE "/platform/firmware/${!fq_short_var}" "$platform_cookie")
+    check "DELETE del firmware $v -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "la cartella dei firmware è vuota (resta, 0700)" \
+    test "$(find "$fq_dir" -mindepth 1 | wc -l) $(stat -c %a "$fq_dir")" = "0 700"
+
+echo "-- 19. segreti e audit: password di 190-194, token e sorgenti assenti da log e audit; le azioni ci sono"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+for action in phone_file.set phone_file.delete firmware.choice; do
+    check "audit_log di acme: $action" grep -q "^acme .*\"action\":\"$action\"" "$rec_relay_file"
+done
+for action in firmware.upload firmware.default firmware.delete; do
+    check "platform_audit: $action" grep -q "^piattaforma .*\"action\":\"$action\"" "$rec_relay_file"
+done
+fq_private_labels=("password di 190" "password di 191" "password di 192" "password di 193" "password di 194"
+    "token di acme" "token di beta" "sorgenti dei template")
+fq_private_values=("$pv_new_pass_190" "$pv_pass_191" "$kp_pass_192" "$kp_pass_193" "$kp_pass_194"
+    "$pv_tok_3" "$pv_tok_beta" sorgente16q)
+for i in "${!fq_private_values[@]}"; do
+    check "${fq_private_labels[$i]}: assente da audit_log e platform_audit" not grep -qF -- "${fq_private_values[$i]}" "$rec_relay_file"
+    check "${fq_private_labels[$i]}: assente dal log del servizio" absent_from_logs "${fq_private_values[$i]}"
+done
+check "le sorgenti dei template non compaiono in /var/log/yggdrasil" not grep -rqF -- sorgente16q /var/log/yggdrasil
+rm -rf "$fq_tmp"
+rm -f /root/fq-*.out /root/tui-fq-*
+
+echo "== 16p (seguito). pulizia e segreti della 16p, dopo la 16q che ne usa i telefoni"
 echo "-- pulizia della 16p: modello dei tasti, telefoni, interni, lotto"
 ui_status=$(api kp-modello-del DELETE "/$tenant_slug/phone-templates/yealink/T54W" "$acme_cookie")
 check "DELETE /$tenant_slug/phone-templates/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"

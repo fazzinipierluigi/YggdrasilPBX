@@ -42,6 +42,11 @@
 #       percorso «{i}» diventa il numero della richiesta su due cifre (01,
 #       02, …). Stampa una riga «<n> <stato> <Retry-After o ->» per
 #       richiesta. Codice 0 se tutte sono avvenute.
+#   run.sh prov-sum <nome> <GET|HEAD> <url> [user-agent] [intestazione]
+#       come prov-get, ma per i firmware: il corpo (binario) non si stampa;
+#       dopo le intestazioni «size <byte>» e «sha256 <esadecimale>» del corpo
+#       ricevuto. [intestazione] è una riga «Nome: valore» in più (per
+#       esempio «Range: bytes=0-99»). Codice 0 se la richiesta è avvenuta.
 #   run.sh sipp-subscribe <nome> <utente> <password> <numero> <pbx>
 #       sottoscrizione BLF (subscribe.xml): SUBSCRIBE con Event: dialog per
 #       <numero> come l'utente SIP <utente> (digest con <password>) verso
@@ -245,6 +250,43 @@ else:
         print("%d %d %s" % (i, response.status, response.getheader("Retry-After") or "-"))
 PYEOF
     ;;
+prov-sum)
+    valid_name "$1"
+    case "$2" in
+    GET | HEAD) ;;
+    *) echo "metodo non valido: $2" >&2; exit 2 ;;
+    esac
+    python3 -I - "$work/ca.pem" "$2" "$3" "${4:-}" "${5:-}" <<'PYEOF'
+import hashlib, http.client, ssl, sys, urllib.parse
+
+ca, method, url, agent, extra = sys.argv[1:6]
+parts = urllib.parse.urlsplit(url)
+if parts.scheme == "https":
+    context = ssl.create_default_context(cafile=ca)
+    conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=60, context=context)
+else:
+    conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=60)
+headers = {"User-Agent": agent} if agent else {}
+if extra:
+    key, _, value = extra.partition(":")
+    headers[key.strip()] = value.strip()
+conn.request(method, parts.path + ("?" + parts.query if parts.query else ""), headers=headers)
+response = conn.getresponse()
+digest, size = hashlib.sha256(), 0
+while True:
+    chunk = response.read(65536)
+    if not chunk:
+        break
+    digest.update(chunk)
+    size += len(chunk)
+conn.close()
+print("status %d" % response.status)
+for key, value in response.getheaders():
+    print("header %s: %s" % (key.lower(), value))
+print("size %d" % size)
+print("sha256 %s" % digest.hexdigest())
+PYEOF
+    ;;
 sipp-subscribe)
     name=$1
     valid_name "$name"
@@ -278,7 +320,7 @@ PYEOF
     exit "$status"
     ;;
 *)
-    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count|prov-ca|prov-get|prov-burst|sipp-subscribe …" >&2
+    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count|prov-ca|prov-get|prov-burst|prov-sum|sipp-subscribe …" >&2
     exit 2
     ;;
 esac
