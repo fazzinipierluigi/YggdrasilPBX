@@ -243,3 +243,51 @@ fn phone_keys_routes_are_declared() {
         "pagina dell'editor dei modelli dei tasti non dichiarata"
     );
 }
+
+/// File personalizzati e firmware (Fase 3, pezzo 3): server function del
+/// tenant con il loro permesso (la sorgente solo con `Scrittura`), pagina
+/// dell'editor con `Scrittura`, pagina e server function di piattaforma
+/// solo con la sessione di piattaforma.
+#[test]
+fn phone_files_and_firmware_routes_are_declared() {
+    use yggdrasil_acl::Level;
+    let level = |path: &str| {
+        let function = UI_SERVER_FNS
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{path} senza voce in UI_SERVER_FNS"));
+        match function.access {
+            UiAccess::Tenant(required) => Some(required.level),
+            UiAccess::PlatformSession => None,
+            _ => panic!("{path}: accesso inatteso"),
+        }
+    };
+    for (path, expected) in [
+        ("/api/phone_files", Some(Level::Lettura)),
+        ("/api/phone_file", Some(Level::Scrittura)),
+        ("/api/phone_file_save", Some(Level::Scrittura)),
+        ("/api/phone_file_preview", Some(Level::Scrittura)),
+        ("/api/phone_file_delete", Some(Level::Scrittura)),
+        ("/api/phone_firmware", Some(Level::Lettura)),
+        ("/api/phone_firmware_choice", Some(Level::Scrittura)),
+        ("/api/platform_firmware", None),
+        ("/api/platform_firmware_update", None),
+        ("/api/platform_firmware_delete", None),
+        ("/api/platform_firmware_default", None),
+    ] {
+        assert_eq!(level(path), expected, "{path}");
+    }
+    let editor = UI_PAGES
+        .iter()
+        .find(|page| page.path == "/{tenant}/admin/phones/files/{vendor}/{model}")
+        .expect("pagina dell'editor dei file personalizzati dichiarata");
+    let UiAccess::Tenant(required) = editor.access else {
+        panic!("l'editor richiede un permesso del tenant");
+    };
+    assert_eq!(required.level, Level::Scrittura);
+    let platform = UI_PAGES
+        .iter()
+        .find(|page| page.path == "/platform/admin/firmware")
+        .expect("pagina di piattaforma «Firmware» dichiarata");
+    assert!(matches!(platform.access, UiAccess::PlatformSession));
+}

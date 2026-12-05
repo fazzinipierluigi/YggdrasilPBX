@@ -13,7 +13,10 @@
 //! - la pagina dell'interno elenca i telefoni solo con `Phones: Elenco`;
 //! - il catalogo della UI arriva dal server (Fase 3, pezzo 2);
 //! - scheda «Modelli dei tasti», editor dei tasti, scheda «Tasti» del
-//!   telefono, linee in più, moduli, override e impostazioni nuove.
+//!   telefono, linee in più, moduli, override e impostazioni nuove;
+//! - schede «File personalizzati» e «Firmware», editor dei file
+//!   personalizzati, riga del firmware e avvisi nuovi nella pagina del
+//!   telefono (Fase 3, pezzo 3).
 
 mod common;
 
@@ -76,7 +79,11 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: config.path().to_path_buf(),
         asterisk_data_dir: config.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        provisioning: Default::default(),
+        // Il processo figlio dei template è il binario vero.
+        provisioning: yggdrasil_server::provisioning::ProvisioningShared {
+            render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
+            ..Default::default()
+        },
     };
     let router = ui::router(state.clone()).layer(axum::middleware::from_fn(
         |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
@@ -1415,5 +1422,467 @@ async fn copy_from_template_skips_the_keys_the_phone_does_not_use() {
     assert_eq!(
         reply.location.as_deref(),
         Some("/acme/admin/phones/80:5e:c0:aa:16:01?scheda=tasti&esito=tasti_salvati")
+    );
+}
+
+// ------------------------------------- file personalizzati e firmware ----
+
+use yggdrasil_ui::phones as texts;
+
+/// Testo che sta solo nella sorgente del template.
+const SECRET_SOURCE: &str = "segreto-della-sorgente";
+const EDITOR: &str = "/acme/admin/phones/files/yealink/T54W";
+
+/// Provisioning configurato, un interno `201` con un telefono T54W (MAC_A):
+/// il cookie dell'amministratore e la password SIP.
+async fn phone_setup(fx: &Fixture) -> (String, String) {
+    configure_platform(fx).await;
+    let cookie = admin(&fx.state).await;
+    let password = extension(&fx.state, "201", 2, false).await;
+    let reply = call_as(
+        fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "201", "Banco"),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    (cookie, password)
+}
+
+fn file_body(mode: &str, source: &str) -> String {
+    format!(
+        "tenant=acme&vendor=yealink&model=T54W&mode={mode}&source={}",
+        enc(source)
+    )
+}
+
+fn json(reply: &Reply) -> serde_json::Value {
+    serde_json::from_str(&reply.body)
+        .unwrap_or_else(|error| panic!("{error}: {} {}", reply.status, reply.body))
+}
+
+/// Errori per riga di un esito o di un'anteprima: `(riga, messaggio)`.
+fn line_errors(value: &serde_json::Value) -> Vec<(Option<u64>, String)> {
+    value["errors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{value}"))
+        .iter()
+        .map(|row| {
+            (
+                row["line"].as_u64(),
+                row["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn files_tab_and_editor_keep_the_source_to_writers() {
+    let fx = fixture().await;
+    let (cookie, _) = phone_setup(&fx).await;
+
+    // Nessun template: il modello in uso con il file generato.
+    let reply = page(&fx, "/acme/admin/phones?scheda=file", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for expected in [
+        format!(">{}<", texts::TAB_FILES),
+        format!(">{}<", texts::TAB_FIRMWARE),
+        "data-name=\"FilesTab\"".to_string(),
+        texts::MODE_GENERATED.to_string(),
+        format!("href=\"{EDITOR}\""),
+    ] {
+        assert!(reply.body.contains(&expected), "{expected}: {}", reply.body);
+    }
+
+    let source = format!("{{# {SECRET_SOURCE} #}}\ncustom.mac = {{{{ phone.mac }}}}\n");
+    let reply = call_as(
+        &fx,
+        "phone_file_save",
+        &file_body("extra", &source),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/phones/files/yealink/T54W?esito=file_salvato"),
+        "{}",
+        reply.body
+    );
+
+    // Il lettore vede la riga, non la sorgente né l'editor.
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let reply = page(&fx, "/acme/admin/phones?scheda=file", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply.body.contains("data-name=\"FilesTab\""),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains(texts::MODE_EXTRA), "{}", reply.body);
+    assert!(!reply.body.contains(SECRET_SOURCE), "{}", reply.body);
+    assert!(!reply.body.contains(EDITOR), "{}", reply.body);
+    let reply = page(&fx, EDITOR, &reader).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    for (function, body) in [
+        (
+            "phone_file",
+            "tenant=acme&vendor=yealink&model=T54W".to_string(),
+        ),
+        ("phone_file_save", file_body("extra", "# x")),
+        ("phone_file_preview", file_body("extra", "# x") + "&mac="),
+        (
+            "phone_file_delete",
+            "tenant=acme&vendor=yealink&model=T54W".to_string(),
+        ),
+    ] {
+        let reply = call_as(&fx, function, &body, &reader).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{function}: {}",
+            reply.body
+        );
+    }
+    // L'elenco con `Lettura` non porta la sorgente.
+    let reply = call_as(&fx, "phone_files", "tenant=acme", &reader).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert!(!reply.body.contains(SECRET_SOURCE), "{}", reply.body);
+    // La pagina del telefono: il Badge, mai la sorgente.
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply.body.contains(texts::FILE_TEMPLATE_BADGE),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains(SECRET_SOURCE), "{}", reply.body);
+
+    // L'editor con `Scrittura`: modo, punto d'inserimento, variabili,
+    // anteprima per il telefono di esempio o per un telefono vero.
+    let reply = page(&fx, EDITOR, &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for expected in [
+        SECRET_SOURCE,
+        texts::MODE_EXTRA,
+        texts::MODE_REPLACE,
+        "Le aggiunte vanno in fondo al file .cfg",
+        texts::START_FROM_GENERATED,
+        texts::RESET_TEMPLATE,
+        texts::VARIABLES_LABEL,
+        "phone.mac_colon",
+        texts::SAMPLE_PHONE,
+        texts::PREVIEW_BUTTON,
+        MAC_A,
+        "data-name=\"FileEditor\"",
+    ] {
+        assert!(reply.body.contains(expected), "{expected}: {}", reply.body);
+    }
+    // Fanvil e Poly: le aggiunte rimandano al «File intero».
+    let reply = page(&fx, "/acme/admin/phones/files/poly/VVX450", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body.contains("usa «File intero»"), "{}", reply.body);
+    // Un modello fuori catalogo.
+    let reply = call_as(
+        &fx,
+        "phone_file",
+        "tenant=acme&vendor=yealink&model=T99",
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(reply.body, "null");
+}
+
+#[tokio::test]
+async fn file_save_preview_and_reset_like_the_rest() {
+    let fx = fixture().await;
+    let (cookie, password) = phone_setup(&fx).await;
+    let context = context(&fx.state);
+
+    // Errore di sintassi: lo stesso errore per riga della REST, nulla salvato.
+    let bad = "# riga uno\ncustom.x = {{ phone.mac }\n";
+    let reply = call_as(&fx, "phone_file_save", &file_body("extra", bad), &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(reply.location, None);
+    let ui_errors = line_errors(&json(&reply));
+    assert!(!ui_errors.is_empty(), "{}", reply.body);
+    let rest = yggdrasil_server::services::phones::put_file_template(
+        &fx.state,
+        &context,
+        "admin",
+        "yealink",
+        "T54W",
+        serde_json::from_value(serde_json::json!({"mode": "extra", "source": bad})).unwrap(),
+    )
+    .await;
+    let Err(yggdrasil_server::services::ServiceError::TemplateErrors(rest_errors)) = rest else {
+        panic!("{rest:?}");
+    };
+    let rest_errors: Vec<(Option<u64>, String)> = rest_errors
+        .into_iter()
+        .map(|error| (error.line.map(u64::from), error.message))
+        .collect();
+    assert_eq!(ui_errors, rest_errors);
+    assert!(
+        prov::file_templates::get_file_template(&context.db, prov::Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Il modo si convalida con i testi condivisi.
+    let reply = call_as(&fx, "phone_file_save", &file_body("altro", "# x"), &cookie).await;
+    assert_eq!(
+        reply.error(),
+        (Some("mode".into()), texts::INVALID_FILE_MODE.into())
+    );
+
+    // Anteprima per il telefono di esempio e per il telefono vero: le
+    // password mascherate, mai quella vera.
+    let source = "custom.pw = {{ lines[0].password }}\n";
+    for mac in ["", MAC_A] {
+        let body = format!("{}&mac={}", file_body("extra", source), enc(mac));
+        let reply = call_as(&fx, "phone_file_preview", &body, &cookie).await;
+        assert!(reply.ok(), "{} {}", reply.status, reply.body);
+        let value = json(&reply);
+        let text = value["text"].as_str().unwrap();
+        assert!(text.contains("custom.pw = ********"), "{mac}: {text}");
+        assert!(!text.contains(&password), "{mac}: {text}");
+        assert!(!text.contains("campione-1"), "{mac}: {text}");
+        assert!(line_errors(&value).is_empty(), "{}", reply.body);
+    }
+    // Un'anteprima con un errore: il file generato e l'errore con la riga.
+    let body = format!("{}&mac=", file_body("extra", bad));
+    let reply = call_as(&fx, "phone_file_preview", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert!(!line_errors(&json(&reply)).is_empty(), "{}", reply.body);
+    // Un telefono che non è del modello.
+    let body = format!("{}&mac={}", file_body("extra", source), enc(MAC_B));
+    let reply = call_as(&fx, "phone_file_preview", &body, &cookie).await;
+    assert_eq!(
+        reply.error().1,
+        texts::PREVIEW_PHONE_MISSING,
+        "{}",
+        reply.body
+    );
+
+    // Un template che usa la seconda linea: salvato, con l'avviso per il
+    // telefono vero (una linea sola), senza ritorno alla pagina.
+    let source = format!("{{# {SECRET_SOURCE} #}}\ncustom.two = {{{{ lines[1].number }}}}\n");
+    let reply = call_as(
+        &fx,
+        "phone_file_save",
+        &file_body("extra", &source),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(reply.location, None, "{}", reply.body);
+    let value = json(&reply);
+    assert!(line_errors(&value).is_empty(), "{}", reply.body);
+    let warnings = value["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|w| w.as_str().unwrap().contains(MAC_A)),
+        "{}",
+        reply.body
+    );
+    // La pagina del telefono: l'avviso nuovo, mai la sorgente né la password.
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply.body.contains(texts::WARNING_TEMPLATE_INVALID),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains(SECRET_SOURCE), "{}", reply.body);
+    assert!(!reply.body.contains(&password), "{}", reply.body);
+    // L'editor non porta la password.
+    let reply = page(&fx, EDITOR, &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!reply.body.contains(&password), "{}", reply.body);
+
+    // Ripristino del file generato.
+    let reply = call_as(
+        &fx,
+        "phone_file_delete",
+        "tenant=acme&vendor=yealink&model=T54W",
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/phones?scheda=file&esito=file_ripristinato")
+    );
+    assert!(
+        prov::file_templates::get_file_template(&context.db, prov::Vendor::Yealink, "T54W")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let reply = call_as(
+        &fx,
+        "phone_file_delete",
+        "tenant=acme&vendor=yealink&model=T54W",
+        &cookie,
+    )
+    .await;
+    assert_eq!(reply.error().1, texts::FILE_TEMPLATE_MISSING);
+    let reply = page(
+        &fx,
+        "/acme/admin/phones?scheda=file&esito=file_ripristinato",
+        &cookie,
+    )
+    .await;
+    assert!(reply.body.contains(texts::FILE_RESET), "{}", reply.body);
+}
+
+/// Due versioni del T54W nella libreria, «1.0» predefinita dalla
+/// piattaforma.
+async fn firmware_library(fx: &Fixture) {
+    use prov::firmware_store;
+    let control = fx.state.mongo.control();
+    for (version, seed) in [("1.0", 'a'), ("2.0", 'b')] {
+        let sha: String = std::iter::repeat_n(seed, 64).collect();
+        firmware_store::insert_firmware(
+            &control,
+            &prov::FirmwareEntry {
+                short_id: sha[..prov::SHORT_ID_LEN].to_string(),
+                sha256: sha,
+                vendor: prov::Vendor::Yealink,
+                models: vec!["T54W".to_string()],
+                version: version.to_string(),
+                file_name: format!("T54W-{version}.rom"),
+                size: 1024,
+                uploaded_at: mongodb::bson::DateTime::now(),
+                uploaded_by: "root".to_string(),
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let library = firmware_store::list_firmware(&control).await.unwrap();
+    let model = prov::find_model(prov::Vendor::Yealink, "T54W").unwrap();
+    firmware_store::set_default(&control, model, Some("1.0"), &library)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn firmware_tab_choice_and_back_to_the_platform() {
+    let fx = fixture().await;
+    let (cookie, _) = phone_setup(&fx).await;
+    firmware_library(&fx).await;
+    let context = context(&fx.state);
+
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let reply = page(&fx, "/acme/admin/phones?scheda=firmware", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for expected in [
+        "data-name=\"FirmwareTab\"",
+        texts::NO_FIRMWARE_VENDOR,
+        texts::CHOICE_PLATFORM,
+        "T54W",
+        "1.0",
+    ] {
+        assert!(reply.body.contains(expected), "{expected}: {}", reply.body);
+    }
+    let body = "tenant=acme&vendor=yealink&model=T54W&choice=off";
+    let reply = call_as(&fx, "phone_firmware_choice", body, &reader).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+
+    // Una versione della libreria.
+    let body = format!(
+        "tenant=acme&vendor=yealink&model=T54W&choice={}",
+        enc(&texts::choice_value("version", Some("2.0")))
+    );
+    let reply = call_as(&fx, "phone_firmware_choice", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(
+        reply.location.as_deref(),
+        Some("/acme/admin/phones?scheda=firmware&esito=firmware_scelto")
+    );
+    let reply = call_as(&fx, "phone_firmware", "tenant=acme", &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert!(
+        reply.body.contains("\"effective\":\"2.0\""),
+        "{}",
+        reply.body
+    );
+    // Il Select dello scrittore con le scelte.
+    let reply = page(&fx, "/acme/admin/phones?scheda=firmware", &cookie).await;
+    assert!(reply.body.contains(texts::CHOICE_OFF), "{}", reply.body);
+    assert!(reply.body.contains("version:2.0"), "{}", reply.body);
+    // Versione assente, valore malformato, Fanvil.
+    for (body, message) in [
+        (
+            "tenant=acme&vendor=yealink&model=T54W&choice=version%3A9.9".to_string(),
+            texts::INVALID_FIRMWARE_CHOICE,
+        ),
+        (
+            "tenant=acme&vendor=yealink&model=T54W&choice=boh".to_string(),
+            texts::INVALID_FIRMWARE_CHOICE,
+        ),
+        (
+            "tenant=acme&vendor=fanvil&model=X4U&choice=off".to_string(),
+            texts::NO_FIRMWARE_VENDOR,
+        ),
+    ] {
+        let reply = call_as(&fx, "phone_firmware_choice", &body, &cookie).await;
+        assert_eq!(
+            reply.error(),
+            (Some("choice".into()), message.into()),
+            "{body}"
+        );
+    }
+    // Ritorno a «Come la piattaforma».
+    let body = "tenant=acme&vendor=yealink&model=T54W&choice=platform";
+    let reply = call_as(&fx, "phone_firmware_choice", body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let choices = prov::file_templates::get_firmware_choices(&context.db)
+        .await
+        .unwrap();
+    assert!(choices.choices.is_empty(), "{choices:?}");
+    let reply = call_as(&fx, "phone_firmware", "tenant=acme", &cookie).await;
+    assert!(
+        reply.body.contains("\"effective\":\"1.0\""),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains("\"choice\":\"platform\""),
+        "{}",
+        reply.body
+    );
+
+    // La pagina del telefono: la riga del firmware con lo stato.
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for expected in [
+        "data-name=\"FirmwareRow\"",
+        texts::DESIRED_FIRMWARE_LABEL,
+        "1.0",
+        "Sconosciuto",
+    ] {
+        assert!(reply.body.contains(expected), "{expected}: {}", reply.body);
+    }
+    // Una scelta che la libreria non ha più: l'avviso con la versione.
+    let model = prov::find_model(prov::Vendor::Yealink, "T54W").unwrap();
+    prov::file_templates::set_firmware_choice(
+        &context.db,
+        model,
+        Some(prov::FirmwareChoice::Version {
+            version: "7.7".to_string(),
+        }),
+    )
+    .await
+    .unwrap();
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &reader).await;
+    assert!(
+        reply.body.contains(&texts::firmware_missing_text("7.7")),
+        "{}",
+        reply.body
     );
 }

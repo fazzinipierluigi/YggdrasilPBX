@@ -861,6 +861,84 @@ pub async fn phone_key_template_delete(
     (phones_backend()?.template_delete)(tenant, vendor, model).await
 }
 
+/// Scheda «File personalizzati»: i modelli in uso o con un file
+/// personalizzato, mai la sorgente. Accesso dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phone_files")]
+pub async fn phone_files(tenant: String) -> Result<Vec<FileTemplateRowView>, ManageError> {
+    (phones_backend()?.files)(tenant).await
+}
+
+/// L'editor del file personalizzato di `vendor`/`model`, con la sorgente;
+/// `None` fuori catalogo. Accesso dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_file")]
+pub async fn phone_file(
+    tenant: String,
+    vendor: String,
+    model: String,
+) -> Result<Option<FileTemplateEditorView>, ManageError> {
+    (phones_backend()?.file)(tenant, vendor, model).await
+}
+
+/// Salva il file personalizzato (`mode` `extra` o `replace`): errori per
+/// riga (nulla salvato) o avvisi; senza avvisi la pagina si ricarica con
+/// l'esito. Accesso dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_file_save")]
+pub async fn phone_file_save(
+    tenant: String,
+    vendor: String,
+    model: String,
+    mode: String,
+    #[server(default)] source: String,
+) -> Result<TemplateSaveOutcome, ManageError> {
+    (phones_backend()?.file_save)(tenant, vendor, model, mode, source).await
+}
+
+/// Anteprima di un template non salvato per il telefono di esempio (`mac`
+/// vuoto) o per un telefono del modello, con password e token mascherati.
+/// Accesso dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_file_preview")]
+pub async fn phone_file_preview(
+    tenant: String,
+    vendor: String,
+    model: String,
+    mode: String,
+    #[server(default)] source: String,
+    #[server(default)] mac: String,
+) -> Result<TemplatePreviewView, ManageError> {
+    (phones_backend()?.file_preview)(tenant, vendor, model, mode, source, mac).await
+}
+
+/// Toglie il file personalizzato («Ripristina il predefinito») e torna
+/// alla scheda. Accesso dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_file_delete")]
+pub async fn phone_file_delete(
+    tenant: String,
+    vendor: String,
+    model: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.file_delete)(tenant, vendor, model).await
+}
+
+/// Scheda «Firmware»: i modelli con firmware. Accesso dichiarato:
+/// `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "phone_firmware")]
+pub async fn phone_firmware(tenant: String) -> Result<Vec<FirmwareRowView>, ManageError> {
+    (phones_backend()?.firmware)(tenant).await
+}
+
+/// Scelta del firmware di un modello: `platform`, `off` o
+/// `version:<versione>` (`crate::phones::choice_value`). Accesso
+/// dichiarato: `Phones: Scrittura`.
+#[server(prefix = "/api", endpoint = "phone_firmware_choice")]
+pub async fn phone_firmware_choice(
+    tenant: String,
+    vendor: String,
+    model: String,
+    choice: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.firmware_choice)(tenant, vendor, model, choice).await
+}
+
 /// Righe dell'editor dal campo `payload` (vuoto: nessuna riga).
 // Usati nei corpi delle server function, compilati solo lato server.
 #[cfg_attr(not(feature = "ssr"), allow(dead_code))]
@@ -994,9 +1072,11 @@ pub use backend::{PhonesBackend, phones_backend};
 #[cfg(feature = "ssr")]
 mod backend {
     use super::{
-        KeyErrorRow, KeyRow, KeyTemplateRow, KeyTemplateView, KeysForm, ModelView, PhoneDetailView,
-        PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesView, PlatformProvisioningForm,
-        PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, UnknownPhoneRow,
+        FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, KeyErrorRow, KeyRow,
+        KeyTemplateRow, KeyTemplateView, KeysForm, ModelView, PhoneDetailView, PhoneForm,
+        PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesView, PlatformProvisioningForm,
+        PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, TemplatePreviewView,
+        TemplateSaveOutcome, UnknownPhoneRow,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -1029,6 +1109,20 @@ mod backend {
         pub template_save:
             fn(String, String, String, Vec<KeyRow>) -> ManageFuture<Vec<KeyErrorRow>>,
         pub template_delete: fn(String, String, String) -> ManageFuture<()>,
+        /// File personalizzati e firmware (Fase 3, pezzo 3).
+        pub files: fn(String) -> ManageFuture<Vec<FileTemplateRowView>>,
+        pub file: fn(String, String, String) -> ManageFuture<Option<FileTemplateEditorView>>,
+        /// Tenant, produttore, modello, modo e sorgente.
+        pub file_save:
+            fn(String, String, String, String, String) -> ManageFuture<TemplateSaveOutcome>,
+        /// Tenant, produttore, modello, modo, sorgente e MAC (vuoto: il
+        /// telefono di esempio).
+        pub file_preview:
+            fn(String, String, String, String, String, String) -> ManageFuture<TemplatePreviewView>,
+        pub file_delete: fn(String, String, String) -> ManageFuture<()>,
+        pub firmware: fn(String) -> ManageFuture<Vec<FirmwareRowView>>,
+        /// Tenant, produttore, modello e valore della scelta.
+        pub firmware_choice: fn(String, String, String, String) -> ManageFuture<()>,
     }
 
     /// Backend di `ManageBackend`; se manca dal contesto, un errore generico.

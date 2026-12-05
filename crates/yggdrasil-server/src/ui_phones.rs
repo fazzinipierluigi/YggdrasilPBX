@@ -22,24 +22,27 @@ use crate::ui_manage::{
 };
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
+use yggdrasil_telephony::provisioning::custom::{TemplateError, TemplateMode};
 use yggdrasil_telephony::provisioning::{
     DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, Key, KeyAction, KeyContext, KeyError,
     KeyKind, KeyWarning, MODELS, ModelInfo, PhoneInput, PhoneOverrides, PlatformProvisioning,
     ProvLanguage, ResolvedKey, Ringtone, ServiceCode, SettingsInput, TimeFormat, Transport, Vendor,
     find_model, key_context, validate_keys,
 };
-use yggdrasil_telephony::provisioning::{FirmwareSource, FirmwareStatus, FirmwareWarning};
+use yggdrasil_telephony::provisioning::{FirmwareSource, FirmwareStatus, FirmwareWarning, Mac};
 use yggdrasil_ui::phones::{
     self as texts, INVALID_LANGUAGE, INVALID_MODEL, INVALID_TRANSPORT, INVALID_VENDOR,
     conflict_message, invalid_message, parse_mac, parse_networks, validate_label, validate_resync,
 };
 use yggdrasil_ui::server::{
     EffectiveKeyRow, EffectiveSettingsView, ExpansionView, ExtensionSlot, ExtraLineRow, FetchRow,
-    KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow,
-    KeysForm, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView,
-    PhoneFirmwareView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend,
-    PhonesView, PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
-    ProvisioningSettingsView, RefusedRow, UnknownPhoneRow,
+    FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, KeyChoices, KeyErrorRow,
+    KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow, KeysForm, ManageError,
+    ManageFuture, ModelView, OverridesForm, PhoneDetailView, PhoneFirmwareView, PhoneForm,
+    PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
+    PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, RefusedRow,
+    TemplateErrorRow, TemplateFailureRow, TemplatePreviewView, TemplateSaveOutcome,
+    UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -78,6 +81,13 @@ pub const BACKEND: PhonesBackend = PhonesBackend {
     template,
     template_save,
     template_delete,
+    files,
+    file,
+    file_save,
+    file_preview,
+    file_delete,
+    firmware,
+    firmware_choice,
 };
 
 /// Pagina dei telefoni dopo un'azione riuscita, con la scheda e l'esito
@@ -1319,6 +1329,287 @@ fn template_delete(tenant: String, vendor: String, model: String) -> ManageFutur
             context.slug.as_str(),
             "modelli",
             "modello_eliminato",
+        ));
+        Ok(())
+    })
+}
+
+// ------------------------------------- file personalizzati e firmware ----
+
+fn file_mode_name(mode: TemplateMode) -> &'static str {
+    match mode {
+        TemplateMode::Extra => "extra",
+        TemplateMode::Replace => "replace",
+    }
+}
+
+/// Modo del modulo con i testi condivisi.
+fn parse_file_mode(text: &str) -> Result<TemplateMode, ManageError> {
+    match text.trim() {
+        "extra" => Ok(TemplateMode::Extra),
+        "replace" => Ok(TemplateMode::Replace),
+        _ => Err(rejected_field("mode", texts::INVALID_FILE_MODE)),
+    }
+}
+
+fn template_error_rows(errors: &[TemplateError]) -> Vec<TemplateErrorRow> {
+    errors
+        .iter()
+        .map(|error| TemplateErrorRow {
+            line: error.line,
+            message: error.message.clone(),
+        })
+        .collect()
+}
+
+/// Esito del servizio dei file personalizzati: un modello fuori catalogo
+/// con il testo condiviso, il resto come gli altri telefoni.
+fn files_fail(error: ServiceError) -> ManageError {
+    match error {
+        ServiceError::Invalid { field: "mac", .. } => {
+            rejected_field("mac", texts::PREVIEW_PHONE_INVALID)
+        }
+        ServiceError::Invalid { .. } => rejected_field("model", texts::INVALID_FILE_MODEL),
+        error => phones_fail(error),
+    }
+}
+
+fn files(tenant: String) -> ManageFuture<Vec<FileTemplateRowView>> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let saved = service::file_templates(&state, &context)
+            .await
+            .map_err(phones_fail)?;
+        let phones = service::list(&state, &context).await.map_err(phones_fail)?;
+        Ok(MODELS
+            .iter()
+            .filter_map(|info| {
+                let template = saved
+                    .iter()
+                    .find(|row| row.vendor == info.vendor && row.model == info.model);
+                let count = phones
+                    .iter()
+                    .filter(|p| p.vendor == info.vendor && p.model == info.model)
+                    .count();
+                (template.is_some() || count > 0).then(|| FileTemplateRowView {
+                    vendor: vendor_name(info.vendor).to_string(),
+                    model: info.model.to_string(),
+                    mode: template.map(|t| file_mode_name(t.mode).to_string()),
+                    updated_at_unix: template.and_then(|t| unix(t.updated_at)),
+                    error: template.is_some_and(|t| t.error),
+                    phones: u32::try_from(count).unwrap_or(u32::MAX),
+                })
+            })
+            .collect())
+    })
+}
+
+fn file(
+    tenant: String,
+    vendor: String,
+    model: String,
+) -> ManageFuture<Option<FileTemplateEditorView>> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let Some(info) = catalog_model(&vendor, &model) else {
+            return Ok(None);
+        };
+        let saved = service::file_template(&state, &context, &vendor, &model)
+            .await
+            .map_err(files_fail)?;
+        let phones = service::list(&state, &context)
+            .await
+            .map_err(phones_fail)?
+            .into_iter()
+            .filter(|p| p.vendor == info.vendor && p.model == info.model)
+            .map(|p| p.mac)
+            .collect();
+        Ok(Some(match saved {
+            Some(saved) => FileTemplateEditorView {
+                model: model_view(info),
+                saved: true,
+                mode: file_mode_name(saved.mode).to_string(),
+                source: saved.source,
+                updated_at_unix: unix(saved.updated_at),
+                last_error: saved.last_error.map(|failure| TemplateFailureRow {
+                    at_unix: unix(failure.at),
+                    mac: failure.mac,
+                    message: failure.message,
+                }),
+                phones,
+            },
+            None => FileTemplateEditorView {
+                model: model_view(info),
+                saved: false,
+                mode: "extra".to_string(),
+                source: String::new(),
+                updated_at_unix: None,
+                last_error: None,
+                phones,
+            },
+        }))
+    })
+}
+
+fn file_save(
+    tenant: String,
+    vendor: String,
+    model: String,
+    mode: String,
+    source: String,
+) -> ManageFuture<TemplateSaveOutcome> {
+    Box::pin(async move {
+        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let mode = parse_file_mode(&mode)?;
+        let input = service::FileTemplateInput { mode, source };
+        match service::put_file_template(&state, &context, &user, &vendor, &model, input).await {
+            Ok(saved) if saved.warnings.is_empty() => {
+                redirect_to(&format!(
+                    "/{}/admin/phones/files/{vendor}/{model}?esito=file_salvato",
+                    context.slug.as_str()
+                ));
+                Ok(TemplateSaveOutcome::default())
+            }
+            Ok(saved) => Ok(TemplateSaveOutcome {
+                errors: Vec::new(),
+                warnings: saved.warnings,
+            }),
+            Err(ServiceError::TemplateErrors(errors)) => Ok(TemplateSaveOutcome {
+                errors: template_error_rows(&errors),
+                warnings: Vec::new(),
+            }),
+            Err(error) => Err(files_fail(error)),
+        }
+    })
+}
+
+fn file_preview(
+    tenant: String,
+    vendor: String,
+    model: String,
+    mode: String,
+    source: String,
+    mac: String,
+) -> ManageFuture<TemplatePreviewView> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let mode = parse_file_mode(&mode)?;
+        let mac = match mac.trim() {
+            "" => None,
+            text => Some(
+                Mac::parse(text)
+                    .map_err(|_| rejected_field("mac", texts::PREVIEW_PHONE_MISSING))?,
+            ),
+        };
+        let input = service::FileTemplateInput { mode, source };
+        match service::preview_file_template(&state, &context, &vendor, &model, input, mac).await {
+            Ok(preview) => Ok(TemplatePreviewView {
+                text: preview.text,
+                errors: template_error_rows(&preview.errors),
+                warnings: preview.warnings,
+            }),
+            Err(ServiceError::NotFound) => Err(crate::ui_manage::with_status(
+                axum::http::StatusCode::NOT_FOUND,
+                ManageError::at("mac", texts::PREVIEW_PHONE_MISSING),
+            )),
+            Err(error) => Err(files_fail(error)),
+        }
+    })
+}
+
+fn file_delete(tenant: String, vendor: String, model: String) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        match service::delete_file_template(&state, &context, &user, &vendor, &model).await {
+            Ok(()) => {}
+            Err(ServiceError::NotFound) => {
+                return Err(crate::ui_manage::with_status(
+                    axum::http::StatusCode::NOT_FOUND,
+                    ManageError::at("model", texts::FILE_TEMPLATE_MISSING),
+                ));
+            }
+            Err(error) => return Err(files_fail(error)),
+        }
+        redirect_to(&done_path(
+            context.slug.as_str(),
+            "file",
+            "file_ripristinato",
+        ));
+        Ok(())
+    })
+}
+
+/// Riga della scheda «Firmware» (anche per il canale della TUI).
+pub(crate) fn firmware_row_view(row: service::FirmwareRow) -> FirmwareRowView {
+    let (choice, choice_version) = match row.choice {
+        service::FirmwareChoiceInput::Platform => ("platform", None),
+        service::FirmwareChoiceInput::Off => ("off", None),
+        service::FirmwareChoiceInput::Version { version } => ("version", Some(version)),
+    };
+    FirmwareRowView {
+        vendor: vendor_name(row.vendor).to_string(),
+        model: row.model,
+        platform_default: row.platform_default,
+        choice: choice.to_string(),
+        choice_version,
+        effective: row.effective,
+        source: firmware_source_name(row.source).to_string(),
+        missing: row
+            .warning
+            .map(|FirmwareWarning::Missing { version }| version),
+        available: row.available,
+        phones: u32::try_from(row.phones).unwrap_or(u32::MAX),
+        outdated: u32::try_from(row.outdated).unwrap_or(u32::MAX),
+    }
+}
+
+fn firmware(tenant: String) -> ManageFuture<Vec<FirmwareRowView>> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        Ok(service::firmware(&state, &context)
+            .await
+            .map_err(phones_fail)?
+            .into_iter()
+            .map(firmware_row_view)
+            .collect())
+    })
+}
+
+fn firmware_choice(
+    tenant: String,
+    vendor: String,
+    model: String,
+    choice: String,
+) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let invalid = || rejected_field("choice", texts::INVALID_FIRMWARE_CHOICE);
+        let (kind, version) = texts::parse_choice(&choice).map_err(|_| invalid())?;
+        if !texts::vendor_has_firmware(vendor.trim()) {
+            return Err(rejected_field("choice", texts::NO_FIRMWARE_VENDOR));
+        }
+        let input = match (kind, version) {
+            ("off", _) => service::FirmwareChoiceInput::Off,
+            ("version", Some(version)) => service::FirmwareChoiceInput::Version { version },
+            _ => service::FirmwareChoiceInput::Platform,
+        };
+        match service::set_firmware_choice(&state, &context, &user, &vendor, &model, input).await {
+            Ok(_) => {}
+            Err(ServiceError::Invalid { field: "model", .. }) => {
+                return Err(rejected_field("model", texts::INVALID_FILE_MODEL));
+            }
+            Err(ServiceError::Invalid {
+                field: "vendor", ..
+            }) => {
+                return Err(rejected_field("choice", texts::NO_FIRMWARE_VENDOR));
+            }
+            Err(ServiceError::Invalid { .. }) => return Err(invalid()),
+            Err(error) => return Err(phones_fail(error)),
+        }
+        redirect_to(&done_path(
+            context.slug.as_str(),
+            "firmware",
+            "firmware_scelto",
         ));
         Ok(())
     })

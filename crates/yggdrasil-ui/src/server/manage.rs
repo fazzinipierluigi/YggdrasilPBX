@@ -591,6 +591,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::phones::FIRMWARE_ENTRY_MISSING,
     crate::phones::NO_FIRMWARE_VENDOR,
     crate::phones::UPLOAD_NO_MODELS,
+    crate::phones::DEFAULT_VERSION_MISSING,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -894,6 +895,8 @@ mod backend {
         pub backup: crate::server::backup::BackupBackend,
         /// Telefoni e provisioning (Fase 3, pezzo 1).
         pub phones: crate::server::phones::PhonesBackend,
+        /// Libreria dei firmware della piattaforma (Fase 3, pezzo 3).
+        pub firmware: crate::server::firmware::FirmwareBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,
