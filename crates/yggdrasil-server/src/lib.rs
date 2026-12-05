@@ -69,7 +69,7 @@ pub mod sound_recorder;
 pub mod sounds;
 mod tenant;
 mod tenant_migrations;
-mod tls;
+pub mod tls;
 pub mod trunks;
 pub mod tui_channel;
 pub mod ui;
@@ -106,7 +106,7 @@ pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientInfoConfig, ClientScheme, client_addr_layer};
 pub use redirect::redirect_router;
-pub use serve::{run, run_with_plain};
+pub use serve::{run, run_with_plain, run_with_plain_tls};
 pub use shutdown::shutdown_signal;
 pub use tenant::{
     AppState, TenantContext, TenantResolutionError, mount_with_tenant_prefix, resolve_tenant,

@@ -38,6 +38,7 @@ pub mod schedules;
 pub mod secretary;
 pub mod security;
 pub mod settings;
+pub mod sip_tls;
 pub mod sounds;
 pub mod trunks;
 pub mod voicemail;

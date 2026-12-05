@@ -9,8 +9,8 @@ use yggdrasil_server::Mode;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
     BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, FirmwareCheckInput,
-    ProvisioningCheckInput, exit_code, is_weak_password, logger_security_is_json, mongodb_uri,
-    parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
+    ProvisioningCheckInput, SipTlsCheckInput, exit_code, is_weak_password, logger_security_is_json,
+    mongodb_uri, parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -60,6 +60,7 @@ fn healthy() -> CheckInput {
         backup: healthy_backup(),
         provisioning: ProvisioningCheckInput::default(),
         firmware: FirmwareCheckInput::default(),
+        sip_tls: SipTlsCheckInput::default(),
         now: now(),
     }
 }
@@ -89,13 +90,14 @@ fn find(results: &[CheckResult], id: u8) -> &CheckResult {
 }
 
 #[test]
-fn fifteen_checks() {
+fn sixteen_checks() {
     let results = run_checks(&healthy());
     let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
-    assert_eq!(ids, (1..=15).collect::<Vec<u8>>());
-    assert_eq!(CHECK_TEXTS.len(), 15);
+    assert_eq!(ids, (1..=16).collect::<Vec<u8>>());
+    assert_eq!(CHECK_TEXTS.len(), 16);
     assert_eq!(find(&results, 14).title, "Provisioning");
     assert_eq!(find(&results, 15).title, "Firmware");
+    assert_eq!(find(&results, 16).title, "SIP cifrato");
     assert!(results.iter().all(|r| r.level == CheckLevel::Ok));
     for (result, (id, title, _)) in results.iter().zip(CHECK_TEXTS) {
         assert_eq!((result.id, result.title.as_str()), (id, title));
@@ -378,7 +380,7 @@ fn exit_code_is_1_only_with_errors() {
     let results = run_checks(&error);
     assert_eq!(exit_code(&results), 1);
     let report = render_report(&results);
-    assert_eq!(report.lines().count(), 15);
+    assert_eq!(report.lines().count(), 16);
     assert!(report.contains("[errore] 9."));
     assert!(report.contains("[ok] 1."));
 }
@@ -802,4 +804,213 @@ fn firmware_check_ok_and_warnings() {
         ..firmware_ok()
     };
     assert_eq!(level(&run_checks(&input), 15), CheckLevel::Ok);
+}
+
+// ------------------------------------------------------- SIP cifrato ----
+
+fn ms(ts: jiff::Timestamp) -> mongodb::bson::DateTime {
+    mongodb::bson::DateTime::from_millis(ts.as_millisecond())
+}
+
+fn days_from_now(days: i64) -> jiff::Timestamp {
+    jiff::Timestamp::from_second(now().as_second() + days * 86_400).unwrap()
+}
+
+fn active_cert(not_after_days: i64) -> yggdrasil_telephony::sip_tls::ActiveCert {
+    yggdrasil_telephony::sip_tls::ActiveCert {
+        fingerprint: format!("0123456789abcdef{}", "0".repeat(48)),
+        short: "0123456789abcdef".to_string(),
+        source: yggdrasil_telephony::sip_tls::CertSource::Dedicated,
+        subject: "CN=pbx.example".to_string(),
+        issuer: "CN=CA".to_string(),
+        sans: vec!["pbx.example".to_string(), "*.voip.example".to_string()],
+        not_before: ms(days_from_now(-30)),
+        not_after: ms(days_from_now(not_after_days)),
+        installed_at: ms(days_from_now(-1)),
+    }
+}
+
+fn uses(extensions: u32, phones: u32, trunks: u32) -> yggdrasil_telephony::sip_tls::TenantTlsUse {
+    yggdrasil_telephony::sip_tls::TenantTlsUse {
+        tenant: "acme".to_string(),
+        extensions,
+        phones,
+        trunks,
+    }
+}
+
+/// Acceso, coppia buona, nessun problema.
+fn tls_on() -> SipTlsCheckInput {
+    SipTlsCheckInput {
+        enabled: true,
+        has_source: true,
+        active: Some(active_cert(80)),
+        references: vec![uses(2, 1, 1)],
+        ca_bundle: true,
+        tls_dir_mode: Some(0o700),
+        source_key_mode: Some(0o640),
+        sip_hosts: vec!["pbx.example".to_string(), "a.voip.example".to_string()],
+        ..SipTlsCheckInput::default()
+    }
+}
+
+#[test]
+fn sip_tls_check_ok_errors_and_warnings() {
+    let check = |tls: SipTlsCheckInput, allow_plain_http: bool| {
+        let mut input = healthy();
+        input.sip_tls = tls;
+        input.provisioning.allow_plain_http = allow_plain_http;
+        find(&run_checks(&input), 16).clone()
+    };
+    // Spento e inutilizzato: ok, anche con una fonte rotta e la chiave
+    // leggibile da altri.
+    let off = SipTlsCheckInput {
+        has_source: true,
+        source_error: Some("La chiave non corrisponde al certificato".to_string()),
+        source_key_mode: Some(0o644),
+        ..SipTlsCheckInput::default()
+    };
+    assert_eq!(check(off, true).level, CheckLevel::Ok);
+    // Acceso e in ordine: ok.
+    let ok = check(tls_on(), false);
+    assert_eq!(ok.level, CheckLevel::Ok, "{}", ok.remedy);
+    assert!(ok.remedy.is_empty());
+
+    let errors: Vec<(&str, SipTlsCheckInput, &str)> = vec![
+        (
+            "sorgente rotta",
+            SipTlsCheckInput {
+                source_error: Some("La chiave non corrisponde al certificato".to_string()),
+                ..tls_on()
+            },
+            "La chiave non corrisponde al certificato",
+        ),
+        (
+            "senza fonte",
+            SipTlsCheckInput {
+                has_source: false,
+                ..tls_on()
+            },
+            "senza una fonte",
+        ),
+        (
+            "scaduto",
+            SipTlsCheckInput {
+                active: Some(active_cert(-1)),
+                ..tls_on()
+            },
+            "scaduto il",
+        ),
+        (
+            "tenant cifrato con il TLS spento",
+            SipTlsCheckInput {
+                enabled: false,
+                ..tls_on()
+            },
+            "acme (2 interni, 1 telefoni, 1 trunk)",
+        ),
+        (
+            "trunk senza CA",
+            SipTlsCheckInput {
+                ca_bundle: false,
+                ..tls_on()
+            },
+            "1 trunk TLS senza l'archivio delle CA",
+        ),
+    ];
+    for (name, tls, expected) in errors {
+        let result = check(tls, false);
+        assert_eq!(result.level, CheckLevel::Error, "{name}: {}", result.remedy);
+        assert!(
+            result.remedy.contains(expected),
+            "{name}: {}",
+            result.remedy
+        );
+    }
+
+    let warnings: Vec<(&str, SipTlsCheckInput, bool, &str)> = vec![
+        (
+            "scadenza a 10 giorni",
+            SipTlsCheckInput {
+                active: Some(active_cert(10)),
+                ..tls_on()
+            },
+            false,
+            "fra 10 giorni",
+        ),
+        (
+            "nome non coperto",
+            SipTlsCheckInput {
+                sip_hosts: vec!["sip.other.example".to_string()],
+                ..tls_on()
+            },
+            false,
+            "sip.other.example",
+        ),
+        (
+            "chiave o+r",
+            SipTlsCheckInput {
+                source_key_mode: Some(0o644),
+                ..tls_on()
+            },
+            false,
+            "leggibile da altri (modo 0644)",
+        ),
+        (
+            "cartella tls/ aperta",
+            SipTlsCheckInput {
+                tls_dir_mode: Some(0o755),
+                ..tls_on()
+            },
+            false,
+            "tls/ di Asterisk ha modo 0755",
+        ),
+        (
+            "ricarica fallita dopo l'installazione",
+            SipTlsCheckInput {
+                last_error: Some(yggdrasil_telephony::sip_tls::SipTlsError {
+                    at: ms(now()),
+                    message: "Certificato scaduto il 2026-01-01 00:00 UTC".to_string(),
+                }),
+                ..tls_on()
+            },
+            false,
+            "Certificato scaduto il 2026-01-01",
+        ),
+        (
+            "allow_plain_http con telefoni cifrati",
+            tls_on(),
+            true,
+            "HTTP in chiaro",
+        ),
+    ];
+    for (name, tls, plain, expected) in warnings {
+        let result = check(tls, plain);
+        assert_eq!(
+            result.level,
+            CheckLevel::Warning,
+            "{name}: {}",
+            result.remedy
+        );
+        assert!(
+            result.remedy.contains(expected),
+            "{name}: {}",
+            result.remedy
+        );
+    }
+    // Un errore vecchio (prima dell'installazione) non avvisa.
+    let old_error = SipTlsCheckInput {
+        last_error: Some(yggdrasil_telephony::sip_tls::SipTlsError {
+            at: ms(days_from_now(-2)),
+            message: "vecchio".to_string(),
+        }),
+        ..tls_on()
+    };
+    assert_eq!(check(old_error, false).level, CheckLevel::Ok);
+    // `allow_plain_http` senza telefoni cifrati: ok.
+    let only_trunks = SipTlsCheckInput {
+        references: vec![uses(0, 0, 1)],
+        ..tls_on()
+    };
+    assert_eq!(check(only_trunks, true).level, CheckLevel::Ok);
 }

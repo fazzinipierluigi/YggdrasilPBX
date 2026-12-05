@@ -74,6 +74,9 @@ pub struct RestoreDone {
     pub nome: String,
     /// Backup «prima del ripristino» fatto all'inizio.
     pub backup_di_sicurezza: String,
+    /// Avvisi del ripristino riuscito (per esempio il SIP cifrato spento
+    /// sulla piattaforma mentre il tenant lo usa).
+    pub avvisi: Vec<String>,
 }
 
 /// Backup da scaricare: file aperto e dimensione. L'audit è già scritto.
@@ -395,6 +398,7 @@ pub async fn restore_tenant(
         tenant: slug.to_string(),
         nome: name.to_string(),
         backup_di_sicurezza: report.safety_backup,
+        avvisi: report.warnings,
     })
 }
 

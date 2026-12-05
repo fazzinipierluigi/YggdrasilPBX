@@ -258,6 +258,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::security::rest::router(state.clone()))
         .merge(yggdrasil_server::backup::rest::router(state.clone()))
         .merge(yggdrasil_server::provisioning::rest::router(state.clone()))
+        .merge(yggdrasil_server::sip_tls::rest::router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(yggdrasil_server::provisioning::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state.clone()))
@@ -629,6 +630,26 @@ async fn service_main() {
         tracing::error!("impossibile costruire l'istantanea del firewall all'avvio: {error:?}");
         std::process::exit(1);
     }
+    // Listener HTTPS di `direct_tls`: lo stesso `RustlsConfig` serve il
+    // pannello e sta in `SipTlsShared`, così il controllo del certificato lo
+    // ricarica con la coppia nuova.
+    let https_tls = match &config.mode {
+        yggdrasil_server::Mode::DirectTls {
+            cert_path,
+            key_path,
+            ..
+        } => match yggdrasil_server::tls::load_tls_config(cert_path, key_path).await {
+            Ok(tls_config) => {
+                state.sip_tls.set_https(tls_config.clone());
+                Some(tls_config)
+            }
+            Err(error) => {
+                tracing::error!("certificato del pannello non caricato: {error}");
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     // Caricamenti di firmware interrotti da un arresto: mai bloccante.
     yggdrasil_server::provisioning::firmware_files::clean_partial(&state.provisioning.firmware_dir)
         .await;
@@ -715,6 +736,9 @@ async fn service_main() {
     let provisioning_index = tokio::spawn(yggdrasil_server::provisioning::run_index_refresh(
         state.clone(),
     ));
+    // Certificato del SIP cifrato: controllo all'avvio e ogni 10 minuti.
+    let sip_tls_watch =
+        yggdrasil_server::sip_tls::watch::spawn(state.clone(), shutdown_token.clone());
     // I PIN delle caselle cambiati dal telefono tornano nel database.
     let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
     // Rilevamento delle intrusioni e blocchi. Il lettore di `security.log`
@@ -761,6 +785,7 @@ async fn service_main() {
         Some(local_channel),
         hotdesk,
         services,
+        https_tls,
     )
     .await;
     // Anche se il servizio è fallito: il task notturno si ferma e una
@@ -776,6 +801,11 @@ async fn service_main() {
     if let Err(error) = provisioning_index.await {
         tracing::error!(
             "aggiornamento dell'indice del provisioning terminato in modo anomalo: {error}"
+        );
+    }
+    if let Err(error) = sip_tls_watch.await {
+        tracing::error!(
+            "controllo del certificato del SIP cifrato terminato in modo anomalo: {error}"
         );
     }
     if let Err(error) = voicemail_watch.await {

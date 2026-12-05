@@ -4,8 +4,8 @@ use crate::redirect::plain_listener_fallback;
 use crate::tls::load_tls_config;
 use axum::Router;
 use axum::middleware;
+use axum_server::tls_rustls::RustlsConfig;
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -32,6 +32,21 @@ pub async fn run_with_plain(
     config: Config,
     app: Router,
     plain_app: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServerConfigError> {
+    run_with_plain_tls(config, app, plain_app, None, shutdown).await
+}
+
+/// Come [`run_with_plain`], con il `RustlsConfig` del listener HTTPS di
+/// `direct_tls` già caricato: è lo stesso oggetto tenuto in
+/// `SipTlsShared::https`, così il controllo del certificato lo ricarica
+/// (`reload_from_pem_file`) e le connessioni nuove vedono la coppia nuova.
+/// Con `None` lo carica dai percorsi di `config`.
+pub async fn run_with_plain_tls(
+    config: Config,
+    app: Router,
+    plain_app: Router,
+    https: Option<RustlsConfig>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServerConfigError> {
     let cancel = CancellationToken::new();
@@ -67,12 +82,15 @@ pub async fn run_with_plain(
                 Vec::new(),
                 false,
             );
+            let tls_config = match https {
+                Some(tls_config) => tls_config,
+                None => load_tls_config(&cert_path, &key_path).await?,
+            };
             run_direct_tls(
                 config.bind_addr,
                 config.http_port,
                 https_port,
-                &cert_path,
-                &key_path,
+                tls_config,
                 app,
                 plain_app,
                 cancel,
@@ -112,19 +130,15 @@ async fn run_plain(
 
 // Indirizzi, porte, certificato e i due router dei due listener: una struct
 // solo per raggrupparli non aggiunge chiarezza.
-#[allow(clippy::too_many_arguments)]
 async fn run_direct_tls(
     bind_addr: IpAddr,
     http_port: u16,
     https_port: u16,
-    cert_path: &Path,
-    key_path: &Path,
+    tls_config: RustlsConfig,
     app: Router,
     plain_app: Router,
     cancel: CancellationToken,
 ) -> Result<(), ServerConfigError> {
-    let tls_config = load_tls_config(cert_path, key_path).await?;
-
     let handle = axum_server::Handle::new();
     let handle_for_task = handle.clone();
     let cancel_for_handle = cancel.clone();

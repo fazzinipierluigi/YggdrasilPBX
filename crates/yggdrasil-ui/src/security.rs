@@ -140,8 +140,9 @@ pub fn label_of(table: &[(&str, &str)], value: &str) -> String {
 /// l'elenco del §6 della spec, poi l'ACL troncata (§10.5), i trunk non
 /// risolti (§10.3), i backup (§8.6 della spec del backup), il provisioning
 /// dei telefoni (§15 della spec del provisioning) e la libreria dei firmware
-/// (§16 della spec dei file personalizzati e dei firmware).
-pub const CHECK_TEXTS: [(u8, &str, &str); 15] = [
+/// (§16 della spec dei file personalizzati e dei firmware), il SIP cifrato
+/// (§19 della spec del SIP su TLS).
+pub const CHECK_TEXTS: [(u8, &str, &str); 16] = [
     (
         1,
         "Esposizione del pannello web",
@@ -216,6 +217,11 @@ pub const CHECK_TEXTS: [(u8, &str, &str); 15] = [
         15,
         "Firmware",
         "Nella pagina Firmware della piattaforma ricarica i file mancanti o cancella le voci rotte e libera spazio; togli i file .bin senza voce; la cartella /var/lib/yggdrasil/firmware deve avere modo 0700 (chmod 700) e appartenere all'utente del servizio.",
+    ),
+    (
+        16,
+        "SIP cifrato",
+        "Nella pagina SIP cifrato della piattaforma controlla il certificato: valido, non scaduto, con il nome dell'host SIP dei telefoni; rinnovalo prima della scadenza. Con il TLS spento nessun tenant deve usare cifratura o trasporto TLS; i trunk TLS vogliono l'archivio delle CA di sistema. La chiave sorgente non deve essere leggibile da altri (chmod o-rwx), la cartella tls/ di Asterisk deve avere modo 0700, e l'HTTP in chiaro del provisioning non serve ai telefoni cifrati.",
     ),
 ];
 

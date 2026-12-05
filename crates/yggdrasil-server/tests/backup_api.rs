@@ -692,6 +692,7 @@ async fn restore_endpoint_restores_and_audits() {
     assert_eq!(body["nome"], json!(name));
     let safety = body["backup_di_sicurezza"].as_str().unwrap();
     assert!(safety.ends_with("-prima_del_ripristino.yggbak"), "{safety}");
+    assert_eq!(body["avvisi"], json!([]));
     assert!(fx.dir.join(safety).is_file());
     assert_eq!(
         extension_name(&fx.state.mongo, "acme", "100")
@@ -706,6 +707,58 @@ async fn restore_endpoint_restores_and_audits() {
         [("backup.restore.tenant", subject.as_str())]
     );
     assert_eq!(entries[0].ip.as_deref(), Some(OWN_IP));
+}
+
+/// Un tenant con interni cifrati ripristinato su una piattaforma con il SIP
+/// cifrato spento: il ripristino riesce con l'avviso (spec del SIP su TLS,
+/// §7.6).
+#[tokio::test]
+async fn restore_of_encrypted_tenant_with_tls_off_warns() {
+    let fx = fixture().await;
+    tenant_db(&fx.state.mongo, "acme")
+        .collection::<Document>("extensions")
+        .update_one(
+            doc! { "_id": "100" },
+            doc! { "$set": { "encryption": "obbligatoria" } },
+        )
+        .await
+        .unwrap();
+    let name = backup_now(&fx).await;
+    let reply = send(
+        &fx,
+        Method::POST,
+        &format!("/platform/backup/file/{name}/ripristina"),
+        Some(json!({"tenant": "acme"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(
+        reply.json()["avvisi"],
+        json!([yggdrasil_server::backup::ops::TLS_OFF_WARNING])
+    );
+    assert_eq!(
+        yggdrasil_server::backup::ops::TLS_OFF_WARNING,
+        "Il tenant usa il SIP cifrato ma la piattaforma lo ha spento"
+    );
+    // Con il TLS acceso nessun avviso.
+    yggdrasil_telephony::sip_tls::save_sip_tls(
+        &fx.state.mongo.control(),
+        &yggdrasil_telephony::sip_tls::SipTlsConfig {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let reply = send(
+        &fx,
+        Method::POST,
+        &format!("/platform/backup/file/{name}/ripristina"),
+        Some(json!({"tenant": "acme"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["avvisi"], json!([]));
 }
 
 #[tokio::test]
