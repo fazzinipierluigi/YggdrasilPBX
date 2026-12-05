@@ -1,8 +1,8 @@
 # STATE
 
-Aggiornato: 2026-12-05 (Fase 3, pezzo 3 — file personalizzati e firmware — Task 1-10 completati
-sul branch `feat/phase3-templates-firmware`, prova end-to-end 16q verde su debian-12 e
-alpine-3.22; prossimo: revisione finale, ondata di correzioni e merge in `develop`; i pezzi 1 e
+Aggiornato: 2026-12-05 (Fase 3, pezzo 3 — file personalizzati e firmware — Task 1-11 completati
+sul branch `feat/phase3-templates-firmware`, revisione finale e ondata di correzioni fatte,
+prova end-to-end 16q verde su debian-12; prossimo: merge in `develop`; i pezzi 1 e
 2 sono uniti in `develop` dal 2026-12-05, la Fase 2 è chiusa dal 2026-12-04)
 
 ## Fase corrente
@@ -22,8 +22,8 @@ Pezzo 3 (file personalizzati per modello con template `minijinja` in un processo
 limitato, libreria dei firmware della piattaforma con predefinito per modello e scelta del
 tenant, stato del firmware dallo User-Agent, controllo 15 di `check-security`; REST, web e TUI;
 spec `docs/superpowers/specs/2026-12-05-phase3-templates-firmware-design.md`) completato sul
-branch `feat/phase3-templates-firmware`: sezione 16q verde su debian-12 (2913 verifiche) e
-alpine-3.22 (2914 verifiche); merge in `develop` non ancora eseguito (dettaglio nel JOURNAL
+branch `feat/phase3-templates-firmware`: sezione 16q verde su debian-12 (2935 verifiche dopo
+l'ondata finale della revisione) e alpine-3.22 (2914 verifiche, prima dell'ondata); merge in `develop` non ancora eseguito (dettaglio nel JOURNAL
 del 2026-12-05, «Fase 3, pezzo 3»). Limiti: nessun telefono fisico né firmware vero; le parti
 **[ASSUNZIONE]** delle prove preliminari vanno confermate su hardware.
 

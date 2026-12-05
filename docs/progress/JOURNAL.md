@@ -3335,3 +3335,32 @@ hardware le parti **[ASSUNZIONE]**: blocco firmware Gigaset (template wazo Nx70)
 Grandstream e Gigaset, se Yealink riscarica lo stesso firmware a ogni controllo. Il servizio
 chiude la connessione quando rifiuta un caricamento prima di leggerne il corpo: un client che
 sta inviando molti MiB può vedere un errore di rete invece del 422. I minori del registro SDD restano per l'ondata di correzioni finale.
+
+**Ondata finale della revisione (Task 11).** Dalla revisione dell'intero branch (I1-I4, M1-M4;
+gli altri minori restano nel backlog della Fase 11):
+- I2+M2: il dettaglio del telefono non rende più il template; l'avviso
+  `file_personalizzato_non_valido` viene da `last_error` quando il MAC è quello del telefono.
+  Uno scaricamento riuscito dello stesso telefono toglie `last_error`. Scrittura e pulizia
+  avvengono solo sulla versione resa (`updated_at`), così un rendering vecchio non riscrive
+  l'errore azzerato da un salvataggio. Limite: `last_error` tiene un solo MAC.
+- I3: rendering occupato o processo figlio che non parte → `RenderFailure::Busy`, distinto
+  dagli errori del template. La rotta pubblica risponde 503 con `Retry-After: 5`: niente file
+  generato al posto di quello personalizzato, niente `last_error`, niente `last_fetch`. Anteprima
+  e salvataggio rispondono 503 (`ServiceError::RenderBusy`, testo `RENDER_BUSY`).
+- I1 (Ruling 14): l'anteprima del telefono applica il template solo con `Phones: Scrittura`
+  (REST, pagina, TUI). Con `Lettura` mostra il file generato e la nota
+  `PREVIEW_WITHOUT_TEMPLATE`.
+- I4: `POST /platform/firmware/check?…&size=N` senza corpo dà 204 o gli stessi
+  422/413/409/507 del caricamento. La pagina controlla la dimensione nel client e chiama il
+  controllo prima dell'XmlHttpRequest. Il caricamento tiene i rifiuti prima del corpo come difesa
+  contro una corsa e non legge il corpo. Per `curl` il README consiglia
+  `--http1.1 -H 'Expect: 100-continue'`: in HTTP/2 curl non aspetta il 100 e riporta 000
+  (visto nel primo giro della 16q).
+- M1: i testi dell'editor e della libreria sono in `yggdrasil_ui::phones`. M3: «supera l'80% del
+  massimo (occupata: N%)». M4: «Ripristina il predefinito» compare dopo il primo salvataggio con
+  avvisi.
+
+La 16q ha 22 controlli nuovi: controllo preventivo 204/413/422/409 (con un caricamento lento in
+corso), `Expect: 100-continue` in HTTP/1.1 con 3 MiB, anteprima e pagina con `Lettura` senza
+template, avviso del dettaglio solo dopo lo scaricamento, tolto dal primo scaricamento riuscito.
+Esito: debian-12 verde, 2935 verifiche (202 della 16q). Alpine non è rieseguito, come deciso.

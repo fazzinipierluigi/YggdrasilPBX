@@ -8142,6 +8142,11 @@ fq_upload() {
     ui_request "$1" -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
         --data-binary "@$2" "$ui_base/platform/firmware?$3"
 }
+# fq_check <nome> <query> <byte>: POST /platform/firmware/check senza corpo
+# (revisione finale, I4); stampa il codice.
+fq_check() {
+    ui_request "$1" -X POST -H "Cookie: $platform_cookie" "$ui_base/platform/firmware/check?$2&size=$3"
+}
 # fq_template_json <modo> <sorgente>: il corpo JSON di un file personalizzato.
 fq_template_json() {
     python3 -c 'import json, sys; print(json.dumps({"mode": sys.argv[1], "source": sys.argv[2]}))' "$1" "$2"
@@ -8206,15 +8211,17 @@ for fw in yealink:5 grandstream:3 poly:2 snom:1; do
     head -c "$((${fw#*:} * 1024 * 1024))" /dev/urandom >"$fq_tmp/${fw%%:*}.bin"
     printf -v "fq_sha_${fw%%:*}" '%s' "$(sha256sum "$fq_tmp/${fw%%:*}.bin" | cut -d' ' -f1)"
 done
-# Le richieste rifiutate prima del corpo (parametri) mandano un corpo di 1 KiB:
-# con un corpo di qualche MiB il servizio risponde 422 senza leggerlo e chiude
-# la connessione mentre curl sta ancora inviando, e curl riporta 000.
-head -c 1024 /dev/urandom >"$fq_tmp/piccolo.bin"
+# I rifiuti prima del corpo si provano con il controllo preventivo senza corpo
+# (POST /platform/firmware/check, revisione finale I4) e con un caricamento
+# vero di qualche MiB in HTTP/1.1 con «Expect: 100-continue», come dice il
+# README (in HTTP/2 curl non aspetta il 100 e riporta 000): senza,
+# il servizio risponde senza leggere il corpo e chiude la connessione mentre
+# curl sta ancora inviando, e curl riporta 000.
 check "quattro firmware finti da 5, 3, 2 e 1 MiB con i loro SHA-256" \
     test "$(stat -c %s "$fq_tmp/yealink.bin" "$fq_tmp/grandstream.bin" "$fq_tmp/poly.bin" "$fq_tmp/snom.bin" | tr '\n' ' ')" \
     = "5242880 3145728 2097152 1048576 " -a "${#fq_sha_yealink}${#fq_sha_snom}" = "6464"
 
-echo "-- 1. caricamento: 201 con lo SHA-256 giusto, file 0600 in una cartella 0700; doppione 409; SHA-256 sbagliato 422; versione con / 422; Fanvil 422"
+echo "-- 1. caricamento: 201 con lo SHA-256 giusto, file 0600 in una cartella 0700; doppione 409; SHA-256 sbagliato 422; versione con / 422; Fanvil 422; controllo preventivo 204/413/422/409; Expect: 100-continue"
 fq_q_yealink="vendor=yealink&models=T54W&version=96.86.0.70&file_name=T54W-96.86.0.70.rom&note=prova+16q"
 ui_status=$(fq_upload fq-up-yealink "$fq_tmp/yealink.bin" "$fq_q_yealink&sha256=$fq_sha_yealink")
 check "POST /platform/firmware Yealink T54W 96.86.0.70 (5 MiB) -> 201 (stato $ui_status: $(head -c 300 /root/ui-fq-up-yealink.body))" \
@@ -8231,17 +8238,50 @@ check "nessun caricamento parziale (.upload-*) rimasto" test "$(fq_parts)" = "0"
 ui_status=$(fq_upload fq-up-doppio "$fq_tmp/yealink.bin" "vendor=yealink&models=T54W&version=96.86.0.71&file_name=T54W-96.86.0.71.rom")
 check "lo stesso file di nuovo (con un'altra versione) -> 409, file già presente (stato $ui_status: $(head -c 200 /root/ui-fq-up-doppio.body))" \
     test "$ui_status" = "409"
-ui_status=$(fq_upload fq-up-versione "$fq_tmp/piccolo.bin" "vendor=yealink&models=T54W&version=96.86.0.70&file_name=altro.rom")
-check "un altro file con la stessa versione per il T54W -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-versione.body))" \
+ui_status=$(fq_check fq-up-versione "vendor=yealink&models=T54W&version=96.86.0.70&file_name=altro.rom" 1048576)
+check "controllo preventivo: un altro file con la stessa versione per il T54W -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-versione.body))" \
+    test "$ui_status $(grep -c "c'è già" /root/ui-fq-up-versione.body || true)" = "422 1"
+ui_status=$(ui_request fq-up-versione-100 -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+    --http1.1 -H 'Expect: 100-continue' --data-binary "@$fq_tmp/grandstream.bin" \
+    "$ui_base/platform/firmware?vendor=yealink&models=T54W&version=96.86.0.70&file_name=altro.rom")
+check "lo stesso caricamento con 3 MiB di corpo in HTTP/1.1 con Expect: 100-continue -> 422 visto da curl, non 000 (stato $ui_status: $(head -c 200 /root/ui-fq-up-versione-100.body))" \
     test "$ui_status" = "422"
+ui_status=$(fq_check fq-up-grande "vendor=yealink&models=T54W&version=96.86.0.99&file_name=grande.rom" 629145600)
+check "controllo preventivo: 600 MiB -> 413 con il limite di 512 MiB (stato $ui_status: $(head -c 200 /root/ui-fq-up-grande.body))" \
+    test "$ui_status $(grep -c '512 MiB' /root/ui-fq-up-grande.body || true)" = "413 1"
+ui_status=$(fq_check fq-up-libero "vendor=yealink&models=T54W&version=96.86.0.99&file_name=libero.rom" 1048576)
+check "controllo preventivo di un caricamento ammesso -> 204 (stato $ui_status: $(head -c 200 /root/ui-fq-up-libero.body))" \
+    test "$ui_status" = "204"
+# Un caricamento lento in corso (1 MiB/s, SHA-256 sbagliato: finisce in 422 e
+# non lascia nulla): il controllo preventivo di un altro risponde 409.
+fq_slow_status="$fq_tmp/lento.status"
+(ui_request fq-up-lento -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+    --limit-rate 1M --data-binary "@$fq_tmp/yealink.bin" \
+    "$ui_base/platform/firmware?vendor=yealink&models=T57W&version=96.86.0.98&file_name=lento.rom&sha256=$(printf '0%.0s' $(seq 64))" \
+    >"$fq_slow_status") &
+fq_slow_pid=$!
+fq_has_part() {
+    [ "$(fq_parts)" != "0" ]
+}
+check "il caricamento lento è cominciato (un parziale nella cartella) entro 10 s" wait_for 10 fq_has_part
+ui_status=$(fq_check fq-up-occupato "vendor=yealink&models=T54W&version=96.86.0.99&file_name=occupato.rom" 1048576)
+check "controllo preventivo con un caricamento in corso -> 409 (stato $ui_status: $(head -c 200 /root/ui-fq-up-occupato.body))" \
+    test "$ui_status $(grep -c 'già in corso' /root/ui-fq-up-occupato.body || true)" = "409 1"
+wait "$fq_slow_pid" || true
+check "il caricamento lento finisce con 422 (SHA-256 sbagliato) e nessun parziale ($(cat "$fq_slow_status"))" \
+    test "$(cat "$fq_slow_status") $(fq_parts)" = "422 0"
 fq_q_grandstream="vendor=grandstream&models=GRP2614&version=1.0.13.21&file_name=grp2600fw.bin"
 ui_status=$(fq_upload fq-up-sha "$fq_tmp/grandstream.bin" "$fq_q_grandstream&sha256=$(printf '0%.0s' $(seq 64))")
 check "Grandstream con uno SHA-256 sbagliato -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-sha.body))" test "$ui_status" = "422"
 check "nessun file nuovo nella cartella (un solo .bin) e nessun parziale" test "$(fq_bins) $(fq_parts)" = "1 0"
-ui_status=$(fq_upload fq-up-barra "$fq_tmp/piccolo.bin" "vendor=grandstream&models=GRP2614&version=1.0%2F13&file_name=grp2600fw.bin")
-check "una versione con / -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-barra.body))" test "$ui_status" = "422"
-ui_status=$(fq_upload fq-up-fanvil "$fq_tmp/piccolo.bin" "vendor=fanvil&models=X4U&version=2.12.1&file_name=x4u.z")
-check "un firmware Fanvil -> 422: Fanvil si aggiorna dalla pagina web del telefono (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(fq_check fq-up-barra "vendor=grandstream&models=GRP2614&version=1.0%2F13&file_name=grp2600fw.bin" 1024)
+check "controllo preventivo: una versione con / -> 422 (stato $ui_status: $(head -c 200 /root/ui-fq-up-barra.body))" test "$ui_status" = "422"
+ui_status=$(fq_check fq-up-fanvil "vendor=fanvil&models=X4U&version=2.12.1&file_name=x4u.z" 1024)
+check "controllo preventivo: un firmware Fanvil -> 422: Fanvil si aggiorna dalla pagina web del telefono (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(ui_request fq-up-fanvil-100 -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+    --http1.1 -H 'Expect: 100-continue' --data-binary "@$fq_tmp/grandstream.bin" \
+    "$ui_base/platform/firmware?vendor=fanvil&models=X4U&version=2.12.1&file_name=x4u.z")
+check "lo stesso caricamento Fanvil con 3 MiB di corpo in HTTP/1.1 con Expect: 100-continue -> 422 visto da curl (stato $ui_status)" test "$ui_status" = "422"
 check "ancora un solo .bin e nessun parziale" test "$(fq_bins) $(fq_parts)" = "1 0"
 ui_status=$(fq_upload fq-up-grandstream "$fq_tmp/grandstream.bin" "$fq_q_grandstream&sha256=$fq_sha_grandstream")
 check "POST Grandstream GRP2614 1.0.13.21 -> 201 (stato $ui_status: $(head -c 200 /root/ui-fq-up-grandstream.body))" test "$ui_status" = "201"
@@ -8412,6 +8452,16 @@ check "le righe del file generato ci sono ancora (account.1.user_name di 190)" \
 ui_status=$(api fq-anteprima-tel GET "/$tenant_slug/phones/805ec0aa1609/preview" "$acme_cookie")
 check "anteprima del telefono di 190 -> 200 senza la password di 190 (stato $ui_status)" \
     test "$ui_status $(grep -cF -- "$pv_new_pass_190" /root/ui-fq-anteprima-tel.body || true)" = "200 0"
+check "con Phones: Scrittura l'anteprima ha il template applicato (phone.label_extra in fondo)" \
+    grep -qxF "phone.label_extra = 190-805ec0aa1609" /root/ui-fq-anteprima-tel.body
+ui_status=$(api fq-anteprima-lettore GET "/$tenant_slug/phones/805ec0aa1609/preview" "$pv_reader_cookie")
+check "con Phones: Lettura l'anteprima del telefono di 190 -> 200 senza il template: né phone.label_extra né il commento della sorgente (Ruling 14; stato $ui_status)" \
+    test "$ui_status $(grep -c 'phone\.label_extra' /root/ui-fq-anteprima-lettore.body || true) $(grep -c sorgente16q /root/ui-fq-anteprima-lettore.body || true)" = "200 0 0"
+check "l'anteprima per Lettura è il file generato, con la password mascherata" \
+    grep -qxF "account.1.user_name = $tenant_slug-190" /root/ui-fq-anteprima-lettore.body
+ui_status=$(ui_request fq-pagina-lettore -H "Cookie: $pv_reader_cookie" "$ui_base/$tenant_slug/admin/phones/805ec0aa1609")
+check "la pagina del telefono di 190 con Phones: Lettura dice che l'anteprima è senza il template e non ha phone.label_extra (stato $ui_status)" \
+    test "$ui_status $(body_has fq-pagina-lettore "richiede il permesso Scrittura sui telefoni" && echo nota) $(grep -c 'phone\.label_extra' /root/ui-fq-pagina-lettore.body || true)" = "200 nota 0"
 fq_src_y2=$'# sorgente16q-yealink-due\nphone.label_secret = {{ lines[0].password }}\n'
 ui_status=$(api_json fq-y-anteprima POST "/$tenant_slug/phone-files/yealink/T54W/preview" "$acme_cookie" \
     "$(python3 -c 'import json, sys; print(json.dumps({"mode": "extra", "source": sys.argv[1], "mac": "80:5e:c0:aa:16:09"}))' "$fq_src_y2")")
@@ -8512,6 +8562,9 @@ fq_src_g1=$'<!-- sorgente16q-grandstream -->\n<P20000>{{ lines[1].number }}</P20
 ui_status=$(fq_put_template fq-g-ripiego grandstream/GRP2614 extra "$fq_src_g1")
 check "PUT /$tenant_slug/phone-files/grandstream/GRP2614 -> 200 con l'avviso per il telefono di 192 (stato $ui_status: $(head -c 300 /root/ui-fq-g-ripiego.body))" \
     test "$ui_status $(json_get /root/ui-fq-g-ripiego.body 'any("00:0b:82:aa:16:11" in w for w in d["warnings"])')" = "200 True"
+ui_status=$(api fq-det-gs-prima GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+check "prima che il telefono scarichi il file, il dettaglio di 192 non ha file_personalizzato_non_valido: l'avviso viene da last_error, il dettaglio non rende (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-det-gs-prima.body '"file_personalizzato_non_valido" in d["warnings"]')" = "200 False"
 check "GET cfg000b82aa1611.xml -> 200, il file generato (nessun P20000, l'account di 192)" \
     test "$(kp_file fq-gs-ripiego cfg000b82aa1611.xml "$kp_ua_grandstream") $(grep -c 'P20000' /root/prov-fq-gs-ripiego.out || true) $(kp_xml /root/prov-fq-gs-ripiego.out 'root.find("config").find("P35").text')" \
     = "200 0 $tenant_slug-192"
@@ -8522,6 +8575,36 @@ ui_status=$(api fq-g-errore GET "/$tenant_slug/phone-files/grandstream/GRP2614" 
 check "il template ha last_error sul telefono di 192, senza la password (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-g-errore.body 'd["last_error"]["mac"]') $(grep -cF -- "$kp_pass_192" /root/ui-fq-g-errore.body || true)" = "200 00:0b:82:aa:16:11 0"
 check "la password di 192 non è nel log del servizio" absent_from_logs "$kp_pass_192"
+# L'avviso sparisce al primo scaricamento riuscito dello stesso telefono, con
+# la stessa versione del template: un template che fallisce solo con
+# l'etichetta «rotto» (revisione finale, I2).
+fq_src_g2=$'<!-- sorgente16q-grandstream-due -->\n<P20000>{% if phone.label == "rotto" %}{{ lines[1].number }}{% else %}{{ lines[0].number }}{% endif %}</P20000>\n'
+ui_status=$(pv_phone fq-gs-rotto PUT "/$tenant_slug/phones/000b82aa1611" '{"vendor":"grandstream","model":"GRP2614","extension":"192","label":"rotto"}')
+check "etichetta «rotto» al telefono di 192 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(fq_put_template fq-g-due grandstream/GRP2614 extra "$fq_src_g2")
+check "PUT del template che fallisce solo con l'etichetta «rotto» -> 200 con l'avviso per 192 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-g-due.body 'any("00:0b:82:aa:16:11" in w for w in d["warnings"])')" = "200 True"
+check "il telefono di 192 scarica il file generato (nessun P20000)" \
+    test "$(kp_file fq-gs-rotto cfg000b82aa1611.xml "$kp_ua_grandstream") $(grep -c 'P20000' /root/prov-fq-gs-rotto.out || true)" = "200 0"
+ui_status=$(api fq-det-gs-rotto GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+check "dopo lo scaricamento fallito il dettaglio di 192 ha file_personalizzato_non_valido (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-det-gs-rotto.body '"file_personalizzato_non_valido" in d["warnings"]')" = "200 True"
+ui_status=$(pv_phone fq-gs-sano PUT "/$tenant_slug/phones/000b82aa1611" '{"vendor":"grandstream","model":"GRP2614","extension":"192"}')
+check "etichetta tolta al telefono di 192 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il telefono di 192 scarica il file con il template (P20000 = 192)" \
+    test "$(kp_file fq-gs-sano cfg000b82aa1611.xml "$kp_ua_grandstream") $(kp_xml /root/prov-fq-gs-sano.out 'root.find(".//P20000").text')" = "200 192"
+ui_status=$(api fq-det-gs-sano GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+check "dopo lo scaricamento riuscito l'avviso sparisce dal dettaglio di 192 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-det-gs-sano.body '"file_personalizzato_non_valido" in d["warnings"]')" = "200 False"
+ui_status=$(api fq-g-pulito GET "/$tenant_slug/phone-files/grandstream/GRP2614" "$acme_cookie")
+check "e il template non ha più last_error (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-g-pulito.body 'd["last_error"]')" = "200 None"
+# Di nuovo il template del ripiego con l'errore su 192, per i casi seguenti.
+ui_status=$(fq_put_template fq-g-ripiego-2 grandstream/GRP2614 extra "$fq_src_g1")
+check "di nuovo il template del ripiego -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il telefono di 192 lo scarica (file generato) e il template ha di nuovo last_error" \
+    test "$(kp_file fq-gs-ripiego-2 cfg000b82aa1611.xml "$kp_ua_grandstream") $(api fq-g-errore-2 GET "/$tenant_slug/phone-files/grandstream/GRP2614" "$acme_cookie") $(json_get /root/ui-fq-g-errore-2.body 'd["last_error"]["mac"]')" \
+    = "200 200 00:0b:82:aa:16:11"
 
 echo "-- 20. backup manuale: phone_file_templates dentro, collezione firmware e cartella dei firmware fuori"
 ui_status=$(bk_send fq-esegui POST /platform/backup/esegui)

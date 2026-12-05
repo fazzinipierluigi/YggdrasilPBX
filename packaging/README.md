@@ -1278,7 +1278,10 @@ stesso binario (`yggdrasil render-template`) che si limita da solo con `setrlimi
 (`RLIMIT_AS` = memoria virtuale all'avvio + 128 MiB, `RLIMIT_CPU` 2 s), con l'ambiente vuoto,
 ucciso dopo 3 s, al massimo 4 insieme: un ciclo infinito o una stringa che raddoppia finiscono
 in un errore «limiti di tempo o di memoria», il servizio resta in piedi (la 16q lo prova con il
-PID e il tempo di risposta). Nessuna capability e nessun cambio alla unit.
+PID e il tempo di risposta). Nessuna capability e nessun cambio alla unit. Se i 4 rendering
+sono tutti occupati per più di 3 s (o il processo figlio non parte) non è un errore del
+template: il telefono riceve 503 con `Retry-After: 5` e riprova, mai il file generato al posto
+di quello personalizzato, e `last_error` non cambia; anteprima e salvataggio rispondono 503.
 
 **Validazione al salvataggio.** Il template si rende con un profilo d'esempio del modello (due
 linee, password `campione-1`/`campione-2`, un firmware d'esempio) e l'uscita si controlla:
@@ -1292,14 +1295,22 @@ telefono con una linea) si salva lo stesso, con un avviso che nomina il MAC.
 **Ripiego.** Se sul telefono il rendering fallisce, il telefono riceve il file generato (200),
 il log scrive un `warn` con tenant, modello e MAC (mai sorgente né valori), il template salva
 l'ultimo errore (con password e token sostituiti da `********`) e il dettaglio del telefono ha
-l'avviso `file_personalizzato_non_valido`. Cancellato il template, il telefono riceve di nuovo
-il file generato, identico byte per byte a quello di prima.
+l'avviso `file_personalizzato_non_valido`. L'avviso viene da quell'errore, scritto quando il
+telefono scarica il file (il dettaglio non rende il template): compare dopo il primo
+scaricamento fallito e sparisce al primo scaricamento riuscito dello stesso telefono o al
+salvataggio successivo. L'errore tiene un solo MAC: con più telefoni che falliscono, l'avviso
+è solo sull'ultimo. Cancellato il template, il telefono riceve di nuovo il file generato,
+identico byte per byte a quello di prima.
 
 **Anteprima e segreti.** L'anteprima (`POST …/preview`, per il profilo d'esempio o per un
 telefono) rende con il profilo già mascherato: `{{ lines[0].password }}` mostra `********`, il
 token `<token>`. La sorgente può contenere segreti scritti a mano (per esempio la password di
 amministrazione del telefono): si legge solo con `Phones: Scrittura` (con `Lettura` solo
 l'elenco), non va mai nei log né nell'audit, ed è nel backup cifrato (`phone_file_templates`).
+Per lo stesso motivo l'anteprima del telefono (`GET /{slug}/phones/{mac}/preview`, la pagina e
+la TUI) applica il template solo con `Phones: Scrittura`; con `Lettura` mostra il file generato
+e la nota «File personalizzato attivo: l'anteprima con il template richiede il permesso
+Scrittura sui telefoni».
 La TUI mostra elenco, sorgente in sola lettura e anteprima, ma non modifica il testo.
 
 ### Firmware
@@ -1314,10 +1325,19 @@ ma consigliato: se non corrisponde, 422 e niente resta sul disco):
 
 ```bash
 curl --fail -X POST -H "Cookie: ygg_platform_session=…" \
-  -H 'Content-Type: application/octet-stream' \
+  --http1.1 -H 'Content-Type: application/octet-stream' -H 'Expect: 100-continue' \
   --data-binary @T54W-96.86.0.70.rom \
   "https://pbx.example.org/platform/firmware?vendor=yealink&models=T54W,T57W&version=96.86.0.70&file_name=T54W-96.86.0.70.rom&sha256=$(sha256sum T54W-96.86.0.70.rom | cut -d' ' -f1)"
 ```
+
+Il servizio rifiuta prima di leggere il corpo (parametri 422, oltre il limite 413, un altro
+caricamento in corso 409, versione già presente 422, libreria piena 409, spazio 507) e non lo
+scarica: in HTTP/1.1 con `Expect: 100-continue` curl aspetta la risposta prima di inviare il
+file e mostra il codice; senza (o in HTTP/2, dove curl non aspetta il 100), la connessione o lo
+stream si chiudono mentre curl sta ancora inviando e spesso si vede solo un errore di rete
+(codice 000). Lo stesso controllo senza corpo è `POST
+/platform/firmware/check?<stessa query>&size=<byte>` (204 o lo stesso codice e testo): la
+pagina «Firmware» lo chiama prima di inviare il file, dopo aver controllato la dimensione.
 
 Dietro un reverse proxy serve un limite del corpo adeguato sulla rotta `/platform/firmware`:
 per nginx `client_max_body_size 600m;` (il default di 1 MiB rifiuta ogni firmware con 413),
@@ -2215,7 +2235,10 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     - caricamento: 201 con lo SHA-256 di `sha256sum`, `<sha256>.bin` 0600 in una cartella 0700
       dell'utente di servizio, nessun `.upload-*` rimasto; lo stesso file con un'altra versione
       409, la stessa versione per lo stesso modello 422, SHA-256 sbagliato 422 senza file nuovo,
-      versione con `/` 422, Fanvil 422;
+      versione con `/` 422, Fanvil 422; il controllo preventivo senza corpo
+      (`POST /platform/firmware/check`) dà 204, 413 oltre i 512 MiB, 422 e 409 con un
+      caricamento lento in corso; in HTTP/1.1 con `Expect: 100-continue` curl riceve il 422 anche con 3 MiB
+      di corpo;
     - predefinito per il T54W: `static.firmware.url` nel file di 190; GET 200 con lo stesso
       SHA-256, `ETag`, `no-store`, nessun `Accept-Ranges`; `HEAD` con `Content-Length`; `Range` e
       `If-None-Match` ricevono 200 col corpo intero;
@@ -2234,7 +2257,9 @@ differenze dell'init isolate nelle funzioni `svc_*`):
       `include`, `debug()`, variabile sconosciuta, cicli annidati, raddoppio di stringhe (in meno
       di 5 s, PID del servizio invariato), radice Snom sbagliata, frammento XML malformato, riga
       Yealink senza `=`; «File intero» Snom con `{{ generated }}`; ripiego Grandstream con
-      `lines[1]` e l'avviso `file_personalizzato_non_valido`; il sottocomando
+      `lines[1]` e l'avviso `file_personalizzato_non_valido` solo dopo lo scaricamento del
+      telefono, tolto dal primo scaricamento riuscito; con `Phones: Lettura` l'anteprima del
+      telefono e la sua pagina sono senza il template, con la nota; il sottocomando
       `render-template` del binario di release risponde in JSON;
     - backup: `phone_file_templates` dentro, collezione `firmware` e cartella fuori;
     - ritorno al predefinito: cancellati i template e tolte le scelte, gli SHA-256 dei file dei
