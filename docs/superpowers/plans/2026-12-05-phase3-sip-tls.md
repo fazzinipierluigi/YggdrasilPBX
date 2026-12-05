@@ -124,11 +124,11 @@ Domande della spec §22, ognuna con l'evidenza (fonte, comando, uscita) nel docu
   - `sip_tls::pair`: `struct SipTlsPair { cert_pem: String, key_pem: String }` con `Debug` a mano; `fn validate(pair, now) -> Result<ActiveCertInfo, PairError>` (stub: errore);
   - `sip_tls::install::install(config_dir, pair, info) -> io::Result<String>` (stub), `sip_tls::watch::check_now(state) -> Result<CheckOutcome, PairError>` (stub), `sip_tls::rest::platform_router()` (stub, nessuna rotta).
 
-- [ ] **Step 1: Scrivere i test falliti:** `encryption_serde_values` (`"nessuna"`, `"preferita"`, `"obbligatoria"`; assente → `Nessuna`), `srtp_from_encryption`, `trunk_transport_serde`, `transport_tls_serde`, `cert_file_names_rules`, `find_ca_bundle_order` (radice temporanea), `sip_tls_config_absent_is_disabled`; `config_sip_tls_needs_both_paths` e `config_sip_tls_unknown_field_is_error`; `resolve_source_order` (dedicato batte pannello; `behind_proxy` senza sezione → `None`); `sip_tls_pair_debug_hides_key`; `refused_fetch_without_reason_reads_as_none`; `extension_and_trunk_documents_without_new_fields_read_defaults`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib`, poi `… -p yggdrasil-server --lib sip_tls`, poi `… -p yggdrasil-server --test config`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** tipi, stub e cablaggio (spec §7, §8.1). Nessun comportamento visibile cambia.
-- [ ] **Step 4: Eseguire** lo Step 2, poi una alla volta `… -p yggdrasil-telephony --test provisioning_files` e le sei suite dei produttori, poi sotto lucchetto `… -p yggdrasil-telephony --test config_gen` e `… --test config_gen_security`. Atteso: PASS e `git status` senza `.snap` modificati.
-- [ ] **Step 5: Commit** `feat: contratti del SIP su TLS e SRTP`.
+- [x] **Step 1: Scrivere i test falliti:** `encryption_serde_values` (`"nessuna"`, `"preferita"`, `"obbligatoria"`; assente → `Nessuna`), `srtp_from_encryption`, `trunk_transport_serde`, `transport_tls_serde`, `cert_file_names_rules`, `find_ca_bundle_order` (radice temporanea), `sip_tls_config_absent_is_disabled`; `config_sip_tls_needs_both_paths` e `config_sip_tls_unknown_field_is_error`; `resolve_source_order` (dedicato batte pannello; `behind_proxy` senza sezione → `None`); `sip_tls_pair_debug_hides_key`; `refused_fetch_without_reason_reads_as_none`; `extension_and_trunk_documents_without_new_fields_read_defaults`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib`, poi `… -p yggdrasil-server --lib sip_tls`, poi `… -p yggdrasil-server --test config`. Atteso: FAIL.
+- [x] **Step 3: Implementare** tipi, stub e cablaggio (spec §7, §8.1). Nessun comportamento visibile cambia.
+- [x] **Step 4: Eseguire** lo Step 2, poi una alla volta `… -p yggdrasil-telephony --test provisioning_files` e le sei suite dei produttori, poi sotto lucchetto `… -p yggdrasil-telephony --test config_gen` e `… --test config_gen_security`. Atteso: PASS e `git status` senza `.snap` modificati.
+- [x] **Step 5: Commit** `feat: contratti del SIP su TLS e SRTP`.
 
 ### Task 3: Configurazione di Asterisk (parallelo ai Task 4 e 5)
 
