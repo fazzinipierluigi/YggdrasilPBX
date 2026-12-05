@@ -45,8 +45,8 @@
 
   | Voce | Valore |
   |---|---|
-  | motore | `minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "adjacent_loop_items", "std_collections"] }` (feature confermate o corrette dal Task 1) |
-  | limiti del template | sorgente 64 KiB, uscita 1 MiB, ricorsione 16, `fuel` 100 000 (tarato dal Task 1), `UndefinedBehavior::Strict` |
+  | motore | `minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "adjacent_loop_items", "std_collections", "serde"] }` (`serde` aggiunta dal Task 1, V1); globale `debug` tolta con `remove_global` |
+  | limiti del template | sorgente 64 KiB, uscita 1 MiB (`render_captured_to` in un `Write` limitato), ricorsione 16, `fuel` 150 000 (tarato dal Task 1, V2: un template realistico ne usa l'8,3%), `UndefinedBehavior::Strict` |
   | processo figlio | `yggdrasil render-template`, `RLIMIT_AS` = `VmSize` + 128 MiB (256 MiB senza `/proc`), `RLIMIT_CPU` 2 s (tarati dal Task 1, V3), riconosciuto in un `fn main` sincrono prima del runtime di tokio, ingresso al massimo 4 MiB, ucciso dopo 3 s, al massimo 4 insieme |
   | collezioni nuove | tenant `phone_file_templates` (`_id "<vendor>/<modello>"`, `mode`, `source`, `updated_at`, `updated_by`, `last_error?`), inclusa nel backup; documento `provisioning/_id: "firmware"` (`choices`); controllo `firmware` (`_id` SHA-256, `short_id`, `vendor`, `models`, `version`, `file_name`, `size`, `uploaded_at`, `uploaded_by`, `note`), esclusa dal backup; `platform_config/_id: "firmware"` (`defaults`) |
   | migrazioni | tenant 15 (nessun indice; down cancella `phone_file_templates` e `provisioning/firmware`); controllo `FIRMWARE_MIGRATIONS` owner `yggdrasil-firmware` v1 (indice unico `short_id`, indice `vendor`; down cancella `firmware` e `platform_config/firmware`) |
@@ -160,11 +160,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - `render::child_main`: `setrlimit` di `RLIMIT_AS` e `RLIMIT_CPU` con `rustix`, lettura di stdin (al massimo 4 MiB), `custom::render`, JSON su stdout; codice d'uscita 0 anche per un errore del template (l'errore è nel JSON).
   - `render::render_in_child`: permesso di `renders` (attesa al massimo 3 s, poi «troppi rendering in corso»), `tokio::process::Command` sul binario (`render_binary` o `current_exe`), `env_clear`, `current_dir("/")`, stderr a null, `kill_on_drop`, scadenza 3 s; uscita anomala, segnale o scadenza → `TemplateError` «Il template ha superato i limiti di tempo o di memoria».
 
-- [ ] **Step 1: Scrivere i test falliti** (`provisioning_custom.rs`, puro): `extra_yealink_appends_lines` (snapshot), `extra_inserts_before_closing_tag` (Snom, Grandstream, Fanvil, Poly, Gigaset; snapshot per produttore), `replace_uses_generated`, `variables_match_the_spec` (ogni nome della §8.3 rende), `hostile_values_are_escaped` (nome con `\naccount.1.password = x` e `" attr="x` in `Cfg` e `Xml`: nessuna riga o attributo in più, XML ben formato), `safe_filter_skips_escape`, `strict_undefined_reports_the_line`, `include_and_debug_are_refused`, `fuel_stops_loops`, `output_cap`, `source_cap`, `check_output_rules` (riga Yealink senza `=`, prima riga del «File intero» Yealink, radice XML sbagliata, frammento malformato), `sample_profile_fits_the_model` (T31G una linea, W70B senza tasti), `errors_are_redacted` (errore con `lines[0].password|int`), `no_time_variables`; (`template_render.rs`, server, senza Mongo, con `render_binary = env!("CARGO_BIN_EXE_yggdrasil")`): `child_renders_and_returns_json`, `hostile_templates_are_contained` (Review Focus 1: raddoppio quaranta volte, cicli annidati; risposta entro 5 s con l'errore dei limiti; il processo di test vivo), `child_has_empty_environment` (`{{ HOME }}`, `{{ env }}` → errore di variabile non definita), `concurrency_is_capped` (5 rendering lenti: il quinto aspetta o fallisce dopo 3 s).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_custom` e `… -p yggdrasil-server --test template_render`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.** Accettare i nuovi snapshot con `cargo insta review` solo dopo averli letti.
-- [ ] **Step 4: Eseguire** lo Step 2 e `… -p yggdrasil-telephony --lib provisioning`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: motore dei file personalizzati in un processo figlio`.
+- [x] **Step 1: Scrivere i test falliti** (`provisioning_custom.rs`, puro): `extra_yealink_appends_lines` (snapshot), `extra_inserts_before_closing_tag` (Snom, Grandstream, Fanvil, Poly, Gigaset; snapshot per produttore), `replace_uses_generated`, `variables_match_the_spec` (ogni nome della §8.3 rende), `hostile_values_are_escaped` (nome con `\naccount.1.password = x` e `" attr="x` in `Cfg` e `Xml`: nessuna riga o attributo in più, XML ben formato), `safe_filter_skips_escape`, `strict_undefined_reports_the_line`, `include_and_debug_are_refused`, `fuel_stops_loops`, `output_cap`, `source_cap`, `check_output_rules` (riga Yealink senza `=`, prima riga del «File intero» Yealink, radice XML sbagliata, frammento malformato), `sample_profile_fits_the_model` (T31G una linea, W70B senza tasti), `errors_are_redacted` (errore con `lines[0].password|int`), `no_time_variables`; (`template_render.rs`, server, senza Mongo, con `render_binary = env!("CARGO_BIN_EXE_yggdrasil")`): `child_renders_and_returns_json`, `hostile_templates_are_contained` (Review Focus 1: raddoppio quaranta volte, cicli annidati; risposta entro 5 s con l'errore dei limiti; il processo di test vivo), `child_has_empty_environment` (`{{ HOME }}`, `{{ env }}` → errore di variabile non definita), `concurrency_is_capped` (5 rendering lenti: il quinto aspetta o fallisce dopo 3 s).
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_custom` e `… -p yggdrasil-server --test template_render`. Atteso: FAIL.
+- [x] **Step 3: Implementare.** Accettare i nuovi snapshot con `cargo insta review` solo dopo averli letti.
+- [x] **Step 4: Eseguire** lo Step 2 e `… -p yggdrasil-telephony --lib provisioning`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: motore dei file personalizzati in un processo figlio`.
 
 ### Task 4: Firmware nei generatori e stato dallo User-Agent (parallelo ai Task 3 e 5)
 
@@ -176,11 +176,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
 - Consumes: Task 1 (chiavi, fixture, User-Agent), Task 2 (`FirmwareRef`, `ModelFirmware`, campi del profilo).
 - Produces: con `profile.firmware = Some(_)` o `common.firmware` non vuoto, le chiavi della tabella della spec §9.4 corrette dal Task 1; con `None`/vuoto, uscita identica a prima. Snom: `update_policy` `auto_update` e `firmware_status` solo con firmware; `snom::firmware_status_file` per `RequestedFile::FirmwareStatus`. Grandstream: `P238` 1 con firmware, 2 senza (come oggi). Poly: `APP_FILE_PATH` relativo nel master del telefono, chiavi per modello nel master comune. `firmware_from_user_agent` per i sei produttori.
 
-- [ ] **Step 1: Scrivere i test falliti** (`provisioning_firmware.rs`): snapshot `yealink_t54w_firmware`, `snom_d785_firmware`, `snom_d785_firmware_status`, `grandstream_grp2614_firmware`, `grandstream_common_firmware`, `fanvil_x4u_firmware`, `poly_master_firmware`, `poly_common_firmware_two_models`, e `gigaset_n870_firmware` se previsto; `no_firmware_output_is_unchanged` (per ogni produttore: profilo con `firmware: None` uguale byte per byte al file del pezzo 2); `poly_master_has_no_token`; `grandstream_prefix_matches_served_name` (il nome che il telefono chiederà passa da `parse_file_name` come `Firmware` con lo stesso `short_id`); `firmware_url_is_escaped_in_xml`; `matches_task1_examples`; `user_agent_versions` (stringhe del Task 1).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_firmware`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.** Nessun `.snap` esistente cambia.
-- [ ] **Step 4: Eseguire** lo Step 2 e, una alla volta, `--test provisioning_files` e le sei suite dei produttori. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: firmware nei file dei produttori`.
+- [x] **Step 1: Scrivere i test falliti** (`provisioning_firmware.rs`): snapshot `yealink_t54w_firmware`, `snom_d785_firmware`, `snom_d785_firmware_status`, `grandstream_grp2614_firmware`, `grandstream_common_firmware`, `poly_master_firmware`, `poly_common_firmware_two_models`, `gigaset_n870_firmware` (nessuno snapshot Fanvil: Task 1, V6); `fanvil_ignores_forced_firmware` (file Fanvil con un firmware forzato identico al pezzo 2); `no_firmware_output_is_unchanged` (per ogni produttore: profilo con `firmware: None` uguale byte per byte al file del pezzo 2); `poly_master_has_no_token`; `grandstream_prefix_matches_served_name` (il nome che il telefono chiederà passa da `parse_file_name` come `Firmware` con lo stesso `short_id`); `firmware_url_is_escaped_in_xml`; `matches_task1_examples`; `user_agent_versions` (stringhe del Task 1).
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_firmware`. Atteso: FAIL.
+- [x] **Step 3: Implementare.** Nessun `.snap` esistente cambia.
+- [x] **Step 4: Eseguire** lo Step 2 e, una alla volta, `--test provisioning_files` e le sei suite dei produttori. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: firmware nei file dei produttori`.
 
 ### Task 5: Archivio — template, scelte, libreria, migrazioni e backup (parallelo ai Task 3 e 4)
 
@@ -196,11 +196,11 @@ Domande, ognuna con l'evidenza (fonte, comando e output) nel documento. Dove la 
   - Migrazione del tenant 15 come nei Valori.
   - Backup: `"phone_file_templates"` in `TENANT_INCLUDED`, `"firmware"` in `CONTROL_EXCLUDED`.
 
-- [ ] **Step 1: Scrivere i test falliti:** (`provisioning_store.rs`) `file_templates_crud_and_last_error_throttle`, `firmware_choices_round_trip_and_platform_removes`, `settings_save_does_not_touch_firmware_choices` (Review Focus 5, livello archivio), `migration_15_up_and_down`; (`firmware_store.rs`) `insert_rejects_duplicates_and_shared_versions`, `short_id_lookup`, `defaults_require_a_library_version`, `references_cover_platform_and_tenants` (due tenant), `update_models_round_trip`, `firmware_migration_1_up_and_down`; (`backup_mongo.rs`) `every_collection_is_classified_exactly_once` verde con le collezioni nuove.
-- [ ] **Step 2: Eseguire**, una alla volta e sotto lucchetto, `… -p yggdrasil-telephony --test provisioning_store`, `… --test firmware_store`, `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** le tre suite dello Step 2. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: archivio dei file personalizzati e della libreria dei firmware`.
+- [x] **Step 1: Scrivere i test falliti:** (`provisioning_store.rs`) `file_templates_crud_and_last_error_throttle`, `firmware_choices_round_trip_and_platform_removes`, `settings_save_does_not_touch_firmware_choices` (Review Focus 5, livello archivio), `migration_15_up_and_down`; (`firmware_store.rs`) `insert_rejects_duplicates_and_shared_versions`, `short_id_lookup`, `defaults_require_a_library_version`, `references_cover_platform_and_tenants` (due tenant), `update_models_round_trip`, `firmware_migration_1_up_and_down`; (`backup_mongo.rs`) `every_collection_is_classified_exactly_once` verde con le collezioni nuove.
+- [x] **Step 2: Eseguire**, una alla volta e sotto lucchetto, `… -p yggdrasil-telephony --test provisioning_store`, `… --test firmware_store`, `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** le tre suite dello Step 2. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: archivio dei file personalizzati e della libreria dei firmware`.
 
 ### Task 6: Libreria dei firmware sulla piattaforma (parallelo al Task 7)
 
