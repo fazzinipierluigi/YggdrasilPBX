@@ -9,6 +9,7 @@ use super::{
     CommonProfile, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage,
     ResolvedKey, Transport,
 };
+use crate::sip_tls::Srtp;
 
 const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 
@@ -22,6 +23,18 @@ const ACCOUNTS: [[u32; 8]; 6] = [
     [601, 617, 602, 604, 605, 606, 607, 648],
     [1701, 1717, 1702, 1704, 1705, 1706, 1707, 1748],
     [1801, 1817, 1802, 1804, 1805, 1806, 1807, 1848],
+];
+
+/// P-value dei account 1…6 per SRTP, verifica del dominio e della catena del
+/// certificato. SRTP e verifica degli account 2-6 [ASSUNZIONE] per analogia (account 1:
+/// P183, P2311, P2367 dal template; Task 1 del pezzo 4).
+const SECURITY: [[u32; 3]; 6] = [
+    [183, 2311, 2367],
+    [443, 2411, 2467],
+    [543, 2511, 2567],
+    [643, 2611, 2667],
+    [1743, 2711, 2767],
+    [1843, 2811, 2867],
 ];
 
 /// Fusi con la stringa POSIX della tabella del template (Task 1, §8).
@@ -389,8 +402,12 @@ fn push_keys(out: &mut String, profile: &PhoneProfile, keys: &[ResolvedKey]) {
 /// File `cfg<mac>.xml`: contiene le password SIP delle linee.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = String::new();
-    let server = format!("{}:{}", profile.sip_host, profile.sip_port);
     for line in &profile.accounts {
+        let server = format!(
+            "{}:{}",
+            profile.sip_host,
+            line.server_port(profile.sip_port)
+        );
         let Some(pv) = usize::from(line.line)
             .checked_sub(1)
             .and_then(|i| ACCOUNTS.get(i))
@@ -414,6 +431,20 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             transport,
         ]) {
             p(&mut out, *pvalue, text);
+        }
+        if line.is_secure() {
+            let [srtp_p, domain_p, chain_p] = SECURITY[usize::from(line.line) - 1];
+            let srtp = match line.srtp {
+                Srtp::Off => "0",
+                Srtp::Optional => "1",
+                Srtp::Mandatory => "2",
+            };
+            p(&mut out, srtp_p, srtp);
+            // Verifica del certificato del server: solo con TLS, mai disattivata.
+            if line.transport == Transport::Tls {
+                p(&mut out, domain_p, "1");
+                p(&mut out, chain_p, "1");
+            }
         }
     }
     push_common(
