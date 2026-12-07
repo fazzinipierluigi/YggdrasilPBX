@@ -10,8 +10,8 @@ use super::rules::{
     validate_contact,
 };
 use super::{
-    CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID, MAX_CONTACTS, MAX_DELETE_IDS, MAX_QUERY_CHARS,
-    PAGE_SIZE, PERSONAL_CONTACTS_COLLECTION,
+    CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID, MAX_CONTACTS, MAX_DELETE_IDS, MAX_PERSONAL_CONTACTS,
+    MAX_QUERY_CHARS, PAGE_SIZE, PERSONAL_CONTACTS_COLLECTION,
 };
 use crate::TelephonyError;
 use crate::settings::SETTINGS_COLLECTION;
@@ -118,14 +118,44 @@ impl ContactStore {
         }
     }
 
-    /// Contratto del Task 1: i contatti in ordine `sort_key` con etichetta e
-    /// numeri, fino a `limit` e filtrati da `q`, per la directory dei telefoni.
+    /// I contatti in ordine `sort_key` con etichetta e numeri, fino a
+    /// `limit` e filtrati da `q`, per la directory dei telefoni.
     pub async fn directory(
         &self,
-        _limit: u64,
-        _q: &str,
+        limit: u64,
+        q: &str,
     ) -> Result<Vec<DirectoryEntry>, TelephonyError> {
-        Err(invalid("operazione non ancora implementata"))
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let found: Vec<Contact> = self
+            .contacts()
+            .find(self.search_filter(q))
+            .sort(doc! { "sort_key": 1, "_id": 1 })
+            .limit(limit)
+            .await?
+            .try_collect()
+            .await?;
+        Ok(found
+            .into_iter()
+            .map(|contact| DirectoryEntry {
+                label: contact_label(&contact.fields()),
+                numbers: contact.numbers,
+            })
+            .collect())
+    }
+
+    /// Contatti al massimo dell'archivio e messaggio di archivio pieno.
+    pub fn capacity(&self) -> (u64, String) {
+        if self.owner.is_some() {
+            (
+                MAX_PERSONAL_CONTACTS,
+                format!("Contatti personali pieni: al massimo {MAX_PERSONAL_CONTACTS} contatti"),
+            )
+        } else {
+            (
+                MAX_CONTACTS,
+                format!("Rubrica piena: al massimo {MAX_CONTACTS} contatti"),
+            )
+        }
     }
 
     fn contacts(&self) -> mongodb::Collection<Contact> {
@@ -230,10 +260,9 @@ impl ContactStore {
         country: &str,
     ) -> Result<Contact, TelephonyError> {
         let fields = prepare(&fields, country)?;
-        if self.count().await? >= MAX_CONTACTS {
-            return Err(TelephonyError::Conflict(format!(
-                "Rubrica piena: al massimo {MAX_CONTACTS} contatti"
-            )));
+        let (max, full) = self.capacity();
+        if self.count().await? >= max {
+            return Err(TelephonyError::Conflict(full));
         }
         let contact = build(ObjectId::new(), &fields, country, by, DateTime::now());
         self.documents()

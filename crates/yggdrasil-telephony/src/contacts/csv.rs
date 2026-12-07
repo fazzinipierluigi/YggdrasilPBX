@@ -347,6 +347,26 @@ pub fn plan_import(
     file: ParsedFile,
     mode: ImportMode,
 ) -> ImportPlan {
+    plan_import_with_limit(
+        existing_ids,
+        count,
+        file,
+        mode,
+        MAX_CONTACTS,
+        &format!("Rubrica piena: al massimo {MAX_CONTACTS} contatti"),
+    )
+}
+
+/// Come [`plan_import`], con il massimo di contatti e il messaggio di
+/// archivio pieno dell'archivio (la rubrica personale ha un limite suo).
+pub fn plan_import_with_limit(
+    existing_ids: &HashSet<ObjectId>,
+    count: u64,
+    file: ParsedFile,
+    mode: ImportMode,
+    max_contacts: u64,
+    full_message: &str,
+) -> ImportPlan {
     let mut plan = ImportPlan {
         warnings: file.warnings,
         errors: file.errors,
@@ -384,11 +404,11 @@ pub fn plan_import(
     };
     would_delete.sort();
     let total = (count + plan.create.len() as u64).saturating_sub(would_delete.len() as u64);
-    if total > MAX_CONTACTS {
+    if total > max_contacts {
         plan.errors.push(RowError {
             row: 0,
             column: String::new(),
-            message: format!("Rubrica piena: al massimo {MAX_CONTACTS} contatti"),
+            message: full_message.to_string(),
         });
     }
     plan.errors.sort_by_key(|e| e.row);
