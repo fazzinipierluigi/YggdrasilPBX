@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
+use yggdrasil_ui::contacts::{CallerNameMode, ImportMode};
 use yggdrasil_ui::server::{
     AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput,
     ExtensionSettingsInput, InboundRouteInput, KeyRow, KeysForm, NetworkInput, OutboundRouteInput,
@@ -730,6 +731,59 @@ pub enum Op {
     FirmwareDelete {
         short_id: String,
     },
+    /// Rubrica del tenant (Fase 3, pezzo 6): una pagina dell'elenco
+    /// (`ContactsView`, `page` da 0), con la ricerca `q`. `Contacts: Elenco`.
+    ContactsList {
+        q: String,
+        page: u64,
+    },
+    /// Un contatto per la modifica (`ContactDetail`): `Contacts: Lettura`.
+    ContactGet {
+        id: String,
+    },
+    /// Crea (`id` assente) o modifica un contatto; `payload`: JSON di
+    /// `ContactForm`. Risposta: `SavedContact`. `Contacts: Scrittura`.
+    ContactSave {
+        id: Option<String>,
+        payload: String,
+    },
+    ContactDelete {
+        id: String,
+    },
+    /// Cancellazione multipla; risposta `{"deleted": n}`.
+    ContactsDelete {
+        ids: Vec<String>,
+    },
+    /// Che nome avrebbe `number` (`LookupOutcome`): `Contacts: Elenco`.
+    ContactLookup {
+        number: String,
+    },
+    /// Importa il CSV `file` (solo il nome) dalla cartella di importazione
+    /// del tenant: il file non viaggia nel canale. Con `dry_run` solo
+    /// l'anteprima. Risposta: `ImportSummary`, anche con errori di riga
+    /// (in quel caso nulla è scritto).
+    ContactsImportPath {
+        file: String,
+        mode: ImportMode,
+        dry_run: bool,
+    },
+    /// Scrive `rubrica-<AAAAMMGG-hhmmss>.csv` (permessi `0600`) nella
+    /// cartella di importazione del tenant, con la ricerca `q` come filtro.
+    /// Risposta: `ExportedFile`. `Contacts: Lettura`.
+    ContactsExportPath {
+        q: String,
+    },
+    ContactsSettingsGet,
+    ContactsSettingsSet {
+        caller_name: CallerNameMode,
+    },
+}
+
+/// File scritto da `ContactsExportPath`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFile {
+    /// Solo il nome, dentro la cartella di importazione del tenant.
+    pub file: String,
 }
 
 /// Scelta del firmware del tenant per un modello, come il corpo di `PUT
@@ -948,7 +1002,9 @@ impl Op {
     /// Attesa della risposta oltre quella normale (`None`: quella normale).
     pub fn long_timeout(&self) -> Option<std::time::Duration> {
         match self {
-            Self::SoundUploadPath { .. } => Some(UPLOAD_TIMEOUT),
+            Self::SoundUploadPath { .. }
+            | Self::ContactsImportPath { .. }
+            | Self::ContactsExportPath { .. } => Some(UPLOAD_TIMEOUT),
             Self::PlatformBackupRestore { .. } => Some(RESTORE_TIMEOUT),
             _ => None,
         }
@@ -1145,6 +1201,16 @@ impl Op {
             Self::FirmwareLibrary => "firmware_library",
             Self::FirmwareDefaultSet { .. } => "firmware_default_set",
             Self::FirmwareDelete { .. } => "firmware_delete",
+            Self::ContactsList { .. } => "contacts_list",
+            Self::ContactGet { .. } => "contact_get",
+            Self::ContactSave { .. } => "contact_save",
+            Self::ContactDelete { .. } => "contact_delete",
+            Self::ContactsDelete { .. } => "contacts_delete",
+            Self::ContactLookup { .. } => "contact_lookup",
+            Self::ContactsImportPath { .. } => "contacts_import_path",
+            Self::ContactsExportPath { .. } => "contacts_export_path",
+            Self::ContactsSettingsGet => "contacts_settings_get",
+            Self::ContactsSettingsSet { .. } => "contacts_settings_set",
         }
     }
 
@@ -1337,7 +1403,17 @@ impl Op {
             | Self::PhoneFilePreview { .. }
             | Self::PhoneFileDelete { .. }
             | Self::FirmwareList
-            | Self::FirmwareChoiceSet { .. } => false,
+            | Self::FirmwareChoiceSet { .. }
+            | Self::ContactsList { .. }
+            | Self::ContactGet { .. }
+            | Self::ContactSave { .. }
+            | Self::ContactDelete { .. }
+            | Self::ContactsDelete { .. }
+            | Self::ContactLookup { .. }
+            | Self::ContactsImportPath { .. }
+            | Self::ContactsExportPath { .. }
+            | Self::ContactsSettingsGet
+            | Self::ContactsSettingsSet { .. } => false,
         }
     }
 }
@@ -1685,7 +1761,13 @@ mod tests {
         for op in all_ops() {
             assert_eq!(
                 op.long_timeout().is_some(),
-                matches!(op.name(), "sound_upload_path" | "platform_backup_restore"),
+                matches!(
+                    op.name(),
+                    "sound_upload_path"
+                        | "platform_backup_restore"
+                        | "contacts_import_path"
+                        | "contacts_export_path"
+                ),
                 "{}",
                 op.name()
             );
@@ -2169,13 +2251,32 @@ mod tests {
                 version: None,
             },
             Op::FirmwareDelete { short_id: s() },
+            Op::ContactsList { q: s(), page: 0 },
+            Op::ContactGet { id: s() },
+            Op::ContactSave {
+                id: Some(s()),
+                payload: s(),
+            },
+            Op::ContactDelete { id: s() },
+            Op::ContactsDelete { ids: vec![s()] },
+            Op::ContactLookup { number: s() },
+            Op::ContactsImportPath {
+                file: s(),
+                mode: ImportMode::Sostituisci,
+                dry_run: true,
+            },
+            Op::ContactsExportPath { q: s() },
+            Op::ContactsSettingsGet,
+            Op::ContactsSettingsSet {
+                caller_name: CallerNameMode::SeManca,
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 186);
+        assert_eq!(ops.len(), 196);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

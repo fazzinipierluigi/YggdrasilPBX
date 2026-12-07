@@ -169,6 +169,8 @@ pub enum Purpose {
     Language,
     /// Una chiamata della sezione Telefoni.
     Phones(crate::ui::phones::PhonesCall),
+    /// Una chiamata della sezione Rubrica.
+    Contacts(crate::ui::contacts::ContactsCall),
     /// Lettura del provisioning di piattaforma.
     Provisioning,
     /// Libreria dei firmware della piattaforma.
@@ -844,6 +846,7 @@ impl App {
             | Purpose::Timezone
             | Purpose::Language
             | Purpose::Phones(..)
+            | Purpose::Contacts(..)
             | Purpose::Provisioning
             | Purpose::Firmware
             | Purpose::Manage(..) => {

@@ -5415,3 +5415,527 @@ async fn tui_writes_extension_encryption_and_trunk_transport() {
         .unwrap_err();
     assert_eq!(refused.message, texts::TRUNK_ENCRYPTION_NEEDS_TLS);
 }
+
+// --- Rubrica (Fase 3, pezzo 6, Task 7) --------------------------------------
+
+fn contact_payload(first: &str, company: &str, numbers: &[(&str, &str)]) -> String {
+    serde_json::json!({
+        "first_name": first,
+        "last_name": "",
+        "company": company,
+        "email": "x@example.com",
+        "notes": "una nota",
+        "numbers": numbers
+            .iter()
+            .map(|(kind, number)| serde_json::json!({"type": kind, "number": number}))
+            .collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+/// Le dieci operazioni, con un argomento qualunque, per i controlli dei
+/// permessi: ogni livello le vede o no come la REST.
+fn contacts_ops() -> Vec<(Op, Level)> {
+    use yggdrasil_ui::contacts::{CallerNameMode, ImportMode};
+    vec![
+        (
+            Op::ContactsList {
+                q: String::new(),
+                page: 0,
+            },
+            Level::Elenco,
+        ),
+        (
+            Op::ContactLookup {
+                number: "06".into(),
+            },
+            Level::Elenco,
+        ),
+        (Op::ContactGet { id: "x".into() }, Level::Lettura),
+        (Op::ContactsExportPath { q: String::new() }, Level::Lettura),
+        (Op::ContactsSettingsGet, Level::Lettura),
+        (
+            Op::ContactSave {
+                id: None,
+                payload: contact_payload("Prova", "", &[]),
+            },
+            Level::Scrittura,
+        ),
+        (Op::ContactDelete { id: "x".into() }, Level::Scrittura),
+        (Op::ContactsDelete { ids: Vec::new() }, Level::Scrittura),
+        (
+            Op::ContactsImportPath {
+                file: "a.csv".into(),
+                mode: ImportMode::Aggiungi,
+                dry_run: true,
+            },
+            Level::Scrittura,
+        ),
+        (
+            Op::ContactsSettingsSet {
+                caller_name: CallerNameMode::Mai,
+            },
+            Level::Scrittura,
+        ),
+    ]
+}
+
+#[test]
+fn contacts_ops_have_the_names_of_the_spec() {
+    let names: Vec<&str> = contacts_ops().iter().map(|(op, _)| op.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "contacts_list",
+            "contact_lookup",
+            "contact_get",
+            "contacts_export_path",
+            "contacts_settings_get",
+            "contact_save",
+            "contact_delete",
+            "contacts_delete",
+            "contacts_import_path",
+            "contacts_settings_set",
+        ]
+    );
+    for (op, _) in contacts_ops() {
+        assert!(!op.is_platform(), "{}", op.name());
+    }
+}
+
+#[tokio::test]
+async fn contacts_ops_follow_the_rest_permissions_codes_and_messages() {
+    use yggdrasil_ui::contacts as text;
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    for (user, level) in [
+        ("scrive", Level::Scrittura),
+        ("legge", Level::Lettura),
+        ("elenca", Level::Elenco),
+    ] {
+        add_user(state, "acme", user, vec![(Module::Contacts, level)]).await;
+    }
+    add_user(
+        state,
+        "beta",
+        "scrive",
+        vec![(Module::Contacts, Level::Scrittura)],
+    )
+    .await;
+    let mut clients = Vec::new();
+    for (tenant, user) in [
+        ("acme", "scrive"),
+        ("acme", "legge"),
+        ("acme", "elenca"),
+        // Nessuna grant sulla rubrica: come un tenant senza il modulo.
+        ("acme", "admin"),
+        ("beta", "scrive"),
+    ] {
+        let (mut client, _) = Client::connect(&service.socket).await;
+        client.login(Some(tenant), user, "password123").await;
+        clients.push(client);
+    }
+    let mut beta = clients.pop().unwrap();
+    let mut none = clients.pop().unwrap();
+    let mut elenca = clients.pop().unwrap();
+    let mut legge = clients.pop().unwrap();
+    let mut scrive = clients.pop().unwrap();
+
+    // Ogni operazione col livello della REST: sotto è `ACCESS_DENIED`, da lì
+    // in su passa (qui con argomenti che il servizio rifiuta o accetta).
+    for (op, needed) in contacts_ops() {
+        assert_eq!(none.call(op.clone()).await, denied(), "{}", op.name());
+        for (client, level) in [
+            (&mut elenca, Level::Elenco),
+            (&mut legge, Level::Lettura),
+            (&mut scrive, Level::Scrittura),
+        ] {
+            if level < needed {
+                assert_eq!(
+                    client.call(op.clone()).await,
+                    denied(),
+                    "{} con {level:?}",
+                    op.name()
+                );
+            }
+        }
+    }
+
+    // Creazione con duplicati, elenco senza email né note sotto `Lettura`.
+    let first = scrive
+        .call(Op::ContactSave {
+            id: None,
+            payload: contact_payload("Mario", "Acme", &[("ufficio", "+39 06 1234567")]),
+        })
+        .await
+        .unwrap();
+    let id = first["id"].as_str().unwrap().to_string();
+    assert_eq!(first["duplicates"], serde_json::json!([]));
+    let second = scrive
+        .call(Op::ContactSave {
+            id: None,
+            payload: contact_payload(
+                "Anna",
+                "",
+                &[("cellulare", "335 1234567"), ("casa", "+39 06 1234567")],
+            ),
+        })
+        .await
+        .unwrap();
+    let id2 = second["id"].as_str().unwrap().to_string();
+    // Lo stesso numero (a meno degli spazi) del primo.
+    assert_eq!(second["duplicates"][0]["id"], id.as_str());
+    assert_eq!(second["duplicates"][0]["label"], "Mario");
+
+    let list = |q: &str, page: u64| Op::ContactsList {
+        q: q.to_string(),
+        page,
+    };
+    let full = scrive.call(list("", 0)).await.unwrap();
+    assert_eq!(full["total"], 2);
+    assert_eq!(full["page"], 0);
+    assert_eq!(full["page_size"], text::PAGE_SIZE);
+    assert_eq!(full["details_visible"], true);
+    let first_row = &full["rows"][0];
+    assert_eq!(first_row["id"], id2.as_str(), "ordine per cognome e nome");
+    assert_eq!(first_row["label"], "Anna");
+    assert_eq!(
+        first_row["numbers"][0],
+        serde_json::json!({"type": "cellulare", "number": "335 1234567"})
+    );
+    assert_eq!(first_row["email"], "x@example.com");
+    let seen = elenca.call(list("", 0)).await.unwrap();
+    assert_eq!(seen["details_visible"], false);
+    assert_eq!(seen["rows"][0]["email"], "");
+    assert_eq!(seen["rows"][0]["label"], "Anna");
+    assert_eq!(scrive.call(list("acme", 0)).await.unwrap()["total"], 1);
+
+    // Dettaglio: la nota si vede da `Lettura` in su.
+    let detail = legge.call(Op::ContactGet { id: id.clone() }).await.unwrap();
+    assert_eq!(detail["form"]["notes"], "una nota");
+    assert_eq!(detail["form"]["email"], "x@example.com");
+    assert_eq!(detail["label"], "Mario");
+    assert!(detail["created_unix"].as_i64().unwrap() > 0);
+
+    // Stessi 422 e 404 della REST, con campo e testo.
+    let invalid = |field: &str, message: &str| Err(ManageError::at(field, message));
+    assert_eq!(
+        scrive.call(list("", 400)).await,
+        invalid("page", text::PAGE_OUT_OF_RANGE)
+    );
+    assert_eq!(
+        scrive.call(list(&"a".repeat(101), 0)).await,
+        invalid("q", text::QUERY_TOO_LONG)
+    );
+    assert_eq!(
+        scrive
+            .call(Op::ContactSave {
+                id: None,
+                payload: contact_payload("", "", &[]),
+            })
+            .await,
+        invalid("first_name", text::NAME_REQUIRED)
+    );
+    assert_eq!(
+        scrive
+            .call(Op::ContactSave {
+                id: Some(id.clone()),
+                payload: "non json".into(),
+            })
+            .await,
+        invalid("payload", text::INVALID_FORM_PAYLOAD)
+    );
+    let not_found = Err(ManageError::general(ui::NOT_FOUND));
+    assert_eq!(
+        legge
+            .call(Op::ContactGet {
+                id: "non-un-id".into()
+            })
+            .await,
+        not_found
+    );
+    assert_eq!(
+        scrive
+            .call(Op::ContactDelete {
+                id: "000000000000000000000000".into()
+            })
+            .await,
+        not_found
+    );
+    assert_eq!(
+        scrive
+            .call(Op::ContactsDelete {
+                ids: vec!["x".into(); 1001]
+            })
+            .await,
+        invalid("ids", text::TOO_MANY_IDS)
+    );
+    assert_eq!(
+        scrive
+            .call(Op::ContactsDelete {
+                ids: vec!["xyz".into()]
+            })
+            .await,
+        invalid("ids", text::INVALID_CONTACT_ID)
+    );
+
+    // Aggiornamento: l'id nel salvataggio modifica, non crea.
+    let updated = scrive
+        .call(Op::ContactSave {
+            id: Some(id.clone()),
+            payload: contact_payload("Mario", "Beta Srl", &[("fax", "06 7654321")]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated["id"], id.as_str());
+    let after = legge.call(Op::ContactGet { id: id.clone() }).await.unwrap();
+    assert_eq!(after["form"]["company"], "Beta Srl");
+    assert_eq!(
+        after["form"]["numbers"],
+        serde_json::json!([{"type": "fax", "number": "06 7654321"}])
+    );
+
+    // «Prova un numero» da `Elenco`.
+    let hit = elenca
+        .call(Op::ContactLookup {
+            number: "335 1234567".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(hit["matched"]["id"], id2.as_str());
+    assert_eq!(hit["name"], "Anna");
+    assert!(!hit["keys"].as_array().unwrap().is_empty());
+    let miss = elenca
+        .call(Op::ContactLookup {
+            number: "+39 06 999".into(),
+        })
+        .await
+        .unwrap();
+    assert!(miss["matched"].is_null());
+    assert!(miss["name"].is_null());
+
+    // Impostazioni: lettura con `Lettura`, scrittura con `Scrittura`.
+    let settings = legge.call(Op::ContactsSettingsGet).await.unwrap();
+    assert_eq!(settings["caller_name"], "sempre");
+    assert_eq!(settings["lookup"]["active"], false);
+    let saved = scrive
+        .call(Op::ContactsSettingsSet {
+            caller_name: text::CallerNameMode::SeManca,
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved["caller_name"], "se_manca");
+    assert_eq!(
+        legge.call(Op::ContactsSettingsGet).await.unwrap()["caller_name"],
+        "se_manca"
+    );
+
+    // Isolamento: l'altro tenant non vede nulla e non cancella nulla.
+    assert_eq!(beta.call(list("", 0)).await.unwrap()["total"], 0);
+    assert_eq!(
+        beta.call(Op::ContactGet { id: id.clone() }).await,
+        not_found
+    );
+    assert_eq!(
+        beta.call(Op::ContactDelete { id: id.clone() }).await,
+        not_found
+    );
+
+    // Cancellazioni: una, poi la multipla con il conteggio.
+    assert_eq!(
+        scrive.call(Op::ContactDelete { id: id.clone() }).await,
+        Ok(serde_json::Value::Null)
+    );
+    assert_eq!(
+        scrive
+            .call(Op::ContactsDelete {
+                ids: vec![id2.clone()]
+            })
+            .await
+            .unwrap(),
+        serde_json::json!({"deleted": 1})
+    );
+    assert_eq!(scrive.call(list("", 0)).await.unwrap()["total"], 0);
+    service.shutdown().await;
+}
+
+const CSV_HEADER: &str = "Nome;Cognome;Azienda;Email;Ufficio;Cellulare;Casa;Fax;Altro;Note\n";
+
+/// Importazione ed esportazione dalla cartella del tenant: solo un nome,
+/// solo la cartella propria, file `0600`, tutto o niente.
+#[tokio::test]
+async fn contacts_import_and_export_stay_in_the_tenant_folder() {
+    use yggdrasil_server::tui_channel::{export_contacts_file, import_contacts_file};
+    use yggdrasil_ui::call_apps::SOUND_IMPORT_UNAVAILABLE;
+    use yggdrasil_ui::contacts::{self as text, ImportMode};
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_user(
+        state,
+        "acme",
+        "scrive",
+        vec![(Module::Contacts, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "legge",
+        vec![(Module::Contacts, Level::Lettura)],
+    )
+    .await;
+    let (mut writer, _) = Client::connect(&service.socket).await;
+    writer.login(Some("acme"), "scrive", "password123").await;
+    let (mut reader, _) = Client::connect(&service.socket).await;
+    reader.login(Some("acme"), "legge", "password123").await;
+
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("import");
+    let (own, other) = (base.join("acme"), base.join("beta"));
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let good = format!(
+        "{CSV_HEADER}Mario;Rossi;Acme;m@example.com;0612345678;;;;;ciao\nAnna;Verdi;;;;3351234567;;;;\n"
+    );
+    std::fs::write(own.join("rubrica.csv"), &good).unwrap();
+    std::fs::write(
+        own.join("errori.csv"),
+        format!("{CSV_HEADER}Luca;Bianchi;;non-una-email;;;;;;\n;;;;;;;;;\n"),
+    )
+    .unwrap();
+    std::fs::write(other.join("privato.csv"), &good).unwrap();
+    std::os::unix::fs::symlink(other.join("privato.csv"), own.join("link.csv")).unwrap();
+    std::os::unix::fs::symlink(&other, base.join("gamma")).unwrap();
+
+    let slug = TenantSlug::parse("acme").unwrap();
+    let context = TenantContext {
+        db: state.mongo.tenant(&slug),
+        slug,
+    };
+    macro_rules! import {
+        ($file:expr, $mode:expr, $dry_run:expr) => {
+            import_contacts_file(state, &context, "utente", &base, $file, $mode, $dry_run)
+        };
+    }
+    // Un nome solo, nella cartella propria, mai un collegamento.
+    for file in [
+        "assente.csv",
+        "privato.csv",
+        "link.csv",
+        "../beta/privato.csv",
+        "..csv",
+        "a/b.csv",
+        "/etc/passwd",
+        "a\0b.csv",
+        "",
+    ] {
+        let error = import!(file, ImportMode::Aggiungi, true).await.unwrap_err();
+        assert_eq!(error.field.as_deref(), Some("file"), "{file:?}");
+        assert_eq!(error.message, SOUND_IMPORT_UNAVAILABLE, "{file:?}");
+    }
+
+    async fn count(client: &mut Client) -> u64 {
+        let op = Op::ContactsList {
+            q: String::new(),
+            page: 0,
+        };
+        client.call(op).await.unwrap()["total"].as_u64().unwrap()
+    }
+    // Anteprima: errori per riga con 200, nulla scritto; il file con
+    // errori non scrive nemmeno senza `dry_run`.
+    let preview = import!("errori.csv", ImportMode::Aggiungi, true)
+        .await
+        .unwrap();
+    assert_eq!(preview.errors.len(), 1, "{preview:?}");
+    assert_eq!(preview.errors[0].row, 2);
+    assert_eq!(preview.errors[0].column, "Email");
+    assert_eq!(preview.errors[0].message, text::INVALID_CONTACT_EMAIL);
+    assert_eq!(count(&mut reader).await, 0);
+    let refused = import!("errori.csv", ImportMode::Aggiungi, false)
+        .await
+        .unwrap();
+    assert_eq!(refused.errors.len(), 1);
+    assert_eq!((refused.created, refused.updated), (0, 0));
+    assert_eq!(count(&mut reader).await, 0);
+
+    // Anteprima buona, poi l'importazione vera.
+    let ok = import!("rubrica.csv", ImportMode::Aggiungi, true)
+        .await
+        .unwrap();
+    assert!(ok.errors.is_empty());
+    assert_eq!((ok.created, ok.updated, ok.deleted), (2, 0, 0));
+    assert_eq!(count(&mut reader).await, 0);
+    let done = import!("rubrica.csv", ImportMode::Aggiungi, false)
+        .await
+        .unwrap();
+    assert_eq!((done.created, done.updated), (2, 0));
+    assert_eq!(count(&mut reader).await, 2);
+
+    // Dal canale: permesso, poi la cartella vera (qui non esiste): errore
+    // unico anche per un nome che esce dalla cartella.
+    let op = |file: &str| Op::ContactsImportPath {
+        file: file.to_string(),
+        mode: ImportMode::Aggiungi,
+        dry_run: true,
+    };
+    assert_eq!(reader.call(op("rubrica.csv")).await, denied());
+    for file in ["rubrica.csv", "../beta/privato.csv", ".."] {
+        let error = writer.call(op(file)).await.unwrap_err();
+        assert_eq!(error.field.as_deref(), Some("file"), "{file}");
+        assert_eq!(error.message, SOUND_IMPORT_UNAVAILABLE, "{file}");
+    }
+
+    // «Sostituisci» toglie i contatti che non sono nel file.
+    std::fs::write(
+        own.join("uno.csv"),
+        format!("{CSV_HEADER}Nuovo;;;;0699999999;;;;;\n"),
+    )
+    .unwrap();
+    let replaced = import!("uno.csv", ImportMode::Sostituisci, false)
+        .await
+        .unwrap();
+    assert_eq!((replaced.created, replaced.deleted), (1, 2));
+    assert_eq!(count(&mut reader).await, 1);
+
+    // Esportazione: file `0600` nella cartella del tenant, mai altrove.
+    macro_rules! export {
+        ($q:expr) => {
+            export_contacts_file(state, &context, "utente", &base, $q)
+        };
+    }
+    let exported = export!("").await.unwrap();
+    let name = exported.file;
+    assert!(
+        name.starts_with("rubrica-") && name.ends_with(".csv") && name.len() == 27,
+        "{name}"
+    );
+    let path = own.join(&name);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert!(body.contains("Nuovo"), "{body}");
+    assert!(body.contains("0699999999"), "{body}");
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
+    // Cartella del tenant mancante, o collegamento a un'altra: errore unico.
+    let slug = TenantSlug::parse("gamma").unwrap();
+    let gamma = TenantContext {
+        db: state.mongo.tenant(&slug),
+        slug,
+    };
+    let error = export_contacts_file(state, &gamma, "utente", &base, "")
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, SOUND_IMPORT_UNAVAILABLE);
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
+    // Una ricerca che non trova nulla esporta solo l'intestazione.
+    let empty = export!("zzzz").await.unwrap();
+    let body = std::fs::read_to_string(own.join(&empty.file)).unwrap();
+    assert_eq!(body.lines().count(), 1, "{body}");
+    // Dal canale: `Lettura` basta, `Elenco` no; qui la cartella vera manca.
+    let error = reader
+        .call(Op::ContactsExportPath { q: String::new() })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, SOUND_IMPORT_UNAVAILABLE);
+    service.shutdown().await;
+}
