@@ -6590,16 +6590,16 @@ check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
 sed 's/^/   | /' /root/check-security.out
 check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
-check "check-security: 15 controlli (il 15 «Firmware» dal pezzo 3 della Fase 3), nessun errore" \
-    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "15 0"
+check "check-security: 16 controlli (il 16 «SIP cifrato» dal pezzo 4 della Fase 3), nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "16 0"
 sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
     case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
 ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: 15 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (15, 0)"
+check "GET /platform/security/check: 16 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (16, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -8732,6 +8732,879 @@ done
 check "le sorgenti dei template non compaiono in /var/log/yggdrasil" not grep -rqF -- sorgente16q /var/log/yggdrasil
 rm -rf "$fq_tmp"
 rm -f /root/fq-*.out /root/tui-fq-*
+
+echo "== 16r. SIP cifrato (TLS e SRTP): accensione, handshake, validazioni, interni obbligatoria, preferita e nessuna, file dei telefoni, HTTP in chiaro, ACL e reti, rilevamento, rinnovo del certificato, rinnovo rotto, trunk TLS, spegnimento con riavvio, permessi, pannello, TUI, check-security, backup, segreti"
+# Spec del pezzo 4 della Fase 3, §21 (sezione scritta dal Task 10 del piano): gira
+# dentro la 16o, dopo la pulizia della 16q e prima della «16p (seguito)»,
+# perché riusa la configurazione direct_tls (HTTPS su 8443 con il certificato
+# di $pv_dir, che è anche la fonte «panel» del SIP cifrato), la CA locale, le
+# CA dei container SIPp (/work/ca.pem) e il provisioning di piattaforma. Interni
+# nuovi 185 (obbligatoria), 186 (preferita), 187 (nessuna) e 188 (creato alla
+# fine, chiuso a TLS spento); telefoni Yealink T54W 80:5e:c0:aa:17:01 -> 185,
+# Snom D785 00:04:13:aa:17:02 -> 186, Grandstream GRP2614 00:0b:82:aa:17:03 ->
+# 187 (numeri e MAC liberi: nessun'altra sezione li usa).
+#
+# Strumento: SIPp 3.6.1 non ha il TLS (Task 1, vincolo 12), quindi i telefoni
+# sono packaging/test/sipp/tlsphone.py (python3: ssl e pylibsrtp), lanciato dal
+# container dei telefoni con «run.sh py/pystart». L'SRTP si prova davvero: i
+# pacchetti vanno cifrati a un telefono che li rimanda (--echo) e tornano
+# decifrati con la chiave della risposta. Limite dichiarato: nessun telefono
+# fisico; le parti [ASSUNZIONE] del Task 1 sui produttori restano da
+# confermare su hardware.
+#
+# Scostamenti dalla spec (§21), scritti anche nel report del Task 10:
+# - ordine: il caso 3 prima dell'accensione, poi 1, 2, 4-13, 15-19, poi il
+#   14 (che spegne il TLS e riavvia Asterisk: i casi 15-19 vogliono il TLS
+#   acceso e gli interni cifrati) e il 20;
+# - caso 13: l'operatore TLS sta nel container «alt» (SIPP_ALT_IP) e non nel
+#   container del provider: il trunk prov di acme ha già l'host
+#   SIPP_PROVIDER_IP e due trunk dello stesso tenant non condividono l'host;
+# - caso 9: con «Reti ammesse» senza la rete del test la REGISTER è rifiutata
+#   con 401 o 403 (come in 16m), non per forza 403;
+# - caso 4: «obbligatoria» non rifiuta la REGISTER in chiaro (Task 1,
+#   vincolo 5): REGISTER UDP 200, INVITE UDP 488 dalla guardia;
+# - controlli dei revisori: REFER da un interno obbligatoria, interno chiuso
+#   (stato incoerente scritto in MongoDB), trunk TLS che non scende su UDP,
+#   chiave 0600 letta da Asterisk, riavvio dimostrato dal PID.
+tr_dir=$tls_dir/r16r
+tr_tmp=/var/tmp/tr16r
+tr_pjsip=/etc/yggdrasil/asterisk/pjsip.conf
+tr_tlsdir=/etc/yggdrasil/asterisk/tls
+tr_ua_yealink="Yealink SIP-T54W 96.86.0.100 80:5e:c0:aa:17:01"
+tr_ua_snom="Mozilla/4.0 (compatible; snomD785-SIP 10.1.159.12)"
+tr_ua_gs="Grandstream Model HW GRP2614 SW 1.0.5.15 DevId 000b82aa1703"
+rm -rf "$tr_dir" "$tr_tmp"
+mkdir -p "$tr_dir" "$tr_tmp"
+
+# tp <tel|alt> <nome> <secondi> <argomenti di tlsphone.py…>: il telefono
+# python3 in primo piano; l'output (senza segreti) in /root/tp-<nome>.txt e
+# nel log. Stampa nulla su stdout oltre alle righe del telefono.
+tp() {
+    local cont=$1 name=$2 secs=$3 status=0
+    shift 3
+    sipp_relay "$cont" py "$secs" tlsphone.py "$@" >"/root/tp-$name.raw" || status=$?
+    sed -n 's/^   | //p' "/root/tp-$name.raw" >"/root/tp-$name.txt"
+    sed 's/^/   > /' "/root/tp-$name.txt"
+    return "$status"
+}
+# tp_start <tel|alt> <nome> <argomenti…>: in background (run.sh pystart).
+tp_start() {
+    local cont=$1 name=$2
+    shift 2
+    sipp_relay "$cont" pystart "$name" tlsphone.py "$@"
+}
+# tp_end <tel|alt> <nome> <secondi>: aspetta la fine e raccoglie l'output.
+tp_end() {
+    local cont=$1 name=$2
+    sipp_relay "$cont" wait "$name" "$3" >"/root/tp-$name.wait" || true
+    sipp_relay "$cont" pyout "$name" | sed -n 's/^   | //p' >"/root/tp-$name.txt"
+    sed 's/^/   > /' "/root/tp-$name.txt"
+}
+# tp_last <nome>: l'ultimo codice dell'ultima riga RISPOSTE.
+tp_last() {
+    sed -n 's/^RISPOSTE //p' "/root/tp-$1.txt" | tail -n 1 | awk '{n = split($NF, a, "="); print a[2]}'
+}
+# tp_has <nome> <regex>.
+tp_has() {
+    grep -qE -- "$2" "/root/tp-$1.txt"
+}
+# tp_count <nome> <regex>: quante righe.
+tp_count() {
+    grep -cE -- "$2" "/root/tp-$1.txt" || true
+}
+# tp_field <nome> <prefisso> <chiave>: il valore di chiave=valore sulla prima
+# riga che comincia per <prefisso>.
+tp_field() {
+    sed -n "s/^$2 .*$3=\([^ ]*\).*/\1/p" "/root/tp-$1.txt" | head -n 1
+}
+# tp_ge <nome> <prefisso> <chiave> <minimo>.
+tp_ge() {
+    local value
+    value=$(tp_field "$1" "$2" "$3")
+    [ -n "$value" ] && [ "$value" -ge "$4" ]
+}
+# tr_has_contact <utente SIP>: l'AoR ha una registrazione in Asterisk.
+tr_has_contact() {
+    ast_cli "pjsip show contacts" 2>/dev/null | grep -q "Contact:  *$1/sip:"
+}
+# tr_answerer <nome> <interno> <attesa> [opzioni di tlsphone.py]: un telefono
+# che risponde alla prima chiamata e rimanda i pacchetti media; torna quando
+# l'interno è registrato in Asterisk.
+tr_answerer() {
+    local name=$1 number=$2 wait=$3 user pass
+    shift 3
+    user="tr_user_$number"
+    pass="tr_pass_$number"
+    tp_start tel "$name" --echo "$@" "$PBX_IP" answer "${!user}" "${!pass}" 30 "$wait" || return 1
+    wait_for 20 tr_has_contact "${!user}"
+}
+# tr_fp <certificato>: SHA-256 del certificato in esadecimale minuscolo,
+# senza i due punti (come active.fingerprint).
+tr_fp() {
+    openssl x509 -in "$1" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f'
+}
+# tr_hs <nome> [opzioni]: handshake verso 5061 dal container dei telefoni.
+tr_hs() {
+    local name=$1
+    shift
+    tp tel "hs-$name" 40 "$@" "$PBX_IP" handshake
+}
+tr_hs_fp() {
+    tp_field "hs-$1" HANDSHAKE sha256
+}
+# tr_status: GET /platform/sip-tls in /root/ui-tr-p-stato.body.
+tr_status() {
+    api tr-p-stato GET /platform/sip-tls "$platform_cookie"
+}
+# tr_sv <espressione Python su d>: valore dallo stato.
+tr_sv() {
+    [ "$(tr_status)" = "200" ] || return 0
+    json_get /root/ui-tr-p-stato.body "$1"
+}
+# tr_set_source <certificato> <chiave>: la fonte «panel» (file di direct_tls).
+tr_set_source() {
+    install -o root -g yggdrasil -m 0640 "$1" "$pv_dir/cert.pem" &&
+        install -o root -g yggdrasil -m 0640 "$2" "$pv_dir/key.pem"
+}
+# tr_reload <nome>: POST /platform/sip-tls/reload; stampa il codice.
+tr_reload() {
+    api "tr-p-$1" POST /platform/sip-tls/reload "$platform_cookie"
+}
+# tr_tls_listening: 5061 è in ascolto.
+tr_tls_listening() {
+    ss -ltn 2>/dev/null | grep -qE ':5061[[:space:]]'
+}
+# tr_5061_owned_by <pid>: 5061 è in ascolto nel processo <pid>.
+tr_5061_owned_by() {
+    ss -ltnp 2>/dev/null | grep -E ':5061[[:space:]]' | grep -q "pid=$1,"
+}
+tr_transport_shown() {
+    ast_cli "pjsip show transport transport-tls" 2>/dev/null | grep -q 'transport-tls'
+}
+# tr_contact_is_tls <utente SIP>: il contatto registrato è su TLS.
+tr_contact_is_tls() {
+    # «pjsip show contacts» tronca l'URI a «;transpo»: il TLS si riconosce dal
+    # contatto e dalla connessione TCP stabilita sulla 5061 dal telefono.
+    local line
+    line=$(ast_cli "pjsip show contacts" 2>/dev/null | grep -E "Contact:  *$1/sip:" | head -n 1)
+    [ -n "$line" ] && ss -tn state established '( sport = :5061 )' 2>/dev/null | grep -q "$SIPP_PHONE_IP"
+}
+# tr_srtp_ok <nome> <minimo>: almeno <minimo> pacchetti tornati e decifrati
+# con la chiave della risposta, nessuno in chiaro.
+tr_srtp_ok() {
+    tp_ge "$1" MEDIA decifrati "$2" && [ "$(tp_field "$1" MEDIA chiaro)" = "0" ]
+}
+# tr_rtp_ok <nome> <minimo>: almeno <minimo> pacchetti in chiaro tornati,
+# nessuno cifrato.
+tr_rtp_ok() {
+    tp_ge "$1" MEDIA chiaro "$2" && [ "$(tp_field "$1" MEDIA decifrati)" = "0" ]
+}
+tr_endpoint_loaded() {
+    local user="tr_user_$1"
+    ca_endpoint_loaded "${!user}"
+}
+# tr_ext <numero> [campi form…]: crea l'interno; utente e password SIP in
+# tr_user_<numero> e tr_pass_<numero>.
+tr_ext() {
+    local status number=$1
+    shift
+    status=$(api "tr-int-$number" POST "/$tenant_slug/extensions" "$acme_cookie" "number=$number&display_name=Cifrato+$number${1:+&$1}")
+    [ "$status" = "201" ] || { echo "   POST interno $number -> $status"; return 1; }
+    printf -v "tr_user_$number" '%s' "$(json_get "/root/ui-tr-int-$number.body" 'd["sip_username"]')"
+    printf -v "tr_pass_$number" '%s' "$(json_get "/root/ui-tr-int-$number.body" 'd["sip_password"]')"
+}
+# tr_encryption <numero> <valore>: PUT dell'interno con la cifratura; codice.
+tr_encryption() {
+    api "tr-enc-$1" PUT "/$tenant_slug/extensions/$1" "$acme_cookie" "display_name=Cifrato+$1&encryption=$2"
+}
+tr_enc_of() {
+    api "tr-enc-letta-$1" GET "/$tenant_slug/extensions/$1" "$acme_cookie" >/dev/null
+    json_get "/root/ui-tr-enc-letta-$1.body" 'd["encryption"]'
+}
+# tr_issue <nome> <SAN> <giorni> [CA] [chiave CA]: chiave EC e certificato
+# in $tr_dir (firmato dalla CA della sezione 4, salvo diversa indicazione).
+tr_issue() {
+    local name=$1 san=$2 days=$3 ca=${4:-$tls_dir/ca.crt} cakey=${5:-$tls_dir/ca.key}
+    cat >"$tr_dir/$name.ext" <<CNF
+[v3]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = $san
+CNF
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$name" \
+        -keyout "$tr_dir/$name.key" -out "$tr_dir/$name.csr" 2>/dev/null &&
+        openssl x509 -req -in "$tr_dir/$name.csr" -CA "$ca" -CAkey "$cakey" -CAcreateserial -days "$days" \
+            -extfile "$tr_dir/$name.ext" -extensions v3 -out "$tr_dir/$name.crt" 2>/dev/null
+}
+# tr_b64 <file>: il file in base64 su una riga.
+tr_b64() {
+    base64 <"$1" | tr -d '\n'
+}
+# tr_tui <nome> <operazione JSON>: un'operazione del canale della TUI come
+# amministratore di piattaforma; stampa il codice d'uscita.
+tr_tui() {
+    tui_input "tr-$1" "$platform_login" "{\"Call\":{\"id\":1,\"op\":$2}}"
+    tui_raw "tr-$1" "$tui_bin" tui --raw
+}
+# tr_asterisk_start <pid>: l'istante d'avvio (campo 22 di /proc/<pid>/stat).
+tr_asterisk_start() {
+    awk '{print $22}' "/proc/$1/stat" 2>/dev/null
+}
+
+echo "-- 0. preparazione: interni 185, 186 e 187, tre telefoni, SHA-256 del file Grandstream, certificati di rinnovo, scaduto, con chiave sbagliata, a 10 giorni e dell'operatore"
+tr_time=$(date +%s)
+check "stato iniziale: SIP cifrato spento (il gestore ha già letto il certificato del pannello), nessun riferimento" \
+    test "$(tr_sv '(d["enabled"], d["source"], d["active"] is not None, d["references"])')" = "(False, 'panel', True, [])"
+for x in 185 186 187; do
+    check "POST /$tenant_slug/extensions $x (senza cifratura: nessuna) -> 201" tr_ext "$x"
+    check "l'interno $x nasce con cifratura nessuna" test "$(tr_enc_of "$x")" = "nessuna"
+done
+check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$tr_time"
+for x in 185 186 187; do
+    check "endpoint di $x caricato entro 30 s" wait_for 30 tr_endpoint_loaded "$x"
+done
+ui_status=$(pv_platform "$pv_platform_on")
+check "provisioning di piattaforma acceso (public_url, host SIP $PBX_IP, HTTP in chiaro spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json tr-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
+tr_url=$(pv_url tr-url "$tenant_slug" "$acme_cookie")
+tr_token=$(pv_token_of "$tr_url")
+check "URL di provisioning di acme con un token di 32 caratteri" test "${#tr_token}" = "32"
+ui_status=$(pv_phone tr-tel-1 POST "/$tenant_slug/phones" "$(pv_phone_json 80:5E:C0:AA:17:01 yealink T54W 185)")
+check "POST /$tenant_slug/phones Yealink T54W 80:5E:C0:AA:17:01 -> 185: 201 (stato $ui_status: $(head -c 200 /root/ui-tr-tel-1.body))" test "$ui_status" = "201"
+ui_status=$(pv_phone tr-tel-2 POST "/$tenant_slug/phones" "$(pv_phone_json 00:04:13:AA:17:02 snom D785 186)")
+check "POST /$tenant_slug/phones Snom D785 00:04:13:AA:17:02 -> 186: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone tr-tel-3 POST "/$tenant_slug/phones" "$(pv_phone_json 00:0B:82:AA:17:03 grandstream GRP2614 187)")
+check "POST /$tenant_slug/phones Grandstream GRP2614 00:0B:82:AA:17:03 -> 187: 201 (stato $ui_status)" test "$ui_status" = "201"
+check "il file Grandstream di 187 (TLS spento) -> 200" test "$(pv_fetch tel tr-gs0 "${tr_url}cfg000b82aa1703.xml" "$tr_ua_gs")" = "200"
+tr_sha_gs=$(pv_body tr-gs0 | sha256sum | cut -d' ' -f1)
+check "SHA-256 del file Grandstream di 187 preso ($(echo "$tr_sha_gs" | cut -c1-12)…)" test "${#tr_sha_gs}" = "64"
+check "il file Yealink di 185 (TLS spento) ha il trasporto 0 (UDP) e nessuna riga SRTP" \
+    test "$(pv_fetch tel tr-y0 "${tr_url}805ec0aa1701.cfg" "$tr_ua_yealink") $(pv_body tr-y0 | grep -cxF 'account.1.sip_server.1.transport_type = 0' || true) $(pv_body tr-y0 | grep -c 'srtp_encryption' || true)" = "200 1 0"
+
+# Certificati: la fonte originale (copia), il rinnovo, l'altro certificato (chiave
+# sbagliata), quello a 10 giorni, lo scaduto e quelli dell'operatore TLS.
+cp -p "$pv_dir/cert.pem" "$tr_dir/orig.crt"
+cp -p "$pv_dir/key.pem" "$tr_dir/orig.key"
+tr_san="IP:$PBX_IP, IP:127.0.0.1, DNS:localhost"
+check "certificato di rinnovo per $PBX_IP (60 giorni) firmato dalla CA locale" tr_issue renew "$tr_san" 60
+check "certificato con un'altra chiave (per la coppia sbagliata)" tr_issue altro "$tr_san" 60
+check "certificato che scade fra 10 giorni" tr_issue dieci "$tr_san" 10
+cat >"$tr_dir/ca-db.cnf" <<CNF
+[ca]
+default_ca = CA_default
+[CA_default]
+database = $tr_dir/ca-index.txt
+new_certs_dir = $tr_dir
+serial = $tr_dir/ca-serial
+default_md = sha256
+policy = policy_any
+unique_subject = no
+[policy_any]
+commonName = supplied
+CNF
+: >"$tr_dir/ca-index.txt"
+echo 01 >"$tr_dir/ca-serial"
+check "certificato già scaduto (valido solo il 1 gennaio 2024)" \
+    sh -c 'openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=scaduto -keyout "$1/scaduto.key" -out "$1/scaduto.csr" 2>/dev/null &&
+        printf "[v3]\nbasicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = %s\n" "$3" >"$1/scaduto.ext" &&
+        openssl ca -batch -config "$1/ca-db.cnf" -cert "$2/ca.crt" -keyfile "$2/ca.key" -startdate 20240101000000Z -enddate 20240102000000Z \
+            -notext -in "$1/scaduto.csr" -out "$1/scaduto.crt" -extfile "$1/scaduto.ext" -extensions v3 >/dev/null 2>&1' sh "$tr_dir" "$tls_dir" "$tr_san"
+check "la CA del test non firma il certificato scaduto con altre date (notAfter nel 2024)" \
+    test "$(openssl x509 -in "$tr_dir/scaduto.crt" -noout -enddate | sed 's/.*=//' | grep -c 2024)" = "1"
+check "un'altra CA (per il certificato dell'operatore che il PBX non deve accettare)" \
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=altra-ca -days 2 \
+    -keyout "$tr_dir/ca2.key" -out "$tr_dir/ca2.crt"
+check "certificato dell'operatore TLS per $SIPP_ALT_IP firmato dalla CA del test" tr_issue op "IP:$SIPP_ALT_IP" 2
+check "certificato dell'operatore TLS per $SIPP_ALT_IP firmato da un'altra CA" tr_issue opbad "IP:$SIPP_ALT_IP" 2 "$tr_dir/ca2.crt" "$tr_dir/ca2.key"
+tr_fp_orig=$(tr_fp "$tls_dir/prov16o.crt")
+tr_fp_renew=$(tr_fp "$tr_dir/renew.crt")
+check "impronte distinte: certificato del pannello, di rinnovo e a 10 giorni" \
+    test "$tr_fp_orig" != "$tr_fp_renew" -a "$tr_fp_renew" != "$(tr_fp "$tr_dir/dieci.crt")"
+tr_key_lines=$(grep -v -e '-----' "$tls_dir/prov16o.key" "$tr_dir/renew.key" | sed 's/^[^:]*://')
+check "righe base64 delle chiavi per la prova dei segreti (almeno 4)" test "$(echo "$tr_key_lines" | wc -l)" -ge 4
+
+echo "-- 3. validazioni prima dell'accensione: cifratura, trasporto TLS del telefono e del trunk con il TLS spento -> 422"
+ui_status=$(tr_encryption 185 obbligatoria)
+check "PUT /$tenant_slug/extensions/185 encryption=obbligatoria con il TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
+check "il messaggio dice che il SIP cifrato non è attivo sulla piattaforma" grep -qF 'Il SIP cifrato non è attivo sulla piattaforma' /root/ui-tr-enc-185.body
+check "la cifratura di 185 è ancora nessuna" test "$(tr_enc_of 185)" = "nessuna"
+ui_status=$(tr_encryption 186 preferita)
+check "PUT 186 encryption=preferita con il TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(pv_phone tr-tls-spento PUT "/$tenant_slug/phones/000413aa1702" '{"vendor":"snom","model":"D785","extension":"186","transport":"tls"}')
+check "PUT del telefono Snom con transport tls e TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(api tr-trunk-spento POST "/$tenant_slug/trunks" "$acme_cookie" \
+    "name=tlsprov&display_name=Operatore+TLS&host=$SIPP_ALT_IP&port=5071&auth_mode=ip&transport=tls")
+check "POST trunk con transport=tls e TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
+check "il trunk tlsprov non è stato creato (404)" test "$(api tr-trunk-assente GET "/$tenant_slug/trunks/tlsprov" "$acme_cookie")" = "404"
+ui_status=$(api_json tr-spento-senza-fonte PUT /platform/sip-tls "$platform_cookie" '{"enabled":false}')
+check "spegnere il TLS già spento: 200, nulla da fare (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 1. accensione: il certificato del pannello, impronta uguale a openssl, file 0600 in tls/ 0700, [transport-tls] in pjsip.conf"
+tr_on_time=$(date +%s)
+ui_status=$(api_json tr-p-accendi PUT /platform/sip-tls "$platform_cookie" '{"enabled":true}')
+check "PUT /platform/sip-tls enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-p-accendi.body))" test "$ui_status" = "200"
+check "stato: acceso, fonte panel, certificato attivo con l'impronta SHA-256 di openssl ($(echo "$tr_fp_orig" | cut -c1-16)…)" \
+    test "$(tr_sv '(d["enabled"], d["source"], d["active"]["source"], d["active"]["fingerprint"], d["active"]["short"])')" \
+    = "(True, 'panel', 'panel', '$tr_fp_orig', '$(echo "$tr_fp_orig" | cut -c1-16)')"
+check "stato: tre SAN (fra cui $PBX_IP), nessun errore, archivio delle CA presente, nessun riavvio da fare" \
+    test "$(tr_sv '(len(d["active"]["sans"]), any("'"$PBX_IP"'" in s for s in d["active"]["sans"]), d["last_error"], d["ca_bundle"], d["restart_pending"])')" \
+    = "(3, True, None, True, False)"
+tr_short=$(echo "$tr_fp_orig" | cut -c1-16)
+check "cartella $tr_tlsdir yggdrasil:yggdrasil 700" owner_mode_is "$tr_tlsdir" "yggdrasil:yggdrasil 700"
+check "chiave sip-$tr_short.key yggdrasil:yggdrasil 600" owner_mode_is "$tr_tlsdir/sip-$tr_short.key" "yggdrasil:yggdrasil 600"
+check "certificato sip-$tr_short.crt yggdrasil:yggdrasil 600" owner_mode_is "$tr_tlsdir/sip-$tr_short.crt" "yggdrasil:yggdrasil 600"
+check "pjsip.conf ha [transport-tls] con bind 0.0.0.0:5061, method = sslv23 e verify_server = yes" \
+    test "$(grep -cxF -e '[transport-tls]' -e 'bind = 0.0.0.0:5061' -e 'method = sslv23' -e 'verify_server = yes' "$tr_pjsip")" = "4"
+check "reload riuscito dopo l'accensione, entro 30 s" wait_for 30 reload_ok_since "$tr_on_time"
+check "5061 in ascolto entro 20 s" wait_for 20 tr_tls_listening
+check "5061 è del processo Asterisk ($(asterisk_pid))" tr_5061_owned_by "$(asterisk_pid)"
+check "Asterisk gira come yggdrasil e legge la chiave 0600 (utente del processo: $(stat -c %U "/proc/$(asterisk_pid)"))" \
+    test "$(stat -c %U "/proc/$(asterisk_pid)")" = "yggdrasil"
+check "pjsip show transport transport-tls elenca il trasporto TLS" tr_transport_shown
+
+echo "-- 3 (seguito). validazioni a TLS acceso: encryption assente tiene il valore, trunk preferita su UDP -> 422"
+ui_status=$(tr_encryption 185 obbligatoria)
+check "PUT 185 encryption=obbligatoria -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(tr_encryption 186 preferita)
+check "PUT 186 encryption=preferita -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "GET: 185 obbligatoria, 186 preferita, 187 nessuna" \
+    test "$(tr_enc_of 185) $(tr_enc_of 186) $(tr_enc_of 187)" = "obbligatoria preferita nessuna"
+ui_status=$(api tr-senza-cifratura PUT "/$tenant_slug/extensions/185" "$acme_cookie" 'display_name=Cifrato+185+bis')
+check "PUT 185 senza il campo encryption -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la cifratura di 185 resta obbligatoria" test "$(tr_enc_of 185)" = "obbligatoria"
+ui_status=$(api tr-trunk-udp-preferita POST "/$tenant_slug/trunks" "$acme_cookie" \
+    "name=tlsprov&display_name=Operatore+TLS&host=$SIPP_ALT_IP&port=5071&auth_mode=ip&transport=udp&encryption=preferita")
+check "POST trunk con encryption=preferita su UDP -> 422 (stato $ui_status)" test "$ui_status" = "422"
+check "il messaggio dice che la cifratura del trunk richiede il trasporto TLS" grep -qF 'richiede il trasporto TLS' /root/ui-tr-trunk-udp-preferita.body
+for x in 185 186; do
+    check "pjsip.conf: [$tenant_slug-$x] ha media_encryption = sdes" \
+        wait_for 20 sh -c 'sed -n "/^\[$1-$2\]$/,/^$/p" "$3" | grep -qx "media_encryption = sdes"' sh "$tenant_slug" "$x" "$tr_pjsip"
+done
+check "pjsip.conf: l'endpoint di 185 ha transport = transport-tls e il context di guardia tenant-$tenant_slug-sys_secure" \
+    test "$(sed -n "/^\[$tenant_slug-185\]$/,/^$/p" "$tr_pjsip" | grep -cxF -e 'transport = transport-tls' -e "context = tenant-$tenant_slug-sys_secure")" = "2"
+check "pjsip.conf: l'endpoint di 186 ha l'SDES ottimistico, nessuna guardia" \
+    test "$(sed -n "/^\[$tenant_slug-186\]$/,/^$/p" "$tr_pjsip" | grep -cxF -e 'media_encryption_optimistic = yes' -e 'transport = transport-tls')" = "1"
+for x in 185 186 187; do
+    check "endpoint di $x caricato entro 30 s" wait_for 30 tr_endpoint_loaded "$x"
+done
+
+echo "-- 2. handshake: la CA del test verifica il certificato; TLS 1.1 rifiutato, 1.2 e 1.3 accettati"
+check "handshake dal container dei telefoni con la CA del test e il nome $PBX_IP: riuscito" tr_hs base
+check "il certificato presentato è quello del pannello (SHA-256 uguale a quello di openssl)" \
+    test "$(tr_hs_fp base)" = "$tr_fp_orig"
+check "TLS 1.3 accettato" test "$(tr_hs v13 --min 1.3 --max 1.3 >/dev/null; tp_field hs-v13 HANDSHAKE versione)" = "TLSv1.3"
+check "TLS 1.2 accettato" test "$(tr_hs v12 --min 1.2 --max 1.2 >/dev/null; tp_field hs-v12 HANDSHAKE versione)" = "TLSv1.2"
+check "TLS 1.1 rifiutato dal server (stesso client, livello di sicurezza 0)" not tr_hs v11 --min 1.1 --max 1.1
+check "il rifiuto di TLS 1.1 è dell'handshake e non del client (nessun «no protocols available»)" \
+    test "$(grep -c '^HANDSHAKE fallito' /root/tp-hs-v11.txt) $(grep -c 'NO_PROTOCOLS_AVAILABLE' /root/tp-hs-v11.txt || true)" = "1 0"
+
+echo "-- 4. 185 «obbligatoria»: REGISTER su TLS 200, chiamata con crypto in SRTP (media vero), senza crypto 488, in chiaro su UDP: REGISTER 200 e INVITE 488, nessuna chiamata verso un 185 registrato su UDP"
+check "REGISTER di 185 su TLS -> 200 (la chiave 0600 è letta da Asterisk: l'handshake riesce)" \
+    tp tel tr-reg185 40 --tls "$PBX_IP" register "$tr_user_185" "$tr_pass_185"
+check "la risposta finale alla REGISTER su TLS è 200 (codice $(tp_last tr-reg185))" test "$(tp_last tr-reg185)" = "200"
+tp_start tel tr-hold185 --tls --echo "$PBX_IP" answer "$tr_user_185" "$tr_pass_185" 30 8
+check "185 resta registrato su TLS finché la connessione è aperta: contatto con transport=tls entro 20 s" \
+    wait_for 20 tr_contact_is_tls "$tr_user_185"
+tp_end tel tr-hold185 40
+check "187 risponde (telefono su UDP che rimanda i pacchetti)" tr_answerer tr-a187 187 60
+check "185 chiama 187 su TLS con a=crypto: la chiamata riesce" \
+    tp tel tr-call185 60 --tls --crypto "$PBX_IP" call "$tr_user_185" "$tr_pass_185" 187 3 --media
+check "risposta 200 alla chiamata da 185" test "$(tp_last tr-call185)" = "200"
+check "la risposta ha m=RTP/SAVP e a=crypto" tp_has tr-call185 '^SDP m=RTP/SAVP crypto=si$'
+check "SRTP vero: almeno 20 dei 50 pacchetti tornano e si decifrano con la chiave della risposta, nessuno in chiaro" \
+    tr_srtp_ok tr-call185 20
+tp_end tel tr-a187 60
+check "187 ha ricevuto la chiamata in RTP (m=RTP/AVP, nessuna crypto) e ha rimandato i pacchetti" \
+    test "$(tp_count tr-a187 '^INVITE_RICEVUTO m=RTP/AVP crypto=no$') $(tp_field tr-a187 ECO scartati)" = "1 0"
+tp tel tr-nocrypto185 40 --tls "$PBX_IP" invite "$tr_user_185" "$tr_pass_185" 187 || true
+check "185 chiama 187 su TLS senza a=crypto: 488 (SDES senza crypto; codice $(tp_last tr-nocrypto185))" test "$(tp_last tr-nocrypto185)" = "488"
+check "REGISTER di 185 su UDP: accettata (200, Task 1 vincolo 5: nessun rifiuto nativo)" \
+    tp tel tr-reg185u 40 "$PBX_IP" register "$tr_user_185" "$tr_pass_185"
+check "INVITE di 185 su UDP con a=crypto: 488 dalla guardia (nessun canale su TLS)" \
+    not tp tel tr-inv185u 40 --crypto "$PBX_IP" invite "$tr_user_185" "$tr_pass_185" 187
+check "risposta 488 (codice $(tp_last tr-inv185u))" test "$(tp_last tr-inv185u)" = "488"
+check "chiamata verso 185 registrato su UDP: 185 (python su UDP) ascolta" tp_start tel tr-u185 --echo "$PBX_IP" answer "$tr_user_185" "$tr_pass_185" 5 14
+check "185 registrato su UDP in Asterisk" wait_for 20 tr_has_contact "$tr_user_185"
+check "187 chiama 185 (registrato solo su UDP): non riesce" \
+    not tp tel tr-to185 40 "$PBX_IP" invite "$tr_user_187" "$tr_pass_187" 185
+tp_end tel tr-u185 40
+check "185 su UDP: nessun INVITE ricevuto (NESSUN_INVITE) e nessuna chiamata arrivata in chiaro" \
+    test "$(tp_count tr-u185 '^NESSUN_INVITE$') $(tp_count tr-u185 '^INVITE_RICEVUTO')" = "1 0"
+check "la chiamata verso 185 ha avuto una risposta di errore (codice $(tp_last tr-to185))" \
+    test "$(tp_last tr-to185)" -ge 400
+
+echo "-- 5. 186 «preferita»: chiamata su UDP senza crypto in RTP, su TLS con crypto in SRTP"
+check "187 risponde" tr_answerer tr-a187b 187 60
+check "186 chiama 187 su UDP senza crypto: riesce in RTP (m=RTP/AVP, nessuna crypto)" \
+    tp tel tr-call186u 60 "$PBX_IP" call "$tr_user_186" "$tr_pass_186" 187 3 --media
+check "risposta 200 con m=RTP/AVP e nessuna crypto" \
+    test "$(tp_last tr-call186u) $(tp_count tr-call186u '^SDP m=RTP/AVP crypto=no$')" = "200 1"
+check "RTP vero: almeno 20 pacchetti in chiaro tornati, nessuno cifrato" tr_rtp_ok tr-call186u 20
+tp_end tel tr-a187b 60
+check "187 risponde (di nuovo)" tr_answerer tr-a187c 187 60
+check "186 chiama 187 su TLS con crypto: riesce in SRTP (m=RTP/SAVP con a=crypto)" \
+    tp tel tr-call186t 60 --tls --crypto "$PBX_IP" call "$tr_user_186" "$tr_pass_186" 187 3 --media
+check "risposta 200 con m=RTP/SAVP e crypto" \
+    test "$(tp_last tr-call186t) $(tp_count tr-call186t '^SDP m=RTP/SAVP crypto=si$')" = "200 1"
+check "SRTP vero: almeno 20 pacchetti decifrati, nessuno in chiaro" tr_srtp_ok tr-call186t 20
+tp_end tel tr-a187c 60
+
+echo "-- 6. 187 «nessuna»: su TLS senza crypto riesce in RTP/AVP; il file del suo telefono non cambia"
+check "186 risponde" tr_answerer tr-a186 186 60
+check "187 chiama 186 su TLS senza crypto: riesce in RTP/AVP" \
+    tp tel tr-call187 60 --tls "$PBX_IP" call "$tr_user_187" "$tr_pass_187" 186 3 --media
+check "risposta 200 con m=RTP/AVP e nessuna crypto" \
+    test "$(tp_last tr-call187) $(tp_count tr-call187 '^SDP m=RTP/AVP crypto=no$')" = "200 1"
+check "RTP vero: almeno 20 pacchetti in chiaro, nessuno cifrato" tr_rtp_ok tr-call187 20
+tp_end tel tr-a186 60
+check "il file Grandstream di 187 (TLS acceso, interno nessuna) è identico a quello della preparazione (SHA-256)" \
+    test "$(pv_fetch tel tr-gs1 "${tr_url}cfg000b82aa1703.xml" "$tr_ua_gs") $(pv_body tr-gs1 | sha256sum | cut -d' ' -f1)" = "200 $tr_sha_gs"
+
+echo "-- 4 (REFER). trasferimento cieco da 185 (obbligatoria): 187 chiama 185, 185 trasferisce a 186; il trasferimento non finisce nella guardia"
+check "186 (destinazione del trasferimento) risponde" tr_answerer tr-xfer-dest 186 40
+tp_start tel tr-xfer --tls --crypto "$PBX_IP" refer "$tr_user_185" "$tr_pass_185" 186 40
+check "185 registrato su TLS entro 20 s" wait_for 20 tr_has_contact "$tr_user_185"
+check "187 chiama 185: risposta, trasferimento, la chiamata continua fino al BYE di 187" \
+    tp tel tr-xfer-call 60 "$PBX_IP" call "$tr_user_187" "$tr_pass_187" 185 9
+check "187 non è caduto (nessuna «CADUTA») e ha chiuso con il BYE" \
+    test "$(tp_count tr-xfer-call '^CADUTA')" = "0" -a "$(tp_count tr-xfer-call '^BYE 200')" = "1"
+tp_end tel tr-xfer 60
+tp_end tel tr-xfer-dest 60
+check "185 ha mandato la REFER e Asterisk ha risposto 202" tp_has tr-xfer '^REFER 202$'
+check "l'avanzamento del trasferimento finisce con SIP/2.0 200 (terminated)" tp_has tr-xfer '^NOTIFY terminated SIP/2\.0 200'
+check "186 ha ricevuto l'INVITE del trasferimento (non è finito nella guardia secure)" tp_has tr-xfer-dest '^INVITE_RICEVUTO'
+
+echo "-- 7. file dei telefoni: Yealink di 185 (TLS, porta 5061, SRTP obbligatorio), Snom di 186 (;transport=tls, SRTP facoltativo), Grandstream di 187 invariato; le credenziali scaricate registrano su TLS"
+check "il file Yealink di 185 -> 200" test "$(pv_fetch tel tr-y1 "${tr_url}805ec0aa1701.cfg" "$tr_ua_yealink")" = "200"
+pv_body tr-y1 >/root/prov-tr-y1.cfg
+check "Yealink: trasporto 2 (TLS), porta 5061, SRTP 2 (obbligatorio), verifica del certificato attiva" \
+    test "$(grep -cxF -e 'account.1.sip_server.1.transport_type = 2' -e 'account.1.sip_server.1.port = 5061' -e 'account.1.srtp_encryption = 2' -e 'static.security.trust_certificates = 1' -e 'static.security.cn_validation = 1' /root/prov-tr-y1.cfg)" = "5"
+check "il file Snom di 186 -> 200" test "$(pv_fetch tel tr-s1 "${tr_url}000413aa1702.xml" "$tr_ua_snom")" = "200"
+check "Snom: ;transport=tls, SRTP acceso e facoltativo, verifica del server" \
+    test "$(pv_body tr-s1 | grep -cE ';transport=tls|<user_srtp [^>]*>on<|<user_savp [^>]*>optional<|<tls_server_authentication [^>]*>on<')" -ge 4
+tr_y_user=$(sed -n 's/^account\.1\.user_name = //p' /root/prov-tr-y1.cfg)
+tr_y_pass=$(sed -n 's/^account\.1\.password = //p' /root/prov-tr-y1.cfg)
+check "il file di 185 porta l'utente SIP e la password dell'interno (non stampate)" \
+    test "$tr_y_user" = "$tr_user_185" -a "$tr_y_pass" = "$tr_pass_185"
+check "le credenziali del file Yealink registrano 185 su TLS (200)" \
+    tp tel tr-reg185y 40 --tls "$PBX_IP" register "$tr_y_user" "$tr_y_pass"
+check "risposta finale 200" test "$(tp_last tr-reg185y)" = "200"
+check "il file Grandstream di 187 è ancora quello della preparazione (SHA-256)" \
+    test "$(pv_fetch tel tr-gs2 "${tr_url}cfg000b82aa1703.xml" "$tr_ua_gs") $(pv_body tr-gs2 | sha256sum | cut -d' ' -f1)" = "200 $tr_sha_gs"
+ui_status=$(pv_phone tr-snom-tls PUT "/$tenant_slug/phones/000413aa1702" '{"vendor":"snom","model":"D785","extension":"186","transport":"tls"}')
+check "PUT del telefono Snom di 186 con transport tls (TLS acceso) -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-snom-tls.body))" test "$ui_status" = "200"
+ui_status=$(api tr-dettaglio-y GET "/$tenant_slug/phones/805ec0aa1701" "$acme_cookie")
+check "dettaglio del telefono di 185: linea 1 su TLS, porta 5061, SRTP mandatory (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-tr-dettaglio-y.body '[(l["transport"], l["port"], l["srtp"]) for l in d["lines"]]')" = "200 [('tls', 5061, 'mandatory')]"
+
+echo "-- 8. niente in chiaro: con allow_plain_http e $SIPP_PHONE_IP fidato il file cifrato riceve 403, quello di 187 200, nessun prov_scan"
+tr_plain="$pv_plain/_prov/$tr_token"
+ui_status=$(pv_platform "$pv_platform_plain")
+check "PUT /platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+tr_plain_gs_ok() {
+    [ "$(pv_fetch tel tr-gs-chiaro "$tr_plain/cfg000b82aa1703.xml" "$tr_ua_gs")" = "200" ]
+}
+check "il file di 187 (nessuna cifratura) in http:// -> 200 entro 15 s" wait_for 15 tr_plain_gs_ok
+tr_scan_before=$(pv_events "$SIPP_PHONE_IP")
+check "il file di 185 in http:// -> 403" test "$(pv_fetch tel tr-y-chiaro "$tr_plain/805ec0aa1701.cfg" "$tr_ua_yealink")" = "403"
+check "il corpo è «Configurazione cifrata: solo in HTTPS»" test "$(pv_body tr-y-chiaro)" = "Configurazione cifrata: solo in HTTPS"
+check "il file di 186 (Snom, TLS) in http:// -> 403" test "$(pv_fetch tel tr-s-chiaro "$tr_plain/000413aa1702.xml" "$tr_ua_snom")" = "403"
+check "nessun evento prov_scan nuovo per $SIPP_PHONE_IP (prima $tr_scan_before)" test "$(pv_events "$SIPP_PHONE_IP")" = "$tr_scan_before"
+ui_status=$(api tr-dettaglio-chiaro GET "/$tenant_slug/phones/805ec0aa1701" "$acme_cookie")
+check "il dettaglio del telefono di 185 ha l'avviso cifrato_rifiutato_in_chiaro e l'ultimo rifiuto (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-tr-dettaglio-chiaro.body '("cifrato_rifiutato_in_chiaro" in d["warnings"], d["last_refused"] is not None)')" = "200 (True, True)"
+ui_status=$(api tr-dettaglio-gs GET "/$tenant_slug/phones/000b82aa1703" "$acme_cookie")
+check "il dettaglio del telefono di 187 non ha l'avviso (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-tr-dettaglio-gs.body '"cifrato_rifiutato_in_chiaro" in d["warnings"]')" = "200 False"
+check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+ui_status=$(pv_platform "$pv_platform_on")
+check "allow_plain_http di nuovo spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 9. ACL e reti su TLS: blocco manuale «sip» di $SIPP_PHONE_IP, «Reti ammesse» di 185 senza la rete del test"
+ui_status=$(sec_send tr-ban POST /platform/security/bans "{\"ip\":\"$SIPP_PHONE_IP\",\"duration_s\":3600,\"scope\":\"sip\"}")
+check "POST /platform/security/bans $SIPP_PHONE_IP sip -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "pjsip.conf: deny = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "deny = $SIPP_PHONE_IP/32"
+tr_blocked_403() {
+    tp tel tr-reg-bloccato 40 --tls "$PBX_IP" register "$tr_user_185" "$tr_pass_185" || true
+    [ "$(tp_last tr-reg-bloccato)" = "403" ]
+}
+check "REGISTER di 185 su TLS dal $SIPP_PHONE_IP bloccato -> 403 entro 30 s" wait_for 30 tr_blocked_403
+check "sblocco di $SIPP_PHONE_IP via REST (204)" sec_unban "$SIPP_PHONE_IP" manuale
+check "pjsip.conf senza deny per $SIPP_PHONE_IP entro 15 s" wait_for 15 sec_acl_lacks "deny = $SIPP_PHONE_IP/32"
+tr_register_ok() {
+    tp tel tr-reg-sbloccato 40 --tls "$PBX_IP" register "$tr_user_185" "$tr_pass_185" || true
+    [ "$(tp_last tr-reg-sbloccato)" = "200" ]
+}
+check "dopo lo sblocco REGISTER di 185 su TLS -> 200 entro 30 s" wait_for 30 tr_register_ok
+ui_status=$(api tr-ammesse PUT "/$tenant_slug/extensions/185/options" "$acme_cookie" "allowed_networks=$SIPP_ALT_IP/32")
+check "PUT /extensions/185/options allowed_networks=$SIPP_ALT_IP/32 -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-ammesse.body))" test "$ui_status" = "200"
+check "pjsip.conf: l'endpoint di 185 ha permit = $SIPP_ALT_IP/32 entro 20 s" \
+    wait_for 20 sh -c 'sed -n "/^\[$1-185\]$/,/^$/p" "$3" | grep -qxF "permit = $2/32"' sh "$tenant_slug" "$SIPP_ALT_IP" "$tr_pjsip"
+tr_networks_refused() {
+    tp tel tr-reg-reti 40 --tls "$PBX_IP" register "$tr_user_185" "$tr_pass_185" || true
+    [ "$(tp_last tr-reg-reti)" = "403" -o "$(tp_last tr-reg-reti)" = "401" ]
+}
+check "REGISTER di 185 su TLS dalla rete non ammessa ($SIPP_PHONE_IP) con la password giusta: rifiutata (401 o 403) entro 30 s" \
+    wait_for 30 tr_networks_refused
+ui_status=$(api tr-ammesse-via PUT "/$tenant_slug/extensions/185/options" "$acme_cookie" "allowed_networks=")
+check "reti ammesse di 185 ripristinate (vuote) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "REGISTER di 185 su TLS -> 200 di nuovo entro 30 s" wait_for 30 tr_register_ok
+
+echo "-- 10. rilevamento su TLS: cinque REGISTER con la password sbagliata dal container alt -> sip_password, blocco; poi sblocco"
+tr_badpass=passwordsbagliata16r
+tr_contati_prima=$(sec_events "$SIPP_ALT_IP" contato sip_password)
+tr_blocchi_prima=$(sec_events "$SIPP_ALT_IP" blocco sip_password)
+check "5 REGISTER di 185 su TLS da $SIPP_ALT_IP con la password sbagliata (rifiutate)" \
+    not tp alt tr-badpass 90 --tls --repeat 5 "$PBX_IP" register "$tr_user_185" "$tr_badpass"
+check "nessuna delle cinque ha avuto 200 (codici finali: $(sed -n 's/^RISPOSTE //p' /root/tp-tr-badpass.txt | awk '{n = split($NF, a, "="); printf "%s ", a[2]}'))" \
+    test "$(sed -n 's/^RISPOSTE .*=200$/ok/p' /root/tp-tr-badpass.txt | wc -l)" = "0"
+check "blocco sip_password di $SIPP_ALT_IP in security_bans entro 15 s" wait_for 15 sec_banned "$SIPP_ALT_IP" sip_password
+check "eventi: almeno 4 contati e 1 blocco nuovi per $SIPP_ALT_IP (sip_password), con l'IP vero del mittente" \
+    test "$(( $(sec_events "$SIPP_ALT_IP" contato sip_password) - tr_contati_prima ))" -ge 4 -a "$(( $(sec_events "$SIPP_ALT_IP" blocco sip_password) - tr_blocchi_prima ))" -ge 1
+check "nessun evento di $SIPP_PHONE_IP: il rilevamento ha contato l'IP giusto" \
+    test "$(sec_events "$SIPP_PHONE_IP" blocco sip_password)" = "0"
+check "pjsip.conf: deny = $SIPP_ALT_IP/32 entro 15 s" wait_for 15 sec_acl_has "deny = $SIPP_ALT_IP/32"
+check "sblocco di $SIPP_ALT_IP via REST (204)" sec_unban "$SIPP_ALT_IP" sip_password
+check "pjsip.conf senza deny per $SIPP_ALT_IP entro 15 s" wait_for 15 sec_acl_lacks "deny = $SIPP_ALT_IP/32"
+
+echo "-- 11. rinnovo: un certificato nuovo dalla stessa CA al posto della sorgente, «Ricarica ora»: handshake nuovo, active cambia, la chiamata UDP in corso non cade, 185 si registra di nuovo, il pannello HTTPS mostra il certificato nuovo"
+tr_panel_fp() {
+    echo | openssl s_client -connect 127.0.0.1:8443 -servername localhost 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null |
+        sed 's/.*=//; s/://g' | tr 'A-F' 'a-f'
+}
+check "prima del rinnovo l'handshake e il pannello HTTPS mostrano il certificato del pannello" \
+    test "$(tr_hs pre >/dev/null; tr_hs_fp pre) $(tr_panel_fp)" = "$tr_fp_orig $tr_fp_orig"
+check "186 risponde (UDP, la chiamata deve durare oltre la ricarica)" tr_answerer tr-a186r 186 60
+tp_start tel tr-udp-call "$PBX_IP" call "$tr_user_187" "$tr_pass_187" 186 20
+check "chiamata UDP 187 -> 186 in corso: 2 canali entro 15 s" \
+    wait_for 15 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+check "il certificato di rinnovo è al posto della sorgente (root:yggdrasil 640)" tr_set_source "$tr_dir/renew.crt" "$tr_dir/renew.key"
+ui_status=$(tr_reload ricarica)
+check "POST /platform/sip-tls/reload -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-p-ricarica.body))" test "$ui_status" = "200"
+check "active.fingerprint è quello del certificato di rinnovo, la fonte resta panel" \
+    test "$(tr_sv '(d["active"]["fingerprint"], d["source"], d["last_error"])')" = "('$tr_fp_renew', 'panel', None)"
+tr_hs_shows() {
+    tr_hs "$1" >/dev/null 2>&1
+    [ "$(tr_hs_fp "$1")" = "$2" ] || { echo "   handshake: $(tr_hs_fp "$1") (atteso $2)"; return 1; }
+}
+check "l'handshake mostra il certificato nuovo (SHA-256 diverso da prima) entro 30 s" \
+    wait_for 30 tr_hs_shows post "$tr_fp_renew"
+tr_short_renew=$(echo "$tr_fp_renew" | cut -c1-16)
+check "chiave del certificato nuovo sip-$tr_short_renew.key yggdrasil:yggdrasil 600" owner_mode_is "$tr_tlsdir/sip-$tr_short_renew.key" "yggdrasil:yggdrasil 600"
+check "il pannello HTTPS (8443) presenta il certificato nuovo" test "$(tr_panel_fp)" = "$tr_fp_renew"
+check "la chiamata UDP è ancora in corso dopo la ricarica: 2 canali" calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+tp_end tel tr-udp-call 60
+tp_end tel tr-a186r 60
+check "la chiamata UDP non è caduta: nessuna «CADUTA», chiusa dal suo BYE (200)" \
+    test "$(tp_count tr-udp-call '^CADUTA')|$(tp_count tr-udp-call '^BYE 200')|$(tp_last tr-udp-call)" = "0|1|200"
+check "185 si registra di nuovo su TLS con il certificato nuovo" tr_register_ok
+
+echo "-- 12. rinnovo rotto: chiave di un altro certificato, poi certificato scaduto: 422, il certificato buono resta, last_error, check-security errore; ripristinato, ok"
+tr_check16() {
+    local status=0
+    "$tui_bin" check-security --config "$config_file" >"/root/tr-cs-$1.out" 2>&1 || status=$?
+    grep -E '^\[(ok|avviso|errore)\] 16\. ' "/root/tr-cs-$1.out" | head -n 1 || true
+}
+check "sorgente con il certificato «altro» e la chiave di rinnovo" tr_set_source "$tr_dir/altro.crt" "$tr_dir/renew.key"
+ui_status=$(tr_reload chiave-sbagliata)
+check "POST reload con la chiave sbagliata -> 422 (stato $ui_status)" test "$ui_status" = "422"
+check "il messaggio è «La chiave non corrisponde al certificato»" grep -qF 'La chiave non corrisponde al certificato' /root/ui-tr-p-chiave-sbagliata.body
+check "l'handshake mostra ancora il certificato buono (di rinnovo)" test "$(tr_hs rotto1 >/dev/null; tr_hs_fp rotto1)" = "$tr_fp_renew"
+check "active è ancora il certificato di rinnovo e last_error ha il messaggio" \
+    test "$(tr_sv '(d["active"]["fingerprint"], d["last_error"]["message"])')" = "('$tr_fp_renew', 'La chiave non corrisponde al certificato')"
+check "check-security: il controllo 16 è un errore ($(tr_check16 chiave))" \
+    test "$(tr_check16 chiave2 | cut -c1-10)" = "[errore] 1"
+check "sorgente con il certificato scaduto e la sua chiave" tr_set_source "$tr_dir/scaduto.crt" "$tr_dir/scaduto.key"
+ui_status=$(tr_reload scaduto)
+check "POST reload con il certificato scaduto -> 422 (stato $ui_status)" test "$ui_status" = "422"
+check "il messaggio dice «Certificato scaduto il 2 gennaio 2024» o simile (scaduto)" grep -qF 'Certificato scaduto il' /root/ui-tr-p-scaduto.body
+check "l'handshake mostra ancora il certificato buono" test "$(tr_hs rotto2 >/dev/null; tr_hs_fp rotto2)" = "$tr_fp_renew"
+check "last_error valorizzato" test "$(tr_sv 'd["last_error"] is not None')" = "True"
+check "check-security: ancora un errore sul controllo 16 ($(tr_check16 scaduto))" \
+    test "$(tr_check16 scaduto2 | cut -c1-10)" = "[errore] 1"
+check "sorgente ripristinata (certificato e chiave di rinnovo)" tr_set_source "$tr_dir/renew.crt" "$tr_dir/renew.key"
+ui_status=$(tr_reload ripristino)
+check "POST reload con la coppia buona -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "last_error azzerato, active invariato" \
+    test "$(tr_sv '(d["last_error"], d["active"]["fingerprint"])')" = "(None, '$tr_fp_renew')"
+check "check-security: il controllo 16 torna ok ($(tr_check16 ok))" test "$(tr_check16 ok2 | cut -c1-6)" = "[ok] 1"
+
+echo "-- 13. trunk TLS: l'operatore (python su TLS nel container alt) riceve la chiamata su TLS e non su UDP; con un certificato di un'altra CA la chiamata fallisce"
+for f in op.crt op.key opbad.crt opbad.key; do
+    check "$f arriva al container alt (/work/$f)" sipp_relay alt put-file "$f" "$(tr_b64 "$tr_dir/$f")"
+done
+check "operatore TLS in ascolto su $SIPP_ALT_IP:5071 con il certificato della CA del test" \
+    tp_start alt tr-operatore uas 5071:/work/op.crt:/work/op.key
+check "UAS SIPp su UDP 5071 (stessa porta): non deve ricevere nulla" sipp_relay alt start tr-udp-5071 -sf /sipp/uas.xml -p 5071 -m 1
+ui_status=$(api tr-trunk POST "/$tenant_slug/trunks" "$acme_cookie" \
+    "name=tlsprov&display_name=Operatore+TLS&host=$SIPP_ALT_IP&port=5071&auth_mode=ip&transport=tls&encryption=nessuna")
+check "POST trunk tlsprov (ip, $SIPP_ALT_IP:5071, transport tls) -> 201 (stato $ui_status: $(head -c 200 /root/ui-tr-trunk.body))" test "$ui_status" = "201"
+tr_approve_time=$(date +%s)
+ui_status=$(ui_request tr-approva -X POST -H "Cookie: $platform_cookie" \
+    -H 'Content-Type: application/x-www-form-urlencoded' -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data "tenant=$tenant_slug&name=tlsprov&host=$SIPP_ALT_IP&port=5071" "$ui_base/api/platform_trunk_approve")
+check "la piattaforma approva tlsprov -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "GET /trunks/tlsprov: approved, transport tls, encryption nessuna" \
+    test "$(api tr-trunk-letto GET "/$tenant_slug/trunks/tlsprov" "$acme_cookie") $(json_get /root/ui-tr-trunk-letto.body '(d["approval"], d["transport"], d["encryption"])')" = "200 ('approved', 'tls', 'nessuna')"
+ui_status=$(api tr-rotta POST "/$tenant_slug/outbound-routes" "$acme_cookie" 'name=tls16r&priority=77&pattern=_7770X.&strip=4&trunk=tlsprov')
+check "POST rotta in uscita _7770X. strip 4 -> tlsprov -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo l'approvazione, entro 30 s" wait_for 30 reload_ok_since "$tr_approve_time"
+check "pjsip.conf: l'endpoint del trunk ha transport = transport-tls" \
+    wait_for 20 sh -c 'sed -n "/^\[$1-tlsprov\]$/,/^$/p" "$2" | grep -qxF "transport = transport-tls"' sh "$tenant_slug" "$tr_pjsip"
+check "187 chiama 77701234: Asterisk sceglie la rotta del trunk TLS (risposta dell'operatore o errore, non 200)" \
+    not tp tel tr-trunk-call 60 "$PBX_IP" invite "$tr_user_187" "$tr_pass_187" 77701234
+sleep 1
+tr_op_log() {
+    sipp_relay alt pyout tr-operatore | sed -n 's/^   | //p' >/root/tp-tr-operatore.txt
+    sed 's/^/   > /' /root/tp-tr-operatore.txt
+}
+tr_op_log
+check "l'operatore ha fatto l'handshake TLS con il certificato della CA del test e ha ricevuto l'INVITE sip:1234@ su TLS" \
+    test "$(grep -c 'handshake riuscito' /root/tp-tr-operatore.txt) $(grep -c 'ricevuto «INVITE sip:1234@' /root/tp-tr-operatore.txt)" = "1 1"
+check "il trunk TLS non scende su UDP: il SIPp UDP sulla stessa porta non ha ricevuto nessun INVITE" \
+    test "$(sipp_count alt tr-udp-5071 'INVITE sip:')" = "0"
+check "operatore fermato" sipp_relay alt stop tr-operatore
+check "operatore TLS con il certificato di un'altra CA in ascolto sulla stessa porta" \
+    tp_start alt tr-operatore2 uas 5071:/work/opbad.crt:/work/opbad.key
+check "187 chiama 77701234: con il certificato di un'altra CA la chiamata fallisce" \
+    not tp tel tr-trunk-call2 60 "$PBX_IP" invite "$tr_user_187" "$tr_pass_187" 77701234
+sleep 1
+sipp_relay alt pyout tr-operatore2 | sed -n 's/^   | //p' >/root/tp-tr-operatore2.txt
+sed 's/^/   > /' /root/tp-tr-operatore2.txt
+check "Asterisk non si fida dell'operatore: nessun INVITE gli arriva (con TLS 1.3 l'handshake del server finisce prima, poi Asterisk chiude: lettura vuota) e la chiamata dà 503" \
+    test "$(grep -c 'ricevuto «INVITE' /root/tp-tr-operatore2.txt || true) $(tp_last tr-trunk-call2)" = "0 503"
+check "il SIPp UDP non ha ricevuto nulla neppure ora" test "$(sipp_count alt tr-udp-5071 'INVITE sip:')" = "0"
+sipp_relay alt stop tr-operatore2 >/dev/null || true
+sipp_relay alt stop tr-udp-5071 >/dev/null || true
+
+echo "-- 15. permessi: Extensions: Lettura non cambia la cifratura (403); un utente del tenant su /platform/sip-tls riceve 401 o 403"
+check "ruolo solo-interni-lettura e utente lettore-interni (MongoDB)" mongo_rec ruolo-interni-lettura
+check "ruolo creato ($(cat "$rec_relay_file"))" grep -qx 'ruolo-interni-lettura-creato' "$rec_relay_file"
+tr_reader_cookie=$(rec_login tr-login-lettore "$tenant_slug" lettore-interni || true)
+check "login di lettore-interni (Extensions: Lettura)" test -n "$tr_reader_cookie"
+ui_status=$(api tr-lettore-get GET "/$tenant_slug/extensions/185" "$tr_reader_cookie")
+check "GET /$tenant_slug/extensions/185 con Extensions: Lettura -> 200 con encryption obbligatoria (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-tr-lettore-get.body 'd["encryption"]')" = "200 obbligatoria"
+ui_status=$(api tr-lettore-put PUT "/$tenant_slug/extensions/185" "$tr_reader_cookie" 'display_name=Cifrato+185&encryption=nessuna')
+check "PUT 185 encryption=nessuna con Extensions: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
+check "la cifratura di 185 è ancora obbligatoria" test "$(tr_enc_of 185)" = "obbligatoria"
+ui_status=$(api tr-lettore-piattaforma GET /platform/sip-tls "$tr_reader_cookie")
+check "GET /platform/sip-tls con la sessione di un utente del tenant -> 401 o 403 (stato $ui_status)" \
+    test "$ui_status" = "401" -o "$ui_status" = "403"
+ui_status=$(api tr-admin-piattaforma PUT /platform/sip-tls "$acme_cookie" '{"enabled":false}')
+check "PUT /platform/sip-tls con la sessione dell'amministratore del tenant -> 401 o 403 (stato $ui_status)" \
+    test "$ui_status" = "401" -o "$ui_status" = "403"
+check "ancora acceso dopo i tentativi" test "$(tr_sv 'd["enabled"]')" = "True"
+
+echo "-- 16. pannello: /platform/admin/sip-tls, il form dell'interno e del trunk con i testi attesi; nessuna chiave nell'HTML"
+ui_status=$(ui_request tr-pagina -H "Cookie: $platform_cookie" "$ui_base/platform/admin/sip-tls")
+check "GET /platform/admin/sip-tls -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la pagina ha il titolo SIP cifrato, lo stato Attivo, il certificato attivo, i riferimenti e «Ricarica ora»" \
+    body_has tr-pagina 'SIP cifrato' 'Attivo' 'Certificato attivo' 'Usato dai tenant' 'Ricarica ora'
+check "nessuna chiave privata nell'HTML (né PEM né righe base64 della chiave)" \
+    test "$(grep -c 'PRIVATE KEY' /root/ui-tr-pagina.body || true) $(echo "$tr_key_lines" | grep -cFf - /root/ui-tr-pagina.body || true)" = "0 0"
+ui_status=$(ui_request tr-pagina-interno -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/extensions/new")
+check "GET /$tenant_slug/admin/extensions/new -> 200 con «Cifratura», «Preferita» e «Obbligatoria» (stato $ui_status)" \
+    test "$ui_status $(body_has tr-pagina-interno 'Cifratura' 'Preferita' 'Obbligatoria' && echo testi)" = "200 testi"
+ui_status=$(ui_request tr-pagina-interno-185 -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/extensions/185")
+check "GET /$tenant_slug/admin/extensions/185 -> 200 con «Cifratura» e «Obbligatoria» (stato $ui_status)" \
+    test "$ui_status $(body_has tr-pagina-interno-185 'Cifratura' 'Obbligatoria' && echo testi)" = "200 testi"
+ui_status=$(ui_request tr-pagina-trunk -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/trunks/new")
+check "GET /$tenant_slug/admin/trunks/new -> 200 con «Trasporto», «TLS» e «Cifratura» (stato $ui_status)" \
+    test "$ui_status $(body_has tr-pagina-trunk 'Trasporto' 'TLS' 'Cifratura' && echo testi)" = "200 testi"
+ui_status=$(ui_request tr-pagina-trunk-dettaglio -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/trunks/tlsprov")
+check "GET /$tenant_slug/admin/trunks/tlsprov -> 200 con «Trasporto» e «Cifratura» (stato $ui_status)" \
+    test "$ui_status $(body_has tr-pagina-trunk-dettaglio 'Trasporto' 'Cifratura' && echo testi)" = "200 testi"
+ui_status=$(ui_request tr-pagina-telefono -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/805ec0aa1701")
+check "GET /$tenant_slug/admin/phones/805ec0aa1701 -> 200 con il MAC (stato $ui_status)" \
+    test "$ui_status $(body_has tr-pagina-telefono '80:5e:c0:aa:17:01' && echo mac)" = "200 mac"
+check "nessuna password SIP di 185, 186 e 187 nelle pagine" \
+    test "$(cat /root/ui-tr-pagina*.body | grep -cF -e "$tr_pass_185" -e "$tr_pass_186" -e "$tr_pass_187" || true)" = "0"
+
+echo "-- 17. TUI: yggdrasil tui --raw con sip_tls_get dà lo stato atteso"
+check "tui --raw con sip_tls_get: codice 0" test "$(tr_tui get '{"op":"sip_tls_get"}')" = "0"
+check "stato: acceso, fonte panel, certificato attivo di rinnovo (impronta breve $tr_short_renew), nessun errore" \
+    test "$(tui_reply tr-get 1 '(r["Ok"]["enabled"], r["Ok"]["source"], r["Ok"]["active"]["short"], r["Ok"]["last_error"], r["Ok"]["ca_bundle"])')" \
+    = "(True, 'panel', '$tr_short_renew', None, True)"
+check "i riferimenti della TUI: acme con 2 interni, 1 telefono e 1 trunk" \
+    test "$(tui_reply tr-get 1 '[(u["tenant"], u["extensions"], u["phones"], u["trunks"]) for u in r["Ok"]["references"]]')" = "[('acme', 2, 1, 1)]"
+check "nessuna chiave privata nell'uscita della TUI" \
+    test "$(grep -c 'PRIVATE KEY' /root/tui-tr-get.out || true) $(echo "$tr_key_lines" | grep -cFf - /root/tui-tr-get.out || true)" = "0 0"
+
+echo "-- 18. check-security: controllo 16 ok; con un certificato che scade fra 10 giorni un avviso; ripristinato, ok"
+check "il controllo 16 è ok ($(tr_check16 18a))" test "$(tr_check16 18b | cut -c1-6)" = "[ok] 1"
+check "sorgente con il certificato che scade fra 10 giorni" tr_set_source "$tr_dir/dieci.crt" "$tr_dir/dieci.key"
+ui_status=$(tr_reload dieci)
+check "POST reload -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "days_left del certificato attivo è 9 o 10" test "$(tr_sv 'd["active"]["days_left"] in (9, 10)')" = "True"
+check "il controllo 16 è un avviso sulla scadenza ($(tr_check16 dieci))" \
+    test "$(tr_check16 dieci2 | grep -c '^\[avviso\] 16\. .*scade' || true)" = "1"
+check "sorgente ripristinata (certificato di rinnovo)" tr_set_source "$tr_dir/renew.crt" "$tr_dir/renew.key"
+ui_status=$(tr_reload ripristino2)
+check "POST reload -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il controllo 16 torna ok ($(tr_check16 18c))" test "$(tr_check16 18d | cut -c1-6)" = "[ok] 1"
+
+echo "-- 19. backup: contiene la cifratura degli interni e platform_config/sip_tls, non la cartella tls/ né la chiave"
+ui_status=$(bk_send tr-esegui POST /platform/backup/esegui)
+check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
+tr_backup=$(json_get /root/ui-bk-tr-esegui.body 'd["nome"]')
+check "il backup $tr_backup finisce entro 60 s ed è leggibile" \
+    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$tr_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+tr_age=$(bk_age_dir || true)
+check "age disponibile per leggere il backup (${tr_age:-manca})" test -n "$tr_age"
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$tr_tmp/identita.txt"
+chmod 0600 "$tr_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$tr_age/age" -d -i "$tr_tmp/identita.txt" -o "$tr_tmp/backup.tar.gz" "$bk_dir/$tr_backup"
+rm -f "$tr_tmp/identita.txt"
+tar -tzf "$tr_tmp/backup.tar.gz" >"$tr_tmp/backup.list" 2>/dev/null || true
+echo "$tr_key_lines" >"$tr_tmp/righe-chiavi.txt"
+check "il backup contiene mongo/tenant_acme/extensions.bson e mongo/yggdrasil_control/platform_config.bson" \
+    test "$(grep -cxF -e mongo/tenant_acme/extensions.bson -e mongo/yggdrasil_control/platform_config.bson "$tr_tmp/backup.list")" = "2"
+check "extensions.bson ha il campo encryption con obbligatoria e preferita" \
+    test "$(tar -xzOf "$tr_tmp/backup.tar.gz" mongo/tenant_acme/extensions.bson | grep -ac -e 'encryption' -e 'obbligatoria' -e 'preferita' | sed 's/^[1-9][0-9]*$/si/')" = "si"
+check "platform_config.bson contiene il documento sip_tls (enabled, active e short $tr_short_renew)" \
+    test "$(tar -xzOf "$tr_tmp/backup.tar.gz" mongo/yggdrasil_control/platform_config.bson | grep -acF -e sip_tls -e "$tr_short_renew" | sed 's/^[1-9][0-9]*$/si/')" = "si"
+check "nessun file della cartella tls/ né coppia sip-<impronta>.key/.crt nell'elenco del backup" \
+    test "$(grep -cE '(^|/)tls(/|$)|sip-[0-9a-f]{16}\.(key|crt)|\.key$|\.pem$' "$tr_tmp/backup.list" || true)" = "0"
+check "nessuna riga della chiave privata (del pannello e di rinnovo) nel contenuto del backup" \
+    test "$(tar -xzOf "$tr_tmp/backup.tar.gz" | grep -acFf "$tr_tmp/righe-chiavi.txt" || true)" = "0"
+check "nessun certificato PEM né «PRIVATE KEY» nel contenuto del backup" \
+    test "$(tar -xzOf "$tr_tmp/backup.tar.gz" | grep -acF -e 'PRIVATE KEY' -e 'BEGIN CERTIFICATE' || true)" = "0"
+rm -f "$tr_tmp/backup.tar.gz"
+
+echo "-- 14. spegnimento: 409 con i riferimenti; tolti tutti, senza restart 409, con restart 200 e Asterisk riavviato (PID cambiato), 5061 chiusa, nessun [transport-tls]"
+ui_status=$(api_json tr-p-spegni-riferimenti PUT /platform/sip-tls "$platform_cookie" '{"enabled":false,"restart":true}')
+check "PUT /platform/sip-tls enabled=false con 185, 186, il telefono tls e il trunk TLS -> 409 (stato $ui_status)" test "$ui_status" = "409"
+check "il 409 elenca i riferimenti: acme con 2 interni, 1 telefono e 1 trunk" \
+    test "$(json_get /root/ui-tr-p-spegni-riferimenti.body '[(r["tenant"], r["extensions"], r["phones"], r["trunks"]) for r in d["references"]]')" = "[('acme', 2, 1, 1)]"
+check "il 409 porta il messaggio dei riferimenti" \
+    grep -qF 'Il SIP cifrato è in uso' /root/ui-tr-p-spegni-riferimenti.body
+check "ancora acceso: 5061 in ascolto" tr_tls_listening
+ui_status=$(api tr-via-rotta DELETE "/$tenant_slug/outbound-routes/tls16r" "$acme_cookie")
+check "DELETE rotta tls16r (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(api tr-via-trunk DELETE "/$tenant_slug/trunks/tlsprov" "$acme_cookie")
+check "DELETE trunk tlsprov (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(tr_encryption 185 nessuna)
+check "185 torna nessuna -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(tr_encryption 186 nessuna)
+check "186 torna nessuna -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(pv_phone tr-snom-udp PUT "/$tenant_slug/phones/000413aa1702" '{"vendor":"snom","model":"D785","extension":"186","transport":"udp"}')
+check "il telefono Snom torna su UDP -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "nessun riferimento rimasto" test "$(tr_sv 'd["references"]')" = "[]"
+ui_status=$(api_json tr-p-spegni-senza PUT /platform/sip-tls "$platform_cookie" '{"enabled":false}')
+check "spegnimento senza restart -> 409 «Serve il riavvio di Asterisk» (stato $ui_status)" \
+    test "$ui_status $(grep -c 'Serve il riavvio di Asterisk' /root/ui-tr-p-spegni-senza.body || true)" = "409 1"
+check "ancora acceso dopo il 409" test "$(tr_sv 'd["enabled"]')" = "True"
+tr_ast_pid=$(asterisk_pid)
+tr_ast_start=$(tr_asterisk_start "$tr_ast_pid")
+check "Asterisk in esecuzione prima dello spegnimento (PID $tr_ast_pid, avvio $tr_ast_start)" test -n "$tr_ast_pid" -a -n "$tr_ast_start"
+tr_disable_restart() {
+    curl -s -o /root/ui-tr-p-spegni.body -w '%{http_code}' --max-time 170 -X PUT -H "Cookie: $platform_cookie" \
+        -H 'Content-Type: application/json' --data '{"enabled":false,"restart":true}' "$ui_base/platform/sip-tls" || true
+}
+ui_status=$(tr_disable_restart)
+check "PUT enabled=false restart=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-p-spegni.body))" test "$ui_status" = "200"
+check "stato: spento, nessun riavvio da fare" test "$(tr_sv '(d["enabled"], d["restart_pending"])')" = "(False, False)"
+check "Asterisk è stato riavviato: nuovo PID diverso da $tr_ast_pid entro 120 s" wait_for 120 new_asterisk_running "$tr_ast_pid"
+tr_ast_pid_new=$(asterisk_pid)
+check "il PID è cambiato ($tr_ast_pid -> $tr_ast_pid_new) e anche l'istante d'avvio del processo" \
+    test "$tr_ast_pid_new" != "$tr_ast_pid" -a "$(tr_asterisk_start "$tr_ast_pid_new")" != "$tr_ast_start"
+check "il vecchio processo Asterisk non esiste più" process_is_gone "$tr_ast_pid"
+check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+check "pjsip.conf senza [transport-tls]" not grep -qxF '[transport-tls]' "$tr_pjsip"
+check "5061 chiusa: nessun ascolto" not tr_tls_listening
+check "5061 chiusa: l'handshake fallisce" not tr_hs spento
+check "la cartella tls/ resta (si rigenera dalla fonte)" test -d "$tr_tlsdir"
+for x in 185 186 187; do
+    check "endpoint di $x caricato dopo il riavvio entro 60 s" wait_for 60 tr_endpoint_loaded "$x"
+done
+
+echo "-- 14 (seguito). interno «obbligatoria» a TLS spento (stato incoerente): chiuso, REGISTER e INVITE rifiutati (401 o 403)"
+check "POST interno 188 (nessuna)" tr_ext 188
+check "188 diventa obbligatoria in MongoDB, fuori dal prodotto" mongo_rec cifratura-forza 188:obbligatoria
+check "esito: interno 188 obbligatoria trovati=1" grep -qx 'interno 188 obbligatoria trovati=1' "$rec_relay_file"
+tr_close_time=$(date +%s)
+ui_status=$(api tr-rigenera PUT "/$tenant_slug/extensions/187" "$acme_cookie" 'display_name=Cifrato+187+rigenerato')
+check "PUT 187 (rigenera la configurazione) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la modifica, entro 30 s" wait_for 30 reload_ok_since "$tr_close_time"
+tr_closed_section() {
+    sed -n "/^\[$tenant_slug-188\]$/,/^$/p" "$tr_pjsip"
+}
+check "pjsip.conf: l'endpoint di 188 è chiuso (nessun auth né aors, deny = 0.0.0.0/0.0.0.0) entro 20 s" \
+    wait_for 20 sh -c 'test "$(sed -n "/^\[$1-188\]$/,/^$/p" "$2" | grep -c -e "^auth =" -e "^aors =" || true)" = "0" && sed -n "/^\[$1-188\]$/,/^$/p" "$2" | grep -qxF "deny = 0.0.0.0/0.0.0.0"' sh "$tenant_slug" "$tr_pjsip"
+check "pjsip.conf: nessuna sezione auth né aor di 188 (nessuna password nel file)" \
+    test "$(grep -cE "^\[$tenant_slug-188\]$" "$tr_pjsip")" = "1"
+# tr_denied_code <codice>: 401 o 403 (Task 10: Asterisk sfida con 401 un
+# endpoint senza oggetto auth e non lo ammette mai; la spec scriveva 403).
+tr_denied_code() {
+    [ "$1" = "401" ] || [ "$1" = "403" ]
+}
+tr_closed_loaded() {
+    ast_cli "pjsip show endpoint $tenant_slug-188" 2>/dev/null | grep -E '^ *aors +:' | grep -qE ':[[:space:]]*$'
+}
+check "Asterisk ha ricaricato l'endpoint di 188 chiuso (nessun aors) entro 60 s" wait_for 60 tr_closed_loaded
+check "REGISTER di 188 su UDP con la password giusta: rifiutata" \
+    not tp tel tr-chiuso-reg 40 "$PBX_IP" register "$tr_user_188" "$tr_pass_188"
+check "risposta 401 o 403, mai 200: senza auth né aor nessuna password è valida (codice $(tp_last tr-chiuso-reg))" \
+    tr_denied_code "$(tp_last tr-chiuso-reg)"
+check "INVITE da 188 (stesso utente): rifiutato" \
+    not tp tel tr-chiuso-invite 40 "$PBX_IP" invite "$tr_user_188" "$tr_pass_188" 187
+check "risposta 401 o 403, mai 200 (codice $(tp_last tr-chiuso-invite))" tr_denied_code "$(tp_last tr-chiuso-invite)"
+check "INVITE verso 188 (da 187): non riesce, nessuna chiamata (codice $(not tp tel tr-verso-chiuso 40 "$PBX_IP" invite "$tr_user_187" "$tr_pass_187" 188 >/dev/null; tp_last tr-verso-chiuso))" \
+    test "$(tp_last tr-verso-chiuso)" -ge 400
+ui_status=$(api tr-via-188 DELETE "/$tenant_slug/extensions/188" "$acme_cookie")
+check "DELETE interno 188 (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+
+echo "-- 20. segreti e audit: nessuna riga della chiave né password di 185-187 in log, audit, REST; le azioni sip_tls.* ci sono"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+for action in sip_tls.enable sip_tls.reload sip_tls.cert_changed sip_tls.disable; do
+    check "platform_audit: $action" grep -q "^piattaforma .*\"action\":\"$action\"" "$rec_relay_file"
+done
+check "platform_audit: sip_tls.enable ha la fonte e l'impronta breve ($tr_short), mai la chiave" \
+    grep -q "^piattaforma .*\"action\":\"sip_tls.enable\".*$tr_short" "$rec_relay_file"
+tr_secret_labels=(
+    "righe della chiave del pannello e di rinnovo"
+    "password di 185" "password di 186" "password di 187"
+)
+check "le righe delle due chiavi sono assenti da audit_log e platform_audit" \
+    test "$(grep -acFf "$tr_tmp/righe-chiavi.txt" "$rec_relay_file" || true)" = "0"
+check "le righe delle due chiavi sono assenti dalle risposte REST della piattaforma" \
+    test "$(cat /root/ui-tr-p-*.body | grep -acFf "$tr_tmp/righe-chiavi.txt" || true)" = "0"
+check "le righe delle due chiavi sono assenti da asterisk.log" \
+    test "$(grep -acFf "$tr_tmp/righe-chiavi.txt" /var/log/yggdrasil/asterisk.log || true)" = "0"
+check "le righe delle due chiavi sono assenti da tutto /var/log/yggdrasil" \
+    test "$(grep -rl -F -f "$tr_tmp/righe-chiavi.txt" /var/log/yggdrasil 2>/dev/null | wc -l)" = "0"
+for x in 185 186 187; do
+    tr_secret_var="tr_pass_$x"
+    check "password di $x: assente da audit_log e platform_audit" not grep -qF -- "${!tr_secret_var}" "$rec_relay_file"
+    check "password di $x: assente dal log del servizio" absent_from_logs "${!tr_secret_var}"
+    check "password di $x: assente da asterisk.log" not grep -qF -- "${!tr_secret_var}" /var/log/yggdrasil/asterisk.log
+done
+check "nessuna password SIP nei risultati dei telefoni python (output senza segreti)" \
+    test "$(cat /root/tp-*.txt | grep -cF -e "$tr_pass_185" -e "$tr_pass_186" -e "$tr_pass_187" || true)" = "0"
+check "nessuna password SIP nel backup cifrato (come in 16n)" \
+    not grep -qaF -- "$tr_pass_185" "$bk_dir/$tr_backup"
+
+echo "-- pulizia della 16r: telefoni, interni, sorgente del certificato, file di prova"
+for mac in 805ec0aa1701 000413aa1702 000b82aa1703; do
+    ui_status=$(api tr-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
+    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+done
+tr_time=$(date +%s)
+for x in 185 186 187; do
+    ui_status=$(api tr-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$tr_time"
+check "la sorgente del certificato torna quella della 16o (root:yggdrasil 640)" tr_set_source "$tr_dir/orig.crt" "$tr_dir/orig.key"
+check "il SIP cifrato resta spento, senza riferimenti" \
+    test "$(tr_sv '(d["enabled"], d["references"])')" = "(False, [])"
+rm -rf "$tr_dir" "$tr_tmp"
+rm -f /root/tp-* /root/ui-tr-* /root/tr-cs-* /root/prov-tr-* /root/tui-tr-* "$tls_dir"/ca.srl
 
 echo "== 16p (seguito). pulizia e segreti della 16p, dopo la 16q che ne usa i telefoni"
 echo "-- pulizia della 16p: modello dei tasti, telefoni, interni, lotto"

@@ -3364,3 +3364,31 @@ La 16q ha 22 controlli nuovi: controllo preventivo 204/413/422/409 (con un caric
 corso), `Expect: 100-continue` in HTTP/1.1 con 3 MiB, anteprima e pagina con `Lettura` senza
 template, avviso del dettaglio solo dopo lo scaricamento, tolto dal primo scaricamento riuscito.
 Esito: debian-12 verde, 2935 verifiche (202 della 16q). Alpine non è rieseguito, come deciso.
+
+
+## 2026-12-07 — Fase 3, pezzo 4: prova end-to-end 16r (Task 10)
+
+Sezione 16r di `packaging/test/in-container-test.sh` con i 20 casi della spec §21 più sei
+controlli dei revisori: REFER da un interno «obbligatoria», interno chiuso, trunk TLS che non
+scende su UDP, chiave 0600 letta da Asterisk, spegnimento che riavvia Asterisk (PID e istante
+d'avvio cambiati), nome `sys_secure` nei documenti. Strumento: `packaging/test/sipp/tlsphone.py`
+(python3 con `ssl` e `pylibsrtp`, perché SIPp 3.6.1 non ha il TLS), con `run.sh py`, `pystart`
+e `put-file`. Esito: debian-12 verde, 3241 verifiche (306 della 16r); alpine-3.22 non
+eseguita, rinviata alla fine della Fase 3. Nessun difetto del prodotto trovato.
+
+Cose imparate dalla prova reale:
+- A TLS spento il gestore ha già letto il certificato del pannello: `source` è `panel` e
+  `active` è valorizzato anche con `enabled: false`.
+- `pjsip show contacts` tronca l'URI a «;transpo»: il contatto TLS si riconosce dalla
+  connessione stabilita sulla 5061.
+- Il contatto di un interno registrato su TLS sparisce quando il telefono chiude la connessione.
+- Dopo un rinnovo l'handshake mostra il certificato nuovo con qualche secondo di ritardo.
+- Un interno chiuso (senza auth né aor) riceve 401 da Asterisk su REGISTER e INVITE e non è mai
+  ammesso; la spec scriveva 403. Asterisk toglie auth e aors dell'endpoint solo dopo la ricarica.
+- Con TLS 1.3 l'handshake con un certificato di un'altra CA finisce lato operatore prima che
+  Asterisk chiuda: la prova è nessun INVITE arrivato e 503 al chiamante.
+- Il controllo 16 avvisa già con 2 giorni alla scadenza: i certificati di rinnovo del test durano 60 giorni.
+
+Limiti: nessun telefono fisico; SRTP provato come deciso dal Task 1; le parti **[ASSUNZIONE]**
+del Task 1 sui produttori restano da confermare su hardware. Ruling del piano: 7 (la 16r dentro
+la `direct_tls` della 16o), 3 (suite nuove) e 8 (nessuna ondata finale pianificata).

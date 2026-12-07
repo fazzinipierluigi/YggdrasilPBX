@@ -23,6 +23,13 @@
   (con registrazione o per indirizzo IP), rotte in uscita e in entrata con anteprima,
   chiamate attive in tempo reale. Asterisk è scaricato, verificato (firma ed25519) e
   supervisionato dal servizio; la configurazione si ricarica via ARI.
+- **SIP cifrato** (Fase 3, pezzo 4): trasporto TLS sulla porta 5061 e SRTP (SDES) con un solo
+  certificato della piattaforma, per interni (cifratura `nessuna`, `preferita`, `obbligatoria`),
+  telefoni (trasporto `tls`) e trunk. Un interno «obbligatoria» passa dalla guardia del
+  contesto `tenant-{slug}-sys_secure`, che risponde 488 a chi chiama senza un canale cifrato;
+  il rinnovo del certificato è una ricarica, lo spegnimento riavvia Asterisk. Prova end-to-end
+  16r (306 verifiche) con un telefono python che parla TLS e SRTP veri. Limiti: nessun telefono
+  fisico; le parti **[ASSUNZIONE]** delle prove preliminari vanno confermate su hardware.
 - **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
   scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più

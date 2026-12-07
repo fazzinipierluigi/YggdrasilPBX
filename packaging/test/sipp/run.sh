@@ -26,6 +26,17 @@
 #       contengono <testo> (per esempio "INVITE sip:"); fallisce (codice 1)
 #       se il file dei messaggi manca: uno 0 deve venire da un sipp che ha
 #       davvero tracciato i messaggi, non da un file assente.
+#   run.sh py <secondi> <script> <argomenti…>
+#       esegue /sipp/<script> con python3 in primo piano (al massimo
+#       <secondi>), ne stampa sempre l'output e ne restituisce il codice
+#       d'uscita (124 se scade). È il telefono TLS della sezione 16r
+#       (tlsphone.py); con pystart lo stesso script gira in background e
+#       pyout <nome> ne stampa l'output.
+#   run.sh pyout <nome>
+#       stampa l'output (/work/<nome>.out) di uno script avviato con pystart.
+#   run.sh put-file <nome> <contenuto in base64 su una riga>
+#       scrive /work/<nome> (certificati e chiavi dell'operatore TLS della
+#       16r); il nome è di sole lettere, cifre, punti e trattini.
 #   run.sh prov-ca <PEM in base64 su una riga>
 #       scrive la CA del test in /work/ca.pem (questi container non montano
 #       /relay): prov-get e prov-burst la usano per verificare il
@@ -196,6 +207,31 @@ count)
     # grep -c stampa 0 ed esce con 1 se non trova nulla.
     grep -c -F -e "$2" -- "$work/$name.msg" || true
     ;;
+py)
+    seconds=$1
+    script=$2
+    shift 2
+    valid_name "${script%.py}"
+    name="py-$$"
+    status=0
+    timeout -k 5 "$seconds" python3 -I "/sipp/$script" "$@" >"$work/$name.out" 2>&1 </dev/null || status=$?
+    cat "$work/$name.out"
+    rm -f "$work/$name.out"
+    echo "script $script: codice $status"
+    exit "$status"
+    ;;
+pyout)
+    name=$1
+    valid_name "$name"
+    cat "$work/$name.out"
+    ;;
+put-file)
+    case "$1" in
+    '' | *[!A-Za-z0-9.-]*) echo "nome non valido: $1" >&2; exit 2 ;;
+    esac
+    printf '%s' "$2" | base64 -d >"$work/$1"
+    echo "scritto $work/$1 ($(wc -c <"$work/$1") byte)"
+    ;;
 prov-ca)
     printf '%s' "$1" | base64 -d >"$work/ca.pem"
     grep -q 'BEGIN CERTIFICATE' "$work/ca.pem"
@@ -320,7 +356,7 @@ PYEOF
     exit "$status"
     ;;
 *)
-    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count|prov-ca|prov-get|prov-burst|prov-sum|sipp-subscribe …" >&2
+    echo "uso: run.sh run|start|pystart|py|pyout|put-file|wait|stop|ctl|count|prov-ca|prov-get|prov-burst|prov-sum|sipp-subscribe …" >&2
     exit 2
     ;;
 esac

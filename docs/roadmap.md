@@ -28,6 +28,17 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 - Docker usato solo come strumento di test (container MongoDB della suite, test di
   installazione su matrice di distribuzioni); il prodotto non usa container.
 
+## Fase 3, pezzo 4: SIP su TLS e SRTP (branch `feat/phase3-sip-tls`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/` del pezzo 4, piano
+`docs/superpowers/plans/2026-12-05-phase3-sip-tls.md`. Task 1-10 completati: trasporto TLS
+5061 con un certificato della piattaforma (fonte pannello o dedicata), SRTP SDES, cifratura per
+interno, telefono e trunk, guardia `tenant-{slug}-sys_secure`, controllo 16 di
+`check-security`; REST, web e TUI. Prova 16r verde su debian-12 (3241 verifiche, 306 della 16r);
+alpine-3.22 rinviata alla fine della Fase 3. Limiti: nessun telefono fisico, SRTP provato con
+`pylibsrtp` come deciso dal Task 1; le parti **[ASSUNZIONE]** del Task 1 sui produttori vanno
+confermate su hardware.
+
 ## Fase 3, pezzo 3: file personalizzati e firmware (branch `feat/phase3-templates-firmware`, merge non ancora eseguito)
 
 Spec `docs/superpowers/specs/2026-12-05-phase3-templates-firmware-design.md`, piano
