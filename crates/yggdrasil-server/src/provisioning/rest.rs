@@ -39,7 +39,8 @@
 //! - `PUT /{slug}/firmware/{vendor}/{model}` (`Scrittura`) `{"type":
 //!   "platform" | "off"}` o `{"type": "version", "version": …}`.
 //!
-//! Piattaforma (sessione di piattaforma): `GET` e `PUT
+//! Piattaforma (sessione di piattaforma): `GET` e `PUT /platform/tftp` (vedi
+//! `tftp::rest`); `GET` e `PUT
 //! /platform/provisioning` `{public_url, sip_host, allow_plain_http}`; la
 //! libreria dei firmware (spec del pezzo 3, §11.2): `GET /platform/firmware`
 //! → `LibraryView`; `POST /platform/firmware?vendor=…&version=…&models=…&
@@ -825,6 +826,7 @@ fn platform_router(state: AppState) -> Router {
             "/platform/firmware/{short_id}",
             axum::routing::put(firmware_update).delete(firmware_delete),
         )
+        .merge(crate::tftp::rest::platform_router())
         .layer(axum::middleware::from_fn(
             crate::security::rest::require_client_addr,
         ))

@@ -632,6 +632,142 @@ async fn settings_url_only_with_scrittura() {
     assert_eq!(invalid.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+fn tftp_on(fx: &Fx, port: u16) {
+    fx.state
+        .tftp
+        .config
+        .send_replace(yggdrasil_telephony::provisioning::tftp::TftpConfig {
+            enabled: true,
+            port,
+            ..Default::default()
+        });
+}
+
+fn dhcp_row(view: &Value, option: u64, vendor: &str, tftp: bool) -> Value {
+    view["dhcp"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["option"] == option
+                && row["vendors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == vendor)
+                && row["value"].as_str().unwrap().starts_with("tftp://") == tftp
+        })
+        .unwrap_or_else(|| panic!("riga {option} {vendor} tftp={tftp}: {view}"))
+        .clone()
+}
+
+#[tokio::test]
+async fn provisioning_view_has_tftp_url_and_dhcp() {
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    tftp_on(&fx, 6969);
+    let cookie = writer(&fx).await;
+    // La prima lettura crea le impostazioni (e il token).
+    let reply = call(&fx, Method::GET, "/acme/provisioning", &cookie, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let token = token(&fx).await;
+    let view = reply.json();
+    assert_eq!(
+        view["tftp_url"],
+        format!("tftp://sip.example.it:6969/{token}/")
+    );
+    let https = format!("https://pbx.example.it/_prov/{token}/");
+    let snom = dhcp_row(&view, 66, "snom", false);
+    assert_eq!(snom["value"], https);
+    assert_eq!(snom["assumption"], false);
+    let yealink = dhcp_row(&view, 66, "yealink", true);
+    assert_eq!(
+        yealink["value"],
+        format!("tftp://sip.example.it:6969/{token}/")
+    );
+    assert_eq!(yealink["assumption"], true);
+    let gs = view["dhcp"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["option"] == 66 && row["vendors"] == json!(["grandstream"]))
+        .unwrap();
+    assert_eq!(gs["value"], "sip.example.it");
+    assert_eq!(dhcp_row(&view, 160, "poly", false)["value"], https);
+    // La 43 è solo un esempio, senza produttori.
+    let tlv = view["dhcp"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["option"] == 43)
+        .unwrap();
+    assert_eq!(tlv["vendors"], json!([]));
+    assert!(!tlv["value"].as_str().unwrap().contains(&token));
+
+    // Porta cambiata e salvataggio: gli URL seguono.
+    tftp_on(&fx, 7070);
+    let body =
+        json!({"sip_host": "lan.example.it", "resync_min": 60, "language": "it", "networks": []});
+    let saved = call(&fx, Method::PUT, "/acme/provisioning", &cookie, Some(body)).await;
+    assert_eq!(
+        saved.json()["tftp_url"],
+        format!("tftp://lan.example.it:7070/{token}/")
+    );
+}
+
+#[tokio::test]
+async fn reader_sees_masked_token() {
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    tftp_on(&fx, 6969);
+    let reader = user(&fx, "reader", phones(Level::Lettura)).await;
+    let cookie = writer(&fx).await;
+    call(&fx, Method::GET, "/acme/provisioning", &cookie, None).await;
+    let token = token(&fx).await;
+    let reply = call(&fx, Method::GET, "/acme/provisioning", &reader, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let view = reply.json();
+    assert_eq!(view["tftp_url"], "tftp://sip.example.it:6969/********/");
+    assert_eq!(
+        dhcp_row(&view, 66, "yealink", true)["value"],
+        "tftp://sip.example.it:6969/********/"
+    );
+    assert_eq!(
+        dhcp_row(&view, 66, "snom", false)["value"],
+        "https://pbx.example.it/_prov/********/"
+    );
+    assert!(!reply.body.contains(&token), "{}", reply.body);
+}
+
+#[tokio::test]
+async fn tftp_url_null_when_off() {
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    // TFTP acceso con il provisioning spento: nessun URL, guida vuota.
+    tftp_on(&fx, 6969);
+    let view = call(&fx, Method::GET, "/acme/provisioning", &cookie, None)
+        .await
+        .json();
+    assert_eq!(view["tftp_url"], Value::Null);
+    assert_eq!(view["dhcp"], json!([]));
+    // TFTP spento con il provisioning acceso: nessun URL e nessuna riga TFTP.
+    configure_platform(&fx).await;
+    fx.state
+        .tftp
+        .config
+        .send_replace(yggdrasil_telephony::provisioning::tftp::TftpConfig::default());
+    let view = call(&fx, Method::GET, "/acme/provisioning", &cookie, None)
+        .await
+        .json();
+    assert_eq!(view["tftp_url"], Value::Null);
+    let rows = view["dhcp"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|row| !row["value"].as_str().unwrap().starts_with("tftp://"))
+    );
+}
+
 #[tokio::test]
 async fn rotation_endpoint_with_and_without_immediate() {
     let fx = fixture().await;
