@@ -34,6 +34,16 @@ pub fn EncryptionChoice(
     needs_transport: Option<Signal<bool>>,
 ) -> impl IntoView {
     let selected = RwSignal::new(value.clone());
+    // Con un trasporto senza TLS la cifratura non si sceglie e viaggia
+    // «nessuna»: il valore salvato non deve bloccare il salvataggio.
+    let sent_now = move || {
+        if needs_transport.is_some_and(|tls| !tls.get()) {
+            "nessuna".to_string()
+        } else {
+            selected.get()
+        }
+    };
+    let sent = sent_now();
     let blocked = move || !tls_available.get() || needs_transport.is_some_and(|tls| !tls.get());
     let cards = move || {
         ENCRYPTION_CHOICES
@@ -64,7 +74,7 @@ pub fn EncryptionChoice(
             <RadioGroup value=selected class="grid w-full gap-3 lg:grid-cols-3">
                 {cards()}
             </RadioGroup>
-            <input type="hidden" name="encryption" value=value prop:value=move || selected.get() />
+            <input type="hidden" name="encryption" value=sent.clone() prop:value=sent_now />
             <p
                 data-name="EncryptionOffNote"
                 class="text-sm text-muted-foreground"

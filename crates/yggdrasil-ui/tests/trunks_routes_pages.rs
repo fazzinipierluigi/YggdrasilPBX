@@ -1176,3 +1176,35 @@ async fn new_inbound_route_form_has_the_edit_header() {
     assert!(!html.contains("Crea rotta"), "{html}");
     assert_no_native_controls(&html);
 }
+
+/// Un trunk salvato con TLS e cifratura passato a UDP invia «nessuna»: il
+/// valore salvato non deve bloccare il salvataggio (i radio sono
+/// disabilitati e l'utente non potrebbe correggerlo).
+#[tokio::test]
+async fn encryption_of_a_trunk_without_tls_is_sent_as_none() {
+    let editor = |transport: &str| {
+        let mut detail = trunk_detail();
+        detail.transport = transport.to_string();
+        detail.encryption = "preferita".to_string();
+        with_level(AccessLevel::Scrittura, move || {
+            view! {
+                <TrunkEditor
+                    detail=detail.clone()
+                    blockers=Some(Ok::<TrunkUsage, ManageError>(TrunkUsage::default()))
+                    tenant="acme".to_string()
+                    tls_available=true
+                />
+            }
+            .into_any()
+        })
+    };
+    let hidden = |html: &str| -> String {
+        let at = html.find("name=\"encryption\"").expect("campo cifratura");
+        let tag = &html[html[..at].rfind('<').unwrap()..at + html[at..].find('>').unwrap()];
+        tag.to_string()
+    };
+    let udp = hidden(&editor("udp"));
+    assert!(udp.contains("value=\"nessuna\""), "{udp}");
+    let tls = hidden(&editor("tls"));
+    assert!(tls.contains("value=\"preferita\""), "{tls}");
+}

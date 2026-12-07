@@ -167,10 +167,16 @@ async fn tenant_cookie(state: &AppState) -> String {
             name: "telefoni".to_string(),
             priority: 10,
             is_system: false,
-            grants: vec![GrantEntry {
-                module: Module::Phones,
-                level: Level::Scrittura,
-            }],
+            grants: vec![
+                GrantEntry {
+                    module: Module::Phones,
+                    level: Level::Scrittura,
+                },
+                GrantEntry {
+                    module: Module::Extensions,
+                    level: Level::Scrittura,
+                },
+            ],
         })
         .await
         .unwrap();
@@ -289,8 +295,9 @@ async fn enable(fx: &Fixture) {
     );
 }
 
-/// Interno `100` di `acme` con la cifratura preferita.
-async fn encrypted_extension(fx: &Fixture) {
+/// Interno `100` di `acme`; con `encryption` anche la sua cifratura (serve
+/// il SIP cifrato acceso).
+async fn extension_100(fx: &Fixture, encryption: Option<Encryption>) {
     let slug = TenantSlug::parse("acme").unwrap();
     let context = TenantContext {
         db: fx.state.mongo.tenant(&slug),
@@ -307,9 +314,16 @@ async fn encrypted_extension(fx: &Fixture) {
     )
     .await
     .unwrap();
-    set_encryption(&fx.state, &context, "100", Some(Encryption::Preferita))
-        .await
-        .unwrap();
+    if encryption.is_some() {
+        set_encryption(&fx.state, &context, "100", encryption)
+            .await
+            .unwrap();
+    }
+}
+
+/// Interno `100` di `acme` con la cifratura preferita.
+async fn encrypted_extension(fx: &Fixture) {
+    extension_100(fx, Some(Encryption::Preferita)).await;
 }
 
 /// Il tag dello Switch dell'accensione, dall'`id` alla chiusura.
@@ -466,4 +480,65 @@ async fn the_page_never_carries_the_key() {
     for forbidden in [fx.key_marker.as_str(), "PRIVATE KEY", "BEGIN CERTIFICATE"] {
         assert!(!status.body.contains(forbidden), "{forbidden}");
     }
+}
+
+const SAVE_FIELDS: &str = "class_of_service=&max_devices=1&mobile_number=&mobile_mode=together&mobile_delay=&hot_desk=false";
+
+fn save_body(name: &str, encryption: &str) -> String {
+    format!(
+        "tenant=acme&number=100&display_name={name}&outbound_caller_id=&{SAVE_FIELDS}&encryption={encryption}"
+    )
+}
+
+async fn extension_detail(fx: &Fixture, cookie: &str) -> serde_json::Value {
+    let reply = call_as(fx, "extension_get", "tenant=acme&number=100", cookie).await;
+    serde_json::from_str(&reply.body).unwrap_or_else(|error| panic!("{error}: {}", reply.body))
+}
+
+/// «Salva» dell'interno con la «Cifratura» (SIP cifrato acceso): la scrive
+/// insieme al nome.
+#[tokio::test]
+async fn extension_save_writes_the_encryption() {
+    let fx = fixture(true).await;
+    enable(&fx).await;
+    extension_100(&fx, None).await;
+    let writer = tenant_cookie(&fx.state).await;
+    let reply = call_as(
+        &fx,
+        "extension_save",
+        &save_body("Nuovo", "obbligatoria"),
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let detail = extension_detail(&fx, &writer).await;
+    assert_eq!(detail["encryption"], "obbligatoria", "{detail}");
+    assert_eq!(detail["display_name"], "Nuovo", "{detail}");
+}
+
+/// Con il SIP cifrato spento «Salva» con una cifratura è rifiutato (422) e
+/// non scrive nulla, nemmeno il nome.
+#[tokio::test]
+async fn extension_save_with_tls_off_refuses_without_partial_writes() {
+    let fx = fixture(true).await;
+    extension_100(&fx, None).await;
+    let writer = tenant_cookie(&fx.state).await;
+    let before = extension_detail(&fx, &writer).await;
+    let reply = call_as(
+        &fx,
+        "extension_save",
+        &save_body("Altro", "preferita"),
+        &writer,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.message(), texts::ENCRYPTION_OFF);
+    let after = extension_detail(&fx, &writer).await;
+    assert_eq!(after["display_name"], before["display_name"], "{after}");
+    assert_eq!(after["encryption"], "nessuna", "{after}");
 }

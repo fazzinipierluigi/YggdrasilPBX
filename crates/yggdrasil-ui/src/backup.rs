@@ -218,6 +218,7 @@ pub const RESTORE_TLS_OFF_WARNING: &str =
     "Il tenant usa il SIP cifrato ma la piattaforma lo ha spento";
 /// Esito dell'URL del ripristino riuscito con l'avviso del SIP cifrato.
 pub const RESTORE_WARNING_OUTCOME: &str = "tenant_ripristinato_con_avviso";
+/// Ripristino riuscito (`{}`: lo slug).
 pub const RESTORED_TEMPLATE: &str = "Tenant {} ripristinato";
 /// Accanto all'esito del ripristino: il backup di sicurezza (`{}`: il nome).
 pub const SAFETY_BACKUP_TEMPLATE: &str = "Backup di sicurezza: {}";

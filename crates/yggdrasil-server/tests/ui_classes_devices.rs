@@ -733,6 +733,7 @@ async fn extension_page_saves_devices_and_warns_about_the_mobile() {
                 {"number": "100", "display_name": "Reception"},
                 {"number": "101", "display_name": "Magazzino"},
             ],
+            "tls_available": false,
         })
     );
     let reply = call(&router, "extension_form_options", "tenant=acme", &reader).await;

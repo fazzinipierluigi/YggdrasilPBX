@@ -400,13 +400,12 @@ fn TransportField(
     Effect::new(move |previous: Option<String>| {
         use wasm_bindgen::JsCast;
         let current = transport.get();
-        if let Some(previous) = previous.filter(|previous| *previous != current) {
+        if previous.is_some_and(|previous| previous != current) {
             let (from, to) = if current == "tls" {
                 (SIP_PLAIN_PORT, SIP_TLS_PORT)
             } else {
                 (SIP_TLS_PORT, SIP_PLAIN_PORT)
             };
-            let _ = previous;
             if let Some(input) = document()
                 .get_element_by_id("field-port")
                 .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())

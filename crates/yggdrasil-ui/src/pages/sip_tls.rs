@@ -163,7 +163,7 @@ fn SipTlsSections(view: SipTlsView) -> impl IntoView {
                     .map(|error| view! { <ErrorAlert error=error tenant=LOGIN /> })
             }}
             <StateCard view=view.clone() set=set reload=reload />
-            <CertCard active=view.active.clone() next_check=view.next_check_unix />
+            <CertCard active=view.active.clone() />
             <ReferencesCard rows=view.references.clone() />
             <p class="text-xs text-muted-foreground" data-name="SipTlsLimits">
                 {MANDATORY_LIMIT_NOTE} " " {HANDSHAKE_LIMIT_NOTE}
@@ -310,8 +310,7 @@ fn DisableDialog(set: ServerAction<PlatformSipTlsSet>) -> impl IntoView {
 
 /// Certificato attivo.
 #[component]
-fn CertCard(active: Option<SipTlsCertView>, next_check: Option<i64>) -> impl IntoView {
-    let _ = next_check;
+fn CertCard(active: Option<SipTlsCertView>) -> impl IntoView {
     let Some(cert) = active else {
         return view! {
             <SectionCard title=CERT_TITLE class="w-full">

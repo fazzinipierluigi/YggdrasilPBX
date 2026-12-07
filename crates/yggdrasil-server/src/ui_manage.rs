@@ -139,10 +139,14 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
     let error = match error {
         // Le regole del SIP cifrato hanno testi fissi (il MAC del telefono è
         // l'unico parametro): il messaggio del dominio non esce.
-        ServiceError::Invalid { field, message } if secure_sip_error(field, &message).is_some() => {
-            secure_sip_error(field, &message).unwrap_or_else(|| invalid(field, entity))
-        }
-        ServiceError::Invalid { field, .. } | ServiceError::Malformed { field, .. } => {
+        ServiceError::Invalid { field, message } => match secure_sip_error(field, &message) {
+            Some(shared) => shared,
+            None => {
+                tracing::info!("valore non valido nel campo {field}");
+                invalid(field, entity)
+            }
+        },
+        ServiceError::Malformed { field, .. } => {
             // Il messaggio del dominio può contenere il valore: solo il campo
             // nel log.
             tracing::info!("valore non valido nel campo {field}");
