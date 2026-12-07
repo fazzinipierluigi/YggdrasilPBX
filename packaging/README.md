@@ -2270,6 +2270,27 @@ differenze dell'init isolate nelle funzioni `svc_*`):
       0755, di nuovo ok), segreti e audit.
     Limiti: nessun telefono fisico e nessun firmware vero (file casuali); se un Yealink
     riscarica lo stesso firmware a ogni controllo si sa solo con l'hardware.
+16r. SIP cifrato (Fase 3, pezzo 4). Gira dentro la 16o, dopo la pulizia della 16q: riusa
+    `direct_tls`, la CA locale e il certificato di `$pv_dir` (fonte «panel»). Interni 185
+    (obbligatoria), 186 (preferita), 187 (nessuna) e 188 (chiuso a TLS spento); telefoni Yealink
+    T54W, Snom D785 e Grandstream GRP2614. SIPp 3.6.1 non ha il TLS: i telefoni sono
+    `packaging/test/sipp/tlsphone.py` (python3 con `ssl` e `pylibsrtp`, lanciato con
+    `run.sh py` e `run.sh pystart`; `run.sh put-file` porta i file nel container), che registra,
+    chiama, risponde, trasferisce (REFER) e rimanda i pacchetti cifrati per provare l'SRTP vero.
+    Due operazioni nuove di `mongo_rec`: `ruolo-interni-lettura` e `cifratura-forza`. Casi
+    provati: accensione con impronta uguale a `openssl`, `tls/` 0700 e chiave 0600 letta da
+    Asterisk; handshake con TLS 1.1 rifiutato e 1.2 e 1.3 accettati; validazioni a TLS spento;
+    i tre interni con RTP o SRTP e 488 senza crypto dalla guardia `sys_secure`; trasferimento cieco da un interno
+    obbligatoria; file dei telefoni (e Grandstream invariato); niente file cifrato in HTTP in
+    chiaro; blocco e «Reti ammesse» su TLS; rilevamento `sip_password`; rinnovo con la
+    chiamata UDP che non cade; rinnovo rotto (chiave sbagliata, scaduto); trunk TLS verso un
+    operatore python che non scende su UDP e rifiuta un'altra CA; permessi; pannello e TUI;
+    controllo 16 di `check-security` (ok, errore, avviso a 10 giorni); backup senza `tls/` né
+    chiavi; spegnimento con riavvio di Asterisk (PID e istante d'avvio cambiati); interno chiuso;
+    segreti assenti da log, audit e backup. Scostamenti dalla spec: caso 9 e interno chiuso
+    accettano 401 o 403 (Asterisk sfida con 401 un endpoint senza auth), caso 13 usa il
+    container `alt`, con TLS 1.3 l'handshake con la CA sbagliata finisce prima della chiusura
+    di Asterisk. Il controllo 16 della 16m passa da 15 a 16 controlli.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

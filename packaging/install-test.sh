@@ -570,6 +570,13 @@ print("tenant-beta-creato");
 #   in yggdrasil_control.tenants;
 # - prov-registri (16o): le voci di audit_log di acme e di platform_audit,
 #   una per riga, precedute da "acme " o "piattaforma ".
+# - ruolo-interni-lettura (16r): in "acme" il ruolo "solo-interni-lettura"
+#   (Extensions: Lettura) con l'utente "lettore-interni", con lo stesso hash
+#   di password di mrossi;
+# - cifratura-forza <numero>:<valore> (16r): scrive `encryption` di un interno
+#   di acme direttamente in MongoDB, come una modifica fuori dal prodotto
+#   (la REST rifiuta «obbligatoria» a TLS spento): serve allo stato
+#   incoerente da cui la generazione chiude l'interno (spec §9.4).
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
 recordings_js='
 const conn = new Mongo(process.env.MONGODB_URI);
@@ -633,6 +640,22 @@ if (op === "utenti") {
     acme.audit_log.find().sort({at: 1, _id: 1}).forEach(d => print("acme " + EJSON.stringify(d)));
     conn.getDB("yggdrasil_control").platform_audit.find().sort({at: 1})
         .forEach(d => print("piattaforma " + EJSON.stringify(d)));
+} else if (op === "ruolo-interni-lettura") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
+    acme.roles.insertOne({_id: "solo-interni-lettura", name: "Solo interni in lettura", priority: role.priority,
+        grants: [{module: "Extensions", level: "Lettura"}], is_system: false});
+    const id = require("crypto").randomUUID();
+    acme.users.insertOne({_id: id, display_name: "lettore-interni", username: "lettore-interni", email: null,
+        password_hash: admin.password_hash, created_at: new Date()});
+    acme.role_assignments.insertOne({_id: id, role_slugs: ["solo-interni-lettura"]});
+    print("ruolo-interni-lettura-creato");
+} else if (op === "cifratura-forza") {
+    const [number, value] = arg.split(":");
+    if (!["nessuna", "preferita", "obbligatoria"].includes(value)) { print("valore non valido"); quit(1); }
+    const r = acme.extensions.updateOne({_id: number}, {$set: {encryption: value}});
+    print("interno " + number + " " + value + " trovati=" + r.matchedCount);
 } else if (op === "impronta") {
     // Backup (sezione 16n). Argomento: "db" oppure "db:coll1,coll2". Una riga
     // per collezione con numero di documenti e SHA-256 dei documenti in
