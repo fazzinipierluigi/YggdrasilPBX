@@ -772,6 +772,49 @@ async fn wrong_tid_gets_error_5() {
     ));
 }
 
+/// M2: da un IP non fidato il socket del trasferimento resta muto.
+#[tokio::test]
+async fn untrusted_stranger_on_transfer_socket_gets_no_reply() {
+    let env = env().await;
+    let Some(ip) = local_non_loopback() else {
+        eprintln!("nessun IP non di loopback: prova saltata");
+        return;
+    };
+    let tok = token(&env.acme).await;
+    let socket = client_from("127.0.0.1").await;
+    let server: SocketAddr = format!("127.0.0.1:{}", env.port).parse().unwrap();
+    socket
+        .send_to(
+            &rrq(&name(&tok, YEALINK_FILE), "octet", &[("blksize", "8")]),
+            server,
+        )
+        .await
+        .unwrap();
+    let (Packet::Oack { .. }, tid) = recv(&socket, WAIT).await.unwrap() else {
+        panic!("atteso OACK");
+    };
+    let stranger = UdpSocket::bind(SocketAddr::new(ip, 0)).await.unwrap();
+    let before = env.state.tftp.refused_untrusted.load(Ordering::Relaxed);
+    stranger
+        .send_to(&encode(&Packet::Ack { block: 0 }), tid)
+        .await
+        .unwrap();
+    assert!(recv(&stranger, Duration::from_millis(800)).await.is_none());
+    assert_eq!(
+        env.state.tftp.refused_untrusted.load(Ordering::Relaxed),
+        before + 1
+    );
+    // Il trasferimento vero prosegue.
+    socket
+        .send_to(&encode(&Packet::Ack { block: 0 }), tid)
+        .await
+        .unwrap();
+    assert!(matches!(
+        recv(&socket, WAIT).await.unwrap().0,
+        Packet::Data { block: 1, .. }
+    ));
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes)
         .iter()

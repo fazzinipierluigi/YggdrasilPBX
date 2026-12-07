@@ -1467,7 +1467,7 @@ documentazione del produttore portano il badge «Da verificare» (`assumption`).
 | 66 | Snom | URL HTTPS del tenant (`https://…/_prov/<token>/`) |
 | 66 | Yealink, Poly, Fanvil | URL HTTPS del tenant (`assumption`) |
 | 66 (TFTP acceso) | Yealink, Snom, Poly, Fanvil | `tftp://host:porta/<token>/` (`assumption`) |
-| 66 (TFTP acceso) | Grandstream | solo l'host (senza schema è TFTP), con la 69 reindirizzata |
+| 66 (TFTP acceso) | Grandstream | `host/<token>` (senza schema è TFTP), con la 69 reindirizzata |
 | 160 | Poly (e Grandstream in alternativa) | URL HTTPS del tenant |
 | 43 | — | solo un esempio della forma TLV (`codice(1) lunghezza(1) valore`) |
 

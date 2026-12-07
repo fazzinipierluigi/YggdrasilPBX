@@ -269,7 +269,8 @@ fn inside(networks: &[String], ip: IpAddr) -> bool {
 }
 
 /// Le decisioni nell'ordine della spec, senza effetti: quelli delle risposte
-/// negative li applica [`refuse`] dopo il limitatore.
+/// negative li applica [`apply_refusal`] (l'HTTP prima passa dal
+/// limitatore di `http::refuse`).
 pub async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
     let platform = state.provisioning.platform();
 

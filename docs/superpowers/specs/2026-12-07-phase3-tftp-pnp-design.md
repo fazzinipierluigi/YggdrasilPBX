@@ -316,7 +316,7 @@ dominio, usata da REST, web e TUI. `DhcpHint { option, vendors, value, note, ass
 | 66 | Snom | URL HTTPS del tenant (`https://…/_prov/<token>/`) | no |
 | 66 | Yealink, Poly, Fanvil | URL HTTPS del tenant | sì |
 | 66 (con TFTP acceso) | Yealink, Snom, Poly, Fanvil | `tftp://host:porta/<token>/` | sì |
-| 66 (con TFTP acceso) | Grandstream | solo l'host (senza schema = TFTP), con la 69 reindirizzata | no (forma), sì (percorso col token) |
+| 66 (con TFTP acceso) | Grandstream | `host/<token>` (senza schema = TFTP), con la 69 reindirizzata | sì (che la 66 accetti un percorso) |
 | 160 | Poly (e Grandstream in alternativa) | URL HTTPS del tenant | no per Poly, sì per Grandstream |
 | 43 | — | solo un esempio della forma TLV (`codice(1) lunghezza(1) valore`), mai costruito per un produttore | sì |
 

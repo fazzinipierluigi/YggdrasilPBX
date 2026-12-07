@@ -293,7 +293,7 @@ async fn handle(state: &AppState, request: Request) {
                 pos: 0,
             };
             (
-                send_file(&socket, peer, source, len, &options, &masked).await,
+                send_file(state, &socket, peer, source, len, &options, &masked).await,
                 fetch,
             )
         }
@@ -393,7 +393,16 @@ async fn send_firmware(
         entry.version,
         asked.ip
     );
-    let outcome = send_file(socket, peer, Source::File(file), len, options, masked).await;
+    let outcome = send_file(
+        state,
+        socket,
+        peer,
+        Source::File(file),
+        len,
+        options,
+        masked,
+    )
+    .await;
     drop(permit);
     outcome
 }
@@ -401,6 +410,7 @@ async fn send_firmware(
 /// Manda `source` (`len` byte) al `peer`: OACK solo se il RRQ ha opzioni
 /// riconosciute, poi i blocchi con ritrasmissioni (spec §8.4).
 async fn send_file(
+    state: &AppState,
     socket: &UdpSocket,
     peer: SocketAddr,
     mut source: Source,
@@ -434,13 +444,18 @@ async fn send_file(
             }
             Ok(Ok((n, from))) => {
                 if from != peer {
-                    // TID sbagliato: solo un ERROR a chi l'ha mandato.
-                    let _ = socket
-                        .send_to(
-                            &encode(&Packet::error(ERR_UNKNOWN_TID, "Unknown transfer ID")),
-                            from,
-                        )
-                        .await;
+                    // TID sbagliato: ERROR 5 solo a un mittente fidato; da un
+                    // IP non fidato nessuna risposta (spec §8.2).
+                    if is_trusted(state, canonical_ip(from.ip())) {
+                        let _ = socket
+                            .send_to(
+                                &encode(&Packet::error(ERR_UNKNOWN_TID, "Unknown transfer ID")),
+                                from,
+                            )
+                            .await;
+                    } else {
+                        state.tftp.refused_untrusted.fetch_add(1, Ordering::Relaxed);
+                    }
                     continue;
                 }
                 match parse(&buf[..n]) {

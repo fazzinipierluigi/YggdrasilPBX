@@ -81,9 +81,9 @@ pub fn dhcp_guide(https_url: &str, tftp: Option<&TftpTarget>) -> Vec<DhcpHint> {
         guide.push(hint(
             66,
             &[Vendor::Grandstream],
-            tftp.host.clone(),
+            format!("{}/{}", tftp.host, tftp.token_path.trim_end_matches('/')),
             &format!(
-                "Solo l'host: senza schema il telefono usa il TFTP sulla porta 69, che l'host deve reindirizzare alla {}. La forma è documentata, il percorso col token da confermare sul telefono. {TOKEN_NOTE}",
+                "Host e percorso col token: senza schema il telefono usa il TFTP sulla porta 69, che l'host deve reindirizzare alla {}; il percorso porta il token perché il server vuole sempre <token>/<file>. Che il telefono accetti un percorso nella 66 è da confermare sul telefono. {TOKEN_NOTE}",
                 tftp.port
             ),
             true,

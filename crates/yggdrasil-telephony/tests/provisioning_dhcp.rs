@@ -58,13 +58,14 @@ fn dhcp_guide_values() {
         assert_eq!(hint.value, "tftp://sip.example.com:6969/tok123/");
         assert!(hint.assumption, "{vendor:?}");
     }
-    // Grandstream: il solo host, senza schema, porta o percorso.
+    // Grandstream: host e percorso col token, senza schema né porta.
     let gs = on
         .iter()
         .find(|h| h.option == 66 && h.vendors.contains(&Vendor::Grandstream))
         .unwrap();
-    assert_eq!(gs.value, "sip.example.com");
+    assert_eq!(gs.value, "sip.example.com/tok123");
     assert!(gs.assumption);
+    assert!(gs.note.contains("token"), "{}", gs.note);
     assert!(gs.note.contains("69"), "{}", gs.note);
     // Le righe HTTPS restano.
     assert_eq!(find(&on, 66, Vendor::Snom, false).value, HTTPS);
