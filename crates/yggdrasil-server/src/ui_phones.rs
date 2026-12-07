@@ -35,14 +35,14 @@ use yggdrasil_ui::phones::{
     conflict_message, invalid_message, parse_mac, parse_networks, validate_label, validate_resync,
 };
 use yggdrasil_ui::server::{
-    EffectiveKeyRow, EffectiveSettingsView, ExpansionView, ExtensionSlot, ExtraLineRow, FetchRow,
-    FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, KeyChoices, KeyErrorRow,
-    KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow, KeysForm, ManageError,
-    ManageFuture, ModelView, OverridesForm, PhoneDetailView, PhoneFirmwareView, PhoneForm,
-    PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
-    PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, RefusedRow,
-    TemplateErrorRow, TemplateFailureRow, TemplatePreviewView, TemplateSaveOutcome,
-    UnknownPhoneRow,
+    EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView, ExtensionSlot,
+    ExtraLineRow, FetchRow, FileTemplateEditorView, FileTemplateRowView, FirmwareRowView,
+    KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow,
+    KeysForm, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView,
+    PhoneFirmwareView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend,
+    PhonesView, PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
+    ProvisioningSettingsView, RefusedRow, TemplateErrorRow, TemplateFailureRow,
+    TemplatePreviewView, TemplateSaveOutcome, UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -218,7 +218,6 @@ fn warning_name(warning: &PhoneWarning) -> &'static str {
         PhoneWarning::OutsideAllowedNetworks => "fuori_reti_ammesse",
         PhoneWarning::NeverFetched => "mai_scaricato",
         PhoneWarning::TemplateInvalid => "file_personalizzato_non_valido",
-        // I testi per il pannello arrivano con il Task 8 del SIP cifrato.
         PhoneWarning::SecureConfigRefused => "cifrato_rifiutato_in_chiaro",
         PhoneWarning::CertificateHostMismatch => "certificato_non_copre_host",
         PhoneWarning::Firmware(_) => "firmware_mancante",
@@ -257,6 +256,15 @@ fn refused_row(refused: RefusedView) -> RefusedRow {
     RefusedRow {
         at_unix: unix(refused.at).unwrap_or_default(),
         ip: refused.ip,
+        reason: refused.reason.map(|reason| {
+            match reason {
+                yggdrasil_telephony::provisioning::RefusedReason::PlainHttp => "plain_http",
+                yggdrasil_telephony::provisioning::RefusedReason::SecureConfigOverHttp => {
+                    "secure_config_over_http"
+                }
+            }
+            .to_string()
+        }),
     }
 }
 
@@ -301,6 +309,22 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             .warnings
             .iter()
             .map(|w| warning_name(w).to_string())
+            .collect(),
+        lines: detail
+            .lines
+            .iter()
+            .map(|line| EffectiveLineRow {
+                line: line.line,
+                extension: line.extension.clone(),
+                transport: transport_name(line.transport).to_string(),
+                port: line.port,
+                srtp: match line.srtp {
+                    service::SrtpView::Off => "off",
+                    service::SrtpView::Optional => "optional",
+                    service::SrtpView::Mandatory => "mandatory",
+                }
+                .to_string(),
+            })
             .collect(),
         preview,
         extra_lines: detail
@@ -373,6 +397,13 @@ pub(crate) fn firmware_status_name(status: FirmwareStatus) -> &'static str {
 /// canale della TUI).
 pub(crate) fn phones_fail(error: ServiceError) -> ManageError {
     match &error {
+        ServiceError::Invalid { field, message }
+            if crate::ui_manage::secure_sip_error(field, &message).is_some() =>
+        {
+            let shared = crate::ui_manage::secure_sip_error(field, &message)
+                .unwrap_or_else(|| ManageError::at(field, invalid_message(field)));
+            crate::ui_manage::with_status(error.status(), shared)
+        }
         ServiceError::Invalid { field, .. } | ServiceError::Malformed { field, .. } => {
             // Il messaggio del dominio può contenere il valore: solo il campo
             // nel log.
@@ -413,6 +444,7 @@ pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
     let transport = match form.transport.as_str() {
         "" | "udp" => Transport::Udp,
         "tcp" => Transport::Tcp,
+        "tls" => Transport::Tls,
         _ => return Err(rejected_field("transport", INVALID_TRANSPORT)),
     };
     validate_label(&form.label).map_err(|message| rejected_field("label", message))?;

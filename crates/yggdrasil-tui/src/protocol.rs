@@ -1450,6 +1450,7 @@ mod tests {
 
     fn ext() -> ExtensionInput {
         ExtensionInput {
+            encryption: String::new(),
             number: "101".into(),
             display_name: "Anna".into(),
             outbound_caller_id: String::new(),
@@ -1505,6 +1506,8 @@ mod tests {
                 id: 11,
                 op: Op::TrunkCreate {
                     input: TrunkInput {
+                        encryption: String::new(),
+                        transport: String::new(),
                         name: "t".into(),
                         display_name: "T".into(),
                         host: "h".into(),
@@ -1693,6 +1696,8 @@ mod tests {
             members: s(),
         };
         let trunk = || TrunkInput {
+            encryption: String::new(),
+            transport: String::new(),
             name: s(),
             display_name: s(),
             host: s(),
@@ -1712,6 +1717,7 @@ mod tests {
             caller_id: s(),
         };
         let settings = || ExtensionSettingsInput {
+            encryption: String::new(),
             number: s(),
             display_name: s(),
             outbound_caller_id: s(),
@@ -2237,6 +2243,8 @@ mod tests {
             id: 1,
             op: Op::TrunkUpdate {
                 input: TrunkInput {
+                    encryption: String::new(),
+                    transport: String::new(),
                     name: "t".into(),
                     display_name: "T".into(),
                     host: "h".into(),

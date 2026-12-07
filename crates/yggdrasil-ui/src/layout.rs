@@ -31,10 +31,10 @@ use crate::server::{
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     AudioLines, BellRing, CalendarClock, ChartNoAxesGantt, ChevronsUpDown, DatabaseBackup, FileCog,
-    HardDriveDownload, History, LayoutDashboard, ListOrdered, Megaphone, Mic, Moon, Network,
-    PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings,
-    ShieldAlert, ShieldCheck, Smartphone, SquareParking, Sun, Table as TableIcon, Users, Voicemail,
-    Workflow,
+    HardDriveDownload, History, LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon,
+    Network, PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server,
+    Settings, ShieldAlert, ShieldCheck, Smartphone, SquareParking, Sun, Table as TableIcon, Users,
+    Voicemail, Workflow,
 };
 use leptos::prelude::*;
 
@@ -133,6 +133,8 @@ pub enum NavIcon {
     Provisioning,
     /// Libreria dei firmware dei telefoni.
     Firmware,
+    /// SIP cifrato (TLS e SRTP) della piattaforma.
+    SipTls,
 }
 
 impl NavIcon {
@@ -160,7 +162,8 @@ impl NavIcon {
             | Self::Security
             | Self::Backup
             | Self::Provisioning
-            | Self::Firmware => "Piattaforma",
+            | Self::Firmware
+            | Self::SipTls => "Piattaforma",
         }
     }
 
@@ -192,6 +195,7 @@ impl NavIcon {
             Self::Backup => view! { <DatabaseBackup /> }.into_any(),
             Self::Provisioning => view! { <FileCog /> }.into_any(),
             Self::Firmware => view! { <HardDriveDownload /> }.into_any(),
+            Self::SipTls => view! { <LockKeyhole /> }.into_any(),
         }
     }
 }
@@ -437,6 +441,11 @@ pub fn platform_nav() -> Vec<NavGroup> {
                 "/platform/admin/firmware".to_string(),
                 "Firmware",
                 NavIcon::Firmware,
+            ),
+            NavItem::new(
+                "/platform/admin/sip-tls".to_string(),
+                crate::security::SIP_TLS_TITLE,
+                NavIcon::SipTls,
             ),
         ],
     }]

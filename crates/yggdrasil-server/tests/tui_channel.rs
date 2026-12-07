@@ -540,6 +540,7 @@ async fn tenant_isolation_and_permissions() {
     );
     bob.call(Op::ExtensionUpdate {
         input: ExtensionInput {
+            encryption: String::new(),
             number: "101".into(),
             display_name: "Rubato".into(),
             outbound_caller_id: String::new(),
@@ -589,6 +590,7 @@ async fn tenant_isolation_and_permissions() {
         lister
             .call(Op::ExtensionCreate {
                 input: ExtensionInput {
+                    encryption: String::new(),
                     number: "102".into(),
                     display_name: "Nuovo".into(),
                     outbound_caller_id: String::new(),
@@ -621,6 +623,7 @@ async fn extension_create_regenerates_config_and_shows_password_once() {
     let created = admin
         .call(Op::ExtensionCreate {
             input: ExtensionInput {
+                encryption: String::new(),
                 number: "105".into(),
                 display_name: "Anna".into(),
                 outbound_caller_id: String::new(),
@@ -1203,6 +1206,7 @@ fn settings(
     hot_desk: bool,
 ) -> ui::ExtensionSettingsInput {
     ui::ExtensionSettingsInput {
+        encryption: String::new(),
         number: number.into(),
         display_name: format!("Interno {number}"),
         outbound_caller_id: String::new(),
@@ -1685,6 +1689,8 @@ async fn schedules_rules_pricing_and_timezone_run_the_web_backend() {
     admin
         .call(Op::TrunkCreate {
             input: ui::TrunkInput {
+                transport: String::new(),
+                encryption: String::new(),
                 name: "sede".into(),
                 display_name: "Sede".into(),
                 host: "sip.example.com".into(),
@@ -3240,6 +3246,7 @@ async fn dispatch_enforces_permissions_for_recordings() {
     // salvataggio fallisce le opzioni restano quelle di prima.
     let save = |caller_id: &str| Op::ExtensionUpdate {
         input: ExtensionInput {
+            encryption: String::new(),
             number: "101".into(),
             display_name: "Nuovo nome".into(),
             outbound_caller_id: caller_id.into(),
@@ -3324,6 +3331,7 @@ async fn dispatch_enforces_permissions_for_recordings() {
         .call(Op::RecordedSave {
             save: Box::new(Op::ExtensionUpdate {
                 input: ExtensionInput {
+                    encryption: String::new(),
                     number: "101".into(),
                     display_name: "Mai salvato".into(),
                     outbound_caller_id: String::new(),

@@ -108,11 +108,15 @@ pub fn backup_notice(
         "backup_avviato" => run_started(file?),
         "backup_cancellato" => crate::backup::DELETED.to_string(),
         "chiave_salvata" => KEY_MARKED_SAVED.to_string(),
-        "tenant_ripristinato" => {
+        outcome @ ("tenant_ripristinato" | crate::backup::RESTORE_WARNING_OUTCOME) => {
             let mut text = restored(tenant?);
             if let Some(file) = file {
                 text.push_str(". ");
                 text.push_str(&safety_backup(file));
+            }
+            if outcome == crate::backup::RESTORE_WARNING_OUTCOME {
+                text.push_str(". Attenzione: ");
+                text.push_str(crate::backup::RESTORE_TLS_OFF_WARNING);
             }
             text
         }

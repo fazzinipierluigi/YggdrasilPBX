@@ -31,6 +31,7 @@ use crate::pages::schedules::{ScheduleDetailPage, ScheduleNewPage, SchedulesPage
 use crate::pages::security::SecurityPage;
 use crate::pages::settings::TenantSettingsPage;
 use crate::pages::setup::SetupPage;
+use crate::pages::sip_tls::SipTlsPage;
 use crate::pages::sounds::{SoundDetailPage, SoundNewPage, SoundsPage};
 use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
 use crate::pages::voicemail::{VoicemailBoxPage, VoicemailPage};
@@ -107,6 +108,7 @@ pub fn App() -> impl IntoView {
                     ssr=SsrMode::Async
                 />
                 <Route path=path!("/platform/admin/firmware") view=FirmwarePage ssr=SsrMode::Async />
+                <Route path=path!("/platform/admin/sip-tls") view=SipTlsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
                 <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />

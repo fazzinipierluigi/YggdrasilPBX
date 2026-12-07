@@ -107,6 +107,11 @@ pub struct RestoreDoneView {
     pub nome: String,
     /// Backup «prima del ripristino» fatto all'inizio.
     pub backup_di_sicurezza: String,
+    /// Avvisi del ripristino riuscito (testi come
+    /// `crate::backup::RESTORE_TLS_OFF_WARNING`): il ripristino è fatto, ma
+    /// qualcosa va sistemato.
+    #[serde(default)]
+    pub avvisi: Vec<String>,
 }
 
 /// Chiave di recupero, solo per il pannello e solo dopo la conferma: mai

@@ -1608,3 +1608,88 @@ async fn queue_member_options_hide_names_without_the_extensions_list() {
         serde_json::json!([{"number": "100", "display_name": "Reception"}])
     );
 }
+
+/// Il SIP cifrato nel modulo e nell'elenco degli interni (Fase 3, pezzo 4):
+/// scelta «Cifratura» con la nota a TLS spento, il 422 mostrato dal modulo e
+/// la colonna dell'elenco.
+#[tokio::test]
+async fn encryption_choice_follows_the_platform_switch() {
+    use yggdrasil_ui::security as texts;
+
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    add_extension(state, "acme", "100", "Reception").await;
+    let router = ui::router(state.clone());
+    let writer = user_with(
+        state,
+        "scrittore",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+
+    // SIP cifrato spento: la scelta c'è, con la nota.
+    for uri in ["/acme/admin/extensions/new", "/acme/admin/extensions/100"] {
+        let reply = page(&router, uri, &writer).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        for expected in [
+            "data-name=\"EncryptionChoice\"",
+            "name=\"encryption\"",
+            texts::ENCRYPTION_LABEL,
+            "data-name=\"EncryptionOffNote\"",
+            "Il SIP cifrato non è attivo sulla piattaforma",
+        ] {
+            assert!(
+                reply.body.contains(expected),
+                "{uri} {expected}: {}",
+                reply.body
+            );
+        }
+        for (value, _, _) in texts::ENCRYPTION_CHOICES {
+            assert!(reply.body.contains(value), "{uri} {value}");
+        }
+    }
+
+    // Il 422: la cifratura con TLS spento è rifiutata con il testo fisso.
+    let reply = call(
+        &router,
+        "extension_create",
+        "tenant=acme&number=101&display_name=Cifrato&outbound_caller_id=&encryption=preferita",
+        &writer,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        error_of(&reply),
+        (Some("encryption".into()), texts::ENCRYPTION_OFF.into())
+    );
+    let reply = call(
+        &router,
+        "extension_create",
+        "tenant=acme&number=102&display_name=Strano&outbound_caller_id=&encryption=quasi",
+        &writer,
+    )
+    .await;
+    assert_eq!(
+        error_of(&reply),
+        (Some("encryption".into()), texts::INVALID_ENCRYPTION.into())
+    );
+
+    // L'elenco ha la colonna «Cifratura» con il valore dell'interno.
+    let reply = page(&router, "/acme/admin/extensions", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply.body.contains(texts::ENCRYPTION_LABEL),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains(&texts::encryption_label("nessuna")),
+        "{}",
+        reply.body
+    );
+}

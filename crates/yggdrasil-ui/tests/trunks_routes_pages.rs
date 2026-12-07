@@ -340,6 +340,8 @@ fn trunk_states_say_whether_the_trunk_works() {
 #[test]
 fn the_trunk_password_is_hidden_in_debug() {
     let input = TrunkInput {
+        transport: "udp".to_string(),
+        encryption: "nessuna".to_string(),
         name: "sede".to_string(),
         display_name: "Sede".to_string(),
         host: "sip.example.it".to_string(),
@@ -425,6 +427,8 @@ fn the_name_message_mentions_the_reserved_name() {
 fn the_trunk_password_is_hidden_in_debug_of_the_server_functions() {
     use yggdrasil_ui::server::{TrunkCreate, TrunkUpdate};
     let create = TrunkCreate {
+        transport: "udp".to_string(),
+        encryption: "nessuna".to_string(),
         tenant: "acme".to_string(),
         name: "sede".to_string(),
         display_name: "Sede".to_string(),
@@ -439,6 +443,8 @@ fn the_trunk_password_is_hidden_in_debug_of_the_server_functions() {
     assert!(!debug.contains("SegretoTrunk42"), "{debug}");
     assert!(debug.contains("utente"), "{debug}");
     let update = TrunkUpdate {
+        transport: "udp".to_string(),
+        encryption: "nessuna".to_string(),
         tenant: "acme".to_string(),
         name: "sede".to_string(),
         display_name: "Sede".to_string(),
@@ -590,6 +596,8 @@ async fn trunk_list_uses_list_grid_with_states_as_badges() {
 
 fn trunk_detail() -> TrunkDetail {
     TrunkDetail {
+        transport: "udp".to_string(),
+        encryption: "nessuna".to_string(),
         accepts_foreign_cli: false,
         name: "sede".to_string(),
         display_name: "Sede".to_string(),

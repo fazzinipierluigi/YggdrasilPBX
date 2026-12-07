@@ -270,6 +270,7 @@ async fn new_class_form_has_the_edit_header() {
 
 fn detail(number: &str, devices: ExtensionDevices) -> ExtensionDetail {
     ExtensionDetail {
+        encryption: "nessuna".to_string(),
         number: number.to_string(),
         display_name: "Reception".to_string(),
         sip_username: format!("acme-{number}"),
@@ -285,6 +286,7 @@ fn detail(number: &str, devices: ExtensionDevices) -> ExtensionDetail {
 
 fn form_options() -> ExtensionChoices {
     ExtensionChoices {
+        tls_available: false,
         classes: vec!["interne".to_string(), "italia".to_string()],
         desk_users: vec![
             MemberOption {

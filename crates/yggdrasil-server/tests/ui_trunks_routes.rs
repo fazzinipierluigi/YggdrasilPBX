@@ -1776,3 +1776,93 @@ async fn a_missing_destination_is_marked_like_a_missing_trunk() {
     assert!(!html.contains("102 · non esiste"), "{html}");
     assert!(html.contains("100 · Reception"), "{html}");
 }
+
+/// Trasporto e cifratura del trunk nel modulo (Fase 3, pezzo 4): Select
+/// «Trasporto», scelta «Cifratura» con la nota a TLS spento, i rifiuti con
+/// i testi fissi e i valori letti dal dettaglio.
+#[tokio::test]
+async fn trunk_transport_and_encryption_follow_the_platform_switch() {
+    use yggdrasil_ui::security as texts;
+
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let router = ui::router(state.clone());
+    let writer = user_with(state, "scrittore", vec![(Module::Trunks, Level::Scrittura)]).await;
+
+    let reply = page(&router, "/acme/admin/trunks/new", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for expected in [
+        texts::TRUNK_TRANSPORT_LABEL,
+        "name=\"transport\"",
+        "data-name=\"EncryptionChoice\"",
+        texts::ENCRYPTION_LABEL,
+        "data-name=\"TransportOffNote\"",
+        "Il SIP cifrato non è attivo sulla piattaforma",
+    ] {
+        assert!(reply.body.contains(expected), "{expected}: {}", reply.body);
+    }
+    for (value, label) in texts::TRUNK_TRANSPORTS {
+        assert!(reply.body.contains(value), "{value}");
+        assert!(reply.body.contains(label), "{label}");
+    }
+
+    // TLS spento: trasporto TLS e cifratura rifiutati con i testi fissi.
+    let reply = call(
+        &router,
+        "trunk_create",
+        "tenant=acme&name=cifrato&display_name=&host=sip.example.it&port=5061&auth_mode=registration&username=u&password=p&caller_id=&transport=tls&encryption=preferita",
+        &writer,
+    )
+    .await;
+    assert!(reply.status.is_client_error(), "{}", reply.body);
+    assert_eq!(error_of(&reply).1, texts::ENCRYPTION_OFF, "{}", reply.body);
+    let reply = call(
+        &router,
+        "trunk_create",
+        "tenant=acme&name=strano&display_name=&host=sip.example.it&port=5060&auth_mode=registration&username=u&password=p&caller_id=&transport=carrier",
+        &writer,
+    )
+    .await;
+    assert_eq!(
+        error_of(&reply),
+        (
+            Some("transport".to_string()),
+            texts::INVALID_TRUNK_TRANSPORT.to_string()
+        )
+    );
+    let reply = call(
+        &router,
+        "trunk_create",
+        "tenant=acme&name=udpcifrato&display_name=&host=sip.example.it&port=5060&auth_mode=registration&username=u&password=p&caller_id=&transport=udp&encryption=obbligatoria",
+        &writer,
+    )
+    .await;
+    assert!(reply.status.is_client_error(), "{}", reply.body);
+
+    // Il trunk in chiaro porta i valori nel dettaglio e nella pagina.
+    let reply = call(
+        &router,
+        "trunk_create",
+        "tenant=acme&name=chiaro&display_name=&host=sip.example.it&port=5060&auth_mode=registration&username=u&password=p&caller_id=&transport=udp&encryption=nessuna",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let value = call(&router, "trunk_get", "tenant=acme&name=chiaro", &writer)
+        .await
+        .json();
+    assert_eq!(value["transport"], "udp");
+    assert_eq!(value["encryption"], "nessuna");
+    let reply = page(&router, "/acme/admin/trunks/chiaro", &writer).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        reply.body.contains(texts::TRUNK_TRANSPORT_LABEL),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body.contains(&texts::encryption_label("nessuna")),
+        "{}",
+        reply.body
+    );
+}

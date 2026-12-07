@@ -58,3 +58,55 @@ pub struct SipTlsView {
     /// Spegnimento salvato con il riavvio di Asterisk da rifare.
     pub restart_pending: bool,
 }
+
+// ---------------------------------------------------- server function ----
+
+use super::manage::ManageError;
+use leptos::prelude::*;
+
+/// Stato della pagina di piattaforma. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_sip_tls")]
+pub async fn platform_sip_tls() -> Result<SipTlsView, ManageError> {
+    (super::manage::manage_backend()?.sip_tls.status)().await
+}
+
+/// Accende o spegne il SIP cifrato (`enabled`: `true` o `false`). Lo
+/// spegnimento riavvia Asterisk: serve `restart=true`, che la pagina manda
+/// dopo la conferma. Dopo l'esito la pagina si ricarica. Accesso
+/// dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_sip_tls_set")]
+pub async fn platform_sip_tls_set(
+    enabled: String,
+    #[server(default)] restart: String,
+) -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.sip_tls.set)(enabled, restart).await
+}
+
+/// «Ricarica ora»: controlla la coppia del certificato e la applica. Dopo
+/// l'esito la pagina si ricarica. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_sip_tls_reload")]
+pub async fn platform_sip_tls_reload() -> Result<(), ManageError> {
+    (super::manage::manage_backend()?.sip_tls.reload)().await
+}
+
+#[cfg(feature = "ssr")]
+pub use backend::SipTlsBackend;
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use super::SipTlsView;
+    use crate::server::manage::ManageFuture;
+
+    /// Implementazione lato server delle server function della pagina «SIP
+    /// cifrato», fornita da `yggdrasil-server` (`ui_sip_tls`) nel campo
+    /// `sip_tls` di `ManageBackend`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct SipTlsBackend {
+        pub status: fn() -> ManageFuture<SipTlsView>,
+        /// `enabled` e `restart` come testo del modulo.
+        pub set: fn(String, String) -> ManageFuture<()>,
+        pub reload: fn() -> ManageFuture<()>,
+    }
+}

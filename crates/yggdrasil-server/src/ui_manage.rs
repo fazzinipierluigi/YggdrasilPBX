@@ -52,11 +52,13 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     backup: crate::ui_backup::BACKEND,
     phones: crate::ui_phones::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
+    sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
     call_services: crate::ui_call_services::BACKEND,
     voicemail: crate::ui_voicemail::BACKEND,
     recordings: crate::ui_recordings::BACKEND,
     trunks_list: crate::ui_trunks::trunks_list,
+    trunk_form_options: crate::ui_trunks::trunk_form_options,
     trunk_get: crate::ui_trunks::trunk_get,
     trunk_blockers: crate::ui_trunks::trunk_blockers,
     trunk_create: crate::ui_trunks::trunk_create,
@@ -135,6 +137,11 @@ pub enum Entity {
 pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageError) {
     let status = error.status();
     let error = match error {
+        // Le regole del SIP cifrato hanno testi fissi (il MAC del telefono è
+        // l'unico parametro): il messaggio del dominio non esce.
+        ServiceError::Invalid { field, message } if secure_sip_error(field, &message).is_some() => {
+            secure_sip_error(field, &message).unwrap_or_else(|| invalid(field, entity))
+        }
         ServiceError::Invalid { field, .. } | ServiceError::Malformed { field, .. } => {
             // Il messaggio del dominio può contenere il valore: solo il campo
             // nel log.
@@ -414,6 +421,24 @@ pub async fn require_platform() -> Result<crate::platform_auth::PlatformAdminId,
         .map_err(ManageError::from)
 }
 
+/// Rifiuto del dominio sulla cifratura o sul trasporto (spec §9.4, §10.1,
+/// §12) nei testi condivisi; `None` se non è uno di quelli.
+pub fn secure_sip_error(field: &str, message: &str) -> Option<ManageError> {
+    use yggdrasil_ui::security as text;
+    if !matches!(field, "encryption" | "transport") {
+        return None;
+    }
+    if let Some(shared) = text::secure_sip_message(message) {
+        return Some(ManageError::at(field, shared));
+    }
+    let mac = text::phone_no_secure_sip_mac(message)?;
+    Some(ManageError::with_params(
+        Some(field),
+        text::PHONE_NO_SECURE_SIP,
+        &[mac],
+    ))
+}
+
 fn invalid(field: &'static str, entity: Entity) -> ManageError {
     let message = match field {
         "number" => ui::INVALID_NUMBER,
@@ -448,6 +473,8 @@ fn invalid(field: &'static str, entity: Entity) -> ManageError {
         "tariff" => ui::INVALID_TARIFF,
         "max_channels" => ui::INVALID_MAX_CHANNELS,
         "timezone" => ui::INVALID_TIMEZONE,
+        "encryption" => yggdrasil_ui::security::INVALID_ENCRYPTION,
+        "transport" => yggdrasil_ui::security::INVALID_TRUNK_TRANSPORT,
         "reason" => {
             return ManageError::with_params(
                 Some(field),

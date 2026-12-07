@@ -17,6 +17,7 @@ use yggdrasil_ui::server::{
 
 fn row(number: &str, name: &str, caller_id: Option<&str>) -> ExtensionRow {
     ExtensionRow {
+        encryption: "nessuna".to_string(),
         number: number.to_string(),
         display_name: name.to_string(),
         outbound_caller_id: caller_id.map(str::to_string),
@@ -775,6 +776,7 @@ fn assert_edit_header(html: &str, title: &str, form: &str, list: &str) {
 
 fn extension_detail() -> ExtensionDetail {
     ExtensionDetail {
+        encryption: "nessuna".to_string(),
         number: "100".to_string(),
         display_name: "Reception".to_string(),
         sip_username: "acme-100".to_string(),

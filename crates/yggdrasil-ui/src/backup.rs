@@ -212,6 +212,12 @@ pub const SETTINGS_SAVED: &str = "Impostazioni dei backup salvate";
 pub const DELETED: &str = "Backup cancellato";
 pub const KEY_MARKED_SAVED: &str = "Chiave di recupero segnata come salvata";
 /// Ripristino riuscito (`{}`: lo slug).
+/// Avviso del ripristino di un tenant che usa il SIP cifrato su una
+/// piattaforma che lo ha spento (la stessa riga dello strato di servizio).
+pub const RESTORE_TLS_OFF_WARNING: &str =
+    "Il tenant usa il SIP cifrato ma la piattaforma lo ha spento";
+/// Esito dell'URL del ripristino riuscito con l'avviso del SIP cifrato.
+pub const RESTORE_WARNING_OUTCOME: &str = "tenant_ripristinato_con_avviso";
 pub const RESTORED_TEMPLATE: &str = "Tenant {} ripristinato";
 /// Accanto all'esito del ripristino: il backup di sicurezza (`{}`: il nome).
 pub const SAFETY_BACKUP_TEMPLATE: &str = "Backup di sicurezza: {}";

@@ -1646,6 +1646,7 @@ pub fn PhoneEditor(
                 missing_firmware=detail.missing_firmware.clone()
             />
             <FirmwareCard detail=detail.clone() />
+            <LinesCard lines=detail.lines.clone() />
             <EffectiveCard detail=detail.clone() dect=dect />
             <FetchCard detail=detail.clone() />
             <ConnectCard url=url />
@@ -1820,6 +1821,51 @@ fn PhoneReadCard(detail: PhoneDetailView, dect: bool) -> impl IntoView {
     .into_any()
 }
 
+/// Linee effettive del telefono: trasporto, porta e SRTP che il file scrive
+/// per ogni linea con un interno (SIP cifrato). Senza linee, niente scheda.
+#[component]
+fn LinesCard(lines: Vec<crate::server::EffectiveLineRow>) -> impl IntoView {
+    use crate::phones::{
+        EFFECTIVE_LINES_LABEL, LINE_LABEL, LINE_PORT_LABEL, LINE_SRTP_LABEL, SRTP_LEVELS,
+    };
+    if lines.is_empty() {
+        return ().into_any();
+    }
+    let columns = vec![
+        GridColumn::new("line", LINE_LABEL, 90).primary(),
+        GridColumn::new("extension", EXTENSION_LABEL, 130).grow(),
+        GridColumn::new("transport", TRANSPORT_LABEL, 110),
+        GridColumn::new("port", LINE_PORT_LABEL, 90).class("tabular-nums"),
+        GridColumn::new("srtp", LINE_SRTP_LABEL, 140),
+    ];
+    let cell: CellFn<crate::server::EffectiveLineRow> = Arc::new(
+        |row: &crate::server::EffectiveLineRow, column: &'static str| match column {
+            "line" => row.line.to_string().into_any(),
+            "extension" => row.extension.clone().into_any(),
+            "transport" => label_of(&TRANSPORTS, &row.transport).into_any(),
+            "port" => row.port.to_string().into_any(),
+            _ => label_of(&SRTP_LEVELS, &row.srtp).into_any(),
+        },
+    );
+    view! {
+        <SectionCard title=EFFECTIVE_LINES_LABEL>
+            <div data-name="EffectiveLines" class="w-full min-w-0">
+                <ListGrid
+                    label=EFFECTIVE_LINES_LABEL
+                    columns=columns
+                    rows=Signal::stored(lines)
+                    row_key=Arc::new(|row: &crate::server::EffectiveLineRow| row.line.to_string())
+                    cell=cell
+                    row_href=Arc::new(|_: &crate::server::EffectiveLineRow| None)
+                    empty=|| ""
+                    unbounded=true
+                />
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
 /// Avvisi del telefono (nessuno: niente riquadro); quelli dei tasti con la
 /// posizione.
 #[component]
@@ -1988,6 +2034,15 @@ fn FetchCard(detail: PhoneDetailView) -> impl IntoView {
                 ", "
                 {format_restart(refused.at_unix)}
                 "."
+                {refused
+                    .reason
+                    .map(|reason| {
+                        view! {
+                            <span class="block text-muted-foreground" data-name="LastRefusedReason">
+                                {crate::phones::refused_reason_label(&reason)}
+                            </span>
+                        }
+                    })}
             </p>
         }
     });

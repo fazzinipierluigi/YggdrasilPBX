@@ -459,6 +459,12 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::PlatformSession,
         operation: "ui.platform_firmware",
     },
+    // SIP cifrato (Fase 3, pezzo 4): solo la piattaforma.
+    UiPage {
+        path: "/platform/admin/sip-tls",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_sip_tls",
+    },
 ];
 
 /// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
@@ -1074,6 +1080,12 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_LETTURA),
         operation: "ui.manage.trunk_get",
         probe_body: "tenant=acme&name=sonda",
+    },
+    UiServerFn {
+        path: "/api/trunk_form_options",
+        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+        operation: "ui.manage.trunk_form_options",
+        probe_body: "tenant=acme",
     },
     UiServerFn {
         path: "/api/trunk_blockers",
@@ -1766,6 +1778,25 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.phone_firmware_choice",
         probe_body: "tenant=acme&vendor=yealink&model=T54W&choice=platform",
     },
+    // SIP cifrato della piattaforma.
+    UiServerFn {
+        path: "/api/platform_sip_tls",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.sip_tls",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_sip_tls_set",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.sip_tls_set",
+        probe_body: "enabled=false",
+    },
+    UiServerFn {
+        path: "/api/platform_sip_tls_reload",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.sip_tls_reload",
+        probe_body: "",
+    },
     // Libreria dei firmware della piattaforma.
     UiServerFn {
         path: "/api/platform_firmware",
@@ -2251,6 +2282,10 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_blockers", route: "POST /api/trunk_blockers" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_form_options", route: "POST /api/trunk_form_options" }
 }
 
 inventory::submit! {

@@ -291,3 +291,38 @@ fn phone_files_and_firmware_routes_are_declared() {
         .expect("pagina di piattaforma «Firmware» dichiarata");
     assert!(matches!(platform.access, UiAccess::PlatformSession));
 }
+
+/// SIP cifrato (Fase 3, pezzo 4): pagina e server function di piattaforma
+/// solo con la sessione di piattaforma; il modulo del trunk legge se il TLS
+/// è acceso con `Trunks: Scrittura`.
+#[test]
+fn sip_tls_routes_are_declared() {
+    use yggdrasil_acl::Level;
+    for path in [
+        "/api/platform_sip_tls",
+        "/api/platform_sip_tls_set",
+        "/api/platform_sip_tls_reload",
+    ] {
+        let function = UI_SERVER_FNS
+            .iter()
+            .find(|f| f.path == path)
+            .unwrap_or_else(|| panic!("{path} senza voce in UI_SERVER_FNS"));
+        assert!(
+            matches!(function.access, UiAccess::PlatformSession),
+            "{path}: solo la sessione di piattaforma"
+        );
+    }
+    let options = UI_SERVER_FNS
+        .iter()
+        .find(|f| f.path == "/api/trunk_form_options")
+        .expect("/api/trunk_form_options dichiarata");
+    let UiAccess::Tenant(required) = options.access else {
+        panic!("le scelte del modulo del trunk richiedono un permesso del tenant");
+    };
+    assert_eq!(required.level, Level::Scrittura);
+    let page = UI_PAGES
+        .iter()
+        .find(|page| page.path == "/platform/admin/sip-tls")
+        .expect("pagina di piattaforma «SIP cifrato» dichiarata");
+    assert!(matches!(page.access, UiAccess::PlatformSession));
+}

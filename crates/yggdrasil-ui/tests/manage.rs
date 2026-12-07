@@ -400,6 +400,7 @@ async fn platform_shell_has_the_platform_entries() {
         ("/platform/admin/backup", "Backup"),
         ("/platform/admin/provisioning", "Provisioning"),
         ("/platform/admin/firmware", "Firmware"),
+        ("/platform/admin/sip-tls", "SIP cifrato"),
     ]);
     for url in [
         "/platform/",
@@ -424,7 +425,8 @@ async fn platform_shell_has_the_platform_entries() {
             "Sicurezza",
             "Backup",
             "Provisioning",
-            "Firmware"
+            "Firmware",
+            "SIP cifrato"
         ]
     );
 }

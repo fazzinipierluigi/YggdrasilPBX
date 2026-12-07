@@ -1951,3 +1951,75 @@ async fn firmware_tab_choice_and_back_to_the_platform() {
         reply.body
     );
 }
+
+/// SIP cifrato nel telefono (Fase 3, pezzo 4): «TLS» fra i trasporti del
+/// modulo, rifiutato con i testi fissi a SIP cifrato spento, e le linee
+/// effettive nel dettaglio.
+#[tokio::test]
+async fn phones_offer_tls_and_show_the_effective_lines() {
+    use yggdrasil_ui::phones as texts;
+    use yggdrasil_ui::security;
+
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    let cookie = admin(&fx.state).await;
+    extension(&fx.state, "100", 1, false).await;
+
+    // «TLS» è fra i trasporti del modulo.
+    let reply = page(&fx, "/acme/admin/phones/new", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for (value, label) in texts::TRANSPORTS {
+        assert!(reply.body.contains(label), "{label}: {}", reply.body);
+        assert!(
+            reply.body.contains(&format!("value=\"{value}\"")),
+            "{value}"
+        );
+    }
+    assert!(reply.body.contains(texts::TRANSPORT_TLS), "{}", reply.body);
+
+    // Il trasporto `tls` è riconosciuto; con il SIP cifrato spento è
+    // rifiutato dal servizio con il testo fisso, non come trasporto sconosciuto.
+    let body = phone_body(MAC_A, "T54W", "100", "").replace("transport=udp", "transport=tls");
+    let reply = call_as(&fx, "phone_create", &body, &cookie).await;
+    assert!(!reply.ok(), "{} {}", reply.status, reply.body);
+    let (field, message) = reply.error();
+    assert_ne!(message, texts::INVALID_TRANSPORT, "{}", reply.body);
+    assert_eq!(field.as_deref(), Some("transport"), "{}", reply.body);
+    assert_eq!(message, security::ENCRYPTION_OFF, "{}", reply.body);
+    let body = phone_body(MAC_A, "T54W", "100", "").replace("transport=udp", "transport=sctp");
+    let reply = call_as(&fx, "phone_create", &body, &cookie).await;
+    assert_eq!(
+        reply.error(),
+        (Some("transport".into()), texts::INVALID_TRANSPORT.into())
+    );
+
+    // Un telefono in chiaro: «Linee effettive» con trasporto, porta e SRTP.
+    let reply = call_as(
+        &fx,
+        "phone_create",
+        &phone_body(MAC_A, "T54W", "100", ""),
+        &cookie,
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let reply = page(&fx, &format!("/acme/admin/phones/{MAC_A}"), &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    for expected in [
+        texts::EFFECTIVE_LINES_LABEL,
+        "data-name=\"EffectiveLines\"",
+        texts::LINE_PORT_LABEL,
+        texts::LINE_SRTP_LABEL,
+        "5060",
+    ] {
+        assert!(reply.body.contains(expected), "{expected}: {}", reply.body);
+    }
+    // Gli avvisi nuovi hanno il loro testo, anche senza la causa.
+    assert_eq!(
+        texts::warning_label("cifrato_rifiutato_in_chiaro"),
+        texts::WARNING_SECURE_REFUSED
+    );
+    assert_eq!(
+        texts::warning_label("certificato_non_copre_host"),
+        texts::WARNING_CERT_HOST_MISMATCH
+    );
+}

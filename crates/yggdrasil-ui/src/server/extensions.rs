@@ -14,6 +14,12 @@ use super::manage::ManageError;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+/// Cifratura predefinita (`nessuna`), per le risposte di prima del SIP
+/// cifrato.
+fn no_encryption() -> String {
+    "nessuna".to_string()
+}
+
 /// Porta SIP dei telefoni (trasporti UDP e TCP della configurazione
 /// generata, `pjsip.conf`).
 pub const SIP_PORT: u16 = 5060;
@@ -65,6 +71,10 @@ pub struct ExtensionRow {
     /// Chiamate in corso dell'interno; `None` se non note o non visibili
     /// (vedi [`ExtensionList::calls`]).
     pub active_calls: Option<u32>,
+    /// Cifratura: `nessuna`, `preferita` o `obbligatoria`
+    /// (`crate::security::ENCRYPTION_CHOICES`).
+    #[serde(default = "no_encryption")]
+    pub encryption: String,
 }
 
 /// Risposta di [`extensions_list`].
@@ -95,6 +105,9 @@ pub struct ExtensionDetail {
     /// (Fase 2). Assente nelle risposte di prima: i valori predefiniti.
     #[serde(default)]
     pub devices: ExtensionDevices,
+    /// Cifratura dell'interno (SIP cifrato, Fase 3 pezzo 4).
+    #[serde(default = "no_encryption")]
+    pub encryption: String,
 }
 
 /// Dispositivi e reperibilità di un interno (sezione della pagina
@@ -162,6 +175,10 @@ impl Default for ExtensionDevices {
 pub struct ExtensionChoices {
     pub classes: Vec<String>,
     pub desk_users: Vec<super::MemberOption>,
+    /// Il SIP cifrato è acceso sulla piattaforma: la «Cifratura» si può
+    /// scegliere.
+    #[serde(default)]
+    pub tls_available: bool,
 }
 
 /// Modalità del cellulare nel modulo (`mobile_mode`): insieme ai telefoni.
@@ -194,6 +211,9 @@ pub struct ExtensionSettingsInput {
     /// le salvate, il testo vuoto le toglie.
     #[serde(default)]
     pub allowed_networks: Option<String>,
+    /// `nessuna`, `preferita` o `obbligatoria`; vuoto: resta la salvata.
+    #[serde(default)]
+    pub encryption: String,
 }
 
 /// Credenziali SIP di un interno appena creato o con la password appena
@@ -247,6 +267,10 @@ pub struct ExtensionInput {
     pub number: String,
     pub display_name: String,
     pub outbound_caller_id: String,
+    /// `nessuna`, `preferita` o `obbligatoria`; vuoto: resta la salvata
+    /// (`nessuna` per un interno nuovo).
+    #[serde(default)]
+    pub encryption: String,
 }
 
 /// Elenco degli interni del tenant con stato di registrazione e chiamate in
@@ -285,6 +309,7 @@ pub async fn extension_create(
     number: String,
     display_name: String,
     outbound_caller_id: String,
+    #[server(default)] encryption: String,
 ) -> Result<SipCredentials, ManageError> {
     (super::manage::manage_backend()?.extension_create)(
         tenant,
@@ -292,6 +317,7 @@ pub async fn extension_create(
             number,
             display_name,
             outbound_caller_id,
+            encryption,
         },
     )
     .await
@@ -305,6 +331,7 @@ pub async fn extension_update(
     number: String,
     display_name: String,
     outbound_caller_id: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.extension_update)(
         tenant,
@@ -312,6 +339,7 @@ pub async fn extension_update(
             number,
             display_name,
             outbound_caller_id,
+            encryption,
         },
     )
     .await
@@ -364,6 +392,7 @@ pub async fn extension_save(
     #[server(default)] can_record_sounds: String,
     #[server(default)] allowed_networks: String,
     #[server(default)] allowed_networks_set: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     // Un campo vuoto di un modulo arriva come assente: `allowed_networks_set`
     // dice se il modulo mandava il campo (vuoto: toglie le reti).
@@ -382,6 +411,7 @@ pub async fn extension_save(
             hot_desk,
             can_record_sounds,
             allowed_networks,
+            encryption,
         },
     )
     .await

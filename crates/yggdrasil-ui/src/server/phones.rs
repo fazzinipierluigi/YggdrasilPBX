@@ -57,6 +57,22 @@ pub struct FetchRow {
 pub struct RefusedRow {
     pub at_unix: i64,
     pub ip: String,
+    /// Motivo (`crate::phones::REFUSED_REASONS`), se il servizio lo dà.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Linea con un interno come la scrive il file del telefono: trasporto,
+/// porta e SRTP effettivi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveLineRow {
+    pub line: u8,
+    pub extension: String,
+    /// `udp`, `tcp` o `tls`.
+    pub transport: String,
+    pub port: u16,
+    /// `off`, `optional` o `mandatory` (`crate::phones::SRTP_LEVELS`).
+    pub srtp: String,
 }
 
 /// Pagina del telefono: mai la password SIP né il token.
@@ -70,6 +86,9 @@ pub struct PhoneDetailView {
     /// Valori di `crate::phones::WARNINGS`, nell'ordine del servizio
     /// (anche quelli dei tasti, col dettaglio in `key_warnings`).
     pub warnings: Vec<String>,
+    /// Linee con un interno, con trasporto, porta e SRTP effettivi.
+    #[serde(default)]
+    pub lines: Vec<EffectiveLineRow>,
     /// Anteprima della configurazione, mascherata (password `********`,
     /// token `<token>`).
     pub preview: String,

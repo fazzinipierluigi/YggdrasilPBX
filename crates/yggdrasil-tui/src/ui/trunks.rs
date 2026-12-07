@@ -483,6 +483,9 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         username: form.value("username").trim().to_string(),
         password: form.value("password").to_string(),
         caller_id: form.value("caller_id").trim().to_string(),
+        // Trasporto e cifratura nella TUI sono del Task 9: vuoto tiene il salvato.
+        transport: String::new(),
+        encryption: String::new(),
     };
     Ok(match save {
         Save::Create => Op::TrunkCreate {

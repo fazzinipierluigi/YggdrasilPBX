@@ -274,7 +274,7 @@ pub async fn update_extension_with_encryption(
 /// Le regole della cifratura (spec §9.4) senza scrivere: TLS della
 /// piattaforma e modelli dei telefoni dell'interno. `NotFound` se l'interno
 /// non esiste; `None` o lo stesso valore salvato passano.
-async fn check_encryption_change(
+pub(crate) async fn check_encryption_change(
     state: &AppState,
     tenant: &TenantContext,
     number: &str,

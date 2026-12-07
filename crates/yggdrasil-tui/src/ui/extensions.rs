@@ -626,6 +626,8 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         number,
         display_name: form.value("display_name").trim().to_string(),
         outbound_caller_id: form.value("outbound_caller_id").trim().to_string(),
+        // Il campo «Cifratura» della TUI è del Task 9: vuoto tiene la salvata.
+        encryption: String::new(),
     };
     Ok(match save {
         Save::Create => Op::ExtensionCreate {
@@ -674,6 +676,7 @@ fn settings_input(number: &str, form: &Form) -> Result<ExtensionSettingsInput, M
         hot_desk: desk.to_string(),
         can_record_sounds: form.value("can_record_sounds").to_string(),
         allowed_networks: Some(networks.join("\n")),
+        encryption: String::new(),
     })
 }
 

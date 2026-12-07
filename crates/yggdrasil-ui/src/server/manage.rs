@@ -889,7 +889,9 @@ mod backend {
     use crate::server::rules::{InboundRulesView, OutboundRulesView};
     use crate::server::schedules::{PreviewDay, ScheduleDetail, ScheduleInput, ScheduleRow};
     use crate::server::security::SecurityBackend;
-    use crate::server::trunks::{TrunkDetail, TrunkInput, TrunkList, TrunkPricingView, TrunkUsage};
+    use crate::server::trunks::{
+        TrunkDetail, TrunkFormChoices, TrunkInput, TrunkList, TrunkPricingView, TrunkUsage,
+    };
     use std::future::Future;
     use std::pin::Pin;
 
@@ -914,6 +916,8 @@ mod backend {
         pub phones: crate::server::phones::PhonesBackend,
         /// Libreria dei firmware della piattaforma (Fase 3, pezzo 3).
         pub firmware: crate::server::firmware::FirmwareBackend,
+        /// SIP cifrato della piattaforma (Fase 3, pezzo 4).
+        pub sip_tls: crate::server::sip_tls::SipTlsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,
@@ -951,6 +955,7 @@ mod backend {
         /// Registrazioni delle chiamate e opzione «Registra».
         pub recordings: crate::server::recordings::RecordingsBackend,
         pub trunks_list: fn(String) -> ManageFuture<TrunkList>,
+        pub trunk_form_options: fn(String) -> ManageFuture<TrunkFormChoices>,
         pub trunk_get: fn(String, String) -> ManageFuture<Option<TrunkDetail>>,
         pub trunk_blockers: fn(String, String) -> ManageFuture<TrunkUsage>,
         pub trunk_create: fn(String, TrunkInput) -> ManageFuture<()>,

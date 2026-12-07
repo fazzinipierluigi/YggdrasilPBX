@@ -125,9 +125,14 @@ fn restore(name: String, tenant: String, typed: String) -> ManageFuture<RestoreD
         let done = service::restore_tenant(&state, &ctx, &name, &tenant)
             .await
             .map_err(fail_backup)?;
+        let outcome = if done.avvisi.is_empty() {
+            "tenant_ripristinato"
+        } else {
+            yggdrasil_ui::backup::RESTORE_WARNING_OUTCOME
+        };
         redirect_to(&done_path(
             "stato",
-            "tenant_ripristinato",
+            outcome,
             Some(&done.backup_di_sicurezza),
             Some(&done.tenant),
         ));
