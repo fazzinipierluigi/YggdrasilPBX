@@ -69,6 +69,8 @@ pub fn cdr_search(tenant: String, query: CdrQuery) -> ManageFuture<CdrPage> {
     Box::pin(async move {
         let (state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
         let numbers_visible = also_allowed(&state, &tenant, PERSONAL_DATA_LETTURA).await;
+        let contacts_visible =
+            also_allowed(&state, &tenant, crate::ui_contacts::CONTACTS_LETTURA).await;
         let filter = filter(&query)?;
         let user_choice = user_view(&context, &user_id).await?;
         let CdrResult {
@@ -87,7 +89,7 @@ pub fn cdr_search(tenant: String, query: CdrQuery) -> ManageFuture<CdrPage> {
         Ok(CdrPage {
             rows: records
                 .into_iter()
-                .map(|record| row(record, &timezone))
+                .map(|record| row(record, &timezone, contacts_visible))
                 .collect(),
             page: query.page,
             has_more,
@@ -310,7 +312,7 @@ fn local_time(at: DateTime, timezone: &jiff::tz::TimeZone) -> String {
 }
 
 /// Riga della UI da un record già censurato dallo strato di servizio.
-fn row(record: CdrRecord, timezone: &jiff::tz::TimeZone) -> CdrRow {
+fn row(record: CdrRecord, timezone: &jiff::tz::TimeZone, contacts_visible: bool) -> CdrRow {
     let country = [&record.caller, &record.callee]
         .into_iter()
         .filter(|party| party.kind == PartyKind::External)
@@ -319,8 +321,8 @@ fn row(record: CdrRecord, timezone: &jiff::tz::TimeZone) -> CdrRow {
     CdrRow {
         id: record.id,
         started: local_time(record.started_at, timezone),
-        caller: party(record.caller),
-        callee: party(record.callee),
+        caller: party(record.caller, contacts_visible),
+        callee: party(record.callee, contacts_visible),
         country,
         talk_ms: record.talk_ms,
         total_ms: record.total_ms,
@@ -332,11 +334,14 @@ fn row(record: CdrRecord, timezone: &jiff::tz::TimeZone) -> CdrRow {
     }
 }
 
-fn party(party: Party) -> CdrPartyRow {
+/// Il link al contatto solo con `Contacts: Lettura` (spec §11): senza, l'id
+/// non lascia il server.
+fn party(party: Party, contacts_visible: bool) -> CdrPartyRow {
     CdrPartyRow {
         external: party.kind == PartyKind::External,
         number: party.number,
         name: party.name,
+        contact: party.contact.filter(|_| contacts_visible),
     }
 }
 

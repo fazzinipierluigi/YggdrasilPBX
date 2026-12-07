@@ -35,11 +35,13 @@ fn row(incomplete: bool) -> CdrRow {
             number: "+39065678XXXX".to_string(),
             name: Some("•••".to_string()),
             external: true,
+            contact: None,
         },
         callee: CdrPartyRow {
             number: "0612345678".to_string(),
             name: None,
             external: false,
+            contact: None,
         },
         country: Some(("IT".to_string(), "Italia".to_string())),
         talk_ms: 32_000,

@@ -1661,6 +1661,7 @@ mod cdr {
             number: number.into(),
             name: name.map(str::to_string),
             external,
+            contact: None,
         }
     }
 

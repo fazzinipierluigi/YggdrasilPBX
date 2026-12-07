@@ -889,6 +889,18 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "sip_host",
     "public_url",
     "allow_plain_http",
+    // Rubrica (Fase 3, pezzo 6).
+    "first_name",
+    "last_name",
+    "company",
+    "notes",
+    "numbers",
+    "ids",
+    "q",
+    "page",
+    "file",
+    "caller_name",
+    "contacts",
     // Tasti, linee in più e impostazioni dei telefoni (Fase 3, pezzo 2).
     "extra_lines",
     "expansion_modules",
@@ -954,6 +966,8 @@ mod backend {
         pub firmware: crate::server::firmware::FirmwareBackend,
         /// SIP cifrato della piattaforma (Fase 3, pezzo 4).
         pub sip_tls: crate::server::sip_tls::SipTlsBackend,
+        /// Rubrica condivisa del tenant (Fase 3, pezzo 6).
+        pub contacts: crate::server::contacts::ContactsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,

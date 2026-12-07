@@ -7,6 +7,7 @@ pub mod cdr;
 pub mod cdr_path;
 pub mod classes;
 pub mod conferences;
+pub mod contacts;
 pub mod dashboard;
 pub mod destination;
 pub mod encryption;
