@@ -3876,6 +3876,117 @@ fn tenant_phone_ops() -> Vec<(Op, Level)> {
     ]
 }
 
+/// `tftp_get` e `tftp_set` (Fase 3, pezzo 5): solo la sessione di
+/// piattaforma, stessi servizio, codici e messaggi della REST, audit senza
+/// IP, e la guida DHCP del tenant (`tftp_url`, `dhcp`) dalla operazione
+/// esistente del provisioning.
+#[tokio::test]
+async fn tftp_ops_are_platform_only_and_use_the_shared_service() {
+    use yggdrasil_server::services::platform_audit;
+    use yggdrasil_ui::phones::{INVALID_TFTP_PORT, TFTP_PORT_IS_SIP};
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    let connect = |tenant: Option<&'static str>, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(tenant, user, "password123").await;
+            assert!(matches!(reply, ServerMsg::LoginOk { .. }), "{reply:?}");
+            client
+        }
+    };
+    let mut gestore = connect(Some("acme"), "gestore").await;
+    let mut root = connect(None, "root").await;
+
+    // Una sessione del tenant non li raggiunge.
+    for op in [
+        Op::TftpGet,
+        Op::TftpSet {
+            enabled: true,
+            port: None,
+        },
+    ] {
+        assert!(op.is_platform());
+        assert_eq!(gestore.call(op.clone()).await, denied(), "{op:?}");
+    }
+
+    // Stato iniziale: spento, porta 6969; la forma è quella della vista.
+    let off = root.call(Op::TftpGet).await.unwrap();
+    assert_eq!(off["enabled"], false);
+    assert_eq!(off["port"], 6969);
+    assert_eq!(off["status"]["listening"], false);
+    assert_eq!(off["status"]["transfers"], 0);
+    assert_eq!(off["status"]["refused_untrusted"], 0);
+
+    // Porte fuori regola: stessi testi del pannello, nulla salvato.
+    for (port, message) in [
+        (1023, INVALID_TFTP_PORT),
+        (80, INVALID_TFTP_PORT),
+        (5060, TFTP_PORT_IS_SIP),
+        (5061, TFTP_PORT_IS_SIP),
+    ] {
+        assert_eq!(
+            root.call(Op::TftpSet {
+                enabled: true,
+                port: Some(port)
+            })
+            .await,
+            Err(ManageError::at("port", message)),
+            "{port}"
+        );
+    }
+    assert_eq!(root.call(Op::TftpGet).await.unwrap()["enabled"], false);
+    assert!(
+        platform_audit::list(&state.mongo.control())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Accensione con la porta nuova, poi spegnimento che tiene la porta.
+    let on = root
+        .call(Op::TftpSet {
+            enabled: true,
+            port: Some(7070),
+        })
+        .await
+        .unwrap();
+    assert_eq!(on["enabled"], true);
+    assert_eq!(on["port"], 7070);
+    let off = root
+        .call(Op::TftpSet {
+            enabled: false,
+            port: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(off["enabled"], false);
+    assert_eq!(off["port"], 7070);
+    let log = platform_audit::list(&state.mongo.control()).await.unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(
+        log.iter()
+            .all(|entry| entry.action == platform_audit::TFTP_SETTINGS_SET && entry.ip.is_none()),
+        "dalla TUI non c'è IP"
+    );
+    let subjects: Vec<&str> = log.iter().map(|entry| entry.subject.as_str()).collect();
+    assert!(subjects.contains(&"acceso, porta 7070"), "{subjects:?}");
+    assert!(subjects.contains(&"spento"), "{subjects:?}");
+
+    // Il tenant legge `tftp_url` e `dhcp` dall'operazione di sempre: senza
+    // provisioning acceso né host SIP non c'è guida.
+    let own = gestore.call(Op::ProvisioningGet).await.unwrap();
+    assert!(own["tftp_url"].is_null(), "{own}");
+    assert_eq!(own["dhcp"], serde_json::json!([]));
+}
+
 /// Ogni operazione passa dal servizio dei telefoni con il permesso della
 /// rotta REST, gli stessi testi d'errore della web e senza mai mostrare la
 /// password SIP né il token a chi non ha `Phones: Scrittura`.
