@@ -173,6 +173,7 @@ async fn harness(with_asterisk: bool) -> Harness {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     Harness {
         _mongo: test_mongo,

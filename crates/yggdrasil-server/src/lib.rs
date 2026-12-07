@@ -70,6 +70,7 @@ pub mod sound_recorder;
 pub mod sounds;
 mod tenant;
 mod tenant_migrations;
+pub mod tftp;
 pub mod tls;
 pub mod trunks;
 pub mod tui_channel;

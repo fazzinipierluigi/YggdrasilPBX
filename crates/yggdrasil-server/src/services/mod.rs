@@ -41,6 +41,7 @@ pub mod security;
 pub mod settings;
 pub mod sip_tls;
 pub mod sounds;
+pub mod tftp;
 pub mod trunks;
 pub mod voicemail;
 

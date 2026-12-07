@@ -652,6 +652,34 @@ fn sip_tls_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// TFTP: `up` non cambia documenti (i valori nuovi arrivano solo con gli
+/// scaricamenti), nessun indice.
+fn tftp_up(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async { Ok(()) })
+}
+
+/// Riporta i valori del TFTP a quelli che un binario precedente conosce:
+/// schema `tftp` in `http` e motivo `secure_config_over_tftp` in
+/// `secure_config_over_http`.
+fn tftp_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let phones = db.collection::<Document>(PHONES_COLLECTION);
+        phones
+            .update_many(
+                doc! { "last_fetch.scheme": "tftp" },
+                doc! { "$set": { "last_fetch.scheme": "http" } },
+            )
+            .await?;
+        phones
+            .update_many(
+                doc! { "last_refused.reason": "secure_config_over_tftp" },
+                doc! { "$set": { "last_refused.reason": "secure_config_over_http" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 /// Indici della rubrica condivisa: chiave dei numeri (ricerca del nome e
 /// duplicati) e ordine dell'elenco. Nessun documento cambia.
 fn contacts_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
@@ -797,7 +825,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             up: sip_tls_up,
             down: sip_tls_down,
         },
-        // La 17 è del pezzo 5 (TFTP): i numeri non devono essere contigui.
+        MigrationStep {
+            version: 17,
+            description: "TFTP: nessun cambio dei documenti né indici (down: last_fetch.scheme tftp diventa http e last_refused.reason secure_config_over_tftp diventa secure_config_over_http)",
+            up: tftp_up,
+            down: tftp_down,
+        },
         MigrationStep {
             version: 18,
             description: "rubrica condivisa: indici di contacts (numbers.key, sort_key e _id) (down: cancella contacts, il documento contacts di tenant_settings e toglie caller.contact e callee.contact dal registro)",

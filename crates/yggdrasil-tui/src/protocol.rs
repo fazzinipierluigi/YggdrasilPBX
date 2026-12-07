@@ -655,6 +655,15 @@ pub enum Op {
     PlatformProvisioningSet {
         input: PlatformProvisioningForm,
     },
+    /// TFTP integrato (`{enabled, port, status}`, come la REST di
+    /// piattaforma `/platform/tftp`).
+    TftpGet,
+    /// Accende o spegne il TFTP; `port` assente tiene quella corrente.
+    TftpSet {
+        enabled: bool,
+        #[serde(default)]
+        port: Option<u16>,
+    },
     /// Catalogo dei modelli (Fase 3, pezzo 2): `[{vendor, model, kind,
     /// lines, keys, line_keys, expansion}]`.
     PhoneModels,
@@ -1185,6 +1194,8 @@ impl Op {
             Self::ProvisioningUnknownDelete { .. } => "provisioning_unknown_delete",
             Self::PlatformProvisioningGet => "platform_provisioning_get",
             Self::PlatformProvisioningSet { .. } => "platform_provisioning_set",
+            Self::TftpGet => "tftp_get",
+            Self::TftpSet { .. } => "tftp_set",
             Self::PhoneModels => "phone_models",
             Self::PhoneKeysGet { .. } => "phone_keys_get",
             Self::PhoneKeysSet { .. } => "phone_keys_set",
@@ -1247,6 +1258,8 @@ impl Op {
             | Self::SipTlsReload
             | Self::PlatformProvisioningGet
             | Self::PlatformProvisioningSet { .. }
+            | Self::TftpGet
+            | Self::TftpSet { .. }
             | Self::FirmwareLibrary
             | Self::FirmwareDefaultSet { .. }
             | Self::FirmwareDelete { .. } => true,
@@ -2204,6 +2217,11 @@ mod tests {
             Op::PlatformProvisioningSet {
                 input: PlatformProvisioningForm::default(),
             },
+            Op::TftpGet,
+            Op::TftpSet {
+                enabled: true,
+                port: Some(6969),
+            },
             Op::PhoneModels,
             Op::PhoneKeysGet { mac: s() },
             Op::PhoneKeysSet {
@@ -2276,7 +2294,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 196);
+        assert_eq!(ops.len(), 198);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -2295,6 +2313,7 @@ mod tests {
             let expected = name.starts_with("platform_")
                 || name.starts_with("asterisk_")
                 || name.starts_with("sip_tls_")
+                || name.starts_with("tftp_")
                 || matches!(
                     name,
                     "firmware_library" | "firmware_default_set" | "firmware_delete"

@@ -24,6 +24,7 @@ const CSV: &str = "text/csv";
 async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
     AppState {
         contacts_lookup: Default::default(),
+        tftp: Default::default(),
         mongo: Arc::new(
             yggdrasil_db::MongoContext::connect(&mongo.uri)
                 .await

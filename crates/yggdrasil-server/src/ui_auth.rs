@@ -1751,6 +1751,19 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform.provisioning_save",
         probe_body: "public_url=&sip_host=&allow_plain_http=false",
     },
+    // TFTP integrato della piattaforma (Fase 3, pezzo 5).
+    UiServerFn {
+        path: "/api/platform_tftp",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tftp",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/platform_tftp_save",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tftp_save",
+        probe_body: "enabled=false&port=6969",
+    },
     // File personalizzati e firmware del tenant (Fase 3, pezzo 3): la
     // sorgente e le scritture con `Scrittura`.
     UiServerFn {

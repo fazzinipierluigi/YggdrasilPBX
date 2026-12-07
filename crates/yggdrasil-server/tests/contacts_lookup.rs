@@ -33,6 +33,7 @@ fn state_with(
 ) -> AppState {
     AppState {
         contacts_lookup: Default::default(),
+        tftp: Default::default(),
         mongo: Arc::new(mongo),
         key: axum_extra::extract::cookie::Key::generate(),
         shutdown: CancellationToken::new(),

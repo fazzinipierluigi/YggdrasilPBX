@@ -407,6 +407,7 @@ impl Content {
             (Self::PlatformTrunks(view), Purpose::PlatformTrunks) => view.on_reply(result),
             (Self::Security(view), Purpose::Security(tab)) => view.on_reply(tab, result),
             (Self::Provisioning(view), Purpose::Provisioning) => view.on_reply(result),
+            (Self::Provisioning(view), Purpose::Tftp) => view.on_tftp_reply(result),
             (Self::Firmware(view), Purpose::Firmware) => view.on_reply(result),
             (Self::Phones(view), Purpose::Phones(call)) => return view.on_reply(call, result),
             (Self::Contacts(view), Purpose::Contacts(call)) => return view.on_reply(call, result),

@@ -315,6 +315,8 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::FirmwareChoiceSet { .. }) => super::phones::run(op, t).await,
         op @ (Op::PlatformProvisioningGet
         | Op::PlatformProvisioningSet { .. }
+        | Op::TftpGet
+        | Op::TftpSet { .. }
         | Op::FirmwareLibrary
         | Op::FirmwareDefaultSet { .. }
         | Op::FirmwareDelete { .. }) => super::phones::run(op, t).await,

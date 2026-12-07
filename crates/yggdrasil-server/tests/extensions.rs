@@ -101,6 +101,7 @@ async fn list_with_elenco_permission_returns_200() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Extensions, Level::Elenco).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -137,6 +138,7 @@ async fn list_without_sufficient_permission_returns_403() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Extensions, Level::Nessuno).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -174,6 +176,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -225,6 +228,7 @@ async fn create_with_duplicate_number_returns_409() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -290,6 +294,7 @@ async fn get_unknown_number_returns_404() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Extensions, Level::Lettura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -327,6 +332,7 @@ async fn delete_with_scrittura_permission_removes_extension() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -384,6 +390,7 @@ async fn create_with_invalid_number_returns_400_and_does_not_touch_config() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -439,6 +446,7 @@ async fn create_response_exposes_sip_password_but_get_does_not() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -509,6 +517,7 @@ async fn put_valid_extension_updates_and_regenerates_config() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -599,6 +608,7 @@ async fn put_unknown_extension_returns_404_and_does_not_regenerate_config() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -669,6 +679,7 @@ async fn delete_unknown_extension_returns_404_and_does_not_regenerate_config() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -735,6 +746,7 @@ async fn create_with_number_of_existing_queue_returns_409_without_config_regen()
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -801,6 +813,7 @@ async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config()
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,
@@ -868,6 +881,7 @@ async fn extension_fixture() -> (
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,

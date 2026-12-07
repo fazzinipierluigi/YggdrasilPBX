@@ -8,7 +8,8 @@ FROM ${BASE}
 #   (groupadd, useradd), tar, gzip, tzdata (fusi orari di Asterisk);
 # - ciò che serve solo al test: openssl (CA locale di HTTPS), python3 (server
 #   degli artefatti), procps-ng (pgrep, ps), iproute (ss), findutils,
-#   diffutils (cmp, diff).
+#   diffutils (cmp, diff), nftables (nft: la tabella inet ygg_tftp della
+#   sezione 16s).
 # Differenze fra le versioni, gestite qui:
 # - curl: l'immagine di AlmaLinux 9 ha curl-minimal, che fornisce lo stesso
 #   comando ed è in conflitto con il pacchetto curl: si installa curl solo
@@ -21,7 +22,7 @@ RUN . /etc/os-release \
     && if command -v curl >/dev/null 2>&1; then curl=""; else curl=curl; fi \
     && dnf -y install --setopt=install_weak_deps=False systemd \
         bash $curl ca-certificates util-linux shadow-utils tar gzip tzdata \
-        openssl "$python" procps-ng iproute findutils diffutils \
+        openssl "$python" procps-ng iproute findutils diffutils nftables \
     && dnf clean all \
     && { command -v python3 >/dev/null 2>&1 || ln -s "/usr/bin/$python" /usr/local/bin/python3; } \
     && python3 -c 'import http.server; http.server.ThreadingHTTPServer' \

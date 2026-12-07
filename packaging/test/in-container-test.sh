@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16r, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16s, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -26,6 +26,8 @@
 #   16d..16o: 16c (tenant acme e beta, utenti, trunk, telefoni SIPp, sessioni)
 #   16p: 16o (provisioning HTTPS, HTTPS su 8443)   16r: 16o
 #   16q: 16p (telefoni e modello dei tasti) e quindi 16o
+#   16s: 16o (HTTPS su 8443, CA, ruoli e utenti della 16o; non usa lo stato
+#        della 16p, 16q e 16r, e gira dopo la 16r)
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -432,8 +434,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -6754,16 +6756,16 @@ check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
 sed 's/^/   | /' /root/check-security.out
 check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
-check "check-security: 16 controlli (il 16 «SIP cifrato» dal pezzo 4 della Fase 3), nessun errore" \
-    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "16 0"
+check "check-security: 17 controlli (il 16 «SIP cifrato» del pezzo 4 e il 17 «TFTP» del pezzo 5 della Fase 3), nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "17 0"
 sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
     case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
 ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: 16 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (16, 0)"
+check "GET /platform/security/check: 17 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (17, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -9803,6 +9805,680 @@ rm -f /root/tp-* /root/ui-tr-* /root/tr-cs-* /root/prov-tr-* /root/tui-tr-* "$tl
 
 else
     skip_section 16r
+fi
+if want 16s; then
+echo "== 16s. TFTP integrato e guida DHCP: spento di default, accensione, file dei telefoni con tftp-hpa, curl, busybox e python3, opzioni, file comuni e Poly, rete non fidata, token e nomi, configurazione cifrata, sola lettura, firmware e semaforo, reti del tenant, porta e reindirizzamento della 69, permessi, pannello, TUI, check-security, backup, segreti e spegnimento"
+# Spec del pezzo 5 della Fase 3, §20 (sezione scritta dal Task 7 del piano): gira
+# dentro la 16o, dopo la 16r e prima della «16p (seguito)», perché riusa la
+# configurazione direct_tls (HTTPS su 8443), la CA locale, le CA dei container
+# SIPp (/work/ca.pem), il provisioning di piattaforma e i ruoli della 16o
+# (l'utente tecnico con Phones: Lettura). Interni nuovi 198 (nessuna cifratura),
+# 189 (poi obbligatoria) e 178; telefoni Yealink T54W 80:5e:c0:aa:18:01 -> 198,
+# Snom D785 00:04:13:aa:18:02 -> 189 e Poly VVX450 64:16:7f:aa:18:03 -> 178
+# (un interno ha un solo telefono registrabile, quindi il Poly ha il suo; numeri
+# e MAC liberi: 188 è della 16r, 199 è l'interno inesistente della 16p e
+# nessun'altra sezione usa 198, 189, 178 né il prefisso aa:18).
+#
+# Strumenti: tftp-hpa, curl e il tftp di busybox nei container SIPp (run.sh
+# tftp-get) e packaging/test/sipp/tftpclient.py (run.sh py) per opzioni,
+# opzione sconosciuta, WRQ e TID sbagliato. Il container dei telefoni è la rete
+# fidata (rete fidata «/32» aggiunta in preparazione), quello alt no. Il
+# container del sistema in prova gira già con --privileged (l'init lo vuole),
+# quindi ha NET_ADMIN per la regola nftables del caso 12 senza altre opzioni;
+# il servizio resta senza capability (caso 2).
+#
+# Scostamenti dalla spec (§20), scritti anche nel report del Task 7:
+# - ordine: 1-7, 9-12, poi 15 (porta occupata), 13, 14, e per ultimi il caso 8
+#   (accende il TLS di piattaforma e lo spegne con il riavvio di Asterisk, che
+#   il resto non vuole), 16 e 17; l'avviso del controllo 17 per un telefono
+#   cifrato (caso 15) si prova dentro il caso 8;
+# - busybox è quello di Debian 12 (pacchetto busybox, 1.35) nel container SIPp,
+#   non quello di Alpine: il client TFTP gira sempre dalla rete, qualunque sia
+#   il sistema in prova;
+# - caso 4: i client sono tftp-hpa (netascii, nessuna opzione), curl (blksize
+#   1428), busybox (con e senza -b) e python3; tftp-hpa con -m binary per i
+#   firmware (netascii cambierebbe i byte binari);
+# - caso 10: il semaforo dei firmware si prova dal container del sistema, con
+#   17 trasferimenti dai sorgenti 127.0.0.1-5 (il tetto è di 4 per IP, quindi
+#   17 da un solo IP non arriverebbero al semaforo) e un piccolo script python3
+#   scritto qui; un secondo firmware (Snom) prova la forma
+#   <token>/snomD785/snomD785-firmware.htm con un file che esiste davvero;
+# - il file Snom della 16r usa il nome <mac>.xml, come nella 16o.
+ts_tmp=/var/tmp/ts16s
+ts_port=6969
+ts_pjsip=/etc/yggdrasil/asterisk/pjsip.conf
+ts_fw_version=96.86.0.99
+ts_fw_name=ts16s-t54w.rom
+ts_sn_version=10.1.99.1
+ts_sn_name=ts16s-d785.bin
+ts_extra_mac=805ec0aa1899
+rm -rf "$ts_tmp"
+mkdir -p "$ts_tmp"
+
+# ts_get <hpa|curl|busybox> <nome> <file remoto> [opzioni del client…]: run.sh
+# tftp-get dal container ts_from (tel, se non è impostata) verso ts_host e
+# ts_dport (il PBX e la porta TFTP, se non sono impostati); «rc», «size» e
+# «sha256» in /root/tftp-<nome>.txt.
+ts_get() {
+    local out
+    out=$(sipp_relay "${ts_from:-tel}" tftp-get "$2" "$1" "${ts_host:-$PBX_IP}" "${ts_dport:-$ts_port}" "$3" "${@:4}") || return 1
+    sed -n 's/^   | //p' <<<"$out" >"/root/tftp-$2.txt"
+}
+# ts_line <nome> <campo>: «rc», «size» o «sha256» di ts_get.
+ts_line() {
+    sed -n "s/^$2 //p" "/root/tftp-$1.txt" | head -n 1
+}
+# ts_same <nome> <SHA-256 atteso>: scaricato (codice 0) e con quel SHA-256.
+ts_same() {
+    [ "$(ts_line "$1" rc)" = "0" ] && [ "$(ts_line "$1" sha256)" = "$2" ]
+}
+# ts_dl <client> <nome> <file> <SHA-256 atteso> [opzioni…]: scarica e confronta.
+ts_dl() {
+    local client=$1 name=$2 file=$3 sha=$4
+    shift 4
+    ts_get "$client" "$name" "$file" "$@" && ts_same "$name" "$sha"
+}
+# ts_py <tel|alt> <nome> <secondi> <argomenti di tftpclient.py…>: l'output (una
+# riga per fatto) in /root/tc-<nome>.txt; torna 0 anche per ERROR e TIMEOUT del
+# client, che si leggono dalle righe.
+ts_py() {
+    local cont=$1 name=$2 secs=$3
+    shift 3
+    sipp_relay "$cont" py "$secs" tftpclient.py "$@" >"/root/tc-$name.raw" || true
+    sed -n 's/^   | //p' "/root/tc-$name.raw" >"/root/tc-$name.txt"
+    sed 's/^/   > /' "/root/tc-$name.txt" >&2
+}
+# ts_py_has <nome> <regex>: una riga dell'output.
+ts_py_has() {
+    grep -qE -- "$2" "/root/tc-$1.txt"
+}
+# ts_py_field <nome> <prefisso> <chiave>: il valore di chiave=valore sulla prima
+# riga che comincia per <prefisso>.
+ts_py_field() {
+    sed -n "s/^$2 .*$3=\([^ ]*\).*/\1/p" "/root/tc-$1.txt" | head -n 1
+}
+# ts_oack <nome>: le opzioni dell'OACK («blksize=1428 tsize=…»), vuote se non c'è.
+ts_oack() {
+    sed -n 's/^OACK *//p' "/root/tc-$1.txt" | head -n 1
+}
+# ts_expect <nome> <regex> <argomenti di ts_py…>: lancia dal container dei
+# telefoni (20 s al massimo) e dice se l'output ha la riga.
+ts_expect() {
+    local name=$1 regex=$2
+    shift 2
+    ts_py tel "$name" 20 "$@" && ts_py_has "$name" "$regex"
+}
+# ts_stato: GET /platform/tftp in /root/ui-ts-stato.body.
+ts_stato() {
+    api ts-stato GET /platform/tftp "$platform_cookie"
+}
+# ts_sv <espressione Python su d>: valore dallo stato.
+ts_sv() {
+    [ "$(ts_stato)" = "200" ] || return 0
+    json_get /root/ui-ts-stato.body "$1"
+}
+# ts_put <nome> <JSON>: PUT /platform/tftp; stampa il codice.
+ts_put() {
+    api_json "ts-$1" PUT /platform/tftp "$platform_cookie" "$2"
+}
+# ts_on_port <porta>: la porta UDP è in ascolto nel processo del servizio.
+ts_on_port() {
+    ss -lunp 2>/dev/null | grep -E ":$1[[:space:]]" | grep -q "pid=$(svc_pid),"
+}
+ts_port_open() {
+    ss -lun 2>/dev/null | grep -qE ":$1[[:space:]]"
+}
+# ts_has_contact <utente SIP>: l'AoR ha una registrazione in Asterisk.
+ts_has_contact() {
+    ast_cli "pjsip show contacts" 2>/dev/null | grep -q "Contact:  *$1/sip:"
+}
+# ts_transfers_zero, ts_bind_error: stato di /platform/tftp.
+ts_transfers_zero() {
+    [ "$(ts_sv 'd["status"]["transfers"]')" = "0" ]
+}
+ts_bind_error() {
+    [ "$(ts_sv '(d["status"]["listening"], d["status"]["error"] is not None)')" = "(False, True)" ]
+}
+# ts_ext <numero>: crea l'interno; utente e password SIP in ts_user_<numero> e
+# ts_pass_<numero>.
+ts_ext() {
+    local status number=$1
+    status=$(api "ts-int-$number" POST "/$tenant_slug/extensions" "$acme_cookie" "number=$number&display_name=TFTP+$number")
+    [ "$status" = "201" ] || { echo "   POST interno $number -> $status"; return 1; }
+    printf -v "ts_user_$number" '%s' "$(json_get "/root/ui-ts-int-$number.body" 'd["sip_username"]')"
+    printf -v "ts_pass_$number" '%s' "$(json_get "/root/ui-ts-int-$number.body" 'd["sip_password"]')"
+}
+ts_endpoint_loaded() {
+    local user="ts_user_$1"
+    ca_endpoint_loaded "${!user}"
+}
+# ts_encryption <numero> <valore>: PUT dell'interno con la cifratura; codice.
+ts_encryption() {
+    api "ts-enc-$1" PUT "/$tenant_slug/extensions/$1" "$acme_cookie" "display_name=TFTP+$1&encryption=$2"
+}
+# ts_https <nome> <file> <user-agent>: run.sh prov-sum dal container alt (un IP
+# diverso da quello del TFTP, così last_fetch si riscrive); stato 200 e, in
+# /root/prov-ts-<nome>.txt, size e sha256 del file in HTTPS. Si chiede senza
+# User-Agent, come il TFTP: alcuni file (stato del firmware, linea del
+# firmware) dipendono dalla versione che il telefono dichiara.
+ts_https() {
+    local out
+    out=$(sipp_relay alt prov-sum "ts-$1" GET "${ts_url}$2" "$3") || return 1
+    sed -n 's/^   | //p' <<<"$out" >"/root/prov-ts-$1.txt"
+    [ "$(sed -n 's/^status //p' "/root/prov-ts-$1.txt" | head -n 1)" = "200" ]
+}
+ts_https_sha() {
+    sed -n 's/^sha256 //p' "/root/prov-ts-$1.txt" | head -n 1
+}
+ts_https_size() {
+    sed -n 's/^size //p' "/root/prov-ts-$1.txt" | head -n 1
+}
+# ts_scan <ip>: eventi prov_scan «ignorato perché fidato» di <ip> in memoria.
+ts_scan() {
+    sec_events "$1" ignorato_fidato prov_scan
+}
+ts_scan_is() {
+    [ "$(ts_scan "$1")" = "$2" ]
+}
+# ts_phone <nome> <mac a 12 cifre>: GET del dettaglio del telefono di acme.
+ts_phone() {
+    api "ts-ph-$1" GET "/$tenant_slug/phones/$2" "$acme_cookie"
+}
+# ts_check17 <nome>: check-security da root (il controllo 17 della CLI vede il
+# documento e le reti, non il listener); la riga del controllo 17 su stdout.
+ts_check17() {
+    "$tui_bin" check-security --config "$config_file" >"/root/ts-cs-$1.out" 2>&1 || true
+    grep -E '^\[(ok|avviso|errore)\] 17\. ' "/root/ts-cs-$1.out" | head -n 1 || true
+}
+# ts_rest17: il livello del controllo 17 dalla REST (che vede il listener).
+ts_rest17() {
+    [ "$(api ts-cs GET /platform/security/check "$platform_cookie")" = "200" ] || return 0
+    json_get /root/ui-ts-cs.body 'next((c["level"] for c in d if c["id"] == 17), "")'
+}
+ts_rest17_is() {
+    [ "$(ts_rest17)" = "$1" ]
+}
+# ts_tls_off: spegne il SIP cifrato con il riavvio di Asterisk (come la 16r).
+ts_tls_off() {
+    curl -s -o /root/ui-ts-tls-spegni.body -w '%{http_code}' --max-time 170 -X PUT -H "Cookie: $platform_cookie" \
+        -H 'Content-Type: application/json' --data '{"enabled":false,"restart":true}' "$ui_base/platform/sip-tls" || true
+}
+ts_tls_listening() {
+    ss -ltn 2>/dev/null | grep -qE ':5061[[:space:]]'
+}
+# ts_upload <nome> <file> <query>: POST /platform/firmware con il corpo grezzo; codice.
+ts_upload() {
+    ui_request "$1" -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+        --data-binary "@$2" "$ui_base/platform/firmware?$3"
+}
+
+echo "-- 0. preparazione: provisioning di piattaforma, interni 198, 189 e 178, tre telefoni, firmware finti, rete fidata, SHA-256 dei file in HTTPS"
+ts_time=$(date +%s)
+check "stato iniziale del SIP cifrato: spento (la 16r l'ha lasciato spento), nessun riferimento" \
+    test "$(api ts-tls-iniziale GET /platform/sip-tls "$platform_cookie") $(json_get /root/ui-ts-tls-iniziale.body '(d["enabled"], d["references"])')" = "200 (False, [])"
+for x in 198 189 178; do
+    check "POST /$tenant_slug/extensions $x -> 201" ts_ext "$x"
+done
+check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$ts_time"
+for x in 198 189 178; do
+    check "endpoint di $x caricato entro 30 s" wait_for 30 ts_endpoint_loaded "$x"
+done
+ui_status=$(pv_platform "$pv_platform_on")
+check "provisioning di piattaforma acceso (public_url, host SIP $PBX_IP, HTTP in chiaro spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json ts-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ts_url=$(pv_url ts-url "$tenant_slug" "$acme_cookie")
+ts_tok=$(pv_token_of "$ts_url")
+check "URL di provisioning di acme con un token di 32 caratteri" test "${#ts_tok}" = "32"
+ui_status=$(pv_phone ts-tel-1 POST "/$tenant_slug/phones" "$(pv_phone_json 80:5E:C0:AA:18:01 yealink T54W 198)")
+check "POST /$tenant_slug/phones Yealink T54W 80:5E:C0:AA:18:01 -> 198: 201 (stato $ui_status: $(head -c 200 /root/ui-ts-tel-1.body))" test "$ui_status" = "201"
+ui_status=$(pv_phone ts-tel-2 POST "/$tenant_slug/phones" "$(pv_phone_json 00:04:13:AA:18:02 snom D785 189)")
+check "POST /$tenant_slug/phones Snom D785 00:04:13:AA:18:02 -> 189: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone ts-tel-3 POST "/$tenant_slug/phones" "$(pv_phone_json 64:16:7F:AA:18:03 poly VVX450 178)")
+check "POST /$tenant_slug/phones Poly VVX450 64:16:7F:AA:18:03 -> 178: 201 (stato $ui_status)" test "$ui_status" = "201"
+check "firmware finto da 3 MiB per il Yealink T54W (byte casuali)" \
+    sh -c 'head -c 3145728 /dev/urandom >"$1/t54w.bin" && test "$(stat -c %s "$1/t54w.bin")" = 3145728' sh "$ts_tmp"
+check "firmware finto da 1 MiB per lo Snom D785 (byte casuali)" \
+    sh -c 'head -c 1048576 /dev/urandom >"$1/d785.bin" && test "$(stat -c %s "$1/d785.bin")" = 1048576' sh "$ts_tmp"
+ts_fw_sha=$(sha256sum "$ts_tmp/t54w.bin" | cut -d' ' -f1)
+ts_sn_sha=$(sha256sum "$ts_tmp/d785.bin" | cut -d' ' -f1)
+ui_status=$(ts_upload ts-up-t54w "$ts_tmp/t54w.bin" "vendor=yealink&models=T54W&version=$ts_fw_version&file_name=$ts_fw_name&sha256=$ts_fw_sha")
+check "POST /platform/firmware Yealink T54W $ts_fw_version (3 MiB) -> 201 (stato $ui_status: $(head -c 200 /root/ui-ts-up-t54w.body))" test "$ui_status" = "201"
+ts_fw_short=$(json_get /root/ui-ts-up-t54w.body 'd["short_id"]')
+ui_status=$(ts_upload ts-up-d785 "$ts_tmp/d785.bin" "vendor=snom&models=D785&version=$ts_sn_version&file_name=$ts_sn_name&sha256=$ts_sn_sha")
+check "POST /platform/firmware Snom D785 $ts_sn_version (1 MiB) -> 201 (stato $ui_status: $(head -c 200 /root/ui-ts-up-d785.body))" test "$ui_status" = "201"
+ts_sn_short=$(json_get /root/ui-ts-up-d785.body 'd["short_id"]')
+ui_status=$(api_json ts-sc-t54w PUT "/$tenant_slug/firmware/yealink/T54W" "$acme_cookie" "{\"type\":\"version\",\"version\":\"$ts_fw_version\"}")
+check "acme sceglie il firmware $ts_fw_version per il T54W -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-sc-t54w.body))" test "$ui_status" = "200"
+ui_status=$(api_json ts-sc-d785 PUT "/$tenant_slug/firmware/snom/D785" "$acme_cookie" "{\"type\":\"version\",\"version\":\"$ts_sn_version\"}")
+check "acme sceglie il firmware $ts_sn_version per lo Snom D785 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+# I file di riferimento in HTTPS dal container alt: size e SHA-256 dei byte; le
+# credenziali del Yealink dal corpo.
+check "file Yealink di 198 in HTTPS (da alt) -> 200" ts_https y198 805ec0aa1801.cfg ""
+check "file comune del T54W in HTTPS -> 200" ts_https ycomune y000000000096.cfg ""
+check "file Snom di 189 in HTTPS -> 200" ts_https s189 000413aa1802.xml ""
+check "master del VVX450 in HTTPS -> 200" ts_https pmaster 64167faa1803.cfg ""
+check "file -yggdrasil.cfg del VVX450 in HTTPS -> 200" ts_https pyggdrasil 64167faa1803-yggdrasil.cfg ""
+check "stato del firmware Snom (snomD785-firmware.htm) in HTTPS -> 200" ts_https sfw snomD785-firmware.htm ""
+check "firmware T54W in HTTPS (fw-<short_id>-$ts_fw_name): lo stesso SHA-256 del file caricato" \
+    test "$(ts_https tfw "fw-$ts_fw_short-$ts_fw_name" "" && ts_https_sha tfw)" = "$ts_fw_sha"
+check "SHA-256 del file Yealink preso ($(ts_https_sha y198 | cut -c1-12)…, $(ts_https_size y198) byte)" test "$(ts_https_sha y198 | wc -c)" = "65"
+pv_get alt ts-y198-corpo "${ts_url}805ec0aa1801.cfg" "" || true
+pv_body ts-y198-corpo >/root/ts-y198.cfg
+ts_cfg_user=$(sed -n 's/^account\.1\.auth_name = //p' /root/ts-y198.cfg)
+ts_cfg_pass=$(sed -n 's/^account\.1\.password = //p' /root/ts-y198.cfg)
+check "il file di 198 porta l'utente SIP e la password dell'interno (non stampate)" \
+    test "$ts_cfg_user" = "$ts_user_198" -a "$ts_cfg_pass" = "$ts_pass_198"
+ts_pjsip_sum() {
+    sha256sum "$ts_pjsip" "$svc_file" | cut -d' ' -f1 | tr '\n' ' '
+}
+sleep 3
+ts_files_before=$(ts_pjsip_sum)
+
+echo "-- 1. spento di default: nessun socket sulla 6969, un RRQ va in timeout, controllo 17 ok"
+check "GET /platform/tftp: spento, porta $ts_port, non in ascolto, nessun trasferimento" \
+    test "$(ts_sv '(d["enabled"], d["port"], d["status"]["listening"], d["status"]["error"], d["status"]["transfers"])')" = "(False, $ts_port, False, None, 0)"
+check "ss -lun: nessun socket sulla $ts_port" not ts_port_open "$ts_port"
+check "un RRQ da $SIPP_PHONE_IP (fidata) a $PBX_IP:$ts_port va in timeout" ts_expect s1-spento '^TIMEOUT$' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --wait 3
+check "check-security: il controllo 17 è ok ($(ts_check17 s1))" test "$(ts_check17 s1 | cut -c1-4)" = "[ok]"
+
+echo "-- 2. accensione: PUT /platform/tftp, 6969 del processo yggdrasil, CapEff zero, unità e pjsip.conf invariati"
+ui_status=$(ts_put accendi '{"enabled":true}')
+check "PUT /platform/tftp enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-accendi.body))" test "$ui_status" = "200"
+check "la risposta ha enabled, porta $ts_port e lo stato" \
+    test "$(json_get /root/ui-ts-accendi.body '(d["enabled"], d["port"], sorted(d["status"]))')" \
+    = "(True, $ts_port, ['error', 'listening', 'refused_untrusted', 'since', 'transfers'])"
+check "la $ts_port UDP è in ascolto nel processo yggdrasil (PID $(svc_pid)) entro 20 s" wait_for 20 ts_on_port "$ts_port"
+check "stato: in ascolto, nessun errore, since presente" \
+    test "$(ts_sv '(d["status"]["listening"], d["status"]["error"], d["status"]["since"] is not None)')" = "(True, None, True)"
+check "CapEff del servizio a zero (nessuna capability, nemmeno per la porta)" \
+    test "$(awk '/^CapEff:/ {print $2}' "/proc/$(svc_pid)/status")" = "0000000000000000"
+sleep 3
+check "unità/script dell'init e pjsip.conf invariati dall'accensione" test "$(ts_pjsip_sum)" = "$ts_files_before"
+check "check-security: il controllo 17 resta ok con la rete fidata ($(ts_check17 s2))" test "$(ts_check17 s2 | cut -c1-4)" = "[ok]"
+
+echo "-- 3. file del telefono: tftp-hpa (netascii, nessuna opzione) da un IP fidato, lo stesso SHA-256 dell'HTTPS, last_fetch tftp, credenziali che registrano 198"
+check "tftp-hpa: <token>/805ec0aa1801.cfg uguale al file in HTTPS ($(ts_https_size y198) byte)" \
+    ts_dl hpa s3-hpa "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)"
+check "la dimensione è quella dell'HTTPS" test "$(ts_line s3-hpa size)" = "$(ts_https_size y198)"
+ui_status=$(ts_phone y198 805ec0aa1801)
+check "il telefono annota lo scaricamento: IP $SIPP_PHONE_IP, file, User-Agent vuoto, tftp (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ts-ph-y198.body '(d["last_fetch"]["ip"], d["last_fetch"]["file"], d["last_fetch"]["user_agent"], d["last_fetch"]["scheme"])')" \
+    = "200 ('$SIPP_PHONE_IP', '805ec0aa1801.cfg', '', 'tftp')"
+check "GET /platform/tftp: nessun trasferimento rimasto" test "$(ts_sv 'd["status"]["transfers"]')" = "0"
+check "198 (credenziali dal file scaricato in TFTP) si registra da $SIPP_PHONE_IP su UDP: 200 OK" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$ts_cfg_user" -au "$ts_cfg_user" -ap "$ts_cfg_pass" \
+    -key contact_port 5198 -p 5198 -m 1 "$pbx"
+check "pjsip show contacts elenca $ts_user_198 (registrato con le credenziali del file TFTP)" wait_for 15 ts_has_contact "$ts_user_198"
+
+echo "-- 4. client e opzioni: curl (blksize 1428), busybox (con e senza -b), python3 (blksize 1428 e 65464, tsize, timeout, opzione sconosciuta, modo mail), nome con «/» iniziale"
+check "curl tftp:// con --tftp-blksize 1428: stessi byte" ts_dl curl s4-curl "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)" --tftp-blksize 1428
+check "curl senza opzioni di blksize (manda comunque tsize, blksize e timeout): stessi byte" ts_dl curl s4-curl2 "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)"
+check "busybox tftp -b 1428: stessi byte" ts_dl busybox s4-bb1 "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)" -b 1428
+check "busybox tftp senza -b (tsize, nessun blksize): stessi byte" ts_dl busybox s4-bb2 "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)"
+check "python3 con blksize 1428 e tsize: l'OACK ha solo blksize=1428 e tsize=$(ts_https_size y198)" \
+    ts_expect s4-py1 "^OK bytes=$(ts_https_size y198) .*sha256=$(ts_https_sha y198)$" get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --blksize 1428 --tsize
+check "l'OACK è «blksize=1428 tsize=$(ts_https_size y198)» e nient'altro" test "$(ts_oack s4-py1)" = "blksize=1428 tsize=$(ts_https_size y198)"
+check "python3 con blksize 65464: l'OACK ha blksize=1428 (min(richiesta, 1428)) e gli stessi byte" \
+    test "$(ts_expect s4-py2 "^OK bytes=$(ts_https_size y198) .*sha256=$(ts_https_sha y198)$" get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --blksize 65464 && ts_oack s4-py2)" = "blksize=1428"
+check "python3 con timeout 5: l'OACK ripete timeout=5" \
+    test "$(ts_expect s4-py3 '^OK ' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --timeout 5 && ts_oack s4-py3)" = "timeout=5"
+check "python3 con timeout 99 (fuori da 1-10): tolto, nessun OACK, il file arriva" \
+    test "$(ts_expect s4-py4 '^OK ' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --timeout 99 && ts_py_has s4-py4 '^NOOACK$' && echo noack)" = "noack"
+check "python3 con windowsize (sconosciuta) e blksize 1428: l'OACK ha solo blksize=1428" \
+    test "$(ts_expect s4-py5 '^OK ' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --opt windowsize=4 --blksize 1428 && ts_oack s4-py5)" = "blksize=1428"
+check "python3 con la sola opzione sconosciuta foo=bar: nessun OACK (DATA 1 subito), gli stessi byte" \
+    test "$(ts_expect s4-py6 "^OK bytes=$(ts_https_size y198) .*sha256=$(ts_https_sha y198)$" get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --opt foo=bar && ts_py_has s4-py6 '^NOOACK$' && echo noack)" = "noack"
+check "python3 con «/<token>/<file>»: gli stessi byte di «<token>/<file>»" \
+    ts_expect s4-py7 "^OK bytes=$(ts_https_size y198) .*sha256=$(ts_https_sha y198)$" get "$PBX_IP" "$ts_port" "/$ts_tok/805ec0aa1801.cfg"
+check "tftp-hpa con «/<token>/<file>» (il «/» iniziale arriva al server): stessi byte" \
+    ts_dl hpa s4-hpa-slash "/$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)"
+check "il modo «mail» riceve ERROR 0 (Unsupported mode)" \
+    ts_expect s4-mail '^ERROR 0 Unsupported mode' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --mode mail
+check "il modo netascii di python3 è servito come octet: gli stessi byte" \
+    ts_expect s4-netascii "^OK bytes=$(ts_https_size y198) .*sha256=$(ts_https_sha y198)$" get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --mode netascii
+
+echo "-- 5. file comune e Poly: y000000000096.cfg (tftp-hpa), master del VVX450 (curl) e file -yggdrasil.cfg (busybox) uguali all'HTTPS"
+check "y000000000096.cfg via TFTP = HTTPS" ts_dl hpa s5-comune "$ts_tok/y000000000096.cfg" "$(ts_https_sha ycomune)"
+check "64167faa1803.cfg (master Poly) via TFTP = HTTPS" ts_dl curl s5-master "$ts_tok/64167faa1803.cfg" "$(ts_https_sha pmaster)"
+check "64167faa1803-yggdrasil.cfg via TFTP = HTTPS" ts_dl busybox s5-yggdrasil "$ts_tok/64167faa1803-yggdrasil.cfg" "$(ts_https_sha pyggdrasil)"
+
+echo "-- 6. rete non fidata: da $SIPP_ALT_IP un RRQ con il token giusto resta senza risposta, refused_untrusted cresce, nessun evento, nessun file"
+ts_refused_before=$(ts_sv 'd["status"]["refused_untrusted"]')
+ts_alt_events_before=$(pv_events "$SIPP_ALT_IP")
+check "RRQ da $SIPP_ALT_IP: timeout, nessuna risposta" \
+    test "$(ts_py alt s6-alt 20 get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --wait 3 && ts_py_has s6-alt '^TIMEOUT$' && ! ts_py_has s6-alt '^(OK|ERROR|OACK|NOOACK)' && echo muto)" = "muto"
+check "refused_untrusted è cresciuto (prima $ts_refused_before)" \
+    test "$(ts_sv 'd["status"]["refused_untrusted"]')" -gt "$ts_refused_before"
+check "nessun evento prov_scan nuovo per $SIPP_ALT_IP" test "$(pv_events "$SIPP_ALT_IP")" = "$ts_alt_events_before"
+check "nessun file scaricato da $SIPP_ALT_IP: last_fetch resta di $SIPP_PHONE_IP" \
+    test "$(ts_phone y198 805ec0aa1801) $(json_get /root/ui-ts-ph-y198.body 'd["last_fetch"]["ip"]')" = "200 $SIPP_PHONE_IP"
+check "da $SIPP_ALT_IP anche tftp-hpa non scarica nulla" \
+    test "$(ts_from=alt ts_get hpa s6-hpa "$ts_tok/805ec0aa1801.cfg" && ts_line s6-hpa size)" = "-"
+
+echo "-- 7. token e nomi: token sconosciuto ERROR 1 con prov_scan «ignorato perché fidato», percorsi con .., /etc/passwd, .boot, MAC sconosciuto, forma Snom con il segmento in più"
+ts_scan_before=$(ts_scan "$SIPP_PHONE_IP")
+check "token inventato: ERROR 1 (File not found)" ts_expect s7-token '^ERROR 1 File not found' get "$PBX_IP" "$ts_port" "$pv_fake_token/805ec0aa1801.cfg"
+check "un evento prov_scan «ignorato perché fidato» in più per $SIPP_PHONE_IP entro 10 s" \
+    wait_for 10 ts_scan_is "$SIPP_PHONE_IP" "$((ts_scan_before + 1))"
+check "../etc/passwd: ERROR 1" ts_expect s7-dotdot '^ERROR 1 ' get "$PBX_IP" "$ts_port" "../etc/passwd"
+check "/etc/passwd: ERROR 1" ts_expect s7-abs '^ERROR 1 ' get "$PBX_IP" "$ts_port" "/etc/passwd"
+check "<token>/../x: ERROR 1" ts_expect s7-dotdot2 '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/../x"
+check "<token>/a/b (due livelli): ERROR 1" ts_expect s7-livelli '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/a/805ec0aa1801.cfg"
+sleep 1
+ts_scan_mid=$(ts_scan "$SIPP_PHONE_IP")
+check "<token>/805ec0aa1801.boot (nome noto ma non servito): ERROR 1" ts_expect s7-boot '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.boot"
+sleep 1
+check "il .boot non produce nessun evento in più" test "$(ts_scan "$SIPP_PHONE_IP")" = "$ts_scan_mid"
+check "MAC sconosciuto con il token giusto: ERROR 1" ts_expect s7-mac '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/$ts_extra_mac.cfg"
+ui_status=$(api ts-sconosciuti GET "/$tenant_slug/provisioning/unknown" "$acme_cookie")
+check "il MAC 80:5e:c0:aa:18:99 è fra gli sconosciuti con IP $SIPP_PHONE_IP (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ts-sconosciuti.body "[u['ip'] for u in d if u['mac'] == '80:5e:c0:aa:18:99']")" = "200 ['$SIPP_PHONE_IP']"
+check "snomD785/snomD785-firmware.htm (forma con il segmento in più) = snomD785-firmware.htm = HTTPS" \
+    test "$(ts_dl busybox s7-snom-a "$ts_tok/snomD785-firmware.htm" "$(ts_https_sha sfw)" && ts_dl hpa s7-snom-b "$ts_tok/snomD785/snomD785-firmware.htm" "$(ts_https_sha sfw)" && echo uguali)" = "uguali"
+check "snomD785/snomD999-firmware.htm (tipi diversi): ERROR 1" \
+    ts_expect s7-snom-c '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/snomD785/snomD999-firmware.htm"
+
+echo "-- 9. sola lettura: WRQ riceve ERROR 2 e nessun file si crea; un pacchetto da un TID sbagliato riceve ERROR 5 e il trasferimento finisce bene"
+check "WRQ di <token>/wrq16s.cfg: ERROR 2 (Access violation)" ts_expect s9-wrq '^ERROR 2 Access violation' wrq "$PBX_IP" "$ts_port" "$ts_tok/wrq16s.cfg"
+check "nessun file wrq16s* sul sistema" \
+    test "$(find /var /etc /tmp /root /srv /opt /home /run -name 'wrq16s*' 2>/dev/null | wc -l)" = "0"
+check "pacchetto da un TID sbagliato in mezzo al trasferimento: ERROR 5 al mittente, il file arriva intero" \
+    ts_expect s9-stray "^OK bytes=$(ts_https_size y198) .*sha256=$(ts_https_sha y198)$" stray "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg"
+check "la risposta al pacchetto estraneo era ERROR 5" ts_py_has s9-stray '^STRAY error=5$'
+
+echo "-- 10. firmware: 3 MiB via TFTP con blksize 512 (tftp-hpa) e 1428 (curl), SHA-256 uguale; 17 scaricamenti insieme: almeno uno riceve ERROR 0"
+ts_fw_file="$ts_tok/fw-$ts_fw_short-$ts_fw_name"
+check "tftp-hpa (modo binario, blksize 512, nessuna opzione): firmware di 3145728 byte, SHA-256 uguale" \
+    test "$(ts_dl hpa s10-hpa "$ts_fw_file" "$ts_fw_sha" -m binary && ts_line s10-hpa size)" = "3145728"
+check "curl --tftp-blksize 1428: SHA-256 uguale" ts_dl curl s10-curl "$ts_fw_file" "$ts_fw_sha" --tftp-blksize 1428
+check "python3 con blksize 1428: SHA-256 uguale" \
+    ts_expect s10-py "^OK bytes=3145728 .*sha256=$ts_fw_sha$" get "$PBX_IP" "$ts_port" "$ts_fw_file" --blksize 1428
+check "il firmware Snom (1 MiB) via TFTP (busybox -b 1428): SHA-256 uguale" \
+    ts_dl busybox s10-snom "$ts_tok/fw-$ts_sn_short-$ts_sn_name" "$ts_sn_sha" -b 1428
+cat >"$ts_tmp/concorrenti.py" <<'PYEOF'
+# 17 scaricamenti insieme dal sistema in prova (sorgenti 127.0.0.1-5: il tetto
+# è di 4 trasferimenti per IP). Ognuno tiene il blocco 1 senza ACK per <attesa>
+# secondi (timeout negoziato di 8 s: il server non ritrasmette), così i permessi
+# dei firmware restano occupati. Stampa «ok=N busy=N altri=N sha_ok=N».
+import hashlib, socket, struct, sys, threading, time
+
+name, expected, count, hold = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+results = []
+lock = threading.Lock()
+
+
+def one(i):
+    out = ("altri", "")
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.%d" % (1 + i % 5), 0))
+        s.settimeout(30)
+        s.sendto(struct.pack("!H", 1) + name.encode() + b"\0octet\0blksize\x001428\0timeout\x008\0", ("127.0.0.1", 6969))
+        server, want, block, digest = None, 1, 512, hashlib.sha256()
+        while True:
+            data, addr = s.recvfrom(70000)
+            if server is None:
+                server = addr
+            elif addr != server:
+                continue
+            op = struct.unpack("!H", data[:2])[0]
+            if op == 5:
+                out = ("busy" if struct.unpack("!H", data[2:4])[0] == 0 else "altri", "")
+                break
+            if op == 6:
+                block = 1428
+                s.sendto(struct.pack("!HH", 4, 0), server)
+                continue
+            if op != 3 or struct.unpack("!H", data[2:4])[0] != want & 0xFFFF:
+                continue
+            if want == 1:
+                time.sleep(hold)
+            digest.update(data[4:])
+            s.sendto(struct.pack("!HH", 4, want & 0xFFFF), server)
+            want += 1
+            if len(data) - 4 < block:
+                out = ("ok", digest.hexdigest())
+                break
+    except Exception as error:
+        out = ("altri", repr(error))
+    with lock:
+        results.append(out)
+
+
+threads = [threading.Thread(target=one, args=(i,)) for i in range(count)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print("ok=%d busy=%d altri=%d sha_ok=%d" % (
+    sum(r[0] == "ok" for r in results), sum(r[0] == "busy" for r in results),
+    sum(r[0] == "altri" for r in results), sum(r[0] == "ok" and r[1] == expected for r in results)))
+PYEOF
+python3 -I "$ts_tmp/concorrenti.py" "$ts_fw_file" "$ts_fw_sha" 17 4 >"$ts_tmp/concorrenti.out" 2>&1 || true
+sed 's/^/   | /' "$ts_tmp/concorrenti.out"
+check "17 scaricamenti insieme (semaforo dei firmware da 16 condiviso): almeno uno riceve ERROR 0, nessun altro esito, i completati hanno lo SHA-256 giusto" \
+    test "$(sed -n 's/^ok=\([0-9]*\) busy=\([0-9]*\) altri=\([0-9]*\) sha_ok=\([0-9]*\)$/\1 \2 \3 \4/p' "$ts_tmp/concorrenti.out" | awk '{ print ($2 >= 1 && $3 == 0 && $1 + $2 == 17 && $4 == $1) ? "si" : "no" }')" = "si"
+check "nessun trasferimento rimasto entro 20 s" wait_for 20 ts_transfers_zero
+
+echo "-- 11. reti del tenant: networks senza la rete del container dei telefoni -> ERROR 1 e last_refused; ripristinate, servito"
+ts_scan_before=$(ts_scan "$SIPP_PHONE_IP")
+ui_status=$(api_json ts-reti-fuori PUT "/$tenant_slug/provisioning" "$acme_cookie" \
+    "{\"sip_host\":null,\"resync_min\":60,\"language\":\"it\",\"networks\":[\"$SIPP_ALT_IP/32\"]}")
+check "PUT /$tenant_slug/provisioning networks [$SIPP_ALT_IP/32] -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "da $SIPP_PHONE_IP il file di 198: ERROR 1" ts_expect s11-fuori '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg"
+check "il telefono registra lo scaricamento rifiutato da $SIPP_PHONE_IP (last_refused)" \
+    test "$(ts_phone y198-rifiuto 805ec0aa1801) $(json_get /root/ui-ts-ph-y198-rifiuto.body 'd["last_refused"]["ip"]')" = "200 $SIPP_PHONE_IP"
+sleep 1
+check "nessun evento prov_scan in più per $SIPP_PHONE_IP" test "$(ts_scan "$SIPP_PHONE_IP")" = "$ts_scan_before"
+ui_status=$(api_json ts-reti-dentro PUT "/$tenant_slug/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+check "reti del tenant di nuovo vuote -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ts_served_again() {
+    ts_dl hpa s11-dentro "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)"
+}
+check "ripristinate, il file di 198 è servito di nuovo entro 10 s" wait_for 10 ts_served_again
+
+echo "-- 12. porta e reindirizzamento: 6970 apre e 6969 chiude; 69 e 5060 -> 422; ritorno a 6969; tabella inet ygg_tftp con udp dport 69 redirect to :6969"
+ui_status=$(ts_put porta '{"enabled":true,"port":6970}')
+check "PUT /platform/tftp port 6970 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "6970 in ascolto nel processo yggdrasil entro 20 s" wait_for 20 ts_on_port 6970
+check "6969 chiusa" wait_for 10 not ts_port_open "$ts_port"
+check "il file scaricato dalla 6970: SHA-256 uguale" \
+    ts_expect s12-6970 "^OK bytes=$(ts_https_size y198) .*sha256=$(ts_https_sha y198)$" get "$PBX_IP" 6970 "$ts_tok/805ec0aa1801.cfg"
+check "un RRQ alla 6969 chiusa va in timeout" ts_expect s12-6969 '^TIMEOUT$' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --wait 3
+for bad in 69 5060 5061 1023; do
+    ui_status=$(ts_put porta-$bad "{\"enabled\":true,\"port\":$bad}")
+    check "PUT port $bad -> 422 (stato $ui_status)" test "$ui_status" = "422"
+done
+check "la porta resta 6970 dopo i rifiuti" test "$(ts_sv 'd["port"]')" = "6970"
+ui_status=$(ts_put porta-ritorno "{\"enabled\":true,\"port\":$ts_port}")
+check "PUT port $ts_port -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "6969 in ascolto entro 20 s" wait_for 20 ts_on_port "$ts_port"
+check "6970 chiusa" wait_for 10 not ts_port_open 6970
+check "tabella nftables inet ygg_tftp (prerouting nat dstnat, udp dport 69 redirect to :6969) creata" \
+    sh -c 'nft add table inet ygg_tftp && nft add chain inet ygg_tftp prerouting "{ type nat hook prerouting priority dstnat; }" && nft add rule inet ygg_tftp prerouting udp dport 69 redirect to :6969'
+check "nft list table: la regola udp dport 69 redirect to :6969" \
+    test "$(nft list table inet ygg_tftp | grep -c 'udp dport 69 redirect to :6969')" = "1"
+check "tftp-hpa sulla porta 69: stesso file" test "$(ts_dport=69 ts_dl hpa s12-69-hpa "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)" && echo uguale)" = "uguale"
+check "busybox sulla porta 69: stesso file" test "$(ts_dport=69 ts_dl busybox s12-69-bb "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)" && echo uguale)" = "uguale"
+check "tabella inet ygg_tftp tolta" nft delete table inet ygg_tftp
+check "nessuna tabella ygg_tftp rimasta" test "$(nft list tables | grep -c ygg_tftp || true)" = "0"
+check "senza la regola la 69 non risponde (timeout)" ts_expect s12-69-spento '^TIMEOUT$' get "$PBX_IP" 69 "$ts_tok/805ec0aa1801.cfg" --wait 3
+
+echo "-- 15. check-security: controllo 17 ok; con la 6970 occupata e il TFTP spostato lì errore (dalla REST, che vede il listener); ripristinato ok"
+check "REST /platform/security/check: controllo 17 ok" test "$(ts_rest17)" = "ok"
+python3 -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 6970)); time.sleep(90)' &
+ts_blocker_pid=$!
+check "un processo di prova occupa la 6970 UDP" wait_for 10 ts_port_open 6970
+ui_status=$(ts_put occupata '{"enabled":true,"port":6970}')
+check "PUT port 6970 occupata -> 200 (il servizio non si ferma, stato $ui_status)" test "$ui_status" = "200"
+check "lo stato ha l'errore del bind e non ascolta, entro 20 s" \
+    wait_for 20 ts_bind_error
+check "REST /platform/security/check: controllo 17 errore entro 20 s" wait_for 20 ts_rest17_is errore
+ui_status=$(ts_put ripristino "{\"enabled\":true,\"port\":$ts_port}")
+check "PUT port $ts_port -> 200 (stato $ui_status)" test "$ui_status" = "200"
+kill "$ts_blocker_pid" 2>/dev/null || true
+wait "$ts_blocker_pid" 2>/dev/null || true
+check "6969 in ascolto di nuovo entro 20 s" wait_for 20 ts_on_port "$ts_port"
+check "REST /platform/security/check: controllo 17 torna ok entro 20 s" wait_for 20 ts_rest17_is ok
+check "CLI check-security: controllo 17 ok ($(ts_check17 s15))" test "$(ts_check17 s15 | cut -c1-4)" = "[ok]"
+
+echo "-- 13. permessi: un utente del tenant su /platform/tftp 401 o 403; Phones: Lettura vede tftp_url e la guida con il token mascherato, Scrittura in chiaro"
+ui_status=$(api ts-perm-get GET /platform/tftp "$acme_cookie")
+check "GET /platform/tftp con la sessione dell'amministratore di acme -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+ui_status=$(api ts-perm-put PUT /platform/tftp "$acme_cookie" '{"enabled":false}')
+check "PUT /platform/tftp con la sessione dell'amministratore di acme -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+ui_status=$(api ts-perm-lettore GET /platform/tftp "$pv_reader_cookie")
+check "GET /platform/tftp con Phones: Lettura (utente del tenant) -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+check "il TFTP è ancora acceso dopo i tentativi" test "$(ts_sv 'd["enabled"]')" = "True"
+ui_status=$(api ts-prov-scrittura GET "/$tenant_slug/provisioning" "$acme_cookie")
+check "GET /$tenant_slug/provisioning con Phones: Scrittura: tftp_url in chiaro e guida con il token (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ts-prov-scrittura.body "(d['tftp_url'] == 'tftp://$PBX_IP:$ts_port/$ts_tok/', len(d['dhcp']) > 0, any('tftp://$PBX_IP:$ts_port/$ts_tok/' in h['value'] for h in d['dhcp']), any('$ts_tok' in h['value'] for h in d['dhcp']))")" \
+    = "200 (True, True, True, True)"
+ui_status=$(api ts-prov-lettura GET "/$tenant_slug/provisioning" "$pv_reader_cookie")
+check "GET /$tenant_slug/provisioning con Phones: Lettura: tftp_url con il token mascherato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ts-prov-lettura.body "d['tftp_url'] == 'tftp://$PBX_IP:$ts_port/********/'")" = "200 True"
+check "la risposta in lettura (tftp_url e guida) non contiene il token" not grep -qF -- "$ts_tok" /root/ui-ts-prov-lettura.body
+check "la guida in lettura ha le righe del TFTP con il token mascherato" \
+    test "$(json_get /root/ui-ts-prov-lettura.body "any('tftp://$PBX_IP:$ts_port/********/' in h['value'] for h in d['dhcp'])")" = "True"
+
+echo "-- 14. pannello e TUI: scheda «TFTP» della pagina di piattaforma, Card «Rete locale» con la guida DHCP, tui --raw con tftp_get"
+ui_status=$(ui_request ts-pagina-tftp -H "Cookie: $platform_cookie" "$ui_base/platform/admin/provisioning?scheda=tftp")
+check "GET /platform/admin/provisioning?scheda=tftp -> 200 con «TFTP integrato», «In ascolto» e la guida della 69 (stato $ui_status)" \
+    test "$ui_status $(body_has ts-pagina-tftp 'TFTP integrato' 'In ascolto' 'Reindirizzare la porta 69' 'nft add table inet ygg_tftp' 'udp dport 69 redirect to :6969' && echo testi)" = "200 testi"
+ui_status=$(ui_request ts-pagina-rete -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=impostazioni")
+check "GET /$tenant_slug/admin/phones?scheda=impostazioni -> 200 con la Card «Rete locale», «Guida DHCP» e l'URL TFTP (stato $ui_status)" \
+    test "$ui_status $(body_has ts-pagina-rete 'Rete locale' 'Guida DHCP' "tftp://$PBX_IP:$ts_port/" && echo testi)" = "200 testi"
+check "nessuna password SIP di 198, 189 e 178 nelle due pagine" \
+    test "$(cat /root/ui-ts-pagina-tftp.body /root/ui-ts-pagina-rete.body | grep -cF -e "$ts_pass_198" -e "$ts_pass_189" -e "$ts_pass_178" || true)" = "0"
+check "il token non compare nella pagina di piattaforma" not grep -qF -- "$ts_tok" /root/ui-ts-pagina-tftp.body
+tui_input ts-tui "$platform_login" '{"Call":{"id":1,"op":{"op":"tftp_get"}}}'
+check "tui --raw con tftp_get: codice 0" test "$(tui_raw ts-tui "$tui_bin" tui --raw)" = "0"
+check "tftp_get: acceso, porta $ts_port, in ascolto, since_unix presente, nessun errore" \
+    test "$(tui_reply ts-tui 1 '(r["Ok"]["enabled"], r["Ok"]["port"], r["Ok"]["status"]["listening"], isinstance(r["Ok"]["status"]["since_unix"], int), r["Ok"]["status"]["error"])')" \
+    = "(True, $ts_port, True, True, None)"
+tui_input ts-tui-tenant "$ca_tenant_login" '{"Call":{"id":1,"op":{"op":"tftp_get"}}}'
+ts_tui_tenant_status=$(tui_raw ts-tui-tenant "$tui_bin" tui --raw)
+check "tftp_get con la sessione di un utente del tenant: negata, nessun Ok (uscita $ts_tui_tenant_status)" \
+    test "$(tui_reply ts-tui-tenant 1 '"Ok" in r')" = "False"
+
+echo "-- 8. configurazione cifrata: con il TLS di piattaforma il file di 189 «obbligatoria» via TFTP riceve ERROR 2; 198 «preferita» idem; tornata «nessuna» è servita (e il controllo 17 avvisa per il telefono cifrato)"
+ts_tls_time=$(date +%s)
+ui_status=$(api_json ts-tls-on PUT /platform/sip-tls "$platform_cookie" '{"enabled":true}')
+check "PUT /platform/sip-tls enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-tls-on.body))" test "$ui_status" = "200"
+check "5061 in ascolto entro 20 s" wait_for 20 ts_tls_listening
+check "reload riuscito dopo l'accensione del TLS, entro 30 s" wait_for 30 reload_ok_since "$ts_tls_time"
+ui_status=$(ts_encryption 189 obbligatoria)
+check "PUT 189 encryption=obbligatoria -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il file Snom di 189 via TFTP: ERROR 2 (Access violation)" ts_expect s8-snom '^ERROR 2 Access violation' get "$PBX_IP" "$ts_port" "$ts_tok/000413aa1802.xml"
+ui_status=$(ts_phone s189 000413aa1802)
+check "dettaglio del telefono di 189: last_refused secure_config_over_tftp da $SIPP_PHONE_IP e avviso cifrato_rifiutato_in_chiaro (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ts-ph-s189.body '(d["last_refused"]["reason"], d["last_refused"]["ip"], "cifrato_rifiutato_in_chiaro" in d["warnings"])')" \
+    = "200 ('secure_config_over_tftp', '$SIPP_PHONE_IP', True)"
+check "il rifiuto è nel log del servizio con tenant e telefono, senza token" \
+    wait_for 10 grep -q 'TFTP: configurazione cifrata del telefono' /var/log/yggdrasil/yggdrasil.log
+check "CLI check-security: il controllo 17 è un avviso per i telefoni cifrati ($(ts_check17 s8))" \
+    test "$(grep -cE '^\[avviso\] 17\. ' /root/ts-cs-s8.out || true)" = "1"
+ui_status=$(ts_encryption 198 preferita)
+check "PUT 198 encryption=preferita -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il file Yealink di 198 «preferita» via TFTP: ERROR 2" wait_for 10 ts_expect s8-pref '^ERROR 2 Access violation' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg"
+check "il file comune del T54W (senza password) via TFTP è servito comunque" ts_dl hpa s8-comune "$ts_tok/y000000000096.cfg" "$(ts_https_sha ycomune)"
+ui_status=$(ts_encryption 198 nessuna)
+check "PUT 198 encryption=nessuna -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ts_served_nessuna() {
+    ts_dl hpa s8-nessuna "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)"
+}
+check "tornata «nessuna», il file di 198 è servito di nuovo entro 10 s (stesso SHA-256 della preparazione)" wait_for 10 ts_served_nessuna
+ui_status=$(ts_encryption 189 nessuna)
+check "PUT 189 encryption=nessuna -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ts_served_snom() {
+    ts_dl hpa s8-snom-di-nuovo "$ts_tok/000413aa1802.xml" "$(ts_https_sha s189)"
+}
+check "anche il file Snom di 189 è servito di nuovo, uguale a quello della preparazione" wait_for 10 ts_served_snom
+check "CLI check-security: il controllo 17 torna ok ($(ts_check17 s8b))" test "$(ts_check17 s8b | cut -c1-4)" = "[ok]"
+ts_ast_pid=$(asterisk_pid)
+ui_status=$(ts_tls_off)
+check "PUT /platform/sip-tls enabled=false restart=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-tls-spegni.body))" test "$ui_status" = "200"
+check "Asterisk è stato riavviato: nuovo PID diverso da $ts_ast_pid entro 120 s" wait_for 120 new_asterisk_running "$ts_ast_pid"
+check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+check "5061 chiusa" not ts_tls_listening
+for x in 198 189 178; do
+    check "endpoint di $x caricato dopo il riavvio entro 60 s" wait_for 60 ts_endpoint_loaded "$x"
+done
+
+echo "-- 16. backup: un backup manuale contiene platform_config con il documento tftp e nessuna collezione nuova"
+ui_status=$(bk_send ts-esegui POST /platform/backup/esegui)
+check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
+ts_backup=$(json_get /root/ui-bk-ts-esegui.body 'd["nome"]')
+check "il backup $ts_backup finisce entro 60 s ed è leggibile" \
+    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$ts_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+ts_age=$(bk_age_dir || true)
+check "age disponibile per leggere il backup (${ts_age:-manca})" test -n "$ts_age"
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$ts_tmp/identita.txt"
+chmod 0600 "$ts_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$ts_age/age" -d -i "$ts_tmp/identita.txt" -o "$ts_tmp/backup.tar.gz" "$bk_dir/$ts_backup"
+rm -f "$ts_tmp/identita.txt"
+tar -tzf "$ts_tmp/backup.tar.gz" >"$ts_tmp/backup.list" 2>/dev/null || true
+check "il backup contiene mongo/yggdrasil_control/platform_config.bson" \
+    test "$(grep -cxF mongo/yggdrasil_control/platform_config.bson "$ts_tmp/backup.list")" = "1"
+check "platform_config.bson contiene il documento tftp (campo enabled e port)" \
+    test "$(tar -xzOf "$ts_tmp/backup.tar.gz" mongo/yggdrasil_control/platform_config.bson | grep -acF tftp | sed 's/^[1-9][0-9]*$/si/')" = "si"
+check "nessuna collezione nuova: nessun file del backup ha «tftp» nel nome" test "$(grep -ci tftp "$ts_tmp/backup.list" || true)" = "0"
+check "il token e le password SIP non sono in chiaro nel file cifrato del backup (come in 16n e 16r)" \
+    test "$(grep -acF -e "$ts_tok" -e "$ts_pass_198" -e "$ts_pass_189" -e "$ts_pass_178" "$bk_dir/$ts_backup" || true)" = "0"
+rm -f "$ts_tmp/backup.tar.gz"
+
+echo "-- 17. spegnimento, segreti e audit: spento il TFTP il socket si chiude; token e password assenti da log, eventi e audit; le azioni tftp.settings.set ci sono"
+ui_status=$(ts_put spegni '{"enabled":false}')
+check "PUT /platform/tftp enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il socket $ts_port si chiude entro 20 s" wait_for 20 not ts_port_open "$ts_port"
+check "stato: spento, la porta resta $ts_port, non in ascolto" \
+    test "$(ts_sv '(d["enabled"], d["port"], d["status"]["listening"])')" = "(False, $ts_port, False)"
+check "un RRQ da $SIPP_PHONE_IP dopo lo spegnimento va in timeout" ts_expect s17-spento '^TIMEOUT$' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --wait 3
+check "check-security: il controllo 17 è ok ($(ts_check17 s17))" test "$(ts_check17 s17 | cut -c1-4)" = "[ok]"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+for subject in "acceso, porta $ts_port" "acceso, porta 6970" "spento"; do
+    check "platform_audit: tftp.settings.set con il soggetto «$subject»" \
+        grep -q "^piattaforma .*\"action\":\"tftp.settings.set\".*\"subject\":\"$subject\"" "$rec_relay_file"
+done
+ts_secret_labels=("token di acme" "password di 198" "password di 189" "password di 178")
+ts_secret_values=("$ts_tok" "$ts_pass_198" "$ts_pass_189" "$ts_pass_178")
+check "eventi di sicurezza letti" test "$(sec_get ts-eventi /platform/security/events)" = "200"
+for i in "${!ts_secret_values[@]}"; do
+    check "${ts_secret_labels[$i]}: assente da audit_log e platform_audit" not grep -qF -- "${ts_secret_values[$i]}" "$rec_relay_file"
+    check "${ts_secret_labels[$i]}: assente dal log del servizio" absent_from_logs "${ts_secret_values[$i]}"
+    check "${ts_secret_labels[$i]}: assente da asterisk.log" not grep -qF -- "${ts_secret_values[$i]}" /var/log/yggdrasil/asterisk.log
+    check "${ts_secret_labels[$i]}: assente dagli eventi di sicurezza" not grep -qF -- "${ts_secret_values[$i]}" /root/ui-sec-ts-eventi.body
+done
+echo "-- pulizia della 16s: telefoni, interni, firmware, scelte, rete fidata, file di prova"
+for mac in 805ec0aa1801 000413aa1802 64167faa1803; do
+    ui_status=$(api ts-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
+    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+done
+ts_time=$(date +%s)
+for x in 198 189 178; do
+    ui_status=$(api ts-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$ts_time"
+for vm in yealink/T54W snom/D785; do
+    ui_status=$(api_json ts-x PUT "/$tenant_slug/firmware/$vm" "$acme_cookie" '{"type":"platform"}')
+    check "scelta di $vm tolta (platform) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+done
+for short in "$ts_fw_short" "$ts_sn_short"; do
+    ui_status=$(api ts-x DELETE "/platform/firmware/$short" "$platform_cookie")
+    check "DELETE del firmware $short -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+check "nessun firmware di prova rimasto in /var/lib/yggdrasil/firmware" \
+    test "$(find /var/lib/yggdrasil/firmware -mindepth 1 -name "$ts_fw_sha.bin" -o -mindepth 1 -name "$ts_sn_sha.bin" | wc -l)" = "0"
+rm -rf "$ts_tmp"
+rm -f /root/tftp-* /root/tc-* /root/ui-ts-* /root/ui-sec-ts-* /root/ui-bk-ts-* /root/prov-ts-* /root/tui-ts-* /root/ts-cs-* /root/ts-y198.cfg
+
+else
+    skip_section 16s
 fi
 if want 16p; then
 echo "== 16p (seguito). pulizia e segreti della 16p, dopo la 16q che ne usa i telefoni"

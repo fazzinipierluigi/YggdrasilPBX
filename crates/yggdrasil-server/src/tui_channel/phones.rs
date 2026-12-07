@@ -40,6 +40,7 @@ use crate::services::ServiceError;
 use crate::services::firmware;
 use crate::services::phones as service;
 use crate::services::security::PlatformCtx;
+use crate::services::tftp as tftp_service;
 use crate::tenant::TenantContext;
 use crate::ui_manage::with_status;
 use crate::ui_manage::{also_allowed, app_state, require_platform};
@@ -47,13 +48,16 @@ use crate::ui_manage::{require_tenant, tenant_call};
 use crate::ui_phones::{
     PHONES_ELENCO, PHONES_LETTURA, PHONES_SCRITTURA, key_errors_error, phone_input,
     phones_fail as phones_error, platform_input, save_phone_keys, save_template, settings_input,
+    tftp_input,
 };
 use serde::Serialize;
 use serde_json::Value;
 use yggdrasil_telephony::provisioning::Mac;
 use yggdrasil_tui::{FirmwareChoice, ManageError, Op};
 use yggdrasil_ui::phones as texts;
-use yggdrasil_ui::server::{KeyErrorRow, PhoneForm, SERVICE_UNAVAILABLE};
+use yggdrasil_ui::server::{
+    KeyErrorRow, ListenerStatusView, PhoneForm, SERVICE_UNAVAILABLE, TftpForm, TftpSettingsView,
+};
 
 fn json<T: Serialize>(value: T) -> Result<Value, ManageError> {
     serde_json::to_value(value).map_err(|_| {
@@ -113,6 +117,24 @@ fn saved<T: Serialize>(
     match result? {
         Ok(view) => json(view),
         Err(rows) => Err(key_errors_error(&rows)),
+    }
+}
+
+/// Stato del TFTP nella vista della UI e della TUI.
+fn tftp_view(view: tftp_service::TftpView) -> TftpSettingsView {
+    TftpSettingsView {
+        enabled: view.config.enabled,
+        port: view.config.port,
+        status: ListenerStatusView {
+            listening: view.listener.listening,
+            error: view.listener.error,
+            since_unix: view
+                .listener
+                .since
+                .map(|at| at.timestamp_millis().div_euclid(1000)),
+            transfers: view.transfers,
+            refused_untrusted: view.refused_untrusted,
+        },
     }
 }
 
@@ -289,6 +311,26 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             let state = app_state()?;
             let ctx = PlatformCtx { admin, ip: None };
             json_of(service::save_platform(&state, &ctx, platform_input(input)?).await)
+        }
+        Op::TftpGet => {
+            require_platform().await?;
+            let state = app_state()?;
+            let view = tftp_service::tftp_get(&state).await.map_err(phones_error)?;
+            json(tftp_view(view))
+        }
+        Op::TftpSet { enabled, port } => {
+            let admin = require_platform().await?;
+            let state = app_state()?;
+            let ctx = PlatformCtx { admin, ip: None };
+            // Gli stessi controlli e messaggi del modulo del pannello.
+            let (enabled, port) = tftp_input(TftpForm {
+                enabled: enabled.to_string(),
+                port: port.map(|port| port.to_string()).unwrap_or_default(),
+            })?;
+            let view = tftp_service::tftp_set(&state, &ctx, enabled, port)
+                .await
+                .map_err(phones_error)?;
+            json(tftp_view(view))
         }
         Op::PhoneModels => {
             tenant_call(&t, PHONES_ELENCO).await?;

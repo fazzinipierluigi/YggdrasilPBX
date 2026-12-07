@@ -44,6 +44,7 @@ pub struct RefusedFetch {
 pub enum RefusedReason {
     PlainHttp,
     SecureConfigOverHttp,
+    SecureConfigOverTftp,
 }
 
 /// Linea in più di un telefono: la linea 2… del modello con il suo interno
@@ -612,6 +613,19 @@ impl fmt::Debug for GeneratedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_reason_tftp_serde() {
+        assert_eq!(
+            serde_json::to_string(&RefusedReason::SecureConfigOverTftp).unwrap(),
+            "\"secure_config_over_tftp\""
+        );
+        let new = mongodb::bson::doc! {
+            "at": DateTime::from_millis(0), "ip": "10.0.0.1", "reason": "secure_config_over_tftp"
+        };
+        let r: RefusedFetch = mongodb::bson::from_document(new).unwrap();
+        assert_eq!(r.reason, Some(RefusedReason::SecureConfigOverTftp));
+    }
 
     #[test]
     fn refused_fetch_without_reason_reads_as_none() {

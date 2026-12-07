@@ -700,7 +700,7 @@ async fn migration_13_up_and_down() {
 
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![13, 14, 15, 16, 18]
+        vec![13, 14, 15, 16, 17, 18]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1233,7 +1233,7 @@ async fn migration_14_up_and_down() {
     assert_eq!(list_phones(&db).await.unwrap().len(), 1);
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![14, 15, 16, 18]
+        vec![14, 15, 16, 17, 18]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1543,7 +1543,7 @@ mod file_templates_and_choices {
         );
         assert_eq!(
             apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-            vec![15, 16, 18]
+            vec![15, 16, 17, 18]
         );
         assert!(get_firmware_choices(&db).await.unwrap().choices.is_empty());
     }
@@ -1649,7 +1649,7 @@ mod sip_tls_phones {
 
         assert_eq!(
             apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-            vec![16, 18]
+            vec![16, 17, 18]
         );
         let ext = db
             .collection::<Document>("extensions")
@@ -1698,5 +1698,95 @@ mod sip_tls_phones {
                 .transport,
             Transport::Tcp
         );
+    }
+
+    #[tokio::test]
+    async fn migration_17_up_and_down() {
+        let mongo = common::start().await;
+        let db = tenant(&mongo).await;
+        rollback_to(&db, &TELEPHONY_MIGRATIONS, 16).await.unwrap();
+        // Scaricamento e rifiuto via TFTP, uno via HTTPS e uno via HTTP.
+        let phones = db.collection::<Document>("phones");
+        phones
+            .insert_many([
+                doc! { "_id": "805ec0aa1601",
+                "last_fetch": { "scheme": "tftp", "file": "a.cfg" },
+                "last_refused": { "reason": "secure_config_over_tftp", "ip": "10.0.0.1" } },
+                doc! { "_id": "805ec0aa1602",
+                "last_fetch": { "scheme": "https", "file": "b.cfg" },
+                "last_refused": { "reason": "secure_config_over_http" } },
+                doc! { "_id": "805ec0aa1603",
+                "last_fetch": { "scheme": "http", "file": "c.cfg" } },
+                doc! { "_id": "805ec0aa1604" },
+            ])
+            .await
+            .unwrap();
+        // `up` non cambia nulla (la 18 è la rubrica).
+        assert_eq!(
+            apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
+            vec![17, 18]
+        );
+        let get = |id: &'static str| {
+            let phones = phones.clone();
+            async move { phones.find_one(doc! { "_id": id }).await.unwrap().unwrap() }
+        };
+        let first = get("805ec0aa1601").await;
+        assert_eq!(
+            first
+                .get_document("last_fetch")
+                .unwrap()
+                .get_str("scheme")
+                .unwrap(),
+            "tftp"
+        );
+        assert_eq!(
+            first
+                .get_document("last_refused")
+                .unwrap()
+                .get_str("reason")
+                .unwrap(),
+            "secure_config_over_tftp"
+        );
+
+        // `down` riporta ai valori che il binario precedente conosce.
+        rollback_to(&db, &TELEPHONY_MIGRATIONS, 16).await.unwrap();
+        let first = get("805ec0aa1601").await;
+        let fetch = first.get_document("last_fetch").unwrap();
+        assert_eq!(fetch.get_str("scheme").unwrap(), "http");
+        assert_eq!(fetch.get_str("file").unwrap(), "a.cfg");
+        let refused = first.get_document("last_refused").unwrap();
+        assert_eq!(
+            refused.get_str("reason").unwrap(),
+            "secure_config_over_http"
+        );
+        assert_eq!(refused.get_str("ip").unwrap(), "10.0.0.1");
+        let second = get("805ec0aa1602").await;
+        assert_eq!(
+            second
+                .get_document("last_fetch")
+                .unwrap()
+                .get_str("scheme")
+                .unwrap(),
+            "https"
+        );
+        assert_eq!(
+            second
+                .get_document("last_refused")
+                .unwrap()
+                .get_str("reason")
+                .unwrap(),
+            "secure_config_over_http"
+        );
+        assert_eq!(
+            get("805ec0aa1603")
+                .await
+                .get_document("last_fetch")
+                .unwrap()
+                .get_str("scheme")
+                .unwrap(),
+            "http"
+        );
+        let last = get("805ec0aa1604").await;
+        assert!(!last.contains_key("last_fetch") && !last.contains_key("last_refused"));
     }
 }

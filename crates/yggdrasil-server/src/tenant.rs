@@ -115,6 +115,9 @@ pub struct AppState {
     /// Nome del chiamante dalla rubrica: indirizzo del listener interno,
     /// chiave e contatori. Il predefinito non ha un listener aperto.
     pub contacts_lookup: std::sync::Arc<crate::contacts::lookup::LookupShared>,
+    /// TFTP integrato: configurazione, stato del listener e contatori. Il
+    /// predefinito è spento.
+    pub tftp: std::sync::Arc<crate::tftp::TftpShared>,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

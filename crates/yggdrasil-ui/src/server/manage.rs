@@ -612,6 +612,9 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::phones::UPLOAD_NO_MODELS,
     crate::phones::DEFAULT_VERSION_MISSING,
     crate::phones::RENDER_BUSY,
+    // TFTP integrato (Fase 3, pezzo 5).
+    crate::phones::INVALID_TFTP_PORT,
+    crate::phones::TFTP_PORT_IS_SIP,
     // Rubrica (Fase 3, pezzo 6): testi condivisi con la TUI.
     crate::contacts::NAME_REQUIRED,
     crate::contacts::FIELD_TOO_LONG_100,

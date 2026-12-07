@@ -36,12 +36,12 @@ use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::{AppState, ClientAddr, TenantContext, ui};
 use yggdrasil_telephony::provisioning::{self as prov, Mac};
 use yggdrasil_ui::phones::{
-    DESK_MARK, EXTENSION_FULL, INVALID_LABEL, INVALID_MAC, INVALID_MODEL, INVALID_PUBLIC_URL,
-    INVALID_RESYNC, INVALID_RINGTONE, INVALID_TEMPLATE_MODEL, KEY_EXTENSION_MISSING,
-    KEY_LINE_MISSING, KEY_LINE_NOT_ALLOWED, KEYS_COPY_TEMPLATE, KEYS_CUSTOM, KEYS_INHERIT,
-    MAC_TAKEN, PLAIN_HTTP_WARNING, ROTATE_CONFIRM, ROTATE_IMMEDIATE, SHOW_ALL_POSITIONS,
-    SHOW_USED_POSITIONS, TAB_KEYS, TAB_TEMPLATES, WARNING_ORPHAN_KEY,
-    WARNING_QUEUE_CODE_WITHOUT_QUEUES,
+    DESK_MARK, DHCP_GUIDE_TITLE, EXTENSION_FULL, INVALID_LABEL, INVALID_MAC, INVALID_MODEL,
+    INVALID_PUBLIC_URL, INVALID_RESYNC, INVALID_RINGTONE, INVALID_TEMPLATE_MODEL,
+    KEY_EXTENSION_MISSING, KEY_LINE_MISSING, KEY_LINE_NOT_ALLOWED, KEYS_COPY_TEMPLATE, KEYS_CUSTOM,
+    KEYS_INHERIT, LAN_CARD_TITLE, MAC_TAKEN, PLAIN_HTTP_WARNING, ROTATE_CONFIRM, ROTATE_IMMEDIATE,
+    SHOW_ALL_POSITIONS, SHOW_USED_POSITIONS, TAB_KEYS, TAB_TEMPLATES, TFTP_OFF_NOTE, TO_VERIFY,
+    WARNING_ORPHAN_KEY, WARNING_QUEUE_CODE_WITHOUT_QUEUES,
 };
 
 /// L'IP del client dell'amministratore.
@@ -80,6 +80,7 @@ async fn fixture() -> Fixture {
         asterisk_config_dir: config.path().to_path_buf(),
         asterisk_data_dir: config.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        tftp: Default::default(),
         // Il processo figlio dei template è il binario vero.
         sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
@@ -669,6 +670,56 @@ async fn settings_tab_shows_the_url_only_to_writers() {
     let settings = prov::load_settings(&context(&fx.state).db).await.unwrap();
     assert_eq!(settings.resync_min, 30);
     assert_eq!(settings.networks, vec!["192.168.1.0/24".to_string()]);
+}
+
+#[tokio::test]
+async fn lan_card_shows_tftp_url_and_dhcp_guide() {
+    use yggdrasil_telephony::provisioning::tftp::TftpConfig;
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    let writer = admin(&fx.state).await;
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let uri = "/acme/admin/phones?scheda=impostazioni";
+    let token = prov::load_settings(&context(&fx.state).db)
+        .await
+        .unwrap()
+        .token;
+
+    // TFTP spento dalla piattaforma: la nota, nessun URL TFTP, la guida HTTPS.
+    let html = page(&fx, uri, &writer).await.body;
+    for expected in [LAN_CARD_TITLE, DHCP_GUIDE_TITLE, TFTP_OFF_NOTE, TO_VERIFY] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    assert!(!html.contains("tftp://"), "{html}");
+    assert!(html.contains(&format!("https://pbx.example.it/_prov/{token}/")));
+
+    // Acceso: URL con il token a chi scrive, mascherato a chi legge.
+    fx.state.tftp.config.send_replace(TftpConfig {
+        enabled: true,
+        port: 6969,
+        ..Default::default()
+    });
+    let html = page(&fx, uri, &writer).await.body;
+    assert!(!html.contains(TFTP_OFF_NOTE), "{html}");
+    assert!(
+        html.contains(&format!("tftp://pbx.example.it:6969/{token}/")),
+        "{html}"
+    );
+    assert!(html.contains("data-copy-target=\"tftp-url\""), "{html}");
+    // La guida porta le righe del TFTP con «Da verificare».
+    assert!(html.matches(TO_VERIFY).count() >= 2, "{html}");
+
+    let html = page(&fx, uri, &reader).await.body;
+    assert!(!html.contains(&token), "{html}");
+    assert!(
+        html.contains("tftp://pbx.example.it:6969/********/"),
+        "{html}"
+    );
+    assert!(!html.contains("data-copy-target=\"tftp-url\""), "{html}");
+    assert!(
+        html.contains(LAN_CARD_TITLE) && html.contains(TO_VERIFY),
+        "{html}"
+    );
 }
 
 #[tokio::test]

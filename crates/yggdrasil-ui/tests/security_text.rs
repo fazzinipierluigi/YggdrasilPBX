@@ -21,9 +21,9 @@ fn texts_keep_the_values_of_the_server() {
 }
 
 #[test]
-fn check_texts_have_fifteen_numbered_entries() {
+fn check_texts_have_seventeen_numbered_entries() {
     let ids: Vec<u8> = CHECK_TEXTS.iter().map(|(id, _, _)| *id).collect();
-    assert_eq!(ids, (1..=16).collect::<Vec<u8>>());
+    assert_eq!(ids, (1..=17).collect::<Vec<u8>>());
     assert!(
         CHECK_TEXTS
             .iter()
@@ -257,4 +257,27 @@ fn contacts_texts_keep_the_values_of_the_spec() {
         contacts::report_text(3, 2, 5),
         "3 nuovi, 2 aggiornati, 5 tolti"
     );
+}
+
+/// I testi del TFTP (Fase 3, pezzo 5) arrivano al browser dall'elenco chiuso
+/// e le porte rifiutate hanno i messaggi dei 422.
+#[test]
+fn tftp_messages_reach_the_browser() {
+    use yggdrasil_ui::phones::{
+        INVALID_TFTP_PORT, MESSAGES, TFTP_MESSAGES, TFTP_PORT_IS_SIP, parse_tftp_port,
+    };
+    use yggdrasil_ui::server::{MANAGE_MESSAGES, ManageError};
+    for message in TFTP_MESSAGES {
+        assert!(MANAGE_MESSAGES.contains(&message), "{message}");
+        assert!(MESSAGES.contains(&message), "{message}");
+        let error = ManageError::at("port", message);
+        assert_eq!(error.sanitized(), error);
+    }
+    assert_eq!(parse_tftp_port("6969"), Ok(6969));
+    assert_eq!(parse_tftp_port(" 1024 "), Ok(1024));
+    assert_eq!(parse_tftp_port("1023"), Err(INVALID_TFTP_PORT));
+    assert_eq!(parse_tftp_port("65536"), Err(INVALID_TFTP_PORT));
+    assert_eq!(parse_tftp_port(""), Err(INVALID_TFTP_PORT));
+    assert_eq!(parse_tftp_port("5060"), Err(TFTP_PORT_IS_SIP));
+    assert_eq!(parse_tftp_port("5061"), Err(TFTP_PORT_IS_SIP));
 }

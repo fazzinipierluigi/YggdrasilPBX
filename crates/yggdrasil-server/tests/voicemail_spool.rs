@@ -371,6 +371,7 @@ async fn deleting_the_extension_archives_the_box() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(
         &state,

@@ -43,6 +43,7 @@ async fn pages_render_whatever_the_working_directory_contains() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = yggdrasil_server::ui::router(state);
     // Pagina pubblica: la guardia non tocca MongoDB.

@@ -65,6 +65,7 @@ async fn resolves_tenant_from_path_segment() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -107,6 +108,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -140,6 +142,7 @@ async fn unknown_tenant_slug_returns_404() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -178,6 +181,7 @@ async fn suspended_tenant_returns_403() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -216,6 +220,7 @@ async fn provisioning_tenant_returns_403() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -245,6 +250,7 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -283,6 +289,7 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let routes = Router::new().route("/whoami", get(echo_tenant_slug));
     let router = mount_with_tenant_prefix(routes)

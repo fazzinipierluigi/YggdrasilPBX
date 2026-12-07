@@ -3392,3 +3392,41 @@ Cose imparate dalla prova reale:
 Limiti: nessun telefono fisico; SRTP provato come deciso dal Task 1; le parti **[ASSUNZIONE]**
 del Task 1 sui produttori restano da confermare su hardware. Ruling del piano: 7 (la 16r dentro
 la `direct_tls` della 16o), 3 (suite nuove) e 8 (nessuna ondata finale pianificata).
+
+## 2026-12-07 — Fase 3, pezzo 5: prova end-to-end 16s (Task 7)
+
+Sezione 16s di `packaging/test/in-container-test.sh` con i 17 casi della spec §20: spento di
+default, accensione (6969 del processo `yggdrasil`, `CapEff` a zero, unità e `pjsip.conf`
+invariati), file del telefono con tftp-hpa, curl, busybox e python3 (opzioni, OACK, file comune e
+Poly), rete non fidata, token e nomi, configurazione cifrata (ERROR 2), sola lettura e TID
+sbagliato, firmware con il semaforo condiviso, reti del tenant, porta 6970 e reindirizzamento
+della 69 con una tabella nftables `inet ygg_tftp`, permessi, pannello e TUI, controllo 17,
+backup, segreti e spegnimento. Strumenti nuovi: `run.sh tftp-get` (tftp-hpa, curl e il tftp di
+busybox nel container SIPp) e `packaging/test/sipp/tftpclient.py` (opzioni a piacere, WRQ, TID
+sbagliato). Esito: debian-12 verde con `E2E_SECTIONS=16s` (818 verifiche in tutto, 212 della
+16s, 5 min 14 s); alpine-3.22 e la suite intera rinviate alla fine della Fase 3. Nessun difetto
+del prodotto trovato. Il controllo 16m di `check-security` passa da 16 a 17 controlli.
+
+Cose imparate dalla prova reale:
+- `last_fetch` non si riscrive se IP e file non cambiano: i riferimenti in HTTPS si prendono dal
+  container `alt`, così il primo scaricamento in TFTP dal container dei telefoni lo riscrive.
+- I riferimenti in HTTPS si chiedono senza User-Agent, come il TFTP: lo stato del firmware e la
+  linea del firmware dipendono dalla versione che il telefono dichiara.
+- Il tetto di 4 trasferimenti per IP impedisce di arrivare al semaforo dei firmware (16) da un
+  solo IP: la prova gira nel container del sistema con sorgenti 127.0.0.1-5.
+- tftp-hpa chiede `netascii` e converte i byte: per i firmware serve `-m binary`.
+- Il container del sistema in prova gira già con `--privileged`, quindi ha `NET_ADMIN` per la
+  regola nftables del caso 12: `install-test.sh` non cambia; `nftables` entra nelle immagini di
+  test.
+- Un interno ha un solo telefono registrabile: il Poly ha il suo interno (409 «L'interno ha già
+  tutti i telefoni»).
+- La CLI di `check-security` non vede il listener (gira in un altro processo): l'errore con la
+  porta occupata si legge dalla REST `/platform/security/check`.
+- Un `PUT` con corpo JSON a una rotta di piattaforma con la sessione del tenant ha dato 000 (curl
+  senza risposta): come nella 16r il rifiuto si prova con il corpo di un form.
+
+Limiti: nessun telefono fisico; i valori DHCP con `assumption` restano da confermare su
+hardware; con più indirizzi sull'host la risposta esce dall'indirizzo scelto dal routing.
+Plug-and-Play SIP nel backlog della Fase 11 (motivo e strada senza patch nel Task 1, §2).
+Ruling del piano: 6 (la 16s dentro la `direct_tls` della 16o, `NET_ADMIN` solo al sistema in
+prova), 3 (suite nuove e client reali solo nella 16s) e 8 (nessuna ondata finale pianificata).

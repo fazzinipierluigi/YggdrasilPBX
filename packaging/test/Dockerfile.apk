@@ -9,12 +9,13 @@ FROM ${BASE}
 #   reale di Alpine;
 # - ciò che serve solo al test: openssl (CA locale di HTTPS), python3 (server
 #   degli artefatti), procps (pgrep -u, ps -o), iproute2 (ss), findutils
-#   (find -printf, che il find di BusyBox non ha).
+#   (find -printf, che il find di BusyBox non ha), nftables (nft: la tabella
+#   inet ygg_tftp della sezione 16s).
 # OpenRC come PID 1 in un container: basta togliere da /etc/inittab le righe
 # dei getty (nel container non ci sono tty1-6: init li rilancerebbe senza
 # sosta). Nessun servizio va disattivato: installando openrc i runlevel
 # restano vuoti.
 RUN apk add --no-cache openrc bash curl ca-certificates runuser util-linux tzdata \
-        openssl python3 procps iproute2 findutils \
+        openssl python3 procps iproute2 findutils nftables \
     && sed -i '/getty/d' /etc/inittab
 CMD ["/sbin/init"]

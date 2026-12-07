@@ -38,6 +38,7 @@ async fn non_setup_route_is_redirected_to_setup() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -78,6 +79,7 @@ async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -118,6 +120,7 @@ async fn setup_route_itself_is_not_redirected() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -151,6 +154,7 @@ async fn healthz_is_served_in_setup_mode_without_redirect() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 
@@ -184,6 +188,7 @@ async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let router = test_router(state);
 

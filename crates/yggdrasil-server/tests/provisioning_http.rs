@@ -72,6 +72,7 @@ async fn state_on(uri: &str) -> AppState {
         asterisk_config_dir: std::env::temp_dir(),
         asterisk_data_dir: std::env::temp_dir(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        tftp: Default::default(),
     }
 }
 
@@ -2388,4 +2389,186 @@ async fn logs_never_contain_passwords() {
             && line.contains("80:5e:c0:aa:16:01")),
         "{text}"
     );
+}
+
+// --- Canale TFTP (Fase 3, pezzo 5, spec §7.2 e §8.3) ---
+
+use yggdrasil_server::provisioning::fetch::{
+    Asked, Channel, Decision, decide, record_secure_refused,
+};
+
+async fn decide_over(env: &Env, channel: Channel, tok: &str, file: &str) -> Decision {
+    let asked = Asked {
+        ip: TRUSTED_IP.parse().unwrap(),
+        trusted: true,
+        channel,
+        token: tok,
+        file,
+        user_agent: "",
+    };
+    decide(&env.state, &asked).await
+}
+
+/// Stessi byte dell'HTTPS per ogni file servito; `last_fetch` con lo schema
+/// `tftp`; il telefono non è mai segnato come cifrato.
+#[tokio::test]
+async fn tftp_channel_serves_same_bytes_as_https() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    trust(&env.state, "198.51.100.0/24");
+    for file in [YEALINK_FILE, "y000000000096.cfg"] {
+        let https = get(&env, &prov(&tok, file)).await;
+        assert_eq!(https.status, StatusCode::OK, "{file}");
+        let Decision::Serve(generated, fetch) = decide_over(&env, Channel::Tftp, &tok, file).await
+        else {
+            panic!("{file}: atteso Serve");
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&generated.body),
+            https.body,
+            "{file}"
+        );
+        if let Some(fetch) = fetch {
+            assert_eq!(fetch.last.scheme, FetchScheme::Tftp);
+            assert_eq!(fetch.last.user_agent, "");
+            assert!(!fetch.mark_secure);
+        } else {
+            assert_eq!(file, "y000000000096.cfg", "il file del telefono annota");
+        }
+    }
+    // Un nome o un token sbagliato: lo stesso 404 dell'HTTP.
+    assert!(matches!(
+        decide_over(&env, Channel::Tftp, &tok, "nessuno.txt").await,
+        Decision::Refuse(_)
+    ));
+    assert!(matches!(
+        decide_over(&env, Channel::Tftp, &"0".repeat(tok.len()), YEALINK_FILE).await,
+        Decision::Refuse(_)
+    ));
+}
+
+/// Review Focus 2: `obbligatoria` e `preferita`: nessun byte, motivo
+/// `secure_config_over_tftp`, nessun `last_fetch` né `secure_provisioned`;
+/// i file comuni restano serviti. Vale anche con `allow_plain_http`.
+#[tokio::test]
+async fn tftp_channel_refuses_secure_config() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    plain_allowed_with_tls(&env).await;
+    let mac = Mac::parse("805ec0aa1601").unwrap();
+    for encryption in [Encryption::Obbligatoria, Encryption::Preferita] {
+        encrypt(&env.acme, "190", encryption).await;
+        let Decision::SecureRefused { db, mac: refused } =
+            decide_over(&env, Channel::Tftp, &tok, YEALINK_FILE).await
+        else {
+            panic!("{encryption:?}: atteso SecureRefused");
+        };
+        assert_eq!(refused, mac);
+        let asked = Asked {
+            ip: TRUSTED_IP.parse().unwrap(),
+            trusted: true,
+            channel: Channel::Tftp,
+            token: &tok,
+            file: YEALINK_FILE,
+            user_agent: "",
+        };
+        record_secure_refused(&db, &refused, &asked).await;
+        let saved = find_phone(&env.acme, &mac).await.unwrap().unwrap();
+        assert_eq!(
+            saved.last_refused.unwrap().reason,
+            Some(RefusedReason::SecureConfigOverTftp)
+        );
+        assert!(saved.last_fetch.is_none());
+        assert!(!saved.secure_provisioned);
+        assert!(matches!(
+            decide_over(&env, Channel::Tftp, &tok, "y000000000096.cfg").await,
+            Decision::Serve(..)
+        ));
+    }
+    assert_no_events(&env.state).await;
+}
+
+/// Il TFTP non dipende da `allow_plain_http`: serve il file in chiaro anche
+/// con il permesso spento, e rifiuta il cifrato anche con il permesso acceso;
+/// l'HTTP in chiaro senza permesso resta un rifiuto.
+#[tokio::test]
+async fn tftp_channel_ignores_allow_plain_http() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    trust(&env.state, "198.51.100.0/24");
+    assert!(!env.state.provisioning.platform().allow_plain_http);
+    assert!(matches!(
+        decide_over(&env, Channel::Tftp, &tok, YEALINK_FILE).await,
+        Decision::Serve(..)
+    ));
+    match decide_over(&env, Channel::Http, &tok, YEALINK_FILE).await {
+        Decision::Refuse(refusal) => assert!(refusal.plain_http),
+        _ => panic!("HTTP in chiaro senza permesso: atteso Refuse"),
+    }
+    plain_allowed_with_tls(&env).await;
+    assert!(env.state.provisioning.platform().allow_plain_http);
+    encrypt(&env.acme, "190", Encryption::Obbligatoria).await;
+    assert!(matches!(
+        decide_over(&env, Channel::Tftp, &tok, YEALINK_FILE).await,
+        Decision::SecureRefused { .. }
+    ));
+    assert!(matches!(
+        decide_over(&env, Channel::Http, &tok, YEALINK_FILE).await,
+        Decision::SecureRefused { .. }
+    ));
+}
+
+/// L'avviso `cifrato_rifiutato_in_chiaro` vale anche per il TFTP, e solo uno
+/// scaricamento HTTPS più recente lo toglie.
+#[tokio::test]
+async fn secure_warning_covers_tftp_reason() {
+    let env = env().await;
+    let tenant = TenantContext {
+        slug: yggdrasil_db::TenantSlug::parse("acme").unwrap(),
+        db: env.acme.clone(),
+    };
+    let mac = Mac::parse("805ec0aa1601").unwrap();
+    let pending = || async {
+        phone_service::get(&env.state, &tenant, "805ec0aa1601")
+            .await
+            .unwrap()
+            .warnings
+            .contains(&phone_service::PhoneWarning::SecureConfigRefused)
+    };
+    assert!(!pending().await);
+    let past = DateTime::from_millis(DateTime::now().timestamp_millis() - 60_000);
+    yggdrasil_telephony::provisioning::record_refused(
+        &env.acme,
+        &mac,
+        TRUSTED_IP,
+        Some(RefusedReason::SecureConfigOverTftp),
+        past,
+    )
+    .await
+    .unwrap();
+    assert!(pending().await);
+    let fetch = |scheme, file: &str| yggdrasil_telephony::provisioning::LastFetch {
+        at: DateTime::now(),
+        ip: TRUSTED_IP.to_string(),
+        file: file.to_string(),
+        user_agent: String::new(),
+        scheme,
+    };
+    // Un file comune via TFTP non cancella l'avviso.
+    yggdrasil_telephony::provisioning::record_fetch(
+        &env.acme,
+        &mac,
+        &fetch(FetchScheme::Tftp, "y000000000096.cfg"),
+    )
+    .await
+    .unwrap();
+    assert!(pending().await);
+    yggdrasil_telephony::provisioning::record_fetch(
+        &env.acme,
+        &mac,
+        &fetch(FetchScheme::Https, YEALINK_FILE),
+    )
+    .await
+    .unwrap();
+    assert!(!pending().await);
 }

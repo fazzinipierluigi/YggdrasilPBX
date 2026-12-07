@@ -8,11 +8,12 @@ FROM ${BASE}
 #   useradd), tar, gzip, tzdata (fusi orari di Asterisk);
 # - ciò che serve solo al test: openssl (CA locale di HTTPS), python (server
 #   degli artefatti), procps-ng (pgrep, ps), iproute2 (ss), findutils,
-#   diffutils (cmp, diff).
+#   diffutils (cmp, diff), nftables (nft: la tabella inet ygg_tftp della
+#   sezione 16s).
 # -Syu e non -Sy: su Arch un aggiornamento parziale non è supportato.
 RUN pacman -Syu --noconfirm --needed systemd \
         bash curl ca-certificates util-linux shadow tar gzip tzdata \
-        openssl python procps-ng iproute2 findutils diffutils \
+        openssl python procps-ng iproute2 findutils diffutils nftables \
     && rm -rf /var/cache/pacman/pkg/* \
     && systemctl mask getty.target console-getty.service
 STOPSIGNAL SIGRTMIN+3
