@@ -151,7 +151,9 @@ Verificato sul codice il 2026-12-07, branch `develop` a `794d0bf`.
    chiamate ferme se ARI cade.
 
 **Scelta: 3 [scelta mia]**, con il Task 1 che verifica sull'Asterisk 22.11 della release i
-tempi, i timeout, le intestazioni e il comportamento a server fermo (§20). Se il Task 1 trova che
+tempi, i timeout, le intestazioni e il comportamento a server fermo (§20). **Esito: il cancello è
+passato** (`docs/progress/tasks/2026-12-07-prova-rubrica.md`, i suoi «Vincoli» sono applicati in
+questa spec). Se il Task 1 avesse trovato che
 `CURL()` non rispetta il tempo massimo o non si può proteggere la chiave, ci si ferma e si chiede:
 il ripiego è l'approccio 1 limitato a 5 000 contatti per tenant.
 
@@ -319,32 +321,64 @@ Al cambio di `TenantSettings.default_country` il servizio delle impostazioni chi
 - Il servizio apre all'avvio un listener HTTP solo su `127.0.0.1`, porta scelta dal sistema
   (`127.0.0.1:0`), con un router a sé (nessuna rotta del pannello, nessuna sessione).
 - Rotta unica: `GET /cnam/{slug}?n=<numero>&c=<nome attuale>&d=<destinazione>`, con la chiave
-  nell'intestazione `X-Ygg-Key` (o nel percorso, secondo il Task 1: §20).
+  **solo** nell'intestazione `X-Ygg-Key`, mai nel percorso né nella query: `func_curl` scrive
+  l'URL nel `WARNING` a ogni errore (prova del Task 1, vincolo 4). Per la stessa ragione il
+  server non mette mai un nome di contatto in un URL: il nome sta solo nella risposta.
+- La query arriva con il percent-encoding di `URIENCODE` (`+` come `%2B`): il listener la
+  decodifica con `Query` di axum; `n` conserva il `+` iniziale se il provider lo manda (vincolo
+  12).
 - La chiave: 32 byte casuali in esadecimale, generati all'avvio, solo in memoria, mai nel log.
   Chiave sbagliata o assente: 403 con corpo vuoto, contatore `refused`, nessun log sopra
-  `debug`.
-- Risposta: sempre 200 `text/plain; charset=utf-8`, con il nome già passato da
-  `dialplan_safe_name` oppure vuota (nessun contatto, opzione `mai`, `se_manca` con un nome del
-  provider, tenant non attivo, numero senza cifre, slug non valido, errore di MongoDB).
+  `debug`. Il corpo vuoto conta: `CURL()` restituisce il corpo anche con 403 e 500, e la
+  subroutine lo scarta comunque con `failurecodes` (§9.2).
+- Risposta: sempre 200 `text/plain; charset=utf-8`, con `Content-Length` e il corpo in una sola
+  scrittura (mai a blocchi: un corpo parziale allo scadere di `httptimeout` diventerebbe il nome,
+  vincolo 11), con il nome già passato da `dialplan_safe_name` oppure vuota (nessun contatto,
+  opzione `mai`, `se_manca` con un nome del provider, tenant non attivo, numero senza cifre, slug
+  non valido, errore di MongoDB).
 - Tempo massimo lato server 500 ms (`tokio::time::timeout`): oltre, risposta vuota.
-- `d` (`<tipo>:<numero>` della destinazione della rotta, per esempio `extension:101`) è
-  validato e ignorato in questo pezzo: serve al pezzo 7 per i contatti personali dell'utente
-  dell'interno chiamato.
+- `d` (`<tipo>:<numero>` della destinazione **effettiva** del ramo, per esempio
+  `extension:101`, §9.2) è validato e ignorato in questo pezzo: la risposta viene solo dalla
+  rubrica condivisa. Il pezzo 7 lo usa per i contatti personali dell'utente dell'interno
+  chiamato, senza cambiare il dialplan di questo pezzo.
 - Statistiche in memoria (`hits`, `misses`, `refused`, `errors`, ultima ricerca riuscita),
   mostrate nella scheda «Impostazioni» della rubrica (§13).
 
 ### 9.2 Dialplan
 
-Solo per un tenant con almeno un contatto e `caller_name` diverso da `mai` **[scelta mia]**:
-- un context `tenant-{slug}-cnam` con la subroutine `s` che, se la variabile globale
-  `YGG_LOOKUP` è vuota, ritorna subito; altrimenti imposta i timeout di `CURLOPT` sul canale,
-  chiama `CURL(${YGG_LOOKUP}/cnam/{slug}?n=${URIENCODE(${CALLERID(num)})}&c=…&d=${ARG1})` e, se
-  la risposta non è vuota, `Set(CALLERID(name)=…)`;
-- in ogni rotta in entrata del tenant, subito dopo il marcatore `inbound_route` e prima della
-  registrazione e delle regole, `Gosub(tenant-{slug}-cnam,s,1(<tipo>:<numero>))`.
+Solo per un tenant con almeno un contatto e `caller_name` diverso da `mai` **[scelta mia]**.
 
-La forma esatta (nomi delle opzioni di `CURLOPT`, intestazione, filtro del valore) la fissa il
-Task 1. Un tenant senza contatti o con `mai` non ha né il context né il `Gosub`.
+**Subroutine** `tenant-{slug}-cnam`, estensione `s`, nella forma provata dal Task 1 (vincoli 1-3
+e 5), senza `ExecIf`:
+1. `GotoIf($["${YGG_CNAM}" != ""]?out)` e `Set(YGG_CNAM=1)`: guardia di canale, al più una
+   ricerca per chiamata (variabile senza `_`/`__`, non passa ai canali del `Dial`);
+2. `GotoIf($["${YGG_LOOKUP}" = ""]?out)`;
+3. `Set(CURLOPT(conntimeout)=1)`, `Set(CURLOPT(httptimeout)=1)` (secondi; `httptimeout` copre
+   tutta la richiesta: caso peggiore 1 s);
+4. `Set(CURLOPT(failurecodes)=400,401,403,404,500,502,503)`;
+5. `Set(CURLOPT(httpheader)=X-Ygg-Key: ${YGG_LOOKUP_KEY})` — dopo la guardia, perché
+   `httpheader` si accumula sul canale e un secondo passaggio duplicherebbe l'intestazione;
+6. `Set(R=${CURL(${YGG_LOOKUP}/cnam/{slug}?n=${URIENCODE(${CALLERID(num)})}&c=${URIENCODE(${CALLERID(name)})}&d=${URIENCODE(${ARG1})})})`;
+7. `GotoIf($[${LEN(${R})} = 0]?out)`, `Set(CALLERID(name)=${R})`;
+8. `out`: `Return()` — ogni ramo esce con `Return`.
+
+**Posizione: un `Gosub` per ramo di destinazione**, con la destinazione vera come argomento
+(decisione condivisa con il pezzo 7, spec del pezzo 7 §7.3) **[scelta mia]**:
+- nella rotta, dopo i passi della registrazione e dopo i `GotoIf` delle regole d'orario, subito
+  prima dei passi della destinazione predefinita:
+  `Gosub(tenant-{slug}-cnam,s,1(<tipo>:<numero>))` con la destinazione predefinita;
+- in ogni estensione `{posizione}` del context `tenant-{slug}-in_{rotta}`, come primo passo, con
+  la destinazione di quella regola;
+- `<tipo>` è il valore di `DestinationKind::as_storage_str()` e `<numero>` quello della
+  destinazione, già validati dal generatore.
+
+Ogni chiamata percorre un solo ramo, quindi esegue un solo `Gosub`; la guardia `YGG_CNAM` copre
+comunque un percorso che la chiamasse due volte. Il nome arriva sul canale prima che la
+destinazione squilli; registrazione e regole d'orario non usano il nome. Il pezzo 7 non sposta
+questi `Gosub` e non riscrive gli snapshot di questo pezzo: cambia solo la condizione per cui il
+context esiste e la risposta del listener.
+
+Un tenant senza contatti o con `mai` non ha né il context né i `Gosub`.
 
 La generazione è globale (§5): il servizio dei contatti chiama `regenerate_and_reload` solo
 quando un tenant passa da zero a almeno un contatto o viceversa (creazione, cancellazione,
@@ -353,10 +387,18 @@ rigenera nulla.
 
 ### 9.3 Variabili globali
 
-`YGG_LOOKUP` (`http://127.0.0.1:<porta>`) e, se serve, `YGG_LOOKUP_KEY` si scrivono con
-`AriClient::set_global_variable` all'avvio, a ogni connessione di ARI e ogni 30 s (scrittura
-idempotente: copre il riavvio di Asterisk dal supervisore e una ricarica che svuotasse le
-globali) **[scelta mia]**. Mai in un file di configurazione.
+`YGG_LOOKUP_KEY` e poi `YGG_LOOKUP` (`http://127.0.0.1:<porta>`, senza barra finale), in
+quest'ordine così una chiamata non trova l'indirizzo senza la chiave, si scrivono con
+`AriClient::set_global_variable` (`POST /ari/asterisk/variable`) all'avvio, a ogni connessione di
+ARI e ogni 30 s **[scelta mia]**. Il Task 1 ha verificato che sopravvivono a
+`module reload pbx_config`, `dialplan reload` e alla ricarica del supervisore e spariscono al
+riavvio di Asterisk (insieme al WebSocket di ARI); fino alla riscrittura il `Gosub` ritorna
+subito. Mai in un file di configurazione e mai con `CURLOPT` globale (accumulerebbe le
+intestazioni a ogni riscrittura).
+
+La chiave compare nel log di Asterisk solo con la verbosità 3 o più (riga `Executing … Set(CURLOPT(httpheader)=…)`):
+i documenti operativi dicono di non alzarla in produzione; la chiave cambia a ogni avvio del
+servizio e vale solo su `127.0.0.1`.
 
 ### 9.4 Guasti
 
@@ -367,6 +409,8 @@ globali) **[scelta mia]**. Mai in un file di configurazione.
 | server lento | al massimo il timeout di `CURLOPT` (1 s), poi nome del provider |
 | MongoDB lento o fermo | risposta vuota dopo 500 ms |
 | chiave sbagliata | 403 a corpo vuoto, nome del provider |
+| risposta 4xx/5xx con un corpo (listener sbagliato sulla porta) | scartata da `failurecodes`, nome del provider |
+| corpo che arriva a metà | non succede: `Content-Length` e una sola scrittura entro 500 ms contro 1 s |
 
 In nessun caso la chiamata cade o cambia destinazione.
 
@@ -386,6 +430,12 @@ In nessun caso la chiamata cade o cambia destinazione.
   contatto, `name = caller_label` (regola dei duplicati di §6.3) e `contact = id`.
 - Vale anche con `caller_name = mai` e quando la ricerca al momento della chiamata è fallita: il
   registro è un'altra superficie **[scelta mia]**.
+- **Il nome viene dalla ricerca del registro, mai dagli eventi successivi.** Il collettore ARI
+  vede il nome impostato dalla subroutine (`ChannelCallerId`, `Dial.caller`: Task 1, vincolo 13).
+  Senza contatto, il nome di una parte `External` è quello del canale alla prima apparizione
+  (`ChannelCreated`, cioè il nome del provider), non quello cambiato dopo il `Gosub`: così il
+  registro non dipende da che cosa ha risposto il listener (e nel pezzo 7 non riceve mai un nome
+  personale).
 - Il nome si fissa alla scrittura del record: rinominare o cancellare il contatto non cambia i
   record già scritti (Ruling 12).
 - Censura: il nome del contatto segue `censor_party` come ogni nome esterno; quando il nome è
@@ -477,7 +527,7 @@ Tutte con il prefisso del tenant e `RequiredPermission` sul modulo `Contacts`.
   gli ID esistenti si aggiornano, le righe senza ID si creano e i contatti non presenti nel file
   si tolgono.
 - **Limiti**: 5 MiB, 20 000 righe di dati, e il totale dopo l'importazione entro `MAX_CONTACTS`.
-- **Lettore**: crate `csv` 1.x (virgolette, a capo nelle celle), con `flexible(true)` e il
+- **Lettore**: crate `csv` 1.4 (1.4.0, Unlicense OR MIT) (virgolette, a capo nelle celle), con `flexible(true)` e il
   controllo del numero di colonne fatto da noi per dare l'errore di riga **[scelta mia]**.
 - Un file con la sola intestazione: 422 «Il file non contiene contatti».
 
@@ -523,7 +573,8 @@ Tutte con il prefisso del tenant e `RequiredPermission` sul modulo `Contacts`.
 
 - `README.md` e `packaging/README.md`: «Rubrica» (campi, limiti, CSV con colonne e codifiche,
   importazione dalla TUI, nome del chiamante e opzioni, normalizzazione e Paese del tenant,
-  listener interno su loopback e cosa succede se il servizio è fermo).
+  listener interno su loopback e cosa succede se il servizio è fermo, verbosità di Asterisk da
+  non alzare a 3 o più in produzione perché mostrerebbe la chiave).
 - `docs/roadmap.md`, `docs/progress/JOURNAL.md`, `docs/progress/STATE.md`.
 
 ## 19. Prova end-to-end: sezione 16t
@@ -560,7 +611,9 @@ numeri, DID e nomi siano liberi. L'UAS registra la riga `From` dell'INVITE ricev
 8. **Limiti.** File oltre 5 MiB: 413; file con la sola intestazione: 422.
 9. **Nome in entrata, forma nazionale.** Il provider chiama `0612000176` da `021234567` senza
    nome: l'INVITE a 176 ha `From: "Mario Rossi"`; il tempo fra l'INVITE al PBX e quello a 176
-   resta sotto 1 s.
+   resta sotto 1 s. Con una regola d'orario attiva che porta `0612000176` a 177, il nome arriva a
+   177, il listener riceve una sola richiesta con `d=extension:177` (non `extension:176`) e una
+   sola intestazione `X-Ygg-Key`.
 10. **Forme internazionali.** Da `+39021234567`, `0039021234567` e `39021234567`: stesso nome.
 11. **Opzione.** Il provider manda `"Centralino ACME"`: con `sempre` arriva «Mario Rossi», con
     `se_manca` «Centralino ACME», con `mai` «Centralino ACME» e `extensions.conf` senza
@@ -593,13 +646,18 @@ numeri, DID e nomi siano liberi. L'UAS registra la riga `From` dell'INVITE ricev
     cartella di importazione) dà il JSON atteso; `contacts_export_path` scrive un file `0600`.
 22. **Backup.** Un backup manuale contiene `contacts` e il documento `contacts` di
     `tenant_settings`; il ripristino del tenant riporta i contatti e il caso 9 dà ancora il nome.
-23. **Riservatezza.** Nel log del servizio, in `audit_log` e nel log di Asterisk non compaiono i
-    nomi, i numeri e le email dei contatti di prova né la chiave del listener; l'audit ha le
-    azioni di §16.
+23. **Riservatezza.** Nel log del servizio, in `audit_log` e nel log di Asterisk (verbosità
+    predefinita) non compaiono i nomi, i numeri e le email dei contatti di prova né la chiave del
+    listener; nessun URL del listener nel log di Asterisk contiene un nome; l'audit ha le azioni
+    di §16.
 
 Limite dichiarato: nessun telefono fisico; il nome si legge nell'INVITE ricevuto dall'UAS.
 
 ## 20. Task 1: verifiche prima di costruire
+
+**Chiuso**: esito e vincoli in `docs/progress/tasks/2026-12-07-prova-rubrica.md`; i vincoli che
+cambiano questa spec sono già scritti nelle sezioni 9, 11, 14 e 22. Il testo sotto resta quello
+delle domande.
 
 Su un container con l'Asterisk 22.11 della release (come `packaging/test/sipp/spike-security`),
 cartella nuova `packaging/test/sipp/spike-contacts/` con un server HTTP di prova in python3 (che
@@ -638,15 +696,16 @@ massimo di 2 s o non c'è modo di tenere la chiave fuori dai log, ci si ferma e 
 - La disposizione delle pagine, nei limiti dei componenti rust-ui.
 - I messaggi d'errore, purché in italiano, senza dati del contatto e in `MANAGE_MESSAGES`
   quelli del web.
-- La forma esatta della subroutine `tenant-{slug}-cnam`, secondo il Task 1.
+- Nulla della subroutine `tenant-{slug}-cnam`: la forma è fissata in §9.2 dalle prove del Task 1.
 
 ## 22. Scelte prese in autonomia
 
 1. Ruling: nome del chiamante cercato al momento della chiamata con `CURL()` verso un listener
    del servizio su `127.0.0.1`, non dialplan generato né AstDB — normalizzazione unica in Rust,
    nome sempre attuale, nessuna rigenerazione per contatto e spazio per i contatti personali del
-   pezzo 7 — costo: un listener nuovo e una richiesta locale per chiamata in entrata; se il Task
-   1 lo smentisce, ripiego sul dialplan generato con un limite di 5 000 contatti.
+   pezzo 7 — costo: un listener nuovo e una richiesta locale per chiamata in entrata. Il Task 1
+   l'ha confermato (latenza, timeout, chiave fuori dai log), quindi il ripiego sul dialplan
+   generato non serve.
 2. Ruling: la ricerca non blocca mai la chiamata: variabile globale vuota, porta chiusa, timeout
    di 1 s, risposta vuota dopo 500 ms lato server — una rubrica non vale una chiamata persa —
    costo: con il servizio lento il telefono squilla fino a 1 s più tardi.
@@ -655,9 +714,11 @@ massimo di 2 s o non c'è modo di tenere la chiave fuori dai log, ci si ferma e 
    snapshot e i tenant di oggi restano identici e le modifiche ai contatti non ricaricano
    Asterisk — costo: due stati della generazione da provare.
 4. Ruling: indirizzo e chiave del listener come variabili globali scritte via ARI all'avvio, a
-   ogni connessione e ogni 30 s, porta scelta dal sistema, chiave solo in memoria — niente
-   segreti su disco né porte fisse da configurare — costo: fino a 30 s senza nomi dopo un
-   riavvio di Asterisk se l'evento di connessione arriva tardi.
+   ogni connessione e ogni 30 s (prima la chiave, poi l'indirizzo), porta scelta dal sistema,
+   chiave solo in memoria e solo nell'intestazione `X-Ygg-Key` — niente segreti su disco, in un
+   URL o in un `WARNING` di `func_curl` — costo: fino a 30 s senza nomi dopo un riavvio di
+   Asterisk se l'evento di connessione arriva tardi; con la verbosità 3 o più la chiave compare
+   nel log di Asterisk.
 5. Ruling: opzione `caller_name` del tenant con `sempre` (predefinito), `se_manca`, `mai` — il
    nome del provider è spesso vuoto o il numero, ma alcuni lo vogliono tenere — costo: un'opzione
    in più da spiegare.
@@ -698,7 +759,7 @@ massimo di 2 s o non c'è modo di tenere la chiave fuori dai log, ci si ferma e 
 17. Ruling: l'importazione toglie l'apostrofo davanti a `=`, `+`, `-`, `@` — è l'inverso della
     protezione dell'esportazione, e senza i numeri `+39` tornerebbero con l'apostrofo — costo:
     un nome che comincia davvero con `'=` perde l'apostrofo.
-18. Ruling: crate `csv` 1.x per la lettura, `encoding_rs` e `unicode-normalization` come
+18. Ruling: crate `csv` 1.4 per la lettura, `encoding_rs` e `unicode-normalization` come
     dipendenze dirette — un lettore RFC 4180 scritto a mano sbaglia le virgolette e gli a capo;
     gli altri due sono già nel `Cargo.lock` — costo: una dipendenza nuova.
 19. Ruling: collezione `contacts` per la rubrica condivisa e, nel pezzo 7, una collezione propria
@@ -732,3 +793,16 @@ massimo di 2 s o non c'è modo di tenere la chiave fuori dai log, ci si ferma e 
 28. Ruling: nessuna ADR nuova — il listener interno sta nel binario unico, senza container né
     servizi esterni — costo: se il Task 1 trova che serve un modulo di Asterisk nuovo, ci si ferma
     e si chiede (kickoff §16).
+29. Ruling: un `Gosub` per ramo di destinazione (predefinita e ogni regola d'orario) con la
+    destinazione vera come argomento, e la guardia di canale `YGG_CNAM` in testa alla subroutine
+    — ogni chiamata fa una sola `CURL()` (`CURLOPT(httpheader)` si accumula sul canale) e il
+    pezzo 7 riceve la destinazione giusta senza spostare i `Gosub` né riscrivere gli snapshot di
+    questo pezzo — costo: un `Gosub` per ramo invece di uno per rotta nel testo generato.
+30. Ruling: `CURLOPT(failurecodes)` per 4xx e 5xx, 403 a corpo vuoto e risposta con
+    `Content-Length` in una sola scrittura — `CURL()` restituisce il corpo anche negli errori e
+    usa un corpo parziale allo scadere del tempo — costo: la lista dei codici è un'**[ASSUNZIONE]**
+    oltre `403,500`, da confermare nella 16t.
+31. Ruling: il nome di una parte esterna nel registro viene solo dalla ricerca del registro o
+    dal canale alla prima apparizione, mai dagli eventi dopo il `Gosub` — il registro non dipende
+    dal listener e, nel pezzo 7, non riceve nomi personali — costo: senza contatto condiviso il
+    registro mostra il nome del provider anche se il telefono ne ha visto un altro.
