@@ -154,3 +154,23 @@ fn phone_files_and_firmware_pages_are_scanned() {
         );
     }
 }
+
+/// La scheda «TFTP» e la Card «Rete locale» stanno in pagine controllate e
+/// la guida DHCP usa il componente `Table` del registro, non un `<table>`.
+#[test]
+fn tftp_and_lan_card_pages_are_scanned() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("pages");
+    let scanned = sources();
+    for page in ["provisioning.rs", "phones.rs"] {
+        let path = root.join(page);
+        assert!(
+            scanned.contains(&path),
+            "{} non controllata",
+            path.display()
+        );
+    }
+    let text = std::fs::read_to_string(root.join("phones.rs")).expect("phones.rs");
+    assert!(text.contains("DHCP_GUIDE_TITLE") && text.contains("<Table"));
+}

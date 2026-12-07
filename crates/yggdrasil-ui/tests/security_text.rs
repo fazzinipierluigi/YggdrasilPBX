@@ -177,3 +177,26 @@ fn domain_refusals_map_to_shared_texts() {
     );
     assert_eq!(phone_no_secure_sip_mac("altro"), None);
 }
+
+/// I testi del TFTP (Fase 3, pezzo 5) arrivano al browser dall'elenco chiuso
+/// e le porte rifiutate hanno i messaggi dei 422.
+#[test]
+fn tftp_messages_reach_the_browser() {
+    use yggdrasil_ui::phones::{
+        INVALID_TFTP_PORT, MESSAGES, TFTP_MESSAGES, TFTP_PORT_IS_SIP, parse_tftp_port,
+    };
+    use yggdrasil_ui::server::{MANAGE_MESSAGES, ManageError};
+    for message in TFTP_MESSAGES {
+        assert!(MANAGE_MESSAGES.contains(&message), "{message}");
+        assert!(MESSAGES.contains(&message), "{message}");
+        let error = ManageError::at("port", message);
+        assert_eq!(error.sanitized(), error);
+    }
+    assert_eq!(parse_tftp_port("6969"), Ok(6969));
+    assert_eq!(parse_tftp_port(" 1024 "), Ok(1024));
+    assert_eq!(parse_tftp_port("1023"), Err(INVALID_TFTP_PORT));
+    assert_eq!(parse_tftp_port("65536"), Err(INVALID_TFTP_PORT));
+    assert_eq!(parse_tftp_port(""), Err(INVALID_TFTP_PORT));
+    assert_eq!(parse_tftp_port("5060"), Err(TFTP_PORT_IS_SIP));
+    assert_eq!(parse_tftp_port("5061"), Err(TFTP_PORT_IS_SIP));
+}
