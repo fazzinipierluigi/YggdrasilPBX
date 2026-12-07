@@ -18,8 +18,8 @@ pub use model::{
     ContactsSettings, FieldError, ImportMode, NumberType, RowError, StoredNumber,
 };
 pub use rules::{
-    caller_label, contact_label, dialplan_safe_name, fold, lookup_keys, number_key,
-    validate_contact,
+    caller_label, clean_fields, contact_label, dialplan_safe_name, fold, lookup_keys, number_key,
+    regex_escape, validate_contact,
 };
 pub use store::{ContactStore, load_contacts_settings, save_contacts_settings};
 
