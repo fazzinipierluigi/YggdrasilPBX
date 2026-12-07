@@ -337,6 +337,8 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Orari",
             "Classi",
             "Chiamate",
+            // La rubrica precede il registro chiamate.
+            "Rubrica",
             "CDR",
             "Registrazioni",
             "Impostazioni"

@@ -14,6 +14,7 @@ pub mod cdr;
 pub mod classes;
 pub mod conferences;
 pub mod confirm;
+pub mod contacts;
 pub mod destination;
 pub mod extensions;
 pub mod firmware;
