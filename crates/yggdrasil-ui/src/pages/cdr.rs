@@ -282,9 +282,28 @@ pub fn CdrFilters(
 }
 
 /// Chi chiama o chi riceve: numero e, se c'è, il nome.
-fn party(party: &CdrPartyRow) -> AnyView {
-    let name = party.name.clone().map(|name| {
-        view! { <span class="ml-2 truncate text-muted-foreground">{name}</span> }
+fn party(party: &CdrPartyRow, tenant: &str) -> AnyView {
+    // Il link al contatto: l'id arriva solo a chi ha `Contacts: Lettura`.
+    let contact = party
+        .contact
+        .clone()
+        .filter(|_| current_permissions().contacts >= AccessLevel::Lettura);
+    let name = party.name.clone().map(|name| match contact {
+        Some(id) => view! {
+            <a
+                data-name="CdrContactLink"
+                class="ml-2 truncate text-muted-foreground underline-offset-4 hover:underline"
+                href=format!("/{tenant}/admin/contacts/{id}")
+                rel="external"
+                title=crate::contacts::CDR_CONTACT_LINK
+            >
+                {name}
+            </a>
+        }
+        .into_any(),
+        None => {
+            view! { <span class="ml-2 truncate text-muted-foreground">{name}</span> }.into_any()
+        }
     });
     view! {
         <span class="flex min-w-0 items-center">
@@ -333,6 +352,7 @@ pub fn CdrResults(
         ];
         let rows = Signal::stored(page.rows);
         let expand_tenant = tenant.clone();
+        let cell_tenant = tenant.clone();
         // Il pulsante di ascolto solo a chi ha `CallRecordings: Lettura`.
         let listen_allowed = current_permissions().call_recordings >= AccessLevel::Lettura;
         view! {
@@ -341,10 +361,10 @@ pub fn CdrResults(
                 columns=columns
                 rows=rows
                 row_key=Arc::new(|row: &CdrRow| row.id.clone())
-                cell=Arc::new(|row: &CdrRow, key: &'static str| match key {
+                cell=Arc::new(move |row: &CdrRow, key: &'static str| match key {
                     "started" => row.started.clone().into_any(),
-                    "caller" => party(&row.caller),
-                    "callee" => party(&row.callee),
+                    "caller" => party(&row.caller, &cell_tenant),
+                    "callee" => party(&row.callee, &cell_tenant),
                     "country" => {
                         row.country
                             .as_ref()

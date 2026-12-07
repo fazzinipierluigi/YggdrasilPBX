@@ -173,6 +173,7 @@ pub const NO_CONTACTS: &str = "La rubrica è vuota: aggiungi un contatto o impor
 pub const NO_RESULTS: &str = "Nessun contatto corrisponde alla ricerca";
 pub const READING: &str = "Lettura in corso…";
 pub const DELETE_SELECTED: &str = "Cancella selezionati";
+pub const NO_SELECTION: &str = "Nessun contatto selezionato";
 pub const SELECT_ALL: &str = "Seleziona tutti i contatti della pagina";
 pub const PREVIOUS_PAGE: &str = "Pagina precedente";
 pub const NEXT_PAGE: &str = "Pagina successiva";
@@ -258,6 +259,8 @@ pub const PREVIEW: &str = "Anteprima";
 pub const IMPORT: &str = "Importa";
 pub const EXPORT: &str = "Esporta";
 pub const EXPORT_HINT: &str = "Scarica la rubrica in un file CSV (UTF-8, separatore ;). Con una ricerca nell'elenco si esportano solo i contatti trovati.";
+pub const PREVIEW_FIRST: &str =
+    "Fai prima l'anteprima del file: l'importazione si abilita senza errori.";
 pub const NO_FILE: &str = "Scegli prima un file";
 pub const SENDING: &str = "Invio in corso…";
 pub const REPLACE_CONFIRM: &str = "Sostituire la rubrica?";

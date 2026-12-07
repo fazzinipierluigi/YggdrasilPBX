@@ -81,6 +81,7 @@ pub mod ui_call_services;
 pub mod ui_calls;
 pub mod ui_cdr;
 pub mod ui_classes;
+pub mod ui_contacts;
 pub mod ui_dashboard;
 pub mod ui_extensions;
 pub mod ui_firmware;

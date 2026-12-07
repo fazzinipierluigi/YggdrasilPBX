@@ -7,7 +7,9 @@
 //! viaggiano in secondi Unix. Il modulo del contatto è testo JSON in un campo
 //! `payload`, convalidato dal servizio.
 
+use super::manage::ManageError;
 use crate::contacts::{CallerNameMode, NumberType};
+use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Un numero del contatto.
@@ -126,3 +128,87 @@ pub struct LookupOutcome {
     pub matched: Option<DuplicateView>,
     pub name: Option<String>,
 }
+
+#[cfg(feature = "ssr")]
+pub use backend::ContactsBackend;
+
+#[cfg(feature = "ssr")]
+mod backend {
+    use super::*;
+    use crate::server::manage::ManageFuture;
+
+    /// Implementazione lato server, nel [`crate::server::ManageBackend`].
+    #[derive(Debug, Clone, Copy)]
+    pub struct ContactsBackend {
+        pub contacts_list: fn(String, String, u64) -> ManageFuture<ContactsView>,
+        pub contact_get: fn(String, String) -> ManageFuture<ContactDetail>,
+        pub contact_save: fn(String, String, String) -> ManageFuture<SavedContact>,
+        pub contact_delete: fn(String, String) -> ManageFuture<()>,
+        pub contacts_delete: fn(String, String) -> ManageFuture<u64>,
+        pub contacts_settings: fn(String) -> ManageFuture<ContactSettingsView>,
+        pub contacts_settings_save: fn(String, String) -> ManageFuture<ContactSettingsView>,
+        pub contact_lookup: fn(String, String) -> ManageFuture<LookupOutcome>,
+    }
+}
+
+/// Backend dal contesto.
+#[cfg(feature = "ssr")]
+fn backend() -> Result<ContactsBackend, ManageError> {
+    Ok(super::manage::manage_backend()?.contacts)
+}
+
+macro_rules! contacts_fn {
+    ($(#[$doc:meta])* $endpoint:literal, $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $out:ty) => {
+        $(#[$doc])*
+        #[server(prefix = "/api", endpoint = $endpoint)]
+        pub async fn $name(tenant: String, $($arg: $ty),*) -> Result<$out, ManageError> {
+            (backend()?.$name)(tenant, $($arg),*).await
+        }
+    };
+}
+
+contacts_fn!(
+    /// Una pagina dell'elenco (`page` da 0). Email e note solo con
+    /// `Contacts: Lettura`. `Contacts: Elenco`.
+    "contacts_list",
+    contacts_list(q: String, page: u64) -> ContactsView
+);
+contacts_fn!(
+    /// Un contatto per la pagina di modifica. `Contacts: Lettura`.
+    "contact_get",
+    contact_get(id: String) -> ContactDetail
+);
+contacts_fn!(
+    /// Crea (`id` vuoto) o modifica un contatto; `payload` è il
+    /// [`ContactForm`] in JSON. `Contacts: Scrittura`.
+    "contact_save",
+    contact_save(id: String, payload: String) -> SavedContact
+);
+contacts_fn!(
+    /// Cancella un contatto. `Contacts: Scrittura`.
+    "contact_delete",
+    contact_delete(id: String) -> ()
+);
+contacts_fn!(
+    /// Cancella più contatti (`ids` separati da virgole, al massimo 1000);
+    /// restituisce quanti ne ha tolti. `Contacts: Scrittura`.
+    "contacts_delete",
+    contacts_delete(ids: String) -> u64
+);
+contacts_fn!(
+    /// Impostazioni della rubrica e contatori della ricerca. `Contacts:
+    /// Lettura`.
+    "contacts_settings",
+    contacts_settings() -> ContactSettingsView
+);
+contacts_fn!(
+    /// Salva il modo del nome del chiamante (`sempre`, `se_manca`, `mai`).
+    /// `Contacts: Scrittura`.
+    "contacts_settings_save",
+    contacts_settings_save(caller_name: String) -> ContactSettingsView
+);
+contacts_fn!(
+    /// Che nome avrebbe un numero. `Contacts: Elenco`.
+    "contact_lookup",
+    contact_lookup(number: String) -> LookupOutcome
+);

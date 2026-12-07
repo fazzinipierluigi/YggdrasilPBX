@@ -576,11 +576,13 @@ fn cdr_list_marks_recorded_calls_and_explains_the_recording_step() {
                 number: "201".into(),
                 name: None,
                 external: false,
+                contact: None,
             },
             callee: CdrPartyRow {
                 number: "202".into(),
                 name: None,
                 external: false,
+                contact: None,
             },
             country: None,
             talk_ms: 60_000,

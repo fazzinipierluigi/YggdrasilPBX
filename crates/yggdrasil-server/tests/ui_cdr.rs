@@ -1440,3 +1440,81 @@ fn censored_name_drops_contact() {
     assert_eq!(shown.caller.name.as_deref(), Some("Mario Rossi"));
     assert_eq!(shown.caller.contact.as_deref(), Some(contact.as_str()));
 }
+
+/// Rubrica (Fase 3, pezzo 6): il link al contatto nel registro compare solo
+/// con `Contacts: Lettura`; senza, l'id non lascia il server (né nel JSON né
+/// nella pagina).
+#[tokio::test]
+async fn contact_link_only_with_contacts_lettura() {
+    let fixture = fixture().await;
+    let contact = "65a1b2c3d4e5f60718293a4b";
+    let mut record = inbound("a", T0);
+    record.caller.contact = Some(contact.to_string());
+    insert(&fixture.state, "acme", &record).await;
+    let with = user_with(
+        &fixture.state,
+        "con-rubrica",
+        vec![
+            (Module::Cdr, Level::Lettura),
+            (Module::PersonalData, Level::Lettura),
+            (Module::Contacts, Level::Lettura),
+        ],
+    )
+    .await;
+    let without = user_with(
+        &fixture.state,
+        "senza-rubrica",
+        vec![
+            (Module::Cdr, Level::Lettura),
+            (Module::PersonalData, Level::Lettura),
+            (Module::Contacts, Level::Elenco),
+        ],
+    )
+    .await;
+
+    let page = search(&fixture, &with).await;
+    assert_eq!(rows(&page)[0]["caller"]["contact"], contact);
+    let page = search(&fixture, &without).await;
+    assert!(rows(&page)[0]["caller"]["contact"].is_null());
+    assert!(
+        !search_with(
+            &fixture,
+            &without,
+            "acme",
+            "number=&from=&to=&direction=&outcome=",
+            0
+        )
+        .await
+        .body
+        .contains(contact)
+    );
+
+    // La pagina: il nome è un link solo con `Contacts: Lettura`.
+    for (cookie, linked) in [(&with, true), (&without, false)] {
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/acme/admin/cdr")
+                    .header(header::COOKIE, cookie.as_str())
+                    .header(header::HOST, "pbx.example.it:8443")
+                    .header(header::ACCEPT, "text/html")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert_eq!(
+            html.contains(&format!("/acme/admin/contacts/{contact}")),
+            linked,
+            "{linked}"
+        );
+        assert!(!html.contains("CdrContactLink") || linked);
+    }
+}
