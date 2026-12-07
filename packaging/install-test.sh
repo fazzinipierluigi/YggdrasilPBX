@@ -30,11 +30,11 @@
 #   sistema la ritrova e non reinstalla i pacchetti dalla rete. La rimuove chi
 #   l'ha chiesta (lo fa install-test-matrix.sh).
 # E2E_SECTIONS (facoltativa): elenco, separato da virgole, delle sezioni del
-#   test nel container da eseguire (per esempio E2E_SECTIONS=16r,16q), per
+#   test nel container da eseguire (per esempio E2E_SECTIONS=16s,16r), per
 #   non rifare ogni volta i ~45 minuti dell'esecuzione completa. Assente o
 #   "all": gira tutto. Con un elenco girano sempre l'installazione e le
 #   sezioni 1-16b, poi solo le sezioni scelte e quelle da cui dipendono (la
-#   16r vuole la 16o, la 16q la 16p e la 16o, ogni 16d..16r la 16c, la 19b la
+#   16r e la 16s vogliono la 16o, la 16q la 16p e la 16o, ogni 16d..16s la 16c, la 19b la
 #   17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
 #   girano solo se scelte ("post" = tutte). Mappa delle dipendenze in testa a
 #   packaging/test/in-container-test.sh.

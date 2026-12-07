@@ -30,6 +30,15 @@
   il rinnovo del certificato è una ricarica, lo spegnimento riavvia Asterisk. Prova end-to-end
   16r (306 verifiche) con un telefono python che parla TLS e SRTP veri. Limiti: nessun telefono
   fisico; le parti **[ASSUNZIONE]** delle prove preliminari vanno confermate su hardware.
+- **TFTP integrato e guida DHCP** (Fase 3, pezzo 5): un server TFTP in sola lettura dentro il
+  servizio (spento di default, porta 6969, solo reti fidate) per i telefoni che scaricano la
+  configurazione dall'opzione 66 del DHCP, con gli stessi file del provisioning HTTPS, e una
+  guida DHCP (opzioni 66, 160 e 43) nel pannello e nella TUI. Il servizio non apre mai la 69:
+  il reindirizzamento (nftables o iptables) lo scrive l'amministratore dell'host. Il token
+  viaggia in chiaro nella LAN e la configurazione cifrata (TLS o SRTP) non si serve in TFTP.
+  Il Plug-and-Play SIP (multicast) è nel backlog della Fase 11: Asterisk tiene la 5060 su
+  `0.0.0.0` senza `SO_REUSEADDR` e non c'è modo di entrare nel gruppo senza una patch.
+  Dettagli e limiti: `packaging/README.md`, «TFTP e guida DHCP». Prova end-to-end 16s.
 - **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
   scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più

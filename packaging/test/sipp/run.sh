@@ -58,6 +58,15 @@
 #       dopo le intestazioni «size <byte>» e «sha256 <esadecimale>» del corpo
 #       ricevuto. [intestazione] è una riga «Nome: valore» in più (per
 #       esempio «Range: bytes=0-99»). Codice 0 se la richiesta è avvenuta.
+#   run.sh tftp-get <nome> <hpa|curl|busybox> <host> <porta> <file remoto> [opzioni del client…]
+#       scarica un file via TFTP con tftp-hpa (modo netascii di default; le
+#       opzioni vanno prima di «-c», per esempio «-m binary»), curl (opzioni
+#       come «--tftp-blksize 1428»; l'URL è tftp://host:porta/<file>, quindi
+#       «/token/file» si chiede con un file che comincia per «/») oppure con
+#       il tftp di busybox (per esempio «-b 1428»); non stampa mai il corpo:
+#       «rc <codice>», «size <byte>» (o «-») e «sha256 <esadecimale>» (o «-»)
+#       del file scaricato (/work/<nome>.bin), poi «log <ultima riga>» del client.
+#       Codice 0 se il client è stato eseguito, qualunque sia il suo esito.
 #   run.sh sipp-subscribe <nome> <utente> <password> <numero> <pbx>
 #       sottoscrizione BLF (subscribe.xml): SUBSCRIBE con Event: dialog per
 #       <numero> come l'utente SIP <utente> (digest con <password>) verso
@@ -322,6 +331,33 @@ for key, value in response.getheaders():
 print("size %d" % size)
 print("sha256 %s" % digest.hexdigest())
 PYEOF
+    ;;
+tftp-get)
+    name=$1
+    client=$2
+    host=$3
+    port=$4
+    remote=$5
+    shift 5
+    valid_name "$name"
+    file="$work/$name.bin"
+    rm -f "$file" "$work/$name.log"
+    status=0
+    case "$client" in
+    hpa) timeout -k 5 40 tftp "$host" "$port" "$@" -c get "$remote" "$file" >"$work/$name.log" 2>&1 </dev/null || status=$? ;;
+    curl) timeout -k 5 40 curl -sS --max-time 30 -o "$file" "$@" "tftp://$host:$port/$remote" >"$work/$name.log" 2>&1 </dev/null || status=$? ;;
+    busybox) timeout -k 5 40 busybox tftp -g -r "$remote" -l "$file" "$@" "$host" "$port" >"$work/$name.log" 2>&1 </dev/null || status=$? ;;
+    *) echo "client non valido: $client" >&2; exit 2 ;;
+    esac
+    echo "rc $status"
+    if [ -s "$file" ]; then
+        echo "size $(wc -c <"$file")"
+        echo "sha256 $(sha256sum "$file" | cut -d' ' -f1)"
+    else
+        echo "size -"
+        echo "sha256 -"
+    fi
+    echo "log $(tail -n 1 "$work/$name.log" 2>/dev/null || true)"
     ;;
 sipp-subscribe)
     name=$1
