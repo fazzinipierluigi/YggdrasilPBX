@@ -29,6 +29,15 @@
 #   NON viene rimossa a fine script: un'esecuzione successiva per lo stesso
 #   sistema la ritrova e non reinstalla i pacchetti dalla rete. La rimuove chi
 #   l'ha chiesta (lo fa install-test-matrix.sh).
+# E2E_SECTIONS (facoltativa): elenco, separato da virgole, delle sezioni del
+#   test nel container da eseguire (per esempio E2E_SECTIONS=16r,16q), per
+#   non rifare ogni volta i ~45 minuti dell'esecuzione completa. Assente o
+#   "all": gira tutto. Con un elenco girano sempre l'installazione e le
+#   sezioni 1-16b, poi solo le sezioni scelte e quelle da cui dipendono (la
+#   16r vuole la 16o, la 16q la 16p e la 16o, ogni 16d..16r la 16c, la 19b la
+#   17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
+#   girano solo se scelte ("post" = tutte). Mappa delle dipendenze in testa a
+#   packaging/test/in-container-test.sh.
 # Chiamate end-to-end (sezione 16c del test nel container): tre container
 # SIPp (immagine di packaging/test/sipp/Dockerfile, costruita e rimossa da
 # questo script) sulla rete del test, "prov" (il provider finto del trunk per
@@ -57,6 +66,13 @@ if [ ! -f "$YGGDRASIL_VERIFY_KEY" ]; then
 fi
 if [ "$(wc -c <"$YGGDRASIL_VERIFY_KEY")" -ne 32 ]; then
     echo "YGGDRASIL_VERIFY_KEY non è una chiave pubblica di 32 byte: $YGGDRASIL_VERIFY_KEY" >&2
+    exit 1
+fi
+
+# E2E_SECTIONS: solo id noti (l'elenco completo e le dipendenze sono nel test
+# nel container, che li controlla di nuovo).
+if ! [[ "${E2E_SECTIONS:-all}" =~ ^(all|post|[0-9a-z]+([,][0-9a-z]+)*)$ ]]; then
+    echo "E2E_SECTIONS non valida: ${E2E_SECTIONS@Q} (elenco di id come 16r,16q, oppure all)" >&2
     exit 1
 fi
 
@@ -844,6 +860,7 @@ MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     -e INSTALL_TEST_MODE="$mode" \
     -e PBX_IP="$pbx_ip" -e SIPP_PROVIDER_IP="$sipp_prov_ip" -e SIPP_PHONE_IP="$sipp_tel_ip" \
     -e SIPP_ALT_IP="$sipp_alt_ip" \
+    -e E2E_SECTIONS \
     "$name" bash /artifacts/in-container-test.sh || status=$?
 
 if [ "$status" -ne 0 ]; then

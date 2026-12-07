@@ -15,6 +15,25 @@
 # dei container SIPp del provider finto, dei telefoni e del secondo provider.
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
+# E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
+# (16c..16r, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
+# (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
+# da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
+# sezione saltata non esegue i suoi controlli, ma le sue funzioni e le sue
+# costanti letterali restano definite (vedi skip_section), perché le usano le
+# sezioni successive. Dipendenze di stato (sezione: sezioni richieste):
+#   16d..16o: 16c (tenant acme e beta, utenti, trunk, telefoni SIPp, sessioni)
+#   16p: 16o (provisioning HTTPS, HTTPS su 8443)   16r: 16o
+#   16q: 16p (telefoni e modello dei tasti) e quindi 16o
+#   19b: 17 (sums_before)
+# Stato che una sezione saltata lascerebbe e che altre danno per scontato:
+# skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
+# vuole assente).
+# «16p (seguito)» gira con la 16p (dopo la 16r, perché la 16q ne usa i
+# telefoni) e «16o (fine)», che riporta la configurazione, con la 16o.
+# Le sezioni 17-21 sono verifiche dell'installazione, indipendenti dalle 16x:
+# con un elenco girano solo se scelte (o con "post").
 # Gli script passati a `sh -c` tra apici singoli usano $1 e $2 della shell che
 # li esegue (come utente di servizio), non di questa.
 # shellcheck disable=SC2016
@@ -405,6 +424,110 @@ check() {
         echo "FALLITO $description"
         exit 1
     fi
+}
+
+# Sezioni scelte con E2E_SECTIONS (vedi l'intestazione): e2e_on[<id>]=1 per
+# ogni sezione scelta o richiesta da una scelta; e2e_filtered=0 se gira tutto.
+declare -A e2e_on=()
+e2e_filtered=0
+e2e_select() {
+    local list="${E2E_SECTIONS:-all}" id dep
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 17 18 19 19b 20 21 "
+    list="${list// /}"
+    case "$list" in "" | all) return 0 ;; esac
+    e2e_filtered=1
+    local -a ids=()
+    IFS=, read -r -a ids <<<"${list/post/17,18,19,19b,20,21}"
+    for id in "${ids[@]}"; do
+        case "$known" in
+        *" $id "*) ;;
+        *)
+            echo "E2E_SECTIONS: sezione sconosciuta: $id" >&2
+            exit 1
+            ;;
+        esac
+        while [ -n "$id" ]; do
+            e2e_on[$id]=1
+            case "$id" in
+            16[d-o]) dep=16c ;;
+            *) dep="${deps[$id]:-}" ;;
+            esac
+            id=$dep
+        done
+    done
+    # La 16c prepara i dati di ogni sezione 16x.
+    local k
+    for k in "${!e2e_on[@]}"; do
+        case "$k" in 16*) e2e_on[16c]=1 ;; esac
+    done
+}
+e2e_select
+
+# want <id>: vero se la sezione deve girare.
+want() {
+    [ "$e2e_filtered" = 0 ] || [ -n "${e2e_on[$1]:-}" ]
+}
+
+# skip_section <id>: stampa la riga di salto ed esegue solo le definizioni
+# della sezione saltata, quelle a inizio riga: funzioni (da «nome() {» a «}»)
+# e assegnazioni letterali (nessuna sostituzione di comando), tranne lo
+# stato che la sezione cambierebbe nel sistema.
+skip_section() {
+    local id="$1" line inside=0 infn=0 defs="" name
+    local sq="'"
+    local re='^([a-z_][a-z0-9_]*)=("([^"$`\\]|\$[A-Za-z_][A-Za-z0-9_]*)*"|'"$sq"'[^'"$sq"']*'"$sq"'|([^"'"$sq"'$`\\ ()!]|\$[A-Za-z_][A-Za-z0-9_]*)*)$'
+    local fre='^[A-Za-z_][A-Za-z0-9_]*\(\) \{$'
+    echo "SALTATA $id (E2E_SECTIONS)"
+    while IFS= read -r line; do
+        if [ "$infn" = 1 ]; then
+            defs+="$line"$'\n'
+            [ "$line" = "}" ] && infn=0
+            continue
+        fi
+        case "$line" in
+        'echo "== '*)
+            case "$line" in
+            "echo \"== $id. "*) inside=1 ;;
+            *) inside=0 ;;
+            esac
+            continue
+            ;;
+        esac
+        [ "$inside" = 1 ] || continue
+        if [[ $line =~ $fre ]]; then
+            infn=1
+            defs+="$line"$'\n'
+        elif [[ $line =~ $re ]]; then
+            name="${BASH_REMATCH[1]}"
+            case "$name" in
+            restore_on_exit | ui_base | health_url | pid_before | main_pid | check_status | pv_check_status | *_pid) ;;
+            *) defs+="$line"$'\n' ;;
+            esac
+        fi
+    done <"$0"
+    set +u
+    eval "$defs"
+    set -u
+    skip_prepare "$id"
+}
+
+# skip_prepare <id>: lo stato che una sezione saltata lascia e che le sezioni
+# successive danno per scontato (pochi passi, quelli necessari).
+#   16m: toglie il trunk "reg" della 16c (host $SIPP_PHONE_IP): finché c'è,
+#        l'IP dei telefoni è un host di trunk, fidato e mai bloccabile (la
+#        16r blocca a mano quell'IP).
+skip_prepare() {
+    [ "$e2e_filtered" = 1 ] && [ -n "${e2e_on[16c]:-}" ] || return 0
+    case "$1" in
+    16m)
+        local t
+        t=$(date +%s)
+        api skip-x DELETE "/$tenant_slug/inbound-routes/registrato" "$acme_cookie" >/dev/null || true
+        api skip-x DELETE "/$tenant_slug/trunks/reg" "$acme_cookie" >/dev/null || true
+        wait_for 30 reload_ok_since "$t" || true
+        ;;
+    esac
 }
 
 # wait_for <secondi> <comando…>: riprova ogni secondo fino al successo.
@@ -1783,6 +1906,7 @@ check "GET /$tenant_slug/ con l'utente senza Stato -> 403 (stato $ui_status)" te
 check "la risposta 403 è la pagina 'Accesso negato'" grep -qF 'Accesso negato' /root/ui-dashboard-senza-stato.body
 check "la risposta 403 non mostra lo stato di Asterisk" not grep -qF 'In esecuzione' /root/ui-dashboard-senza-stato.body
 
+if want 16c; then
 echo "== 16c. chiamate end-to-end con SIPp: interni, trunk per IP e con registrazione, rotte, reload senza riavvio, isolamento, frode"
 # Dati creati con le API REST (form urlencoded, sessione ygg_session):
 #   acme: interni 100 (CallerID in uscita 0612345600) e 101, trunk "prov" per
@@ -2170,6 +2294,10 @@ check "a fine sezione restarts è ancora $restarts_before" \
 # riavviato qui sopra).
 pid_before="$ast_pid"
 
+else
+    skip_section 16c
+fi
+if want 16d; then
 echo "== 16d. pagine di gestione: 200 con il tema per l'amministratore, 403 senza il modulo, creazione con una server function"
 # Le pagine sono renderizzate dal server (anche il contenuto, con i dati
 # creati nella sezione 16c): titolo nell'<h1> e foglio di stile del tema.
@@ -2266,6 +2394,10 @@ check "la pagina /$tenant_slug/admin/extensions/102 -> 200 con 'Modifica interno
 check "l'endpoint $tenant_slug-102 è caricato in Asterisk entro 30 s (reload dopo la server function)" \
     wait_for 30 ari_endpoint_exists "$tenant_slug-102"
 
+else
+    skip_section 16d
+fi
+if want 16e; then
 echo "== 16e. TUI: canale locale (socket), yggdrasil tui --raw e --logs, Asterisk fermato e riavviato dall'operatore"
 # Il canale locale è un socket Unix in /run/yggdrasil, directory creata
 # dall'init (RuntimeDirectory= con systemd, checkpath in start_pre con
@@ -2439,6 +2571,10 @@ check "yggdrasil tui --logs asterisk --lines 5 da root: codice 0 e 5 righe (codi
 check "la password di login usata sul canale non compare nel log del servizio né in quelli raccolti dall'init" \
     absent_from_logs 'password123'
 
+else
+    skip_section 16e
+fi
+if want 16f; then
 echo "== 16f. registro chiamate: coda, trasferimento cieco, chiamata annullata; record dalla web e dalla TUI, censurati e completi"
 # Le chiamate di 16c (interna, uscita, entrata dal DID) e quelle di questa
 # sezione devono avere un record nel registro di acme, letto con la server
@@ -2833,6 +2969,10 @@ for number in 0699887766 0123456 39123456 391100 $cdr_e164; do
         absent_from_logs "$number"
 done
 
+else
+    skip_section 16f
+fi
+if want 16g; then
 echo "== 16g. interni avanzati con SIPp: classe di servizio, due telefoni sullo stesso interno, postazione condivisa (*11/*12, blocco dopo 5 PIN sbagliati)"
 # Dati nuovi (REST): rotta "cellulari" _3XXXXXXXXX (prepend 39) sul trunk
 # prov; classe "base" con la sola rotta nazionali, assegnata a 100; 101 con
@@ -3005,6 +3145,10 @@ check "registro: 100 -> 102 risposta dalla postazione 300 (squillo 'risposto'), 
 check "il PIN non compare nel log di Asterisk" not grep -qF -- "$desk_pin" /var/log/yggdrasil/asterisk.log
 check "il PIN non compare nel log del servizio né in quelli raccolti dall'init" absent_from_logs "$desk_pin"
 
+else
+    skip_section 16g
+fi
+if want 16h; then
 echo "== 16h. instradamento con SIPp: orario della rotta in entrata nel fuso del tenant, failover, trunk più economico per prefisso, limite di canali"
 # Dati nuovi (REST, JSON per orari, regole e listini):
 #   orario "finestra": una fascia di 3 ore (4 se finirebbe a mezzanotte)
@@ -3247,6 +3391,10 @@ check "nessun canale rimasto in Asterisk (GET /ari/channels) entro 10 s" wait_fo
 check "a fine sezione il PID di asterisk è ancora $routing_ast_pid (solo reload)" \
     test "$(asterisk_pid)" = "$routing_ast_pid"
 
+else
+    skip_section 16h
+fi
+if want 16i; then
 echo "== 16i. applicazioni di chiamata con SIPp: audio, IVR, ring group, code, follow-me, uscite esterne, codici di servizio"
 # Dati nuovi (REST): interni 110-113 (telefoni sulle porte 5081-5084), audio
 # benvenuto (WAV 16 kHz) e avviso (MP3), coda 610 con 110 operatore dinamico,
@@ -3885,6 +4033,10 @@ rm -f "$ca_log"
 # Il riavvio di questa sezione cambia il PID di riferimento della sezione 17.
 pid_before=$(asterisk_pid)
 
+else
+    skip_section 16i
+fi
+if want 16j; then
 echo "== 16j. servizi di chiamata con SIPp: parcheggio, paging, filtro segretaria, guasti di ARI, trunk, isolamento"
 # Dati nuovi (REST): interni 120-126 (telefoni sulle porte 5081-5087), lotti
 # «auto» (750, slot 751-752, 120 s) e «rapido» (760, slot 761-762, 30 s), con
@@ -4509,6 +4661,10 @@ ast_cli "logger remove channel $ca_log" >/dev/null || true
 # sv-cut-ari.py e sv-cdr.py servono ancora alle sezioni 16k e 16l.
 rm -f "$ca_log"
 
+else
+    skip_section 16j
+fi
+if want 16k; then
 echo "== 16k. voicemail e conferenze con telefoni veri: casella, MWI, email, *97, *98, destinazioni, sale, ARI, trunk, isolamento"
 # Dati nuovi (REST): interni 130-135 (telefoni sulle porte 5081-5086),
 # caselle 130 (PIN 1234, avviso email con allegato) e 131 (PIN 2345), server
@@ -5395,6 +5551,10 @@ ast_cli "logger remove channel $ca_log" >/dev/null || true
 rm -rf "$ca_log" /root/vk-conf-watch.py /root/vk-conf-watch.txt /root/vk-conf-watch.txt.stop /root/smtp-finto.py /root/vk-mail.py \
     /root/smtp-16k.key /root/smtp-16k.crt "$smtp_dir" "$smtp_dir-tls"
 
+else
+    skip_section 16k
+fi
+if want 16l; then
 echo "== 16l. registrazioni con telefoni veri: regole, avviso, tasto *1, sale, ascolto, audit, scadenza, CSV"
 # Dati nuovi (REST): interni 140-145 (telefoni vmphone.py sulle porte
 # 5081-5086): 142 registra tutte le sue chiamate, 143 può registrare a
@@ -6100,6 +6260,10 @@ check "nessun canale rimasto in Asterisk" wait_for 10 ari_channels_are_zero
 rm -rf "$ca_log" /root/rec-new.py /root/rec-csv.py /root/rec-seen.txt /root/sv-cut-ari.py /root/sv-cdr.py \
     "$rec_relay_file" "$rec_root/2020"
 
+else
+    skip_section 16l
+fi
+if want 16m; then
 echo "== 16m. sicurezza con SIPp: blocchi automatici e sblocco, reti fidate, scansione, reload con una chiamata in corso, login web, dietro proxy, reti ammesse, solo fidate, scadenza, controllo dell'hardening, rotazione di security.log"
 # Gli IP dei container: $SIPP_PHONE_IP (telefoni, l'IP da bloccare),
 # $SIPP_ALT_IP (secondo IP pulito: il suo trunk alt è stato cancellato in 16h)
@@ -6636,6 +6800,10 @@ rm -f /root/sec-impostazioni-iniziali.json /root/sec-impostazioni-60.json /root/
 main_pid=$(svc_pid)
 pid_before=$(asterisk_pid)
 
+else
+    skip_section 16m
+fi
+if want 16n; then
 echo "== 16n. backup e ripristino: disattivati di default, backup manuale e pianificato, ripristino di un tenant a caldo, ripristino completo a freddo, file manomesso, migrazione sconosciuta, check-security"
 # Spec §9 (Fase 2, pezzo 8). Il servizio gira per tutta la sezione, salvo la
 # finestra del caso 6 (ripristino completo a freddo). Interni nuovi: 180
@@ -7190,6 +7358,10 @@ check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since 
 main_pid=$(svc_pid)
 pid_before=$(asterisk_pid)
 
+else
+    skip_section 16n
+fi
+if want 16o; then
 echo "== 16o. provisioning dei telefoni in HTTPS: file Yealink e Snom, registrazione con le credenziali scaricate, isolamento, sconosciuti, prov_scan, HTTP in chiaro, servizio provisioning, reti del tenant, rotazione, limite di frequenza, riferimenti, pannello, TUI, segreti, tenant sospeso"
 # Configurazione direct_tls di breve durata su 0.0.0.0 (HTTPS 8443, HTTP
 # 8080) con un certificato firmato dalla CA della sezione 4 (IP $PBX_IP e
@@ -7714,6 +7886,10 @@ for i in "${!pv_private_values[@]}"; do
         not grep -qF -- "${pv_private_values[$i]}" /var/log/yggdrasil/asterisk.log
 done
 
+else
+    skip_section 16o
+fi
+if want 16p; then
 echo "== 16p. catalogo dei modelli e tasti programmabili: sei produttori, file e credenziali, nomi ambigui, DECT, modelli dei tasti, tasti propri, BLF su Asterisk (anche dalla postazione e verso lo slot), validazione, orfani, impostazioni ereditate, PUT parziale, pezzo 1 intatto, pannello, TUI, segreti"
 # Gira dentro la 16o (Ruling 8 del piano): riusa la configurazione
 # direct_tls, la CA nei container SIPp, prov-get e l'URL del token ($pv_url),
@@ -8092,6 +8268,10 @@ check "modo inherit e i cinque tasti effettivi (BLF 191, BLF 7161, rapida, *97, 
     test "$(tui_reply kp-tui 1 '(r["Ok"]["mode"], [(k["index"], k["action"]["type"]) for k in r["Ok"]["effective"]])')" \
     = "('inherit', [(1, 'blf'), (2, 'blf'), (3, 'speed_dial'), (4, 'speed_dial'), (5, 'line')])"
 
+else
+    skip_section 16p
+fi
+if want 16q; then
 echo "== 16q. file personalizzati e firmware: caricamento, predefinito, scelte del tenant, isolamento, Grandstream, Poly, Snom, stato, cancellazione, Aggiunte, escape, validazione e sandbox, File intero, ripiego, ritorno al predefinito, permessi, pannello, TUI, backup, check-security, segreti"
 # Spec del pezzo 3 della Fase 3, §17 (Ruling 6 del piano): gira dentro la 16o
 # e prima della pulizia della 16p, perché riusa la configurazione direct_tls,
@@ -8733,6 +8913,10 @@ check "le sorgenti dei template non compaiono in /var/log/yggdrasil" not grep -r
 rm -rf "$fq_tmp"
 rm -f /root/fq-*.out /root/tui-fq-*
 
+else
+    skip_section 16q
+fi
+if want 16r; then
 echo "== 16r. SIP cifrato (TLS e SRTP): accensione, handshake, validazioni, interni obbligatoria, preferita e nessuna, file dei telefoni, HTTP in chiaro, ACL e reti, rilevamento, rinnovo del certificato, rinnovo rotto, trunk TLS, spegnimento con riavvio, permessi, pannello, TUI, check-security, backup, segreti"
 # Spec del pezzo 4 della Fase 3, §21 (sezione scritta dal Task 10 del piano): gira
 # dentro la 16o, dopo la pulizia della 16q e prima della «16p (seguito)»,
@@ -9617,6 +9801,10 @@ check "il SIP cifrato resta spento, senza riferimenti" \
 rm -rf "$tr_dir" "$tr_tmp"
 rm -f /root/tp-* /root/ui-tr-* /root/tr-cs-* /root/prov-tr-* /root/tui-tr-* "$tls_dir"/ca.srl
 
+else
+    skip_section 16r
+fi
+if want 16p; then
 echo "== 16p (seguito). pulizia e segreti della 16p, dopo la 16q che ne usa i telefoni"
 echo "-- pulizia della 16p: modello dei tasti, telefoni, interni, lotto"
 ui_status=$(api kp-modello-del DELETE "/$tenant_slug/phone-templates/yealink/T54W" "$acme_cookie")
@@ -9648,6 +9836,10 @@ for x in 192 193 194 195 196; do
     check "password di $x: assente da asterisk.log" not grep -qF -- "${!kp_secret_var}" /var/log/yggdrasil/asterisk.log
 done
 
+else
+    skip_section "16p (seguito)"
+fi
+if want 16o; then
 echo "== 16o (fine). ritorno della configurazione"
 echo "-- pulizia: telefoni, interni, provisioning di piattaforma, config.toml di nuovo direct_http su 127.0.0.1"
 for mac in 805ec0aa1609 000413aa1602; do
@@ -9682,6 +9874,17 @@ rm -f "$tls_dir"/prov16o.* /root/prov-*
 main_pid=$(svc_pid)
 pid_before=$(asterisk_pid)
 
+else
+    skip_section "16o (fine)"
+fi
+if [ "$e2e_filtered" = 1 ]; then
+    # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
+    # della 17 sono quelli di adesso.
+    main_pid=$(svc_pid)
+    pid_before=$(asterisk_pid)
+fi
+
+if want 17; then
 echo "== 17. idempotenza e aggiornamento (seconda esecuzione, su permessi di una vecchia installazione)"
 # Proprietario e modo di /var/lib/yggdrasil lasciati da una versione
 # precedente di install.sh: la seconda esecuzione deve correggerli.
@@ -9732,6 +9935,10 @@ check "dopo il riavvio /run/yggdrasil è yggdrasil:yggdrasil 750 e il socket è 
 check "dopo il riavvio la TUI legge di nuovo lo stato (Asterisk Running entro 60 s)" \
     wait_for 60 tui_state_is Running
 
+else
+    skip_section 17
+fi
+if want 18; then
 echo "== 18. SIGKILL del processo principale con Asterisk in esecuzione, poi stop"
 # Il caso che lo stop normale non prova: yggdrasil muore senza poter fermare
 # Asterisk. Un Asterisk orfano continuerebbe a servire le chiamate con una
@@ -9782,6 +9989,10 @@ check "a servizio fermo yggdrasil tui --logs yggdrasil da root: codice 0 e righe
     test "$tui_status $(test -s /root/tui-log-fermo.out && echo righe)" = "0 righe"
 check "--logs yggdrasil stampa al più 50 righe (predefinito)" test "$(wc -l </root/tui-log-fermo.out)" -le 50
 
+else
+    skip_section 18
+fi
+if want 19; then
 echo "== 19. prova di sicurezza: l'utente di servizio piazza symlink, root esegue install.sh, il bersaglio di root resta intatto"
 # Ultima fase che tocca l'installazione: lo stato viene ripristinato dopo
 # ogni caso e ricontrollato alla fine. Il bersaglio è una directory di root
@@ -9885,6 +10096,10 @@ check "/etc/yggdrasil/asterisk come symlink: il bersaglio di root è intatto" \
 rm /etc/yggdrasil/asterisk
 mv /etc/yggdrasil/asterisk.vero /etc/yggdrasil/asterisk
 
+else
+    skip_section 19
+fi
+if want 19b; then
 echo "== 19b. l'avviso sull'URI di MongoDB dipende da yggdrasil.env, non da config.toml"
 # Il servizio è fermo. Due esecuzioni di install.sh con uno solo dei due file
 # presente; alla fine i due file sono di nuovo quelli di prima.
@@ -9929,6 +10144,10 @@ check "stop del servizio ($init_system)" svc_stop
 check "nessun processo asterisk entro 35 s" wait_for 35 no_asterisk_process
 check "a fine test tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil" all_owned_by_service
 
+else
+    skip_section 19b
+fi
+if want 20; then
 echo "== 20. nessun descrittore di root passato ai processi dell'utente di servizio"
 # Il servizio è fermo: l'unico figlio di runuser dell'utente yggdrasil è lo
 # script che install.sh esegue. Una sonda (root) ne legge /proc/PID/fd
@@ -10138,6 +10357,10 @@ check "il file di root del descrittore 7 è rimasto vuoto" test ! -s /root/descr
 check "dopo la prova current -> versions/$YGGDRASIL_VERSION e tutto è di yggdrasil" \
     test "$(all_owned_by_service && readlink /var/lib/yggdrasil/current)" = "versions/$YGGDRASIL_VERSION"
 
+else
+    skip_section 20
+fi
+if want 21; then
 echo "== 21. permessi e segreti"
 env_mode=$(stat -c %a "$env_file")
 check "yggdrasil.env non leggibile da 'other' (modo $env_mode)" test "${env_mode: -1}" = "0"
@@ -10181,6 +10404,10 @@ check "'mongodb://' non compare in nessun log di install.sh" \
     /root/install-symlink-etc.log /root/install-solo-env.log /root/install-solo-config.log
 check "in tutto il test install.sh non ha avviato alcun gestore di pacchetti" no_package_manager_run
 check "a fine test l'elenco dei pacchetti installati è identico a quello iniziale" packages_unchanged
+
+else
+    skip_section 21
+fi
 
 echo "verifiche superate: $checks"
 echo "test di installazione superato"
