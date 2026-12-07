@@ -1551,6 +1551,18 @@ release assemblata: la usa il workflow); `YGGDRASIL_INSTALL_TEST_KEEP_IMAGE=1`, 
 l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `install-test-matrix.sh`, che poi la rimuove).
 
+`E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
+l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
+`E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
+elenco di id separati da virgole (`16c`..`16r`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
+l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
+`16d`..`16r` vuole la 16c, la 16p e la 16r la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
+non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
+successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
+a `packaging/test/in-container-test.sh`. La suite intera resta quella che vale a fine fase.
+
 Immagini: una per famiglia (`test/Dockerfile.deb`, `.rpm`, `.apk`, `.pacman`), costruite
 sull'immagine di base indicata in `systems.txt`. Contengono l'init, ciò che `install.sh`
 pretende di trovare già (`bash`, `curl`, certificati CA, `runuser` e `setsid` di util-linux, `tzdata`)
