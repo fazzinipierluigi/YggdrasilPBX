@@ -420,7 +420,7 @@ fn record_options_for_extensions_and_routes() {
         Fetch::List,
         to_json(&ExtensionList {
             rows: vec![ExtensionRow {
-                encryption: String::new(),
+                encryption: "nessuna".into(),
                 number: "100".into(),
                 display_name: "Mario".into(),
                 outbound_caller_id: None,
@@ -444,7 +444,7 @@ fn record_options_for_extensions_and_routes() {
         Section::Extensions,
         Fetch::EditForm,
         to_json(&Some(ExtensionDetail {
-            encryption: String::new(),
+            encryption: "nessuna".into(),
             number: "100".into(),
             display_name: "Mario".into(),
             sip_username: "acme-100".into(),

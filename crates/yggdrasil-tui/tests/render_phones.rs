@@ -557,3 +557,58 @@ fn plain_http_confirmation_follows_the_server_not_the_open_form() {
         }]
     );
 }
+
+#[test]
+fn detail_shows_the_effective_lines_and_the_secure_sip_warnings() {
+    let mut app = tenant(AccessLevel::Scrittura);
+    open(&mut app, "Telefoni");
+    call(&mut app, PhonesCall::List, phones_json());
+    press(&mut app, KeyCode::Enter);
+    let mut detail = detail_json();
+    detail["transport"] = json!("tls");
+    detail["lines"] = json!([
+        {"line": 1, "extension": "190", "transport": "tls", "port": 5061, "srtp": "mandatory"},
+        {"line": 2, "extension": "191", "transport": "udp", "port": 5060, "srtp": "off"}
+    ]);
+    detail["last_refused"] = json!({
+        "at": null, "ip": "192.168.1.50", "reason": "secure_config_over_http"
+    });
+    detail["warnings"] = json!(["cifrato_rifiutato_in_chiaro", "certificato_non_copre_host"]);
+    call(&mut app, PhonesCall::Detail, detail);
+    let out = screen(&app);
+    for text in [
+        "Trasporto: TLS",
+        "Linee effettive",
+        "190",
+        "5061",
+        "Obbligatorio",
+        "5060",
+        "Spento",
+        "Configurazione cifrata richiesta",
+        "Il telefono ha chiesto la configurazione cifrata",
+    ] {
+        assert!(out.contains(text), "manca «{text}»:\n{out}");
+    }
+}
+
+#[test]
+fn create_form_accepts_the_tls_transport() {
+    let mut app = tenant(AccessLevel::Scrittura);
+    open(&mut app, "Telefoni");
+    call(&mut app, PhonesCall::List, json!([]));
+    call(&mut app, PhonesCall::Models, models_json());
+    press(&mut app, KeyCode::Char('n'));
+    type_text(&mut app, "805EC0AA1601");
+    if let Some(yggdrasil_tui::ui::Overlay::Form(overlay)) = app.overlays.last_mut() {
+        overlay.form.focus("transport");
+    }
+    // UDP → TCP → TLS.
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(screen(&app).contains("TLS"), "{}", screen(&app));
+    let actions = press(&mut app, KeyCode::Enter);
+    let [Action::Call { op, .. }] = actions.as_slice() else {
+        panic!("atteso un solo comando: {actions:?}");
+    };
+    assert!(matches!(op, Op::PhoneCreate { input } if input.transport == "tls"));
+}

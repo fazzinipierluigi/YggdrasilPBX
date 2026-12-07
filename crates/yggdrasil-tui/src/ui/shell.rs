@@ -31,6 +31,7 @@ use crate::ui::poll::Poll;
 use crate::ui::provisioning::ProvisioningView;
 use crate::ui::security::SecurityView;
 use crate::ui::settings::SettingsView;
+use crate::ui::sip_tls::SipTlsPage;
 use crate::ui::status::{self, StatusView};
 
 /// Voci del menu.
@@ -55,6 +56,7 @@ pub enum Section {
     Calls,
     PlatformTrunks,
     Security,
+    SipTls,
     Provisioning,
     Firmware,
     Backup,
@@ -87,6 +89,7 @@ impl Section {
             Self::Calls => "Chiamate",
             Self::PlatformTrunks => "Trunk IP",
             Self::Security => "Sicurezza",
+            Self::SipTls => yggdrasil_ui::security::SIP_TLS_TITLE,
             Self::Provisioning => yggdrasil_ui::phones::PLATFORM_TITLE,
             Self::Firmware => yggdrasil_ui::phones::FIRMWARE_PAGE_TITLE,
             Self::Backup => yggdrasil_ui::backup::PAGE_TITLE,
@@ -137,6 +140,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             Section::Calls,
             Section::PlatformTrunks,
             Section::Security,
+            Section::SipTls,
             Section::Provisioning,
             Section::Firmware,
             Section::Backup,
@@ -237,6 +241,7 @@ pub enum Content {
     Firmware(Box<FirmwareView>),
     Phones(Box<PhonesView>),
     Backup(BackupView),
+    SipTls(SipTlsPage),
     /// Interni, code, audio, IVR, ring group, trunk, rotte, orari e classi
     /// del tenant.
     Manage(Box<ManageView>),
@@ -260,6 +265,7 @@ impl Content {
             Section::Firmware => (Self::Firmware(Box::default()), Vec::new()),
             Section::Phones => (Self::Phones(Box::default()), Vec::new()),
             Section::Backup => (Self::Backup(BackupView::new()), Vec::new()),
+            Section::SipTls => (Self::SipTls(SipTlsPage::new()), Vec::new()),
             Section::LogAsterisk => (
                 Self::Log(LogKind::Asterisk, LogView::default()),
                 vec![Action::Subscribe(LogKind::Asterisk)],
@@ -307,6 +313,7 @@ impl Content {
             Self::Firmware(view) => view.tick(),
             Self::Phones(view) => view.tick(ctx),
             Self::Backup(view) => view.tick(ctx),
+            Self::SipTls(view) => view.tick(ctx),
             Self::Manage(view) => view.tick(ctx),
             Self::Cdr(view) => view.tick(),
             Self::Settings(view) => view.tick(),
@@ -324,6 +331,7 @@ impl Content {
             Self::Firmware(view) => view.refresh(),
             Self::Phones(view) => view.refresh(),
             Self::Backup(view) => view.refresh(),
+            Self::SipTls(view) => view.refresh(),
             Self::Manage(view) => view.refresh(),
             Self::Cdr(view) => view.refresh(),
             Self::Settings(view) => view.refresh(),
@@ -362,6 +370,7 @@ impl Content {
             Self::Firmware(view) => view.handle_key(key),
             Self::Phones(view) => view.handle_key(key, ctx),
             Self::Backup(view) => view.handle_key(key),
+            Self::SipTls(view) => view.handle_key(key),
             Self::Manage(view) => view.handle_key(key, ctx),
             Self::Log(_, view) => {
                 view.handle_key(key);
@@ -388,6 +397,7 @@ impl Content {
             (Self::Firmware(view), Purpose::Firmware) => view.on_reply(result),
             (Self::Phones(view), Purpose::Phones(call)) => return view.on_reply(call, result),
             (Self::Backup(view), Purpose::Backup(call)) => return view.on_reply(call, result),
+            (Self::SipTls(view), Purpose::SipTls) => view.on_reply(result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
             (Self::Settings(view), Purpose::Settings) => view.on_reply(result),
             (Self::Settings(view), Purpose::Timezone) => view.on_timezone(result),
@@ -411,6 +421,7 @@ impl Content {
             Self::Firmware(view) => view.keys(),
             Self::Phones(view) => view.keys(),
             Self::Backup(view) => view.keys(),
+            Self::SipTls(view) => view.keys(),
             Self::Manage(view) => view.keys(ctx),
             Self::Log(_, view) => view.keys(),
             Self::Cdr(view) => view.keys(),
@@ -429,6 +440,7 @@ impl Content {
             Self::Firmware(view) => view.render(frame, area),
             Self::Phones(view) => view.render(frame, area),
             Self::Backup(view) => view.render(frame, area),
+            Self::SipTls(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),
             Self::Log(_, view) => view.render(frame, area),
             Self::Cdr(view) => view.render(

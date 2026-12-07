@@ -389,6 +389,17 @@ pub enum Op {
         name: String,
         tenant: String,
     },
+    /// Stato del SIP cifrato della piattaforma (`SipTlsView`).
+    SipTlsGet,
+    /// Accende o spegne il SIP cifrato. Lo spegnimento riavvia Asterisk e
+    /// vuole `restart: true`, che la TUI manda dopo la conferma.
+    SipTlsSet {
+        enabled: bool,
+        #[serde(default)]
+        restart: bool,
+    },
+    /// «Ricarica ora»: controlla la coppia del certificato e la applica.
+    SipTlsReload,
     CdrSearch {
         query: CdrQuery,
     },
@@ -1038,6 +1049,9 @@ impl Op {
             Self::PlatformBackupRun => "platform_backup_run",
             Self::PlatformBackupDelete { .. } => "platform_backup_delete",
             Self::PlatformBackupRestore { .. } => "platform_backup_restore",
+            Self::SipTlsGet => "sip_tls_get",
+            Self::SipTlsSet { .. } => "sip_tls_set",
+            Self::SipTlsReload => "sip_tls_reload",
             Self::CdrSearch { .. } => "cdr_search",
             Self::CdrSetView { .. } => "cdr_set_view",
             Self::TenantSettingsGet => "tenant_settings_get",
@@ -1162,6 +1176,9 @@ impl Op {
             | Self::PlatformBackupRun
             | Self::PlatformBackupDelete { .. }
             | Self::PlatformBackupRestore { .. }
+            | Self::SipTlsGet
+            | Self::SipTlsSet { .. }
+            | Self::SipTlsReload
             | Self::PlatformProvisioningGet
             | Self::PlatformProvisioningSet { .. }
             | Self::FirmwareLibrary
@@ -1450,7 +1467,7 @@ mod tests {
 
     fn ext() -> ExtensionInput {
         ExtensionInput {
-            encryption: String::new(),
+            encryption: "nessuna".into(),
             number: "101".into(),
             display_name: "Anna".into(),
             outbound_caller_id: String::new(),
@@ -1506,8 +1523,8 @@ mod tests {
                 id: 11,
                 op: Op::TrunkCreate {
                     input: TrunkInput {
-                        encryption: String::new(),
-                        transport: String::new(),
+                        transport: "udp".into(),
+                        encryption: "nessuna".into(),
                         name: "t".into(),
                         display_name: "T".into(),
                         host: "h".into(),
@@ -1696,8 +1713,8 @@ mod tests {
             members: s(),
         };
         let trunk = || TrunkInput {
-            encryption: String::new(),
-            transport: String::new(),
+            transport: "udp".into(),
+            encryption: "nessuna".into(),
             name: s(),
             display_name: s(),
             host: s(),
@@ -1717,7 +1734,7 @@ mod tests {
             caller_id: s(),
         };
         let settings = || ExtensionSettingsInput {
-            encryption: String::new(),
+            encryption: "nessuna".into(),
             number: s(),
             display_name: s(),
             outbound_caller_id: s(),
@@ -1924,6 +1941,12 @@ mod tests {
                 name: s(),
                 tenant: s(),
             },
+            Op::SipTlsGet,
+            Op::SipTlsSet {
+                enabled: true,
+                restart: false,
+            },
+            Op::SipTlsReload,
             Op::CdrSearch {
                 query: CdrQuery::default(),
             },
@@ -2152,7 +2175,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 183);
+        assert_eq!(ops.len(), 186);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -2170,6 +2193,7 @@ mod tests {
             let name = op.name();
             let expected = name.starts_with("platform_")
                 || name.starts_with("asterisk_")
+                || name.starts_with("sip_tls_")
                 || matches!(
                     name,
                     "firmware_library" | "firmware_default_set" | "firmware_delete"
@@ -2243,8 +2267,8 @@ mod tests {
             id: 1,
             op: Op::TrunkUpdate {
                 input: TrunkInput {
-                    encryption: String::new(),
-                    transport: String::new(),
+                    transport: "udp".into(),
+                    encryption: "nessuna".into(),
                     name: "t".into(),
                     display_name: "T".into(),
                     host: "h".into(),

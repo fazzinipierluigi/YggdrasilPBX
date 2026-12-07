@@ -23,6 +23,7 @@ mod phones;
 mod recordings;
 mod security;
 mod session;
+mod sip_tls;
 mod voice;
 
 use crate::tenant::AppState;

@@ -195,6 +195,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::PlatformSecurityEvents
         | Op::PlatformSecuritySettingsSet { .. }
         | Op::PlatformSecurityCheck) => super::security::run(op).await,
+        op @ (Op::SipTlsGet | Op::SipTlsSet { .. } | Op::SipTlsReload) => {
+            super::sip_tls::run(op).await
+        }
         op @ (Op::PlatformBackupStatus
         | Op::PlatformBackupSettingsSet { .. }
         | Op::PlatformBackupRun

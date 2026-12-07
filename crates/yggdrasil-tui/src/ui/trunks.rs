@@ -14,6 +14,10 @@ use yggdrasil_ui::pages::trunks::{
     IP_APPROVAL_EXPLANATION, NAME_HINT, PASSWORD_NEW_HINT, PASSWORD_SET_HINT, PASSWORD_UNSET_HINT,
     PORT_HINT, USERNAME_HINT, visible_trunks, waiting_notice,
 };
+use yggdrasil_ui::security::{
+    ENCRYPTION_CHOICES, ENCRYPTION_LABEL, MANDATORY_LIMIT_NOTE, SIP_PLAIN_PORT, SIP_TLS_PORT,
+    TRUNK_TRANSPORT_LABEL, TRUNK_TRANSPORTS, encryption_label,
+};
 use yggdrasil_ui::server::{
     AccessLevel, DEFAULT_TRUNK_PORT, INVALID_PORT, ManageError, Permissions, TrunkDetail,
     TrunkInput, TrunkList, TrunkMode, TrunkPricingView, TrunkRow, TrunkStatus, TrunkUsage,
@@ -79,6 +83,36 @@ fn mode_field(mode: TrunkMode, explain_ip: bool) -> Field {
     )
 }
 
+/// Trasporto del trunk: UDP o TLS.
+fn transport_field(current: &str) -> Field {
+    let options = TRUNK_TRANSPORTS
+        .iter()
+        .map(|(value, label)| ((*value).to_string(), (*label).to_string()))
+        .collect();
+    Field::select("transport", TRUNK_TRANSPORT_LABEL, options).with_value(current)
+}
+
+/// Cifratura del trunk, con la spiegazione di ciascun livello. Vale solo
+/// con il trasporto TLS (il servizio rifiuta il resto).
+fn encryption_field(current: &str) -> Field {
+    let options = ENCRYPTION_CHOICES
+        .iter()
+        .map(|(value, label, _)| ((*value).to_string(), (*label).to_string()))
+        .collect();
+    let hints = ENCRYPTION_CHOICES
+        .iter()
+        .map(|(value, _, text)| {
+            (
+                (*value).to_string(),
+                format!("{text} {MANDATORY_LIMIT_NOTE}"),
+            )
+        })
+        .collect();
+    Field::select("encryption", ENCRYPTION_LABEL, options)
+        .with_value(current)
+        .option_hints(hints)
+}
+
 /// Campi comuni a creazione e modifica, dopo il nome.
 #[allow(clippy::too_many_arguments)]
 fn fields(
@@ -90,6 +124,8 @@ fn fields(
     username: &str,
     password_hint: &str,
     caller_id: &str,
+    transport: &str,
+    encryption: &str,
 ) -> Vec<Field> {
     vec![
         Field::text("display_name", "Descrizione")
@@ -113,6 +149,8 @@ fn fields(
             .with_value(caller_id)
             .max_chars(20)
             .hint(CALLER_ID_HINT),
+        transport_field(transport),
+        encryption_field(encryption),
     ]
 }
 
@@ -231,6 +269,25 @@ impl Kind for Trunks {
         lines.push(item("Descrizione", detail.display_name.clone()));
         lines.push(item("Host", format!("{}:{}", detail.host, detail.port)));
         lines.push(item("Autenticazione", detail.auth_mode.label()));
+        let transport = TRUNK_TRANSPORTS
+            .iter()
+            .find(|(value, _)| *value == detail.transport)
+            .map_or_else(
+                || detail.transport.clone(),
+                |(_, label)| (*label).to_string(),
+            );
+        // La cifratura vale solo con il TLS: su UDP una riga in meno.
+        lines.push(item(
+            TRUNK_TRANSPORT_LABEL,
+            if detail.transport == "tls" {
+                format!(
+                    "{transport} · {ENCRYPTION_LABEL}: {}",
+                    encryption_label(&detail.encryption)
+                )
+            } else {
+                transport
+            },
+        ));
         if detail.auth_mode == TrunkMode::Registration {
             lines.push(item("Nome utente", detail.username.clone()));
             lines.push(item(
@@ -351,6 +408,8 @@ impl Kind for Trunks {
             "",
             PASSWORD_NEW_HINT,
             "",
+            "udp",
+            "nessuna",
         ));
         Ok(form_overlay(
             Vec::new(),
@@ -395,6 +454,8 @@ impl Kind for Trunks {
                     &detail.username,
                     hint,
                     detail.caller_id.as_deref().unwrap_or_default(),
+                    &detail.transport,
+                    &detail.encryption,
                 ),
             ),
             Submit::Trunk(Save::Update(row.name.clone())),
@@ -471,9 +532,19 @@ fn port_value(form: &Form) -> Result<String, ManageError> {
     }
 }
 
+/// Col trasporto TLS la porta in chiaro diventa quella del TLS (come nel
+/// modulo della web); ogni altra porta, scritta a mano, resta com'è.
+fn port_for_transport(port: String, transport: &str) -> String {
+    if transport == "tls" && port == SIP_PLAIN_PORT.to_string() {
+        SIP_TLS_PORT.to_string()
+    } else {
+        port
+    }
+}
+
 /// Operazione del modulo di un trunk.
 pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
-    let port = port_value(form)?;
+    let port = port_for_transport(port_value(form)?, form.value("transport"));
     let input = |name: String| TrunkInput {
         name,
         display_name: form.value("display_name").trim().to_string(),
@@ -483,9 +554,8 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         username: form.value("username").trim().to_string(),
         password: form.value("password").to_string(),
         caller_id: form.value("caller_id").trim().to_string(),
-        // Trasporto e cifratura nella TUI sono del Task 9: vuoto tiene il salvato.
-        transport: String::new(),
-        encryption: String::new(),
+        transport: form.value("transport").to_string(),
+        encryption: form.value("encryption").to_string(),
     };
     Ok(match save {
         Save::Create => Op::TrunkCreate {
