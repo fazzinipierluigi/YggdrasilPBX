@@ -44,6 +44,7 @@ pub mod security;
 pub mod service_down;
 pub mod settings;
 pub mod shell;
+pub mod sip_tls;
 pub mod sounds;
 pub mod status;
 pub mod trunk_pricing;

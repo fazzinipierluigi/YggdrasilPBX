@@ -540,6 +540,7 @@ async fn tenant_isolation_and_permissions() {
     );
     bob.call(Op::ExtensionUpdate {
         input: ExtensionInput {
+            encryption: String::new(),
             number: "101".into(),
             display_name: "Rubato".into(),
             outbound_caller_id: String::new(),
@@ -589,6 +590,7 @@ async fn tenant_isolation_and_permissions() {
         lister
             .call(Op::ExtensionCreate {
                 input: ExtensionInput {
+                    encryption: String::new(),
                     number: "102".into(),
                     display_name: "Nuovo".into(),
                     outbound_caller_id: String::new(),
@@ -621,6 +623,7 @@ async fn extension_create_regenerates_config_and_shows_password_once() {
     let created = admin
         .call(Op::ExtensionCreate {
             input: ExtensionInput {
+                encryption: String::new(),
                 number: "105".into(),
                 display_name: "Anna".into(),
                 outbound_caller_id: String::new(),
@@ -1203,6 +1206,7 @@ fn settings(
     hot_desk: bool,
 ) -> ui::ExtensionSettingsInput {
     ui::ExtensionSettingsInput {
+        encryption: String::new(),
         number: number.into(),
         display_name: format!("Interno {number}"),
         outbound_caller_id: String::new(),
@@ -1685,6 +1689,8 @@ async fn schedules_rules_pricing_and_timezone_run_the_web_backend() {
     admin
         .call(Op::TrunkCreate {
             input: ui::TrunkInput {
+                transport: String::new(),
+                encryption: String::new(),
                 name: "sede".into(),
                 display_name: "Sede".into(),
                 host: "sip.example.com".into(),
@@ -3240,6 +3246,7 @@ async fn dispatch_enforces_permissions_for_recordings() {
     // salvataggio fallisce le opzioni restano quelle di prima.
     let save = |caller_id: &str| Op::ExtensionUpdate {
         input: ExtensionInput {
+            encryption: String::new(),
             number: "101".into(),
             display_name: "Nuovo nome".into(),
             outbound_caller_id: caller_id.into(),
@@ -3324,6 +3331,7 @@ async fn dispatch_enforces_permissions_for_recordings() {
         .call(Op::RecordedSave {
             save: Box::new(Op::ExtensionUpdate {
                 input: ExtensionInput {
+                    encryption: String::new(),
                     number: "101".into(),
                     display_name: "Mai salvato".into(),
                     outbound_caller_id: String::new(),
@@ -5098,4 +5106,216 @@ async fn phone_files_and_firmware_ops_run_the_shared_services() {
         ]
     );
     service.shutdown().await;
+}
+
+// --- SIP cifrato (Fase 3, pezzo 4) ----------------------------------------
+
+fn sip_tls_ops() -> Vec<Op> {
+    vec![
+        Op::SipTlsGet,
+        Op::SipTlsSet {
+            enabled: true,
+            restart: false,
+        },
+        Op::SipTlsReload,
+    ]
+}
+
+/// Servizio con una fonte dedicata del certificato (`with_source`), Asterisk
+/// «acceso», i tenant `acme` e `beta` e l'amministratore `root`. Restituisce
+/// anche il trasmettitore dello stato di Asterisk (deve restare vivo).
+async fn seeded_with_sip_tls(
+    with_source: bool,
+) -> (
+    common::TestMongo,
+    Service,
+    tokio::sync::watch::Sender<yggdrasil_asterisk_supervisor::AsteriskStatus>,
+) {
+    use yggdrasil_server::sip_tls::{SipTlsShared, SourcePaths};
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    yggdrasil_db::apply_pending(
+        &ctx.control(),
+        &yggdrasil_telephony::security::SECURITY_MIGRATIONS,
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    let source_dir = dir.path().join("sorgente");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::create_dir_all(&source_dir).unwrap();
+    let cert_path = source_dir.join("fullchain.pem");
+    let key_path = source_dir.join("privkey.pem");
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["pbx.example".to_string()]).unwrap();
+    for (path, text) in [
+        (&cert_path, cert.pem()),
+        (&key_path, signing_key.serialize_pem()),
+    ] {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let (mut state, control) = state_with(ctx, config_dir);
+    let (status_tx, status_rx) = yggdrasil_asterisk_supervisor::status_channel();
+    status_tx.send_modify(|s| s.state = yggdrasil_asterisk_supervisor::AsteriskState::Running);
+    state.asterisk_status = status_rx;
+    state.sip_tls = std::sync::Arc::new(SipTlsShared {
+        interval: Duration::from_millis(100),
+        restart_timeout: Duration::from_millis(300),
+        ..SipTlsShared::new(with_source.then_some(SourcePaths::Dedicated {
+            cert: cert_path,
+            key: key_path,
+        }))
+    });
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    add_tenant(state, "beta", TenantStatus::Active).await;
+    add_user(state, "acme", "admin", all_write()).await;
+    add_extension(state, "acme", "100").await;
+    yggdrasil_auth::platform_admin::create_platform_admin(
+        &state.mongo.control(),
+        "Root",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    (mongo, service, status_tx)
+}
+
+async fn root_client(service: &Service) -> Client {
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    root
+}
+
+/// Le tre operazioni sono solo di piattaforma: una sessione del tenant,
+/// anche con tutti i permessi, è rifiutata senza toccare nulla.
+#[tokio::test]
+async fn sip_tls_ops_are_platform_only() {
+    let (_mongo, service, _status) = seeded_with_sip_tls(true).await;
+    let names: Vec<&str> = sip_tls_ops().iter().map(Op::name).collect();
+    assert_eq!(names, ["sip_tls_get", "sip_tls_set", "sip_tls_reload"]);
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    let login = admin.login(Some("acme"), "admin", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    for op in sip_tls_ops() {
+        assert!(op.is_platform(), "{op:?}");
+        assert_eq!(admin.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let state = yggdrasil_telephony::sip_tls::load_sip_tls(&service.state.mongo.control())
+        .await
+        .unwrap();
+    assert!(!state.enabled);
+}
+
+/// Senza fonte il JSON dello stato è quello della prova e le operazioni che
+/// la richiedono rispondono con i messaggi della REST.
+#[tokio::test]
+async fn sip_tls_without_source_reports_and_refuses() {
+    use yggdrasil_ui::security as texts;
+    let (_mongo, service, _status) = seeded_with_sip_tls(false).await;
+    let mut root = root_client(&service).await;
+    let status = root.call(Op::SipTlsGet).await.unwrap();
+    assert_eq!(status["enabled"], serde_json::json!(false));
+    assert_eq!(status["source"], serde_json::Value::Null);
+    assert_eq!(status["active"], serde_json::Value::Null);
+    assert_eq!(status["last_error"], serde_json::Value::Null);
+    assert_eq!(status["references"], serde_json::json!([]));
+    assert_eq!(status["restart_pending"], serde_json::json!(false));
+    let view: ui::SipTlsView = serde_json::from_value(status).unwrap();
+    assert!(!view.enabled);
+    let no_source = Err(ManageError::general(texts::NO_SOURCE));
+    for op in [
+        Op::SipTlsSet {
+            enabled: true,
+            restart: false,
+        },
+        Op::SipTlsReload,
+    ] {
+        assert_eq!(root.call(op.clone()).await, no_source, "{op:?}");
+    }
+}
+
+/// Accensione, ricarica e spegnimento: stessi esiti e messaggi della REST
+/// (il riavvio chiesto, i tenant che lo usano).
+#[tokio::test]
+async fn sip_tls_enable_reload_and_disable_follow_the_rest() {
+    use yggdrasil_ui::security as texts;
+    let (_mongo, service, _status) = seeded_with_sip_tls(true).await;
+    let mut root = root_client(&service).await;
+
+    let enabled = root
+        .call(Op::SipTlsSet {
+            enabled: true,
+            restart: false,
+        })
+        .await
+        .unwrap();
+    let view: ui::SipTlsView = serde_json::from_value(enabled).unwrap();
+    assert!(view.enabled);
+    assert_eq!(view.source.as_deref(), Some("dedicated"));
+    let cert = view.active.expect("certificato attivo");
+    assert_eq!(cert.short.len(), 16);
+    assert!(cert.sans.iter().any(|san| san.contains("pbx.example")));
+    assert!(cert.not_after_unix > cert.not_before_unix);
+    assert!(cert.installed_unix > 0);
+
+    // Lo stato riletto è lo stesso.
+    let again: ui::SipTlsView =
+        serde_json::from_value(root.call(Op::SipTlsGet).await.unwrap()).unwrap();
+    assert!(again.enabled);
+    assert_eq!(again.active.map(|c| c.short), Some(cert.short));
+
+    // «Ricarica ora» riesce con la coppia buona.
+    let reloaded = root.call(Op::SipTlsReload).await.unwrap();
+    assert_eq!(reloaded["enabled"], serde_json::json!(true));
+
+    // Spegnere senza la conferma del riavvio: rifiutato, nulla cambia.
+    let refused = root
+        .call(Op::SipTlsSet {
+            enabled: false,
+            restart: false,
+        })
+        .await;
+    assert_eq!(refused, Err(ManageError::general(texts::RESTART_REQUIRED)));
+
+    // Un tenant che lo usa: rifiutato anche col riavvio, con i conteggi
+    // per tenant nello stato.
+    service
+        .state
+        .mongo
+        .tenant(&TenantSlug::parse("acme").unwrap())
+        .collection::<mongodb::bson::Document>("extensions")
+        .update_one(
+            mongodb::bson::doc! { "_id": "100" },
+            mongodb::bson::doc! { "$set": { "encryption": "obbligatoria" } },
+        )
+        .await
+        .unwrap();
+    let in_use = root
+        .call(Op::SipTlsSet {
+            enabled: false,
+            restart: true,
+        })
+        .await;
+    assert_eq!(in_use, Err(ManageError::general(texts::SIP_TLS_IN_USE)));
+    let status: ui::SipTlsView =
+        serde_json::from_value(root.call(Op::SipTlsGet).await.unwrap()).unwrap();
+    assert!(status.enabled);
+    assert_eq!(
+        status.references,
+        vec![ui::SipTlsUseRow {
+            tenant: "acme".into(),
+            extensions: 1,
+            phones: 0,
+            trunks: 0,
+        }]
+    );
 }

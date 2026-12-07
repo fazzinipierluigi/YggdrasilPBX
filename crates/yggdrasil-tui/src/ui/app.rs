@@ -150,6 +150,8 @@ pub enum Purpose {
     Security(crate::ui::security::SecurityTab),
     /// Stato dei backup o «Esegui ora».
     Backup(crate::ui::backup::BackupCall),
+    /// Stato del SIP cifrato della piattaforma.
+    SipTls,
     /// Invio del modulo aperto.
     Submit,
     /// Risposta di una sezione di gestione (con la sezione: una risposta
@@ -420,12 +422,21 @@ impl Submit {
         matches!(self, Self::Extension(Save::Create))
     }
 
+    /// Avvisi da mostrare in una finestra dopo un invio riuscito (il
+    /// ripristino di un tenant con cose da sistemare).
+    pub fn warnings(&self, reply: &Value) -> Vec<String> {
+        match self {
+            Self::BackupRestore(_) => backup::restore_warnings(reply),
+            _ => Vec::new(),
+        }
+    }
+
     /// Righe calcolate dai valori del modulo, sotto i campi (anteprima del
     /// numero di una rotta in uscita, regola a parole).
     pub fn preview(&self, form: &Form) -> Vec<String> {
         match self {
             Self::OutboundRoute(_) => outbound_routes::preview(form),
-            Self::Extension(Save::Update(_)) => extensions::preview(form),
+            Self::Extension(_) => extensions::preview(form),
             Self::Schedule(save) => schedules::preview(save, form),
             Self::RouteRule(save) => route_rules::preview(save, form),
             Self::Ivr(save) => ivrs::preview(save, form),
@@ -827,6 +838,7 @@ impl App {
             | Purpose::PlatformTrunks
             | Purpose::Security(..)
             | Purpose::Backup(..)
+            | Purpose::SipTls
             | Purpose::Cdr(..)
             | Purpose::Settings
             | Purpose::Timezone
@@ -945,9 +957,16 @@ impl App {
                     Ok(value) => {
                         let done = overlay.submit.done(&overlay.form, &value);
                         let credentials = overlay.submit.returns_credentials();
+                        let warnings = overlay.submit.warnings(&value);
                         self.overlays.remove(index);
                         main.refresh();
                         let mut effects = Effects::notice(Notice::ok(done));
+                        if !warnings.is_empty() {
+                            effects.overlay = Some(Overlay::Confirm(Confirm::notice(
+                                "Ripristino da completare",
+                                warnings,
+                            )));
+                        }
                         if credentials {
                             match decode::<SipCredentials>(value) {
                                 Ok(credentials) => {

@@ -440,3 +440,13 @@ pub fn restore_done(form: &Form, reply: &Value) -> String {
         Err(_) => restored(form.value("tenant")),
     }
 }
+
+/// Avvisi del ripristino riuscito (per esempio il SIP cifrato spento sulla
+/// piattaforma mentre il tenant lo usa): il ripristino è fatto, ma c'è
+/// qualcosa da sistemare. Si mostrano in una finestra, perché l'avviso
+/// d'esito sta su una riga.
+pub fn restore_warnings(reply: &Value) -> Vec<String> {
+    serde_json::from_value::<RestoreDoneView>(reply.clone())
+        .map(|done| done.avvisi)
+        .unwrap_or_default()
+}

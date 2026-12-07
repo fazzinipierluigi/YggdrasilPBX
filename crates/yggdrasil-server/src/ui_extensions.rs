@@ -134,6 +134,7 @@ pub fn extensions_list(tenant: String) -> ManageFuture<ExtensionList> {
                 number: extension.number,
                 display_name: extension.display_name,
                 outbound_caller_id: extension.outbound_caller_id,
+                encryption: encryption_name(&extension.encryption),
             })
             .collect();
         Ok(ExtensionList {
@@ -167,6 +168,7 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
             sip_server: request_host(),
             sip_port: SIP_PORT,
             devices,
+            encryption: encryption_name(&extension.encryption),
         }))
     })
 }
@@ -342,7 +344,11 @@ pub fn extension_form_options(tenant: String) -> ManageFuture<ExtensionChoices> 
         let extensions = service::list_extensions(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
+        let tls_available = service::tls_available(&state)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
         Ok(ExtensionChoices {
+            tls_available,
             classes: classes.into_iter().map(|class| class.name).collect(),
             // Le stesse regole dell'accesso dal pannello.
             desk_users: extensions
@@ -481,4 +487,12 @@ pub fn desk_logout(tenant: String, desk: String) -> ManageFuture<()> {
             .await
             .map_err(|error| fail(error, Entity::Extension))
     })
+}
+
+/// Valore serde della cifratura (`nessuna`, `preferita`, `obbligatoria`).
+fn encryption_name<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
 }

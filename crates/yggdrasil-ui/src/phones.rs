@@ -119,7 +119,37 @@ pub const VENDORS: [(&str, &str); 6] = [
 ];
 
 /// Trasporti SIP: valore ed etichetta.
-pub const TRANSPORTS: [(&str, &str); 2] = [("udp", "UDP"), ("tcp", "TCP")];
+pub const TRANSPORTS: [(&str, &str); 3] = [("udp", "UDP"), ("tcp", "TCP"), ("tls", TRANSPORT_TLS)];
+/// Trasporto cifrato di un telefono (valore serde `tls`).
+pub const TRANSPORT_TLS: &str = "TLS";
+
+/// Linee effettive nel dettaglio del telefono (SIP cifrato): trasporto,
+/// porta e SRTP che il file scrive per ogni linea con un interno.
+pub const EFFECTIVE_LINES_LABEL: &str = "Linee effettive";
+pub const LINE_LABEL: &str = "Linea";
+pub const LINE_PORT_LABEL: &str = "Porta";
+pub const LINE_SRTP_LABEL: &str = "SRTP";
+/// Livelli SRTP di una linea: valore (serde di `SrtpView`) ed etichetta.
+pub const SRTP_LEVELS: [(&str, &str); 3] = [
+    ("off", "Spento"),
+    ("optional", "Facoltativo"),
+    ("mandatory", "Obbligatorio"),
+];
+/// Motivi dell'ultimo rifiuto: valore (serde di `RefusedReason`) ed
+/// etichetta.
+pub const REFUSED_REASONS: [(&str, &str); 2] = [
+    ("plain_http", "HTTP in chiaro non ammesso"),
+    (
+        "secure_config_over_http",
+        "Configurazione cifrata richiesta in HTTP in chiaro",
+    ),
+];
+
+/// Motivo dell'ultimo rifiuto dal suo valore serde; il valore stesso se
+/// sconosciuto.
+pub fn refused_reason_label(value: &str) -> String {
+    label_of(&REFUSED_REASONS, value)
+}
 
 /// Lingue dei telefoni: valore ed etichetta.
 pub const LANGUAGES: [(&str, &str); 2] = [("it", "Italiano"), ("en", "Inglese")];
@@ -130,7 +160,7 @@ pub const SCHEMES: [(&str, &str); 2] = [("https", "HTTPS"), ("http", "HTTP in ch
 /// Avvisi della pagina del telefono: valore (serde di `PhoneWarning`, per
 /// i tasti il `type` di `KeyWarning`) ed etichetta, nell'ordine in cui il
 /// servizio li dà. Il testo con la posizione dei tasti: [`key_warning_text`].
-pub const WARNINGS: [(&str, &str); 10] = [
+pub const WARNINGS: [(&str, &str); 12] = [
     ("provisioning_spento", WARNING_PROVISIONING_OFF),
     ("scaricato_in_http", WARNING_FETCHED_OVER_HTTP),
     ("fuori_reti_ammesse", WARNING_OUTSIDE_NETWORKS),
@@ -141,7 +171,13 @@ pub const WARNINGS: [(&str, &str); 10] = [
     ("codice_coda_senza_code", WARNING_QUEUE_CODE_WITHOUT_QUEUES),
     ("file_personalizzato_non_valido", WARNING_TEMPLATE_INVALID),
     ("firmware_mancante", WARNING_FIRMWARE_MISSING),
+    ("cifrato_rifiutato_in_chiaro", WARNING_SECURE_REFUSED),
+    ("certificato_non_copre_host", WARNING_CERT_HOST_MISMATCH),
 ];
+/// Il file cifrato del telefono è stato chiesto in HTTP in chiaro e rifiutato.
+pub const WARNING_SECURE_REFUSED: &str = "Il telefono ha chiesto la configurazione cifrata in HTTP in chiaro e il server l'ha rifiutata: serve un URL di provisioning in HTTPS";
+/// Nessun SAN del certificato attivo copre l'host SIP di una linea TLS.
+pub const WARNING_CERT_HOST_MISMATCH: &str = "Il certificato del SIP cifrato non copre l'host SIP del telefono: il telefono rifiuterà il server. Usa un host elencato nei nomi del certificato";
 pub const WARNING_PROVISIONING_OFF: &str =
     "Il provisioning è spento: la piattaforma non ha impostato l'URL pubblico o manca l'host SIP";
 pub const WARNING_FETCHED_OVER_HTTP: &str = "L'ultima configurazione è stata scaricata in HTTP in chiaro: la password SIP è passata leggibile";
@@ -553,7 +589,7 @@ pub fn file_editor_title(model: &str) -> String {
 /// Variabili del template (spec §8.3): nome ed elenco del contenuto, in
 /// sola lettura.
 pub const VARIABLES_LABEL: &str = "Variabili";
-pub const VARIABLES: [(&str, &str); 14] = [
+pub const VARIABLES: [(&str, &str); 15] = [
     ("phone.mac", "MAC in 12 cifre minuscole (805ec0aa1601)"),
     ("phone.mac_colon", "MAC con i due punti, minuscolo"),
     (
@@ -564,7 +600,11 @@ pub const VARIABLES: [(&str, &str); 14] = [
     ("phone.expansion_modules", "Moduli di espansione montati"),
     (
         "lines",
-        "Elenco ordinato per linea: line, number, display_name, username, password, transport (udp, tcp)",
+        "Elenco ordinato per linea: line, number, display_name, username, password, transport (udp, tcp, tls)",
+    ),
+    (
+        "lines[i].port, lines[i].srtp",
+        "Porta SIP effettiva della linea (5060, 5061 con TLS) e livello SRTP: off, optional o mandatory",
     ),
     ("sip.host, sip.port", "Registrar dei telefoni"),
     (
@@ -884,7 +924,7 @@ pub const INVALID_MAC: &str =
 pub const INVALID_VENDOR: &str = "Produttore non valido: sceglierne uno dell'elenco";
 pub const INVALID_MODEL: &str =
     "Modello non valido: sceglierne uno del catalogo per il produttore scelto";
-pub const INVALID_TRANSPORT: &str = "Trasporto non valido: UDP o TCP";
+pub const INVALID_TRANSPORT: &str = "Trasporto non valido: UDP, TCP o TLS";
 pub const INVALID_LABEL: &str =
     "Etichetta non valida: al massimo 100 caratteri, senza a capo né caratteri di controllo";
 pub const INVALID_RESYNC: &str = "Risincronizzazione non valida: da 15 a 1440 minuti";
