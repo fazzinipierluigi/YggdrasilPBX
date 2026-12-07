@@ -273,6 +273,11 @@ fn censor_party(party: &mut Party, country: &str, numbers_visible: bool, mask_na
     if party.name.is_some() && (mask_names || carries_number) {
         party.name = Some(MASKED_NAME.to_string());
     }
+    // Il contatto della rubrica segue il nome (spec §11): si toglie quando
+    // il nome è censurato o il numero è nascosto.
+    if mask_names || carries_number || !numbers_visible {
+        party.contact = None;
+    }
 }
 
 fn censor_step(step: &mut Step, country: &str, numbers_visible: bool, extensions: &[String]) {
