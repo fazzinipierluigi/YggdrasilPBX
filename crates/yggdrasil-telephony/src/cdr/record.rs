@@ -67,6 +67,10 @@ pub struct Party {
     pub name: Option<String>,
     pub e164: Option<String>,
     pub country: Option<String>,
+    /// Id del contatto della rubrica condivisa da cui viene `name`; assente
+    /// se il numero non è in rubrica o il record è precedente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
 }
 
 /// Passaggio del percorso della chiamata. `kind` è aperto: in questo pezzo
@@ -170,5 +174,27 @@ mod tests {
                 Bson::String(outcome.as_storage_str().to_string())
             );
         }
+    }
+
+    /// Un record scritto prima della rubrica non ha `contact`: si legge
+    /// com'era e, senza contatto, il campo non si scrive.
+    #[test]
+    fn party_without_contact_round_trips() {
+        let old = mongodb::bson::doc! { "kind": "external", "number": "+390212345678" };
+        let party: Party = mongodb::bson::from_document(old).unwrap();
+        assert_eq!(party.contact, None);
+        assert!(
+            !mongodb::bson::to_document(&party)
+                .unwrap()
+                .contains_key("contact")
+        );
+
+        let with = Party {
+            contact: Some("64b000000000000000000001".to_string()),
+            ..party
+        };
+        let doc = mongodb::bson::to_document(&with).unwrap();
+        assert_eq!(doc.get_str("contact").unwrap(), "64b000000000000000000001");
+        assert_eq!(mongodb::bson::from_document::<Party>(doc).unwrap(), with);
     }
 }

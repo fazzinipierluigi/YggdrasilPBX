@@ -430,6 +430,7 @@ mod tests {
             name: Some(name.to_string()),
             e164: Some(number.to_string()),
             country: None,
+            contact: None,
         }
     }
 
@@ -608,6 +609,7 @@ mod tests {
             name: Some("299123456".to_string()),
             e164: Some("+299123456".to_string()),
             country: Some("GL".to_string()),
+            contact: None,
         };
         let censored = censor(input, &settings, false);
         assert_eq!(censored.caller.name.as_deref(), Some(MASKED_NAME));
@@ -636,6 +638,7 @@ mod tests {
             name: None,
             e164: Some("+390612345678".to_string()),
             country: Some("IT".to_string()),
+            contact: None,
         };
         let settings = TenantSettings {
             default_country: "FR".to_string(),

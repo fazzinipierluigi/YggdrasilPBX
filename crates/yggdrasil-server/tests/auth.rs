@@ -92,6 +92,7 @@ async fn insert_active_tenant(state: &AppState, slug: &str) {
 async fn request_without_cookie_is_rejected() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -132,6 +133,7 @@ async fn request_without_cookie_is_rejected() {
 async fn request_with_valid_session_cookie_is_authorized() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -182,6 +184,7 @@ async fn request_with_valid_session_cookie_is_authorized() {
 async fn request_with_tampered_cookie_is_rejected() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -222,6 +225,7 @@ async fn request_with_tampered_cookie_is_rejected() {
 async fn request_with_expired_session_is_rejected() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -270,6 +274,7 @@ async fn request_with_expired_session_is_rejected() {
 async fn request_with_active_global_breakglass_grant_reports_elevated() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -335,6 +340,7 @@ async fn request_with_active_global_breakglass_grant_reports_elevated() {
 async fn request_without_any_breakglass_grant_reports_not_elevated() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -384,6 +390,7 @@ async fn request_without_any_breakglass_grant_reports_not_elevated() {
 async fn tenant_scoped_breakglass_grant_does_not_elevate_in_a_different_tenant() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -450,6 +457,7 @@ async fn tenant_scoped_breakglass_grant_does_not_elevate_in_a_different_tenant()
 async fn expired_breakglass_grant_does_not_elevate() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

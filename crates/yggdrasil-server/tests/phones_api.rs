@@ -60,6 +60,7 @@ async fn fixture() -> Fx {
     let mongo = common::start().await;
     let dir = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(
             yggdrasil_db::MongoContext::connect(&mongo.uri)
                 .await

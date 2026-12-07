@@ -69,6 +69,7 @@ fn removal_set_cookie(response: &axum::response::Response, name: &str) -> Option
 async fn login_then_authenticated_request_succeeds() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -129,6 +130,7 @@ async fn login_then_authenticated_request_succeeds() {
 async fn request_without_platform_cookie_is_rejected() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -168,6 +170,7 @@ async fn request_without_platform_cookie_is_rejected() {
 async fn login_with_wrong_password_returns_401() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -208,6 +211,7 @@ async fn login_with_wrong_password_returns_401() {
 async fn platform_login_unknown_username_returns_same_401_as_wrong_password() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -273,6 +277,7 @@ async fn platform_login_unknown_username_returns_same_401_as_wrong_password() {
 async fn expired_platform_session_is_rejected_and_cookie_removed() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -320,6 +325,7 @@ async fn expired_platform_session_is_rejected_and_cookie_removed() {
 async fn tampered_platform_cookie_is_rejected_and_removed() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -377,6 +383,7 @@ fn platform_login_request(headers: &[(&str, &str)]) -> axum::http::Request<axum:
 async fn cross_site_platform_login_post_is_rejected() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

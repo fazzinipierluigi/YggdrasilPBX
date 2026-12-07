@@ -65,6 +65,7 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -193,6 +194,7 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

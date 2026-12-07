@@ -31,6 +31,7 @@ async fn state() -> AppState {
         .await
         .unwrap();
     AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(mongo),
         key: axum_extra::extract::cookie::Key::generate(),
         shutdown: tokio_util::sync::CancellationToken::new(),

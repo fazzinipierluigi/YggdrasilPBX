@@ -5,6 +5,7 @@
 use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
 use crate::conference::{CONFERENCE_ROOMS_COLLECTION, CONFERENCE_SESSIONS_COLLECTION};
+use crate::contacts::{CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID};
 use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
@@ -20,6 +21,7 @@ use crate::ring_group::RING_GROUPS_COLLECTION;
 use crate::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
 use crate::schedule::SCHEDULES_COLLECTION;
 use crate::secretary_filter::SECRETARY_FILTERS_COLLECTION;
+use crate::settings::SETTINGS_COLLECTION;
 use crate::sound::{PHONE_CODE_INDEX, SOUNDS_COLLECTION};
 use crate::trunk::TRUNKS_COLLECTION;
 use crate::voicemail::VOICEMAIL_NOTIFICATIONS_COLLECTION;
@@ -650,6 +652,50 @@ fn sip_tls_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Indici della rubrica condivisa: chiave dei numeri (ricerca del nome e
+/// duplicati) e ordine dell'elenco. Nessun documento cambia.
+fn contacts_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Document>(CONTACTS_COLLECTION);
+        coll.create_index(
+            IndexModel::builder()
+                .keys(doc! { "numbers.key": 1 })
+                .build(),
+        )
+        .await?;
+        coll.create_index(
+            IndexModel::builder()
+                .keys(doc! { "sort_key": 1, "_id": 1 })
+                .build(),
+        )
+        .await?;
+        Ok(())
+    })
+}
+
+/// Cancella i contatti e le impostazioni della rubrica e toglie il
+/// contatto dalle parti dei record del registro.
+fn contacts_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(CONTACTS_COLLECTION)
+            .drop()
+            .await?;
+        db.collection::<Document>(SETTINGS_COLLECTION)
+            .delete_one(doc! { "_id": CONTACTS_SETTINGS_ID })
+            .await?;
+        db.collection::<Document>(CDR_COLLECTION)
+            .update_many(
+                doc! { "$or": [
+                    { "caller.contact": { "$exists": true } },
+                    { "callee.contact": { "$exists": true } },
+                ] },
+                doc! { "$unset": { "caller.contact": "", "callee.contact": "" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -750,6 +796,13 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "SIP su TLS: cifratura degli interni e dei trunk, trasporto dei trunk (down: toglie i campi, riporta a udp i telefoni tls e toglie il motivo dei rifiuti)",
             up: sip_tls_up,
             down: sip_tls_down,
+        },
+        // La 17 è del pezzo 5 (TFTP): i numeri non devono essere contigui.
+        MigrationStep {
+            version: 18,
+            description: "rubrica condivisa: indici di contacts (numbers.key, sort_key e _id) (down: cancella contacts, il documento contacts di tenant_settings e toglie caller.contact e callee.contact dal registro)",
+            up: contacts_up,
+            down: contacts_down,
         },
     ],
 };

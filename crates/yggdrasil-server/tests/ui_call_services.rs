@@ -115,6 +115,7 @@ async fn fixture() -> Fixture {
     let backend: Arc<dyn AstDb> = astdb.clone();
     let (calls_tx, calls_rx) = tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

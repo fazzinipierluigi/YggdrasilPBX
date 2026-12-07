@@ -26,6 +26,7 @@ async fn pages_render_whatever_the_working_directory_contains() {
         .await
         .unwrap();
     let state = yggdrasil_server::AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo),
         key: axum_extra::extract::cookie::Key::generate(),
         shutdown: tokio_util::sync::CancellationToken::new(),

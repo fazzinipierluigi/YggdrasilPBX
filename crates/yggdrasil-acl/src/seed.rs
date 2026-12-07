@@ -400,6 +400,49 @@ fn revoke_phones_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErr
     })
 }
 
+/// Grant del modulo Contacts per ciascun ruolo built-in, aggiunte dalla
+/// versione 8 del seed (come `PHONES_GRANTS`).
+const CONTACTS_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::Contacts, Level::Scrittura),
+    ("privacy-admin", Module::Contacts, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 8, come sono salvati su MongoDB.
+const CONTACTS_MODULES: [&str; 1] = ["Contacts"];
+
+/// Aggiunge la grant di Contacts ai ruoli built-in che non ne hanno una
+/// (idempotente).
+fn grant_contacts_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in CONTACTS_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie la grant di Contacts da TUTTI i ruoli del tenant.
+fn revoke_contacts_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": CONTACTS_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CONTACTS_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -444,6 +487,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Phones: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_phones_to_builtin_roles,
             down: revoke_phones_from_all_roles,
+        },
+        MigrationStep {
+            version: 8,
+            description: "modulo Contacts: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_contacts_to_builtin_roles,
+            down: revoke_contacts_from_all_roles,
         },
     ],
 };

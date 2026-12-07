@@ -98,6 +98,7 @@ async fn fixture() -> Fixture {
     let ctx = MongoContext::connect(&mongo.uri).await.unwrap();
     let (status, receiver) = status_channel();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

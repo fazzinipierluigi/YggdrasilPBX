@@ -75,6 +75,12 @@ rcgen = "0.14.10"
 # Certificato del SIP su TLS (Fase 3, pezzo 4): soggetto, emittente, SAN e date
 # del foglio. Solo parsing, nessuna feature (prova del Task 1, V13).
 x509-parser = { version = "0.18.1", default-features = false }
+# Rubrica condivisa (Fase 3, pezzo 6): CSV, codifiche legacy dei file importati
+# e normalizzazione Unicode della ricerca. `encoding_rs` e `unicode-normalization`
+# sono già nel Cargo.lock (transitive): stesse versioni, nessun aggiornamento.
+csv = "1.4"
+encoding_rs = "0.8.42"
+unicode-normalization = "0.1.25"
 tempfile = "3.27.0"
 rustix = "1.1.5"
 # Template dei file dei telefoni (Fase 3, pezzo 3): `cargo info minijinja@3.1.0`.

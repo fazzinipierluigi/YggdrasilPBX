@@ -43,6 +43,7 @@ async fn fixture() -> (common::TestMongo, AppState, String) {
     let mongo = common::start().await;
     let ctx = MongoContext::connect(&mongo.uri).await.unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

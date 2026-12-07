@@ -75,6 +75,7 @@ async fn fixture() -> Fixture {
     let config_dir = dir.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -488,6 +489,7 @@ async fn delete_needs_write_and_keeps_the_cdr_step() {
             name: None,
             e164: Some(EXTERNAL.to_string()),
             country: Some("IT".to_string()),
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::Extension,
@@ -495,6 +497,7 @@ async fn delete_needs_write_and_keeps_the_cdr_step() {
             name: None,
             e164: None,
             country: None,
+            contact: None,
         },
         outcome: OutcomeKind::Answered,
         answered_by: Some("100".to_string()),

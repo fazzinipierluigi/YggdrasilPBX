@@ -338,6 +338,7 @@ pub async fn to_record(
         name: names.get(number).map(|name| name.to_string()),
         e164: None,
         country: None,
+        contact: None,
     };
     let tenant_number = |number: &str, name: &str| Party {
         kind: PartyKind::TenantNumber,
@@ -345,6 +346,7 @@ pub async fn to_record(
         name: non_empty(name),
         e164: None,
         country: None,
+        contact: None,
     };
     // Natura di una parte dagli interni veri del tenant, non dalla
     // direzione (stimata male per le chiamate viste solo dall'istantanea):
@@ -450,6 +452,7 @@ fn party_external(number: NormalizedNumber, name: Option<String>) -> Party {
         name,
         e164: number.e164,
         country: number.country,
+        contact: None,
     }
 }
 

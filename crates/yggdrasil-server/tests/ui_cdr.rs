@@ -45,6 +45,7 @@ async fn fixture() -> Fixture {
         .unwrap();
     let (calls_tx, calls_rx) = tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -297,6 +298,7 @@ fn inbound(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Rossi".to_string()),
             e164: Some(CALLER.to_string()),
             country: Some("IT".to_string()),
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::TenantNumber,
@@ -304,6 +306,7 @@ fn inbound(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Centralino".to_string()),
             e164: Some("+390612345678".to_string()),
             country: None,
+            contact: None,
         },
         outcome: OutcomeKind::Answered,
         answered_by: Some("202".to_string()),
@@ -352,6 +355,7 @@ fn internal(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Mario".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::Extension,
@@ -359,6 +363,7 @@ fn internal(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Luisa".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         outcome: OutcomeKind::NoAnswer,
         answered_by: None,
@@ -389,6 +394,7 @@ fn outbound(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Mario".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::External,
@@ -396,6 +402,7 @@ fn outbound(id: &str, started_ms: i64) -> CdrRecord {
             name: None,
             e164: Some("+442071234912".to_string()),
             country: Some("GB".to_string()),
+            contact: None,
         },
         outcome: OutcomeKind::Busy,
         answered_by: None,

@@ -54,6 +54,7 @@ fn state_for(
     security: yggdrasil_server::security::SecurityShared,
 ) -> AppState {
     AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

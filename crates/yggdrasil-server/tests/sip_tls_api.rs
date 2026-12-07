@@ -148,6 +148,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
     let (status_tx, status_rx) = yggdrasil_asterisk_supervisor::status_channel();
     status_tx.send_modify(|s| s.state = AsteriskState::Running);
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo,
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

@@ -63,6 +63,9 @@ pub struct Permissions {
     /// Telefoni e provisioning.
     #[serde(default)]
     pub phones: AccessLevel,
+    /// Rubrica condivisa.
+    #[serde(default)]
+    pub contacts: AccessLevel,
 }
 
 impl Permissions {
@@ -85,6 +88,7 @@ impl Permissions {
             conferences: level,
             call_recordings: level,
             phones: level,
+            contacts: level,
         }
     }
 }

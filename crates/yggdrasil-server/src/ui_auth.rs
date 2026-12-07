@@ -2472,6 +2472,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         conferences: level(Module::Conferences),
         call_recordings: level(Module::CallRecordings),
         phones: level(Module::Phones),
+        contacts: level(Module::Contacts),
     }
 }
 
@@ -3187,6 +3188,7 @@ mod tests {
                 conferences: AccessLevel::Nessuno,
                 call_recordings: AccessLevel::Nessuno,
                 phones: AccessLevel::Nessuno,
+                contacts: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

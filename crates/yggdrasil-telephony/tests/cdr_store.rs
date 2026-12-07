@@ -19,6 +19,7 @@ fn party(kind: PartyKind, number: &str) -> Party {
         name: None,
         e164: None,
         country: None,
+        contact: None,
     }
 }
 
@@ -51,6 +52,7 @@ fn external_record(id: &str, started_ms: i64) -> CdrRecord {
         name: None,
         e164: Some("+393331234567".to_string()),
         country: Some("IT".to_string()),
+        contact: None,
     };
     r.callee = party(PartyKind::Extension, "100");
     r.search_numbers = vec!["+393331234567".to_string()];

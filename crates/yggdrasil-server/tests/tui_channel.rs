@@ -144,6 +144,7 @@ fn state_with(
 ) -> (AppState, tokio::sync::watch::Receiver<AsteriskDesired>) {
     let (control_tx, control_rx) = yggdrasil_asterisk_supervisor::control_channel();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -1121,6 +1122,7 @@ async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
                 name: None,
                 e164: Some(NUMBER.to_string()),
                 country: Some("IT".to_string()),
+                contact: None,
             },
             callee: Party {
                 kind: PartyKind::Extension,
@@ -1128,6 +1130,7 @@ async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
                 name: None,
                 e164: None,
                 country: None,
+                contact: None,
             },
             outcome: OutcomeKind::Answered,
             answered_by: Some("202".to_string()),

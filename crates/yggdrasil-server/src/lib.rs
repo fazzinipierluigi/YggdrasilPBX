@@ -41,6 +41,7 @@ pub mod cdr;
 pub mod classes;
 pub mod conferences;
 mod config;
+pub mod contacts;
 pub mod extensions;
 mod health;
 pub mod ivrs;

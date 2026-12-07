@@ -17,6 +17,7 @@ pub mod backup;
 pub mod cdr;
 pub mod classes;
 pub mod conferences;
+pub mod contacts;
 mod error;
 pub mod extensions;
 pub mod firmware;
