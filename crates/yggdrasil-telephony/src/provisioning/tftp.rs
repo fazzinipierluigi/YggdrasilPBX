@@ -77,9 +77,20 @@ pub async fn save_tftp(control: &Database, config: &TftpConfig) -> Result<(), Te
     Ok(())
 }
 
-/// Regole della configurazione (porta da 1024 a 65535, diversa da 5060 e
-/// 5061). Segnaposto: le scrive il Task 4.
-pub fn validate_tftp(_config: &TftpConfig) -> Result<(), TelephonyError> {
+/// Regole della configurazione (spec §9.1): porta da 1024 a 65535, diversa
+/// da 5060 e 5061 (le porte del SIP).
+pub fn validate_tftp(config: &TftpConfig) -> Result<(), TelephonyError> {
+    let port = config.port;
+    if port < 1024 {
+        return Err(TelephonyError::InvalidValue(format!(
+            "porta TFTP {port} non valida: da 1024 a 65535 (la 69 si reindirizza sull'host)"
+        )));
+    }
+    if port == 5060 || port == 5061 {
+        return Err(TelephonyError::InvalidValue(format!(
+            "porta TFTP {port} non valida: è una porta del SIP"
+        )));
+    }
     Ok(())
 }
 
@@ -122,6 +133,20 @@ mod tests {
         // Un documento con soli campi parziali riprende i predefiniti.
         let parsed: TftpConfig = mongodb::bson::from_document(doc! {}).unwrap();
         assert_eq!(parsed, config);
+    }
+
+    #[test]
+    fn validate_tftp_port_rules() {
+        let with = |port| TftpConfig {
+            port,
+            ..TftpConfig::default()
+        };
+        for ok in [1024, 6969, 65535] {
+            assert!(validate_tftp(&with(ok)).is_ok(), "{ok}");
+        }
+        for bad in [0, 69, 1023, 5060, 5061] {
+            assert!(validate_tftp(&with(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

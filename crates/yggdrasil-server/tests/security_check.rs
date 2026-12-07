@@ -9,8 +9,9 @@ use yggdrasil_server::Mode;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
     BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, FirmwareCheckInput,
-    ProvisioningCheckInput, SipTlsCheckInput, exit_code, is_weak_password, logger_security_is_json,
-    mongodb_uri, parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
+    ProvisioningCheckInput, SipTlsCheckInput, TftpCheckInput, exit_code, is_weak_password,
+    logger_security_is_json, mongodb_uri, parse_proc_status, parse_runtime_doc, render_report,
+    run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -61,6 +62,7 @@ fn healthy() -> CheckInput {
         provisioning: ProvisioningCheckInput::default(),
         firmware: FirmwareCheckInput::default(),
         sip_tls: SipTlsCheckInput::default(),
+        tftp: TftpCheckInput::default(),
         now: now(),
     }
 }
@@ -90,14 +92,15 @@ fn find(results: &[CheckResult], id: u8) -> &CheckResult {
 }
 
 #[test]
-fn sixteen_checks() {
+fn seventeen_checks() {
     let results = run_checks(&healthy());
     let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
-    assert_eq!(ids, (1..=16).collect::<Vec<u8>>());
-    assert_eq!(CHECK_TEXTS.len(), 16);
+    assert_eq!(ids, (1..=17).collect::<Vec<u8>>());
+    assert_eq!(CHECK_TEXTS.len(), 17);
     assert_eq!(find(&results, 14).title, "Provisioning");
     assert_eq!(find(&results, 15).title, "Firmware");
     assert_eq!(find(&results, 16).title, "SIP cifrato");
+    assert_eq!(find(&results, 17).title, "TFTP");
     assert!(results.iter().all(|r| r.level == CheckLevel::Ok));
     for (result, (id, title, _)) in results.iter().zip(CHECK_TEXTS) {
         assert_eq!((result.id, result.title.as_str()), (id, title));
@@ -380,7 +383,7 @@ fn exit_code_is_1_only_with_errors() {
     let results = run_checks(&error);
     assert_eq!(exit_code(&results), 1);
     let report = render_report(&results);
-    assert_eq!(report.lines().count(), 16);
+    assert_eq!(report.lines().count(), 17);
     assert!(report.contains("[errore] 9."));
     assert!(report.contains("[ok] 1."));
 }
@@ -1013,4 +1016,65 @@ fn sip_tls_check_ok_errors_and_warnings() {
         ..tls_on()
     };
     assert_eq!(check(only_trunks, true).level, CheckLevel::Ok);
+}
+
+#[test]
+fn tftp_check_ok_errors_and_warnings() {
+    let check = |tftp: TftpCheckInput| {
+        let mut input = healthy();
+        input.tftp = tftp;
+        find(&run_checks(&input), 17).clone()
+    };
+    let on = TftpCheckInput {
+        enabled: true,
+        trusted_networks: true,
+        ..TftpCheckInput::default()
+    };
+    // Spento: ok, qualunque cosa dica il resto.
+    let off = check(TftpCheckInput {
+        enabled: false,
+        listener_error: Some("occupata".to_string()),
+        encrypted_phones: vec![("acme".to_string(), 3)],
+        ..TftpCheckInput::default()
+    });
+    assert_eq!(off.level, CheckLevel::Ok);
+    assert!(off.remedy.is_empty());
+    // Acceso e in ordine: ok.
+    assert_eq!(check(on.clone()).level, CheckLevel::Ok);
+    // Listener in errore: errore.
+    let broken = check(TftpCheckInput {
+        listener_error: Some("Address already in use (os error 98)".to_string()),
+        ..on.clone()
+    });
+    assert_eq!(broken.level, CheckLevel::Error);
+    assert!(
+        broken.remedy.contains("Address already in use"),
+        "{}",
+        broken.remedy
+    );
+    // Nessuna rete fidata: avviso.
+    let open = check(TftpCheckInput {
+        trusted_networks: false,
+        ..on.clone()
+    });
+    assert_eq!(open.level, CheckLevel::Warning);
+    assert!(open.remedy.contains("rete fidata"), "{}", open.remedy);
+    // Telefoni cifrati: avviso con i conteggi per tenant.
+    let encrypted = check(TftpCheckInput {
+        encrypted_phones: vec![("acme".to_string(), 3), ("beta".to_string(), 1)],
+        ..on.clone()
+    });
+    assert_eq!(encrypted.level, CheckLevel::Warning);
+    assert!(
+        encrypted.remedy.contains("acme: 3") && encrypted.remedy.contains("beta: 1"),
+        "{}",
+        encrypted.remedy
+    );
+    // L'errore del listener vince sugli avvisi.
+    let both = check(TftpCheckInput {
+        trusted_networks: false,
+        listener_error: Some("occupata".to_string()),
+        ..on
+    });
+    assert_eq!(both.level, CheckLevel::Error);
 }

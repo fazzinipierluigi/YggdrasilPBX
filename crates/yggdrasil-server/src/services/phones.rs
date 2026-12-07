@@ -32,6 +32,7 @@ use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::custom::{
     TemplateError, TemplateMode, check_source, sample_profile,
 };
+use yggdrasil_telephony::provisioning::dhcp::{DhcpHint, TftpTarget, dhcp_guide};
 use yggdrasil_telephony::provisioning::file_templates::{self as file_store, FileTemplate};
 use yggdrasil_telephony::provisioning::{
     self as prov, DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, FilePart, FirmwareChoice,
@@ -348,6 +349,12 @@ pub struct ProvisioningView {
     /// `Phones: Scrittura`; `None` con il provisioning spento.
     pub url: Option<String>,
     pub url_masked: bool,
+    /// `tftp://<sip_host effettivo>:<porta>/<token>/`, con il token mascherato
+    /// come `url`; `None` con il TFTP spento o il provisioning spento.
+    pub tftp_url: Option<String>,
+    /// Guida DHCP (spec §11) con gli stessi URL, mascherati come `url`;
+    /// vuota con il provisioning spento.
+    pub dhcp: Vec<DhcpHint>,
     pub enabled: bool,
     /// Fine della validità del token precedente, se è ancora valido.
     #[serde(serialize_with = "date")]
@@ -364,11 +371,27 @@ pub struct ProvisioningView {
     pub ringtone: Ringtone,
 }
 
+/// URL TFTP senza il percorso (`tftp://host:porta/***/`), per i `Debug`.
+fn mask_tftp_url(url: &str) -> String {
+    match url
+        .split_once("://")
+        .map(|(scheme, rest)| (scheme, rest.split('/').next()))
+    {
+        Some((scheme, Some(authority))) => format!("{scheme}://{authority}/***/"),
+        _ => "***".to_string(),
+    }
+}
+
 impl std::fmt::Debug for ProvisioningView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProvisioningView")
             .field("url", &self.url.as_deref().map(prov::mask_url))
             .field("url_masked", &self.url_masked)
+            .field("tftp_url", &self.tftp_url.as_deref().map(mask_tftp_url))
+            .field(
+                "dhcp",
+                &self.dhcp.iter().map(|h| h.option).collect::<Vec<_>>(),
+            )
             .field("enabled", &self.enabled)
             .field("previous_until", &self.previous_until)
             .field("sip_host", &self.sip_host)
@@ -1834,18 +1857,37 @@ pub async fn set_firmware_choice(
 
 fn view(state: &AppState, settings: &ProvisioningSettings, can_write: bool) -> ProvisioningView {
     let on = effective(&state.provisioning.platform(), settings);
-    let url = on.as_ref().map(|on| {
-        let token = if can_write {
-            settings.token.as_str()
-        } else {
-            MASKED_TOKEN
-        };
-        provisioning_url(&on.public_url, token)
+    let token = if can_write {
+        settings.token.as_str()
+    } else {
+        MASKED_TOKEN
+    };
+    let url = on
+        .as_ref()
+        .map(|on| provisioning_url(&on.public_url, token));
+    // Il TFTP è della piattaforma: spento da lei o con il provisioning
+    // spento non c'è nessun URL.
+    let tftp = on.as_ref().and_then(|on| {
+        let config = state.tftp.config.borrow();
+        config.enabled.then(|| TftpTarget {
+            host: on.sip_host.clone(),
+            port: config.port,
+            token_path: format!("{token}/"),
+        })
     });
+    let tftp_url = tftp
+        .as_ref()
+        .map(|t| format!("tftp://{}:{}/{}", t.host, t.port, t.token_path));
+    let dhcp = url
+        .as_deref()
+        .map(|url| dhcp_guide(url, tftp.as_ref()))
+        .unwrap_or_default();
     let now = DateTime::now();
     ProvisioningView {
         url,
         url_masked: !can_write,
+        tftp_url,
+        dhcp,
         enabled: on.is_some(),
         previous_until: settings
             .previous_token
@@ -2090,6 +2132,8 @@ mod tests {
         let view = ProvisioningView {
             url: Some(format!("https://pbx.example.com/_prov/{token}/")),
             url_masked: false,
+            tftp_url: Some(format!("tftp://sip.example.com:6969/{token}/")),
+            dhcp: Vec::new(),
             enabled: true,
             previous_until: None,
             sip_host: Some("sip.example.com".to_string()),
@@ -2107,5 +2151,9 @@ mod tests {
             "{debug}"
         );
         assert!(debug.contains("sip.example.com"), "{debug}");
+        assert!(
+            debug.contains("tftp://sip.example.com:6969/***/"),
+            "{debug}"
+        );
     }
 }

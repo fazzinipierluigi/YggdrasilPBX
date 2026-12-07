@@ -115,6 +115,8 @@ pub struct CheckInput {
     pub firmware: FirmwareCheckInput,
     /// SIP cifrato (controllo 16).
     pub sip_tls: SipTlsCheckInput,
+    /// TFTP integrato (controllo 17).
+    pub tftp: TftpCheckInput,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
 }
@@ -205,6 +207,21 @@ pub struct SipTlsCheckInput {
     pub sip_hosts: Vec<String>,
 }
 
+/// Quello che serve al controllo del TFTP (spec del pezzo 5, §17). Il
+/// predefinito è spento: `ok`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TftpCheckInput {
+    /// `enabled` del documento `tftp` di `platform_config`.
+    pub enabled: bool,
+    /// Errore del listener acceso che non ascolta (bind fallito); `None` se
+    /// ascolta o se non si sa (la CLI non vede il processo del servizio).
+    pub listener_error: Option<String>,
+    /// C'è almeno una rete fidata nell'elenco della piattaforma.
+    pub trusted_networks: bool,
+    /// (tenant, telefoni con linee cifrate): riceverebbero ERROR 2 via TFTP.
+    pub encrypted_phones: Vec<(String, u32)>,
+}
+
 fn text(id: u8) -> (&'static str, &'static str) {
     CHECK_TEXTS
         .iter()
@@ -268,6 +285,7 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_provisioning(input),
         check_firmware(input),
         check_sip_tls(input),
+        check_tftp(input),
     ];
     for (id, reason) in &input.unverifiable {
         if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
@@ -715,6 +733,44 @@ pub fn check_firmware(input: &CheckInput) -> CheckResult {
     }
 }
 
+/// Controllo 17: `ok` con il TFTP spento, o acceso e in ordine; errore se
+/// è acceso e il listener non ascolta (bind fallito); avviso se è acceso
+/// senza reti fidate (risponde solo al loopback) o se telefoni cifrati lo
+/// userebbero (ERROR 2), con i conteggi per tenant.
+pub fn check_tftp(input: &CheckInput) -> CheckResult {
+    let tftp = &input.tftp;
+    if !tftp.enabled {
+        return result(17, CheckLevel::Ok, None);
+    }
+    if let Some(error) = &tftp.listener_error {
+        return result(
+            17,
+            CheckLevel::Error,
+            Some(format!("Il TFTP è acceso ma non ascolta: {error}")),
+        );
+    }
+    let mut warnings = Vec::new();
+    if !tftp.trusted_networks {
+        warnings.push("Nessuna rete fidata: il TFTP risponde solo al loopback".to_string());
+    }
+    if !tftp.encrypted_phones.is_empty() {
+        let counts: Vec<String> = tftp
+            .encrypted_phones
+            .iter()
+            .map(|(tenant, count)| format!("{tenant}: {count}"))
+            .collect();
+        warnings.push(format!(
+            "Telefoni con linee cifrate (via TFTP ricevono un rifiuto, vanno serviti in HTTPS): {}",
+            counts.join(", ")
+        ));
+    }
+    if warnings.is_empty() {
+        result(17, CheckLevel::Ok, None)
+    } else {
+        result(17, CheckLevel::Warning, Some(warnings.join("; ")))
+    }
+}
+
 /// Giorni sotto cui la scadenza del certificato del SIP cifrato è un avviso.
 pub const SIP_TLS_EXPIRY_WARNING_DAYS: i64 = 21;
 
@@ -1056,6 +1112,13 @@ async fn gather_common(
             SipTlsCheckInput::default()
         }
     };
+    let tftp = match gather_tftp(mongo, &settings).await {
+        Ok(tftp) => tftp,
+        Err(()) => {
+            unverifiable.push((17, READ_FAILED.to_string()));
+            TftpCheckInput::default()
+        }
+    };
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
         unverifiable.push((7, READ_FAILED.to_string()));
@@ -1109,6 +1172,7 @@ async fn gather_common(
         provisioning,
         firmware,
         sip_tls,
+        tftp,
         now: jiff::Timestamp::now(),
     }
 }
@@ -1254,6 +1318,70 @@ async fn gather_firmware(
     })
 }
 
+/// Documento del TFTP, reti fidate e telefoni cifrati per tenant (solo con il
+/// TFTP acceso). Lo stato del listener lo aggiunge il processo del servizio.
+async fn gather_tftp(
+    mongo: &MongoContext,
+    settings: &SecuritySettings,
+) -> Result<TftpCheckInput, ()> {
+    let config = yggdrasil_telephony::provisioning::tftp::load_tftp(&mongo.control())
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo TFTP: documento non letto: {error}");
+        })?;
+    let mut input = TftpCheckInput {
+        enabled: config.enabled,
+        trusted_networks: settings
+            .networks
+            .iter()
+            .any(|entry| entry.zone == Zone::Trusted),
+        ..TftpCheckInput::default()
+    };
+    if !config.enabled {
+        return Ok(input);
+    }
+    let failed = |error: &dyn std::fmt::Display| {
+        tracing::warn!("controllo TFTP: telefoni cifrati non letti: {error}");
+    };
+    let tenants = list_active_tenants(mongo).await.map_err(|e| failed(&e))?;
+    for tenant in tenants {
+        let Ok(slug) = TenantSlug::parse(&tenant.slug) else {
+            continue;
+        };
+        let db = mongo.tenant(&slug);
+        // Interni con cifratura diversa da `nessuna`: i telefoni che li
+        // usano ricevono linee cifrate.
+        let mut cursor = db
+            .collection::<Document>(yggdrasil_telephony::extension::EXTENSIONS_COLLECTION)
+            .find(doc! { "encryption": { "$nin": ["nessuna", mongodb::bson::Bson::Null] } })
+            .await
+            .map_err(|e| failed(&e))?;
+        let mut encrypted = Vec::new();
+        while cursor.advance().await.map_err(|e| failed(&e))? {
+            let raw = cursor.deserialize_current().map_err(|e| failed(&e))?;
+            if let Ok(number) = raw.get_str("_id") {
+                encrypted.push(number.to_string());
+            }
+        }
+        let count = db
+            .collection::<Document>(yggdrasil_telephony::provisioning::PHONES_COLLECTION)
+            .count_documents(doc! { "$or": [
+                { "transport": "tls" },
+                { "extension": { "$in": &encrypted } },
+                { "extra_lines.extension": { "$in": &encrypted } },
+            ] })
+            .await
+            .map_err(|e| failed(&e))?;
+        if count > 0 {
+            input.encrypted_phones.push((
+                tenant.slug.clone(),
+                u32::try_from(count).unwrap_or(u32::MAX),
+            ));
+        }
+    }
+    Ok(input)
+}
+
 /// Impostazioni di piattaforma del provisioning, reti fidate e presenza di
 /// telefoni nei tenant attivi.
 async fn gather_provisioning(
@@ -1355,6 +1483,10 @@ pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput 
     input.runtime = Some(runtime);
     input.runtime_age_s = Some(0);
     input.sip_tls.stats = yggdrasil_telephony::config_gen::last_tls_stats();
+    let listener = state.tftp.status();
+    if input.tftp.enabled && !listener.listening {
+        input.tftp.listener_error = listener.error;
+    }
     input.no_new_privs = no_new_privs;
     input.uid = uid;
     input

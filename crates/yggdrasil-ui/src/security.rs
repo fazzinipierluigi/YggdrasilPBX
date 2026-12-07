@@ -141,8 +141,8 @@ pub fn label_of(table: &[(&str, &str)], value: &str) -> String {
 /// risolti (§10.3), i backup (§8.6 della spec del backup), il provisioning
 /// dei telefoni (§15 della spec del provisioning) e la libreria dei firmware
 /// (§16 della spec dei file personalizzati e dei firmware), il SIP cifrato
-/// (§19 della spec del SIP su TLS).
-pub const CHECK_TEXTS: [(u8, &str, &str); 16] = [
+/// (§19 della spec del SIP su TLS) e il TFTP (§17 della spec del pezzo 5).
+pub const CHECK_TEXTS: [(u8, &str, &str); 17] = [
     (
         1,
         "Esposizione del pannello web",
@@ -222,6 +222,11 @@ pub const CHECK_TEXTS: [(u8, &str, &str); 16] = [
         16,
         "SIP cifrato",
         "Nella pagina SIP cifrato della piattaforma controlla il certificato: valido, non scaduto, con il nome dell'host SIP dei telefoni; rinnovalo prima della scadenza. Con il TLS spento nessun tenant deve usare cifratura o trasporto TLS; i trunk TLS vogliono l'archivio delle CA di sistema. La chiave sorgente non deve essere leggibile da altri (chmod o-rwx), la cartella tls/ di Asterisk deve avere modo 0700, e l'HTTP in chiaro del provisioning non serve ai telefoni cifrati.",
+    ),
+    (
+        17,
+        "TFTP",
+        "Nella scheda TFTP della pagina Provisioning della piattaforma controlla la porta: se è occupata cambiala o libera quella in uso (il servizio riprova ogni minuto). Il TFTP risponde solo alle reti fidate: aggiungi la rete dei telefoni alle reti fidate della pagina Sicurezza. I telefoni con linee cifrate (TLS o SRTP) non ricevono la configurazione via TFTP: usano l'HTTPS.",
     ),
 ];
 

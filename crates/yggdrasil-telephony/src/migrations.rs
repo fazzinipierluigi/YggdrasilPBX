@@ -650,6 +650,34 @@ fn sip_tls_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// TFTP: `up` non cambia documenti (i valori nuovi arrivano solo con gli
+/// scaricamenti), nessun indice.
+fn tftp_up(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async { Ok(()) })
+}
+
+/// Riporta i valori del TFTP a quelli che un binario precedente conosce:
+/// schema `tftp` in `http` e motivo `secure_config_over_tftp` in
+/// `secure_config_over_http`.
+fn tftp_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let phones = db.collection::<Document>(PHONES_COLLECTION);
+        phones
+            .update_many(
+                doc! { "last_fetch.scheme": "tftp" },
+                doc! { "$set": { "last_fetch.scheme": "http" } },
+            )
+            .await?;
+        phones
+            .update_many(
+                doc! { "last_refused.reason": "secure_config_over_tftp" },
+                doc! { "$set": { "last_refused.reason": "secure_config_over_http" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -750,6 +778,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "SIP su TLS: cifratura degli interni e dei trunk, trasporto dei trunk (down: toglie i campi, riporta a udp i telefoni tls e toglie il motivo dei rifiuti)",
             up: sip_tls_up,
             down: sip_tls_down,
+        },
+        MigrationStep {
+            version: 17,
+            description: "TFTP: nessun cambio dei documenti né indici (down: last_fetch.scheme tftp diventa http e last_refused.reason secure_config_over_tftp diventa secure_config_over_http)",
+            up: tftp_up,
+            down: tftp_down,
         },
     ],
 };

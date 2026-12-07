@@ -49,6 +49,10 @@ pub const BACKUP_KEY_VIEW: &str = "backup.key.view";
 /// senza valori.
 pub const PROVISIONING_SETTINGS_SET: &str = "provisioning.settings.set";
 
+/// TFTP acceso, spento o con la porta cambiata; il soggetto è `acceso,
+/// porta <porta>` o `spento`, mai un token né un URL.
+pub const TFTP_SETTINGS_SET: &str = "tftp.settings.set";
+
 /// Firmware caricato nella libreria; il soggetto è `<produttore> <versione>
 /// <modelli separati da virgola> sha256:<short_id> <byte> byte`.
 pub const FIRMWARE_UPLOAD: &str = "firmware.upload";
