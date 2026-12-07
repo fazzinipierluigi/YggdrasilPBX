@@ -398,9 +398,9 @@ pub(crate) fn firmware_status_name(status: FirmwareStatus) -> &'static str {
 pub(crate) fn phones_fail(error: ServiceError) -> ManageError {
     match &error {
         ServiceError::Invalid { field, message }
-            if crate::ui_manage::secure_sip_error(field, &message).is_some() =>
+            if crate::ui_manage::secure_sip_error(field, message).is_some() =>
         {
-            let shared = crate::ui_manage::secure_sip_error(field, &message)
+            let shared = crate::ui_manage::secure_sip_error(field, message)
                 .unwrap_or_else(|| ManageError::at(field, invalid_message(field)));
             crate::ui_manage::with_status(error.status(), shared)
         }
