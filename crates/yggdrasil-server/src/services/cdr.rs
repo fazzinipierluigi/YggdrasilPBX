@@ -370,6 +370,14 @@ pub async fn settings_update(
             },
             error => ServiceError::internal(error),
         })?;
+    if new.default_country != previous.default_country {
+        // Le chiavi dei numeri della rubrica dipendono dal Paese (spec
+        // della rubrica, §7.5): si riscrivono prima di rispondere.
+        yggdrasil_telephony::contacts::ContactStore::shared(&tenant.db)
+            .rekey(&new.default_country)
+            .await
+            .map_err(ServiceError::internal)?;
+    }
     if new.timezone != previous.timezone || new.language != previous.language {
         super::regenerate_and_reload(state).await?;
     }

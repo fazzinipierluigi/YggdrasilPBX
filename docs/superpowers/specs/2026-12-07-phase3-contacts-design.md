@@ -525,7 +525,7 @@ Tutte con il prefisso del tenant e `RequiredPermission` sul modulo `Contacts`.
 - **ID**: in «aggiungi», una riga con l'ID di un contatto esistente lo aggiorna (tutti i campi
   dal file), senza ID crea, un ID sconosciuto o ripetuto nel file è un errore. In «sostituisci»,
   gli ID esistenti si aggiornano, le righe senza ID si creano e i contatti non presenti nel file
-  si tolgono.
+  si tolgono. Anche in «sostituisci» un ID sconosciuto o ripetuto nel file è un errore di riga.
 - **Limiti**: 5 MiB, 20 000 righe di dati, e il totale dopo l'importazione entro `MAX_CONTACTS`.
 - **Lettore**: crate `csv` 1.4 (1.4.0, Unlicense OR MIT) (virgolette, a capo nelle celle), con `flexible(true)` e il
   controllo del numero di colonne fatto da noi per dare l'errore di riga **[scelta mia]**.

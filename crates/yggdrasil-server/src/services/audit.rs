@@ -59,6 +59,15 @@ pub const PHONE_FILE_DELETE: &str = "phone_file.delete";
 /// <versione>`, `→ piattaforma` o `→ nessuno`.
 pub const FIRMWARE_CHOICE: &str = "firmware.choice";
 
+/// Rubrica (oggetti senza dati personali: id o conteggi).
+pub const CONTACT_CREATE: &str = "contact.create";
+pub const CONTACT_UPDATE: &str = "contact.update";
+pub const CONTACT_DELETE: &str = "contact.delete";
+pub const CONTACTS_DELETE: &str = "contacts.delete";
+pub const CONTACTS_IMPORT: &str = "contacts.import";
+pub const CONTACTS_EXPORT: &str = "contacts.export";
+pub const CONTACTS_SETTINGS: &str = "contacts.settings";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
