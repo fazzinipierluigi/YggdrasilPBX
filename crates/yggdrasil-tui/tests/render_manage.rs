@@ -16,7 +16,7 @@ use yggdrasil_tui::{
 };
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, DUPLICATE_EXTENSION, DestinationOption, DestinationType,
-    ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow, ExtensionUsage,
+    ExtensionChoices, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionRow, ExtensionUsage,
     INVALID_CALLER_ID, INVALID_DID, INVALID_HOST, INVALID_MEMBERS, INVALID_PORT, INVALID_PRIORITY,
     INVALID_STRIP, INVALID_USERNAME, InboundFormOptions, InboundRouteInput, InboundRouteList,
     InboundRouteRow, MemberOption, OutboundFormOptions, OutboundRouteInput, OutboundRouteList,
@@ -171,6 +171,7 @@ fn manage_error(field: &str, message: &str) -> Result<Value, ClientError> {
 
 fn ext_row(number: &str, name: &str, registration: RegistrationState) -> ExtensionRow {
     ExtensionRow {
+        encryption: "nessuna".into(),
         number: number.into(),
         display_name: name.into(),
         outbound_caller_id: None,
@@ -397,6 +398,7 @@ fn read_users_open_the_detail_but_cannot_edit() {
     app.on_reply(
         purpose,
         Ok(to_json(&Some(ExtensionDetail {
+            encryption: "nessuna".into(),
             number: "100".into(),
             display_name: "Mario Rossi".into(),
             sip_username: "acme-100".into(),
@@ -510,7 +512,22 @@ fn creating_an_extension_shows_field_errors_then_the_credentials_once() {
     let mut app = writer();
     open(&mut app, "Interni");
     reply(&mut app, Section::Extensions, Fetch::List, ext_list());
-    assert!(press(&mut app, KeyCode::Char('n')).is_empty());
+    // Prima del modulo si chiede se il SIP cifrato è acceso.
+    let actions = press(&mut app, KeyCode::Char('n'));
+    assert_eq!(
+        actions,
+        vec![call(
+            Section::Extensions,
+            Fetch::NewForm,
+            Op::ExtensionFormOptions
+        )]
+    );
+    reply(
+        &mut app,
+        Section::Extensions,
+        Fetch::NewForm,
+        to_json(&ExtensionChoices::default()),
+    );
     assert!(screen(&app).contains("Nuovo interno"));
     type_text(&mut app, "100");
     press(&mut app, KeyCode::Tab);
@@ -520,6 +537,7 @@ fn creating_an_extension_shows_field_errors_then_the_credentials_once() {
         op,
         Op::ExtensionCreate {
             input: ExtensionInput {
+                encryption: "nessuna".into(),
                 number: "100".into(),
                 display_name: "Anna".into(),
                 outbound_caller_id: String::new(),
@@ -891,6 +909,8 @@ fn trunk_edit_never_prefills_the_password_and_checks_the_port() {
         Section::Trunks,
         Fetch::EditForm,
         to_json(&Some(TrunkDetail {
+            transport: "udp".into(),
+            encryption: "nessuna".into(),
             accepts_foreign_cli: false,
             name: "provider".into(),
             display_name: "Provider".into(),
@@ -932,6 +952,8 @@ fn trunk_edit_never_prefills_the_password_and_checks_the_port() {
         op,
         Op::TrunkUpdate {
             input: TrunkInput {
+                transport: "udp".into(),
+                encryption: "nessuna".into(),
                 name: "provider".into(),
                 display_name: "Provider".into(),
                 host: "sip.example.com".into(),
@@ -1327,6 +1349,7 @@ fn every_section_row_fits_the_content_width_with_long_texts() {
         Fetch::List,
         to_json(&ExtensionList {
             rows: vec![ExtensionRow {
+                encryption: "nessuna".into(),
                 number: long('9'),
                 display_name: "Nome lunghissimo con accenti àèìòù ".repeat(3),
                 outbound_caller_id: Some("+".repeat(20)),
@@ -1436,6 +1459,7 @@ fn late_detail_reply_of_another_item_is_dropped() {
     assert_ne!(first, second);
     let detail = |number: &str, name: &str| {
         to_json(&Some(ExtensionDetail {
+            encryption: "nessuna".into(),
             number: number.into(),
             display_name: name.into(),
             sip_username: format!("acme-{number}"),
@@ -1504,6 +1528,8 @@ fn tall_trunk_form_scrolls_to_the_focused_field() {
         Section::Trunks,
         Fetch::EditForm,
         to_json(&Some(TrunkDetail {
+            transport: "udp".into(),
+            encryption: "nessuna".into(),
             accepts_foreign_cli: false,
             name: "provider".into(),
             display_name: "Provider".into(),
@@ -1586,6 +1612,7 @@ fn form_errors_without_a_field_go_on_top() {
         Section::Extensions,
         Fetch::EditForm,
         to_json(&Some(ExtensionDetail {
+            encryption: "nessuna".into(),
             number: "100".into(),
             display_name: "Mario Rossi".into(),
             sip_username: "acme-100".into(),
@@ -2030,6 +2057,7 @@ mod classes_devices {
 
     fn detail(number: &str, devices: ExtensionDevices) -> Value {
         to_json(&Some(ExtensionDetail {
+            encryption: "nessuna".into(),
             number: number.into(),
             display_name: format!("Interno {number}"),
             sip_username: format!("acme-{number}"),
@@ -2461,6 +2489,7 @@ mod classes_devices {
             )]
         );
         let choices = ExtensionChoices {
+            tls_available: false,
             classes: vec!["italia".into()],
             desk_users: vec![
                 MemberOption {
@@ -2525,6 +2554,7 @@ mod classes_devices {
             Section::Extensions,
             Fetch::DetailForm,
             to_json(&ExtensionChoices {
+                tls_available: false,
                 classes: Vec::new(),
                 desk_users: vec![MemberOption {
                     number: "103".into(),
@@ -2595,6 +2625,7 @@ mod classes_devices {
             Section::Extensions,
             Fetch::EditForm,
             to_json(&ExtensionChoices {
+                tls_available: false,
                 classes: vec!["italia".into(), "interni".into()],
                 desk_users: Vec::new(),
             }),
@@ -2636,6 +2667,7 @@ mod classes_devices {
             op,
             Op::ExtensionSave {
                 input: Box::new(ExtensionSettingsInput {
+                    encryption: "nessuna".into(),
                     number: "100".into(),
                     display_name: "Interno 100".into(),
                     outbound_caller_id: String::new(),
@@ -2675,9 +2707,9 @@ mod classes_devices {
             form_value(&app, "allowed_networks"),
             "192.168.1.0/24, 10.0.0.0/8"
         );
-        assert!(screen(&app).contains("Reti ammesse"), "{}", screen(&app));
         // Una rete non valida: errore accanto al campo, nessuna operazione.
         focus(&mut app, "Reti ammesse");
+        assert!(screen(&app).contains("Reti ammesse"), "{}", screen(&app));
         type_text(&mut app, ", non-una-rete");
         assert!(press(&mut app, KeyCode::Enter).is_empty());
         let out = screen(&app);
@@ -3141,6 +3173,8 @@ mod routing {
         press(app, KeyCode::Down);
         let actions = press(app, KeyCode::Enter);
         let detail = to_json(&Some(TrunkDetail {
+            transport: "udp".into(),
+            encryption: "nessuna".into(),
             accepts_foreign_cli: false,
             name: "provider".into(),
             display_name: "Provider".into(),
@@ -3839,6 +3873,8 @@ mod routing {
     fn trunk_readers_see_the_tariff_without_keys() {
         let mut app = tenant(Permissions::all(AccessLevel::Lettura));
         open_trunk(&mut app);
+        // Il dettaglio è più lungo dello schermo: si scorre.
+        press(&mut app, KeyCode::Down);
         let out = screen(&app);
         assert!(out.contains("Chiamate contemporanee: 4"), "{out}");
         for code in [KeyCode::Char('l'), KeyCode::Char('n'), KeyCode::Char('x')] {

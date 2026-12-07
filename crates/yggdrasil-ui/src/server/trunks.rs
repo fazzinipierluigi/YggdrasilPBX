@@ -154,6 +154,23 @@ pub struct TrunkDetail {
     pub password_set: bool,
     /// Rotte che lo usano: solo a chi vede le rotte (`Routes: Elenco`).
     pub used_by: Option<TrunkUsage>,
+    /// Trasporto: `udp` o `tls` (`crate::security::TRUNK_TRANSPORTS`).
+    #[serde(default = "udp_transport")]
+    pub transport: String,
+    /// Cifratura: `nessuna`, `preferita` o `obbligatoria`.
+    #[serde(default = "no_encryption")]
+    pub encryption: String,
+}
+
+/// Trasporto predefinito (`udp`) per le risposte di prima del SIP cifrato.
+fn udp_transport() -> String {
+    "udp".to_string()
+}
+
+/// Cifratura predefinita (`nessuna`) per le risposte di prima del SIP
+/// cifrato.
+fn no_encryption() -> String {
+    "nessuna".to_string()
 }
 
 /// Dati del modulo di un trunk. `port` è il testo del campo (il server lo
@@ -169,6 +186,12 @@ pub struct TrunkInput {
     pub username: String,
     pub password: String,
     pub caller_id: String,
+    /// `udp` o `tls`; vuoto: resta il salvato (`udp` per un trunk nuovo).
+    #[serde(default)]
+    pub transport: String,
+    /// `nessuna`, `preferita` o `obbligatoria`; vuoto: resta la salvata.
+    #[serde(default)]
+    pub encryption: String,
 }
 
 impl std::fmt::Debug for TrunkInput {
@@ -182,6 +205,8 @@ impl std::fmt::Debug for TrunkInput {
             .field("username", &self.username)
             .field("password", &"<oscurata>")
             .field("caller_id", &self.caller_id)
+            .field("transport", &self.transport)
+            .field("encryption", &self.encryption)
             .finish()
     }
 }
@@ -240,6 +265,8 @@ pub async fn trunk_create(
     username: String,
     password: TrunkPassword,
     caller_id: String,
+    #[server(default)] transport: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.trunk_create)(
         tenant,
@@ -252,6 +279,8 @@ pub async fn trunk_create(
             username,
             password: password.0,
             caller_id,
+            transport,
+            encryption,
         },
     )
     .await
@@ -272,6 +301,8 @@ pub async fn trunk_update(
     username: String,
     password: TrunkPassword,
     caller_id: String,
+    #[server(default)] transport: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.trunk_update)(
         tenant,
@@ -284,6 +315,8 @@ pub async fn trunk_update(
             username,
             password: password.0,
             caller_id,
+            transport,
+            encryption,
         },
     )
     .await

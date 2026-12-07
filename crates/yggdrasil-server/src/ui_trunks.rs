@@ -212,6 +212,8 @@ pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetai
             rejection_reason: info.rejection_reason,
             password_set,
             used_by,
+            transport: serde_name(&info.transport),
+            encryption: serde_name(&info.encryption),
         }))
     })
 }
@@ -385,4 +387,12 @@ pub fn trunk_limit_set(tenant: String, name: String, max_channels: String) -> Ma
         ));
         Ok(())
     })
+}
+
+/// Valore serde di un'enumerazione (`udp`, `nessuna`…) per le viste.
+fn serde_name<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
 }

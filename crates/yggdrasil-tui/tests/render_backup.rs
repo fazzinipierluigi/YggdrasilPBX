@@ -320,6 +320,7 @@ fn restore_needs_the_typed_slug() {
             tenant: "beta".into(),
             nome: MANUAL.into(),
             backup_di_sicurezza: SAFETY.into(),
+            avvisi: Vec::new(),
         })),
     );
     let out = screen(&app);

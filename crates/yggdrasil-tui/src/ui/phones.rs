@@ -29,21 +29,22 @@ use serde_json::Value;
 
 use yggdrasil_ui::backup::{NO, RESTORE_SLUG_LABEL, SLUG_MISMATCH, YES, restore_confirmed};
 use yggdrasil_ui::phones::{
-    COUNT_LABEL, EFFECTIVE_LABEL, EXPANSION_LABEL, EXTENSION_LABEL, EXTRA_LINES_LABEL,
-    FIRST_SEEN_LABEL, HOW_TO_CONNECT, INHERIT_FROM_TENANT, IP_LABEL, KEYS_COUNT_LABEL,
-    KEYS_SOURCE_LABEL, KEYS_SOURCES, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL,
-    LAST_REFUSED_LABEL, LAST_SEEN_LABEL, MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER,
-    NO_EXTENSION, NO_PHONES, NO_TEMPLATES, NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED,
-    OVERRIDES_LABEL, PAGE_TITLE, PHONE_DELETED, PHONE_LANGUAGE_LABEL, PHONE_SAVED,
-    PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIEW_WITHOUT_TEMPLATE, PREVIOUS_UNTIL_LABEL, READING,
-    RESYNC_LABEL, RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE,
-    ROTATE_IMMEDIATE_WARNING, SCHEMES, SETTINGS_SAVED, SIP_HOST_LABEL, TAB_FILES, TAB_FIRMWARE,
-    TAB_KEYS, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_DELETED,
-    TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_LABEL, TRANSPORT_LABEL,
-    TRANSPORTS, UNKNOWN_DELETED, URL_LABEL, URL_ROTATED, USER_AGENT_LABEL, VENDORS,
-    delete_phone_question, delete_template_question, firmware_missing_text, format_mac, label_of,
-    line_label, parse_mac, parse_networks, remove_unknown_question, settings_notes,
-    time_format_label, validate_label, validate_resync, warning_label,
+    COUNT_LABEL, EFFECTIVE_LABEL, EFFECTIVE_LINES_LABEL, EXPANSION_LABEL, EXTENSION_LABEL,
+    EXTRA_LINES_LABEL, FIRST_SEEN_LABEL, HOW_TO_CONNECT, INHERIT_FROM_TENANT, IP_LABEL,
+    KEYS_COUNT_LABEL, KEYS_SOURCE_LABEL, KEYS_SOURCES, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES,
+    LAST_FETCH_LABEL, LAST_REFUSED_LABEL, LAST_SEEN_LABEL, LINE_PORT_LABEL, LINE_SRTP_LABEL,
+    MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER, NO_EXTENSION, NO_PHONES, NO_TEMPLATES,
+    NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED, OVERRIDES_LABEL, PAGE_TITLE, PHONE_DELETED,
+    PHONE_LANGUAGE_LABEL, PHONE_SAVED, PHONE_TIMEZONE_LABEL, PREVIEW_LABEL,
+    PREVIEW_WITHOUT_TEMPLATE, PREVIOUS_UNTIL_LABEL, READING, RESYNC_LABEL, RINGTONE_LABEL,
+    RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES, SETTINGS_SAVED,
+    SIP_HOST_LABEL, SRTP_LEVELS, TAB_FILES, TAB_FIRMWARE, TAB_KEYS, TAB_PHONES, TAB_SETTINGS,
+    TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_DELETED, TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL,
+    TIME_FORMATS, TIMEZONE_LABEL, TRANSPORT_LABEL, TRANSPORTS, UNKNOWN_DELETED, URL_LABEL,
+    URL_ROTATED, USER_AGENT_LABEL, VENDORS, delete_phone_question, delete_template_question,
+    firmware_missing_text, format_mac, label_of, line_label, parse_mac, parse_networks,
+    refused_reason_label, remove_unknown_question, settings_notes, time_format_label,
+    validate_label, validate_resync, warning_label,
 };
 use yggdrasil_ui::server::phones::mask_prov_url;
 use yggdrasil_ui::server::{
@@ -99,6 +100,19 @@ pub struct RefusedItem {
     #[serde(default)]
     pub at: Option<String>,
     pub ip: String,
+    /// Motivo (`plain_http`, `secure_config_over_http`).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Linea effettiva: trasporto, porta e SRTP che il file scrive.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LineItem {
+    pub line: u8,
+    pub extension: String,
+    pub transport: String,
+    pub port: u16,
+    pub srtp: String,
 }
 
 /// Avviso del dettaglio: un nome (pezzo 1) o un avviso dei tasti con la
@@ -176,6 +190,9 @@ pub struct EffectiveSettingsItem {
 pub struct DetailItem {
     pub phone: PhoneItem,
     pub transport: String,
+    /// Linee con un interno, con trasporto, porta e SRTP effettivi.
+    #[serde(default)]
+    pub lines: Vec<LineItem>,
     #[serde(default)]
     pub last_fetch: Option<FetchItem>,
     #[serde(default)]
@@ -1324,11 +1341,33 @@ fn detail_lines(detail: &DetailItem, model: Option<&ModelItem>, lines: &mut Vec<
         None => lines.push(Line::raw(format!("{LAST_FETCH_LABEL}: {NEVER}"))),
     }
     if let Some(refused) = &detail.last_refused {
+        let reason = refused
+            .reason
+            .as_deref()
+            .map_or_else(String::new, |reason| {
+                format!(" · {}", refused_reason_label(reason))
+            });
         lines.push(Line::raw(format!(
-            "{LAST_REFUSED_LABEL}: {} · {}",
+            "{LAST_REFUSED_LABEL}: {} · {}{reason}",
             when(refused.at.as_deref()),
             refused.ip
         )));
+    }
+    if !detail.lines.is_empty() {
+        lines.push(Line::raw(format!("{EFFECTIVE_LINES_LABEL}:")));
+        let dect = model.is_some_and(ModelItem::dect);
+        for line in &detail.lines {
+            lines.push(Line::raw(format!(
+                "  {} · {}: {} · {} {} · {LINE_PORT_LABEL} {} · {LINE_SRTP_LABEL} {}",
+                line_label(dect, line.line),
+                EXTENSION_LABEL,
+                line.extension,
+                TRANSPORT_LABEL,
+                label_of(&TRANSPORTS, &line.transport),
+                line.port,
+                label_of(&SRTP_LEVELS, &line.srtp),
+            )));
+        }
     }
     for warning in &detail.warnings {
         lines.push(Line::styled(

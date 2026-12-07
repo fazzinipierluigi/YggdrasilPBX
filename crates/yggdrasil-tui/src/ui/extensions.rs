@@ -26,7 +26,10 @@ use yggdrasil_ui::pages::extensions::{
     visible_extensions,
 };
 use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
-use yggdrasil_ui::security::parse_networks_lines;
+use yggdrasil_ui::security::{
+    ENCRYPTION_CHOICES, ENCRYPTION_LABEL, MANDATORY_LIMIT_NOTE, TLS_OFF_NOTE, encryption_label,
+    parse_networks_lines,
+};
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices,
     ExtensionInput, ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage,
@@ -189,6 +192,7 @@ impl Kind for Extensions {
                 .clone()
                 .unwrap_or_else(|| "—".to_string()),
         ));
+        lines.push(item(ENCRYPTION_LABEL, encryption_label(&detail.encryption)));
         lines.push(Line::raw(""));
         lines.extend(devices_lines(&detail.devices));
         lines.push(Line::raw(""));
@@ -233,19 +237,32 @@ impl Kind for Extensions {
         })
     }
 
-    fn new_form(_fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
+    /// Le scelte dicono se il SIP cifrato è acceso (campo «Cifratura»).
+    fn new_fetch() -> Option<Op> {
+        Some(Op::ExtensionFormOptions)
+    }
+
+    fn new_form(fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
+        let choices: ExtensionChoices = fetched.map(decode).transpose()?.unwrap_or_default();
+        let mut intro = vec![
+            "Dopo la creazione vedrai le credenziali SIP per configurare il telefono: la password verrà mostrata una sola volta.".to_string(),
+        ];
+        if !choices.tls_available {
+            intro.push(TLS_OFF_NOTE.to_string());
+        }
         Ok(form_overlay(
-            vec![
-                "Dopo la creazione vedrai le credenziali SIP per configurare il telefono: la password verrà mostrata una sola volta.".to_string(),
-            ],
+            intro,
             Form::new(
                 "Nuovo interno",
                 vec![
-                    Field::text("number", "Numero").max_chars(64).hint(NUMBER_HINT),
+                    Field::text("number", "Numero")
+                        .max_chars(64)
+                        .hint(NUMBER_HINT),
                     Field::text("display_name", "Nome").hint(NAME_HINT),
                     Field::text("outbound_caller_id", "CallerID in uscita")
                         .max_chars(20)
                         .hint(CALLER_ID_HINT),
+                    encryption_field("nessuna"),
                 ],
             ),
             Submit::Extension(Save::Create),
@@ -275,6 +292,9 @@ impl Kind for Extensions {
                 .to_string(),
         ];
         intro.extend(mobile_warning(devices));
+        if !choices.tls_available {
+            intro.push(TLS_OFF_NOTE.to_string());
+        }
         let mut fields = vec![
             Field::text("display_name", "Nome")
                 .with_value(detail.display_name.clone())
@@ -283,6 +303,7 @@ impl Kind for Extensions {
                 .with_value(detail.outbound_caller_id.clone().unwrap_or_default())
                 .max_chars(20)
                 .hint(CALLER_ID_HINT),
+            encryption_field(&detail.encryption),
         ];
         fields.extend(devices_fields(devices, &choices.classes));
         let mut overlay = form_overlay(
@@ -604,14 +625,35 @@ pub fn desk_login_done(desk: &str, form: &Form) -> String {
     )
 }
 
+/// Campo «Cifratura» con i tre livelli del SIP cifrato.
+fn encryption_field(current: &str) -> Field {
+    let options = ENCRYPTION_CHOICES
+        .iter()
+        .map(|(value, label, _)| ((*value).to_string(), (*label).to_string()))
+        .collect();
+    Field::select("encryption", ENCRYPTION_LABEL, options)
+        .with_value(current)
+        .hint(MANDATORY_LIMIT_NOTE)
+}
+
+/// Spiegazione del livello scelto nel campo «Cifratura».
+fn encryption_explanation(form: &Form) -> Option<String> {
+    let value = form.value("encryption");
+    ENCRYPTION_CHOICES
+        .iter()
+        .find(|(candidate, _, _)| *candidate == value)
+        .map(|(_, label, text)| format!("{ENCRYPTION_LABEL} {label}: {text}"))
+}
+
 /// Sotto i campi del modulo completo: per una postazione telefoni e
-/// cellulare non contano.
+/// cellulare non contano; sempre la spiegazione della cifratura scelta.
 pub fn preview(form: &Form) -> Vec<String> {
+    let mut lines = Vec::new();
     if form.value("hot_desk") == "true" {
-        vec![DESK_NOTE.to_string()]
-    } else {
-        Vec::new()
+        lines.push(DESK_NOTE.to_string());
     }
+    lines.extend(encryption_explanation(form));
+    lines
 }
 
 fn server_label(server: &Option<String>) -> String {
@@ -626,6 +668,7 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         number,
         display_name: form.value("display_name").trim().to_string(),
         outbound_caller_id: form.value("outbound_caller_id").trim().to_string(),
+        encryption: form.value("encryption").to_string(),
     };
     Ok(match save {
         Save::Create => Op::ExtensionCreate {
@@ -674,6 +717,7 @@ fn settings_input(number: &str, form: &Form) -> Result<ExtensionSettingsInput, M
         hot_desk: desk.to_string(),
         can_record_sounds: form.value("can_record_sounds").to_string(),
         allowed_networks: Some(networks.join("\n")),
+        encryption: form.value("encryption").to_string(),
     })
 }
 
