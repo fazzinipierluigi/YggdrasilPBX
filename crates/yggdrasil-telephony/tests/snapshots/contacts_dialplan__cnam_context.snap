@@ -1,0 +1,15 @@
+---
+source: crates/yggdrasil-telephony/tests/contacts_dialplan.rs
+expression: "section(&text, CNAM_CONTEXT)"
+---
+exten => s,1,GotoIf($["${YGG_CNAM}" != ""]?out)
+same => n,Set(YGG_CNAM=1)
+same => n,GotoIf($["${YGG_LOOKUP}" = ""]?out)
+same => n,Set(CURLOPT(conntimeout)=1)
+same => n,Set(CURLOPT(httptimeout)=1)
+same => n,Set(CURLOPT(failurecodes)=400,401,403,404,500,502,503)
+same => n,Set(CURLOPT(httpheader)=X-Ygg-Key: ${YGG_LOOKUP_KEY})
+same => n,Set(R=${CURL(${YGG_LOOKUP}/cnam/acme?n=${URIENCODE(${CALLERID(num)})}&c=${URIENCODE(${CALLERID(name)})}&d=${URIENCODE(${ARG1})})})
+same => n,GotoIf($[${LEN(${R})} = 0]?out)
+same => n,Set(CALLERID(name)=${R})
+same => n(out),Return()

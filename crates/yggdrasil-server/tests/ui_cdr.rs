@@ -1409,3 +1409,34 @@ fn schedule_failover_and_channel_limit_steps() {
         ["+0s", "Trunk pieno", "A", "rifiutata come occupato", ""].map(str::to_string)
     );
 }
+
+/// Rubrica (Fase 3, pezzo 6): l'id del contatto segue il nome. Si toglie
+/// quando il nome è censurato o il numero è nascosto, resta per chi vede
+/// i numeri.
+#[test]
+fn censored_name_drops_contact() {
+    use yggdrasil_server::services::cdr::censor;
+    let contact = "65a1b2c3d4e5f60718293a4b".to_string();
+    let mut record = inbound("a", T0);
+    record.caller.name = Some("Mario Rossi".to_string());
+    record.caller.contact = Some(contact.clone());
+
+    // Nessun `PersonalData`, nomi censurati (predefinito): niente contatto.
+    let hidden = censor(record.clone(), &TenantSettings::default(), false);
+    assert_eq!(hidden.caller.name.as_deref(), Some("•••"));
+    assert_eq!(hidden.caller.contact, None);
+
+    // Nome in chiaro ma numero nascosto: il contatto si toglie lo stesso.
+    let names_shown = TenantSettings {
+        mask_external_names: false,
+        ..TenantSettings::default()
+    };
+    let numbers_hidden = censor(record.clone(), &names_shown, false);
+    assert_eq!(numbers_hidden.caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(numbers_hidden.caller.contact, None);
+
+    // Chi vede i numeri vede anche il contatto.
+    let shown = censor(record, &TenantSettings::default(), true);
+    assert_eq!(shown.caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(shown.caller.contact.as_deref(), Some(contact.as_str()));
+}
