@@ -260,6 +260,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::provisioning::rest::router(state.clone()))
         .merge(yggdrasil_server::sip_tls::rest::router(state.clone()))
         .merge(yggdrasil_server::contacts::rest::router(state.clone()))
+        .merge(yggdrasil_server::personal::rest::router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(yggdrasil_server::provisioning::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state.clone()))

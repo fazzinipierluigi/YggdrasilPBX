@@ -6,6 +6,7 @@
 
 pub mod csv;
 pub mod model;
+pub mod personal;
 pub mod rules;
 pub mod store;
 
@@ -17,11 +18,17 @@ pub use model::{
     CallerNameMode, Contact, ContactFields, ContactMatch, ContactNumber, ContactPage, ContactPatch,
     ContactsSettings, FieldError, ImportMode, NumberType, RowError, StoredNumber,
 };
+pub use personal::{
+    LinkError, LinkableUser, LinkedExtension, MAX_PERSONAL_CONTACTS, MAX_PERSONAL_IMPORT_BYTES,
+    MAX_PERSONAL_IMPORT_ROWS, PERSONAL_CONTACTS_COLLECTION, PERSONAL_SETTINGS_COLLECTION,
+    PersonalRekey, PersonalSettings, PurgeReport, extension_of, link_user, linkable_users,
+    linked_user, load_personal_settings, purge_orphans, purge_user_data, save_personal_settings,
+};
 pub use rules::{
     caller_label, clean_fields, contact_label, dialplan_safe_name, fold, lookup_keys, number_key,
     regex_escape, validate_contact,
 };
-pub use store::{ContactStore, load_contacts_settings, save_contacts_settings};
+pub use store::{ContactStore, DirectoryEntry, load_contacts_settings, save_contacts_settings};
 
 /// Collezione dei contatti condivisi, nel database del tenant.
 pub const CONTACTS_COLLECTION: &str = "contacts";

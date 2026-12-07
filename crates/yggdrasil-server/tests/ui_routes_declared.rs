@@ -65,7 +65,9 @@ fn every_axum_page_is_declared() {
 #[test]
 fn every_protected_server_fn_has_a_probe_body_shape() {
     for function in UI_SERVER_FNS {
-        if let UiAccess::Tenant(_) | UiAccess::TenantSession = function.access {
+        if let UiAccess::Tenant(_) | UiAccess::TenantSession | UiAccess::TenantSelf =
+            function.access
+        {
             assert!(
                 function.probe_body.contains("tenant=acme"),
                 "{}: il corpo di prova deve usare il tenant acme",

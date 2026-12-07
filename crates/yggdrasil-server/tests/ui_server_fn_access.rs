@@ -28,7 +28,7 @@ use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_server::ui_auth::{
     STATO_LETTURA, UI_SERVER_FNS, UiAccess, UiServerFn, require_platform, require_tenant,
-    server_fn_access,
+    require_tenant_self, server_fn_access,
 };
 
 /// Tenant usato dai `probe_body` (`tenant=acme`).
@@ -70,6 +70,20 @@ pub async fn sonda_tenant_livello_basso(tenant: String) -> Result<String, Server
 pub async fn sonda_tenant_sbagliato(tenant: String) -> Result<String, ServerFnError> {
     let _ = tenant;
     require_tenant(OTHER_TENANT, STATO_LETTURA).await?;
+    Ok(SECRET.to_string())
+}
+
+/// Controlla l'accesso `TenantSelf` e restituisce l'id dell'utente della
+/// sessione: l'unico proprietario ammesso dei dati personali.
+#[leptos::server(prefix = "/api", endpoint = "sonda_self_controllata")]
+pub async fn sonda_self_controllata(tenant: String) -> Result<String, ServerFnError> {
+    let (_state, _context, owner) = require_tenant_self(&tenant).await?;
+    Ok(format!("{SECRET}:{owner}"))
+}
+
+#[leptos::server(prefix = "/api", endpoint = "sonda_self_senza_controllo")]
+pub async fn sonda_self_senza_controllo(tenant: String) -> Result<String, ServerFnError> {
+    let _ = tenant;
     Ok(SECRET.to_string())
 }
 
@@ -130,6 +144,18 @@ const TENANT_WRONG_TENANT: UiServerFn = UiServerFn {
     path: "/api/sonda_tenant_sbagliato",
     access: UiAccess::Tenant(STATO_LETTURA),
     operation: "test.sonda_tenant_sbagliato",
+    probe_body: "tenant=acme",
+};
+const SELF_CHECKED: UiServerFn = UiServerFn {
+    path: "/api/sonda_self_controllata",
+    access: UiAccess::TenantSelf,
+    operation: "test.sonda_self_controllata",
+    probe_body: "tenant=acme",
+};
+const SELF_UNCHECKED: UiServerFn = UiServerFn {
+    path: "/api/sonda_self_senza_controllo",
+    access: UiAccess::TenantSelf,
+    operation: "test.sonda_self_senza_controllo",
     probe_body: "tenant=acme",
 };
 const PLATFORM_CHECKED: UiServerFn = UiServerFn {
@@ -471,7 +497,7 @@ async fn probe(
             UiAccess::SetupMode => {
                 vec![("modalità normale".to_string(), None, REJECTED)]
             }
-            UiAccess::TenantSession => vec![
+            UiAccess::TenantSession | UiAccess::TenantSelf => vec![
                 ("senza cookie".to_string(), None, REJECTED),
                 (
                     "cookie valido di un altro tenant".to_string(),
@@ -604,10 +630,54 @@ async fn the_probe_accepts_server_fns_that_check_access() {
     let violations = probe(
         &fixture,
         unguarded,
-        &[TENANT_CHECKED, PLATFORM_CHECKED, SETUP_CHECKED],
+        &[
+            TENANT_CHECKED,
+            PLATFORM_CHECKED,
+            SETUP_CHECKED,
+            SELF_CHECKED,
+        ],
     )
     .await;
     assert!(violations.is_empty(), "{violations:#?}");
+}
+
+/// Una voce `TenantSelf` senza controllo risponde senza cookie e con la
+/// sessione di un altro tenant, dal client e dal form: la sonda lo vede.
+#[tokio::test]
+async fn the_probe_fails_on_tenant_self_server_fns_without_a_check() {
+    let fixture = fixture().await;
+    let violations = probe(&fixture, unguarded, &[SELF_UNCHECKED]).await;
+    assert_eq!(violations.len(), 4, "{violations:#?}");
+}
+
+/// `TenantSelf` è per ogni utente del tenant, anche senza alcun ruolo, e la
+/// funzione riceve come proprietario l'id dell'utente della sessione.
+#[tokio::test]
+async fn tenant_self_accepts_a_user_without_roles() {
+    let fixture = fixture().await;
+    let slug = TenantSlug::parse(PROBE_TENANT).unwrap();
+    let db = fixture.state.mongo.tenant(&slug);
+    let user = yggdrasil_auth::user::create_user(&db, "Senza", "senza-ruoli", None, "password123")
+        .await
+        .unwrap();
+    let session = yggdrasil_auth::session::create_session(
+        &db,
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        &user.user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let cookie = signed_cookie_pair(&fixture.state, session.token);
+    let (status, _, body) = call(
+        unguarded(fixture.state.clone()),
+        &SELF_CHECKED,
+        Some(&cookie),
+        Caller::Client,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(&user.user_id), "{body}");
 }
 
 /// Una server function del wizard che non verifica la modalità setup

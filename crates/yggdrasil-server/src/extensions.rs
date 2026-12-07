@@ -46,6 +46,12 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.secretary_filter.active.update", route: "PUT /{tenant}/extensions/{number}/secretary-filter/active" }
 }
 inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.linkable_users", route: "GET /{tenant}/extensions/linkable-users" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.user_link", route: "PUT /{tenant}/extensions/{number}/user" }
+}
+inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.list", route: "GET /{tenant}/extensions" }
 }
 inventory::submit! {
@@ -384,6 +390,19 @@ async fn clear_pin_handler(
     Ok(StatusCode::OK.into_response())
 }
 
+// --- Legame utente-interno (contratto del Task 1: risponde 501) ---
+
+async fn linkable_users_handler(_auth: Authorized) -> Response {
+    StatusCode::NOT_IMPLEMENTED.into_response()
+}
+
+async fn user_link_handler(
+    _auth: Authorized,
+    Path(NumberPath { number: _ }): Path<NumberPath>,
+) -> Response {
+    StatusCode::NOT_IMPLEMENTED.into_response()
+}
+
 // --- Postazioni condivise ---
 
 #[derive(Debug, Deserialize)]
@@ -583,6 +602,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/extensions/{number}/secretary-filter/active",
             axum::routing::put(put_secretary_filter_active),
+        )
+        .route("/extensions/linkable-users", get(linkable_users_handler))
+        .route(
+            "/extensions/{number}/user",
+            axum::routing::put(user_link_handler),
         )
         .route(
             "/hot-desks/{desk}",

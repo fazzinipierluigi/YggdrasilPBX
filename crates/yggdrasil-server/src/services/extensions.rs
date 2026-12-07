@@ -178,6 +178,31 @@ pub async fn list_extensions(
     Ok(extensions.into_iter().map(ExtensionInfo::from).collect())
 }
 
+/// Gli utenti che si possono legare a un interno (contratto del Task 1).
+pub async fn linkable_users(
+    _state: &AppState,
+    _tenant: &TenantContext,
+) -> Result<Vec<yggdrasil_telephony::contacts::LinkableUser>, ServiceError> {
+    Err(ServiceError::Failed {
+        message: "operazione non ancora implementata".to_string(),
+    })
+}
+
+/// Lega (`Some`) o scollega (`None`) l'utente dell'interno `number`;
+/// `actor` è l'utente dell'amministratore, per l'audit (contratto del
+/// Task 1).
+pub async fn set_user_link(
+    _state: &AppState,
+    _tenant: &TenantContext,
+    _actor: &str,
+    _number: &str,
+    _user_id: Option<&str>,
+) -> Result<(), ServiceError> {
+    Err(ServiceError::Failed {
+        message: "operazione non ancora implementata".to_string(),
+    })
+}
+
 pub async fn get_extension(
     _state: &AppState,
     tenant: &TenantContext,

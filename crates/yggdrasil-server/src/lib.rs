@@ -51,6 +51,7 @@ pub mod login;
 pub mod nightly;
 pub mod paging;
 pub mod parking;
+pub mod personal;
 pub mod platform_auth;
 pub mod provisioning;
 mod proxy;

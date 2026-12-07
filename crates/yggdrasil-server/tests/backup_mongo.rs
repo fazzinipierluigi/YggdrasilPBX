@@ -98,6 +98,8 @@ async fn every_collection_is_classified_exactly_once() {
         yggdrasil_telephony::provisioning::PHONE_KEY_TEMPLATES_COLLECTION,
         yggdrasil_telephony::provisioning::file_templates::PHONE_FILE_TEMPLATES_COLLECTION,
         yggdrasil_telephony::contacts::CONTACTS_COLLECTION,
+        yggdrasil_telephony::contacts::PERSONAL_CONTACTS_COLLECTION,
+        yggdrasil_telephony::contacts::PERSONAL_SETTINGS_COLLECTION,
     ] {
         tenant
             .collection::<Document>(name)

@@ -11,7 +11,7 @@ use super::rules::{
 };
 use super::{
     CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID, MAX_CONTACTS, MAX_DELETE_IDS, MAX_QUERY_CHARS,
-    PAGE_SIZE,
+    PAGE_SIZE, PERSONAL_CONTACTS_COLLECTION,
 };
 use crate::TelephonyError;
 use crate::settings::SETTINGS_COLLECTION;
@@ -33,6 +33,13 @@ pub struct ContactStore {
     pub db: Database,
     pub collection: String,
     pub owner: Option<String>,
+}
+
+/// Una voce della directory: etichetta e numeri così come salvati.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub label: String,
+    pub numbers: Vec<super::model::StoredNumber>,
 }
 
 fn invalid(message: impl Into<String>) -> TelephonyError {
@@ -98,6 +105,27 @@ impl ContactStore {
             collection: CONTACTS_COLLECTION.to_string(),
             owner: None,
         }
+    }
+
+    /// I contatti personali di `owner`: ogni filtro e ogni documento portano
+    /// `owner`. È l'unico costruttore che apre `personal_contacts` con un
+    /// proprietario; `owner` viene dalla sessione, mai da un input.
+    pub fn personal(db: &Database, owner: &str) -> Self {
+        Self {
+            db: db.clone(),
+            collection: PERSONAL_CONTACTS_COLLECTION.to_string(),
+            owner: Some(owner.to_string()),
+        }
+    }
+
+    /// Contratto del Task 1: i contatti in ordine `sort_key` con etichetta e
+    /// numeri, fino a `limit` e filtrati da `q`, per la directory dei telefoni.
+    pub async fn directory(
+        &self,
+        _limit: u64,
+        _q: &str,
+    ) -> Result<Vec<DirectoryEntry>, TelephonyError> {
+        Err(invalid("operazione non ancora implementata"))
     }
 
     fn contacts(&self) -> mongodb::Collection<Contact> {
