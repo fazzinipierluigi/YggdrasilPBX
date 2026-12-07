@@ -116,11 +116,11 @@ Domande della spec §21, ognuna con l'evidenza (fonte, comando, uscita) nel docu
   - `tftp::run(state, shutdown)`: carica il documento, segue il `watch` e chiama `tftp::server::serve(state, port, cancel)` (stub che ritorna subito), riprova ogni 60 s in caso di errore;
   - `tftp::rest::platform_router()` (stub, nessuna rotta); `services::tftp` con le firme di `tftp_get` e `tftp_set` (stub).
 
-- [ ] **Step 1: Scrivere i test falliti:** `fetch_scheme_tftp_serde`, `refused_reason_tftp_serde`, `tftp_config_absent_is_disabled_on_6969`, `split_tftp_name_rules` (`tok/f`, `/tok/f`, forma Snom con lo stesso tipo e con un tipo diverso, `..`, due separatori), `channel_is_plain`; (`provisioning_http.rs`, test nuovi) `tftp_channel_serves_same_bytes_as_https` (chiamando `decide` con `Channel::Tftp`), `tftp_channel_refuses_secure_config` (Review Focus 2: `obbligatoria` e `preferita`, motivo `secure_config_over_tftp`), `tftp_channel_ignores_allow_plain_http`, `secure_warning_covers_tftp_reason`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`, poi `… -p yggdrasil-server --lib tftp` e `… -p yggdrasil-server --lib fetch`, poi sotto lucchetto `… -p yggdrasil-server --test provisioning_http`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** tipi, spostamento di `decide`, stub e cablaggio (spec §7.2, §9). Nessun comportamento visibile cambia; nessun socket si apre con il documento assente.
-- [ ] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto, una alla volta, `--test phones_api`, `--test public_routes` e `-p yggdrasil-telephony --test provisioning_store`. Atteso: PASS, asserzioni esistenti invariate (Review Focus 3) e `git status` senza `.snap` modificati.
-- [ ] **Step 5: Commit** `feat: contratti del TFTP`.
+- [x] **Step 1: Scrivere i test falliti:** `fetch_scheme_tftp_serde`, `refused_reason_tftp_serde`, `tftp_config_absent_is_disabled_on_6969`, `split_tftp_name_rules` (`tok/f`, `/tok/f`, forma Snom con lo stesso tipo e con un tipo diverso, `..`, due separatori), `channel_is_plain`; (`provisioning_http.rs`, test nuovi) `tftp_channel_serves_same_bytes_as_https` (chiamando `decide` con `Channel::Tftp`), `tftp_channel_refuses_secure_config` (Review Focus 2: `obbligatoria` e `preferita`, motivo `secure_config_over_tftp`), `tftp_channel_ignores_allow_plain_http`, `secure_warning_covers_tftp_reason`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --lib provisioning`, poi `… -p yggdrasil-server --lib tftp` e `… -p yggdrasil-server --lib fetch`, poi sotto lucchetto `… -p yggdrasil-server --test provisioning_http`. Atteso: FAIL.
+- [x] **Step 3: Implementare** tipi, spostamento di `decide`, stub e cablaggio (spec §7.2, §9). Nessun comportamento visibile cambia; nessun socket si apre con il documento assente.
+- [x] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto, una alla volta, `--test phones_api`, `--test public_routes` e `-p yggdrasil-telephony --test provisioning_store`. Atteso: PASS, asserzioni esistenti invariate (Review Focus 3) e `git status` senza `.snap` modificati.
+- [x] **Step 5: Commit** `feat: contratti del TFTP`.
 
 ### Task 3: Server TFTP (parallelo al Task 4)
 
@@ -134,11 +134,11 @@ Domande della spec §21, ognuna con l'evidenza (fonte, comando, uscita) nel docu
   - `tftp::proto`: `enum Packet { Rrq { name, mode, options }, Wrq, Data { block, bytes }, Ack { block }, Error { code, message }, Oack { options } }`, `fn parse(&[u8]) -> Result<Packet, ProtoError>`, `fn encode(&Packet) -> Vec<u8>`, `struct Negotiated { blksize, tsize, timeout }`, `fn negotiate(&options, file_len) -> (Negotiated, Option<Packet>)` (OACK solo con le opzioni ricevute e riconosciute), macchina a stati `Sender` pura (blocco, rollover, blocco finale vuoto, ACK duplicati, ritrasmissioni) guidata da eventi;
   - `tftp::server::serve(state, port, cancel)` vero: filtro d'ingresso della spec §8.2, tetti dei trasferimenti, traduzione della `Decision` (tabella della spec §8.3), firmware in streaming con il permesso condiviso, `last_fetch` all'ultimo ACK, stato e contatori in `TftpShared`.
 
-- [ ] **Step 1: Scrivere i test falliti:** (`proto.rs`) `parse_and_encode_round_trip`, `rrq_with_options`, `oversized_or_malformed_is_rejected`, `oack_only_echoes_received_options` (nessuna opzione → nessun OACK; solo `tsize=0` → OACK con la dimensione; opzione sconosciuta tolta), `negotiate_clamps_blksize`, `netascii_is_octet`, `unsupported_mode_is_error_0`, `sender_rollover_after_65535`, `duplicate_ack_does_not_retransmit`, `retries_then_gives_up`, `last_block_empty_on_exact_multiple_and_empty_file`; (`tftp_server.rs`) `untrusted_gets_no_reply` (Review Focus 1: host di trunk compreso), `tftp_matches_https_bytes` (Review Focus 3: file Yealink, comune, due file Poly, file personalizzato, con e senza `/` iniziale), `unknown_token_is_error_1_with_event`, `unknown_name_is_error_1_without_event` (`.boot`), `snom_firmware_path_with_directory`, `unknown_mac_is_recorded`, `secure_config_is_never_sent` (Review Focus 2), `wrq_is_access_violation_and_writes_nothing`, `wrong_tid_gets_error_5`, `firmware_streams_with_shared_permit`, `busy_render_is_error_0`, `per_ip_and_global_limits`, `tenant_networks_apply`, `last_fetch_written_on_final_ack`, `port_change_rebinds`, `logs_mask_token_and_never_contain_passwords`.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --lib tftp`, poi sotto lucchetto `… -p yggdrasil-server --test tftp_server`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto `--test provisioning_http`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: server TFTP in sola lettura`.
+- [x] **Step 1: Scrivere i test falliti:** (`proto.rs`) `parse_and_encode_round_trip`, `rrq_with_options`, `oversized_or_malformed_is_rejected`, `oack_only_echoes_received_options` (nessuna opzione → nessun OACK; solo `tsize=0` → OACK con la dimensione; opzione sconosciuta tolta), `negotiate_clamps_blksize`, `netascii_is_octet`, `unsupported_mode_is_error_0`, `sender_rollover_after_65535`, `duplicate_ack_does_not_retransmit`, `retries_then_gives_up`, `last_block_empty_on_exact_multiple_and_empty_file`; (`tftp_server.rs`) `untrusted_gets_no_reply` (Review Focus 1: host di trunk compreso), `tftp_matches_https_bytes` (Review Focus 3: file Yealink, comune, due file Poly, file personalizzato, con e senza `/` iniziale), `unknown_token_is_error_1_with_event`, `unknown_name_is_error_1_without_event` (`.boot`), `snom_firmware_path_with_directory`, `unknown_mac_is_recorded`, `secure_config_is_never_sent` (Review Focus 2), `wrq_is_access_violation_and_writes_nothing`, `wrong_tid_gets_error_5`, `firmware_streams_with_shared_permit`, `busy_render_is_error_0`, `per_ip_and_global_limits`, `tenant_networks_apply`, `last_fetch_written_on_final_ack`, `port_change_rebinds`, `logs_mask_token_and_never_contain_passwords`.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --lib tftp`, poi sotto lucchetto `… -p yggdrasil-server --test tftp_server`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto `--test provisioning_http`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: server TFTP in sola lettura`.
 
 ### Task 4: Piattaforma, REST, migrazione 17, controllo 17 e guida DHCP (parallelo al Task 3)
 
@@ -158,11 +158,11 @@ Domande della spec §21, ognuna con l'evidenza (fonte, comando, uscita) nel docu
   - migrazione 17 come nei Valori;
   - controllo 17 «TFTP» con `CheckInput` che porta il documento, lo stato del listener, le reti fidate e i telefoni cifrati per tenant.
 
-- [ ] **Step 1: Scrivere i test falliti:** (`provisioning_dhcp.rs`) `dhcp_guide_values` (con e senza TFTP; Grandstream con il solo host; `assumption` come nella spec), `option_43_is_only_an_example` (nessun valore costruito dall'URL); (`tftp_api.rs`) `tftp_set_validates_port` (1023, 5060, 5061, 65536 → 422), `tftp_set_is_audited_and_notifies_listener`, `tftp_get_shows_listener_status`, `tenant_session_cannot_reach_platform_tftp`, `every_platform_route_requires_admin`; (`phones_api.rs`) `provisioning_view_has_tftp_url_and_dhcp`, `reader_sees_masked_token`, `tftp_url_null_when_off`; (`security_check.rs`) `tftp_check_ok_errors_and_warnings` (spento ok; listener in errore → errore; nessuna rete fidata, telefoni cifrati con TFTP acceso → avviso); (`provisioning_store.rs`) `migration_17_up_and_down`; (`backup_mongo.rs`) `every_collection_is_classified_exactly_once` verde senza modifiche.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_dhcp`, poi sotto lucchetto, una alla volta, `… -p yggdrasil-server --test tftp_api`, `--test phones_api`, `--test security_check`, `… -p yggdrasil-telephony --test provisioning_store`, `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire** le suite dello Step 2, poi sotto lucchetto `--test public_routes` (nessuna rotta pubblica nuova). Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: impostazioni del TFTP, guida DHCP e controllo 17`.
+- [x] **Step 1: Scrivere i test falliti:** (`provisioning_dhcp.rs`) `dhcp_guide_values` (con e senza TFTP; Grandstream con il solo host; `assumption` come nella spec), `option_43_is_only_an_example` (nessun valore costruito dall'URL); (`tftp_api.rs`) `tftp_set_validates_port` (1023, 5060, 5061, 65536 → 422), `tftp_set_is_audited_and_notifies_listener`, `tftp_get_shows_listener_status`, `tenant_session_cannot_reach_platform_tftp`, `every_platform_route_requires_admin`; (`phones_api.rs`) `provisioning_view_has_tftp_url_and_dhcp`, `reader_sees_masked_token`, `tftp_url_null_when_off`; (`security_check.rs`) `tftp_check_ok_errors_and_warnings` (spento ok; listener in errore → errore; nessuna rete fidata, telefoni cifrati con TFTP acceso → avviso); (`provisioning_store.rs`) `migration_17_up_and_down`; (`backup_mongo.rs`) `every_collection_is_classified_exactly_once` verde senza modifiche.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-telephony --test provisioning_dhcp`, poi sotto lucchetto, una alla volta, `… -p yggdrasil-server --test tftp_api`, `--test phones_api`, `--test security_check`, `… -p yggdrasil-telephony --test provisioning_store`, `… -p yggdrasil-server --test backup_mongo`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire** le suite dello Step 2, poi sotto lucchetto `--test public_routes` (nessuna rotta pubblica nuova). Atteso: PASS.
+- [x] **Step 5: Commit** `feat: impostazioni del TFTP, guida DHCP e controllo 17`.
 
 ### Task 5: Pannello web (parallelo al Task 6)
 
@@ -174,12 +174,12 @@ Domande della spec §21, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - Consumes: Task 3 e 4 (servizi, viste, stato).
 - Produces: in `yggdrasil_ui::phones` almeno `TAB_TFTP = "TFTP"`, `LAN_CARD_TITLE = "Rete locale"`, `DHCP_GUIDE_TITLE = "Guida DHCP"`, `TFTP_OFF_NOTE`, `TOKEN_IN_LAN_NOTE`, `MULTI_ADDRESS_NOTE`, `PORT_69_HELP` (nftables e iptables), `TO_VERIFY = "Da verificare"`, `fn listener_label(&ListenerStatusView) -> &'static str`, i messaggi dei 422 della spec. Tutti i messaggi che arrivano al browser in `MANAGE_MESSAGES`.
 
-- [ ] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi del TFTP e della guida DHCP`): il Task 6 parte da qui.
-- [ ] **Step 2: Scrivere i test falliti:** (`ui_tftp.rs`) scheda «TFTP» 200 per l'amministratore e rifiutata per un utente del tenant; stato, errore del bind, guida della 69 e note; 422 mostrato; (`ui_phones.rs`) Card «Rete locale» con URL TFTP mascherato per `Lettura`, nota a TFTP spento e guida DHCP con le righe «Da verificare»; (`security_text.rs`) ogni testo nuovo in `MANAGE_MESSAGES`.
-- [ ] **Step 3: Eseguire** sotto lucchetto `… --test ui_tftp`, `--test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls` e `… -p yggdrasil-ui --test security_text`. Atteso: FAIL.
-- [ ] **Step 4: Implementare** con Tabs, Card, Switch, Input, Badge, Table, Button, Alert e toast Sonner (spec §14), a tutta larghezza.
-- [ ] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della scheda «TFTP» (in ascolto, con errore) e della Card «Rete locale»; guardati, correggere quello che si taglia o esce dalla scheda.
-- [ ] **Step 6: Commit** `feat: TFTP e guida DHCP nel pannello`.
+- [x] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi del TFTP e della guida DHCP`): il Task 6 parte da qui.
+- [x] **Step 2: Scrivere i test falliti:** (`ui_tftp.rs`) scheda «TFTP» 200 per l'amministratore e rifiutata per un utente del tenant; stato, errore del bind, guida della 69 e note; 422 mostrato; (`ui_phones.rs`) Card «Rete locale» con URL TFTP mascherato per `Lettura`, nota a TFTP spento e guida DHCP con le righe «Da verificare»; (`security_text.rs`) ogni testo nuovo in `MANAGE_MESSAGES`.
+- [x] **Step 3: Eseguire** sotto lucchetto `… --test ui_tftp`, `--test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls` e `… -p yggdrasil-ui --test security_text`. Atteso: FAIL.
+- [x] **Step 4: Implementare** con Tabs, Card, Switch, Input, Badge, Table, Button, Alert e toast Sonner (spec §14), a tutta larghezza.
+- [x] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della scheda «TFTP» (in ascolto, con errore) e della Card «Rete locale»; guardati, correggere quello che si taglia o esce dalla scheda.
+- [x] **Step 6: Commit** `feat: TFTP e guida DHCP nel pannello`.
 
 ### Task 6: TUI (parallelo al Task 5, dopo il suo Step 1)
 
@@ -192,11 +192,11 @@ Domande della spec §21, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - Consumes: Task 3 e 4 (servizi), Task 5 Step 1 (testi).
 - Produces: `Op::TftpGet`, `Op::TftpSet { enabled, port }` con nomi `tftp_get`, `tftp_set` in `Op::name`, solo con la sessione di piattaforma; campi `tftp_url` e `dhcp` nella vista esistente del provisioning del tenant.
 
-- [ ] **Step 1: Scrivere i test falliti:** render della sezione TFTP (in ascolto, spento, errore) e della guida DHCP nella vista del tenant (righe «Da verificare»); in `tui_channel.rs` le due operazioni con gli stessi codici e messaggi della REST, rifiutate per una sessione del tenant, e `tftp_get` con il JSON che usa la prova.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_tftp`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
-- [ ] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: TFTP e guida DHCP nella TUI`.
+- [x] **Step 1: Scrivere i test falliti:** render della sezione TFTP (in ascolto, spento, errore) e della guida DHCP nella vista del tenant (righe «Da verificare»); in `tui_channel.rs` le due operazioni con gli stessi codici e messaggi della REST, rifiutate per una sessione del tenant, e `tftp_get` con il JSON che usa la prova.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_tftp`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
+- [x] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: TFTP e guida DHCP nella TUI`.
 
 ### Task 7: Prova end-to-end 16s e documenti
 
@@ -208,13 +208,13 @@ Domande della spec §21, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - Consumes: tutto.
 - Produces: la sezione 16s con i 17 casi della spec §20, riuso della configurazione `direct_tls`, della CA e di `prov-ca`/`prov-get` della 16o; interni 188-189 e tre telefoni propri (numeri e MAC verificati liberi rispetto a 16o-16r), ripuliti a fine sezione insieme a firmware di prova, tabella `inet ygg_tftp`, TFTP e TLS di piattaforma.
 
-- [ ] **Step 1: Scrivere la sezione 16s**: preparazione (interni, telefoni, SHA-256 dei file in HTTPS, firmware finto da 3 MiB, reti fidate) e i 17 casi; il caso 2 controlla `CapEff` del servizio e che unità, script e `pjsip.conf` non cambino; il caso 12 crea e toglie la tabella `inet ygg_tftp` (hook `prerouting`, priority `dstnat`, `udp dport 69 redirect to :6969`) con il `NET_ADMIN` del container.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o-16s verdi.
+- [x] **Step 1: Scrivere la sezione 16s**: preparazione (interni, telefoni, SHA-256 dei file in HTTPS, firmware finto da 3 MiB, reti fidate) e i 17 casi; il caso 2 controlla `CapEff` del servizio e che unità, script e `pjsip.conf` non cambino; il caso 12 crea e toglie la tabella `inet ygg_tftp` (hook `prerouting`, priority `dstnat`, `udp dport 69 redirect to :6969`) con il `NET_ADMIN` del container.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o-16s verdi.
 - [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o-16s verdi.
-- [ ] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
-- [ ] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico; valori DHCP con `assumption` da confermare su hardware; host con più indirizzi), il Plug-and-Play nel backlog della Fase 11 con il motivo e la strada senza patch (spec §1), e i Ruling di questo piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end del TFTP e della guida DHCP`.
+- [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
+- [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico; valori DHCP con `assumption` da confermare su hardware; host con più indirizzi), il Plug-and-Play nel backlog della Fase 11 con il motivo e la strada senza patch (spec §1), e i Ruling di questo piano.
+- [x] **Step 7: Commit** `test: prova end-to-end del TFTP e della guida DHCP`.
 
 ---
 
