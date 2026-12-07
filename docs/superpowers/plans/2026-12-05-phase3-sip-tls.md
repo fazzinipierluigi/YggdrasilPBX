@@ -244,12 +244,12 @@ Domande della spec §22, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - Consumes: Task 6 e Task 7 (servizi e tipi).
 - Produces: in `yggdrasil_ui::security` almeno `SIP_TLS_TITLE = "SIP cifrato"`, `ENCRYPTION_LABEL = "Cifratura"`, `ENCRYPTION_CHOICES: [(&str, &str, &str); 3]` (valore, etichetta, spiegazione), `TLS_OFF_NOTE`, `NO_SOURCE_HELP` (istruzioni di `[sip_tls]`), `RELOAD_NOW = "Ricarica ora"`, `CONFIRM_DISABLE`, `CONFIRM_RESTART`, `fn expiry_label(days: i64) -> String`, i messaggi dei 409/422 della spec; in `yggdrasil_ui::phones` `TRANSPORT_TLS = "TLS"`, le etichette degli avvisi nuovi e di SRTP per linea. Tutti i messaggi che arrivano al browser in `MANAGE_MESSAGES`.
 
-- [ ] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi del SIP cifrato`): il Task 9 parte da qui.
-- [ ] **Step 2: Scrivere i test falliti:** (`ui_sip_tls.rs`) pagina `/platform/admin/sip-tls` 200 per l'amministratore e rifiutata per un utente del tenant; stato con fonte, SAN e scadenza; senza fonte l'aiuto e lo Switch disabilitato; spegnimento con il 409 mostrato; «Ricarica ora» con l'errore della coppia; HTML senza la chiave; (`ui_extensions_queues.rs`) RadioGroup «Cifratura» con la nota a TLS spento e il 422 mostrato; colonna «Cifratura»; (`ui_trunks_routes.rs`) trasporto e cifratura del trunk; (`ui_phones.rs`) «TLS» fra i trasporti, linee effettive e avvisi nel dettaglio; (`security_text.rs`) ogni testo nuovo in `MANAGE_MESSAGES`.
-- [ ] **Step 3: Eseguire** sotto lucchetto `… --test ui_sip_tls`, `--test ui_extensions_queues`, `--test ui_trunks_routes`, `--test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls` e `… -p yggdrasil-ui --test security_text`. Atteso: FAIL.
-- [ ] **Step 4: Implementare** con Card, Badge, Switch, Button, RadioGroup, Select, Data Grid, Alert, AlertDialog e toast Sonner (spec §16), a tutta larghezza.
-- [ ] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della pagina «SIP cifrato» (attivo, senza fonte, con errore), del form dell'interno e del dettaglio di un telefono TLS; guardati, correggere quello che si taglia o esce dalla scheda.
-- [ ] **Step 6: Commit** `feat: SIP cifrato nel pannello`.
+- [x] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi del SIP cifrato`): il Task 9 parte da qui.
+- [x] **Step 2: Scrivere i test falliti:** (`ui_sip_tls.rs`) pagina `/platform/admin/sip-tls` 200 per l'amministratore e rifiutata per un utente del tenant; stato con fonte, SAN e scadenza; senza fonte l'aiuto e lo Switch disabilitato; spegnimento con il 409 mostrato; «Ricarica ora» con l'errore della coppia; HTML senza la chiave; (`ui_extensions_queues.rs`) RadioGroup «Cifratura» con la nota a TLS spento e il 422 mostrato; colonna «Cifratura»; (`ui_trunks_routes.rs`) trasporto e cifratura del trunk; (`ui_phones.rs`) «TLS» fra i trasporti, linee effettive e avvisi nel dettaglio; (`security_text.rs`) ogni testo nuovo in `MANAGE_MESSAGES`.
+- [x] **Step 3: Eseguire** sotto lucchetto `… --test ui_sip_tls`, `--test ui_extensions_queues`, `--test ui_trunks_routes`, `--test ui_phones`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls` e `… -p yggdrasil-ui --test security_text`. Atteso: FAIL.
+- [x] **Step 4: Implementare** con Card, Badge, Switch, Button, RadioGroup, Select, Data Grid, Alert, AlertDialog e toast Sonner (spec §16), a tutta larghezza.
+- [x] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della pagina «SIP cifrato» (attivo, senza fonte, con errore), del form dell'interno e del dettaglio di un telefono TLS; guardati, correggere quello che si taglia o esce dalla scheda.
+- [x] **Step 6: Commit** `feat: SIP cifrato nel pannello`.
 
 ### Task 9: TUI (parallelo al Task 8, dopo il suo Step 1)
 
@@ -262,11 +262,11 @@ Domande della spec §22, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - Consumes: Task 6 e 7 (servizi), Task 8 Step 1 (testi).
 - Produces: `Op::SipTlsGet`, `Op::SipTlsSet { enabled, restart }`, `Op::SipTlsReload` con nomi `sip_tls_get`, `sip_tls_set`, `sip_tls_reload` in `Op::name`, solo con la sessione di piattaforma; campi `encryption` (interni), `transport`/`encryption` (trunk) e `tls` (telefoni) nelle operazioni esistenti, assenti = tenuti.
 
-- [ ] **Step 1: Scrivere i test falliti:** render della vista «SIP cifrato» (attivo, spento, senza fonte, con errore), conferma dello spegnimento con i riferimenti, campo «Cifratura» nel form dell'interno, trasporto `tls` e linee effettive nel dettaglio del telefono; in `tui_channel.rs` le tre operazioni con gli stessi codici e messaggi della REST, rifiutate per una sessione del tenant, e `sip_tls_get` con il JSON che usa la prova.
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_sip_tls`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
-- [ ] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones` e `--test render_security`. Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: SIP cifrato nella TUI`.
+- [x] **Step 1: Scrivere i test falliti:** render della vista «SIP cifrato» (attivo, spento, senza fonte, con errore), conferma dello spegnimento con i riferimenti, campo «Cifratura» nel form dell'interno, trasporto `tls` e linee effettive nel dettaglio del telefono; in `tui_channel.rs` le tre operazioni con gli stessi codici e messaggi della REST, rifiutate per una sessione del tenant, e `sip_tls_get` con il JSON che usa la prova.
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_sip_tls`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
+- [x] **Step 4: Eseguire i test,** più `… -p yggdrasil-tui --test render_phones` e `--test render_security`. Atteso: PASS.
+- [x] **Step 5: Commit** `feat: SIP cifrato nella TUI`.
 
 ### Task 10: Prova end-to-end 16r e documenti
 
@@ -278,13 +278,13 @@ Domande della spec §22, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - Consumes: tutto.
 - Produces: la sezione 16r con i 20 casi della spec §21, riuso della configurazione `direct_tls`, della CA e di `prov-ca`/`prov-get` della 16o; interni 185-187 e tre telefoni propri (numeri e MAC verificati liberi rispetto a 16o-16q), ripuliti a fine sezione insieme a trunk TLS, `allow_plain_http` e TLS di piattaforma.
 
-- [ ] **Step 1: Scrivere la sezione 16r**: preparazione (interni, telefoni, SHA-256 dei file, certificati di rinnovo, scaduto, con chiave sbagliata, a 10 giorni e del provider con openssl e la CA della 16o) e i 20 casi; il caso 3 gira prima dell'accensione; il caso 11 verifica la chiamata UDP in corso secondo la scelta del Task 1.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o-16r verdi.
+- [x] **Step 1: Scrivere la sezione 16r**: preparazione (interni, telefoni, SHA-256 dei file, certificati di rinnovo, scaduto, con chiave sbagliata, a 10 giorni e del provider con openssl e la CA della 16o) e i 20 casi; il caso 3 gira prima dell'accensione; il caso 11 verifica la chiamata UDP in corso secondo la scelta del Task 1.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o-16r verdi.
 - [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o-16r verdi.
-- [ ] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
-- [ ] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico; SRTP provato come deciso dal Task 1; parti **[ASSUNZIONE]** del Task 1 da confermare su hardware) e i Ruling di questo piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end del SIP su TLS e SRTP`.
+- [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
+- [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico; SRTP provato come deciso dal Task 1; parti **[ASSUNZIONE]** del Task 1 da confermare su hardware) e i Ruling di questo piano.
+- [x] **Step 7: Commit** `test: prova end-to-end del SIP su TLS e SRTP`.
 
 ---
 
