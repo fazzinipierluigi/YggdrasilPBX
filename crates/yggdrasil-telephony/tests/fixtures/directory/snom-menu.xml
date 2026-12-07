@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio scritto a mano (nessun telefono). Fonte: pagina SnomIPPhoneMenu di service.snom.com ("displays a Menu of selectable items"; MenuItem con attributo obbligatorio name e sottotag URL). Nella forma storica il titolo del voce era un figlio Name: la forma ad attributo e' quella della pagina corrente. ASSUNZIONE: Title come sottotag principale. -->
+<SnomIPPhoneMenu>
+  <Title>Rubrica</Title>
+  <MenuItem name="Interni">
+    <URL>https://pbx.example.it/_prov/&lt;token&gt;/dir/000413a1b2c3/snom-dir-interni.xml</URL>
+  </MenuItem>
+  <MenuItem name="Rubrica">
+    <URL>https://pbx.example.it/_prov/&lt;token&gt;/dir/000413a1b2c3/snom-dir-rubrica.xml</URL>
+  </MenuItem>
+  <MenuItem name="I miei contatti">
+    <URL>https://pbx.example.it/_prov/&lt;token&gt;/dir/000413a1b2c3/snom-dir-personali.xml</URL>
+  </MenuItem>
+  <MenuItem name="Cerca nella rubrica">
+    <URL>https://pbx.example.it/_prov/&lt;token&gt;/dir/000413a1b2c3/snom-search-rubrica.xml</URL>
+  </MenuItem>
+</SnomIPPhoneMenu>

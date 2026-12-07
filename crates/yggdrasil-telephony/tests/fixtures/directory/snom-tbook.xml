@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Esempio scritto a mano (nessun telefono). Fonti: tbook/complete="true" (cancella il tbook precedente) da manuale snom M9 DECT p.42 e wiki Gigaset/Vtech (stessa sintassi); item con context, type, fav, mod, index e figli first_name/last_name/number/number_type dall'esempio D-series citato nel forum 3CX (thread 138484, post 667494); number_type "mobile" (non "cell") per il forum 3CX/66804. Tetto: manuale D785, 1000 voci. ASSUNZIONI: contenitore <settings> (come il file <mac>.xml del pezzo 1), first_name/last_name sui desk phone (l'M9 ha <name>), number_type business per interno/ufficio (la DECT usa work), una voce per numero con il tipo nel nome (la sintassi MASTER/member dell'esempio 3CX non e' spiegata da una fonte Snom). -->
+<settings>
+  <tbook complete="true">
+    <item context="active" type="none" fav="false" mod="false" index="0">
+      <first_name></first_name>
+      <last_name>Studio Bianchi (Ufficio)</last_name>
+      <number>027654321</number>
+      <number_type>business</number_type>
+    </item>
+    <item context="active" type="none" fav="false" mod="false" index="1">
+      <first_name></first_name>
+      <last_name>Studio Bianchi (Cellulare)</last_name>
+      <number>3331234567</number>
+      <number_type>mobile</number_type>
+    </item>
+  </tbook>
+</settings>

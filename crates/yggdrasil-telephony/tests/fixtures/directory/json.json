@@ -1,0 +1,14 @@
+{
+  "_comment": "Esempio scritto a mano dallo schema della spec 2026-12-07-phase3-phone-directory-design.md §7.8 (nessun produttore: formato nostro). Il campo _comment esiste solo nel file d'esempio: il test lo ignora, il server non lo scrive. Nessun campo email, notes o id.",
+  "version": 1,
+  "list": "tutte",
+  "page": 0,
+  "page_size": 200,
+  "total": 3,
+  "truncated": false,
+  "entries": [
+    {"list": "interni", "name": "Mario Rossi", "first_name": "", "last_name": "", "company": "", "numbers": [{"type": "interno", "dial": "101"}]},
+    {"list": "rubrica", "name": "Studio Bianchi", "first_name": "", "last_name": "Bianchi", "company": "Studio Bianchi", "numbers": [{"type": "ufficio", "dial": "027654321"}, {"type": "cellulare", "dial": "3331234567"}]},
+    {"list": "personali", "name": "Anna Verdi", "first_name": "Anna", "last_name": "Verdi", "company": "", "numbers": [{"type": "casa", "dial": "0033123456789"}]}
+  ]
+}
