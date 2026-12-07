@@ -89,6 +89,7 @@ fn vvx450() -> PhoneProfile {
         keys: None,
         expansion_modules: 0,
         firmware: None,
+        secure_provisioned: false,
     }
 }
 

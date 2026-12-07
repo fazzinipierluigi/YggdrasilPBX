@@ -81,6 +81,12 @@ pub struct Phone {
     /// `None`: usa il modello dei tasti del tenant; elenco (anche vuoto): tasti propri.
     #[serde(default)]
     pub keys: Option<Vec<Key>>,
+    /// Il telefono ha ricevuto almeno una volta un file con TLS o SRTP: da
+    /// allora i generatori scrivono anche i valori di «spento», perché il
+    /// telefono tiene quelli provisionati che il file non riscrive. Assente
+    /// (telefoni mai cifrati): falso, e il documento non lo scrive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secure_provisioned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -496,6 +502,9 @@ pub struct PhoneProfile {
     pub expansion_modules: u8,
     /// Firmware effettivo; `None`: il file è identico a quello dei pezzi 1 e 2.
     pub firmware: Option<FirmwareRef>,
+    /// Il telefono ha già ricevuto TLS o SRTP ([`Phone::secure_provisioned`]):
+    /// le linee senza sicurezza scrivono i valori espliciti di «spento».
+    pub secure_provisioned: bool,
 }
 
 impl LineAccount {
@@ -534,6 +543,17 @@ impl PhoneProfile {
     /// chiaro (spec §11).
     pub fn needs_secure_channel(&self) -> bool {
         self.accounts.iter().any(LineAccount::is_secure)
+    }
+
+    /// I generatori scrivono le chiavi SRTP/TLS della linea: se è sicura, o
+    /// (con i valori di «spento») se il telefono è già stato cifrato.
+    pub fn writes_security(&self, line: &LineAccount) -> bool {
+        line.is_secure() || self.secure_provisioned
+    }
+
+    /// Come [`Self::writes_security`] per le chiavi per telefono (Poly, Gigaset).
+    pub fn writes_phone_security(&self) -> bool {
+        self.needs_secure_channel() || self.secure_provisioned
     }
 
     /// Una linea è su `tls`.
@@ -811,6 +831,7 @@ mod tests {
             expansion_modules: 0,
             overrides: PhoneOverrides::default(),
             keys: None,
+            secure_provisioned: false,
         };
         let doc = mongodb::bson::to_document(&phone).unwrap();
         assert_eq!(doc.get_str("_id").unwrap(), "805ec0aa1601");
@@ -886,6 +907,7 @@ mod tests {
                 ..PhoneOverrides::default()
             },
             keys: None,
+            secure_provisioned: false,
         }
     }
 
@@ -990,6 +1012,7 @@ mod tests {
             keys: None,
             expansion_modules: 0,
             firmware: None,
+            secure_provisioned: false,
         };
         let d = format!("{profile:?}");
         for n in 1..=3 {
@@ -1028,6 +1051,7 @@ mod tests {
                 file_name: "T54W.rom".into(),
                 url: format!("{url}fw-0123456789abcdef-T54W.rom"),
             }),
+            secure_provisioned: false,
         };
         for text in [format!("{profile:?}"), format!("{profile:#?}")] {
             assert!(!text.contains(token), "{text}");

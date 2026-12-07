@@ -68,6 +68,7 @@ fn x4u() -> PhoneProfile {
         keys: None,
         expansion_modules: 0,
         firmware: None,
+        secure_provisioned: false,
     }
 }
 

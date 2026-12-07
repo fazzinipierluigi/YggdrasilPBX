@@ -17,6 +17,7 @@ use yggdrasil_telephony::config_gen::{
     TlsGenerationStats, generate_config_with_ca_root, last_tls_stats, tls_transport,
 };
 use yggdrasil_telephony::extension::{EXTENSIONS_COLLECTION, create_extension};
+use yggdrasil_telephony::route::{Destination, DestinationKind, create_inbound_route};
 use yggdrasil_telephony::security::{Cidr, NetworkEntry, SecuritySettings, Zone, save_settings};
 use yggdrasil_telephony::sip_tls::{
     ActiveCert, CertSource, SipTlsConfig, TLS_DIR, cert_file_names, save_sip_tls,
@@ -608,6 +609,71 @@ async fn tls_trunk_sections() {
     // In `pjsip.conf` `;` apre un commento: mai un parametro `;transport`.
     assert!(!pjsip.contains(";transport"), "{pjsip}");
     assert_eq!(generated.stats, TlsGenerationStats::default());
+}
+
+/// Context `[name]` del dialplan, senza l'intestazione.
+fn dialplan_context<'t>(dialplan: &'t str, name: &str) -> &'t str {
+    let header = format!("[{name}]\n");
+    let start = dialplan
+        .find(&header)
+        .unwrap_or_else(|| panic!("manca {name} in {dialplan}"));
+    let body = &dialplan[start + header.len()..];
+    &body[..body.find("\n[").unwrap_or(body.len())]
+}
+
+/// Un trunk «obbligatoria» rifiuta in entrata ciò che non arriva su TLS
+/// (l'identificazione è per IP e `transport` vale solo per l'uscita): ogni
+/// ramo del suo context, non `h`, comincia con la verifica del canale; un
+/// trunk «preferita» resta com'era.
+#[tokio::test]
+async fn required_trunk_guards_inbound_signal() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    trunks(&db).await;
+    set_trunk(
+        &db,
+        "prov",
+        doc! { "transport": "tls", "encryption": "obbligatoria" },
+    )
+    .await;
+    set_trunk(
+        &db,
+        "ipt",
+        doc! { "transport": "tls", "encryption": "preferita" },
+    )
+    .await;
+    for (name, trunk, did) in [
+        ("uno", "prov", "0612345678"),
+        ("due", "prov", "any"),
+        ("tre", "ipt", "0698765432"),
+    ] {
+        let to_100 = Destination::new(DestinationKind::Extension, "100");
+        create_inbound_route(&db, name, trunk, did, &to_100)
+            .await
+            .unwrap();
+    }
+    let env = Env::new();
+    tls_on(&mongo, &env).await;
+    let generated = generate(&mongo, &env).await;
+
+    const CHECK: &str = "GotoIf($[\"${CHANNEL(pjsip,secure)}\" = \"1\"]?tls)\nsame => n,Hangup(58)\nsame => n(tls),";
+    let prov = dialplan_context(&generated.dialplan, "from-trunk-acme-prov");
+    for exten in ["0612345678", "_[+0-9].", "s", "_[+0-9a-zA-Z*#]!"] {
+        let head = format!("exten => {exten},1,{CHECK}");
+        assert!(prov.contains(&head), "{exten}: {prov}");
+    }
+    assert!(prov.contains("exten => h,1,Hangup()\n"), "{prov}");
+    assert!(
+        prov.contains("same => n(tls),UserEvent(YggStep,kind: inbound_route,route: uno,"),
+        "{prov}"
+    );
+    let ipt = dialplan_context(&generated.dialplan, "from-trunk-acme-ipt");
+    assert!(!ipt.contains("CHANNEL(pjsip,secure)"), "{ipt}");
+    assert!(!ipt.contains("Hangup(58)"), "{ipt}");
+    assert!(
+        ipt.contains("exten => 0698765432,1,UserEvent(YggStep,kind: inbound_route,route: tre,"),
+        "{ipt}"
+    );
 }
 
 #[tokio::test]

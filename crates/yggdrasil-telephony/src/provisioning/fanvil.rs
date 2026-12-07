@@ -119,7 +119,7 @@ fn push_lines(out: &mut String, profile: &PhoneProfile) {
             Transport::Tls => "3",
         };
         element(out, 12, "Transport", transport);
-        if line.is_secure() {
+        if profile.writes_security(line) {
             let crypto = match line.srtp {
                 Srtp::Off => "0",
                 Srtp::Optional => "1",

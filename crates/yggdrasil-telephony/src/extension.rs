@@ -250,11 +250,7 @@ fn ensure_numeric(number: &str, what: &str) -> Result<(), TelephonyError> {
     }
 }
 
-/// Regole sui campi avanzati dell'interno (spec, Fase 2): dispositivi 1-5;
-/// cellulare con numero valido, solo insieme ai telefoni (il «dopo» è un
-/// follow-me); una postazione ha un solo dispositivo, nessun PIN, nessun
-/// cellulare e nessun follow-me. PIN e postazione solo per interni con un
-/// numero di sole cifre.
+/// Messaggio del 422 per una cifratura con il TLS della piattaforma spento.
 pub const ENCRYPTION_OFF_MESSAGE: &str = "Il SIP cifrato non è attivo sulla piattaforma";
 
 /// Regole della cifratura di un interno (spec §9.4): `preferita` e
@@ -324,6 +320,11 @@ pub async fn set_extension_encryption(
     Ok(result.matched_count > 0)
 }
 
+/// Regole sui campi avanzati dell'interno (spec, Fase 2): dispositivi 1-5;
+/// cellulare con numero valido, solo insieme ai telefoni (il «dopo» è un
+/// follow-me); una postazione ha un solo dispositivo, nessun PIN, nessun
+/// cellulare e nessun follow-me. PIN e postazione solo per interni con un
+/// numero di sole cifre.
 pub fn validate_extension_options(extension: &Extension) -> Result<(), TelephonyError> {
     if let Some(class) = &extension.class_of_service {
         validate_name(class)?;

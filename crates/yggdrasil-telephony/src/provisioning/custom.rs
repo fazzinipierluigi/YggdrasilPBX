@@ -862,6 +862,7 @@ mod tests {
             keys: None,
             expansion_modules: 0,
             firmware: None,
+            secure_provisioned: false,
         };
         let message = format!("cannot convert Segreta-Lunga and Segreta; url /_prov/{token}/x");
         let clean = redact(&message, &profile);

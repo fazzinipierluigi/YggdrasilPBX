@@ -238,7 +238,10 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         setting(&mut out, "user_name", idx, &a.sip_username);
         setting(&mut out, "user_pass", idx, &a.sip_password);
         setting(&mut out, "user_host", idx, &host);
+        // Un telefono già cifrato tornato a udp riceve l'uscita esplicita:
+        // altrimenti terrebbe quella TLS provisionata.
         let outbound = match line.transport {
+            Transport::Udp if profile.secure_provisioned => Some("udp"),
             Transport::Udp => None,
             Transport::Tcp => Some("tcp"),
             Transport::Tls => Some("tls"),
@@ -251,7 +254,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
                 &format!("{host};transport={outbound}"),
             );
         }
-        if line.is_secure() {
+        if profile.writes_security(line) {
             let (srtp, savp) = match line.srtp {
                 Srtp::Off => ("off", "off"),
                 Srtp::Optional => ("on", "optional"),

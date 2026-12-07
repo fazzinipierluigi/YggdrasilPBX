@@ -75,8 +75,9 @@ use yggdrasil_telephony::provisioning::{
     CommonProfile, FetchScheme, FetchWrite, FilePart, FirmwareEntry, GeneratedFile, LastFetch, Mac,
     PhoneOverrides, RefusedReason, RequestedFile, Vendor, clean_user_agent, effective,
     effective_firmware, effective_settings, find_model, find_phone, firmware_path, generate_common,
-    is_valid_file_name, is_valid_token, models_of, note_unknown, parse_file_name, peek_settings,
-    provisioning_url, record_fetch, record_refused, snom, template_id,
+    is_valid_file_name, is_valid_token, mark_secure_provisioned, models_of, note_unknown,
+    parse_file_name, peek_settings, provisioning_url, record_fetch, record_refused, snom,
+    template_id,
 };
 use yggdrasil_telephony::security::{Cidr, Verdict, canonical_ip, verdict};
 use yggdrasil_telephony::settings::get_settings;
@@ -183,6 +184,9 @@ struct Fetch {
     db: Database,
     mac: Mac,
     last: LastFetch,
+    /// Il file porta TLS o SRTP e il telefono non è ancora segnato
+    /// (`secure_provisioned`): da allora riceve anche i valori di «spento».
+    mark_secure: bool,
 }
 
 /// Firmware da servire: la voce e il file sul disco.
@@ -282,6 +286,11 @@ async fn serve(
             );
             if let Some(fetch) = fetch {
                 note_fetch(&fetch, &masked).await;
+                if fetch.mark_secure
+                    && let Err(error) = mark_secure_provisioned(&fetch.db, &fetch.mac).await
+                {
+                    tracing::error!("file cifrato di {masked} non annotato sul telefono: {error}");
+                }
             }
             response
         }
@@ -753,6 +762,7 @@ async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
             }
             let generated = rendered.file;
             let fetch = Fetch {
+                mark_secure: built.profile.needs_secure_channel() && !phone.secure_provisioned,
                 db,
                 mac: phone.mac,
                 last: LastFetch {

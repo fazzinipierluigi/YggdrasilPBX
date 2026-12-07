@@ -2268,6 +2268,7 @@ async fn plain_config_still_served_plain() {
         .unwrap();
     assert_eq!(phone.last_fetch.unwrap().scheme, FetchScheme::Http);
     assert!(phone.last_refused.is_none());
+    assert!(!phone.secure_provisioned);
 }
 
 #[tokio::test]
@@ -2284,7 +2285,8 @@ async fn common_files_still_served_plain() {
 
 /// Cambiare la cifratura dell'interno (dal servizio) cambia il file del
 /// telefono alla richiesta successiva; tornare a `nessuna` ridà il file di
-/// prima.
+/// prima con SRTP esplicitamente spento: il telefono ha ricevuto un file
+/// cifrato (`secure_provisioned`) e terrebbe l'SRTP che il file non riscrive.
 #[tokio::test]
 async fn files_follow_extension_encryption() {
     let env = env().await;
@@ -2340,7 +2342,22 @@ async fn files_follow_extension_encryption() {
     )
     .await
     .unwrap();
-    assert_eq!(get(&env, &prov(&tok, YEALINK_FILE)).await.body, before);
+    let mac = Mac::parse("805ec0aa1601").unwrap();
+    assert!(
+        find_phone(&env.acme, &mac)
+            .await
+            .unwrap()
+            .unwrap()
+            .secure_provisioned
+    );
+    let transport = "account.1.sip_server.1.transport_type = 0\n";
+    assert_eq!(
+        get(&env, &prov(&tok, YEALINK_FILE)).await.body,
+        before.replace(
+            transport,
+            &format!("{transport}account.1.srtp_encryption = 0\n")
+        )
+    );
     let pjsip = std::fs::read_to_string(dir.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("username = acme-190"), "interno 190 chiuso");
     assert_eq!(

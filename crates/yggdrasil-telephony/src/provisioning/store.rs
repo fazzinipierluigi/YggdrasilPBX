@@ -232,6 +232,7 @@ pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, Te
         expansion_modules: input.expansion_modules.unwrap_or(0),
         overrides: input.overrides.clone().unwrap_or_default(),
         keys: None,
+        secure_provisioned: false,
     };
     db.collection::<Phone>(PHONES_COLLECTION)
         .insert_one(&phone)
@@ -410,6 +411,19 @@ pub async fn record_fetch(
                 .map(str::to_string),
         },
     })
+}
+
+/// Segna che il telefono ha ricevuto un file con TLS o SRTP
+/// ([`Phone::secure_provisioned`]). Il flag non si toglie mai: un solo
+/// aggiornamento, che non scrive se è già vero.
+pub async fn mark_secure_provisioned(db: &Database, mac: &Mac) -> Result<(), TelephonyError> {
+    db.collection::<Document>(PHONES_COLLECTION)
+        .update_one(
+            doc! { "_id": mac.as_str(), "secure_provisioned": { "$ne": true } },
+            doc! { "$set": { "secure_provisioned": true } },
+        )
+        .await?;
+    Ok(())
 }
 
 /// Segna l'ultima richiesta rifiutata, con il motivo (`None`: fuori dalle

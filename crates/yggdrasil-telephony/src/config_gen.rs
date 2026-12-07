@@ -1569,6 +1569,7 @@ fn inbound_trunk_context(
             rule_contexts.push_str(&format!("[{rule_context}]\n{rule_targets}\n"));
         }
         steps.extend(target);
+        let steps = trunk_tls_guarded(trunk, steps);
         if route.did == "any" {
             any.push_str(&exten_block("_[+0-9].", &steps));
             any.push_str(&exten_block("s", &steps));
@@ -1576,17 +1577,55 @@ fn inbound_trunk_context(
             exact.push_str(&exten_block(&route.did, &steps));
         }
     }
+    let fallback = trunk_tls_guarded(
+        trunk,
+        vec![
+            format!(
+                "Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {})",
+                trunk.name
+            ),
+            "Hangup(1)".to_string(),
+        ],
+    );
     let context = format!(
         "[{context}]\n\
          {exact}\
          {any}\
          exten => h,1,Hangup()\n\
-         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {name})\n\
-         same => n,Hangup(1)\n\n",
-        name = trunk.name,
+         {fallback}\n",
+        fallback = exten_block("_[+0-9a-zA-Z*#]!", &fallback),
         context = trunk_context(slug, &trunk.name),
     );
     (context, rule_contexts)
+}
+
+/// Obbligo sul segnale di un trunk «obbligatoria» (spec §12 e §9.3): il
+/// `transport` dell'endpoint vale solo per l'uscita e l'identificazione è per
+/// IP, quindi un INVITE dell'operatore su UDP arriverebbe qui con le chiavi
+/// SDES in chiaro. Ogni ramo del context (non `h`) comincia allora con la
+/// stessa verifica della guardia degli interni ([`secure_guard_context`]):
+/// fuori da TLS chiude con la causa 58 (l'operatore riceve 488). Gli altri
+/// trunk restano identici.
+fn trunk_tls_guarded(trunk: &Trunk, steps: Vec<String>) -> Vec<String> {
+    if trunk.encryption != Encryption::Obbligatoria {
+        return steps;
+    }
+    let mut guarded = vec![
+        "GotoIf($[\"${CHANNEL(pjsip,secure)}\" = \"1\"]?tls)".to_string(),
+        "Hangup(58)".to_string(),
+    ];
+    let mut rest = steps.into_iter();
+    match rest.next() {
+        // Il primo passo prende l'etichetta; se ne ha già una, un `NoOp`.
+        Some(first) if !first.starts_with('(') => guarded.push(format!("(tls){first}")),
+        Some(first) => {
+            guarded.push("(tls)NoOp()".to_string());
+            guarded.push(first);
+        }
+        None => guarded.push("(tls)NoOp()".to_string()),
+    }
+    guarded.extend(rest);
+    guarded
 }
 
 /// Quello che serve per scrivere le destinazioni delle rotte in entrata:

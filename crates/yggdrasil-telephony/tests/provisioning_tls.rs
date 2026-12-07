@@ -52,6 +52,7 @@ fn profile(
         keys: None,
         expansion_modules: 0,
         firmware: None,
+        secure_provisioned: false,
     }
 }
 
@@ -367,4 +368,131 @@ fn custom_template_sees_port_and_srtp() {
 #[test]
 fn secure_sip_models() {
     assert!(MODELS.iter().all(|m| m.secure_sip));
+}
+
+/// Tutti i file del telefono (il secondo file di Poly compreso).
+fn all_text(p: &PhoneProfile) -> String {
+    let mut out = text(&generate(p));
+    if let Some(second) = generate_secondary(p) {
+        out.push_str(&text(&second));
+    }
+    out
+}
+
+/// Linea tornata a «nessuna» (udp, SRTP spento) su un telefono già cifrato e
+/// su uno mai cifrato: il primo riceve i valori di «spento», il secondo resta
+/// il file di sempre.
+fn was_secure_now_plain(p: PhoneProfile) -> (String, String) {
+    let never = all_text(&p);
+    let was = all_text(&PhoneProfile {
+        secure_provisioned: true,
+        ..p
+    });
+    (was, never)
+}
+
+fn plain_line(number: &str) -> LineAccount {
+    line(1, number, "Mario Rossi", Transport::Udp, Srtp::Off)
+}
+
+#[test]
+fn yealink_was_secure_now_plain_writes_srtp_off() {
+    let mut p = yealink(Srtp::Off);
+    p.accounts = vec![plain_line("201")];
+    let (was, never) = was_secure_now_plain(p);
+    assert!(was.contains("account.1.srtp_encryption = 0\n"), "{was}");
+    assert!(
+        was.contains("account.1.sip_server.1.transport_type = 0\n"),
+        "{was}"
+    );
+    assert!(!never.contains("srtp_encryption"), "{never}");
+}
+
+#[test]
+fn snom_was_secure_now_plain_writes_srtp_off_and_udp_outbound() {
+    let mut p = snom(Srtp::Off);
+    p.accounts = vec![plain_line("201")];
+    let (was, never) = was_secure_now_plain(p);
+    assert!(
+        was.contains(r#"<user_srtp idx="1" perm="R">off</user_srtp>"#),
+        "{was}"
+    );
+    assert!(
+        was.contains(r#"<user_savp idx="1" perm="R">off</user_savp>"#),
+        "{was}"
+    );
+    assert!(
+        was.contains(
+            r#"<user_outbound idx="1" perm="R">pbx.example:5060;transport=udp</user_outbound>"#
+        ),
+        "{was}"
+    );
+    assert!(!was.contains("transport=tls"), "{was}");
+    for key in ["user_srtp", "user_savp", "user_outbound"] {
+        assert!(!never.contains(key), "{key}: {never}");
+    }
+}
+
+#[test]
+fn grandstream_was_secure_now_plain_writes_srtp_off() {
+    let mut p = grandstream(Srtp::Off);
+    p.accounts = vec![plain_line("192")];
+    let (was, never) = was_secure_now_plain(p);
+    assert!(was.contains("<P183>0</P183>"), "{was}");
+    assert!(!never.contains("<P183>"), "{never}");
+}
+
+#[test]
+fn fanvil_was_secure_now_plain_writes_media_crypto_off() {
+    let mut p = fanvil(Srtp::Off);
+    p.accounts = vec![plain_line("193")];
+    let (was, never) = was_secure_now_plain(p);
+    assert!(was.contains("<MediaCrypto>0</MediaCrypto>"), "{was}");
+    assert!(was.contains("<Transport>0</Transport>"), "{was}");
+    assert!(!never.contains("MediaCrypto"), "{never}");
+}
+
+#[test]
+fn poly_was_secure_now_plain_writes_srtp_off() {
+    let mut p = poly_two();
+    p.accounts = vec![
+        plain_line("194"),
+        line(2, "195", "Anna Bianchi", Transport::Udp, Srtp::Off),
+    ];
+    let (was, never) = was_secure_now_plain(p);
+    assert!(
+        was.contains(r#"sec.srtp.enable="0" sec.srtp.offer="0" sec.srtp.require="0""#),
+        "{was}"
+    );
+    assert!(!was.contains("strictCertCommonNameValidation"), "{was}");
+    assert!(!never.contains("sec.srtp"), "{never}");
+}
+
+#[test]
+fn gigaset_was_secure_now_plain_writes_srtp_off() {
+    let (was, never) = was_secure_now_plain(gigaset(vec![plain_line("196")]));
+    assert!(
+        was.contains(r#"<param name="SipProvider.0.SRTP_Enabled" value="0"/>"#),
+        "{was}"
+    );
+    assert!(
+        was.contains(r#"<param name="SipProvider.0.TransportProtocol" value="1"/>"#),
+        "{was}"
+    );
+    assert!(!never.contains("SRTP_Enabled"), "{never}");
+}
+
+/// Il flag non cambia il file di un telefono che è ancora cifrato.
+#[test]
+fn secure_provisioned_keeps_secure_files() {
+    for p in [
+        yealink(Srtp::Mandatory),
+        snom(Srtp::Optional),
+        grandstream(Srtp::Mandatory),
+        fanvil(Srtp::Optional),
+        poly_two(),
+    ] {
+        let (was, never) = was_secure_now_plain(p);
+        assert_eq!(was, never);
+    }
 }

@@ -379,7 +379,8 @@ verso un trunk in chiaro è permessa, e l'altro tratto resta in chiaro **[scelta
 Secondo l'esito del Task 1 (§6.3):
 - **nativo**: le righe che il Task 1 indica;
 - **altrimenti**: `context` dell'endpoint = context di guardia del tenant
-  `tenant-{slug}-secure`, con `set_var = YGG_SECURE_CTX=<context di sempre>` (classe o
+  `tenant-{slug}-sys_secure` (`sys_` come gli altri context di sistema: `tenant-{slug}-secure`
+  coinciderebbe con il context principale del tenant `{slug}-secure`), con `set_var = YGG_SECURE_CTX=<context di sempre>` (classe o
   postazione); la guardia, per ogni numero composto, chiude con `Hangup(58)` se
   `${CHANNEL(pjsip,secure)}` non è 1 e altrimenti fa `Goto(${YGG_SECURE_CTX},${EXTEN},1)`. Le
   postazioni e le classi di servizio funzionano come prima dietro la guardia (test del Task 3).
@@ -393,8 +394,9 @@ Secondo l'esito del Task 1 (§6.3):
   `secure_sip`: 422 con il MAC del telefono.
 - **Degrado** (stato incoerente dopo un ripristino o una modifica fuori dal prodotto): con il TLS
   spento la generazione scrive gli interni `preferita` come `nessuna` e chiude gli interni
-  `obbligatoria` (endpoint senza `auth` né `aors`, quindi non registrabili), con un `warn` per
-  tenant; mai un interno `obbligatoria` in chiaro **[scelta mia]**.
+  `obbligatoria` (endpoint senza `auth` né `aors`, quindi non registrabili: REGISTER e INVITE
+  ricevono 401 o 403, mai ammessi), con un `warn` per tenant; mai un interno `obbligatoria` in
+  chiaro **[scelta mia]**.
 
 ## 10. Telefoni
 
@@ -433,8 +435,11 @@ Tutte **[ASSUNZIONE]**, da confermare nel Task 1 con un esempio registrato:
   disattivano la verifica («accetta qualunque certificato»). Il Task 1 annota il comportamento
   predefinito di ogni produttore e se serve una chiave per attivarla; se serve, si scrive
   **[scelta mia]**.
-- Con tutte le linee `nessuna` e il trasporto `udp`/`tcp`, ogni file è identico a oggi
-  (snapshot esistenti invariati).
+- Con tutte le linee `nessuna` e il trasporto `udp`/`tcp`, il file di un telefono mai cifrato è
+  identico a oggi (snapshot esistenti invariati). Un telefono che ha ricevuto almeno una volta un
+  file con TLS o SRTP (`Phone.secure_provisioned`, messo dal provisioning e mai tolto) riceve
+  invece i valori espliciti di «spento» (SRTP 0/off, su Snom `user_outbound` con
+  `;transport=udp`): il telefono tiene i valori provisionati che il file non riscrive.
 - Variabili dei file personalizzati (pezzo 3, §8.3): `lines[i].transport` accetta `tls`; nuove
   `lines[i].port` e `lines[i].srtp` (`off`, `optional`, `mandatory`). Documentate nel pannello.
 
@@ -469,7 +474,10 @@ attivo copre l'host (un IP vale solo come SAN IP) **[scelta mia]**.
   TLS).
 - Verifica del certificato dell'operatore: `verify_server = yes` con l'archivio di sistema; se il
   Task 1 trova che pjsip non controlla il nome dell'host, si documenta come limite.
-- `encryption` come per gli interni (§9.2), sull'endpoint del trunk.
+- `encryption` come per gli interni (§9.2), sull'endpoint del trunk. Con `obbligatoria` vale anche
+  l'obbligo sul segnale in entrata (§9.3): `transport` vale solo per l'uscita e l'identificazione è
+  per IP, quindi ogni ramo del context `from-trunk-{slug}-{trunk}` (non `h`) comincia con la
+  verifica di `${CHANNEL(pjsip,secure)}` e fuori da TLS chiude con `Hangup(58)` (488).
 - Regole: `tls` con il TLS spento → 422; `preferita`/`obbligatoria` senza `tls` → 422.
 - Identificazione per IP (`identify`) invariata: il provider arriva dallo stesso IP.
 - **Degrado**: con il TLS spento o senza archivio delle CA, i trunk `tls` si saltano con un `warn`
@@ -622,8 +630,8 @@ numeri e MAC siano liberi **[scelta mia]**. Lo strumento per REGISTER e INVITE s
    nessun evento `prov_scan`; il file del telefono di 187 → 200; il dettaglio del telefono di 185
    ha `cifrato_rifiutato_in_chiaro`; il secondo file Poly (se c'è un Poly in 16r) segue la stessa
    regola.
-9. **ACL e reti.** Blocco manuale `sip` dell'IP SIPp: REGISTER su TLS → 403; tolto, 200. «Reti
-   ammesse» di 185 senza la rete del test: 403 su TLS; ripristinate, 200.
+9. **ACL e reti.** Blocco manuale `sip` dell'IP SIPp: REGISTER su TLS → 401 o 403, mai ammessa;
+   tolto, 200. «Reti ammesse» di 185 senza la rete del test: 401 o 403 su TLS; ripristinate, 200.
 10. **Rilevamento.** Cinque REGISTER su TLS con la password sbagliata dal container alternativo:
     evento `sip_password` con l'IP giusto e blocco secondo la regola; tolto il blocco.
 11. **Rinnovo.** Un certificato nuovo per `PBX_IP` dalla stessa CA al posto della sorgente;
@@ -639,7 +647,8 @@ numeri e MAC siano liberi **[scelta mia]**. Lo strumento per REGISTER e INVITE s
     chiamata in uscita arriva all'UAS su TLS; con un certificato del provider di un'altra CA la
     chiamata fallisce (verifica del server).
 14. **Spegnimento.** Con 185, 186, il telefono `tls` e il trunk TLS: 409 con i riferimenti; tolti
-    tutti, 200 e 5061 chiusa (handshake fallito), `pjsip.conf` senza `[transport-tls]`.
+    tutti, 200 e 5061 chiusa (handshake fallito), `pjsip.conf` senza `[transport-tls]`. Un interno
+    `obbligatoria` chiuso dal degrado (§9.4) riceve 401 o 403 a REGISTER e INVITE, mai ammesso.
 15. **Permessi.** `Extensions: Lettura` non cambia la cifratura (403); un utente del tenant su
     `/platform/sip-tls` riceve 401 o 403.
 16. **Pannello.** `/platform/admin/sip-tls`, il form dell'interno e del trunk rispondono 200 con i

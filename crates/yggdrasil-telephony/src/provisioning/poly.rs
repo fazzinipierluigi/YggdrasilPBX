@@ -143,7 +143,7 @@ fn ring_type(ringtone: Ringtone) -> Option<&'static str> {
 /// solo con una linea cifrata, mai disattivata.
 fn sec(profile: &PhoneProfile) -> Element {
     let mut e = Element::new("sec");
-    if !profile.needs_secure_channel() {
+    if !profile.writes_phone_security() {
         return e;
     }
     let (enable, offer, require) = match profile.strictest_srtp() {

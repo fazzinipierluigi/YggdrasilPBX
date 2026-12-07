@@ -9379,6 +9379,17 @@ check "Asterisk non si fida dell'operatore: nessun INVITE gli arriva (con TLS 1.
 check "il SIPp UDP non ha ricevuto nulla neppure ora" test "$(sipp_count alt tr-udp-5071 'INVITE sip:')" = "0"
 sipp_relay alt stop tr-operatore2 >/dev/null || true
 sipp_relay alt stop tr-udp-5071 >/dev/null || true
+echo "-- 13b. trunk TLS «obbligatoria»: un INVITE in entrata su UDP dall'IP dell'operatore (con a=crypto) riceve 488 dalla guardia del context del trunk"
+tr_oblig_time=$(date +%s)
+ui_status=$(api tr-trunk-obbl PUT "/$tenant_slug/trunks/tlsprov" "$acme_cookie" \
+    "name=tlsprov&display_name=Operatore+TLS&host=$SIPP_ALT_IP&port=5071&auth_mode=ip&transport=tls&encryption=obbligatoria")
+check "PUT trunk tlsprov encryption=obbligatoria -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-trunk-obbl.body))" test "$ui_status" = "200"
+check "GET /trunks/tlsprov: ancora approved, transport tls, encryption obbligatoria" \
+    test "$(api tr-trunk-obbl-letto GET "/$tenant_slug/trunks/tlsprov" "$acme_cookie") $(json_get /root/ui-tr-trunk-obbl-letto.body '(d["approval"], d["transport"], d["encryption"])')" = "200 ('approved', 'tls', 'obbligatoria')"
+check "reload riuscito dopo il cambio di cifratura del trunk, entro 30 s" wait_for 30 reload_ok_since "$tr_oblig_time"
+check "INVITE su UDP dall'IP dell'operatore ($SIPP_ALT_IP) con a=crypto: non ammesso" \
+    not tp alt tr-trunk-udp-in 40 --crypto "$PBX_IP" invite operatore nessuna 0612345678
+check "risposta 488 dalla guardia del trunk (codice $(tp_last tr-trunk-udp-in))" test "$(tp_last tr-trunk-udp-in)" = "488"
 
 echo "-- 15. permessi: Extensions: Lettura non cambia la cifratura (403); un utente del tenant su /platform/sip-tls riceve 401 o 403"
 check "ruolo solo-interni-lettura e utente lettore-interni (MongoDB)" mongo_rec ruolo-interni-lettura

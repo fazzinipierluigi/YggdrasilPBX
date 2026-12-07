@@ -693,10 +693,7 @@ async fn detail(
             .map_err(internal)?;
         if let Some(active) = tls.active.filter(|_| tls.enabled)
             && !built.profile.sip_host.is_empty()
-            && !crate::provisioning::profile::cert_covers_host(
-                &active.sans,
-                &built.profile.sip_host,
-            )
+            && !crate::sip_tls::pair::cert_covers_host(&active.sans, &built.profile.sip_host)
         {
             warnings.push(PhoneWarning::CertificateHostMismatch);
         }
@@ -1399,6 +1396,7 @@ async fn sample(
         keys: None,
         expansion_modules: 0,
         firmware: None,
+        secure_provisioned: false,
     };
     Ok(sample_profile(model, &base))
 }

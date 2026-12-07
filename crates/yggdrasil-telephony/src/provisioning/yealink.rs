@@ -223,7 +223,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             Transport::Tls => "2",
         };
         push(&mut out, &key("sip_server.1.transport_type"), transport);
-        if line.is_secure() {
+        if profile.writes_security(line) {
             let srtp = match line.srtp {
                 Srtp::Off => "0",
                 Srtp::Optional => "1",

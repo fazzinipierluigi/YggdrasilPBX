@@ -54,6 +54,7 @@ fn profile(vendor: Vendor, model: &str, mac: &str, transport: Transport) -> Phon
         keys: None,
         expansion_modules: 0,
         firmware: None,
+        secure_provisioned: false,
     }
 }
 

@@ -18,9 +18,9 @@ use yggdrasil_telephony::provisioning::{
     ServiceCode, SettingsInput, TimeFormat, Transport, UNKNOWN_COLLECTION, Vendor, create_phone,
     delete_phone, delete_template, delete_unknown, find_model, find_phone, full_message,
     get_template, key_context, list_phones, list_templates, list_unknown, load_platform,
-    load_settings, note_unknown, peek_settings, phones_of_extension, put_template, record_fetch,
-    record_refused, rotate_token, save_platform, save_settings, set_phone_keys, template_id,
-    update_phone,
+    load_settings, mark_secure_provisioned, note_unknown, peek_settings, phones_of_extension,
+    put_template, record_fetch, record_refused, rotate_token, save_platform, save_settings,
+    set_phone_keys, template_id, update_phone,
 };
 use yggdrasil_telephony::references::Ref;
 use yggdrasil_telephony::route::{Destination, DestinationKind};
@@ -264,6 +264,50 @@ async fn update_cannot_change_mac() {
     }
     // Lo stesso MAC scritto in un'altra forma è lo stesso MAC.
     update_phone(&db, &mac("805ec0aa1601"), &input("80:5E:C0:AA:16:01", None))
+        .await
+        .unwrap();
+}
+
+/// `secure_provisioned` manca nei telefoni mai cifrati (documento invariato),
+/// si mette una volta e resta dopo una modifica del telefono.
+#[tokio::test]
+async fn secure_provisioned_is_set_once_and_kept() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    create_extension(&db, "101", "Mario", "acme").await.unwrap();
+    let phone = create_phone(&db, &input("805ec0aa1601", Some("101")))
+        .await
+        .unwrap();
+    assert!(!phone.secure_provisioned);
+    let raw = |db: Database| async move {
+        db.collection::<Document>(PHONES_COLLECTION)
+            .find_one(doc! { "_id": "805ec0aa1601" })
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert!(!raw(db.clone()).await.contains_key("secure_provisioned"));
+
+    mark_secure_provisioned(&db, &phone.mac).await.unwrap();
+    mark_secure_provisioned(&db, &phone.mac).await.unwrap();
+    assert!(
+        find_phone(&db, &phone.mac)
+            .await
+            .unwrap()
+            .unwrap()
+            .secure_provisioned
+    );
+    assert_eq!(
+        raw(db.clone()).await.get_bool("secure_provisioned"),
+        Ok(true)
+    );
+
+    let mut changed = input("805ec0aa1601", Some("101"));
+    changed.label = Some("Altro".to_string());
+    let updated = update_phone(&db, &phone.mac, &changed).await.unwrap();
+    assert!(updated.secure_provisioned);
+    // Un telefono assente non è un errore.
+    mark_secure_provisioned(&db, &mac("805ec0aa1699"))
         .await
         .unwrap();
 }

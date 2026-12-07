@@ -423,7 +423,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         ]) {
             p(&mut out, *pvalue, text);
         }
-        if line.is_secure() {
+        if profile.writes_security(line) {
             let srtp = match line.srtp {
                 Srtp::Off => "0",
                 Srtp::Optional => "1",

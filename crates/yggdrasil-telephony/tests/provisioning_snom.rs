@@ -60,6 +60,7 @@ fn d785(transport: Transport) -> PhoneProfile {
         keys: None,
         expansion_modules: 0,
         firmware: None,
+        secure_provisioned: false,
     }
 }
 

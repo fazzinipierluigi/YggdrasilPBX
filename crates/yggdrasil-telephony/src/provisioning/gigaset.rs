@@ -223,7 +223,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         ] {
             param(&mut out, &format!("SipProvider.0.{name}"), val);
         }
-        if profile.needs_secure_channel() {
+        if profile.writes_phone_security() {
             let (enabled, accept) = match profile.strictest_srtp() {
                 Srtp::Off => ("0", None),
                 Srtp::Optional => ("1", Some("1")),

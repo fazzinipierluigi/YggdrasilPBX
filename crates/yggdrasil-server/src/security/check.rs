@@ -799,7 +799,7 @@ pub fn check_sip_tls(input: &CheckInput) -> CheckResult {
         let uncovered: Vec<&str> = tls
             .sip_hosts
             .iter()
-            .filter(|host| !crate::sip_tls::pair::san_covers(&active.sans, host))
+            .filter(|host| !crate::sip_tls::pair::cert_covers_host(&active.sans, host))
             .map(String::as_str)
             .collect();
         if !uncovered.is_empty() {
