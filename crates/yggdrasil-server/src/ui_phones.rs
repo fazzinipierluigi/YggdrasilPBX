@@ -118,6 +118,7 @@ fn scheme_name(scheme: FetchScheme) -> &'static str {
     match scheme {
         FetchScheme::Http => "http",
         FetchScheme::Https => "https",
+        FetchScheme::Tftp => "tftp",
     }
 }
 
@@ -261,6 +262,9 @@ fn refused_row(refused: RefusedView) -> RefusedRow {
                 yggdrasil_telephony::provisioning::RefusedReason::PlainHttp => "plain_http",
                 yggdrasil_telephony::provisioning::RefusedReason::SecureConfigOverHttp => {
                     "secure_config_over_http"
+                }
+                yggdrasil_telephony::provisioning::RefusedReason::SecureConfigOverTftp => {
+                    "secure_config_over_tftp"
                 }
             }
             .to_string()

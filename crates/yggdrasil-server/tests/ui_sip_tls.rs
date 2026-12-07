@@ -86,6 +86,7 @@ async fn fixture(source: bool) -> Fixture {
             ..SipTlsShared::new(source)
         }),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     apply_pending(
         &state.mongo.control(),

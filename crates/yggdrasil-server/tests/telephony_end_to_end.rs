@@ -81,6 +81,7 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
 
     state
@@ -209,6 +210,7 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
 
     state

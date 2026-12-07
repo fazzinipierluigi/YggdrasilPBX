@@ -484,6 +484,7 @@ async fn service_main() {
             asterisk_control: asterisk_control_tx.clone(),
             sip_tls: Default::default(),
             provisioning: Default::default(),
+            tftp: Default::default(),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -622,6 +623,7 @@ async fn service_main() {
             yggdrasil_server::sip_tls::resolve_source(&config),
         )),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
 
     // Istantanea iniziale del firewall HTTP, prima di servire: se non si
@@ -739,6 +741,12 @@ async fn service_main() {
     // Certificato del SIP cifrato: controllo all'avvio e ogni 10 minuti.
     let sip_tls_watch =
         yggdrasil_server::sip_tls::watch::spawn(state.clone(), shutdown_token.clone());
+    // TFTP integrato: ascolta solo con il documento acceso (spento di
+    // default) e si ferma con `shutdown_token`.
+    let tftp_listener = tokio::spawn(yggdrasil_server::tftp::run(
+        state.clone(),
+        shutdown_token.clone(),
+    ));
     // I PIN delle caselle cambiati dal telefono tornano nel database.
     let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
     // Rilevamento delle intrusioni e blocchi. Il lettore di `security.log`
@@ -808,6 +816,9 @@ async fn service_main() {
             "controllo del certificato del SIP cifrato terminato in modo anomalo: {error}"
         );
     }
+    if let Err(error) = tftp_listener.await {
+        tracing::error!("listener del TFTP terminato in modo anomalo: {error}");
+    }
     if let Err(error) = voicemail_watch.await {
         tracing::error!("osservatore di voicemail.conf terminato in modo anomalo: {error}");
     }
@@ -857,6 +868,7 @@ mod tests {
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
             sip_tls: Default::default(),
             provisioning: Default::default(),
+            tftp: Default::default(),
         }
     }
 

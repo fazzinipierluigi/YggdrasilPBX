@@ -40,6 +40,7 @@ async fn the_guard_rejects_an_undeclared_server_fn() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let request = axum::http::Request::builder()
         .method("POST")

@@ -100,6 +100,7 @@ async fn list_with_elenco_permission_returns_200() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Elenco).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -135,6 +136,7 @@ async fn list_without_sufficient_permission_returns_403() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Nessuno).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -171,6 +173,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -216,6 +219,7 @@ async fn create_with_duplicate_name_returns_409() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -273,6 +277,7 @@ async fn get_unknown_name_returns_404() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Lettura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -309,6 +314,7 @@ async fn delete_with_scrittura_permission_removes_trunk() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -360,6 +366,7 @@ async fn put_valid_trunk_updates_and_regenerates_config() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -445,6 +452,7 @@ async fn put_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -511,6 +519,7 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -571,6 +580,7 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -644,6 +654,7 @@ async fn tls_fixture() -> TlsFx {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     setup_tenant_with_user_role(&state, "acme", "user-1", Module::Trunks, Level::Scrittura).await;
     let cookie = login_session_cookie(&state, "acme", "user-1").await;

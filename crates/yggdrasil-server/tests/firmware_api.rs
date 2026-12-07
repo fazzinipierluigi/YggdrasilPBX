@@ -100,6 +100,7 @@ async fn fixture() -> Fx {
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        tftp: Default::default(),
     };
     apply_pending(&state.mongo.control(), &FIRMWARE_MIGRATIONS)
         .await

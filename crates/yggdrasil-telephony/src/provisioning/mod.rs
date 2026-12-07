@@ -3,6 +3,7 @@
 
 mod catalog;
 pub mod custom;
+pub mod dhcp;
 pub mod fanvil;
 pub mod file_templates;
 mod firmware;
@@ -17,6 +18,7 @@ pub mod settings;
 pub mod snom;
 pub mod store;
 pub mod templates;
+pub mod tftp;
 pub mod yealink;
 
 pub use catalog::{

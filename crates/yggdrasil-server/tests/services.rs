@@ -52,6 +52,7 @@ async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppSt
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     }
 }
 

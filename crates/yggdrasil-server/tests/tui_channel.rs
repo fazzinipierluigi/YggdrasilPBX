@@ -160,6 +160,7 @@ fn state_with(
         asterisk_control: control_tx,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     (state, control_rx)
 }

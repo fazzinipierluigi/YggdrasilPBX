@@ -38,6 +38,8 @@ pub enum FetchScheme {
     Http,
     #[serde(rename = "https")]
     Https,
+    #[serde(rename = "tftp")]
+    Tftp,
 }
 
 /// Modulo di espansione: tasti per modulo (pagine comprese) e moduli montabili.
@@ -503,6 +505,20 @@ pub fn vendor_hint(name: &str) -> Option<Vendor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fetch_scheme_tftp_serde() {
+        assert_eq!(
+            serde_json::to_string(&FetchScheme::Tftp).unwrap(),
+            "\"tftp\""
+        );
+        assert_eq!(
+            serde_json::from_str::<FetchScheme>("\"tftp\"").unwrap(),
+            FetchScheme::Tftp
+        );
+        let doc = mongodb::bson::to_bson(&FetchScheme::Tftp).unwrap();
+        assert_eq!(doc, mongodb::bson::Bson::String("tftp".into()));
+    }
 
     #[test]
     fn transport_tls_serde() {

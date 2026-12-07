@@ -168,6 +168,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
             ..SipTlsShared::new(source)
         }),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     yggdrasil_auth::platform_admin::create_platform_admin(
         &control,

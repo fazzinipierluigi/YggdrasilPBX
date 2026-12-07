@@ -184,6 +184,7 @@ async fn fixture_with(astdb: Option<Arc<dyn AstDb>>) -> Fixture {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     for slug in ["acme", "beta"] {
         add_tenant(&state, slug).await;

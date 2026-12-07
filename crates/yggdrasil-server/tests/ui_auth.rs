@@ -42,6 +42,7 @@ async fn state() -> (common::TestMongo, AppState) {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     (mongo, state)
 }
@@ -451,6 +452,7 @@ async fn unreachable_mongodb_gives_the_themed_503() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let tenant = signed_cookie(&state, SESSION_COOKIE_NAME, "token-qualsiasi".to_string());
     let platform = signed_cookie(

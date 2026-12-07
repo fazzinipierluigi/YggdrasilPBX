@@ -1190,6 +1190,7 @@ async fn module_status_is_read_through_ari() {
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         sip_tls: Default::default(),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
     let with_ari = state(Some(yggdrasil_ari::AriClient::new(
         format!("http://127.0.0.1:{port}/ari"),

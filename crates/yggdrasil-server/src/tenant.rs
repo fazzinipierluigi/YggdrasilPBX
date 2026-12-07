@@ -112,6 +112,9 @@ pub struct AppState {
     /// SIP su TLS: fonte del certificato, controllo periodico e listener
     /// HTTPS ricaricabile. Il predefinito non ha fonte.
     pub sip_tls: std::sync::Arc<crate::sip_tls::SipTlsShared>,
+    /// TFTP integrato: configurazione, stato del listener e contatori. Il
+    /// predefinito è spento.
+    pub tftp: std::sync::Arc<crate::tftp::TftpShared>,
 }
 
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {

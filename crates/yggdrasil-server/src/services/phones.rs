@@ -774,11 +774,13 @@ fn secure_refused_pending(phone: &Phone) -> bool {
     let Some(refused) = &phone.last_refused else {
         return false;
     };
-    refused.reason == Some(RefusedReason::SecureConfigOverHttp)
-        && !phone
-            .last_fetch
-            .as_ref()
-            .is_some_and(|fetch| fetch.scheme == FetchScheme::Https && fetch.at > refused.at)
+    matches!(
+        refused.reason,
+        Some(RefusedReason::SecureConfigOverHttp | RefusedReason::SecureConfigOverTftp)
+    ) && !phone
+        .last_fetch
+        .as_ref()
+        .is_some_and(|fetch| fetch.scheme == FetchScheme::Https && fetch.at > refused.at)
 }
 
 /// Regole del SIP cifrato sul telefono (spec §10.1): trasporto `tls` con il
