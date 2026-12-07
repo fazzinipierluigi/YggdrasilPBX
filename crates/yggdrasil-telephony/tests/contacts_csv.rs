@@ -185,6 +185,7 @@ fn errors_capped_at_100() {
     let plan = plan_import(&HashSet::new(), 0, parse(&text), ImportMode::Aggiungi);
     assert_eq!(plan.errors.len(), MAX_REPORTED_ERRORS);
     assert_eq!(plan.errors[0].row, 2);
+    assert_eq!(plan.more, 50);
 }
 
 #[test]

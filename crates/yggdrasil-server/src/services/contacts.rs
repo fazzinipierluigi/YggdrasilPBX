@@ -11,6 +11,7 @@ use mongodb::bson::oid::ObjectId;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use yggdrasil_acl::Level;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::contacts::{
     CallerNameMode, Contact, ContactFields, ContactMatch, ContactPage, ContactPatch, ContactStore,
@@ -67,8 +68,8 @@ pub struct SettingsView {
     pub lookup: LookupStats,
 }
 
-/// Ultima pagina ammessa dell'elenco: oltre non ci può essere nulla.
-fn last_page() -> u64 {
+/// Pagine possibili dell'elenco (da 0): oltre non ci può essere nulla.
+fn page_count() -> u64 {
     MAX_CONTACTS.div_ceil(PAGE_SIZE)
 }
 
@@ -148,34 +149,53 @@ async fn duplicates_of(
         .map_err(ServiceError::internal)
 }
 
+/// Sotto `Lettura` email e note non si vedono: il livello di chi chiede
+/// decide qui, una volta sola, per REST, pannello e TUI.
+fn strip_for(level: Level, mut contact: Contact) -> Contact {
+    if level < Level::Lettura {
+        contact.email.clear();
+        contact.notes.clear();
+    }
+    contact
+}
+
 pub async fn list(
     _state: &AppState,
     tenant: &TenantContext,
+    level: Level,
     q: &str,
     page: u64,
 ) -> Result<ContactPage, ServiceError> {
     check_query(q)?;
-    if page > last_page() {
+    if page >= page_count() {
         return Err(ServiceError::Invalid {
             field: "page",
             message: "Pagina fuori intervallo".to_string(),
         });
     }
-    store(tenant)
+    let mut found = store(tenant)
         .list(q, page)
         .await
-        .map_err(ServiceError::internal)
+        .map_err(ServiceError::internal)?;
+    found.items = found
+        .items
+        .into_iter()
+        .map(|contact| strip_for(level, contact))
+        .collect();
+    Ok(found)
 }
 
 pub async fn get(
     _state: &AppState,
     tenant: &TenantContext,
+    level: Level,
     id: &str,
 ) -> Result<Contact, ServiceError> {
     store(tenant)
         .get(parse_id(id)?)
         .await
         .map_err(ServiceError::internal)?
+        .map(|contact| strip_for(level, contact))
         .ok_or(ServiceError::NotFound)
 }
 
@@ -360,6 +380,7 @@ pub async fn import_csv(
     let mut report = ImportReport {
         warnings: plan.warnings.clone(),
         errors: plan.errors.clone(),
+        more: plan.more,
         ..ImportReport::default()
     };
     if !plan.errors.is_empty() || dry_run {

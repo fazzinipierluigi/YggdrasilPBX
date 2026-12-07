@@ -15,7 +15,10 @@ use axum::{Json, Router, middleware};
 use mongodb::bson::DateTime;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_acl::{
+    Authorized, EffectiveRoles, Elevated, Level, Module, PermissionDeclaration, RequiredPermission,
+    effective_level,
+};
 use yggdrasil_telephony::contacts::{
     Contact, ContactFields, ContactMatch, ContactPatch, ContactsSettings, ImportMode,
     MAX_IMPORT_BYTES,
@@ -77,6 +80,16 @@ impl IntoResponse for ContactError {
     }
 }
 
+/// Livello effettivo di chi chiede sul modulo `Contacts` (un grant
+/// breakglass attivo vale `Scrittura`, come in `Authorized`).
+fn level_of(roles: &EffectiveRoles, elevated: Option<Extension<Elevated>>) -> Level {
+    if elevated.is_some_and(|Extension(Elevated(value))| value) {
+        Level::Scrittura
+    } else {
+        effective_level(&roles.0, Module::Contacts)
+    }
+}
+
 fn at(date: DateTime) -> String {
     date.try_to_rfc3339_string().unwrap_or_default()
 }
@@ -134,7 +147,8 @@ async fn duplicates_view(
 ) -> Vec<Value> {
     let mut out = Vec::new();
     for duplicate in duplicates {
-        let number = match service::get(state, tenant, &duplicate.id.to_hex()).await {
+        let number = match service::get(state, tenant, Level::Elenco, &duplicate.id.to_hex()).await
+        {
             Ok(other) => other
                 .numbers
                 .iter()
@@ -177,9 +191,12 @@ async fn list_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
+    Extension(roles): Extension<EffectiveRoles>,
+    elevated: Option<Extension<Elevated>>,
     Query(query): Query<ListQuery>,
 ) -> Result<Response, ContactError> {
-    let page = service::list(&state, &tenant, &query.q, query.page).await?;
+    let level = level_of(&roles, elevated);
+    let page = service::list(&state, &tenant, level, &query.q, query.page).await?;
     Ok(Json(json!({
         "items": page.items.iter().map(summary).collect::<Vec<_>>(),
         "total": page.total,
@@ -193,9 +210,12 @@ async fn get_handler(
     _auth: Authorized,
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
+    Extension(roles): Extension<EffectiveRoles>,
+    elevated: Option<Extension<Elevated>>,
     Path(IdPath { id }): Path<IdPath>,
 ) -> Result<Response, ContactError> {
-    let contact = service::get(&state, &tenant, &id).await?;
+    let level = level_of(&roles, elevated);
+    let contact = service::get(&state, &tenant, level, &id).await?;
     Ok(Json(detail(&contact)).into_response())
 }
 

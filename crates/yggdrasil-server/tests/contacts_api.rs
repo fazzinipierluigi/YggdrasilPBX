@@ -1028,7 +1028,7 @@ async fn page_and_query_limits_are_422() {
     let fx = fixture().await;
     for uri in [
         "/acme/contacts?page=99999999999999999".to_string(),
-        "/acme/contacts?page=401".to_string(),
+        "/acme/contacts?page=400".to_string(),
         format!("/acme/contacts?q={}", "a".repeat(101)),
         format!("/acme/contacts/export?q={}", "a".repeat(101)),
     ] {
@@ -1039,7 +1039,7 @@ async fn page_and_query_limits_are_422() {
     let r = send(
         &fx.router,
         "GET",
-        &format!("/acme/contacts?page=400&q={}", "a".repeat(100)),
+        &format!("/acme/contacts?page=399&q={}", "a".repeat(100)),
         &fx.admin,
         None,
     )
@@ -1098,4 +1098,39 @@ async fn tenant_isolation() {
     )
     .await;
     assert_eq!(own.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn service_strips_email_and_notes_below_lettura() {
+    use yggdrasil_server::services::contacts as service;
+    let fx = fixture().await;
+    let ctx = tenant(&fx.state, "acme");
+    let id = create(&fx, mario()).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (level, visible) in [
+        (Level::Elenco, false),
+        (Level::Lettura, true),
+        (Level::Scrittura, true),
+    ] {
+        let page = service::list(&fx.state, &ctx, level, "", 0).await.unwrap();
+        assert_eq!(page.items[0].email.is_empty(), !visible, "{level:?}");
+        assert_eq!(page.items[0].notes.is_empty(), !visible, "{level:?}");
+        let one = service::get(&fx.state, &ctx, level, &id).await.unwrap();
+        assert_eq!(one.email.is_empty(), !visible, "{level:?}");
+        assert_eq!(one.notes.is_empty(), !visible, "{level:?}");
+        assert_eq!(one.first_name, "Mario");
+    }
+}
+
+#[tokio::test]
+async fn import_reports_errors_beyond_the_listed_ones() {
+    let fx = fixture().await;
+    let rows: Vec<String> = (0..130).map(|_| "Mario;Rossi;abc".to_string()).collect();
+    let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let r = import(&fx, "mode=aggiungi", csv(&refs)).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.json()["errors"].as_array().unwrap().len(), 100);
+    assert_eq!(r.json()["more"], 30);
 }

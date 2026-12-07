@@ -60,6 +60,8 @@ pub struct ImportPlan {
     pub delete: Vec<ObjectId>,
     pub warnings: Vec<String>,
     pub errors: Vec<RowError>,
+    /// Errori oltre i primi `MAX_REPORTED_ERRORS` elencati.
+    pub more: u64,
 }
 
 /// Contatti creati, aggiornati e tolti da un'importazione.
@@ -390,6 +392,7 @@ pub fn plan_import(
         });
     }
     plan.errors.sort_by_key(|e| e.row);
+    plan.more = plan.errors.len().saturating_sub(MAX_REPORTED_ERRORS) as u64;
     plan.errors.truncate(MAX_REPORTED_ERRORS);
     if plan.errors.is_empty() {
         plan.delete = would_delete;
