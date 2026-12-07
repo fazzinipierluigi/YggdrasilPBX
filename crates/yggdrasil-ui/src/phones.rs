@@ -137,11 +137,15 @@ pub const SRTP_LEVELS: [(&str, &str); 3] = [
 ];
 /// Motivi dell'ultimo rifiuto: valore (serde di `RefusedReason`) ed
 /// etichetta.
-pub const REFUSED_REASONS: [(&str, &str); 2] = [
+pub const REFUSED_REASONS: [(&str, &str); 3] = [
     ("plain_http", "HTTP in chiaro non ammesso"),
     (
         "secure_config_over_http",
         "Configurazione cifrata richiesta in HTTP in chiaro",
+    ),
+    (
+        "secure_config_over_tftp",
+        "Configurazione cifrata richiesta in TFTP",
     ),
 ];
 
@@ -155,7 +159,11 @@ pub fn refused_reason_label(value: &str) -> String {
 pub const LANGUAGES: [(&str, &str); 2] = [("it", "Italiano"), ("en", "Inglese")];
 
 /// Schema dell'ultimo scaricamento: valore ed etichetta.
-pub const SCHEMES: [(&str, &str); 2] = [("https", "HTTPS"), ("http", "HTTP in chiaro")];
+pub const SCHEMES: [(&str, &str); 3] = [
+    ("https", "HTTPS"),
+    ("http", "HTTP in chiaro"),
+    ("tftp", "TFTP"),
+];
 
 /// Avvisi della pagina del telefono: valore (serde di `PhoneWarning`, per
 /// i tasti il `type` di `KeyWarning`) ed etichetta, nell'ordine in cui il
@@ -1058,9 +1066,108 @@ pub const DEFAULT_VERSION_MISSING: &str =
 pub const RENDER_BUSY: &str =
     "Troppi file personalizzati in elaborazione in questo momento: riprovare fra qualche secondo";
 
+// ---------------------------------------------------- TFTP e guida DHCP ----
+//
+// Fase 3, pezzo 5: TFTP integrato della piattaforma e guida DHCP del tenant
+// (spec §11, §12, §14). Condivisi con la TUI.
+
+/// Scheda «TFTP» della pagina di piattaforma.
+pub const TAB_TFTP: &str = "TFTP";
+/// Scheda «Impostazioni» della pagina di piattaforma (le impostazioni di oggi).
+pub const TAB_PLATFORM_SETTINGS: &str = "Indirizzi";
+pub const TFTP_TITLE: &str = "TFTP integrato";
+pub const TFTP_DESCRIPTION: &str = "Un server TFTP in sola lettura per i telefoni che scaricano la configurazione dall'opzione 66 del DHCP. Risponde solo alle reti fidate della pagina Sicurezza.";
+pub const TFTP_ENABLE_LABEL: &str = "Attiva il TFTP";
+pub const TFTP_PORT_LABEL: &str = "Porta TFTP";
+pub const TFTP_PORT_HINT: &str = "Da 1024 a 65535, diversa da 5060 e 5061. La porta 69 non si apre: si reindirizza sull'host (vedi sotto).";
+pub const TFTP_SAVED: &str = "TFTP salvato";
+pub const TFTP_STATE_LABEL: &str = "Stato";
+pub const TFTP_SINCE_LABEL: &str = "Da";
+pub const TFTP_TRANSFERS_LABEL: &str = "Trasferimenti in corso";
+pub const TFTP_REFUSED_LABEL: &str = "Richieste scartate (rete non fidata)";
+pub const TFTP_ERROR_TITLE: &str = "Il TFTP non riesce ad ascoltare";
+pub const LISTENER_ON: &str = "In ascolto";
+pub const LISTENER_OFF: &str = "Spento";
+pub const LISTENER_ERROR: &str = "Errore";
+pub const PORT_69_TITLE: &str = "Reindirizzare la porta 69";
+/// Guida al reindirizzamento della 69 sulla porta del TFTP: il servizio non
+/// ha privilegi e non apre la 69, la regola la scrive l'amministratore
+/// dell'host. `{port}` è la porta TFTP configurata ([`port_69_help`]).
+pub const PORT_69_HELP: &str = "Il servizio non apre la porta 69: la regola di reindirizzamento la scrive l'amministratore dell'host. Con nftables:\n\nnft add table inet ygg_tftp\nnft add chain inet ygg_tftp prerouting '{ type nat hook prerouting priority dstnat; }'\nnft add rule inet ygg_tftp prerouting udp dport 69 redirect to :{port}\n\nCon iptables:\n\niptables -t nat -A PREROUTING -p udp --dport 69 -j REDIRECT --to-ports {port}\n\nApri la porta TFTP nel firewall dell'host solo verso la LAN.";
+/// [`PORT_69_HELP`] con la porta del TFTP.
+pub fn port_69_help(port: u16) -> String {
+    PORT_69_HELP.replace("{port}", &port.to_string())
+}
+/// Il TFTP porta il token del tenant in chiaro sulla rete fidata.
+pub const TOKEN_IN_LAN_NOTE: &str = "Il percorso TFTP porta il token del tenant in chiaro sulla rete locale, come l'opzione 66 del DHCP: chi può leggere la rete lo vede. Per un file con password serve comunque il MAC registrato. Se non ti fidi della rete, lascia il TFTP spento e usa l'HTTPS.";
+/// Più indirizzi sull'host: la risposta esce dall'indirizzo scelto dal routing.
+pub const MULTI_ADDRESS_NOTE: &str = "Su un host con più indirizzi la risposta esce dall'indirizzo scelto dal routing: se è diverso da quello a cui il telefono ha scritto, il telefono la scarta.";
+/// Nessuna configurazione cifrata in TFTP.
+pub const TFTP_NO_ENCRYPTED_NOTE: &str = "Le configurazioni con linee cifrate (password SIP in chiaro nel file) non si scaricano in TFTP: il telefono riceve l'errore 2 e deve usare l'HTTPS.";
+
+/// Card «Rete locale» del tenant (scheda «Impostazioni»).
+pub const LAN_CARD_TITLE: &str = "Rete locale";
+pub const LAN_CARD_DESCRIPTION: &str =
+    "Come i telefoni della rete locale trovano la configurazione, dal DHCP o dal TFTP.";
+pub const TFTP_URL_LABEL: &str = "URL TFTP";
+pub const TFTP_OFF_NOTE: &str = "Il TFTP è spento dalla piattaforma";
+pub const TFTP_URL_MASKED_NOTE: &str =
+    "Il token è nascosto: lo vede solo chi può modificare i telefoni.";
+pub const DHCP_GUIDE_TITLE: &str = "Guida DHCP";
+pub const DHCP_GUIDE_DESCRIPTION: &str = "I valori da mettere nelle opzioni del server DHCP, per produttore. Il token nell'opzione è visibile a tutta la rete locale.";
+pub const DHCP_NO_GUIDE: &str =
+    "La guida compare quando il provisioning è acceso e c'è un host SIP.";
+pub const DHCP_OPTION_LABEL: &str = "Opzione";
+pub const DHCP_VENDORS_LABEL: &str = "Produttori";
+pub const DHCP_VALUE_LABEL: &str = "Valore";
+pub const DHCP_NOTE_LABEL: &str = "Nota";
+/// Badge delle righe della guida che la documentazione del produttore non
+/// conferma.
+pub const TO_VERIFY: &str = "Da verificare";
+/// Porta TFTP non valida (fuori da 1024-65535 o non numerica).
+pub const INVALID_TFTP_PORT: &str =
+    "Porta TFTP non valida: un numero da 1024 a 65535 (la 69 si reindirizza sull'host)";
+/// Porta TFTP uguale a una del SIP.
+pub const TFTP_PORT_IS_SIP: &str = "Porta TFTP non valida: 5060 e 5061 sono le porte del SIP";
+
+/// Stato del listener: «In ascolto», «Errore» o «Spento».
+pub fn listener_label(status: &crate::server::ListenerStatusView) -> &'static str {
+    if status.listening {
+        LISTENER_ON
+    } else if status.error.is_some() {
+        LISTENER_ERROR
+    } else {
+        LISTENER_OFF
+    }
+}
+
+/// Porta TFTP dal modulo; i messaggi sono quelli dei 422 della REST.
+pub fn parse_tftp_port(text: &str) -> Result<u16, &'static str> {
+    let port: u16 = text.trim().parse().map_err(|_| INVALID_TFTP_PORT)?;
+    if port < 1024 {
+        return Err(INVALID_TFTP_PORT);
+    }
+    if port == 5060 || port == 5061 {
+        return Err(TFTP_PORT_IS_SIP);
+    }
+    Ok(port)
+}
+
+/// Produttori di una riga della guida, dai valori serde, separati da virgola.
+pub fn dhcp_vendors_label(vendors: &[String]) -> String {
+    vendors
+        .iter()
+        .map(|vendor| label_of(&VENDORS, vendor))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Messaggi del TFTP (confluiscono in `MANAGE_MESSAGES`).
+pub const TFTP_MESSAGES: [&str; 2] = [INVALID_TFTP_PORT, TFTP_PORT_IS_SIP];
+
 /// Tutti i messaggi d'errore dei telefoni che la UI può mostrare (elenco
 /// chiuso: confluiscono in `MANAGE_MESSAGES`).
-pub const MESSAGES: [&str; 51] = [
+pub const MESSAGES: [&str; 53] = [
     INVALID_MAC,
     INVALID_VENDOR,
     INVALID_MODEL,
@@ -1112,11 +1219,13 @@ pub const MESSAGES: [&str; 51] = [
     UPLOAD_NO_MODELS,
     DEFAULT_VERSION_MISSING,
     RENDER_BUSY,
+    INVALID_TFTP_PORT,
+    TFTP_PORT_IS_SIP,
 ];
 
 /// Campi dei moduli dei telefoni e del provisioning (gli stessi di
 /// `ServiceError` del servizio e della REST).
-pub const FIELDS: [&str; 26] = [
+pub const FIELDS: [&str; 27] = [
     "mac",
     "vendor",
     "model",
@@ -1143,6 +1252,7 @@ pub const FIELDS: [&str; 26] = [
     "models",
     "note",
     "sha256",
+    "port",
 ];
 
 /// Testo di un `ServiceError::Invalid` del servizio dei telefoni, dal campo.
@@ -1173,6 +1283,7 @@ pub fn invalid_message(field: &str) -> &'static str {
         "models" => INVALID_FIRMWARE_MODELS,
         "note" => INVALID_FIRMWARE_NOTE,
         "sha256" => INVALID_SHA256,
+        "port" => INVALID_TFTP_PORT,
         _ => crate::server::INVALID_VALUE,
     }
 }

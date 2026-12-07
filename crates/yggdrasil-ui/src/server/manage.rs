@@ -608,6 +608,9 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::phones::UPLOAD_NO_MODELS,
     crate::phones::DEFAULT_VERSION_MISSING,
     crate::phones::RENDER_BUSY,
+    // TFTP integrato (Fase 3, pezzo 5).
+    crate::phones::INVALID_TFTP_PORT,
+    crate::phones::TFTP_PORT_IS_SIP,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
