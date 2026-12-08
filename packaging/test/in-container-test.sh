@@ -12425,7 +12425,7 @@ ui_status=$(pc_page pc-form178 "/$tenant_slug/admin/extensions/178" "$acme_cooki
 check "form dell'interno 178 (mrossi) -> 200 con «Utente collegato» (stato $ui_status)" \
     test "$ui_status $(body_has pc-form178 'Utente collegato' && echo trovato)" = "200 trovato"
 check "extension_linkable_users: pc178 su 178, pc179 assente (tolto)" \
-    test "$(ct_tui pc-tui-legabili '{"op":"extension_linkable_users"}' '[(u["username"], u["extension"]) for u in r["Ok"] if u["username"].startswith("pc1")]')" = "[('pc178', '178')]"
+    test "$(ct_tui pc-tui-legabili '{"op":"extension_linkable_users"}' '[(u["username"], u["extension"]) for u in r["Ok"] if u["username"] in ("pc178", "pc179")]')" = "[('pc178', '178')]"
 check "extension_link_set di pc178 su 179: errore «Utente già legato all'interno 178»" \
     grep -qF "Utente già legato all'interno 178" < <(ct_tui pc-tui-doppio "{\"op\":\"extension_link_set\",\"number\":\"179\",\"user_id\":\"$pc_id178\"}" 'r')
 pc_t=$(date +%s)
