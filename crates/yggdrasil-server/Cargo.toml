@@ -60,6 +60,8 @@ libc = "0.2.189"
 lettre = { workspace = true }
 notify = { workspace = true }
 futures = { workspace = true }
+# Password temporanee generate dal servizio degli utenti (`OsRng`).
+rand = { workspace = true }
 age = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }

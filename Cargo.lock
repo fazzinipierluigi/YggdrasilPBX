@@ -7834,6 +7834,7 @@ dependencies = [
  "libc",
  "mongodb",
  "notify",
+ "rand 0.8.8",
  "rcgen",
  "reqwest",
  "rust-embed",
