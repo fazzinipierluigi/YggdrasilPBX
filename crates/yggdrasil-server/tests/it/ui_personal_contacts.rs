@@ -284,6 +284,7 @@ fn the_personal_pages_and_server_functions_are_declared_as_tenant_self() {
     for path in [
         "/api/personal_me",
         "/api/personal_settings_save",
+        "/api/personal_phone_directory_save",
         "/api/personal_contacts_list",
         "/api/personal_contact_get",
         "/api/personal_contact_save",
@@ -947,4 +948,210 @@ async fn caller_name_save_keeps_phone_directory() {
         .unwrap();
     assert!(!settings.caller_name);
     assert!(settings.phone_directory);
+}
+
+// ------------------------------------------- rubrica sul telefono ----
+
+/// Rubrica sui telefoni del tenant accesa, con l'elenco personale ammesso
+/// o no.
+async fn directory_on(fx: &Fixture, personal: bool) {
+    use yggdrasil_telephony::provisioning::directory::{DirectorySettings, store};
+    store::save_directory_settings(
+        &tenant_db(&fx.state),
+        &DirectorySettings {
+            enabled: true,
+            personal,
+            ..DirectorySettings::default()
+        },
+        "amministratore",
+    )
+    .await
+    .unwrap();
+}
+
+/// Il testo nell'HTML, anche con l'apostrofo codificato da Leptos.
+fn html_has(html: &str, text: &str) -> bool {
+    html.contains(text) || html.contains(&text.replace('\'', "&#x27;"))
+}
+
+/// Pezzo 8: lo Switch «Mostra i miei contatti sul telefono» con il testo
+/// della spec §8.2, spento di predefinito, salvato solo per sé e senza
+/// toccare il nome del chiamante.
+#[tokio::test]
+async fn phone_directory_switch_is_personal_and_off_by_default() {
+    use yggdrasil_ui::personal_contacts as texts;
+
+    let fx = fixture().await;
+    let alice = person(&fx.state, "alice", vec![]).await;
+    let bruno = person(&fx.state, "bruno", vec![]).await;
+    make_extension(&fx, "101", "Alice interno").await;
+    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state), "101", Some(&alice.id))
+        .await
+        .unwrap();
+    directory_on(&fx, true).await;
+
+    let me = call(&fx, "personal_me", "tenant=acme", &alice.cookie).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.body);
+    assert_eq!(me.json()["phone_directory"], false, "{}", me.body);
+    assert_eq!(
+        me.json()["phone_directory_unavailable"],
+        serde_json::Value::Null
+    );
+    let html = page(&fx, "/acme/admin/me/contacts", &alice.cookie)
+        .await
+        .body;
+    assert!(html_has(&html, texts::PHONE_DIRECTORY_SWITCH), "{html}");
+    assert!(html_has(&html, texts::PHONE_DIRECTORY_HELP), "{html}");
+    assert!(html_has(&html, texts::PHONE_DIRECTORY_NEVER), "{html}");
+    assert!(html.contains("id=\"personal-phone-directory\""), "{html}");
+    assert!(
+        !html_has(&html, texts::PHONE_DIRECTORY_UNAVAILABLE),
+        "{html}"
+    );
+
+    let saved = call(
+        &fx,
+        "personal_phone_directory_save",
+        "tenant=acme&phone_directory=true",
+        &alice.cookie,
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(saved.json()["phone_directory"], true);
+    assert_eq!(saved.json()["caller_name"], true);
+    let settings =
+        yggdrasil_telephony::contacts::load_personal_settings(&tenant_db(&fx.state), &alice.id)
+            .await
+            .unwrap();
+    assert!(settings.phone_directory && settings.caller_name);
+    // La scelta di Alice non tocca quella di Bruno.
+    let other = call(&fx, "personal_me", "tenant=acme", &bruno.cookie).await;
+    assert_eq!(other.json()["phone_directory"], false);
+    // Il nome del chiamante non spegne la rubrica sul telefono.
+    let saved = call(
+        &fx,
+        "personal_settings_save",
+        "tenant=acme&caller_name=false",
+        &alice.cookie,
+    )
+    .await;
+    assert_eq!(saved.json()["phone_directory"], true, "{}", saved.body);
+}
+
+/// Pezzo 8: lo Switch è disattivato e spiegato senza interno, con un
+/// interno postazione e con i personali spenti dal tenant (o la rubrica
+/// spenta).
+#[tokio::test]
+async fn phone_directory_switch_is_disabled_and_explained() {
+    use yggdrasil_ui::personal_contacts as texts;
+
+    let fx = fixture().await;
+    let alice = person(&fx.state, "alice", vec![]).await;
+    let reason = |reply: &Reply| reply.json()["phone_directory_unavailable"].clone();
+
+    // Nessun interno.
+    directory_on(&fx, true).await;
+    let me = call(&fx, "personal_me", "tenant=acme", &alice.cookie).await;
+    assert_eq!(reason(&me), "senza_interno", "{}", me.body);
+    let html = page(&fx, "/acme/admin/me/contacts", &alice.cookie)
+        .await
+        .body;
+    assert!(
+        html_has(&html, texts::PHONE_DIRECTORY_NO_EXTENSION),
+        "{html}"
+    );
+    assert!(
+        html_has(&html, texts::PHONE_DIRECTORY_UNAVAILABLE),
+        "{html}"
+    );
+    let switch = html
+        .split("id=\"personal-phone-directory\"")
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .unwrap_or_else(|| panic!("{html}"));
+    assert!(switch.contains("disabled"), "{switch}");
+
+    // Interno postazione.
+    make_extension(&fx, "101", "Alice interno").await;
+    let db = tenant_db(&fx.state);
+    yggdrasil_telephony::contacts::link_user(&db, "101", Some(&alice.id))
+        .await
+        .unwrap();
+    yggdrasil_telephony::extension::set_extension_options(&db, "101", None, 1, None, true)
+        .await
+        .unwrap();
+    let me = call(&fx, "personal_me", "tenant=acme", &alice.cookie).await;
+    assert_eq!(reason(&me), "postazione", "{}", me.body);
+    let html = page(&fx, "/acme/admin/me/contacts", &alice.cookie)
+        .await
+        .body;
+    assert!(html_has(&html, texts::PHONE_DIRECTORY_HOT_DESK), "{html}");
+
+    // Personali spenti dal tenant.
+    yggdrasil_telephony::extension::set_extension_options(&db, "101", None, 1, None, false)
+        .await
+        .unwrap();
+    directory_on(&fx, false).await;
+    let me = call(&fx, "personal_me", "tenant=acme", &alice.cookie).await;
+    assert_eq!(reason(&me), "spenti", "{}", me.body);
+    let html = page(&fx, "/acme/admin/me/contacts", &alice.cookie)
+        .await
+        .body;
+    assert!(html_has(&html, texts::PHONE_DIRECTORY_TENANT_OFF), "{html}");
+    directory_on(&fx, true).await;
+    let me = call(&fx, "personal_me", "tenant=acme", &alice.cookie).await;
+    assert_eq!(reason(&me), serde_json::Value::Null, "{}", me.body);
+}
+
+/// Pezzo 8, spec §8.6: l'ultimo scaricamento dei propri contatti, solo
+/// all'utente a cui appartengono.
+#[tokio::test]
+async fn phone_directory_last_only_for_self() {
+    use yggdrasil_ui::personal_contacts as texts;
+
+    let fx = fixture().await;
+    let alice = person(&fx.state, "alice", vec![]).await;
+    let bruno = person(&fx.state, "bruno", vec![]).await;
+    tenant_db(&fx.state)
+        .collection::<mongodb::bson::Document>("phones")
+        .insert_one(mongodb::bson::doc! {
+            "_id": "805ec0aa1601",
+            "last_personal": {
+                "at": mongodb::bson::DateTime::from_millis(1_796_640_000_000),
+                "ip": "192.0.2.10",
+                "user_id": alice.id.clone(),
+                "entries": 3,
+            },
+        })
+        .await
+        .unwrap();
+    let me = call(&fx, "personal_me", "tenant=acme", &alice.cookie).await;
+    assert_eq!(
+        me.json()["phone_directory_last"]["ip"],
+        "192.0.2.10",
+        "{}",
+        me.body
+    );
+    assert_eq!(
+        me.json()["phone_directory_last"]["at_unix"],
+        1_796_640_000,
+        "{}",
+        me.body
+    );
+    let html = page(&fx, "/acme/admin/me/contacts", &alice.cookie)
+        .await
+        .body;
+    assert!(html_has(&html, texts::PHONE_DIRECTORY_LAST), "{html}");
+    assert!(html.contains("192.0.2.10"), "{html}");
+    let other = call(&fx, "personal_me", "tenant=acme", &bruno.cookie).await;
+    assert_eq!(
+        other.json()["phone_directory_last"],
+        serde_json::Value::Null,
+        "{}",
+        other.body
+    );
+    let html = page(&fx, "/acme/admin/me/contacts", &bruno.cookie)
+        .await
+        .body;
+    assert!(!html.contains("192.0.2.10"), "{html}");
 }

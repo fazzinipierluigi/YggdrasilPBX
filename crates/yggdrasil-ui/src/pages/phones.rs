@@ -39,6 +39,7 @@ use crate::pages::manage::{
     RowEditButton, RowFn, SectionCard, SelectField, SuccessNotice, TextField, encode_query,
     field_error, general_error, link_button_class, use_hydrated,
 };
+use crate::pages::phone_directory::{DirectoryCard, DirectoryPhoneCard};
 use crate::pages::phone_files::{FilesTab, FirmwareTab};
 use crate::pages::phone_keys::{KeyWarnings, KeysTab};
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -60,13 +61,14 @@ use crate::phones::{
     settings_notes, time_format_label, warning_label,
 };
 use crate::server::{
-    AccessLevel, ExtensionSlot, ExtraLineRow, FileTemplateRowView, FirmwareRowView, KeyErrorRow,
-    KeyTemplateRow, KeyWarningRow, ManageError, ModelView, OverridesForm, PhoneCreate, PhoneDelete,
-    PhoneDetailView, PhoneFormOptions, PhoneKeysView, PhoneRow, PhoneUnknownDelete, PhoneUpdate,
-    PhonesView, ProvisioningRotate, ProvisioningSettingsSave, ProvisioningSettingsView,
-    UnknownPhoneRow, current_permissions, extension_phones, format_extra_lines, phone_choices,
-    phone_connect_url, phone_files, phone_firmware, phone_get, phone_key_templates, phone_keys,
-    phone_models, phones_list, phones_unknown, provisioning_settings,
+    AccessLevel, DirectorySettingsView, ExtensionSlot, ExtraLineRow, FileTemplateRowView,
+    FirmwareRowView, KeyErrorRow, KeyTemplateRow, KeyWarningRow, ManageError, ModelView,
+    OverridesForm, PhoneCreate, PhoneDelete, PhoneDetailView, PhoneFormOptions, PhoneKeysView,
+    PhoneRow, PhoneUnknownDelete, PhoneUpdate, PhonesView, ProvisioningRotate,
+    ProvisioningSettingsSave, ProvisioningSettingsView, UnknownPhoneRow, current_permissions,
+    directory_settings, extension_phones, format_extra_lines, phone_choices, phone_connect_url,
+    phone_files, phone_firmware, phone_get, phone_key_templates, phone_keys, phone_models,
+    phones_list, phones_unknown, provisioning_settings,
 };
 use icons::Smartphone;
 use leptos::form::ActionForm;
@@ -283,6 +285,10 @@ pub fn PhonesPage() -> impl IntoView {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| phone_key_templates(tenant.clone()))
     });
+    let directory = with_read.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(|| (), move |_| directory_settings(tenant.clone()))
+    });
     let files = with_read.then(|| {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| phone_files(tenant.clone()))
@@ -322,6 +328,10 @@ pub fn PhonesPage() -> impl IntoView {
                                 Some(templates) => Some(templates.await),
                                 None => None,
                             };
+                            let directory = match directory {
+                                Some(directory) => Some(directory.await),
+                                None => None,
+                            };
                             let extra = match (files, firmware) {
                                 (Some(files), Some(firmware)) => Some((files.await, firmware.await)),
                                 _ => None,
@@ -335,6 +345,7 @@ pub fn PhonesPage() -> impl IntoView {
                                     settings=settings
                                     templates=templates
                                     extra=extra
+                                    directory=directory
                                     can_write=can_write
                                 />
                             }
@@ -359,6 +370,8 @@ pub fn PhonesTabs(
     templates: Option<Result<Vec<KeyTemplateRow>, ManageError>>,
     /// Schede «File personalizzati» e «Firmware» (Fase 3, pezzo 3).
     extra: Option<PhoneExtraTabs>,
+    /// Card «Rubrica sui telefoni» della scheda Impostazioni (pezzo 8).
+    directory: Option<Result<DirectorySettingsView, ManageError>>,
     can_write: bool,
 ) -> impl IntoView {
     let phones_view = match phones {
@@ -395,9 +408,10 @@ pub fn PhonesTabs(
         Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
     };
     let settings = match settings {
-        Ok(view) => {
-            view! { <SettingsTab view=view tenant=tenant.clone() can_write=can_write /> }.into_any()
+        Ok(view) => view! {
+            <SettingsTab view=view directory=directory tenant=tenant.clone() can_write=can_write />
         }
+        .into_any(),
         Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
     };
     view! {
@@ -735,7 +749,19 @@ fn UnknownActions(row: UnknownPhoneRow, tenant: String) -> impl IntoView {
 /// Scheda «Impostazioni»: URL (con «Copia» e la rotazione solo con
 /// `Scrittura`), come collegare i telefoni, e le impostazioni.
 #[component]
-fn SettingsTab(view: ProvisioningSettingsView, tenant: String, can_write: bool) -> impl IntoView {
+fn SettingsTab(
+    view: ProvisioningSettingsView,
+    directory: Option<Result<DirectorySettingsView, ManageError>>,
+    tenant: String,
+    can_write: bool,
+) -> impl IntoView {
+    let directory = directory.map(|directory| match directory {
+        Ok(directory) => view! {
+            <DirectoryCard view=directory tenant=tenant.clone() can_write=can_write />
+        }
+        .into_any(),
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
+    });
     let url = match (&view.url, view.enabled) {
         (Some(url), true) if !view.url_masked => {
             view! { <CopyField label=URL_LABEL id="prov-url" value=url.clone() /> }.into_any()
@@ -774,6 +800,7 @@ fn SettingsTab(view: ProvisioningSettingsView, tenant: String, can_write: bool) 
             </SectionCard>
             <LanCard view=view.clone() />
             {form}
+            {directory}
         </div>
     }
     .into_any()
@@ -1754,6 +1781,10 @@ pub fn PhoneEditor(
             <LinesCard lines=detail.lines.clone() />
             <EffectiveCard detail=detail.clone() dect=dect />
             <FetchCard detail=detail.clone() />
+            <DirectoryPhoneCard
+                last=detail.last_directory.clone()
+                urls=detail.directory_urls.clone()
+            />
             <ConnectCard url=url />
         </div>
     };

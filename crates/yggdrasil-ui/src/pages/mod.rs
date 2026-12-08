@@ -26,6 +26,7 @@ pub mod outbound_rules;
 pub mod paging;
 pub mod parking;
 pub mod personal_contacts;
+pub mod phone_directory;
 pub mod phone_files;
 pub mod phone_keys;
 pub mod phones;

@@ -2075,3 +2075,321 @@ async fn phones_offer_tls_and_show_the_effective_lines() {
         texts::WARNING_CERT_HOST_MISMATCH
     );
 }
+
+// ------------------------------------------- rubrica sui telefoni ----
+
+/// Il testo nell'HTML, anche con l'apostrofo e i segni di minore e maggiore
+/// codificati da Leptos.
+fn html_has(html: &str, text: &str) -> bool {
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&#x27;");
+    html.contains(text) || html.contains(&escaped)
+}
+
+fn directory_body(
+    enabled: bool,
+    lists: (bool, bool, bool),
+    max: &str,
+    refresh: &str,
+    prefix: &str,
+) -> String {
+    format!(
+        "tenant=acme&enabled={enabled}&extensions={}&shared={}&personal={}&max_entries={max}&refresh_min={refresh}&outside_prefix={prefix}",
+        lists.0, lists.1, lists.2
+    )
+}
+
+/// Card «Rubrica sui telefoni» della scheda Impostazioni (pezzo 8): valori,
+/// Alert del tbook Snom, URL d'esempio con il token solo per `Scrittura`,
+/// salvataggio solo con `Scrittura`, errori sul campo con i testi condivisi
+/// e l'Alert dell'HTTP in chiaro.
+#[tokio::test]
+async fn directory_card_values_save_and_errors() {
+    use yggdrasil_ui::phones as texts;
+
+    let fx = fixture().await;
+    configure_platform(&fx).await;
+    let cookie = admin(&fx.state).await;
+    let reader = tenant_user(&fx.state, "lettore", vec![(Module::Phones, Level::Lettura)]).await;
+    let token = prov::load_settings(&context(&fx.state).db)
+        .await
+        .unwrap()
+        .token;
+
+    let reply = page(&fx, "/acme/admin/phones?scheda=impostazioni", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    for expected in [
+        texts::DIRECTORY_CARD,
+        texts::DIRECTORY_ENABLE,
+        texts::DIRECTORY_LIST_EXTENSIONS,
+        texts::DIRECTORY_LIST_SHARED,
+        texts::DIRECTORY_LIST_PERSONAL,
+        texts::DIRECTORY_MAX_ENTRIES,
+        texts::DIRECTORY_REFRESH,
+        texts::DIRECTORY_OUTSIDE_PREFIX,
+        texts::DIRECTORY_SNOM_TBOOK_WARNING,
+        texts::DIRECTORY_FORMATS,
+        texts::DIRECTORY_FANVIL_NOTE,
+        "data-name=\"DirectoryCard\"",
+        "value=\"1000\"",
+        "yealink-interni.xml",
+        "snom-tbook.xml",
+        "fanvil.xml",
+        "/dir/<mac>/directory.json",
+    ] {
+        assert!(html_has(html, expected), "{expected}: {html}");
+    }
+    assert!(html.contains(&token), "token per chi ha Scrittura");
+    // Con un URL pubblico in HTTPS nessun Alert dell'HTTP.
+    assert!(
+        !html_has(html, texts::DIRECTORY_PLAIN_HTTP_WARNING),
+        "{html}"
+    );
+
+    // Lettura: i valori e il token mascherato, nessun salvataggio.
+    let reply = page(&fx, "/acme/admin/phones?scheda=impostazioni", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        html_has(&reply.body, texts::DIRECTORY_CARD),
+        "{}",
+        reply.body
+    );
+    assert!(
+        html_has(&reply.body, "/_prov/<token>/dir/<mac>/"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains(&token), "{}", reply.body);
+    let view = json(&call_as(&fx, "directory_settings", "tenant=acme", &reader).await);
+    assert_eq!(view["url_masked"], true, "{view}");
+    assert_eq!(view["enabled"], false, "{view}");
+    assert!(!view.to_string().contains(&token), "{view}");
+    let body = directory_body(true, (true, true, true), "1000", "60", "");
+    let reply = call_as(&fx, "directory_settings_save", &body, &reader).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+
+    // Errori sul campo, con i testi condivisi.
+    let cases = [
+        (
+            directory_body(true, (false, false, false), "1000", "60", ""),
+            "enabled",
+            texts::DIRECTORY_NO_LISTS,
+        ),
+        (
+            directory_body(true, (true, true, true), "10", "60", ""),
+            "max_entries",
+            texts::INVALID_DIRECTORY_MAX_ENTRIES,
+        ),
+        (
+            directory_body(true, (true, true, true), "mille", "60", ""),
+            "max_entries",
+            texts::INVALID_DIRECTORY_MAX_ENTRIES,
+        ),
+        (
+            directory_body(true, (true, true, true), "1000", "5", ""),
+            "refresh_min",
+            texts::INVALID_DIRECTORY_REFRESH,
+        ),
+        (
+            directory_body(true, (true, true, true), "1000", "60", "12345"),
+            "outside_prefix",
+            texts::INVALID_OUTSIDE_PREFIX,
+        ),
+    ];
+    for (body, field, message) in cases {
+        let reply = call_as(&fx, "directory_settings_save", &body, &cookie).await;
+        assert!(!reply.ok(), "{body}: {}", reply.body);
+        assert_eq!(
+            reply.error(),
+            (Some(field.into()), message.into()),
+            "{body}"
+        );
+    }
+    let reply = call_as(
+        &fx,
+        "directory_settings_save",
+        &directory_body(true, (false, false, false), "1000", "60", ""),
+        &cookie,
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+
+    // Salvataggio riuscito: l'esito nella pagina e i valori salvati.
+    let body = directory_body(true, (true, false, true), "500", "120", "0");
+    let reply = call_as(&fx, "directory_settings_save", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let view = json(&call_as(&fx, "directory_settings", "tenant=acme", &cookie).await);
+    assert_eq!(view["enabled"], true, "{view}");
+    assert_eq!(view["shared"], false, "{view}");
+    assert_eq!(view["max_entries"], 500, "{view}");
+    assert_eq!(view["refresh_min"], 120, "{view}");
+    assert_eq!(view["outside_prefix"], "0", "{view}");
+    let reply = page(
+        &fx,
+        "/acme/admin/phones?scheda=impostazioni&esito=rubrica_salvata",
+        &cookie,
+    )
+    .await;
+    assert!(
+        html_has(&reply.body, texts::DIRECTORY_SAVED),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("value=\"500\""), "{}", reply.body);
+    // Elenco spento: niente URL di Yealink per la rubrica condivisa.
+    assert!(
+        !reply.body.contains("yealink-rubrica.xml"),
+        "{}",
+        reply.body
+    );
+
+    // URL pubblico in HTTP: l'Alert dei contatti personali.
+    let reply = call_platform(
+        &fx,
+        "platform_provisioning_save",
+        "public_url=http%3A%2F%2Fpbx.example.it&sip_host=pbx.example.it&allow_plain_http=true",
+    )
+    .await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    let reply = page(&fx, "/acme/admin/phones?scheda=impostazioni", &cookie).await;
+    assert!(
+        html_has(&reply.body, texts::DIRECTORY_PLAIN_HTTP_WARNING),
+        "{}",
+        reply.body
+    );
+}
+
+/// Riquadro «Rubrica» della pagina del telefono (pezzo 8): «mai
+/// scaricata» con l'avviso, poi l'ultimo scaricamento con i Badge e
+/// l'avviso della rubrica tagliata; mai i contatti personali.
+#[tokio::test]
+async fn phone_directory_card_and_warnings() {
+    use yggdrasil_ui::phones as texts;
+
+    let fx = fixture().await;
+    let (cookie, _) = phone_setup(&fx).await;
+    let uri = format!("/acme/admin/phones/{MAC_A}");
+    // Rubrica spenta: il riquadro lo dice, nessun avviso della rubrica.
+    let html = page(&fx, &uri, &cookie).await.body;
+    assert!(html.contains("data-name=\"DirectoryPhoneCard\""), "{html}");
+    assert!(html_has(&html, texts::DIRECTORY_OFF), "{html}");
+    assert!(!html_has(&html, texts::DIRECTORY_NEVER_WARNING), "{html}");
+
+    let body = directory_body(true, (true, true, true), "1000", "60", "");
+    let reply = call_as(&fx, "directory_settings_save", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    phone_fetch(&fx).await;
+    let html = page(&fx, &uri, &cookie).await.body;
+    for expected in [
+        texts::DIRECTORY_PHONE_CARD,
+        texts::DIRECTORY_NEVER,
+        texts::DIRECTORY_NEVER_WARNING,
+        texts::DIRECTORY_PHONE_URLS,
+        "yealink-interni.xml",
+        "/_prov/<token>/dir/805ec0aa1601/",
+    ] {
+        assert!(html_has(&html, expected), "{expected}: {html}");
+    }
+
+    // Ultimo scaricamento tagliato, con una ricerca; e un `last_personal`
+    // che non deve uscire.
+    let mac = Mac::parse(MAC_A).unwrap();
+    context(&fx.state)
+        .db
+        .collection::<mongodb::bson::Document>("phones")
+        .update_one(
+            mongodb::bson::doc! { "_id": mac.as_str() },
+            mongodb::bson::doc! { "$set": {
+                "last_directory": {
+                    "at": mongodb::bson::DateTime::now(),
+                    "ip": "192.0.2.77",
+                    "format": "yealink",
+                    "scheme": "https",
+                    "entries": 1000,
+                    "truncated": true,
+                    "search": true,
+                    "unchanged": false,
+                },
+                "last_personal": {
+                    "at": mongodb::bson::DateTime::now(),
+                    "ip": "192.0.2.77",
+                    "user_id": "utente-riservato-42",
+                    "entries": 7,
+                },
+            } },
+        )
+        .await
+        .unwrap();
+    let html = page(&fx, &uri, &cookie).await.body;
+    for expected in [
+        texts::DIRECTORY_LAST,
+        texts::DIRECTORY_TRUNCATED,
+        texts::DIRECTORY_SEARCH,
+        texts::DIRECTORY_TRUNCATED_WARNING,
+        "192.0.2.77",
+        "Yealink",
+        "1000",
+    ] {
+        assert!(html_has(&html, expected), "{expected}: {html}");
+    }
+    assert!(!html_has(&html, texts::DIRECTORY_NEVER_WARNING), "{html}");
+    assert!(!html.contains("utente-riservato-42"), "{html}");
+    let detail = call_as(&fx, "phone_get", "tenant=acme&mac=805ec0aa1601", &cookie).await;
+    assert!(detail.ok(), "{}", detail.body);
+    assert!(
+        !detail.body.contains("utente-riservato-42"),
+        "{}",
+        detail.body
+    );
+    assert!(!detail.body.contains("last_personal"), "{}", detail.body);
+    let value = json(&detail);
+    assert_eq!(value["last_directory"]["truncated"], true, "{value}");
+    assert_eq!(value["last_directory"]["entries"], 1000, "{value}");
+    let list = call_as(&fx, "phones_list", "tenant=acme", &cookie).await;
+    assert!(
+        json(&list)["rows"][0]["last_directory_unix"].is_i64(),
+        "{}",
+        list.body
+    );
+}
+
+/// Tipo «Rubrica» nell'editor dei tasti (pezzo 8): fra i tipi del Select,
+/// salvato senza valore e mostrato con la sua etichetta.
+#[tokio::test]
+async fn directory_key_kind_in_the_keys_editor() {
+    use yggdrasil_ui::phones as texts;
+
+    let fx = fixture().await;
+    let (cookie, _) = phone_setup(&fx).await;
+    let body = format!(
+        "tenant=acme&mac=805ec0aa1601&mode=custom&payload={}",
+        keys_payload(&[(0, 2, "directory", "", "")])
+    );
+    let reply = call_as(&fx, "phone_keys_save", &body, &cookie).await;
+    assert!(reply.ok(), "{} {}", reply.status, reply.body);
+    assert_eq!(key_errors(&reply), Vec::new(), "{}", reply.body);
+    let reply = call_as(&fx, "phone_keys", "tenant=acme&mac=805ec0aa1601", &cookie).await;
+    assert!(
+        reply.body.contains("\"kind\":\"directory\""),
+        "{}",
+        reply.body
+    );
+    let uri = format!("/acme/admin/phones/{MAC_A}?scheda=tasti");
+    let html = page(&fx, &uri, &cookie).await.body;
+    assert!(html.contains("value=\"directory\""), "{html}");
+    assert!(html_has(&html, texts::KEY_DIRECTORY), "{html}");
+    // Modello dei tasti del tenant: lo stesso tipo.
+    let html = page(&fx, "/acme/admin/phones/templates/yealink/T54W", &cookie)
+        .await
+        .body;
+    assert!(html.contains("value=\"directory\""), "{html}");
+}

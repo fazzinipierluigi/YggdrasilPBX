@@ -18,13 +18,15 @@ use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, Tabs
 use crate::pages::contacts::{
     ContactFormView, ContactsTab, ImportExportTab, LookupTest, Scope, contacts_notice,
 };
+use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
     ErrorAlert, Loading, NewButton, NoScriptNotice, SectionCard, Toast, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::personal_contacts::{self as texts};
 use crate::server::{
-    ManageError, PersonalMeView, PersonalSettingsSave, personal_contact_get, personal_me,
+    ManageError, PersonalMeView, PersonalPhoneDirectorySave, PersonalSettingsSave,
+    personal_contact_get, personal_me,
 };
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
@@ -88,7 +90,8 @@ pub fn PersonalContactsPage() -> impl IntoView {
                             match me.await {
                                 Ok(me) => {
                                     view! {
-                                        <MeCard me=me tenant=tenant.clone() />
+                                        <MeCard me=me.clone() tenant=tenant.clone() />
+                                        <PhoneDirectoryCard me=me tenant=tenant.clone() />
                                         <PersonalTabs
                                             tab=tab
                                             tenant=tenant
@@ -198,6 +201,91 @@ fn MeCard(me: PersonalMeView, tenant: String) -> impl IntoView {
                         <p class="text-xs text-muted-foreground">{help}</p>
                     </div>
                 </div>
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
+/// «Mostra i miei contatti sul telefono» (Fase 3, pezzo 8): lo Switch con
+/// il testo della spec §8.2, disattivato e spiegato se la scelta non può
+/// valere, e l'ultimo scaricamento dei propri contatti (§8.6).
+#[component]
+fn PhoneDirectoryCard(me: PersonalMeView, tenant: String) -> impl IntoView {
+    let hydrated = use_hydrated();
+    let available = me.phone_directory_unavailable.is_none();
+    let chosen = RwSignal::new(me.phone_directory);
+    let save = ServerAction::<PersonalPhoneDirectorySave>::new();
+    let toast = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        if let Some(result) = save.value().get() {
+            toast.set(Some(match result {
+                Ok(_) => texts::PHONE_DIRECTORY_SAVED.to_string(),
+                Err(error) => error.sanitized().message,
+            }));
+        }
+    });
+    let toggle = move |_| {
+        if !available || !hydrated.get_untracked() {
+            return;
+        }
+        chosen.update(|value| *value = !*value);
+        save.dispatch(PersonalPhoneDirectorySave {
+            tenant: tenant.clone(),
+            phone_directory: chosen.get_untracked(),
+        });
+    };
+    let switch = if available {
+        view! {
+            <Switch
+                id="personal-phone-directory"
+                checked=me.phone_directory
+                aria_label=texts::PHONE_DIRECTORY_SWITCH
+            />
+        }
+        .into_any()
+    } else {
+        view! {
+            <Switch
+                id="personal-phone-directory"
+                checked=me.phone_directory
+                aria_label=texts::PHONE_DIRECTORY_SWITCH
+                attr:disabled=true
+            />
+        }
+        .into_any()
+    };
+    let reason = me.phone_directory_unavailable.as_deref().map(|reason| {
+        view! {
+            <div class="flex flex-wrap items-center gap-2" data-name="PhoneDirectoryUnavailable">
+                <Badge variant=BadgeVariant::Secondary>{texts::PHONE_DIRECTORY_UNAVAILABLE}</Badge>
+                <span class="text-xs text-muted-foreground">
+                    {texts::phone_directory_reason(reason)}
+                </span>
+            </div>
+        }
+    });
+    let last = match &me.phone_directory_last {
+        Some(last) => texts::phone_directory_last_text(&format_restart(last.at_unix), &last.ip),
+        None => texts::PHONE_DIRECTORY_NEVER.to_string(),
+    };
+    view! {
+        <SectionCard title=texts::PHONE_DIRECTORY_TITLE class="w-full">
+            <div class="flex w-full min-w-0 flex-col gap-3" data-name="PhoneDirectoryCard">
+                {move || toast.get().map(|message| view! { <Toast message=message /> })}
+                <div class="flex items-start gap-3">
+                    <span class="flex pt-0.5" on:click=toggle>
+                        {switch}
+                    </span>
+                    <div class="flex min-w-0 flex-col gap-1">
+                        <label for="personal-phone-directory" class="text-sm font-medium">
+                            {texts::PHONE_DIRECTORY_SWITCH}
+                        </label>
+                        <p class="text-xs text-muted-foreground">{texts::PHONE_DIRECTORY_HELP}</p>
+                    </div>
+                </div>
+                {reason}
+                <p class="text-sm" data-name="PhoneDirectoryLast">{last}</p>
             </div>
         </SectionCard>
     }

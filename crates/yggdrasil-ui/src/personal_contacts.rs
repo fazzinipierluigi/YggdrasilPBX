@@ -44,6 +44,8 @@ pub const CALLER_NAME_SAVED: &str = "Scelta salvata";
 // telefono» (spenta di predefinito) e l'ultimo scaricamento (spec §8.2 e
 // §8.6).
 
+/// Titolo della scheda della pagina.
+pub const PHONE_DIRECTORY_TITLE: &str = "I miei contatti sul telefono";
 pub const PHONE_DIRECTORY_SWITCH: &str = "Mostra i miei contatti sul telefono";
 pub const PHONE_DIRECTORY_HELP: &str = "I tuoi contatti compaiono sui telefoni del tuo interno. Chi gestisce i telefoni del centralino può tecnicamente scaricare la rubrica di un telefono: accendi solo se ti va bene.";
 /// Etichetta dell'ultimo scaricamento: «Ultimo scaricamento sul telefono:
