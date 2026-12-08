@@ -1637,6 +1637,7 @@ fn form_errors_without_a_field_go_on_top() {
         json!({"classes": [], "desk_users": []}),
     );
     reply(&mut app, Section::Extensions, Fetch::EditForm, Value::Null);
+    reply(&mut app, Section::Extensions, Fetch::EditForm, Value::Null);
     let op = submitted(&press(&mut app, KeyCode::Enter));
     assert!(matches!(op, Op::ExtensionSave { input } if input.number == "100"));
     app.on_reply(
@@ -2030,7 +2031,7 @@ mod classes_devices {
     use super::*;
     use yggdrasil_ui::server::{
         ASTERISK_DOWN, ClassDetail, ClassInput, ClassRow, ExtensionChoices, ExtensionDevices,
-        ExtensionSettingsInput, Pin, RouteOption,
+        ExtensionSettingsInput, LinkableUserView, LinkedUserView, Pin, RouteOption,
     };
 
     fn class_list() -> Value {
@@ -2619,6 +2620,11 @@ mod classes_devices {
                         key: "100".into()
                     }
                 ),
+                call(
+                    Section::Extensions,
+                    Fetch::EditForm,
+                    Op::ExtensionLinkableUsers
+                ),
             ]
         );
         reply(
@@ -2639,6 +2645,8 @@ mod classes_devices {
         );
         // Opzioni «Registra» non lette: il modulo salva come prima (le
         // opzioni hanno i loro test in `render_recordings.rs`).
+        reply(app, Section::Extensions, Fetch::EditForm, Value::Null);
+        // Senza l'elenco degli utenti il modulo non ha il campo del legame.
         reply(app, Section::Extensions, Fetch::EditForm, Value::Null);
     }
 
@@ -2751,7 +2759,7 @@ mod classes_devices {
         let mut app = writer();
         open(&mut app, "Interni");
         reply(&mut app, Section::Extensions, Fetch::List, list_with_desk());
-        assert_eq!(press(&mut app, KeyCode::Char('e')).len(), 3);
+        assert_eq!(press(&mut app, KeyCode::Char('e')).len(), 4);
         app.on_reply(
             Purpose::Manage(Section::Extensions, Fetch::EditForm),
             Err(ClientError::Manage(ManageError::general(
@@ -2768,6 +2776,7 @@ mod classes_devices {
             to_json(&ExtensionChoices::default()),
         );
         reply(&mut app, Section::Extensions, Fetch::EditForm, Value::Null);
+        reply(&mut app, Section::Extensions, Fetch::EditForm, Value::Null);
         assert!(app.overlays.is_empty());
         // Ora un nuovo `e` riparte e le sue risposte valgono.
         open_edit_again(&mut app);
@@ -2775,7 +2784,7 @@ mod classes_devices {
     }
 
     fn open_edit_again(app: &mut App) {
-        assert_eq!(press(app, KeyCode::Char('e')).len(), 3);
+        assert_eq!(press(app, KeyCode::Char('e')).len(), 4);
         reply(
             app,
             Section::Extensions,
@@ -2788,6 +2797,7 @@ mod classes_devices {
             Fetch::EditForm,
             to_json(&ExtensionChoices::default()),
         );
+        reply(app, Section::Extensions, Fetch::EditForm, Value::Null);
         reply(app, Section::Extensions, Fetch::EditForm, Value::Null);
     }
 
@@ -2874,6 +2884,135 @@ mod classes_devices {
             panic!("atteso extension_save: {op:?}");
         };
         assert_eq!(input.class_of_service, "");
+    }
+
+    fn linked(id: &str, username: &str, display_name: &str) -> LinkedUserView {
+        LinkedUserView {
+            id: id.into(),
+            username: username.into(),
+            display_name: display_name.into(),
+        }
+    }
+
+    fn linkable(
+        id: &str,
+        username: &str,
+        display_name: &str,
+        extension: Option<&str>,
+    ) -> LinkableUserView {
+        LinkableUserView {
+            id: id.into(),
+            username: username.into(),
+            display_name: display_name.into(),
+            extension: extension.map(str::to_string),
+        }
+    }
+
+    fn detail_with_user(user: Option<LinkedUserView>) -> Value {
+        let mut value = detail("100", ExtensionDevices::default());
+        value["user"] = to_json(&user);
+        value
+    }
+
+    /// Apre il modulo dell'interno 100 con l'utente legato `user` e gli
+    /// utenti proposti dal server.
+    fn open_edit_linked(app: &mut App, user: Option<LinkedUserView>, users: &[LinkableUserView]) {
+        open(app, "Interni");
+        reply(app, Section::Extensions, Fetch::List, list_with_desk());
+        assert_eq!(press(app, KeyCode::Char('e')).len(), 4);
+        reply(
+            app,
+            Section::Extensions,
+            Fetch::EditForm,
+            detail_with_user(user),
+        );
+        reply(
+            app,
+            Section::Extensions,
+            Fetch::EditForm,
+            to_json(&ExtensionChoices::default()),
+        );
+        reply(app, Section::Extensions, Fetch::EditForm, Value::Null);
+        reply(
+            app,
+            Section::Extensions,
+            Fetch::EditForm,
+            to_json(&users.to_vec()),
+        );
+    }
+
+    #[test]
+    fn extension_detail_shows_the_linked_user_or_none() {
+        let mut app = writer();
+        open_detail(
+            &mut app,
+            0,
+            detail_with_user(Some(linked("u1", "mrossi", "Mario Rossi"))),
+        );
+        let out = scroll_to(&mut app, "Utente collegato: Mario Rossi (mrossi)");
+        assert!(out.contains("Utente collegato"), "{out}");
+        let mut app = writer();
+        open_detail(&mut app, 0, detail_with_user(None));
+        scroll_to(&mut app, "Utente collegato: Nessuno");
+    }
+
+    #[test]
+    fn extension_form_has_the_linked_user_field_and_saves_the_link() {
+        let users = [
+            linkable("u1", "mrossi", "Mario Rossi", Some("100")),
+            linkable("u2", "abianchi", "Anna Bianchi", None),
+            linkable("u3", "gverdi", "Giulia Verdi", Some("101")),
+        ];
+        let mut app = writer();
+        open_edit_linked(
+            &mut app,
+            Some(linked("u1", "mrossi", "Mario Rossi")),
+            &users,
+        );
+        focus(&mut app, "Utente collegato");
+        let out = screen(&app);
+        assert!(out.contains("‹ Mario Rossi (mrossi) ›"), "{out}");
+        assert!(out.contains("Un utente ha un solo"), "{out}");
+        assert_eq!(form_value(&app, "user_id"), "u1");
+        // Solo Nessuno, l'utente di questo interno e i liberi: chi è
+        // all'interno 101 non si propone.
+        press(&mut app, KeyCode::Right);
+        assert!(screen(&app).contains("‹ Anna Bianchi (abianchi) ›"));
+        press(&mut app, KeyCode::Right);
+        assert!(screen(&app).contains("‹ Nessuno ›"), "{}", screen(&app));
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSaveLinked {
+            save,
+            number,
+            user_id,
+        } = op
+        else {
+            panic!("atteso extension_save_linked: {op:?}");
+        };
+        assert!(matches!(*save, Op::ExtensionSave { .. }));
+        assert_eq!((number.as_str(), user_id), ("100", None));
+        // Il 409 del server compare accanto al campo.
+        app.on_reply(
+            Purpose::Submit,
+            manage_error("user_id", "Utente già legato all'interno 101"),
+        );
+        let out = screen(&app);
+        assert!(out.contains("Utente già legato all'interno 101"), "{out}");
+    }
+
+    #[test]
+    fn extension_form_without_a_linked_user_starts_on_none() {
+        let users = [linkable("u2", "abianchi", "Anna Bianchi", None)];
+        let mut app = writer();
+        open_edit_linked(&mut app, None, &users);
+        focus(&mut app, "Utente collegato");
+        assert!(screen(&app).contains("‹ Nessuno ›"), "{}", screen(&app));
+        press(&mut app, KeyCode::Right);
+        let op = submitted(&press(&mut app, KeyCode::Enter));
+        let Op::ExtensionSaveLinked { user_id, .. } = op else {
+            panic!("atteso extension_save_linked: {op:?}");
+        };
+        assert_eq!(user_id.as_deref(), Some("u2"));
     }
 }
 
