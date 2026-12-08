@@ -685,7 +685,7 @@ async fn shared_search_matches_piece6_semantics() {
     add_contact(&shared, "Punto", "Star.*", "06 5550000").await;
     add_extension(&db, "101", "Mario Interno", false, None).await;
     let phone = add_phone(&db, "805ec0aa1601", Some("101")).await;
-    let rubrica = DirectoryFormat::YealinkList(DirectoryList::Rubrica);
+    let rubrica = DirectoryFormat::SnomDir(DirectoryList::Rubrica);
 
     for q in [
         "rossi",
@@ -720,7 +720,7 @@ async fn shared_search_matches_piece6_semantics() {
     assert_eq!(built.entries[0].numbers[0].dial, "0033123456789");
     assert_eq!(built.entries[0].numbers[0].kind, NumberKind::Ufficio);
     // La stessa ricerca vale per gli interni.
-    let interni = DirectoryFormat::YealinkList(DirectoryList::Interni);
+    let interni = DirectoryFormat::SnomDir(DirectoryList::Interni);
     assert_eq!(
         names(&build(&db, &on(), &phone, None, interni, Some("mario")).await),
         ["Mario Interno"]
@@ -1135,6 +1135,34 @@ async fn lists_respect_tenant_switches() {
     .await;
     assert_eq!(built.entries.len(), 601);
     assert!(!built.truncated);
+    // tbook e Poly: il limite conta i numeri (una voce `item` per numero).
+    add_contact(&ContactStore::shared(&db), "Tre", "Aaa", "02 3333333").await;
+    let three = ContactStore::shared(&db);
+    let id = three.directory(1, "tre").await.unwrap();
+    assert_eq!(id.len(), 1);
+    db.collection::<Document>(CONTACTS_COLLECTION)
+        .update_one(
+            doc! { "last_name": "Aaa" },
+            doc! { "$push": { "numbers": { "$each": [
+                { "type": "cellulare", "number": "333 1111111", "key": "+393331111111", "digits": "3331111111" },
+                { "type": "casa", "number": "02 4444444", "key": "+39024444444", "digits": "024444444" },
+            ] } } },
+        )
+        .await
+        .unwrap();
+    // 2 interni + 1 personale + «Tre Aaa» con 3 numeri = 6 numeri in 4 voci.
+    let six = DirectorySettings {
+        max_entries: 50,
+        ..on()
+    };
+    let built = build(&db, &six, &phone, owner, DirectoryFormat::SnomTbook, None).await;
+    let items: usize = built.entries.iter().map(|e| e.numbers.len()).sum();
+    assert!(items <= 50, "{items}");
+    assert_eq!(built.entries.len(), 48);
+    assert_eq!(built.entries[3].numbers.len(), 3);
+    assert!(built.truncated);
+    let built = build(&db, &six, &phone, owner, DirectoryFormat::Grandstream, None).await;
+    assert_eq!(built.entries.len(), 50);
     // Formati senza ricerca: `q` ignorato.
     let built = build(
         &db,
@@ -1145,7 +1173,7 @@ async fn lists_respect_tenant_switches() {
         Some("zzz"),
     )
     .await;
-    assert_eq!(built.entries.len(), 50);
+    assert_eq!(built.entries.len(), 48);
 }
 
 #[tokio::test]
@@ -1166,6 +1194,7 @@ async fn twenty_thousand_contacts_limited_query_under_300_ms() {
     }
     let phone = add_phone(&db, "805ec0aa1601", Some("200")).await;
     let rubrica = DirectoryFormat::YealinkList(DirectoryList::Rubrica);
+    let minibrowser = DirectoryFormat::SnomDir(DirectoryList::Rubrica);
     // Primo giro a vuoto: connessioni e cache del server.
     build(&db, &on(), &phone, None, rubrica, None).await;
 
@@ -1179,7 +1208,7 @@ async fn twenty_thousand_contacts_limited_query_under_300_ms() {
         assert!(built.truncated);
 
         let started = Instant::now();
-        let built = build(&db, &on(), &phone, None, rubrica, Some("bianchi")).await;
+        let built = build(&db, &on(), &phone, None, minibrowser, Some("bianchi")).await;
         search = search.min(started.elapsed());
         assert_eq!(built.entries.len(), 10);
     }

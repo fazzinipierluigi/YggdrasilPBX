@@ -213,6 +213,27 @@ pub fn merge(
     (merged, total > limit)
 }
 
+/// Come [`merge`], ma il limite conta i **numeri** (una voce `item` per
+/// numero: tbook Snom e Poly, vincolo 10 del Task 1); una voce che non ci
+/// sta intera resta fuori, e con lei le seguenti.
+pub fn merge_items(
+    mut lists: Vec<(DirectoryList, Vec<DirectoryEntry>)>,
+    limit: usize,
+) -> (Vec<DirectoryEntry>, bool) {
+    lists.sort_by_key(|(list, _)| merge_rank(*list));
+    let mut merged = Vec::new();
+    let mut items = 0usize;
+    for entry in lists.into_iter().flat_map(|(_, entries)| entries) {
+        let count = entry.numbers.len();
+        if items + count > limit {
+            return (merged, true);
+        }
+        items += count;
+        merged.push(entry);
+    }
+    (merged, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +412,38 @@ mod tests {
         assert!(cut);
         let (none, cut) = merge(Vec::new(), 3);
         assert!(none.is_empty() && !cut);
+    }
+
+    #[test]
+    fn tbook_limit_counts_numbers() {
+        use DirectoryList::{Interni, Rubrica};
+        let with = |name: &str, list: DirectoryList, numbers: usize| {
+            let mut e = entry(list, name);
+            e.numbers = vec![e.numbers[0].clone(); numbers];
+            e
+        };
+        let lists = || {
+            vec![
+                (
+                    Rubrica,
+                    vec![with("r1", Rubrica, 3), with("r2", Rubrica, 1)],
+                ),
+                (Interni, vec![with("i1", Interni, 1)]),
+            ]
+        };
+        let names = |entries: &[DirectoryEntry]| -> Vec<String> {
+            entries.iter().map(|e| e.name.clone()).collect()
+        };
+        let (all, cut) = merge_items(lists(), 5);
+        assert_eq!(names(&all), ["i1", "r1", "r2"]);
+        assert!(!cut);
+        // r1 non ci sta intera: fuori lei e le seguenti.
+        let (part, cut) = merge_items(lists(), 3);
+        assert_eq!(names(&part), ["i1"]);
+        assert!(cut);
+        let (exact, cut) = merge_items(lists(), 4);
+        assert_eq!(names(&exact), ["i1", "r1"]);
+        assert!(cut);
     }
 
     #[test]

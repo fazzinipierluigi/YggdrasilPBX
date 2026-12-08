@@ -6,7 +6,7 @@ use mongodb::Database;
 use mongodb::bson::{Bson, DateTime, Document, doc, to_bson};
 use serde::Serialize;
 
-use super::content::{contact_entry, extension_entries, merge};
+use super::content::{contact_entry, extension_entries, merge, merge_items};
 use super::{
     DIRECTORY_SETTINGS_ID, DirectoryEntry, DirectoryFormat, DirectoryList, DirectoryQuery,
     DirectorySettings, LastDirectory, LastPersonal, MAX_ENTRIES_MAX, MAX_ENTRIES_MIN, MAX_QUERY,
@@ -218,7 +218,7 @@ pub async fn build_lists(
         limit = limit.min(cap);
     }
     let mut limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    if q.is_some() && !matches!(format, DirectoryFormat::Json) {
+    if q.is_some() && matches!(format, DirectoryFormat::SnomDir(_)) {
         limit = limit.min(SEARCH_RESULTS);
     }
 
@@ -229,7 +229,10 @@ pub async fn build_lists(
         truncated |= cut;
         read.push((list, entries));
     }
-    let (entries, cut) = merge(read, limit);
+    let (entries, cut) = match format {
+        DirectoryFormat::SnomTbook | DirectoryFormat::Poly => merge_items(read, limit),
+        _ => merge(read, limit),
+    };
     let personal = entries
         .iter()
         .filter(|entry| entry.list == DirectoryList::Personali)
@@ -257,12 +260,10 @@ fn format_lists(format: DirectoryFormat, query: &DirectoryQuery) -> Vec<Director
     }
 }
 
-/// Formati con la ricerca remota (spec §7.2); gli altri ignorano `q`.
+/// Formati con la ricerca remota: minibrowser Snom e JSON. Gli altri
+/// ignorano `q` (Yealink compreso: nessun `#SEARCH`, vincolo 1 del Task 1).
 fn searchable(format: DirectoryFormat) -> bool {
-    matches!(
-        format,
-        DirectoryFormat::YealinkList(_) | DirectoryFormat::SnomDir(_) | DirectoryFormat::Json
-    )
+    matches!(format, DirectoryFormat::SnomDir(_) | DirectoryFormat::Json)
 }
 
 /// Un elenco fino a `limit` voci; il flag dice se ce n'erano altre.
