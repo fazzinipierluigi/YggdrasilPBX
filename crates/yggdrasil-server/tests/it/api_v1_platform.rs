@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use yggdrasil_auth::platform_admin::create_platform_admin;
 use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, create_session};
+use yggdrasil_server::api_v1::V1_ROUTES;
 use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::services::{audit, platform_audit};
 
@@ -177,15 +178,22 @@ async fn platform_routes_refuse_tenant_cookie() {
     let fx = fixture().await;
     let boss = add_user(&fx, "boss", &["tenant-admin"]).await;
     let boss_cookie = cookie_of(&fx, &boss).await;
+    let routes: Vec<_> = V1_ROUTES
+        .iter()
+        .filter(|route| route.path.starts_with("/api/v1/platform/"))
+        .collect();
+    assert_eq!(routes.len(), 5);
     for cookie in [Some(boss_cookie.as_str()), None] {
-        for (method, path) in [
-            ("GET", "/api/v1/platform/tenants/acme/users"),
-            ("GET", "/api/v1/platform/tenants/acme/roles"),
-            ("POST", "/api/v1/platform/tenants/acme/users"),
-        ] {
-            let (status, body) = call(&fx, method, path, cookie, Some(json!({}))).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}: {body}");
-            assert_eq!(code(&body), "unauthenticated");
+        for route in &routes {
+            let path = route.path.replace("{slug}", "acme").replace("{id}", "x");
+            let (status, body) = call(&fx, route.method, &path, cookie, Some(json!({}))).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{} {path}: {body}",
+                route.method
+            );
+            assert_eq!(code(&body), "unauthenticated", "{} {path}", route.method);
         }
     }
 }

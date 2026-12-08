@@ -120,13 +120,11 @@ fn every_v1_route_declares_permission() {
     );
     declared.extend(inventory::iter::<SelfRoute>().map(|route| route.route.to_string()));
     declared.extend(inventory::iter::<PublicRoute>().map(|route| route.route.to_string()));
+    declared.extend(
+        inventory::iter::<yggdrasil_server::api_v1::PlatformRoute>()
+            .map(|route| route.route.to_string()),
+    );
     for route in V1_ROUTES {
-        // Le rotte della piattaforma non hanno un permesso di modulo: stanno
-        // dietro la sessione dell'amministratore (`V1Platform`), e
-        // `api_v1_platform::platform_routes_refuse_tenant_cookie` prova il 401.
-        if route.path.starts_with("/api/v1/platform/") {
-            continue;
-        }
         let key = format!("{} {}", route.method, route.path);
         assert!(declared.contains(&key), "{key} senza dichiarazione");
     }
@@ -312,4 +310,34 @@ async fn unknown_v1_path_is_json_404_outside_stays_the_panel() {
             .is_none(),
         "il pannello non deve rispondere con l'errore v1"
     );
+}
+
+#[test]
+fn platform_routes_are_declared_exactly() {
+    let _ = yggdrasil_server::api_v1::router;
+    let declared: BTreeSet<&str> = inventory::iter::<yggdrasil_server::api_v1::PlatformRoute>()
+        .map(|route| route.route)
+        .collect();
+    let routed: BTreeSet<String> = V1_ROUTES
+        .iter()
+        .filter(|route| route.path.starts_with("/api/v1/platform/"))
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    assert_eq!(
+        declared
+            .iter()
+            .map(|route| route.to_string())
+            .collect::<BTreeSet<_>>(),
+        routed
+    );
+}
+
+#[tokio::test]
+async fn api_v1_root_is_json_404() {
+    let (_mongo, state) = state().await;
+    for path in ["/api/v1", "/api/v1/"] {
+        let (status, body) = status_of(&state, "GET", path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(body["error"]["code"], "not_found", "{path}");
+    }
 }

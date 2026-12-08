@@ -158,6 +158,28 @@ pub const V1_ROUTES: &[V1Route] = &[
     },
 ];
 
+/// Rotta della v1 riservata all'amministratore della piattaforma (sessione
+/// `ygg_platform_session`, estrattore [`V1Platform`]). L'inventario esige una
+/// voce per ogni rotta `/api/v1/platform/*` di [`V1_ROUTES`], e un test prova
+/// che ciascuna rifiuti chi non ha quella sessione.
+pub struct PlatformRoute {
+    pub route: &'static str,
+}
+
+inventory::collect!(PlatformRoute);
+
+macro_rules! platform {
+    ($route:literal) => {
+        inventory::submit! { PlatformRoute { route: $route } }
+    };
+}
+
+platform!("GET /api/v1/platform/tenants/{slug}/users");
+platform!("POST /api/v1/platform/tenants/{slug}/users");
+platform!("PUT /api/v1/platform/tenants/{slug}/users/{id}/roles");
+platform!("POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset");
+platform!("GET /api/v1/platform/tenants/{slug}/roles");
+
 /// Dichiara un permesso di modulo per una rotta del tenant.
 macro_rules! declare {
     ($level:ident, $operation:literal, $route:literal) => {
@@ -305,6 +327,8 @@ async fn json_method_not_allowed(request: Request, next: Next) -> Response {
 /// `/api/v1`: il resto dell'applicazione tiene il proprio fallback.
 fn assemble(state: AppState, extra: Router<AppState>) -> Router {
     mount(extra, V1_ROUTES)
+        .route("/api/v1", any(unknown_route))
+        .route("/api/v1/", any(unknown_route))
         .route("/api/v1/{*rest}", any(unknown_route))
         .layer(from_fn(json_method_not_allowed))
         // La guardia di rotta legge lo stato dalla richiesta.

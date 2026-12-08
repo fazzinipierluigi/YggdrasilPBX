@@ -72,11 +72,24 @@ impl From<UserView> for UserBody {
 
 /// Risposta di creazione e reimpostazione: la password generata c'è solo
 /// quando l'ha generata il server, e solo qui.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 pub struct UserWithPassword {
     pub user: UserBody,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generated_password: Option<String>,
+}
+
+/// Senza la password generata.
+impl std::fmt::Debug for UserWithPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserWithPassword")
+            .field("user", &self.user)
+            .field(
+                "generated_password",
+                &self.generated_password.as_ref().map(|_| "***"),
+            )
+            .finish()
+    }
 }
 
 /// Parametri dell'elenco degli utenti.
@@ -109,7 +122,7 @@ impl UserListQuery {
     }
 }
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUserBody {
     pub username: String,
@@ -119,6 +132,19 @@ pub struct CreateUserBody {
     pub password: Option<String>,
     #[serde(default)]
     pub roles: Vec<String>,
+}
+
+/// Senza la password.
+impl std::fmt::Debug for CreateUserBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateUserBody")
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("email", &self.email)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .field("roles", &self.roles)
+            .finish()
+    }
 }
 
 impl From<CreateUserBody> for NewUser {
@@ -159,11 +185,20 @@ pub struct SetRolesBody {
     pub roles: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize, ToSchema)]
+#[derive(Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PasswordResetBody {
     /// Facoltativa: se manca la genera il server.
     pub password: Option<String>,
+}
+
+/// Senza la password.
+impl std::fmt::Debug for PasswordResetBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordResetBody")
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 /// Chi agisce: l'utente della sessione con i suoi ruoli (mai il breakglass).

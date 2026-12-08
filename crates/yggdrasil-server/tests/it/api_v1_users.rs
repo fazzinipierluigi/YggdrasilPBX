@@ -639,3 +639,37 @@ async fn openapi_lists_users_roles_me() {
         );
     }
 }
+
+#[test]
+fn debug_never_shows_passwords() {
+    use yggdrasil_server::api_v1::users::{CreateUserBody, PasswordResetBody, UserWithPassword};
+    let create: CreateUserBody = serde_json::from_value(
+        json!({"username": "mario", "display_name": "M", "password": "segreta-uno-1"}),
+    )
+    .unwrap();
+    assert!(!format!("{create:?}").contains("segreta-uno-1"));
+    let reset: PasswordResetBody =
+        serde_json::from_value(json!({"password": "segreta-due-2"})).unwrap();
+    assert!(!format!("{reset:?}").contains("segreta-due-2"));
+    use yggdrasil_server::api_v1::users::{AuthSourceBody, UserBody};
+    let with_password = UserWithPassword {
+        user: UserBody {
+            id: "1".into(),
+            username: "mario".into(),
+            display_name: "M".into(),
+            email: None,
+            active: true,
+            auth_source: AuthSourceBody {
+                kind: "local".into(),
+            },
+            must_change_password: true,
+            roles: vec![],
+            extension: None,
+            created_at: "x".into(),
+            updated_at: None,
+            last_login_at: None,
+        },
+        generated_password: Some("segreta-tre-3".into()),
+    };
+    assert!(!format!("{with_password:?}").contains("segreta-tre-3"));
+}
