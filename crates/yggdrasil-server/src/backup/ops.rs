@@ -923,6 +923,41 @@ impl Regenerate for crate::tenant::AppState {
 pub struct RestoreReport {
     /// Backup «prima del ripristino» fatto all'inizio.
     pub safety_backup: String,
+    /// Avvisi per l'amministratore: il ripristino è riuscito, ma qualcosa va
+    /// sistemato (per esempio [`TLS_OFF_WARNING`]).
+    pub warnings: Vec<String>,
+}
+
+/// Avviso del ripristino di un tenant che usa il SIP cifrato su una
+/// piattaforma che lo ha spento (spec del SIP su TLS, §7.6): la generazione
+/// degrada e `check-security` dà errore.
+pub const TLS_OFF_WARNING: &str = "Il tenant usa il SIP cifrato ma la piattaforma lo ha spento";
+
+/// Avvisi del ripristino riuscito di `slug`. Una lettura fallita resta nel
+/// log: il ripristino è già fatto.
+async fn restore_warnings(ctx: &BackupCtx, slug: &TenantSlug) -> Vec<String> {
+    let control = ctx.mongo.control();
+    let enabled = match yggdrasil_telephony::sip_tls::load_sip_tls(&control).await {
+        Ok(config) => config.enabled,
+        Err(error) => {
+            tracing::warn!("ripristino: stato del SIP cifrato non letto: {error}");
+            return Vec::new();
+        }
+    };
+    if enabled {
+        return Vec::new();
+    }
+    match yggdrasil_telephony::sip_tls::tls_references(control.client()).await {
+        Ok(references) if references.iter().any(|r| r.tenant == slug.as_str()) => {
+            tracing::warn!(tenant = slug.as_str(), "{TLS_OFF_WARNING}");
+            vec![TLS_OFF_WARNING.to_string()]
+        }
+        Ok(_) => Vec::new(),
+        Err(error) => {
+            tracing::warn!("ripristino: usi del SIP cifrato non letti: {error}");
+            Vec::new()
+        }
+    }
 }
 
 /// Dati di un backup pronti per lo scambio: collezioni nel database
@@ -1337,6 +1372,7 @@ pub async fn restore_tenant(
             tracing::info!(tenant = slug.as_str(), file = name, "tenant ripristinato");
             Ok(RestoreReport {
                 safety_backup: safety,
+                warnings: restore_warnings(ctx, &slug).await,
             })
         }
         Err(ApplyError::Untouched(cause)) => Err(RestoreError::Failed(cause)),

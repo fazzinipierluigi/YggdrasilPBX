@@ -3,6 +3,7 @@
 
 mod catalog;
 pub mod custom;
+pub mod dhcp;
 pub mod fanvil;
 pub mod file_templates;
 mod firmware;
@@ -17,6 +18,7 @@ pub mod settings;
 pub mod snom;
 pub mod store;
 pub mod templates;
+pub mod tftp;
 pub mod yealink;
 
 pub use catalog::{
@@ -41,7 +43,7 @@ pub use mac::Mac;
 pub use model::{
     Account, Effective, ExtraLine, GeneratedFile, InvalidSetting, LastFetch, LineAccount, Phone,
     PhoneInput, PhoneProfile, PlatformProvisioning, ProvLanguage, ProvisioningSettings,
-    RefusedFetch, SettingsInput, effective, provisioning_url,
+    RefusedFetch, RefusedReason, SettingsInput, effective, effective_line, provisioning_url,
 };
 pub use settings::{
     EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, effective_settings, validate_timezone,
@@ -49,9 +51,10 @@ pub use settings::{
 pub use store::{
     FETCH_WRITE_EVERY_S, FetchWrite, GRACE_DAYS, MAX_UNKNOWN, PHONES_COLLECTION, PLATFORM_DOC_ID,
     PROVISIONING_COLLECTION, SETTINGS_ID, UNKNOWN_COLLECTION, UNKNOWN_TTL_S, UnknownPhone,
-    create_phone, delete_phone, delete_unknown, find_phone, list_phones, list_unknown,
-    load_platform, load_settings, note_unknown, peek_settings, phones_of_extension, record_fetch,
-    record_refused, rotate_token, save_platform, save_settings, set_phone_keys, update_phone,
+    check_phone_transport, create_phone, delete_phone, delete_unknown, find_phone, list_phones,
+    list_unknown, load_platform, load_settings, mark_secure_provisioned, note_unknown,
+    peek_settings, phones_of_extension, record_fetch, record_refused, rotate_token, save_platform,
+    save_settings, set_phone_keys, update_phone,
 };
 pub use templates::{
     KeyTemplate, PHONE_KEY_TEMPLATES_COLLECTION, delete_template, get_template, key_context,

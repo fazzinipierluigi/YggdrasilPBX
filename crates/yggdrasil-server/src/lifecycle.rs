@@ -32,7 +32,7 @@
 //! `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
 use crate::config::Config;
-use crate::run_with_plain;
+use crate::run_with_plain_tls;
 use axum::Router;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
@@ -59,6 +59,7 @@ pub async fn run_with_asterisk(
     local_channel: Option<crate::tui_channel::LocalChannel>,
     hotdesk: crate::services::astdb::HotDesk,
     services: crate::call_services::ServicesShared,
+    https_tls: Option<axum_server::tls_rustls::RustlsConfig>,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -69,7 +70,7 @@ pub async fn run_with_asterisk(
 
     let http_cancel = cancel.clone();
     let http_fut = async move {
-        run_with_plain(http_config, app, plain_app, async move {
+        run_with_plain_tls(http_config, app, plain_app, https_tls, async move {
             http_cancel.cancelled().await
         })
         .await

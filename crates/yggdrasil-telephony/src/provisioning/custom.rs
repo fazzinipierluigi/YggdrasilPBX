@@ -361,6 +361,12 @@ pub fn template_vars(
                 "username": line.account.sip_username,
                 "password": line.account.sip_password,
                 "transport": line.transport,
+                "port": line.port,
+                "srtp": match line.srtp {
+                    crate::sip_tls::Srtp::Off => "off",
+                    crate::sip_tls::Srtp::Optional => "optional",
+                    crate::sip_tls::Srtp::Mandatory => "mandatory",
+                },
             })
         })
         .collect();
@@ -435,6 +441,8 @@ pub fn sample_profile(model: &'static ModelInfo, base: &PhoneProfile) -> PhonePr
                 sip_password: format!("campione-{n}"),
             },
             transport: Transport::Udp,
+            port: base.sip_port,
+            srtp: crate::sip_tls::Srtp::Off,
         })
         .collect();
     let keys = (model.keys > 0).then(|| {
@@ -834,6 +842,8 @@ mod tests {
                 sip_password: password.into(),
             },
             transport: Transport::Udp,
+            port: 5060,
+            srtp: crate::sip_tls::Srtp::Off,
         };
         let profile = PhoneProfile {
             mac: Mac::parse("805ec0aa1601").unwrap(),
@@ -852,6 +862,7 @@ mod tests {
             keys: None,
             expansion_modules: 0,
             firmware: None,
+            secure_provisioned: false,
         };
         let message = format!("cannot convert Segreta-Lunga and Segreta; url /_prov/{token}/x");
         let clean = redact(&message, &profile);

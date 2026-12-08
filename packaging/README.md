@@ -1394,6 +1394,111 @@ l'anteprima dei template e sceglie i firmware. La libreria è solo della piattaf
 Migrazioni: telefonia 15 (nessun indice), controllo `yggdrasil-firmware` v1 (indice unico
 `short_id`, indice `vendor`).
 
+## TFTP e guida DHCP (Fase 3, pezzo 5)
+
+Per i telefoni che scaricano la configurazione solo con il TFTP, o che il DHCP indirizza a un
+server TFTP, il servizio ha un **server TFTP integrato in sola lettura** (RFC 1350, con le
+opzioni `blksize`, `tsize` e `timeout`; `netascii` si serve come `octet`: tftp-hpa lo chiede di
+default e senza questa regola non scarica nulla). Serve gli stessi file e con le stesse regole
+del provisioning in HTTPS: `<token>/<file>` (anche con un `/` iniziale, e la forma Snom
+`<token>/snom<tipo>/snom<tipo>-firmware.htm`), file con MAC, file comuni e firmware.
+
+### Accenderlo
+
+È **spento di default**, sulla pagina «Provisioning» della piattaforma, scheda «TFTP» (o con
+`PUT /platform/tftp` `{"enabled": true, "port": 6969}`, o dalla TUI): la porta è 6969 (da 1024 a
+65535, mai 5060 e 5061) e il servizio non ha nessun privilegio. Una porta occupata non ferma il
+servizio: lo stato mostra l'errore, il controllo 17 di `check-security` dà errore e il server
+riprova ogni minuto. Il documento `tftp` sta in `platform_config` (migrazione 17) e il backup lo
+contiene.
+
+### La porta 69 e il firewall
+
+I telefoni parlano alla 69, che il servizio non apre mai. Il reindirizzamento lo scrive
+l'amministratore dell'host (il pannello mostra la stessa guida):
+
+```sh
+# nftables (tabella propria, la tabella nat di Docker è di iptables-nft)
+nft add table inet ygg_tftp
+nft add chain inet ygg_tftp prerouting '{ type nat hook prerouting priority dstnat; }'
+nft add rule inet ygg_tftp prerouting udp dport 69 redirect to :6969
+# iptables
+iptables -t nat -A PREROUTING -p udp --dport 69 -j REDIRECT --to-ports 6969
+```
+
+Il server risponde da una porta effimera e i client la accettano: `nf_conntrack_tftp` non serve
+(provato con tftp-hpa, curl, busybox e python3). Apri nel firewall dell'host la porta TFTP (e la
+69 reindirizzata) **solo verso la LAN dei telefoni**.
+
+### Limiti e sicurezza
+
+- **Solo reti fidate** (pagina «Sicurezza»), sempre: da un IP non fidato un RRQ non riceve
+  nessuna risposta e conta in `refused_untrusted`. Gli host dei trunk non contano come fidati.
+  Dalle reti fidate un token o un MAC sconosciuti producono ERROR 1 e gli eventi `prov_scan`
+  «ignorato perché fidato»; le «reti» del tenant valgono come per l'HTTPS.
+- **Il token viaggia in chiaro nella LAN**, come nell'opzione 66 del DHCP. Un file con password
+  si serve solo se il MAC è registrato. Chi non si fida della rete lascia il TFTP spento e usa
+  l'HTTPS.
+- **Nessuna configurazione cifrata in TFTP**: un interno con cifratura `preferita` o
+  `obbligatoria` (e un telefono su TLS) riceve ERROR 2 «Access violation», il telefono mostra
+  l'avviso `cifrato_rifiutato_in_chiaro` e il controllo 17 avvisa. Questi telefoni usano
+  l'HTTPS.
+- **Sola lettura**: WRQ riceve ERROR 2; un pacchetto da un altro TID riceve ERROR 5 senza
+  toccare il trasferimento. Tetti: 64 trasferimenti insieme, 4 per IP (ERROR 0 oltre), il
+  semaforo dei firmware (16) è condiviso con l'HTTP, 30 minuti per trasferimento, 1 MiB in
+  memoria per un file (i firmware vanno in streaming dal disco).
+- **Host con più indirizzi**: la risposta esce dall'indirizzo scelto dal routing; se è diverso
+  da quello a cui il telefono ha scritto, il telefono la scarta. Limite dichiarato (la
+  correzione con `IP_PKTINFO` è nel backlog).
+- `last_fetch` del telefono porta `scheme = "tftp"` (all'ACK dell'ultimo blocco) e il log mostra
+  il percorso come `***/<file>`; il token non compare mai in log, eventi, audit e backup.
+- Audit di piattaforma `tftp.settings.set` (soggetto «acceso, porta N» o «spento»), mai il
+  token. Nessun `Service` nuovo nell'accesso per servizio.
+
+### Guida DHCP
+
+Nella scheda «Impostazioni» della pagina «Telefoni» (Card «Rete locale», dati di
+`GET /{slug}/provisioning`: `tftp_url` e `dhcp`) e nella TUI: i valori per ogni produttore, con
+il token mascherato a chi ha solo `Phones: Lettura`. Le righe senza conferma della
+documentazione del produttore portano il badge «Da verificare» (`assumption`).
+
+| Opzione | Produttori | Valore |
+|---|---|---|
+| 66 | Snom | URL HTTPS del tenant (`https://…/_prov/<token>/`) |
+| 66 | Yealink, Poly, Fanvil | URL HTTPS del tenant (`assumption`) |
+| 66 (TFTP acceso) | Yealink, Snom, Poly, Fanvil | `tftp://host:porta/<token>/` (`assumption`) |
+| 66 (TFTP acceso) | Grandstream | `host/<token>` (senza schema è TFTP), con la 69 reindirizzata |
+| 160 | Poly (e Grandstream in alternativa) | URL HTTPS del tenant |
+| 43 | — | solo un esempio della forma TLV (`codice(1) lunghezza(1) valore`) |
+
+Una 66 dentro la 43 vince su quella diretta per Snom; per Poly la 160 vince sulla 66.
+
+```sh
+# ISC dhcpd
+option tftp-server-name "https://pbx.azienda.it/_prov/<token>/";      # opzione 66
+option option-160 code 160 = text;
+option option-160 "https://pbx.azienda.it/_prov/<token>/";             # Poly
+# Kea (dhcp4): in "option-data"
+#   { "code": 66, "data": "https://pbx.azienda.it/_prov/<token>/" }
+#   { "code": 160, "data": "https://pbx.azienda.it/_prov/<token>/" }
+# dnsmasq
+dhcp-option=66,"https://pbx.azienda.it/_prov/<token>/"
+dhcp-option=160,"https://pbx.azienda.it/_prov/<token>/"
+# MikroTik
+/ip dhcp-server option add name=prov66 code=66 value="'https://pbx.azienda.it/_prov/<token>/'"
+/ip dhcp-server option add name=prov160 code=160 value="'https://pbx.azienda.it/_prov/<token>/'"
+/ip dhcp-server network set [find] dhcp-option=prov66,prov160
+```
+
+### Plug-and-Play (SIP multicast): rinviato alla Fase 11
+
+Non è nel pezzo. Le prove preliminari (`docs/progress/tasks/2026-12-07-prova-tftp-pnp.md`, §2)
+mostrano che Asterisk lega `0.0.0.0:5060` senza `SO_REUSEADDR` né `SO_REUSEPORT` e che
+`res_pjsip` non ha un'opzione per attivarli: nessun altro processo può unirsi al gruppo
+`224.0.1.75:5060`; inoltre Asterisk risponde 401 a ogni SUBSCRIBE `ua-profile`, con due eventi di
+`security.log`. L'unica strada senza patch è legare Asterisk a un indirizzo unicast per interfaccia
+(cambia `asterisk_config`). Fino ad allora: DHCP (opzioni 66 e 160) o l'URL scritto a mano.
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1550,6 +1655,18 @@ Variabili facoltative: `YGGDRASIL_INSTALL_TEST_MODE` (sotto); `YGGDRASIL_RELEASE
 release assemblata: la usa il workflow); `YGGDRASIL_INSTALL_TEST_KEEP_IMAGE=1`, che conserva
 l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `install-test-matrix.sh`, che poi la rimuove).
+
+`E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
+l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
+`E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
+elenco di id separati da virgole (`16c`..`16t`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
+l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
+`16d`..`16t` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
+non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
+successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
+a `packaging/test/in-container-test.sh`. La suite intera resta quella che vale a fine fase.
 
 Immagini: una per famiglia (`test/Dockerfile.deb`, `.rpm`, `.apk`, `.pacman`), costruite
 sull'immagine di base indicata in `systems.txt`. Contengono l'init, ciò che `install.sh`
@@ -2270,6 +2387,85 @@ differenze dell'init isolate nelle funzioni `svc_*`):
       0755, di nuovo ok), segreti e audit.
     Limiti: nessun telefono fisico e nessun firmware vero (file casuali); se un Yealink
     riscarica lo stesso firmware a ogni controllo si sa solo con l'hardware.
+16r. SIP cifrato (Fase 3, pezzo 4). Gira dentro la 16o, dopo la pulizia della 16q: riusa
+    `direct_tls`, la CA locale e il certificato di `$pv_dir` (fonte «panel»). Interni 185
+    (obbligatoria), 186 (preferita), 187 (nessuna) e 188 (chiuso a TLS spento); telefoni Yealink
+    T54W, Snom D785 e Grandstream GRP2614. SIPp 3.6.1 non ha il TLS: i telefoni sono
+    `packaging/test/sipp/tlsphone.py` (python3 con `ssl` e `pylibsrtp`, lanciato con
+    `run.sh py` e `run.sh pystart`; `run.sh put-file` porta i file nel container), che registra,
+    chiama, risponde, trasferisce (REFER) e rimanda i pacchetti cifrati per provare l'SRTP vero.
+    Due operazioni nuove di `mongo_rec`: `ruolo-interni-lettura` e `cifratura-forza`. Casi
+    provati: accensione con impronta uguale a `openssl`, `tls/` 0700 e chiave 0600 letta da
+    Asterisk; handshake con TLS 1.1 rifiutato e 1.2 e 1.3 accettati; validazioni a TLS spento;
+    i tre interni con RTP o SRTP e 488 senza crypto dalla guardia `sys_secure`; trasferimento cieco da un interno
+    obbligatoria; file dei telefoni (e Grandstream invariato); niente file cifrato in HTTP in
+    chiaro; blocco e «Reti ammesse» su TLS; rilevamento `sip_password`; rinnovo con la
+    chiamata UDP che non cade; rinnovo rotto (chiave sbagliata, scaduto); trunk TLS verso un
+    operatore python che non scende su UDP e rifiuta un'altra CA; permessi; pannello e TUI;
+    controllo 16 di `check-security` (ok, errore, avviso a 10 giorni); backup senza `tls/` né
+    chiavi; spegnimento con riavvio di Asterisk (PID e istante d'avvio cambiati); interno chiuso;
+    segreti assenti da log, audit e backup. Scostamenti dalla spec: caso 9 e interno chiuso
+    accettano 401 o 403 (Asterisk sfida con 401 un endpoint senza auth), caso 13 usa il
+    container `alt`, con TLS 1.3 l'handshake con la CA sbagliata finisce prima della chiusura
+    di Asterisk. Il controllo 16 della 16m passa da 15 a 16 controlli.
+16s. TFTP integrato e guida DHCP (Fase 3, pezzo 5). Gira dentro la 16o, dopo la 16r: riusa
+    `direct_tls`, la CA locale e il provisioning di piattaforma. Interni 198 (nessuna cifratura),
+    189 (poi obbligatoria) e 178; telefoni Yealink T54W, Snom D785 e Poly VVX450; due firmware
+    finti (3 e 1 MiB). Client: tftp-hpa, curl e il tftp di busybox nel container SIPp
+    (`run.sh tftp-get`) e `packaging/test/sipp/tftpclient.py` (`run.sh py`: opzioni a piacere,
+    WRQ, TID sbagliato); la tabella nftables `inet ygg_tftp` si prova nel container del sistema,
+    che gira già `--privileged` (le immagini di test hanno `nftables`). Casi provati: spento di
+    default; accensione con `CapEff` a zero e unità e `pjsip.conf` invariati; file del telefono
+    uguale all'HTTPS con i quattro client, OACK con le sole opzioni ricevute (`blksize` al
+    massimo 1428, `tsize`, `timeout`), nome con `/` iniziale, modo `mail` rifiutato; file comune
+    e Poly; rete non fidata (silenzio, `refused_untrusted`, nessun evento); token e nomi (`..`,
+    `/etc/passwd`, `.boot`, MAC sconosciuto, forma Snom con il segmento in più); configurazione
+    cifrata (ERROR 2 per `obbligatoria` e `preferita`, servita di nuovo con `nessuna`, avviso del
+    controllo 17); WRQ e TID sbagliato (ERROR 5); firmware di 3 MiB con blksize 512 e 1428 e 17
+    scaricamenti insieme (almeno uno riceve ERROR 0); reti del tenant; porta 6970, 69 e 5060 a
+    422, reindirizzamento della 69; permessi; pannello e TUI; controllo 17 (errore con la 6970
+    occupata, dalla REST); backup; segreti, audit e spegnimento. Scostamenti dalla spec:
+    busybox è quello di Debian nel container SIPp (non quello di Alpine), il semaforo dei
+    firmware si prova dal container del sistema con sorgenti 127.0.0.1-5 (il tetto è di 4 per
+    IP), il Poly ha un interno suo (un interno ha un solo telefono registrabile) e il caso 8
+    gira per ultimo perché spegne il TLS riavviando Asterisk. Limiti: nessun telefono fisico, i
+    valori DHCP con `assumption` restano da confermare su hardware. I controlli di
+    `check-security` della 16m passano da 16 a 17.
+16t. Rubrica condivisa e nome del chiamante (Fase 3, pezzo 6). Gira dopo la «16o (fine)» e vuole solo
+    la 16c (tenant acme e beta, trunk `prov`, sessioni, telefoni SIPp): indipendente da TLS e
+    provisioning. Interni 176 e 177 (porte 5176 e 5177), rotte `ct16t` (DID 0612000176 a 176),
+    `ct16t2` (DID 0612000177 a 177) e `ct16tu` (uscita `_3331234567`, prefisso 39). Strumenti
+    nuovi: scenario `packaging/test/sipp/contacts16t/call-from.xml` (il provider chiama con
+    numero e nome del `From` a scelta), `run.sh invite-from` e `run.sh invite-time` (il telefono
+    SIPp legge il nome e l'istante dell'INVITE), operazioni `rubrica-ruoli` e `rubrica-seed` di
+    `install-test.sh`, un piccolo inoltratore python3 che mostra la richiesta del listener. Casi
+    provati: seed (Contacts Scrittura a `tenant-admin`, Nessuno a `privacy-admin`, seed 8,
+    migrazione 18, indici); CRUD con rifiuti 422; permessi (Elenco: nessuna email né note, dettaglio
+    403; senza modulo: 403); ricerca (accenti, AND, cifre, metacaratteri letterali, limiti);
+    CSV (anteprima con errori di riga e colonna, Windows-1252 con 120 contatti, aggiornamento per
+    ID, pagine da 50, esportazione con formule protette, «sostituisci» identico byte per byte,
+    «sostituisci» con 10 righe, 413 e 422); nome in entrata (forme nazionale e internazionale,
+    meno di 1 s, regola d'orario con una sola richiesta `d=extension:177` e una sola intestazione
+    `X-Ygg-Key`, opzioni sempre, se_manca e mai, risposta 404 con corpo che non diventa il nome,
+    numero sconosciuto, duplicati, UTF-8 e nome ostile ripulito senza che giri un comando,
+    guasto del listener con chiamata entro 2 s e ripresa alla riscrittura); listener solo su
+    127.0.0.1 con 403 a corpo vuoto senza chiave o con la chiave sbagliata; registro chiamate
+    (nome e contatto in entrata e in uscita, censura senza `PersonalData`, CSV); Paese del tenant
+    (CH e IT); isolamento fra tenant; pannello e TUI; backup e ripristino del tenant; riservatezza
+    (nomi, numeri, email e chiave assenti dai log e da audit); `extensions.conf` identico a prima
+    del primo contatto una volta tolti tutti i contatti. Misure: l'INVITE arriva al telefono 7 ms
+    dopo quello al PBX con il nome trovato e 6 ms con il listener irraggiungibile. Scostamenti
+    dalla spec (§19): ordine dei casi; nel caso 9 un inoltratore fa da listener per una sola
+    chiamata (il vero non mostra le richieste); la risposta 404 con corpo viene da un ascoltatore
+    di prova; il caso 20 non chiama via SIP un DID di beta (beta non ha trunk) e prova
+    l'isolamento con le ricerche e con richieste dirette a `/cnam/<slug>`; il guasto del caso 15
+    si rifà fino a 3 volte perché il servizio riscrive `YGG_LOOKUP` ogni 30 s; il registro si
+    legge senza filtro sul numero. Limite trovato: l'esportazione della rubrica dalla TUI
+    (`contacts_export_path`) non può scrivere in `/srv/yggdrasil-import/<tenant>/`, perché
+    l'unità ha `ProtectSystem=strict` e la cartella è `root:yggdrasil` 0750; la prova fissa
+    l'errore chiaro sul campo file. Limiti: nessun telefono fisico; vCard, Google e Outlook nel
+    backlog; il nome si cerca solo in entrata; la verbosità di Asterisk non va alzata a 3 o più in
+    produzione perché mostra la chiave del listener. La 16m non cambia (17 controlli).
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

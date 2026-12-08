@@ -23,6 +23,32 @@
   (con registrazione o per indirizzo IP), rotte in uscita e in entrata con anteprima,
   chiamate attive in tempo reale. Asterisk è scaricato, verificato (firma ed25519) e
   supervisionato dal servizio; la configurazione si ricarica via ARI.
+- **SIP cifrato** (Fase 3, pezzo 4): trasporto TLS sulla porta 5061 e SRTP (SDES) con un solo
+  certificato della piattaforma, per interni (cifratura `nessuna`, `preferita`, `obbligatoria`),
+  telefoni (trasporto `tls`) e trunk. Un interno «obbligatoria» passa dalla guardia del
+  contesto `tenant-{slug}-sys_secure`, che risponde 488 a chi chiama senza un canale cifrato;
+  il rinnovo del certificato è una ricarica, lo spegnimento riavvia Asterisk. Prova end-to-end
+  16r (306 verifiche) con un telefono python che parla TLS e SRTP veri. Limiti: nessun telefono
+  fisico; le parti **[ASSUNZIONE]** delle prove preliminari vanno confermate su hardware.
+- **TFTP integrato e guida DHCP** (Fase 3, pezzo 5): un server TFTP in sola lettura dentro il
+  servizio (spento di default, porta 6969, solo reti fidate) per i telefoni che scaricano la
+  configurazione dall'opzione 66 del DHCP, con gli stessi file del provisioning HTTPS, e una
+  guida DHCP (opzioni 66, 160 e 43) nel pannello e nella TUI. Il servizio non apre mai la 69:
+  il reindirizzamento (nftables o iptables) lo scrive l'amministratore dell'host. Il token
+  viaggia in chiaro nella LAN e la configurazione cifrata (TLS o SRTP) non si serve in TFTP.
+  Il Plug-and-Play SIP (multicast) è nel backlog della Fase 11: Asterisk tiene la 5060 su
+  `0.0.0.0` senza `SO_REUSEADDR` e non c'è modo di entrare nel gruppo senza una patch.
+  Dettagli e limiti: `packaging/README.md`, «TFTP e guida DHCP». Prova end-to-end 16s.
+- **Rubrica condivisa e nome del chiamante** (Fase 3, pezzo 6): una rubrica per tenant (nome,
+  cognome, azienda, email, note e fino a 8 numeri) con ricerca, importazione ed esportazione CSV
+  (UTF-8 e Windows-1252, anteprima, «aggiungi» o «sostituisci»), pannello, REST e TUI. In entrata
+  Asterisk chiede al servizio il nome di chi chiama (`CURL()` verso un listener su 127.0.0.1 con una
+  chiave solo nell'intestazione, timeout di 1 s) e lo scrive nel `From`; il nome compare anche nel
+  registro chiamate, in entrata e in uscita. Opzioni: sempre, se manca, mai. Prova end-to-end 16t
+  (280 verifiche della 16t su debian-12). Limiti: nessun telefono fisico; vCard, Google e Outlook
+  nel backlog; il nome si cerca solo in entrata; la verbosità di Asterisk non va alzata a 3 o più
+  in produzione (mostra la chiave); l'esportazione dalla TUI non scrive in `/srv/yggdrasil-import`
+  (sola lettura per il servizio). Dettagli: `packaging/README.md`, sezione 16t.
 - **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
   scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più

@@ -46,5 +46,11 @@ jobs:
         run: packaging/ui/build-site.sh
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo-nextest
+        run: |
+          set -euo pipefail
+          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+      # Pool MongoDB dei test (packaging/dev/mongo-pool.sh) e nextest, come in
+      # sviluppo: un processo per test, timeout per test in .config/nextest.toml.
       - name: Test
-        run: cargo test --workspace --locked -- --test-threads=1
+        run: packaging/dev/test.sh --all --locked --profile ci

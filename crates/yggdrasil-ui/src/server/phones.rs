@@ -57,6 +57,22 @@ pub struct FetchRow {
 pub struct RefusedRow {
     pub at_unix: i64,
     pub ip: String,
+    /// Motivo (`crate::phones::REFUSED_REASONS`), se il servizio lo dà.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Linea con un interno come la scrive il file del telefono: trasporto,
+/// porta e SRTP effettivi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveLineRow {
+    pub line: u8,
+    pub extension: String,
+    /// `udp`, `tcp` o `tls`.
+    pub transport: String,
+    pub port: u16,
+    /// `off`, `optional` o `mandatory` (`crate::phones::SRTP_LEVELS`).
+    pub srtp: String,
 }
 
 /// Pagina del telefono: mai la password SIP né il token.
@@ -70,6 +86,9 @@ pub struct PhoneDetailView {
     /// Valori di `crate::phones::WARNINGS`, nell'ordine del servizio
     /// (anche quelli dei tasti, col dettaglio in `key_warnings`).
     pub warnings: Vec<String>,
+    /// Linee con un interno, con trasporto, porta e SRTP effettivi.
+    #[serde(default)]
+    pub lines: Vec<EffectiveLineRow>,
     /// Anteprima della configurazione, mascherata (password `********`,
     /// token `<token>`).
     pub preview: String,
@@ -511,6 +530,68 @@ pub struct ProvisioningSettingsView {
     /// `default`, `ring1`…`ring5`.
     #[serde(default)]
     pub ringtone: String,
+    /// `tftp://host:porta/<token>/`, con il token mascherato senza `Phones:
+    /// Scrittura`; `None` con il TFTP o il provisioning spenti.
+    #[serde(default)]
+    pub tftp_url: Option<String>,
+    /// Guida DHCP; vuota con il provisioning spento.
+    #[serde(default)]
+    pub dhcp: Vec<DhcpHintView>,
+}
+
+/// Una riga della guida DHCP.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DhcpHintView {
+    pub option: u8,
+    /// Valori serde dei produttori (`yealink`…, etichette in
+    /// `crate::phones::VENDORS`); vuoto: nessun produttore (opzione 43).
+    pub vendors: Vec<String>,
+    /// Può contenere il token (URL): mai nei log.
+    pub value: String,
+    pub note: String,
+    /// Valore da verificare sul telefono.
+    pub assumption: bool,
+}
+
+impl std::fmt::Debug for DhcpHintView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DhcpHintView")
+            .field("option", &self.option)
+            .field("vendors", &self.vendors)
+            .field("assumption", &self.assumption)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stato del listener TFTP (mai nel database).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ListenerStatusView {
+    pub listening: bool,
+    /// Errore del bind o dell'ascolto caduto.
+    pub error: Option<String>,
+    pub since_unix: Option<i64>,
+    /// Trasferimenti in corso.
+    pub transfers: u64,
+    /// Datagrammi scartati perché da un IP non fidato.
+    pub refused_untrusted: u64,
+}
+
+/// TFTP della piattaforma: la scheda e il modulo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TftpSettingsView {
+    pub enabled: bool,
+    pub port: u16,
+    pub status: ListenerStatusView,
+}
+
+/// TFTP della piattaforma (campi del modulo): `enabled` è `true` o `false`,
+/// `port` un numero (vuoto: tiene la porta corrente).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TftpForm {
+    #[serde(default)]
+    pub enabled: String,
+    #[serde(default)]
+    pub port: String,
 }
 
 impl std::fmt::Debug for ProvisioningSettingsView {
@@ -527,6 +608,8 @@ impl std::fmt::Debug for ProvisioningSettingsView {
             .field("timezone", &self.timezone)
             .field("time_format", &self.time_format)
             .field("ringtone", &self.ringtone)
+            .field("tftp_url", &self.tftp_url.as_deref().map(mask_tftp_url))
+            .field("dhcp", &self.dhcp)
             .finish()
     }
 }
@@ -539,6 +622,19 @@ pub fn mask_prov_url(url: &str) -> String {
         Some((head, rest)) => {
             let tail = rest.split_once('/').map_or("", |(_, t)| t);
             format!("{head}/_prov/***/{tail}")
+        }
+        None => url.to_string(),
+    }
+}
+
+/// URL TFTP con il token mascherato (`tftp://host:porta/***/`), per i
+/// `Debug`.
+pub fn mask_tftp_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let host = rest.split('/').next().unwrap_or("");
+            let tail = rest.splitn(3, '/').nth(2).unwrap_or("");
+            format!("{scheme}://{host}/***/{tail}")
         }
         None => url.to_string(),
     }
@@ -1071,6 +1167,22 @@ pub async fn platform_provisioning_save(
     .await
 }
 
+/// TFTP della piattaforma. Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "platform_tftp")]
+pub async fn platform_tftp() -> Result<TftpSettingsView, ManageError> {
+    (phones_backend()?.tftp)().await
+}
+
+/// Salva il TFTP della piattaforma. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "platform_tftp_save")]
+pub async fn platform_tftp_save(
+    #[server(default)] enabled: String,
+    #[server(default)] port: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.tftp_save)(TftpForm { enabled, port }).await
+}
+
 #[cfg(feature = "ssr")]
 pub use backend::{PhonesBackend, phones_backend};
 
@@ -1081,7 +1193,7 @@ mod backend {
         KeyTemplateRow, KeyTemplateView, KeysForm, ModelView, PhoneDetailView, PhoneForm,
         PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesView, PlatformProvisioningForm,
         PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, TemplatePreviewView,
-        TemplateSaveOutcome, UnknownPhoneRow,
+        TemplateSaveOutcome, TftpForm, TftpSettingsView, UnknownPhoneRow,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -1106,6 +1218,9 @@ mod backend {
         pub of_extension: fn(String, String) -> ManageFuture<Vec<PhoneRow>>,
         pub platform: fn() -> ManageFuture<PlatformProvisioningView>,
         pub platform_save: fn(PlatformProvisioningForm) -> ManageFuture<()>,
+        /// TFTP della piattaforma (Fase 3, pezzo 5).
+        pub tftp: fn() -> ManageFuture<TftpSettingsView>,
+        pub tftp_save: fn(TftpForm) -> ManageFuture<()>,
         pub models: fn(String) -> ManageFuture<Vec<ModelView>>,
         pub keys: fn(String, String) -> ManageFuture<PhoneKeysView>,
         pub keys_save: fn(String, String, KeysForm) -> ManageFuture<Vec<KeyErrorRow>>,
@@ -1156,11 +1271,17 @@ mod tests {
             timezone: "Europe/Rome".to_string(),
             time_format: "h24".to_string(),
             ringtone: "ring2".to_string(),
+            tftp_url: Some(format!("tftp://sip.example.com:6969/{TOKEN}/")),
+            dhcp: Vec::new(),
         };
         let debug = format!("{view:?}");
         assert!(!debug.contains(TOKEN), "{debug}");
         assert!(
             debug.contains("https://pbx.example.com/_prov/***/"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("tftp://sip.example.com:6969/***/"),
             "{debug}"
         );
     }

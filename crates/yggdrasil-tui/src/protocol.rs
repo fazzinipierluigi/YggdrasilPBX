@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
+use yggdrasil_ui::contacts::{CallerNameMode, ImportMode};
 use yggdrasil_ui::server::{
     AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput,
     ExtensionSettingsInput, InboundRouteInput, KeyRow, KeysForm, NetworkInput, OutboundRouteInput,
@@ -168,6 +169,24 @@ pub enum Op {
     },
     ExtensionClearPin {
         number: String,
+    },
+    /// Utenti che si possono legare a un interno (`[LinkableUserView]`):
+    /// `Extensions: Scrittura`, come `GET /extensions/linkable-users`.
+    ExtensionLinkableUsers,
+    /// Lega (`Some`) o scollega (`None`) l'utente dell'interno `number`
+    /// (Fase 3, pezzo 7). Risposta: `null`. Stessi permessi, codici e
+    /// messaggi di `PUT /extensions/{n}/user`.
+    ExtensionLinkSet {
+        number: String,
+        user_id: Option<String>,
+    },
+    /// Salva il modulo dell'interno (`save`: `ExtensionSave`, anche dentro un
+    /// `RecordedSave`) e poi il suo legame con l'utente, se è diverso da
+    /// quello attuale. Se `save` fallisce il legame resta com'è.
+    ExtensionSaveLinked {
+        save: Box<Op>,
+        number: String,
+        user_id: Option<String>,
     },
     /// Fa entrare `user` nella postazione `desk` (senza PIN).
     DeskLogin {
@@ -389,6 +408,17 @@ pub enum Op {
         name: String,
         tenant: String,
     },
+    /// Stato del SIP cifrato della piattaforma (`SipTlsView`).
+    SipTlsGet,
+    /// Accende o spegne il SIP cifrato. Lo spegnimento riavvia Asterisk e
+    /// vuole `restart: true`, che la TUI manda dopo la conferma.
+    SipTlsSet {
+        enabled: bool,
+        #[serde(default)]
+        restart: bool,
+    },
+    /// «Ricarica ora»: controlla la coppia del certificato e la applica.
+    SipTlsReload,
     CdrSearch {
         query: CdrQuery,
     },
@@ -643,6 +673,15 @@ pub enum Op {
     PlatformProvisioningSet {
         input: PlatformProvisioningForm,
     },
+    /// TFTP integrato (`{enabled, port, status}`, come la REST di
+    /// piattaforma `/platform/tftp`).
+    TftpGet,
+    /// Accende o spegne il TFTP; `port` assente tiene quella corrente.
+    TftpSet {
+        enabled: bool,
+        #[serde(default)]
+        port: Option<u16>,
+    },
     /// Catalogo dei modelli (Fase 3, pezzo 2): `[{vendor, model, kind,
     /// lines, keys, line_keys, expansion}]`.
     PhoneModels,
@@ -719,6 +758,59 @@ pub enum Op {
     FirmwareDelete {
         short_id: String,
     },
+    /// Rubrica del tenant (Fase 3, pezzo 6): una pagina dell'elenco
+    /// (`ContactsView`, `page` da 0), con la ricerca `q`. `Contacts: Elenco`.
+    ContactsList {
+        q: String,
+        page: u64,
+    },
+    /// Un contatto per la modifica (`ContactDetail`): `Contacts: Lettura`.
+    ContactGet {
+        id: String,
+    },
+    /// Crea (`id` assente) o modifica un contatto; `payload`: JSON di
+    /// `ContactForm`. Risposta: `SavedContact`. `Contacts: Scrittura`.
+    ContactSave {
+        id: Option<String>,
+        payload: String,
+    },
+    ContactDelete {
+        id: String,
+    },
+    /// Cancellazione multipla; risposta `{"deleted": n}`.
+    ContactsDelete {
+        ids: Vec<String>,
+    },
+    /// Che nome avrebbe `number` (`LookupOutcome`): `Contacts: Elenco`.
+    ContactLookup {
+        number: String,
+    },
+    /// Importa il CSV `file` (solo il nome) dalla cartella di importazione
+    /// del tenant: il file non viaggia nel canale. Con `dry_run` solo
+    /// l'anteprima. Risposta: `ImportSummary`, anche con errori di riga
+    /// (in quel caso nulla è scritto).
+    ContactsImportPath {
+        file: String,
+        mode: ImportMode,
+        dry_run: bool,
+    },
+    /// Scrive `rubrica-<AAAAMMGG-hhmmss>.csv` (permessi `0600`) nella
+    /// cartella di importazione del tenant, con la ricerca `q` come filtro.
+    /// Risposta: `ExportedFile`. `Contacts: Lettura`.
+    ContactsExportPath {
+        q: String,
+    },
+    ContactsSettingsGet,
+    ContactsSettingsSet {
+        caller_name: CallerNameMode,
+    },
+}
+
+/// File scritto da `ContactsExportPath`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedFile {
+    /// Solo il nome, dentro la cartella di importazione del tenant.
+    pub file: String,
 }
 
 /// Scelta del firmware del tenant per un modello, come il corpo di `PUT
@@ -937,7 +1029,9 @@ impl Op {
     /// Attesa della risposta oltre quella normale (`None`: quella normale).
     pub fn long_timeout(&self) -> Option<std::time::Duration> {
         match self {
-            Self::SoundUploadPath { .. } => Some(UPLOAD_TIMEOUT),
+            Self::SoundUploadPath { .. }
+            | Self::ContactsImportPath { .. }
+            | Self::ContactsExportPath { .. } => Some(UPLOAD_TIMEOUT),
             Self::PlatformBackupRestore { .. } => Some(RESTORE_TIMEOUT),
             _ => None,
         }
@@ -963,6 +1057,9 @@ impl Op {
             Self::ExtensionSave { .. } => "extension_save",
             Self::ExtensionSetPin { .. } => "extension_set_pin",
             Self::ExtensionClearPin { .. } => "extension_clear_pin",
+            Self::ExtensionLinkableUsers => "extension_linkable_users",
+            Self::ExtensionLinkSet { .. } => "extension_link_set",
+            Self::ExtensionSaveLinked { .. } => "extension_save_linked",
             Self::DeskLogin { .. } => "desk_login",
             Self::DeskLogout { .. } => "desk_logout",
             Self::ClassesList => "classes_list",
@@ -1038,6 +1135,9 @@ impl Op {
             Self::PlatformBackupRun => "platform_backup_run",
             Self::PlatformBackupDelete { .. } => "platform_backup_delete",
             Self::PlatformBackupRestore { .. } => "platform_backup_restore",
+            Self::SipTlsGet => "sip_tls_get",
+            Self::SipTlsSet { .. } => "sip_tls_set",
+            Self::SipTlsReload => "sip_tls_reload",
             Self::CdrSearch { .. } => "cdr_search",
             Self::CdrSetView { .. } => "cdr_set_view",
             Self::TenantSettingsGet => "tenant_settings_get",
@@ -1115,6 +1215,8 @@ impl Op {
             Self::ProvisioningUnknownDelete { .. } => "provisioning_unknown_delete",
             Self::PlatformProvisioningGet => "platform_provisioning_get",
             Self::PlatformProvisioningSet { .. } => "platform_provisioning_set",
+            Self::TftpGet => "tftp_get",
+            Self::TftpSet { .. } => "tftp_set",
             Self::PhoneModels => "phone_models",
             Self::PhoneKeysGet { .. } => "phone_keys_get",
             Self::PhoneKeysSet { .. } => "phone_keys_set",
@@ -1131,6 +1233,16 @@ impl Op {
             Self::FirmwareLibrary => "firmware_library",
             Self::FirmwareDefaultSet { .. } => "firmware_default_set",
             Self::FirmwareDelete { .. } => "firmware_delete",
+            Self::ContactsList { .. } => "contacts_list",
+            Self::ContactGet { .. } => "contact_get",
+            Self::ContactSave { .. } => "contact_save",
+            Self::ContactDelete { .. } => "contact_delete",
+            Self::ContactsDelete { .. } => "contacts_delete",
+            Self::ContactLookup { .. } => "contact_lookup",
+            Self::ContactsImportPath { .. } => "contacts_import_path",
+            Self::ContactsExportPath { .. } => "contacts_export_path",
+            Self::ContactsSettingsGet => "contacts_settings_get",
+            Self::ContactsSettingsSet { .. } => "contacts_settings_set",
         }
     }
 
@@ -1162,8 +1274,13 @@ impl Op {
             | Self::PlatformBackupRun
             | Self::PlatformBackupDelete { .. }
             | Self::PlatformBackupRestore { .. }
+            | Self::SipTlsGet
+            | Self::SipTlsSet { .. }
+            | Self::SipTlsReload
             | Self::PlatformProvisioningGet
             | Self::PlatformProvisioningSet { .. }
+            | Self::TftpGet
+            | Self::TftpSet { .. }
             | Self::FirmwareLibrary
             | Self::FirmwareDefaultSet { .. }
             | Self::FirmwareDelete { .. } => true,
@@ -1179,6 +1296,9 @@ impl Op {
             | Self::ExtensionSave { .. }
             | Self::ExtensionSetPin { .. }
             | Self::ExtensionClearPin { .. }
+            | Self::ExtensionLinkableUsers
+            | Self::ExtensionLinkSet { .. }
+            | Self::ExtensionSaveLinked { .. }
             | Self::DeskLogin { .. }
             | Self::DeskLogout { .. }
             | Self::ClassesList
@@ -1320,7 +1440,17 @@ impl Op {
             | Self::PhoneFilePreview { .. }
             | Self::PhoneFileDelete { .. }
             | Self::FirmwareList
-            | Self::FirmwareChoiceSet { .. } => false,
+            | Self::FirmwareChoiceSet { .. }
+            | Self::ContactsList { .. }
+            | Self::ContactGet { .. }
+            | Self::ContactSave { .. }
+            | Self::ContactDelete { .. }
+            | Self::ContactsDelete { .. }
+            | Self::ContactLookup { .. }
+            | Self::ContactsImportPath { .. }
+            | Self::ContactsExportPath { .. }
+            | Self::ContactsSettingsGet
+            | Self::ContactsSettingsSet { .. } => false,
         }
     }
 }
@@ -1450,6 +1580,7 @@ mod tests {
 
     fn ext() -> ExtensionInput {
         ExtensionInput {
+            encryption: "nessuna".into(),
             number: "101".into(),
             display_name: "Anna".into(),
             outbound_caller_id: String::new(),
@@ -1505,6 +1636,8 @@ mod tests {
                 id: 11,
                 op: Op::TrunkCreate {
                     input: TrunkInput {
+                        transport: "udp".into(),
+                        encryption: "nessuna".into(),
                         name: "t".into(),
                         display_name: "T".into(),
                         host: "h".into(),
@@ -1665,7 +1798,13 @@ mod tests {
         for op in all_ops() {
             assert_eq!(
                 op.long_timeout().is_some(),
-                matches!(op.name(), "sound_upload_path" | "platform_backup_restore"),
+                matches!(
+                    op.name(),
+                    "sound_upload_path"
+                        | "platform_backup_restore"
+                        | "contacts_import_path"
+                        | "contacts_export_path"
+                ),
                 "{}",
                 op.name()
             );
@@ -1693,6 +1832,8 @@ mod tests {
             members: s(),
         };
         let trunk = || TrunkInput {
+            transport: "udp".into(),
+            encryption: "nessuna".into(),
             name: s(),
             display_name: s(),
             host: s(),
@@ -1712,6 +1853,7 @@ mod tests {
             caller_id: s(),
         };
         let settings = || ExtensionSettingsInput {
+            encryption: "nessuna".into(),
             number: s(),
             display_name: s(),
             outbound_caller_id: s(),
@@ -1765,6 +1907,16 @@ mod tests {
                 pin: Pin("4321".into()),
             },
             Op::ExtensionClearPin { number: s() },
+            Op::ExtensionLinkableUsers,
+            Op::ExtensionLinkSet {
+                number: s(),
+                user_id: Some(s()),
+            },
+            Op::ExtensionSaveLinked {
+                save: Box::new(Op::ExtensionsList),
+                number: s(),
+                user_id: None,
+            },
             Op::DeskLogin {
                 desk: s(),
                 user: s(),
@@ -1918,6 +2070,12 @@ mod tests {
                 name: s(),
                 tenant: s(),
             },
+            Op::SipTlsGet,
+            Op::SipTlsSet {
+                enabled: true,
+                restart: false,
+            },
+            Op::SipTlsReload,
             Op::CdrSearch {
                 query: CdrQuery::default(),
             },
@@ -2093,6 +2251,11 @@ mod tests {
             Op::PlatformProvisioningSet {
                 input: PlatformProvisioningForm::default(),
             },
+            Op::TftpGet,
+            Op::TftpSet {
+                enabled: true,
+                port: Some(6969),
+            },
             Op::PhoneModels,
             Op::PhoneKeysGet { mac: s() },
             Op::PhoneKeysSet {
@@ -2140,13 +2303,32 @@ mod tests {
                 version: None,
             },
             Op::FirmwareDelete { short_id: s() },
+            Op::ContactsList { q: s(), page: 0 },
+            Op::ContactGet { id: s() },
+            Op::ContactSave {
+                id: Some(s()),
+                payload: s(),
+            },
+            Op::ContactDelete { id: s() },
+            Op::ContactsDelete { ids: vec![s()] },
+            Op::ContactLookup { number: s() },
+            Op::ContactsImportPath {
+                file: s(),
+                mode: ImportMode::Sostituisci,
+                dry_run: true,
+            },
+            Op::ContactsExportPath { q: s() },
+            Op::ContactsSettingsGet,
+            Op::ContactsSettingsSet {
+                caller_name: CallerNameMode::SeManca,
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 183);
+        assert_eq!(ops.len(), 198);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -2164,6 +2346,8 @@ mod tests {
             let name = op.name();
             let expected = name.starts_with("platform_")
                 || name.starts_with("asterisk_")
+                || name.starts_with("sip_tls_")
+                || name.starts_with("tftp_")
                 || matches!(
                     name,
                     "firmware_library" | "firmware_default_set" | "firmware_delete"
@@ -2237,6 +2421,8 @@ mod tests {
             id: 1,
             op: Op::TrunkUpdate {
                 input: TrunkInput {
+                    transport: "udp".into(),
+                    encryption: "nessuna".into(),
                     name: "t".into(),
                     display_name: "T".into(),
                     host: "h".into(),

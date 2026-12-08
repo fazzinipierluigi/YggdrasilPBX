@@ -8,7 +8,7 @@
 //! `AppState::asterisk_reload`).
 
 use crate::services::ServiceError;
-use crate::services::trunks::{self as service, NewTrunk, TrunkChanges};
+use crate::services::trunks::{self as service, NewTrunk, TrunkChanges, TrunkTls};
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{Extension, Form, Path, State};
 use axum::http::StatusCode;
@@ -17,6 +17,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
+use yggdrasil_telephony::sip_tls::{Encryption, TrunkTransport};
 use yggdrasil_telephony::trunk::{TariffLine, TrunkAuthMode};
 
 inventory::submit! {
@@ -99,6 +100,12 @@ struct TrunkForm {
     password: Option<String>,
     auth_mode: Option<TrunkAuthMode>,
     caller_id: Option<String>,
+    /// `udp` o `tls`; assente: tiene il valore salvato (`udp` per un trunk
+    /// nuovo).
+    transport: Option<TrunkTransport>,
+    /// `nessuna`, `preferita` o `obbligatoria` (le ultime due solo con
+    /// `tls`); assente: tiene il valore salvato.
+    encryption: Option<Encryption>,
 }
 
 impl std::fmt::Debug for TrunkForm {
@@ -115,6 +122,8 @@ impl std::fmt::Debug for TrunkForm {
             )
             .field("auth_mode", &self.auth_mode)
             .field("caller_id", &self.caller_id)
+            .field("transport", &self.transport)
+            .field("encryption", &self.encryption)
             .finish()
     }
 }
@@ -135,7 +144,11 @@ async fn create_handler(
         auth_mode: form.auth_mode,
         caller_id: form.caller_id,
     };
-    let trunk = service::create_trunk(&state, &tenant_ctx, input).await?;
+    let tls = TrunkTls {
+        transport: form.transport,
+        encryption: form.encryption,
+    };
+    let trunk = service::create_trunk_with_tls(&state, &tenant_ctx, input, tls).await?;
     Ok((StatusCode::CREATED, Json(trunk)).into_response())
 }
 
@@ -152,6 +165,12 @@ struct UpdateTrunkForm {
     password: Option<String>,
     auth_mode: Option<TrunkAuthMode>,
     caller_id: Option<String>,
+    /// `udp` o `tls`; assente: tiene il valore salvato (`udp` per un trunk
+    /// nuovo).
+    transport: Option<TrunkTransport>,
+    /// `nessuna`, `preferita` o `obbligatoria` (le ultime due solo con
+    /// `tls`); assente: tiene il valore salvato.
+    encryption: Option<Encryption>,
 }
 
 impl std::fmt::Debug for UpdateTrunkForm {
@@ -167,6 +186,8 @@ impl std::fmt::Debug for UpdateTrunkForm {
             )
             .field("auth_mode", &self.auth_mode)
             .field("caller_id", &self.caller_id)
+            .field("transport", &self.transport)
+            .field("encryption", &self.encryption)
             .finish()
     }
 }
@@ -187,7 +208,11 @@ async fn update_handler(
         auth_mode: form.auth_mode,
         caller_id: form.caller_id,
     };
-    service::update_trunk(&state, &tenant_ctx, &name, changes).await?;
+    let tls = TrunkTls {
+        transport: form.transport,
+        encryption: form.encryption,
+    };
+    service::update_trunk_with_tls(&state, &tenant_ctx, &name, changes, tls).await?;
     Ok(StatusCode::OK.into_response())
 }
 
@@ -331,6 +356,8 @@ mod tests {
             password: Some("SegretoTrunk42".to_string()),
             auth_mode: None,
             caller_id: None,
+            transport: None,
+            encryption: None,
         };
         let debug = format!("{form:?}");
         assert!(!debug.contains("SegretoTrunk42"), "{debug}");
@@ -343,6 +370,8 @@ mod tests {
             password: Some("SegretoTrunk42".to_string()),
             auth_mode: None,
             caller_id: None,
+            transport: None,
+            encryption: None,
         };
         let debug = format!("{form:?}");
         assert!(!debug.contains("SegretoTrunk42"), "{debug}");

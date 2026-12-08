@@ -84,6 +84,7 @@ pub fn restore_done_view(done: &RestoreDone) -> RestoreDoneView {
         tenant: done.tenant.clone(),
         nome: done.nome.clone(),
         backup_di_sicurezza: done.backup_di_sicurezza.clone(),
+        avvisi: done.avvisi.clone(),
     }
 }
 
@@ -208,6 +209,7 @@ mod tests {
             tenant: "acme".to_string(),
             nome: "a.yggbak".to_string(),
             backup_di_sicurezza: "b.yggbak".to_string(),
+            avvisi: Vec::new(),
         };
         assert_eq!(
             restore_done_view(&done),
@@ -215,6 +217,7 @@ mod tests {
                 tenant: "acme".to_string(),
                 nome: "a.yggbak".to_string(),
                 backup_di_sicurezza: "b.yggbak".to_string(),
+                avvisi: Vec::new(),
             }
         );
     }

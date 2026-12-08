@@ -778,6 +778,7 @@ mod tests {
         .await
         .unwrap();
         let state = AppState {
+            contacts_lookup: Default::default(),
             mongo: std::sync::Arc::new(mongo),
             key: axum_extra::extract::cookie::Key::generate(),
             shutdown: tokio_util::sync::CancellationToken::new(),
@@ -792,7 +793,9 @@ mod tests {
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+            sip_tls: Default::default(),
             provisioning: Default::default(),
+            tftp: Default::default(),
         };
         let shutdown = state.shutdown.clone();
         let router = Router::new()

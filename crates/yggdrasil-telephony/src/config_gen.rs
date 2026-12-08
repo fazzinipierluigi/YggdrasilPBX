@@ -91,10 +91,12 @@ pub const TENANT_MOH_CONF: &str = "musiconhold-tenants.conf";
 
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
+use crate::config_gen_contacts::{cnam_context, cnam_gosub};
+use crate::contacts::{CallerNameMode, ContactStore, load_contacts_settings};
 use crate::error::TelephonyError;
 use crate::extension::{
-    Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode, is_numeric_number,
-    list_extensions,
+    EXTENSIONS_COLLECTION, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode,
+    is_numeric_number, list_extensions,
 };
 use crate::ivr::{Ivr, list_ivrs};
 use crate::page_group::{PageGroup, list_page_groups};
@@ -111,6 +113,10 @@ use crate::schedule::{
 };
 use crate::secretary_filter::{SecretaryFilter, list_filters};
 use crate::settings::{DEFAULT_TIMEZONE, SystemLanguage, canonical_timezone, get_settings};
+use crate::sip_tls::{
+    ActiveCert, Encryption, SIP_TLS_PORT, TLS_DIR, TrunkTransport, cert_file_names, find_ca_bundle,
+    load_sip_tls,
+};
 use crate::sound::{Sound, list_sounds};
 use crate::trunk::{
     MAX_CHANNELS_RANGE, Trunk, TrunkApproval, TrunkAuthMode, list_trunks, order_by_cost,
@@ -221,6 +227,205 @@ pub fn last_acl_bans_dropped() -> usize {
     LAST_ACL_BANS_DROPPED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Degrado del SIP cifrato nell'ultima generazione (spec §9.4 e §12), per
+/// il controllo 16 di `check-security`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TlsGenerationStats {
+    /// Interni «obbligatoria» chiusi (senza `auth` né `aors`) perché il
+    /// trasporto TLS non è scritto.
+    pub required_closed: usize,
+    /// Interni «preferita» scritti come «nessuna» per lo stesso motivo.
+    pub preferred_downgraded: usize,
+    /// Trunk saltati: `tls` con il TLS spento o senza archivio delle CA, o
+    /// «obbligatoria» senza `tls`.
+    pub trunks_skipped: usize,
+}
+
+static LAST_TLS_STATS: std::sync::Mutex<TlsGenerationStats> =
+    std::sync::Mutex::new(TlsGenerationStats {
+        required_closed: 0,
+        preferred_downgraded: 0,
+        trunks_skipped: 0,
+    });
+
+/// Degrado del SIP cifrato nell'ultima generazione: tutto a zero se nulla è
+/// stato chiuso, declassato o saltato.
+pub fn last_tls_stats() -> TlsGenerationStats {
+    *LAST_TLS_STATS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Sezione `[transport-tls]` di `pjsip.conf` (spec §8.5, valori del Task 1):
+/// `method = sslv23` (TLS 1.2 e 1.3, mai 1.0 o 1.1 secondo la build),
+/// `verify_server = yes` sempre (una ricarica non lo cambierebbe più) e
+/// `ca_list_file` solo con un archivio delle CA di sistema. I file portano
+/// l'impronta corta nel nome: un certificato nuovo cambia il testo, e la
+/// ricarica lo prende.
+pub fn tls_transport(active: &ActiveCert, config_dir: &Path, ca_bundle: Option<&Path>) -> String {
+    let dir = config_dir.join(TLS_DIR);
+    let (cert, key) = cert_file_names(&active.short);
+    let ca_line = ca_bundle
+        .map(|path| format!("ca_list_file = {}\n", path.display()))
+        .unwrap_or_default();
+    format!(
+        "[transport-tls]\n\
+         type = transport\n\
+         protocol = tls\n\
+         bind = 0.0.0.0:{SIP_TLS_PORT}\n\
+         cert_file = {cert}\n\
+         priv_key_file = {key}\n\
+         method = sslv23\n\
+         verify_client = no\n\
+         verify_server = yes\n\
+         {ca_line}\
+         allow_reload = yes\n\n",
+        cert = dir.join(cert).display(),
+        key = dir.join(key).display(),
+    )
+}
+
+/// L'impronta corta entra nei percorsi di `pjsip.conf`: solo 16 cifre
+/// esadecimali minuscole, inizio dell'impronta intera (un documento scritto
+/// a mano non deve portare `\n`, `/` o `..` nella configurazione).
+fn valid_short(active: &ActiveCert) -> bool {
+    active.short.len() == 16
+        && active
+            .short
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && active.fingerprint.starts_with(&active.short)
+}
+
+/// Stato del SIP cifrato per una generazione.
+struct TlsState {
+    /// Sezione `[transport-tls]`, se scritta: TLS acceso, coppia attiva e i
+    /// due file presenti in `<config_dir>/tls/`.
+    transport: Option<String>,
+    /// I trunk `tls` si possono scrivere: trasporto scritto e archivio delle
+    /// CA presente (`verify_server = yes` ne ha bisogno).
+    trunks: bool,
+}
+
+impl TlsState {
+    async fn load(
+        mongo: &MongoContext,
+        config_dir: &Path,
+        ca_root: &Path,
+    ) -> Result<Self, TelephonyError> {
+        let config = load_sip_tls(&mongo.control()).await?;
+        let ca_bundle = find_ca_bundle(ca_root);
+        let transport = match (config.enabled, &config.active) {
+            (true, Some(active)) if !valid_short(active) => {
+                tracing::warn!(
+                    "SIP cifrato acceso ma l'impronta corta del certificato installato non è valida: nessun trasporto TLS"
+                );
+                None
+            }
+            (true, Some(active)) => {
+                let dir = config_dir.join(TLS_DIR);
+                let (cert, key) = cert_file_names(&active.short);
+                if dir.join(&cert).is_file() && dir.join(&key).is_file() {
+                    Some(tls_transport(active, config_dir, ca_bundle.as_deref()))
+                } else {
+                    tracing::warn!(
+                        "SIP cifrato acceso ma i file del certificato installato mancano in {}: nessun trasporto TLS",
+                        dir.display()
+                    );
+                    None
+                }
+            }
+            (true, None) => {
+                tracing::warn!(
+                    "SIP cifrato acceso senza un certificato installato: nessun trasporto TLS"
+                );
+                None
+            }
+            (false, _) => None,
+        };
+        if transport.is_some() && ca_bundle.is_none() {
+            tracing::warn!(
+                "nessun archivio delle CA di sistema: i trunk TLS sono saltati (installare ca-certificates)"
+            );
+        }
+        Ok(TlsState {
+            trunks: transport.is_some() && ca_bundle.is_some(),
+            transport,
+        })
+    }
+
+    fn on(&self) -> bool {
+        self.transport.is_some()
+    }
+}
+
+/// ACL di un endpoint chiuso: nega ogni indirizzo, nella forma delle «Reti
+/// ammesse» (`endpoint_acl_lines`) senza nessun `permit`.
+const DENY_ALL: &str = "deny = 0.0.0.0/0.0.0.0\ndeny = ::/0\n";
+
+/// Come la generazione scrive la cifratura dell'endpoint di un interno.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndpointSecurity {
+    /// «nessuna», o «preferita» con il TLS spento: righe di sempre.
+    Plain,
+    /// «preferita»: SDES ottimistico.
+    Preferred,
+    /// «obbligatoria»: SDES, uscita su TLS e guardia del segnale.
+    Required,
+    /// «obbligatoria» con il TLS spento: nessun `auth` né `aors`, ogni
+    /// indirizzo negato. Mai un interno «obbligatoria» in chiaro.
+    Closed,
+}
+
+impl EndpointSecurity {
+    fn of(encryption: Encryption, tls_on: bool) -> Self {
+        match (encryption, tls_on) {
+            (Encryption::Nessuna, _) | (Encryption::Preferita, false) => EndpointSecurity::Plain,
+            (Encryption::Preferita, true) => EndpointSecurity::Preferred,
+            (Encryption::Obbligatoria, true) => EndpointSecurity::Required,
+            (Encryption::Obbligatoria, false) => EndpointSecurity::Closed,
+        }
+    }
+}
+
+/// Righe SRTP (SDES) dell'endpoint per una cifratura su TLS (spec §9.2):
+/// senza `media_encryption_optimistic` un'offerta senza `a=crypto` riceve
+/// 488 (Task 1).
+fn media_encryption_lines(encryption: Encryption) -> &'static str {
+    match encryption {
+        Encryption::Nessuna => "",
+        Encryption::Preferita => "media_encryption = sdes\nmedia_encryption_optimistic = yes\n",
+        Encryption::Obbligatoria => "media_encryption = sdes\n",
+    }
+}
+
+/// Context di guardia del segnale degli interni «obbligatoria» (Task 1:
+/// Asterisk 22.11 non ha un'opzione dell'endpoint che rifiuti il trasporto in
+/// chiaro). `sys_` come gli altri context di sistema: `tenant-{slug}-secure`
+/// coinciderebbe con il context principale del tenant `{slug}-secure`.
+pub fn secure_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_secure")
+}
+
+/// Guardia (Task 1, vincolo 5): una sola riga di pattern che copre cifre,
+/// `*`, `#` e `+` (non `_X.`, che perde una cifra e i simboli, né classi con
+/// lettere, che prenderebbero `h`). Una chiamata non arrivata su TLS chiude
+/// con la causa 58 (il telefono riceve 488); le altre proseguono nel context
+/// di sempre (classe di servizio o postazione) in `YGG_SECURE_CTX`. Un canale
+/// senza `YGG_SECURE_CTX` (arrivato qui per altre vie) chiude anch'esso:
+/// `Goto` con un context vuoto tornerebbe nella guardia, in un ciclo.
+fn secure_guard_context(slug: &str) -> String {
+    format!(
+        "[{context}]\n\
+         exten => _[*#+0-9]!,1,GotoIf($[\"${{CHANNEL(pjsip,secure)}}\" = \"1\"]?ok)\n \
+         same => n,Hangup(58)\n \
+         same => n(ok),GotoIf($[\"${{YGG_SECURE_CTX}}\" = \"\"]?closed)\n \
+         same => n,Goto(${{YGG_SECURE_CTX}},${{EXTEN}},1)\n \
+         same => n(closed),Hangup(58)\n\n",
+        context = secure_context(slug)
+    )
+}
+
 /// Host dei trunk di tutti i tenant attivi che entrano nella configurazione
 /// (gli stessi di cui la generazione risolve l'IP), senza doppioni.
 pub async fn approved_trunk_hosts(mongo: &MongoContext) -> Result<Vec<String>, TelephonyError> {
@@ -302,6 +507,14 @@ fn extension_callerid(extension: &Extension) -> String {
 ///
 /// `recording_vars`: le righe `set_var` delle registrazioni dell'interno
 /// (vedi `config_gen_recording.rs`).
+///
+/// `security` (spec §9.2-§9.4): «preferita» aggiunge l'SDES ottimistico;
+/// «obbligatoria» l'SDES, `transport = transport-tls` (le chiamate verso
+/// l'interno escono solo su TLS) e il context di guardia
+/// ([`secure_context`]) con il context di sempre in `YGG_SECURE_CTX`.
+/// Chiuso: nessun `auth` né `aors` (e nessuna sezione auth o aor, quindi
+/// nessuna password nel file) e un'ACL che nega ogni indirizzo, perché un
+/// endpoint senza `auth` non chiederebbe credenziali.
 fn pjsip_extension(
     slug: &str,
     extension: &Extension,
@@ -309,6 +522,7 @@ fn pjsip_extension(
     max_contacts: u8,
     mailbox: bool,
     recording_vars: &str,
+    security: EndpointSecurity,
 ) -> String {
     let qualified = format!("{slug}-{}", extension.number);
     let mut set_var = String::new();
@@ -323,7 +537,31 @@ fn pjsip_extension(
             );
         }
     }
-    let acl = sec::extension_acl_lines(slug, extension);
+    let mut acl = sec::extension_acl_lines(slug, extension);
+    let mut context = context.to_string();
+    let mut encryption = String::new();
+    match security {
+        EndpointSecurity::Plain => {}
+        EndpointSecurity::Preferred => {
+            encryption.push_str(media_encryption_lines(Encryption::Preferita));
+        }
+        EndpointSecurity::Required => {
+            // Un trasferimento cieco (REFER) va in `TRANSFER_CONTEXT`,
+            // altrimenti nel context dell'endpoint: la guardia girerebbe sul
+            // canale di chi è trasferito.
+            encryption = format!(
+                "set_var = YGG_SECURE_CTX={context}\n\
+                 set_var = TRANSFER_CONTEXT={context}\n\
+                 {media}\
+                 transport = transport-tls\n",
+                media = media_encryption_lines(Encryption::Obbligatoria),
+            );
+            context = secure_context(slug);
+        }
+        EndpointSecurity::Closed => {
+            acl = DENY_ALL.to_string();
+        }
+    }
     let mailboxes = if mailbox {
         format!(
             "mailboxes = {}@{}\n",
@@ -333,7 +571,7 @@ fn pjsip_extension(
     } else {
         String::new()
     };
-    format!(
+    let mut out = format!(
         "[{qualified}]\n\
          type = endpoint\n\
          context = {context}\n\
@@ -351,8 +589,16 @@ fn pjsip_extension(
          {set_var}\
          {recording_vars}\
          {mailboxes}\
-         {acl}\
-         auth = {qualified}\n\
+         {encryption}\
+         {acl}",
+        callerid = extension_callerid(extension),
+    );
+    if security == EndpointSecurity::Closed {
+        out.push('\n');
+        return out;
+    }
+    out.push_str(&format!(
+        "auth = {qualified}\n\
          aors = {qualified}\n\n\
          [{qualified}]\n\
          type = auth\n\
@@ -363,10 +609,10 @@ fn pjsip_extension(
          type = aor\n\
          max_contacts = {max_contacts}\n\
          remove_existing = yes\n\n",
-        callerid = extension_callerid(extension),
         username = extension.sip_username,
         password = extension.sip_password,
-    )
+    ));
+    out
 }
 
 /// Host come compare in un URI SIP: un IPv6 va fra parentesi quadre.
@@ -400,17 +646,31 @@ pub(crate) fn host_key(host: &str) -> String {
 ///
 /// In entrambi i casi `identify_by = ip`: un From che porta il nome
 /// dell'endpoint del trunk non lo identifica via username.
+///
+/// Trunk `tls` (spec §12, Task 1 vincolo 8): `transport = transport-tls`
+/// sulla registration e sull'endpoint, e la cifratura dell'endpoint come per
+/// gli interni (§9.2). Gli URI non portano `;transport=tls`: in `pjsip.conf`
+/// `;` apre un commento, e il trasporto viene già dalla riga `transport`. Un
+/// trunk `udp` non scrive mai la cifratura (la generazione salta prima quelli
+/// «obbligatoria»).
 fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
     let qualified = format!("{slug}-{}", trunk.name);
     let host = &trunk.host;
     let uri_host = uri_host(host);
     let port = trunk.port;
+    let tls = trunk.transport == TrunkTransport::Tls;
+    let transport = if tls {
+        "transport = transport-tls\n"
+    } else {
+        ""
+    };
     let mut out = String::new();
     let mut endpoint_extra = String::new();
     if trunk.auth_mode == TrunkAuthMode::Registration {
         out.push_str(&format!(
             "[{qualified}]\n\
              type = registration\n\
+             {transport}\
              outbound_auth = {qualified}\n\
              server_uri = sip:{uri_host}:{port}\n\
              client_uri = sip:{username}@{uri_host}:{port}\n\
@@ -438,6 +698,10 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
     // chi chiama (R14).
     if !trunk.accepts_foreign_cli {
         endpoint_extra.push_str("send_connected_line = no\n");
+    }
+    if tls {
+        endpoint_extra.push_str(transport);
+        endpoint_extra.push_str(media_encryption_lines(trunk.encryption));
     }
     out.push_str(&format!(
         "[{qualified}]\n\
@@ -1296,6 +1560,14 @@ fn inbound_trunk_context(
             steps.push(format!(
                 "GotoIf($[${{YGG_SCH}}=1]?{rule_context},{position},1)"
             ));
+            // Nome del chiamante: primo passo del ramo della regola.
+            let rule_target = if targets.cnam {
+                std::iter::once(cnam_gosub(slug, destination))
+                    .chain(rule_target)
+                    .collect()
+            } else {
+                rule_target
+            };
             rule_targets.push_str(&exten_block(&position.to_string(), &rule_target));
         }
         if !rule_targets.is_empty() {
@@ -1306,7 +1578,13 @@ fn inbound_trunk_context(
             ));
             rule_contexts.push_str(&format!("[{rule_context}]\n{rule_targets}\n"));
         }
+        // Nome del chiamante: dopo registrazione e regole, subito prima
+        // della destinazione predefinita.
+        if targets.cnam {
+            steps.push(cnam_gosub(slug, &route.destination));
+        }
         steps.extend(target);
+        let steps = trunk_tls_guarded(trunk, steps);
         if route.did == "any" {
             any.push_str(&exten_block("_[+0-9].", &steps));
             any.push_str(&exten_block("s", &steps));
@@ -1314,17 +1592,55 @@ fn inbound_trunk_context(
             exact.push_str(&exten_block(&route.did, &steps));
         }
     }
+    let fallback = trunk_tls_guarded(
+        trunk,
+        vec![
+            format!(
+                "Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {})",
+                trunk.name
+            ),
+            "Hangup(1)".to_string(),
+        ],
+    );
     let context = format!(
         "[{context}]\n\
          {exact}\
          {any}\
          exten => h,1,Hangup()\n\
-         exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant {slug}: DID ${{FILTER(0-9a-zA-Z+*#,${{EXTEN}})}} senza rotta sul trunk {name})\n\
-         same => n,Hangup(1)\n\n",
-        name = trunk.name,
+         {fallback}\n",
+        fallback = exten_block("_[+0-9a-zA-Z*#]!", &fallback),
         context = trunk_context(slug, &trunk.name),
     );
     (context, rule_contexts)
+}
+
+/// Obbligo sul segnale di un trunk «obbligatoria» (spec §12 e §9.3): il
+/// `transport` dell'endpoint vale solo per l'uscita e l'identificazione è per
+/// IP, quindi un INVITE dell'operatore su UDP arriverebbe qui con le chiavi
+/// SDES in chiaro. Ogni ramo del context (non `h`) comincia allora con la
+/// stessa verifica della guardia degli interni ([`secure_guard_context`]):
+/// fuori da TLS chiude con la causa 58 (l'operatore riceve 488). Gli altri
+/// trunk restano identici.
+fn trunk_tls_guarded(trunk: &Trunk, steps: Vec<String>) -> Vec<String> {
+    if trunk.encryption != Encryption::Obbligatoria {
+        return steps;
+    }
+    let mut guarded = vec![
+        "GotoIf($[\"${CHANNEL(pjsip,secure)}\" = \"1\"]?tls)".to_string(),
+        "Hangup(58)".to_string(),
+    ];
+    let mut rest = steps.into_iter();
+    match rest.next() {
+        // Il primo passo prende l'etichetta; se ne ha già una, un `NoOp`.
+        Some(first) if !first.starts_with('(') => guarded.push(format!("(tls){first}")),
+        Some(first) => {
+            guarded.push("(tls)NoOp()".to_string());
+            guarded.push(first);
+        }
+        None => guarded.push("(tls)NoOp()".to_string()),
+    }
+    guarded.extend(rest);
+    guarded
 }
 
 /// Quello che serve per scrivere le destinazioni delle rotte in entrata:
@@ -1338,6 +1654,9 @@ struct InboundTargets<'a> {
     apps: &'a apps::AppTargets<'a>,
     /// Registrazioni del tenant (vedi `config_gen_recording.rs`).
     recording: &'a rec::TenantRecording<'a>,
+    /// Nome del chiamante dalla rubrica: un `Gosub` per ramo di
+    /// destinazione (vedi `config_gen_contacts.rs`).
+    cnam: bool,
 }
 
 impl InboundTargets<'_> {
@@ -1531,6 +1850,8 @@ struct ExtensionPlan<'a> {
     pin_hash: Option<&'a str>,
     /// Cellulare raggiungibile dalle rotte di `outgoing`.
     mobile: Option<(&'a str, MobileMode)>,
+    /// Cifratura dell'endpoint, con il TLS della piattaforma già considerato.
+    security: EndpointSecurity,
 }
 
 /// Rotte in uscita generate per il tenant, in ordine di priorità, e
@@ -1561,6 +1882,7 @@ fn plan_extension<'a>(
     extension: &'a Extension,
     routes: &RoutePlan<'_>,
     internal_numbers: &HashSet<&str>,
+    tls_on: bool,
 ) -> ExtensionPlan<'a> {
     let number = extension.number.as_str();
     let class = extension.class_of_service.as_deref();
@@ -1586,6 +1908,7 @@ fn plan_extension<'a>(
         can_occupy: false,
         pin_hash: None,
         mobile: None,
+        security: EndpointSecurity::of(extension.encryption, tls_on),
     };
     if MAX_DEVICES_RANGE.contains(&extension.max_devices) {
         plan.max_contacts = extension.max_devices;
@@ -2302,6 +2625,12 @@ struct TenantData {
     /// Audio dell'avviso delle registrazioni scelto dal tenant (Fase 2,
     /// pezzo 6).
     recording_announce_sound: Option<String>,
+    /// Trunk saltati dal degrado del SIP cifrato (spec §12).
+    tls_trunks_skipped: usize,
+    /// Nome del chiamante dalla rubrica (Fase 3, pezzo 6, spec §9.2): almeno
+    /// un contatto e `caller_name` diverso da `mai`. Senza, né la subroutine
+    /// né i `Gosub` (testo identico a prima).
+    cnam: bool,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -2377,7 +2706,11 @@ fn tenant_timezone(slug: &str, configured: &str) -> String {
     }
 }
 
-async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantData, TelephonyError> {
+async fn load_tenant(
+    mongo: &MongoContext,
+    slug: TenantSlug,
+    tls_trunks: bool,
+) -> Result<TenantData, TelephonyError> {
     let db = mongo.tenant(&slug);
     let mut trunks = list_trunks(&db).await?;
     trunks.retain(|trunk| match trunk_skip_reason(trunk) {
@@ -2408,6 +2741,34 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
             false
         }
     });
+    // Degrado del SIP cifrato (spec §12): un trunk `tls` senza trasporto TLS
+    // o senza archivio delle CA, e un trunk «obbligatoria» senza `tls`, non
+    // si scrivono (mai in chiaro). Un `warn` per tenant, con i soli conteggi.
+    let before = trunks.len();
+    trunks.retain(|trunk| match trunk.transport {
+        TrunkTransport::Tls => tls_trunks,
+        TrunkTransport::Udp => trunk.encryption != Encryption::Obbligatoria,
+    });
+    let tls_trunks_skipped = before - trunks.len();
+    if tls_trunks_skipped > 0 {
+        tracing::warn!(
+            "tenant {}: {tls_trunks_skipped} trunk cifrati saltati (SIP cifrato spento, archivio delle CA assente o cifratura senza TLS)",
+            slug.as_str()
+        );
+    }
+    let mut preferred_udp = 0;
+    for trunk in &mut trunks {
+        if trunk.transport == TrunkTransport::Udp && trunk.encryption != Encryption::Nessuna {
+            trunk.encryption = Encryption::Nessuna;
+            preferred_udp += 1;
+        }
+    }
+    if preferred_udp > 0 {
+        tracing::warn!(
+            "tenant {}: {preferred_udp} trunk UDP con cifratura «preferita»: scritti senza cifratura",
+            slug.as_str()
+        );
+    }
     // Il limite di canali entra nel dialplan: fuori intervallo (documento
     // modificato a mano) vale come nessun limite.
     for trunk in &mut trunks {
@@ -2482,7 +2843,9 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
     ivrs.retain(|ivr| valid_name("l'IVR", &ivr.name));
     let mut ring_groups = list_ring_groups(&db).await?;
     ring_groups.retain(|group| valid_name("il ring group", &group.name));
+    let cnam = caller_name_lookup(slug.as_str(), &db).await;
     Ok(TenantData {
+        cnam,
         classes,
         schedules,
         timezone,
@@ -2496,12 +2859,44 @@ async fn load_tenant(mongo: &MongoContext, slug: TenantSlug) -> Result<TenantDat
         boxes: list_boxes(&db).await?,
         rooms: list_rooms(&db).await?,
         recording_announce_sound,
+        tls_trunks_skipped,
         extensions: list_extensions(&db).await?,
         trunks,
         queues,
         outbound_routes: list_outbound_routes(&db).await?,
         inbound_routes: list_inbound_routes(&db).await?,
         slug,
+    })
+}
+
+/// `true` se il tenant ha almeno un contatto nella rubrica condivisa o
+/// almeno un interno legato a un utente, e `caller_name` diverso da `mai`
+/// (spec §9.2 del pezzo 6 e §7.7 del pezzo 7). Il numero di contatti
+/// personali non conta: crearli o cancellarli non rigenera mai la
+/// configurazione. Rubrica, interni o impostazioni illeggibili: nessuna
+/// ricerca, con un `warn` (la chiamata tiene il nome del provider, la
+/// generazione continua).
+async fn caller_name_lookup(slug: &str, db: &mongodb::Database) -> bool {
+    let read = async {
+        let settings = load_contacts_settings(db).await?;
+        if settings.caller_name == CallerNameMode::Mai {
+            return Ok(false);
+        }
+        if ContactStore::shared(db).count().await? > 0 {
+            return Ok(true);
+        }
+        let linked = db
+            .collection::<mongodb::bson::Document>(EXTENSIONS_COLLECTION)
+            .count_documents(mongodb::bson::doc! { "user_id": { "$type": "string" } })
+            .limit(1)
+            .await?;
+        Ok::<bool, TelephonyError>(linked > 0)
+    };
+    read.await.unwrap_or_else(|error| {
+        tracing::warn!(
+            "tenant {slug}: rubrica illeggibile ({error}); nessuna ricerca del nome del chiamante"
+        );
+        false
     })
 }
 
@@ -3095,14 +3490,38 @@ pub async fn generate_config_at(
     data_dir: &Path,
     now: Timestamp,
 ) -> Result<(), TelephonyError> {
+    generate_config_with_ca_root(mongo, config_dir, data_dir, now, Path::new("/")).await
+}
+
+/// Come [`generate_config_at`], cercando l'archivio delle CA di sistema
+/// ([`crate::sip_tls::CA_BUNDLES`]) sotto `ca_root` (`/` in produzione, una
+/// cartella temporanea nei test).
+///
+/// SIP cifrato (Fase 3, pezzo 4): `[transport-tls]` solo con il TLS acceso,
+/// una coppia attiva e i suoi due file in `<config_dir>/tls/`; altrimenti
+/// `pjsip.conf` è quello di prima e la cifratura degrada (spec §9.4 e §12,
+/// conteggi in [`last_tls_stats`]). Spegnere il TLS chiede comunque il
+/// riavvio di Asterisk (la ricarica lascia aperta la 5061): non è compito
+/// della generazione.
+pub async fn generate_config_with_ca_root(
+    mongo: &MongoContext,
+    config_dir: &Path,
+    data_dir: &Path,
+    now: Timestamp,
+    ca_root: &Path,
+) -> Result<(), TelephonyError> {
     let _guard = GENERATE_LOCK.lock().await;
+    let tls = TlsState::load(mongo, config_dir, ca_root).await?;
+    let mut tls_stats = TlsGenerationStats::default();
     // PIN delle caselle cambiati dal telefono dopo l'ultima generazione:
     // nel database prima di leggerlo (vedi `config_gen_voicemail.rs`).
     let voicemail_path = config_dir.join(VOICEMAIL_CONF);
     vm::import_from_file(mongo, &voicemail_path).await?;
     let mut tenants = Vec::new();
     for tenant in yggdrasil_db::list_active_tenants(mongo).await? {
-        tenants.push(load_tenant(mongo, TenantSlug::parse(&tenant.slug)?).await?);
+        let data = load_tenant(mongo, TenantSlug::parse(&tenant.slug)?, tls.trunks).await?;
+        tls_stats.trunks_skipped += data.tls_trunks_skipped;
+        tenants.push(data);
     }
 
     // Host di tutti i trunk della piattaforma. Due `identify` con lo
@@ -3119,6 +3538,9 @@ pub async fn generate_config_at(
     }
 
     let mut pjsip = pjsip_header();
+    if let Some(transport) = &tls.transport {
+        pjsip.push_str(transport);
+    }
     // ACL SIP globale: blocchi, reti bloccate e «solo fidate», con gli host
     // dei trunk sempre ammessi (Fase 2, pezzo 7).
     let (acl_input, _resolved) =
@@ -3276,8 +3698,30 @@ pub async fn generate_config_at(
         let plans: Vec<ExtensionPlan<'_>> = tenant
             .extensions
             .iter()
-            .map(|extension| plan_extension(slug_str, extension, &routes, &internal_numbers))
+            .map(|extension| {
+                plan_extension(slug_str, extension, &routes, &internal_numbers, tls.on())
+            })
             .collect();
+        // Degrado del SIP cifrato (spec §9.4): un `warn` per tenant, con i
+        // soli conteggi (il numero dell'interno è anche l'account SIP).
+        let closed = plans
+            .iter()
+            .filter(|plan| plan.security == EndpointSecurity::Closed)
+            .count();
+        let downgraded = plans
+            .iter()
+            .filter(|plan| {
+                plan.extension.encryption == Encryption::Preferita
+                    && plan.security == EndpointSecurity::Plain
+            })
+            .count();
+        if closed + downgraded > 0 {
+            tracing::warn!(
+                "tenant {slug_str}: SIP cifrato non attivo sulla piattaforma: {closed} interni «obbligatoria» chiusi, {downgraded} interni «preferita» senza cifratura"
+            );
+        }
+        tls_stats.required_closed += closed;
+        tls_stats.preferred_downgraded += downgraded;
         let has_desks = plans.iter().any(|plan| plan.desk);
         // Caselle vocali attive e valide, e il ramo `DIALSTATUS` del `Dial`
         // di ogni interno che ne ha una.
@@ -3333,6 +3777,7 @@ pub async fn generate_config_at(
                 plan.max_contacts,
                 boxes.contains_key(plan.extension.number.as_str()),
                 &recording.endpoint_vars(plan.extension),
+                plan.security,
             ));
             let recording_steps = recording.extension_steps(plan.extension);
             internal_context.push_str(&extension_exten(
@@ -3446,6 +3891,7 @@ pub async fn generate_config_at(
             schedules: &schedules,
             apps: &apps,
             recording: &recording,
+            cnam: tenant.cnam,
         };
 
         for trunk in &tenant.trunks {
@@ -3465,6 +3911,9 @@ pub async fn generate_config_at(
                 inbound_trunk_context(slug_str, trunk, &tenant.inbound_routes, &targets);
             tenant_contexts.push_str(&inbound);
             tenant_contexts.push_str(&rules);
+        }
+        if tenant.cnam {
+            tenant_contexts.push_str(&cnam_context(slug_str));
         }
         tenant_contexts.push_str(&schedule_contexts);
         tenant_contexts.push_str(&app_contexts);
@@ -3560,6 +4009,12 @@ pub async fn generate_config_at(
             extension_contexts.push_str(&hotdesk_context(slug_str));
         }
         extension_contexts.push_str(&pin_context(slug_str, &plans));
+        if plans
+            .iter()
+            .any(|plan| plan.security == EndpointSecurity::Required)
+        {
+            extension_contexts.push_str(&secure_guard_context(slug_str));
+        }
 
         dialplan.push_str(&tenant_context);
         dialplan.push('\n');
@@ -3581,6 +4036,10 @@ pub async fn generate_config_at(
     dialplan.push_str(&astdb_context());
     dialplan.push_str(&apps::queue_control_context());
     dialplan.push_str(&apps::follow_me_control_context());
+
+    *LAST_TLS_STATS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = tls_stats;
 
     // Nessun rollback tra i tre file: se una scrittura fallisce, quelli già
     // sostituiti restano nuovi. Ogni singolo file è comunque sempre intero.
@@ -3701,19 +4160,14 @@ mod tests {
     async fn reread_before_rename_keeps_a_phone_change() {
         use crate::extension::create_extension;
         use crate::voicemail::{Secret, VoicemailBox, get_box, set_box};
-        use testcontainers_modules::{mongo::Mongo, testcontainers::runners::AsyncRunner};
         use yggdrasil_db::{MigrationSet, MongoContext, TenantSlug, provision_tenant};
 
         const EMPTY: MigrationSet = MigrationSet {
             owner: "config-gen-unit-test",
             steps: &[],
         };
-        let container = Mongo::default().start().await.unwrap();
-        let host = container.get_host().await.unwrap();
-        let port = container.get_host_port_ipv4(27017).await.unwrap();
-        let mongo = MongoContext::connect(&format!("mongodb://{host}:{port}/"))
-            .await
-            .unwrap();
+        let container = yggdrasil_testkit::mongo().await;
+        let mongo = MongoContext::connect(container.uri()).await.unwrap();
         let slug = TenantSlug::parse("acme").unwrap();
         provision_tenant(&mongo, slug.clone(), "acme", &EMPTY, &[&EMPTY])
             .await
@@ -3733,7 +4187,11 @@ mod tests {
         let path = config.path().join(super::VOICEMAIL_CONF);
 
         // Una generazione ha letto i dati (PIN 4711) e scritto il temporaneo.
-        let tenants = vec![super::load_tenant(&mongo, slug.clone()).await.unwrap()];
+        let tenants = vec![
+            super::load_tenant(&mongo, slug.clone(), false)
+                .await
+                .unwrap(),
+        ];
         let staged = super::stage_voicemail_conf(&path, &tenants).unwrap();
         assert!(staged.contents.contains("100 => 4711,"));
         // Intanto il telefono cambia il PIN nel file in uso.

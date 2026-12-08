@@ -17,18 +17,22 @@
 //! argomenti delle operazioni o valori delle risposte.
 
 mod backup;
+mod contacts;
 mod dispatch;
+mod link;
 mod listener;
 mod phones;
 mod recordings;
 mod security;
 mod session;
+mod sip_tls;
 mod voice;
 
 use crate::tenant::AppState;
 use std::path::PathBuf;
 use yggdrasil_tui::LogPaths;
 
+pub use contacts::{export_contacts_file, import_contacts_file};
 pub use listener::serve_local_channel;
 
 /// Connessioni contemporanee al più; le altre vengono chiuse subito.

@@ -1,6 +1,12 @@
 # STATE
 
-Aggiornato: 2026-12-05 (Fase 3, pezzo 3 — file personalizzati e firmware — Task 1-11 completati
+Aggiornato: 2026-12-08 (Fase 3, pezzo 6 — rubrica condivisa e nome del chiamante — Task 1-8 sul branch
+`feat/phase3-contacts`, prova 16t verde su debian-12 (280 verifiche della 16t), alpine-3.22 rinviata
+alla fine della Fase 3; prossimo: revisione finale e merge; Fase 3, pezzo 5 — TFTP integrato e guida DHCP, Plug-and-Play rinviato
+alla Fase 11 — Task 1-7 sul branch `feat/phase3-tftp-pnp`, prova 16s verde su debian-12 (212
+verifiche della 16s), alpine-3.22 rinviata alla fine della Fase 3; prossimo: revisione finale e
+merge; Fase 3, pezzo 4 — SIP su TLS e SRTP — Task 1-10 completati sul branch
+`feat/phase3-sip-tls`, prova 16r verde su debian-12; prossimo: revisione finale e merge; Fase 3, pezzo 3 — file personalizzati e firmware — Task 1-11 completati
 sul branch `feat/phase3-templates-firmware`, revisione finale e ondata di correzioni fatte,
 prova end-to-end 16q verde su debian-12; prossimo: merge in `develop`; i pezzi 1 e
 2 sono uniti in `develop` dal 2026-12-05, la Fase 2 è chiusa dal 2026-12-04)
@@ -26,6 +32,30 @@ branch `feat/phase3-templates-firmware`: sezione 16q verde su debian-12 (2935 ve
 l'ondata finale della revisione) e alpine-3.22 (2914 verifiche, prima dell'ondata); merge in `develop` non ancora eseguito (dettaglio nel JOURNAL
 del 2026-12-05, «Fase 3, pezzo 3»). Limiti: nessun telefono fisico né firmware vero; le parti
 **[ASSUNZIONE]** delle prove preliminari vanno confermate su hardware.
+Pezzo 6 (rubrica condivisa del tenant con CSV, REST, pannello e TUI, e nome del chiamante in entrata
+dal listener su 127.0.0.1; spec `docs/superpowers/specs/2026-12-07-phase3-contacts-design.md`)
+completato sul branch `feat/phase3-contacts`, merge non ancora eseguito (dettaglio nel JOURNAL del
+2026-12-08, «Fase 3, pezzo 6»). Limiti: nessun telefono fisico; vCard, Google e Outlook nel backlog;
+nome solo in entrata; verbosità di Asterisk da non alzare a 3 o più in produzione (mostra la chiave);
+l'esportazione dalla TUI non scrive in `/srv/yggdrasil-import` (sola lettura per il servizio).
+Pezzo 5 (TFTP integrato in sola lettura e guida DHCP con le opzioni 66, 160 e 43; spec
+`docs/superpowers/specs/2026-12-07-phase3-tftp-pnp-design.md`) completato sul branch
+`feat/phase3-tftp-pnp`, merge non ancora eseguito (dettaglio nel JOURNAL del 2026-12-07, «Fase 3,
+pezzo 5»). Il Plug-and-Play SIP (multicast) è nel backlog della Fase 11: Asterisk lega
+`0.0.0.0:5060` senza `SO_REUSEADDR` e non c'è modo di unirsi al gruppo senza una patch o senza
+legare Asterisk a un indirizzo unicast per interfaccia (prove del Task 1, §2). Limiti: nessun
+telefono fisico, valori DHCP con `assumption` da confermare su hardware, host con più indirizzi.
+
+Pezzo 4 (SIP su TLS e SRTP: trasporto TLS su 5061 con un certificato della piattaforma, SDES,
+cifratura `nessuna`, `preferita` o `obbligatoria` per interno, trasporto `tls` per telefono e
+trunk, guardia `tenant-{slug}-sys_secure` che risponde 488, rinnovo come ricarica, spegnimento
+con riavvio di Asterisk, controllo 16 di `check-security`; REST, web e TUI) completato sul
+branch `feat/phase3-sip-tls`: sezione 16r verde su debian-12 (3241 verifiche, 306 della 16r);
+alpine-3.22 non eseguita (rinviata alla fine della Fase 3). Limiti: nessun telefono fisico;
+SRTP provato come deciso dal Task 1 (python con `pylibsrtp`); le parti **[ASSUNZIONE]** del
+Task 1 vanno confermate su hardware. Ruling del piano: la 16r gira dentro la `direct_tls` della
+16o con interni e telefoni propri (Ruling 7), suite nuove per i blocchi nuovi (3), contratti
+tutti nel Task 2 (1), nessuna ondata finale pianificata (8).
 
 Fase 2 (chiusa):
 Fase 2 — Applicazioni core, in sette pezzi nell'ordine del catalogo (spec del pezzo 1,

@@ -26,6 +26,9 @@ use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::input::InputType;
 use crate::components::ui::select_native::SelectNative;
+use crate::components::ui::table::{
+    Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
+};
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::components::ui::textarea::Textarea;
 use crate::pages::dashboard::format_restart;
@@ -40,18 +43,21 @@ use crate::pages::phone_files::{FilesTab, FirmwareTab};
 use crate::pages::phone_keys::{KeyWarnings, KeysTab};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::phones::{
-    ADD_LINE, COPY, DESK_MARK, EDIT_TEMPLATE, EFFECTIVE_LABEL, EXPANSION_HINT, EXPANSION_LABEL,
-    EXTENSION_LABEL, EXTRA_LINES_HINT, EXTRA_LINES_LABEL, HOW_TO_CONNECT, INHERIT_FROM_TENANT,
-    KEYS_COUNT_LABEL, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL, LAST_REFUSED_LABEL,
-    MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER, NO_EXTENSION, NO_PHONES, NO_TEMPLATES,
-    NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED, OVERRIDES_DESCRIPTION, OVERRIDES_LABEL, PAGE_TITLE,
-    PHONE_LANGUAGE_LABEL, PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIEW_WITHOUT_TEMPLATE,
-    PREVIOUS_UNTIL_LABEL, RESYNC_LABEL, RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM,
-    ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES, SIP_HOST_LABEL, TAB_KEYS, TAB_PHONE,
-    TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_PHONES_LABEL,
-    TEMPLATES_DESCRIPTION, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_HINT, TIMEZONE_LABEL,
-    TRANSPORT_LABEL, TRANSPORTS, URL_LABEL, VENDOR_LABEL, VENDORS, format_mac, label_of,
-    line_label, parse_mac, settings_notes, time_format_label, warning_label,
+    ADD_LINE, COPY, DESK_MARK, DHCP_GUIDE_DESCRIPTION, DHCP_GUIDE_TITLE, DHCP_NO_GUIDE,
+    DHCP_NOTE_LABEL, DHCP_OPTION_LABEL, DHCP_VALUE_LABEL, DHCP_VENDORS_LABEL, EDIT_TEMPLATE,
+    EFFECTIVE_LABEL, EXPANSION_HINT, EXPANSION_LABEL, EXTENSION_LABEL, EXTRA_LINES_HINT,
+    EXTRA_LINES_LABEL, HOW_TO_CONNECT, INHERIT_FROM_TENANT, KEYS_COUNT_LABEL, LABEL_LABEL,
+    LAN_CARD_DESCRIPTION, LAN_CARD_TITLE, LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL,
+    LAST_REFUSED_LABEL, MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER, NO_EXTENSION, NO_PHONES,
+    NO_TEMPLATES, NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED, OVERRIDES_DESCRIPTION, OVERRIDES_LABEL,
+    PAGE_TITLE, PHONE_LANGUAGE_LABEL, PHONE_TIMEZONE_LABEL, PREVIEW_LABEL,
+    PREVIEW_WITHOUT_TEMPLATE, PREVIOUS_UNTIL_LABEL, RESYNC_LABEL, RINGTONE_LABEL, RINGTONES,
+    ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES, SIP_HOST_LABEL, TAB_KEYS,
+    TAB_PHONE, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_PHONES_LABEL,
+    TEMPLATES_DESCRIPTION, TFTP_OFF_NOTE, TFTP_URL_LABEL, TFTP_URL_MASKED_NOTE, TIME_FORMAT_LABEL,
+    TIME_FORMATS, TIMEZONE_HINT, TIMEZONE_LABEL, TO_VERIFY, TRANSPORT_LABEL, TRANSPORTS, URL_LABEL,
+    VENDOR_LABEL, VENDORS, dhcp_vendors_label, format_mac, label_of, line_label, parse_mac,
+    settings_notes, time_format_label, warning_label,
 };
 use crate::server::{
     AccessLevel, ExtensionSlot, ExtraLineRow, FileTemplateRowView, FirmwareRowView, KeyErrorRow,
@@ -765,8 +771,106 @@ fn SettingsTab(view: ProvisioningSettingsView, tenant: String, can_write: bool) 
                     <div>{rotate}</div>
                 </div>
             </SectionCard>
+            <LanCard view=view.clone() />
             {form}
         </div>
+    }
+    .into_any()
+}
+
+/// Card «Rete locale» (Fase 3, pezzo 5): l'URL TFTP (o la nota a TFTP spento)
+/// e la guida DHCP. Il token nell'URL e nelle righe è mascherato senza
+/// `Phones: Scrittura` e «Copia» c'è solo con il valore intero.
+#[component]
+fn LanCard(view: ProvisioningSettingsView) -> impl IntoView {
+    let tftp = match &view.tftp_url {
+        Some(url) if view.url_masked => view! {
+            <CopyField label=TFTP_URL_LABEL id="tftp-url" value=url.clone() copy=false />
+            <p class="text-xs text-muted-foreground">{TFTP_URL_MASKED_NOTE}</p>
+        }
+        .into_any(),
+        Some(url) => {
+            view! { <CopyField label=TFTP_URL_LABEL id="tftp-url" value=url.clone() /> }.into_any()
+        }
+        None if view.enabled => view! {
+            <Alert attr:role="status" attr:data-name="TftpOffNote">
+                <AlertDescription>{TFTP_OFF_NOTE}</AlertDescription>
+            </Alert>
+        }
+        .into_any(),
+        None => ().into_any(),
+    };
+    let copy = !view.url_masked;
+    let guide = if view.dhcp.is_empty() {
+        view! { <p class="text-sm text-muted-foreground">{DHCP_NO_GUIDE}</p> }.into_any()
+    } else {
+        let rows = view
+            .dhcp
+            .clone()
+            .into_iter()
+            .enumerate()
+            .map(|(index, hint)| {
+                let id = format!("dhcp-value-{index}");
+                let vendors = if hint.vendors.is_empty() {
+                    "—".to_string()
+                } else {
+                    dhcp_vendors_label(&hint.vendors)
+                };
+                let mark = hint.assumption.then(|| {
+                    view! { <Badge variant=BadgeVariant::Warning>{TO_VERIFY}</Badge> }
+                });
+                let button = copy.then(|| {
+                    view! { <crate::pages::manage::CopyButton target=id.clone() label=COPY /> }
+                });
+                view! {
+                    <TableRow attr:data-name="DhcpRow">
+                        <TableCell class="align-top font-medium">{hint.option.to_string()}</TableCell>
+                        <TableCell class="align-top">{vendors}</TableCell>
+                        <TableCell class="align-top">
+                            <code id=id class="block break-all font-mono text-xs">{hint.value.clone()}</code>
+                        </TableCell>
+                        <TableCell class="align-top text-xs text-muted-foreground">
+                            <div class="flex flex-col items-start gap-1">
+                                {mark}
+                                <span>{hint.note.clone()}</span>
+                            </div>
+                        </TableCell>
+                        <TableCell class="align-top text-right">{button}</TableCell>
+                    </TableRow>
+                }
+            })
+            .collect_view();
+        view! {
+            <TableWrapper class="max-h-none">
+                <Table class="max-w-none">
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>{DHCP_OPTION_LABEL}</TableHead>
+                            <TableHead>{DHCP_VENDORS_LABEL}</TableHead>
+                            <TableHead>{DHCP_VALUE_LABEL}</TableHead>
+                            <TableHead>{DHCP_NOTE_LABEL}</TableHead>
+                            <TableHead class="text-right">
+                                <span class="sr-only">{COPY}</span>
+                            </TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>{rows}</TableBody>
+                </Table>
+            </TableWrapper>
+        }
+        .into_any()
+    };
+    view! {
+        <SectionCard title=LAN_CARD_TITLE description=LAN_CARD_DESCRIPTION>
+            <div class="flex flex-col gap-4" data-name="LanCard">
+                {tftp}
+                <div class="flex flex-col gap-2" data-name="DhcpGuide">
+                    <h3 class="text-sm font-medium">{DHCP_GUIDE_TITLE}</h3>
+                    <p class="text-xs text-muted-foreground">{DHCP_GUIDE_DESCRIPTION}</p>
+                    {guide}
+                </div>
+            </div>
+        </SectionCard>
     }
     .into_any()
 }
@@ -1646,6 +1750,7 @@ pub fn PhoneEditor(
                 missing_firmware=detail.missing_firmware.clone()
             />
             <FirmwareCard detail=detail.clone() />
+            <LinesCard lines=detail.lines.clone() />
             <EffectiveCard detail=detail.clone() dect=dect />
             <FetchCard detail=detail.clone() />
             <ConnectCard url=url />
@@ -1820,6 +1925,51 @@ fn PhoneReadCard(detail: PhoneDetailView, dect: bool) -> impl IntoView {
     .into_any()
 }
 
+/// Linee effettive del telefono: trasporto, porta e SRTP che il file scrive
+/// per ogni linea con un interno (SIP cifrato). Senza linee, niente scheda.
+#[component]
+fn LinesCard(lines: Vec<crate::server::EffectiveLineRow>) -> impl IntoView {
+    use crate::phones::{
+        EFFECTIVE_LINES_LABEL, LINE_LABEL, LINE_PORT_LABEL, LINE_SRTP_LABEL, SRTP_LEVELS,
+    };
+    if lines.is_empty() {
+        return ().into_any();
+    }
+    let columns = vec![
+        GridColumn::new("line", LINE_LABEL, 90).primary(),
+        GridColumn::new("extension", EXTENSION_LABEL, 130).grow(),
+        GridColumn::new("transport", TRANSPORT_LABEL, 110),
+        GridColumn::new("port", LINE_PORT_LABEL, 90).class("tabular-nums"),
+        GridColumn::new("srtp", LINE_SRTP_LABEL, 140),
+    ];
+    let cell: CellFn<crate::server::EffectiveLineRow> = Arc::new(
+        |row: &crate::server::EffectiveLineRow, column: &'static str| match column {
+            "line" => row.line.to_string().into_any(),
+            "extension" => row.extension.clone().into_any(),
+            "transport" => label_of(&TRANSPORTS, &row.transport).into_any(),
+            "port" => row.port.to_string().into_any(),
+            _ => label_of(&SRTP_LEVELS, &row.srtp).into_any(),
+        },
+    );
+    view! {
+        <SectionCard title=EFFECTIVE_LINES_LABEL>
+            <div data-name="EffectiveLines" class="w-full min-w-0">
+                <ListGrid
+                    label=EFFECTIVE_LINES_LABEL
+                    columns=columns
+                    rows=Signal::stored(lines)
+                    row_key=Arc::new(|row: &crate::server::EffectiveLineRow| row.line.to_string())
+                    cell=cell
+                    row_href=Arc::new(|_: &crate::server::EffectiveLineRow| None)
+                    empty=|| ""
+                    unbounded=true
+                />
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
 /// Avvisi del telefono (nessuno: niente riquadro); quelli dei tasti con la
 /// posizione.
 #[component]
@@ -1988,6 +2138,15 @@ fn FetchCard(detail: PhoneDetailView) -> impl IntoView {
                 ", "
                 {format_restart(refused.at_unix)}
                 "."
+                {refused
+                    .reason
+                    .map(|reason| {
+                        view! {
+                            <span class="block text-muted-foreground" data-name="LastRefusedReason">
+                                {crate::phones::refused_reason_label(&reason)}
+                            </span>
+                        }
+                    })}
             </p>
         }
     });

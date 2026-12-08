@@ -41,6 +41,7 @@ pub mod cdr;
 pub mod classes;
 pub mod conferences;
 mod config;
+pub mod contacts;
 pub mod extensions;
 mod health;
 pub mod ivrs;
@@ -50,6 +51,7 @@ pub mod login;
 pub mod nightly;
 pub mod paging;
 pub mod parking;
+pub mod personal;
 pub mod platform_auth;
 pub mod provisioning;
 mod proxy;
@@ -64,11 +66,13 @@ pub mod services;
 pub mod settings;
 pub mod setup;
 mod shutdown;
+pub mod sip_tls;
 pub mod sound_recorder;
 pub mod sounds;
 mod tenant;
 mod tenant_migrations;
-mod tls;
+pub mod tftp;
+pub mod tls;
 pub mod trunks;
 pub mod tui_channel;
 pub mod ui;
@@ -79,10 +83,12 @@ pub mod ui_call_services;
 pub mod ui_calls;
 pub mod ui_cdr;
 pub mod ui_classes;
+pub mod ui_contacts;
 pub mod ui_dashboard;
 pub mod ui_extensions;
 pub mod ui_firmware;
 pub mod ui_manage;
+pub mod ui_personal_contacts;
 pub mod ui_phones;
 pub mod ui_platform;
 pub mod ui_queues;
@@ -91,6 +97,7 @@ pub mod ui_routes;
 pub mod ui_rules;
 pub mod ui_schedules;
 pub mod ui_security;
+pub mod ui_sip_tls;
 pub mod ui_status;
 pub mod ui_trunks;
 pub mod ui_voicemail;
@@ -99,13 +106,13 @@ pub mod voicemail_watch;
 
 pub use config::{
     AsteriskRelease, Config, DEFAULT_TUI_SOCKET, LoggingConfig, Mode, ServerConfigError,
-    asterisk_log_path, load_config,
+    SipTlsSection, asterisk_log_path, load_config,
 };
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;
 pub use proxy::{ClientAddr, ClientInfoConfig, ClientScheme, client_addr_layer};
 pub use redirect::redirect_router;
-pub use serve::{run, run_with_plain};
+pub use serve::{run, run_with_plain, run_with_plain_tls};
 pub use shutdown::shutdown_signal;
 pub use tenant::{
     AppState, TenantContext, TenantResolutionError, mount_with_tenant_prefix, resolve_tenant,

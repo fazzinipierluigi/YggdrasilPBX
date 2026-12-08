@@ -13,6 +13,7 @@ use super::keys::{KeyAction, ResolvedKey};
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
 use super::snom::xml_escape;
 use super::{CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport};
+use crate::sip_tls::Srtp;
 
 const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 
@@ -103,15 +104,29 @@ fn push_lines(out: &mut String, profile: &PhoneProfile) {
         element(out, 12, "PhoneNumber", &a.number);
         element(out, 12, "DisplayName", &a.display_name);
         element(out, 12, "RegisterAddr", &profile.sip_host);
-        element(out, 12, "RegisterPort", &profile.sip_port.to_string());
+        element(
+            out,
+            12,
+            "RegisterPort",
+            &line.server_port(profile.sip_port).to_string(),
+        );
         element(out, 12, "RegisterUser", &a.sip_username);
         element(out, 12, "RegisterPswd", &a.sip_password);
         element(out, 12, "EnableReg", "1");
         let transport = match line.transport {
             Transport::Udp => "0",
             Transport::Tcp => "1",
+            Transport::Tls => "3",
         };
         element(out, 12, "Transport", transport);
+        if profile.writes_security(line) {
+            let crypto = match line.srtp {
+                Srtp::Off => "0",
+                Srtp::Optional => "1",
+                Srtp::Mandatory => "2",
+            };
+            element(out, 12, "MediaCrypto", crypto);
+        }
         if let Some(ring) = &ring {
             element(out, 12, "RingType", ring);
         }

@@ -7,6 +7,7 @@ use super::{
     CommonProfile, DeviceKind, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile,
     ProvLanguage, ResolvedKey, Transport,
 };
+use crate::sip_tls::Srtp;
 
 const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
@@ -214,13 +215,27 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         push(
             &mut out,
             &key("sip_server.1.port"),
-            &profile.sip_port.to_string(),
+            &line.server_port(profile.sip_port).to_string(),
         );
         let transport = match line.transport {
             Transport::Udp => "0",
             Transport::Tcp => "1",
+            Transport::Tls => "2",
         };
         push(&mut out, &key("sip_server.1.transport_type"), transport);
+        if profile.writes_security(line) {
+            let srtp = match line.srtp {
+                Srtp::Off => "0",
+                Srtp::Optional => "1",
+                Srtp::Mandatory => "2",
+            };
+            push(&mut out, &key("srtp_encryption"), srtp);
+        }
+    }
+    // Verifica del certificato del server: solo con una linea TLS, mai disattivata.
+    if profile.any_tls() {
+        push(&mut out, "static.security.trust_certificates", "1");
+        push(&mut out, "static.security.cn_validation", "1");
     }
     match profile.model.kind {
         // Base DECT: la linea N va al portatile N (Task 1, §5), nessun tasto.

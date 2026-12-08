@@ -1,6 +1,7 @@
 //! Trunk: elenco, lettura, creazione, modifica e cancellazione, con il
 //! controllo dell'host condiviso sulla piattaforma; listino e limite di
-//! chiamate contemporanee.
+//! chiamate contemporanee; trasporto e cifratura verso l'operatore (SIP su
+//! TLS, spec §7.4 e §12).
 
 use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
@@ -8,6 +9,7 @@ use serde::Serialize;
 use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::routes_using_trunk;
+use yggdrasil_telephony::sip_tls::{Encryption, TrunkTransport};
 use yggdrasil_telephony::trunk::{
     self as domain, HostScope, TariffLine, Trunk, TrunkApproval, TrunkAuthMode, TrunkOptions,
     ensure_host_available, host_unavailable_message, validate_trunk_host,
@@ -37,6 +39,10 @@ pub struct TrunkInfo {
     pub max_channels: Option<u32>,
     /// Il trunk accetta in uscita numeri che non sono suoi.
     pub accepts_foreign_cli: bool,
+    /// Trasporto verso l'operatore (`udp` o `tls`).
+    pub transport: TrunkTransport,
+    /// Cifratura verso l'operatore; diversa da `nessuna` solo con `tls`.
+    pub encryption: Encryption,
 }
 
 impl From<Trunk> for TrunkInfo {
@@ -54,6 +60,8 @@ impl From<Trunk> for TrunkInfo {
             tariff: trunk.tariff,
             max_channels: trunk.max_channels,
             accepts_foreign_cli: trunk.accepts_foreign_cli,
+            transport: trunk.transport,
+            encryption: trunk.encryption,
         }
     }
 }
@@ -218,6 +226,102 @@ fn write_error(error: TelephonyError) -> ServiceError {
     }
 }
 
+/// Trasporto e cifratura scelti per un trunk; `None` tiene il valore salvato
+/// (`udp` e `nessuna` per un trunk nuovo).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrunkTls {
+    pub transport: Option<TrunkTransport>,
+    pub encryption: Option<Encryption>,
+}
+
+impl TrunkTls {
+    fn is_empty(&self) -> bool {
+        self.transport.is_none() && self.encryption.is_none()
+    }
+}
+
+/// Regole della spec §12 sul risultato: 422 sul campo `transport` (TLS della
+/// piattaforma spento) o `encryption` (cifratura senza `tls`).
+fn check_tls(
+    transport: TrunkTransport,
+    encryption: Encryption,
+    tls_enabled: bool,
+) -> Result<(), ServiceError> {
+    domain::check_trunk_tls(transport, encryption, tls_enabled).map_err(|error| match error {
+        TelephonyError::InvalidValue(message) => ServiceError::Invalid {
+            field: if transport == TrunkTransport::Tls && !tls_enabled {
+                "transport"
+            } else {
+                "encryption"
+            },
+            message,
+        },
+        error => ServiceError::internal(error),
+    })
+}
+
+/// Scrive trasporto e cifratura già controllati; il dominio ricontrolla con
+/// lo stesso stato del TLS.
+async fn write_tls(
+    tenant: &TenantContext,
+    name: &str,
+    tls: TrunkTls,
+    tls_enabled: bool,
+) -> Result<(), ServiceError> {
+    let found = domain::set_trunk_tls(&tenant.db, name, tls.transport, tls.encryption, tls_enabled)
+        .await
+        .map_err(|error| match error {
+            TelephonyError::InvalidValue(message) => ServiceError::Invalid {
+                field: "encryption",
+                message,
+            },
+            TelephonyError::Modified => ServiceError::Modified,
+            error => ServiceError::internal(error),
+        })?;
+    if !found {
+        return Err(ServiceError::NotFound);
+    }
+    Ok(())
+}
+
+/// Imposta trasporto e cifratura del trunk e rigenera la configurazione.
+/// `None` tiene il valore salvato; con il TLS spento un valore già salvato
+/// resta (la regola vale solo su un cambio). Il trasporto non tocca
+/// l'approvazione di un trunk `ip` (host e porta restano quelli).
+pub async fn set_tls(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    tls: TrunkTls,
+) -> Result<(), ServiceError> {
+    let current = domain::find_trunk(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    if tls.is_empty() {
+        return Ok(());
+    }
+    let tls_enabled = check_change(state, &current, tls).await?;
+    write_tls(tenant, name, tls, tls_enabled).await?;
+    regenerate_and_reload(state).await
+}
+
+/// Controlla il risultato di `tls` su `current` se cambia qualcosa; lo
+/// stato del TLS della piattaforma per la scrittura.
+async fn check_change(
+    state: &AppState,
+    current: &Trunk,
+    tls: TrunkTls,
+) -> Result<bool, ServiceError> {
+    let transport = tls.transport.unwrap_or(current.transport);
+    let encryption = tls.encryption.unwrap_or(current.encryption);
+    let tls_enabled = super::extensions::tls_available(state).await?;
+    if transport != current.transport || encryption != current.encryption {
+        check_tls(transport, encryption, tls_enabled)?;
+    }
+    Ok(tls_enabled)
+}
+
 pub async fn list_trunks(
     _state: &AppState,
     tenant: &TenantContext,
@@ -245,6 +349,17 @@ pub async fn create_trunk(
     tenant: &TenantContext,
     input: NewTrunk,
 ) -> Result<TrunkInfo, ServiceError> {
+    create_trunk_with_tls(state, tenant, input, TrunkTls::default()).await
+}
+
+/// [`create_trunk`] con trasporto e cifratura; le regole della spec §12 si
+/// controllano prima di creare.
+pub async fn create_trunk_with_tls(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: NewTrunk,
+    tls: TrunkTls,
+) -> Result<TrunkInfo, ServiceError> {
     let options = TrunkOptions {
         auth_mode: input.auth_mode.unwrap_or_default(),
         caller_id: non_empty(input.caller_id),
@@ -256,6 +371,17 @@ pub async fn create_trunk(
     validate_name(&input.name).map_err(at("name"))?;
     // Un input non valido risponde senza scandire i trunk della piattaforma.
     check_fields(&input.name, &input.host, &username, &password, &options)?;
+    let tls_enabled = if tls.is_empty() {
+        false
+    } else {
+        let enabled = super::extensions::tls_available(state).await?;
+        check_tls(
+            tls.transport.unwrap_or_default(),
+            tls.encryption.unwrap_or_default(),
+            enabled,
+        )?;
+        enabled
+    };
     check_host(
         state,
         &tenant.slug,
@@ -276,8 +402,22 @@ pub async fn create_trunk(
     )
     .await
     .map_err(write_error)?;
+    let mut trunk = trunk;
+    // Il trunk esiste già: si rigenera anche se trasporto e cifratura non
+    // si scrivono (TLS spento nel frattempo).
+    let written = if tls.is_empty() {
+        Ok(())
+    } else {
+        write_tls(tenant, &trunk.name, tls, tls_enabled).await
+    };
+    if written.is_ok() && !tls.is_empty() {
+        trunk.transport = tls.transport.unwrap_or_default();
+        trunk.encryption = tls.encryption.unwrap_or_default();
+    }
     crate::security::trunk_dns::resolve_before_generation(state).await;
-    regenerate_and_reload(state).await?;
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded?;
     Ok(TrunkInfo::from(trunk))
 }
 
@@ -286,6 +426,18 @@ pub async fn update_trunk(
     tenant: &TenantContext,
     name: &str,
     changes: TrunkChanges,
+) -> Result<(), ServiceError> {
+    update_trunk_with_tls(state, tenant, name, changes, TrunkTls::default()).await
+}
+
+/// [`update_trunk`] con trasporto e cifratura (`None` tiene il valore
+/// salvato, Review Focus 5). Le regole si controllano prima di scrivere.
+pub async fn update_trunk_with_tls(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: TrunkChanges,
+    tls: TrunkTls,
 ) -> Result<(), ServiceError> {
     let current = domain::find_trunk(&tenant.db, name)
         .await
@@ -301,6 +453,11 @@ pub async fn update_trunk(
     let (username, password) = credentials(options.auth_mode, changes.username, changes.password)?;
     check_fields(name, &changes.host, &username, &password, &options)?;
     check_host(state, &tenant.slug, name, &changes.host, options.auth_mode).await?;
+    let tls_enabled = if tls.is_empty() {
+        false
+    } else {
+        check_change(state, &current, tls).await?
+    };
     // Scrittura condizionata al trunk letto sopra: se host, porta o modo
     // sono cambiati nel frattempo (o il trunk è sparito), `Modified`.
     domain::update_trunk_with_options_from(
@@ -315,8 +472,17 @@ pub async fn update_trunk(
     )
     .await
     .map_err(write_error)?;
+    // Trasporto e cifratura per ultimi, già controllati sopra; dopo la
+    // scrittura del trunk si rigenera comunque.
+    let written = if tls.is_empty() {
+        Ok(())
+    } else {
+        write_tls(tenant, name, tls, tls_enabled).await
+    };
     crate::security::trunk_dns::resolve_before_generation(state).await;
-    regenerate_and_reload(state).await
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded
 }
 
 /// Il tenant chiede di nuovo l'approvazione di un trunk `ip` rifiutato:

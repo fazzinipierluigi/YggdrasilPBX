@@ -22,12 +22,13 @@ use crate::ui_queues::QUEUES_ELENCO;
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::extension::{MobileForward, MobileMode, is_numeric_number};
+use yggdrasil_telephony::sip_tls::Encryption;
 use yggdrasil_ui::server::{
     CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices, ExtensionInput,
     ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage, INVALID_CALLER_ID,
     INVALID_CAN_RECORD, INVALID_MAX_DEVICES, INVALID_MOBILE_DELAY, INVALID_MOBILE_MODE,
-    MOBILE_AFTER, MOBILE_TOGETHER, ManageError, ManageFuture, MemberOption, RegistrationState,
-    SIP_PORT, SipCredentials,
+    LinkableUserView, LinkedUserView, MOBILE_AFTER, MOBILE_TOGETHER, ManageError, ManageFuture,
+    MemberOption, RegistrationState, SIP_PORT, SipCredentials,
 };
 
 pub const EXTENSIONS_ELENCO: RequiredPermission = RequiredPermission {
@@ -119,6 +120,31 @@ fn credentials(created: CreatedExtension) -> SipCredentials {
     }
 }
 
+/// Cifratura dal valore del modulo: vuoto tiene la salvata (`None`),
+/// sconosciuto è un errore del campo (400).
+pub(crate) fn encryption_from_form(value: &str) -> Result<Option<Encryption>, ManageError> {
+    match value {
+        "" => Ok(None),
+        "nessuna" => Ok(Some(Encryption::Nessuna)),
+        "preferita" => Ok(Some(Encryption::Preferita)),
+        "obbligatoria" => Ok(Some(Encryption::Obbligatoria)),
+        _ => Err(rejected_field(
+            "encryption",
+            yggdrasil_ui::security::INVALID_ENCRYPTION,
+        )),
+    }
+}
+
+/// Valore del modulo di una cifratura.
+pub(crate) fn encryption_name(encryption: Encryption) -> String {
+    match encryption {
+        Encryption::Nessuna => "nessuna",
+        Encryption::Preferita => "preferita",
+        Encryption::Obbligatoria => "obbligatoria",
+    }
+    .to_string()
+}
+
 pub fn extensions_list(tenant: String) -> ManageFuture<ExtensionList> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_ELENCO).await?;
@@ -131,6 +157,7 @@ pub fn extensions_list(tenant: String) -> ManageFuture<ExtensionList> {
             .map(|extension| ExtensionRow {
                 registration: live.registration_of(&extension.number),
                 active_calls: live.calls_of(&extension.number),
+                encryption: encryption_name(extension.encryption),
                 number: extension.number,
                 display_name: extension.display_name,
                 outbound_caller_id: extension.outbound_caller_id,
@@ -155,8 +182,17 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
         let devices = devices(&context, &extension.number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
+        let user = service::linked_user(&state, &context, &extension.number)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?
+            .map(|user| LinkedUserView {
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+            });
         let live = LiveState::read(&state, context.slug.as_str()).await;
         Ok(Some(ExtensionDetail {
+            user,
             registration: live.registration_of(&extension.number),
             active_calls: live.calls_of(&extension.number),
             calls: live.calls,
@@ -167,6 +203,7 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
             sip_server: request_host(),
             sip_port: SIP_PORT,
             devices,
+            encryption: encryption_name(extension.encryption),
         }))
     })
 }
@@ -199,7 +236,8 @@ pub fn extension_blockers(tenant: String, number: String) -> ManageFuture<Extens
 pub fn extension_create(tenant: String, input: ExtensionInput) -> ManageFuture<SipCredentials> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
-        let created = service::create_extension(
+        let encryption = encryption_from_form(&input.encryption)?;
+        let created = service::create_extension_with_encryption(
             &state,
             &context,
             NewExtension {
@@ -207,6 +245,7 @@ pub fn extension_create(tenant: String, input: ExtensionInput) -> ManageFuture<S
                 display_name: input.display_name,
                 outbound_caller_id: Some(input.outbound_caller_id),
             },
+            encryption,
         )
         .await
         .map_err(|error| fail(error, Entity::Extension))?;
@@ -217,7 +256,8 @@ pub fn extension_create(tenant: String, input: ExtensionInput) -> ManageFuture<S
 pub fn extension_update(tenant: String, input: ExtensionInput) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
-        service::update_extension(
+        let encryption = encryption_from_form(&input.encryption)?;
+        service::update_extension_with_encryption(
             &state,
             &context,
             &input.number,
@@ -226,6 +266,7 @@ pub fn extension_update(tenant: String, input: ExtensionInput) -> ManageFuture<(
                 // Il modulo invia sempre il campo: vuoto toglie il CallerID.
                 outbound_caller_id: Some(input.outbound_caller_id),
             },
+            encryption,
         )
         .await
         .map_err(|error| fail(error, Entity::Extension))
@@ -342,7 +383,11 @@ pub fn extension_form_options(tenant: String) -> ManageFuture<ExtensionChoices> 
         let extensions = service::list_extensions(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
+        let tls_available = service::tls_available(&state)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
         Ok(ExtensionChoices {
+            tls_available,
             classes: classes.into_iter().map(|class| class.name).collect(),
             // Le stesse regole dell'accesso dal pannello.
             desk_users: extensions
@@ -424,6 +469,12 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
             return Err(rejected_field("outbound_caller_id", INVALID_CALLER_ID));
         }
         let options = options_from_form(&input)?;
+        let encryption = encryption_from_form(&input.encryption)?;
+        // La cifratura si controlla prima di scrivere: un 422 non lascia
+        // le altre modifiche a metà.
+        service::check_encryption_change(&state, &context, &input.number, encryption)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
         // Due scritture e una sola rigenerazione alla fine. Il CallerID è
         // già controllato: fra le due resta solo un errore di MongoDB.
         service::apply_options(&state, &context, &input.number, options)
@@ -439,9 +490,17 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
         )
         .await
         .map_err(|error| fail(error, Entity::Extension))?;
-        crate::services::regenerate_and_reload(&state)
-            .await
-            .map_err(|error| fail(error, Entity::Extension))
+        // `set_encryption` scrive la cifratura e rigenera; senza cifratura
+        // si rigenera e basta.
+        if encryption.is_some() {
+            service::set_encryption(&state, &context, &input.number, encryption)
+                .await
+                .map_err(|error| fail(error, Entity::Extension))
+        } else {
+            crate::services::regenerate_and_reload(&state)
+                .await
+                .map_err(|error| fail(error, Entity::Extension))
+        }
     })
 }
 
@@ -480,5 +539,71 @@ pub fn desk_logout(tenant: String, desk: String) -> ManageFuture<()> {
         crate::services::hotdesk::logout(&state, &context, &desk)
             .await
             .map_err(|error| fail(error, Entity::Extension))
+    })
+}
+
+/// Gli utenti che si possono collegare a un interno (`Extensions:
+/// Scrittura`): solo i campi minimi.
+pub fn extension_linkable_users(tenant: String) -> ManageFuture<Vec<LinkableUserView>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let users = service::linkable_users(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
+        Ok(users
+            .into_iter()
+            .map(|user| LinkableUserView {
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+                extension: user.extension,
+            })
+            .collect())
+    })
+}
+
+/// Errore del legame: i testi del dominio (`LinkError`) sono messaggi
+/// dell'elenco chiuso; un 409 cita solo il numero dell'altro interno.
+fn link_error(error: ServiceError) -> ManageError {
+    let status = error.status();
+    let (field, message) = match &error {
+        ServiceError::Invalid { field, message } | ServiceError::Conflict { field, message } => {
+            (*field, message.clone())
+        }
+        _ => return fail(error, Entity::Extension),
+    };
+    let Some(known) = yggdrasil_ui::extensions::known_link_message(&message) else {
+        return fail(error, Entity::Extension);
+    };
+    let shown = match known.strip_prefix("Utente già legato all'interno ") {
+        Some(number) => ManageError::with_params(
+            Some(field),
+            yggdrasil_ui::extensions::LINK_ALREADY_USED,
+            &[number],
+        ),
+        None => ManageError::at(field, &known),
+    };
+    crate::ui_manage::with_status(status, shown)
+}
+
+/// Collega (`user_id` presente) o scollega l'utente dell'interno
+/// (`Extensions: Scrittura`); rigenera la configurazione.
+pub fn extension_link_set(
+    tenant: String,
+    number: String,
+    user_id: Option<String>,
+) -> ManageFuture<()> {
+    Box::pin(async move {
+        let actor = crate::ui_manage::require_tenant(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        service::set_user_link(
+            &state,
+            &context,
+            &actor.user_id,
+            &number,
+            user_id.as_deref(),
+        )
+        .await
+        .map_err(link_error)
     })
 }

@@ -18,6 +18,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 
+use yggdrasil_ui::extensions::{
+    LINKED_USER, LINKED_USER_HINT, LINKED_USER_HOT_DESK_NOTE, LINKED_USER_NONE,
+};
 use yggdrasil_ui::pages::extensions::{
     ALLOWED_NETWORKS_HINT, CALLER_ID_HINT, CAN_RECORD_DESCRIPTION, CAN_RECORD_LABEL, CLASS_HINT,
     DELETE_DESCRIPTION, DEVICES_HINT, HOT_DESK_DESCRIPTION, MOBILE_HINT, NAME_HINT,
@@ -26,11 +29,15 @@ use yggdrasil_ui::pages::extensions::{
     visible_extensions,
 };
 use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
-use yggdrasil_ui::security::parse_networks_lines;
+use yggdrasil_ui::security::{
+    ENCRYPTION_CHOICES, ENCRYPTION_LABEL, MANDATORY_LIMIT_NOTE, TLS_OFF_NOTE, encryption_label,
+    parse_networks_lines,
+};
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices,
     ExtensionInput, ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage,
-    MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin, SipCredentials,
+    LinkableUserView, LinkedUserView, MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin,
+    SipCredentials,
 };
 
 use crate::protocol::{Op, RecordTarget};
@@ -189,6 +196,8 @@ impl Kind for Extensions {
                 .clone()
                 .unwrap_or_else(|| "—".to_string()),
         ));
+        lines.push(item(ENCRYPTION_LABEL, encryption_label(&detail.encryption)));
+        lines.push(item(LINKED_USER, linked_user_label(detail.user.as_ref())));
         lines.push(Line::raw(""));
         lines.extend(devices_lines(&detail.devices));
         lines.push(Line::raw(""));
@@ -233,19 +242,32 @@ impl Kind for Extensions {
         })
     }
 
-    fn new_form(_fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
+    /// Le scelte dicono se il SIP cifrato è acceso (campo «Cifratura»).
+    fn new_fetch() -> Option<Op> {
+        Some(Op::ExtensionFormOptions)
+    }
+
+    fn new_form(fetched: Option<Value>) -> Result<FormOverlay, ManageError> {
+        let choices: ExtensionChoices = fetched.map(decode).transpose()?.unwrap_or_default();
+        let mut intro = vec![
+            "Dopo la creazione vedrai le credenziali SIP per configurare il telefono: la password verrà mostrata una sola volta.".to_string(),
+        ];
+        if !choices.tls_available {
+            intro.push(TLS_OFF_NOTE.to_string());
+        }
         Ok(form_overlay(
-            vec![
-                "Dopo la creazione vedrai le credenziali SIP per configurare il telefono: la password verrà mostrata una sola volta.".to_string(),
-            ],
+            intro,
             Form::new(
                 "Nuovo interno",
                 vec![
-                    Field::text("number", "Numero").max_chars(64).hint(NUMBER_HINT),
+                    Field::text("number", "Numero")
+                        .max_chars(64)
+                        .hint(NUMBER_HINT),
                     Field::text("display_name", "Nome").hint(NAME_HINT),
                     Field::text("outbound_caller_id", "CallerID in uscita")
                         .max_chars(20)
                         .hint(CALLER_ID_HINT),
+                    encryption_field("nessuna"),
                 ],
             ),
             Submit::Extension(Save::Create),
@@ -258,6 +280,7 @@ impl Kind for Extensions {
             Self::detail_op(key),
             Op::ExtensionFormOptions,
             recordings::options_op(RecordTarget::Extension, key),
+            Op::ExtensionLinkableUsers,
         ]
     }
 
@@ -269,12 +292,25 @@ impl Kind for Extensions {
         };
         let choices: ExtensionChoices = fetched.next().map(decode).transpose()?.unwrap_or_default();
         let record = recordings::view(fetched.next());
+        // Senza l'elenco degli utenti (risposta vuota) il modulo non ha il
+        // campo e salva come prima.
+        let linkable: Option<Vec<LinkableUserView>> = fetched
+            .next()
+            .filter(|value| !value.is_null())
+            .map(decode)
+            .transpose()?;
         let devices = &detail.devices;
         let mut intro = vec![
             "Il numero non si può cambiare: per un numero diverso crea un nuovo interno."
                 .to_string(),
         ];
         intro.extend(mobile_warning(devices));
+        if !choices.tls_available {
+            intro.push(TLS_OFF_NOTE.to_string());
+        }
+        if devices.hot_desk {
+            intro.push(LINKED_USER_HOT_DESK_NOTE.to_string());
+        }
         let mut fields = vec![
             Field::text("display_name", "Nome")
                 .with_value(detail.display_name.clone())
@@ -283,7 +319,15 @@ impl Kind for Extensions {
                 .with_value(detail.outbound_caller_id.clone().unwrap_or_default())
                 .max_chars(20)
                 .hint(CALLER_ID_HINT),
+            encryption_field(&detail.encryption),
         ];
+        if let Some(linkable) = &linkable {
+            fields.push(linked_user_field(
+                linkable,
+                detail.user.as_ref(),
+                &row.number,
+            ));
+        }
         fields.extend(devices_fields(devices, &choices.classes));
         let mut overlay = form_overlay(
             intro,
@@ -566,6 +610,52 @@ fn devices_fields(devices: &ExtensionDevices, classes: &[String]) -> Vec<Field> 
 }
 
 /// Modulo del PIN: un campo mostrato come `•`, vuoto.
+/// «Nome (utente)», o il solo nome utente se manca il nome visualizzato.
+fn user_label(display_name: &str, username: &str) -> String {
+    if display_name.trim().is_empty() {
+        username.to_string()
+    } else {
+        format!("{display_name} ({username})")
+    }
+}
+
+/// L'utente collegato come lo mostra il dettaglio.
+fn linked_user_label(user: Option<&LinkedUserView>) -> String {
+    user.map_or_else(
+        || LINKED_USER_NONE.to_string(),
+        |user| user_label(&user.display_name, &user.username),
+    )
+}
+
+/// Campo «Utente collegato»: Nessuno e gli utenti liberi o già di questo
+/// interno (quelli di un altro interno non si propongono: sarebbe un 409).
+fn linked_user_field(
+    users: &[LinkableUserView],
+    current: Option<&LinkedUserView>,
+    number: &str,
+) -> Field {
+    let mut options = vec![(String::new(), LINKED_USER_NONE.to_string())];
+    options.extend(
+        users
+            .iter()
+            .filter(|user| user.extension.as_deref().is_none_or(|n| n == number))
+            .map(|user| {
+                (
+                    user.id.clone(),
+                    user_label(&user.display_name, &user.username),
+                )
+            }),
+    );
+    let selected = current.map(|user| user.id.clone()).unwrap_or_default();
+    // Un legame attuale fuori dall'elenco resta scelto, non si perde.
+    if !selected.is_empty() && !options.iter().any(|(id, _)| *id == selected) {
+        options.push((selected.clone(), linked_user_label(current)));
+    }
+    Field::select("user_id", LINKED_USER, options)
+        .with_value(selected)
+        .hint(LINKED_USER_HINT)
+}
+
 fn pin_form(number: &str) -> FormOverlay {
     form_overlay(
         vec![PIN_INTRO.to_string()],
@@ -604,14 +694,35 @@ pub fn desk_login_done(desk: &str, form: &Form) -> String {
     )
 }
 
+/// Campo «Cifratura» con i tre livelli del SIP cifrato.
+fn encryption_field(current: &str) -> Field {
+    let options = ENCRYPTION_CHOICES
+        .iter()
+        .map(|(value, label, _)| ((*value).to_string(), (*label).to_string()))
+        .collect();
+    Field::select("encryption", ENCRYPTION_LABEL, options)
+        .with_value(current)
+        .hint(MANDATORY_LIMIT_NOTE)
+}
+
+/// Spiegazione del livello scelto nel campo «Cifratura».
+fn encryption_explanation(form: &Form) -> Option<String> {
+    let value = form.value("encryption");
+    ENCRYPTION_CHOICES
+        .iter()
+        .find(|(candidate, _, _)| *candidate == value)
+        .map(|(_, label, text)| format!("{ENCRYPTION_LABEL} {label}: {text}"))
+}
+
 /// Sotto i campi del modulo completo: per una postazione telefoni e
-/// cellulare non contano.
+/// cellulare non contano; sempre la spiegazione della cifratura scelta.
 pub fn preview(form: &Form) -> Vec<String> {
+    let mut lines = Vec::new();
     if form.value("hot_desk") == "true" {
-        vec![DESK_NOTE.to_string()]
-    } else {
-        Vec::new()
+        lines.push(DESK_NOTE.to_string());
     }
+    lines.extend(encryption_explanation(form));
+    lines
 }
 
 fn server_label(server: &Option<String>) -> String {
@@ -626,19 +737,34 @@ pub fn op(save: &Save, form: &Form) -> Result<Op, ManageError> {
         number,
         display_name: form.value("display_name").trim().to_string(),
         outbound_caller_id: form.value("outbound_caller_id").trim().to_string(),
+        encryption: form.value("encryption").to_string(),
     };
     Ok(match save {
         Save::Create => Op::ExtensionCreate {
             input: input(form.value("number").trim().to_string()),
         },
-        Save::Update(number) => recordings::with_options(
-            Op::ExtensionSave {
-                input: Box::new(settings_input(number, form)?),
-            },
-            RecordTarget::Extension,
-            number,
-            form,
-        ),
+        Save::Update(number) => {
+            let save = recordings::with_options(
+                Op::ExtensionSave {
+                    input: Box::new(settings_input(number, form)?),
+                },
+                RecordTarget::Extension,
+                number,
+                form,
+            );
+            // Il legame con l'utente è un'operazione a parte: si salva dopo
+            // il modulo, e solo se è cambiato.
+            if form.field("user_id").is_some() {
+                let user_id = form.value("user_id");
+                Op::ExtensionSaveLinked {
+                    save: Box::new(save),
+                    number: number.clone(),
+                    user_id: (!user_id.is_empty()).then(|| user_id.to_string()),
+                }
+            } else {
+                save
+            }
+        }
     })
 }
 
@@ -674,6 +800,7 @@ fn settings_input(number: &str, form: &Form) -> Result<ExtensionSettingsInput, M
         hot_desk: desk.to_string(),
         can_record_sounds: form.value("can_record_sounds").to_string(),
         allowed_networks: Some(networks.join("\n")),
+        encryption: form.value("encryption").to_string(),
     })
 }
 

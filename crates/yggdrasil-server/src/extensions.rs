@@ -7,6 +7,7 @@
 //! reload (vedi `yggdrasil_telephony::config_gen::generate_config` e
 //! `AppState::asterisk_reload`).
 
+use crate::auth::TenantUser;
 use crate::services::ServiceError;
 use crate::services::extensions::{
     self as service, ExtensionChanges, ExtensionOptions, NewExtension,
@@ -25,6 +26,7 @@ use yggdrasil_acl::{
 };
 use yggdrasil_telephony::extension::{MobileForward, MobileMode};
 use yggdrasil_telephony::recording::ExtensionRecordMode;
+use yggdrasil_telephony::sip_tls::Encryption;
 
 /// Numeri esterni completi: lo stesso permesso del registro chiamate.
 const PERSONAL_DATA_LETTURA: RequiredPermission = RequiredPermission {
@@ -43,6 +45,12 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.secretary_filter.active.update", route: "PUT /{tenant}/extensions/{number}/secretary-filter/active" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.linkable_users", route: "GET /{tenant}/extensions/linkable-users" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "extensions.user_link", route: "PUT /{tenant}/extensions/{number}/user" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "extensions.list", route: "GET /{tenant}/extensions" }
@@ -133,7 +141,10 @@ async fn get_handler(
     Path(NumberPath { number }): Path<NumberPath>,
 ) -> Result<Response, ServiceError> {
     let extension = service::get_extension(&state, &tenant_ctx, &number).await?;
-    Ok(Json(extension).into_response())
+    let user = service::linked_user(&state, &tenant_ctx, &number).await?;
+    let mut value = serde_json::to_value(extension).map_err(ServiceError::internal)?;
+    value["user"] = serde_json::to_value(user).map_err(ServiceError::internal)?;
+    Ok(Json(value).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +153,9 @@ struct CreateExtensionForm {
     display_name: String,
     /// Facoltativo; vuoto equivale ad assente.
     outbound_caller_id: Option<String>,
+    /// `nessuna`, `preferita` o `obbligatoria`; assente: `nessuna`. 422 se
+    /// la regola della spec §9.4 non è rispettata.
+    encryption: Option<Encryption>,
 }
 
 async fn create_handler(
@@ -155,7 +169,9 @@ async fn create_handler(
         display_name: form.display_name,
         outbound_caller_id: form.outbound_caller_id,
     };
-    let created = service::create_extension(&state, &tenant_ctx, input).await?;
+    let created =
+        service::create_extension_with_encryption(&state, &tenant_ctx, input, form.encryption)
+            .await?;
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
@@ -168,6 +184,8 @@ struct UpdateExtensionForm {
     display_name: String,
     /// Assente: invariato; vuoto: tolto; altrimenti sostituito.
     outbound_caller_id: Option<String>,
+    /// Assente: tiene il valore salvato (Review Focus 5).
+    encryption: Option<Encryption>,
 }
 
 async fn update_handler(
@@ -181,7 +199,14 @@ async fn update_handler(
         display_name: form.display_name,
         outbound_caller_id: form.outbound_caller_id,
     };
-    service::update_extension(&state, &tenant_ctx, &number, changes).await?;
+    service::update_extension_with_encryption(
+        &state,
+        &tenant_ctx,
+        &number,
+        changes,
+        form.encryption,
+    )
+    .await?;
     Ok(StatusCode::OK.into_response())
 }
 
@@ -367,6 +392,43 @@ async fn clear_pin_handler(
 ) -> Result<Response, ServiceError> {
     service::clear_pin(&state, &tenant_ctx, &number).await?;
     Ok(StatusCode::OK.into_response())
+}
+
+// --- Legame utente-interno ---
+
+async fn linkable_users_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(service::linkable_users(&state, &tenant_ctx).await?).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct UserLinkBody {
+    /// `null` (o assente) scollega.
+    #[serde(default)]
+    user_id: Option<String>,
+}
+
+async fn user_link_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Extension(TenantUser(actor)): Extension<TenantUser>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Json(body): Json<UserLinkBody>,
+) -> Result<Response, ServiceError> {
+    service::set_user_link(
+        &state,
+        &tenant_ctx,
+        &actor,
+        &number,
+        body.user_id.as_deref(),
+    )
+    .await?;
+    let user = service::linked_user(&state, &tenant_ctx, &number).await?;
+    Ok(Json(serde_json::json!({ "number": number, "user": user })).into_response())
 }
 
 // --- Postazioni condivise ---
@@ -568,6 +630,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/extensions/{number}/secretary-filter/active",
             axum::routing::put(put_secretary_filter_active),
+        )
+        .route("/extensions/linkable-users", get(linkable_users_handler))
+        .route(
+            "/extensions/{number}/user",
+            axum::routing::put(user_link_handler),
         )
         .route(
             "/hot-desks/{desk}",

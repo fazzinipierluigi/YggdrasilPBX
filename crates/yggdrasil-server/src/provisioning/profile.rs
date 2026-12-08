@@ -1,6 +1,8 @@
 //! Profilo del telefono per i generatori, uno solo per la rotta pubblica
 //! (`http.rs`) e per l'anteprima e il dettaglio (`services::phones`): linee,
 //! tasti risolti e impostazioni effettive (spec §7.6 e §8, Ruling 3 del piano).
+//! Ogni linea porta trasporto, porta e SRTP effettivi dalla cifratura del
+//! suo interno (SIP su TLS, spec §10.1).
 
 use mongodb::Database;
 use mongodb::bson::DateTime;
@@ -18,11 +20,12 @@ use yggdrasil_telephony::provisioning::firmware_store::{get_defaults, list_firmw
 use yggdrasil_telephony::provisioning::{
     Account, DeviceKind, FilePart, FirmwareDefaults, FirmwareEntry, FirmwareRef, FirmwareSource,
     FirmwareWarning, GeneratedFile, Key, KeyWarning, LineAccount, ModelFirmware, ModelInfo, Phone,
-    PhoneProfile, ProvisioningSettings, Vendor, effective_firmware, effective_settings, generate,
-    generate_secondary, get_template, key_context, models_of, resolve_keys, served_name,
-    template_id,
+    PhoneProfile, ProvisioningSettings, Transport, Vendor, effective_firmware, effective_line,
+    effective_settings, generate, generate_secondary, get_template, key_context, models_of,
+    resolve_keys, served_name, template_id,
 };
 use yggdrasil_telephony::settings::get_settings;
+use yggdrasil_telephony::sip_tls::SIP_TLS_PORT;
 
 use super::ProvisioningShared;
 use super::render::{RenderFailure, render_in_child};
@@ -172,6 +175,8 @@ pub async fn saved_keys(
 /// Profilo del telefono:
 /// - linee: la linea 1 dall'interno, poi le linee in più; un interno che
 ///   non c'è più lascia la sua linea senza account (come nel pezzo 1);
+///   trasporto `tls` (porta 5061) se l'interno è cifrato o il telefono è
+///   `tls`, SRTP dalla cifratura dell'interno;
 /// - tasti: quelli del telefono, o il modello del tenant, risolti con i dati
 ///   del tenant e le linee configurate; i riferimenti orfani diventano avvisi;
 /// - impostazioni: override del telefono, poi tenant, poi predefinito.
@@ -200,6 +205,13 @@ pub async fn build_profile(
     let mut accounts = Vec::with_capacity(lines.len());
     for (line, number) in lines {
         if let Some(extension) = find_extension(db, number).await? {
+            let (transport, port, srtp) = effective_line(phone.transport, extension.encryption);
+            // Un telefono `tls` con l'interno in chiaro va comunque su 5061.
+            let port = if transport == Transport::Tls {
+                SIP_TLS_PORT
+            } else {
+                port
+            };
             accounts.push(LineAccount {
                 line,
                 account: Account {
@@ -208,7 +220,9 @@ pub async fn build_profile(
                     sip_username: extension.sip_username,
                     sip_password: extension.sip_password,
                 },
-                transport: phone.transport,
+                transport,
+                port,
+                srtp,
             });
         }
     }
@@ -241,6 +255,7 @@ pub async fn build_profile(
             keys,
             expansion_modules: phone.expansion_modules,
             firmware,
+            secure_provisioned: phone.secure_provisioned,
         },
         warnings,
         keys_origin,
@@ -486,6 +501,8 @@ mod tests {
                         sip_password: password.into(),
                     },
                     transport: Transport::Udp,
+                    port: SIP_PORT,
+                    srtp: yggdrasil_telephony::sip_tls::Srtp::Off,
                 }],
                 sip_host: "sip.example.it".into(),
                 sip_port: SIP_PORT,
@@ -500,6 +517,7 @@ mod tests {
                 keys: None,
                 expansion_modules: 0,
                 firmware: None,
+                secure_provisioned: false,
             },
             warnings: Vec::new(),
             keys_origin: KeysOrigin::None,

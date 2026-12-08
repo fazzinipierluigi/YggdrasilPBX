@@ -258,6 +258,9 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::security::rest::router(state.clone()))
         .merge(yggdrasil_server::backup::rest::router(state.clone()))
         .merge(yggdrasil_server::provisioning::rest::router(state.clone()))
+        .merge(yggdrasil_server::sip_tls::rest::router(state.clone()))
+        .merge(yggdrasil_server::contacts::rest::router(state.clone()))
+        .merge(yggdrasil_server::personal::rest::router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(yggdrasil_server::provisioning::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state.clone()))
@@ -462,6 +465,7 @@ async fn service_main() {
         drop(asterisk_control_rx);
         let release = config.asterisk_release.clone();
         let state = yggdrasil_server::AppState {
+            contacts_lookup: Default::default(),
             mongo: std::sync::Arc::new(mongo),
             key: session_key,
             shutdown: shutdown_token.clone(),
@@ -481,7 +485,9 @@ async fn service_main() {
             asterisk_config_dir: std::path::PathBuf::new(),
             asterisk_data_dir: std::path::PathBuf::new(),
             asterisk_control: asterisk_control_tx.clone(),
+            sip_tls: Default::default(),
             provisioning: Default::default(),
+            tftp: Default::default(),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -588,6 +594,7 @@ async fn service_main() {
     }
 
     let state = yggdrasil_server::AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo),
         key: session_key,
         shutdown: shutdown_token.clone(),
@@ -616,8 +623,16 @@ async fn service_main() {
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
+        sip_tls: std::sync::Arc::new(yggdrasil_server::sip_tls::SipTlsShared::new(
+            yggdrasil_server::sip_tls::resolve_source(&config),
+        )),
         provisioning: Default::default(),
+        tftp: Default::default(),
     };
+
+    // Dati e legami dei contatti personali di utenti che non esistono più,
+    // dopo le migrazioni e prima della generazione della configurazione.
+    yggdrasil_server::services::personal_contacts::purge_orphans_all(&state).await;
 
     // Istantanea iniziale del firewall HTTP, prima di servire: se non si
     // legge, meglio non partire che servire senza blocchi.
@@ -625,6 +640,26 @@ async fn service_main() {
         tracing::error!("impossibile costruire l'istantanea del firewall all'avvio: {error:?}");
         std::process::exit(1);
     }
+    // Listener HTTPS di `direct_tls`: lo stesso `RustlsConfig` serve il
+    // pannello e sta in `SipTlsShared`, così il controllo del certificato lo
+    // ricarica con la coppia nuova.
+    let https_tls = match &config.mode {
+        yggdrasil_server::Mode::DirectTls {
+            cert_path,
+            key_path,
+            ..
+        } => match yggdrasil_server::tls::load_tls_config(cert_path, key_path).await {
+            Ok(tls_config) => {
+                state.sip_tls.set_https(tls_config.clone());
+                Some(tls_config)
+            }
+            Err(error) => {
+                tracing::error!("certificato del pannello non caricato: {error}");
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     // Caricamenti di firmware interrotti da un arresto: mai bloccante.
     yggdrasil_server::provisioning::firmware_files::clean_partial(&state.provisioning.firmware_dir)
         .await;
@@ -711,6 +746,21 @@ async fn service_main() {
     let provisioning_index = tokio::spawn(yggdrasil_server::provisioning::run_index_refresh(
         state.clone(),
     ));
+    // Listener interno del nome del chiamante: apre `127.0.0.1` solo qui, in
+    // modo normale con Asterisk configurato (non in modalità setup).
+    let contacts_lookup = tokio::spawn(yggdrasil_server::contacts::lookup::run(
+        state.clone(),
+        shutdown_token.clone(),
+    ));
+    // Certificato del SIP cifrato: controllo all'avvio e ogni 10 minuti.
+    let sip_tls_watch =
+        yggdrasil_server::sip_tls::watch::spawn(state.clone(), shutdown_token.clone());
+    // TFTP integrato: ascolta solo con il documento acceso (spento di
+    // default) e si ferma con `shutdown_token`.
+    let tftp_listener = tokio::spawn(yggdrasil_server::tftp::run(
+        state.clone(),
+        shutdown_token.clone(),
+    ));
     // I PIN delle caselle cambiati dal telefono tornano nel database.
     let voicemail_watch = tokio::spawn(yggdrasil_server::voicemail_watch::run(state.clone()));
     // Rilevamento delle intrusioni e blocchi. Il lettore di `security.log`
@@ -757,6 +807,7 @@ async fn service_main() {
         Some(local_channel),
         hotdesk,
         services,
+        https_tls,
     )
     .await;
     // Anche se il servizio è fallito: il task notturno si ferma e una
@@ -773,6 +824,17 @@ async fn service_main() {
         tracing::error!(
             "aggiornamento dell'indice del provisioning terminato in modo anomalo: {error}"
         );
+    }
+    if let Err(error) = contacts_lookup.await {
+        tracing::error!("listener del nome del chiamante terminato in modo anomalo: {error}");
+    }
+    if let Err(error) = sip_tls_watch.await {
+        tracing::error!(
+            "controllo del certificato del SIP cifrato terminato in modo anomalo: {error}"
+        );
+    }
+    if let Err(error) = tftp_listener.await {
+        tracing::error!("listener del TFTP terminato in modo anomalo: {error}");
     }
     if let Err(error) = voicemail_watch.await {
         tracing::error!("osservatore di voicemail.conf terminato in modo anomalo: {error}");
@@ -807,6 +869,7 @@ mod tests {
             .await
             .unwrap();
         yggdrasil_server::AppState {
+            contacts_lookup: Default::default(),
             mongo: std::sync::Arc::new(mongo),
             key: axum_extra::extract::cookie::Key::generate(),
             shutdown: tokio_util::sync::CancellationToken::new(),
@@ -821,7 +884,9 @@ mod tests {
             asterisk_config_dir: std::env::temp_dir(),
             asterisk_data_dir: std::env::temp_dir(),
             asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+            sip_tls: Default::default(),
             provisioning: Default::default(),
+            tftp: Default::default(),
         }
     }
 

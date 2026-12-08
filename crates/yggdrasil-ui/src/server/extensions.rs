@@ -14,6 +14,12 @@ use super::manage::ManageError;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+/// Cifratura predefinita (`nessuna`), per le risposte di prima del SIP
+/// cifrato.
+fn no_encryption() -> String {
+    "nessuna".to_string()
+}
+
 /// Porta SIP dei telefoni (trasporti UDP e TCP della configurazione
 /// generata, `pjsip.conf`).
 pub const SIP_PORT: u16 = 5060;
@@ -65,6 +71,10 @@ pub struct ExtensionRow {
     /// Chiamate in corso dell'interno; `None` se non note o non visibili
     /// (vedi [`ExtensionList::calls`]).
     pub active_calls: Option<u32>,
+    /// Cifratura: `nessuna`, `preferita` o `obbligatoria`
+    /// (`crate::security::ENCRYPTION_CHOICES`).
+    #[serde(default = "no_encryption")]
+    pub encryption: String,
 }
 
 /// Risposta di [`extensions_list`].
@@ -95,6 +105,30 @@ pub struct ExtensionDetail {
     /// (Fase 2). Assente nelle risposte di prima: i valori predefiniti.
     #[serde(default)]
     pub devices: ExtensionDevices,
+    /// Cifratura dell'interno (SIP cifrato, Fase 3 pezzo 4).
+    #[serde(default = "no_encryption")]
+    pub encryption: String,
+    /// Utente collegato all'interno (Fase 3, pezzo 7): solo i campi minimi.
+    #[serde(default)]
+    pub user: Option<LinkedUserView>,
+}
+
+/// L'utente collegato a un interno: mai email, ruoli o password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedUserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+}
+
+/// Un utente che si può collegare a un interno; `extension` è l'interno a
+/// cui è già collegato (la voce non è selezionabile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkableUserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub extension: Option<String>,
 }
 
 /// Dispositivi e reperibilità di un interno (sezione della pagina
@@ -162,6 +196,10 @@ impl Default for ExtensionDevices {
 pub struct ExtensionChoices {
     pub classes: Vec<String>,
     pub desk_users: Vec<super::MemberOption>,
+    /// Il SIP cifrato è acceso sulla piattaforma: la «Cifratura» si può
+    /// scegliere.
+    #[serde(default)]
+    pub tls_available: bool,
 }
 
 /// Modalità del cellulare nel modulo (`mobile_mode`): insieme ai telefoni.
@@ -194,6 +232,9 @@ pub struct ExtensionSettingsInput {
     /// le salvate, il testo vuoto le toglie.
     #[serde(default)]
     pub allowed_networks: Option<String>,
+    /// `nessuna`, `preferita` o `obbligatoria`; vuoto: resta la salvata.
+    #[serde(default)]
+    pub encryption: String,
 }
 
 /// Credenziali SIP di un interno appena creato o con la password appena
@@ -247,6 +288,10 @@ pub struct ExtensionInput {
     pub number: String,
     pub display_name: String,
     pub outbound_caller_id: String,
+    /// `nessuna`, `preferita` o `obbligatoria`; vuoto: resta la salvata
+    /// (`nessuna` per un interno nuovo).
+    #[serde(default)]
+    pub encryption: String,
 }
 
 /// Elenco degli interni del tenant con stato di registrazione e chiamate in
@@ -285,6 +330,7 @@ pub async fn extension_create(
     number: String,
     display_name: String,
     outbound_caller_id: String,
+    #[server(default)] encryption: String,
 ) -> Result<SipCredentials, ManageError> {
     (super::manage::manage_backend()?.extension_create)(
         tenant,
@@ -292,6 +338,7 @@ pub async fn extension_create(
             number,
             display_name,
             outbound_caller_id,
+            encryption,
         },
     )
     .await
@@ -305,6 +352,7 @@ pub async fn extension_update(
     number: String,
     display_name: String,
     outbound_caller_id: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.extension_update)(
         tenant,
@@ -312,6 +360,7 @@ pub async fn extension_update(
             number,
             display_name,
             outbound_caller_id,
+            encryption,
         },
     )
     .await
@@ -364,6 +413,7 @@ pub async fn extension_save(
     #[server(default)] can_record_sounds: String,
     #[server(default)] allowed_networks: String,
     #[server(default)] allowed_networks_set: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     // Un campo vuoto di un modulo arriva come assente: `allowed_networks_set`
     // dice se il modulo mandava il campo (vuoto: toglie le reti).
@@ -382,6 +432,7 @@ pub async fn extension_save(
             hot_desk,
             can_record_sounds,
             allowed_networks,
+            encryption,
         },
     )
     .await
@@ -431,4 +482,26 @@ pub async fn desk_login(tenant: String, desk: String, user: String) -> Result<()
 #[server(prefix = "/api", endpoint = "desk_logout")]
 pub async fn desk_logout(tenant: String, desk: String) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.desk_logout)(tenant, desk).await
+}
+
+/// Utenti che si possono collegare a un interno, per `username`, con
+/// l'interno a cui sono già collegati. Accesso dichiarato:
+/// `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_linkable_users")]
+pub async fn extension_linkable_users(
+    tenant: String,
+) -> Result<Vec<LinkableUserView>, ManageError> {
+    (super::manage::manage_backend()?.extension_linkable_users)(tenant).await
+}
+
+/// Collega l'utente `user_id` all'interno `number`; `user_id` vuoto lo
+/// scollega. Accesso dichiarato: `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_link_set")]
+pub async fn extension_link_set(
+    tenant: String,
+    number: String,
+    user_id: String,
+) -> Result<(), ManageError> {
+    let user = Some(user_id).filter(|id| !id.trim().is_empty());
+    (super::manage::manage_backend()?.extension_link_set)(tenant, number, user).await
 }

@@ -9,6 +9,7 @@
 //! messe nel contesto (per i redirect dopo un'operazione riuscita) vengono
 //! scartate. Senza `Host` nessun server SIP proposto nelle credenziali.
 
+use super::link;
 use super::session::Auth;
 use crate::tenant::AppState;
 use crate::ui::STATUS_BACKEND;
@@ -109,6 +110,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::ExtensionSave { input } => json((m.extension_save)(t, *input).await),
         Op::ExtensionSetPin { number, pin } => json((m.extension_set_pin)(t, number, pin.0).await),
         Op::ExtensionClearPin { number } => json((m.extension_clear_pin)(t, number).await),
+        op @ (Op::ExtensionLinkableUsers
+        | Op::ExtensionLinkSet { .. }
+        | Op::ExtensionSaveLinked { .. }) => link::run(op, t).await,
         Op::DeskLogin { desk, user } => json((m.desk_login)(t, desk, user).await),
         Op::DeskLogout { desk } => json((m.desk_logout)(t, desk).await),
         Op::ClassesList => json((m.classes_list)(t).await),
@@ -195,6 +199,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::PlatformSecurityEvents
         | Op::PlatformSecuritySettingsSet { .. }
         | Op::PlatformSecurityCheck) => super::security::run(op).await,
+        op @ (Op::SipTlsGet | Op::SipTlsSet { .. } | Op::SipTlsReload) => {
+            super::sip_tls::run(op).await
+        }
         op @ (Op::PlatformBackupStatus
         | Op::PlatformBackupSettingsSet { .. }
         | Op::PlatformBackupRun
@@ -312,9 +319,21 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::FirmwareChoiceSet { .. }) => super::phones::run(op, t).await,
         op @ (Op::PlatformProvisioningGet
         | Op::PlatformProvisioningSet { .. }
+        | Op::TftpGet
+        | Op::TftpSet { .. }
         | Op::FirmwareLibrary
         | Op::FirmwareDefaultSet { .. }
         | Op::FirmwareDelete { .. }) => super::phones::run(op, t).await,
+        op @ (Op::ContactsList { .. }
+        | Op::ContactGet { .. }
+        | Op::ContactSave { .. }
+        | Op::ContactDelete { .. }
+        | Op::ContactsDelete { .. }
+        | Op::ContactLookup { .. }
+        | Op::ContactsImportPath { .. }
+        | Op::ContactsExportPath { .. }
+        | Op::ContactsSettingsGet
+        | Op::ContactsSettingsSet { .. }) => super::contacts::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }

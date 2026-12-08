@@ -150,6 +150,8 @@ pub enum Purpose {
     Security(crate::ui::security::SecurityTab),
     /// Stato dei backup o «Esegui ora».
     Backup(crate::ui::backup::BackupCall),
+    /// Stato del SIP cifrato della piattaforma.
+    SipTls,
     /// Invio del modulo aperto.
     Submit,
     /// Risposta di una sezione di gestione (con la sezione: una risposta
@@ -167,8 +169,12 @@ pub enum Purpose {
     Language,
     /// Una chiamata della sezione Telefoni.
     Phones(crate::ui::phones::PhonesCall),
+    /// Una chiamata della sezione Rubrica.
+    Contacts(crate::ui::contacts::ContactsCall),
     /// Lettura del provisioning di piattaforma.
     Provisioning,
+    /// Lettura del TFTP della piattaforma (nella sezione Provisioning).
+    Tftp,
     /// Libreria dei firmware della piattaforma.
     Firmware,
     /// Rilettura dell'HTTP in chiaro prima di salvare il modulo aperto del
@@ -283,6 +289,8 @@ pub enum Submit {
     /// Provisioning di piattaforma: chi attiva l'HTTP in chiaro, spento sul
     /// server, si conferma.
     PlatformProvisioning,
+    /// TFTP della piattaforma: accensione e porta.
+    Tftp,
     /// Un tasto di un telefono o di un modello dei tasti.
     Key(Box<crate::ui::phone_keys::KeySave>),
     /// Scelta del firmware del tenant per un modello.
@@ -339,6 +347,7 @@ impl Submit {
             Self::ProvisioningSettings => phones::settings_op(form),
             Self::ProvisioningRotate(slug) => phones::rotate_op(slug, form),
             Self::PlatformProvisioning => Ok(provisioning::op(form)),
+            Self::Tftp => provisioning::tftp_op(form),
             Self::Key(save) => phone_keys::key_op(save, form),
             Self::FirmwareChoice(save) => crate::ui::phone_files::choice_op(save, form),
             Self::FirmwareDefault(save) => Ok(crate::ui::firmware::default_op(save, form)),
@@ -409,6 +418,7 @@ impl Submit {
             Self::ProvisioningSettings => phones::settings_done(),
             Self::ProvisioningRotate(_) => phones::rotate_done(),
             Self::PlatformProvisioning => provisioning::done(),
+            Self::Tftp => provisioning::tftp_done(),
             Self::Key(save) => phone_keys::done(save),
             Self::FirmwareChoice(_) => crate::ui::phone_files::choice_done(),
             Self::FirmwareDefault(_) => crate::ui::firmware::default_done(),
@@ -420,12 +430,21 @@ impl Submit {
         matches!(self, Self::Extension(Save::Create))
     }
 
+    /// Avvisi da mostrare in una finestra dopo un invio riuscito (il
+    /// ripristino di un tenant con cose da sistemare).
+    pub fn warnings(&self, reply: &Value) -> Vec<String> {
+        match self {
+            Self::BackupRestore(_) => backup::restore_warnings(reply),
+            _ => Vec::new(),
+        }
+    }
+
     /// Righe calcolate dai valori del modulo, sotto i campi (anteprima del
     /// numero di una rotta in uscita, regola a parole).
     pub fn preview(&self, form: &Form) -> Vec<String> {
         match self {
             Self::OutboundRoute(_) => outbound_routes::preview(form),
-            Self::Extension(Save::Update(_)) => extensions::preview(form),
+            Self::Extension(_) => extensions::preview(form),
             Self::Schedule(save) => schedules::preview(save, form),
             Self::RouteRule(save) => route_rules::preview(save, form),
             Self::Ivr(save) => ivrs::preview(save, form),
@@ -827,12 +846,15 @@ impl App {
             | Purpose::PlatformTrunks
             | Purpose::Security(..)
             | Purpose::Backup(..)
+            | Purpose::SipTls
             | Purpose::Cdr(..)
             | Purpose::Settings
             | Purpose::Timezone
             | Purpose::Language
             | Purpose::Phones(..)
+            | Purpose::Contacts(..)
             | Purpose::Provisioning
+            | Purpose::Tftp
             | Purpose::Firmware
             | Purpose::Manage(..) => {
                 let ctx = Ctx {
@@ -945,9 +967,16 @@ impl App {
                     Ok(value) => {
                         let done = overlay.submit.done(&overlay.form, &value);
                         let credentials = overlay.submit.returns_credentials();
+                        let warnings = overlay.submit.warnings(&value);
                         self.overlays.remove(index);
                         main.refresh();
                         let mut effects = Effects::notice(Notice::ok(done));
+                        if !warnings.is_empty() {
+                            effects.overlay = Some(Overlay::Confirm(Confirm::notice(
+                                "Ripristino da completare",
+                                warnings,
+                            )));
+                        }
                         if credentials {
                             match decode::<SipCredentials>(value) {
                                 Ok(credentials) => {

@@ -6,6 +6,7 @@ use crate::pages::calls::{PlatformCallsPage, TenantCallsPage};
 use crate::pages::cdr::TenantCdrPage;
 use crate::pages::classes::{ClassDetailPage, ClassNewPage, ClassesPage};
 use crate::pages::conferences::{ConferenceDetailPage, ConferenceNewPage, ConferencesPage};
+use crate::pages::contacts::{ContactDetailPage, ContactNewPage, ContactsPage};
 use crate::pages::errors::NotFound;
 use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, ExtensionsPage};
 use crate::pages::firmware::FirmwarePage;
@@ -19,6 +20,9 @@ use crate::pages::outbound_routes::{
 };
 use crate::pages::paging::{PagingDetailPage, PagingNewPage, PagingPage};
 use crate::pages::parking::{ParkingDetailPage, ParkingNewPage, ParkingPage};
+use crate::pages::personal_contacts::{
+    PersonalContactDetailPage, PersonalContactNewPage, PersonalContactsPage,
+};
 use crate::pages::phone_files::FileEditorPage;
 use crate::pages::phone_keys::KeyTemplatePage;
 use crate::pages::phones::{PhoneDetailPage, PhoneNewPage, PhonesPage};
@@ -31,6 +35,7 @@ use crate::pages::schedules::{ScheduleDetailPage, ScheduleNewPage, SchedulesPage
 use crate::pages::security::SecurityPage;
 use crate::pages::settings::TenantSettingsPage;
 use crate::pages::setup::SetupPage;
+use crate::pages::sip_tls::SipTlsPage;
 use crate::pages::sounds::{SoundDetailPage, SoundNewPage, SoundsPage};
 use crate::pages::trunks::{TrunkDetailPage, TrunkNewPage, TrunksPage};
 use crate::pages::voicemail::{VoicemailBoxPage, VoicemailPage};
@@ -107,11 +112,18 @@ pub fn App() -> impl IntoView {
                     ssr=SsrMode::Async
                 />
                 <Route path=path!("/platform/admin/firmware") view=FirmwarePage ssr=SsrMode::Async />
+                <Route path=path!("/platform/admin/sip-tls") view=SipTlsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/login") view=TenantLoginPage />
                 <Route path=path!("/:tenant/") view=TenantDashboard />
                 <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/extensions/new") view=ExtensionNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/extensions/:number") view=ExtensionDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/contacts") view=ContactsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/contacts/new") view=ContactNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/contacts/:id") view=ContactDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/me/contacts") view=PersonalContactsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/me/contacts/new") view=PersonalContactNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/me/contacts/:id") view=PersonalContactDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones") view=PhonesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/new") view=PhoneNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/:mac") view=PhoneDetailPage ssr=SsrMode::Async />

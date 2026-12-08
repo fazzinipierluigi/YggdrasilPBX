@@ -15,21 +15,26 @@ use crate::components::ui::field::{
 use crate::components::ui::input::InputType;
 use crate::components::ui::radio_button::{RadioGroup, RadioGroupItem};
 use crate::pages::destination::ToggleField;
-use crate::pages::extensions::EDIT_LAYOUT;
+use crate::pages::encryption::EncryptionChoice;
+use crate::pages::extensions::{EDIT_LAYOUT, EncryptionBadge};
 use crate::pages::manage::{
     DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn,
     InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField, RegistrationBadge,
-    RowEditButton, SearchBox, SectionCard, Sort, SortColumn, SuccessNotice, TextField,
+    RowEditButton, SearchBox, SectionCard, SelectField, Sort, SortColumn, SuccessNotice, TextField,
     clear_search_href, field_error, general_error, grid_sort, matches_search, notice_identifier,
     polled, shown_label, use_hydrated,
 };
 use crate::pages::trunk_pricing::TrunkPricingCards;
 use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::security::{
+    ENCRYPTION_LABEL, SIP_PLAIN_PORT, SIP_TLS_PORT, TLS_OFF_NOTE, TRUNK_TRANSPORT_LABEL,
+    TRUNK_TRANSPORTS, label_of,
+};
 use crate::server::{
     AccessLevel, DEFAULT_TRUNK_PORT, ManageError, RegistrationState, TrunkCreate, TrunkDelete,
     TrunkDetail, TrunkForeignCliSet, TrunkList, TrunkMode, TrunkPricingView, TrunkRequestApproval,
-    TrunkRow, TrunkStatus, TrunkUpdate, TrunkUsage, current_permissions, trunk_blockers, trunk_get,
-    trunk_pricing, trunks_list,
+    TrunkRow, TrunkStatus, TrunkUpdate, TrunkUsage, current_permissions, trunk_blockers,
+    trunk_form_options, trunk_get, trunk_pricing, trunks_list,
 };
 use icons::Network;
 use leptos::form::ActionForm;
@@ -47,6 +52,8 @@ const FIELDS: &[&str] = &[
     "username",
     "password",
     "caller_id",
+    "transport",
+    "encryption",
 ];
 
 pub const NAME_HINT: &str = "Identifica il trunk nelle rotte, per esempio provider_principale: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
@@ -369,6 +376,66 @@ struct TrunkValues {
     auth_mode: TrunkMode,
     username: String,
     caller_id: String,
+    /// `udp` o `tls`.
+    transport: String,
+    /// `nessuna`, `preferita` o `obbligatoria`.
+    encryption: String,
+}
+
+/// Trasporto del modulo: Select «UDP / TLS»; con TLS la porta passa a 5061
+/// se era 5060 (e viceversa) e la «Cifratura» si può scegliere.
+#[component]
+fn TransportField(
+    transport: RwSignal<String>,
+    tls_available: Signal<bool>,
+    error: Signal<Option<ManageError>>,
+) -> impl IntoView {
+    let options = TRUNK_TRANSPORTS
+        .iter()
+        .map(|(value, label)| (value.to_string(), label.to_string()))
+        .collect();
+    let initial = transport.get_untracked();
+    // Il campo «Porta» è scritto dal modulo: il suo valore si cambia nel
+    // browser quando il trasporto cambia e la porta era quella di prima.
+    Effect::new(move |previous: Option<String>| {
+        use wasm_bindgen::JsCast;
+        let current = transport.get();
+        if previous.is_some_and(|previous| previous != current) {
+            let (from, to) = if current == "tls" {
+                (SIP_PLAIN_PORT, SIP_TLS_PORT)
+            } else {
+                (SIP_TLS_PORT, SIP_PLAIN_PORT)
+            };
+            if let Some(input) = document()
+                .get_element_by_id("field-port")
+                .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
+                && input.value() == from.to_string()
+            {
+                input.set_value(&to.to_string());
+            }
+        }
+        current
+    });
+    view! {
+        <div class="flex flex-col gap-2" data-name="TransportField">
+            <SelectField
+                name="transport"
+                label=TRUNK_TRANSPORT_LABEL
+                options=options
+                selected=initial
+                bind=transport
+                error=field_error(error.get_untracked(), "transport")
+            />
+            <p
+                data-name="TransportOffNote"
+                class="text-sm text-muted-foreground"
+                class:hidden=move || tls_available.get()
+            >
+                {TLS_OFF_NOTE}
+            </p>
+        </div>
+    }
+    .into_any()
 }
 
 /// Campi del modulo di un trunk (comuni a creazione e modifica), nella
@@ -383,9 +450,13 @@ fn TrunkFields(
     /// In modifica: il trunk è per IP e approvato (cambiare host, porta o
     /// modo lo riporta in attesa).
     approved_ip: bool,
+    /// Il SIP cifrato è acceso sulla piattaforma.
+    tls_available: Signal<bool>,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
     let mode = RwSignal::new(values.auth_mode.value().to_string());
+    let transport = RwSignal::new(values.transport.clone());
+    let tls_chosen = Signal::derive(move || transport.get() == "tls");
     let name = if editing {
         view! {
             <input type="hidden" name="name" value=values.name.clone() />
@@ -496,6 +567,13 @@ fn TrunkFields(
                 error=error
             />
         </fieldset>
+        <TransportField transport=transport tls_available=tls_available error=error />
+        <EncryptionChoice
+            value=values.encryption
+            tls_available=tls_available
+            error=error
+            needs_transport=tls_chosen
+        />
         <TextField
             name="caller_id"
             label="CallerID"
@@ -569,7 +647,19 @@ pub fn TrunkNewPage() -> impl IntoView {
         auth_mode: TrunkMode::Registration,
         username: String::new(),
         caller_id: String::new(),
+        transport: "udp".to_string(),
+        encryption: "nessuna".to_string(),
     };
+    let choices = {
+        let tenant = tenant.clone();
+        Resource::new(move || tenant.clone(), trunk_form_options)
+    };
+    let tls_available = Signal::derive(move || {
+        choices
+            .get()
+            .and_then(Result::ok)
+            .is_some_and(|choices| choices.tls_available)
+    });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -598,7 +688,14 @@ pub fn TrunkNewPage() -> impl IntoView {
                                         }
                                     })
                             }}
-                            <TrunkFields values=values editing=false password_set=false approved_ip=false error=error />
+                            <TrunkFields
+                                values=values
+                                editing=false
+                                password_set=false
+                                approved_ip=false
+                                tls_available=tls_available
+                                error=error
+                            />
                         </div>
                     </SectionCard>
                 </ActionForm>
@@ -642,6 +739,10 @@ pub fn TrunkDetailPage() -> impl IntoView {
         let (tenant, name) = (tenant.clone(), name.clone());
         Resource::new(|| (), move |_| trunk_pricing(tenant.clone(), name.clone()))
     };
+    let choices = can_write.then(|| {
+        let tenant = tenant.clone();
+        Resource::new(move || tenant.clone(), trunk_form_options)
+    });
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -659,10 +760,23 @@ pub fn TrunkDetailPage() -> impl IntoView {
                             // Il trunk esiste (dettaglio letto): il listino
                             // di un trunk sparito nel frattempo è vuoto.
                             let pricing = Some(pricing.await.map(Option::unwrap_or_default));
+                            let tls_available = match choices {
+                                Some(choices) => {
+                                    choices.await.map(|choices| choices.tls_available).unwrap_or(false)
+                                }
+                                None => false,
+                            };
                             match detail {
                                 Ok(Some(detail)) => {
                                     view! {
-                                        <TrunkEditor detail=detail blockers=blockers tenant=tenant notice=notice pricing=pricing />
+                                        <TrunkEditor
+                                            detail=detail
+                                            blockers=blockers
+                                            tenant=tenant
+                                            notice=notice
+                                            pricing=pricing
+                                            tls_available=tls_available
+                                        />
                                     }
                                         .into_any()
                                 }
@@ -712,6 +826,9 @@ pub fn TrunkEditor(
     /// compaiono.
     #[prop(optional_no_strip)]
     pricing: Option<Result<TrunkPricingView, ManageError>>,
+    /// Il SIP cifrato è acceso sulla piattaforma (solo con `Scrittura`).
+    #[prop(optional)]
+    tls_available: bool,
 ) -> impl IntoView {
     let can_write = blockers.is_some();
     let pricing = pricing.map(|pricing| match pricing {
@@ -757,6 +874,8 @@ pub fn TrunkEditor(
         auth_mode: detail.auth_mode,
         username: detail.username.clone(),
         caller_id: detail.caller_id.clone().unwrap_or_default(),
+        transport: detail.transport.clone(),
+        encryption: detail.encryption.clone(),
     };
     let form_tenant = tenant.clone();
     view! {
@@ -789,6 +908,7 @@ pub fn TrunkEditor(
                             editing=true
                             password_set=detail.password_set
                             approved_ip=approved_ip
+                            tls_available=Signal::stored(tls_available)
                             error=error
                         />
                     </div>
@@ -1011,6 +1131,12 @@ fn TrunkReadCard(detail: TrunkDetail) -> impl IntoView {
                         })}
                     <DetailItem label="CallerID">
                         <span class="font-mono">{detail.caller_id.unwrap_or_else(|| "—".to_string())}</span>
+                    </DetailItem>
+                    <DetailItem label=TRUNK_TRANSPORT_LABEL>
+                        {label_of(&TRUNK_TRANSPORTS, &detail.transport)}
+                    </DetailItem>
+                    <DetailItem label=ENCRYPTION_LABEL>
+                        <EncryptionBadge value=detail.encryption />
                     </DetailItem>
                 </dl>
         </SectionCard>

@@ -28,6 +28,7 @@ use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
 use yggdrasil_telephony::cdr::number::{NormalizedNumber, normalize};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::insert_record;
+use yggdrasil_telephony::contacts::{ContactStore, caller_label, lookup_keys};
 use yggdrasil_telephony::extension::list_extensions;
 use yggdrasil_telephony::queue::list_queues;
 use yggdrasil_telephony::route::{list_inbound_routes, list_outbound_routes};
@@ -338,6 +339,7 @@ pub async fn to_record(
         name: names.get(number).map(|name| name.to_string()),
         e164: None,
         country: None,
+        contact: None,
     };
     let tenant_number = |number: &str, name: &str| Party {
         kind: PartyKind::TenantNumber,
@@ -345,6 +347,7 @@ pub async fn to_record(
         name: non_empty(name),
         e164: None,
         country: None,
+        contact: None,
     };
     // Natura di una parte dagli interni veri del tenant, non dalla
     // direzione (stimata male per le chiamate viste solo dall'istantanea):
@@ -360,7 +363,7 @@ pub async fn to_record(
         }
     };
 
-    let (caller, callee) = match call.direction {
+    let (mut caller, mut callee) = match call.direction {
         // Il chiamante arriva dal trunk: sempre esterno. Il chiamato è il
         // DID su cui il provider ha chiamato il trunk del tenant.
         Direction::Inbound => (
@@ -377,6 +380,15 @@ pub async fn to_record(
             classify(&call.callee_number, &call.callee_name),
         ),
     };
+
+    // Rubrica condivisa (spec §11): il nome di una parte esterna viene dal
+    // contatto cercato qui, anche con `caller_name = mai`; senza contatto
+    // resta quello del canale alla prima apparizione (il provider), mai
+    // quello messo dopo dalla subroutine del nome.
+    let contacts = ContactStore::shared(&db);
+    for party in [&mut caller, &mut callee] {
+        with_contact(&contacts, country, party, slug.as_str(), &call.linkedid).await;
+    }
 
     let steps: Vec<Step> = call
         .steps
@@ -443,6 +455,38 @@ pub async fn to_record(
     Some((slug, record))
 }
 
+/// Nome e id del contatto della rubrica condivisa per una parte esterna:
+/// la regola dei duplicati di `caller_label`, l'id del contatto più vecchio
+/// fra quelli trovati. Senza contatto, o con la rubrica illeggibile (errore
+/// nel log senza numeri né nomi), la parte resta com'è.
+async fn with_contact(
+    contacts: &ContactStore,
+    country: &str,
+    party: &mut Party,
+    slug: &str,
+    linkedid: &str,
+) {
+    if party.kind != PartyKind::External {
+        return;
+    }
+    let keys = lookup_keys(&party.number, country);
+    if keys.is_empty() {
+        return;
+    }
+    match contacts.find_by_keys(&keys).await {
+        Ok(matches) => {
+            if let (Some(label), Some(first)) = (caller_label(&matches), matches.first()) {
+                party.name = Some(label);
+                party.contact = Some(first.id.to_hex());
+            }
+        }
+        Err(_) => error!(
+            tenant = slug,
+            linkedid, "registro chiamate: rubrica non letta, resta il nome del canale"
+        ),
+    }
+}
+
 fn party_external(number: NormalizedNumber, name: Option<String>) -> Party {
     Party {
         kind: PartyKind::External,
@@ -450,6 +494,7 @@ fn party_external(number: NormalizedNumber, name: Option<String>) -> Party {
         name,
         e164: number.e164,
         country: number.country,
+        contact: None,
     }
 }
 

@@ -15,10 +15,12 @@ pub mod call_services;
 pub mod calls;
 pub mod cdr;
 pub mod classes;
+pub mod contacts;
 pub mod dashboard;
 pub mod extensions;
 pub mod firmware;
 pub mod manage;
+pub mod personal_contacts;
 pub mod phones;
 pub mod platform_trunks;
 pub mod queues;
@@ -29,6 +31,7 @@ pub mod schedules;
 pub mod security;
 pub mod session;
 pub mod setup;
+pub mod sip_tls;
 pub mod status;
 pub mod trunks;
 pub mod voicemail;
@@ -39,10 +42,12 @@ pub use call_services::*;
 pub use calls::*;
 pub use cdr::*;
 pub use classes::*;
+pub use contacts::*;
 pub use dashboard::*;
 pub use extensions::*;
 pub use firmware::*;
 pub use manage::*;
+pub use personal_contacts::*;
 pub use phones::*;
 pub use platform_trunks::*;
 pub use queues::*;
@@ -56,6 +61,7 @@ pub use setup::{
     NewPlatformAdmin, NewTenant, SETUP_DONE_MANUAL, SETUP_DONE_RESTART, SetupCreatePlatformAdmin,
     SetupCreateTenant, SetupOutcome, SetupSaveConfig, SetupStep,
 };
+pub use sip_tls::*;
 pub use status::{
     AsteriskState, AsteriskStatus, ReloadOutcome, SystemStatus, platform_system_status,
     tenant_system_status,

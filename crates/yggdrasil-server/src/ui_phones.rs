@@ -35,14 +35,15 @@ use yggdrasil_ui::phones::{
     conflict_message, invalid_message, parse_mac, parse_networks, validate_label, validate_resync,
 };
 use yggdrasil_ui::server::{
-    EffectiveKeyRow, EffectiveSettingsView, ExpansionView, ExtensionSlot, ExtraLineRow, FetchRow,
-    FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, KeyChoices, KeyErrorRow,
-    KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow, KeysForm, ManageError,
-    ManageFuture, ModelView, OverridesForm, PhoneDetailView, PhoneFirmwareView, PhoneForm,
-    PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
+    DhcpHintView, EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView,
+    ExtensionSlot, ExtraLineRow, FetchRow, FileTemplateEditorView, FileTemplateRowView,
+    FirmwareRowView, KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow,
+    KeyTemplateView, KeyWarningRow, KeysForm, ListenerStatusView, ManageError, ManageFuture,
+    ModelView, OverridesForm, PhoneDetailView, PhoneFirmwareView, PhoneForm, PhoneFormOptions,
+    PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
     PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, RefusedRow,
-    TemplateErrorRow, TemplateFailureRow, TemplatePreviewView, TemplateSaveOutcome,
-    UnknownPhoneRow,
+    TemplateErrorRow, TemplateFailureRow, TemplatePreviewView, TemplateSaveOutcome, TftpForm,
+    TftpSettingsView, UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -74,6 +75,8 @@ pub const BACKEND: PhonesBackend = PhonesBackend {
     of_extension,
     platform,
     platform_save,
+    tftp,
+    tftp_save,
     models,
     keys,
     keys_save,
@@ -118,6 +121,7 @@ fn scheme_name(scheme: FetchScheme) -> &'static str {
     match scheme {
         FetchScheme::Http => "http",
         FetchScheme::Https => "https",
+        FetchScheme::Tftp => "tftp",
     }
 }
 
@@ -125,6 +129,7 @@ fn transport_name(transport: Transport) -> &'static str {
     match transport {
         Transport::Udp => "udp",
         Transport::Tcp => "tcp",
+        Transport::Tls => "tls",
     }
 }
 
@@ -217,6 +222,8 @@ fn warning_name(warning: &PhoneWarning) -> &'static str {
         PhoneWarning::OutsideAllowedNetworks => "fuori_reti_ammesse",
         PhoneWarning::NeverFetched => "mai_scaricato",
         PhoneWarning::TemplateInvalid => "file_personalizzato_non_valido",
+        PhoneWarning::SecureConfigRefused => "cifrato_rifiutato_in_chiaro",
+        PhoneWarning::CertificateHostMismatch => "certificato_non_copre_host",
         PhoneWarning::Firmware(_) => "firmware_mancante",
         // Il dettaglio con posizione e motivo è in `key_warnings`.
         PhoneWarning::Key(KeyWarning::Orphan { .. }) => "tasto_orfano",
@@ -253,6 +260,18 @@ fn refused_row(refused: RefusedView) -> RefusedRow {
     RefusedRow {
         at_unix: unix(refused.at).unwrap_or_default(),
         ip: refused.ip,
+        reason: refused.reason.map(|reason| {
+            match reason {
+                yggdrasil_telephony::provisioning::RefusedReason::PlainHttp => "plain_http",
+                yggdrasil_telephony::provisioning::RefusedReason::SecureConfigOverHttp => {
+                    "secure_config_over_http"
+                }
+                yggdrasil_telephony::provisioning::RefusedReason::SecureConfigOverTftp => {
+                    "secure_config_over_tftp"
+                }
+            }
+            .to_string()
+        }),
     }
 }
 
@@ -282,6 +301,22 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
         timezone: view.timezone.unwrap_or_default(),
         time_format: time_format_name(view.time_format).to_string(),
         ringtone: ringtone_name(view.ringtone).to_string(),
+        tftp_url: view.tftp_url,
+        dhcp: view
+            .dhcp
+            .into_iter()
+            .map(|hint| DhcpHintView {
+                option: hint.option,
+                vendors: hint
+                    .vendors
+                    .into_iter()
+                    .map(|vendor| vendor_name(vendor).to_string())
+                    .collect(),
+                value: hint.value,
+                note: hint.note,
+                assumption: hint.assumption,
+            })
+            .collect(),
     }
 }
 
@@ -297,6 +332,22 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             .warnings
             .iter()
             .map(|w| warning_name(w).to_string())
+            .collect(),
+        lines: detail
+            .lines
+            .iter()
+            .map(|line| EffectiveLineRow {
+                line: line.line,
+                extension: line.extension.clone(),
+                transport: transport_name(line.transport).to_string(),
+                port: line.port,
+                srtp: match line.srtp {
+                    service::SrtpView::Off => "off",
+                    service::SrtpView::Optional => "optional",
+                    service::SrtpView::Mandatory => "mandatory",
+                }
+                .to_string(),
+            })
             .collect(),
         preview,
         extra_lines: detail
@@ -369,6 +420,11 @@ pub(crate) fn firmware_status_name(status: FirmwareStatus) -> &'static str {
 /// canale della TUI).
 pub(crate) fn phones_fail(error: ServiceError) -> ManageError {
     match &error {
+        ServiceError::Invalid { field, message }
+            if let Some(shared) = crate::ui_manage::secure_sip_error(field, message) =>
+        {
+            crate::ui_manage::with_status(error.status(), shared)
+        }
         ServiceError::Invalid { field, .. } | ServiceError::Malformed { field, .. } => {
             // Il messaggio del dominio può contenere il valore: solo il campo
             // nel log.
@@ -409,6 +465,7 @@ pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
     let transport = match form.transport.as_str() {
         "" | "udp" => Transport::Udp,
         "tcp" => Transport::Tcp,
+        "tls" => Transport::Tls,
         _ => return Err(rejected_field("transport", INVALID_TRANSPORT)),
     };
     validate_label(&form.label).map_err(|message| rejected_field("label", message))?;
@@ -806,6 +863,66 @@ fn platform_save(form: PlatformProvisioningForm) -> ManageFuture<()> {
             .await
             .map_err(phones_fail)?;
         redirect_to("/platform/admin/provisioning?esito=salvato");
+        Ok(())
+    })
+}
+
+fn tftp_view(view: crate::services::tftp::TftpView) -> TftpSettingsView {
+    TftpSettingsView {
+        enabled: view.config.enabled,
+        port: view.config.port,
+        status: ListenerStatusView {
+            listening: view.listener.listening,
+            error: view.listener.error,
+            since_unix: unix(view.listener.since),
+            transfers: view.transfers,
+            refused_untrusted: view.refused_untrusted,
+        },
+    }
+}
+
+fn tftp() -> ManageFuture<TftpSettingsView> {
+    Box::pin(async move {
+        require_platform().await?;
+        let state = app_state()?;
+        let view = crate::services::tftp::tftp_get(&state)
+            .await
+            .map_err(phones_fail)?;
+        Ok(tftp_view(view))
+    })
+}
+
+/// Accensione e porta del TFTP dal modulo (anche per il canale della TUI):
+/// la porta vuota tiene quella corrente.
+pub(crate) fn tftp_input(form: TftpForm) -> Result<(bool, Option<u16>), ManageError> {
+    let enabled = match form.enabled.as_str() {
+        "true" => true,
+        "" | "false" => false,
+        _ => {
+            return Err(rejected_field(
+                "enabled",
+                yggdrasil_ui::server::INVALID_VALUE,
+            ));
+        }
+    };
+    let port = match form.port.trim() {
+        "" => None,
+        text => {
+            Some(texts::parse_tftp_port(text).map_err(|message| rejected_field("port", message))?)
+        }
+    };
+    Ok((enabled, port))
+}
+
+fn tftp_save(form: TftpForm) -> ManageFuture<()> {
+    Box::pin(async move {
+        let ctx = crate::ui_security::platform_ctx().await?;
+        let state = app_state()?;
+        let (enabled, port) = tftp_input(form)?;
+        crate::services::tftp::tftp_set(&state, &ctx, enabled, port)
+            .await
+            .map_err(phones_fail)?;
+        redirect_to("/platform/admin/provisioning?scheda=tftp&esito=salvato");
         Ok(())
     })
 }

@@ -3364,3 +3364,108 @@ La 16q ha 22 controlli nuovi: controllo preventivo 204/413/422/409 (con un caric
 corso), `Expect: 100-continue` in HTTP/1.1 con 3 MiB, anteprima e pagina con `Lettura` senza
 template, avviso del dettaglio solo dopo lo scaricamento, tolto dal primo scaricamento riuscito.
 Esito: debian-12 verde, 2935 verifiche (202 della 16q). Alpine non è rieseguito, come deciso.
+
+
+## 2026-12-07 — Fase 3, pezzo 4: prova end-to-end 16r (Task 10)
+
+Sezione 16r di `packaging/test/in-container-test.sh` con i 20 casi della spec §21 più sei
+controlli dei revisori: REFER da un interno «obbligatoria», interno chiuso, trunk TLS che non
+scende su UDP, chiave 0600 letta da Asterisk, spegnimento che riavvia Asterisk (PID e istante
+d'avvio cambiati), nome `sys_secure` nei documenti. Strumento: `packaging/test/sipp/tlsphone.py`
+(python3 con `ssl` e `pylibsrtp`, perché SIPp 3.6.1 non ha il TLS), con `run.sh py`, `pystart`
+e `put-file`. Esito: debian-12 verde, 3241 verifiche (306 della 16r); alpine-3.22 non
+eseguita, rinviata alla fine della Fase 3. Nessun difetto del prodotto trovato.
+
+Cose imparate dalla prova reale:
+- A TLS spento il gestore ha già letto il certificato del pannello: `source` è `panel` e
+  `active` è valorizzato anche con `enabled: false`.
+- `pjsip show contacts` tronca l'URI a «;transpo»: il contatto TLS si riconosce dalla
+  connessione stabilita sulla 5061.
+- Il contatto di un interno registrato su TLS sparisce quando il telefono chiude la connessione.
+- Dopo un rinnovo l'handshake mostra il certificato nuovo con qualche secondo di ritardo.
+- Un interno chiuso (senza auth né aor) riceve 401 da Asterisk su REGISTER e INVITE e non è mai
+  ammesso; la spec scriveva 403. Asterisk toglie auth e aors dell'endpoint solo dopo la ricarica.
+- Con TLS 1.3 l'handshake con un certificato di un'altra CA finisce lato operatore prima che
+  Asterisk chiuda: la prova è nessun INVITE arrivato e 503 al chiamante.
+- Il controllo 16 avvisa già con 2 giorni alla scadenza: i certificati di rinnovo del test durano 60 giorni.
+
+Limiti: nessun telefono fisico; SRTP provato come deciso dal Task 1; le parti **[ASSUNZIONE]**
+del Task 1 sui produttori restano da confermare su hardware. Ruling del piano: 7 (la 16r dentro
+la `direct_tls` della 16o), 3 (suite nuove) e 8 (nessuna ondata finale pianificata).
+
+## 2026-12-07 — Fase 3, pezzo 5: prova end-to-end 16s (Task 7)
+
+Sezione 16s di `packaging/test/in-container-test.sh` con i 17 casi della spec §20: spento di
+default, accensione (6969 del processo `yggdrasil`, `CapEff` a zero, unità e `pjsip.conf`
+invariati), file del telefono con tftp-hpa, curl, busybox e python3 (opzioni, OACK, file comune e
+Poly), rete non fidata, token e nomi, configurazione cifrata (ERROR 2), sola lettura e TID
+sbagliato, firmware con il semaforo condiviso, reti del tenant, porta 6970 e reindirizzamento
+della 69 con una tabella nftables `inet ygg_tftp`, permessi, pannello e TUI, controllo 17,
+backup, segreti e spegnimento. Strumenti nuovi: `run.sh tftp-get` (tftp-hpa, curl e il tftp di
+busybox nel container SIPp) e `packaging/test/sipp/tftpclient.py` (opzioni a piacere, WRQ, TID
+sbagliato). Esito: debian-12 verde con `E2E_SECTIONS=16s` (818 verifiche in tutto, 212 della
+16s, 5 min 14 s); alpine-3.22 e la suite intera rinviate alla fine della Fase 3. Nessun difetto
+del prodotto trovato. Il controllo 16m di `check-security` passa da 16 a 17 controlli.
+
+Cose imparate dalla prova reale:
+- `last_fetch` non si riscrive se IP e file non cambiano: i riferimenti in HTTPS si prendono dal
+  container `alt`, così il primo scaricamento in TFTP dal container dei telefoni lo riscrive.
+- I riferimenti in HTTPS si chiedono senza User-Agent, come il TFTP: lo stato del firmware e la
+  linea del firmware dipendono dalla versione che il telefono dichiara.
+- Il tetto di 4 trasferimenti per IP impedisce di arrivare al semaforo dei firmware (16) da un
+  solo IP: la prova gira nel container del sistema con sorgenti 127.0.0.1-5.
+- tftp-hpa chiede `netascii` e converte i byte: per i firmware serve `-m binary`.
+- Il container del sistema in prova gira già con `--privileged`, quindi ha `NET_ADMIN` per la
+  regola nftables del caso 12: `install-test.sh` non cambia; `nftables` entra nelle immagini di
+  test.
+- Un interno ha un solo telefono registrabile: il Poly ha il suo interno (409 «L'interno ha già
+  tutti i telefoni»).
+- La CLI di `check-security` non vede il listener (gira in un altro processo): l'errore con la
+  porta occupata si legge dalla REST `/platform/security/check`.
+- Un `PUT` con corpo JSON a una rotta di piattaforma con la sessione del tenant ha dato 000 (curl
+  senza risposta): come nella 16r il rifiuto si prova con il corpo di un form.
+
+Limiti: nessun telefono fisico; i valori DHCP con `assumption` restano da confermare su
+hardware; con più indirizzi sull'host la risposta esce dall'indirizzo scelto dal routing.
+Plug-and-Play SIP nel backlog della Fase 11 (motivo e strada senza patch nel Task 1, §2).
+Ruling del piano: 6 (la 16s dentro la `direct_tls` della 16o, `NET_ADMIN` solo al sistema in
+prova), 3 (suite nuove e client reali solo nella 16s) e 8 (nessuna ondata finale pianificata).
+
+## 2026-12-08 — Fase 3, pezzo 6: prova end-to-end 16t (Task 8)
+
+Sezione 16t dopo la «16o (fine)»: interni 176 e 177, DID 0612000176 e 0612000177, rotte `ct16t`,
+`ct16t2` e `ct16tu`; ruoli e utenti di prova creati da `install-test.sh` (`rubrica-ruoli`,
+`rubrica-seed`); scenario SIPp `contacts16t/call-from.xml` e `run.sh invite-from` e
+`invite-time` per leggere sul telefono il nome e l'istante dell'INVITE. I 23 casi della spec §19:
+seed, CRUD, permessi, ricerca, anteprima e tutto-o-niente, importazione «aggiungi» (Windows-1252,
+ID, pagine), esportazione e ritorno, «sostituisci», limiti, nome in entrata (anche con regola
+d'orario verso 177, una sola richiesta con `d=extension:177`), forme internazionali, opzioni,
+numero sconosciuto, duplicati, caratteri, guasto, listener, configurazione invariata, registro,
+Paese, isolamento, pannello e TUI, backup, riservatezza. Esito: debian-12 verde con
+`E2E_SECTIONS=16t` (692 verifiche in tutto, 280 della 16t, 4 min 46 s); alpine-3.22 e la suite
+intera rinviate alla fine della Fase 3. Latenza misurata: l'INVITE al telefono arriva 7 ms dopo
+quello al PBX con il nome trovato e 6 ms con il listener irraggiungibile (la ricerca sui 20 000
+contatti si misura nei test del Task 3). Il controllo 16m di `check-security` non cambia (17).
+
+Cose imparate dalla prova reale:
+- La riscrittura di `YGG_LOOKUP` ogni 30 s può rimettere l'indirizzo vero fra l'impostazione e la
+  chiamata: le prove con l'inoltratore e con la porta chiusa si ripetono fino a 3 volte.
+- Un'anteprima con errori riporta in `created` quanti contatti si creerebbero: non è zero.
+- Il filtro per numero del registro non trova il DID scritto per intero: la prova legge la prima
+  pagina senza filtro.
+- Le versioni di migrazione sono `Long` in mongosh: si convertono con `Number` prima di ordinarle.
+- Due volte su otto la prova si è fermata prima della 16t (wizard di setup e trunk `reg` della
+  16c, stato 000): ritentata, senza relazione con la rubrica.
+
+Difetto trovato (da decidere): `contacts_export_path` della TUI scrive in
+`/srv/yggdrasil-import/<tenant>/`, ma l'unità ha `ProtectSystem=strict` con
+`ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil` e `install.sh` crea la
+cartella `root:yggdrasil` 0750: l'esportazione non può riuscire sotto systemd. La 16t fissa
+l'errore chiaro sul campo file. Strade: spostare l'esportazione sotto `/var/lib/yggdrasil` o dare
+al servizio una cartella scrivibile.
+
+Limiti: nessun telefono fisico; vCard, Google e Outlook nel backlog; nome solo in entrata;
+verbosità di Asterisk da non alzare a 3 o più in produzione, perché mostra la chiave del listener
+(vincolo 6). Ruling del piano: 8 (la 16t dopo la «16o (fine)» con interni e DID propri), 1 (prove
+preliminari come cancello), 9 (i `Gosub` per ramo già scritti) e 10 (nessuna ondata finale
+pianificata).

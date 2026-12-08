@@ -113,6 +113,10 @@ pub struct CheckInput {
     pub provisioning: ProvisioningCheckInput,
     /// Cartella, libreria e quota dei firmware (controllo 15).
     pub firmware: FirmwareCheckInput,
+    /// SIP cifrato (controllo 16).
+    pub sip_tls: SipTlsCheckInput,
+    /// TFTP integrato (controllo 17).
+    pub tftp: TftpCheckInput,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
 }
@@ -170,6 +174,52 @@ pub struct FirmwareCheckInput {
     pub total_size: u64,
     /// Byte massimi della libreria.
     pub quota: u64,
+}
+
+/// Quello che serve al controllo del SIP cifrato (spec del SIP su TLS,
+/// §19). Il predefinito è spento, senza fonte e senza usi: `ok`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SipTlsCheckInput {
+    /// `enabled` di `platform_config/sip_tls`.
+    pub enabled: bool,
+    /// C'è una fonte del certificato (`[sip_tls]` o `direct_tls`).
+    pub has_source: bool,
+    /// La coppia sorgente letta e validata ora non va (messaggio senza
+    /// contenuto dei file); `None` se va o se non c'è fonte.
+    pub source_error: Option<String>,
+    /// Certificato installato.
+    pub active: Option<yggdrasil_telephony::sip_tls::ActiveCert>,
+    /// Ultimo tentativo fallito.
+    pub last_error: Option<yggdrasil_telephony::sip_tls::SipTlsError>,
+    /// Tenant attivi o sospesi che usano il TLS (`tls_references`).
+    pub references: Vec<yggdrasil_telephony::sip_tls::TenantTlsUse>,
+    /// C'è un archivio delle CA di sistema.
+    pub ca_bundle: bool,
+    /// Conteggi dell'ultima generazione (solo nel processo del servizio).
+    pub stats: yggdrasil_telephony::config_gen::TlsGenerationStats,
+    /// Modo (`& 0o777`) della cartella `tls/` di Asterisk; `None` se manca.
+    pub tls_dir_mode: Option<u32>,
+    /// Modo (`& 0o777`) del file della chiave sorgente; `None` se non si
+    /// legge.
+    pub source_key_mode: Option<u32>,
+    /// Host SIP dei telefoni che usano il TLS (della piattaforma o dei
+    /// tenant con telefoni o interni cifrati).
+    pub sip_hosts: Vec<String>,
+}
+
+/// Quello che serve al controllo del TFTP (spec del pezzo 5, §17). Il
+/// predefinito è spento: `ok`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TftpCheckInput {
+    /// `enabled` del documento `tftp` di `platform_config`.
+    pub enabled: bool,
+    /// Errore del listener acceso che non ascolta (bind fallito); `None` se
+    /// ascolta o se non si sa (la CLI non vede il processo del servizio).
+    pub listener_error: Option<String>,
+    /// C'è almeno una rete fidata nell'elenco della piattaforma.
+    pub trusted_networks: bool,
+    /// (tenant, telefoni con linee cifrate): riceverebbero ERROR 2 via TFTP.
+    pub encrypted_phones: Vec<(String, u32)>,
 }
 
 fn text(id: u8) -> (&'static str, &'static str) {
@@ -234,6 +284,8 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_backup(input),
         check_provisioning(input),
         check_firmware(input),
+        check_sip_tls(input),
+        check_tftp(input),
     ];
     for (id, reason) in &input.unverifiable {
         if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
@@ -681,6 +733,170 @@ pub fn check_firmware(input: &CheckInput) -> CheckResult {
     }
 }
 
+/// Controllo 17: `ok` con il TFTP spento, o acceso e in ordine; errore se
+/// è acceso e il listener non ascolta (bind fallito); avviso se è acceso
+/// senza reti fidate (risponde solo al loopback) o se telefoni cifrati lo
+/// userebbero (ERROR 2), con i conteggi per tenant.
+pub fn check_tftp(input: &CheckInput) -> CheckResult {
+    let tftp = &input.tftp;
+    if !tftp.enabled {
+        return result(17, CheckLevel::Ok, None);
+    }
+    if let Some(error) = &tftp.listener_error {
+        return result(
+            17,
+            CheckLevel::Error,
+            Some(format!("Il TFTP è acceso ma non ascolta: {error}")),
+        );
+    }
+    let mut warnings = Vec::new();
+    if !tftp.trusted_networks {
+        warnings.push("Nessuna rete fidata: il TFTP risponde solo al loopback".to_string());
+    }
+    if !tftp.encrypted_phones.is_empty() {
+        let counts: Vec<String> = tftp
+            .encrypted_phones
+            .iter()
+            .map(|(tenant, count)| format!("{tenant}: {count}"))
+            .collect();
+        warnings.push(format!(
+            "Telefoni con linee cifrate (via TFTP ricevono un rifiuto, vanno serviti in HTTPS): {}",
+            counts.join(", ")
+        ));
+    }
+    if warnings.is_empty() {
+        result(17, CheckLevel::Ok, None)
+    } else {
+        result(17, CheckLevel::Warning, Some(warnings.join("; ")))
+    }
+}
+
+/// Giorni sotto cui la scadenza del certificato del SIP cifrato è un avviso.
+pub const SIP_TLS_EXPIRY_WARNING_DAYS: i64 = 21;
+
+fn tls_uses_label(references: &[yggdrasil_telephony::sip_tls::TenantTlsUse]) -> String {
+    references
+        .iter()
+        .map(|r| {
+            format!(
+                "{} ({} interni, {} telefoni, {} trunk)",
+                r.tenant, r.extensions, r.phones, r.trunks
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Controllo 16 «SIP cifrato» (spec del SIP su TLS, §19): `ok` se il TLS è
+/// spento e nessun tenant lo usa.
+pub fn check_sip_tls(input: &CheckInput) -> CheckResult {
+    let tls = &input.sip_tls;
+    let used = !tls.references.is_empty();
+    if !tls.enabled && !used {
+        return result(16, CheckLevel::Ok, None);
+    }
+    let now_ms = input.now.as_millisecond();
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    if !tls.enabled {
+        errors.push(format!(
+            "Il SIP cifrato è spento ma lo usano: {}",
+            tls_uses_label(&tls.references)
+        ));
+    } else {
+        if !tls.has_source {
+            errors.push("Il SIP cifrato è acceso senza una fonte del certificato".to_string());
+        } else if let Some(error) = &tls.source_error {
+            errors.push(format!("La coppia sorgente non va: {error}"));
+        }
+        match &tls.active {
+            None => {
+                errors.push("Il SIP cifrato è acceso senza un certificato installato".to_string())
+            }
+            Some(active) => {
+                let left_ms = active.not_after.timestamp_millis().saturating_sub(now_ms);
+                let date = crate::sip_tls::pair::display_date(active.not_after);
+                if left_ms <= 0 {
+                    errors.push(format!("Il certificato installato è scaduto il {date}"));
+                } else if left_ms < SIP_TLS_EXPIRY_WARNING_DAYS * 86_400_000 {
+                    warnings.push(format!(
+                        "Il certificato installato scade il {date} (fra {} giorni)",
+                        left_ms / 86_400_000
+                    ));
+                }
+            }
+        }
+        if tls.stats.required_closed > 0 {
+            errors.push(format!(
+                "{} interni «obbligatoria» chiusi: il trasporto TLS non è nella configurazione",
+                tls.stats.required_closed
+            ));
+        }
+    }
+    let tls_trunks: u32 = tls.references.iter().map(|r| r.trunks).sum();
+    if tls_trunks > 0 && !tls.ca_bundle {
+        errors.push(format!(
+            "{tls_trunks} trunk TLS senza l'archivio delle CA di sistema: non entrano nella configurazione"
+        ));
+    }
+    if let Some(error) = &tls.last_error {
+        let newer = tls
+            .active
+            .as_ref()
+            .is_none_or(|active| error.at >= active.installed_at);
+        if newer {
+            warnings.push(format!(
+                "L'ultimo controllo della coppia sorgente è fallito: {}",
+                error.message
+            ));
+        }
+    }
+    if let Some(active) = &tls.active {
+        let uncovered: Vec<&str> = tls
+            .sip_hosts
+            .iter()
+            .filter(|host| !crate::sip_tls::pair::cert_covers_host(&active.sans, host))
+            .map(String::as_str)
+            .collect();
+        if !uncovered.is_empty() {
+            warnings.push(format!(
+                "Nessun nome del certificato copre l'host SIP: {}",
+                uncovered.join(", ")
+            ));
+        }
+    }
+    if let Some(mode) = tls.source_key_mode
+        && mode & 0o004 != 0
+    {
+        warnings.push(format!(
+            "La chiave sorgente è leggibile da altri (modo {mode:04o})"
+        ));
+    }
+    if let Some(mode) = tls.tls_dir_mode
+        && mode != 0o700
+    {
+        warnings.push(format!("La cartella tls/ di Asterisk ha modo {mode:04o}"));
+    }
+    let encrypted_phones = tls
+        .references
+        .iter()
+        .any(|r| r.phones > 0 || r.extensions > 0);
+    if input.provisioning.allow_plain_http && encrypted_phones {
+        warnings.push(
+            "L'HTTP in chiaro del provisioning è acceso con telefoni cifrati: in HTTP ricevono 403"
+                .to_string(),
+        );
+    }
+    if !errors.is_empty() {
+        errors.extend(warnings);
+        result(16, CheckLevel::Error, Some(errors.join("; ")))
+    } else if !warnings.is_empty() {
+        result(16, CheckLevel::Warning, Some(warnings.join("; ")))
+    } else {
+        result(16, CheckLevel::Ok, None)
+    }
+}
+
 /// Una riga per controllo: esito, titolo e, se non è `ok`, il rimedio.
 pub fn render_report(results: &[CheckResult]) -> String {
     let mut out = String::new();
@@ -889,6 +1105,20 @@ async fn gather_common(
             FirmwareCheckInput::default()
         }
     };
+    let sip_tls = match gather_sip_tls(config, mongo, asterisk_config_dir).await {
+        Ok(sip_tls) => sip_tls,
+        Err(reason) => {
+            unverifiable.push((16, reason.to_string()));
+            SipTlsCheckInput::default()
+        }
+    };
+    let tftp = match gather_tftp(mongo, &settings).await {
+        Ok(tftp) => tftp,
+        Err(()) => {
+            unverifiable.push((17, READ_FAILED.to_string()));
+            TftpCheckInput::default()
+        }
+    };
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
         unverifiable.push((7, READ_FAILED.to_string()));
@@ -941,8 +1171,104 @@ async fn gather_common(
         backup,
         provisioning,
         firmware,
+        sip_tls,
+        tftp,
         now: jiff::Timestamp::now(),
     }
+}
+
+/// Stato del SIP cifrato da `platform_config`, la coppia sorgente letta e
+/// validata con le stesse regole del gestore (spec §8.2), usi dei tenant,
+/// permessi e host SIP. Una sorgente che questo utente non può leggere
+/// (la CLI con un altro utente) rende il controllo «non verificabile».
+async fn gather_sip_tls(
+    config: &Config,
+    mongo: &MongoContext,
+    asterisk_config_dir: Option<&Path>,
+) -> Result<SipTlsCheckInput, &'static str> {
+    use yggdrasil_telephony::sip_tls::{find_ca_bundle, load_sip_tls, tls_references};
+    const READ_FAILED: &str = "lettura da MongoDB non riuscita";
+    let control = mongo.control();
+    let stored = load_sip_tls(&control).await.map_err(|error| {
+        tracing::warn!("controllo SIP cifrato: stato non letto: {error}");
+        READ_FAILED
+    })?;
+    let references = tls_references(control.client()).await.map_err(|error| {
+        tracing::warn!("controllo SIP cifrato: usi dei tenant non letti: {error}");
+        READ_FAILED
+    })?;
+    let source = crate::sip_tls::resolve_source(config);
+    let mut input = SipTlsCheckInput {
+        enabled: stored.enabled,
+        has_source: source.is_some(),
+        active: stored.active,
+        last_error: stored.last_error,
+        references,
+        ca_bundle: find_ca_bundle(Path::new("/")).is_some(),
+        tls_dir_mode: asterisk_config_dir
+            .and_then(|dir| file_mode(&dir.join(yggdrasil_telephony::sip_tls::TLS_DIR))),
+        ..SipTlsCheckInput::default()
+    };
+    if !input.enabled && input.references.is_empty() {
+        return Ok(input);
+    }
+    if let Some(source) = &source {
+        let (cert, key) = match source {
+            crate::sip_tls::SourcePaths::Panel { cert, key }
+            | crate::sip_tls::SourcePaths::Dedicated { cert, key } => (cert, key),
+        };
+        input.source_key_mode = file_mode(key);
+        let denied = |path: &Path| {
+            std::fs::File::open(path)
+                .err()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        };
+        if denied(cert) || denied(key) {
+            return Err("coppia sorgente non leggibile da questo utente");
+        }
+        input.source_error = crate::sip_tls::pair::read_pair(cert, key)
+            .and_then(|pair| crate::sip_tls::pair::validate(&pair, DateTime::now()))
+            .err()
+            .map(|error| error.0);
+    }
+    // Host SIP dei telefoni cifrati: quello del tenant o, se manca, quello
+    // della piattaforma.
+    let platform = yggdrasil_telephony::provisioning::load_platform(&control)
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo SIP cifrato: provisioning non letto: {error}");
+            READ_FAILED
+        })?;
+    let platform_host = platform.sip_host.filter(|h| !h.trim().is_empty());
+    let mut hosts: Vec<String> = Vec::new();
+    for reference in &input.references {
+        if reference.phones == 0 && reference.extensions == 0 {
+            continue;
+        }
+        let Ok(slug) = TenantSlug::parse(&reference.tenant) else {
+            continue;
+        };
+        let tenant_host = yggdrasil_telephony::provisioning::peek_settings(&mongo.tenant(&slug))
+            .await
+            .map_err(|error| {
+                tracing::warn!("controllo SIP cifrato: provisioning del tenant non letto: {error}");
+                READ_FAILED
+            })?
+            .and_then(|settings| settings.sip_host)
+            .filter(|h| !h.trim().is_empty());
+        if let Some(host) = tenant_host.or_else(|| platform_host.clone()) {
+            hosts.push(host);
+        }
+    }
+    if input.enabled
+        && let Some(host) = &platform_host
+    {
+        hosts.push(host.clone());
+    }
+    hosts.sort();
+    hosts.dedup();
+    input.sip_hosts = hosts;
+    Ok(input)
 }
 
 /// Libreria da MongoDB, file e modo dalla cartella. Una cartella che esiste
@@ -990,6 +1316,70 @@ async fn gather_firmware(
         total_size: library.iter().map(|e| e.size).sum(),
         quota,
     })
+}
+
+/// Documento del TFTP, reti fidate e telefoni cifrati per tenant (solo con il
+/// TFTP acceso). Lo stato del listener lo aggiunge il processo del servizio.
+async fn gather_tftp(
+    mongo: &MongoContext,
+    settings: &SecuritySettings,
+) -> Result<TftpCheckInput, ()> {
+    let config = yggdrasil_telephony::provisioning::tftp::load_tftp(&mongo.control())
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo TFTP: documento non letto: {error}");
+        })?;
+    let mut input = TftpCheckInput {
+        enabled: config.enabled,
+        trusted_networks: settings
+            .networks
+            .iter()
+            .any(|entry| entry.zone == Zone::Trusted),
+        ..TftpCheckInput::default()
+    };
+    if !config.enabled {
+        return Ok(input);
+    }
+    let failed = |error: &dyn std::fmt::Display| {
+        tracing::warn!("controllo TFTP: telefoni cifrati non letti: {error}");
+    };
+    let tenants = list_active_tenants(mongo).await.map_err(|e| failed(&e))?;
+    for tenant in tenants {
+        let Ok(slug) = TenantSlug::parse(&tenant.slug) else {
+            continue;
+        };
+        let db = mongo.tenant(&slug);
+        // Interni con cifratura diversa da `nessuna`: i telefoni che li
+        // usano ricevono linee cifrate.
+        let mut cursor = db
+            .collection::<Document>(yggdrasil_telephony::extension::EXTENSIONS_COLLECTION)
+            .find(doc! { "encryption": { "$nin": ["nessuna", mongodb::bson::Bson::Null] } })
+            .await
+            .map_err(|e| failed(&e))?;
+        let mut encrypted = Vec::new();
+        while cursor.advance().await.map_err(|e| failed(&e))? {
+            let raw = cursor.deserialize_current().map_err(|e| failed(&e))?;
+            if let Ok(number) = raw.get_str("_id") {
+                encrypted.push(number.to_string());
+            }
+        }
+        let count = db
+            .collection::<Document>(yggdrasil_telephony::provisioning::PHONES_COLLECTION)
+            .count_documents(doc! { "$or": [
+                { "transport": "tls" },
+                { "extension": { "$in": &encrypted } },
+                { "extra_lines.extension": { "$in": &encrypted } },
+            ] })
+            .await
+            .map_err(|e| failed(&e))?;
+        if count > 0 {
+            input.encrypted_phones.push((
+                tenant.slug.clone(),
+                u32::try_from(count).unwrap_or(u32::MAX),
+            ));
+        }
+    }
+    Ok(input)
 }
 
 /// Impostazioni di piattaforma del provisioning, reti fidate e presenza di
@@ -1092,6 +1482,11 @@ pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput 
     input.unresolved_trunks = runtime.unresolved_trunks.clone();
     input.runtime = Some(runtime);
     input.runtime_age_s = Some(0);
+    input.sip_tls.stats = yggdrasil_telephony::config_gen::last_tls_stats();
+    let listener = state.tftp.status();
+    if input.tftp.enabled && !listener.listening {
+        input.tftp.listener_error = listener.error;
+    }
     input.no_new_privs = no_new_privs;
     input.uid = uid;
     input

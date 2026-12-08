@@ -55,6 +55,10 @@ pub struct CdrPartyRow {
     pub name: Option<String>,
     /// Numero esterno (né interno né numero del tenant).
     pub external: bool,
+    /// Id del contatto della rubrica; il server lo mette solo a chi ha
+    /// `Contacts: Lettura` (e mai con nome censurato o numero nascosto).
+    #[serde(default)]
+    pub contact: Option<String>,
 }
 
 /// Passaggio del percorso. `kind` è aperto (vedi [`step_sentence`]);

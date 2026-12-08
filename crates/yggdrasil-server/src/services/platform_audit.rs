@@ -49,6 +49,10 @@ pub const BACKUP_KEY_VIEW: &str = "backup.key.view";
 /// senza valori.
 pub const PROVISIONING_SETTINGS_SET: &str = "provisioning.settings.set";
 
+/// TFTP acceso, spento o con la porta cambiata; il soggetto è `acceso,
+/// porta <porta>` o `spento`, mai un token né un URL.
+pub const TFTP_SETTINGS_SET: &str = "tftp.settings.set";
+
 /// Firmware caricato nella libreria; il soggetto è `<produttore> <versione>
 /// <modelli separati da virgola> sha256:<short_id> <byte> byte`.
 pub const FIRMWARE_UPLOAD: &str = "firmware.upload";
@@ -61,6 +65,19 @@ pub const FIRMWARE_DELETE: &str = "firmware.delete";
 /// Versione predefinita di un modello cambiata; il soggetto è
 /// `<produttore>/<modello> → <versione>` o `→ nessuno`.
 pub const FIRMWARE_DEFAULT: &str = "firmware.default";
+
+/// SIP cifrato acceso; il soggetto è l'impronta corta del certificato.
+pub const SIP_TLS_ENABLE: &str = "sip_tls.enable";
+/// SIP cifrato spento (con il riavvio di Asterisk); il soggetto è
+/// `riavvio di Asterisk`.
+pub const SIP_TLS_DISABLE: &str = "sip_tls.disable";
+/// «Ricarica ora» del certificato; il soggetto è `<short> installato` o
+/// `<short> invariato`.
+pub const SIP_TLS_RELOAD: &str = "sip_tls.reload";
+/// Certificato nuovo installato; il soggetto è `<short> scade il <data>`,
+/// utente `sistema` se il cambio è automatico. I rinnovi falliti non
+/// vengono qui: stanno nel log e in `last_error`.
+pub const SIP_TLS_CERT_CHANGED: &str = "sip_tls.cert_changed";
 
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

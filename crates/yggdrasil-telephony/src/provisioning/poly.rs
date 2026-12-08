@@ -3,6 +3,7 @@
 //! con le registrazioni (Task 1, vincolo 5). Nessun `device.*`: cambierebbe
 //! in modo persistente il server di provisioning del telefono.
 
+use crate::sip_tls::Srtp;
 use std::fmt::Write;
 
 use super::keys::{KeyAction, ResolvedKey};
@@ -138,6 +139,27 @@ fn ring_type(ringtone: Ringtone) -> Option<&'static str> {
     }
 }
 
+/// SRTP per telefono (vale la linea più stretta) e verifica del nome del certificato:
+/// solo con una linea cifrata, mai disattivata.
+fn sec(profile: &PhoneProfile) -> Element {
+    let mut e = Element::new("sec");
+    if !profile.writes_phone_security() {
+        return e;
+    }
+    let (enable, offer, require) = match profile.strictest_srtp() {
+        Srtp::Off => ("0", "0", "0"),
+        Srtp::Optional => ("1", "1", "0"),
+        Srtp::Mandatory => ("1", "1", "1"),
+    };
+    e.set("sec.srtp.enable", enable);
+    e.set("sec.srtp.offer", offer);
+    e.set("sec.srtp.require", require);
+    if profile.any_tls() {
+        e.set("sec.TLS.SIP.strictCertCommonNameValidation", "1");
+    }
+    e
+}
+
 fn reg(profile: &PhoneProfile) -> Element {
     let mut e = Element::new("reg");
     let ring = ring_type(profile.settings.ringtone);
@@ -152,11 +174,12 @@ fn reg(profile: &PhoneProfile) -> Element {
         e.set(format!("reg.{n}.server.1.address"), &profile.sip_host);
         e.set(
             format!("reg.{n}.server.1.port"),
-            profile.sip_port.to_string(),
+            line.server_port(profile.sip_port).to_string(),
         );
         let transport = match line.transport {
             Transport::Udp => "UDPOnly",
             Transport::Tcp => "TCPOnly",
+            Transport::Tls => "TLS",
         };
         e.set(format!("reg.{n}.server.1.transport"), transport);
         if let Some(ring) = ring {
@@ -311,6 +334,7 @@ pub fn phone_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = String::from(XML_DECL);
     out.push_str("<polycomConfig>\n");
     reg(profile).write(&mut out);
+    sec(profile).write(&mut out);
     let mut prov = Element::new("prov");
     prov.set("prov.polling.enabled", "1");
     prov.set("prov.polling.mode", "rel");

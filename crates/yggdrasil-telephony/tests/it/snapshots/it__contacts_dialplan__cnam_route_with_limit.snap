@@ -1,0 +1,14 @@
+---
+source: crates/yggdrasil-telephony/tests/it/contacts_dialplan.rs
+expression: "section(&text, TRUNK_CONTEXT)"
+---
+exten => 0612345,1,GotoIf($[${GROUP_COUNT(acme_prov@ygg_trunk)} < 5]?in)
+same => n,UserEvent(YggStep,kind: trunk_full,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})
+same => n,Busy()
+same => n(in),Set(GROUP(ygg_trunk)=acme_prov)
+same => n,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})
+same => n,Gosub(tenant-acme-cnam,s,1(extension:100))
+same => n,Dial(PJSIP/acme-100)
+exten => h,1,Hangup()
+exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant acme: DID ${FILTER(0-9a-zA-Z+*#,${EXTEN})} senza rotta sul trunk prov)
+same => n,Hangup(1)

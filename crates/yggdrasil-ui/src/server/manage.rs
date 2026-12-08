@@ -63,6 +63,9 @@ pub struct Permissions {
     /// Telefoni e provisioning.
     #[serde(default)]
     pub phones: AccessLevel,
+    /// Rubrica condivisa.
+    #[serde(default)]
+    pub contacts: AccessLevel,
 }
 
 impl Permissions {
@@ -85,6 +88,7 @@ impl Permissions {
             conferences: level,
             call_recordings: level,
             phones: level,
+            contacts: level,
         }
     }
 }
@@ -523,6 +527,21 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::security::INVALID_CHOICE,
     crate::security::INVALID_SETTINGS,
     crate::security::CHECK_UNAVAILABLE,
+    // SIP cifrato (Fase 3, pezzo 4): testi condivisi con la TUI.
+    crate::security::NO_SOURCE,
+    crate::security::RESTART_REQUIRED,
+    crate::security::SIP_TLS_IN_USE,
+    crate::security::RESTART_UNCONFIRMED,
+    crate::security::GENERATION_FAILED,
+    crate::security::APPLY_FAILED,
+    crate::security::INSTALL_FAILED,
+    crate::security::PAIR_INVALID,
+    crate::security::ENCRYPTION_OFF,
+    crate::security::TRUNK_ENCRYPTION_NEEDS_TLS,
+    crate::security::MODEL_NO_SECURE_SIP,
+    crate::security::PHONE_NO_SECURE_SIP,
+    crate::security::INVALID_ENCRYPTION,
+    crate::security::INVALID_TRUNK_TRANSPORT,
     // Backup (Fase 2, pezzo 8): testi condivisi con la TUI.
     crate::backup::INVALID_TIME,
     crate::backup::INVALID_KEEP,
@@ -593,6 +612,48 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::phones::UPLOAD_NO_MODELS,
     crate::phones::DEFAULT_VERSION_MISSING,
     crate::phones::RENDER_BUSY,
+    // TFTP integrato (Fase 3, pezzo 5).
+    crate::phones::INVALID_TFTP_PORT,
+    crate::phones::TFTP_PORT_IS_SIP,
+    // Rubrica (Fase 3, pezzo 6): testi condivisi con la TUI.
+    crate::contacts::NAME_REQUIRED,
+    crate::contacts::FIELD_TOO_LONG_100,
+    crate::contacts::FIELD_TOO_LONG_150,
+    crate::contacts::FIELD_TOO_LONG_254,
+    crate::contacts::FIELD_TOO_LONG_2000,
+    crate::contacts::FIELD_BAD_CHARS,
+    crate::contacts::INVALID_CONTACT_EMAIL,
+    crate::contacts::TOO_MANY_NUMBERS,
+    crate::contacts::INVALID_CONTACT_NUMBER,
+    crate::contacts::DUPLICATE_CONTACT_NUMBER,
+    crate::contacts::CONTACTS_FULL,
+    crate::contacts::QUERY_TOO_LONG,
+    crate::contacts::PAGE_OUT_OF_RANGE,
+    crate::contacts::TOO_MANY_IDS,
+    crate::contacts::INVALID_CONTACT_ID,
+    crate::contacts::INVALID_NUMBER_TYPE,
+    crate::contacts::INVALID_CALLER_NAME,
+    crate::contacts::INVALID_FORM_PAYLOAD,
+    crate::contacts::FILE_TOO_BIG,
+    crate::contacts::FILE_EMPTY,
+    crate::contacts::FILE_NO_COLUMNS,
+    crate::contacts::FILE_UNREADABLE,
+    crate::contacts::FILE_TOO_MANY_ROWS,
+    crate::contacts::COLUMN_REPEATED,
+    crate::contacts::ROW_TOO_WIDE,
+    crate::contacts::ID_INVALID,
+    crate::contacts::ID_REPEATED,
+    crate::contacts::ID_UNKNOWN,
+    crate::contacts::UNKNOWN_COLUMN,
+    crate::contacts::UNKNOWN_COLUMN_ANY,
+    crate::contacts::NOT_UTF8,
+    // Contatti personali e legame utente-interno (Fase 3, pezzo 7).
+    crate::personal_contacts::LIMIT_REACHED,
+    crate::personal_contacts::FILE_TOO_BIG,
+    crate::personal_contacts::FILE_TOO_MANY_ROWS,
+    crate::extensions::LINK_ALREADY_USED,
+    crate::extensions::LINK_HOT_DESK,
+    crate::extensions::LINK_UNKNOWN_USER,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -733,6 +794,7 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "network",
     "zone",
     "note",
+    "encryption",
     "ip",
     "duration_s",
     "scope",
@@ -837,6 +899,20 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "sip_host",
     "public_url",
     "allow_plain_http",
+    // Rubrica (Fase 3, pezzo 6).
+    "first_name",
+    "last_name",
+    "company",
+    "notes",
+    "numbers",
+    "ids",
+    "q",
+    "page",
+    "file",
+    "caller_name",
+    "contacts",
+    // Contatti personali e legame (Fase 3, pezzo 7).
+    "user_id",
     // Tasti, linee in più e impostazioni dei telefoni (Fase 3, pezzo 2).
     "extra_lines",
     "expansion_modules",
@@ -862,7 +938,7 @@ mod backend {
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
     use crate::server::extensions::{
         ExtensionChoices, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionSettingsInput,
-        ExtensionUsage, SipCredentials,
+        ExtensionUsage, LinkableUserView, SipCredentials,
     };
     use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
     use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow, QueueUsage};
@@ -873,7 +949,9 @@ mod backend {
     use crate::server::rules::{InboundRulesView, OutboundRulesView};
     use crate::server::schedules::{PreviewDay, ScheduleDetail, ScheduleInput, ScheduleRow};
     use crate::server::security::SecurityBackend;
-    use crate::server::trunks::{TrunkDetail, TrunkInput, TrunkList, TrunkPricingView, TrunkUsage};
+    use crate::server::trunks::{
+        TrunkDetail, TrunkFormChoices, TrunkInput, TrunkList, TrunkPricingView, TrunkUsage,
+    };
     use std::future::Future;
     use std::pin::Pin;
 
@@ -898,6 +976,12 @@ mod backend {
         pub phones: crate::server::phones::PhonesBackend,
         /// Libreria dei firmware della piattaforma (Fase 3, pezzo 3).
         pub firmware: crate::server::firmware::FirmwareBackend,
+        /// SIP cifrato della piattaforma (Fase 3, pezzo 4).
+        pub sip_tls: crate::server::sip_tls::SipTlsBackend,
+        /// Rubrica condivisa del tenant (Fase 3, pezzo 6).
+        pub contacts: crate::server::contacts::ContactsBackend,
+        /// Contatti personali dell'utente (Fase 3, pezzo 7).
+        pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,
@@ -913,6 +997,10 @@ mod backend {
         /// Tenant, postazione e interno che entra.
         pub desk_login: fn(String, String, String) -> ManageFuture<()>,
         pub desk_logout: fn(String, String) -> ManageFuture<()>,
+        /// Utenti collegabili a un interno (Fase 3, pezzo 7).
+        pub extension_linkable_users: fn(String) -> ManageFuture<Vec<LinkableUserView>>,
+        /// Tenant, interno e utente (`None`: scollega).
+        pub extension_link_set: fn(String, String, Option<String>) -> ManageFuture<()>,
         pub classes_list: fn(String) -> ManageFuture<Vec<ClassRow>>,
         pub class_get: fn(String, String) -> ManageFuture<Option<ClassDetail>>,
         pub class_route_options: fn(String) -> ManageFuture<Vec<RouteOption>>,
@@ -935,6 +1023,7 @@ mod backend {
         /// Registrazioni delle chiamate e opzione «Registra».
         pub recordings: crate::server::recordings::RecordingsBackend,
         pub trunks_list: fn(String) -> ManageFuture<TrunkList>,
+        pub trunk_form_options: fn(String) -> ManageFuture<TrunkFormChoices>,
         pub trunk_get: fn(String, String) -> ManageFuture<Option<TrunkDetail>>,
         pub trunk_blockers: fn(String, String) -> ManageFuture<TrunkUsage>,
         pub trunk_create: fn(String, TrunkInput) -> ManageFuture<()>,

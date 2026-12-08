@@ -11,7 +11,7 @@
 use crate::services::ServiceError;
 use crate::services::registration::{self, Registration, RegistrationStates};
 use crate::services::routes as route_service;
-use crate::services::trunks::{self as service, NewTrunk, TrunkChanges, TrunkInfo};
+use crate::services::trunks::{self as service, NewTrunk, TrunkChanges, TrunkInfo, TrunkTls};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{
     Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, rejected_field,
@@ -20,6 +20,7 @@ use crate::ui_manage::{
 use crate::ui_routes::ROUTES_ELENCO;
 use std::collections::HashMap;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
+use yggdrasil_telephony::sip_tls::TrunkTransport;
 use yggdrasil_telephony::trunk::{TariffLine, TrunkApproval, TrunkAuthMode, find_trunk};
 use yggdrasil_ui::routing::parse_max_channels;
 use yggdrasil_ui::server::{
@@ -63,6 +64,44 @@ fn port_from_form(value: &str) -> Result<u16, ManageError> {
         Ok(port) if port > 0 => Ok(port),
         _ => Err(rejected_field("port", INVALID_PORT)),
     }
+}
+
+/// Trasporto e cifratura dai valori del modulo; vuoto tiene il salvato.
+fn tls_from_form(input: &TrunkInput) -> Result<TrunkTls, ManageError> {
+    let transport = match input.transport.as_str() {
+        "" => None,
+        "udp" => Some(TrunkTransport::Udp),
+        "tls" => Some(TrunkTransport::Tls),
+        _ => {
+            return Err(rejected_field(
+                "transport",
+                yggdrasil_ui::security::INVALID_TRUNK_TRANSPORT,
+            ));
+        }
+    };
+    let encryption = crate::ui_extensions::encryption_from_form(&input.encryption)?;
+    Ok(TrunkTls {
+        transport,
+        encryption,
+    })
+}
+
+fn transport_name(transport: TrunkTransport) -> String {
+    match transport {
+        TrunkTransport::Udp => "udp",
+        TrunkTransport::Tls => "tls",
+    }
+    .to_string()
+}
+
+pub fn trunk_form_options(tenant: String) -> ManageFuture<ui::TrunkFormChoices> {
+    Box::pin(async move {
+        let (state, _context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let tls_available = crate::services::extensions::tls_available(&state)
+            .await
+            .map_err(|error| fail(error, Entity::Trunk))?;
+        Ok(ui::TrunkFormChoices { tls_available })
+    })
 }
 
 /// Testo vuoto: assente.
@@ -212,6 +251,8 @@ pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetai
             rejection_reason: info.rejection_reason,
             password_set,
             used_by,
+            transport: transport_name(info.transport),
+            encryption: crate::ui_extensions::encryption_name(info.encryption),
         }))
     })
 }
@@ -242,7 +283,8 @@ pub fn trunk_create(tenant: String, input: TrunkInput) -> ManageFuture<()> {
         let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
         let auth_mode = mode_from_form(&input.auth_mode)?;
         let port = port_from_form(&input.port)?;
-        let created = service::create_trunk(
+        let tls = tls_from_form(&input)?;
+        let created = service::create_trunk_with_tls(
             &state,
             &context,
             NewTrunk {
@@ -255,6 +297,7 @@ pub fn trunk_create(tenant: String, input: TrunkInput) -> ManageFuture<()> {
                 auth_mode: Some(auth_mode),
                 caller_id: Some(input.caller_id.trim().to_string()),
             },
+            tls,
         )
         .await
         .map_err(|error| fail(error, Entity::Trunk))?;
@@ -273,6 +316,7 @@ pub fn trunk_update(tenant: String, input: TrunkInput) -> ManageFuture<()> {
         let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
         let auth_mode = mode_from_form(&input.auth_mode)?;
         let port = port_from_form(&input.port)?;
+        let tls = tls_from_form(&input)?;
         // Password vuota: resta quella salvata (se il trunk ne ha una).
         let password = match present(input.password) {
             Some(password) => Some(password),
@@ -282,7 +326,7 @@ pub fn trunk_update(tenant: String, input: TrunkInput) -> ManageFuture<()> {
                 .map(|trunk| trunk.password)
                 .filter(|password| !password.is_empty()),
         };
-        service::update_trunk(
+        service::update_trunk_with_tls(
             &state,
             &context,
             &input.name,
@@ -295,6 +339,7 @@ pub fn trunk_update(tenant: String, input: TrunkInput) -> ManageFuture<()> {
                 auth_mode: Some(auth_mode),
                 caller_id: Some(input.caller_id.trim().to_string()),
             },
+            tls,
         )
         .await
         .map_err(|error| fail(error, Entity::Trunk))?;

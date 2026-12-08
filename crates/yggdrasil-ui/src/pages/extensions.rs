@@ -17,6 +17,8 @@ use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::input::InputType;
 use crate::components::ui::textarea::Textarea;
+use crate::pages::encryption::EncryptionChoice;
+use crate::pages::extension_link::LinkedUserCard;
 use crate::pages::follow_me::{FollowMeCard, FollowMeData};
 use crate::pages::manage::{
     CheckField, CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState,
@@ -30,6 +32,7 @@ use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::secretary_filter::{SecretaryFilterCard, SecretaryFilterData};
 use crate::pages::voicemail_box::{VoicemailBoxCard, VoicemailBoxData};
 use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::security::{ENCRYPTION_LABEL, encryption_label};
 use crate::server::{
     AccessLevel, CallsAvailability, DeskLogin, DeskLogout, ExtensionChoices, ExtensionClearPin,
     ExtensionCreate, ExtensionDelete, ExtensionDetail, ExtensionDevices, ExtensionList,
@@ -46,7 +49,7 @@ use std::sync::Arc;
 
 /// Campi del modulo di un interno (per separare gli errori da mostrare in
 /// cima da quelli accanto ai campi).
-const FIELDS: &[&str] = &["number", "display_name", "outbound_caller_id"];
+const FIELDS: &[&str] = &["number", "display_name", "outbound_caller_id", "encryption"];
 
 /// Campi del modulo della pagina di un interno esistente: i dati e i
 /// dispositivi.
@@ -60,6 +63,7 @@ const EDIT_FIELDS: &[&str] = &[
     "mobile_delay",
     "hot_desk",
     "allowed_networks",
+    "encryption",
 ];
 
 pub const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
@@ -236,6 +240,7 @@ fn ExtensionGrid(
             .hideable()
             .class("font-mono"),
         GridColumn::new("registration", "Registrazione", 170).hideable(),
+        GridColumn::new("encryption", ENCRYPTION_LABEL, 140).hideable(),
     ];
     if show_calls {
         columns.push(
@@ -254,6 +259,7 @@ fn ExtensionGrid(
                 .unwrap_or_else(|| "—".to_string())
                 .into_any(),
             "registration" => view! { <RegistrationBadge state=row.registration /> }.into_any(),
+            "encryption" => view! { <EncryptionBadge value=row.encryption.clone() /> }.into_any(),
             _ => match (calls_state(), row.active_calls) {
                 (Some(CallsAvailability::Known), Some(count)) if count > 0 => count.to_string(),
                 (Some(CallsAvailability::Known), _) => "—".to_string(),
@@ -342,6 +348,18 @@ fn ExtensionGrid(
     .into_any()
 }
 
+/// Badge della cifratura: spento per «nessuna», avviso per «preferita»,
+/// pieno per «obbligatoria».
+#[component]
+pub fn EncryptionBadge(value: String) -> impl IntoView {
+    let label = encryption_label(&value);
+    match value.as_str() {
+        "obbligatoria" => view! { <Badge variant=BadgeVariant::Success>{label}</Badge> }.into_any(),
+        "preferita" => view! { <Badge variant=BadgeVariant::Info>{label}</Badge> }.into_any(),
+        _ => view! { <Badge variant=BadgeVariant::Muted>{label}</Badge> }.into_any(),
+    }
+}
+
 /// Id del modulo di un interno (il pulsante "Salva" dell'intestazione lo
 /// invia da fuori).
 const FORM: &str = "extension-form";
@@ -361,6 +379,16 @@ pub const EDIT_LAYOUT: &str =
 pub fn ExtensionNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let create = ServerAction::<ExtensionCreate>::new();
+    let choices = {
+        let tenant = tenant.clone();
+        Resource::new(move || tenant.clone(), extension_form_options)
+    };
+    let tls_available = Signal::derive(move || {
+        choices
+            .get()
+            .and_then(Result::ok)
+            .is_some_and(|choices| choices.tls_available)
+    });
     let hydrated = use_hydrated();
     let pending = create.pending();
     let error = Signal::derive(move || create.value().get().and_then(Result::err));
@@ -425,6 +453,12 @@ pub fn ExtensionNewPage() -> impl IntoView {
                                     placeholder="+390212345678"
                                     hint=CALLER_ID_HINT
                                     error=error
+                                />
+                                <EncryptionChoice
+                                    value="nessuna"
+                                    tls_available=tls_available
+                                    error=error
+                                    prefix="new-encryption"
                                 />
                             </div>
                         </SectionCard>
@@ -734,6 +768,13 @@ pub fn ExtensionEditor(
             <div class=EDIT_LAYOUT>
                 <div class="flex flex-col gap-3">
                     <ExtensionReadCard detail=detail.clone() />
+                    <LinkedUserCard
+                        user=detail.user.clone()
+                        hot_desk=is_desk
+                        tenant=tenant.clone()
+                        number=number.clone()
+                        can_write=false
+                    />
                     <DevicesReadCard devices=detail.devices.clone() current=current />
                     {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
@@ -765,10 +806,20 @@ pub fn ExtensionEditor(
                 name=name
                 update=update
                 classes=options.classes
+                tls_available=options.tls_available
                 current=current
                 status=status
             />
             {side}
+            <div class="xl:col-start-1">
+                <LinkedUserCard
+                    user=detail.user.clone()
+                    hot_desk=is_desk
+                    tenant=tenant.clone()
+                    number=number.clone()
+                    can_write=true
+                />
+            </div>
             <div class="xl:col-start-1">
                 {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
@@ -846,6 +897,9 @@ fn ExtensionReadCard(detail: ExtensionDetail) -> impl IntoView {
                 <DetailItem label="CallerID in uscita">
                     <span class="font-mono">{detail.outbound_caller_id.unwrap_or_else(|| "—".to_string())}</span>
                 </DetailItem>
+                <DetailItem label=ENCRYPTION_LABEL>
+                    <EncryptionBadge value=detail.encryption />
+                </DetailItem>
             </dl>
         </SectionCard>
     }
@@ -862,6 +916,7 @@ fn ExtensionEditCard(
     update: ServerAction<ExtensionSave>,
     /// Classi di servizio da proporre.
     classes: Vec<String>,
+    tls_available: bool,
     current: Signal<ExtensionDevices>,
     status: Polled<Option<ExtensionDetail>>,
 ) -> impl IntoView {
@@ -933,6 +988,11 @@ fn ExtensionEditCard(
                         maxlength=20
                         placeholder="+390212345678"
                         hint=CALLER_ID_HINT
+                        error=error
+                    />
+                    <EncryptionChoice
+                        value=detail.encryption.clone()
+                        tls_available=Signal::stored(tls_available)
                         error=error
                     />
                 </div>

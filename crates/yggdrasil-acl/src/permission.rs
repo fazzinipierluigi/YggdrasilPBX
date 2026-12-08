@@ -28,6 +28,19 @@ pub struct PublicRoute {
 
 inventory::collect!(PublicRoute);
 
+/// Rotta personale: serve un utente autenticato del tenant, qualunque ruolo
+/// abbia, e lavora solo sui dati di quell'utente (il proprietario viene dalla
+/// sessione, mai da un input). Dichiarata con il motivo accanto al codice che
+/// la monta (`"<METODO> <percorso>"`). Il test `self_routes` del server fissa
+/// l'insieme esatto: una rotta personale nuova va dichiarata qui.
+#[derive(Debug, Clone, Copy)]
+pub struct SelfRoute {
+    pub route: &'static str,
+    pub reason: &'static str,
+}
+
+inventory::collect!(SelfRoute);
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PermissionRecord {
     #[serde(rename = "_id")]

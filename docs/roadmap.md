@@ -1,6 +1,6 @@
 # Roadmap
 
-Aggiornato: 2026-12-04
+Aggiornato: 2026-12-07
 
 Fonte: `docs/kickoff.md` §15 (dodici fasi), con il catalogo funzionale in
 `docs/feature-catalog.md` come dettaglio delle fasi 2-8. Stato reale verificato sul codice
@@ -27,6 +27,52 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
   (`docs/mongodb.md`; ADR-0001, correzione 2026-10-06);
 - Docker usato solo come strumento di test (container MongoDB della suite, test di
   installazione su matrice di distribuzioni); il prodotto non usa container.
+
+## Fase 3, pezzo 6: rubrica condivisa e nome del chiamante (branch `feat/phase3-contacts`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-12-07-phase3-contacts-design.md`, piano
+`docs/superpowers/plans/2026-12-07-phase3-contacts.md`, prove preliminari
+`docs/progress/tasks/2026-12-07-prova-rubrica.md`. Rubrica per tenant con ricerca, CSV
+(anteprima, «aggiungi» e «sostituisci»), REST, pannello e TUI; migrazione 18 e seed 8 (Contacts:
+Scrittura a `tenant-admin`, Nessuno a `privacy-admin`); nome del chiamante in entrata da un
+listener su 127.0.0.1 (chiave solo nell'intestazione, `CURL()` con timeout di 1 s e `Gosub` per
+ramo di destinazione) e nome nel registro chiamate. Prova 16t verde su debian-12 (280 verifiche
+della 16t, 692 con l'installazione, 4 min 46 s); alpine-3.22 e la suite intera rinviate alla fine
+della Fase 3. Limiti: nessun telefono fisico; vCard, Google e Outlook nel backlog; nome solo in
+entrata; verbosità di Asterisk da non alzare a 3 o più in produzione (mostra la chiave);
+esportazione dalla TUI in `/srv/yggdrasil-import` bloccata da `ProtectSystem=strict`.
+
+## Fase 3, pezzo 5: TFTP integrato e guida DHCP (branch `feat/phase3-tftp-pnp`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-12-07-phase3-tftp-pnp-design.md`, piano
+`docs/superpowers/plans/2026-12-07-phase3-tftp-pnp.md`, prove preliminari
+`docs/progress/tasks/2026-12-07-prova-tftp-pnp.md`. Server TFTP in sola lettura (RFC 1350, opzioni
+`blksize`, `tsize` e `timeout`, `netascii` servito come `octet`) con gli stessi file e le stesse
+regole del provisioning HTTPS (decisione comune `decide` con `Channel`), solo reti fidate,
+spento di default, porta 6969 e reindirizzamento della 69 a carico dell'amministratore; REST
+`/platform/tftp`, scheda e guida DHCP (opzioni 66, 160 e 43) nel pannello e nella TUI,
+migrazione 17, controllo 17 di `check-security`, audit `tftp.settings.set`. Prova 16s verde su
+debian-12 (212 verifiche della 16s); alpine-3.22 rinviata alla fine della Fase 3. Limiti:
+nessun telefono fisico, valori DHCP con `assumption` da confermare su hardware, host con più
+indirizzi (la risposta esce dall'indirizzo scelto dal routing).
+
+**Plug-and-Play SIP (multicast) nel backlog della Fase 11.** Motivo (prove preliminari, §2):
+Asterisk lega `0.0.0.0:5060` senza `SO_REUSEADDR` né `SO_REUSEPORT` e `res_pjsip` non ha
+un'opzione per attivarli, quindi nessun altro processo può unirsi al gruppo `224.0.1.75:5060`;
+inoltre Asterisk risponde 401 a ogni SUBSCRIBE `ua-profile`, con due eventi di `security.log`.
+L'unica strada senza patch è legare Asterisk a un indirizzo unicast per interfaccia (cambia
+`asterisk_config`); le alternative sono una patch di Asterisk o pjproject.
+
+## Fase 3, pezzo 4: SIP su TLS e SRTP (branch `feat/phase3-sip-tls`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/` del pezzo 4, piano
+`docs/superpowers/plans/2026-12-05-phase3-sip-tls.md`. Task 1-10 completati: trasporto TLS
+5061 con un certificato della piattaforma (fonte pannello o dedicata), SRTP SDES, cifratura per
+interno, telefono e trunk, guardia `tenant-{slug}-sys_secure`, controllo 16 di
+`check-security`; REST, web e TUI. Prova 16r verde su debian-12 (3241 verifiche, 306 della 16r);
+alpine-3.22 rinviata alla fine della Fase 3. Limiti: nessun telefono fisico, SRTP provato con
+`pylibsrtp` come deciso dal Task 1; le parti **[ASSUNZIONE]** del Task 1 sui produttori vanno
+confermate su hardware.
 
 ## Fase 3, pezzo 3: file personalizzati e firmware (branch `feat/phase3-templates-firmware`, merge non ancora eseguito)
 
@@ -111,7 +157,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) chiuso (merge in `develop` il 2026-11-30). Pezzo 6 (registrazioni ed esportazione del registro, §5, spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) chiuso (merge in `develop` il 2026-12-01), con la prova end-to-end (sezione 16l) verde su debian-12 e alpine-3.22. Pezzo 7 (sicurezza, §9: firewall applicativo, rilevamento delle intrusioni, controllo dell'hardening, spec `docs/superpowers/specs/2026-12-01-phase2-security-design.md`) chiuso (merge in `develop` il 2026-12-02), con la prova end-to-end (sezione 16m) verde su debian-12 e alpine-3.22. Pezzo 8 (backup e ripristino, §11, spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`) chiuso (merge in `develop` il 2026-12-04): backup interni opzionali e spenti di default, ripristino di un tenant a caldo e ripristino completo a freddo, prova end-to-end nella sezione 16n verde su debian-12 e alpine-3.22. La Fase 2 è chiusa |
-| 3 | Provisioning e rubriche | In corso, in pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning HTTPS, sezione 16o) chiuso (merge in `develop` il 2026-12-05). Pezzo 2 (catalogo dei modelli e tasti programmabili, sezione 16p) chiuso (merge in `develop` il 2026-12-05). Pezzo 3 (file personalizzati e firmware, sezione 16q) completato sul branch `feat/phase3-templates-firmware`, prova end-to-end verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito |
+| 3 | Provisioning e rubriche | In corso, in pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning HTTPS, sezione 16o) chiuso (merge in `develop` il 2026-12-05). Pezzo 2 (catalogo dei modelli e tasti programmabili, sezione 16p) chiuso (merge in `develop` il 2026-12-05). Pezzo 3 (file personalizzati e firmware, sezione 16q) completato sul branch `feat/phase3-templates-firmware`, prova end-to-end verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito. Pezzo 5 (TFTP integrato e guida DHCP, sezione 16s; Plug-and-Play rinviato alla Fase 11) completato sul branch `feat/phase3-tftp-pnp`, prova verde su debian-12; merge non ancora eseguito. Pezzo 6 (rubrica condivisa e nome del chiamante, sezione 16t) completato sul branch `feat/phase3-contacts`, prova verde su debian-12; merge non ancora eseguito |
 | 4 | API/WebSocket/Web CTI | Da fare |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
 | 6 | AI Agents v1: vault, tre tipi di tool, tool di sistema, tre fasi, Agent Studio | Da fare; `yggdrasil-bifrost`, `yggdrasil-vault`, `yggdrasil-sandbox`, `muspell` vuoti |
@@ -119,7 +165,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 8 | Servizi avanzati equivalenti a Kalliope | Da fare |
 | 9 | Enterprise/operatività, self-update completo con drenaggio (ADR-0004) | Da fare; esiste la primitiva `yggdrasil-updater` |
 | 10 | AI Agents v2 | Da fare |
-| 11 | Rifinitura; **chiusura di tutto il backlog**; poi primo rilascio | Da fare |
+| 11 | Rifinitura; **chiusura di tutto il backlog** (fra cui il Plug-and-Play SIP multicast rinviato dal pezzo 5 della Fase 3); poi primo rilascio | Da fare |
 
 TUI (`ratatui`, kickoff §4.5): l'MVP comprende le chiamate attive, quindi va dopo la Fase 1;
 pianificata come pezzo della Fase 1.

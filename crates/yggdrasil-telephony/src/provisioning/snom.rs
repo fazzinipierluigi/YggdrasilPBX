@@ -1,5 +1,6 @@
 //! File di provisioning Snom: XML `<settings><phone-settings>`.
 
+use crate::sip_tls::Srtp;
 use std::fmt::Write;
 
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
@@ -222,8 +223,12 @@ fn function_keys(profile: &PhoneProfile, keys: &[ResolvedKey]) -> String {
 /// File `<mac>.xml` (e `snom<modello>-<MAC>.htm`): contiene le password SIP delle linee.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = start();
-    let host = format!("{}:{}", profile.sip_host, profile.sip_port);
     for line in &profile.accounts {
+        let host = format!(
+            "{}:{}",
+            profile.sip_host,
+            line.server_port(profile.sip_port)
+        );
         let a = &line.account;
         let idx = Some(line.line);
         setting(&mut out, "user_active", idx, "on");
@@ -233,14 +238,35 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         setting(&mut out, "user_name", idx, &a.sip_username);
         setting(&mut out, "user_pass", idx, &a.sip_password);
         setting(&mut out, "user_host", idx, &host);
-        if line.transport == Transport::Tcp {
+        // Un telefono già cifrato tornato a udp riceve l'uscita esplicita:
+        // altrimenti terrebbe quella TLS provisionata.
+        let outbound = match line.transport {
+            Transport::Udp if profile.secure_provisioned => Some("udp"),
+            Transport::Udp => None,
+            Transport::Tcp => Some("tcp"),
+            Transport::Tls => Some("tls"),
+        };
+        if let Some(outbound) = outbound {
             setting(
                 &mut out,
                 "user_outbound",
                 idx,
-                &format!("{host};transport=tcp"),
+                &format!("{host};transport={outbound}"),
             );
         }
+        if profile.writes_security(line) {
+            let (srtp, savp) = match line.srtp {
+                Srtp::Off => ("off", "off"),
+                Srtp::Optional => ("on", "optional"),
+                Srtp::Mandatory => ("on", "mandatory"),
+            };
+            setting(&mut out, "user_srtp", idx, srtp);
+            setting(&mut out, "user_savp", idx, savp);
+        }
+    }
+    // Verifica del certificato del server: solo con una linea TLS, mai disattivata.
+    if profile.any_tls() {
+        setting(&mut out, "tls_server_authentication", None, "on");
     }
     let status = profile.firmware.as_ref().map(|_| {
         format!(

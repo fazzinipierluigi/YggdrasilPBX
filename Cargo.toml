@@ -17,6 +17,7 @@ members = [
     "crates/yggdrasil-updater",
     "crates/yggdrasil-shared",
     "crates/yggdrasil-auth",
+    "crates/yggdrasil-testkit",
     "muspell",
 ]
 
@@ -41,6 +42,7 @@ yggdrasil-telephony = { path = "crates/yggdrasil-telephony" }
 yggdrasil-updater = { path = "crates/yggdrasil-updater" }
 yggdrasil-ui = { path = "crates/yggdrasil-ui" }
 yggdrasil-tui = { path = "crates/yggdrasil-tui" }
+yggdrasil-testkit = { path = "crates/yggdrasil-testkit" }
 mongodb = "3.9.1"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.20"
@@ -72,6 +74,15 @@ rustls = "0.23"
 toml = "1"
 tokio-util = "0.7.19"
 rcgen = "0.14.10"
+# Certificato del SIP su TLS (Fase 3, pezzo 4): soggetto, emittente, SAN e date
+# del foglio. Solo parsing, nessuna feature (prova del Task 1, V13).
+x509-parser = { version = "0.18.1", default-features = false }
+# Rubrica condivisa (Fase 3, pezzo 6): CSV, codifiche legacy dei file importati
+# e normalizzazione Unicode della ricerca. `encoding_rs` e `unicode-normalization`
+# sono già nel Cargo.lock (transitive): stesse versioni, nessun aggiornamento.
+csv = "1.4"
+encoding_rs = "0.8.42"
+unicode-normalization = "0.1.25"
 tempfile = "3.27.0"
 rustix = "1.1.5"
 # Template dei file dei telefoni (Fase 3, pezzo 3): `cargo info minijinja@3.1.0`.
@@ -136,6 +147,18 @@ notify = { version = "9.0.0", default-features = false }
 # `cargo info age@0.13.0`. Senza le feature predefinite: `legacy` serve solo ai
 # tipi X25519 classici, deprecati dalla 0.13 e non usati.
 age = { version = "0.13.0", default-features = false }
+
+# Build di sviluppo e test: solo le tabelle delle righe (backtrace con file e
+# riga) per i crate del workspace, nessun debuginfo per le dipendenze. Con il
+# debuginfo completo ogni binario di test del server pesava ~4 GB, di cui
+# 3,2 GB di `.debug_str` (nomi dei tipi generici di Leptos): link lenti, RAM
+# satura e `target/` oltre 100 GB. Per il debugger alzare `debug` in locale.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+debug = false
 
 # Profilo del WASM della UI (lib-profile-release di cargo-leptos): dimensione
 # minima, il WASM è incluso nel binario.

@@ -34,6 +34,8 @@ pub use extractor::{
 };
 pub use lock::{Lock, can_override};
 pub use module::{Level, Module};
-pub use permission::{ImportReport, PermissionDeclaration, PublicRoute, import_permissions};
+pub use permission::{
+    ImportReport, PermissionDeclaration, PublicRoute, SelfRoute, import_permissions,
+};
 pub use role::{GrantEntry, Role, RoleAssignment, effective_level};
 pub use seed::SEED_MIGRATIONS;

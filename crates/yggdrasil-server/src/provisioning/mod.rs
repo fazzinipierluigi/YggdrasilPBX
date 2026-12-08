@@ -5,6 +5,7 @@
 //! processo figlio ([`render`]) e i file della libreria dei firmware
 //! ([`firmware_files`]).
 
+pub mod fetch;
 pub mod firmware_files;
 pub mod guard;
 pub mod http;

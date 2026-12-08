@@ -29,6 +29,15 @@
 #   NON viene rimossa a fine script: un'esecuzione successiva per lo stesso
 #   sistema la ritrova e non reinstalla i pacchetti dalla rete. La rimuove chi
 #   l'ha chiesta (lo fa install-test-matrix.sh).
+# E2E_SECTIONS (facoltativa): elenco, separato da virgole, delle sezioni del
+#   test nel container da eseguire (per esempio E2E_SECTIONS=16s,16r), per
+#   non rifare ogni volta i ~45 minuti dell'esecuzione completa. Assente o
+#   "all": gira tutto. Con un elenco girano sempre l'installazione e le
+#   sezioni 1-16b, poi solo le sezioni scelte e quelle da cui dipendono (la
+#   16r e la 16s vogliono la 16o, la 16q la 16p e la 16o, ogni 16d..16s la 16c, la 19b la
+#   17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
+#   girano solo se scelte ("post" = tutte). Mappa delle dipendenze in testa a
+#   packaging/test/in-container-test.sh.
 # Chiamate end-to-end (sezione 16c del test nel container): tre container
 # SIPp (immagine di packaging/test/sipp/Dockerfile, costruita e rimossa da
 # questo script) sulla rete del test, "prov" (il provider finto del trunk per
@@ -57,6 +66,13 @@ if [ ! -f "$YGGDRASIL_VERIFY_KEY" ]; then
 fi
 if [ "$(wc -c <"$YGGDRASIL_VERIFY_KEY")" -ne 32 ]; then
     echo "YGGDRASIL_VERIFY_KEY non è una chiave pubblica di 32 byte: $YGGDRASIL_VERIFY_KEY" >&2
+    exit 1
+fi
+
+# E2E_SECTIONS: solo id noti (l'elenco completo e le dipendenze sono nel test
+# nel container, che li controlla di nuovo).
+if ! [[ "${E2E_SECTIONS:-all}" =~ ^(all|post|[0-9a-z]+([,][0-9a-z]+)*)$ ]]; then
+    echo "E2E_SECTIONS non valida: ${E2E_SECTIONS@Q} (elenco di id come 16r,16q, oppure all)" >&2
     exit 1
 fi
 
@@ -570,6 +586,21 @@ print("tenant-beta-creato");
 #   in yggdrasil_control.tenants;
 # - prov-registri (16o): le voci di audit_log di acme e di platform_audit,
 #   una per riga, precedute da "acme " o "piattaforma ".
+# - ruolo-interni-lettura (16r): in "acme" il ruolo "solo-interni-lettura"
+#   (Extensions: Lettura) con l'utente "lettore-interni", con lo stesso hash
+#   di password di mrossi;
+# - rubrica-ruoli (sezione 16t): in "acme" il ruolo "solo-rubrica-elenco"
+#   (Contacts: Elenco) con l'utente "rubrica-elenco", il ruolo "senza-rubrica"
+#   (le grant di tenant-admin tranne Contacts) con l'utente "senza-rubrica" e il
+#   ruolo "registro-rubrica" (Cdr, PersonalData e Contacts: Lettura) con l'utente
+#   "rubrica-registro". Stesso hash di password di mrossi;
+# - rubrica-seed (16t): le grant di Contacts dei ruoli tenant-admin e
+#   privacy-admin, le versioni di migrazione di ogni proprietario e gli indici
+#   della collezione contacts di acme.
+# - cifratura-forza <numero>:<valore> (16r): scrive `encryption` di un interno
+#   di acme direttamente in MongoDB, come una modifica fuori dal prodotto
+#   (la REST rifiuta «obbligatoria» a TLS spento): serve allo stato
+#   incoerente da cui la generazione chiude l'interno (spec §9.4).
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
 recordings_js='
 const conn = new Mongo(process.env.MONGODB_URI);
@@ -633,6 +664,60 @@ if (op === "utenti") {
     acme.audit_log.find().sort({at: 1, _id: 1}).forEach(d => print("acme " + EJSON.stringify(d)));
     conn.getDB("yggdrasil_control").platform_audit.find().sort({at: 1})
         .forEach(d => print("piattaforma " + EJSON.stringify(d)));
+} else if (op === "ruolo-interni-lettura") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
+    acme.roles.insertOne({_id: "solo-interni-lettura", name: "Solo interni in lettura", priority: role.priority,
+        grants: [{module: "Extensions", level: "Lettura"}], is_system: false});
+    const id = require("crypto").randomUUID();
+    acme.users.insertOne({_id: id, display_name: "lettore-interni", username: "lettore-interni", email: null,
+        password_hash: admin.password_hash, created_at: new Date()});
+    acme.role_assignments.insertOne({_id: id, role_slugs: ["solo-interni-lettura"]});
+    print("ruolo-interni-lettura-creato");
+} else if (op === "rubrica-ruoli") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role || !role.grants.some(g => g.module === "Contacts")) {
+        print("mrossi o tenant-admin (con Contacts) mancanti"); quit(1);
+    }
+    acme.roles.insertOne({_id: "solo-rubrica-elenco", name: "Solo rubrica (elenco)", priority: role.priority,
+        grants: [{module: "Contacts", level: "Elenco"}], is_system: false});
+    acme.roles.insertOne({_id: "senza-rubrica", name: "Senza rubrica", priority: role.priority,
+        grants: role.grants.filter(g => g.module !== "Contacts"), is_system: false});
+    acme.roles.insertOne({_id: "registro-rubrica", name: "Registro e rubrica", priority: role.priority,
+        grants: [{module: "Cdr", level: "Lettura"}, {module: "PersonalData", level: "Lettura"},
+                 {module: "Contacts", level: "Lettura"}], is_system: false});
+    for (const [username, slug] of [["rubrica-elenco", "solo-rubrica-elenco"], ["senza-rubrica", "senza-rubrica"],
+                                    ["rubrica-registro", "registro-rubrica"]]) {
+        const id = require("crypto").randomUUID();
+        acme.users.insertOne({_id: id, display_name: username, username: username, email: null,
+            password_hash: admin.password_hash, created_at: new Date()});
+        acme.role_assignments.insertOne({_id: id, role_slugs: [slug]});
+    }
+    print("ruoli-rubrica-creati senza-rubrica-contacts=" +
+        acme.roles.findOne({_id: "senza-rubrica"}).grants.filter(g => g.module === "Contacts").length);
+} else if (op === "rubrica-seed") {
+  try {
+    for (const slug of ["tenant-admin", "privacy-admin"]) {
+        const r = acme.roles.findOne({_id: slug});
+        print("grant " + slug + " " + (r ? r.grants.filter(g => g.module === "Contacts")
+            .map(g => g.module + ":" + g.level).join(",") : "ruolo-mancante"));
+    }
+    const byOwner = {};
+    acme.getCollection("_schema_migrations").find().forEach(m => { (byOwner[m.owner] = byOwner[m.owner] || []).push(Number(m.version)); });
+    for (const o of Object.keys(byOwner).sort()) {
+        print("migrazioni " + o + " " + byOwner[o].sort((a, b) => a - b).join(","));
+    }
+    try {
+        print("indici-contacts " + acme.contacts.getIndexes().map(i => EJSON.stringify(i.key)).sort().join(" "));
+    } catch (e) { print("indici-contacts errore " + e.message); }
+  } catch (e) { print("errore-seed " + e.message); }
+} else if (op === "cifratura-forza") {
+    const [number, value] = arg.split(":");
+    if (!["nessuna", "preferita", "obbligatoria"].includes(value)) { print("valore non valido"); quit(1); }
+    const r = acme.extensions.updateOne({_id: number}, {$set: {encryption: value}});
+    print("interno " + number + " " + value + " trovati=" + r.matchedCount);
 } else if (op === "impronta") {
     // Backup (sezione 16n). Argomento: "db" oppure "db:coll1,coll2". Una riga
     // per collezione con numero di documenti e SHA-256 dei documenti in
@@ -821,6 +906,7 @@ MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     -e INSTALL_TEST_MODE="$mode" \
     -e PBX_IP="$pbx_ip" -e SIPP_PROVIDER_IP="$sipp_prov_ip" -e SIPP_PHONE_IP="$sipp_tel_ip" \
     -e SIPP_ALT_IP="$sipp_alt_ip" \
+    -e E2E_SECTIONS \
     "$name" bash /artifacts/in-container-test.sh || status=$?
 
 if [ "$status" -ne 0 ]; then

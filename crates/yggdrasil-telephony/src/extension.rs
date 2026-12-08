@@ -2,6 +2,7 @@ use crate::error::TelephonyError;
 use crate::follow_me::FollowMe;
 use crate::recording::ExtensionRecordMode;
 use crate::references::Ref;
+use crate::sip_tls::Encryption;
 use crate::validation::{
     validate_caller_id, validate_identifier, validate_mobile_number, validate_name, validate_pin,
 };
@@ -168,6 +169,15 @@ pub struct Extension {
     /// indirizzo. Assente nei documenti precedenti: vuoto.
     #[serde(default)]
     pub allowed_networks: Vec<String>,
+    /// Cifratura del tratto telefono-PBX. Assente nei documenti precedenti:
+    /// `nessuna`.
+    #[serde(default)]
+    pub encryption: Encryption,
+    /// Utente del pannello legato all'interno (`_id` in `users`), impostato
+    /// dall'amministratore; uno a uno (indice unico parziale `user_id_1`).
+    /// Assente nei documenti precedenti e nelle postazioni.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
     pub created_at: DateTime,
 }
 
@@ -194,6 +204,7 @@ impl std::fmt::Debug for Extension {
             .field("record_mode", &self.record_mode)
             .field("record_on_demand", &self.record_on_demand)
             .field("allowed_networks", &self.allowed_networks)
+            .field("user_id", &self.user_id)
             .field("created_at", &self.created_at)
             .finish_non_exhaustive()
     }
@@ -243,6 +254,76 @@ fn ensure_numeric(number: &str, what: &str) -> Result<(), TelephonyError> {
             "{what}: solo per interni con un numero di sole cifre"
         )))
     }
+}
+
+/// Messaggio del 422 per una cifratura con il TLS della piattaforma spento.
+pub const ENCRYPTION_OFF_MESSAGE: &str = "Il SIP cifrato non è attivo sulla piattaforma";
+
+/// Regole della cifratura di un interno (spec §9.4): `preferita` e
+/// `obbligatoria` chiedono il TLS della piattaforma acceso e nessun telefono
+/// dell'interno di un modello senza SIP cifrato (`phones_without_tls`).
+pub fn check_encryption(
+    encryption: Encryption,
+    tls_enabled: bool,
+    phones_without_tls: &[crate::provisioning::Mac],
+) -> Result<(), TelephonyError> {
+    if !encryption.requires_tls() {
+        return Ok(());
+    }
+    if !tls_enabled {
+        return Err(TelephonyError::InvalidValue(
+            ENCRYPTION_OFF_MESSAGE.to_string(),
+        ));
+    }
+    if let Some(mac) = phones_without_tls.first() {
+        return Err(TelephonyError::InvalidValue(format!(
+            "Il telefono {} non supporta il SIP cifrato",
+            mac.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Imposta la cifratura dell'interno; `None` tiene il valore salvato.
+/// `false` se l'interno non esiste. 422 (`InvalidValue`) secondo
+/// [`check_encryption`]; i telefoni dell'interno di un modello senza
+/// `secure_sip` si cercano qui.
+pub async fn set_extension_encryption(
+    db: &Database,
+    number: &str,
+    encryption: Option<Encryption>,
+    tls_enabled: bool,
+) -> Result<bool, TelephonyError> {
+    let Some(extension) = find_extension(db, number).await? else {
+        return Ok(false);
+    };
+    let Some(encryption) = encryption else {
+        return Ok(true);
+    };
+    if encryption == extension.encryption {
+        return Ok(true);
+    }
+    let without: Vec<crate::provisioning::Mac> =
+        crate::provisioning::phones_of_extension(db, number)
+            .await?
+            .into_iter()
+            .filter(|phone| {
+                !crate::provisioning::find_model(phone.vendor, &phone.model)
+                    .is_some_and(|model| model.secure_sip)
+            })
+            .map(|phone| phone.mac)
+            .collect();
+    check_encryption(encryption, tls_enabled, &without)?;
+    let value = mongodb::bson::to_bson(&encryption)
+        .map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number },
+            doc! { "$set": { "encryption": value } },
+        )
+        .await?;
+    Ok(result.matched_count > 0)
 }
 
 /// Regole sui campi avanzati dell'interno (spec, Fase 2): dispositivi 1-5;
@@ -355,6 +436,8 @@ pub async fn create_extension_with_caller_id(
         record_mode: ExtensionRecordMode::None,
         record_on_demand: false,
         allowed_networks: Vec::new(),
+        encryption: Encryption::Nessuna,
+        user_id: None,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -714,4 +797,34 @@ pub async fn set_can_record_sounds(
         )
         .await?;
     Ok(result.matched_count > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_document() -> mongodb::bson::Document {
+        doc! {
+            "_id": "100",
+            "display_name": "Reception",
+            "sip_username": "acme-100",
+            "sip_password": "x",
+            "created_at": DateTime::from_millis(0),
+        }
+    }
+
+    #[test]
+    fn extension_without_user_id_round_trips() {
+        let extension: Extension = mongodb::bson::from_document(legacy_document()).unwrap();
+        assert_eq!(extension.user_id, None);
+        let back = mongodb::bson::to_document(&extension).unwrap();
+        assert!(!back.contains_key("user_id"), "{back:?}");
+
+        let mut linked = extension.clone();
+        linked.user_id = Some("u1".to_string());
+        let document = mongodb::bson::to_document(&linked).unwrap();
+        assert_eq!(document.get_str("user_id"), Ok("u1"));
+        let read: Extension = mongodb::bson::from_document(document).unwrap();
+        assert_eq!(read.user_id.as_deref(), Some("u1"));
+    }
 }

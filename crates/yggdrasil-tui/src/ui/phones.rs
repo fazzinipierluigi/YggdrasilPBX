@@ -29,25 +29,29 @@ use serde_json::Value;
 
 use yggdrasil_ui::backup::{NO, RESTORE_SLUG_LABEL, SLUG_MISMATCH, YES, restore_confirmed};
 use yggdrasil_ui::phones::{
-    COUNT_LABEL, EFFECTIVE_LABEL, EXPANSION_LABEL, EXTENSION_LABEL, EXTRA_LINES_LABEL,
+    COUNT_LABEL, DHCP_GUIDE_DESCRIPTION, DHCP_GUIDE_TITLE, DHCP_NO_GUIDE, DHCP_OPTION_LABEL,
+    EFFECTIVE_LABEL, EFFECTIVE_LINES_LABEL, EXPANSION_LABEL, EXTENSION_LABEL, EXTRA_LINES_LABEL,
     FIRST_SEEN_LABEL, HOW_TO_CONNECT, INHERIT_FROM_TENANT, IP_LABEL, KEYS_COUNT_LABEL,
-    KEYS_SOURCE_LABEL, KEYS_SOURCES, LABEL_LABEL, LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL,
-    LAST_REFUSED_LABEL, LAST_SEEN_LABEL, MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER,
-    NO_EXTENSION, NO_PHONES, NO_TEMPLATES, NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED,
-    OVERRIDES_LABEL, PAGE_TITLE, PHONE_DELETED, PHONE_LANGUAGE_LABEL, PHONE_SAVED,
-    PHONE_TIMEZONE_LABEL, PREVIEW_LABEL, PREVIEW_WITHOUT_TEMPLATE, PREVIOUS_UNTIL_LABEL, READING,
-    RESYNC_LABEL, RINGTONE_LABEL, RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE,
-    ROTATE_IMMEDIATE_WARNING, SCHEMES, SETTINGS_SAVED, SIP_HOST_LABEL, TAB_FILES, TAB_FIRMWARE,
-    TAB_KEYS, TAB_PHONES, TAB_SETTINGS, TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_DELETED,
-    TEMPLATE_PHONES_LABEL, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_LABEL, TRANSPORT_LABEL,
-    TRANSPORTS, UNKNOWN_DELETED, URL_LABEL, URL_ROTATED, USER_AGENT_LABEL, VENDORS,
-    delete_phone_question, delete_template_question, firmware_missing_text, format_mac, label_of,
-    line_label, parse_mac, parse_networks, remove_unknown_question, settings_notes,
-    time_format_label, validate_label, validate_resync, warning_label,
+    KEYS_SOURCE_LABEL, KEYS_SOURCES, LABEL_LABEL, LAN_CARD_DESCRIPTION, LAN_CARD_TITLE,
+    LANGUAGE_LABEL, LANGUAGES, LAST_FETCH_LABEL, LAST_REFUSED_LABEL, LAST_SEEN_LABEL,
+    LINE_PORT_LABEL, LINE_SRTP_LABEL, MAC_LABEL, MODEL_LABEL, NETWORKS_LABEL, NEVER, NO_EXTENSION,
+    NO_PHONES, NO_TEMPLATES, NO_UNKNOWN, NOT_CONFIGURED, NOT_MANAGED, OVERRIDES_LABEL, PAGE_TITLE,
+    PHONE_DELETED, PHONE_LANGUAGE_LABEL, PHONE_SAVED, PHONE_TIMEZONE_LABEL, PREVIEW_LABEL,
+    PREVIEW_WITHOUT_TEMPLATE, PREVIOUS_UNTIL_LABEL, READING, RESYNC_LABEL, RINGTONE_LABEL,
+    RINGTONES, ROTATE_CONFIRM, ROTATE_IMMEDIATE, ROTATE_IMMEDIATE_WARNING, SCHEMES, SETTINGS_SAVED,
+    SIP_HOST_LABEL, SRTP_LEVELS, TAB_FILES, TAB_FIRMWARE, TAB_KEYS, TAB_PHONES, TAB_SETTINGS,
+    TAB_TEMPLATES, TAB_UNKNOWN, TEMPLATE_DELETED, TEMPLATE_PHONES_LABEL, TFTP_OFF_NOTE,
+    TFTP_URL_LABEL, TFTP_URL_MASKED_NOTE, TIME_FORMAT_LABEL, TIME_FORMATS, TIMEZONE_LABEL,
+    TO_VERIFY, TRANSPORT_LABEL, TRANSPORTS, UNKNOWN_DELETED, URL_LABEL, URL_ROTATED,
+    USER_AGENT_LABEL, VENDORS, delete_phone_question, delete_template_question, dhcp_vendors_label,
+    firmware_missing_text, format_mac, label_of, line_label, parse_mac, parse_networks,
+    refused_reason_label, remove_unknown_question, settings_notes, time_format_label,
+    validate_label, validate_resync, warning_label,
 };
-use yggdrasil_ui::server::phones::mask_prov_url;
+use yggdrasil_ui::server::phones::{mask_prov_url, mask_tftp_url};
 use yggdrasil_ui::server::{
-    AccessLevel, ExtraLineRow, ManageError, OverridesForm, PhoneForm, ProvisioningForm,
+    AccessLevel, DhcpHintView, ExtraLineRow, ManageError, OverridesForm, PhoneForm,
+    ProvisioningForm,
 };
 
 use crate::protocol::{Identity, Op};
@@ -99,6 +103,19 @@ pub struct RefusedItem {
     #[serde(default)]
     pub at: Option<String>,
     pub ip: String,
+    /// Motivo (`plain_http`, `secure_config_over_http`).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Linea effettiva: trasporto, porta e SRTP che il file scrive.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LineItem {
+    pub line: u8,
+    pub extension: String,
+    pub transport: String,
+    pub port: u16,
+    pub srtp: String,
 }
 
 /// Avviso del dettaglio: un nome (pezzo 1) o un avviso dei tasti con la
@@ -176,6 +193,9 @@ pub struct EffectiveSettingsItem {
 pub struct DetailItem {
     pub phone: PhoneItem,
     pub transport: String,
+    /// Linee con un interno, con trasporto, porta e SRTP effettivi.
+    #[serde(default)]
+    pub lines: Vec<LineItem>,
     #[serde(default)]
     pub last_fetch: Option<FetchItem>,
     #[serde(default)]
@@ -233,6 +253,13 @@ pub struct SettingsItem {
     pub time_format: Option<String>,
     #[serde(default)]
     pub ringtone: Option<String>,
+    /// `tftp://host:porta/<token>/` (token mascherato senza `Scrittura`);
+    /// `None` con il TFTP o il provisioning spenti.
+    #[serde(default)]
+    pub tftp_url: Option<String>,
+    /// Guida DHCP; vuota con il provisioning spento.
+    #[serde(default)]
+    pub dhcp: Vec<DhcpHintView>,
 }
 
 impl std::fmt::Debug for SettingsItem {
@@ -249,6 +276,8 @@ impl std::fmt::Debug for SettingsItem {
             .field("timezone", &self.timezone)
             .field("time_format", &self.time_format)
             .field("ringtone", &self.ringtone)
+            .field("tftp_url", &self.tftp_url.as_deref().map(mask_tftp_url))
+            .field("dhcp", &self.dhcp)
             .finish()
     }
 }
@@ -1258,6 +1287,51 @@ fn settings_lines(settings: &SettingsItem, lines: &mut Vec<Line<'static>>) {
     )));
     lines.push(Line::raw(""));
     lines.push(Line::styled(HOW_TO_CONNECT, muted_style()));
+    lan_lines(settings, lines);
+}
+
+/// Card «Rete locale»: URL TFTP e guida DHCP, con i testi condivisi. Le
+/// righe che la documentazione del produttore non conferma portano «Da
+/// verificare».
+fn lan_lines(settings: &SettingsItem, lines: &mut Vec<Line<'static>>) {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(LAN_CARD_TITLE, bold));
+    lines.push(Line::styled(LAN_CARD_DESCRIPTION, muted_style()));
+    match &settings.tftp_url {
+        Some(url) => {
+            lines.push(Line::raw(format!("{TFTP_URL_LABEL}: {url}")));
+            if settings.url_masked {
+                lines.push(Line::styled(TFTP_URL_MASKED_NOTE, muted_style()));
+            }
+        }
+        None if settings.enabled => lines.push(Line::styled(TFTP_OFF_NOTE, muted_style())),
+        None => {}
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(DHCP_GUIDE_TITLE, bold));
+    if settings.dhcp.is_empty() {
+        lines.push(Line::styled(DHCP_NO_GUIDE, muted_style()));
+        return;
+    }
+    lines.push(Line::styled(DHCP_GUIDE_DESCRIPTION, muted_style()));
+    for hint in &settings.dhcp {
+        let vendors = if hint.vendors.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", dhcp_vendors_label(&hint.vendors))
+        };
+        let mut spans = vec![Span::styled(
+            format!("{DHCP_OPTION_LABEL} {}{vendors}: ", hint.option),
+            bold,
+        )];
+        spans.push(Span::raw(hint.value.clone()));
+        if hint.assumption {
+            spans.push(Span::styled(format!(" [{TO_VERIFY}]"), warning_style()));
+        }
+        lines.push(Line::from(spans));
+        lines.push(Line::styled(format!("  {}", hint.note), muted_style()));
+    }
 }
 
 /// Righe della scheda «Modelli dei tasti»: ogni modello fisso del catalogo,
@@ -1324,11 +1398,33 @@ fn detail_lines(detail: &DetailItem, model: Option<&ModelItem>, lines: &mut Vec<
         None => lines.push(Line::raw(format!("{LAST_FETCH_LABEL}: {NEVER}"))),
     }
     if let Some(refused) = &detail.last_refused {
+        let reason = refused
+            .reason
+            .as_deref()
+            .map_or_else(String::new, |reason| {
+                format!(" · {}", refused_reason_label(reason))
+            });
         lines.push(Line::raw(format!(
-            "{LAST_REFUSED_LABEL}: {} · {}",
+            "{LAST_REFUSED_LABEL}: {} · {}{reason}",
             when(refused.at.as_deref()),
             refused.ip
         )));
+    }
+    if !detail.lines.is_empty() {
+        lines.push(Line::raw(format!("{EFFECTIVE_LINES_LABEL}:")));
+        let dect = model.is_some_and(ModelItem::dect);
+        for line in &detail.lines {
+            lines.push(Line::raw(format!(
+                "  {} · {}: {} · {} {} · {LINE_PORT_LABEL} {} · {LINE_SRTP_LABEL} {}",
+                line_label(dect, line.line),
+                EXTENSION_LABEL,
+                line.extension,
+                TRANSPORT_LABEL,
+                label_of(&TRANSPORTS, &line.transport),
+                line.port,
+                label_of(&SRTP_LEVELS, &line.srtp),
+            )));
+        }
     }
     for warning in &detail.warnings {
         lines.push(Line::styled(
@@ -1798,6 +1894,14 @@ mod debug_tests {
             timezone: None,
             time_format: None,
             ringtone: None,
+            tftp_url: Some(format!("tftp://pbx.example.com:6969/{token}/")),
+            dhcp: vec![super::DhcpHintView {
+                option: 66,
+                vendors: Vec::new(),
+                value: format!("tftp://pbx.example.com:6969/{token}/"),
+                note: String::new(),
+                assumption: false,
+            }],
         };
         let debug = format!("{item:?}");
         assert!(!debug.contains(token), "{debug}");

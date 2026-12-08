@@ -14,6 +14,14 @@ use super::manage::ManageError;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+fn default_transport() -> String {
+    "udp".to_string()
+}
+
+fn default_encryption() -> String {
+    "nessuna".to_string()
+}
+
 /// Porta SIP proposta per un nuovo trunk.
 pub const DEFAULT_TRUNK_PORT: u16 = 5060;
 
@@ -154,6 +162,21 @@ pub struct TrunkDetail {
     pub password_set: bool,
     /// Rotte che lo usano: solo a chi vede le rotte (`Routes: Elenco`).
     pub used_by: Option<TrunkUsage>,
+    /// Trasporto verso l'operatore: `udp` o `tls`
+    /// (`crate::security::TRUNK_TRANSPORTS`).
+    #[serde(default = "default_transport")]
+    pub transport: String,
+    /// Cifratura verso l'operatore (`crate::security::ENCRYPTION_CHOICES`).
+    #[serde(default = "default_encryption")]
+    pub encryption: String,
+}
+
+/// Scelte del modulo del trunk (risposta di [`trunk_form_options`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrunkFormChoices {
+    /// Il SIP cifrato è acceso sulla piattaforma: trasporto TLS e
+    /// cifratura si possono scegliere.
+    pub tls_available: bool,
 }
 
 /// Dati del modulo di un trunk. `port` è il testo del campo (il server lo
@@ -169,6 +192,12 @@ pub struct TrunkInput {
     pub username: String,
     pub password: String,
     pub caller_id: String,
+    /// `udp` o `tls`; vuoto: resta il salvato (`udp` per un trunk nuovo).
+    #[serde(default)]
+    pub transport: String,
+    /// `nessuna`, `preferita` o `obbligatoria`; vuoto: resta la salvata.
+    #[serde(default)]
+    pub encryption: String,
 }
 
 impl std::fmt::Debug for TrunkInput {
@@ -182,6 +211,8 @@ impl std::fmt::Debug for TrunkInput {
             .field("username", &self.username)
             .field("password", &"<oscurata>")
             .field("caller_id", &self.caller_id)
+            .field("transport", &self.transport)
+            .field("encryption", &self.encryption)
             .finish()
     }
 }
@@ -240,6 +271,8 @@ pub async fn trunk_create(
     username: String,
     password: TrunkPassword,
     caller_id: String,
+    #[server(default)] transport: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.trunk_create)(
         tenant,
@@ -252,6 +285,8 @@ pub async fn trunk_create(
             username,
             password: password.0,
             caller_id,
+            transport,
+            encryption,
         },
     )
     .await
@@ -272,6 +307,8 @@ pub async fn trunk_update(
     username: String,
     password: TrunkPassword,
     caller_id: String,
+    #[server(default)] transport: String,
+    #[server(default)] encryption: String,
 ) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.trunk_update)(
         tenant,
@@ -284,9 +321,18 @@ pub async fn trunk_update(
             username,
             password: password.0,
             caller_id,
+            transport,
+            encryption,
         },
     )
     .await
+}
+
+/// Scelte del modulo del trunk (se il SIP cifrato è acceso). Accesso
+/// dichiarato: `Trunks: Scrittura`.
+#[server(prefix = "/api", endpoint = "trunk_form_options")]
+pub async fn trunk_form_options(tenant: String) -> Result<TrunkFormChoices, ManageError> {
+    (super::manage::manage_backend()?.trunk_form_options)(tenant).await
 }
 
 /// Elimina il trunk e torna all'elenco. Accesso dichiarato:

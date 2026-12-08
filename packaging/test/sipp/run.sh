@@ -26,6 +26,17 @@
 #       contengono <testo> (per esempio "INVITE sip:"); fallisce (codice 1)
 #       se il file dei messaggi manca: uno 0 deve venire da un sipp che ha
 #       davvero tracciato i messaggi, non da un file assente.
+#   run.sh py <secondi> <script> <argomenti…>
+#       esegue /sipp/<script> con python3 in primo piano (al massimo
+#       <secondi>), ne stampa sempre l'output e ne restituisce il codice
+#       d'uscita (124 se scade). È il telefono TLS della sezione 16r
+#       (tlsphone.py); con pystart lo stesso script gira in background e
+#       pyout <nome> ne stampa l'output.
+#   run.sh pyout <nome>
+#       stampa l'output (/work/<nome>.out) di uno script avviato con pystart.
+#   run.sh put-file <nome> <contenuto in base64 su una riga>
+#       scrive /work/<nome> (certificati e chiavi dell'operatore TLS della
+#       16r); il nome è di sole lettere, cifre, punti e trattini.
 #   run.sh prov-ca <PEM in base64 su una riga>
 #       scrive la CA del test in /work/ca.pem (questi container non montano
 #       /relay): prov-get e prov-burst la usano per verificare il
@@ -47,6 +58,24 @@
 #       dopo le intestazioni «size <byte>» e «sha256 <esadecimale>» del corpo
 #       ricevuto. [intestazione] è una riga «Nome: valore» in più (per
 #       esempio «Range: bytes=0-99»). Codice 0 se la richiesta è avvenuta.
+#   run.sh tftp-get <nome> <hpa|curl|busybox> <host> <porta> <file remoto> [opzioni del client…]
+#       scarica un file via TFTP con tftp-hpa (modo netascii di default; le
+#       opzioni vanno prima di «-c», per esempio «-m binary»), curl (opzioni
+#       come «--tftp-blksize 1428»; l'URL è tftp://host:porta/<file>, quindi
+#       «/token/file» si chiede con un file che comincia per «/») oppure con
+#       il tftp di busybox (per esempio «-b 1428»); non stampa mai il corpo:
+#       «rc <codice>», «size <byte>» (o «-») e «sha256 <esadecimale>» (o «-»)
+#       del file scaricato (/work/<nome>.bin), poi «log <ultima riga>» del client.
+#       Codice 0 se il client è stato eseguito, qualunque sia il suo esito.
+#   run.sh invite-from <nome>
+#       stampa la riga «From:» del primo INVITE nel file dei messaggi di quel
+#       sipp (ricevuto da un UAS o inviato da un UAC), senza il fine riga;
+#       fallisce (codice 1) se il file manca o non ha un INVITE con il From.
+#       È il nome del chiamante che la sezione 16t (rubrica) legge sul telefono.
+#   run.sh invite-time <nome>
+#       stampa l'istante del primo INVITE nel file dei messaggi, come
+#       «AAAA-MM-GG HH:MM:SS.microsecondi» (l'orario dell'intestazione del
+#       messaggio, nel fuso del container); fallisce come invite-from.
 #   run.sh sipp-subscribe <nome> <utente> <password> <numero> <pbx>
 #       sottoscrizione BLF (subscribe.xml): SUBSCRIBE con Event: dialog per
 #       <numero> come l'utente SIP <utente> (digest con <password>) verso
@@ -196,6 +225,31 @@ count)
     # grep -c stampa 0 ed esce con 1 se non trova nulla.
     grep -c -F -e "$2" -- "$work/$name.msg" || true
     ;;
+py)
+    seconds=$1
+    script=$2
+    shift 2
+    valid_name "${script%.py}"
+    name="py-$$"
+    status=0
+    timeout -k 5 "$seconds" python3 -I "/sipp/$script" "$@" >"$work/$name.out" 2>&1 </dev/null || status=$?
+    cat "$work/$name.out"
+    rm -f "$work/$name.out"
+    echo "script $script: codice $status"
+    exit "$status"
+    ;;
+pyout)
+    name=$1
+    valid_name "$name"
+    cat "$work/$name.out"
+    ;;
+put-file)
+    case "$1" in
+    '' | *[!A-Za-z0-9.-]*) echo "nome non valido: $1" >&2; exit 2 ;;
+    esac
+    printf '%s' "$2" | base64 -d >"$work/$1"
+    echo "scritto $work/$1 ($(wc -c <"$work/$1") byte)"
+    ;;
 prov-ca)
     printf '%s' "$1" | base64 -d >"$work/ca.pem"
     grep -q 'BEGIN CERTIFICATE' "$work/ca.pem"
@@ -287,6 +341,53 @@ print("size %d" % size)
 print("sha256 %s" % digest.hexdigest())
 PYEOF
     ;;
+tftp-get)
+    name=$1
+    client=$2
+    host=$3
+    port=$4
+    remote=$5
+    shift 5
+    valid_name "$name"
+    file="$work/$name.bin"
+    rm -f "$file" "$work/$name.log"
+    status=0
+    case "$client" in
+    hpa) timeout -k 5 40 tftp "$host" "$port" "$@" -c get "$remote" "$file" >"$work/$name.log" 2>&1 </dev/null || status=$? ;;
+    curl) timeout -k 5 40 curl -sS --max-time 30 -o "$file" "$@" "tftp://$host:$port/$remote" >"$work/$name.log" 2>&1 </dev/null || status=$? ;;
+    busybox) timeout -k 5 40 busybox tftp -g -r "$remote" -l "$file" "$@" "$host" "$port" >"$work/$name.log" 2>&1 </dev/null || status=$? ;;
+    *) echo "client non valido: $client" >&2; exit 2 ;;
+    esac
+    echo "rc $status"
+    if [ -s "$file" ]; then
+        echo "size $(wc -c <"$file")"
+        echo "sha256 $(sha256sum "$file" | cut -d' ' -f1)"
+    else
+        echo "size -"
+        echo "sha256 -"
+    fi
+    echo "log $(tail -n 1 "$work/$name.log" 2>/dev/null || true)"
+    ;;
+invite-from | invite-time)
+    name=$1
+    valid_name "$name"
+    if [ ! -f "$work/$name.msg" ]; then
+        echo "file dei messaggi assente: $work/$name.msg" >&2
+        exit 1
+    fi
+    # Ogni messaggio comincia con «---- AAAA-MM-GG HH:MM:SS.micro», poi una
+    # riga «UDP message sent/received», una vuota e il messaggio.
+    if [ "$command" = invite-from ]; then
+        found=$(awk '/^INVITE sip:/ { inside = 1 } inside && /^From:/ { sub(/\r$/, ""); print; exit }' "$work/$name.msg")
+    else
+        found=$(awk '/^-----------------------------------------------/ { stamp = $2 " " $3 } /^INVITE sip:/ { print stamp; exit }' "$work/$name.msg")
+    fi
+    if [ -z "$found" ]; then
+        echo "nessun INVITE in $work/$name.msg" >&2
+        exit 1
+    fi
+    printf '%s\n' "$found"
+    ;;
 sipp-subscribe)
     name=$1
     valid_name "$name"
@@ -320,7 +421,7 @@ PYEOF
     exit "$status"
     ;;
 *)
-    echo "uso: run.sh run|start|pystart|wait|stop|ctl|count|prov-ca|prov-get|prov-burst|prov-sum|sipp-subscribe …" >&2
+    echo "uso: run.sh run|start|pystart|py|pyout|put-file|wait|stop|ctl|count|prov-ca|prov-get|prov-burst|prov-sum|sipp-subscribe …" >&2
     exit 2
     ;;
 esac

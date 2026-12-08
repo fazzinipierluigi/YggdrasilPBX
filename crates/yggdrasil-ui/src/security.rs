@@ -140,8 +140,9 @@ pub fn label_of(table: &[(&str, &str)], value: &str) -> String {
 /// l'elenco del §6 della spec, poi l'ACL troncata (§10.5), i trunk non
 /// risolti (§10.3), i backup (§8.6 della spec del backup), il provisioning
 /// dei telefoni (§15 della spec del provisioning) e la libreria dei firmware
-/// (§16 della spec dei file personalizzati e dei firmware).
-pub const CHECK_TEXTS: [(u8, &str, &str); 15] = [
+/// (§16 della spec dei file personalizzati e dei firmware), il SIP cifrato
+/// (§19 della spec del SIP su TLS) e il TFTP (§17 della spec del pezzo 5).
+pub const CHECK_TEXTS: [(u8, &str, &str); 17] = [
     (
         1,
         "Esposizione del pannello web",
@@ -217,7 +218,200 @@ pub const CHECK_TEXTS: [(u8, &str, &str); 15] = [
         "Firmware",
         "Nella pagina Firmware della piattaforma ricarica i file mancanti o cancella le voci rotte e libera spazio; togli i file .bin senza voce; la cartella /var/lib/yggdrasil/firmware deve avere modo 0700 (chmod 700) e appartenere all'utente del servizio.",
     ),
+    (
+        16,
+        "SIP cifrato",
+        "Nella pagina SIP cifrato della piattaforma controlla il certificato: valido, non scaduto, con il nome dell'host SIP dei telefoni; rinnovalo prima della scadenza. Con il TLS spento nessun tenant deve usare cifratura o trasporto TLS; i trunk TLS vogliono l'archivio delle CA di sistema. La chiave sorgente non deve essere leggibile da altri (chmod o-rwx), la cartella tls/ di Asterisk deve avere modo 0700, e l'HTTP in chiaro del provisioning non serve ai telefoni cifrati.",
+    ),
+    (
+        17,
+        "TFTP",
+        "Nella scheda TFTP della pagina Provisioning della piattaforma controlla la porta: se è occupata cambiala o libera quella in uso (il servizio riprova ogni minuto). Il TFTP risponde solo alle reti fidate: aggiungi la rete dei telefoni alle reti fidate della pagina Sicurezza. I telefoni con linee cifrate (TLS o SRTP) non ricevono la configurazione via TFTP: usano l'HTTPS.",
+    ),
 ];
+
+// ------------------------------------------------------ SIP cifrato ----
+//
+// Fase 3, pezzo 4: SIP su TLS e SRTP. Testi condivisi dalla pagina di
+// piattaforma «SIP cifrato», dai moduli di interni, trunk e telefoni e dalla
+// TUI. I valori sono quelli serde del dominio.
+
+/// Titolo della pagina di piattaforma e della voce di navigazione.
+pub const SIP_TLS_TITLE: &str = "SIP cifrato";
+/// Sottotitolo della pagina di piattaforma.
+pub const SIP_TLS_SUBTITLE: &str = "Trasporto TLS (porta 5061) e SRTP per telefoni, interni e trunk, con il certificato del server.";
+/// Etichetta della cifratura di un interno o di un trunk.
+pub const ENCRYPTION_LABEL: &str = "Cifratura";
+/// Etichetta del trasporto di un trunk.
+pub const TRUNK_TRANSPORT_LABEL: &str = "Trasporto";
+/// Trasporti di un trunk: valore ed etichetta.
+pub const TRUNK_TRANSPORTS: [(&str, &str); 2] = [("udp", "UDP"), ("tls", "TLS")];
+/// Porta SIP in chiaro e porta del TLS: il modulo del trunk passa da una
+/// all'altra quando si cambia trasporto e la porta era quella di prima.
+pub const SIP_PLAIN_PORT: u16 = 5060;
+pub const SIP_TLS_PORT: u16 = 5061;
+
+/// Livelli della cifratura: valore, etichetta e spiegazione.
+pub const ENCRYPTION_CHOICES: [(&str, &str, &str); 3] = [
+    (
+        "nessuna",
+        "Nessuna",
+        "Il telefono usa il trasporto scelto e il media in chiaro (RTP).",
+    ),
+    (
+        "preferita",
+        "Preferita",
+        "Il telefono usa TLS con SRTP facoltativo; il centralino accetta anche UDP e TCP e RTP in chiaro.",
+    ),
+    (
+        "obbligatoria",
+        "Obbligatoria",
+        "Solo TLS e solo SRTP fra telefono e centralino: una registrazione o una chiamata in chiaro è rifiutata. Una chiamata verso un interno o un trunk senza cifratura resta possibile, e quell'altro tratto resta in chiaro.",
+    ),
+];
+/// Nota sotto il campo «Cifratura» di un interno o di un trunk quando il
+/// SIP cifrato è spento sulla piattaforma.
+pub const TLS_OFF_NOTE: &str = "Il SIP cifrato non è attivo sulla piattaforma: la cifratura si può scegliere solo dopo che l'amministratore della piattaforma lo accende.";
+/// Limite dichiarato della cifratura «obbligatoria» (spec, prova di
+/// Asterisk): la risposta in chiaro di un telefono non è rifiutata.
+pub const MANDATORY_LIMIT_NOTE: &str = "Limite: se un telefono risponde a una chiamata in arrivo senza SRTP, Asterisk non lo rifiuta. La protezione è la configurazione del telefono, che il provisioning scrive con SRTP obbligatorio.";
+/// Limite dichiarato del rilevamento: gli handshake TLS falliti non sono nel
+/// registro di sicurezza.
+pub const HANDSHAKE_LIMIT_NOTE: &str = "Limite: un handshake TLS fallito non arriva al registro di sicurezza di Asterisk, quindi non conta per il blocco automatico.";
+
+/// Etichetta della cifratura dal suo valore serde; il valore se sconosciuto.
+pub fn encryption_label(value: &str) -> String {
+    ENCRYPTION_CHOICES
+        .iter()
+        .find(|(candidate, _, _)| *candidate == value)
+        .map_or(value, |(_, label, _)| label)
+        .to_string()
+}
+
+/// Stato, fonte e certificato della pagina di piattaforma.
+pub const STATE_LABEL: &str = "Stato";
+pub const STATE_ON: &str = "Attivo";
+pub const STATE_OFF: &str = "Spento";
+pub const SWITCH_LABEL: &str = "SIP cifrato acceso";
+pub const SOURCE_LABEL: &str = "Fonte del certificato";
+/// Fonti del certificato: valore serde ed etichetta.
+pub const SOURCES: [(&str, &str); 2] = [
+    ("panel", "Certificato del pannello (direct_tls)"),
+    ("dedicated", "Coppia dedicata ([sip_tls] in config.toml)"),
+];
+pub const CERT_TITLE: &str = "Certificato attivo";
+pub const SUBJECT_LABEL: &str = "Soggetto";
+pub const ISSUER_LABEL: &str = "Emittente";
+pub const SANS_LABEL: &str = "Nomi coperti (SAN)";
+pub const VALIDITY_LABEL: &str = "Validità";
+pub const FINGERPRINT_LABEL: &str = "Impronta";
+pub const INSTALLED_LABEL: &str = "Installato";
+pub const NEXT_CHECK_LABEL: &str = "Prossimo controllo";
+pub const NO_CERT: &str = "Nessun certificato installato";
+/// Giorni rimasti sotto i quali la scadenza è un avviso.
+pub const EXPIRY_WARN_DAYS: i64 = 21;
+/// Etichetta dei trunk TLS senza archivio delle CA di sistema.
+pub const CA_BUNDLE_MISSING: &str = "Archivio delle CA di sistema non trovato: i trunk con trasporto TLS non si possono verificare e restano spenti";
+pub const LAST_ERROR_TITLE: &str = "Ultimo errore";
+pub const RESTART_PENDING_TITLE: &str = "Riavvio di Asterisk da completare";
+pub const RESTART_PENDING_TEXT: &str = "Il SIP cifrato è spento ma Asterisk non è stato riavviato: la porta 5061 può essere ancora aperta. Ripeti lo spegnimento o riavvia Asterisk dalla pagina del sistema.";
+pub const REFERENCES_TITLE: &str = "Usato dai tenant";
+pub const REFERENCES_NOTE: &str = "Finché un tenant usa il SIP cifrato non si può spegnere: toglilo da interni, telefoni e trunk elencati.";
+pub const TENANT_LABEL: &str = "Tenant";
+pub const EXTENSIONS_LABEL: &str = "Interni";
+pub const PHONES_LABEL: &str = "Telefoni";
+pub const TRUNKS_LABEL: &str = "Trunk";
+pub const NO_REFERENCES: &str = "Nessun tenant usa il SIP cifrato";
+/// Istruzioni senza fonte del certificato.
+pub const NO_SOURCE_HELP: &str = "Nessun certificato per il SIP cifrato. In config.toml aggiungi la sezione [sip_tls] con cert_path e key_path (due file PEM che il servizio legge), oppure attiva direct_tls: il certificato del pannello vale anche per il SIP. Poi riavvia il servizio.";
+pub const NO_SOURCE_TITLE: &str = "Manca il certificato";
+
+/// Pulsante e conferme.
+pub const RELOAD_NOW: &str = "Ricarica ora";
+pub const RELOADING: &str = "Ricarica…";
+pub const CONFIRM_DISABLE: &str =
+    "Spegnere il SIP cifrato? Telefoni, interni e trunk non potranno più usare TLS e SRTP.";
+pub const CONFIRM_RESTART: &str = "Per chiudere la porta 5061 Asterisk si riavvia: le chiamate in corso cadono e i telefoni si registrano di nuovo.";
+pub const CONFIRM_DISABLE_BUTTON: &str = "Spegni e riavvia Asterisk";
+/// Esiti (toast).
+pub const ENABLED_TOAST: &str = "SIP cifrato acceso";
+pub const DISABLED_TOAST: &str = "SIP cifrato spento";
+pub const RELOADED_TOAST: &str = "Certificato controllato";
+
+/// Scadenza in parole: `scade fra 12 giorni`, `scade domani`, `scade oggi`,
+/// `scaduto da 3 giorni`.
+pub fn expiry_label(days: i64) -> String {
+    match days {
+        0 => "scade oggi".to_string(),
+        1 => "scade domani".to_string(),
+        -1 => "scaduto ieri".to_string(),
+        d if d > 1 => format!("scade fra {d} giorni"),
+        d => format!("scaduto da {} giorni", -d),
+    }
+}
+
+/// Messaggi dei rifiuti del SIP cifrato (409, 422, 500, 503 della REST), gli
+/// stessi della REST di piattaforma e dei moduli. Il motivo di una coppia non
+/// valida non passa di qui: è in «Ultimo errore».
+pub const NO_SOURCE: &str =
+    "Nessun certificato per il SIP cifrato: configura [sip_tls] in config.toml o usa direct_tls";
+pub const RESTART_REQUIRED: &str = "Serve il riavvio di Asterisk: le chiamate in corso cadono";
+pub const SIP_TLS_IN_USE: &str = "Il SIP cifrato è in uso: togli la cifratura e il trasporto TLS da interni, telefoni e trunk dei tenant elencati";
+pub const RESTART_UNCONFIRMED: &str = "Riavvio di Asterisk non confermato: Asterisk resta fermo con la configurazione senza TLS; avvialo dalla pagina del sistema o ripeti lo spegnimento";
+pub const GENERATION_FAILED: &str =
+    "Rigenerazione della configurazione di Asterisk non riuscita: nulla è cambiato";
+pub const APPLY_FAILED: &str = "Ricarica di Asterisk non riuscita: il certificato nuovo è installato ma Asterisk usa ancora il precedente";
+pub const INSTALL_FAILED: &str = "Installazione del certificato non riuscita";
+pub const PAIR_INVALID: &str =
+    "Il certificato non è valido: il motivo è nell'ultimo errore della pagina";
+/// Cifratura o trasporto con il SIP cifrato spento.
+pub const ENCRYPTION_OFF: &str = "Il SIP cifrato non è attivo sulla piattaforma";
+/// Cifratura di un trunk senza il trasporto TLS.
+pub const TRUNK_ENCRYPTION_NEEDS_TLS: &str = "La cifratura del trunk richiede il trasporto TLS";
+/// Modello di telefono senza SIP cifrato.
+pub const MODEL_NO_SECURE_SIP: &str = "Questo modello non supporta il SIP cifrato";
+/// Telefono di un interno che non supporta il SIP cifrato (`{}`: il MAC).
+pub const PHONE_NO_SECURE_SIP: &str = "Il telefono {} non supporta il SIP cifrato";
+pub const INVALID_ENCRYPTION: &str =
+    "Cifratura non valida: scegli nessuna, preferita o obbligatoria";
+pub const INVALID_TRUNK_TRANSPORT: &str = "Trasporto non valido: UDP o TLS";
+
+/// Messaggi del SIP cifrato che la UI può mostrare (elenco chiuso:
+/// confluiscono in `MANAGE_MESSAGES`).
+pub const SIP_TLS_MESSAGES: [&str; 14] = [
+    NO_SOURCE,
+    RESTART_REQUIRED,
+    SIP_TLS_IN_USE,
+    RESTART_UNCONFIRMED,
+    GENERATION_FAILED,
+    APPLY_FAILED,
+    INSTALL_FAILED,
+    PAIR_INVALID,
+    ENCRYPTION_OFF,
+    TRUNK_ENCRYPTION_NEEDS_TLS,
+    MODEL_NO_SECURE_SIP,
+    PHONE_NO_SECURE_SIP,
+    INVALID_ENCRYPTION,
+    INVALID_TRUNK_TRANSPORT,
+];
+
+/// Messaggio per l'utente di un rifiuto del dominio sulla cifratura o sul
+/// trasporto, dal suo testo; `None` se non è uno di quelli. `PHONE_NO_SECURE_SIP`
+/// si riconosce dal suo modello (il MAC è il parametro).
+pub fn secure_sip_message(domain_message: &str) -> Option<&'static str> {
+    match domain_message {
+        ENCRYPTION_OFF => Some(ENCRYPTION_OFF),
+        TRUNK_ENCRYPTION_NEEDS_TLS => Some(TRUNK_ENCRYPTION_NEEDS_TLS),
+        MODEL_NO_SECURE_SIP => Some(MODEL_NO_SECURE_SIP),
+        _ => None,
+    }
+}
+
+/// Il MAC di un rifiuto «Il telefono {mac} non supporta il SIP cifrato».
+pub fn phone_no_secure_sip_mac(domain_message: &str) -> Option<&str> {
+    let (prefix, suffix) = PHONE_NO_SECURE_SIP.split_once("{}")?;
+    domain_message.strip_prefix(prefix)?.strip_suffix(suffix)
+}
 
 /// Rete normalizzata (`a.b.c.d/n` o `x::/n`, bit oltre il prefisso a zero)
 /// da un IP singolo (`/32` o `/128`) o da un CIDR. Come `Cidr::parse` del

@@ -13,6 +13,7 @@ use super::mac::Mac;
 use super::settings::{EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, validate_timezone};
 use crate::TelephonyError;
 use crate::security::Cidr;
+use crate::sip_tls::{Encryption, SIP_TLS_PORT, Srtp};
 
 fn invalid(msg: impl Into<String>) -> TelephonyError {
     TelephonyError::InvalidValue(msg.into())
@@ -32,6 +33,18 @@ pub struct LastFetch {
 pub struct RefusedFetch {
     pub at: DateTime,
     pub ip: String,
+    /// Assente nei documenti vecchi: `None` (il 403 del HTTP in chiaro).
+    #[serde(default)]
+    pub reason: Option<RefusedReason>,
+}
+
+/// Perché una richiesta è stata rifiutata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedReason {
+    PlainHttp,
+    SecureConfigOverHttp,
+    SecureConfigOverTftp,
 }
 
 /// Linea in più di un telefono: la linea 2… del modello con il suo interno
@@ -69,6 +82,12 @@ pub struct Phone {
     /// `None`: usa il modello dei tasti del tenant; elenco (anche vuoto): tasti propri.
     #[serde(default)]
     pub keys: Option<Vec<Key>>,
+    /// Il telefono ha ricevuto almeno una volta un file con TLS o SRTP: da
+    /// allora i generatori scrivono anche i valori di «spento», perché il
+    /// telefono tiene quelli provisionati che il file non riscrive. Assente
+    /// (telefoni mai cifrati): falso, e il documento non lo scrive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secure_provisioned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +466,9 @@ pub struct LineAccount {
     pub line: u8,
     pub account: Account,
     pub transport: Transport,
+    /// Porta del server SIP per questa linea.
+    pub port: u16,
+    pub srtp: Srtp,
 }
 
 // Mai la password nei log.
@@ -459,6 +481,8 @@ impl fmt::Debug for LineAccount {
             .field("sip_username", &self.account.sip_username)
             .field("sip_password", &"********")
             .field("transport", &self.transport)
+            .field("port", &self.port)
+            .field("srtp", &self.srtp)
             .finish()
     }
 }
@@ -479,6 +503,76 @@ pub struct PhoneProfile {
     pub expansion_modules: u8,
     /// Firmware effettivo; `None`: il file è identico a quello dei pezzi 1 e 2.
     pub firmware: Option<FirmwareRef>,
+    /// Il telefono ha già ricevuto TLS o SRTP ([`Phone::secure_provisioned`]):
+    /// le linee senza sicurezza scrivono i valori espliciti di «spento».
+    pub secure_provisioned: bool,
+}
+
+impl LineAccount {
+    /// Porta del server SIP: quella della linea con `tls`, altrimenti quella del telefono
+    /// (l'uscita di udp/tcp resta com'era).
+    pub fn server_port(&self, sip_port: u16) -> u16 {
+        if self.transport == Transport::Tls {
+            self.port
+        } else {
+            sip_port
+        }
+    }
+
+    /// La linea chiede TLS o SRTP: solo allora i generatori scrivono le chiavi di sicurezza.
+    pub fn is_secure(&self) -> bool {
+        self.transport == Transport::Tls || self.srtp != Srtp::Off
+    }
+}
+
+/// Trasporto, porta e SRTP effettivi di una linea (spec §10.1): `tls` (porta 5061) se
+/// l'interno ha una cifratura diversa da `nessuna`, altrimenti il trasporto del telefono
+/// (porta 5060).
+pub fn effective_line(
+    phone_transport: Transport,
+    encryption: Encryption,
+) -> (Transport, u16, Srtp) {
+    if encryption.requires_tls() {
+        (Transport::Tls, SIP_TLS_PORT, Srtp::from(encryption))
+    } else {
+        (phone_transport, 5060, Srtp::Off)
+    }
+}
+
+impl PhoneProfile {
+    /// Una linea ha trasporto `tls` o SRTP diverso da `Off`: il file non si serve in HTTP in
+    /// chiaro (spec §11).
+    pub fn needs_secure_channel(&self) -> bool {
+        self.accounts.iter().any(LineAccount::is_secure)
+    }
+
+    /// I generatori scrivono le chiavi SRTP/TLS della linea: se è sicura, o
+    /// (con i valori di «spento») se il telefono è già stato cifrato.
+    pub fn writes_security(&self, line: &LineAccount) -> bool {
+        line.is_secure() || self.secure_provisioned
+    }
+
+    /// Come [`Self::writes_security`] per le chiavi per telefono (Poly, Gigaset).
+    pub fn writes_phone_security(&self) -> bool {
+        self.needs_secure_channel() || self.secure_provisioned
+    }
+
+    /// Una linea è su `tls`.
+    pub fn any_tls(&self) -> bool {
+        self.accounts.iter().any(|l| l.transport == Transport::Tls)
+    }
+
+    /// SRTP per telefono (Poly, Gigaset): vale la linea più stretta.
+    pub fn strictest_srtp(&self) -> Srtp {
+        self.accounts
+            .iter()
+            .map(|l| l.srtp)
+            .fold(Srtp::Off, |acc, s| match (acc, s) {
+                (Srtp::Mandatory, _) | (_, Srtp::Mandatory) => Srtp::Mandatory,
+                (Srtp::Optional, _) | (_, Srtp::Optional) => Srtp::Optional,
+                _ => Srtp::Off,
+            })
+    }
 }
 
 // Mai il token dell'URL né le password delle linee.
@@ -519,6 +613,31 @@ impl fmt::Debug for GeneratedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_reason_tftp_serde() {
+        assert_eq!(
+            serde_json::to_string(&RefusedReason::SecureConfigOverTftp).unwrap(),
+            "\"secure_config_over_tftp\""
+        );
+        let new = mongodb::bson::doc! {
+            "at": DateTime::from_millis(0), "ip": "10.0.0.1", "reason": "secure_config_over_tftp"
+        };
+        let r: RefusedFetch = mongodb::bson::from_document(new).unwrap();
+        assert_eq!(r.reason, Some(RefusedReason::SecureConfigOverTftp));
+    }
+
+    #[test]
+    fn refused_fetch_without_reason_reads_as_none() {
+        let old = mongodb::bson::doc! { "at": DateTime::from_millis(0), "ip": "10.0.0.1" };
+        let r: RefusedFetch = mongodb::bson::from_document(old).unwrap();
+        assert_eq!(r.reason, None);
+        let new = mongodb::bson::doc! {
+            "at": DateTime::from_millis(0), "ip": "10.0.0.1", "reason": "secure_config_over_http"
+        };
+        let r: RefusedFetch = mongodb::bson::from_document(new).unwrap();
+        assert_eq!(r.reason, Some(RefusedReason::SecureConfigOverHttp));
+    }
 
     fn input() -> PhoneInput {
         PhoneInput {
@@ -726,6 +845,7 @@ mod tests {
             expansion_modules: 0,
             overrides: PhoneOverrides::default(),
             keys: None,
+            secure_provisioned: false,
         };
         let doc = mongodb::bson::to_document(&phone).unwrap();
         assert_eq!(doc.get_str("_id").unwrap(), "805ec0aa1601");
@@ -801,6 +921,7 @@ mod tests {
                 ..PhoneOverrides::default()
             },
             keys: None,
+            secure_provisioned: false,
         }
     }
 
@@ -888,6 +1009,8 @@ mod tests {
                     line: n,
                     account: account(&format!("10{n}"), &format!("segreta-linea-{n}")),
                     transport: Transport::Tcp,
+                    port: 5060,
+                    srtp: Srtp::Off,
                 })
                 .collect(),
             sip_host: "pbx.example.it".into(),
@@ -903,6 +1026,7 @@ mod tests {
             keys: None,
             expansion_modules: 0,
             firmware: None,
+            secure_provisioned: false,
         };
         let d = format!("{profile:?}");
         for n in 1..=3 {
@@ -941,6 +1065,7 @@ mod tests {
                 file_name: "T54W.rom".into(),
                 url: format!("{url}fw-0123456789abcdef-T54W.rom"),
             }),
+            secure_provisioned: false,
         };
         for text in [format!("{profile:?}"), format!("{profile:#?}")] {
             assert!(!text.contains(token), "{text}");
@@ -955,6 +1080,8 @@ mod tests {
             line: 2,
             account: account("102", "segretissima"),
             transport: Transport::Udp,
+            port: 5060,
+            srtp: Srtp::Off,
         };
         let d = format!("{line:?}");
         assert!(!d.contains("segretissima"), "{d}");
