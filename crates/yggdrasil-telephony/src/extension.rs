@@ -467,6 +467,9 @@ pub async fn list_extensions(db: &Database) -> Result<Vec<Extension>, TelephonyE
     let mut cursor = db
         .collection::<Extension>(EXTENSIONS_COLLECTION)
         .find(doc! {})
+        // Ordine stabile: la generazione della configurazione non dipende
+        // dall\'ordine naturale di MongoDB (che un ripristino cambia).
+        .sort(doc! { "_id": 1 })
         .await?;
     let mut result = Vec::new();
     while let Some(extension) = cursor.try_next().await? {

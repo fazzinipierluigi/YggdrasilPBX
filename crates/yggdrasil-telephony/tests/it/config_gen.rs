@@ -1513,8 +1513,8 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
             "tenant-acme-sys_internal",
             "tenant-acme-out_30",
             "tenant-acme-out_40",
-            "from-trunk-acme-prov",
             "from-trunk-acme-badcid",
+            "from-trunk-acme-prov",
         ],
         "{dialplan}"
     );
@@ -5465,4 +5465,86 @@ async fn trunks_without_foreign_cli_do_not_send_connected_line() {
     let (pjsip, _) = generate(&mongo).await;
     let endpoint = typed_section(&pjsip, "acme-prov", "endpoint").unwrap();
     assert!(!endpoint.contains("send_connected_line"), "{endpoint}");
+}
+
+/// Reinserisce i documenti della collezione in ordine inverso, come un
+/// ripristino che li riscrive in un altro ordine naturale.
+async fn reinsert_reversed(db: &mongodb::Database, collection: &str) {
+    use futures::TryStreamExt;
+    let coll = db.collection::<mongodb::bson::Document>(collection);
+    let mut docs: Vec<_> = coll
+        .find(mongodb::bson::doc! {})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    docs.reverse();
+    coll.delete_many(mongodb::bson::doc! {}).await.unwrap();
+    coll.insert_many(docs).await.unwrap();
+}
+
+fn generated(dir: &std::path::Path) -> Vec<(String, String)> {
+    ["extensions.conf", "pjsip.conf", "queues.conf"]
+        .iter()
+        .map(|name| {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            let text: Vec<&str> = text
+                .lines()
+                .filter(|line| !line.starts_with("; yggdrasil: generato il "))
+                .collect();
+            (name.to_string(), text.join("\n"))
+        })
+        .collect()
+}
+
+// Un ripristino del tenant riscrive interni, code e trunk in un altro ordine
+// naturale: i file generati non devono cambiare (la 16t confronta lo SHA-256
+// di extensions.conf prima e dopo).
+#[tokio::test]
+async fn generated_files_do_not_depend_on_the_storage_order() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    for (number, name) in [("300", "Tre"), ("100", "Uno"), ("200", "Due")] {
+        create_extension(&db, number, name, "acme").await.unwrap();
+    }
+    for (number, name) in [("610", "Vendite"), ("600", "Supporto")] {
+        create_queue(
+            &db,
+            number,
+            name,
+            QueueStrategy::RingAll,
+            vec!["100".to_string()],
+        )
+        .await
+        .unwrap();
+    }
+    for name in ["zeta", "alfa"] {
+        create_trunk(
+            &db,
+            name,
+            "Provider",
+            "sip.provider.test",
+            5060,
+            name,
+            "secret1",
+        )
+        .await
+        .unwrap();
+    }
+    let before = tempfile::tempdir().unwrap();
+    generate_config(&mongo.ctx, before.path(), before.path())
+        .await
+        .unwrap();
+
+    for collection in ["extensions", "queues", "trunks"] {
+        reinsert_reversed(&db, collection).await;
+    }
+    let after = tempfile::tempdir().unwrap();
+    generate_config(&mongo.ctx, after.path(), after.path())
+        .await
+        .unwrap();
+
+    assert_eq!(generated(before.path()), generated(after.path()));
 }
