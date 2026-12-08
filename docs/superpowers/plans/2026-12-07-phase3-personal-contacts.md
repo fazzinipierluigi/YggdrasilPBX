@@ -222,6 +222,11 @@
 - [ ] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nome personale solo verso un interno come destinazione della rotta; il nome segue la chiamata; chi gestisce server, database e backup legge tutto; gestione utenti ancora in MongoDB) e i Ruling di questo piano.
 - [ ] **Step 7: Commit** `test: prova end-to-end dei contatti personali`.
 
+### Task 8: Riallineamento al nuovo processo di test (develop cad2d0a)
+
+- [ ] Merge del pezzo 6 riallineato e spostamento dei test nuovi in `tests/it/`
+- [ ] Test dei crate toccati con `packaging/dev/test.sh`, clippy e fmt
+
 ---
 
 ## Ruling del piano
