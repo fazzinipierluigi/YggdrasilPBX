@@ -181,10 +181,10 @@
 - Consumes: Task 3 e 4 (servizi, viste), testi del pezzo 6 (`yggdrasil_ui::contacts`).
 - Produces: in `yggdrasil_ui::personal_contacts` almeno `PAGE_TITLE = "I miei contatti"`, `NAV_GROUP = "Personale"`, `YOUR_EXTENSION`, `NO_EXTENSION`, `CALLER_NAME_SWITCH`, `CALLER_NAME_HELP`, `PRIVACY_NOTE`, `DELETE_ALL`, `DELETE_ALL_CONFIRM`, `LIMIT_REACHED`; in `yggdrasil_ui::extensions` `LINKED_USER`, `LINKED_USER_NONE`, `LINK_ALREADY_USED`, `LINK_HOT_DESK`. Tutti i messaggi che arrivano al browser in `MANAGE_MESSAGES`.
 
-- [ ] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi dei contatti personali`): il Task 6 parte da qui.
-- [ ] **Step 2: Scrivere i test falliti:** (`ui_personal_contacts.rs`) pagina 200 per un utente senza ruoli con i testi attesi e senza dati di altri utenti; server function di creazione, cancellazione multipla, «cancella tutti», scelta personale e prova di un numero solo sui propri dati; id altrui come inesistente; form dell'interno con «Utente collegato» per `Extensions: Scrittura`, solo in lettura per `Lettura`; (`ssr.rs`) barra con il gruppo «Personale» per ogni sessione e solo quello per un utente senza ruoli; (`ui_server_fn_access.rs`) le voci nuove; (`security_text.rs`) ogni testo nuovo in `MANAGE_MESSAGES`.
-- [ ] **Step 3: Eseguire** sotto lucchetto `… --test ui_personal_contacts`, `--test ui_server_fn_access`, `--test ui_manage_pages`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls`, `… -p yggdrasil-ui --test security_text` e `… -p yggdrasil-ui --test ssr`. Atteso: FAIL.
-- [ ] **Step 4: Implementare** con Card, Switch, Tabs, Data Grid, Input, Textarea, Select, RadioGroup, Badge, Table, Button, Alert, AlertDialog e toast Sonner (spec §12), a tutta larghezza; caricamento del file con lo schema della rubrica condivisa.
+- [x] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi dei contatti personali`): il Task 6 parte da qui.
+- [x] **Step 2: Scrivere i test falliti:** (`ui_personal_contacts.rs`) pagina 200 per un utente senza ruoli con i testi attesi e senza dati di altri utenti; server function di creazione, cancellazione multipla, «cancella tutti», scelta personale e prova di un numero solo sui propri dati; id altrui come inesistente; form dell'interno con «Utente collegato» per `Extensions: Scrittura`, solo in lettura per `Lettura`; (`ssr.rs`) barra con il gruppo «Personale» per ogni sessione e solo quello per un utente senza ruoli; (`ui_server_fn_access.rs`) le voci nuove; (`security_text.rs`) ogni testo nuovo in `MANAGE_MESSAGES`.
+- [x] **Step 3: Eseguire** sotto lucchetto `… --test ui_personal_contacts`, `--test ui_server_fn_access`, `--test ui_manage_pages`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls`, `… -p yggdrasil-ui --test security_text` e `… -p yggdrasil-ui --test ssr`. Atteso: FAIL.
+- [x] **Step 4: Implementare** con Card, Switch, Tabs, Data Grid, Input, Textarea, Select, RadioGroup, Badge, Table, Button, Alert, AlertDialog e toast Sonner (spec §12), a tutta larghezza; caricamento del file con lo schema della rubrica condivisa.
 - [ ] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della pagina senza interno, con interno e contatti, del form, dell'anteprima d'importazione con errori e del form dell'interno con «Utente collegato»; guardati, correggere quello che si taglia o esce dalla scheda.
 - [ ] **Step 6: Commit** `feat: contatti personali nel pannello`.
 
@@ -198,11 +198,11 @@
 - Consumes: Task 3 (servizi del legame), Task 5 Step 1 (testi).
 - Produces: `Op::ExtensionLinkableUsers`, `Op::ExtensionLinkSet { number, user_id: Option<String> }` con i nomi `extension_linkable_users` e `extension_link_set` in `Op::name`; il dettaglio dell'interno con l'utente legato.
 
-- [ ] **Step 1: Scrivere i test falliti:** render del form e del dettaglio dell'interno con l'utente legato e con «Nessuno»; in `tui_channel.rs` le due operazioni con gli stessi codici e messaggi della REST (404, 409, 422), rifiutate senza `Extensions: Scrittura`, e un'operazione `personal_contacts_list` che non esiste (errore di operazione sconosciuta).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_manage`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
-- [ ] **Step 4: Eseguire i test.** Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: legame utente-interno nella TUI`.
+- [x] **Step 1: Scrivere i test falliti:** render del form e del dettaglio dell'interno con l'utente legato e con «Nessuno»; in `tui_channel.rs` le due operazioni con gli stessi codici e messaggi della REST (404, 409, 422), rifiutate senza `Extensions: Scrittura`, e un'operazione `personal_contacts_list` che non esiste (errore di operazione sconosciuta).
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_manage`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
+- [x] **Step 4: Eseguire i test.** Atteso: PASS.
+- [x] **Step 5: Commit** `feat: legame utente-interno nella TUI`.
 
 ### Task 7: Prova end-to-end 16u e documenti
 
