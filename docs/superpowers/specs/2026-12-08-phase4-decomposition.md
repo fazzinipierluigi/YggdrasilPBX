@@ -49,6 +49,10 @@ Anti-obiettivi (fallimento anche se funziona):
 8. **Presenza e non disturbare: tutto** — stato ricavato dal centralino, non disturbare lato
    centralino che cambia l'instradamento, stato manuale dell'utente e sincronizzazione con il non
    disturbare dei telefoni.
+9. **Privacy**: i permessi che l'amministratore del tenant non ha (dati personali, registrazioni)
+   li assegna solo l'amministratore della piattaforma.
+10. **Web CTI con un permesso proprio**; **LDAP e OIDC** in fasi successive: il modello degli
+    utenti porta già la fonte di autenticazione.
 
 ## Approcci considerati per l'API
 
@@ -172,7 +176,7 @@ Su un'installazione pulita:
 
 Ogni pezzo segue il ciclo delle fasi precedenti: brainstorming, spec, piano, esecuzione con
 sub-agent, review, prova end-to-end in una sezione nuova di `packaging/test/in-container-test.sh`
-(17a, 17b, …), merge locale in `develop`. I pezzi di migrazione convertono anche le sezioni
+(`f4a`, `f4b`, …: le sezioni 17-21 esistono già), merge locale in `develop`. I pezzi di migrazione convertono anche le sezioni
 esistenti (16a-16v) che chiamano le rotte che spostano.
 
 ### Pezzo 1 — Utenti e ruoli del tenant
@@ -265,7 +269,8 @@ al massimo i permessi dell'utente, eventualmente ridotti a un sottoinsieme, e i 
 Pagina dell'utente con la sessione del pannello, sui servizi interni: presenza e non disturbare,
 stato del proprio interno, chiamata con un clic da contatti condivisi e personali e dallo
 storico, controllo della chiamata in corso (riaggancio, attesa, trasferimento), storico
-personale, voicemail con ascolto. In tempo reale con gli eventi del pezzo 3 (sullo stesso bus
+personale, voicemail con ascolto. Accesso con un permesso RBAC dedicato alla Web CTI (decisione
+dell'utente). In tempo reale con gli eventi del pezzo 3 (sullo stesso bus
 interno, con la sessione). Solo componenti rust-ui.
 
 ### Pezzo 12 — WebRTC nella Web CTI
@@ -332,7 +337,8 @@ gli strumenti per gli sviluppatori, perché la fase è per loro.
   personale (pezzo 10).
 - Ruling: lo scheletro della v1 nasce nel pezzo 1 — utenti e ruoli sono la prima risorsa nuova,
   e farla subito con le convenzioni evita di migrarla dopo — costo: il pezzo 1 è più grande.
-- Ruling: prove end-to-end nuove dalla sezione 17a — le 16x restano della Fase 3 — costo nullo.
+- Ruling: prove end-to-end nuove nelle sezioni `f4a`, `f4b`, … — le 16x restano della Fase 3 e le
+  sezioni 17-21 esistono già — costo nullo.
 - Ruling: console operatore, wallboard e GraphQL fuori dalla fase — il catalogo li assegna alla
   Fase 7 o non servono ai casi d'uso — si aggiungono come pezzi indipendenti dopo il 12.
 - Ruling: ADR nuova solo per il pezzo 4 (chiamate in Stasis); se il pezzo 6 (sincronizzazione del
