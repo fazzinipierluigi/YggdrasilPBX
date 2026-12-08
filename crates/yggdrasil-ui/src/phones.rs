@@ -1367,9 +1367,9 @@ pub const DIRECTORY_OFF: &str = "La rubrica sui telefoni è spenta.";
 pub const DIRECTORY_FORMAT_LABEL: &str = "Formato";
 pub const DIRECTORY_ENTRIES: &str = "Voci";
 /// Badge dell'ultimo scaricamento.
-pub const DIRECTORY_TRUNCATED: &str = "tagliata";
-pub const DIRECTORY_SEARCH: &str = "ricerca";
-pub const DIRECTORY_UNCHANGED: &str = "invariata";
+pub const DIRECTORY_TRUNCATED: &str = "Tagliata";
+pub const DIRECTORY_SEARCH: &str = "Ricerca";
+pub const DIRECTORY_UNCHANGED: &str = "Invariata";
 pub const DIRECTORY_PHONE_URLS: &str = "URL della rubrica";
 /// Avvisi del telefono (`rubrica_tagliata`, `rubrica_mai_scaricata`).
 pub const DIRECTORY_TRUNCATED_WARNING: &str = "L'ultima rubrica scaricata era tagliata dal limite di voci: alcuni contatti non sono sul telefono";
@@ -1798,5 +1798,14 @@ mod tests {
         let error = ManageError::at("extension", conflict_message("extension"));
         assert_eq!(error.sanitized(), error);
         assert_eq!(conflict_message("mac"), MAC_TAKEN);
+    }
+
+    /// Badge dell'ultimo scaricamento con la maiuscola, come gli altri Badge
+    /// del pannello («Accesa», «Da verificare»).
+    #[test]
+    fn directory_badges_are_capitalized() {
+        for text in [DIRECTORY_TRUNCATED, DIRECTORY_SEARCH, DIRECTORY_UNCHANGED] {
+            assert!(text.starts_with(char::is_uppercase), "{text}");
+        }
     }
 }

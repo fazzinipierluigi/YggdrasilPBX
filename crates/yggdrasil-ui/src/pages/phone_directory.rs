@@ -291,7 +291,7 @@ fn DirectoryFormats(formats: Vec<DirectoryFormatRow>, masked: bool) -> impl Into
 }
 
 /// Riquadro «Rubrica» della pagina del telefono: ultimo scaricamento con i
-/// Badge (tagliata, ricerca, invariata) e gli URL serviti al telefono;
+/// Badge (Tagliata, Ricerca, Invariata) e gli URL serviti al telefono;
 /// `urls` `None`: rubrica spenta o modello senza rubrica remota.
 #[component]
 pub fn DirectoryPhoneCard(
