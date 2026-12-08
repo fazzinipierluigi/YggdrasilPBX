@@ -30,11 +30,11 @@ use crate::server::{
 };
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
-    AudioLines, BellRing, BookUser, CalendarClock, ChartNoAxesGantt, ChevronsUpDown,
-    DatabaseBackup, FileCog, HardDriveDownload, History, LayoutDashboard, ListOrdered, LockKeyhole,
-    Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing,
-    Presentation, Server, Settings, ShieldAlert, ShieldCheck, Smartphone, SquareParking, Sun,
-    Table as TableIcon, UserRound, Users, Voicemail, Workflow,
+    AudioLines, BellRing, BookUser, Building2, CalendarClock, ChartNoAxesGantt, ChevronsUpDown,
+    DatabaseBackup, FileCog, HardDriveDownload, History, KeyRound, LayoutDashboard, ListOrdered,
+    LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall, PhoneIncoming,
+    PhoneOutgoing, Presentation, Server, Settings, ShieldAlert, ShieldCheck, ShieldUser,
+    Smartphone, SquareParking, Sun, Table as TableIcon, UserRound, Users, Voicemail, Workflow,
 };
 use leptos::prelude::*;
 
@@ -139,6 +139,12 @@ pub enum NavIcon {
     SipTls,
     /// I contatti personali dell'utente (gruppo «Personale»).
     PersonalContacts,
+    /// Utenti del tenant (gruppo «Utenti e ruoli»).
+    Users,
+    /// Ruoli del tenant (gruppo «Utenti e ruoli»).
+    Roles,
+    /// Tenant della piattaforma e i loro utenti.
+    Tenants,
 }
 
 impl NavIcon {
@@ -168,8 +174,10 @@ impl NavIcon {
             | Self::Backup
             | Self::Provisioning
             | Self::Firmware
-            | Self::SipTls => "Piattaforma",
+            | Self::SipTls
+            | Self::Tenants => "Piattaforma",
             Self::PersonalContacts => crate::personal_contacts::NAV_GROUP,
+            Self::Users | Self::Roles => crate::users::NAV_GROUP,
         }
     }
 
@@ -204,6 +212,9 @@ impl NavIcon {
             Self::Firmware => view! { <HardDriveDownload /> }.into_any(),
             Self::SipTls => view! { <LockKeyhole /> }.into_any(),
             Self::PersonalContacts => view! { <UserRound /> }.into_any(),
+            Self::Users => view! { <Users /> }.into_any(),
+            Self::Roles => view! { <ShieldUser /> }.into_any(),
+            Self::Tenants => view! { <Building2 /> }.into_any(),
         }
     }
 }
@@ -412,10 +423,30 @@ fn personal_nav_item(tenant: &str) -> NavItem {
     )
 }
 
+/// Il gruppo «Utenti e ruoli» (Fase 4), con `Users: Elenco` (lo stesso
+/// permesso delle due pagine).
+fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> {
+    (permissions.users >= AccessLevel::Elenco).then(|| NavGroup {
+        label: crate::users::NAV_GROUP,
+        items: vec![
+            NavItem::new(
+                format!("/{tenant}/admin/users"),
+                crate::users::USERS_TITLE,
+                NavIcon::Users,
+            ),
+            NavItem::new(
+                format!("/{tenant}/admin/roles"),
+                crate::users::ROLES_TITLE,
+                NavIcon::Roles,
+            ),
+        ],
+    })
+}
+
 /// Le voci di [`tenant_nav`] (stessi permessi) nei gruppi della sidebar
-/// web: Panoramica, Telefonia, Sistema. Un gruppo senza voci non compare.
-/// In fondo il gruppo «Personale» con «I miei contatti», per ogni sessione
-/// del tenant (la TUI non lo ha: [`tenant_nav`] non cambia).
+/// web: Panoramica, Telefonia, Sistema, poi «Utenti e ruoli» con
+/// `Users: Elenco`. Un gruppo senza voci non compare. In fondo il gruppo
+/// «Personale» con «I miei contatti», per ogni sessione del tenant (la TUI non lo ha: [`tenant_nav`] non cambia).
 pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGroup> {
     let items = tenant_nav(tenant, permissions);
     let mut groups: Vec<NavGroup> = TENANT_GROUPS
@@ -430,6 +461,7 @@ pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGrou
         })
         .filter(|group| !group.items.is_empty())
         .collect();
+    groups.extend(users_nav_group(tenant, permissions));
     groups.push(NavGroup {
         label: crate::personal_contacts::NAV_GROUP,
         items: vec![personal_nav_item(tenant)],
@@ -444,6 +476,11 @@ pub fn platform_nav() -> Vec<NavGroup> {
         label: "Piattaforma",
         items: vec![
             NavItem::new("/platform/".to_string(), "Dashboard", NavIcon::Dashboard),
+            NavItem::new(
+                "/platform/admin/tenants".to_string(),
+                crate::users::PLATFORM_TENANTS_TITLE,
+                NavIcon::Tenants,
+            ),
             NavItem::new(
                 "/platform/admin/trunks".to_string(),
                 "Trunk IP",
@@ -950,6 +987,7 @@ fn UserMenu(
     user: Option<String>,
     logout: AnyView,
     path_view: Option<PathViewMenuState>,
+    password_href: Option<String>,
 ) -> impl IntoView {
     let name = user.unwrap_or_default();
     let initial = name
@@ -993,6 +1031,20 @@ fn UserMenu(
                     </DropdownMenuItem>
                 </DropdownMenuGroup>
                 {path_view.map(|state| view! { <PathViewMenu state=state /> })}
+                // Profilo: il cambio della propria password (pagine del tenant).
+                {password_href
+                    .map(|href| {
+                        view! {
+                            <DropdownMenuGroup>
+                                <DropdownMenuItem>
+                                    <DropdownMenuAction href=href attr:rel="external">
+                                        <KeyRound />
+                                        <span>{crate::users::CHANGE_PASSWORD}</span>
+                                    </DropdownMenuAction>
+                                </DropdownMenuItem>
+                            </DropdownMenuGroup>
+                        }
+                    })}
                 <DropdownMenuSeparator class="my-1" />
                 <DropdownMenuGroup>
                     <DropdownMenuItem>{logout}</DropdownMenuItem>
@@ -1024,6 +1076,9 @@ pub fn AppShell(
     #[prop(into)] scope: String,
     #[prop(into)] logout: ViewFn,
     #[prop(optional_no_strip)] path_view: Option<PathViewMenuState>,
+    /// Il cambio della propria password nel menu utente (pagine del tenant).
+    #[prop(optional_no_strip)]
+    password_href: Option<String>,
     children: Children,
 ) -> impl IntoView {
     let user = current_user_name();
@@ -1032,7 +1087,14 @@ pub fn AppShell(
         .get_untracked();
     let nav = mark_active(nav, &path);
     let user_menu = move || {
-        view! { <UserMenu user=user.clone() logout=logout.run() path_view=path_view /> }.into_any()
+        view! { <UserMenu
+                user=user.clone()
+                logout=logout.run()
+                path_view=path_view
+                password_href=password_href.clone()
+            />
+        }
+        .into_any()
     };
     let desktop = view! {
         <ShellSidenavContent groups=nav.clone() scope=scope.clone() user_menu=user_menu() />

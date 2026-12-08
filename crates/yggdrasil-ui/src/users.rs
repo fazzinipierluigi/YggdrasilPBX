@@ -94,6 +94,10 @@ pub const CREATE_ROLE: &str = "Crea ruolo";
 pub const EDIT_ROLE: &str = "Modifica";
 pub const SAVE_ROLE: &str = "Salva ruolo";
 pub const DELETE_ROLE: &str = "Elimina";
+/// Apre un ruolo in sola lettura.
+pub const VIEW_ROLE: &str = "Dettagli";
+/// Pagina successiva dell'elenco degli utenti.
+pub const NEXT_PAGE: &str = "Pagina successiva";
 pub const CHANGE_PASSWORD: &str = "Cambia password";
 pub const CANCEL: &str = "Annulla";
 pub const CLOSE: &str = "Chiudi";

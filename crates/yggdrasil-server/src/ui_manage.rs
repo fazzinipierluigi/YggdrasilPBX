@@ -238,14 +238,18 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         },
         // Solo il caricamento degli audio, che il pannello limita prima di
         // inviare (Task 9). `TooMany` è solo dell'esportazione REST.
-        // Utenti e ruoli (Fase 4): i testi propri arrivano con le pagine;
-        // fin lì il rifiuto è l'accesso negato, il resto il messaggio
-        // generico.
-        ServiceError::Forbidden | ServiceError::PasswordChangeRequired => {
-            ManageError::general(ui::ACCESS_DENIED)
+        // Utenti e ruoli (Fase 4): i testi condivisi con la TUI
+        // (`yggdrasil_ui::users`); le loro pagine passano da
+        // `crate::ui_users`, che distingue anche il blocco occupato.
+        ServiceError::Forbidden => ManageError::general(yggdrasil_ui::users::FORBIDDEN),
+        ServiceError::PasswordChangeRequired => {
+            ManageError::general(yggdrasil_ui::users::PASSWORD_CHANGE_REQUIRED)
         }
-        ServiceError::LastUserManager | ServiceError::UnsupportedAuthSource => {
-            ManageError::general(ui::SERVICE_UNAVAILABLE)
+        ServiceError::LastUserManager => {
+            ManageError::general(yggdrasil_ui::users::LAST_USER_MANAGER)
+        }
+        ServiceError::UnsupportedAuthSource => {
+            ManageError::general(yggdrasil_ui::users::UNSUPPORTED_AUTH_SOURCE)
         }
         ServiceError::TooLarge { .. }
         | ServiceError::NoSpace { .. }

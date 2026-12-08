@@ -108,6 +108,7 @@ mod ui_sip_tls;
 mod ui_split_manifest;
 mod ui_tftp;
 mod ui_trunks_routes;
+mod ui_users;
 mod ui_voicemail;
 mod users_service;
 mod voicemail_api;

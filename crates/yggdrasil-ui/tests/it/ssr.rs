@@ -381,7 +381,13 @@ async fn nav_groups_follow_permissions() {
     let html = render_with("/acme/", all_permissions());
     assert_eq!(
         group_labels(&html),
-        vec!["Panoramica", "Telefonia", "Sistema", "Personale"],
+        vec![
+            "Panoramica",
+            "Telefonia",
+            "Sistema",
+            "Utenti e ruoli",
+            "Personale"
+        ],
         "{html}"
     );
 }

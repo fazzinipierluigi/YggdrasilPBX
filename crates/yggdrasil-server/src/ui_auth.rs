@@ -499,6 +499,30 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::TenantSelf,
         operation: "ui.personal_contact_detail",
     },
+    // Utenti e ruoli (Fase 4, pezzo 1): elenchi con `Users: Elenco` (le
+    // scritture le controllano le server function), il cambio della propria
+    // password per ogni utente (anche con la sessione limitata), gli utenti
+    // dei tenant per la piattaforma.
+    UiPage {
+        path: "/{tenant}/admin/users",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.users",
+    },
+    UiPage {
+        path: "/{tenant}/admin/roles",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.roles",
+    },
+    UiPage {
+        path: "/{tenant}/password",
+        access: UiAccess::TenantSelf,
+        operation: "ui.password",
+    },
+    UiPage {
+        path: "/platform/admin/tenants",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_tenants",
+    },
     // SIP cifrato (Fase 3, pezzo 4): solo la piattaforma.
     UiPage {
         path: "/platform/admin/sip-tls",
@@ -2763,12 +2787,39 @@ async fn authorize_tenant_page(
     required: Option<RequiredPermission>,
     route: Option<(&str, &str)>,
 ) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), UiAuthError> {
+    authorize_tenant_page_with_password(state, tenant, jar, required, route)
+        .await
+        .map(|(user, permissions, _)| (user, permissions))
+}
+
+/// Come [`authorize_tenant_page`], con lo stato della password della
+/// sessione (limitata: da cambiare), per la pagina del cambio.
+async fn authorize_tenant_page_with_password(
+    state: &AppState,
+    tenant: &str,
+    jar: &SignedCookieJar,
+    required: Option<RequiredPermission>,
+    route: Option<(&str, &str)>,
+) -> Result<
+    (
+        TenantUser,
+        yggdrasil_ui::server::Permissions,
+        yggdrasil_ui::server::PasswordChange,
+    ),
+    UiAuthError,
+> {
     let (user, principal) = authenticate_tenant(state, tenant, jar, route).await?;
     if let Some(required) = required {
         check_permission(&principal.roles, principal.elevated, required)
             .map_err(|_| UiAuthError::Forbidden)?;
     }
-    Ok((user, ui_permissions(&principal.roles, principal.elevated)))
+    Ok((
+        user,
+        ui_permissions(&principal.roles, principal.elevated),
+        yggdrasil_ui::server::PasswordChange {
+            required: principal.must_change_password,
+        },
+    ))
 }
 
 /// Livelli dei moduli della UI con la stessa valutazione di
@@ -3023,6 +3074,55 @@ pub async fn require_tenant_self(
         slug: user.tenant,
     };
     Ok((state, context, user.user_id))
+}
+
+/// Come [`require_tenant`], con il contesto del tenant e il principale
+/// della sessione (ruoli assegnati e breakglass): per i servizi che
+/// costruiscono chi agisce (`services::actor::Actor::tenant`, senza il
+/// breakglass).
+pub async fn require_tenant_principal(
+    tenant: &str,
+    required: RequiredPermission,
+) -> Result<(AppState, TenantContext, crate::auth::TenantPrincipal), ServerFnError> {
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
+    let route = server_fn_route();
+    let (user, principal) = authenticate_tenant(&state, tenant, &jar, Some(route.pair()))
+        .await
+        .map_err(|error| server_fn_rejection(error, login))?;
+    check_permission(&principal.roles, principal.elevated, required)
+        .map_err(|_| server_fn_rejection(UiAuthError::Forbidden, login))?;
+    let context = TenantContext {
+        db: state.mongo.tenant(&user.tenant),
+        slug: user.tenant,
+    };
+    Ok((state, context, principal))
+}
+
+/// Come [`require_tenant_self`], con il token della sessione della
+/// richiesta: il cambio della propria password chiude le altre sessioni e
+/// tiene questa.
+pub async fn require_tenant_self_session(
+    tenant: &str,
+) -> Result<(AppState, TenantContext, String, String), ServerFnError> {
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
+    let user = authenticate_tenant_session(&state, tenant, &jar)
+        .await
+        .map_err(|error| server_fn_rejection(error, login))?;
+    let token = jar
+        .get(SESSION_COOKIE_NAME)
+        .map(|cookie| {
+            yggdrasil_auth::session::split_session_cookie(cookie.value())
+                .1
+                .to_string()
+        })
+        .ok_or_else(|| server_fn_rejection(UiAuthError::Unauthenticated, login))?;
+    let context = TenantContext {
+        db: state.mongo.tenant(&user.tenant),
+        slug: user.tenant,
+    };
+    Ok((state, context, user.user_id, token))
 }
 
 /// Come [`require_tenant`], per le server function di piattaforma.
@@ -3412,7 +3512,7 @@ pub async fn ui_guard(
                 UiAccess::Tenant(required) => Some(required),
                 _ => None,
             };
-            let outcome = authorize_tenant_page(
+            let outcome = authorize_tenant_page_with_password(
                 &state,
                 slug.as_str(),
                 &jar,
@@ -3422,7 +3522,8 @@ pub async fn ui_guard(
             )
             .await;
             match outcome {
-                Ok((user, permissions)) => {
+                Ok((user, permissions, password)) => {
+                    request.extensions_mut().insert(password);
                     request
                         .extensions_mut()
                         .insert(yggdrasil_ui::server::CurrentUser {

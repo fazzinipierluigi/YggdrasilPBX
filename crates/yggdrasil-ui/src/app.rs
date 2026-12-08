@@ -103,6 +103,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/platform/login") view=PlatformLoginPage />
                 <Route path=path!("/platform/") view=PlatformDashboard />
                 <Route path=path!("/platform/admin/trunks") view=PlatformTrunksPage ssr=SsrMode::Async />
+                <Route path=path!("/platform/admin/tenants") view=crate::pages::platform_tenants::PlatformTenantsPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/calls") view=PlatformCallsPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/security") view=SecurityPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/backup") view=BackupPage ssr=SsrMode::Async />
@@ -122,6 +123,9 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/contacts/new") view=ContactNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/contacts/:id") view=ContactDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/me/contacts") view=PersonalContactsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/users") view=crate::pages::users::UsersPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/roles") view=crate::pages::roles::RolesPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/password") view=crate::pages::password::PasswordPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/me/contacts/new") view=PersonalContactNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/me/contacts/:id") view=PersonalContactDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones") view=PhonesPage ssr=SsrMode::Async />

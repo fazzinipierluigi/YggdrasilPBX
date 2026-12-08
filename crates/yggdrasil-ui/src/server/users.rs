@@ -299,6 +299,23 @@ pub fn grants_of(value: &str) -> Result<Vec<GrantView>, ManageError> {
 
 // ------------------------------------------------ server function: utenti ----
 
+/// Stato della password della sessione del tenant, messo nel contesto
+/// dalla guardia delle pagine: `required` con la sessione limitata (la
+/// password va cambiata prima di tutto il resto).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordChange {
+    pub required: bool,
+}
+
+/// [`PasswordChange`] della pagina corrente (anche nel client, dal valore
+/// del server).
+pub fn current_password_change() -> PasswordChange {
+    leptos::prelude::SharedValue::new(|| {
+        leptos::prelude::use_context::<PasswordChange>().unwrap_or_default()
+    })
+    .into_inner()
+}
+
 /// Utenti del tenant (ricerca `q`, pagina dopo `after`). `Users: Elenco`.
 #[server(prefix = "/api", endpoint = "ui_users_list")]
 pub async fn ui_users_list(

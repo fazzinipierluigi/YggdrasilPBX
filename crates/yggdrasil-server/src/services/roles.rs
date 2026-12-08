@@ -14,7 +14,7 @@ use crate::tenant::{AppState, TenantContext};
 use futures::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{Document, doc};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, RoleAssignment, grants_within};
 use yggdrasil_auth::user::{USERS_COLLECTION, User};
 
@@ -79,6 +79,44 @@ pub fn module_catalog() -> Vec<ModuleInfo> {
             ],
         })
         .collect()
+}
+
+/// Livello più alto che `actor` può concedere per ogni modulo e priorità
+/// più alta che può dare (§6.2): i livelli e la priorità propri. La
+/// piattaforma non modifica i ruoli del tenant (§6.6): `Nessuno` e 0.
+pub fn grant_caps(actor: &Actor) -> (BTreeMap<Module, Level>, u8) {
+    match actor {
+        Actor::Tenant { own, priority, .. } if require_writer(actor).is_ok() => {
+            (own.clone(), *priority)
+        }
+        _ => (BTreeMap::new(), 0),
+    }
+}
+
+/// `actor` può assegnare o togliere un ruolo con queste voci (§6.2; la
+/// piattaforma sempre, §6.6).
+pub fn assignable(actor: &Actor, grants: &[GrantEntry]) -> bool {
+    match actor {
+        Actor::Platform { .. } => true,
+        Actor::Tenant { own, .. } => grants_within(grants, own),
+    }
+}
+
+/// Azioni di `actor` su un ruolo: (modifica, cancellazione), con le regole
+/// di [`update_role`] e [`delete_role`] (resta il controllo degli utenti
+/// che lo hanno e dell'ultimo gestore, fatti solo scrivendo).
+pub fn role_actions(actor: &Actor, role: &RoleView) -> (bool, bool) {
+    if role.is_system || require_role_writer(actor).is_err() {
+        return (false, false);
+    }
+    let Actor::Tenant { own, .. } = actor else {
+        return (false, false);
+    };
+    let within = grants_within(&role.grants, own);
+    (
+        within && require_role_within(actor, &role.grants, role.priority).is_ok(),
+        within,
+    )
 }
 
 /// Slug riservati ai ruoli di sistema.

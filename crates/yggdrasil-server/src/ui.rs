@@ -179,6 +179,16 @@ fn provide_request_context(state: &AppState, status_mongo: Option<crate::ui_stat
     if let Some(permissions) = permissions {
         provide_context(permissions);
     }
+    // Sessione limitata (password da cambiare), per la pagina del cambio.
+    let password = use_context::<axum::http::request::Parts>().and_then(|parts| {
+        parts
+            .extensions
+            .get::<yggdrasil_ui::server::PasswordChange>()
+            .copied()
+    });
+    if let Some(password) = password {
+        provide_context(password);
+    }
 }
 
 /// Implementazione delle server function di sessione di `yggdrasil_ui`.
