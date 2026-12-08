@@ -1,5 +1,7 @@
 # Installazione e servizio systemd — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Su Debian 12 x86_64 pulita un solo comando installa `yggdrasil` come servizio systemd; dopo wizard e riavvio, senza modifiche manuali a MongoDB, `yggdrasil` scarica Asterisk, lo avvia con la configurazione di telephony e ARI risponde.
@@ -61,7 +63,7 @@
     public_keys = ["<base64 di 32 byte>"]
     ```
 
-- [ ] **Step 1: Test di configurazione che falliscono**
+- [x] **Step 1: Test di configurazione che falliscono**
 
 In fondo a `crates/yggdrasil-server/tests/config.rs`:
 
@@ -138,7 +140,7 @@ fn asterisk_section_with_invalid_values_is_rejected() {
 
 Se `write_temp_config` accetta `&str` va bene così (`&format!(…)` è `&String`, deref a `&str`).
 
-- [ ] **Step 2: Test del wizard che falliscono**
+- [x] **Step 2: Test del wizard che falliscono**
 
 In `crates/yggdrasil-server/tests/setup_wizard.rs`, dopo `step3_writes_placeholder_platform_config_and_cancels_shutdown_token`, aggiungere (importare `wizard_router_with_release` e `yggdrasil_server::AsteriskRelease` accanto agli import esistenti):
 
@@ -219,7 +221,7 @@ async fn step3_without_release_still_asks_for_the_manual_update() {
 }
 ```
 
-- [ ] **Step 3: Rosso**
+- [x] **Step 3: Rosso**
 
 ```bash
 L=/home/gigi/Scrivania/Projects/YggdrasilPBX/.superpowers/sdd/2026-10-05-install-systemd/logs; mkdir -p $L
@@ -228,7 +230,7 @@ cargo test --no-fail-fast -p yggdrasil-server --test config --test setup_wizard 
 
 Expected: `EXIT_CODE=101` per errore di compilazione (`asterisk_release`, `AsteriskRelease`, `wizard_router_with_release`, `InvalidAsteriskRelease` non esistono). Poiché un errore di compilazione non distingue i test, dopo l'implementazione dimostrare la sensibilità per mutazione (Step 6).
 
-- [ ] **Step 4: Implementare la configurazione**
+- [x] **Step 4: Implementare la configurazione**
 
 In `crates/yggdrasil-server/src/config.rs`:
 
@@ -286,7 +288,7 @@ fn validate_asterisk_release(release: &AsteriskRelease) -> Result<(), ServerConf
 
 In `load_config`: `if let Some(release) = &raw.asterisk { validate_asterisk_release(release)?; }` e `asterisk_release: raw.asterisk` nel `Config`. `base64` è già una dipendenza del crate (usata in `main.rs`): se non è in `[dependencies]` di `crates/yggdrasil-server/Cargo.toml`, riportarlo. In `lib.rs` aggiungere `AsteriskRelease` al `pub use config::{…}`. Nei letterali `Config { … }` di `tests/serve.rs` e `tests/lifecycle.rs` aggiungere `asterisk_release: None`.
 
-- [ ] **Step 5: Implementare il wizard**
+- [x] **Step 5: Implementare il wizard**
 
 In `crates/yggdrasil-server/src/setup.rs`:
 
@@ -336,7 +338,7 @@ pub fn wizard_router_with_release(
 
 In `crates/yggdrasil-server/src/main.rs`, ramo di setup mode: `config.asterisk_release.clone()` va letto PRIMA che `config` venga spostato in `run`; usare `wizard_router_with_release(state.clone(), release)`. Il `tracing::info!` finale del ramo di setup mode dipende dalla presenza della release: con release presente `"Setup completato. Riavvia il servizio per attivare tutti i sottosistemi."`, altrimenti il testo attuale. (Il fatto che questo messaggio venga loggato a ogni stop in setup mode è una voce di backlog nota: non correggerla qui.)
 
-- [ ] **Step 6: Verde, mutazione, lint**
+- [x] **Step 6: Verde, mutazione, lint**
 
 ```bash
 cargo test --no-fail-fast -p yggdrasil-server --test config --test setup_wizard > $L/t1-green.log 2>&1; echo EXIT_CODE=$?
@@ -357,7 +359,7 @@ cargo fmt --all --check > $L/t1-fmt.log 2>&1; echo EXIT_CODE=$?
 
 Expected: tre `EXIT_CODE=0`. Se `fmt` fallisce: `cargo fmt -p yggdrasil-server` e nient'altro.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -385,7 +387,7 @@ git commit -m "feat: sezione [asterisk] nel TOML, il wizard scrive la release in
 
 Task esplorativo: il binario non è mai stato compilato in un container Debian 12. Gli script sono un punto di partenza; correggere con la modifica minima e registrare ogni correzione con l'errore che l'ha motivata. Limite indicativo: 5 build fallite, poi BLOCKED.
 
-- [ ] **Step 1: Ignorare gli artefatti**
+- [x] **Step 1: Ignorare gli artefatti**
 
 Aggiungere in fondo a `.gitignore`:
 
@@ -393,7 +395,7 @@ Aggiungere in fondo a `.gitignore`:
 /packaging/dist
 ```
 
-- [ ] **Step 2: Unit**
+- [x] **Step 2: Unit**
 
 Creare `packaging/yggdrasil.service`:
 
@@ -428,7 +430,7 @@ WantedBy=multi-user.target
 
 La riga `Documentation=` va tolta se non si conosce l'URL reale del repository (`git remote -v`): nessun URL inventato.
 
-- [ ] **Step 3: Versione della toolchain**
+- [x] **Step 3: Versione della toolchain**
 
 ```bash
 rustc --version
@@ -444,7 +446,7 @@ RUST_TOOLCHAIN=<versione ottenuta>
 
 Il file committato non contiene parentesi angolari.
 
-- [ ] **Step 4: Script dentro il container**
+- [x] **Step 4: Script dentro il container**
 
 Creare `packaging/container-build-release.sh` (eseguibile):
 
@@ -487,7 +489,7 @@ fi
 
 Se il build richiede pacchetti in più (per esempio `libssl-dev`, `cmake`, `clang`), aggiungerli e riportare l'errore che li ha motivati. Se il binario risulta dipendere da librerie non presenti su Debian 12 minimale (`ldd`), riportare l'elenco: va confrontato con `runtime-deps.txt`.
 
-- [ ] **Step 5: Script sull'host**
+- [x] **Step 5: Script sull'host**
 
 Creare `packaging/build-release.sh` (eseguibile):
 
@@ -567,7 +569,7 @@ echo "strumento di verifica: $dist/yggdrasil-sign-linux-x86_64"
 
 Nota: `/src` è montato in sola lettura e contiene `target/` dell'host; `CARGO_TARGET_DIR` punta altrove, quindi non viene usato. Se `cargo` ha bisogno di scrivere in `/src` (per esempio `Cargo.lock` con `--locked` non dovrebbe), riportarlo.
 
-- [ ] **Step 6: Controlli rapidi e build**
+- [x] **Step 6: Controlli rapidi e build**
 
 ```bash
 chmod +x packaging/build-release.sh packaging/container-build-release.sh
@@ -579,7 +581,7 @@ YGGDRASIL_SIGNING_KEY="$HOME/.config/yggdrasil-dev/asterisk-signing.priv" packag
 
 Expected: `0`, `0`, `1` (messaggio che nomina la variabile, nessun container avviato), `0`. Misurare la durata della build riuscita.
 
-- [ ] **Step 7: Verificare gli artefatti**
+- [x] **Step 7: Verificare gli artefatti**
 
 ```bash
 ls -l packaging/dist
@@ -592,7 +594,7 @@ git status --short
 
 Expected: `verify` e `sha256sum -c` a `0`; il tarball contiene `./yggdrasil` (rwxr-xr-x), `./yggdrasil.service`, `./runtime-deps.txt`; nessun container residuo; `git status` non mostra nulla sotto `packaging/dist`. Verificare inoltre, in un container `debian:12-slim` usa-e-getta (`$DEBIAN_SLIM_IMAGE`, `--rm --init`, `timeout 300`), che `yggdrasil-sign-linux-x86_64` parta (uscita 2 con il messaggio d'uso) e che `ldd` del binario `yggdrasil` estratto non riporti `not found` dopo l'installazione dei pacchetti di `runtime-deps.txt` — oppure senza, se non servono: riportare quale dei due.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add .gitignore packaging/yggdrasil.service packaging/versions.env packaging/build-release.sh packaging/container-build-release.sh
@@ -628,7 +630,7 @@ git commit -m "feat: unit systemd e build del tarball di release di yggdrasil in
 
 Questo task scrive lo script e ne prova solo ciò che è provabile senza root e senza toccare l'host (sintassi, analisi statica, rifiuti). L'esecuzione reale avviene nel Task 4, dentro il container. NON eseguire `install.sh` come root sull'host.
 
-- [ ] **Step 1: Valori reali per MongoDB**
+- [x] **Step 1: Valori reali per MongoDB**
 
 Ottenere, senza inventare, la serie di MongoDB Community disponibile per Debian 12 (bookworm) e l'URL della chiave del repository, dalla documentazione ufficiale di installazione su Debian (`https://www.mongodb.com/docs/manual/tutorial/install-mongodb-on-debian/`) e verificando che l'indice del repository esista:
 
@@ -639,7 +641,7 @@ curl -fsSI https://www.mongodb.org/static/pgp/server-8.0.asc; echo EXIT_CODE=$?
 
 Se `8.0` non esiste per bookworm, usare la serie più recente che esiste e riportarlo. La serie va in una variabile in testa allo script (`MONGODB_SERIES`).
 
-- [ ] **Step 2: Scrivere lo script**
+- [x] **Step 2: Scrivere lo script**
 
 Creare `packaging/install.sh` (eseguibile). Struttura obbligatoria:
 
@@ -700,7 +702,7 @@ Funzioni e ordine dei passi (ogni passo stampa una riga `==> …`):
 
 Vincoli: mai `echo`/`printf` della chiave di sessione o dell'URI di MongoDB su stdout/stderr; mai `set -x`; ogni comando che può fallire in silenzio ha un controllo esplicito.
 
-- [ ] **Step 3: Controlli senza root**
+- [x] **Step 3: Controlli senza root**
 
 ```bash
 chmod +x packaging/install.sh
@@ -715,11 +717,11 @@ ls /var/lib/yggdrasil /etc/yggdrasil 2>&1
 
 Expected: `bash -n` 0; `shellcheck` 0 se installato (se non lo è, dirlo: non installarlo); `--help` 0; opzione sconosciuta 2; nessun argomento 2 (parametri obbligatori mancanti); ultima esecuzione 1 con un messaggio che dice che serve root (l'host è Arch e non root: si ferma al controllo di piattaforma); `ls` conferma che sull'host non è stato creato nulla.
 
-- [ ] **Step 4: Aggiornare la build per `VERSION`**
+- [x] **Step 4: Aggiornare la build per `VERSION`**
 
 Modificare `packaging/build-release.sh` (riga `printf '%s\n' "$version" > "$stage/VERSION"` con `chmod 0644`), rieseguire la build (Task 2, Step 6) e verificare che il tarball contenga `./VERSION`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packaging/install.sh packaging/build-release.sh
@@ -742,7 +744,7 @@ git commit -m "feat: install.sh, installazione di yggdrasil come servizio system
 
 Task esplorativo: è la prima volta che il servizio parte sotto systemd con un Asterisk reale e i file di telephony. Ciclo "esegui, leggi l'errore, correggi". Ogni scoperta che tocca codice di produzione: prima un test che fallisce nel crate interessato, poi la modifica. Non indebolire le verifiche per farle passare. Ogni allentamento dell'hardening della unit va motivato con il sintomo. Limite indicativo: 10 esecuzioni fallite, poi DONE_WITH_CONCERNS o BLOCKED con lo stato esatto.
 
-- [ ] **Step 1: Immagine di test**
+- [x] **Step 1: Immagine di test**
 
 Creare `packaging/test/Dockerfile`:
 
@@ -760,7 +762,7 @@ CMD ["/sbin/init"]
 
 `BASE` = `DEBIAN_IMAGE` di `asterisk-build/versions.env`.
 
-- [ ] **Step 2: Script sull'host**
+- [x] **Step 2: Script sull'host**
 
 Creare `packaging/install-test.sh` (eseguibile). Comportamento obbligatorio:
 
@@ -774,7 +776,7 @@ Creare `packaging/install-test.sh` (eseguibile). Comportamento obbligatorio:
 - in caso di fallimento, prima della pulizia: `docker exec "$name" journalctl -u yggdrasil --no-pager -n 200` e gli ultimi log di Asterisk su stderr;
 - il codice di uscita è quello di `in-container-test.sh`.
 
-- [ ] **Step 3: Script dentro il container**
+- [x] **Step 3: Script dentro il container**
 
 Creare `packaging/test/in-container-test.sh` (eseguibile), `set -euo pipefail`, con una funzione `check "<descrizione>" <comando…>` che stampa `OK …` / `FALLITO …` e fa fallire lo script. Sequenza:
 
@@ -800,7 +802,7 @@ Creare `packaging/test/in-container-test.sh` (eseguibile), `set -euo pipefail`, 
 
 Riga finale: `test di installazione superato`.
 
-- [ ] **Step 4: Eseguire e iterare**
+- [x] **Step 4: Eseguire e iterare**
 
 ```bash
 chmod +x packaging/install-test.sh packaging/test/in-container-test.sh
@@ -817,7 +819,7 @@ Numerare i log (`t4-run-1.log`, `t4-run-2.log`, …). Per ogni fallimento: sinto
 - se `ProtectSystem=strict` o un'altra opzione di hardening impedisce il funzionamento: allentare solo quell'opzione o aggiungere il percorso a `ReadWritePaths`, con il sintomo nel report;
 - dopo ogni esecuzione `docker ps` non deve mostrare container del test.
 
-- [ ] **Step 5: Interruzione e verifica finale**
+- [x] **Step 5: Interruzione e verifica finale**
 
 ```bash
 YGGDRASIL_VERIFY_KEY="$HOME/.config/yggdrasil-dev/asterisk-signing.pub" packaging/install-test.sh > $L/t4-sigterm.log 2>&1 &
@@ -835,7 +837,7 @@ git status --short
 
 Expected: tutti `EXIT_CODE=0`; `t4-final.log` termina con `test di installazione superato`; nel log non compaiono la chiave di sessione, la password ARI né la chiave privata.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add packaging/test packaging/install-test.sh packaging/install.sh packaging/yggdrasil.service packaging/build-release.sh crates
@@ -858,7 +860,7 @@ Aggiungere solo i file realmente modificati. Se ci sono modifiche a codice Rust,
 - Consumes: commit dei Task 1–4 e i report `task-N-report.md` in `/home/gigi/Scrivania/Projects/YggdrasilPBX/.superpowers/sdd/2026-10-05-install-systemd/`.
 - Produces: niente.
 
-- [ ] **Step 1: Suite completa**
+- [x] **Step 1: Suite completa**
 
 ```bash
 cargo test --workspace -- --test-threads=1 > $L/t5-suite.log 2>&1; echo EXIT_CODE=$?
@@ -870,7 +872,7 @@ grep -n '^+.*\(\.unwrap()\|\.expect(\|panic!(\)' $L/t5-src.diff; echo EXIT_CODE=
 
 Expected: i primi quattro `0`; il `grep` non stampa righe (`EXIT_CODE=1`). Totale dei test = somma dei `N passed` delle righe `test result:`; è superiore a 341 (almeno +6 dal Task 1); riportare il numero esatto. Se qualcosa fallisce: BLOCKED, senza toccare i documenti.
 
-- [ ] **Step 2: `packaging/README.md`**
+- [x] **Step 2: `packaging/README.md`**
 
 Guida in italiano, con valori reali presi da script e report:
 - cosa c'è nella directory e cosa produce ciascuno script;
@@ -885,7 +887,7 @@ Guida in italiano, con valori reali presi da script e report:
 
 Nessun percorso della home dell'utente, nessun materiale di chiave.
 
-- [ ] **Step 3: `STATE.md` e `JOURNAL.md`**
+- [x] **Step 3: `STATE.md` e `JOURNAL.md`**
 
 `docs/progress/STATE.md`: riga `Aggiornato:` a `2026-10-05 (packaging, pezzo 2: installazione e servizio systemd)`; voce `- **Installazione e servizio systemd** (packaging, pezzo 2; branch `feat/install-systemd`): …` prima di `## PROSSIMA AZIONE CONCRETA` (sezione `[asterisk]` e wizard, unit, build di release, `install.sh`, test di installazione con cosa verifica, scoperte, totale dei test reale); in `## PROSSIMA AZIONE CONCRETA`: pezzo 2 completato sul branch, merge NON ancora eseguito (solo dopo conferma dell'utente, nessun push), resta il pezzo 3 (workflow di release CI, default di `install.sh`, riconciliazione ADR-0001/ADR-0004); la voce "prima voce del pezzo 2: smoke test con la configurazione completa di telephony" va chiusa se il test di installazione l'ha coperta; le voci di backlog che questo pezzo chiude vanno tolte, quelle nuove aggiunte, le altre restano invariate.
 
@@ -893,7 +895,7 @@ Nessun percorso della home dell'utente, nessun materiale di chiave.
 
 Ogni affermazione corrisponde a un commit o a un log.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add packaging/README.md asterisk-build/README.md docs/progress/STATE.md docs/progress/JOURNAL.md

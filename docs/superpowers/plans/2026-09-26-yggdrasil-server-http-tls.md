@@ -1,5 +1,7 @@
 # yggdrasil-server HTTP/TLS Layer Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the HTTP/TLS bootstrap layer of `yggdrasil-server` (the `yggdrasil` binary): a TOML config loader, TLS validation, and a `run()` entrypoint that binds ports according to one of three modes (`direct_http` / `direct_tls` / `behind_proxy`), with HTTP→HTTPS redirect and reverse-proxy header trust.
@@ -44,7 +46,7 @@ The spec describes what the software must do; it does not enumerate every input 
 **Interfaces:**
 - Produces: empty module skeleton (`config`, `tls`, `redirect`, `proxy`, `serve`) that later tasks fill in. `main.rs` becomes a thin wrapper calling `yggdrasil_server::` items (fleshed out fully in Task 7).
 
-- [ ] **Step 1: Add new shared dependencies to the workspace root**
+- [x] **Step 1: Add new shared dependencies to the workspace root**
 
 Edit `/home/gigi/Scrivania/Projects/YggdrasilPBX/Cargo.toml`, in `[workspace.dependencies]`, add these four lines (keep existing entries untouched):
 
@@ -65,7 +67,7 @@ documented default recommendation, not a workspace-specific choice; no action ne
 if the build environment already has them, otherwise install `cmake` alongside the
 Rust toolchain.
 
-- [ ] **Step 2: Update `crates/yggdrasil-server/Cargo.toml`**
+- [x] **Step 2: Update `crates/yggdrasil-server/Cargo.toml`**
 
 Replace the file's contents with:
 
@@ -111,7 +113,7 @@ tempfile = { workspace = true }
 
 Note: this crate has no `[lib]` section because none is needed — Cargo auto-detects `src/lib.rs` and derives the library target name (`yggdrasil_server`) from the package name automatically, exactly as it already does for `yggdrasil-asterisk-supervisor`.
 
-- [ ] **Step 3: Create `crates/yggdrasil-server/src/lib.rs`**
+- [x] **Step 3: Create `crates/yggdrasil-server/src/lib.rs`**
 
 ```rust
 //! Layer di avvio HTTP/TLS di `yggdrasil-server` — vedi
@@ -133,7 +135,7 @@ pub use serve::run;
 pub use tls::load_tls_config;
 ```
 
-- [ ] **Step 4: Create empty placeholder modules so the crate compiles**
+- [x] **Step 4: Create empty placeholder modules so the crate compiles**
 
 Create `crates/yggdrasil-server/src/config.rs`:
 
@@ -167,7 +169,7 @@ Create `crates/yggdrasil-server/src/serve.rs`:
 
 These placeholders will not compile as-is against `lib.rs`'s `pub use` lines (the names don't exist yet) — that is expected and corrected immediately below in the same task, not left broken between tasks.
 
-- [ ] **Step 5: Make the placeholder actually compile for this task**
+- [x] **Step 5: Make the placeholder actually compile for this task**
 
 Since `lib.rs` re-exports names that don't exist yet, temporarily comment out the five `pub use` lines added in Step 3, leaving only the five `mod` declarations active:
 
@@ -193,11 +195,11 @@ mod tls;
 // pub use tls::load_tls_config;
 ```
 
-- [ ] **Step 6: Leave `main.rs` untouched for now**
+- [x] **Step 6: Leave `main.rs` untouched for now**
 
 `crates/yggdrasil-server/src/main.rs` already exists as an empty `fn main() {}` stub (or equivalent) from the original scaffold — verify with `cat crates/yggdrasil-server/src/main.rs` that it still compiles standalone; do not modify it in this task (Task 7 rewrites it fully).
 
-- [ ] **Step 7: Verify the workspace still builds**
+- [x] **Step 7: Verify the workspace still builds**
 
 Run: `cargo build --workspace`
 Expected: success. Five new unused-`mod`-content warnings are fine (empty files); no errors.
@@ -205,7 +207,7 @@ Expected: success. Five new unused-`mod`-content warnings are fine (empty files)
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: clean (empty files with just a comment produce no clippy warnings).
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add Cargo.toml Cargo.lock crates/yggdrasil-server/Cargo.toml crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/src/config.rs crates/yggdrasil-server/src/tls.rs crates/yggdrasil-server/src/redirect.rs crates/yggdrasil-server/src/proxy.rs crates/yggdrasil-server/src/serve.rs
@@ -226,7 +228,7 @@ git commit -m "chore: centralizza nuove dipendenze condivise, scaffold yggdrasil
 
 `Mode` is an internally-tagged enum (`#[serde(tag = "mode", rename_all = "snake_case")]`) so a TOML file with `mode = "direct_tls"` but no `https_port`/`cert_path`/`key_path` fails to parse with a "missing field" error — this exact behavior (internally-tagged enum with a struct variant, flattened into a parent struct, deserialized by the `toml` crate) was verified against real `toml` 1.1.6 + `serde` 1.x source and a compiled reproduction before writing this plan; it works exactly as shown below.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/yggdrasil-server/tests/config.rs`:
 
@@ -394,12 +396,12 @@ fn missing_config_file_gives_a_clear_error_not_a_panic() {
 }
 ```
 
-- [ ] **Step 2: Run tests, verify they fail**
+- [x] **Step 2: Run tests, verify they fail**
 
 Run: `cargo test -p yggdrasil-server --test config`
 Expected: FAIL — `load_config`/`Mode`/`ServerConfigError` don't exist yet (compile error).
 
-- [ ] **Step 3: Implement `config.rs`**
+- [x] **Step 3: Implement `config.rs`**
 
 Replace `crates/yggdrasil-server/src/config.rs` entirely with:
 
@@ -531,7 +533,7 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
 
 Note on `rejects_invalid_bind_addr`: `std::net::IpAddr` implements `serde::Deserialize` directly (via its `FromStr` impl, as part of `serde`'s standard-library support) — an invalid string surfaces as a `toml::de::Error` from the `toml::from_str` call itself, with no custom validation code needed for this field.
 
-- [ ] **Step 4: Enable the `config` re-export**
+- [x] **Step 4: Enable the `config` re-export**
 
 In `crates/yggdrasil-server/src/lib.rs`, uncomment exactly this one line (leave the other four `pub use` lines commented — later tasks uncomment their own):
 
@@ -539,17 +541,17 @@ In `crates/yggdrasil-server/src/lib.rs`, uncomment exactly this one line (leave 
 pub use config::{Config, Mode, ServerConfigError, load_config};
 ```
 
-- [ ] **Step 5: Run tests, verify they pass**
+- [x] **Step 5: Run tests, verify they pass**
 
 Run: `cargo test -p yggdrasil-server --test config`
 Expected: PASS (8 tests).
 
-- [ ] **Step 6: Verify fmt/clippy**
+- [x] **Step 6: Verify fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/config.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/tests/config.rs
@@ -571,7 +573,7 @@ git commit -m "feat(yggdrasil-server): aggiungi Config, Mode, ServerConfigError,
 
 `axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key) -> io::Result<RustlsConfig>` is the real, verified signature (checked against the `axum-server` 0.8.0 source in this plan's research) — it is `async fn`, and it performs real certificate/key parsing (not just an existence check), so a corrupt PEM or a mismatched key fails here with a real `io::Error`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/yggdrasil-server/tests/tls.rs`:
 
@@ -625,12 +627,12 @@ async fn rejects_a_corrupted_cert_file() {
 }
 ```
 
-- [ ] **Step 2: Run tests, verify they fail**
+- [x] **Step 2: Run tests, verify they fail**
 
 Run: `cargo test -p yggdrasil-server --test tls`
 Expected: FAIL — `load_tls_config` doesn't exist yet.
 
-- [ ] **Step 3: Implement `tls.rs`**
+- [x] **Step 3: Implement `tls.rs`**
 
 Replace `crates/yggdrasil-server/src/tls.rs` entirely with:
 
@@ -653,7 +655,7 @@ pub async fn load_tls_config(
 }
 ```
 
-- [ ] **Step 4: Enable the `tls` re-export**
+- [x] **Step 4: Enable the `tls` re-export**
 
 In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 
@@ -661,17 +663,17 @@ In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 pub use tls::load_tls_config;
 ```
 
-- [ ] **Step 5: Run tests, verify they pass**
+- [x] **Step 5: Run tests, verify they pass**
 
 Run: `cargo test -p yggdrasil-server --test tls`
 Expected: PASS (3 tests).
 
-- [ ] **Step 6: Verify fmt/clippy**
+- [x] **Step 6: Verify fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/tls.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/tests/tls.rs
@@ -692,7 +694,7 @@ git commit -m "feat(yggdrasil-server): aggiungi load_tls_config"
 
 `axum::response::Redirect::permanent()` produces a **308**, not the 301 the spec calls for (verified against the `axum` 0.8.9 source in this plan's research) — so the response is built directly with `axum::http::StatusCode::MOVED_PERMANENTLY` (301) and an explicit `Location` header instead of using that helper.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `crates/yggdrasil-server/tests/redirect.rs`:
 
@@ -730,12 +732,12 @@ async fn redirects_to_https_preserving_host_path_and_query() {
 }
 ```
 
-- [ ] **Step 2: Run test, verify it fails**
+- [x] **Step 2: Run test, verify it fails**
 
 Run: `cargo test -p yggdrasil-server --test redirect`
 Expected: FAIL — `redirect_router` doesn't exist yet.
 
-- [ ] **Step 3: Implement `redirect.rs`**
+- [x] **Step 3: Implement `redirect.rs`**
 
 Replace `crates/yggdrasil-server/src/redirect.rs` entirely with:
 
@@ -768,7 +770,7 @@ async fn redirect_to_https(request: Request) -> Response {
 }
 ```
 
-- [ ] **Step 4: Enable the `redirect` re-export**
+- [x] **Step 4: Enable the `redirect` re-export**
 
 In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 
@@ -776,17 +778,17 @@ In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 pub use redirect::redirect_router;
 ```
 
-- [ ] **Step 5: Run test, verify it passes**
+- [x] **Step 5: Run test, verify it passes**
 
 Run: `cargo test -p yggdrasil-server --test redirect`
 Expected: PASS (1 test).
 
-- [ ] **Step 6: Verify fmt/clippy**
+- [x] **Step 6: Verify fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/redirect.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/tests/redirect.rs
@@ -807,7 +809,7 @@ git commit -m "feat(yggdrasil-server): aggiungi redirect_router (301 HTTP->HTTPS
 
 Falls back to the real peer address (`ConnectInfo`) and `ClientScheme::Http` when `X-Forwarded-For`/`X-Forwarded-Proto` are absent — this is Review Focus item 5.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/yggdrasil-server/tests/proxy.rs`:
 
@@ -874,12 +876,12 @@ async fn falls_back_to_peer_address_and_http_when_headers_absent() {
 }
 ```
 
-- [ ] **Step 2: Run tests, verify they fail**
+- [x] **Step 2: Run tests, verify they fail**
 
 Run: `cargo test -p yggdrasil-server --test proxy`
 Expected: FAIL — `ClientAddr`/`ClientScheme`/`trust_forwarded_headers` don't exist yet.
 
-- [ ] **Step 3: Implement `proxy.rs`**
+- [x] **Step 3: Implement `proxy.rs`**
 
 Replace `crates/yggdrasil-server/src/proxy.rs` entirely with:
 
@@ -934,7 +936,7 @@ pub async fn trust_forwarded_headers(
 }
 ```
 
-- [ ] **Step 4: Enable the `proxy` re-export**
+- [x] **Step 4: Enable the `proxy` re-export**
 
 In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 
@@ -942,17 +944,17 @@ In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 pub use proxy::{ClientAddr, ClientScheme, trust_forwarded_headers};
 ```
 
-- [ ] **Step 5: Run tests, verify they pass**
+- [x] **Step 5: Run tests, verify they pass**
 
 Run: `cargo test -p yggdrasil-server --test proxy`
 Expected: PASS (2 tests).
 
-- [ ] **Step 6: Verify fmt/clippy**
+- [x] **Step 6: Verify fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/proxy.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/tests/proxy.rs
@@ -974,7 +976,7 @@ git commit -m "feat(yggdrasil-server): aggiungi middleware trust_forwarded_heade
 
 Shutdown design: a single `tokio_util::sync::CancellationToken` is created in `run()`; one spawned task awaits the caller's `shutdown` future once and calls `.cancel()` on it. Every listener derives its own shutdown signal from `token.clone().cancelled()` (an already-fired token still resolves `.cancelled()` immediately for a *new* clone/waiter — this is `tokio-util`'s documented behavior, verified against its 0.7.19 source in this plan's research — so there is no missed-wakeup race regardless of how many listeners subscribe or when). For `direct_tls`, `axum-server`'s own `Handle` (not `CancellationToken` directly) drives its graceful shutdown, bridged by a second small spawned task.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/yggdrasil-server/tests/serve.rs`:
 
@@ -1159,12 +1161,12 @@ async fn behind_proxy_serves_the_app_router_without_redirect() {
 }
 ```
 
-- [ ] **Step 2: Run tests, verify they fail**
+- [x] **Step 2: Run tests, verify they fail**
 
 Run: `cargo test -p yggdrasil-server --test serve`
 Expected: FAIL — `run` doesn't exist yet.
 
-- [ ] **Step 3: Implement `serve.rs`**
+- [x] **Step 3: Implement `serve.rs`**
 
 Replace `crates/yggdrasil-server/src/serve.rs` entirely with:
 
@@ -1295,7 +1297,7 @@ async fn run_direct_tls(
 
 Note on `direct_tls_fails_cleanly_when_https_port_is_already_taken`: `tokio::try_join!` polls both `https_fut` and `http_fut` concurrently; the moment either resolves to `Err`, `try_join!` returns that error immediately and drops the other (still-pending) future in place — since neither is a detached `tokio::spawn`ed task, dropping it releases its listener/connection state, so no orphaned listener survives the failed `run()` call.
 
-- [ ] **Step 4: Enable the `serve` re-export**
+- [x] **Step 4: Enable the `serve` re-export**
 
 In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 
@@ -1303,17 +1305,17 @@ In `crates/yggdrasil-server/src/lib.rs`, uncomment:
 pub use serve::run;
 ```
 
-- [ ] **Step 5: Run tests, verify they pass**
+- [x] **Step 5: Run tests, verify they pass**
 
 Run: `cargo test -p yggdrasil-server --test serve`
 Expected: PASS (4 tests).
 
-- [ ] **Step 6: Verify fmt/clippy**
+- [x] **Step 6: Verify fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/serve.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/tests/serve.rs
@@ -1334,7 +1336,7 @@ git commit -m "feat(yggdrasil-server): aggiungi run() (bind per modalità, redir
 - Consumes: everything produced by Tasks 1-6.
 - Produces: a working `yggdrasil` binary that loads `config.toml`, builds a placeholder `Router`, and calls `run()` until `Ctrl+C`.
 
-- [ ] **Step 1: Write `main.rs`**
+- [x] **Step 1: Write `main.rs`**
 
 Replace `crates/yggdrasil-server/src/main.rs` entirely with:
 
@@ -1388,7 +1390,7 @@ async fn main() {
 
 No `unwrap()`/`panic!()`/`.expect()` anywhere in this file, consistent with the Global Constraints (this is real production entrypoint code, not a test fixture).
 
-- [ ] **Step 2: Add the crate-level doc comment**
+- [x] **Step 2: Add the crate-level doc comment**
 
 In `crates/yggdrasil-server/src/lib.rs`, replace the existing `//!` header (from Task 1) with:
 
@@ -1425,7 +1427,7 @@ pub use serve::run;
 pub use tls::load_tls_config;
 ```
 
-- [ ] **Step 3: Verify the crate and the whole workspace**
+- [x] **Step 3: Verify the crate and the whole workspace**
 
 Run: `cargo build --workspace`
 Expected: success.
@@ -1439,7 +1441,7 @@ Expected: clean.
 Run: `cargo test --workspace -- --test-threads=1`
 Expected: success — this must include the 101 pre-existing tests (47 yggdrasil-acl + 31 yggdrasil-db + 12 yggdrasil-asterisk-supervisor + 6 yggdrasil-updater + 5 yggdrasil-ari) plus this plan's 18, for 119 total. Copy the real number from the command's own output into the STATE.md/JOURNAL.md updates in Step 4 — do not use this plan's arithmetic if the real run disagrees with it.
 
-- [ ] **Step 4: Update progress tracking**
+- [x] **Step 4: Update progress tracking**
 
 Read `docs/progress/STATE.md` and `docs/progress/JOURNAL.md` in full first, to match their existing style and structure.
 

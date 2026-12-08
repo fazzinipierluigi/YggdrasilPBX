@@ -1,5 +1,7 @@
 # Chiamate base end-to-end (Fase 1, pezzo 1) — piano di implementazione
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** chiamate reali fra interni e verso/da trunk, con rotte, reload senza interruzioni e
@@ -107,7 +109,7 @@ container di test.
   - `provision_tenant(ctx, slug, display_name, control_migrations, tenant_migrations: &[&MigrationSet])`;
     `migrate_tenants` applica `[&yggdrasil_acl::SEED_MIGRATIONS, &yggdrasil_telephony::TELEPHONY_MIGRATIONS]`.
 
-- [ ] **Step 1: test che falliscono** in `tests/route.rs`: `outbound_routes_are_listed_by_priority`,
+- [x] **Step 1: test che falliscono** in `tests/route.rs`: `outbound_routes_are_listed_by_priority`,
   `duplicate_priority_is_rejected`, `route_with_missing_trunk_is_not_found`,
   `inbound_route_with_missing_destination_is_not_found`, `duplicate_trunk_did_is_rejected`,
   `injection_characters_are_rejected` (pattern `_0X.\n[evil]`, prepend `1;x`, DID `1,2`);
@@ -116,11 +118,11 @@ container di test.
   in `extension.rs`/`queue.rs`: `destination_of_inbound_route_cannot_be_deleted`;
   in `tenant_migrations_startup.rs`: tenant con trunk legacy → dopo `migrate_tenants` ha
   `auth_mode: "registration"` e gli indici esistono; secondo giro idempotente.
-- [ ] **Step 2:** eseguire i test, attesi rossi (simboli mancanti).
-- [ ] **Step 3:** implementare tipi, validatori, CRUD, integrità, migrazioni e la nuova firma
+- [x] **Step 2:** eseguire i test, attesi rossi (simboli mancanti).
+- [x] **Step 3:** implementare tipi, validatori, CRUD, integrità, migrazioni e la nuova firma
   di `provision_tenant` (aggiornare tutti i chiamanti trovati con codebase-memory).
-- [ ] **Step 4:** test del crate e del server verdi; suite completa verde.
-- [ ] **Step 5: commit** `feat: rotte in uscita e in entrata, trunk con autenticazione per IP, CallerID (Fase 1, pezzo 1)`.
+- [x] **Step 4:** test del crate e del server verdi; suite completa verde.
+- [x] **Step 5: commit** `feat: rotte in uscita e in entrata, trunk con autenticazione per IP, CallerID (Fase 1, pezzo 1)`.
 
 ### Task 2: Configurazione generata per chiamate reali
 
@@ -133,7 +135,7 @@ container di test.
 - Produces: `generate_config(mongo, config_dir)` invariata nella firma; contenuto dei file
   come da spec, sezione "Configurazione generata".
 
-- [ ] **Step 1: test che falliscono** (asserzioni sul testo dei file generati):
+- [x] **Step 1: test che falliscono** (asserzioni sul testo dei file generati):
   - `pjsip_has_global_identifier_order_and_tcp_transport`: contiene `[global]`,
     `endpoint_identifier_order = ip,username`, `[transport-udp]` e `[transport-tcp]` su
     `0.0.0.0:5060`; nessuna sezione `type = endpoint` chiamata `anonymous`.
@@ -158,11 +160,11 @@ container di test.
     il ramo `any` dopo gli esatti, e il ramo finale per DID senza rotta con `Log(NOTICE,` e `Hangup(1)`.
   - `tenants_never_include_each_other`: due tenant con le stesse rotte → nessun `include`
     di `tenant-beta` dentro un context di `acme` e viceversa.
-- [ ] **Step 2:** rossi.
-- [ ] **Step 3:** estendere `generate_config` (una funzione privata per sezione; nessun
+- [x] **Step 2:** rossi.
+- [x] **Step 3:** estendere `generate_config` (una funzione privata per sezione; nessun
   valore scritto senza i validatori del Task 1).
-- [ ] **Step 4:** verdi; suite completa verde.
-- [ ] **Step 5: commit** `feat: configurazione PJSIP e dialplan per rotte, trunk per IP, alaw e TCP`.
+- [x] **Step 4:** verdi; suite completa verde.
+- [x] **Step 5: commit** `feat: configurazione PJSIP e dialplan per rotte, trunk per IP, alaw e TCP`.
 
 ### Task 3: API delle rotte, moduli RBAC `Routes` e `ActiveCalls`
 
@@ -184,18 +186,18 @@ container di test.
   `AlreadyExists` → 409, `Conflict` → 409; i `DELETE` di trunk, interni e code mappano
   `Conflict` → 409.
 
-- [ ] **Step 1: test che falliscono** in `tests/call_routes.rs` (stesso stile di
+- [x] **Step 1: test che falliscono** in `tests/call_routes.rs` (stesso stile di
   `tests/trunks.rs`): CRUD completo 201/200/204; 422 per pattern non valido e trunk
   inesistente; 409 per priorità duplicata e per cancellazione di un trunk usato; 403 per
   utente con `Routes: Elenco` che tenta `POST`; 401 senza sessione; dopo una creazione
   `pjsip.conf`/`extensions.conf` nella directory di configurazione contengono la rotta e
   `asterisk_reload` è stato notificato. Test seed: dopo la v3 `tenant-admin` ha le due grant,
   `down` le toglie. Test slug: `calls`, `outbound-routes`, `inbound-routes` riservati.
-- [ ] **Step 2:** rossi.
-- [ ] **Step 3:** implementare; aggiungere le nuove route al test d'inventario "nessuna route
+- [x] **Step 2:** rossi.
+- [x] **Step 3:** implementare; aggiungere le nuove route al test d'inventario "nessuna route
   nuda" se ne esiste uno per le API REST (cercarlo con codebase-memory: `RequiredPermission`).
-- [ ] **Step 4:** verdi; suite completa verde.
-- [ ] **Step 5: commit** `feat: API delle rotte e moduli RBAC Routes e ActiveCalls`.
+- [x] **Step 4:** verdi; suite completa verde.
+- [x] **Step 5: commit** `feat: API delle rotte e moduli RBAC Routes e ActiveCalls`.
 
 ### Task 4: Reload dei moduli via ARI, senza riavvio
 
@@ -219,17 +221,17 @@ container di test.
   Nota per la UI: aggiornare i tipi speculari in `yggdrasil-ui` se esistono
   (`ui_status.rs`/conversione) senza cambiare la dashboard oltre a non rompersi.
 
-- [ ] **Step 1: test che falliscono**: `reload_uses_ari_and_does_not_restart` (dopo una
+- [x] **Step 1: test che falliscono**: `reload_uses_ari_and_does_not_restart` (dopo una
   notifica `.fake_asterisk_reloads` ha 3 righe nell'ordine atteso, `.fake_asterisk_starts`
   ne ha 1, `last_reload.ok == true`); `burst_of_notifications_reloads_once` (10 notifiche in
   100 ms → 3 righe); `failed_reload_falls_back_to_restart` (con il marker → 2 avvii,
   `last_reload.ok == false`); test di `reload_module` contro un server axum di prova (204,
   401, 500).
-- [ ] **Step 2:** rossi.
-- [ ] **Step 3:** implementare.
-- [ ] **Step 4:** verdi (anche 5 ripetizioni dei test del supervisor, per la stabilità);
+- [x] **Step 2:** rossi.
+- [x] **Step 3:** implementare.
+- [x] **Step 4:** verdi (anche 5 ripetizioni dei test del supervisor, per la stabilità);
   suite completa verde.
-- [ ] **Step 5: commit** `feat: reload della configurazione via ARI senza riavviare Asterisk`.
+- [x] **Step 5: commit** `feat: reload della configurazione via ARI senza riavviare Asterisk`.
 
 ### Task 5: Client degli eventi ARI e modello delle chiamate attive
 
@@ -256,16 +258,16 @@ container di test.
     `Known(..)`; applica `ChannelCreated`/`ChannelStateChange`/`ChannelConnectedLine`/
     `ChannelDestroyed`; a disconnessione pubblica `Unavailable` e riprova con backoff
     (1 s, ×2, massimo 30 s); termina su `shutdown`.
-- [ ] **Step 1: test che falliscono** con un server axum di prova che espone `/ari/channels`
+- [x] **Step 1: test che falliscono** con un server axum di prova che espone `/ari/channels`
   e un WebSocket `/ari/events`: `snapshot_then_events_build_state`;
   `destroyed_channel_disappears`; `disconnect_publishes_unavailable_then_resyncs` (il server
   chiude il WS, poi lo riapre con un elenco di canali diverso → stato uguale al nuovo
   elenco); `wrong_credentials_keep_unavailable`; unit test di `tenant_of` con slug `a-b` e
   `a` entrambi noti e canale `PJSIP/a-b-100-0001` → `a-b`.
-- [ ] **Step 2:** rossi.
-- [ ] **Step 3:** implementare.
-- [ ] **Step 4:** verdi; suite completa verde.
-- [ ] **Step 5: commit** `feat: eventi ARI e chiamate attive`.
+- [x] **Step 2:** rossi.
+- [x] **Step 3:** implementare.
+- [x] **Step 4:** verdi; suite completa verde.
+- [x] **Step 5: commit** `feat: eventi ARI e chiamate attive`.
 
 ### Task 6: Chiamate attive nel server
 
@@ -285,13 +287,13 @@ container di test.
   `tenant == Some(t)`) e `GET /platform/calls/active` (sessione di piattaforma, tutti i
   canali). Risposta JSON `{"available": bool, "calls": [...]}`; `Unavailable` →
   `available: false`, `calls: []`.
-- [ ] **Step 1: test che falliscono**: un tenant vede solo i propri canali (canali di `acme`,
+- [x] **Step 1: test che falliscono**: un tenant vede solo i propri canali (canali di `acme`,
   `beta` e senza tenant nel `watch`); utente senza `ActiveCalls` → 403; senza sessione → 401;
   piattaforma vede tutto; `Unavailable` → `available: false`.
-- [ ] **Step 2:** rossi.
-- [ ] **Step 3:** implementare.
-- [ ] **Step 4:** verdi; suite completa verde.
-- [ ] **Step 5: commit** `feat: API delle chiamate attive per tenant e piattaforma`.
+- [x] **Step 2:** rossi.
+- [x] **Step 3:** implementare.
+- [x] **Step 4:** verdi; suite completa verde.
+- [x] **Step 5: commit** `feat: API delle chiamate attive per tenant e piattaforma`.
 
 ### Task 7: Asterisk con i moduli necessari, test end-to-end con SIPp, documenti
 
@@ -306,17 +308,17 @@ container di test.
 **Interfaces:**
 - Consumes: tutti i task precedenti.
 
-- [ ] **Step 1:** verificare nel tarball esistente (`asterisk-build/dist/`, quello autonomo
+- [x] **Step 1:** verificare nel tarball esistente (`asterisk-build/dist/`, quello autonomo
   da 133346287 B) la presenza di `res_pjsip_endpoint_identifier_ip.so`, `codec_alaw.so`,
   `codec_ulaw.so`, `res_pjsip_transport_websocket` non serve; TCP è in `res_pjsip`. Se manca
   un modulo: aggiungerlo a `REQUIRED_MODULES` e ricostruire con `asterisk-build/build.sh`
   (container, rete verso downloads.asterisk.org e apt). Riportare l'elenco dei moduli nel
   report.
-- [ ] **Step 2:** immagine SIPp di test: `debian:12` + `apt-get install sip-tester` con
+- [x] **Step 2:** immagine SIPp di test: `debian:12` + `apt-get install sip-tester` con
   versione fissata (ricavata con `apt-cache policy sip-tester` nel container e scritta in
   `packaging/test/sipp/Dockerfile`), costruita e rimossa da `install-test.sh`; il container
   SIPp sta sulla rete Docker del test.
-- [ ] **Step 3:** nuova sezione del test di installazione (dopo la 16b), con il canale `/relay`
+- [x] **Step 3:** nuova sezione del test di installazione (dopo la 16b), con il canale `/relay`
   o le API per creare: tenant `acme` (già dal wizard) con interni 100 e 101, trunk `prov` di
   tipo `ip` con host = IP del container SIPp provider, rotta in uscita `_0X.` strip 1 prepend
   `39`, rotta in entrata DID `0612345678` → 100; tenant `beta` con interno 100. Verifiche,
@@ -334,13 +336,13 @@ container di test.
   6. `beta-100` chiama `101` → nessun interno di `acme` squilla (risposta 404 o chiusura
      senza 200);
   7. `INVITE` senza autenticazione da un IP non di trunk → 401 o 403.
-- [ ] **Step 4:** `build-release.sh` completo (`YGGDRASIL_SIGNING_KEY` = percorso della
+- [x] **Step 4:** `build-release.sh` completo (`YGGDRASIL_SIGNING_KEY` = percorso della
   chiave di sviluppo) e matrice ridotta: debian-12 e alpine-3.22, modalità explicit e
   rendered, una dopo l'altra, senza cargo in parallelo sull'host
   (`YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub`).
-- [ ] **Step 5:** documenti: README di packaging (SIP 5060 UDP/TCP da aprire, trunk per IP,
+- [x] **Step 5:** documenti: README di packaging (SIP 5060 UDP/TCP da aprire, trunk per IP,
   reload via ARI), roadmap (Fase 1: pezzo 1 completato sul branch, merge in attesa), STATE e
   JOURNAL (merge non eseguito), spec con stato e scostamenti.
-- [ ] **Step 6:** suite, fmt, clippy, shellcheck (in container se non c'è sull'host) verdi;
+- [x] **Step 6:** suite, fmt, clippy, shellcheck (in container se non c'è sull'host) verdi;
   Docker pulito.
-- [ ] **Step 7: commit** `test: chiamate end-to-end con SIPp contro l'Asterisk installato, documenti (Fase 1, pezzo 1)`.
+- [x] **Step 7: commit** `test: chiamate end-to-end con SIPp contro l'Asterisk installato, documenti (Fase 1, pezzo 1)`.

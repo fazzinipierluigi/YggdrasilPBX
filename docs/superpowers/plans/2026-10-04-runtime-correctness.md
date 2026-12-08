@@ -1,5 +1,7 @@
 # Correttezza runtime — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Correggere sette difetti di runtime in server, supervisor e client ARI: ping senza timeout, reload durante il backoff, collisione Extension/Queue, cookie non rimosso sul 401, `/healthz` sotto `resolve_tenant`, `ctrl_c` fallito, SIGTERM non gestito.
@@ -45,7 +47,7 @@ Condizioni che la spec implica e che nessun test del piano esercita. Punti di co
 - Consumes: niente.
 - Produces: `AriClient::ping` restituisce `Err(AriError::Http(e))` con `e.is_timeout()` dopo 2 s senza risposta. Firma invariata.
 
-- [ ] **Step 1: Abilitare `net` e `time` di tokio nei test**
+- [x] **Step 1: Abilitare `net` e `time` di tokio nei test**
 
 In `crates/yggdrasil-ari/Cargo.toml`, la riga di `[dev-dependencies]`
 
@@ -59,7 +61,7 @@ diventa
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time"] }
 ```
 
-- [ ] **Step 2: Scrivere il test che fallisce**
+- [x] **Step 2: Scrivere il test che fallisce**
 
 Aggiungere in fondo a `crates/yggdrasil-ari/tests/client.rs`:
 
@@ -90,7 +92,7 @@ async fn ping_times_out_when_server_accepts_but_never_responds() {
 }
 ```
 
-- [ ] **Step 3: Eseguire il test e verificare che fallisce**
+- [x] **Step 3: Eseguire il test e verificare che fallisce**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-runtime-correctness/logs
@@ -99,7 +101,7 @@ cargo test -p yggdrasil-ari --test client ping_times_out > .superpowers/sdd/2026
 
 Expected: `EXIT_CODE=101`; il log contiene `ping deve terminare da solo entro 4 s`.
 
-- [ ] **Step 4: Implementare il timeout**
+- [x] **Step 4: Implementare il timeout**
 
 In `crates/yggdrasil-ari/src/client.rs`, dopo `use crate::error::AriError;` aggiungere:
 
@@ -122,7 +124,7 @@ In `ping`, la catena della richiesta diventa:
             .await?;
 ```
 
-- [ ] **Step 5: Verificare**
+- [x] **Step 5: Verificare**
 
 ```bash
 cargo test -p yggdrasil-ari > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t1-green.log 2>&1; echo EXIT_CODE=$?
@@ -132,7 +134,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t
 
 Expected: tre `EXIT_CODE=0`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-ari/Cargo.toml crates/yggdrasil-ari/src/client.rs crates/yggdrasil-ari/tests/client.rs
@@ -151,7 +153,7 @@ git commit -m "fix: AriClient::ping con timeout di 2 s"
 - Consumes: helper già presenti in `tests/lifecycle.rs`: `free_port() -> u16`, `test_config(data_dir: PathBuf, ari_port: u16) -> SupervisorConfig`, `fake_asterisk_path() -> PathBuf`, `start_count(config_dir: &Path) -> usize`, `wait_for_starts(config_dir: &Path, at_least: usize) -> usize` (async), `wait_for_listening(port: u16) -> bool` (async). Il fake va in crash una sola volta se nella directory di configurazione esiste `.fake_asterisk_exit_after_ms` con i millisecondi.
 - Produces: niente usato da altri task.
 
-- [ ] **Step 1: Scrivere il test che fallisce**
+- [x] **Step 1: Scrivere il test che fallisce**
 
 Aggiungere in fondo a `crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs`:
 
@@ -238,7 +240,7 @@ async fn reload_during_backoff_restarts_once_without_waiting() {
 }
 ```
 
-- [ ] **Step 2: Eseguire il test e verificare che fallisce**
+- [x] **Step 2: Eseguire il test e verificare che fallisce**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-runtime-correctness/logs
@@ -247,7 +249,7 @@ cargo test -p yggdrasil-asterisk-supervisor --test lifecycle reload_during_backo
 
 Expected: `EXIT_CODE=101`; il log contiene `il reload deve interrompere il backoff di 30 s`.
 
-- [ ] **Step 3: Implementare il fix**
+- [x] **Step 3: Implementare il fix**
 
 In `crates/yggdrasil-asterisk-supervisor/src/supervisor.rs`, il blocco
 
@@ -290,7 +292,7 @@ diventa
 
 Nel doc comment di `run`, la frase `Ascolta anche `reload`: quando notificato (dopo una modifica CRUD Extensions/Trunks/Queues), forza un riavvio immediato del processo, senza applicare il backoff (riservato ai crash reali) — vedi la distinzione `should_backoff` più sotto.` resta, seguita da una riga nuova: `Un reload notificato durante il backoff lo interrompe: il processo riparte subito, una sola volta.` (rispettare il ritorno a capo dei commenti `///`).
 
-- [ ] **Step 4: Verificare**
+- [x] **Step 4: Verificare**
 
 ```bash
 for i in 1 2 3 4 5; do cargo test -p yggdrasil-asterisk-supervisor --test lifecycle > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t2-green-$i.log 2>&1; echo "run $i EXIT_CODE=$?"; done
@@ -301,7 +303,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t
 
 Expected: tutti `EXIT_CODE=0`; i 5 run paralleli riportano `5 passed; 0 failed`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/src/supervisor.rs crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs
@@ -324,7 +326,7 @@ git commit -m "fix: il reload durante il backoff del supervisor lo interrompe se
 - Consumes: `yggdrasil_telephony::queue::find_queue(db: &Database, number: &str) -> Result<Option<Queue>, TelephonyError>`, `yggdrasil_telephony::extension::find_extension(db: &Database, number: &str) -> Result<Option<Extension>, TelephonyError>`. Gli handler HTTP mappano già `TelephonyError::AlreadyExists` a 409 (`crates/yggdrasil-server/src/extensions.rs:158`, `src/queues.rs:145`): non vanno toccati.
 - Produces: `create_extension` e `create_queue` restituiscono `Err(TelephonyError::AlreadyExists)` se il numero è già usato dall'altra entità nello stesso database tenant.
 
-- [ ] **Step 1: Scrivere i test del crate telephony**
+- [x] **Step 1: Scrivere i test del crate telephony**
 
 In fondo a `crates/yggdrasil-telephony/tests/extension.rs`:
 
@@ -413,7 +415,7 @@ async fn generate_config_keeps_only_the_extension_when_a_queue_shares_its_number
 
 Se `find_extension` o `find_queue` non sono già importati nel rispettivo file di test, aggiungerli alla `use` esistente in testa al file. Se `mongodb` non è risolvibile nei test del crate, usare il percorso completo già disponibile (`mongodb` è una dipendenza normale del crate, quindi è visibile ai test).
 
-- [ ] **Step 2: Scrivere i test HTTP nel crate server**
+- [x] **Step 2: Scrivere i test HTTP nel crate server**
 
 In fondo a `crates/yggdrasil-server/tests/queues.rs`:
 
@@ -514,7 +516,7 @@ async fn create_with_number_of_existing_queue_returns_409_without_config_regen()
 }
 ```
 
-- [ ] **Step 3: Eseguire i test nuovi e verificare che falliscono**
+- [x] **Step 3: Eseguire i test nuovi e verificare che falliscono**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-runtime-correctness/logs
@@ -524,7 +526,7 @@ cargo test -p yggdrasil-server --test queues --test extensions -- --test-threads
 
 Expected: entrambi `EXIT_CODE=101`. Falliscono esattamente i 5 test nuovi; tutti gli altri passano.
 
-- [ ] **Step 4: Controllo alla creazione**
+- [x] **Step 4: Controllo alla creazione**
 
 In `crates/yggdrasil-telephony/src/extension.rs`, dentro `create_extension`, subito dopo `validate_identifier(number)?;`:
 
@@ -546,7 +548,7 @@ In `crates/yggdrasil-telephony/src/queue.rs`, dentro `create_queue`, subito dopo
     }
 ```
 
-- [ ] **Step 5: Guardia in `generate_config`**
+- [x] **Step 5: Guardia in `generate_config`**
 
 In `crates/yggdrasil-telephony/Cargo.toml`, in `[dependencies]`, aggiungere:
 
@@ -601,7 +603,7 @@ diventa
 
 Aggiornare il doc comment di modulo in testa a `config_gen.rs` con una frase in coda: `Un numero usato sia da un interno sia da una coda produce un solo `exten`, quello dell'interno, e un `warn` nel log.`
 
-- [ ] **Step 6: Verificare**
+- [x] **Step 6: Verificare**
 
 ```bash
 cargo test -p yggdrasil-telephony -- --test-threads=1 > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t3-green-telephony.log 2>&1; echo EXIT_CODE=$?
@@ -612,7 +614,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t
 
 Expected: tutti `EXIT_CODE=0`. Se `cargo fmt --all --check` fallisce, eseguire `rustfmt` solo sui file toccati.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-telephony crates/yggdrasil-server/tests/queues.rs crates/yggdrasil-server/tests/extensions.rs Cargo.lock
@@ -632,7 +634,7 @@ git commit -m "fix: rifiuta Extension e Queue con lo stesso numero, guardia in g
 - Consumes: `axum_extra::extract::cookie::{Cookie, CookieJar, SignedCookieJar}`. `CookieJar::remove` emette un `Set-Cookie` di rimozione solo se il cookie era presente nella richiesta: per un cookie assente non emette nulla.
 - Produces: `AuthRejection::Unauthenticated(CookieJar)` (la variante ora porta il jar non firmato della richiesta). Nessun altro task la usa.
 
-- [ ] **Step 1: Test del middleware tenant**
+- [x] **Step 1: Test del middleware tenant**
 
 In `crates/yggdrasil-server/tests/auth.rs` aggiungere, dopo `signed_cookie_header`:
 
@@ -679,7 +681,7 @@ Nei tre test esistenti aggiungere, subito dopo `assert_eq!(response.status(), St
     assert!(removal.contains("Path=/"));
 ```
 
-- [ ] **Step 2: Test del middleware platform**
+- [x] **Step 2: Test del middleware platform**
 
 In `crates/yggdrasil-server/tests/platform_auth.rs` aggiungere in testa agli import:
 
@@ -801,7 +803,7 @@ Nel test esistente `request_without_platform_cookie_is_rejected`, dopo l'asserzi
 
 Se in quel test la risposta è consumata prima (per esempio `router.oneshot(request).await.unwrap().status()` inline), legarla prima a `let response = ...;` senza cambiare altro.
 
-- [ ] **Step 3: Eseguire e verificare che falliscono**
+- [x] **Step 3: Eseguire e verificare che falliscono**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-runtime-correctness/logs
@@ -810,7 +812,7 @@ cargo test -p yggdrasil-server --test auth --test platform_auth -- --test-thread
 
 Expected: `EXIT_CODE=101`. Falliscono i test con sessione scaduta e cookie manomesso (4 in tutto). I due test "senza cookie" passano già: sono guardie di comportamento corretto.
 
-- [ ] **Step 4: Fix del middleware tenant**
+- [x] **Step 4: Fix del middleware tenant**
 
 In `crates/yggdrasil-server/src/auth.rs`:
 
@@ -862,7 +864,7 @@ I due punti che oggi fanno `return Err(AuthRejection::Unauthenticated);` (cookie
 
 Prima di modificare l'enum, cercare con `codebase-memory-mcp` (`search_graph` su `AuthRejection`, poi `trace_path`) gli altri punti che costruiscono o fanno match su `AuthRejection::Unauthenticated`. Se ce ne sono fuori da `auth.rs`, adeguarli nello stesso modo e riportarlo.
 
-- [ ] **Step 5: Fix del middleware platform**
+- [x] **Step 5: Fix del middleware platform**
 
 In `crates/yggdrasil-server/src/platform_auth.rs`:
 
@@ -920,7 +922,7 @@ pub async fn authenticate_platform_admin(
 }
 ```
 
-- [ ] **Step 6: Verificare**
+- [x] **Step 6: Verificare**
 
 ```bash
 cargo test -p yggdrasil-server --test auth --test platform_auth --test end_to_end_auth --test login -- --test-threads=1 > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t4-green.log 2>&1; echo EXIT_CODE=$?
@@ -930,7 +932,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t
 
 Expected: tre `EXIT_CODE=0`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/auth.rs crates/yggdrasil-server/src/platform_auth.rs crates/yggdrasil-server/tests/auth.rs crates/yggdrasil-server/tests/platform_auth.rs
@@ -953,7 +955,7 @@ git commit -m "fix: il 401 dei middleware di autenticazione rimuove il cookie di
 - Consumes: niente.
 - Produces: `yggdrasil_server::HEALTH_PATH: &str` (`"/healthz"`) e `yggdrasil_server::health_router() -> axum::Router`. Il Task 6 usa `/healthz` in un test sul binario reale.
 
-- [ ] **Step 1: Scrivere i test**
+- [x] **Step 1: Scrivere i test**
 
 Creare `crates/yggdrasil-server/tests/health.rs`:
 
@@ -1046,7 +1048,7 @@ async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
 
 Se la nuova forma di `test_router` non compila per i tipi di `Router` (stato), mantenere il comportamento descritto (rotte esistenti, più `health_router()`, tutte sotto `setup_mode_redirect`) con la minima variazione necessaria e riportarla.
 
-- [ ] **Step 2: Eseguire e verificare che falliscono**
+- [x] **Step 2: Eseguire e verificare che falliscono**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-runtime-correctness/logs
@@ -1055,7 +1057,7 @@ cargo test -p yggdrasil-server --test health --test setup_redirect -- --test-thr
 
 Expected: `EXIT_CODE=101` per errore di compilazione: `health_router` e `HEALTH_PATH` non esistono ancora.
 
-- [ ] **Step 3: Creare `health_router`**
+- [x] **Step 3: Creare `health_router`**
 
 Creare `crates/yggdrasil-server/src/health.rs`:
 
@@ -1076,7 +1078,7 @@ pub fn health_router() -> Router {
 
 In `crates/yggdrasil-server/src/lib.rs`: aggiungere `mod health;` nell'elenco dei moduli (ordine alfabetico, dopo `pub mod extensions;`) e `pub use health::{HEALTH_PATH, health_router};` tra i re-export (ordine alfabetico, dopo `pub use config::…`). Aggiornare nel doc comment di modulo la menzione del placeholder `/healthz` se descrive il vecchio cablaggio sotto tenant.
 
-- [ ] **Step 4: Esenzione in setup mode**
+- [x] **Step 4: Esenzione in setup mode**
 
 In `crates/yggdrasil-server/src/setup.rs`, `setup_mode_redirect` diventa:
 
@@ -1092,7 +1094,7 @@ pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Respons
 }
 ```
 
-- [ ] **Step 5: Cablaggio in `main.rs`**
+- [x] **Step 5: Cablaggio in `main.rs`**
 
 In `crates/yggdrasil-server/src/main.rs`:
 
@@ -1120,7 +1122,7 @@ In `crates/yggdrasil-server/src/main.rs`:
             ));
 ```
 
-- [ ] **Step 6: Allineare il router copia in `telephony_end_to_end.rs`**
+- [x] **Step 6: Allineare il router copia in `telephony_end_to_end.rs`**
 
 In `crates/yggdrasil-server/tests/telephony_end_to_end.rs`, `full_router` è una copia di `placeholder_app`: applicare le stesse tre modifiche (via la riga `let health = …`, `mount_with_tenant_prefix(tenant_public)`, `.merge(yggdrasil_server::health_router())` nella catena finale). Aggiornare il doc comment in testa alla funzione se nomina `/healthz` sotto tenant.
 
@@ -1138,7 +1140,7 @@ Il controllo al punto 1 del test diventa:
     );
 ```
 
-- [ ] **Step 7: Verificare**
+- [x] **Step 7: Verificare**
 
 ```bash
 cargo test -p yggdrasil-server --test health --test setup_redirect --test telephony_end_to_end --test tenant_resolution --test logging_sighup -- --test-threads=1 > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t5-green.log 2>&1; echo EXIT_CODE=$?
@@ -1148,7 +1150,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t
 
 Expected: tre `EXIT_CODE=0`.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/health.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/src/setup.rs crates/yggdrasil-server/src/main.rs crates/yggdrasil-server/tests/health.rs crates/yggdrasil-server/tests/setup_redirect.rs crates/yggdrasil-server/tests/telephony_end_to_end.rs
@@ -1169,7 +1171,7 @@ git commit -m "fix: /healthz alla radice, fuori da resolve_tenant e raggiungibil
 - Consumes: `/healthz` servito in setup mode (Task 5). `run_with_asterisk(…, shutdown: impl Future<Output = ()> + Send + 'static, …)`.
 - Produces: `yggdrasil_server::shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()> + Send + 'static>`.
 
-- [ ] **Step 1: Scrivere il test sul binario reale**
+- [x] **Step 1: Scrivere il test sul binario reale**
 
 Creare `crates/yggdrasil-server/tests/shutdown_signals.rs`:
 
@@ -1297,7 +1299,7 @@ async fn real_process_shuts_down_cleanly_on_sigint() {
 }
 ```
 
-- [ ] **Step 2: Eseguire e verificare che il test SIGTERM fallisce**
+- [x] **Step 2: Eseguire e verificare che il test SIGTERM fallisce**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-runtime-correctness/logs
@@ -1306,7 +1308,7 @@ cargo test -p yggdrasil-server --test shutdown_signals -- --test-threads=1 > .su
 
 Expected: `EXIT_CODE=101`. Fallisce `real_process_shuts_down_cleanly_on_sigterm` con `SIGTERM deve produrre uno shutdown ordinato con codice 0` (il processo muore per l'azione di default del segnale). `real_process_shuts_down_cleanly_on_sigint` passa già: è una guardia del comportamento esistente.
 
-- [ ] **Step 3: Creare `shutdown_signal`**
+- [x] **Step 3: Creare `shutdown_signal`**
 
 Creare `crates/yggdrasil-server/src/shutdown.rs`:
 
@@ -1336,7 +1338,7 @@ pub fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()
 
 In `crates/yggdrasil-server/src/lib.rs`: aggiungere `mod shutdown;` (ordine alfabetico, dopo `mod serve;`) e `pub use shutdown::shutdown_signal;` (dopo `pub use serve::run;`).
 
-- [ ] **Step 4: Usarla in `main.rs`**
+- [x] **Step 4: Usarla in `main.rs`**
 
 In `crates/yggdrasil-server/src/main.rs`:
 
@@ -1390,7 +1392,7 @@ In modalità normale, rimuovere il blocco
 
 e nella chiamata a `run_with_asterisk` passare `shutdown_signal` al posto di `shutdown`.
 
-- [ ] **Step 5: Verificare**
+- [x] **Step 5: Verificare**
 
 ```bash
 cargo test -p yggdrasil-server --test shutdown_signals --test logging_sighup --test lifecycle -- --test-threads=1 > .superpowers/sdd/2026-10-04-runtime-correctness/logs/t6-green.log 2>&1; echo EXIT_CODE=$?
@@ -1401,7 +1403,7 @@ grep -rn 'ctrl_c' crates/yggdrasil-server/src; echo EXIT_CODE=$?
 
 Expected: i primi tre `EXIT_CODE=0`. Il `grep` non stampa righe e dà `EXIT_CODE=1`. Se `cargo fmt --all --check` fallisce, eseguire `rustfmt` solo sui file toccati.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/shutdown.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/src/main.rs crates/yggdrasil-server/tests/shutdown_signals.rs
@@ -1420,7 +1422,7 @@ git commit -m "fix: shutdown ordinato su SIGTERM e SIGINT, registrazione fail-cl
 - Consumes: i commit dei Task 1–6.
 - Produces: niente.
 
-- [ ] **Step 1: Suite completa, clippy, fmt, controllo `unwrap`**
+- [x] **Step 1: Suite completa, clippy, fmt, controllo `unwrap`**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-runtime-correctness/logs
@@ -1433,7 +1435,7 @@ grep -n '^+.*\(\.unwrap()\|\.expect(\|panic!(\)' .superpowers/sdd/2026-10-04-run
 
 Expected: i primi quattro `EXIT_CODE=0`. L'ultimo `grep` non stampa righe (`EXIT_CODE=1`): nessun `unwrap`/`expect`/`panic!` nuovo nei `src/`. Calcolare il totale dei test sommando i `N passed` delle righe `test result:` del log; atteso 312 (298 + 14 nuovi: 1 ARI, 1 supervisor, 3 telephony, 2 server per la collisione, 2 platform auth, 1 health, 2 setup redirect, 2 segnali), con `0 failed` ovunque. Se il totale reale è diverso, scrivere nei documenti il numero reale e segnalarlo. Se un test fallisce o clippy/fmt non sono puliti: non toccare i documenti, non committare, riportare BLOCKED.
 
-- [ ] **Step 2: Voce di completamento in `STATE.md`**
+- [x] **Step 2: Voce di completamento in `STATE.md`**
 
 Aggiornare la riga `Aggiornato:` in `Aggiornato: 2026-10-04 (backlog residuo, tema 2 di 3: correttezza runtime)`.
 
@@ -1465,7 +1467,7 @@ Nella sezione `## PROSSIMA AZIONE CONCRETA`:
 - rimuovere le due voci di elenco `tema 2, correttezza runtime: …` ed `emerso dalla review finale del tema 1 … `AriClient::ping` …` (chiuse da questo tema);
 - lasciare invariate le voci `tema 3`, `rinviato`, `scartato` e il paragrafo sul packaging.
 
-- [ ] **Step 3: Voce in `JOURNAL.md`**
+- [x] **Step 3: Voce in `JOURNAL.md`**
 
 Aggiungere in fondo al file:
 
@@ -1511,7 +1513,7 @@ Verifiche finali: suite completa 312 passati, 0 falliti; `clippy -D warnings` e
 - Poi, come pezzo separato: packaging/deploy.
 ```
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md

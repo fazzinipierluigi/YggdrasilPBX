@@ -1,5 +1,7 @@
 # Pulizia backlog sicurezza Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Risolvere le 4 voci di backlog taggate sicurezza (elevazione breakglass mai consultata, `import_permissions` senza guardia su inventario vuoto, `ari_password` stampabile in chiaro, `pjsip.conf`/`queues.conf` senza permessi restrittivi) e documentare il meccanismo breakglass.
@@ -59,7 +61,7 @@
 - Consuma: nessuna interfaccia da task precedenti (primo task del piano).
 - Produce: `pub struct Elevated(pub bool)` in `yggdrasil-acl`, re-esportato dal crate. `Authorized::from_request_parts` modificato per consultarlo. Consumato da Task 2 (`yggdrasil-server`).
 
-- [ ] **Step 1: Scrivi i test falliti**
+- [x] **Step 1: Scrivi i test falliti**
 
 In `crates/yggdrasil-acl/tests/extractor.rs`, aggiungi `Elevated` all'import esistente (riga 8-10, diventa `use yggdrasil_acl::{Authorized, EffectiveRoles, Elevated, GrantEntry, Level, Module, RequiredPermission, Role};`), poi aggiungi questo helper dopo la funzione `app` esistente:
 
@@ -124,12 +126,12 @@ async fn returns_403_when_explicitly_not_elevated_and_role_insufficient() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica che falliscano**
+- [x] **Step 2: Esegui i test, verifica che falliscano**
 
 Run: `cargo test -p yggdrasil-acl --test extractor -- --test-threads=1`
 Expected: FAIL — errore di compilazione, `Elevated` non esiste ancora in `yggdrasil_acl`.
 
-- [ ] **Step 3: Implementa `Elevated` e aggiorna `Authorized`**
+- [x] **Step 3: Implementa `Elevated` e aggiorna `Authorized`**
 
 In `crates/yggdrasil-acl/src/extractor.rs`, aggiungi dopo `pub struct EffectiveRoles(pub Vec<Role>);`:
 
@@ -186,22 +188,22 @@ in:
 pub use extractor::{AclRejection, Authorized, EffectiveRoles, Elevated, RequiredPermission};
 ```
 
-- [ ] **Step 4: Esegui i test, verifica che passino**
+- [x] **Step 4: Esegui i test, verifica che passino**
 
 Run: `cargo test -p yggdrasil-acl --test extractor -- --test-threads=1`
 Expected: PASS, 6 test (4 esistenti + 2 nuovi). I 4 test esistenti (che non applicano nessun layer `Elevated`) devono continuare a passare esattamente come prima — sono la prova che il fallback a `false` in assenza del contesto funziona.
 
-- [ ] **Step 5: Verifica l'intero crate**
+- [x] **Step 5: Verifica l'intero crate**
 
 Run: `cargo test -p yggdrasil-acl -- --test-threads=1`
 Expected: PASS, nessuna regressione negli altri file di test del crate.
 
-- [ ] **Step 6: Verifica formattazione e lint**
+- [x] **Step 6: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-acl/src/extractor.rs crates/yggdrasil-acl/src/lib.rs crates/yggdrasil-acl/tests/extractor.rs
@@ -220,7 +222,7 @@ git commit -m "feat(yggdrasil-acl): Elevated consultato da Authorized per l'elev
 - Consuma: `yggdrasil_acl::{Elevated, is_elevated}` (Task 1 + libreria preesistente, firma: `is_elevated(ctx: &MongoContext, user_id: &str, tenant: &TenantSlug) -> Result<bool, AclError>`).
 - Produce: `Extension<Elevated>` iniettata sulla request da `authenticate_tenant_user`, consumata da `Authorized` (Task 1) in produzione reale.
 
-- [ ] **Step 1: Scrivi i test falliti**
+- [x] **Step 1: Scrivi i test falliti**
 
 In `crates/yggdrasil-server/tests/auth.rs`, aggiungi `Elevated` all'import esistente (riga 12, diventa `use yggdrasil_acl::{EffectiveRoles, Elevated};`), poi aggiungi questo handler accanto a `echo_roles`:
 
@@ -452,12 +454,12 @@ async fn expired_breakglass_grant_does_not_elevate() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica che falliscano**
+- [x] **Step 2: Esegui i test, verifica che falliscano**
 
 Run: `cargo test -p yggdrasil-server --test auth -- --test-threads=1`
 Expected: FAIL — errore di compilazione (`echo_elevated`/rotta non esistono ancora) o, se compila, 404/altro status diverso da quello atteso.
 
-- [ ] **Step 3: Implementa il wiring**
+- [x] **Step 3: Implementa il wiring**
 
 In `crates/yggdrasil-server/src/auth.rs`, cambia l'import:
 ```rust
@@ -489,22 +491,22 @@ Sostituisci le ultime righe di `authenticate_tenant_user` (dal `let roles = ...`
 }
 ```
 
-- [ ] **Step 4: Esegui i test, verifica che passino**
+- [x] **Step 4: Esegui i test, verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test auth -- --test-threads=1`
 Expected: PASS, tutti i test (5 preesistenti + 4 nuovi).
 
-- [ ] **Step 5: Esegui l'intera suite**
+- [x] **Step 5: Esegui l'intera suite**
 
 Run: `cargo test --workspace -- --test-threads=1 > /tmp/task2-test.log 2>&1; echo "EXIT_CODE=$?"`
 Expected: `EXIT_CODE=0`, nessuna regressione.
 
-- [ ] **Step 6: Verifica formattazione e lint**
+- [x] **Step 6: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/auth.rs crates/yggdrasil-server/tests/auth.rs
@@ -524,7 +526,7 @@ git commit -m "feat(yggdrasil-server): authenticate_tenant_user popola Elevated 
 - Consuma: nessuna interfaccia da task precedenti (indipendente da Task 1/2).
 - Produce: `AclError::EmptyPermissionInventory`, guardia in testa a `import_permissions`. Nessun consumer successivo in questo piano.
 
-- [ ] **Step 1: Scrivi il test fallito per il messaggio d'errore**
+- [x] **Step 1: Scrivi il test fallito per il messaggio d'errore**
 
 In `crates/yggdrasil-acl/src/error.rs`, nel modulo `#[cfg(test)] mod tests` esistente, aggiungi:
 
@@ -539,12 +541,12 @@ fn empty_permission_inventory_has_fixed_message() {
 }
 ```
 
-- [ ] **Step 2: Esegui il test, verifica che fallisca**
+- [x] **Step 2: Esegui il test, verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-acl --lib error:: -- --test-threads=1`
 Expected: FAIL — `AclError::EmptyPermissionInventory` non esiste ancora (errore di compilazione).
 
-- [ ] **Step 3: Aggiungi la variante di errore**
+- [x] **Step 3: Aggiungi la variante di errore**
 
 In `crates/yggdrasil-acl/src/error.rs`, dentro `enum AclError`, aggiungi (dopo `BreakglassInvalidDuration`):
 
@@ -553,12 +555,12 @@ In `crates/yggdrasil-acl/src/error.rs`, dentro `enum AclError`, aggiungi (dopo `
     EmptyPermissionInventory,
 ```
 
-- [ ] **Step 4: Esegui il test, verifica che passi**
+- [x] **Step 4: Esegui il test, verifica che passi**
 
 Run: `cargo test -p yggdrasil-acl --lib error:: -- --test-threads=1`
 Expected: PASS.
 
-- [ ] **Step 5: Scrivi i test falliti per la guardia**
+- [x] **Step 5: Scrivi i test falliti per la guardia**
 
 Crea `crates/yggdrasil-acl/tests/permission_empty_inventory.rs` (file NUOVO, deliberatamente senza nessun `inventory::submit!` — compila come binario separato, quindi il suo inventario di `PermissionDeclaration` è vuoto per costruzione, a differenza di `tests/permission.rs` che ne dichiara 2):
 
@@ -649,12 +651,12 @@ async fn does_not_wipe_permissions_created_by_a_previous_non_empty_import() {
 }
 ```
 
-- [ ] **Step 6: Esegui i test, verifica che falliscano**
+- [x] **Step 6: Esegui i test, verifica che falliscano**
 
 Run: `cargo test -p yggdrasil-acl --test permission_empty_inventory -- --test-threads=1`
 Expected: FAIL — la guardia non esiste ancora: `import_permissions` procede comunque, quindi nessuno dei tre `assert!`/`assert_eq!` sull'errore o sul conteggio trova quanto previsto (il terzo test in particolare troverebbe il permesso preesistente CANCELLATO, count 0 invece di 1).
 
-- [ ] **Step 7: Implementa la guardia**
+- [x] **Step 7: Implementa la guardia**
 
 In `crates/yggdrasil-acl/src/permission.rs`, come primissima riga del corpo di `import_permissions` (prima di `let db = ctx.tenant(tenant);`):
 
@@ -664,22 +666,22 @@ In `crates/yggdrasil-acl/src/permission.rs`, come primissima riga del corpo di `
     }
 ```
 
-- [ ] **Step 8: Esegui i test, verifica che passino**
+- [x] **Step 8: Esegui i test, verifica che passino**
 
 Run: `cargo test -p yggdrasil-acl --test permission_empty_inventory -- --test-threads=1`
 Expected: PASS, 3 test.
 
-- [ ] **Step 9: Esegui l'intero crate (il test preesistente `tests/permission.rs` ha un inventario NON vuoto — 2 declaration — e non deve regredire)**
+- [x] **Step 9: Esegui l'intero crate (il test preesistente `tests/permission.rs` ha un inventario NON vuoto — 2 declaration — e non deve regredire)**
 
 Run: `cargo test -p yggdrasil-acl -- --test-threads=1`
 Expected: PASS, nessuna regressione.
 
-- [ ] **Step 10: Verifica formattazione e lint**
+- [x] **Step 10: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 11: Commit**
+- [x] **Step 11: Commit**
 
 ```bash
 git add crates/yggdrasil-acl/src/error.rs crates/yggdrasil-acl/src/permission.rs crates/yggdrasil-acl/tests/permission_empty_inventory.rs
@@ -698,7 +700,7 @@ git commit -m "feat(yggdrasil-acl): import_permissions rifiuta un inventario vuo
 - Consuma: nessuna interfaccia da task precedenti (indipendente).
 - Produce: `impl std::fmt::Debug for SupervisorConfig`, `impl std::fmt::Debug for RawSupervisorConfig` (quest'ultima privata al modulo). Nessun consumer successivo in questo piano.
 
-- [ ] **Step 1: Scrivi il test fallito per `SupervisorConfig`**
+- [x] **Step 1: Scrivi il test fallito per `SupervisorConfig`**
 
 In `crates/yggdrasil-asterisk-supervisor/src/config.rs`, nel modulo `#[cfg(test)] mod tests` esistente, aggiungi:
 
@@ -732,12 +734,12 @@ In `crates/yggdrasil-asterisk-supervisor/src/config.rs`, nel modulo `#[cfg(test)
     }
 ```
 
-- [ ] **Step 2: Esegui il test, verifica che fallisca**
+- [x] **Step 2: Esegui il test, verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --lib config:: -- --test-threads=1`
 Expected: FAIL — il derive `Debug` attuale stampa `ari_password` per intero, l'assert `!formatted.contains("super-segreta")` fallisce.
 
-- [ ] **Step 3: Implementa il `Debug` a mano per `SupervisorConfig`**
+- [x] **Step 3: Implementa il `Debug` a mano per `SupervisorConfig`**
 
 Cambia:
 ```rust
@@ -774,12 +776,12 @@ impl std::fmt::Debug for SupervisorConfig {
 }
 ```
 
-- [ ] **Step 4: Esegui il test, verifica che passi**
+- [x] **Step 4: Esegui il test, verifica che passi**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --lib config:: -- --test-threads=1`
 Expected: PASS.
 
-- [ ] **Step 5: Scrivi il test fallito per `RawSupervisorConfig`**
+- [x] **Step 5: Scrivi il test fallito per `RawSupervisorConfig`**
 
 In `crates/yggdrasil-asterisk-supervisor/src/platform_config.rs`, aggiungi in fondo al file un modulo di test (non esiste ancora):
 
@@ -821,12 +823,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 6: Esegui il test, verifica che fallisca**
+- [x] **Step 6: Esegui il test, verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --lib platform_config:: -- --test-threads=1`
 Expected: FAIL — stesso motivo del Task 4 Step 2.
 
-- [ ] **Step 7: Implementa il `Debug` a mano per `RawSupervisorConfig`**
+- [x] **Step 7: Implementa il `Debug` a mano per `RawSupervisorConfig`**
 
 Cambia:
 ```rust
@@ -864,22 +866,22 @@ impl std::fmt::Debug for RawSupervisorConfig {
 }
 ```
 
-- [ ] **Step 8: Esegui il test, verifica che passi**
+- [x] **Step 8: Esegui il test, verifica che passi**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --lib platform_config:: -- --test-threads=1`
 Expected: PASS.
 
-- [ ] **Step 9: Esegui l'intero crate**
+- [x] **Step 9: Esegui l'intero crate**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`
 Expected: PASS, nessuna regressione (verifica in particolare che nessun test preesistente confrontasse una stringa `Debug` completa di `SupervisorConfig`/`RawSupervisorConfig` aspettandosi la password in chiaro — nessuno dovrebbe farlo, ma controlla).
 
-- [ ] **Step 10: Verifica formattazione e lint**
+- [x] **Step 10: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 11: Commit**
+- [x] **Step 11: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/src/config.rs crates/yggdrasil-asterisk-supervisor/src/platform_config.rs
@@ -898,7 +900,7 @@ git commit -m "fix(yggdrasil-asterisk-supervisor): redigi ari_password dal Debug
 - Consuma: nessuna interfaccia da task precedenti (indipendente).
 - Produce: nessuna interfaccia nuova — solo un effetto collaterale (permessi file) sulla funzione pubblica già esistente `generate_config`.
 
-- [ ] **Step 1: Scrivi i test falliti**
+- [x] **Step 1: Scrivi i test falliti**
 
 In `crates/yggdrasil-telephony/tests/config_gen.rs`, aggiungi in fondo al file:
 
@@ -962,12 +964,12 @@ async fn regenerating_corrects_permissions_set_wrong_by_a_previous_process() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica che falliscano**
+- [x] **Step 2: Esegui i test, verifica che falliscano**
 
 Run: `cargo test -p yggdrasil-telephony --test config_gen -- --test-threads=1`
 Expected: FAIL — il primo test fallisce (nessuna restrizione di permessi applicata), il secondo pure (il file resta a 0644).
 
-- [ ] **Step 3: Implementa i permessi**
+- [x] **Step 3: Implementa i permessi**
 
 In `crates/yggdrasil-telephony/src/config_gen.rs`, aggiungi `use std::os::unix::fs::PermissionsExt;` agli `use` esistenti in testa al file. Sostituisci le tre righe finali della funzione `generate_config`:
 
@@ -997,22 +999,22 @@ con:
 }
 ```
 
-- [ ] **Step 4: Esegui i test, verifica che passino**
+- [x] **Step 4: Esegui i test, verifica che passino**
 
 Run: `cargo test -p yggdrasil-telephony --test config_gen -- --test-threads=1`
 Expected: PASS, tutti i test (quelli preesistenti + i 2 nuovi).
 
-- [ ] **Step 5: Esegui l'intero crate**
+- [x] **Step 5: Esegui l'intero crate**
 
 Run: `cargo test -p yggdrasil-telephony -- --test-threads=1`
 Expected: PASS, nessuna regressione.
 
-- [ ] **Step 6: Verifica formattazione e lint**
+- [x] **Step 6: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-telephony/src/config_gen.rs crates/yggdrasil-telephony/tests/config_gen.rs
@@ -1030,7 +1032,7 @@ git commit -m "fix(yggdrasil-telephony): permessi 0600 su pjsip.conf e queues.co
 - Consuma: la conoscenza del meccanismo breakglass già presente in `crates/yggdrasil-acl/src/breakglass.rs` (Task 1/2 di questo piano non lo modificano, solo lo collegano) — questo task documenta comportamento esistente + quanto appena cablato.
 - Produce: nessuna interfaccia — solo documentazione.
 
-- [ ] **Step 1: Crea il file**
+- [x] **Step 1: Crea il file**
 
 Crea `docs/breakglass.md` con questo contenuto esatto:
 
@@ -1130,7 +1132,7 @@ index/job di pulizia dei grant scaduti — tutti rimandati, nessuno
 implementato da questo documento o dal pezzo di lavoro che lo ha prodotto.
 ```
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add docs/breakglass.md
@@ -1149,7 +1151,7 @@ git commit -m "docs: documenta il meccanismo breakglass (attivazione manuale, ri
 - Consuma: tutto quanto prodotto dai Task 1-6.
 - Produce: nessuna interfaccia — solo documentazione.
 
-- [ ] **Step 1: Verifica finale completa**
+- [x] **Step 1: Verifica finale completa**
 
 Run in sequenza:
 ```bash
@@ -1160,15 +1162,15 @@ grep -rn "unwrap()\|expect(\|panic!(" crates/yggdrasil-acl/src crates/yggdrasil-
 ```
 Expected: `EXIT_CODE=0`, fmt/clippy puliti, il grep non trova occorrenze nuove nei file toccati da questo piano (quelle preesistenti altrove nel workspace sono fuori scope).
 
-- [ ] **Step 2: Aggiorna `docs/progress/STATE.md`**
+- [x] **Step 2: Aggiorna `docs/progress/STATE.md`**
 
 Aggiungi una voce nella sezione "Completato" (stesso stile delle voci precedenti), descrivendo: elevazione breakglass ora realmente consultata da `Authorized` tramite il nuovo estrattore `Elevated`, guardia su inventario vuoto in `import_permissions`, redazione di `ari_password` dal `Debug`, permessi `0600` su `pjsip.conf`/`queues.conf`, nuova documentazione `docs/breakglass.md`. Aggiorna "PROSSIMA AZIONE CONCRETA": questo era il sotto-pezzo 2 di 5 della pulizia backlog — restano 3 sotto-pezzi (correttezza-robustezza, copertura-test, stile-debito-tecnico). Aggiorna la data in cima al file.
 
-- [ ] **Step 3: Aggiorna `docs/progress/JOURNAL.md`**
+- [x] **Step 3: Aggiorna `docs/progress/JOURNAL.md`**
 
 Aggiungi una voce datata per questo pezzo, stesso stile delle voci precedenti (task completati, verifiche finali). NON includere i finding della review finale whole-branch (non ancora eseguita quando questo task viene completato).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md

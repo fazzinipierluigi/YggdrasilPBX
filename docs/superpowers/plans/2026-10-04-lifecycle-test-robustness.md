@@ -1,5 +1,7 @@
 # Robustezza dei test `lifecycle` — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** I test `lifecycle` di `yggdrasil-asterisk-supervisor` e `yggdrasil-server` passano anche in parallelo e non dipendono da attese a tempo fisso.
@@ -44,7 +46,7 @@ Condizioni che la spec implica e che nessun test esercita. La spec vieta di aggi
 - Consumes: `yggdrasil_asterisk_supervisor::generate_minimal_config`, che scrive `http.conf` con la riga `bindport = <porta>` e `ari.conf` con sezione `[<utente>]` e riga `password = <password>`.
 - Produces: contratto del fake, usato solo da questo crate. Il fake legge la directory di configurazione dal genitore del file passato con `-C`. File letti: `http.conf`, `ari.conf`, `.fake_asterisk_exit_after_ms` (opzionale, millisecondi). File scritti: `.fake_asterisk_starts` (una riga per avvio), `.fake_asterisk_crash_triggered`.
 
-- [ ] **Step 1: Riprodurre il fallimento in parallelo**
+- [x] **Step 1: Riprodurre il fallimento in parallelo**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-lifecycle-test-robustness/logs
@@ -53,7 +55,7 @@ for i in 1 2 3; do cargo test -p yggdrasil-asterisk-supervisor --test lifecycle 
 
 Expected: almeno un run con `EXIT_CODE=101`; nel log `impossibile fare bind sulla porta richiesta: Os { code: 98, kind: AddrInUse`.
 
-- [ ] **Step 2: Riscrivere il fake**
+- [x] **Step 2: Riscrivere il fake**
 
 Sostituire l'intero contenuto di `crates/yggdrasil-asterisk-supervisor/src/bin/fake_asterisk.rs` con:
 
@@ -223,7 +225,7 @@ async fn main() {
 }
 ```
 
-- [ ] **Step 3: Riscrivere i test**
+- [x] **Step 3: Riscrivere i test**
 
 Sostituire l'intero contenuto di `crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs` con:
 
@@ -497,7 +499,7 @@ async fn shutdown_interrupts_restart_backoff() {
 }
 ```
 
-- [ ] **Step 4: Verificare 10 run paralleli**
+- [x] **Step 4: Verificare 10 run paralleli**
 
 ```bash
 for i in 1 2 3 4 5 6 7 8 9 10; do cargo test -p yggdrasil-asterisk-supervisor --test lifecycle > .superpowers/sdd/2026-10-04-lifecycle-test-robustness/logs/t1-after-$i.log 2>&1; echo "run $i EXIT_CODE=$?"; done
@@ -505,7 +507,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do cargo test -p yggdrasil-asterisk-supervisor --
 
 Expected: `EXIT_CODE=0` per tutti e 10; ogni log contiene `test result: ok. 4 passed; 0 failed`.
 
-- [ ] **Step 5: Verificare suite del crate, clippy, fmt e assenza dell'ambiente**
+- [x] **Step 5: Verificare suite del crate, clippy, fmt e assenza dell'ambiente**
 
 ```bash
 cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1 > .superpowers/sdd/2026-10-04-lifecycle-test-robustness/logs/t1-crate.log 2>&1; echo EXIT_CODE=$?
@@ -516,7 +518,7 @@ grep -rn 'FAKE_ASTERISK_\|set_var\|remove_var' crates/yggdrasil-asterisk-supervi
 
 Expected: i primi tre `EXIT_CODE=0`. Il `grep` non stampa righe e dà `EXIT_CODE=1`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/src/bin/fake_asterisk.rs crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs
@@ -535,7 +537,7 @@ git commit -m "test: lifecycle del supervisor senza variabili d'ambiente, sicuro
 - Consumes: `yggdrasil_asterisk_supervisor::generate_minimal_config`, che scrive `http.conf` (`bindport = <porta>`) e `ari.conf` (`[<utente>]`, `password = <password>`). Il supervisor avvia il binario con `-C <config_dir>/asterisk.conf -f`.
 - Produces: niente usato da altri task.
 
-- [ ] **Step 1: Riscrivere il fake**
+- [x] **Step 1: Riscrivere il fake**
 
 Sostituire l'intero contenuto di `crates/yggdrasil-server/src/bin/fake_asterisk_lifecycle_test.rs` con:
 
@@ -666,7 +668,7 @@ async fn main() {
 }
 ```
 
-- [ ] **Step 2: Riscrivere i test**
+- [x] **Step 2: Riscrivere i test**
 
 Sostituire l'intero contenuto di `crates/yggdrasil-server/tests/lifecycle.rs` con:
 
@@ -872,7 +874,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
 }
 ```
 
-- [ ] **Step 3: Verificare 10 run paralleli**
+- [x] **Step 3: Verificare 10 run paralleli**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-lifecycle-test-robustness/logs
@@ -881,7 +883,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do cargo test -p yggdrasil-server --test lifecycl
 
 Expected: `EXIT_CODE=0` per tutti e 10; ogni log contiene `test result: ok. 2 passed; 0 failed`.
 
-- [ ] **Step 4: Controllo di mutazione del messaggio ARI**
+- [x] **Step 4: Controllo di mutazione del messaggio ARI**
 
 Dimostra che il messaggio della voce C riporta l'esito reale. Usare un `CARGO_TARGET_DIR` separato: un binario stale ha già causato falsi fallimenti.
 
@@ -902,7 +904,7 @@ grep -n 'sbagliata' crates/yggdrasil-server/tests/lifecycle.rs; echo EXIT_CODE=$
 
 Expected: il `grep` non stampa righe e dà `EXIT_CODE=1`.
 
-- [ ] **Step 5: Verificare clippy, fmt e assenza dell'ambiente**
+- [x] **Step 5: Verificare clippy, fmt e assenza dell'ambiente**
 
 ```bash
 cargo clippy -p yggdrasil-server --all-targets -- -D warnings > .superpowers/sdd/2026-10-04-lifecycle-test-robustness/logs/t2-clippy.log 2>&1; echo EXIT_CODE=$?
@@ -912,7 +914,7 @@ grep -rn 'FAKE_ASTERISK_\|set_var\|remove_var' crates/yggdrasil-server; echo EXI
 
 Expected: i primi due `EXIT_CODE=0`. Il `grep` non stampa righe e dà `EXIT_CODE=1`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/bin/fake_asterisk_lifecycle_test.rs crates/yggdrasil-server/tests/lifecycle.rs
@@ -930,7 +932,7 @@ git commit -m "test: lifecycle del server senza variabili d'ambiente, probe con 
 - Consumes: niente.
 - Produces: niente.
 
-- [ ] **Step 1: Rimuovere l'import ridondante**
+- [x] **Step 1: Rimuovere l'import ridondante**
 
 Nel modulo `tests` di `crates/yggdrasil-updater/src/install.rs`, da:
 
@@ -953,7 +955,7 @@ a:
 
 `StreamExt` resta disponibile tramite `use super::*` (import a riga 2 del file), e serve a `.chain(...)` nel test `download_body_stall_hits_timeout`.
 
-- [ ] **Step 2: Alzare il timeout del test body-stall**
+- [x] **Step 2: Alzare il timeout del test body-stall**
 
 Nel test `download_body_stall_hits_timeout`, da:
 
@@ -971,7 +973,7 @@ a:
 
 Lo stallo del server resta `Duration::from_secs(3)`: il test continua a scadere sul body. Non toccare il `Duration::from_millis(100)` del test `download_slower_than_timeout_fails`.
 
-- [ ] **Step 3: Verificare**
+- [x] **Step 3: Verificare**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-lifecycle-test-robustness/logs
@@ -984,7 +986,7 @@ Expected: tre `EXIT_CODE=0`; nessun test fallito in `t3-test.log`.
 
 Se la compilazione fallisce con `no method named chain` dopo lo Step 1, l'import non è ridondante: ripristinarlo, lasciare solo lo Step 2 e segnalarlo nel report.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-updater/src/install.rs
@@ -1003,7 +1005,7 @@ git commit -m "test: updater, import ridondante rimosso e timeout body-stall a 1
 - Consumes: i commit dei Task 1, 2 e 3.
 - Produces: niente.
 
-- [ ] **Step 1: Suite completa, clippy, fmt**
+- [x] **Step 1: Suite completa, clippy, fmt**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-lifecycle-test-robustness/logs
@@ -1016,7 +1018,7 @@ grep -n 'FAILED\|failed;' .superpowers/sdd/2026-10-04-lifecycle-test-robustness/
 
 Expected: tre `EXIT_CODE=0`. Sommando i `N passed` delle righe `test result: ok` il totale è 298, con `0 failed` ovunque. La suite richiede Docker (testcontainers per MongoDB). Se Docker non è disponibile, fermarsi e segnalarlo: non dichiarare la suite verde.
 
-- [ ] **Step 2: Aggiornare la nota operativa in `STATE.md`**
+- [x] **Step 2: Aggiornare la nota operativa in `STATE.md`**
 
 Nel paragrafo **yggdrasil-asterisk-supervisor**, da:
 
@@ -1034,7 +1036,7 @@ a:
   d'ambiente e non richiedono `--test-threads=1` (vedi "Robustezza dei test lifecycle").
 ```
 
-- [ ] **Step 3: Aggiungere la voce di completamento in `STATE.md`**
+- [x] **Step 3: Aggiungere la voce di completamento in `STATE.md`**
 
 Aggiornare la prima riga di data in `Aggiornato: 2026-10-04 (backlog residuo, tema 1 di 3: robustezza test lifecycle)`.
 
@@ -1064,7 +1066,7 @@ Nella sezione `## PROSSIMA AZIONE CONCRETA`, sostituire le voci di backlog `(a)`
 
 Lasciare invariate `(d)`, `(e)`, `(f)`.
 
-- [ ] **Step 4: Aggiungere la voce in `JOURNAL.md`**
+- [x] **Step 4: Aggiungere la voce in `JOURNAL.md`**
 
 Aggiungere in fondo al file:
 
@@ -1111,7 +1113,7 @@ Verifiche finali: 10 run paralleli verdi per ciascun `lifecycle`; suite completa
 - Poi, come pezzo separato: packaging/deploy.
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md

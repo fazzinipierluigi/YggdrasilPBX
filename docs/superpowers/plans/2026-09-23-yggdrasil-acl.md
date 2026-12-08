@@ -1,5 +1,7 @@
 # yggdrasil-acl Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implementare il crate `yggdrasil-acl`: RBAC esplicito con modello modulo+livello (Kalliope), risoluzione multi-ruolo, config-lock, ruoli built-in `tenant-admin`/`privacy-admin`, dichiarazione permesso esplicita per route con inventario compile-time e importer, estrattore Axum, `platform-breakglass`.
@@ -66,12 +68,12 @@ crates/yggdrasil-acl/
 
 Questo task chiude anche un item di backlog lasciato dalla review finale di `yggdrasil-db` ("centralizzare le versioni delle dipendenze prima che un secondo crate le duplichi") — `yggdrasil-acl` è quel secondo crate.
 
-- [ ] **Step 1: Verifica le versioni correnti in `crates/yggdrasil-db/Cargo.toml`**
+- [x] **Step 1: Verifica le versioni correnti in `crates/yggdrasil-db/Cargo.toml`**
 
 Run: `cat crates/yggdrasil-db/Cargo.toml`
 Annota le versioni esatte di `mongodb`, `serde`, `thiserror`, `futures` (dependencies, non dev-dependencies) — serviranno per popolare `[workspace.dependencies]` con lo stesso valore, senza bump involontari.
 
-- [ ] **Step 2: Aggiungi `[workspace.dependencies]` alla root `Cargo.toml`**
+- [x] **Step 2: Aggiungi `[workspace.dependencies]` alla root `Cargo.toml`**
 
 Apri `Cargo.toml` (root) e aggiungi, subito dopo il blocco `[workspace.package]` già esistente, un nuovo blocco (usa le versioni annotate allo Step 1 al posto di quelle indicative qui sotto):
 
@@ -83,7 +85,7 @@ thiserror = "2.0"
 futures = "0.3"
 ```
 
-- [ ] **Step 3: Migra `crates/yggdrasil-db/Cargo.toml` a usare le dipendenze di workspace**
+- [x] **Step 3: Migra `crates/yggdrasil-db/Cargo.toml` a usare le dipendenze di workspace**
 
 Sostituisci, nel blocco `[dependencies]` di `crates/yggdrasil-db/Cargo.toml`, le righe `mongodb = "..."`, `futures = "..."`, `thiserror = "..."`, `serde = { ... }` con:
 
@@ -96,12 +98,12 @@ serde = { workspace = true }
 
 (Le dev-dependencies di `yggdrasil-db`, `tokio` e `testcontainers-modules`, restano come sono — non sono condivise da questo task, non toccarle.)
 
-- [ ] **Step 4: Verifica che `yggdrasil-db` compili ancora e i suoi test passino**
+- [x] **Step 4: Verifica che `yggdrasil-db` compili ancora e i suoi test passino**
 
 Run: `cargo test -p yggdrasil-db`
 Expected: PASS, stesso numero di test di prima (31). Se cambia una versione risolta in `Cargo.lock` in modo da rompere qualcosa, NON forzare un downgrade manuale: indaga l'errore di compilazione prima di proseguire (non dovrebbe succedere, dato che si sta solo spostando la dichiarazione della versione, non cambiandola).
 
-- [ ] **Step 5: Crea `crates/yggdrasil-acl/Cargo.toml`**
+- [x] **Step 5: Crea `crates/yggdrasil-acl/Cargo.toml`**
 
 ```toml
 [package]
@@ -119,7 +121,7 @@ thiserror = { workspace = true }
 futures = { workspace = true }
 ```
 
-- [ ] **Step 6: Aggiungi `axum`, `http`, `inventory`**
+- [x] **Step 6: Aggiungi `axum`, `http`, `inventory`**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -131,19 +133,19 @@ cargo add tower --package yggdrasil-acl --dev --features util
 cargo add testcontainers-modules --package yggdrasil-acl --dev --features mongo
 ```
 
-- [ ] **Step 7: Crea `crates/yggdrasil-acl/src/lib.rs` minimo**
+- [x] **Step 7: Crea `crates/yggdrasil-acl/src/lib.rs` minimo**
 
 ```rust
 //! RBAC esplicito per Yggdrasil PBX — vedi
 //! `docs/superpowers/specs/2026-09-23-yggdrasil-acl-design.md`.
 ```
 
-- [ ] **Step 8: Verifica che il workspace compili**
+- [x] **Step 8: Verifica che il workspace compili**
 
 Run: `cargo build --workspace`
 Expected: successo.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -163,7 +165,7 @@ git commit -m "chore: centralizza dipendenze condivise, scaffold yggdrasil-acl"
 - Consumes: `yggdrasil_db::DbError`.
 - Produces: `pub enum AclError` esportato come `yggdrasil_acl::AclError`, usato da tutti i task successivi.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/src/error.rs`:
 
@@ -195,12 +197,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl error::tests`
 Expected: FAIL — `AclError` non esiste.
 
-- [ ] **Step 3: Implementa `AclError`**
+- [x] **Step 3: Implementa `AclError`**
 
 Aggiungi in cima a `crates/yggdrasil-acl/src/error.rs`:
 
@@ -266,17 +268,17 @@ mod module;
 pub use error::AclError;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl error::tests`
 Expected: PASS (3 test). Il test sulla variante `Forbidden` non è incluso qui apposta (richiede `Module`/`Level` reali, arriva col Task 3).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -296,7 +298,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi AclError"
 - Consumes: nulla.
 - Produces: `pub enum Module` (con almeno le varianti `Extensions, Trunks, Queues, Cdr, CallRecordings, PersonalData`), `pub enum Level` (ordinato, `Nessuno < Elenco < Lettura < Scrittura`), entrambi `Serialize`/`Deserialize`. Usati da ogni task successivo.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Sostituisci il contenuto di `crates/yggdrasil-acl/src/module.rs` con SOLO il blocco di test (l'implementazione arriva allo Step 3):
 
@@ -344,12 +346,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl module::tests`
 Expected: FAIL — `Level`/`Module` non hanno le varianti/derive richieste (il placeholder del Task 2 ha `enum Module {}` vuoto, senza varianti, senza `Ord`).
 
-- [ ] **Step 3: Implementa `Module` e `Level`**
+- [x] **Step 3: Implementa `Module` e `Level`**
 
 Aggiungi in cima a `crates/yggdrasil-acl/src/module.rs`:
 
@@ -375,12 +377,12 @@ pub enum Level {
 }
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl module::tests`
 Expected: PASS (6 test).
 
-- [ ] **Step 5: Aggiungi il test mancante su `AclError::Forbidden` (Task 2, rimandato)**
+- [x] **Step 5: Aggiungi il test mancante su `AclError::Forbidden` (Task 2, rimandato)**
 
 Aggiungi a `crates/yggdrasil-acl/src/error.rs`, dentro `mod tests`:
 
@@ -400,17 +402,17 @@ fn forbidden_message_includes_module_and_levels() {
 }
 ```
 
-- [ ] **Step 6: Esegui tutti i test del crate, verifica il successo**
+- [x] **Step 6: Esegui tutti i test del crate, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl`
 Expected: PASS (10 test: 6 di `module` + 4 di `error`).
 
-- [ ] **Step 7: Verifica fmt/clippy**
+- [x] **Step 7: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -433,7 +435,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi Module e Level"
 
 Nota di design (raffinamento rispetto allo spec): lo spec descrive `grants` come `HashMap<Module, Level>`; qui si usa `Vec<GrantEntry>` per evitare l'incertezza di serializzare in BSON una `HashMap` con chiave enum, mantenendo lo stesso comportamento osservabile (un numero di moduli per ruolo dell'ordine delle decine, la scansione lineare in `level_for` non è un problema di prestazioni).
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/tests/role.rs`:
 
@@ -497,12 +499,12 @@ fn effective_level_for_ungranted_module_across_roles_is_nessuno() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl --test role`
 Expected: FAIL — `Role`, `GrantEntry`, `RoleAssignment`, `effective_level` non esistono/esportati.
 
-- [ ] **Step 3: Implementa**
+- [x] **Step 3: Implementa**
 
 Crea `crates/yggdrasil-acl/src/role.rs`:
 
@@ -564,17 +566,17 @@ pub use module::{Level, Module};
 pub use role::{effective_level, GrantEntry, Role, RoleAssignment};
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl --test role`
 Expected: PASS (6 test).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -595,7 +597,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi Role, RoleAssignment, effective_lev
 - Consumes: nulla (tipo standalone, riusabile da altri crate di dominio).
 - Produces: `pub struct Lock { pub locked_by_priority: u8, pub locked_at: mongodb::bson::DateTime }`, `pub fn can_override(acting_role_priority: u8, lock: &Lock) -> bool`.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/tests/lock.rs`:
 
@@ -626,12 +628,12 @@ fn lower_priority_cannot_override() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl --test lock`
 Expected: FAIL — `Lock`/`can_override` non esistono.
 
-- [ ] **Step 3: Implementa**
+- [x] **Step 3: Implementa**
 
 Crea `crates/yggdrasil-acl/src/lock.rs`:
 
@@ -663,17 +665,17 @@ pub use module::{Level, Module};
 pub use role::{effective_level, GrantEntry, Role, RoleAssignment};
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl --test lock`
 Expected: PASS (3 test).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -697,7 +699,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi config-lock (Lock, can_override)"
 
 Docker deve essere raggiungibile per questo task e i successivi che usano `testcontainers-modules` (Task 7, 9).
 
-- [ ] **Step 1: Crea la fixture di test**
+- [x] **Step 1: Crea la fixture di test**
 
 Crea `crates/yggdrasil-acl/tests/common/mod.rs` (stesso pattern di `yggdrasil-db`, duplicato qui perché `yggdrasil-db` non espone utility di test):
 
@@ -738,7 +740,7 @@ pub async fn start() -> TestMongo {
 }
 ```
 
-- [ ] **Step 2: Scrivi il test**
+- [x] **Step 2: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/tests/seed.rs`:
 
@@ -796,12 +798,12 @@ async fn seeding_twice_is_idempotent() {
 }
 ```
 
-- [ ] **Step 3: Esegui i test, verifica il fallimento**
+- [x] **Step 3: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl --test seed`
 Expected: FAIL — `SEED_MIGRATIONS` non esiste.
 
-- [ ] **Step 4: Implementa**
+- [x] **Step 4: Implementa**
 
 Crea `crates/yggdrasil-acl/src/seed.rs`:
 
@@ -900,17 +902,17 @@ pub use role::{effective_level, GrantEntry, Role, RoleAssignment};
 pub use seed::SEED_MIGRATIONS;
 ```
 
-- [ ] **Step 5: Esegui i test, verifica il successo**
+- [x] **Step 5: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl --test seed`
 Expected: PASS (2 test). Richiede Docker attivo.
 
-- [ ] **Step 6: Verifica fmt/clippy**
+- [x] **Step 6: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -931,7 +933,7 @@ git commit -m "feat(yggdrasil-acl): seed ruoli built-in tenant-admin e privacy-a
 - Consumes: `yggdrasil_db::{MongoContext, TenantSlug}`, `crate::module::{Module, Level}`.
 - Produces: `pub struct PermissionDeclaration { pub module: Module, pub level: Level, pub operation: &'static str, pub route: &'static str }` (raccolto via `inventory::collect!`), `pub struct ImportReport { pub created: Vec<String>, pub removed: Vec<String>, pub unchanged: usize }`, `pub async fn import_permissions(ctx: &MongoContext, tenant: &TenantSlug, additional: &[PermissionDeclaration]) -> Result<ImportReport, AclError>`.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/tests/permission.rs`:
 
@@ -1011,12 +1013,12 @@ async fn import_includes_additional_static_permissions() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl --test permission`
 Expected: FAIL — `PermissionDeclaration`, `import_permissions`, `ImportReport` non esistono.
 
-- [ ] **Step 3: Implementa**
+- [x] **Step 3: Implementa**
 
 Crea `crates/yggdrasil-acl/src/permission.rs`:
 
@@ -1133,17 +1135,17 @@ pub use role::{effective_level, GrantEntry, Role, RoleAssignment};
 pub use seed::SEED_MIGRATIONS;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl --test permission`
 Expected: PASS (3 test). Richiede Docker attivo.
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1164,7 +1166,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi inventario permessi e import_permis
 - Consumes: `crate::module::{Module, Level}`, `crate::role::{Role, effective_level}`.
 - Produces: `pub struct RequiredPermission { pub module: Module, pub level: Level }`, `pub struct EffectiveRoles(pub Vec<Role>)`, `pub struct Authorized`, `pub enum AclRejection` (implementa `IntoResponse`). Non dipende da Mongo/Docker: testabile con un'app Axum in-process (`tower::ServiceExt::oneshot`).
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/tests/extractor.rs`:
 
@@ -1247,12 +1249,12 @@ async fn returns_403_when_module_not_granted_at_all() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl --test extractor`
 Expected: FAIL — `Authorized`, `EffectiveRoles`, `RequiredPermission`, `AclRejection` non esistono.
 
-- [ ] **Step 3: Implementa**
+- [x] **Step 3: Implementa**
 
 Crea `crates/yggdrasil-acl/src/extractor.rs`:
 
@@ -1345,17 +1347,17 @@ pub use role::{effective_level, GrantEntry, Role, RoleAssignment};
 pub use seed::SEED_MIGRATIONS;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl --test extractor`
 Expected: PASS (4 test). Non richiede Docker (nessun Mongo coinvolto).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1376,7 +1378,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi estrattore Axum Authorized (200/403
 - Consumes: `yggdrasil_db::{MongoContext, TenantSlug}`, `crate::error::AclError`.
 - Produces: `pub enum BreakglassScope { Tenant(TenantSlug), Global }`, `pub struct BreakglassGrant { pub activated_by: String, pub elevated_user: String, pub scope: BreakglassScope, pub reason: String, pub expires_at: mongodb::bson::DateTime }`, `pub fn authorize_activation(scope: &BreakglassScope, config_allows_global: bool) -> Result<(), AclError>`, `pub async fn activate_breakglass(ctx: &MongoContext, grant: BreakglassGrant, config_allows_global: bool) -> Result<(), AclError>`, `pub async fn is_elevated(ctx: &MongoContext, user_id: &str, tenant: &TenantSlug) -> Result<bool, AclError>`.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/tests/breakglass.rs`:
 
@@ -1495,12 +1497,12 @@ async fn is_elevated_is_true_for_any_tenant_with_global_scope() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl --test breakglass`
 Expected: FAIL — i tipi/funzioni non esistono.
 
-- [ ] **Step 3: Implementa**
+- [x] **Step 3: Implementa**
 
 Crea `crates/yggdrasil-acl/src/breakglass.rs`:
 
@@ -1620,17 +1622,17 @@ pub use role::{effective_level, GrantEntry, Role, RoleAssignment};
 pub use seed::SEED_MIGRATIONS;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl --test breakglass`
 Expected: PASS (8 test). Richiede Docker attivo per i test `#[tokio::test]` che usano `common::start()` (i primi 3 test `#[test]` di `authorize_activation` non lo richiedono).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1651,7 +1653,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi platform-breakglass"
 - Consumes: `yggdrasil_db::{MongoContext, TenantSlug}`, `crate::role::{Role, RoleAssignment}`.
 - Produces: `pub async fn assign_roles(ctx: &MongoContext, tenant: &TenantSlug, user_id: &str, role_slugs: Vec<String>) -> Result<(), AclError>`, `pub async fn get_assignment(ctx: &MongoContext, tenant: &TenantSlug, user_id: &str) -> Result<Option<RoleAssignment>, AclError>`, `pub async fn resolve_effective_roles(ctx: &MongoContext, tenant: &TenantSlug, user_id: &str) -> Result<Vec<Role>, AclError>` — la funzione che un futuro middleware Axum in `yggdrasil-server` chiamerà per popolare `EffectiveRoles` a partire da un identificativo utente reale. Chiude la persistenza di `tenant_{slug}.role_assignments` citata nello spec ma non ancora coperta da nessun task precedente.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-acl/tests/assignment.rs`:
 
@@ -1753,12 +1755,12 @@ async fn resolve_effective_roles_skips_role_slugs_that_no_longer_exist() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-acl --test assignment`
 Expected: FAIL — `assign_roles`, `get_assignment`, `resolve_effective_roles` non esistono.
 
-- [ ] **Step 3: Implementa**
+- [x] **Step 3: Implementa**
 
 Crea `crates/yggdrasil-acl/src/assignment.rs`:
 
@@ -1849,17 +1851,17 @@ pub use seed::SEED_MIGRATIONS;
 
 Nota: `common::TestMongo` (in `tests/common/mod.rs`, Task 6) ha il campo `ctx` pubblico ma `_container` privato — il test helper `insert_role` sopra prende `&common::TestMongo` e accede solo a `.ctx`, quindi non serve rendere altro pubblico.
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-acl --test assignment`
 Expected: PASS (6 test). Richiede Docker attivo.
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-acl -- --check && cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1880,7 +1882,7 @@ git commit -m "feat(yggdrasil-acl): aggiungi persistenza role_assignments e reso
 - Consumes: tutto quanto prodotto nei Task 1-10.
 - Produces: nessuna nuova interfaccia — solo documentazione e verifica finale.
 
-- [ ] **Step 1: Sostituisci il doc comment di `crates/yggdrasil-acl/src/lib.rs`**
+- [x] **Step 1: Sostituisci il doc comment di `crates/yggdrasil-acl/src/lib.rs`**
 
 Sostituisci l'intero contenuto con:
 
@@ -1926,12 +1928,12 @@ pub use role::{effective_level, GrantEntry, Role, RoleAssignment};
 pub use seed::SEED_MIGRATIONS;
 ```
 
-- [ ] **Step 2: Esegui l'intera suite del crate**
+- [x] **Step 2: Esegui l'intera suite del crate**
 
 Run: `cargo test -p yggdrasil-acl`
 Expected: PASS — tutti i test di Task 2-10 (circa 10 + 6 + 3 + 2 + 3 + 4 + 8 + 6 = 42; conta l'output reale e riportalo nel commit del passo successivo, non fissarti su un numero preciso se differisce di qualche unità per come cargo raggruppa i target).
 
-- [ ] **Step 3: Verifica formattazione e lint**
+- [x] **Step 3: Verifica formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-acl --check`
 Expected: nessun output.
@@ -1939,7 +1941,7 @@ Expected: nessun output.
 Run: `cargo clippy -p yggdrasil-acl --all-targets -- -D warnings`
 Expected: nessun warning/errore.
 
-- [ ] **Step 4: Verifica l'intero workspace**
+- [x] **Step 4: Verifica l'intero workspace**
 
 Run: `cargo build --workspace`
 Expected: successo.
@@ -1950,7 +1952,7 @@ Expected: nessun output.
 Run: `cargo test --workspace`
 Expected: successo (include i 31 test di `yggdrasil-db` più quelli di `yggdrasil-acl`).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1958,7 +1960,7 @@ git add crates/yggdrasil-acl/src/lib.rs
 git commit -m "docs(yggdrasil-acl): doc comment a livello di crate"
 ```
 
-- [ ] **Step 6: Aggiorna il tracciamento di progresso**
+- [x] **Step 6: Aggiorna il tracciamento di progresso**
 
 Modifica `docs/progress/STATE.md`: sposta "PROSSIMA AZIONE CONCRETA" al prossimo pezzo di Fase 0 (`yggdrasil-asterisk-supervisor`, indipendente da `yggdrasil-acl`/`yggdrasil-db`, oppure il wiring reale in `yggdrasil-server` una volta che entrambi i crate di dominio esistono). Aggiungi una riga a `docs/progress/JOURNAL.md` che riassume il completamento di `yggdrasil-acl` (data odierna, numero di task completati, riferimento a questo file di piano, nota sulla riconciliazione just-a-gate/kickoff discussa nello spec). Poi:
 

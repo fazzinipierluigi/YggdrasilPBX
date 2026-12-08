@@ -1,5 +1,7 @@
 # Copertura test Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Chiudere sette buchi di copertura test (T1–T7 della spec), senza modificare il codice di produzione.
@@ -42,7 +44,7 @@
 - Consumes: helper esistenti `test_router`, `login_with_wrong_password_returns_401` (platform_auth.rs:110, da copiare come pattern); `hash_password` (password.rs); `start_redirect_server` (redirect.rs).
 - Produces: nessuno.
 
-- [ ] **Step 1: T1, username sconosciuto su platform**
+- [x] **Step 1: T1, username sconosciuto su platform**
 
 In `platform_auth.rs`, copia la struttura di `login_with_wrong_password_returns_401` (riga 110) e cambia lo username in uno inesistente. Asserzioni: stesso status (401) e stesso body della password sbagliata per lo username esistente. Il test deve fare due richieste (username sconosciuto, password sbagliata con username esistente) e confrontare status e body.
 
@@ -50,7 +52,7 @@ Nome: `platform_login_unknown_username_returns_same_401_as_wrong_password`.
 
 Run: `cargo test -p yggdrasil-server --test platform_auth -- --test-threads=1 > "$SCRATCH/tA1.log" 2>&1; echo EXIT_CODE=$?` → 0.
 
-- [ ] **Step 2: T4, multibyte positivo**
+- [x] **Step 2: T4, multibyte positivo**
 
 In `crates/yggdrasil-auth/src/password.rs`, nel `mod tests`:
 
@@ -65,7 +67,7 @@ In `crates/yggdrasil-auth/src/password.rs`, nel `mod tests`:
 
 Run: `cargo test -p yggdrasil-auth > "$SCRATCH/tA4.log" 2>&1; echo EXIT_CODE=$?` → 0.
 
-- [ ] **Step 3: T6, Host non UTF-8**
+- [x] **Step 3: T6, Host non UTF-8**
 
 In `crates/yggdrasil-server/tests/redirect.rs`, copia la struttura di `request_without_host_gets_400_and_no_location` e invia `Host` con byte non UTF-8:
 
@@ -94,7 +96,7 @@ Se hyper rifiuta la richiesta prima del router (400 da hyper, senza il nostro ha
 
 Run: `cargo test -p yggdrasil-server --test redirect > "$SCRATCH/tA6.log" 2>&1; echo EXIT_CODE=$?` → 0.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-server/tests/platform_auth.rs crates/yggdrasil-auth/src/password.rs crates/yggdrasil-server/tests/redirect.rs
@@ -113,33 +115,33 @@ git commit -m "test: copre anti-enumerazione platform, password multibyte e Host
 - Consumes: pattern di `queues.rs:238` (`update_with_scrittura_permission_replaces_members`) per il PUT valido; `get_unknown_number_returns_404` (extensions.rs:225) per il 404 e per lo scenario di setup.
 - Produces: nessuno.
 
-- [ ] **Step 1: PUT valido per extensions**
+- [x] **Step 1: PUT valido per extensions**
 
 Copia la struttura di `queues.rs:238` adattandola a extension: crea un'extension, `PUT` con un campo modificato (es. display name), asserzione 200 e che il valore sia aggiornato in lettura. Asserzione aggiuntiva: il file `extensions.conf` nella config dir è stato rigenerato (contenuto cambiato rispetto a prima del PUT).
 
 Nome: `put_valid_extension_updates_and_regenerates_config`.
 
-- [ ] **Step 2: PUT su inesistente non rigenera**
+- [x] **Step 2: PUT su inesistente non rigenera**
 
 Stessa struttura. Prima del PUT leggi il contenuto di `extensions.conf`. Esegui `PUT` su un numero inesistente. Asserzioni: status 404; contenuto di `extensions.conf` identico al precedente.
 
 Nome: `put_unknown_extension_returns_404_and_does_not_regenerate_config`.
 
-- [ ] **Step 3: DELETE su inesistente non rigenera**
+- [x] **Step 3: DELETE su inesistente non rigenera**
 
 Stesso schema con `DELETE`. Nome: `delete_unknown_extension_returns_404_and_does_not_regenerate_config`.
 
-- [ ] **Step 4: Stessi tre test per trunks**
+- [x] **Step 4: Stessi tre test per trunks**
 
 Ripeti i tre test in `trunks.rs` sul file `pjsip.conf`. Nomi analoghi con `trunk`. Il file da controllare è quello che `write_secret_file` produce per trunks (verifica il path nel test esistente o in `config_gen.rs` tramite grep sul nome del file).
 
-- [ ] **Step 5: Verifica**
+- [x] **Step 5: Verifica**
 
 Run: `cargo test -p yggdrasil-server --test extensions --test trunks -- --test-threads=1 > "$SCRATCH/tB.log" 2>&1; echo EXIT_CODE=$?` → 0.
 
 Se il 404 non rigenera non è vero nel codice, il test fallisce: NON adattare il codice. BLOCKED con output.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server/tests/extensions.rs crates/yggdrasil-server/tests/trunks.rs
@@ -159,21 +161,21 @@ git commit -m "test: copre update via PUT e 404 senza rigenerazione config per e
 - Consumes: la forma reale dei campi nei file generati (verificare prima).
 - Produces: nessuno.
 
-- [ ] **Step 1: Verifica forma reale**
+- [x] **Step 1: Verifica forma reale**
 
 Leggi i punti dove il valore viene serializzato: `Debug` impl a mano di `config.rs` e `platform_config.rs` (il campo `ari_username`), e la generazione di `ari.conf` in `asterisk_config.rs` (grep del campo `username` o `ari_username` nel sorgente di `yggdrasil-asterisk-supervisor/src/`). Annota la forma esatta (es. `ari_username: "yggdrasil"` in Debug, `username = yggdrasil` in ari.conf).
 
-- [ ] **Step 2: Asserzione stretta**
+- [x] **Step 2: Asserzione stretta**
 
 Sostituisci ogni `contains("yggdrasil")` con un'asserzione sulla riga del campo con la forma verificata. Ad esempio, per Debug: `contains("ari_username: \"yggdrasil\"")`. Per ari.conf: la riga esatta del campo username.
 
 Verifica di non vacuità: scegli uno username diverso dal nome del progetto (es. `"svc-ari"`) nel test e asserisci la riga con quel valore. Così una `contains` su `data_dir` non passa.
 
-- [ ] **Step 3: Verifica**
+- [x] **Step 3: Verifica**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor > "$SCRATCH/tC.log" 2>&1; echo EXIT_CODE=$?` → 0.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/src/config.rs crates/yggdrasil-asterisk-supervisor/src/platform_config.rs crates/yggdrasil-asterisk-supervisor/tests/asterisk_config.rs
@@ -191,23 +193,23 @@ git commit -m "test: asserzioni ari_username sulla riga del campo, non sottostri
 - Consumes: `insert_role` (assignment.rs:8), `resolve_effective_roles` (src, firma invariata), pattern di `resolve_effective_roles_preserves_assignment_order_and_skips_missing` (riga ~110).
 - Produces: nessuno.
 
-- [ ] **Step 1: Lista vuota con assignment presente**
+- [x] **Step 1: Lista vuota con assignment presente**
 
 Assegna un utente con `role_slugs = []` (via `assign_roles` con `vec![]`). Chiama `resolve_effective_roles`. Asserzione: `Ok` con `Vec` vuoto.
 
 Nome: `resolve_effective_roles_returns_empty_for_assignment_with_no_slugs`.
 
-- [ ] **Step 2: Slug duplicati (contratto attuale)**
+- [x] **Step 2: Slug duplicati (contratto attuale)**
 
 Inserisci il ruolo `a`. Assegna `role_slugs = ["a", "a"]`. Asserzione: due Role con slug `a`, nell'ordine di `role_slugs`. Il test fissa il contratto attuale (decisione del pezzo 4: duplicato preservato). Commento in italiano che lo dice esplicitamente.
 
 Nome: `resolve_effective_roles_keeps_duplicate_slugs_as_assigned`.
 
-- [ ] **Step 3: Verifica**
+- [x] **Step 3: Verifica**
 
 Run: `cargo test -p yggdrasil-acl --test assignment -- --test-threads=1 > "$SCRATCH/tD.log" 2>&1; echo EXIT_CODE=$?` → 0.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-acl/tests/assignment.rs
@@ -225,7 +227,7 @@ git commit -m "test: copre lista ruoli vuota e slug duplicati in resolve_effecti
 - Consumes: `run_with_asterisk` (invariato), `test_asterisk_config`, `test_http_config`, `free_port` (helper già nel file).
 - Produces: nessuno.
 
-- [ ] **Step 1: Aggiungi check pre-shutdown**
+- [x] **Step 1: Aggiungi check pre-shutdown**
 
 Nel test esistente, dopo il `sleep(300ms)` e PRIMA di `shutdown_tx.send(())`:
 1. HTTP: `reqwest::get(format!("http://127.0.0.1:{http_port}/ping"))` → status 200, body `pong`.
@@ -235,11 +237,11 @@ Asserzioni con messaggi in italiano, es. `"ARI non risponde prima dello shutdown
 
 Il valore di `asterisk_config` va clonato o letto prima che venga mosso in `run_with_asterisk` (verifica il borrow: usa `ari_port`, `ari_username`, `ari_password` copiati prima dello spawn).
 
-- [ ] **Step 2: Verifica**
+- [x] **Step 2: Verifica**
 
 Run: `cargo test -p yggdrasil-server --test lifecycle -- --test-threads=1 > "$SCRATCH/tE.log" 2>&1; echo EXIT_CODE=$?` → 0.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add crates/yggdrasil-server/tests/lifecycle.rs
@@ -253,7 +255,7 @@ git commit -m "test: lo shutdown verifica che HTTP e ARI rispondano prima di fer
 **Files:**
 - Modify: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md`
 
-- [ ] **Step 1: Suite completa**
+- [x] **Step 1: Suite completa**
 
 ```bash
 cargo test --workspace -- --test-threads=1 > "$SCRATCH/final-test.log" 2>&1; echo EXIT_CODE=$?
@@ -262,11 +264,11 @@ cargo fmt --all -- --check > "$SCRATCH/final-fmt.log" 2>&1; echo EXIT_CODE=$?
 ```
 Tutti devono dare 0. Conta i test passati (`grep "^test result"`), attesi più di 287.
 
-- [ ] **Step 2: Docs**
+- [x] **Step 2: Docs**
 
 Aggiorna STATE.md e JOURNAL.md: pezzo 5 completato, elenco commit, conteggio test, backlog residuo (cookie su 401, collisione cross-entità, e i deferred dei pezzi precedenti). Segna la pulizia backlog completa dei 5 pezzi.
 
-- [ ] **Step 3: Commit docs**
+- [x] **Step 3: Commit docs**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md

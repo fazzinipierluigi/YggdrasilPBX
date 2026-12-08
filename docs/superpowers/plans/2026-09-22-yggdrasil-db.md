@@ -1,5 +1,7 @@
 # yggdrasil-db Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implementare il crate `yggdrasil-db`, il connection manager MongoDB multi-tenant (pattern database-per-tenant) che tutti gli altri crate di dominio useranno per parlare con Mongo.
@@ -55,7 +57,7 @@ crates/yggdrasil-db/
 **Interfaces:**
 - Produces: `pub enum DbError { InvalidSlug(String), Connection(mongodb::error::Error), MigrationFailed { version: u32, source: Box<DbError> }, TenantNotFound(String), TenantNotActive(String) }`, esportato come `yggdrasil_db::DbError`.
 
-- [ ] **Step 1: Aggiungi le dipendenze**
+- [x] **Step 1: Aggiungi le dipendenze**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -67,7 +69,7 @@ cargo add tokio --package yggdrasil-db --dev --features macros,rt-multi-thread
 cargo add testcontainers-modules --package yggdrasil-db --dev --features mongo
 ```
 
-- [ ] **Step 2: Scrivi il test (fallirà in compilazione: il modulo non esiste ancora)**
+- [x] **Step 2: Scrivi il test (fallirà in compilazione: il modulo non esiste ancora)**
 
 Crea `crates/yggdrasil-db/src/error.rs` con SOLO il blocco di test:
 
@@ -109,12 +111,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Esegui i test, verifica il fallimento**
+- [x] **Step 3: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-db error::tests`
 Expected: FAIL — errore di compilazione (`DbError` non esiste, `error` non è un modulo dichiarato in `lib.rs`).
 
-- [ ] **Step 4: Implementa `DbError` e collega il modulo**
+- [x] **Step 4: Implementa `DbError` e collega il modulo**
 
 Aggiungi in cima a `crates/yggdrasil-db/src/error.rs` (sopra il blocco `#[cfg(test)]` già scritto):
 
@@ -152,12 +154,12 @@ mod error;
 pub use error::DbError;
 ```
 
-- [ ] **Step 5: Esegui i test, verifica il successo**
+- [x] **Step 5: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-db error::tests`
 Expected: PASS (4 test).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -179,7 +181,7 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 - Consumes: `yggdrasil_db::DbError` (Task 1).
 - Produces: `pub struct TenantSlug` con `pub fn parse(raw: &str) -> Result<Self, DbError>`, `pub fn as_str(&self) -> &str`, `pub(crate) fn database_name(&self) -> String` (usato da Task 3).
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-db/src/slug.rs`:
 
@@ -253,12 +255,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-db slug::tests`
 Expected: FAIL — `TenantSlug` non esiste, modulo `slug` non dichiarato.
 
-- [ ] **Step 3: Implementa `TenantSlug`**
+- [x] **Step 3: Implementa `TenantSlug`**
 
 Aggiungi in cima a `crates/yggdrasil-db/src/slug.rs`:
 
@@ -303,12 +305,12 @@ pub use error::DbError;
 pub use slug::TenantSlug;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-db slug::tests`
 Expected: PASS (11 test).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -332,7 +334,7 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 - Consumes: `yggdrasil_db::{DbError, TenantSlug}` (Task 1, 2), `TenantSlug::database_name()`.
 - Produces: `pub struct MongoContext` con `pub async fn connect(uri: &str) -> Result<Self, DbError>`, `pub fn control(&self) -> mongodb::Database`, `pub fn tenant(&self, slug: &TenantSlug) -> mongodb::Database`. Test fixture `common::start() -> common::TestMongo { ctx: MongoContext, .. }` riusata da Task 4-7.
 
-- [ ] **Step 1: Scrivi la fixture e il test**
+- [x] **Step 1: Scrivi la fixture e il test**
 
 Crea `crates/yggdrasil-db/tests/common/mod.rs`:
 
@@ -403,12 +405,12 @@ async fn tenant_handle_uses_prefixed_database_name() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-db --test context`
 Expected: FAIL — errore di compilazione, `MongoContext` non esiste.
 
-- [ ] **Step 3: Implementa `MongoContext`**
+- [x] **Step 3: Implementa `MongoContext`**
 
 Crea `crates/yggdrasil-db/src/context.rs`:
 
@@ -448,12 +450,12 @@ pub use error::DbError;
 pub use slug::TenantSlug;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-db --test context`
 Expected: PASS (2 test). Richiede Docker attivo: se il comando fallisce con un errore di connessione al demone Docker (non un errore di compilazione/asserzione), è un blocco d'ambiente — segnalalo, non è un fallimento del codice.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -476,7 +478,7 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 - Consumes: `yggdrasil_db::DbError` (Task 1), fixture `common::start()` (Task 3).
 - Produces: `pub struct MigrationStep { pub version: u32, pub description: &'static str, pub up: fn(&Database) -> BoxFuture<'_, Result<(), DbError>>, pub down: fn(&Database) -> BoxFuture<'_, Result<(), DbError>> }`, `pub struct MigrationSet(pub &'static [MigrationStep])`, `pub async fn apply_pending(db: &Database, set: &MigrationSet) -> Result<Vec<u32>, DbError>`, `pub async fn rollback_to(db: &Database, set: &MigrationSet, target_version: u32) -> Result<(), DbError>`. Usati da Task 6 (`provision_tenant`).
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-db/tests/migrations.rs`:
 
@@ -680,12 +682,12 @@ async fn rollback_reverts_steps_above_target_and_removes_records() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-db --test migrations`
 Expected: FAIL — errore di compilazione (`apply_pending`, `rollback_to`, `MigrationSet`, `MigrationStep` non esistono).
 
-- [ ] **Step 3: Implementa il motore di migrazioni**
+- [x] **Step 3: Implementa il motore di migrazioni**
 
 Crea `crates/yggdrasil-db/src/migration.rs`:
 
@@ -799,12 +801,12 @@ pub use migration::{apply_pending, rollback_to, MigrationSet, MigrationStep};
 pub use slug::TenantSlug;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-db --test migrations`
 Expected: PASS (5 test).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -827,7 +829,7 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 - Consumes: `yggdrasil_db::{DbError, MongoContext, TenantSlug}` (Task 1-3).
 - Produces: `pub enum TenantStatus { Provisioning, Active, Suspended }`, `pub struct TenantDocument { pub slug: String, pub display_name: String, pub status: TenantStatus, pub created_at: mongodb::bson::DateTime }`, `pub async fn get_tenant(ctx: &MongoContext, slug: &TenantSlug) -> Result<Option<TenantDocument>, DbError>`, `pub async fn list_active_tenants(ctx: &MongoContext) -> Result<Vec<TenantDocument>, DbError>`. Usati da Task 6.
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-db/tests/tenant_registry.rs`:
 
@@ -900,12 +902,12 @@ async fn list_active_tenants_excludes_non_active() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-db --test tenant_registry`
 Expected: FAIL — errore di compilazione (`TenantDocument`, `TenantStatus`, `get_tenant`, `list_active_tenants` non esistono).
 
-- [ ] **Step 3: Implementa il registry (parte di lettura)**
+- [x] **Step 3: Implementa il registry (parte di lettura)**
 
 Crea `crates/yggdrasil-db/src/tenant.rs`:
 
@@ -967,12 +969,12 @@ pub use slug::TenantSlug;
 pub use tenant::{get_tenant, list_active_tenants, TenantDocument, TenantStatus};
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-db --test tenant_registry`
 Expected: PASS (3 test).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -994,7 +996,7 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 - Consumes: `yggdrasil_db::{MongoContext, TenantSlug, TenantDocument, TenantStatus, MigrationSet, apply_pending}` (Task 1-5).
 - Produces: `pub async fn provision_tenant(ctx: &MongoContext, slug: TenantSlug, display_name: &str, control_migrations: &MigrationSet, tenant_migrations: &MigrationSet) -> Result<(), DbError>`. Sarà chiamata da `yggdrasil setup` (fuori scope di questo piano, vedi spec §"Fuori scope").
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-db/tests/provisioning.rs`:
 
@@ -1073,12 +1075,12 @@ async fn resumes_from_interrupted_provisioning() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-db --test provisioning`
 Expected: FAIL — errore di compilazione (`provision_tenant` non esiste).
 
-- [ ] **Step 3: Implementa `provision_tenant`**
+- [x] **Step 3: Implementa `provision_tenant`**
 
 Sostituisci il blocco `use` in cima a `crates/yggdrasil-db/src/tenant.rs` con:
 
@@ -1142,12 +1144,12 @@ Aggiorna `crates/yggdrasil-db/src/lib.rs` (aggiungi `provision_tenant` e `Migrat
 pub use tenant::{get_tenant, list_active_tenants, provision_tenant, TenantDocument, TenantStatus};
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-db --test provisioning`
 Expected: PASS (3 test).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1167,7 +1169,7 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 **Interfaces:**
 - Consumes: `yggdrasil_db::{MongoContext, TenantSlug}` (Task 3), fixture `common::start()` (Task 3). Nessuna nuova interfaccia prodotta — questo task esiste solo per soddisfare esplicitamente il requisito "test di isolamento tenant" della Definition of Done (`docs/progress/DECISIONS.md` §9), con un test leggibile isolatamente da chi verifica la DoD senza dover dedurre l'isolamento da altri test.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-db/tests/tenant_isolation.rs`:
 
@@ -1209,21 +1211,21 @@ async fn documents_in_one_tenant_are_invisible_from_another() {
 }
 ```
 
-- [ ] **Step 2: Esegui il test, verifica il fallimento**
+- [x] **Step 2: Esegui il test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-db --test tenant_isolation`
 Expected: FAIL a questo punto solo se manca `mod common;`/dipendenze — in realtà `MongoContext::tenant` esiste già da Task 3, quindi questo test dovrebbe compilare subito. Esegui comunque il comando per generare una baseline: se fallisce per un motivo diverso dalla connessione Docker, indagalo prima di proseguire (non dovrebbe accadere, dato che riusa solo API già implementate).
 
-- [ ] **Step 3: (nessuna implementazione nuova richiesta)**
+- [x] **Step 3: (nessuna implementazione nuova richiesta)**
 
 Questo task non aggiunge codice di libreria: verifica solo, con un test dedicato e leggibile, una proprietà già garantita dal design di `MongoContext::tenant` (database Mongo fisicamente separati per tenant).
 
-- [ ] **Step 4: Esegui il test, verifica il successo**
+- [x] **Step 4: Esegui il test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-db --test tenant_isolation`
 Expected: PASS (1 test).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1244,7 +1246,7 @@ Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 - Consumes: tutto quanto prodotto nei Task 1-7.
 - Produces: nessuna nuova interfaccia — solo documentazione e verifica finale.
 
-- [ ] **Step 1: Aggiungi doc comment a livello di crate**
+- [x] **Step 1: Aggiungi doc comment a livello di crate**
 
 Sostituisci l'intero contenuto di `crates/yggdrasil-db/src/lib.rs` con:
 
@@ -1276,12 +1278,12 @@ pub use slug::TenantSlug;
 pub use tenant::{get_tenant, list_active_tenants, provision_tenant, TenantDocument, TenantStatus};
 ```
 
-- [ ] **Step 2: Esegui l'intera suite del crate**
+- [x] **Step 2: Esegui l'intera suite del crate**
 
 Run: `cargo test -p yggdrasil-db`
 Expected: PASS — tutti i test di Task 1-7 (unit + integrazione).
 
-- [ ] **Step 3: Verifica formattazione e lint**
+- [x] **Step 3: Verifica formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-db --check`
 Expected: nessun output (già formattato). Se fallisce, esegui `cargo fmt -p yggdrasil-db` e rivedi il diff prima di committare.
@@ -1289,7 +1291,7 @@ Expected: nessun output (già formattato). Se fallisce, esegui `cargo fmt -p ygg
 Run: `cargo clippy -p yggdrasil-db --all-targets -- -D warnings`
 Expected: nessun warning/errore.
 
-- [ ] **Step 4: Verifica l'intero workspace**
+- [x] **Step 4: Verifica l'intero workspace**
 
 Run: `cargo build --workspace`
 Expected: successo (gli altri crate stub non sono affetti da questo lavoro).
@@ -1297,7 +1299,7 @@ Expected: successo (gli altri crate stub non sono affetti da questo lavoro).
 Run: `cargo fmt --check`
 Expected: nessun output.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1307,7 +1309,7 @@ git commit -m "docs(yggdrasil-db): doc comment a livello di crate
 Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
 ```
 
-- [ ] **Step 6: Aggiorna il tracciamento di progresso**
+- [x] **Step 6: Aggiorna il tracciamento di progresso**
 
 Modifica `docs/progress/STATE.md`: sposta la "PROSSIMA AZIONE CONCRETA" al prossimo pezzo di Fase 0 (RBAC `yggdrasil-acl`, che dipende da questo crate — vedi spec §"Fuori scope"). Aggiungi una riga a `docs/progress/JOURNAL.md` che riassume il completamento di `yggdrasil-db` (data odierna, numero di task completati, riferimento a questo file di piano). Poi:
 

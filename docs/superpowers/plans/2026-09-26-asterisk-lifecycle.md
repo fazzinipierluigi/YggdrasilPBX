@@ -1,5 +1,7 @@
 # Asterisk Lifecycle Implementation Plan (yggdrasil-updater / yggdrasil-ari / yggdrasil-asterisk-supervisor)
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implementare tre crate correlati: `yggdrasil-updater` (primitiva download/verify/install versionato, riusabile), `yggdrasil-ari` (client REST minimo verso Asterisk ARI, solo health check), `yggdrasil-asterisk-supervisor` (orchestrazione: installazione, configurazione minima, avvio, supervisione con restart e backoff).
@@ -75,12 +77,12 @@ crates/yggdrasil-asterisk-supervisor/
 
 Questo task chiude anche un item di backlog lasciato dalla review finale di `yggdrasil-acl` ("centralizzare `axum` prima che un secondo crate lo duplichi") — questi tre crate sono quel caso.
 
-- [ ] **Step 1: Verifica la versione corrente di `axum` in `crates/yggdrasil-acl/Cargo.toml`**
+- [x] **Step 1: Verifica la versione corrente di `axum` in `crates/yggdrasil-acl/Cargo.toml`**
 
 Run: `grep axum crates/yggdrasil-acl/Cargo.toml`
 Annota la versione esatta (es. `0.8.9`) — servirà per popolare `[workspace.dependencies]` con lo stesso valore, senza bump involontari.
 
-- [ ] **Step 2: Aggiungi le nuove dipendenze condivise alla root `Cargo.toml`**
+- [x] **Step 2: Aggiungi le nuove dipendenze condivise alla root `Cargo.toml`**
 
 Nel blocco `[workspace.dependencies]` già esistente (contiene già `mongodb`, `serde`, `thiserror`, `futures`), aggiungi (usa la versione annotata allo Step 1 al posto di quella indicativa qui sotto per `axum`):
 
@@ -93,7 +95,7 @@ zipsign-api = "0.2"
 tokio = "1"
 ```
 
-- [ ] **Step 3: Migra `crates/yggdrasil-acl/Cargo.toml` alla dipendenza di workspace per `axum`**
+- [x] **Step 3: Migra `crates/yggdrasil-acl/Cargo.toml` alla dipendenza di workspace per `axum`**
 
 Sostituisci la riga `axum = "0.8.9"` (o versione simile) con:
 
@@ -103,12 +105,12 @@ axum = { workspace = true }
 
 Non toccare nient'altro nel file (in particolare non toccare le `[dev-dependencies]`, che restano come sono).
 
-- [ ] **Step 4: Verifica che `yggdrasil-acl` compili ancora e i suoi test passino**
+- [x] **Step 4: Verifica che `yggdrasil-acl` compili ancora e i suoi test passino**
 
 Run: `cargo test -p yggdrasil-acl`
 Expected: PASS, stesso numero di test di prima (47).
 
-- [ ] **Step 5: Scaffold `crates/yggdrasil-updater/Cargo.toml`**
+- [x] **Step 5: Scaffold `crates/yggdrasil-updater/Cargo.toml`**
 
 ```toml
 [package]
@@ -134,14 +136,14 @@ zipsign-api = { workspace = true, features = ["verify-tar", "sign-tar"] }
 
 Nota: `zipsign-api` compare sia in `[dependencies]` (solo `verify-tar`, quello che serve in produzione) sia in `[dev-dependencies]` con `sign-tar` aggiunto (serve solo nei test, per firmare al volo il fixture) — Cargo unisce le feature quando lo stesso crate è dichiarato in entrambe le sezioni, quindi in fase di test sono attive entrambe, in produzione solo `verify-tar`.
 
-- [ ] **Step 6: Crea `crates/yggdrasil-updater/src/lib.rs` minimo**
+- [x] **Step 6: Crea `crates/yggdrasil-updater/src/lib.rs` minimo**
 
 ```rust
 //! Primitiva riusabile di download, verifica firma e installazione versionata —
 //! vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
 ```
 
-- [ ] **Step 7: Scaffold `crates/yggdrasil-ari/Cargo.toml`**
+- [x] **Step 7: Scaffold `crates/yggdrasil-ari/Cargo.toml`**
 
 ```toml
 [package]
@@ -161,14 +163,14 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 axum = { workspace = true }
 ```
 
-- [ ] **Step 8: Crea `crates/yggdrasil-ari/src/lib.rs` minimo**
+- [x] **Step 8: Crea `crates/yggdrasil-ari/src/lib.rs` minimo**
 
 ```rust
 //! Client REST minimo verso Asterisk ARI (solo health check) —
 //! vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
 ```
 
-- [ ] **Step 9: Scaffold `crates/yggdrasil-asterisk-supervisor/Cargo.toml`**
+- [x] **Step 9: Scaffold `crates/yggdrasil-asterisk-supervisor/Cargo.toml`**
 
 ```toml
 [package]
@@ -194,19 +196,19 @@ reqwest = { workspace = true, features = ["json"] }
 
 Nota: `axum`, `base64`, `serde_json` sono dipendenze NORMALI (non dev) di questo crate, non della sola libreria — servono al binario di test `src/bin/fake_asterisk.rs` (Task 11), che fa parte dello stesso package Cargo e quindi condivide le `[dependencies]` del crate (Cargo non permette dipendenze scoped al singolo `[[bin]]` senza una feature dedicata, e non ne serve una qui).
 
-- [ ] **Step 10: Crea `crates/yggdrasil-asterisk-supervisor/src/lib.rs` minimo**
+- [x] **Step 10: Crea `crates/yggdrasil-asterisk-supervisor/src/lib.rs` minimo**
 
 ```rust
 //! Orchestrazione del ciclo di vita di Asterisk come sottoprocesso —
 //! vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
 ```
 
-- [ ] **Step 11: Verifica che l'intero workspace compili**
+- [x] **Step 11: Verifica che l'intero workspace compili**
 
 Run: `cargo build --workspace`
 Expected: successo.
 
-- [ ] **Step 12: Commit**
+- [x] **Step 12: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -226,7 +228,7 @@ git commit -m "chore: estendi workspace.dependencies, scaffold updater/ari/aster
 **Interfaces:**
 - Produces: `pub enum UpdaterError`, `pub struct VersionedInstall { pub component: String, pub version: String, pub root: PathBuf }`, `pub struct InstalledVersion { pub path: PathBuf, pub current_symlink: PathBuf }`.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-updater/src/error.rs`:
 
@@ -245,12 +247,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-updater error::tests`
 Expected: FAIL — `UpdaterError` non esiste.
 
-- [ ] **Step 3: Implementa `UpdaterError`**
+- [x] **Step 3: Implementa `UpdaterError`**
 
 Aggiungi in cima a `crates/yggdrasil-updater/src/error.rs`:
 
@@ -270,7 +272,7 @@ pub enum UpdaterError {
 }
 ```
 
-- [ ] **Step 4: Crea `crates/yggdrasil-updater/src/install.rs` con i soli tipi**
+- [x] **Step 4: Crea `crates/yggdrasil-updater/src/install.rs` con i soli tipi**
 
 ```rust
 use std::path::PathBuf;
@@ -287,7 +289,7 @@ pub struct InstalledVersion {
 }
 ```
 
-- [ ] **Step 5: Aggiorna `crates/yggdrasil-updater/src/lib.rs`**
+- [x] **Step 5: Aggiorna `crates/yggdrasil-updater/src/lib.rs`**
 
 ```rust
 //! Primitiva riusabile di download, verifica firma e installazione versionata —
@@ -300,17 +302,17 @@ pub use error::UpdaterError;
 pub use install::{InstalledVersion, VersionedInstall};
 ```
 
-- [ ] **Step 6: Esegui i test, verifica il successo**
+- [x] **Step 6: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-updater`
 Expected: PASS (1 test).
 
-- [ ] **Step 7: Verifica fmt/clippy**
+- [x] **Step 7: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-updater -- --check && cargo clippy -p yggdrasil-updater --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -333,7 +335,7 @@ git commit -m "feat(yggdrasil-updater): aggiungi UpdaterError, VersionedInstall,
 
 Logica pura sul filesystem, nessuna rete: veloce da testare, nessun server locale necessario.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-updater/tests/install.rs`:
 
@@ -372,12 +374,12 @@ cd /home/gigi/Scrivania/Projects/YggdrasilPBX
 cargo add tempfile --package yggdrasil-updater --dev
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-updater --test install`
 Expected: FAIL — `current_version` non esiste.
 
-- [ ] **Step 3: Implementa `current_version`**
+- [x] **Step 3: Implementa `current_version`**
 
 Aggiungi a `crates/yggdrasil-updater/src/install.rs` (dopo i tipi già presenti):
 
@@ -416,17 +418,17 @@ pub use error::UpdaterError;
 pub use install::{current_version, InstalledVersion, VersionedInstall};
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-updater --test install`
 Expected: PASS (2 test).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-updater -- --check && cargo clippy -p yggdrasil-updater --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -446,7 +448,7 @@ git commit -m "feat(yggdrasil-updater): aggiungi current_version"
 - Consumes: `UpdaterError`, `VersionedInstall`, `InstalledVersion`, `current_version` (Task 2-3).
 - Produces: `pub async fn install_from_url(client: &reqwest::Client, download_url: &str, public_keys: &[zipsign_api::VerifyingKey], target: VersionedInstall) -> Result<InstalledVersion, UpdaterError>`. Usata da `yggdrasil-asterisk-supervisor` (Task 8).
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Aggiungi a `crates/yggdrasil-updater/tests/install.rs` (in cima al file, prima dei test già presenti):
 
@@ -585,12 +587,12 @@ async fn install_from_url_rejects_wrong_signing_key() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-updater --test install`
 Expected: FAIL — `install_from_url` non esiste.
 
-- [ ] **Step 3: Implementa `install_from_url`**
+- [x] **Step 3: Implementa `install_from_url`**
 
 Aggiungi a `crates/yggdrasil-updater/src/install.rs`:
 
@@ -684,17 +686,17 @@ async fn download_to_file(
 }
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-updater --test install`
 Expected: PASS (5 test: i 2 di `current_version` più i 3 nuovi).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-updater -- --check && cargo clippy -p yggdrasil-updater --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -714,7 +716,7 @@ git commit -m "feat(yggdrasil-updater): aggiungi install_from_url (download, ver
 **Interfaces:**
 - Produces: `pub enum AriError`, `pub struct AsteriskInfo`, `pub struct AriClient` con `pub fn new(base_url: impl Into<String>, username: impl Into<String>, password: impl Into<String>) -> Self`. `ping()` arriva Task 6.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-ari/src/error.rs`:
 
@@ -737,12 +739,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-ari error::tests`
 Expected: FAIL — `AriError` non esiste.
 
-- [ ] **Step 3: Implementa `AriError`**
+- [x] **Step 3: Implementa `AriError`**
 
 Aggiungi in cima a `crates/yggdrasil-ari/src/error.rs`:
 
@@ -762,7 +764,7 @@ pub enum AriError {
 }
 ```
 
-- [ ] **Step 4: Crea `crates/yggdrasil-ari/src/client.rs`**
+- [x] **Step 4: Crea `crates/yggdrasil-ari/src/client.rs`**
 
 ```rust
 use serde::Deserialize;
@@ -800,7 +802,7 @@ impl AriClient {
 }
 ```
 
-- [ ] **Step 5: Aggiorna `crates/yggdrasil-ari/src/lib.rs`**
+- [x] **Step 5: Aggiorna `crates/yggdrasil-ari/src/lib.rs`**
 
 ```rust
 //! Client REST minimo verso Asterisk ARI (solo health check) —
@@ -813,17 +815,17 @@ pub use client::{AriClient, AsteriskInfo, BuildInfo};
 pub use error::AriError;
 ```
 
-- [ ] **Step 6: Esegui i test, verifica il successo**
+- [x] **Step 6: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-ari`
 Expected: PASS (2 test).
 
-- [ ] **Step 7: Verifica fmt/clippy**
+- [x] **Step 7: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-ari -- --check && cargo clippy -p yggdrasil-ari --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -843,7 +845,7 @@ git commit -m "feat(yggdrasil-ari): aggiungi AriError, AsteriskInfo, AriClient::
 - Consumes: `AriError`, `AsteriskInfo`, `AriClient::new` (Task 5).
 - Produces: `pub async fn ping(&self) -> Result<AsteriskInfo, AriError>`. Usata da `yggdrasil-asterisk-supervisor` (Task 11).
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-ari/tests/client.rs`:
 
@@ -962,12 +964,12 @@ cargo add serde_json --package yggdrasil-ari --dev
 cargo add base64 --package yggdrasil-ari --dev
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-ari --test client`
 Expected: FAIL — `ping` non esiste.
 
-- [ ] **Step 3: Implementa `ping`**
+- [x] **Step 3: Implementa `ping`**
 
 Aggiungi a `crates/yggdrasil-ari/src/client.rs`:
 
@@ -991,17 +993,17 @@ impl AriClient {
 }
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-ari --test client`
 Expected: PASS (3 test).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-ari -- --check && cargo clippy -p yggdrasil-ari --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1022,7 +1024,7 @@ git commit -m "feat(yggdrasil-ari): aggiungi AriClient::ping"
 - Consumes: `yggdrasil_updater::UpdaterError`, `yggdrasil_ari::AriError`.
 - Produces: `pub enum SupervisorError`, `pub struct SupervisorConfig { .. }`, `pub struct BackoffConfig { pub initial_delay: Duration, pub max_delay: Duration, pub multiplier: f64 }`, `pub fn next_delay(current: Duration, config: &BackoffConfig) -> Duration`.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-asterisk-supervisor/src/config.rs`:
 
@@ -1054,12 +1056,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor config::tests`
 Expected: FAIL — `BackoffConfig`/`next_delay` non esistono.
 
-- [ ] **Step 3: Implementa `BackoffConfig`, `next_delay`, `SupervisorConfig`**
+- [x] **Step 3: Implementa `BackoffConfig`, `next_delay`, `SupervisorConfig`**
 
 Aggiungi in cima a `crates/yggdrasil-asterisk-supervisor/src/config.rs`:
 
@@ -1095,7 +1097,7 @@ pub struct SupervisorConfig {
 }
 ```
 
-- [ ] **Step 4: Crea `crates/yggdrasil-asterisk-supervisor/src/error.rs`**
+- [x] **Step 4: Crea `crates/yggdrasil-asterisk-supervisor/src/error.rs`**
 
 ```rust
 use thiserror::Error;
@@ -1116,7 +1118,7 @@ pub enum SupervisorError {
 }
 ```
 
-- [ ] **Step 5: Aggiorna `crates/yggdrasil-asterisk-supervisor/src/lib.rs`**
+- [x] **Step 5: Aggiorna `crates/yggdrasil-asterisk-supervisor/src/lib.rs`**
 
 ```rust
 //! Orchestrazione del ciclo di vita di Asterisk come sottoprocesso —
@@ -1129,17 +1131,17 @@ pub use config::{next_delay, BackoffConfig, SupervisorConfig};
 pub use error::SupervisorError;
 ```
 
-- [ ] **Step 6: Esegui i test, verifica il successo**
+- [x] **Step 6: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor`
 Expected: PASS (2 test).
 
-- [ ] **Step 7: Verifica fmt/clippy**
+- [x] **Step 7: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor -- --check && cargo clippy -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1160,7 +1162,7 @@ git commit -m "feat(yggdrasil-asterisk-supervisor): aggiungi SupervisorError, Su
 - Consumes: `yggdrasil_updater::{install_from_url, current_version, VersionedInstall}`, `SupervisorConfig`, `SupervisorError` (Task 7).
 - Produces: `pub async fn ensure_installed(config: &SupervisorConfig) -> Result<std::path::PathBuf, SupervisorError>`. Ritorna il path della directory contenente l'eseguibile `asterisk` da lanciare (Task 11).
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-asterisk-supervisor/tests/install.rs`:
 
@@ -1272,12 +1274,12 @@ cargo add flate2 --package yggdrasil-asterisk-supervisor --dev
 cargo add zipsign-api --package yggdrasil-asterisk-supervisor --dev --features sign-tar
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test install`
 Expected: FAIL — `ensure_installed` non esiste.
 
-- [ ] **Step 3: Implementa `ensure_installed`**
+- [x] **Step 3: Implementa `ensure_installed`**
 
 Crea `crates/yggdrasil-asterisk-supervisor/src/install.rs`:
 
@@ -1322,17 +1324,17 @@ pub use error::SupervisorError;
 pub use install::ensure_installed;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test install`
 Expected: PASS (2 test).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor -- --check && cargo clippy -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1355,7 +1357,7 @@ git commit -m "feat(yggdrasil-asterisk-supervisor): aggiungi ensure_installed"
 
 **Rischio dichiarato (già nello spec)**: il contenuto esatto di questi file non è verificabile contro un Asterisk reale in questa fase — i test verificano solo che il codice scriva esattamente il contenuto che dichiara di scrivere, non che Asterisk lo accetti.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Crea `crates/yggdrasil-asterisk-supervisor/tests/asterisk_config.rs`:
 
@@ -1434,12 +1436,12 @@ fn generating_twice_is_idempotent() {
 }
 ```
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test asterisk_config`
 Expected: FAIL — `generate_minimal_config` non esiste.
 
-- [ ] **Step 3: Implementa `generate_minimal_config`**
+- [x] **Step 3: Implementa `generate_minimal_config`**
 
 Crea `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs`:
 
@@ -1534,17 +1536,17 @@ pub use error::SupervisorError;
 pub use install::ensure_installed;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test asterisk_config`
 Expected: PASS (4 test).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor -- --check && cargo clippy -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1564,7 +1566,7 @@ git commit -m "feat(yggdrasil-asterisk-supervisor): aggiungi generate_minimal_co
 
 Non è una libreria: nessun test unitario proprio, la sua correttezza è verificata indirettamente dai test di Task 11 che lo usano come processo reale.
 
-- [ ] **Step 1: Crea `crates/yggdrasil-asterisk-supervisor/src/bin/fake_asterisk.rs`**
+- [x] **Step 1: Crea `crates/yggdrasil-asterisk-supervisor/src/bin/fake_asterisk.rs`**
 
 ```rust
 //! Binario di test: simula un processo Asterisk minimale per i test di
@@ -1648,12 +1650,12 @@ async fn main() {
 }
 ```
 
-- [ ] **Step 2: Verifica che il binario compili**
+- [x] **Step 2: Verifica che il binario compili**
 
 Run: `cargo build -p yggdrasil-asterisk-supervisor --bin fake_asterisk`
 Expected: successo.
 
-- [ ] **Step 3: Verifica manuale rapida (non un test automatizzato — solo un fumo di conferma)**
+- [x] **Step 3: Verifica manuale rapida (non un test automatizzato — solo un fumo di conferma)**
 
 Run:
 ```bash
@@ -1664,12 +1666,12 @@ wait
 ```
 Expected: il `curl` stampa `{"build":{"version":"FAKE-1.0"}}`.
 
-- [ ] **Step 4: Verifica fmt/clippy**
+- [x] **Step 4: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor -- --check && cargo clippy -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1701,7 +1703,7 @@ produzione) chiama `ensure_installed` e usa il path restituito. `generate_minima
 viene comunque sempre chiamata in entrambi i casi (economica, nessuna rete, e nel caso
 reale il file `asterisk.conf` deve esistere per l'argomento `-C`).
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs`:
 
@@ -1832,12 +1834,12 @@ async fn run_restarts_the_process_after_a_crash() {
 
 Nota: questi due test condividono variabili d'ambiente di processo (`std::env::set_var`) — Rust esegue i test di un binario in thread paralleli per default, il che renderebbe questi due test non isolati tra loro. Nello Step 3, aggiungi `#[serial_test::serial]` (o l'equivalente lock manuale già eventualmente presente nel workspace) a entrambi i test per forzarne l'esecuzione sequenziale, oppure — più semplice e senza nuove dipendenze — esegui la suite di questo file con `cargo test -p yggdrasil-asterisk-supervisor --test lifecycle -- --test-threads=1` sia in CI sia nei comandi di verifica di questo task.
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test lifecycle -- --test-threads=1`
 Expected: FAIL — `run` non esiste con quella firma.
 
-- [ ] **Step 3: Implementa `run`**
+- [x] **Step 3: Implementa `run`**
 
 Crea `crates/yggdrasil-asterisk-supervisor/src/supervisor.rs`:
 
@@ -1942,7 +1944,7 @@ pub use install::ensure_installed;
 pub use supervisor::run;
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test lifecycle -- --test-threads=1`
 Expected: PASS (2 test). Il secondo test è temporizzato (`sleep`/`timeout`): se risultasse
@@ -1951,12 +1953,12 @@ test (non nella logica di produzione) finché non diventa stabile — non ridurr
 `max_consecutive_health_check_failures` sotto 2 per compensare, altrimenti il test perde
 di significato.
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor -- --check && cargo clippy -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -1979,7 +1981,7 @@ git commit -m "feat(yggdrasil-asterisk-supervisor): aggiungi run() (avvio, healt
 - Consumes: tutto quanto prodotto nei Task 1-11.
 - Produces: nessuna nuova interfaccia — solo documentazione e verifica finale.
 
-- [ ] **Step 1: Aggiungi un doc comment a livello di crate a ciascuno dei tre `lib.rs`**
+- [x] **Step 1: Aggiungi un doc comment a livello di crate a ciascuno dei tre `lib.rs`**
 
 `crates/yggdrasil-updater/src/lib.rs` — sostituisci la prima riga (il doc comment minimo
 di Task 1) con:
@@ -2017,12 +2019,12 @@ di Task 1) con:
 //! `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`.
 ```
 
-- [ ] **Step 2: Esegui la suite di tutti e tre i crate**
+- [x] **Step 2: Esegui la suite di tutti e tre i crate**
 
 Run: `cargo test -p yggdrasil-updater -p yggdrasil-ari && cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1`
 Expected: PASS — tutti i test di Task 2-11 (updater: 6, ari: 5, asterisk-supervisor: 2+2+4+2 = 10; nota: `-- --test-threads=1` per l'intero comando `cargo test -p yggdrasil-asterisk-supervisor` è necessario solo per i test in `tests/lifecycle.rs` che condividono variabili d'ambiente, ma applicarlo all'intera invocazione di quel crate è più semplice e non cambia il risultato degli altri test, solo la velocità).
 
-- [ ] **Step 3: Verifica formattazione e lint di tutti e tre**
+- [x] **Step 3: Verifica formattazione e lint di tutti e tre**
 
 Run: `cargo fmt -p yggdrasil-updater -p yggdrasil-ari -p yggdrasil-asterisk-supervisor --check`
 Expected: nessun output.
@@ -2030,7 +2032,7 @@ Expected: nessun output.
 Run: `cargo clippy -p yggdrasil-updater -p yggdrasil-ari -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: nessun warning/errore.
 
-- [ ] **Step 4: Verifica l'intero workspace**
+- [x] **Step 4: Verifica l'intero workspace**
 
 Run: `cargo build --workspace`
 Expected: successo.
@@ -2041,7 +2043,7 @@ Expected: nessun output.
 Run: `cargo test --workspace -- --test-threads=1`
 Expected: successo (include i test già esistenti di `yggdrasil-db` e `yggdrasil-acl`, che restano invariati; usare un solo thread rallenta l'esecuzione ma evita ogni interferenza dei test di `tests/lifecycle.rs` con variabili d'ambiente condivise).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 cd /home/gigi/Scrivania/Projects/YggdrasilPBX
@@ -2049,7 +2051,7 @@ git add crates/yggdrasil-updater/src/lib.rs crates/yggdrasil-ari/src/lib.rs crat
 git commit -m "docs: doc comment a livello di crate per updater/ari/asterisk-supervisor"
 ```
 
-- [ ] **Step 6: Aggiorna il tracciamento di progresso**
+- [x] **Step 6: Aggiorna il tracciamento di progresso**
 
 Modifica `docs/progress/STATE.md`: aggiungi una voce "Completato" per i tre crate (conteggio
 test reale copiato dall'output di Step 2-4, non un numero a memoria), sposta "PROSSIMA AZIONE

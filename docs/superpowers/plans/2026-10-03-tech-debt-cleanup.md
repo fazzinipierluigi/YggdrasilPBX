@@ -1,5 +1,7 @@
 # Pulizia backlog debito tecnico Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Togliere il debito tecnico mirato individuato nel backlog: dipendenze non allineate o non centralizzate, dipendenze di test compilate nel release, varianti di errore morte, duplicazioni di helper, un alias di import confuso.
@@ -60,16 +62,16 @@
 - Consumes: nessuna interfaccia da task precedenti (primo task).
 - Produces: `AclError` senza `Forbidden`/`RoleNotFound`; `AuthError` senza `InvalidCredentials`; `SupervisorError` senza `ProcessExitedUnexpectedly`. Consumato da nessuno (le varianti non sono costruite).
 
-- [ ] **Step 1: Verifica che le varianti non siano costruite fuori dai test**
+- [x] **Step 1: Verifica che le varianti non siano costruite fuori dai test**
 
 Run: `grep -rn "AclError::Forbidden\|AclError::RoleNotFound\|InvalidCredentials\|ProcessExitedUnexpectedly" crates/`
 Expected: solo occorrenze in `crates/yggdrasil-acl/src/error.rs` (costruzioni nei test di messaggio), `crates/yggdrasil-auth/src/error.rs` (definizione), `crates/yggdrasil-asterisk-supervisor/src/error.rs` (definizione). Se compare altro, fermati e riporta.
 
-- [ ] **Step 2: Rimuovi le varianti da `yggdrasil-acl/src/error.rs`**
+- [x] **Step 2: Rimuovi le varianti da `yggdrasil-acl/src/error.rs`**
 
 Elimina dall'enum `AclError` le due varianti (il blocco `Forbidden { module, required, actual }` e `RoleNotFound(String)`), lasciando invariate le altre (`Db`, `BreakglassExpired`, `BreakglassNotAuthorized`, `BreakglassInvalidDuration`, `EmptyPermissionInventory`). Elimina nel modulo `#[cfg(test)] mod tests` i due test `role_not_found_message_includes_slug` e `forbidden_message_includes_module_and_levels`, con i loro corpi.
 
-- [ ] **Step 3: Rimuovi `InvalidCredentials` da `yggdrasil-auth/src/error.rs`**
+- [x] **Step 3: Rimuovi `InvalidCredentials` da `yggdrasil-auth/src/error.rs`**
 
 Elimina la riga:
 ```rust
@@ -78,7 +80,7 @@ Elimina la riga:
 ```
 (insieme al blocco `#[error]` sopra, e la riga vuota che lo separa dal successivo).
 
-- [ ] **Step 4: Rimuovi `ProcessExitedUnexpectedly` da `yggdrasil-asterisk-supervisor/src/error.rs`**
+- [x] **Step 4: Rimuovi `ProcessExitedUnexpectedly` da `yggdrasil-asterisk-supervisor/src/error.rs`**
 
 Elimina:
 ```rust
@@ -87,11 +89,11 @@ Elimina:
 ```
 (e la riga vuota che lo separa dal successivo).
 
-- [ ] **Step 5: Rimuovi `#[allow(dead_code)]` da `AriClient`**
+- [x] **Step 5: Rimuovi `#[allow(dead_code)]` da `AriClient`**
 
 In `crates/yggdrasil-ari/src/client.rs`, elimina la riga 15 `#[allow(dead_code)]` che precede `pub struct AriClient {`. Tutti i campi (`base_url`, `username`, `password`, `http`) sono usati da `ping()`.
 
-- [ ] **Step 6: Esegui i test e il lint dei tre crate**
+- [x] **Step 6: Esegui i test e il lint dei tre crate**
 
 Run:
 ```bash
@@ -100,7 +102,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 Expected: `EXIT_CODE=0`, clippy pulito. Se clippy segnala `dead_code` su un campo di `AriClient`, il campo non è davvero usato: fermati e riporta (non rimettere l'allow).
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-acl/src/error.rs crates/yggdrasil-auth/src/error.rs crates/yggdrasil-asterisk-supervisor/src/error.rs crates/yggdrasil-ari/src/client.rs
@@ -121,12 +123,12 @@ git commit -m "refactor: rimuovi varianti di errore mai costruite e allow stanti
 - Consumes: nessuna interfaccia da task precedenti.
 - Produces: `pub fn yggdrasil_db::is_duplicate_key_error(error: &mongodb::error::Error) -> bool`, consumato dai 5 file sopra.
 
-- [ ] **Step 1: Verifica il corpo identico delle 5 copie**
+- [x] **Step 1: Verifica il corpo identico delle 5 copie**
 
 Run: `grep -rn -A7 "^fn is_duplicate_key_error" crates/yggdrasil-auth/src crates/yggdrasil-telephony/src`
 Expected: 5 occorrenze con corpo identico (matches! su `error.kind.as_ref()`, `WriteFailure::WriteError`, `code == 11000`). Se un corpo differisce, fermati e riporta.
 
-- [ ] **Step 2: Aggiungi la funzione pubblica a `yggdrasil-db/src/error.rs`**
+- [x] **Step 2: Aggiungi la funzione pubblica a `yggdrasil-db/src/error.rs`**
 
 Aggiungi in fondo al file (prima dell'eventuale `#[cfg(test)]`, se presente):
 
@@ -141,20 +143,20 @@ pub fn is_duplicate_key_error(error: &mongodb::error::Error) -> bool {
 }
 ```
 
-- [ ] **Step 3: Re-esporta da `yggdrasil-db/src/lib.rs`**
+- [x] **Step 3: Re-esporta da `yggdrasil-db/src/lib.rs`**
 
 Sostituisci la riga `pub use error::DbError;` con:
 ```rust
 pub use error::{DbError, is_duplicate_key_error};
 ```
 
-- [ ] **Step 4: Sostituisci le 5 copie locali**
+- [x] **Step 4: Sostituisci le 5 copie locali**
 
 In ciascuno dei 5 file, (a) elimina la funzione locale `fn is_duplicate_key_error(...)` (7 righe incluse la graffa di chiusura: verifica con `sed -n` prima), (b) aggiungi `use yggdrasil_db::is_duplicate_key_error;` nel blocco `use` in testa al file, in ordine coerente con gli altri `use`. Le chiamate esistenti restano invariate (stesso nome, stessa firma).
 
 File: `crates/yggdrasil-auth/src/user.rs`, `crates/yggdrasil-auth/src/platform_admin.rs`, `crates/yggdrasil-telephony/src/extension.rs`, `crates/yggdrasil-telephony/src/trunk.rs`, `crates/yggdrasil-telephony/src/queue.rs`.
 
-- [ ] **Step 5: Esegui i test di integrazione che coprono i duplicati**
+- [x] **Step 5: Esegui i test di integrazione che coprono i duplicati**
 
 Run:
 ```bash
@@ -163,12 +165,12 @@ grep -c "test result: ok" /tmp/t2-dup.log
 ```
 Expected: `EXIT_CODE=0`. I test di duplicato (username/extension/trunk/queue già esistenti, es. `create_user` su username duplicato → `UsernameTaken`, `create_extension` duplicato → `AlreadyExists`) devono passare invariati.
 
-- [ ] **Step 6: Lint**
+- [x] **Step 6: Lint**
 
 Run: `cargo clippy --workspace --all-targets -- -D warnings`
 Expected: exit 0. Se clippy segnala import inutilizzati nei 5 file, rimuovili.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-db/src/error.rs crates/yggdrasil-db/src/lib.rs crates/yggdrasil-auth/src/user.rs crates/yggdrasil-auth/src/platform_admin.rs crates/yggdrasil-telephony/src/extension.rs crates/yggdrasil-telephony/src/trunk.rs crates/yggdrasil-telephony/src/queue.rs
@@ -189,12 +191,12 @@ git commit -m "refactor: is_duplicate_key_error in yggdrasil-db invece di 5 copi
 - Consumes: nessuna interfaccia da task precedenti.
 - Produces: `pub const yggdrasil_auth::DUMMY_PASSWORD_HASH: &str`, consumato da `login.rs` e `platform_auth.rs`.
 
-- [ ] **Step 1: Verifica che i due valori siano identici**
+- [x] **Step 1: Verifica che i due valori siano identici**
 
 Run: `grep -n "DUMMY_PASSWORD_HASH: &str" crates/yggdrasil-server/src/login.rs crates/yggdrasil-server/src/platform_auth.rs`
 Expected: due righe. Confronta le stringhe (devono essere uguali carattere per carattere). Se differiscono, fermati e riporta.
 
-- [ ] **Step 2: Aggiungi la costante in `password.rs` e re-esportala**
+- [x] **Step 2: Aggiungi la costante in `password.rs` e re-esportala**
 
 In `crates/yggdrasil-auth/src/password.rs` aggiungi (sopra le funzioni, dopo gli `use`), copiando il valore esatto da `login.rs:21`:
 ```rust
@@ -208,11 +210,11 @@ In `crates/yggdrasil-auth/src/lib.rs`, sostituisci `pub use password::{hash_pass
 pub use password::{DUMMY_PASSWORD_HASH, hash_password, verify_password};
 ```
 
-- [ ] **Step 3: Rimuovi le due costanti locali e importa quella pubblica**
+- [x] **Step 3: Rimuovi le due costanti locali e importa quella pubblica**
 
 In `crates/yggdrasil-server/src/login.rs` elimina la riga 21 (`const DUMMY_PASSWORD_HASH: ...`) e aggiungi `use yggdrasil_auth::DUMMY_PASSWORD_HASH;` nel blocco `use` (o estendi un `use yggdrasil_auth::...` già presente). Fai lo stesso in `crates/yggdrasil-server/src/platform_auth.rs` (riga 24). Le chiamate `verify_password(&form.password, DUMMY_PASSWORD_HASH)` restano invariate.
 
-- [ ] **Step 4: Esegui i test di login**
+- [x] **Step 4: Esegui i test di login**
 
 Run:
 ```bash
@@ -220,12 +222,12 @@ cargo test -p yggdrasil-server --test login --test platform_auth -- --test-threa
 ```
 Expected: `EXIT_CODE=0`. In particolare il test di login con utente sconosciuto che restituisce lo stesso 401 di password errata deve passare.
 
-- [ ] **Step 5: Lint**
+- [x] **Step 5: Lint**
 
 Run: `cargo clippy --workspace --all-targets -- -D warnings`
 Expected: exit 0.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-auth/src/password.rs crates/yggdrasil-auth/src/lib.rs crates/yggdrasil-server/src/login.rs crates/yggdrasil-server/src/platform_auth.rs
@@ -251,12 +253,12 @@ git commit -m "refactor: DUMMY_PASSWORD_HASH in yggdrasil-auth, condivisa dai du
 - Consumes: nessuna interfaccia da task precedenti.
 - Produces: `[workspace.dependencies]` con `base64 = "0.23.1"`, `serde_json = "1.0.151"`, `inventory = "0.3.24"`. Nessuna API pubblica cambia.
 
-- [ ] **Step 1: Verifica il drift attuale**
+- [x] **Step 1: Verifica il drift attuale**
 
 Run: `grep -A1 '^name = "base64"$' Cargo.lock`
 Expected: due versioni (`0.22.1` e `0.23.1`). Questo è il drift da eliminare.
 
-- [ ] **Step 2: Aggiungi le voci in `[workspace.dependencies]` della root**
+- [x] **Step 2: Aggiungi le voci in `[workspace.dependencies]` della root**
 
 Nel `Cargo.toml` radice, in fondo alla sezione `[workspace.dependencies]` (non è ordinata alfabeticamente, aggiungi in fondo), aggiungi:
 ```toml
@@ -266,7 +268,7 @@ inventory = "0.3.24"
 ```
 (`tempfile = "3.27.0"` è già presente.)
 
-- [ ] **Step 3: Converti le dipendenze letterali a `workspace = true`**
+- [x] **Step 3: Converti le dipendenze letterali a `workspace = true`**
 
 - `crates/yggdrasil-acl/Cargo.toml`: `inventory = "0.3.24"` → `inventory = { workspace = true }`
 - `crates/yggdrasil-auth/Cargo.toml`: `base64 = "0.23.1"` → `base64 = { workspace = true }`
@@ -276,13 +278,13 @@ inventory = "0.3.24"
 - `crates/yggdrasil-asterisk-supervisor/Cargo.toml`: `base64 = "0.22"` → `base64 = { workspace = true }`; `tempfile = "3.27.0"` (in `[dev-dependencies]`) → `tempfile = { workspace = true }`. NON toccare `serde_json` e `axum` in questo task (li gestisce il Task 5).
 - `crates/yggdrasil-updater/Cargo.toml`: `tempfile = "3.27.0"` (in `[dev-dependencies]`) → `tempfile = { workspace = true }`
 
-- [ ] **Step 4: Rimuovi le 8 dipendenze mai usate da `yggdrasil-server`**
+- [x] **Step 4: Rimuovi le 8 dipendenze mai usate da `yggdrasil-server`**
 
 Verificato con grep: nessun riferimento in `crates/yggdrasil-server/src` né `tests`. Elimina da `[dependencies]` di `crates/yggdrasil-server/Cargo.toml` queste righe: `yggdrasil-shared`, `yggdrasil-heimdall`, `yggdrasil-bifrost`, `yggdrasil-tools`, `yggdrasil-sandbox`, `yggdrasil-vault`, `yggdrasil-tui`, `yggdrasil-updater`. NON rimuovere `yggdrasil-acl`, `yggdrasil-db`, `yggdrasil-ari`, `yggdrasil-asterisk-supervisor`, `yggdrasil-telephony`, `yggdrasil-auth`.
 
 Prima di rimuovere, ri-verifica: `grep -rn "yggdrasil_shared\|yggdrasil_heimdall\|yggdrasil_bifrost\|yggdrasil_tools\|yggdrasil_sandbox\|yggdrasil_vault\|yggdrasil_tui\|yggdrasil_updater" crates/yggdrasil-server/` — deve essere vuoto.
 
-- [ ] **Step 5: Rigenera il lockfile e verifica il drift**
+- [x] **Step 5: Rigenera il lockfile e verifica il drift**
 
 Run:
 ```bash
@@ -291,22 +293,22 @@ grep -A1 '^name = "base64"$' Cargo.lock
 ```
 Expected: `BUILD_EXIT=0`. Nel lockfile ora compare una sola `base64` (`0.23.1`). Se la build fallisce per un'API di base64 0.22 usata in `yggdrasil-asterisk-supervisor/src/platform_config.rs` (`base64::engine::general_purpose::STANDARD` + `.decode`), verificato compatibile con 0.23.1 nel sorgente del controller: riporta l'errore esatto e fermati.
 
-- [ ] **Step 6: Verifica le dipendenze duplicate**
+- [x] **Step 6: Verifica le dipendenze duplicate**
 
 Run: `cargo tree -d 2>/dev/null | grep -E "^base64|^serde_json" ; echo "DUP_CHECK_DONE"`
 Expected: nessuna riga `base64`/`serde_json` con due versioni nel workspace.
 
-- [ ] **Step 7: Test completo**
+- [x] **Step 7: Test completo**
 
 Run: `cargo test --workspace -- --test-threads=1 > /tmp/t4-test.log 2>&1; echo "EXIT_CODE=$?"`
 Expected: `EXIT_CODE=0`. In particolare `invalid_base64_public_key_gives_a_clear_error` (`crates/yggdrasil-asterisk-supervisor/tests/platform_config.rs`) deve passare invariato.
 
-- [ ] **Step 8: Lint e formattazione**
+- [x] **Step 8: Lint e formattazione**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: exit 0.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add Cargo.toml Cargo.lock crates/yggdrasil-acl/Cargo.toml crates/yggdrasil-auth/Cargo.toml crates/yggdrasil-telephony/Cargo.toml crates/yggdrasil-ari/Cargo.toml crates/yggdrasil-server/Cargo.toml crates/yggdrasil-asterisk-supervisor/Cargo.toml crates/yggdrasil-updater/Cargo.toml
@@ -325,7 +327,7 @@ git commit -m "chore: centralizza base64/serde_json/inventory/tempfile, rimuovi 
 - Consumes: Task 4 (versioni centralizzate: `axum` e `serde_json` sono già `workspace = true` o da marcare optional qui).
 - Produces: feature `test-fixtures` in entrambi i crate. Il bin `fake_asterisk` (supervisor) e `fake_asterisk_lifecycle_test` (server) esistono solo con la feature. Nessun cambiamento alle API pubbliche.
 
-- [ ] **Step 1: Verifica quali deps usa il bin fake e i test del supervisor**
+- [x] **Step 1: Verifica quali deps usa il bin fake e i test del supervisor**
 
 Run:
 ```bash
@@ -334,7 +336,7 @@ grep -n "serde_json\|axum" crates/yggdrasil-asterisk-supervisor/tests/*.rs
 ```
 Expected: la prima non stampa nulla (lib non usa axum/serde_json). La seconda mostra `axum` in `tests/install.rs` (quindi `axum` serve anche come dev-dependency). Se `serde_json` compare nei test, serve anche come dev-dependency.
 
-- [ ] **Step 2: Aggiungi la feature e il bin gated al supervisor**
+- [x] **Step 2: Aggiungi la feature e il bin gated al supervisor**
 
 In `crates/yggdrasil-asterisk-supervisor/Cargo.toml`:
 
@@ -363,12 +365,12 @@ serde_json = { workspace = true }
 ```
 (`serde_json` in dev-deps solo se lo Step 1 lo ha mostrato nei test; altrimenti ometterlo.)
 
-- [ ] **Step 3: Verifica che i test vedano il bin**
+- [x] **Step 3: Verifica che i test vedano il bin**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test lifecycle -- --test-threads=1 > /tmp/t5-sup.log 2>&1; echo "EXIT_CODE=$?"`
 Expected: `EXIT_CODE=0`. `env!("CARGO_BIN_EXE_fake_asterisk")` in `tests/lifecycle.rs` deve risolvere (la self dev-dep attiva la feature).
 
-- [ ] **Step 4: Aggiungi la feature e il bin gated al server**
+- [x] **Step 4: Aggiungi la feature e il bin gated al server**
 
 In `crates/yggdrasil-server/Cargo.toml`, aggiungi dopo la sezione `[[bin]] name = "yggdrasil"`:
 ```toml
@@ -386,12 +388,12 @@ In `[dev-dependencies]` aggiungi:
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }
 ```
 
-- [ ] **Step 5: Verifica che i test vedano il bin server**
+- [x] **Step 5: Verifica che i test vedano il bin server**
 
 Run: `cargo test -p yggdrasil-server --test lifecycle -- --test-threads=1 > /tmp/t5-srv.log 2>&1; echo "EXIT_CODE=$?"`
 Expected: `EXIT_CODE=0`. `env!("CARGO_BIN_EXE_fake_asterisk_lifecycle_test")` in `tests/lifecycle.rs:109` deve risolvere.
 
-- [ ] **Step 6: Verifica che il release NON produca i bin fake**
+- [x] **Step 6: Verifica che il release NON produca i bin fake**
 
 Run:
 ```bash
@@ -400,7 +402,7 @@ ls target/release/ | grep -c "fake_asterisk" ; echo "FAKE_COUNT_DONE"
 ```
 Expected: `REL_EXIT=0` e `FAKE_COUNT_DONE` preceduto da `0` (nessun file `fake_asterisk*` in `target/release/`). Il binario `yggdrasil` deve invece esistere (`ls target/release/yggdrasil`).
 
-- [ ] **Step 7: Test completo, fmt, clippy**
+- [x] **Step 7: Test completo, fmt, clippy**
 
 Run:
 ```bash
@@ -409,7 +411,7 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings; echo
 ```
 Expected: `EXIT_CODE=0`, `LINT_EXIT=0`.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/Cargo.toml crates/yggdrasil-server/Cargo.toml Cargo.lock
@@ -427,12 +429,12 @@ git commit -m "build: binari fake dietro feature test-fixtures, non nel release"
 - Consumes: nessuna interfaccia da task precedenti.
 - Produces: nessuna interfaccia nuova.
 
-- [ ] **Step 1: Leggi le righe di import e il punto d'uso**
+- [x] **Step 1: Leggi le righe di import e il punto d'uso**
 
 Run: `sed -n '1,5p;36,40p;56,70p' crates/yggdrasil-server/src/tenant.rs` e `grep -n "DbTenantStatus" crates/yggdrasil-server/src/tenant.rs`.
 Expected: import di `TenantStatus` già presente in testa (riga 4: `use yggdrasil_db::{DbError, TenantStatus};`), un secondo blocco `use yggdrasil_db::{ MongoContext, TenantSlug, TenantStatus as DbTenantStatus, default_tenant, get_tenant, };` dopo `#[cfg(test)] mod tests` (righe 59-65), e uso di `DbTenantStatus` alla riga ~100.
 
-- [ ] **Step 2: Unifica gli import in testa e rimuovi l'alias**
+- [x] **Step 2: Unifica gli import in testa e rimuovi l'alias**
 
 Sostituisci la riga 4 con il blocco unificato:
 ```rust
@@ -442,7 +444,7 @@ Elimina il blocco di import dopo `#[cfg(test)] mod tests` (le righe `use axum::R
 
 Verifica che non resti nessun `DbTenantStatus` (grep). Se `TenantSlug` o `MongoContext` risultano già importati altrove nel file, evita duplicati.
 
-- [ ] **Step 3: Compila e testa il crate**
+- [x] **Step 3: Compila e testa il crate**
 
 Run:
 ```bash
@@ -451,12 +453,12 @@ grep -n "DbTenantStatus" crates/yggdrasil-server/src/tenant.rs; echo "ALIAS_GREP
 ```
 Expected: `EXIT_CODE=0`, grep senza risultati prima di `ALIAS_GREP_DONE`.
 
-- [ ] **Step 4: Lint e formattazione**
+- [x] **Step 4: Lint e formattazione**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: exit 0.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/tenant.rs
@@ -475,7 +477,7 @@ git commit -m "refactor: riordina import di tenant.rs, rimuovi alias DbTenantSta
 - Consumes: tutto quanto dai Task 1-6.
 - Produces: nessuna interfaccia.
 
-- [ ] **Step 1: Verifica finale completa**
+- [x] **Step 1: Verifica finale completa**
 
 Run:
 ```bash
@@ -486,15 +488,15 @@ grep -rn "unwrap()\|expect(\|panic!(" crates/yggdrasil-db/src/error.rs crates/yg
 ```
 Expected: `EXIT_CODE=0`, `LINT_EXIT=0`, nessun `unwrap`/`expect`/`panic` nuovo (il grep fuori da `#[cfg(test)]` non deve trovare occorrenze). Riporta il conteggio test.
 
-- [ ] **Step 2: Aggiorna `docs/progress/STATE.md`**
+- [x] **Step 2: Aggiorna `docs/progress/STATE.md`**
 
 Aggiungi una voce "Completato" per questo pezzo (stile delle voci precedenti; leggi l'ultima per lo stile): duplicazioni rimosse (`is_duplicate_key_error` in yggdrasil-db, `DUMMY_PASSWORD_HASH` in yggdrasil-auth), varianti morte rimosse, versioni centralizzate e `base64` allineata a 0.23.1, dipendenze spurie di server rimosse, binari fake dietro feature `test-fixtures`. "PROSSIMA AZIONE CONCRETA": sotto-pezzo 3 di 5 completato, restano 2 (correttezza-robustezza, copertura-test). Data in cima: 2026-10-03.
 
-- [ ] **Step 3: Aggiorna `docs/progress/JOURNAL.md`**
+- [x] **Step 3: Aggiorna `docs/progress/JOURNAL.md`**
 
 Voce datata per il pezzo (task completati, verifiche finali, decisioni: pattern self dev-dependency per la feature test-fixtures verificato in scratch; `axum` tenuto in dev-deps per `tests/install.rs`).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md

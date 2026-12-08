@@ -1,5 +1,7 @@
 # Tenant Resolution Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Resolve an incoming HTTP request to a specific tenant (and its dedicated MongoDB database) from a path segment, with a deterministic default tenant when the segment is absent, wired into `yggdrasil-server`'s router.
@@ -40,7 +42,7 @@
 - Consumes: `MongoContext::control()`, `TenantDocument`, `TenantStatus` (all already in this crate).
 - Produces: `pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>, DbError>`. Consumed by Task 4.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to `crates/yggdrasil-db/tests/tenant_registry.rs` (the file already has `mod common;` and the imports below at its top — only add the two new imports and the two test functions, do not duplicate the existing `mod common;`/import lines):
 
@@ -116,12 +118,12 @@ async fn default_tenant_ignores_non_active_tenants() {
 }
 ```
 
-- [ ] **Step 2: Run the tests, verify they fail**
+- [x] **Step 2: Run the tests, verify they fail**
 
 Run: `cargo test -p yggdrasil-db --test tenant_registry default_tenant`
 Expected: FAIL (compile error) — `default_tenant` does not exist yet.
 
-- [ ] **Step 3: Implement `default_tenant`**
+- [x] **Step 3: Implement `default_tenant`**
 
 Append to `crates/yggdrasil-db/src/tenant.rs` (after the existing `list_active_tenants` function):
 
@@ -135,7 +137,7 @@ pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>
 }
 ```
 
-- [ ] **Step 4: Re-export from `lib.rs`**
+- [x] **Step 4: Re-export from `lib.rs`**
 
 In `crates/yggdrasil-db/src/lib.rs`, change:
 
@@ -152,17 +154,17 @@ pub use tenant::{
 };
 ```
 
-- [ ] **Step 5: Run the tests, verify they pass**
+- [x] **Step 5: Run the tests, verify they pass**
 
 Run: `cargo test -p yggdrasil-db --test tenant_registry`
 Expected: PASS (all tests in the file, including the 3 new ones).
 
-- [ ] **Step 6: Verify fmt/clippy**
+- [x] **Step 6: Verify fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-db -- --check && cargo clippy -p yggdrasil-db --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-db/src/tenant.rs crates/yggdrasil-db/src/lib.rs crates/yggdrasil-db/tests/tenant_registry.rs
@@ -183,7 +185,7 @@ git commit -m "feat(yggdrasil-db): aggiungi default_tenant (tenant attivo creato
 
 `yggdrasil-db` è già elencata in `[dependencies]` di questo crate (aggiunta scaffolding di un piano precedente, mai referenziata nel codice) — resta lì, ora viene davvero usata. Manca `mongodb` come dipendenza diretta (serve per il tipo `mongodb::Database` nella firma di `TenantContext`, Task 4) e `testcontainers-modules` come dev-dependency (per i test con Mongo reale).
 
-- [ ] **Step 1: Aggiungi le dipendenze mancanti**
+- [x] **Step 1: Aggiungi le dipendenze mancanti**
 
 In `crates/yggdrasil-server/Cargo.toml`, aggiungi in `[dependencies]` (dopo la riga `thiserror = { workspace = true }`):
 
@@ -199,7 +201,7 @@ testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
 
 (versione nuda locale, non centralizzata in `[workspace.dependencies]` — stessa scelta già fatta da `yggdrasil-db`/`yggdrasil-acl` per questa stessa dipendenza, per coerenza non la si cambia qui).
 
-- [ ] **Step 2: Crea l'harness di test condiviso**
+- [x] **Step 2: Crea l'harness di test condiviso**
 
 Crea `crates/yggdrasil-server/tests/common/mod.rs` (identico, riga per riga, all'harness già esistente in `crates/yggdrasil-db/tests/common/mod.rs` — stesso pattern, nessuna reinvenzione):
 
@@ -240,7 +242,7 @@ pub async fn start() -> TestMongo {
 }
 ```
 
-- [ ] **Step 3: Verifica che il workspace compili ancora**
+- [x] **Step 3: Verifica che il workspace compili ancora**
 
 Run: `cargo build --workspace`
 Expected: successo (nessun test da eseguire ancora in questo task — l'harness non è referenziato da nessun file `tests/*.rs` di livello superiore finché un test non fa `mod common;`, quindi Cargo non lo compila come proprio target di test finché non serve).
@@ -248,7 +250,7 @@ Expected: successo (nessun test da eseguire ancora in questo task — l'harness 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-server/Cargo.toml crates/yggdrasil-server/tests/common/mod.rs Cargo.lock
@@ -268,7 +270,7 @@ git commit -m "chore(yggdrasil-server): aggiungi mongodb e harness di test Mongo
 - Consumes: `yggdrasil_db::{DbError, TenantStatus}`.
 - Produces: `pub enum TenantResolutionError { NotFound, NotActive(TenantStatus), NoDefaultTenant, Db(#[from] DbError) }`, che implementa `axum::response::IntoResponse`. Consumato da Task 4.
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-server/src/tenant.rs`:
 
@@ -334,12 +336,12 @@ mod tests {
 
 Nota: il corpo della risposta di errore è deliberatamente vuoto/generico (solo lo status code) — nessun dettaglio interno esposto nel body, coerente con la spec. Il messaggio reale va solo su stderr per la variante `Db`, in attesa di un layer di logging (`tracing`) non ancora presente nel workspace.
 
-- [ ] **Step 2: Esegui i test, verifica il fallimento**
+- [x] **Step 2: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-server tenant::tests`
 Expected: FAIL — il modulo `tenant` non è ancora dichiarato in `lib.rs`.
 
-- [ ] **Step 3: Dichiara il modulo in `lib.rs`**
+- [x] **Step 3: Dichiara il modulo in `lib.rs`**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `mod tenant;` accanto agli altri `mod` esistenti (in ordine alfabetico: dopo `mod serve;`, prima di `mod tls;`), e aggiungi il re-export:
 
@@ -349,17 +351,17 @@ pub use tenant::TenantResolutionError;
 
 (gli altri simboli di `tenant.rs` — `TenantContext`, la funzione middleware, `mount_with_tenant_prefix` — vengono aggiunti e riesportati dai Task 4-5, non qui.)
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-server tenant::tests`
 Expected: PASS (3 test).
 
-- [ ] **Step 5: Verifica fmt/clippy**
+- [x] **Step 5: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/tenant.rs crates/yggdrasil-server/src/lib.rs
@@ -381,7 +383,7 @@ git commit -m "feat(yggdrasil-server): aggiungi TenantResolutionError"
 
 `Path<HashMap<String, String>>` è infallibile nella pratica per questo uso: una route senza il capture group `tenant` produce semplicemente una mappa vuota (deserializzare zero coppie chiave-valore in una `HashMap<String,String>` non fallisce mai), non un `PathRejection`. Il tipo di rifiuto dell'extractor esiste solo per capture presenti-ma-malformate, caso che non si verifica qui.
 
-- [ ] **Step 1: Scrivi i test**
+- [x] **Step 1: Scrivi i test**
 
 Crea `crates/yggdrasil-server/tests/tenant_resolution.rs`:
 
@@ -527,7 +529,7 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
 }
 ```
 
-- [ ] **Step 2: Aggiungi `tower` come dev-dependency**
+- [x] **Step 2: Aggiungi `tower` come dev-dependency**
 
 `tower` serve al metodo `.oneshot()` usato nei test per inviare una singola richiesta a un `Router` senza aprire un vero socket TCP.
 
@@ -535,12 +537,12 @@ async fn no_active_tenants_at_all_returns_503_on_root_request() {
 cargo add tower --package yggdrasil-server --dev
 ```
 
-- [ ] **Step 3: Esegui i test, verifica il fallimento**
+- [x] **Step 3: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-server --test tenant_resolution`
 Expected: FAIL — `resolve_tenant`/`AppState`/`TenantContext` non esistono ancora.
 
-- [ ] **Step 4: Implementa `TenantContext`, `AppState`, `resolve_tenant`**
+- [x] **Step 4: Implementa `TenantContext`, `AppState`, `resolve_tenant`**
 
 Aggiungi in coda a `crates/yggdrasil-server/src/tenant.rs` (dopo il blocco `#[cfg(test)] mod tests` esistente, che resta invariato):
 
@@ -597,7 +599,7 @@ pub async fn resolve_tenant(
 
 Nota sulla riga `TenantSlug::parse(&document.slug).map_err(TenantResolutionError::Db)`: uno slug già salvato in Mongo da `default_tenant`/`get_tenant` è per costruzione già stato validato da `TenantSlug::parse` al momento del provisioning — questo secondo parse non dovrebbe mai fallire in pratica, ma il tipo di ritorno di `TenantSlug::parse` è comunque un `Result`, quindi va gestito esplicitamente invece di un `unwrap()` (vincolo globale del piano). Se `TenantSlug::parse` non restituisce un `DbError` compatibile con `map_err`, verifica la firma reale di `DbError` esportata da `yggdrasil-db` e adatta la conversione di conseguenza — non forzare un tipo che non corrisponde.
 
-- [ ] **Step 5: Aggiorna `lib.rs`**
+- [x] **Step 5: Aggiorna `lib.rs`**
 
 Sostituisci la riga `pub use tenant::TenantResolutionError;` con:
 
@@ -605,17 +607,17 @@ Sostituisci la riga `pub use tenant::TenantResolutionError;` con:
 pub use tenant::{AppState, TenantContext, TenantResolutionError, resolve_tenant};
 ```
 
-- [ ] **Step 6: Esegui i test, verifica il successo**
+- [x] **Step 6: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-server --test tenant_resolution`
 Expected: PASS (6 test).
 
-- [ ] **Step 7: Verifica fmt/clippy**
+- [x] **Step 7: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/tenant.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/tests/tenant_resolution.rs crates/yggdrasil-server/Cargo.toml Cargo.lock
@@ -638,7 +640,7 @@ git commit -m "feat(yggdrasil-server): aggiungi TenantContext, AppState, resolve
 - Consumes: tutto quanto prodotto nei Task 1-4.
 - Produces: `pub fn mount_with_tenant_prefix(routes: axum::Router<AppState>) -> axum::Router<AppState>`.
 
-- [ ] **Step 1: Scrivi il test**
+- [x] **Step 1: Scrivi il test**
 
 Aggiungi in coda a `crates/yggdrasil-server/tests/tenant_resolution.rs` (dopo l'ultimo test esistente):
 
@@ -677,12 +679,12 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
 
 Aggiungi anche l'import `use yggdrasil_server::resolve_tenant;` in cima al file se non già presente dal Task 4 (verifica prima di duplicarlo).
 
-- [ ] **Step 2: Esegui il test, verifica il fallimento**
+- [x] **Step 2: Esegui il test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-server --test tenant_resolution same_routes_respond_both_prefixed_and_at_root`
 Expected: FAIL — `mount_with_tenant_prefix` non esiste ancora.
 
-- [ ] **Step 3: Implementa `mount_with_tenant_prefix`**
+- [x] **Step 3: Implementa `mount_with_tenant_prefix`**
 
 Aggiungi in coda a `crates/yggdrasil-server/src/tenant.rs`:
 
@@ -704,12 +706,12 @@ pub use tenant::{
 };
 ```
 
-- [ ] **Step 4: Esegui i test, verifica il successo**
+- [x] **Step 4: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-server --test tenant_resolution`
 Expected: PASS (7 test).
 
-- [ ] **Step 5: Aggiorna `main.rs`**
+- [x] **Step 5: Aggiorna `main.rs`**
 
 In `crates/yggdrasil-server/src/main.rs`, la funzione `placeholder_app()` va sostituita per costruire davvero l'`AppState` e montare la risoluzione tenant sopra la rotta `/healthz` esistente. Sostituisci il corpo della funzione `main` che oggi chiama `placeholder_app()` e poi `run(config, ..., shutdown)`:
 
@@ -750,7 +752,7 @@ let state = yggdrasil_server::AppState { mongo: std::sync::Arc::new(mongo) };
 
 Poi sostituisci la chiamata `placeholder_app()` con `placeholder_app(state)`. Nessun `unwrap()`/`expect()` — stesso stile di gestione errori già in uso nel resto di `main.rs` (vincolo globale del piano, `main.rs` non è esente).
 
-- [ ] **Step 6: Verifica l'intero crate e il workspace**
+- [x] **Step 6: Verifica l'intero crate e il workspace**
 
 Run: `cargo build --workspace`
 Expected: successo.
@@ -764,7 +766,7 @@ Expected: clean.
 Run: `cargo test --workspace -- --test-threads=1`
 Expected: successo — deve includere anche i 3 nuovi test di `yggdrasil-db` (Task 1) e i 119 test preesistenti. Copia il numero reale.
 
-- [ ] **Step 7: Aggiorna il tracciamento di progresso**
+- [x] **Step 7: Aggiorna il tracciamento di progresso**
 
 Leggi per intero `docs/progress/STATE.md` e `docs/progress/JOURNAL.md` prima di modificarli, per capire stile e struttura esistenti (non inventare un formato diverso, non sovrascrivere le voci precedenti).
 
