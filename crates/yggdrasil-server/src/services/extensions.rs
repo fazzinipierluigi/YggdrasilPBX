@@ -237,7 +237,8 @@ pub async fn linked_user(
 ///
 /// Errori: interno inesistente `NotFound`; utente inesistente o postazione
 /// condivisa `Invalid` su `user_id`; utente già legato altrove `Conflict`
-/// con l'interno nel messaggio. Un errore del database è `Internal`: il suo
+/// con l'interno nel messaggio; interno già legato a un altro utente
+/// `Conflict`, senza audit né rigenerazione (il legame resta). Un errore del database è `Internal`: il suo
 /// testo resta nel log.
 pub async fn set_user_link(
     state: &AppState,
@@ -255,10 +256,12 @@ pub async fn set_user_link(
                 field: "user_id",
                 message: error.to_string(),
             },
-            error @ LinkError::AlreadyLinked { .. } => ServiceError::Conflict {
-                field: "user_id",
-                message: error.to_string(),
-            },
+            error @ (LinkError::AlreadyLinked { .. } | LinkError::ExtensionTaken) => {
+                ServiceError::Conflict {
+                    field: "user_id",
+                    message: error.to_string(),
+                }
+            }
             LinkError::Other(message) => ServiceError::internal(message),
         })?;
     let (action, subject) = match user_id {

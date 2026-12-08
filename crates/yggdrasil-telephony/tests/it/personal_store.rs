@@ -432,13 +432,28 @@ async fn link_is_one_to_one() {
         extension_of(&db, "u1").await.unwrap().unwrap().number,
         "101"
     );
-    // Un altro utente sullo stesso interno: sostituisce.
+    // Un altro utente sullo stesso interno: rifiutato, il legame resta
+    // (va scollegato prima, niente sostituzioni implicite).
+    assert_eq!(
+        link_user(&db, "101", Some("u2")).await.unwrap_err(),
+        LinkError::ExtensionTaken
+    );
+    assert_eq!(
+        linked_user(&db, "101").await.unwrap().as_deref(),
+        Some("u1")
+    );
+    assert_eq!(
+        extension_of(&db, "u1").await.unwrap().unwrap().number,
+        "101"
+    );
+    assert!(extension_of(&db, "u2").await.unwrap().is_none());
+    // Scollegato, l'interno si lega all'altro utente.
+    link_user(&db, "101", None).await.unwrap();
     link_user(&db, "101", Some("u2")).await.unwrap();
     assert_eq!(
         linked_user(&db, "101").await.unwrap().as_deref(),
         Some("u2")
     );
-    assert!(extension_of(&db, "u1").await.unwrap().is_none());
 }
 
 #[tokio::test]

@@ -80,7 +80,7 @@ impl Scope {
     pub fn list_path(self, tenant: &str) -> String {
         match self {
             Scope::Shared => format!("/{tenant}/admin/contacts"),
-            Scope::Personal => format!("/{tenant}/me/contacts"),
+            Scope::Personal => format!("/{tenant}/admin/me/contacts"),
         }
     }
 

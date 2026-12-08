@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16t, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16u, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -31,6 +31,8 @@
 #   16t: 16c (tenant acme e beta, trunk prov, sessioni, telefoni SIPp); non
 #        usa lo stato delle altre 16x ma gli aiuti delle sezioni 16f, 16i,
 #        16k, 16l e 16n, che skip_section lascia definiti
+#   16u: 16c, come la 16t; usa anche gli aiuti della 16t (ct_call, ct_json,
+#        ct_tui…), che skip_section lascia definiti
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -437,8 +439,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -11631,6 +11633,836 @@ rm -f /root/ct-* /root/ui-ct-* /root/ui-bk-ct-* /root/tui-ct-*
 
 else
     skip_section 16t
+fi
+if want 16u; then
+echo "== 16u. contatti personali: migrazione 19, accesso senza moduli, legame utente-interno, CRUD e isolamento fra utenti, l'amministratore non legge, nome personale prima di quello condiviso (solo personale, scelta spenta, ring group, regola d'orario, opzioni), registro e chiamate attive, configurazione invariata, limiti, CSV, cancella tutti, interno cancellato, utente rimosso, backup, pannello e TUI, isolamento fra tenant, riservatezza"
+# Spec dei contatti personali (Fase 3, pezzo 7), §18 (sezione scritta dal
+# Task 7 del piano): gira dopo la 16t e prima dei controlli finali; chiede
+# solo la 16c (tenant acme e beta, trunk prov approvato, telefoni SIPp,
+# sessioni). Usa gli aiuti della 16t (ct_call, ct_json, ct_mode, ct_tui,
+# ct_conf_sha, ct_var_get…) e quelli delle sezioni 16d, 16e, 16i, 16l e 16n
+# che usa anche la 16t (fn_call, tui_*, ca_phone, ca_did, rec_login, bk_*):
+# sono funzioni e assegnazioni letterali, le definisce anche skip_section.
+# Gli script python3 e i file CSV sono generati qui (il container del sistema
+# non vede packaging/test/sipp, montato solo nei container SIPp).
+#
+# Interni 178 (porta 5178), 179 (porta 5179), 180 (postazione, senza
+# telefono) e 181 (senza rotte, creato e cancellato nel caso 18); ring group
+# rg16u (178 e 179, tutti insieme); rotte in entrata ct16u (DID 0612000178 ->
+# 178), ct16u2 (DID 0612000179 -> 179, con la regola dell'orario pc16usempre
+# verso 178 accesa e spenta nel caso 11) e ct16u3 (DID 0612000180 -> rg16u);
+# utenti pc178 e pc179 senza ruoli e pc16u-registro (Cdr, PersonalData e
+# ActiveCalls: Lettura, per leggere i nomi nel registro e nelle chiamate
+# attive) creati con mongosh (mongo_rec personali-utenti). Verificati liberi
+# nell'intero script: 178 è della 16s e 180 e 181 della 16n, che li
+# cancellano nella loro pulizia; nessun'altra sezione usa 179, le porte
+# 5178-5181, i DID 0612000178-0612000180, rg16u, ct16u, ct16u2, ct16u3,
+# pc16usempre, pc178, pc179, pc16u-registro né il prefisso pc_ delle
+# variabili e dei file di questa sezione.
+#
+# Scostamenti dalla spec (§18):
+# - ordine: 1-12, 14, 13 (la configurazione invariata vuole zero contatti
+#   condivisi: il contatto condiviso dei casi 7-14 si cancella prima), 15-23;
+# - caso 14: le chiamate attive si leggono durante una chiamata uguale a
+#   quella del caso 7, lunga 8 s;
+# - caso 19: dopo il riavvio i telefoni di 178 e 179 si registrano di nuovo
+#   e l'amministratore e pc178 rientrano;
+# - caso 22: beta non ha trunk (16c punto 9): niente chiamata SIP verso un
+#   DID di beta; l'isolamento del nome si prova con richieste dirette al
+#   listener (chiave vera letta da Asterisk via ARI) per /cnam/beta con le
+#   destinazioni extension:178 ed extension:100 di beta.
+pc_tmp=/var/tmp/pc16u
+pc_did1=0612000178
+pc_did2=0612000179
+pc_did3=0612000180
+pc_port178=5178
+pc_port179=5179
+pc_num=027654321
+pc_num_only=065432178
+pc_num179=065432179
+pc_provider="Provider SRL"
+pc_studio="Studio Bianchi"
+pc_shared="Centralino Bianchi"
+pc_ditta="Ditta Personale"
+pc_verdini="Fornitore Verdini"
+pc_email=studio.bianchi@example.test
+rm -rf "$pc_tmp"
+mkdir -p "$pc_tmp"
+
+# pc_total <cookie>: il numero dei propri contatti personali.
+pc_total() {
+    api pc-totale GET "/$tenant_slug/me/contacts?page=0" "$1" >/dev/null
+    json_get /root/ui-pc-totale.body 'd["total"]'
+}
+# pc_post <nome> <cookie> <JSON>: POST /me/contacts; stampa il codice HTTP.
+pc_post() {
+    api_json "$1" POST "/$tenant_slug/me/contacts" "$2" "$3"
+}
+# pc_id <nome>: l'id del contatto nella risposta di pc_post.
+pc_id() {
+    json_get "/root/ui-$1.body" 'd["id"]'
+}
+# pc_labels <cookie>: le etichette dei propri contatti (prima pagina), una per riga.
+pc_labels() {
+    api pc-etichette GET "/$tenant_slug/me/contacts?page=0" "$1" >/dev/null
+    json_get /root/ui-pc-etichette.body '"\n".join(i["label"] for i in d["items"])'
+}
+# pc_import <nome> <cookie> <modo> <dry_run> <file>: POST /me/contacts/import;
+# stampa il codice HTTP, corpo in /root/ui-<nome>.body.
+pc_import() {
+    ui_request "$1" -X POST -H "Cookie: $2" -H 'Content-Type: text/csv' \
+        --data-binary "@$5" "$ui_base/$tenant_slug/me/contacts/import?mode=$3&dry_run=$4"
+    head -c 300 "/root/ui-$1.body" | sed "s/^/   | $1: /" >&2 || true
+    echo >&2
+}
+# pc_link <nome> <interno> <id dell'utente|null> [cookie]: PUT
+# /extensions/<interno>/user (di default come mrossi); stampa il codice HTTP.
+pc_link() {
+    local body='{"user_id":null}'
+    [ "$3" = null ] || body="{\"user_id\":\"$3\"}"
+    api_json "$1" PUT "/$tenant_slug/extensions/$2/user" "${4:-$acme_cookie}" "$body"
+}
+# pc_ext_user <interno>: lo username legato nel dettaglio dell'interno, o «nessuno».
+pc_ext_user() {
+    api pc-dettaglio GET "/$tenant_slug/extensions/$1" "$acme_cookie" >/dev/null
+    json_get /root/ui-pc-dettaglio.body 'd["user"]["username"] if d.get("user") else "nessuno"'
+}
+# pc_me_ext <cookie>: il numero dell'interno in GET /me, o «nessuno».
+pc_me_ext() {
+    api pc-me GET "/$tenant_slug/me" "$1" >/dev/null
+    json_get /root/ui-pc-me.body 'd["extension"]["number"] if d["extension"] else "nessuno"'
+}
+# pc_choice <cookie> <true|false>: PUT /me/settings; stampa il codice HTTP.
+pc_choice() {
+    api_json pc-scelta PUT "/$tenant_slug/me/settings" "$1" "{\"caller_name\":$2}"
+}
+# pc_lookups: le ricerche del listener finite con un nome o senza (hits + misses).
+pc_lookups() {
+    api pc-contatori GET "/$tenant_slug/contacts/settings" "$acme_cookie" >/dev/null
+    json_get /root/ui-pc-contatori.body 'd["lookup"]["hits"] + d["lookup"]["misses"]'
+}
+# pc_page <nome> <percorso> <cookie>: una pagina del pannello (Accept:
+# text/html, come il browser); stampa il codice HTTP.
+pc_page() {
+    ui_request "$1" -H "Cookie: $3" -H 'Accept: text/html,application/xhtml+xml' "$ui_base$2"
+}
+# pc_login <nome> <utente>: login con la password di mrossi; stampa il cookie.
+pc_login() {
+    rec_login "$1" "$tenant_slug" "$2"
+}
+# pc_from <nome del sipp>: il nome nel From dell'INVITE ricevuto dal telefono.
+pc_from() {
+    sipp_relay tel invite-from "$1" 2>/dev/null | sed -n 's/^   | From: *"\(.*\)" *<.*/\1/p' | head -n 1 || true
+}
+# pc_rg_call <numero>: il provider chiama $pc_did3 (ring group rg16u) senza
+# nome; 178 risponde, 179 squilla e riceve il CANCEL. Stampa
+# «<nome visto da 178>|<nome visto da 179>» o CHIAMATA-FALLITA.
+pc_rg_call() {
+    local status=0
+    {
+        sipp_relay tel start pc-uas178 -sf /sipp/uas.xml -p "$pc_port178" -m 1 &&
+            sipp_relay tel start pc-uas179 -sf /sipp/uas-ring.xml -p "$pc_port179" -m 1 &&
+            sipp_relay prov start pc-prov -sf /sipp/contacts16t/call-from.xml -s "$pc_did3" \
+                -key caller "$1" -key fromname ' ' -d 1000 -m 1 "$pbx" &&
+            sipp_relay prov wait pc-prov 30 &&
+            sipp_relay tel wait pc-uas178 15 &&
+            sipp_relay tel wait pc-uas179 15
+    } >/root/pc-call.log 2>&1 || status=$?
+    if [ "$status" != 0 ]; then
+        sed 's/^/   /' /root/pc-call.log >&2
+        for x in pc-uas178 pc-uas179; do sipp_relay tel stop "$x" >/dev/null 2>&1 || true; done
+        sipp_relay prov stop pc-prov >/dev/null 2>&1 || true
+        echo CHIAMATA-FALLITA
+        return 0
+    fi
+    echo "$(pc_from pc-uas178)|$(pc_from pc-uas179)"
+}
+# pc_direct <nome> <percorso e query>: GET diretto al listener vero con la
+# chiave giusta (passata a curl sullo stdin); stampa il codice HTTP, corpo in
+# /root/pc-<nome>.body.
+pc_direct() {
+    printf 'header = "X-Ygg-Key: %s"\n' "$(ct_var_get YGG_LOOKUP_KEY)" |
+        curl -s -o "/root/pc-$1.body" -w '%{http_code}' --max-time 5 -K - "$pc_real$2" || true
+}
+# pc_tui_raw <nome> <JSON dell'operazione>: una chiamata nel canale come
+# mrossi; l'output resta in /root/tui-<nome>.out.
+pc_tui_raw() {
+    tui_input "$1" "$ca_tenant_login" "{\"Call\":{\"id\":1,\"op\":$2}}"
+    tui_raw "$1" "$tui_bin" tui --raw >/dev/null
+}
+# pc_cdr <nome>: la prima pagina del registro letta da pc16u-registro (Cdr e
+# PersonalData); stampa il codice HTTP.
+pc_cdr() {
+    ct_cdr_fetch "$1" "$pc_reg_cookie" ""
+}
+pc_cdr_in_once() {
+    [ "$(pc_cdr pc-cdr)" = "200" ] && python3 /root/pc-cdr.py /root/ui-pc-cdr.body "$@" >/root/pc-cdr.out
+}
+# pc_cdr_wait <DID> <nome> <id del contatto condiviso|->: aspetta il record
+# in entrata (20 s); se manca stampa i record visti.
+pc_cdr_wait() {
+    wait_for 20 pc_cdr_in_once "$@" || { cat /root/pc-cdr.out; return 1; }
+}
+# pc_state <id>: contatti personali, scelte e legami dell'utente in MongoDB.
+pc_state() {
+    mongo_rec personali-stato "$1" && cat "$rec_relay_file"
+}
+pc_reregister() {
+    local user="ca_user_$1" pass="ca_pass_$1" port="pc_port$1"
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "${!user}" -au "${!user}" -ap "${!pass}" \
+        -key contact_port "${!port}" -p "${!port}" -m 1 "$pbx"
+}
+
+# I file CSV di prova (casi 5, 15 e 16), UTF-8 con BOM e «;».
+cat >/root/pc-gen.py <<'PYEOF'
+import csv
+import sys
+
+mode, out = sys.argv[1], sys.argv[2]
+if mode == "id":
+    # id <id>: una riga che aggiorna il contatto con quell'ID.
+    rows = [["ID", "Nome", "Cognome"], [sys.argv[3], "Altrui", "Sedici"]]
+elif mode == "righe":
+    # righe <n>: n contatti senza numeri.
+    rows = [["Nome", "Cognome"]] + [["Riga", "Contatto%05d" % i] for i in range(int(sys.argv[3]))]
+elif mode == "grande":
+    # Poco oltre 1 MiB.
+    with open(out, "w", encoding="utf-8-sig", newline="") as f:
+        f.write("Nome;Cognome;Note\n")
+        size, i = 0, 0
+        while size < 1024 * 1024 + 2048:
+            line = "Grande;Contatto%07d;%s\n" % (i, "x" * 200)
+            f.write(line)
+            size += len(line)
+            i += 1
+    sys.exit(0)
+else:
+    sys.exit(2)
+with open(out, "w", encoding="utf-8-sig", newline="") as f:
+    csv.writer(f, delimiter=";").writerows(rows)
+PYEOF
+# Controlli sul registro (caso 14).
+cat >/root/pc-cdr.py <<'PYEOF'
+import json
+import sys
+
+# <file> <DID> <nome> <id del contatto|->: una chiamata in entrata al DID con
+# quel nome e quel contatto.
+path, did, name, contact = sys.argv[1:5]
+rows = json.load(open(path))["rows"]
+wanted = None if contact == "-" else contact
+found = [r for r in rows if r["direction"] == "Entrata" and r["callee"]["number"] == did
+         and r["caller"]["name"] == name and r["caller"].get("contact") == wanted]
+if not found:
+    print("   nessun record adatto; ultimi:", [(r["direction"], r["caller"]["number"], r["caller"]["name"],
+          r["caller"].get("contact"), r["callee"]["number"]) for r in rows[:8]])
+    sys.exit(1)
+PYEOF
+
+echo "-- 0. preparazione: utenti pc178, pc179 e pc16u-registro, interni 178, 179 e 180 (postazione), orario, ring group rg16u, rotte ct16u, ct16u2 e ct16u3, SHA-256 di extensions.conf prima del primo legame"
+pc_time=$(date +%s)
+check "utenti pc178 e pc179 (senza ruoli) e pc16u-registro creati in MongoDB" mongo_rec personali-utenti
+sed 's/^/   | /' "$rec_relay_file"
+pc_id178=$(sed -n 's/^personali-utenti-creati pc178=\([^ ]*\) .*/\1/p' "$rec_relay_file")
+pc_id179=$(sed -n 's/^personali-utenti-creati .* pc179=\([^ ]*\)$/\1/p' "$rec_relay_file")
+check "id di pc178 e pc179 letti" test -n "$pc_id178" -a -n "$pc_id179"
+pc_reg_cookie=$(pc_login pc-login-registro pc16u-registro || true)
+check "login di pc16u-registro (Cdr, PersonalData e ActiveCalls: Lettura)" test -n "$pc_reg_cookie"
+check "nessun contatto condiviso in acme (la 16t li cancella tutti)" test "$(ct_total)" = "0"
+check "interno 178 creato e registrato (porta $pc_port178)" ca_phone 178 "$pc_port178"
+check "interno 179 creato e registrato (porta $pc_port179)" ca_phone 179 "$pc_port179"
+ui_status=$(api pc-int-180 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=180&display_name=Postazione+16u')
+check "POST interno 180 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api pc-opz-180 PUT "/$tenant_slug/extensions/180/options" "$acme_cookie" 'hot_desk=true&max_devices=1')
+check "PUT /extensions/180/options hot_desk=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json pc-orario POST "/$tenant_slug/schedules" "$acme_cookie" \
+    '{"name":"pc16usempre","rules":[{"months":[1,2,3,4,5,6,7,8,9,10,11,12]}]}')
+check "POST /schedules pc16usempre (tutti i mesi) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api_json pc-rg POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+    '{"name":"rg16u","strategy":"all","members":[{"extension":"178"},{"extension":"179"}],"ring_s":15,"no_answer":{"kind":"hangup","number":""}}')
+check "POST /ring-groups rg16u (178 e 179 tutti insieme) -> 201 (stato $ui_status: $(head -c 200 /root/ui-pc-rg.body))" \
+    test "$ui_status" = "201"
+check "rotta ct16u: DID $pc_did1 -> 178" ca_did ct16u "$pc_did1" extension 178
+check "rotta ct16u2: DID $pc_did2 -> 179" ca_did ct16u2 "$pc_did2" extension 179
+check "rotta ct16u3: DID $pc_did3 -> ring group rg16u" ca_did ct16u3 "$pc_did3" ring_group rg16u
+check "reload riuscito dopo la preparazione, entro 30 s" wait_for 30 reload_ok_since "$pc_time"
+check "il servizio ha scritto YGG_LOOKUP e YGG_LOOKUP_KEY in Asterisk via ARI (entro 60 s)" wait_for 60 ct_lookup_published
+pc_real=$(ct_var_get YGG_LOOKUP)
+check "YGG_LOOKUP è http://127.0.0.1:<porta>" grep -qE '^http://127\.0\.0\.1:[0-9]+$' <<<"$pc_real"
+check "senza contatti condivisi né legami extensions.conf non ha tenant-$tenant_slug-cnam" ct_conf_lacks_cnam
+sleep 2
+pc_sha0=$(ct_conf_sha)
+check "SHA-256 di extensions.conf prima del primo legame (senza la riga della data: ${pc_sha0:0:12})" test -n "$pc_sha0"
+
+echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8"
+check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
+sed 's/^/   | /' "$rec_relay_file"
+check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
+check "indice di personal_contacts { owner, numbers.key }" \
+    grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
+check "indice di personal_contacts { owner, sort_key, _id }" \
+    grep -qF 'indice personal_contacts {"owner":1,"sort_key":1,"_id":1} ' "$rec_relay_file"
+check "indice di extensions { user_id } unico e parziale (solo stringhe)" \
+    grep -qxF 'indice extensions {"user_id":1} unique=true partial={"user_id":{"$type":"string"}}' "$rec_relay_file"
+
+echo "-- 2. accesso senza moduli: pc178 atterra su «I miei contatti», /me senza interno, 403 su rubrica e interni, 401 senza sessione"
+pc_cookie178=$(pc_login pc-login-178 pc178 || true)
+check "login di pc178 (nessun ruolo) -> 303 con il cookie" test -n "$pc_cookie178"
+check "il login di pc178 porta a /$tenant_slug/admin/me/contacts ($(header_values pc-login-178 location))" \
+    test "$(header_values pc-login-178 location)" = "/$tenant_slug/admin/me/contacts"
+pc_cookie179=$(pc_login pc-login-179 pc179 || true)
+check "login di pc179 (nessun ruolo)" test -n "$pc_cookie179"
+ui_status=$(pc_page pc-pagina-178 "/$tenant_slug/admin/me/contacts" "$pc_cookie178")
+check "pagina /$tenant_slug/admin/me/contacts di pc178 -> 200 con «I miei contatti», «Nessun interno collegato» e la nota di riservatezza (stato $ui_status)" \
+    test "$ui_status $(body_has pc-pagina-178 'I miei contatti' 'Nessun interno collegato' 'Questi contatti li vedi solo tu.' /pkg/yggdrasil.css && echo trovato)" = "200 trovato"
+ui_status=$(api pc-me178 GET "/$tenant_slug/me" "$pc_cookie178")
+check "GET /$tenant_slug/me di pc178 -> 200: username pc178, extension null, caller_name true (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-me178.body '(d["id"] == "'"$pc_id178"'", d["username"], d["extension"], d["settings"]["caller_name"])')" \
+    = "200 (True, 'pc178', None, True)"
+ui_status=$(api pc-lista0 GET "/$tenant_slug/me/contacts" "$pc_cookie178")
+check "GET /$tenant_slug/me/contacts di pc178 -> 200 vuoto (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-lista0.body '(d["total"], d["items"])')" = "200 (0, [])"
+ui_status=$(api pc-rubrica178 GET "/$tenant_slug/contacts" "$pc_cookie178")
+check "pc178: GET /$tenant_slug/contacts -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api pc-interni178 GET "/$tenant_slug/extensions" "$pc_cookie178")
+check "pc178: GET /$tenant_slug/extensions -> 403 (stato $ui_status)" test "$ui_status" = "403"
+for pc_rotta in "GET /me" "PUT /me/settings" "GET /me/contacts" "POST /me/contacts" \
+    "GET /me/contacts/ffffffffffffffffffffffff" "PUT /me/contacts/ffffffffffffffffffffffff" \
+    "DELETE /me/contacts/ffffffffffffffffffffffff" "POST /me/contacts/delete" "POST /me/contacts/delete-all" \
+    "GET /me/contacts/lookup?number=027654321" "GET /me/contacts/export" "POST /me/contacts/import?mode=aggiungi&dry_run=true"; do
+    pc_metodo=${pc_rotta%% *}
+    pc_dati=()
+    case "$pc_metodo" in POST | PUT) pc_dati=(--data '{}') ;; esac
+    ui_status=$(ui_request pc-anonimo -X "$pc_metodo" -H 'Content-Type: application/json' \
+        "${pc_dati[@]}" "$ui_base/$tenant_slug${pc_rotta#* }")
+    check "senza sessione: $pc_rotta -> 401 (stato $ui_status)" test "$ui_status" = "401"
+done
+
+echo "-- 3. legame: l'amministratore lega pc178 a 178; 409 per pc178 su 179 e per pc179 su 178, 422 per la postazione e l'utente inesistente, 403 senza Extensions; nome e opzioni di 178 non toccano il legame"
+pc_t=$(date +%s)
+ui_status=$(pc_link pc-lega178 178 "$pc_id178")
+check "PUT /extensions/178/user pc178 -> 200 con il legame (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-lega178.body '(d["number"], d["user"]["username"])')" = "200 ('178', 'pc178')"
+check "GET /me di pc178 mostra l'interno 178" test "$(pc_me_ext "$pc_cookie178")" = "178"
+check "il dettaglio di 178 mostra pc178 (username e display_name)" \
+    test "$(pc_ext_user 178) $(json_get /root/ui-pc-dettaglio.body 'd["user"]["display_name"]')" = "pc178 Paola Conti"
+check "il legame rigenera: extensions.conf ha tenant-$tenant_slug-cnam entro 30 s" wait_for 30 ct_conf_has_cnam
+check "reload riuscito dopo il legame, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+check "extensions.conf: un Gosub con extension:178 (rotta ct16u)" \
+    grep -qF "Gosub(tenant-$tenant_slug-cnam,s,1(extension:178))" "$ct_conf"
+check "extensions.conf: un Gosub con ring_group:rg16u (rotta ct16u3)" \
+    grep -qF "Gosub(tenant-$tenant_slug-cnam,s,1(ring_group:rg16u))" "$ct_conf"
+check "la subroutine ha la guardia YGG_CNAM" \
+    grep -qF 'YGG_CNAM' < <(sed -n "/^\[tenant-$tenant_slug-cnam\]/,/^$/p" "$ct_conf")
+ui_status=$(pc_link pc-lega-doppio 179 "$pc_id178")
+check "PUT /extensions/179/user pc178 (già su 178) -> 409 «Utente già legato all'interno 178» (stato $ui_status)" \
+    test "$ui_status $(cat /root/ui-pc-lega-doppio.body)" = "409 Utente già legato all'interno 178"
+ui_status=$(pc_link pc-lega-occupato 178 "$pc_id179")
+check "PUT /extensions/178/user pc179 (178 già legato a pc178) -> 409 «Interno già legato a un altro utente» (stato $ui_status: $(head -c 200 /root/ui-pc-lega-occupato.body))" \
+    test "$ui_status $(cat /root/ui-pc-lega-occupato.body)" = "409 Interno già legato a un altro utente"
+check "178 resta legato a pc178" test "$(pc_ext_user 178)" = "pc178"
+ui_status=$(pc_link pc-lega-postazione 180 "$pc_id179")
+check "PUT /extensions/180/user (postazione) -> 422 «Una postazione condivisa non si lega a un utente» (stato $ui_status)" \
+    test "$ui_status $(cat /root/ui-pc-lega-postazione.body)" = "422 Una postazione condivisa non si lega a un utente"
+ui_status=$(pc_link pc-lega-ignoto 179 inesistente-16u)
+check "PUT /extensions/179/user con un utente inesistente -> 422 «Utente inesistente» (stato $ui_status)" \
+    test "$ui_status $(cat /root/ui-pc-lega-ignoto.body)" = "422 Utente inesistente"
+ui_status=$(pc_link pc-lega-interno-ignoto 999 "$pc_id179")
+check "PUT /extensions/999/user (interno inesistente) -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(pc_link pc-lega-se 179 "$pc_id179" "$pc_cookie179")
+check "pc179 (senza Extensions) prova a legarsi a 179 -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api pc-legabili-179 GET "/$tenant_slug/extensions/linkable-users" "$pc_cookie179")
+check "pc179: GET /extensions/linkable-users -> 403 (stato $ui_status)" test "$ui_status" = "403"
+check "179 non ha un utente legato" test "$(pc_ext_user 179)" = "nessuno"
+ui_status=$(api pc-legabili GET "/$tenant_slug/extensions/linkable-users" "$acme_cookie")
+check "GET /extensions/linkable-users -> 200: pc178 su 178, pc179 libero, solo id, username, display_name ed extension (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-legabili.body '([(u["username"], u["extension"]) for u in d if u["username"] in ("pc178", "pc179")], sorted(set(k for u in d for k in u)))')" \
+    = "200 ([('pc178', '178'), ('pc179', None)], ['display_name', 'extension', 'id', 'username'])"
+pc_t=$(date +%s)
+ui_status=$(api pc-nome178 PUT "/$tenant_slug/extensions/178" "$acme_cookie" 'display_name=Paola+Conti+16u')
+check "PUT /extensions/178 (nome) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api pc-opz178 PUT "/$tenant_slug/extensions/178/options" "$acme_cookie" \
+    'class_of_service=&max_devices=2&hot_desk=false&can_record_sounds=false')
+check "PUT /extensions/178/options -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "dopo nome e opzioni 178 è ancora legato a pc178" test "$(pc_ext_user 178)" = "pc178"
+check "reload riuscito dopo le modifiche di 178, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+
+echo "-- 4. CRUD personale: «$pc_studio» con +39 02 7654321, PUT con le sole note, rifiuti 422; i contatti personali non cambiano extensions.conf"
+pc_sha_link=$(ct_conf_sha)
+ui_status=$(pc_post pc-studio "$pc_cookie178" "$(ct_json Studio Bianchi "" "$pc_email" "Nota personale 16u" ufficio:"+39 02 7654321")")
+check "POST /me/contacts «$pc_studio» (+39 02 7654321) -> 201 senza duplicati (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-studio.body '([n["e164"] for n in d["numbers"]], d["duplicates"])')" = "201 (['+39027654321'], [])"
+pc_id_studio=$(pc_id pc-studio)
+check "l'id è di 24 cifre esadecimali" grep -qE '^[0-9a-f]{24}$' <<<"$pc_id_studio"
+ui_status=$(api_json pc-note PUT "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178" '{"notes":"Nota personale 16u aggiornata"}')
+check "PUT con le sole note -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api pc-studio-dopo GET "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178")
+check "dopo il PUT parziale numero ed email restano, le note cambiano" \
+    test "$ui_status $(json_get /root/ui-pc-studio-dopo.body '([n["number"] for n in d["numbers"]], d["email"], d["notes"])')" \
+    = "200 (['+39 02 7654321'], '$pc_email', 'Nota personale 16u aggiornata')"
+ui_status=$(pc_post pc-422-vuoto "$pc_cookie178" '{"email":"a@example.test","numbers":[]}')
+check "POST senza nome, cognome né azienda -> 422 sul campo first_name (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-422-vuoto.body 'd["field"]')" = "422 first_name"
+ui_status=$(pc_post pc-422-numero "$pc_cookie178" '{"first_name":"Prova","numbers":[{"type":"ufficio","number":"12a"}]}')
+check "POST con il numero 12a -> 422 sul campo numbers (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-422-numero.body 'd["field"]')" = "422 numbers"
+pc_nove=$(python3 -c 'import json; print(json.dumps({"first_name": "Prova", "numbers": [{"type": "altro", "number": "+390600%04d" % i} for i in range(9)]}))')
+ui_status=$(pc_post pc-422-nove "$pc_cookie178" "$pc_nove")
+check "POST con 9 numeri -> 422 sul campo numbers (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-422-nove.body 'd["field"]')" = "422 numbers"
+ui_status=$(pc_post pc-422-email "$pc_cookie178" '{"first_name":"Prova","email":"senza-chiocciola"}')
+check "POST con un'email senza @ -> 422 sul campo email (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-422-email.body 'd["field"]')" = "422 email"
+ui_status=$(pc_post pc-422-ctrl "$pc_cookie178" '{"first_name":"Pro\u0007va"}')
+check "POST con un carattere di controllo nel nome -> 422 sul campo first_name (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-422-ctrl.body 'd["field"]')" = "422 first_name"
+check "i rifiuti non hanno scritto nulla: pc178 ha un solo contatto" test "$(pc_total "$pc_cookie178")" = "1"
+sleep 3
+check "creare un contatto personale non cambia extensions.conf (SHA-256 uguale a dopo il legame)" \
+    test "$(ct_conf_sha)" = "$pc_sha_link"
+
+echo "-- 5. isolamento fra utenti: pc179 con l'id di pc178 ha lo stesso 404 di un id inesistente; cancellazione multipla 0; elenco, esportazione e CSV"
+pc_ignoto=ffffffffffffffffffffffff
+for pc_metodo in GET PUT DELETE; do
+    if [ "$pc_metodo" = PUT ]; then
+        s1=$(api_json pc-altrui PUT "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie179" '{"notes":"intruso"}')
+        s2=$(api_json pc-ignoto PUT "/$tenant_slug/me/contacts/$pc_ignoto" "$pc_cookie179" '{"notes":"intruso"}')
+    else
+        s1=$(api pc-altrui "$pc_metodo" "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie179")
+        s2=$(api pc-ignoto "$pc_metodo" "/$tenant_slug/me/contacts/$pc_ignoto" "$pc_cookie179")
+    fi
+    check "pc179: $pc_metodo dell'id di pc178 -> 404 con lo stesso corpo di un id inesistente (stati $s1 e $s2)" \
+        test "$s1 $s2 $(cmp -s /root/ui-pc-altrui.body /root/ui-pc-ignoto.body && echo uguale)" = "404 404 uguale"
+done
+ui_status=$(api_json pc-multi-altrui POST "/$tenant_slug/me/contacts/delete" "$pc_cookie179" "{\"ids\":[\"$pc_id_studio\"]}")
+check "pc179: POST /me/contacts/delete con l'id di pc178 -> 200, deleted 0 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-multi-altrui.body 'd["deleted"]')" = "200 0"
+ui_status=$(api pc-studio-intatto GET "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178")
+check "il contatto di pc178 è intatto (note non cambiate)" \
+    test "$ui_status $(json_get /root/ui-pc-studio-intatto.body 'd["notes"]')" = "200 Nota personale 16u aggiornata"
+check "l'elenco di pc179 è vuoto" test "$(pc_total "$pc_cookie179")" = "0"
+ui_status=$(api pc-export179 GET "/$tenant_slug/me/contacts/export" "$pc_cookie179")
+check "l'esportazione di pc179 -> 200 senza «$pc_studio» (stato $ui_status)" \
+    test "$ui_status $(grep -cF "$pc_studio" /root/ui-pc-export179.body || true)" = "200 0"
+ui_status=$(api pc-lookup179 GET "/$tenant_slug/me/contacts/lookup?number=%2B39027654321" "$pc_cookie179")
+check "lookup personale di pc179 per +39027654321: nessuno (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-lookup179.body 'd["match"]')" = "200 None"
+python3 /root/pc-gen.py id "$pc_tmp/altrui.csv" "$pc_id_studio"
+python3 /root/pc-gen.py id "$pc_tmp/ignoto.csv" "$pc_ignoto"
+s1=$(pc_import pc-imp-altrui "$pc_cookie179" aggiungi false "$pc_tmp/altrui.csv")
+s2=$(pc_import pc-imp-ignoto "$pc_cookie179" aggiungi false "$pc_tmp/ignoto.csv")
+check "pc179: un CSV con l'ID di pc178 -> 422, errore di riga 2 sulla colonna ID (stato $s1)" \
+    test "$s1 $(json_get /root/ui-pc-imp-altrui.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "422 [(2, 'ID')]"
+check "lo stesso errore di un ID sconosciuto (stato $s2, messaggi uguali)" \
+    test "$s2 $(json_get /root/ui-pc-imp-altrui.body 'd["errors"]')" = "422 $(json_get /root/ui-pc-imp-ignoto.body 'd["errors"]')"
+check "il CSV non ha scritto nulla: pc179 ha ancora 0 contatti" test "$(pc_total "$pc_cookie179")" = "0"
+
+echo "-- 6. l'amministratore non legge: /me/contacts di mrossi vuoto; rubrica condivisa (elenco, ricerca, esportazione, lookup) senza «$pc_studio»; owner nel corpo o nella query ignorato"
+ui_status=$(api pc-admin-me GET "/$tenant_slug/me/contacts?owner=$pc_id178" "$acme_cookie")
+check "mrossi: GET /me/contacts?owner=<id di pc178> -> 200 vuoto (solo i suoi) (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-admin-me.body 'd["total"]')" = "200 0"
+ui_status=$(api pc-admin-rubrica GET "/$tenant_slug/contacts" "$acme_cookie")
+check "mrossi: GET /contacts -> 200 senza «$pc_studio» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-admin-rubrica.body 'd["total"]') $(grep -cF "$pc_studio" /root/ui-pc-admin-rubrica.body || true)" = "200 0 0"
+ui_status=$(ct_search pc-admin-cifre 7654321)
+check "mrossi: GET /contacts?q=7654321 -> nessun risultato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-admin-cifre.body 'd["total"]')" = "200 0"
+ui_status=$(api pc-admin-export GET "/$tenant_slug/contacts/export" "$acme_cookie")
+check "mrossi: GET /contacts/export -> 200 senza «$pc_studio» (stato $ui_status)" \
+    test "$ui_status $(grep -cF "$pc_studio" /root/ui-pc-admin-export.body || true)" = "200 0"
+ui_status=$(ct_lookup pc-admin-lookup "%2B39027654321")
+check "mrossi: GET /contacts/lookup di +39027654321 -> nessuno (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label pc-admin-lookup)" = "200 nessuno"
+ui_status=$(pc_post pc-admin-owner "$acme_cookie" "{\"first_name\":\"Intruso\",\"last_name\":\"Sedici\",\"owner\":\"$pc_id178\"}")
+check "mrossi: POST /me/contacts con owner di pc178 nel corpo -> 201 (stato $ui_status)" test "$ui_status" = "201"
+pc_id_intruso=$(pc_id pc-admin-owner)
+ui_status=$(api pc-intruso178 GET "/$tenant_slug/me/contacts/$pc_id_intruso" "$pc_cookie178")
+check "il contatto creato da mrossi non è di pc178 (GET -> 404, stato $ui_status)" test "$ui_status" = "404"
+check "pc178 ha ancora un solo contatto" test "$(pc_total "$pc_cookie178")" = "1"
+ui_status=$(api pc-intruso-admin GET "/$tenant_slug/me/contacts/$pc_id_intruso" "$acme_cookie")
+check "il contatto è di mrossi (GET -> 200, stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api pc-intruso-del DELETE "/$tenant_slug/me/contacts/$pc_id_intruso" "$acme_cookie")
+check "mrossi cancella il suo contatto -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 7. nome personale prima di quello condiviso: «$pc_shared» nella rubrica, «$pc_studio» nei contatti di pc178"
+ui_status=$(ct_post pc-condiviso "$(ct_json Centralino Bianchi "" "" "" ufficio:"02 7654321")")
+check "POST /contacts «$pc_shared» (02 7654321) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+pc_id_shared=$(ct_id pc-condiviso)
+check "il provider chiama $pc_did1 da $pc_num senza nome: l'INVITE a 178 ha From: \"$pc_studio\"" \
+    test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_studio"
+check "il provider chiama $pc_did2 dallo stesso numero: l'INVITE a 179 ha From: \"$pc_shared\"" \
+    test "$(ct_call "$pc_did2" "$pc_num" - "$pc_port179")" = "$pc_shared"
+
+echo "-- 8. solo personale: «$pc_ditta» ($pc_num_only) solo nei contatti di pc178"
+ui_status=$(pc_post pc-ditta "$pc_cookie178" "$(ct_json Ditta Personale "" "" "" ufficio:"06 5432178")")
+check "POST /me/contacts «$pc_ditta» (06 5432178) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+pc_id_ditta=$(pc_id pc-ditta)
+check "verso 178 (il provider manda «$pc_provider») arriva il nome personale «$pc_ditta»" \
+    test "$(ct_call "$pc_did1" "$pc_num_only" "$pc_provider" "$pc_port178")" = "$pc_ditta"
+check "verso 179 arriva il nome del provider «$pc_provider»" \
+    test "$(ct_call "$pc_did2" "$pc_num_only" "$pc_provider" "$pc_port179")" = "$pc_provider"
+
+echo "-- 9. scelta personale: spenta arriva «$pc_shared», riaccesa «$pc_studio»"
+ui_status=$(pc_choice "$pc_cookie178" false)
+check "PUT /me/settings caller_name false -> 200 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-scelta.body 'd["caller_name"]')" = "200 False"
+check "GET /me di pc178: caller_name false" \
+    test "$(api pc-me-scelta GET "/$tenant_slug/me" "$pc_cookie178") $(json_get /root/ui-pc-me-scelta.body 'd["settings"]["caller_name"]')" = "200 False"
+check "con la scelta spenta verso 178 arriva «$pc_shared»" \
+    test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_shared"
+ui_status=$(pc_choice "$pc_cookie178" true)
+check "PUT /me/settings caller_name true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "con la scelta riaccesa verso 178 arriva «$pc_studio»" \
+    test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_studio"
+
+echo "-- 10. ring group: $pc_did3 -> rg16u (178 e 179): entrambi ricevono «$pc_shared»"
+check "178 e 179 ricevono entrambi From: \"$pc_shared\" (non il nome personale)" \
+    test "$(pc_rg_call "$pc_num")" = "$pc_shared|$pc_shared"
+
+echo "-- 11. regola d'orario: $pc_did2 con la regola verso 178 -> «$pc_studio»; spenta, 179 -> «$pc_shared»; una sola ricerca per chiamata"
+pc_t=$(date +%s)
+ui_status=$(api_json pc-regole PUT "/$tenant_slug/inbound-routes/ct16u2/rules" "$acme_cookie" \
+    '{"rules":[{"schedule":"pc16usempre","destination":{"kind":"extension","number":"178"}}]}')
+check "PUT /inbound-routes/ct16u2/rules: pc16usempre -> 178 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la regola, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+check "extensions.conf: il ramo della regola ha il suo Gosub con extension:178" \
+    test "$(grep -cF "Gosub(tenant-$tenant_slug-cnam,s,1(extension:178))" "$ct_conf")" -ge 2
+pc_n0=$(pc_lookups)
+check "con la regola accesa 178 riceve «$pc_studio»" \
+    test "$(ct_call "$pc_did2" "$pc_num" - "$pc_port178")" = "$pc_studio"
+check "le ricerche del listener (hits + misses) crescono di uno: una sola richiesta cnam" \
+    test "$(pc_lookups)" = "$((pc_n0 + 1))"
+pc_t=$(date +%s)
+ui_status=$(api_json pc-regole2 PUT "/$tenant_slug/inbound-routes/ct16u2/rules" "$acme_cookie" '{"rules":[]}')
+check "PUT /inbound-routes/ct16u2/rules senza regole -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la regola spenta, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+pc_n0=$(pc_lookups)
+check "con la regola spenta 179 riceve «$pc_shared»" \
+    test "$(ct_call "$pc_did2" "$pc_num" - "$pc_port179")" = "$pc_shared"
+check "le ricerche del listener crescono di uno anche qui" test "$(pc_lookups)" = "$((pc_n0 + 1))"
+
+echo "-- 12. opzioni del tenant: se_manca con «$pc_provider» dal provider; mai senza context né nome personale"
+ui_status=$(ct_mode se_manca)
+check "PUT /contacts/settings se_manca -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "se_manca con il nome del provider: verso 178 arriva «$pc_provider»" \
+    test "$(ct_call "$pc_did1" "$pc_num" "$pc_provider" "$pc_port178")" = "$pc_provider"
+check "se_manca senza il nome del provider: verso 178 arriva «$pc_studio»" \
+    test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_studio"
+pc_t=$(date +%s)
+ui_status=$(ct_mode mai)
+check "PUT /contacts/settings mai -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "con mai extensions.conf non ha tenant-$tenant_slug-cnam (anche con il legame), entro 30 s" wait_for 30 ct_conf_lacks_cnam
+check "reload riuscito dopo il passaggio a mai, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+pc_name=$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")
+check "mai: verso 178 nessun nome personale né condiviso («${pc_name:-nessuno}»)" \
+    test "$pc_name" = "" -o "$pc_name" = "$pc_num"
+pc_t=$(date +%s)
+ui_status=$(ct_mode sempre)
+check "PUT /contacts/settings sempre -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "tornati a sempre il context c'è di nuovo, entro 30 s" wait_for 30 ct_conf_has_cnam
+check "reload riuscito dopo il ritorno a sempre, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+
+echo "-- 14. registro e chiamate attive: nome condiviso o del provider, mai «$pc_studio» né id personali"
+check "il record del caso 7 ha caller.name «$pc_shared» e il contatto condiviso (entro 20 s)" \
+    pc_cdr_wait "$pc_did1" "$pc_shared" "$pc_id_shared"
+check "il record del caso 8 ha caller.name «$pc_provider» e nessun contatto" \
+    pc_cdr_wait "$pc_did1" "$pc_provider" -
+check "il registro (prima pagina, pc16u-registro con PersonalData) non contiene «$pc_studio», «$pc_ditta» né gli id personali" \
+    test "$(grep -cF -e "$pc_studio" -e "$pc_ditta" -e "$pc_id_studio" -e "$pc_id_ditta" /root/ui-pc-cdr.body || true)" = "0"
+check "178 risponde alla chiamata lunga" sipp_relay tel start pc-uas-lunga -sf /sipp/uas.xml -p "$pc_port178" -m 1
+check "il provider chiama $pc_did1 da $pc_num per 8 s" sipp_relay prov start pc-prov-lunga -sf /sipp/contacts16t/call-from.xml \
+    -s "$pc_did1" -key caller "$pc_num" -key fromname ' ' -d 8000 -m 1 "$pbx"
+pc_active() {
+    [ "$(api pc-attive GET "/$tenant_slug/calls/active" "$pc_reg_cookie")" = "200" ] &&
+        [ "$(json_get /root/ui-pc-attive.body 'len(d["calls"]) if d["available"] else 0')" -ge 1 ]
+}
+check "chiamate attive (pc16u-registro): la chiamata compare entro 6 s" wait_for 6 pc_active
+check "le chiamate attive non mostrano «$pc_studio» né l'id del contatto personale" \
+    test "$(grep -cF -e "$pc_studio" -e "$pc_id_studio" /root/ui-pc-attive.body || true)" = "0"
+check "la chiamata lunga finisce (SIPp del provider: codice 0)" sipp_relay prov wait pc-prov-lunga 30
+check "178 ha risposto e ricevuto il BYE" sipp_relay tel wait pc-uas-lunga 15
+check "la chiamata lunga a 178 aveva comunque il nome personale «$pc_studio»" test "$(pc_from pc-uas-lunga)" = "$pc_studio"
+
+echo "-- 13. configurazione invariata: senza contatti condivisi, scollegato 178 lo SHA-256 torna quello di prima del legame; i contatti personali non lo cambiano"
+pc_t=$(date +%s)
+ui_status=$(api pc-condiviso-del DELETE "/$tenant_slug/contacts/$pc_id_shared" "$acme_cookie")
+check "DELETE del contatto condiviso «$pc_shared» -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "nessun contatto condiviso in acme" test "$(ct_total)" = "0"
+check "reload riuscito dopo la cancellazione, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+check "con il solo legame il context tenant-$tenant_slug-cnam resta" ct_conf_has_cnam
+sleep 2
+pc_sha_link=$(ct_conf_sha)
+ui_status=$(pc_post pc-temp "$pc_cookie178" "$(ct_json Temporaneo Sedici "" "" "" ufficio:"06 5432199")")
+check "pc178 crea un contatto temporaneo -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api pc-temp-del DELETE "/$tenant_slug/me/contacts/$(pc_id pc-temp)" "$pc_cookie178")
+check "e lo cancella -> 204 (stato $ui_status)" test "$ui_status" = "204"
+sleep 3
+check "creazione e cancellazione di contatti personali non cambiano extensions.conf" test "$(ct_conf_sha)" = "$pc_sha_link"
+pc_t=$(date +%s)
+ui_status=$(pc_link pc-scollega178 178 null)
+check "PUT /extensions/178/user null (scollegamento) -> 200, nessun utente (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-scollega178.body 'd["user"]')" = "200 None"
+check "senza legami né contatti condivisi il context sparisce, entro 30 s" wait_for 30 ct_conf_lacks_cnam
+check "reload riuscito dopo lo scollegamento, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+sleep 2
+pc_sha_after=$(ct_conf_sha)
+check "extensions.conf ha di nuovo lo SHA-256 di prima del legame (${pc_sha_after:0:12})" test "$pc_sha_after" = "$pc_sha0"
+check "GET /me di pc178: nessun interno" test "$(pc_me_ext "$pc_cookie178")" = "nessuno"
+pc_t=$(date +%s)
+ui_status=$(pc_link pc-rilega178 178 "$pc_id178")
+check "pc178 legato di nuovo a 178 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il context tenant-$tenant_slug-cnam torna, entro 30 s" wait_for 30 ct_conf_has_cnam
+check "reload riuscito dopo il nuovo legame, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+
+echo "-- 15. limiti: oltre 1 MiB -> 413; oltre 2000 righe -> 422; oltre 2000 contatti -> 422 e nulla scritto"
+pc_count178=$(pc_total "$pc_cookie178")
+python3 /root/pc-gen.py grande "$pc_tmp/grande.csv"
+check "il file di prova supera 1 MiB ($(stat -c %s "$pc_tmp/grande.csv") byte)" test "$(stat -c %s "$pc_tmp/grande.csv")" -gt 1048576
+ui_status=$(pc_import pc-imp-grande "$pc_cookie178" aggiungi true "$pc_tmp/grande.csv")
+check "import di un file oltre 1 MiB -> 413 (stato $ui_status)" test "$ui_status" = "413"
+rm -f "$pc_tmp/grande.csv"
+python3 /root/pc-gen.py righe "$pc_tmp/righe.csv" 2001
+ui_status=$(pc_import pc-imp-righe "$pc_cookie178" aggiungi false "$pc_tmp/righe.csv")
+check "import di 2001 righe -> 422 «Il file supera le 2000 righe di contatti» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-imp-righe.body 'd["message"]')" = "422 Il file supera le 2000 righe di contatti"
+python3 /root/pc-gen.py righe "$pc_tmp/pieno.csv" "$((2001 - pc_count178))"
+ui_status=$(pc_import pc-imp-pieno "$pc_cookie178" aggiungi false "$pc_tmp/pieno.csv")
+check "import di $((2001 - pc_count178)) contatti con $pc_count178 già salvati (2001 in tutto) -> 422 «Contatti personali pieni» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-imp-pieno.body 'd["errors"][0]["message"]')" = "422 Contatti personali pieni: al massimo 2000 contatti"
+check "nulla scritto: pc178 ha ancora $pc_count178 contatti" test "$(pc_total "$pc_cookie178")" = "$pc_count178"
+rm -f "$pc_tmp/righe.csv" "$pc_tmp/pieno.csv"
+
+echo "-- 16. CSV: esportazione personale con BOM, «;» e '+39…; reimportata in «sostituisci» con dry_run: 0 creati, 0 tolti, 0 errori"
+ui_status=$(api pc-export GET "/$tenant_slug/me/contacts/export" "$pc_cookie178")
+check "GET /me/contacts/export -> 200 text/csv (stato $ui_status)" \
+    test "$ui_status $(header_values pc-export content-type | cut -d';' -f1)" = "200 text/csv"
+check "Content-Disposition: attachment, contatti-personali-AAAAMMGG.csv" \
+    grep -qE '^attachment; filename="contatti-personali-[0-9]{8}\.csv"$' < <(header_values pc-export content-disposition | tr -d '\r')
+cp /root/ui-pc-export.body "$pc_tmp/export.csv"
+check "il CSV comincia con il BOM UTF-8 e l'intestazione ID;Nome;…;Note" \
+    test "$(head -c 3 "$pc_tmp/export.csv" | od -An -tx1 | tr -d ' ') $(head -n 1 "$pc_tmp/export.csv" | tail -c +4 | tr -d '\r')" \
+    = "efbbbf ID;Nome;Cognome;Azienda;Email;Ufficio;Cellulare;Casa;Fax;Altro;Note"
+check "il numero +39 02 7654321 esce con l'apostrofo" grep -qF "'+39 02 7654321" "$pc_tmp/export.csv"
+check "l'esportazione ha solo i contatti di pc178 ($pc_count178 righe dopo l'intestazione)" \
+    test "$(python3 -c 'import csv, sys; print(len(list(csv.reader(open(sys.argv[1], encoding="utf-8-sig"), delimiter=";"))) - 1)' "$pc_tmp/export.csv")" = "$pc_count178"
+ui_status=$(pc_import pc-imp-ritorno "$pc_cookie178" sostituisci true "$pc_tmp/export.csv")
+check "import «sostituisci» del file esportato in dry_run -> 200, 0 creati, 0 tolti, 0 errori (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-imp-ritorno.body '(d["created"], d["deleted"], d["errors"])')" = "200 (0, 0, [])"
+
+echo "-- 17. cancella tutti: pc179 crea 3 contatti e li cancella con delete-all; quelli di pc178 restano"
+for i in 1 2 3; do
+    ui_status=$(pc_post pc-tre-$i "$pc_cookie179" "$(ct_json Tre "Sedici$i" "" "" "" ufficio:"06 543226$i")")
+    check "pc179 crea il contatto $i di 3 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+ui_status=$(api_json pc-tutti-no POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie179" '{}')
+check "delete-all senza confirm -> 422 sul campo confirm (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-tutti-no.body 'd["field"]')" = "422 confirm"
+ui_status=$(api_json pc-tutti POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie179" '{"confirm":true}')
+check "delete-all di pc179 -> 200, deleted 3 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-tutti.body 'd["deleted"]')" = "200 3"
+check "pc179 non ha più contatti" test "$(pc_total "$pc_cookie179")" = "0"
+check "pc178 ha ancora i suoi $pc_count178 contatti" test "$(pc_total "$pc_cookie178")" = "$pc_count178"
+
+echo "-- 18. interno cancellato: 181 legato a pc179 e poi cancellato; i contatti di pc179 restano e pc179 si lega di nuovo"
+ui_status=$(pc_post pc-verdini "$pc_cookie179" "$(ct_json Fornitore Verdini "" "" "" ufficio:"06 5432179")")
+check "pc179 crea «$pc_verdini» (06 5432179) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api pc-int-181 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=181&display_name=Interno+16u+181')
+check "POST interno 181 (senza rotte) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+pc_t=$(date +%s)
+ui_status=$(pc_link pc-lega181 181 "$pc_id179")
+check "PUT /extensions/181/user pc179 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "GET /me di pc179 mostra 181" test "$(pc_me_ext "$pc_cookie179")" = "181"
+ui_status=$(api pc-del181 DELETE "/$tenant_slug/extensions/181" "$acme_cookie")
+check "DELETE interno 181 -> 204 (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+check "GET /me di pc179: extension null" test "$(pc_me_ext "$pc_cookie179")" = "nessuno"
+check "i contatti personali di pc179 restano (1)" test "$(pc_total "$pc_cookie179")" = "1"
+ui_status=$(pc_link pc-lega179 179 "$pc_id179")
+check "pc179 si lega di nuovo, a 179 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo i legami di pc179, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+
+echo "-- 19. utente rimosso: pc179 (3 contatti, personal_settings, legato a 179) tolto da users; legame orfano senza nomi; al riavvio la pulizia cancella dati e legame"
+ui_status=$(pc_post pc-secondo "$pc_cookie179" "$(ct_json Secondo Verdini "" "" "" ufficio:"06 5432180")")
+check "pc179 crea «Secondo Verdini» -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pc_post pc-terzo "$pc_cookie179" "$(ct_json Terzo Verdini "" "" "" ufficio:"06 5432181")")
+check "pc179 crea «Terzo Verdini» -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "pc179 spegne la scelta personale" test "$(pc_choice "$pc_cookie179" false)" = "200"
+check "pc179 riaccende la scelta personale" test "$(pc_choice "$pc_cookie179" true)" = "200"
+check "in MongoDB pc179 ha 3 contatti, personal_settings e il legame con 179" \
+    test "$(pc_state "$pc_id179")" = "contatti=3 impostazioni=1 interni=179"
+check "con pc179 presente verso 179 arriva il suo nome personale «$pc_verdini»" \
+    test "$(ct_call "$pc_did2" "$pc_num179" "$pc_provider" "$pc_port179")" = "$pc_verdini"
+check "pc179 tolto da users con mongosh" mongo_rec personali-togli pc179
+check "esito: un utente tolto" grep -qx 'tolto pc179 utenti=1' "$rec_relay_file"
+check "prima del riavvio il legame orfano non dà nomi: verso 179 arriva «$pc_provider»" \
+    test "$(ct_call "$pc_did2" "$pc_num179" "$pc_provider" "$pc_port179")" = "$pc_provider"
+ui_status=$(api pc-orfano-me GET "/$tenant_slug/me" "$pc_cookie179")
+check "la sessione di pc179 non apre più /me (stato $ui_status)" test "$ui_status" != "200"
+old_main_pid=$(svc_pid)
+old_asterisk_pid=$(asterisk_pid)
+check "riavvio del servizio ($init_system): la pulizia gira all'avvio" svc_restart
+check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_running "$old_asterisk_pid"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+check "GET /ari/asterisk/info -> 200 entro 60 s" wait_for 60 ari_info_is_200
+check "l'amministratore entra di nuovo" wait_for 30 bk_login_admin
+check "chiamate attive di acme disponibili (client ARI collegato) entro 60 s" \
+    wait_for 60 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+check "YGG_LOOKUP e YGG_LOOKUP_KEY di nuovo in Asterisk, entro 60 s" wait_for 60 ct_lookup_published
+pc_real=$(ct_var_get YGG_LOOKUP)
+pc_cookie178=$(pc_login pc-login-178b pc178 || true)
+check "pc178 entra di nuovo" test -n "$pc_cookie178"
+pc_reg_cookie=$(pc_login pc-login-registro2 pc16u-registro || true)
+check "pc16u-registro entra di nuovo" test -n "$pc_reg_cookie"
+check "dopo il riavvio i contatti e personal_settings di pc179 non ci sono più e 179 non è legato" \
+    test "$(pc_state "$pc_id179")" = "contatti=0 impostazioni=0 interni=-"
+check "il dettaglio di 179 non ha un utente" test "$(pc_ext_user 179)" = "nessuno"
+check "178 è ancora legato a pc178" test "$(pc_ext_user 178)" = "pc178"
+check "audit_log di acme letto da MongoDB" mongo_rec prov-registri
+check "audit personal_contacts.purge dell'attore sistema con l'id di pc179 e 3 contatti" \
+    grep -q "^acme .*\"action\":\"personal_contacts.purge\".*\"subject\":\"$pc_id179: 3 contatti\"" "$rec_relay_file"
+check "il telefono di 178 si registra di nuovo" pc_reregister 178
+check "il telefono di 179 si registra di nuovo" pc_reregister 179
+check "dopo la pulizia verso 179 arriva ancora il nome del provider" \
+    wait_for 60 ct_name_is "$pc_provider" "$pc_did2" "$pc_num179" "$pc_provider" "$pc_port179"
+
+echo "-- 20. backup: personal_contacts e personal_settings nel backup; il ripristino del tenant riporta contatti e legame di pc178, e il nome personale torna"
+pc_count178=$(pc_total "$pc_cookie178")
+ui_status=$(bk_send pc-esegui POST /platform/backup/esegui)
+check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
+pc_backup=$(json_get /root/ui-bk-pc-esegui.body 'd["nome"]')
+check "il backup $pc_backup finisce entro 60 s ed è leggibile" \
+    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$pc_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+pc_age=$(bk_age_dir || true)
+check "age disponibile per leggere il backup (${pc_age:-manca})" test -n "$pc_age"
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$pc_tmp/identita.txt"
+chmod 0600 "$pc_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$pc_age/age" -d -i "$pc_tmp/identita.txt" -o "$pc_tmp/backup.tar.gz" "$bk_dir/$pc_backup"
+rm -f "$pc_tmp/identita.txt"
+tar -tzf "$pc_tmp/backup.tar.gz" >"$pc_tmp/backup.list" 2>/dev/null || true
+for pc_coll in personal_contacts personal_settings; do
+    check "il backup contiene mongo/tenant_$tenant_slug/$pc_coll.bson" \
+        test "$(grep -cxF "mongo/tenant_$tenant_slug/$pc_coll.bson" "$pc_tmp/backup.list")" = "1"
+done
+check "personal_contacts.bson ha i contatti di pc178 («$pc_studio»)" \
+    test "$(tar -xzOf "$pc_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/personal_contacts.bson" | grep -acF "$pc_studio" | sed 's/^[1-9][0-9]*$/si/')" = "si"
+rm -f "$pc_tmp/backup.tar.gz"
+ui_status=$(api_json pc-tutti178 POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie178" '{"confirm":true}')
+check "pc178 cancella tutti i suoi contatti dopo il backup -> 200, deleted $pc_count178 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-tutti178.body 'd["deleted"]')" = "200 $pc_count178"
+ui_status=$(pc_link pc-scollega-backup 178 null)
+check "178 scollegato dopo il backup -> 200 (stato $ui_status)" test "$ui_status" = "200"
+pc_t=$(date +%s)
+ui_status=$(bk_send pc-ripristina POST "/platform/backup/file/$pc_backup/ripristina" '{"tenant":"acme"}')
+check "POST /platform/backup/file/$pc_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-pc-ripristina.body))" \
+    test "$ui_status" = "200"
+pc_admin_ok() {
+    bk_login_admin && [ "$(api pc-ripr GET "/$tenant_slug/extensions/178" "$acme_cookie")" = "200" ]
+}
+check "il tenant torna attivo e l'amministratore entra entro 60 s" wait_for 60 pc_admin_ok
+check "reload riuscito dopo il ripristino, entro 60 s" wait_for 60 reload_ok_since "$pc_t"
+pc_login178_ok() {
+    pc_cookie178=$(pc_login pc-login-178c pc178 || true)
+    [ -n "$pc_cookie178" ]
+}
+check "pc178 entra dopo il ripristino, entro 30 s" wait_for 30 pc_login178_ok
+check "dopo il ripristino pc178 ha di nuovo $pc_count178 contatti" test "$(pc_total "$pc_cookie178")" = "$pc_count178"
+check "«$pc_studio» è tornato con lo stesso id" test "$(api pc-ripr-studio GET "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178")" = "200"
+check "178 è di nuovo legato a pc178" test "$(pc_ext_user 178)" = "pc178"
+check "il context tenant-$tenant_slug-cnam c'è, entro 60 s" wait_for 60 ct_conf_has_cnam
+check "il telefono di 178 si registra di nuovo" pc_reregister 178
+check "dopo il ripristino verso 178 arriva ancora «$pc_studio», entro 60 s" \
+    wait_for 60 ct_name_is "$pc_studio" "$pc_did1" "$pc_num" - "$pc_port178"
+
+echo "-- 21. pannello e TUI: barra di pc178 con il solo gruppo «Personale», «Utente collegato» nel form di 178, extension_linkable_users ed extension_link_set, nessuna operazione sui contatti personali"
+ui_status=$(pc_page pc-pagina-barra "/$tenant_slug/admin/me/contacts" "$pc_cookie178")
+check "pagina di pc178 -> 200 con il gruppo «Personale» e la voce «I miei contatti» (stato $ui_status)" \
+    test "$ui_status $(body_has pc-pagina-barra Personale "href=\"/$tenant_slug/admin/me/contacts\"" && echo trovato)" = "200 trovato"
+check "la barra di pc178 non ha voci di gestione (nessun link a /$tenant_slug/admin/ fuori da /$tenant_slug/admin/me/)" \
+    test "$(grep -oE "href=\"/$tenant_slug/admin/[^\"]*\"" /root/ui-pc-pagina-barra.body | grep -vcF "href=\"/$tenant_slug/admin/me/" || true)" = "0"
+check "la pagina di pc178 mostra l'interno 178 e i suoi contatti" body_has pc-pagina-barra 178 "$pc_studio"
+check "la pagina di pc178 non mostra contatti di altri (nessun «$pc_verdini»)" not body_has pc-pagina-barra "$pc_verdini"
+ui_status=$(pc_page pc-form178 "/$tenant_slug/admin/extensions/178" "$acme_cookie")
+check "form dell'interno 178 (mrossi) -> 200 con «Utente collegato» (stato $ui_status)" \
+    test "$ui_status $(body_has pc-form178 'Utente collegato' && echo trovato)" = "200 trovato"
+check "extension_linkable_users: pc178 su 178, pc179 assente (tolto)" \
+    test "$(ct_tui pc-tui-legabili '{"op":"extension_linkable_users"}' '[(u["username"], u["extension"]) for u in r["Ok"] if u["username"].startswith("pc1")]')" = "[('pc178', '178')]"
+check "extension_link_set di pc178 su 179: errore «Utente già legato all'interno 178»" \
+    grep -qF "Utente già legato all'interno 178" < <(ct_tui pc-tui-doppio "{\"op\":\"extension_link_set\",\"number\":\"179\",\"user_id\":\"$pc_id178\"}" 'r')
+pc_t=$(date +%s)
+check "extension_link_set 178 senza utente: Ok null" \
+    test "$(ct_tui pc-tui-scollega '{"op":"extension_link_set","number":"178","user_id":null}' 'r["Ok"]')" = "None"
+check "178 scollegato dalla TUI" test "$(pc_ext_user 178)" = "nessuno"
+check "extension_link_set 178 con pc178: Ok null" \
+    test "$(ct_tui pc-tui-lega "{\"op\":\"extension_link_set\",\"number\":\"178\",\"user_id\":\"$pc_id178\"}" 'r["Ok"]')" = "None"
+check "178 di nuovo legato a pc178 dalla TUI" test "$(pc_ext_user 178)" = "pc178"
+check "reload riuscito dopo i legami dalla TUI, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+pc_tui_raw pc-tui-ignota '{"op":"personal_contacts_list","q":"","page":0}'
+check "un'operazione personal_contacts_list non esiste: il canale chiude con «messaggio malformato»" \
+    grep -qF 'messaggio malformato' /root/tui-pc-tui-ignota.out
+check "e non c'è nessuna risposta all'operazione" not grep -qF '"Reply"' /root/tui-pc-tui-ignota.out
+
+echo "-- 22. isolamento fra tenant: la sessione di pc178 su beta 401; il listener per beta non dà nomi personali di acme"
+ui_status=$(api pc-beta GET /beta/me/contacts "$pc_cookie178")
+check "pc178 su /beta/me/contacts -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(api pc-beta-me GET /beta/me "$pc_cookie178")
+check "pc178 su /beta/me -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(pc_direct pc-l-acme "/cnam/$tenant_slug?n=%2B39027654321&c=&d=extension%3A178")
+check "listener: /cnam/$tenant_slug con extension:178 -> «$pc_studio» (stato $ui_status)" \
+    test "$ui_status $(cat /root/pc-pc-l-acme.body)" = "200 $pc_studio"
+for pc_d in extension%3A178 extension%3A100; do
+    ui_status=$(pc_direct pc-l-beta "/cnam/beta?n=%2B39027654321&c=&d=$pc_d")
+    check "listener: /cnam/beta con d=${pc_d/\%3A/:} -> risposta vuota (stato $ui_status)" \
+        test "$ui_status $(stat -c %s /root/pc-pc-l-beta.body)" = "200 0"
+done
+
+echo "-- 23. riservatezza: nomi, numeri, email e note dei contatti personali assenti dal log del servizio, da audit_log e dal log di Asterisk; azioni di audit presenti"
+check "audit_log di acme letto da MongoDB" mongo_rec prov-registri
+for pc_azione in extension.user_link extension.user_unlink personal_contact.create personal_contact.update \
+    personal_contact.delete personal_contacts.delete personal_contacts.delete_all personal_contacts.import \
+    personal_contacts.export personal_settings.update personal_contacts.purge; do
+    check "audit_log di acme: $pc_azione" grep -q "^acme .*\"action\":\"$pc_azione\"" "$rec_relay_file"
+done
+pc_segreti=("$pc_studio" "$pc_ditta" "$pc_verdini" "Secondo Verdini" "$pc_email" "Nota personale 16u" "+39 02 7654321" "06 5432178" "06 5432179")
+for pc_s in "${pc_segreti[@]}"; do
+    check "«$pc_s»: assente da audit_log e platform_audit" not grep -qF -- "$pc_s" "$rec_relay_file"
+    check "«$pc_s»: assente dal log del servizio" absent_from_logs "$pc_s"
+    check "«$pc_s»: assente da asterisk.log (verbosità predefinita)" not grep -qF -- "$pc_s" /var/log/yggdrasil/asterisk.log
+done
+check "nessun URL del listener nel log di Asterisk contiene un nome personale" \
+    test "$(grep -F '/cnam/' /var/log/yggdrasil/asterisk.log | grep -cE 'Studio|Ditta|Verdini' || true)" = "0"
+
+echo "-- pulizia della 16u: legami, contatti personali, utenti, rotte, ring group, orario, interni, file di prova"
+pc_t=$(date +%s)
+ui_status=$(api_json pc-x0 POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie178" '{"confirm":true}')
+check "pc178 cancella i suoi contatti (stato $ui_status)" test "$ui_status" = "200"
+for x in 178 179; do
+    ui_status=$(pc_link pc-x1 "$x" null)
+    check "scollegamento di $x (stato $ui_status)" test "$ui_status" = "200"
+done
+for pc_rotta in ct16u ct16u2 ct16u3; do
+    ui_status=$(api pc-x2 DELETE "/$tenant_slug/inbound-routes/$pc_rotta" "$acme_cookie")
+    check "DELETE rotta in entrata $pc_rotta (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+ui_status=$(api pc-x3 DELETE "/$tenant_slug/ring-groups/rg16u" "$acme_cookie")
+check "DELETE ring group rg16u (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(api pc-x4 DELETE "/$tenant_slug/schedules/pc16usempre" "$acme_cookie")
+check "DELETE orario pc16usempre (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+for x in 178 179 180; do
+    ui_status=$(api pc-x5 DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "utenti, ruolo, contatti personali e scelte della 16u tolti da MongoDB" mongo_rec personali-pulizia "$pc_id179"
+sed 's/^/   | /' "$rec_relay_file"
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
+check "dopo la pulizia extensions.conf non ha tenant-$tenant_slug-cnam" wait_for 30 ct_conf_lacks_cnam
+rm -rf "$pc_tmp"
+rm -f /root/pc-* /root/ui-pc-* /root/ui-bk-pc-* /root/tui-pc-* /root/ct-call.log /root/ui-ct-*
+
+else
+    skip_section 16u
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

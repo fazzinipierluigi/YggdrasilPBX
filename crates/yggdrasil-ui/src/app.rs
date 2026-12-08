@@ -121,9 +121,9 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/contacts") view=ContactsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/contacts/new") view=ContactNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/contacts/:id") view=ContactDetailPage ssr=SsrMode::Async />
-                <Route path=path!("/:tenant/me/contacts") view=PersonalContactsPage ssr=SsrMode::Async />
-                <Route path=path!("/:tenant/me/contacts/new") view=PersonalContactNewPage ssr=SsrMode::Async />
-                <Route path=path!("/:tenant/me/contacts/:id") view=PersonalContactDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/me/contacts") view=PersonalContactsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/me/contacts/new") view=PersonalContactNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/me/contacts/:id") view=PersonalContactDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones") view=PhonesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/new") view=PhoneNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/:mac") view=PhoneDetailPage ssr=SsrMode::Async />

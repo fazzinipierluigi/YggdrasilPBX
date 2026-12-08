@@ -248,7 +248,7 @@ pub async fn landing_path(
             if yggdrasil_acl::effective_level(&roles, yggdrasil_acl::Module::Stato)
                 < yggdrasil_acl::Level::Lettura =>
         {
-            format!("/{}/me/contacts", slug.as_str())
+            format!("/{}/admin/me/contacts", slug.as_str())
         }
         Ok(_) => dashboard,
         Err(error) => {

@@ -1,4 +1,4 @@
-//! Pagine dei contatti personali dell'utente (`/{t}/me/contacts`, Fase 3,
+//! Pagine dei contatti personali dell'utente (`/{t}/admin/me/contacts`, Fase 3,
 //! pezzo 7), aperte a ogni sessione del tenant (accesso `TenantSelf`):
 //! - **I miei contatti**: la scheda «Il tuo interno» con l'interruttore del
 //!   nome del chiamante, la nota sulla riservatezza e due schede,

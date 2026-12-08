@@ -147,7 +147,7 @@ fn personal_contact_delete(tenant: String, id: String) -> ManageFuture<()> {
             .await
             .map_err(service_error)?;
         redirect_to(&format!(
-            "/{}/me/contacts?esito=cancellato",
+            "/{}/admin/me/contacts?esito=cancellato",
             context.slug.as_str()
         ));
         Ok(())
