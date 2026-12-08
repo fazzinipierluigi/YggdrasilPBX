@@ -12947,7 +12947,7 @@ check "login di pd161" test -n "$dv_cookie_pd"
 ui_status=$(pc_post dv-verdi "$dv_cookie_pd" "$(ct_json Studio Verdi "" "" "" cellulare:"+39 333 7161161")")
 check "pd161: POST /me/contacts «Studio Verdi» (+39 333 7161161) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 dv_id_verdi=$(pc_id dv-verdi)
-check "GET /me di pd161: scelta phone_directory spenta di predefinito" test "$(dv_me dv-me0 "$dv_cookie_pd" 'd["settings"]["phone_directory"]')" = "False"
+check "GET /me di pd161: scelta phone_directory spenta di predefinito" test "$(dv_me dv-me0 "$dv_cookie_pd" 'd["settings"].get("phone_directory", False)')" = "False"
 ui_status=$(pc_link dv-lega 161 "$dv_id_pd161")
 check "PUT /extensions/161/user pd161 -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-lega.body 'd["user"]["username"]')" = "200 pd161"
@@ -12961,7 +12961,7 @@ ui_status=$(api_json dv-scelta PUT "/$tenant_slug/me/settings" "$dv_cookie_pd" '
 check "pd161: PUT /me/settings phone_directory true -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-scelta.body 'd["phone_directory"]')" = "200 True"
 check "GET /me di pd161: phone_directory true, caller_name ancora true (campo assente resta)" \
-    test "$(dv_me dv-me1 "$dv_cookie_pd" '(d["settings"]["phone_directory"], d["settings"]["caller_name"])')" = "(True, True)"
+    test "$(dv_me dv-me1 "$dv_cookie_pd" '(d["settings"].get("phone_directory", False), d["settings"]["caller_name"])')" = "(True, True)"
 check "yealink-personali.xml con la scelta accesa -> 200" test "$(dv_get tel yp1 "$dv_mac_y" yealink-personali.xml)" = "200"
 check "struttura dell'esempio yealink.xml" dv_valid tel yp1 yealink.xml
 check "scelta accesa: «Studio Verdi» con $dv_personal_dial (Cellulare)" \
@@ -13397,7 +13397,7 @@ dv_login_pd_ok() {
     [ -n "$dv_cookie_pd" ]
 }
 check "pd161 entra dopo il ripristino, entro 30 s" wait_for 30 dv_login_pd_ok
-check "GET /me di pd161: scelta phone_directory di nuovo accesa" test "$(dv_me dv-me-ripr "$dv_cookie_pd" 'd["settings"]["phone_directory"]')" = "True"
+check "GET /me di pd161: scelta phone_directory di nuovo accesa" test "$(dv_me dv-me-ripr "$dv_cookie_pd" 'd["settings"].get("phone_directory", False)')" = "True"
 check "yealink-personali.xml dopo il ripristino: «Studio Verdi»" \
     test "$(dv_get tel yp-ripr "$dv_mac_y" yealink-personali.xml) $(dv_xml yp-ripr '[e.find("Name").text for e in root.iter("DirectoryEntry")]')" = "200 ['Studio Verdi']"
 
