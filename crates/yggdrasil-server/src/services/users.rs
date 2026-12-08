@@ -365,7 +365,16 @@ async fn release_admin_lock(db: &Database, token: &str) {
 }
 
 /// Esegue `operation` dentro il blocco del tenant (vedi il commento del
-/// modulo).
+/// modulo). Tutte le letture su cui si basano le regole (utente, ruoli,
+/// assegnazioni) vanno fatte dentro `operation`, non prima: altrimenti chi
+/// scrive dopo un'altra operazione lo farebbe su dati vecchi.
+///
+/// Limiti del blocco: dura [`ADMIN_LOCK_LEASE`] (30 s) e non si rinnova,
+/// quindi un'operazione più lunga lo perde e un'altra può entrare; un
+/// future abbandonato a metà (richiesta annullata, task interrotto) non lo
+/// rilascia e il tenant resta bloccato fino alla scadenza. Le operazioni
+/// dentro il blocco sono poche letture e una scrittura: restano lontane dai
+/// 30 s.
 pub(super) async fn with_admin_lock<T>(
     db: &Database,
     operation: impl Future<Output = Result<T, ServiceError>>,
@@ -415,9 +424,6 @@ pub(super) async fn record_audit(
 fn platform_action(action: &str) -> Option<&'static str> {
     Some(match action {
         audit::USER_CREATE => platform_audit::TENANT_USER_CREATE,
-        audit::USER_UPDATE => platform_audit::TENANT_USER_UPDATE,
-        audit::USER_DISABLE => platform_audit::TENANT_USER_DISABLE,
-        audit::USER_ENABLE => platform_audit::TENANT_USER_ENABLE,
         audit::USER_ROLES => platform_audit::TENANT_USER_ROLES,
         audit::USER_PASSWORD_RESET => platform_audit::TENANT_USER_PASSWORD_RESET,
         _ => return None,
@@ -802,7 +808,9 @@ async fn user_levels(db: &Database, id: &str) -> Result<BTreeMap<Module, Level>,
 }
 
 /// Modifica nome, email e stato. La disattivazione chiude le sessioni e
-/// non può toccare se stessi né l'ultimo gestore.
+/// non può toccare se stessi né l'ultimo gestore. Non per la piattaforma
+/// (§6.6: crea utenti, assegna ruoli e reimposta password, niente altro).
+/// Lettura dell'utente, regole e scrittura stanno nel blocco del tenant.
 pub async fn update_user(
     state: &AppState,
     tenant: &TenantContext,
@@ -810,55 +818,53 @@ pub async fn update_user(
     id: &str,
     patch: UserPatch,
 ) -> Result<UserView, ServiceError> {
+    if matches!(actor, Actor::Platform { .. }) {
+        return Err(ServiceError::Forbidden);
+    }
     require_writer(actor)?;
-    let target = find_user(&tenant.db, id).await?;
     if patch.active == Some(false) {
         forbid_self(actor, id)?;
     }
-    require_within(actor, &user_levels(&tenant.db, id).await?)?;
     let display_name = patch
         .display_name
         .as_deref()
         .map(validate_display_name)
         .transpose()?;
     let email = patch.email.map(validate_email).transpose()?;
-
-    let mut set = doc! { "updated_at": DateTime::now() };
-    let mut unset = doc! {};
-    let mut details_changed = false;
-    if let Some(display_name) = display_name
-        && display_name != target.display_name
-    {
-        set.insert("display_name", display_name);
-        details_changed = true;
-    }
-    if let Some(email) = email
-        && email != target.email
-    {
-        match email {
-            Some(email) => {
-                set.insert("email", email);
-            }
-            None => {
-                unset.insert("email", "");
-            }
-        }
-        details_changed = true;
-    }
-    let state_change = patch.active.filter(|active| *active != target.active);
-    if let Some(active) = state_change {
-        set.insert("active", active);
-    }
-    if !details_changed && state_change.is_none() {
-        return view_of(&tenant.db, id).await;
-    }
-    let mut update = doc! { "$set": set };
-    if !unset.is_empty() {
-        update.insert("$unset", unset);
-    }
     let users = tenant.db.collection::<Document>(USERS_COLLECTION);
-    if state_change == Some(false) {
-        with_admin_lock(&tenant.db, async {
+    let (username, details_changed, state_change) = with_admin_lock(&tenant.db, async {
+        let target = find_user(&tenant.db, id).await?;
+        require_within(actor, &user_levels(&tenant.db, id).await?)?;
+        let mut set = doc! { "updated_at": DateTime::now() };
+        let mut unset = doc! {};
+        let mut details_changed = false;
+        if let Some(display_name) = display_name
+            && display_name != target.display_name
+        {
+            set.insert("display_name", display_name);
+            details_changed = true;
+        }
+        if let Some(email) = email
+            && email != target.email
+        {
+            match email {
+                Some(email) => {
+                    set.insert("email", email);
+                }
+                None => {
+                    unset.insert("email", "");
+                }
+            }
+            details_changed = true;
+        }
+        let state_change = patch.active.filter(|active| *active != target.active);
+        if let Some(active) = state_change {
+            set.insert("active", active);
+        }
+        if !details_changed && state_change.is_none() {
+            return Ok((target.username, false, None));
+        }
+        if state_change == Some(false) {
             guard_last_manager(
                 &tenant.db,
                 Change {
@@ -867,32 +873,29 @@ pub async fn update_user(
                 },
             )
             .await?;
-            users
-                .update_one(doc! { "_id": id }, update)
-                .await
-                .map_err(ServiceError::internal)?;
-            Ok(())
-        })
-        .await?;
-        delete_user_sessions(&tenant.db, id, None)
-            .await
-            .map_err(ServiceError::internal)?;
-    } else {
+        }
+        let mut update = doc! { "$set": set };
+        if !unset.is_empty() {
+            update.insert("$unset", unset);
+        }
         users
             .update_one(doc! { "_id": id }, update)
             .await
             .map_err(ServiceError::internal)?;
-    }
+        Ok((target.username, details_changed, state_change))
+    })
+    .await?;
     if details_changed {
-        record_audit(state, tenant, actor, audit::USER_UPDATE, &target.username).await;
+        record_audit(state, tenant, actor, audit::USER_UPDATE, &username).await;
     }
     match state_change {
         Some(false) => {
-            record_audit(state, tenant, actor, audit::USER_DISABLE, &target.username).await
+            record_audit(state, tenant, actor, audit::USER_DISABLE, &username).await;
+            delete_user_sessions(&tenant.db, id, None)
+                .await
+                .map_err(ServiceError::internal)?;
         }
-        Some(true) => {
-            record_audit(state, tenant, actor, audit::USER_ENABLE, &target.username).await
-        }
+        Some(true) => record_audit(state, tenant, actor, audit::USER_ENABLE, &username).await,
         None => {}
     }
     view_of(&tenant.db, id).await
@@ -901,6 +904,12 @@ pub async fn update_user(
 /// Cancella l'utente con assegnazione, sessioni, contatti e scelte
 /// personali, e toglie il legame all'interno rigenerando la configurazione.
 /// Le voci d'audit restano. Non per la piattaforma (§6.6).
+///
+/// Utente e assegnazione si cancellano nel blocco del tenant, dopo aver
+/// riletto l'utente e rifatto le regole; l'audit si scrive subito dopo.
+/// Il resto (sessioni, legame dell'interno con la rigenerazione, dati
+/// personali) è pulizia: un errore resta nel log e la cancellazione è
+/// comunque riuscita (gli avanzi li toglie la pulizia degli orfani).
 pub async fn delete_user(
     state: &AppState,
     tenant: &TenantContext,
@@ -911,10 +920,10 @@ pub async fn delete_user(
         return Err(ServiceError::Forbidden);
     }
     require_writer(actor)?;
-    let target = find_user(&tenant.db, id).await?;
     forbid_self(actor, id)?;
-    require_within(actor, &user_levels(&tenant.db, id).await?)?;
-    with_admin_lock(&tenant.db, async {
+    let username = with_admin_lock(&tenant.db, async {
+        let target = find_user(&tenant.db, id).await?;
+        require_within(actor, &user_levels(&tenant.db, id).await?)?;
         guard_last_manager(
             &tenant.db,
             Change {
@@ -935,27 +944,47 @@ pub async fn delete_user(
             .delete_one(doc! { "_id": id })
             .await
             .map_err(ServiceError::internal)?;
-        Ok(())
+        Ok(target.username)
     })
     .await?;
-    delete_user_sessions(&tenant.db, id, None)
-        .await
-        .map_err(ServiceError::internal)?;
-    let linked = tenant
+    record_audit(state, tenant, actor, audit::USER_DELETE, &username).await;
+    if let Err(error) = delete_user_sessions(&tenant.db, id, None).await {
+        tracing::warn!("sessioni dell'utente cancellato {id} non chiuse: {error}");
+    }
+    match tenant
         .db
         .collection::<Document>(yggdrasil_telephony::extension::EXTENSIONS_COLLECTION)
         .find_one(doc! { "user_id": id })
         .projection(doc! { "_id": 1 })
         .await
-        .map_err(ServiceError::internal)?
-        .and_then(|document| document.get_str("_id").ok().map(str::to_string));
-    if let Some(number) = &linked {
-        super::extensions::set_user_link(state, tenant, &actor.audit_name(), number, None).await?;
+    {
+        Ok(Some(document)) => {
+            if let Ok(number) = document.get_str("_id")
+                && let Err(error) = super::extensions::set_user_link(
+                    state,
+                    tenant,
+                    &actor.audit_name(),
+                    number,
+                    None,
+                )
+                .await
+            {
+                tracing::warn!(
+                    "legame dell'interno {number} dell'utente cancellato {id} non tolto \
+                     o configurazione non rigenerata: {error:?}"
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!("interno dell'utente cancellato {id} non letto: {error}");
+        }
     }
-    yggdrasil_telephony::contacts::personal::purge_user_data(&tenant.db, id)
-        .await
-        .map_err(ServiceError::internal)?;
-    record_audit(state, tenant, actor, audit::USER_DELETE, &target.username).await;
+    if let Err(error) =
+        yggdrasil_telephony::contacts::personal::purge_user_data(&tenant.db, id).await
+    {
+        tracing::warn!("dati personali dell'utente cancellato {id} non tolti: {error}");
+    }
     Ok(())
 }
 
@@ -971,6 +1000,8 @@ fn slug_list(slugs: &[String]) -> String {
 /// Sostituisce i ruoli dell'utente. Un utente del tenant aggiunge e toglie
 /// solo ruoli entro i propri livelli, su utenti entro i propri livelli e mai
 /// su se stesso; la piattaforma qualunque ruolo. Mai senza l'ultimo gestore.
+/// Ruoli di prima, regole e scrittura stanno nel blocco del tenant: un ruolo
+/// più forte dato nel frattempo da altri non si toglie in silenzio.
 pub async fn set_user_roles(
     state: &AppState,
     tenant: &TenantContext,
@@ -979,16 +1010,16 @@ pub async fn set_user_roles(
     roles: Vec<String>,
 ) -> Result<UserView, ServiceError> {
     require_writer(actor)?;
-    let target = find_user(&tenant.db, id).await?;
     forbid_self(actor, id)?;
-    let all = all_roles(&tenant.db).await?;
-    let before = assigned_slugs(&tenant.db, id).await?;
-    require_within(actor, &levels_of(&before, &all))?;
-    let after = resolve_roles(roles, &all)?;
-    let added = after.iter().filter(|slug| !before.contains(slug));
-    let removed = before.iter().filter(|slug| !after.contains(slug));
-    require_grantable(actor, added.chain(removed), &all)?;
-    with_admin_lock(&tenant.db, async {
+    let (username, before, after) = with_admin_lock(&tenant.db, async {
+        let target = find_user(&tenant.db, id).await?;
+        let all = all_roles(&tenant.db).await?;
+        let before = assigned_slugs(&tenant.db, id).await?;
+        require_within(actor, &levels_of(&before, &all))?;
+        let after = resolve_roles(roles, &all)?;
+        let added = after.iter().filter(|slug| !before.contains(slug));
+        let removed = before.iter().filter(|slug| !after.contains(slug));
+        require_grantable(actor, added.chain(removed), &all)?;
         guard_last_manager(
             &tenant.db,
             Change {
@@ -999,22 +1030,20 @@ pub async fn set_user_roles(
         .await?;
         yggdrasil_acl::assign_roles(&state.mongo, &tenant.slug, id, after.clone())
             .await
-            .map_err(ServiceError::internal)
+            .map_err(ServiceError::internal)?;
+        Ok((target.username, before, after))
     })
     .await?;
-    let subject = format!(
-        "{}: {} → {}",
-        target.username,
-        slug_list(&before),
-        slug_list(&after)
-    );
+    let subject = format!("{username}: {} → {}", slug_list(&before), slug_list(&after));
     record_audit(state, tenant, actor, audit::USER_ROLES, &subject).await;
     view_of(&tenant.db, id).await
 }
 
 /// Reimposta la password (scelta o, con `None`, generata): restituisce la
 /// password generata, una volta sola. L'utente dovrà cambiarla al primo
-/// accesso; tutte le sue sessioni si chiudono.
+/// accesso; tutte le sue sessioni si chiudono. Lettura dell'utente, regole
+/// e scrittura stanno nel blocco del tenant (l'hash, lento, si calcola
+/// prima).
 pub async fn reset_password(
     state: &AppState,
     tenant: &TenantContext,
@@ -1023,12 +1052,7 @@ pub async fn reset_password(
     password: Option<String>,
 ) -> Result<Option<String>, ServiceError> {
     require_writer(actor)?;
-    let target = find_user(&tenant.db, id).await?;
     forbid_self(actor, id)?;
-    require_within(actor, &user_levels(&tenant.db, id).await?)?;
-    match target.auth_source {
-        AuthSource::Local => {}
-    }
     if let Some(password) = &password {
         validate_password("password", password)?;
     }
@@ -1040,30 +1064,32 @@ pub async fn reset_password(
         (Some(password), _) | (None, Some(password)) => hash(password)?,
         (None, None) => return Err(ServiceError::Internal),
     };
-    tenant
-        .db
-        .collection::<Document>(USERS_COLLECTION)
-        .update_one(
-            doc! { "_id": id },
-            doc! { "$set": {
-                "password_hash": password_hash,
-                "must_change_password": true,
-                "updated_at": DateTime::now(),
-            } },
-        )
-        .await
-        .map_err(ServiceError::internal)?;
+    let username = with_admin_lock(&tenant.db, async {
+        let target = find_user(&tenant.db, id).await?;
+        require_within(actor, &user_levels(&tenant.db, id).await?)?;
+        match target.auth_source {
+            AuthSource::Local => {}
+        }
+        tenant
+            .db
+            .collection::<Document>(USERS_COLLECTION)
+            .update_one(
+                doc! { "_id": id },
+                doc! { "$set": {
+                    "password_hash": password_hash,
+                    "must_change_password": true,
+                    "updated_at": DateTime::now(),
+                } },
+            )
+            .await
+            .map_err(ServiceError::internal)?;
+        Ok(target.username)
+    })
+    .await?;
     delete_user_sessions(&tenant.db, id, None)
         .await
         .map_err(ServiceError::internal)?;
-    record_audit(
-        state,
-        tenant,
-        actor,
-        audit::USER_PASSWORD_RESET,
-        &target.username,
-    )
-    .await;
+    record_audit(state, tenant, actor, audit::USER_PASSWORD_RESET, &username).await;
     Ok(generated)
 }
 

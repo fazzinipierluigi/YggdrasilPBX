@@ -4,6 +4,7 @@
 
 use crate::users_service::{actor, add_role, add_user, fixture, platform};
 
+use yggdrasil_acl::Role;
 use yggdrasil_acl::{GrantEntry, Level, Module};
 use yggdrasil_server::services::ServiceError;
 use yggdrasil_server::services::roles::{self, NewRole, RolePatch};
@@ -453,4 +454,79 @@ fn module_catalog_has_every_module() {
             Level::Scrittura
         ]
     );
+}
+
+/// Gara fra un amministratore che rinomina un ruolo e chi ha anche i
+/// permessi privacy che gli alza le voci: la modifica più forte non viene
+/// mai sovrascritta in silenzio con le voci lette prima (l'amministratore
+/// riceve `Forbidden` se arriva dopo).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_role_race_never_reverts_stronger_edit() {
+    let fx = fixture().await;
+    add_role(
+        &fx,
+        "centralino",
+        10,
+        &[(Module::Extensions, Level::Lettura)],
+    )
+    .await;
+    let weak = add_user(&fx, "admin", &["tenant-admin"]).await;
+    let strong = add_user(&fx, "capo", &["tenant-admin", "privacy-admin"]).await;
+    let weak = actor(&fx, &weak).await;
+    let strong = actor(&fx, &strong).await;
+    let roles_collection = fx.tenant.db.collection::<Role>("roles");
+    // Ritardo crescente della rinomina: la finestra fra la lettura e la
+    // scrittura dell'altro si attraversa a passi di 1 ms.
+    for round in 0..20u64 {
+        roles_collection
+            .update_one(
+                mongodb::bson::doc! { "_id": "centralino" },
+                mongodb::bson::doc! { "$set": { "grants": [ { "module": "Extensions", "level": "Lettura" } ] } },
+            )
+            .await
+            .unwrap();
+        let (renamed, raised) = tokio::join!(
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(round)).await;
+                roles::update_role(
+                    &fx.state,
+                    &fx.tenant,
+                    &weak,
+                    "centralino",
+                    RolePatch {
+                        name: Some(format!("Centralino {round}")),
+                        ..Default::default()
+                    },
+                )
+                .await
+            },
+            roles::update_role(
+                &fx.state,
+                &fx.tenant,
+                &strong,
+                "centralino",
+                RolePatch {
+                    grants: Some(vec![
+                        grant(Module::Extensions, Level::Lettura),
+                        grant(Module::CallRecordings, Level::Scrittura),
+                    ]),
+                    ..Default::default()
+                },
+            ),
+        );
+        raised.unwrap();
+        assert!(
+            matches!(renamed, Ok(_) | Err(ServiceError::Forbidden)),
+            "giro {round}: {renamed:?}"
+        );
+        let view = roles::get_role(&fx.state, &fx.tenant, "centralino")
+            .await
+            .unwrap();
+        assert!(
+            view.grants
+                .contains(&grant(Module::CallRecordings, Level::Scrittura)),
+            "giro {round}: voci riportate indietro in silenzio ({:?})",
+            view.grants
+        );
+    }
 }

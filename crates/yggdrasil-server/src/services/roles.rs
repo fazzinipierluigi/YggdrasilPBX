@@ -349,7 +349,9 @@ pub async fn create_role(
 
 /// Modifica un ruolo personalizzato: le voci e la priorità di prima **e** di
 /// dopo devono stare entro i livelli e la priorità di chi agisce (§6.2). Un
-/// cambio delle voci non può togliere l'ultimo gestore.
+/// cambio delle voci non può togliere l'ultimo gestore. Il ruolo di prima si
+/// legge dentro il blocco del tenant, insieme a regole e scrittura: una
+/// modifica più forte fatta nel frattempo non si sovrascrive in silenzio.
 pub async fn update_role(
     state: &AppState,
     tenant: &TenantContext,
@@ -358,31 +360,41 @@ pub async fn update_role(
     patch: RolePatch,
 ) -> Result<RoleView, ServiceError> {
     require_role_writer(actor)?;
-    let before = find_role(&tenant.db, slug).await?;
-    if before.is_system {
-        return Err(ServiceError::Forbidden);
-    }
-    let mut after = before.clone();
-    if let Some(name) = patch.name {
-        after.name = validate_name(&name)?;
-    }
-    if let Some(description) = patch.description {
-        after.description = validate_description(description)?;
-    }
-    if let Some(priority) = patch.priority {
-        after.priority = validate_priority(priority)?;
-    }
-    let grants_changed = patch.grants.is_some();
-    if let Some(grants) = patch.grants {
-        after.grants = validate_grants(grants)?;
-    }
-    require_role_within(actor, &before.grants, before.priority)?;
-    require_role_within(actor, &after.grants, after.priority)?;
-    if after.name != before.name {
-        ensure_name_free(&tenant.db, &after.name, slug).await?;
-    }
     let roles = tenant.db.collection::<Role>(ROLES_COLLECTION);
-    let write = async {
+    let (before, after) = with_admin_lock(&tenant.db, async {
+        let before = find_role(&tenant.db, slug).await?;
+        if before.is_system {
+            return Err(ServiceError::Forbidden);
+        }
+        let mut after = before.clone();
+        if let Some(name) = patch.name {
+            after.name = validate_name(&name)?;
+        }
+        if let Some(description) = patch.description {
+            after.description = validate_description(description)?;
+        }
+        if let Some(priority) = patch.priority {
+            after.priority = validate_priority(priority)?;
+        }
+        let grants_changed = patch.grants.is_some();
+        if let Some(grants) = patch.grants {
+            after.grants = validate_grants(grants)?;
+        }
+        require_role_within(actor, &before.grants, before.priority)?;
+        require_role_within(actor, &after.grants, after.priority)?;
+        if after.name != before.name {
+            ensure_name_free(&tenant.db, &after.name, slug).await?;
+        }
+        if grants_changed {
+            guard_last_manager(
+                &tenant.db,
+                Change {
+                    role: Some(&after),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
         roles
             .replace_one(doc! { "_id": slug }, &after)
             .await
@@ -392,24 +404,10 @@ pub async fn update_role(
                 } else {
                     ServiceError::internal(error)
                 }
-            })
-    };
-    if grants_changed {
-        with_admin_lock(&tenant.db, async {
-            guard_last_manager(
-                &tenant.db,
-                Change {
-                    role: Some(&after),
-                    ..Default::default()
-                },
-            )
-            .await?;
-            write.await
-        })
-        .await?;
-    } else {
-        write.await?;
-    }
+            })?;
+        Ok((before, after))
+    })
+    .await?;
     let subject = format!("{slug}: {} → {}", summary(&before), summary(&after));
     record_audit(state, tenant, actor, audit::ROLE_UPDATE, &subject).await;
     view(&tenant.db, after).await

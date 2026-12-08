@@ -638,10 +638,6 @@ async fn last_manager_guard_on_every_path() {
     let (state, tenant) = (&fx.state, &fx.tenant);
 
     assert_eq!(
-        users::update_user(state, tenant, &platform(), &manager, disable()).await,
-        Err(ServiceError::LastUserManager)
-    );
-    assert_eq!(
         users::update_user(state, tenant, &inactive, &manager, disable()).await,
         Err(ServiceError::LastUserManager)
     );
@@ -703,10 +699,6 @@ async fn last_manager_guard_concurrent() {
     let actor_a = actor(&fx, &a).await;
     let actor_b = actor(&fx, &b).await;
     let (state, tenant) = (&fx.state, &fx.tenant);
-    let enable = || UserPatch {
-        active: Some(true),
-        ..Default::default()
-    };
     // Più giri: senza il blocco la gara si perde quasi sempre almeno una volta.
     for round in 0..5 {
         let (first, second) = tokio::join!(
@@ -724,11 +716,12 @@ async fn last_manager_guard_concurrent() {
             "giro {round}: {outcomes:?}"
         );
         assert_eq!(count(&fx, "users", doc! { "active": true }).await, 1);
-        for id in [&a, &b] {
-            users::update_user(state, tenant, &platform(), id, enable())
-                .await
-                .unwrap();
-        }
+        fx.tenant
+            .db
+            .collection::<Document>("users")
+            .update_many(doc! {}, doc! { "$set": { "active": true } })
+            .await
+            .unwrap();
     }
 }
 
@@ -1263,4 +1256,120 @@ async fn audit_has_no_secrets() {
         }
         assert!(!captured.contains(secret.as_str()), "segreto nel log");
     }
+}
+
+/// La piattaforma non modifica né disattiva utenti (spec §6.6): solo
+/// creazione, ruoli e reimpostazione della password.
+#[tokio::test]
+async fn platform_cannot_update_user() {
+    let fx = fixture().await;
+    let id = add_user(&fx, "mario", &[]).await;
+    add_user(&fx, "admin", &["tenant-admin"]).await;
+    let (state, tenant) = (&fx.state, &fx.tenant);
+    assert_eq!(
+        users::update_user(state, tenant, &platform(), &id, rename("X")).await,
+        Err(ServiceError::Forbidden)
+    );
+    assert_eq!(
+        users::update_user(state, tenant, &platform(), &id, disable()).await,
+        Err(ServiceError::Forbidden)
+    );
+    let view = users::get_user(state, tenant, &id).await.unwrap();
+    assert!(view.active);
+    assert_eq!(view.display_name, "Nome mario");
+}
+
+/// Gara fra un amministratore che toglie i ruoli a un utente e la
+/// piattaforma che gli dà `privacy-admin`: il ruolo più forte non sparisce
+/// mai in silenzio (l'amministratore riceve `Forbidden` se arriva dopo).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_roles_race_never_drops_stronger_role() {
+    let fx = fixture().await;
+    add_role(
+        &fx,
+        "centralino",
+        10,
+        &[(Module::Extensions, Level::Lettura)],
+    )
+    .await;
+    let admin = add_user(&fx, "admin", &["tenant-admin"]).await;
+    let target = add_user(&fx, "mario", &["centralino"]).await;
+    let admin = actor(&fx, &admin).await;
+    let platform = platform();
+    let (state, tenant) = (&fx.state, &fx.tenant);
+    for round in 0..10 {
+        assign_roles(
+            &fx.state.mongo,
+            &fx.tenant.slug,
+            &target,
+            vec!["centralino".into()],
+        )
+        .await
+        .unwrap();
+        let (weak, strong) = tokio::join!(
+            users::set_user_roles(state, tenant, &admin, &target, vec![]),
+            users::set_user_roles(
+                state,
+                tenant,
+                &platform,
+                &target,
+                vec!["centralino".into(), "privacy-admin".into()]
+            ),
+        );
+        strong.unwrap();
+        assert!(
+            matches!(weak, Ok(_) | Err(ServiceError::Forbidden)),
+            "giro {round}: {weak:?}"
+        );
+        let roles = users::get_user(state, tenant, &target).await.unwrap().roles;
+        assert!(
+            roles.contains(&"privacy-admin".to_string()),
+            "giro {round}: privacy-admin tolto in silenzio ({roles:?})"
+        );
+    }
+}
+
+/// Se la pulizia dopo la cancellazione non riesce (qui la rigenerazione
+/// della configurazione, con la cartella che è un file), l'utente è
+/// comunque cancellato, l'audit scritto e il chiamante riceve `Ok`.
+#[tokio::test]
+async fn delete_audited_even_if_cleanup_fails() {
+    let fx = fixture().await;
+    let admin = add_user(&fx, "admin", &["tenant-admin"]).await;
+    let target = add_user(&fx, "mario", &[]).await;
+    yggdrasil_telephony::extension::create_extension(&fx.tenant.db, "101", "Mario", "acme")
+        .await
+        .unwrap();
+    yggdrasil_telephony::contacts::link_user(&fx.tenant.db, "101", Some(&target))
+        .await
+        .unwrap();
+    fx.tenant
+        .db
+        .collection::<Document>("personal_contacts")
+        .insert_one(doc! { "owner": &target, "first_name": "Zorba" })
+        .await
+        .unwrap();
+    let not_a_dir = tempfile::NamedTempFile::new().unwrap();
+    let mut state = fx.state.clone();
+    state.asterisk_config_dir = not_a_dir.path().join("sotto");
+    let admin = actor(&fx, &admin).await;
+    users::delete_user(&state, &fx.tenant, &admin, &target)
+        .await
+        .unwrap();
+    assert_eq!(count(&fx, "users", doc! { "_id": &target }).await, 0);
+    assert_eq!(
+        count(&fx, "extensions", doc! { "user_id": &target }).await,
+        0
+    );
+    assert_eq!(
+        count(&fx, "personal_contacts", doc! { "owner": &target }).await,
+        0
+    );
+    let entries = audit::list(&fx.tenant.db).await.unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.action == audit::USER_DELETE && entry.subject == "mario"),
+        "{entries:?}"
+    );
 }
