@@ -10,6 +10,7 @@
 //! come l'HTTP in chiaro, non riceve mai la configurazione cifrata (passo
 //! 13): motivo `secure_config_over_tftp`, mai `secure_provisioned`.
 
+use super::directory::{DirectoryJob, lock_bucket, profile_lists};
 use super::http::masked_path;
 use super::profile::{
     FirmwareContext, PhoneFileError, TenantNames, build_profile, common_firmware, firmware_ref,
@@ -24,15 +25,21 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Instant;
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_telephony::provisioning::directory::store::{
+    load_directory_settings, personal_owner,
+};
+use yggdrasil_telephony::provisioning::directory::{
+    BUILD_WAIT_S, DirectoryFormat, DirectoryList, DirectoryQuery,
+};
 use yggdrasil_telephony::provisioning::file_templates::get_firmware_choices;
 use yggdrasil_telephony::provisioning::firmware_store::{find_firmware_by_short_id, get_defaults};
 use yggdrasil_telephony::provisioning::{
     CommonProfile, FetchScheme, FetchWrite, FilePart, FirmwareEntry, GeneratedFile, LastFetch, Mac,
-    PhoneOverrides, RefusedReason, RequestedFile, Vendor, clean_user_agent, effective,
-    effective_firmware, effective_settings, find_model, find_phone, firmware_path, generate_common,
-    is_valid_file_name, is_valid_token, mark_secure_provisioned, models_of, note_unknown,
-    parse_file_name, peek_settings, provisioning_url, record_fetch, record_refused, snom,
-    template_id,
+    PhoneOverrides, ProvisioningSettings, RefusedReason, RequestedFile, Vendor, clean_user_agent,
+    effective, effective_firmware, effective_settings, find_model, find_phone, firmware_path,
+    generate_common, is_valid_file_name, is_valid_token, mark_secure_provisioned, models_of,
+    note_unknown, parse_file_name, peek_settings, provisioning_url, record_fetch, record_refused,
+    snom, template_id,
 };
 use yggdrasil_telephony::security::Cidr;
 use yggdrasil_telephony::settings::get_settings;
@@ -129,6 +136,9 @@ pub struct FirmwareFile {
 
 pub enum Decision {
     Serve(GeneratedFile, Option<Fetch>),
+    /// Directory del telefono da costruire (pezzo 8): il permesso di
+    /// costruzione è già preso e il secchiello del telefono contato.
+    Directory(Box<DirectoryJob>),
     Firmware(FirmwareFile),
     Refuse(Refusal),
     /// File con MAC di un telefono con TLS o SRTP chiesto in HTTP in
@@ -143,6 +153,9 @@ pub enum Decision {
     Busy,
     /// Errore del database: 500, dettagli nel log.
     Failed,
+    /// Troppe richieste di directory dal telefono nel minuto (spec §9.5 del
+    /// pezzo 8): 429 con l'attesa, senza evento né limitatore.
+    Throttled(std::time::Duration),
 }
 
 /// Dati della richiesta che servono alle decisioni.
@@ -270,8 +283,23 @@ fn inside(networks: &[String], ip: IpAddr) -> bool {
 
 /// Le decisioni nell'ordine della spec, senza effetti: quelli delle risposte
 /// negative li applica [`apply_refusal`] (l'HTTP prima passa dal
-/// limitatore di `http::refuse`).
+/// limitatore di `http::refuse`). Il nome è `asked.file`, riconosciuto con
+/// [`parse_file_name`] (la directory Poly `<mac>-directory.xml` compresa).
 pub async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
+    let requested = parse_file_name(asked.file);
+    decide_with(state, asked, requested, &DirectoryQuery::default()).await
+}
+
+/// Come [`decide`], con la richiesta già riconosciuta: la rotta della
+/// directory (`dir/{mac}/{name}`) la ricava dal percorso e dalla query
+/// (`None`: MAC, nome o parametri non validi, 404 senza evento dopo i passi
+/// comuni). `query` vale solo per la directory.
+pub async fn decide_with(
+    state: &AppState,
+    asked: &Asked<'_>,
+    requested: Option<RequestedFile>,
+    query: &DirectoryQuery,
+) -> Decision {
     let platform = state.provisioning.platform();
 
     // 1. Schema: prima del token.
@@ -328,12 +356,10 @@ pub async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
         return Decision::Refuse(Refusal::not_found());
     };
 
-    let requested = parse_file_name(asked.file);
-
     // 6. Reti del tenant.
     if !settings.networks.is_empty() && !inside(&settings.networks, asked.ip) {
         return Decision::Refuse(match requested {
-            Some(RequestedFile::MacFile { mac, .. }) => {
+            Some(RequestedFile::MacFile { mac, .. } | RequestedFile::Directory { mac, .. }) => {
                 Refusal::effect(Effect::Refused { db, mac })
             }
             _ => Refusal::not_found(),
@@ -419,6 +445,19 @@ pub async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
                 firmware,
             };
             Decision::Serve(generate_common(model, &common), None)
+        }
+        // Directory del telefono (pezzo 8, spec §9.2).
+        RequestedFile::Directory { mac, format } => {
+            let target = DirectoryTarget {
+                db,
+                slug,
+                mac,
+                format,
+                url,
+                sip_host: &effective.sip_host,
+                settings: &settings,
+            };
+            decide_directory(state, asked, target, query).await
         }
         // 11. File del telefono.
         RequestedFile::MacFile {
@@ -540,6 +579,170 @@ pub async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
             Decision::Serve(generated, Some(fetch))
         }
     }
+}
+
+/// Directory chiesta, dopo i passi comuni.
+struct DirectoryTarget<'a> {
+    db: Database,
+    slug: String,
+    mac: Mac,
+    format: DirectoryFormat,
+    /// URL di provisioning con il token attuale (`…/_prov/<token>/`).
+    url: String,
+    sip_host: &'a str,
+    settings: &'a ProvisioningSettings,
+}
+
+/// Elenco singolo chiesto dal formato (o dal `list` del JSON), se c'è.
+fn asked_list(format: DirectoryFormat, query: &DirectoryQuery) -> Option<DirectoryList> {
+    match format {
+        DirectoryFormat::YealinkList(list)
+        | DirectoryFormat::SnomDir(list)
+        | DirectoryFormat::SnomSearch(list) => Some(list),
+        DirectoryFormat::Json => query.list.single(),
+        DirectoryFormat::SnomTbook
+        | DirectoryFormat::SnomMenu
+        | DirectoryFormat::Grandstream
+        | DirectoryFormat::Fanvil
+        | DirectoryFormat::Poly => None,
+    }
+}
+
+/// Passi della directory dopo i comuni (spec §9.2 del pezzo 8): TFTP,
+/// directory o elenco spenti, telefono assente, produttore, canale sicuro,
+/// costruzioni contemporanee, secchiello del telefono.
+async fn decide_directory(
+    state: &AppState,
+    asked: &Asked<'_>,
+    target: DirectoryTarget<'_>,
+    query: &DirectoryQuery,
+) -> Decision {
+    let DirectoryTarget {
+        db,
+        slug,
+        mac,
+        format,
+        url,
+        sip_host,
+        settings,
+    } = target;
+    // 1. Mai via TFTP, senza evento.
+    if asked.channel == Channel::Tftp {
+        return Decision::Refuse(Refusal::not_found());
+    }
+    // 2. Directory o elenco chiesto spenti dal tenant.
+    let directory = match load_directory_settings(&db).await {
+        Ok(directory) => directory,
+        Err(error) => return failed(asked, error),
+    };
+    if !directory.enabled
+        || asked_list(format, query).is_some_and(|list| !directory.list_enabled(list))
+    {
+        return Decision::Refuse(Refusal::not_found());
+    }
+    // 3. Telefono assente: come un file con MAC sconosciuto.
+    let phone = match find_phone(&db, &mac).await {
+        Ok(Some(phone)) => phone,
+        Ok(None) => {
+            return Decision::Refuse(Refusal::effect(Effect::Unknown {
+                db,
+                mac,
+                tenant: slug,
+            }));
+        }
+        Err(error) => return failed(asked, error),
+    };
+    // 4. Il formato di un produttore solo ai suoi telefoni; il JSON a tutti.
+    if format.vendor().is_some_and(|vendor| vendor != phone.vendor) {
+        return Decision::Refuse(Refusal::not_found());
+    }
+    let Some(model) = find_model(phone.vendor, &phone.model) else {
+        tracing::warn!(
+            "il telefono {} ha un modello fuori catalogo",
+            phone.mac.display()
+        );
+        return Decision::Refuse(Refusal::not_found());
+    };
+    // 5. Telefono cifrato in HTTP in chiaro: la regola della configurazione.
+    if asked.channel == Channel::Http {
+        let built = match build_profile(
+            &db,
+            &FirmwareContext::default(),
+            &phone,
+            model,
+            sip_host,
+            url.clone(),
+            settings,
+        )
+        .await
+        {
+            Ok(built) => built,
+            Err(error) => return failed(asked, error),
+        };
+        if built.profile.needs_secure_channel() {
+            tracing::warn!(
+                "rubrica del telefono cifrato {} del tenant {slug} chiesta in HTTP in chiaro \
+                 da {}: rifiutata",
+                phone.mac.display(),
+                asked.ip
+            );
+            return Decision::SecureRefused { db, mac: phone.mac };
+        }
+    }
+    // 6. Costruzioni contemporanee: attesa breve, poi 503 senza evento.
+    let permit = match tokio::time::timeout(
+        std::time::Duration::from_secs(BUILD_WAIT_S),
+        state.provisioning.directory_builds.clone().acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            tracing::info!(
+                "costruzioni della rubrica occupate per il telefono {} del tenant {slug}: 503",
+                phone.mac.display()
+            );
+            return Decision::Busy;
+        }
+    };
+    // 7. Richieste del telefono nel minuto.
+    let counted = lock_bucket(&state.provisioning, |bucket| {
+        bucket.check(&slug, &phone.mac, Instant::now())
+    });
+    if let Err(wait) = counted {
+        return Decision::Throttled(wait);
+    }
+    // 8. Elenchi da costruire: personali solo in HTTPS (spec §8.3).
+    let owner = if asked.channel == Channel::Https && directory.personal {
+        match personal_owner(&db, &phone).await {
+            Ok(owner) => owner,
+            Err(error) => return failed(asked, error),
+        }
+    } else {
+        None
+    };
+    let lists = match profile_lists(&db, &directory, &phone).await {
+        Ok(lists) => lists,
+        Err(error) => return failed(asked, error),
+    };
+    let country = match get_settings(&db).await {
+        Ok(tenant_settings) => tenant_settings.default_country,
+        Err(error) => return failed(asked, error),
+    };
+    let base = url.trim_end_matches('/');
+    Decision::Directory(Box::new(DirectoryJob {
+        dir_url: format!("{base}/dir/{}", phone.mac.as_str()),
+        db,
+        slug,
+        phone,
+        format,
+        query: query.clone(),
+        settings: directory,
+        owner,
+        lists,
+        country,
+        permit,
+    }))
 }
 
 #[cfg(test)]

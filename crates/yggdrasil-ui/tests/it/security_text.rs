@@ -375,3 +375,40 @@ fn personal_texts_keep_the_values_of_the_spec() {
         "già all'interno 101"
     );
 }
+
+/// Directory per i telefoni (Fase 3, pezzo 8): ogni errore che il server
+/// manda al browser è nell'elenco chiuso, con il campo, e i testi del
+/// dominio sono gli stessi.
+#[test]
+fn directory_messages_are_in_the_closed_list() {
+    use yggdrasil_ui::phones::{
+        DIRECTORY_NO_LISTS, INVALID_DIRECTORY_MAX_ENTRIES, INVALID_DIRECTORY_REFRESH,
+        INVALID_OUTSIDE_PREFIX, directory_invalid_message,
+    };
+    use yggdrasil_ui::server::{MANAGE_FIELDS, is_manage_message};
+
+    for (field, message) in [
+        ("enabled", DIRECTORY_NO_LISTS),
+        ("max_entries", INVALID_DIRECTORY_MAX_ENTRIES),
+        ("refresh_min", INVALID_DIRECTORY_REFRESH),
+        ("outside_prefix", INVALID_OUTSIDE_PREFIX),
+    ] {
+        assert_eq!(directory_invalid_message(field), message);
+        assert!(is_manage_message(message), "{message}");
+        assert!(MANAGE_FIELDS.contains(&field), "{field}");
+    }
+    assert_eq!(DIRECTORY_NO_LISTS, "Scegli almeno un elenco");
+    assert_eq!(INVALID_DIRECTORY_MAX_ENTRIES, "Le voci vanno da 50 a 5000");
+    assert_eq!(
+        INVALID_DIRECTORY_REFRESH,
+        "L'intervallo va da 15 a 1440 minuti"
+    );
+    assert_eq!(
+        INVALID_OUTSIDE_PREFIX,
+        "Il prefisso per l'esterno ha al massimo 4 cifre"
+    );
+    assert_eq!(
+        yggdrasil_ui::personal_contacts::PHONE_DIRECTORY_SWITCH,
+        "Mostra i miei contatti sul telefono"
+    );
+}

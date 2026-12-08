@@ -712,3 +712,51 @@ fn copy_from_template_shows_the_keys_not_copied() {
     assert!(out.contains(&format!("✓ {KEYS_SAVED}")), "{out}");
     assert!(!out.contains(KEYS_NOT_COPIED), "{out}");
 }
+
+/// Pezzo 8: un tasto «Rubrica» salvato e scritto nel file si legge e si
+/// mostra; il modulo lo propone senza valore e lo salva così.
+#[test]
+fn directory_key_is_shown_and_saved_without_a_value() {
+    use yggdrasil_ui::phones::KEY_DIRECTORY;
+
+    let mut app = tenant();
+    let keys = json!({
+        "mode": "custom",
+        "keys": [
+            {"module": 0, "index": 3, "kind": {"type": "directory"}, "label": null}
+        ],
+        "effective": [
+            {"module": 0, "index": 3, "action": {"type": "directory"}, "label": "Rubrica"}
+        ],
+        "warnings": []
+    });
+    open_keys(&mut app, keys.clone());
+    let out = screen(&app);
+    assert!(out.contains(&position_label(0, 3)), "{out}");
+    assert!(out.contains(KEY_DIRECTORY), "{out}");
+    assert!(out.contains(EFFECTIVE_KEYS_LABEL), "{out}");
+    // Modifica: «Rubrica» non chiede valori; si salva dopo aver riletto.
+    assert!(press(&mut app, KeyCode::Char('m')).is_empty());
+    let actions = press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        actions,
+        vec![Action::Call {
+            purpose: Purpose::KeysReread,
+            op: Op::PhoneKeysGet { mac: T54W.into() },
+        }]
+    );
+    let actions = app.on_reply(Purpose::KeysReread, Ok(keys));
+    assert_eq!(
+        actions,
+        vec![Action::Call {
+            purpose: Purpose::Submit,
+            op: Op::PhoneKeysSet {
+                mac: T54W.into(),
+                input: KeysForm {
+                    mode: "custom".into(),
+                    keys: vec![row(3, "directory", "", "")],
+                },
+            },
+        }]
+    );
+}

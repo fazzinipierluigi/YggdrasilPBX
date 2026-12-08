@@ -1,0 +1,27 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<FanvilIPPhoneDirectory>
+  <Title>Rubrica</Title>
+  <DirectoryEntry>
+    <Name>Mario Rossi</Name>
+    <Telephone>101</Telephone>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>Anna Verdi</Name>
+    <Telephone>0033123456789</Telephone>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</Name>
+    <Telephone>027654321</Telephone>
+    <Mobile>3331234567</Mobile>
+    <Other>0612345678</Other>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</Name>
+    <Telephone>027654322</Telephone>
+  </DirectoryEntry>
+</FanvilIPPhoneDirectory>

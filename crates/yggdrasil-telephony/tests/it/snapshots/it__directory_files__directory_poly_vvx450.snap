@@ -1,0 +1,14 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_files.rs
+assertion_line: 225
+expression: text(&file)
+---
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<polycomConfig>
+  <reg reg.1.address="201" reg.1.auth.userId="201" reg.1.auth.password="s3cr3t-sip-pass" reg.1.displayName="Mario Rossi" reg.1.label="201" reg.1.server.1.address="pbx.example" reg.1.server.1.port="5060" reg.1.server.1.transport="UDPOnly"/>
+  <prov prov.polling.enabled="1" prov.polling.mode="rel" prov.polling.period="3600"/>
+  <tcpIpApp tcpIpApp.sntp.gmtOffset="3600" tcpIpApp.sntp.daylightSavings.enable="1" tcpIpApp.sntp.daylightSavings.fixedDayEnable="0" tcpIpApp.sntp.daylightSavings.start.month="3" tcpIpApp.sntp.daylightSavings.start.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.start.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.start.time="2" tcpIpApp.sntp.daylightSavings.stop.month="10" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.stop.time="3"/>
+  <lcl lcl.ml.lang="Italian_Italy"/>
+  <feature feature.directory.enabled="1"/>
+  <dir dir.local.readonly="1" dir.local.contacts.maxNum="500"/>
+</polycomConfig>

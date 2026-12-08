@@ -44,6 +44,10 @@
 //!     `prov_scan` e nessun limitatore (il telefono è noto). I file comuni e
 //!     i firmware restano serviti in chiaro (nessuna password).
 //!
+//! 11. directory per i telefoni (pezzo 8): `dir/{mac}/{name}` e la
+//!     directory Poly `<mac>-directory.xml` seguono gli stessi passi, poi
+//!     quelli di [`super::directory`] (spec §9.2 del pezzo 8).
+//!
 //! Il limitatore da 60 al minuto per IP e gli eventi `prov_scan` contano solo
 //! le risposte negative (404/403): un file servito a un token e a un MAC
 //! validi non è mai limitato né contato. Gli IP fidati non sono limitati.
@@ -71,6 +75,9 @@ use yggdrasil_telephony::security::{Verdict, canonical_ip, verdict};
 /// Percorso della rotta pubblica.
 pub const PROV_ROUTE: &str = "/_prov/{token}/{file}";
 
+/// Percorso della directory per i telefoni (pezzo 8).
+pub const DIR_ROUTE: &str = "/_prov/{token}/dir/{mac}/{name}";
+
 /// Corpo del 403 per lo schema HTTP rifiutato.
 pub const PLAIN_HTTP_REFUSED: &str = "Provisioning solo in HTTPS";
 
@@ -92,11 +99,20 @@ inventory::submit! {
     }
 }
 
-/// La rotta pubblica, solo `GET` (`HEAD` incluso da axum; gli altri metodi
-/// 405). Va dentro lo strato di `ClientAddr` e del firewall.
+inventory::submit! {
+    yggdrasil_acl::PublicRoute {
+        route: "GET|HEAD /_prov/{token}/dir/{mac}/{name}",
+        reason: "rubrica dei telefoni: autenticata dal token del tenant e dal MAC nell'inventario",
+    }
+}
+
+/// Le rotte pubbliche (configurazione e directory), solo `GET` (`HEAD`
+/// incluso da axum; gli altri metodi 405). Vanno dentro lo strato di
+/// `ClientAddr` e del firewall.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route(PROV_ROUTE, get(serve))
+        .route(DIR_ROUTE, get(super::directory::serve))
         .with_state(state)
 }
 
@@ -114,6 +130,28 @@ pub fn masked_path(file: &str) -> String {
     } else {
         "/_prov/***/<nome non valido>".to_string()
     }
+}
+
+/// Percorso della directory da scrivere nei log: token mascherato, MAC
+/// normalizzato e nome solo se validi, **mai la query** (`q` è testo
+/// dell'utente).
+pub fn masked_path_dir(mac: &str, name: &str) -> String {
+    let mac = if mac.len() == 12 && mac.bytes().all(|b| b.is_ascii_hexdigit()) {
+        mac.to_ascii_lowercase()
+    } else {
+        "<mac non valido>".to_string()
+    };
+    let name = if is_valid_file_name(name) {
+        name
+    } else {
+        "<nome non valido>"
+    };
+    format!("/_prov/***/dir/{mac}/{name}")
+}
+
+/// Risposta senza corpo con le intestazioni sicure.
+pub(crate) fn empty_response(status: StatusCode) -> Response {
+    with_safe_headers(status, Body::empty())
 }
 
 fn with_safe_headers(status: StatusCode, body: Body) -> Response {
@@ -173,7 +211,26 @@ async fn serve(
         user_agent,
     };
 
-    let response = match decide(&state, &asked).await {
+    let decision = decide(&state, &asked).await;
+    let response = answer(&state, &asked, decision, &masked, &method, &headers).await;
+    tracing::debug!(
+        "provisioning {} {masked} da {ip}",
+        response.status().as_u16()
+    );
+    response
+}
+
+/// Traduce la decisione in risposta HTTP (rotta della configurazione e
+/// della directory).
+pub(crate) async fn answer(
+    state: &AppState,
+    asked: &Asked<'_>,
+    decision: Decision,
+    masked: &str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Response {
+    match decision {
         Decision::Serve(generated, fetch) => {
             let mut response = with_safe_headers(StatusCode::OK, Body::from(generated.body));
             response.headers_mut().insert(
@@ -181,16 +238,17 @@ async fn serve(
                 HeaderValue::from_static(generated.content_type),
             );
             if let Some(fetch) = fetch {
-                record_served(&fetch, &masked).await;
+                record_served(&fetch, masked).await;
             }
             response
         }
+        Decision::Directory(job) => super::directory::respond(asked, *job, headers, masked).await,
         Decision::Firmware(firmware) => {
-            serve_firmware(&state, &asked, firmware, method == Method::HEAD).await
+            serve_firmware(state, asked, firmware, *method == Method::HEAD).await
         }
-        Decision::Refuse(refusal) => refuse(&state, &asked, refusal).await,
+        Decision::Refuse(refusal) => refuse(state, asked, refusal).await,
         Decision::SecureRefused { db, mac } => {
-            record_secure_refused(&db, &mac, &asked).await;
+            record_secure_refused(&db, &mac, asked).await;
             text_response(StatusCode::FORBIDDEN, SECURE_CONFIG_REFUSED)
         }
         Decision::Busy => {
@@ -201,13 +259,16 @@ async fn serve(
             );
             response
         }
+        Decision::Throttled(wait) => {
+            let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
+            let mut response = with_safe_headers(StatusCode::TOO_MANY_REQUESTS, Body::empty());
+            if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            response
+        }
         Decision::Failed => with_safe_headers(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()),
-    };
-    tracing::debug!(
-        "provisioning {} {masked} da {ip}",
-        response.status().as_u16()
-    );
-    response
+    }
 }
 
 /// Nome del produttore come nel JSON (`yealink`).

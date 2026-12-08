@@ -28,7 +28,90 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 - Docker usato solo come strumento di test (container MongoDB della suite, test di
   installazione su matrice di distribuzioni); il prodotto non usa container.
 
-## Fase 3, pezzo 7: contatti personali e legame utente-interno (branch `feat/phase3-personal-contacts`, merge non ancora eseguito)
+## Fase 3 chiusa (2026-12-08)
+
+Con il pezzo 8 la Fase 3 (provisioning e rubriche, scomposizione in
+`docs/superpowers/specs/2026-12-04-phase3-decomposition.md`) è chiusa: i pezzi 1-7 sono in
+`develop`, il pezzo 8 sul branch `feat/phase3-phone-directory` in attesa del merge. Prova finale
+sul codice del pezzo 8 (con i pezzi 1-7 uniti): giro completo dell'install-test verde su
+debian-12 (4448 verifiche) e alpine-3.22 (4450 verifiche), sezioni 16a-16v tutte verdi; suite
+della workspace 3477 test verdi.
+
+Criteri d'uscita della scomposizione (spec del pezzo 8, §23):
+
+| # | Criterio | Pezzi | Prova (sezioni verdi) | Stato |
+|---|---|---|---|---|
+| 1 | Registrare un telefono per MAC, assegnarlo a un interno; il telefono, puntato all'URL (DHCP 66 o a mano), scarica in HTTPS e si registra | 1, 2, 3, 5 (TFTP e guida DHCP) | 16o, 16p, 16q, 16s | soddisfatto con SIPp e `curl`; **manca la prova su un telefono fisico** (report del mattino) |
+| 2 | Un file non si scarica senza il segreto del tenant; chi lo indovina è bloccato dal firewall | 1 (token, `prov_scan`, limitatore), 5 (TFTP solo fidato), 8 (directory con le stesse regole) | 16o, 16s, 16v casi 13, 14 e 23 | soddisfatto |
+| 3 | Un interno può essere obbligato a SIP su TLS con SRTP | 4 | 16r, 16v caso 16 | soddisfatto con SIPp TLS e un telefono python con SRTP vero; telefono fisico nel report del mattino |
+| 4 | Rubrica condivisa e contatti personali compaiono sul telefono e danno il nome del chiamante in entrata | 6 (nome dalla rubrica), 7 (nome dai personali, legame), 8 (directory) | 16t, 16u, 16v | soddisfatto sul file servito e sull'INVITE ricevuto; **sul display di un telefono fisico** solo nel report del mattino; **personali non sulle postazioni** condivise (Ruling 7 della spec del pezzo 8) |
+| 5 | Tutto da REST, pannello e TUI, prova su debian-12 e alpine-3.22 | ogni pezzo | 16o-16v su entrambi i sistemi | soddisfatto con due eccezioni dichiarate: i **contatti personali** e le loro scelte solo da web e REST, non dalla TUI (Ruling 22 del pezzo 7); **gli utenti del tenant oltre al primo** si creano ancora in MongoDB (Ruling 23 del pezzo 7): su un'installazione pulita l'amministratore può legare se stesso a un interno e provare i personali senza `mongosh` |
+
+Eccezioni e limiti dichiarati della fase:
+- **contatti personali non nella TUI** (la TUI è la console dell'amministratore, che non legge i
+  contatti altrui);
+- **utenti oltre al primo in MongoDB**: la gestione degli utenti del tenant non esiste ancora;
+- **contatti personali non sulle postazioni**: il telefono tiene la rubrica fino al caricamento
+  successivo e l'occupante seguente vedrebbe i contatti del precedente (backlog: elenco
+  personale solo con la ricerca remota, senza copia locale);
+- **Plug-and-Play SIP multicast nella Fase 11**, per decisione dell'utente (spec del pezzo 5,
+  §1): Asterisk lega `0.0.0.0:5060` senza `SO_REUSEADDR` e nessun altro processo entra nel
+  gruppo `224.0.1.75`;
+- **nessun telefono fisico**: ogni prova legge i file come il telefono, registra telefoni SIPp o
+  python e confronta i formati con gli esempi delle prove preliminari; le parti
+  **[ASSUNZIONE]** delle prove preliminari dei pezzi 2-5 e 8 restano da confermare su hardware.
+
+Prove a mano su hardware per il report del mattino (Yealink, Snom, Grandstream, Fanvil, Poly,
+Gigaset):
+1. provisioning: telefono nuovo puntato all'URL con il DHCP (opzione 66, 160 o 43) e a mano,
+   scaricamento in HTTPS con la CA della piattaforma, registrazione senza altri interventi, anche
+   via TFTP dalla rete fidata con la 69 reindirizzata alla 6969;
+2. catalogo e tasti: linee in più, tasti linea, BLF (stato acceso e spento), parcheggio,
+   chiamata rapida e codici di servizio; basi DECT (Yealink W60B, W70B, W80B, Gigaset N610,
+   N670, N870) con una linea per portatile; fuso, lingua, formato dell'ora e suoneria; chiavi
+   Fanvil, parametri Gigaset, file comune del W80B e indici delle lingue Poly;
+3. file personalizzati e firmware: «Aggiunte» ripetute, master Poly comune, blocco Gigaset,
+   riscaricamento Yealink; aggiornamento con un firmware vero dalla libreria;
+4. SIP cifrato: registrazione in TLS sulla 5061 con SRTP, chiamata con media cifrato, rifiuto
+   488 di un canale in chiaro verso un interno «obbligatoria», rinnovo del certificato;
+5. nome del chiamante: nome dalla rubrica condivisa e dai contatti personali sul display in
+   entrata, opzioni «sempre», «se manca», «mai»;
+6. rubrica sui telefoni, per produttore: Yealink (tre rubriche remote con i nomi, `label` dei
+   numeri, `flash_time`, tasto `linekey` di tipo 22 con `xml_phonebook`, basi W-series); Snom
+   (tbook caricato con `setting-files` che sostituisce la rubrica locale, `dkey_directory` e
+   `fkey` verso il menu, minibrowser con le pagine e la maschera di ricerca con `InputToken`);
+   Grandstream (`P330`-`P332`, `P8462` e `P333` sui GRP, gruppi e tipi dei numeri); Fanvil (URL
+   inserito a mano in «Remote Phonebook», radice `FanvilIPPhoneDirectory`); Poly (`fn`, `ln`,
+   `ct`, `dir.local.readonly`, tetto di 500 voci, riscaricamento alla risincronizzazione);
+   numeri composti dalla rubrica con e senza prefisso per l'esterno; nessun telefono documenta
+   `If-None-Match`, da osservare.
+
+## Fase 3, pezzo 8: directory per i telefoni (branch `feat/phase3-phone-directory`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-12-07-phase3-phone-directory-design.md`, piano
+`docs/superpowers/plans/2026-12-07-phase3-phone-directory.md`, prove preliminari sulla
+documentazione dei produttori `docs/progress/tasks/2026-12-07-prova-directory.md` (con gli esempi
+in `crates/yggdrasil-telephony/tests/fixtures/directory/`). Rubrica servita ai telefoni dal
+server di provisioning con lo stesso token e lo stesso MAC della configurazione, nei formati
+Yealink (un URL per elenco), Snom (tbook e minibrowser con ricerca e pagine), Grandstream,
+Fanvil (URL da inserire a mano: nessuna chiave nel file), Poly e JSON generico; tre elenchi
+(interni, rubrica condivisa, contatti personali dell'utente legato alla linea 1, solo con il suo
+consenso, solo in HTTPS, mai sulle postazioni); numero da comporre con il prefisso per
+l'esterno, limite di voci con il taglio segnalato, `ETag` e 304, 8 costruzioni contemporanee e
+120 richieste al minuto per telefono; URL nei file generati, tasto «Rubrica» e variabili
+`directory` nei template; ultimo scaricamento registrato sul telefono e, per i personali, visibile
+solo all'utente; impostazioni «Rubrica sui telefoni» da REST, pannello e TUI; migrazione del
+tenant 20; seed delle ACL (8) e `check-security` (17) invariati. Prova 16v verde il 2026-12-08:
+giro completo su debian-12 con 4448 verifiche e su alpine-3.22 con 4450 verifiche (397 della 16v
+su entrambi); suite della workspace 3477 test verdi. Difetti trovati e corretti: il profilo
+d'esempio della validazione dei template non aveva gli URL della directory (422 «variabile non
+definita» per `{{ directory.json_url }}` nelle «Aggiunte»); i Badge Success, Warning e Info
+senza colori in tutti i temi; due attese dello script 16v; il conteggio delle operazioni nel
+test del protocollo della TUI (203). Limiti: nessun telefono fisico, le parti **[ASSUNZIONE]**
+dei formati vanno confermate su hardware; chi ha token e MAC di un telefono legge quello che
+legge il telefono (mTLS per telefono nel backlog della Fase 11).
+
+## Fase 3, pezzo 7: contatti personali e legame utente-interno (branch `feat/phase3-personal-contacts`, merge in `develop` il 2026-12-08)
 
 Spec `docs/superpowers/specs/2026-12-07-phase3-personal-contacts-design.md`, piano
 `docs/superpowers/plans/2026-12-07-phase3-personal-contacts.md`. Legame facoltativo uno a uno
@@ -46,7 +129,7 @@ destinazione della rotta è un interno; il nome segue la chiamata (cellulare, fo
 trasferimenti, segreteria); chi gestisce server, database e backup legge tutto; gli utenti oltre
 al primo si creano ancora in MongoDB.
 
-## Fase 3, pezzo 6: rubrica condivisa e nome del chiamante (branch `feat/phase3-contacts`, merge non ancora eseguito)
+## Fase 3, pezzo 6: rubrica condivisa e nome del chiamante (branch `feat/phase3-contacts`, merge in `develop` il 2026-12-08)
 
 Spec `docs/superpowers/specs/2026-12-07-phase3-contacts-design.md`, piano
 `docs/superpowers/plans/2026-12-07-phase3-contacts.md`, prove preliminari
@@ -60,7 +143,7 @@ della Fase 3. Limiti: nessun telefono fisico; vCard, Google e Outlook nel backlo
 entrata; verbosità di Asterisk da non alzare a 3 o più in produzione (mostra la chiave);
 esportazione dalla TUI in `/srv/yggdrasil-import` bloccata da `ProtectSystem=strict`.
 
-## Fase 3, pezzo 5: TFTP integrato e guida DHCP (branch `feat/phase3-tftp-pnp`, merge non ancora eseguito)
+## Fase 3, pezzo 5: TFTP integrato e guida DHCP (branch `feat/phase3-tftp-pnp`, in `develop`)
 
 Spec `docs/superpowers/specs/2026-12-07-phase3-tftp-pnp-design.md`, piano
 `docs/superpowers/plans/2026-12-07-phase3-tftp-pnp.md`, prove preliminari
@@ -81,7 +164,7 @@ inoltre Asterisk risponde 401 a ogni SUBSCRIBE `ua-profile`, con due eventi di `
 L'unica strada senza patch è legare Asterisk a un indirizzo unicast per interfaccia (cambia
 `asterisk_config`); le alternative sono una patch di Asterisk o pjproject.
 
-## Fase 3, pezzo 4: SIP su TLS e SRTP (branch `feat/phase3-sip-tls`, merge non ancora eseguito)
+## Fase 3, pezzo 4: SIP su TLS e SRTP (branch `feat/phase3-sip-tls`, in `develop`)
 
 Spec `docs/superpowers/specs/` del pezzo 4, piano
 `docs/superpowers/plans/2026-12-05-phase3-sip-tls.md`. Task 1-10 completati: trasporto TLS
@@ -92,7 +175,7 @@ alpine-3.22 rinviata alla fine della Fase 3. Limiti: nessun telefono fisico, SRT
 `pylibsrtp` come deciso dal Task 1; le parti **[ASSUNZIONE]** del Task 1 sui produttori vanno
 confermate su hardware.
 
-## Fase 3, pezzo 3: file personalizzati e firmware (branch `feat/phase3-templates-firmware`, merge non ancora eseguito)
+## Fase 3, pezzo 3: file personalizzati e firmware (branch `feat/phase3-templates-firmware`, in `develop`)
 
 Spec `docs/superpowers/specs/2026-12-05-phase3-templates-firmware-design.md`, piano
 `docs/superpowers/plans/2026-12-05-phase3-templates-firmware.md`, prove preliminari
@@ -175,7 +258,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) chiuso (merge in `develop` il 2026-11-30). Pezzo 6 (registrazioni ed esportazione del registro, §5, spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) chiuso (merge in `develop` il 2026-12-01), con la prova end-to-end (sezione 16l) verde su debian-12 e alpine-3.22. Pezzo 7 (sicurezza, §9: firewall applicativo, rilevamento delle intrusioni, controllo dell'hardening, spec `docs/superpowers/specs/2026-12-01-phase2-security-design.md`) chiuso (merge in `develop` il 2026-12-02), con la prova end-to-end (sezione 16m) verde su debian-12 e alpine-3.22. Pezzo 8 (backup e ripristino, §11, spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`) chiuso (merge in `develop` il 2026-12-04): backup interni opzionali e spenti di default, ripristino di un tenant a caldo e ripristino completo a freddo, prova end-to-end nella sezione 16n verde su debian-12 e alpine-3.22. La Fase 2 è chiusa |
-| 3 | Provisioning e rubriche | In corso, in pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning HTTPS, sezione 16o) chiuso (merge in `develop` il 2026-12-05). Pezzo 2 (catalogo dei modelli e tasti programmabili, sezione 16p) chiuso (merge in `develop` il 2026-12-05). Pezzo 3 (file personalizzati e firmware, sezione 16q) completato sul branch `feat/phase3-templates-firmware`, prova end-to-end verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito. Pezzo 5 (TFTP integrato e guida DHCP, sezione 16s; Plug-and-Play rinviato alla Fase 11) completato sul branch `feat/phase3-tftp-pnp`, prova verde su debian-12; merge non ancora eseguito. Pezzo 6 (rubrica condivisa e nome del chiamante, sezione 16t) completato sul branch `feat/phase3-contacts`, prova verde su debian-12; merge non ancora eseguito. Pezzo 7 (contatti personali e legame utente-interno, sezione 16u) completato sul branch `feat/phase3-personal-contacts`, giro completo verde su debian-12 e alpine-3.22; merge non ancora eseguito |
+| 3 | Provisioning e rubriche | **Chiusa** il 2026-12-08, in otto pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`): telefoni e provisioning HTTPS (16o), catalogo dei modelli e tasti (16p), file personalizzati e firmware (16q), SIP su TLS e SRTP (16r), TFTP integrato e guida DHCP (16s; Plug-and-Play rinviato alla Fase 11), rubrica condivisa e nome del chiamante (16t), contatti personali e legame utente-interno (16u), directory per i telefoni (16v). Pezzi 1-7 in `develop`, pezzo 8 sul branch `feat/phase3-phone-directory` in attesa del merge. Giro completo verde su debian-12 (4448 verifiche) e alpine-3.22 (4450). Criteri d'uscita, eccezioni dichiarate e prove a mano su hardware nella voce «Fase 3 chiusa» |
 | 4 | API/WebSocket/Web CTI | Da fare |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
 | 6 | AI Agents v1: vault, tre tipi di tool, tool di sistema, tre fasi, Agent Studio | Da fare; `yggdrasil-bifrost`, `yggdrasil-vault`, `yggdrasil-sandbox`, `muspell` vuoti |

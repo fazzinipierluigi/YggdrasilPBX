@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use super::directory::{DirectoryLinks, DirectoryList};
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
 use super::{
     CommonProfile, DeviceKind, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile,
@@ -145,8 +146,18 @@ fn ring_number(ringtone: Ringtone) -> Option<u8> {
 }
 
 /// Tipo, linea, valore ed etichetta di un tasto (Task 1, §6): 15 linea, 16 BLF,
-/// 13 chiamata rapida, 0 nessuna. I tasti non di linea usano la linea `default_line`.
-fn push_key(out: &mut String, prefix: &str, key: Option<&ResolvedKey>, default_line: u8) {
+/// 13 chiamata rapida, 22 rubrica remota (pezzo 8, con `xml_phonebook` =
+/// indice della rubrica da 0), 0 nessuna. I tasti non di linea usano la
+/// linea `default_line`. `phonebook`: indice della rubrica del tasto
+/// «Rubrica»; `None` con la directory spenta (posizione vuota).
+fn push_key(
+    out: &mut String,
+    prefix: &str,
+    key: Option<&ResolvedKey>,
+    default_line: u8,
+    phonebook: Option<usize>,
+) {
+    let mut xml_phonebook = None;
     let (kind, line, value, label) = match key {
         None => ("0", default_line, "", ""),
         Some(k) => match &k.action {
@@ -155,18 +166,69 @@ fn push_key(out: &mut String, prefix: &str, key: Option<&ResolvedKey>, default_l
             KeyAction::SpeedDial { number } => {
                 ("13", default_line, number.as_str(), k.label.as_str())
             }
+            KeyAction::Directory => match phonebook {
+                Some(index) => {
+                    xml_phonebook = Some(index);
+                    ("22", default_line, "", k.label.as_str())
+                }
+                None => ("0", default_line, "", ""),
+            },
         },
     };
     push(out, &format!("{prefix}.type"), kind);
     push(out, &format!("{prefix}.line"), &line.to_string());
     push(out, &format!("{prefix}.value"), value);
     push(out, &format!("{prefix}.label"), label);
+    if let Some(index) = xml_phonebook {
+        push(out, &format!("{prefix}.xml_phonebook"), &index.to_string());
+    }
+}
+
+/// Indice (da 0) della rubrica remota aperta dal tasto «Rubrica»: l'elenco
+/// «Rubrica» se c'è, altrimenti il primo (vincolo 4 del Task 1).
+fn phonebook_index(profile: &PhoneProfile) -> Option<usize> {
+    let lists = &profile.directory.as_ref()?.lists;
+    if lists.is_empty() {
+        return None;
+    }
+    Some(
+        lists
+            .iter()
+            .position(|(list, _)| *list == DirectoryList::Rubrica)
+            .unwrap_or(0),
+    )
+}
+
+/// Rubriche remote, una per elenco con indici da 1, ricerca del nome
+/// spenta e `flash_time` in secondi, almeno 3600 (spec §7.3, vincoli 1-2 e
+/// 5 del Task 1). Niente con la directory spenta.
+fn push_directory(out: &mut String, directory: Option<&DirectoryLinks>) {
+    let Some(directory) = directory else {
+        return;
+    };
+    for (n, (list, url)) in directory.lists.iter().enumerate() {
+        let n = n + 1;
+        push_url(out, &format!("remote_phonebook.data.{n}.url"), url);
+        push(
+            out,
+            &format!("remote_phonebook.data.{n}.name"),
+            list.title(),
+        );
+    }
+    push(out, "features.remote_phonebook.enable", "0");
+    let flash = (u64::from(directory.refresh_min) * 60).max(3600);
+    push(
+        out,
+        "features.remote_phonebook.flash_time",
+        &flash.to_string(),
+    );
 }
 
 /// Con tasti gestiti, tutte le posizioni del telefono e dei moduli montati.
 fn push_keys(out: &mut String, profile: &PhoneProfile, keys: &[ResolvedKey]) {
     let model = profile.model;
     let default_line = profile.accounts.first().map_or(1, |a| a.line);
+    let phonebook = phonebook_index(profile);
     let find =
         |module: u8, index: u16| keys.iter().find(|k| k.module == module && k.index == index);
     for index in 1..=model.keys {
@@ -175,6 +237,7 @@ fn push_keys(out: &mut String, profile: &PhoneProfile, keys: &[ResolvedKey]) {
             &format!("linekey.{index}"),
             find(0, index),
             default_line,
+            phonebook,
         );
     }
     if let Some(exp) = model.expansion {
@@ -185,6 +248,7 @@ fn push_keys(out: &mut String, profile: &PhoneProfile, keys: &[ResolvedKey]) {
                     &format!("expansion_module.{module}.key.{index}"),
                     find(module, index),
                     default_line,
+                    phonebook,
                 );
             }
         }
@@ -266,6 +330,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         &profile.settings,
         profile.firmware.as_ref(),
     );
+    push_directory(&mut out, profile.directory.as_ref());
     file(out)
 }
 

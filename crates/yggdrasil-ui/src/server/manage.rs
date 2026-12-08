@@ -615,6 +615,11 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     // TFTP integrato (Fase 3, pezzo 5).
     crate::phones::INVALID_TFTP_PORT,
     crate::phones::TFTP_PORT_IS_SIP,
+    // Directory per i telefoni (Fase 3, pezzo 8).
+    crate::phones::DIRECTORY_NO_LISTS,
+    crate::phones::INVALID_DIRECTORY_MAX_ENTRIES,
+    crate::phones::INVALID_DIRECTORY_REFRESH,
+    crate::phones::INVALID_OUTSIDE_PREFIX,
     // Rubrica (Fase 3, pezzo 6): testi condivisi con la TUI.
     crate::contacts::NAME_REQUIRED,
     crate::contacts::FIELD_TOO_LONG_100,
@@ -921,6 +926,10 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "time_format",
     "ringtone",
     "keys",
+    // Directory per i telefoni (Fase 3, pezzo 8).
+    "max_entries",
+    "refresh_min",
+    "outside_prefix",
 ];
 
 // --- Backend --------------------------------------------------------------

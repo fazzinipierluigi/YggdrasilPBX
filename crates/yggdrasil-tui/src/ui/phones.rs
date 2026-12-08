@@ -15,6 +15,11 @@
 //! sola lettura e, nel dettaglio, il firmware e il file personalizzato del
 //! telefono (`ui/phone_files.rs`).
 //!
+//! Pezzo 8: la scheda «Rubrica» (rubrica sui telefoni del tenant, come la
+//! card della scheda Impostazioni del pannello: valori, avvisi, URL
+//! d'esempio e modulo con `m`) e, nel dettaglio del telefono, l'ultimo
+//! scaricamento della rubrica. Nessun dato dei contatti personali.
+//!
 //! Testi, etichette e validazioni sono quelli di `yggdrasil_ui::phones`. La
 //! password SIP e il token non passano mai di qui: l'URL col token lo manda
 //! il servizio solo a chi ha `Phones: Scrittura`.
@@ -48,10 +53,21 @@ use yggdrasil_ui::phones::{
     refused_reason_label, remove_unknown_question, settings_notes, time_format_label,
     validate_label, validate_resync, warning_label,
 };
+use yggdrasil_ui::phones::{
+    DIRECTORY_CARD, DIRECTORY_CARD_DESCRIPTION, DIRECTORY_ENABLE, DIRECTORY_ENABLE_HINT,
+    DIRECTORY_FANVIL_NOTE, DIRECTORY_FORMAT_NAMES, DIRECTORY_FORMATS, DIRECTORY_LAST,
+    DIRECTORY_LIST_EXTENSIONS, DIRECTORY_LIST_PERSONAL, DIRECTORY_LIST_PERSONAL_HINT,
+    DIRECTORY_LIST_SHARED, DIRECTORY_LISTS, DIRECTORY_MAX_ENTRIES, DIRECTORY_MAX_ENTRIES_HINT,
+    DIRECTORY_NEVER, DIRECTORY_OUTSIDE_PREFIX, DIRECTORY_OUTSIDE_PREFIX_HINT, DIRECTORY_PHONE_CARD,
+    DIRECTORY_PLAIN_HTTP_DETAIL, DIRECTORY_PLAIN_HTTP_WARNING, DIRECTORY_PROVISIONING_OFF,
+    DIRECTORY_REFRESH, DIRECTORY_REFRESH_HINT, DIRECTORY_SAVED, DIRECTORY_SEARCH,
+    DIRECTORY_SNOM_TBOOK_WARNING, DIRECTORY_TOKEN_MASKED, DIRECTORY_TRUNCATED, DIRECTORY_UNCHANGED,
+    directory_vendor_label,
+};
 use yggdrasil_ui::server::phones::{mask_prov_url, mask_tftp_url};
 use yggdrasil_ui::server::{
-    AccessLevel, DhcpHintView, ExtraLineRow, ManageError, OverridesForm, PhoneForm,
-    ProvisioningForm,
+    AccessLevel, DhcpHintView, DirectoryForm, DirectorySettingsView, ExtraLineRow, ManageError,
+    OverridesForm, PhoneForm, ProvisioningForm,
 };
 
 use crate::protocol::{Identity, Op};
@@ -226,6 +242,44 @@ pub struct DetailItem {
     /// Firmware desiderato, attuale e stato.
     #[serde(default)]
     pub firmware: Option<PhoneFirmwareItem>,
+    /// Ultimo scaricamento della rubrica (pezzo 8): mai i contatti
+    /// personali.
+    #[serde(default)]
+    pub last_directory: Option<DirectoryFetchItem>,
+    /// Formati della rubrica serviti al telefono; `None` con la rubrica
+    /// spenta.
+    #[serde(default)]
+    pub directory: Option<PhoneDirectoryItem>,
+}
+
+/// Ultimo scaricamento della rubrica del telefono.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DirectoryFetchItem {
+    #[serde(default)]
+    pub at: Option<String>,
+    pub ip: String,
+    pub format: String,
+    pub scheme: String,
+    pub entries: u32,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub search: bool,
+    #[serde(default)]
+    pub unchanged: bool,
+}
+
+/// URL della rubrica serviti al telefono, con il token `<token>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PhoneDirectoryItem {
+    #[serde(default)]
+    pub formats: Vec<DirectoryUrlItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DirectoryUrlItem {
+    pub name: String,
+    pub url: String,
 }
 
 /// Risposta di `ProvisioningGet`. `Debug` è scritto a mano: mai il token
@@ -317,16 +371,19 @@ pub enum PhonesTab {
     Templates,
     Files,
     Firmware,
+    /// Rubrica sui telefoni (pezzo 8).
+    Directory,
 }
 
 impl PhonesTab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Phones,
         Self::Unknown,
         Self::Settings,
         Self::Templates,
         Self::Files,
         Self::Firmware,
+        Self::Directory,
     ];
 
     fn label(self) -> &'static str {
@@ -337,6 +394,7 @@ impl PhonesTab {
             Self::Templates => TAB_TEMPLATES,
             Self::Files => TAB_FILES,
             Self::Firmware => TAB_FIRMWARE,
+            Self::Directory => DIRECTORY_PHONE_CARD,
         }
     }
 
@@ -375,6 +433,8 @@ pub enum PhonesCall {
     FilePreview,
     /// Scheda «Firmware».
     Firmware,
+    /// Rubrica sui telefoni della scheda Impostazioni (pezzo 8).
+    Directory,
 }
 
 /// Modulo del telefono: nuovo, o modifica del MAC dato.
@@ -390,6 +450,9 @@ pub struct PhonesView {
     phones: Option<Vec<PhoneItem>>,
     unknown: Option<Vec<UnknownItem>>,
     settings: Option<SettingsItem>,
+    /// Rubrica sui telefoni (pezzo 8).
+    directory: Option<DirectorySettingsView>,
+    directory_error: Option<String>,
     /// Catalogo dei modelli, dal servizio.
     models: Option<Vec<ModelItem>>,
     templates: Option<Vec<TemplateRowItem>>,
@@ -423,6 +486,8 @@ impl PhonesView {
             phones: None,
             unknown: None,
             settings: None,
+            directory: None,
+            directory_error: None,
             models: None,
             templates: None,
             detail_mac: None,
@@ -463,6 +528,9 @@ impl PhonesView {
             }
             PhonesTab::Settings => {
                 vec![Self::call(PhonesCall::Settings, Op::ProvisioningGet)]
+            }
+            PhonesTab::Directory => {
+                vec![Self::call(PhonesCall::Directory, Op::DirectorySettingsGet)]
             }
             PhonesTab::Templates => {
                 vec![Self::call(PhonesCall::Templates, Op::PhoneTemplatesList)]
@@ -523,7 +591,7 @@ impl PhonesView {
         match self.tab {
             PhonesTab::Phones => self.phones.as_ref().map_or(0, Vec::len),
             PhonesTab::Unknown => self.unknown.as_ref().map_or(0, Vec::len),
-            PhonesTab::Settings => 0,
+            PhonesTab::Settings | PhonesTab::Directory => 0,
             PhonesTab::Templates => self.desk_models().len(),
             PhonesTab::Files => self.file_rows().len(),
             PhonesTab::Firmware => self.firmware.as_ref().map_or(0, Vec::len),
@@ -552,6 +620,18 @@ impl PhonesView {
 
     pub fn on_reply(&mut self, call: PhonesCall, result: Result<Value, ManageError>) -> Effects {
         match call {
+            PhonesCall::Directory => {
+                if self.tab == PhonesTab::Directory {
+                    self.poll.done();
+                }
+                match result.and_then(decode::<DirectorySettingsView>) {
+                    Ok(directory) => {
+                        self.directory = Some(directory);
+                        self.directory_error = None;
+                    }
+                    Err(error) => self.directory_error = Some(error.message),
+                }
+            }
             PhonesCall::Settings => {
                 match result.and_then(decode::<SettingsItem>) {
                     Ok(settings) => {
@@ -769,7 +849,7 @@ impl PhonesView {
                 self.open_tab(PhonesTab::ALL[index]);
                 return Effects::default();
             }
-            KeyCode::Char(digit @ '1'..='6') => {
+            KeyCode::Char(digit @ '1'..='7') => {
                 self.open_tab(PhonesTab::ALL[usize::from(digit as u8 - b'1')]);
                 return Effects::default();
             }
@@ -834,6 +914,12 @@ impl PhonesView {
                 .as_ref()
                 .map_or_else(Effects::default, |settings| {
                     Effects::overlay(Overlay::Form(settings_form(settings)))
+                }),
+            (PhonesTab::Directory, KeyCode::Char('m')) => self
+                .directory
+                .as_ref()
+                .map_or_else(Effects::default, |directory| {
+                    Effects::overlay(Overlay::Form(directory_form(directory)))
                 }),
             (PhonesTab::Settings, KeyCode::Char('r')) => match ctx.identity {
                 Identity::Tenant { .. } if self.settings.is_some() => {
@@ -973,6 +1059,11 @@ impl PhonesView {
                 keys.push(("m", "modifica"));
                 keys.push(("r", "nuovo URL"));
             }
+            PhonesTab::Directory => {
+                if self.directory.is_some() {
+                    keys.push(("m", "modifica"));
+                }
+            }
             PhonesTab::Templates => {
                 if self.selected_model().is_some() {
                     keys.push(("Invio", TAB_KEYS));
@@ -1051,6 +1142,15 @@ impl PhonesView {
                         .map(|settings| settings_lines(settings, &mut lines))
                         .is_some()
                 }
+                PhonesTab::Directory => {
+                    if let Some(error) = &self.directory_error {
+                        lines.push(Line::styled(error.clone(), error_style()));
+                    }
+                    self.directory
+                        .as_ref()
+                        .map(|directory| directory_lines(directory, &mut lines))
+                        .is_some()
+                }
                 PhonesTab::Files => self
                     .files
                     .as_ref()
@@ -1085,7 +1185,8 @@ impl PhonesView {
                 },
             }
         };
-        let failed = self.error.is_some() || self.settings_error.is_some();
+        let failed =
+            self.error.is_some() || self.settings_error.is_some() || self.directory_error.is_some();
         if !loaded && !failed {
             lines.push(Line::styled(READING, muted_style()));
         }
@@ -1410,6 +1511,7 @@ fn detail_lines(detail: &DetailItem, model: Option<&ModelItem>, lines: &mut Vec<
             refused.ip
         )));
     }
+    directory_fetch_lines(detail, lines);
     if !detail.lines.is_empty() {
         lines.push(Line::raw(format!("{EFFECTIVE_LINES_LABEL}:")));
         let dect = model.is_some_and(ModelItem::dect);
@@ -1816,6 +1918,170 @@ pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
             ringtone: Some(form.value("ringtone").to_string()),
         },
     })
+}
+
+// --- Rubrica sui telefoni (pezzo 8) --------------------------------------
+
+fn yes_no(on: bool) -> &'static str {
+    if on { YES } else { NO }
+}
+
+/// Sezione «Rubrica sui telefoni» della scheda Impostazioni: valori, avvisi
+/// e URL d'esempio per produttore (token mascherato senza `Scrittura`).
+pub fn directory_lines(directory: &DirectorySettingsView, lines: &mut Vec<Line<'static>>) {
+    lines.push(Line::styled(DIRECTORY_CARD, bold()));
+    lines.push(Line::styled(DIRECTORY_CARD_DESCRIPTION, muted_style()));
+    if directory.plain_http {
+        lines.push(Line::styled(
+            format!("! {DIRECTORY_PLAIN_HTTP_WARNING}: {DIRECTORY_PLAIN_HTTP_DETAIL}"),
+            error_style(),
+        ));
+    }
+    lines.push(Line::styled(
+        format!("! {DIRECTORY_SNOM_TBOOK_WARNING}"),
+        warning_style(),
+    ));
+    lines.push(Line::raw(format!(
+        "{DIRECTORY_ENABLE}: {}",
+        yes_no(directory.enabled)
+    )));
+    lines.push(Line::raw(format!(
+        "{DIRECTORY_LISTS}: {DIRECTORY_LIST_EXTENSIONS} {} · {DIRECTORY_LIST_SHARED} {} · {DIRECTORY_LIST_PERSONAL} {}",
+        yes_no(directory.extensions),
+        yes_no(directory.shared),
+        yes_no(directory.personal)
+    )));
+    lines.push(Line::raw(format!(
+        "{DIRECTORY_MAX_ENTRIES}: {}",
+        directory.max_entries
+    )));
+    lines.push(Line::raw(format!(
+        "{DIRECTORY_REFRESH}: {}",
+        directory.refresh_min
+    )));
+    let prefix = if directory.outside_prefix.is_empty() {
+        "—".to_string()
+    } else {
+        directory.outside_prefix.clone()
+    };
+    lines.push(Line::raw(format!("{DIRECTORY_OUTSIDE_PREFIX}: {prefix}")));
+    if directory.formats.is_empty() {
+        lines.push(Line::styled(DIRECTORY_PROVISIONING_OFF, muted_style()));
+        return;
+    }
+    lines.push(Line::raw(format!("{DIRECTORY_FORMATS}:")));
+    for format in &directory.formats {
+        lines.push(Line::raw(format!(
+            "  {}: {}",
+            directory_vendor_label(format.vendor.as_deref()),
+            format.url
+        )));
+    }
+    lines.push(Line::styled(DIRECTORY_FANVIL_NOTE, muted_style()));
+    if directory.url_masked {
+        lines.push(Line::styled(DIRECTORY_TOKEN_MASKED, muted_style()));
+    }
+}
+
+/// «Ultimo scaricamento della rubrica» nel dettaglio del telefono: data,
+/// IP, schema, formato, voci e i segni «tagliata», «ricerca», «invariata»;
+/// «Mai scaricata» con la rubrica accesa. Mai i contatti personali.
+fn directory_fetch_lines(detail: &DetailItem, lines: &mut Vec<Line<'static>>) {
+    match &detail.last_directory {
+        Some(last) => {
+            let mut marks: Vec<&str> = Vec::new();
+            for (on, text) in [
+                (last.truncated, DIRECTORY_TRUNCATED),
+                (last.search, DIRECTORY_SEARCH),
+                (last.unchanged, DIRECTORY_UNCHANGED),
+            ] {
+                if on {
+                    marks.push(text);
+                }
+            }
+            let marks = if marks.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", marks.join(", "))
+            };
+            lines.push(Line::raw(format!(
+                "{DIRECTORY_LAST}: {} · {} · {} · {} · {} voci{marks}",
+                when(last.at.as_deref()),
+                last.ip,
+                label_of(&SCHEMES, &last.scheme),
+                label_of(&DIRECTORY_FORMAT_NAMES, &last.format),
+                last.entries,
+            )));
+        }
+        None if detail.directory.is_some() => {
+            lines.push(Line::raw(format!("{DIRECTORY_LAST}: {DIRECTORY_NEVER}")));
+        }
+        None => {}
+    }
+}
+
+/// Modulo «Rubrica sui telefoni»: i quattro interruttori come Sì/No.
+fn directory_form(directory: &DirectorySettingsView) -> FormOverlay {
+    let switch = |name: &'static str, label: &str, on: bool| {
+        Field::select(
+            name,
+            label,
+            vec![
+                ("true".to_string(), YES.to_string()),
+                ("false".to_string(), NO.to_string()),
+            ],
+        )
+        .with_value(if on { "true" } else { "false" })
+    };
+    let form = Form::new(
+        DIRECTORY_CARD,
+        vec![
+            switch("enabled", DIRECTORY_ENABLE, directory.enabled).hint(DIRECTORY_ENABLE_HINT),
+            switch(
+                "extensions",
+                DIRECTORY_LIST_EXTENSIONS,
+                directory.extensions,
+            ),
+            switch("shared", DIRECTORY_LIST_SHARED, directory.shared),
+            switch("personal", DIRECTORY_LIST_PERSONAL, directory.personal)
+                .hint(DIRECTORY_LIST_PERSONAL_HINT),
+            Field::text("max_entries", DIRECTORY_MAX_ENTRIES)
+                .with_value(directory.max_entries.to_string())
+                .hint(DIRECTORY_MAX_ENTRIES_HINT),
+            Field::text("refresh_min", DIRECTORY_REFRESH)
+                .with_value(directory.refresh_min.to_string())
+                .hint(DIRECTORY_REFRESH_HINT),
+            Field::text("outside_prefix", DIRECTORY_OUTSIDE_PREFIX)
+                .with_value(directory.outside_prefix.clone())
+                .max_chars(4)
+                .hint(DIRECTORY_OUTSIDE_PREFIX_HINT),
+        ],
+    );
+    form_overlay(
+        vec![DIRECTORY_SNOM_TBOOK_WARNING.to_string()],
+        form,
+        Submit::DirectorySettings,
+    )
+}
+
+/// Operazione del modulo della rubrica: il server convalida con gli stessi
+/// testi del pannello.
+pub fn directory_op(form: &Form) -> Result<Op, ManageError> {
+    Ok(Op::DirectorySettingsSet {
+        settings: DirectoryForm {
+            enabled: form.value("enabled").to_string(),
+            extensions: form.value("extensions").to_string(),
+            shared: form.value("shared").to_string(),
+            personal: form.value("personal").to_string(),
+            max_entries: form.value("max_entries").trim().to_string(),
+            refresh_min: form.value("refresh_min").trim().to_string(),
+            outside_prefix: form.value("outside_prefix").trim().to_string(),
+        },
+    })
+}
+
+pub fn directory_done() -> String {
+    DIRECTORY_SAVED.to_string()
 }
 
 /// Cancellazione del modello dei tasti di un modello di telefono.

@@ -13,6 +13,7 @@ use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
 use crate::parking::{PARKED_CALLS_COLLECTION, PARKING_LOTS_COLLECTION};
+use crate::provisioning::directory::DIRECTORY_SETTINGS_ID;
 use crate::provisioning::file_templates::{FIRMWARE_DOC_ID, PHONE_FILE_TEMPLATES_COLLECTION};
 use crate::provisioning::{
     PHONE_KEY_TEMPLATES_COLLECTION, PHONES_COLLECTION, PROVISIONING_COLLECTION, SETTINGS_ID,
@@ -787,6 +788,54 @@ fn personal_contacts_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Directory per i telefoni: `up` non scrive (campi assenti = predefiniti,
+/// nessun indice nuovo).
+fn phone_directory_up(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async { Ok(()) })
+}
+
+/// Toglie quello che un binario precedente non conosce: `last_directory` e
+/// `last_personal` dei telefoni, le impostazioni della directory, la scelta
+/// `phone_directory` e i tasti `directory` di telefoni e modelli dei tasti
+/// (che non saprebbe leggere).
+fn phone_directory_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let phones = db.collection::<Document>(PHONES_COLLECTION);
+        phones
+            .update_many(
+                doc! { "$or": [
+                    { "last_directory": { "$exists": true } },
+                    { "last_personal": { "$exists": true } },
+                ] },
+                doc! { "$unset": { "last_directory": "", "last_personal": "" } },
+            )
+            .await?;
+        let directory_key = doc! { "keys": { "kind.type": "directory" } };
+        phones
+            .update_many(
+                doc! { "keys.kind.type": "directory" },
+                doc! { "$pull": directory_key.clone() },
+            )
+            .await?;
+        db.collection::<Document>(PHONE_KEY_TEMPLATES_COLLECTION)
+            .update_many(
+                doc! { "keys.kind.type": "directory" },
+                doc! { "$pull": directory_key },
+            )
+            .await?;
+        db.collection::<Document>(PROVISIONING_COLLECTION)
+            .delete_one(doc! { "_id": DIRECTORY_SETTINGS_ID })
+            .await?;
+        db.collection::<Document>(PERSONAL_SETTINGS_COLLECTION)
+            .update_many(
+                doc! { "phone_directory": { "$exists": true } },
+                doc! { "$unset": { "phone_directory": "" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -905,6 +954,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "contatti personali e legame utente-interno: indici di personal_contacts (owner con numbers.key, e con sort_key e _id) e indice unico parziale extensions.user_id_1 (down: cancella personal_contacts e personal_settings, toglie l'indice e il campo user_id degli interni)",
             up: personal_contacts_up,
             down: personal_contacts_down,
+        },
+        MigrationStep {
+            version: 20,
+            description: "directory per i telefoni: nessuna scrittura (down: toglie last_directory e last_personal dai telefoni, cancella il documento directory di provisioning, toglie phone_directory da personal_settings e i tasti directory da phones e phone_key_templates)",
+            up: phone_directory_up,
+            down: phone_directory_down,
         },
     ],
 };

@@ -7,6 +7,7 @@ use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{FetchScheme, ModelInfo, Transport, Vendor, find_model};
+use super::directory::{DirectoryLinks, LastDirectory, LastPersonal};
 use super::firmware::FirmwareRef;
 use super::keys::{Key, ResolvedKey};
 use super::mac::Mac;
@@ -88,6 +89,13 @@ pub struct Phone {
     /// (telefoni mai cifrati): falso, e il documento non lo scrive.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secure_provisioned: bool,
+    /// Ultimo scaricamento della directory (pezzo 8). Assente: mai.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_directory: Option<LastDirectory>,
+    /// Ultimo scaricamento dei contatti personali: solo per `GET /me`
+    /// dell'utente, mai nella REST dei telefoni. Assente: mai.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_personal: Option<LastPersonal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -506,6 +514,9 @@ pub struct PhoneProfile {
     /// Il telefono ha già ricevuto TLS o SRTP ([`Phone::secure_provisioned`]):
     /// le linee senza sicurezza scrivono i valori espliciti di «spento».
     pub secure_provisioned: bool,
+    /// URL della directory (pezzo 8); `None` con la directory spenta e per
+    /// Gigaset: il file è identico a quello del pezzo 7.
+    pub directory: Option<DirectoryLinks>,
 }
 
 impl LineAccount {
@@ -590,6 +601,7 @@ impl fmt::Debug for PhoneProfile {
             .field("keys", &self.keys)
             .field("expansion_modules", &self.expansion_modules)
             .field("firmware", &self.firmware)
+            .field("directory", &self.directory)
             .finish()
     }
 }
@@ -846,6 +858,8 @@ mod tests {
             overrides: PhoneOverrides::default(),
             keys: None,
             secure_provisioned: false,
+            last_directory: None,
+            last_personal: None,
         };
         let doc = mongodb::bson::to_document(&phone).unwrap();
         assert_eq!(doc.get_str("_id").unwrap(), "805ec0aa1601");
@@ -922,6 +936,8 @@ mod tests {
             },
             keys: None,
             secure_provisioned: false,
+            last_directory: None,
+            last_personal: None,
         }
     }
 
@@ -990,6 +1006,40 @@ mod tests {
         assert_eq!(back.keys, Some(vec![]));
     }
 
+    #[test]
+    fn phone_without_new_fields_reads_as_before() {
+        // Documento del pezzo 7: niente `last_directory` né `last_personal`.
+        let saved = saved_phone();
+        let document = mongodb::bson::to_document(&saved).unwrap();
+        assert!(!document.contains_key("last_directory"));
+        assert!(!document.contains_key("last_personal"));
+        let phone: Phone = mongodb::bson::from_document(document).unwrap();
+        assert!(phone.last_directory.is_none() && phone.last_personal.is_none());
+
+        // Con i campi: tornano uguali.
+        let mut with = saved_phone();
+        with.last_directory = Some(crate::provisioning::directory::LastDirectory {
+            at: DateTime::from_millis(1_000),
+            ip: "192.0.2.10".into(),
+            format: "poly".into(),
+            scheme: FetchScheme::Https,
+            entries: 7,
+            truncated: false,
+            search: false,
+            unchanged: false,
+        });
+        with.last_personal = Some(crate::provisioning::directory::LastPersonal {
+            at: DateTime::from_millis(1_000),
+            ip: "192.0.2.10".into(),
+            user_id: "u1".into(),
+            entries: 2,
+        });
+        let back: Phone =
+            mongodb::bson::from_document(mongodb::bson::to_document(&with).unwrap()).unwrap();
+        assert_eq!(back.last_directory, with.last_directory);
+        assert_eq!(back.last_personal, with.last_personal);
+    }
+
     fn account(number: &str, password: &str) -> Account {
         Account {
             number: number.into(),
@@ -1027,6 +1077,7 @@ mod tests {
             expansion_modules: 0,
             firmware: None,
             secure_provisioned: false,
+            directory: None,
         };
         let d = format!("{profile:?}");
         for n in 1..=3 {
@@ -1066,6 +1117,7 @@ mod tests {
                 url: format!("{url}fw-0123456789abcdef-T54W.rom"),
             }),
             secure_provisioned: false,
+            directory: None,
         };
         for text in [format!("{profile:?}"), format!("{profile:#?}")] {
             assert!(!text.contains(token), "{text}");

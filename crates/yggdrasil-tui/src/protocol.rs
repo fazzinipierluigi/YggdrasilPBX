@@ -10,10 +10,11 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::contacts::{CallerNameMode, ImportMode};
 use yggdrasil_ui::server::{
-    AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, ExtensionInput,
-    ExtensionSettingsInput, InboundRouteInput, KeyRow, KeysForm, NetworkInput, OutboundRouteInput,
-    PathViewChoice, PhoneForm, Pin, PlatformProvisioningForm, PlatformTrunkTarget,
-    ProvisioningForm, QueueInput, ScheduleInput, TenantSettingsForm, TrunkInput,
+    AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, DirectoryForm,
+    ExtensionInput, ExtensionSettingsInput, InboundRouteInput, KeyRow, KeysForm, NetworkInput,
+    OutboundRouteInput, PathViewChoice, PhoneForm, Pin, PlatformProvisioningForm,
+    PlatformTrunkTarget, ProvisioningForm, QueueInput, ScheduleInput, TenantSettingsForm,
+    TrunkInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -806,6 +807,15 @@ pub enum Op {
     ContactsSettingsSet {
         caller_name: CallerNameMode,
     },
+    /// Rubrica sui telefoni del tenant (Fase 3, pezzo 8): la vista della
+    /// card del pannello (`DirectorySettingsView`), con il token negli URL
+    /// d'esempio solo per `Phones: Scrittura`. `Phones: Lettura`.
+    DirectorySettingsGet,
+    /// Salva la rubrica sui telefoni con i campi del modulo del pannello;
+    /// stessi errori della REST e del pannello. `Phones: Scrittura`.
+    DirectorySettingsSet {
+        settings: DirectoryForm,
+    },
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1247,6 +1257,8 @@ impl Op {
             Self::ContactsExportPath { .. } => "contacts_export_path",
             Self::ContactsSettingsGet => "contacts_settings_get",
             Self::ContactsSettingsSet { .. } => "contacts_settings_set",
+            Self::DirectorySettingsGet => "directory_settings_get",
+            Self::DirectorySettingsSet { .. } => "directory_settings_set",
         }
     }
 
@@ -1454,7 +1466,9 @@ impl Op {
             | Self::ContactsImportPath { .. }
             | Self::ContactsExportPath { .. }
             | Self::ContactsSettingsGet
-            | Self::ContactsSettingsSet { .. } => false,
+            | Self::ContactsSettingsSet { .. }
+            | Self::DirectorySettingsGet
+            | Self::DirectorySettingsSet { .. } => false,
         }
     }
 }
@@ -2326,13 +2340,17 @@ mod tests {
             Op::ContactsSettingsSet {
                 caller_name: CallerNameMode::SeManca,
             },
+            Op::DirectorySettingsGet,
+            Op::DirectorySettingsSet {
+                settings: DirectoryForm::default(),
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 201);
+        assert_eq!(ops.len(), 203);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

@@ -26,6 +26,13 @@
 //!   language, networks}`;
 //! - `POST /{slug}/provisioning/token` (`Scrittura`), corpo facoltativo
 //!   `{"immediate": bool}`;
+//! - `GET /{slug}/provisioning/directory` (`Lettura`) →
+//!   `DirectorySettingsView` (directory per i telefoni, pezzo 8), con il
+//!   token negli URL d'esempio solo per `Scrittura` (altrimenti `<token>`);
+//! - `PUT /{slug}/provisioning/directory` (`Scrittura`) `{enabled,
+//!   extensions, shared, personal, max_entries, refresh_min,
+//!   outside_prefix}` (sostituzione; un campo assente prende il
+//!   predefinito) → `DirectorySettingsView`; 422 `{"field", "message"}`;
 //! - `GET /{slug}/provisioning/unknown` (`Lettura`) → `[UnknownRow]`;
 //! - `DELETE /{slug}/provisioning/unknown/{mac}` (`Scrittura`) → 204;
 //! - `GET /{slug}/phone-files` (`Lettura`) → `[FileTemplateRow]`, senza
@@ -129,6 +136,12 @@ inventory::submit! {
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "provisioning.token.rotate", route: "POST /{tenant}/provisioning/token" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "provisioning.directory.read", route: "GET /{tenant}/provisioning/directory" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "provisioning.directory.set", route: "PUT /{tenant}/provisioning/directory" }
 }
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "provisioning.unknown.list", route: "GET /{tenant}/provisioning/unknown" }
@@ -424,6 +437,49 @@ async fn rotate_token(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+async fn get_directory(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(EffectiveRoles(roles)): Extension<EffectiveRoles>,
+    elevated: Option<Extension<Elevated>>,
+) -> Result<Response, ServiceError> {
+    let elevated = elevated.is_some_and(|Extension(Elevated(value))| value);
+    let can_write = check_permission(&roles, elevated, PHONES_SCRITTURA).is_ok();
+    let view = service::directory_settings(&state, &tenant, can_write).await?;
+    let mut response = Json(view).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+/// 422 con il campo nel JSON (`{"field", "message"}`), come le altre
+/// impostazioni con più campi (spec §13.1 del pezzo 8).
+async fn put_directory(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(TenantUser(user)): Extension<TenantUser>,
+    Json(input): Json<service::DirectorySettingsInput>,
+) -> Response {
+    match service::save_directory_settings(&state, &tenant, &user, input).await {
+        Ok(view) => {
+            let mut response = Json(view).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(ServiceError::Invalid { field, message }) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "field": field, "message": message })),
+        )
+            .into_response(),
+        Err(error) => error.into_response(),
+    }
 }
 
 async fn list_unknown(
@@ -759,6 +815,7 @@ fn tenant_router(state: AppState) -> Router {
         .route("/phone-templates/{vendor}/{model}", get(get_template))
         .route("/provisioning", get(get_settings))
         .route("/provisioning/unknown", get(list_unknown))
+        .route("/provisioning/directory", get(get_directory))
         .route("/phone-files", get(list_file_templates))
         .route("/firmware", get(list_firmware))
         .route_layer(axum::Extension(RequiredPermission {
@@ -778,6 +835,7 @@ fn tenant_router(state: AppState) -> Router {
         )
         .route("/provisioning", axum::routing::put(put_settings))
         .route("/provisioning/token", post(rotate_token))
+        .route("/provisioning/directory", axum::routing::put(put_directory))
         .route("/provisioning/unknown/{mac}", delete(delete_unknown))
         .route(
             "/phone-files/{vendor}/{model}",

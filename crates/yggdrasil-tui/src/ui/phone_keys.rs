@@ -19,11 +19,12 @@ use yggdrasil_ui::phones::{
     DECT_NO_KEYS, EFFECTIVE_KEYS_LABEL, KEY_ACTIONS, KEY_DUPLICATE, KEY_EXTENSION_LABEL,
     KEY_KIND_INVALID, KEY_KIND_LABEL, KEY_KINDS, KEY_LABEL_LABEL, KEY_LINE_LABEL, KEY_LINE_MISSING,
     KEY_LINE_NOT_ALLOWED, KEY_NUMBER_LABEL, KEY_POSITION_MISSING, KEY_SERVICE_INVALID,
-    KEY_SERVICE_LABEL, KEY_SLOT_LABEL, KEY_SLOT_MISSING, KEY_VALUE_MISSING, KEYS_COPY_TEMPLATE,
-    KEYS_INHERIT, KEYS_MODE_LABEL, KEYS_MODES, KEYS_NOT_COPIED, KEYS_SAVED, LINE_KEYS_NOTE,
-    MAX_KEY_LABEL, NO_KEYS, POSITION_LABEL, READING, SERVICE_CODES, TAB_KEYS, TAB_TEMPLATES,
-    TEMPLATE_SAVED, WARNINGS_LABEL, format_mac, key_error_text, key_warning_text, label_of,
-    line_label, position_label, service_code_label, validate_key_label, validate_speed_dial,
+    KEY_SERVICE_LABEL, KEY_SLOT_LABEL, KEY_SLOT_MISSING, KEY_VALUE_LABEL, KEY_VALUE_MISSING,
+    KEYS_COPY_TEMPLATE, KEYS_INHERIT, KEYS_MODE_LABEL, KEYS_MODES, KEYS_NOT_COPIED, KEYS_SAVED,
+    LINE_KEYS_NOTE, MAX_KEY_LABEL, NO_KEYS, POSITION_LABEL, READING, SERVICE_CODES, TAB_KEYS,
+    TAB_TEMPLATES, TEMPLATE_SAVED, WARNINGS_LABEL, format_mac, key_error_text, key_warning_text,
+    label_of, line_label, position_label, service_code_label, validate_key_label,
+    validate_speed_dial,
 };
 use yggdrasil_ui::server::{KeyErrorRow, KeyRow, KeysForm, ManageError};
 
@@ -94,6 +95,7 @@ pub fn find_model<'a>(models: &'a [ModelItem], vendor: &str, model: &str) -> Opt
         .find(|m| m.vendor == vendor && m.model == model)
 }
 
+/// Tipo del tasto salvato; `Directory` (pezzo 8) non ha valore.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum KindItem {
@@ -102,6 +104,7 @@ enum KindItem {
     Park { slot: u32 },
     SpeedDial { number: String },
     Service { code: String },
+    Directory,
 }
 
 /// Tasto salvato, come lo dà il servizio.
@@ -123,6 +126,7 @@ impl KeyItem {
             KindItem::Park { slot } => ("park", slot.to_string()),
             KindItem::SpeedDial { number } => ("speed_dial", number.clone()),
             KindItem::Service { code } => ("service", code.clone()),
+            KindItem::Directory => ("directory", String::new()),
         };
         KeyRow {
             module: self.module,
@@ -137,9 +141,17 @@ impl KeyItem {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ActionItem {
-    Line { line: u8 },
-    Blf { number: String },
-    SpeedDial { number: String },
+    Line {
+        line: u8,
+    },
+    Blf {
+        number: String,
+    },
+    SpeedDial {
+        number: String,
+    },
+    /// Rubrica del telefono (pezzo 8): nessun valore.
+    Directory,
 }
 
 /// Tasto che il file scrive.
@@ -241,6 +253,7 @@ fn effective_text(key: &EffectiveKeyItem) -> String {
         ActionItem::Line { line } => ("line", line_label(false, *line)),
         ActionItem::Blf { number } => ("blf", number.clone()),
         ActionItem::SpeedDial { number } => ("speed_dial", number.clone()),
+        ActionItem::Directory => ("directory", String::new()),
     };
     format!(
         "{}  {}  {value}{}",
@@ -704,6 +717,12 @@ fn value_field(model: &ModelItem, kind: &str, value: &str) -> Field {
         "blf" => Field::text("value", KEY_EXTENSION_LABEL),
         "park" => Field::text("value", KEY_SLOT_LABEL),
         "speed_dial" => Field::text("value", KEY_NUMBER_LABEL),
+        // La rubrica non ha valore (pezzo 8).
+        "directory" => Field::select(
+            "value",
+            KEY_VALUE_LABEL,
+            vec![(String::new(), "—".to_string())],
+        ),
         _ => Field::select(
             "value",
             KEY_SERVICE_LABEL,
@@ -821,6 +840,7 @@ fn read_key(save: &KeySave, form: &Form) -> Result<KeyRow, ManageError> {
             .map_err(|_| at("value", KEY_SLOT_MISSING))?
             .to_string(),
         "speed_dial" => validate_speed_dial(raw).map_err(|message| at("value", message))?,
+        "directory" => String::new(),
         _ if SERVICE_CODES.iter().any(|(value, _, _)| *value == raw) => raw.to_string(),
         _ => return Err(at("value", KEY_SERVICE_INVALID)),
     };

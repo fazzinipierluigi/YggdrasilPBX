@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::catalog::{ModelInfo, Transport, Vendor};
+use super::directory::DirectoryList;
 use super::firmware::{FirmwareRef, served_name};
 use super::keys::{KeyAction, ResolvedKey};
 use super::model::{Account, LineAccount, PhoneProfile};
@@ -379,6 +380,7 @@ pub fn template_vars(
                 KeyAction::Line { line } => ("line", json!(line)),
                 KeyAction::Blf { number } => ("blf", json!(number)),
                 KeyAction::SpeedDial { number } => ("speed_dial", json!(number)),
+                KeyAction::Directory => ("directory", serde_json::Value::Null),
             };
             json!({
                 "module": key.module,
@@ -395,6 +397,21 @@ pub fn template_vars(
             "url": firmware.url,
             "sha256": firmware.sha256,
             "file_name": firmware.file_name,
+        })
+    });
+    // Directory (spec §12.4): `none` se spenta; URL per elenco solo dove il
+    // formato ne ha uno per elenco.
+    let directory = profile.directory.as_ref().map(|directory| {
+        let url = |list| directory.list_url(list);
+        json!({
+            "urls": {
+                "interni": url(DirectoryList::Interni),
+                "rubrica": url(DirectoryList::Rubrica),
+                "personali": url(DirectoryList::Personali),
+            },
+            "url": directory.single,
+            "json_url": directory.json_url,
+            "refresh_min": directory.refresh_min,
         })
     });
     let model = profile.model;
@@ -422,6 +439,7 @@ pub fn template_vars(
         },
         "keys": keys,
         "firmware": firmware,
+        "directory": directory,
         "tenant": { "slug": tenant_slug, "name": tenant_name },
     })
 }
@@ -863,6 +881,7 @@ mod tests {
             expansion_modules: 0,
             firmware: None,
             secure_provisioned: false,
+            directory: None,
         };
         let message = format!("cannot convert Segreta-Lunga and Segreta; url /_prov/{token}/x");
         let clean = redact(&message, &profile);

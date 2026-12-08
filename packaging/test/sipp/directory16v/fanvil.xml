@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio scritto a mano (nessun telefono). Fonti: Fanvil XML Operation Guide v1.1 (fanvil.com, 2018-08-11), sezione Push DIRECTORY: radice FanvilIPPhoneDirectory, Title, DirectoryEntry con Name, Telephone, Mobile, Other (Ring e Group nell'esempio PHP); "compatibili con Cisco, Yealink e Voismart" (prefisso della radice libero, IPPhoneDirectory fisso); guida "XML Remote Phonebook" Fanvil 2014: file singolo con radice IPPhoneDirectory e DirectoryEntry, UTF-8. CORREZIONE alla spec: radice FanvilIPPhoneDirectory, non PhoneDirectory. ASSUNZIONE: la rubrica remota dei firmware X-U legge gli stessi elementi del push. -->
+<FanvilIPPhoneDirectory>
+  <Title>Rubrica</Title>
+  <DirectoryEntry>
+    <Name>Studio Bianchi</Name>
+    <Telephone>027654321</Telephone>
+    <Mobile>3331234567</Mobile>
+  </DirectoryEntry>
+</FanvilIPPhoneDirectory>

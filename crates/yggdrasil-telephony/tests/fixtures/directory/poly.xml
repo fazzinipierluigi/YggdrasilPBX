@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Esempio scritto a mano (nessun telefono). Fonte: modulo CPAN Polycom::Contact::Directory 0.06 (readme): directory/item_list/item con ln, fn, ct, sd, rt, dc, ad, ar, bw, bb, up, file <MAC>-directory.xml sul boot server; forum Poly: ct obbligatorio e unico (senza, il contatto non si carica), solo UTF-8. ASSUNZIONE: significato dei campi oltre ln/fn/ct (qui i valori dell'esempio CPAN); sd = chiamata rapida, 0 o vuoto per non assegnarla. -->
+<directory>
+  <item_list>
+    <item>
+      <ln>Bianchi</ln>
+      <fn>Studio</fn>
+      <ct>027654321</ct>
+      <sd></sd>
+      <rt>0</rt>
+      <dc/>
+      <ad>0</ad>
+      <ar>0</ar>
+      <bw>0</bw>
+      <bb>0</bb>
+      <up>0</up>
+    </item>
+  </item_list>
+</directory>

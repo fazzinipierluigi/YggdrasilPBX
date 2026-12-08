@@ -168,7 +168,7 @@ pub const SCHEMES: [(&str, &str); 3] = [
 /// Avvisi della pagina del telefono: valore (serde di `PhoneWarning`, per
 /// i tasti il `type` di `KeyWarning`) ed etichetta, nell'ordine in cui il
 /// servizio li dà. Il testo con la posizione dei tasti: [`key_warning_text`].
-pub const WARNINGS: [(&str, &str); 12] = [
+pub const WARNINGS: [(&str, &str); 14] = [
     ("provisioning_spento", WARNING_PROVISIONING_OFF),
     ("scaricato_in_http", WARNING_FETCHED_OVER_HTTP),
     ("fuori_reti_ammesse", WARNING_OUTSIDE_NETWORKS),
@@ -181,6 +181,8 @@ pub const WARNINGS: [(&str, &str); 12] = [
     ("firmware_mancante", WARNING_FIRMWARE_MISSING),
     ("cifrato_rifiutato_in_chiaro", WARNING_SECURE_REFUSED),
     ("certificato_non_copre_host", WARNING_CERT_HOST_MISMATCH),
+    ("rubrica_tagliata", DIRECTORY_TRUNCATED_WARNING),
+    ("rubrica_mai_scaricata", DIRECTORY_NEVER_WARNING),
 ];
 /// Il file cifrato del telefono è stato chiesto in HTTP in chiaro e rifiutato.
 pub const WARNING_SECURE_REFUSED: &str = "Il telefono ha chiesto la configurazione cifrata in HTTP in chiaro e il server l'ha rifiutata: serve un URL di provisioning in HTTPS";
@@ -247,22 +249,24 @@ pub const KEYS_SOURCES: [(&str, &str); 3] = [
 ];
 
 /// Tipi di tasto: valore (serde di `KeyKind`) ed etichetta.
-pub const KEY_KINDS: [(&str, &str); 5] = [
+pub const KEY_KINDS: [(&str, &str); 6] = [
     ("line", "Linea"),
     ("blf", "BLF interno"),
     ("park", "Parcheggio"),
     ("speed_dial", "Chiamata rapida"),
     ("service", "Codice di servizio"),
+    ("directory", KEY_DIRECTORY),
 ];
 /// Posizione senza tasto (primo valore del Select del tipo, valore vuoto).
 pub const KEY_EMPTY: &str = "Nessun tasto";
 
 /// Azioni dei tasti effettivi (quelli che il file scrive): valore (serde di
 /// `KeyAction`) ed etichetta.
-pub const KEY_ACTIONS: [(&str, &str); 3] = [
+pub const KEY_ACTIONS: [(&str, &str); 4] = [
     ("line", "Linea"),
     ("blf", "BLF"),
     ("speed_dial", "Chiamata rapida"),
+    ("directory", KEY_DIRECTORY),
 ];
 
 /// Codici di servizio: valore (serde di `ServiceCode`), numero da comporre
@@ -1297,6 +1301,113 @@ pub fn conflict_message(field: &str) -> &'static str {
     }
 }
 
+// --------------------------------------------- rubrica sui telefoni ----
+//
+// Fase 3, pezzo 8: directory servita ai telefoni dal provisioning (card
+// della scheda «Impostazioni», riquadro del telefono, tasto «Rubrica»).
+// Gli stessi testi nella TUI.
+
+/// Titolo della card e del form della TUI.
+pub const DIRECTORY_CARD: &str = "Rubrica sui telefoni";
+pub const DIRECTORY_CARD_DESCRIPTION: &str = "Interni, rubrica condivisa e contatti personali che i telefoni scaricano con lo stesso URL della configurazione.";
+/// Switch principale.
+pub const DIRECTORY_ENABLE: &str = "Servi la rubrica ai telefoni";
+pub const DIRECTORY_ENABLE_HINT: &str =
+    "Accenderla cambia i file di configurazione di tutti i telefoni, dal prossimo scaricamento.";
+/// Gruppo dei tre elenchi.
+pub const DIRECTORY_LISTS: &str = "Elenchi";
+pub const DIRECTORY_LIST_EXTENSIONS: &str = "Interni";
+pub const DIRECTORY_LIST_EXTENSIONS_HINT: &str = "Gli interni del centralino, per numero.";
+pub const DIRECTORY_LIST_SHARED: &str = "Rubrica condivisa";
+pub const DIRECTORY_LIST_SHARED_HINT: &str = "I contatti della rubrica del tenant.";
+pub const DIRECTORY_LIST_PERSONAL: &str = "Contatti personali";
+pub const DIRECTORY_LIST_PERSONAL_HINT: &str = "Solo per chi lo sceglie nella pagina «I miei contatti», solo sul telefono del suo interno e solo in HTTPS; mai sulle postazioni.";
+pub const DIRECTORY_MAX_ENTRIES: &str = "Voci al massimo";
+pub const DIRECTORY_MAX_ENTRIES_HINT: &str =
+    "Da 50 a 5000 per elenco; alcuni telefoni ne tengono meno (Fanvil e Poly 500).";
+pub const DIRECTORY_REFRESH: &str = "Aggiornamento (minuti)";
+pub const DIRECTORY_REFRESH_HINT: &str =
+    "Ogni quanti minuti i telefoni che lo permettono riscaricano la rubrica, da 15 a 1440.";
+pub const DIRECTORY_OUTSIDE_PREFIX: &str = "Prefisso per l'esterno";
+pub const DIRECTORY_OUTSIDE_PREFIX_HINT: &str =
+    "Da 0 a 4 cifre davanti ai numeri esterni (per esempio 0); vuoto: nessuno.";
+/// Alert sempre visibile con la directory accesa.
+pub const DIRECTORY_SNOM_TBOOK_WARNING: &str =
+    "Sui telefoni Snom la rubrica locale viene sostituita";
+/// Alert con un URL pubblico `http://`.
+pub const DIRECTORY_PLAIN_HTTP_WARNING: &str = "I contatti personali arrivano solo in HTTPS";
+pub const DIRECTORY_PLAIN_HTTP_DETAIL: &str = "L'URL pubblico della piattaforma è in HTTP: i telefoni ricevono interni e rubrica condivisa, mai i contatti personali.";
+/// Accesa con tutti gli elenchi spenti (422 sul campo `enabled`).
+pub const DIRECTORY_NO_LISTS: &str = "Scegli almeno un elenco";
+pub const INVALID_DIRECTORY_MAX_ENTRIES: &str = "Le voci vanno da 50 a 5000";
+pub const INVALID_DIRECTORY_REFRESH: &str = "L'intervallo va da 15 a 1440 minuti";
+pub const INVALID_OUTSIDE_PREFIX: &str = "Il prefisso per l'esterno ha al massimo 4 cifre";
+pub const DIRECTORY_SAVED: &str = "Rubrica sui telefoni salvata";
+/// Tabella dei formati.
+pub const DIRECTORY_FORMATS: &str = "Formati per produttore";
+pub const DIRECTORY_FORMATS_HINT: &str = "Gli URL entrano da soli nei file di configurazione; <mac> è il MAC del telefono, senza separatori.";
+pub const DIRECTORY_FORMAT_VENDOR: &str = "Produttore";
+pub const DIRECTORY_FORMAT_URL: &str = "URL d'esempio";
+/// Riga del JSON generico nella tabella (servito a tutti).
+pub const DIRECTORY_JSON: &str = "JSON (tutti i produttori)";
+/// Fanvil non cambia il file di configurazione: l'URL si digita a mano.
+pub const DIRECTORY_FANVIL_NOTE: &str =
+    "Fanvil: l'URL non entra nel file di configurazione, va inserito a mano nel telefono.";
+pub const DIRECTORY_TOKEN_MASKED: &str =
+    "Il token è nascosto: lo vede solo chi può modificare i telefoni.";
+pub const DIRECTORY_PROVISIONING_OFF: &str =
+    "Gli URL compaiono quando la piattaforma ha configurato il provisioning.";
+pub const DIRECTORY_UPDATED: &str = "Ultimo salvataggio";
+
+/// Riquadro «Rubrica» della pagina del telefono e voce della TUI.
+pub const DIRECTORY_PHONE_CARD: &str = "Rubrica";
+pub const DIRECTORY_LAST: &str = "Ultimo scaricamento della rubrica";
+pub const DIRECTORY_NEVER: &str = "Mai scaricata";
+pub const DIRECTORY_OFF: &str = "La rubrica sui telefoni è spenta.";
+pub const DIRECTORY_FORMAT_LABEL: &str = "Formato";
+pub const DIRECTORY_ENTRIES: &str = "Voci";
+/// Badge dell'ultimo scaricamento.
+pub const DIRECTORY_TRUNCATED: &str = "Tagliata";
+pub const DIRECTORY_SEARCH: &str = "Ricerca";
+pub const DIRECTORY_UNCHANGED: &str = "Invariata";
+pub const DIRECTORY_PHONE_URLS: &str = "URL della rubrica";
+/// Avvisi del telefono (`rubrica_tagliata`, `rubrica_mai_scaricata`).
+pub const DIRECTORY_TRUNCATED_WARNING: &str = "L'ultima rubrica scaricata era tagliata dal limite di voci: alcuni contatti non sono sul telefono";
+pub const DIRECTORY_NEVER_WARNING: &str = "Il telefono ha scaricato la configurazione ma mai la rubrica: il firmware non supporta il formato o l'URL è bloccato";
+
+/// Formati della directory: valore (`last_directory.format`) ed etichetta.
+pub const DIRECTORY_FORMAT_NAMES: [(&str, &str); 7] = [
+    ("yealink", "Yealink"),
+    ("snom_tbook", "Snom (tbook)"),
+    ("snom_minibrowser", "Snom (minibrowser)"),
+    ("grandstream", "Grandstream"),
+    ("fanvil", "Fanvil"),
+    ("poly", "Poly"),
+    ("json", "JSON"),
+];
+
+/// Tipo ed etichetta predefinita del tasto della rubrica.
+pub const KEY_DIRECTORY: &str = "Rubrica";
+
+/// Testo di un errore sul campo `field` delle impostazioni della directory.
+pub fn directory_invalid_message(field: &str) -> &'static str {
+    match field {
+        "enabled" => DIRECTORY_NO_LISTS,
+        "max_entries" => INVALID_DIRECTORY_MAX_ENTRIES,
+        "refresh_min" => INVALID_DIRECTORY_REFRESH,
+        "outside_prefix" => INVALID_OUTSIDE_PREFIX,
+        _ => crate::server::INVALID_VALUE,
+    }
+}
+
+/// Etichetta del produttore di un URL d'esempio; `None`: il JSON.
+pub fn directory_vendor_label(vendor: Option<&str>) -> String {
+    match vendor {
+        Some(vendor) => label_of(&VENDORS, vendor),
+        None => DIRECTORY_JSON.to_string(),
+    }
+}
+
 // ------------------------------------------------------- validazioni ----
 
 /// Le 12 cifre esadecimali minuscole del MAC, se il testo è un MAC (come
@@ -1687,5 +1798,14 @@ mod tests {
         let error = ManageError::at("extension", conflict_message("extension"));
         assert_eq!(error.sanitized(), error);
         assert_eq!(conflict_message("mac"), MAC_TAKEN);
+    }
+
+    /// Badge dell'ultimo scaricamento con la maiuscola, come gli altri Badge
+    /// del pannello («Accesa», «Da verificare»).
+    #[test]
+    fn directory_badges_are_capitalized() {
+        for text in [DIRECTORY_TRUNCATED, DIRECTORY_SEARCH, DIRECTORY_UNCHANGED] {
+            assert!(text.starts_with(char::is_uppercase), "{text}");
+        }
     }
 }

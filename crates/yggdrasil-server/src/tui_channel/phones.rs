@@ -10,6 +10,9 @@
 //! - creazione, modifica, cancellazione, salvataggio delle impostazioni,
 //!   rotazione del token, cancellazione di uno sconosciuto: `Phones:
 //!   Scrittura`;
+//! - rubrica sui telefoni (pezzo 8): lettura con `Phones: Lettura`,
+//!   salvataggio con `Phones: Scrittura`; nessuna operazione sulla scelta
+//!   personale degli utenti (la TUI è la console dell'amministratore);
 //! - catalogo dei modelli (pezzo 2): `Phones: Elenco`; tasti del telefono e
 //!   modelli dei tasti: `Phones: Lettura` per leggerli, `Phones: Scrittura`
 //!   per salvarli o cancellarli;
@@ -46,9 +49,9 @@ use crate::ui_manage::with_status;
 use crate::ui_manage::{also_allowed, app_state, require_platform};
 use crate::ui_manage::{require_tenant, tenant_call};
 use crate::ui_phones::{
-    PHONES_ELENCO, PHONES_LETTURA, PHONES_SCRITTURA, key_errors_error, phone_input,
-    phones_fail as phones_error, platform_input, save_phone_keys, save_template, settings_input,
-    tftp_input,
+    PHONES_ELENCO, PHONES_LETTURA, PHONES_SCRITTURA, directory_fail, directory_input,
+    directory_view, key_errors_error, phone_input, phones_fail as phones_error, platform_input,
+    save_phone_keys, save_template, settings_input, tftp_input,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -284,6 +287,25 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             let tenant = tenant_context(&state, user.tenant);
             let input = settings_input(input)?;
             json_of(service::save_settings(&state, &tenant, &user.user_id, input).await)
+        }
+        // Rubrica sui telefoni (pezzo 8): la vista e gli errori del pannello.
+        Op::DirectorySettingsGet => {
+            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let can_write = also_allowed(&state, &t, PHONES_SCRITTURA).await;
+            let view = service::directory_settings(&state, &tenant, can_write)
+                .await
+                .map_err(phones_error)?;
+            json(directory_view(view))
+        }
+        Op::DirectorySettingsSet { settings } => {
+            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
+            let state = app_state()?;
+            let tenant = tenant_context(&state, user.tenant);
+            let input = directory_input(settings)?;
+            let view = service::save_directory_settings(&state, &tenant, &user.user_id, input)
+                .await
+                .map_err(directory_fail)?;
+            json(directory_view(view))
         }
         Op::ProvisioningRotate { immediate } => {
             let user = require_tenant(&t, PHONES_SCRITTURA).await?;

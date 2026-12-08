@@ -33,6 +33,12 @@ use yggdrasil_telephony::provisioning::custom::{
     TemplateError, TemplateMode, check_source, sample_profile,
 };
 use yggdrasil_telephony::provisioning::dhcp::{DhcpHint, TftpTarget, dhcp_guide};
+use yggdrasil_telephony::provisioning::directory::store::{
+    self as directory_store, load_directory_settings, validate_directory_settings,
+};
+use yggdrasil_telephony::provisioning::directory::{
+    DirectoryLinks, DirectoryList, DirectorySettings, LastDirectory,
+};
 use yggdrasil_telephony::provisioning::file_templates::{self as file_store, FileTemplate};
 use yggdrasil_telephony::provisioning::{
     self as prov, DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, FilePart, FirmwareChoice,
@@ -80,6 +86,9 @@ pub struct PhoneRow {
     pub last_fetch_at: Option<DateTime>,
     pub last_fetch_ip: Option<String>,
     pub last_fetch_scheme: Option<FetchScheme>,
+    /// Ultimo scaricamento della directory (pezzo 8).
+    #[serde(serialize_with = "date")]
+    pub last_directory_at: Option<DateTime>,
 }
 
 /// Avviso della pagina del telefono. Quelli del pezzo 1 sono stringhe nel
@@ -114,6 +123,14 @@ pub enum PhoneWarning {
     /// `tls`: il telefono rifiuterà il server (spec §10.3).
     #[serde(rename = "certificato_non_copre_host")]
     CertificateHostMismatch,
+    /// L'ultimo scaricamento della directory era tagliato dal limite
+    /// (pezzo 8, spec §11).
+    #[serde(rename = "rubrica_tagliata")]
+    DirectoryTruncated,
+    /// Directory accesa e configurazione scaricata dopo l'accensione, ma
+    /// la directory mai: formato non supportato dal firmware o URL bloccato.
+    #[serde(rename = "rubrica_mai_scaricata")]
+    DirectoryNeverFetched,
     /// Un tasto saltato (o un codice di coda senza code) nella risoluzione.
     #[serde(untagged)]
     Key(KeyWarning),
@@ -297,6 +314,68 @@ pub struct LineView {
     pub srtp: SrtpView,
 }
 
+/// Ultimo scaricamento della directory come lo mostra il dettaglio (pezzo
+/// 8): mai il testo cercato, nomi o numeri; mai `last_personal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectoryFetchView {
+    #[serde(serialize_with = "date")]
+    pub at: Option<DateTime>,
+    pub ip: String,
+    /// `yealink`, `snom_tbook`, `snom_minibrowser`, `grandstream`, `fanvil`,
+    /// `poly`, `json`.
+    pub format: String,
+    pub scheme: FetchScheme,
+    /// Voci degli elenchi interni e rubrica.
+    pub entries: u32,
+    pub truncated: bool,
+    pub search: bool,
+    pub unchanged: bool,
+}
+
+/// Un URL della directory servito al telefono, con il token a `<token>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectoryUrlView {
+    /// Nome del file (`yealink-rubrica.xml`, `directory.json`…).
+    pub name: String,
+    pub url: String,
+}
+
+/// Directory del telefono: i formati che riceve (spec §13.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PhoneDirectoryView {
+    pub formats: Vec<DirectoryUrlView>,
+}
+
+fn last_directory_view(last: Option<LastDirectory>) -> Option<DirectoryFetchView> {
+    last.map(|d| DirectoryFetchView {
+        at: Some(d.at),
+        ip: d.ip,
+        format: d.format,
+        scheme: d.scheme,
+        entries: d.entries,
+        truncated: d.truncated,
+        search: d.search,
+        unchanged: d.unchanged,
+    })
+}
+
+/// URL della directory del profilo, già mascherati: elenchi, tbook Snom,
+/// URL unico del produttore (o menu Snom) e JSON.
+fn directory_urls(vendor: Vendor, links: &DirectoryLinks) -> Vec<DirectoryUrlView> {
+    let mut urls: Vec<String> = links.lists.iter().map(|(_, url)| url.clone()).collect();
+    if vendor == Vendor::Snom {
+        urls.push(format!("{}/snom-tbook.xml", links.dir_url()));
+    }
+    urls.extend(links.single.clone());
+    urls.push(links.json_url.clone());
+    urls.into_iter()
+        .map(|url| DirectoryUrlView {
+            name: url.rsplit('/').next().unwrap_or_default().to_string(),
+            url,
+        })
+        .collect()
+}
+
 fn last_fetch_view(fetch: Option<LastFetch>) -> Option<FetchView> {
     fetch.map(|f| FetchView {
         at: Some(f.at),
@@ -339,6 +418,11 @@ pub struct PhoneDetail {
     /// File personalizzato del modello (`none`, `extra`, `replace`).
     pub file_template: FileTemplateKind,
     pub firmware: FirmwareDetail,
+    /// Ultimo scaricamento della directory (pezzo 8); mai `last_personal`.
+    pub last_directory: Option<DirectoryFetchView>,
+    /// Formati della directory serviti al telefono; `None` con la directory
+    /// spenta (e per Gigaset).
+    pub directory: Option<PhoneDirectoryView>,
 }
 
 /// Impostazioni del provisioning del tenant come le vede la pagina.
@@ -433,6 +517,7 @@ fn row(phone: &Phone) -> PhoneRow {
         last_fetch_at: phone.last_fetch.as_ref().map(|f| f.at),
         last_fetch_ip: phone.last_fetch.as_ref().map(|f| f.ip.clone()),
         last_fetch_scheme: phone.last_fetch.as_ref().map(|f| f.scheme),
+        last_directory_at: phone.last_directory.as_ref().map(|d| d.at),
     }
 }
 
@@ -721,6 +806,28 @@ async fn detail(
             warnings.push(PhoneWarning::CertificateHostMismatch);
         }
     }
+    // Directory (pezzo 8, spec §11).
+    let directory_settings = load_directory_settings(&tenant.db)
+        .await
+        .map_err(internal)?;
+    if directory_settings.enabled {
+        if phone.last_directory.as_ref().is_some_and(|d| d.truncated) {
+            warnings.push(PhoneWarning::DirectoryTruncated);
+        }
+        let fetched_since = phone.last_fetch.as_ref().is_some_and(|fetch| {
+            directory_settings
+                .updated_at
+                .is_none_or(|enabled| fetch.at > enabled)
+        });
+        if phone.last_directory.is_none() && built.profile.directory.is_some() && fetched_since {
+            warnings.push(PhoneWarning::DirectoryNeverFetched);
+        }
+    }
+    let directory = masked_profile(&built.profile)
+        .directory
+        .map(|links| PhoneDirectoryView {
+            formats: directory_urls(phone.vendor, &links),
+        });
     warnings.extend(built.warnings.iter().cloned().map(PhoneWarning::Key));
     let lines = built
         .profile
@@ -788,6 +895,8 @@ async fn detail(
         keys_source: built.keys_origin.into(),
         file_template,
         firmware,
+        last_directory: last_directory_view(phone.last_directory),
+        directory,
     })
 }
 
@@ -1409,19 +1518,41 @@ async fn sample(
         .map_err(internal)?
         .timezone;
     let mac = Mac::parse("000000000001").map_err(internal)?;
+    let provisioning_url = provisioning_url(&public_url, &settings.token);
+    // Directory (spec §12.4): con la directory accesa il campione ha gli URL
+    // degli elenchi accesi nel tenant, come un telefono vero; spenta, `none`.
+    let directory_settings = load_directory_settings(&tenant.db)
+        .await
+        .map_err(internal)?;
+    let directory = if directory_settings.enabled {
+        let lists: Vec<DirectoryList> = DirectoryList::ALL
+            .into_iter()
+            .filter(|list| directory_settings.list_enabled(*list))
+            .collect();
+        DirectoryLinks::for_vendor(
+            model.vendor,
+            &provisioning_url,
+            &mac,
+            &lists,
+            directory_settings.refresh_min,
+        )
+    } else {
+        None
+    };
     let base = PhoneProfile {
         mac,
         model,
         accounts: Vec::new(),
         sip_host,
         sip_port: SIP_PORT,
-        provisioning_url: provisioning_url(&public_url, &settings.token),
+        provisioning_url,
         settings: effective_settings(&timezone, &settings, &PhoneOverrides::default()),
         resync_min: settings.resync_min,
         keys: None,
         expansion_modules: 0,
         firmware: None,
         secure_provisioned: false,
+        directory,
     };
     Ok(sample_profile(model, &base))
 }
@@ -1947,6 +2078,242 @@ pub async fn save_settings(
     Ok(view(state, &saved, true))
 }
 
+// -------------------------------------------- directory per i telefoni ----
+
+/// Token negli URL d'esempio della directory senza `Phones: Scrittura`.
+pub const DIRECTORY_MASKED_TOKEN: &str = "<token>";
+/// MAC negli URL d'esempio della directory.
+pub const DIRECTORY_MAC_PLACEHOLDER: &str = "<mac>";
+
+/// URL d'esempio di un formato della directory; `vendor` `None`: il JSON,
+/// servito a tutti.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectoryFormatExample {
+    pub vendor: Option<Vendor>,
+    pub url: String,
+}
+
+/// Impostazioni della directory per i telefoni come le vedono REST,
+/// pannello e TUI (spec §10.1 e §13.1). `Debug` a mano: mai il token.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct DirectorySettingsView {
+    pub enabled: bool,
+    pub extensions: bool,
+    pub shared: bool,
+    pub personal: bool,
+    pub max_entries: u32,
+    pub refresh_min: u32,
+    pub outside_prefix: String,
+    #[serde(serialize_with = "date")]
+    pub updated_at: Option<DateTime>,
+    pub updated_by: Option<String>,
+    /// URL d'esempio del JSON, con il token solo per `Phones: Scrittura`
+    /// (altrimenti [`DIRECTORY_MASKED_TOKEN`]); `None` con il provisioning
+    /// spento.
+    pub json_url_example: Option<String>,
+    pub url_masked: bool,
+    /// URL d'esempio per produttore (vuoto con il provisioning spento):
+    /// Fanvil compreso, che l'amministratore digita nel telefono.
+    pub formats: Vec<DirectoryFormatExample>,
+    /// URL pubblico in HTTP: i contatti personali non arrivano (spec §8.3).
+    pub plain_http: bool,
+}
+
+impl std::fmt::Debug for DirectorySettingsView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectorySettingsView")
+            .field("enabled", &self.enabled)
+            .field("extensions", &self.extensions)
+            .field("shared", &self.shared)
+            .field("personal", &self.personal)
+            .field("max_entries", &self.max_entries)
+            .field("refresh_min", &self.refresh_min)
+            .field("outside_prefix", &self.outside_prefix)
+            .field("updated_at", &self.updated_at)
+            .field("updated_by", &self.updated_by)
+            .field(
+                "json_url_example",
+                &self.json_url_example.as_deref().map(prov::mask_url),
+            )
+            .field("url_masked", &self.url_masked)
+            .field("formats", &self.formats.len())
+            .field("plain_http", &self.plain_http)
+            .finish()
+    }
+}
+
+/// Corpo del salvataggio: i campi di spec §10.1; un campo assente prende
+/// il predefinito (sostituzione dell'intero documento).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct DirectorySettingsInput {
+    pub enabled: bool,
+    pub extensions: bool,
+    pub shared: bool,
+    pub personal: bool,
+    pub max_entries: u32,
+    pub refresh_min: u32,
+    pub outside_prefix: String,
+}
+
+impl Default for DirectorySettingsInput {
+    fn default() -> Self {
+        let d = DirectorySettings::default();
+        Self {
+            enabled: d.enabled,
+            extensions: d.extensions,
+            shared: d.shared,
+            personal: d.personal,
+            max_entries: d.max_entries,
+            refresh_min: d.refresh_min,
+            outside_prefix: d.outside_prefix,
+        }
+    }
+}
+
+impl DirectorySettingsInput {
+    fn into_settings(self) -> DirectorySettings {
+        DirectorySettings {
+            enabled: self.enabled,
+            extensions: self.extensions,
+            shared: self.shared,
+            personal: self.personal,
+            max_entries: self.max_entries,
+            refresh_min: self.refresh_min,
+            outside_prefix: self.outside_prefix.trim().to_string(),
+            updated_at: None,
+            updated_by: None,
+        }
+    }
+}
+
+fn directory_view(
+    state: &AppState,
+    settings: &ProvisioningSettings,
+    directory: DirectorySettings,
+    can_write: bool,
+) -> DirectorySettingsView {
+    let on = effective(&state.provisioning.platform(), settings);
+    let token = if can_write {
+        settings.token.as_str()
+    } else {
+        DIRECTORY_MASKED_TOKEN
+    };
+    let base = on.as_ref().map(|on| {
+        provisioning_url(&on.public_url, token)
+            .trim_end_matches('/')
+            .to_string()
+    });
+    let mac = DIRECTORY_MAC_PLACEHOLDER;
+    let mut formats = Vec::new();
+    if let Some(base) = &base {
+        let dir = format!("{base}/dir/{mac}");
+        let example = |vendor: Option<Vendor>, url: String| DirectoryFormatExample { vendor, url };
+        for list in DirectoryList::ALL
+            .into_iter()
+            .filter(|list| directory.list_enabled(*list))
+        {
+            formats.push(example(
+                Some(Vendor::Yealink),
+                format!("{dir}/yealink-{}.xml", list.as_str()),
+            ));
+        }
+        formats.push(example(Some(Vendor::Snom), format!("{dir}/snom-menu.xml")));
+        formats.push(example(Some(Vendor::Snom), format!("{dir}/snom-tbook.xml")));
+        formats.push(example(
+            Some(Vendor::Grandstream),
+            format!("{dir}/phonebook.xml"),
+        ));
+        formats.push(example(Some(Vendor::Fanvil), format!("{dir}/fanvil.xml")));
+        formats.push(example(
+            Some(Vendor::Poly),
+            format!("{base}/{mac}-directory.xml"),
+        ));
+        formats.push(example(None, format!("{dir}/directory.json")));
+    }
+    DirectorySettingsView {
+        enabled: directory.enabled,
+        extensions: directory.extensions,
+        shared: directory.shared,
+        personal: directory.personal,
+        max_entries: directory.max_entries,
+        refresh_min: directory.refresh_min,
+        outside_prefix: directory.outside_prefix,
+        updated_at: directory.updated_at,
+        updated_by: directory.updated_by,
+        json_url_example: base.map(|base| format!("{base}/dir/{mac}/directory.json")),
+        url_masked: !can_write,
+        formats,
+        plain_http: on.is_some_and(|on| on.public_url.starts_with("http://")),
+    }
+}
+
+/// Impostazioni della directory per i telefoni; senza `can_write`
+/// (`Phones: Scrittura`) gli URL d'esempio hanno il token mascherato.
+pub async fn directory_settings(
+    state: &AppState,
+    tenant: &TenantContext,
+    can_write: bool,
+) -> Result<DirectorySettingsView, ServiceError> {
+    let settings = tenant_settings(state, tenant).await?;
+    let directory = load_directory_settings(&tenant.db)
+        .await
+        .map_err(internal)?;
+    Ok(directory_view(state, &settings, directory, can_write))
+}
+
+/// Oggetto dell'audit: `attiva` o `spenta` e i campi cambiati.
+fn directory_subject(old: &DirectorySettings, new: &DirectorySettings) -> String {
+    let status = if new.enabled { "attiva" } else { "spenta" };
+    let changed: Vec<&str> = [
+        ("enabled", old.enabled != new.enabled),
+        ("extensions", old.extensions != new.extensions),
+        ("shared", old.shared != new.shared),
+        ("personal", old.personal != new.personal),
+        ("max_entries", old.max_entries != new.max_entries),
+        ("refresh_min", old.refresh_min != new.refresh_min),
+        ("outside_prefix", old.outside_prefix != new.outside_prefix),
+    ]
+    .into_iter()
+    .filter_map(|(name, differs)| differs.then_some(name))
+    .collect();
+    if changed.is_empty() {
+        status.to_string()
+    } else {
+        format!("{status}: {}", changed.join(", "))
+    }
+}
+
+/// Salva le impostazioni della directory (sostituzione dei campi); `Invalid`
+/// con il campo per un valore fuori dai limiti o con tutti gli elenchi
+/// spenti a directory accesa. Audit `provisioning.directory.set`.
+pub async fn save_directory_settings(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    input: DirectorySettingsInput,
+) -> Result<DirectorySettingsView, ServiceError> {
+    let new = input.into_settings();
+    validate_directory_settings(&new).map_err(|error| ServiceError::Invalid {
+        field: error.field,
+        message: error.message,
+    })?;
+    let old = load_directory_settings(&tenant.db)
+        .await
+        .map_err(internal)?;
+    directory_store::save_directory_settings(&tenant.db, &new, user)
+        .await
+        .map_err(internal)?;
+    record(
+        tenant,
+        user,
+        audit::PROVISIONING_DIRECTORY_SET,
+        &directory_subject(&old, &new),
+    )
+    .await;
+    directory_settings(state, tenant, true).await
+}
+
 /// Token nuovo. Senza `immediate` il vecchio vale ancora 7 giorni. Risponde
 /// con l'URL nuovo (solo chi ha `Phones: Scrittura` può ruotare).
 pub async fn rotate(
@@ -1988,6 +2355,10 @@ pub async fn unknown(
                 Some(RequestedFile::Common { model } | RequestedFile::FirmwareStatus { model }) => {
                     std::slice::from_ref(&model.vendor)
                 }
+                Some(RequestedFile::Directory { format, .. }) => match format.vendor() {
+                    Some(Vendor::Poly) => &[Vendor::Poly],
+                    _ => &[],
+                },
                 Some(RequestedFile::Firmware { .. }) | None => &[],
             };
             let model = model_from_user_agent(&u.user_agent)

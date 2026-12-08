@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio scritto a mano (nessun telefono). Fonti: SnomIPPhoneDirectory "Show a phone book" (service.snom.com, panoramica XML Minibrowser); DirectoryEntry con Name e Telephone dai manuali e dal forum ip-phone-forum.de; SoftKeyItem come sottotag (pagina SnomIPPhoneMenu di service.snom.com lo elenca fra i sottotag, senza definirlo). ASSUNZIONE: figli Name (F1-F4) / Label / URL del SoftKeyItem, presi dalla doc storica Snom, non riletti sulla pagina corrente. -->
+<SnomIPPhoneDirectory>
+  <Title>Rubrica</Title>
+  <DirectoryEntry>
+    <Name>Studio Bianchi (Ufficio)</Name>
+    <Telephone>027654321</Telephone>
+  </DirectoryEntry>
+  <SoftKeyItem>
+    <Name>F4</Name>
+    <Label>Avanti</Label>
+    <URL>https://pbx.example.it/_prov/&lt;token&gt;/dir/000413a1b2c3/snom-dir-rubrica.xml?page=1</URL>
+  </SoftKeyItem>
+</SnomIPPhoneDirectory>

@@ -41,6 +41,9 @@ pub const PROVISIONING_SETTINGS: &str = "provisioning.settings";
 /// Token del provisioning ruotato; l'oggetto è `grazia 7 giorni` o
 /// `immediata`, mai il token.
 pub const PROVISIONING_TOKEN_ROTATE: &str = "provisioning.token.rotate";
+/// Impostazioni della directory per i telefoni salvate (pezzo 8); l'oggetto
+/// è `attiva` o `spenta` e i nomi dei campi cambiati, mai valori personali.
+pub const PROVISIONING_DIRECTORY_SET: &str = "provisioning.directory.set";
 /// Telefono sconosciuto tolto dall'elenco; l'oggetto è il MAC.
 pub const PROVISIONING_UNKNOWN_DELETE: &str = "provisioning.unknown.delete";
 /// Tasti del telefono salvati; l'oggetto è il MAC più `modello` (torna al
@@ -80,6 +83,8 @@ pub const PERSONAL_CONTACTS_DELETE: &str = "personal_contacts.delete";
 pub const PERSONAL_CONTACTS_DELETE_ALL: &str = "personal_contacts.delete_all";
 pub const PERSONAL_CONTACTS_IMPORT: &str = "personal_contacts.import";
 pub const PERSONAL_CONTACTS_EXPORT: &str = "personal_contacts.export";
+/// Scelte personali salvate; l'oggetto è il nome del chiamante (`true` o
+/// `false`) e `phone_directory: sì|no` quando la richiesta la porta.
 pub const PERSONAL_SETTINGS_UPDATE: &str = "personal_settings.update";
 /// Pulizia di sistema (attore [`SYSTEM_ACTOR`]): id dell'utente e numero
 /// di contatti cancellati.

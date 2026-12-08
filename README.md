@@ -10,9 +10,10 @@
 
 ---
 
-> **Stato: in sviluppo.** Le Fasi 0 (fondamenta) e 1 (MVP telefonico) sono chiuse; il primo
-> rilascio stabile arriva dopo la Fase 11 (`docs/roadmap.md`). Esistono prerelease canary
-> (`X.Y.Z-canary.N`) costruite da `develop`, non adatte alla produzione.
+> **Stato: in sviluppo.** Le Fasi 0 (fondamenta), 1 (MVP telefonico), 2 (applicazioni core) e 3
+> (provisioning e rubriche) sono chiuse; il primo rilascio stabile arriva dopo la Fase 11
+> (`docs/roadmap.md`). Esistono prerelease canary (`X.Y.Z-canary.N`) costruite da `develop`, non
+> adatte alla produzione.
 
 ## Cosa fa oggi
 
@@ -65,7 +66,20 @@
   trasferimenti, segreteria); chi gestisce server, database o backup legge tutto; gli utenti
   oltre al primo si creano ancora in MongoDB. Dettagli: `packaging/README.md`, «Contatti
   personali».
-- **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
+- **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
+  e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
+  della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
+  ricerca e pagine), Grandstream, Fanvil, Poly e in un JSON generico per tutti; gli URL entrano
+  da soli nei file generati (Fanvil a mano), con un tasto «Rubrica» e le variabili `directory`
+  nei template. Spenta di default; limite di voci, numeri già pronti da comporre con il prefisso
+  per l'esterno, `ETag` e 304, ultimo scaricamento registrato sul telefono. I contatti personali
+  arrivano solo con il consenso dell'utente («Mostra i miei contatti sul telefono»), solo in
+  HTTPS, solo al telefono del suo interno e mai alle postazioni condivise; l'utente vede da quale
+  IP sono stati scaricati l'ultima volta. Prova end-to-end 16v. Limiti: nessun telefono fisico
+  (le parti **[ASSUNZIONE]** dei formati vanno confermate su hardware); chi ha token e MAC di un
+  telefono legge quello che legge il telefono. URL, schema e dettagli sotto e in
+  `packaging/README.md`, «Rubrica sui telefoni».
+- **Provisioning dei telefoni** (Fase 3): inventario per tenant e configurazione
   scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più
   linee per telefono, tasti programmabili (linea, BLF, parcheggio, chiamata rapida, codici di
@@ -90,8 +104,56 @@
   OpenRC; artefatti firmati. Provato su una matrice di distribuzioni (fra cui Debian 12 e
   Alpine 3.22).
 
-Le fasi successive (applicazioni core, provisioning, API e CTI, instradamento dinamico,
-AI agents, contact center, …) sono descritte in `docs/roadmap.md` e `docs/feature-catalog.md`.
+Le fasi successive (API e CTI, instradamento dinamico, AI agents, contact center, …) sono
+descritte in `docs/roadmap.md` e `docs/feature-catalog.md`.
+
+## Rubrica sui telefoni: URL e JSON
+
+Base `{public_url}/_prov/{token}` (l'URL di provisioning del tenant), `{mac}` di 12 cifre
+esadecimali, `{elenco}` fra `interni`, `rubrica` e `personali`. Ogni formato si serve solo ai
+telefoni del suo produttore; il JSON a ogni telefono in inventario.
+
+| Produttore | URL |
+|---|---|
+| Yealink | `…/dir/{mac}/yealink-{elenco}.xml` (un URL per elenco) |
+| Snom | `…/dir/{mac}/snom-tbook.xml` (rubrica locale, sostituita); `…/dir/{mac}/snom-menu.xml`, `…/dir/{mac}/snom-dir-{elenco}.xml?q=&page=`, `…/dir/{mac}/snom-search-{elenco}.xml` (minibrowser) |
+| Grandstream | `…/dir/{mac}/phonebook.xml` |
+| Fanvil | `…/dir/{mac}/fanvil.xml` (da inserire a mano nel telefono) |
+| Poly | `…/{mac}-directory.xml` |
+| tutti | `…/dir/{mac}/directory.json?list=interni\|rubrica\|personali\|tutte&q=&page=` |
+
+Schema del JSON (pagine di 200 voci; `version` cresce solo con modifiche incompatibili;
+nessuna email, nota o id):
+
+```json
+{
+  "version": 1,
+  "list": "tutte",
+  "page": 0,
+  "page_size": 200,
+  "total": 1,
+  "truncated": false,
+  "entries": [
+    {
+      "list": "rubrica",
+      "name": "Studio Bianchi",
+      "first_name": "",
+      "last_name": "Bianchi",
+      "company": "Studio Bianchi",
+      "numbers": [
+        {"type": "ufficio", "dial": "027654321"},
+        {"type": "cellulare", "dial": "3331234567"}
+      ]
+    }
+  ]
+}
+```
+
+`type` vale `interno`, `ufficio`, `cellulare`, `casa`, `fax` o `altro`; `dial` è il numero da
+comporre (nazionale per il Paese del tenant, `00…` per gli altri, più il prefisso per l'esterno
+del tenant sui numeri esterni). `total` conta le voci dopo il limite e la ricerca; `truncated`
+dice se il limite ha tagliato qualcosa. Impostazioni, ricerca, limiti, chiavi per produttore,
+contatti personali e template: `packaging/README.md`, «Rubrica sui telefoni».
 
 ## Requisiti
 

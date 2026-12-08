@@ -1,0 +1,88 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<directory>
+  <item_list>
+    <item>
+      <ln></ln>
+      <fn>Mario Rossi</fn>
+      <ct>101</ct>
+      <sd></sd>
+      <rt>0</rt>
+      <dc/>
+      <ad>0</ad>
+      <ar>0</ar>
+      <bw>0</bw>
+      <bb>0</bb>
+      <up>0</up>
+    </item>
+    <item>
+      <ln>Verdi</ln>
+      <fn>Anna</fn>
+      <ct>0033123456789</ct>
+      <sd></sd>
+      <rt>0</rt>
+      <dc/>
+      <ad>0</ad>
+      <ar>0</ar>
+      <bw>0</bw>
+      <bb>0</bb>
+      <up>0</up>
+    </item>
+    <item>
+      <ln></ln>
+      <fn>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</fn>
+      <ct>027654321</ct>
+      <sd></sd>
+      <rt>0</rt>
+      <dc/>
+      <ad>0</ad>
+      <ar>0</ar>
+      <bw>0</bw>
+      <bb>0</bb>
+      <up>0</up>
+    </item>
+    <item>
+      <ln></ln>
+      <fn>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</fn>
+      <ct>3331234567</ct>
+      <sd></sd>
+      <rt>0</rt>
+      <dc/>
+      <ad>0</ad>
+      <ar>0</ar>
+      <bw>0</bw>
+      <bb>0</bb>
+      <up>0</up>
+    </item>
+    <item>
+      <ln></ln>
+      <fn>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</fn>
+      <ct>0612345678</ct>
+      <sd></sd>
+      <rt>0</rt>
+      <dc/>
+      <ad>0</ad>
+      <ar>0</ar>
+      <bw>0</bw>
+      <bb>0</bb>
+      <up>0</up>
+    </item>
+    <item>
+      <ln></ln>
+      <fn>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</fn>
+      <ct>027654322</ct>
+      <sd></sd>
+      <rt>0</rt>
+      <dc/>
+      <ad>0</ad>
+      <ar>0</ar>
+      <bw>0</bw>
+      <bb>0</bb>
+      <up>0</up>
+    </item>
+  </item_list>
+</directory>

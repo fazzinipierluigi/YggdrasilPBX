@@ -49,6 +49,7 @@ fn base() -> PhoneProfile {
         expansion_modules: 0,
         firmware: None,
         secure_provisioned: false,
+        directory: None,
     }
 }
 
@@ -796,4 +797,125 @@ fn cfg_values_are_not_truncated() {
     let out = render(&profile, "static.firmware.url = {{ firmware.url }}\n").unwrap();
     assert_eq!(out, format!("static.firmware.url = {firmware_url}\n"));
     custom::check_output(Vendor::Yealink, TemplateMode::Extra, &out).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Directory per i telefoni (pezzo 8, Task 4): variabili e maschere.
+
+fn with_directory(mut p: PhoneProfile) -> PhoneProfile {
+    use yggdrasil_telephony::provisioning::directory::{DirectoryLinks, DirectoryList};
+    p.directory = DirectoryLinks::for_vendor(
+        p.model.vendor,
+        &p.provisioning_url,
+        &p.mac,
+        &[DirectoryList::Interni, DirectoryList::Rubrica],
+        30,
+    );
+    p
+}
+
+#[test]
+fn directory_variables_render_and_escape() {
+    // Spenta: `none`.
+    let off = render(&base(), "{{ directory is none }}").unwrap();
+    assert_eq!(off, "true");
+    // Yealink: un URL per elenco, `none` per quello che manca.
+    let on = with_directory(base());
+    let out = render(
+        &on,
+        "{{ directory.urls.interni }}|{{ directory.urls.rubrica }}|{{ directory.urls.personali is none }}|{{ directory.url is none }}|{{ directory.json_url }}|{{ directory.refresh_min }}",
+    )
+    .unwrap();
+    let dir = format!("https://pbx.example.it/_prov/{TOKEN}/dir/805ec0aa1601");
+    assert_eq!(
+        out,
+        format!(
+            "{dir}/yealink-interni.xml|{dir}/yealink-rubrica.xml|true|true|{dir}/directory.json|30"
+        )
+    );
+    // Snom: il menu in `directory.url`; XML con l'escape del formato.
+    let mut snom = base();
+    snom.model = model(Vendor::Snom, "D785");
+    snom.provisioning_url = format!("https://pbx.example.it/_prov/{TOKEN}/?a=1&b=<2>");
+    let snom = with_directory(snom);
+    let out = render(&snom, "<x u=\"{{ directory.url }}\"/>").unwrap();
+    assert!(out.contains("&amp;b=&lt;2&gt;"), "{out}");
+    assert!(out.ends_with("/snom-menu.xml\"/>"), "{out}");
+    well_formed(&format!("<r>{out}</r>"));
+    // Un elenco per numero non c'è sui formati unici.
+    let mut gs = base();
+    gs.model = model(Vendor::Grandstream, "GRP2614");
+    let gs = with_directory(gs);
+    let out = render(
+        &gs,
+        "{{ directory.urls.rubrica is none }} {{ directory.url }}",
+    )
+    .unwrap();
+    assert!(out.starts_with("true https://"), "{out}");
+    assert!(out.ends_with("/phonebook.xml"), "{out}");
+    // `keys[].action` = "directory".
+    let mut keyed = with_directory(base());
+    keyed.keys = Some(vec![yggdrasil_telephony::provisioning::ResolvedKey {
+        module: 0,
+        index: 4,
+        action: KeyAction::Directory,
+        label: "Rubrica".into(),
+    }]);
+    let out = render(
+        &keyed,
+        "{% for k in keys %}{{ k.action }}:{{ k.label }}{% endfor %}",
+    )
+    .unwrap();
+    assert_eq!(out, "directory:Rubrica");
+}
+
+#[test]
+fn preview_masks_directory_urls() {
+    for (vendor, name) in [
+        (Vendor::Yealink, "T54W"),
+        (Vendor::Snom, "D785"),
+        (Vendor::Grandstream, "GRP2614"),
+        (Vendor::Poly, "VVX450"),
+    ] {
+        let mut p = base();
+        p.model = model(vendor, name);
+        let p = with_directory(p);
+        let masked = yggdrasil_telephony::provisioning::masked_profile(&p);
+        let links = masked.directory.as_ref().unwrap();
+        for url in links
+            .lists
+            .iter()
+            .map(|(_, u)| u.as_str())
+            .chain(links.single.as_deref())
+            .chain([links.json_url.as_str()])
+        {
+            assert!(!url.contains(TOKEN), "{url}");
+            assert!(url.contains("/_prov/<token>/"), "{url}");
+        }
+        let preview = yggdrasil_telephony::provisioning::preview(&p);
+        assert!(!preview.contains(TOKEN), "{name}: {preview}");
+        // Le variabili del template dal profilo mascherato non hanno il token.
+        let vars = custom::template_vars(&masked, "acme", "ACME", None);
+        assert!(!vars.to_string().contains(TOKEN), "{name}");
+        assert!(
+            vars["directory"]["json_url"]
+                .as_str()
+                .unwrap()
+                .contains("<token>")
+        );
+    }
+}
+
+#[test]
+fn profile_debug_masks_directory_urls() {
+    let p = with_directory(base());
+    for text in [format!("{p:?}"), format!("{p:#?}")] {
+        assert!(!text.contains(TOKEN), "{text}");
+        assert!(text.contains("yealink-rubrica.xml"), "{text}");
+    }
+    // Un errore del template non rivela il token degli URL della directory.
+    let error = render(&p, "{{ directory.json_url | int }}");
+    if let Err(error) = error {
+        assert!(!error.message.contains(TOKEN), "{}", error.message);
+    }
 }

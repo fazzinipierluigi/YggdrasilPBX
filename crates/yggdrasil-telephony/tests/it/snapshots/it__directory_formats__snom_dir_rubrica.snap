@@ -1,0 +1,25 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<SnomIPPhoneDirectory>
+  <Title>Rubrica</Title>
+  <DirectoryEntry>
+    <Name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Ufficio)</Name>
+    <Telephone>027654321</Telephone>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Cellulare)</Name>
+    <Telephone>3331234567</Telephone>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Casa)</Name>
+    <Telephone>0612345678</Telephone>
+  </DirectoryEntry>
+  <DirectoryEntry>
+    <Name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Fax)</Name>
+    <Telephone>027654322</Telephone>
+  </DirectoryEntry>
+</SnomIPPhoneDirectory>

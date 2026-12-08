@@ -28,7 +28,10 @@ use yggdrasil_telephony::settings::get_settings;
 use yggdrasil_telephony::sip_tls::SIP_TLS_PORT;
 
 use super::ProvisioningShared;
+use super::directory::profile_lists;
 use super::render::{RenderFailure, render_in_child};
+use yggdrasil_telephony::provisioning::directory::DirectoryLinks;
+use yggdrasil_telephony::provisioning::directory::store::load_directory_settings;
 
 /// Porta SIP dei telefoni: fissa.
 pub const SIP_PORT: u16 = 5060;
@@ -179,7 +182,9 @@ pub async fn saved_keys(
 ///   `tls`, SRTP dalla cifratura dell'interno;
 /// - tasti: quelli del telefono, o il modello del tenant, risolti con i dati
 ///   del tenant e le linee configurate; i riferimenti orfani diventano avvisi;
-/// - impostazioni: override del telefono, poi tenant, poi predefinito.
+/// - impostazioni: override del telefono, poi tenant, poi predefinito;
+/// - directory (pezzo 8): gli URL del produttore con la directory accesa,
+///   per gli elenchi di [`profile_lists`].
 pub async fn build_profile(
     db: &Database,
     firmware: &FirmwareContext,
@@ -240,6 +245,21 @@ pub async fn build_profile(
     };
 
     let timezone = get_settings(db).await?.timezone;
+    // Directory (pezzo 8): gli URL con lo stesso token solo con la
+    // directory accesa; `None` anche per Gigaset.
+    let directory_settings = load_directory_settings(db).await?;
+    let directory = if directory_settings.enabled {
+        let lists = profile_lists(db, &directory_settings, phone).await?;
+        DirectoryLinks::for_vendor(
+            phone.vendor,
+            &url,
+            &phone.mac,
+            &lists,
+            directory_settings.refresh_min,
+        )
+    } else {
+        None
+    };
     let (_, firmware_source, firmware_warning) = firmware.effective(model);
     let firmware = firmware.reference(model, &url);
     Ok(BuiltProfile {
@@ -256,6 +276,7 @@ pub async fn build_profile(
             expansion_modules: phone.expansion_modules,
             firmware,
             secure_provisioned: phone.secure_provisioned,
+            directory,
         },
         warnings,
         keys_origin,
@@ -518,6 +539,7 @@ mod tests {
                 expansion_modules: 0,
                 firmware: None,
                 secure_provisioned: false,
+                directory: None,
             },
             warnings: Vec::new(),
             keys_origin: KeysOrigin::None,

@@ -6,6 +6,7 @@
 use crate::sip_tls::Srtp;
 use std::fmt::Write;
 
+use super::directory::POLY_CAP;
 use super::keys::{KeyAction, ResolvedKey};
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
 use super::snom::xml_escape;
@@ -283,7 +284,8 @@ fn push_keys(out: &mut String, model: &ModelInfo, keys: &[ResolvedKey]) {
     for pos in 1..=model.keys {
         let key = keys.iter().find(|k| k.module == 0 && k.index == pos);
         let (category, index) = match key.map(|k| (&k.action, k.label.as_str())) {
-            None => ("Unassigned", None),
+            // Poly non ha un tasto della directory (Task 1, vincolo 16).
+            None | Some((KeyAction::Directory, _)) => ("Unassigned", None),
             Some((KeyAction::Line { line }, _)) => ("Line", Some(u16::from(*line))),
             Some((KeyAction::Blf { number }, label)) => {
                 blfs += 1;
@@ -344,6 +346,17 @@ pub fn phone_file(profile: &PhoneProfile) -> GeneratedFile {
     prov.write(&mut out);
     sntp(&profile.settings.timezone).write(&mut out);
     lcl(&profile.settings).write(&mut out);
+    // Directory (spec §7.7, vincolo 15 del Task 1): il telefono chiede da
+    // solo `<mac>-directory.xml`; la rubrica locale resta in sola lettura.
+    if profile.directory.is_some() {
+        let mut feature = Element::new("feature");
+        feature.set("feature.directory.enabled", "1");
+        feature.write(&mut out);
+        let mut dir = Element::new("dir");
+        dir.set("dir.local.readonly", "1");
+        dir.set("dir.local.contacts.maxNum", POLY_CAP.to_string());
+        dir.write(&mut out);
+    }
     if let Some(keys) = &profile.keys {
         push_keys(&mut out, profile.model, keys);
     }

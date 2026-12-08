@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16u, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -33,6 +33,9 @@
 #        16k, 16l e 16n, che skip_section lascia definiti
 #   16u: 16c, come la 16t; usa anche gli aiuti della 16t (ct_call, ct_json,
 #        ct_tui…), che skip_section lascia definiti
+#   16v: 16c, come la 16t; rifà da sé direct_tls e il provisioning di
+#        piattaforma (la 16o (fine) li toglie) e usa gli aiuti delle 16m,
+#        16n, 16o, 16p, 16q, 16s, 16t e 16u, che skip_section lascia definiti
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -439,8 +442,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -12514,6 +12517,957 @@ rm -f /root/pc-* /root/ui-pc-* /root/ui-bk-pc-* /root/tui-pc-* /root/ct-call.log
 
 else
     skip_section 16u
+fi
+if want 16v; then
+echo "== 16v. directory per i telefoni: migrazione 20 e predefiniti, spenta nulla cambia, accensione, interni e nome ostile, rubrica e numero da comporre, ricerca, personali con il consenso, limite e taglio, Snom, Grandstream e Fanvil, Poly, JSON, produttore sbagliato, token e MAC, postazione, HTTP in chiaro, canale sicuro, TFTP, elenchi del tenant, ETag, tasto e template, accesso registrato, limiti di risorse, pannello e TUI, backup, spegnimento, riservatezza"
+# Spec della directory per i telefoni (Fase 3, pezzo 8), §19 (sezione scritta
+# dal Task 8 del piano): gira dopo la 16u e prima dei controlli finali; chiede
+# solo la 16c (tenant acme e beta, sessioni, telefoni SIPp). La 16o (fine)
+# rimette direct_http, quindi qui si rifà quello che la 16o prepara: un
+# certificato per $PBX_IP e 127.0.0.1 firmato dalla CA della sezione 4, la CA
+# ai container SIPp, direct_tls su 0.0.0.0 (HTTPS 8443) e il provisioning di
+# piattaforma; il ripristino rimette config.toml e direct_http. La 16t e la
+# 16u cancellano la loro rubrica e il loro utente pc178: qui contatti e
+# utenti sono propri. Usa gli aiuti delle sezioni 16e (desk_occupant), 16m
+# (sec_*), 16n (bk_*), 16o (pv_*), 16p (kp_xml), 16q (fq_sum,
+# fq_put_template), 16s (ts_*), 16t (ct_*) e 16u (pc_*): funzioni e
+# assegnazioni letterali, che skip_section lascia definite.
+#
+# Interni 161 (Paola Diretti, legato a pd161, Telefoni registrabili 2), 162
+# (nome ostile della spec: virgolette, <, &, Unicode; Telefoni registrabili
+# 3) e 163 (postazione, registrata dalla porta 5163); utenti pd161 (senza
+# ruoli) e dv16v-tecnico (Phones: Lettura) creati con mongosh (mongo_rec
+# directory-utenti); telefoni Yealink T54W 80:5e:c0:aa:19:61 e Snom D785
+# 00:04:13:aa:19:62 su 161, Grandstream GRP2614 00:0b:82:aa:19:63, Fanvil X4U
+# 0c:38:3e:aa:19:64 e Poly VVX450 64:16:7f:aa:19:65 su 162, Yealink T46U
+# 80:5e:c0:aa:19:66 sulla postazione 163; MAC sconosciuto 80:5e:c0:aa:19:99.
+# Rubrica: «Centralino Bianchi» (02 7654321), «Bureau Dupont» (+33 1
+# 23456789) e, dal caso 8, 60 contatti «Prova16v NN»; contatto personale di
+# pd161 «Studio Verdi» (+39 333 7161161). Verificati liberi nell'intero
+# script: nessun'altra sezione usa 161-163, la porta 5163, il prefisso aa:19
+# dei MAC, pd161, dv16v-tecnico, dv16v-lettura, «Prova16v», «Studio Verdi»,
+# «Bureau Dupont» né il prefisso dv_ delle variabili e dei file; «Centralino
+# Bianchi» della 16u è già cancellato dalla sua pulizia.
+# I file XML e JSON si validano nel container SIPp che li ha scaricati con
+# packaging/test/sipp/directory16v.py (XML ben formato come con xmllint, la
+# struttura degli esempi del Task 1, copiati in packaging/test/sipp/
+# directory16v/). last_directory si scrive al più una volta al minuto con IP
+# e formato uguali: dove il caso lo legge, una richiesta dal container alt
+# (dv_flip) precede quella dal container dei telefoni.
+#
+# Scostamenti dalla spec (§19), dai vincoli del Task 1 e dall'ordine:
+# - caso 2: non c'è un binario del pezzo 7 da confrontare; lo SHA-256 dei sei
+#   file si prende senza il documento delle impostazioni e si confronta con
+#   la directory salvata spenta (e nel caso 27);
+# - caso 3: il Fanvil non ha chiavi della rubrica nel <sysConf> (vincolo 13
+#   del Task 1): il suo file resta uguale anche con la directory accesa; il
+#   Poly ha feature.directory.enabled e dir.local.readonly;
+# - caso 6: Yealink non fa ricerche remote (vincolo 1 del Task 1: q ignorato
+#   su yealink-*.xml); la ricerca si prova sul minibrowser Snom e sul JSON;
+# - caso 9: la maschera di ricerca Snom ha InputToken __X__ nell'URL, non
+#   QueryStringParam (vincolo del Task 1);
+# - ordine: 1-14, 18 (prima del riavvio di Asterisk del caso 16), 15, 16 e 17
+#   (con la rete fidata dei telefoni), 19-23, 25-27 e per ultimo il 24, che
+#   cerca nel log tutto quello che la sezione ha fatto.
+dv_tmp=/var/tmp/dv16v
+dv_dir=/etc/yggdrasil/prova-16v
+dv_hostile='Ostile "16v" <x> & Nicolò'
+dv_name161='Paola Diretti'
+dv_mac_y=805ec0aa1961
+dv_mac_s=000413aa1962
+dv_mac_g=000b82aa1963
+dv_mac_f=0c383eaa1964
+dv_mac_p=64167faa1965
+dv_mac_d=805ec0aa1966
+dv_mac_unknown=805ec0aa1999
+dv_port163=5163
+dv_pin=61839275
+dv_personal_dial=3337161161
+dv_fake_token=inventatoinventatoinventato16v01
+dv_tecnico_login='{"Login":{"tenant":"acme","username":"dv16v-tecnico","password":"password123"}}'
+rm -rf "$dv_tmp"
+mkdir -p "$dv_tmp"
+
+# dv_q <testo>: il testo codificato per un form o una query.
+dv_q() {
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+}
+# dv_fetch <tel|alt> <nome> <url>: GET (run.sh prov-get, senza User-Agent);
+# stampa lo stato, corpo in /root/dv-<nome>.body (e /work/dv-<nome>.body nel
+# container), intestazioni con dv_header <nome>.
+dv_fetch() {
+    pv_get "$1" "dv-$2" "$3" "" || { echo errore; return 0; }
+    pv_body "dv-$2" >"/root/dv-$2.body"
+    pv_status "dv-$2"
+}
+# dv_header <nome> <intestazione in minuscolo>: i valori della risposta di dv_fetch.
+dv_header() {
+    pv_header "dv-$1" "$2"
+}
+# dv_get <tel|alt> <nome> <mac> <file e query>: un file della directory in HTTPS.
+dv_get() {
+    dv_fetch "$1" "$2" "${dv_url}dir/$3/$4"
+}
+# dv_plain <tel|alt> <nome> <mac> <file e query>: lo stesso in HTTP in chiaro.
+dv_plain() {
+    dv_fetch "$1" "$2" "$pv_plain/_prov/$dv_tok/dir/$3/$4"
+}
+# dv_conf <nome> <file>: un file di configurazione in HTTPS dal container dei telefoni.
+dv_conf() {
+    dv_fetch tel "$1" "${dv_url}$2"
+}
+# dv_flip <mac> <file>: la stessa richiesta dal container alt, così quella
+# seguente dal container dei telefoni (IP diverso) si annota in last_directory.
+dv_flip() {
+    pv_get alt dv-flip "${dv_url}dir/$1/$2" "" >/dev/null 2>&1 || true
+}
+# dv_valid <tel|alt> <nome> <esempio>: il corpo scaricato nel container è
+# XML (o JSON) ben formato con la struttura dell'esempio del Task 1.
+dv_valid() {
+    sipp_relay "$1" py 20 directory16v.py "$3" "/work/dv-$2.body"
+}
+# dv_xml <nome> <espressione Python su root>: valore dal corpo XML di dv_fetch.
+dv_xml() {
+    kp_xml "/root/dv-$1.body" "$2"
+}
+# dv_entries <nome>: le voci DirectoryEntry del corpo.
+dv_entries() {
+    dv_xml "$1" 'len(list(root.iter("DirectoryEntry")))'
+}
+# dv_json <nome> <espressione Python su d>: valore dal corpo JSON di dv_fetch.
+dv_json() {
+    json_get "/root/dv-$1.body" "$2"
+}
+# dv_sha <file>: SHA-256 dei byte del file di configurazione in HTTPS (dal
+# container dei telefoni), o nulla se non è un 200.
+dv_sha() {
+    fq_sum tel dv-sha GET "${dv_url}$1" "" >/dev/null 2>&1 || return 0
+    [ "$(fq_sum_line dv-sha status)" = "200" ] || return 0
+    fq_sum_line dv-sha sha256
+}
+# dv_settings [chiave=valore…]: il JSON delle impostazioni della directory,
+# accesa con i tre elenchi, 1000 voci, 60 minuti e nessun prefisso, salvo le
+# coppie (valori JSON; outside_prefix testo).
+dv_settings() {
+    python3 -c '
+import json, sys
+d = {"enabled": True, "extensions": True, "shared": True, "personal": True,
+     "max_entries": 1000, "refresh_min": 60, "outside_prefix": ""}
+for pair in sys.argv[1:]:
+    key, value = pair.split("=", 1)
+    d[key] = value if key == "outside_prefix" else json.loads(value)
+print(json.dumps(d))
+' "$@"
+}
+# dv_put <nome> [chiave=valore…]: PUT /provisioning/directory (sostituisce
+# tutti i campi) con dv_settings; stampa il codice HTTP.
+dv_put() {
+    local name=$1
+    shift
+    api_json "$name" PUT "/$tenant_slug/provisioning/directory" "$acme_cookie" "$(dv_settings "$@")"
+}
+# dv_detail <nome> <mac>: GET del dettaglio del telefono; stampa il codice.
+dv_detail() {
+    api "dv-$1" GET "/$tenant_slug/phones/$2" "$acme_cookie"
+}
+# dv_yl_names <nome>: i nomi delle rubriche remote del file Yealink, «|» fra l'uno e l'altro.
+dv_yl_names() {
+    sed -n 's/^remote_phonebook\.data\.[0-9]*\.name = //p' "/root/dv-$1.body" | paste -sd '|' -
+}
+# dv_networks <nome> <JSON delle reti>: PUT /provisioning del tenant con le
+# altre impostazioni lette da GET (fuso, formato dell'ora e suoneria assenti:
+# restano); stampa il codice.
+dv_networks() {
+    api dv-prov-lettura GET "/$tenant_slug/provisioning" "$acme_cookie" >/dev/null
+    api_json "$1" PUT "/$tenant_slug/provisioning" "$acme_cookie" \
+        "$(json_get /root/ui-dv-prov-lettura.body 'json.dumps({"sip_host": d["sip_host"], "resync_min": d["resync_min"], "language": d["language"], "networks": '"$2"'})')"
+}
+# dv_me <nome> <cookie> <espressione Python su d>: GET /me; stampa il valore.
+dv_me() {
+    api "$1" GET "/$tenant_slug/me" "$2" >/dev/null
+    json_get "/root/ui-$1.body" "$3"
+}
+# dv_events: gli eventi prov_scan del container dei telefoni.
+dv_events() {
+    pv_events "$SIPP_PHONE_IP"
+}
+restore_16v_config() {
+    if [ -f /root/config.toml.16v ]; then
+        cat /root/config.toml.16v >"$config_file" && rm -f /root/config.toml.16v
+    fi
+}
+
+echo "-- 0. preparazione: utenti pd161 e dv16v-tecnico, certificato, CA ai container SIPp, direct_tls, provisioning di piattaforma, interni 161-163, sei telefoni, rubrica, SHA-256 dei file con la directory mai salvata"
+check "utenti pd161 (senza ruoli) e dv16v-tecnico (Phones: Lettura) creati in MongoDB" mongo_rec directory-utenti
+sed 's/^/   | /' "$rec_relay_file"
+dv_id_pd161=$(sed -n 's/^directory-utenti-creati pd161=\([^ ]*\)$/\1/p' "$rec_relay_file")
+check "id di pd161 letto" test -n "$dv_id_pd161"
+check "nessun contatto condiviso in acme (la 16t li cancella tutti)" test "$(ct_total)" = "0"
+fn_call dv-paese "$acme_cookie" "$ui_base" tenant_settings_get "tenant=$tenant_slug" >/dev/null
+check "Paese predefinito di acme: IT (numero da comporre nazionale)" \
+    test "$(json_get /root/ui-dv-paese.body 'd["default_country"]')" = "IT"
+cat >"$tls_dir/prov16v.ext" <<CNF
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = IP:$PBX_IP, IP:127.0.0.1, DNS:localhost
+CNF
+check "richiesta di certificato per $PBX_IP" openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -subj "/CN=$PBX_IP" -keyout "$tls_dir/prov16v.key" -out "$tls_dir/prov16v.csr"
+check "certificato per $PBX_IP e 127.0.0.1 firmato dalla CA locale" openssl x509 -req -in "$tls_dir/prov16v.csr" \
+    -CA "$tls_dir/ca.crt" -CAkey "$tls_dir/ca.key" -CAcreateserial -days 2 \
+    -extfile "$tls_dir/prov16v.ext" -out "$tls_dir/prov16v.crt"
+install -d -o root -g yggdrasil -m 0750 "$dv_dir"
+install -o root -g yggdrasil -m 0640 "$tls_dir/prov16v.crt" "$dv_dir/cert.pem"
+install -o root -g yggdrasil -m 0640 "$tls_dir/prov16v.key" "$dv_dir/key.pem"
+dv_ca_b64=$(base64 <"$tls_dir/ca.crt" | tr -d '\n')
+check "la CA arriva al container dei telefoni (/work/ca.pem)" sipp_relay tel prov-ca "$dv_ca_b64"
+check "la CA arriva al container alt (/work/ca.pem)" sipp_relay alt prov-ca "$dv_ca_b64"
+cp -p "$config_file" /root/config.toml.16v
+restore_on_exit=restore_16v_config
+python3 - "$config_file" "$dv_dir" <<'PYEOF'
+import sys
+path, cert_dir = sys.argv[1], sys.argv[2]
+text = open(path).read()
+text = text.replace('mode = "direct_http"', 'mode = "direct_tls"', 1)
+text = text.replace('bind_addr = "127.0.0.1"', 'bind_addr = "0.0.0.0"', 1)
+text = text.replace('http_port = 8080', 'http_port = 8080\nhttps_port = 8443\ncert_path = "%s/cert.pem"\nkey_path = "%s/key.pem"' % (cert_dir, cert_dir), 1)
+# Stesso file (stesso inode, proprietario e modo): solo il contenuto cambia.
+with open(path, "w") as f:
+    f.write(text)
+PYEOF
+check "config.toml in direct_tls su 0.0.0.0, HTTPS 8443 con il certificato di prova" \
+    test "$(grep -cxE 'mode = "direct_tls"|bind_addr = "0.0.0.0"|https_port = 8443|cert_path = "'"$dv_dir"'/cert.pem"|key_path = "'"$dv_dir"'/key.pem"' "$config_file")" = "5"
+dv_ui_base_saved="$ui_base"
+dv_health_saved="$health_url"
+ui_base=https://127.0.0.1:8443
+health_url=$ui_base/healthz
+pv_restart direct_tls
+dv_platform_on="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":false}"
+dv_platform_plain="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":true}"
+ui_status=$(pv_platform "$dv_platform_on")
+check "PUT /platform/provisioning public_url $pv_https, host SIP $PBX_IP, HTTP in chiaro spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(dv_networks dv-reti '[]')
+check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
+dv_url=$(pv_url dv-url "$tenant_slug" "$acme_cookie")
+dv_tok=$(pv_token_of "$dv_url")
+check "URL di provisioning di acme: $pv_https/_prov/<token>/ con un token di 32 caratteri" \
+    test "${dv_url%/_prov/*}|${#dv_tok}" = "$pv_https|32"
+dv_url_beta=$(pv_url dv-url-beta beta "$beta_cookie")
+dv_tok_beta=$(pv_token_of "$dv_url_beta")
+check "token di beta letto, diverso da quello di acme" test "${#dv_tok_beta}" = "32" -a "$dv_tok_beta" != "$dv_tok"
+dv_time=$(date +%s)
+ui_status=$(api dv-int-161 POST "/$tenant_slug/extensions" "$acme_cookie" "number=161&display_name=$(dv_q "$dv_name161")")
+check "POST interno 161 «$dv_name161» -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api dv-int-162 POST "/$tenant_slug/extensions" "$acme_cookie" "number=162&display_name=$(dv_q "$dv_hostile")")
+check "POST interno 162 con il nome ostile «$dv_hostile» -> 201 (stato $ui_status: $(head -c 200 /root/ui-dv-int-162.body))" test "$ui_status" = "201"
+ui_status=$(api dv-int-163 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=163&display_name=Postazione+16v')
+check "POST interno 163 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+dv_user163=$(json_get /root/ui-dv-int-163.body 'd["sip_username"]')
+dv_pass163=$(json_get /root/ui-dv-int-163.body 'd["sip_password"]')
+check "utente SIP di 163 e password presenti" test "$dv_user163" = "$tenant_slug-163" -a -n "$dv_pass163"
+ui_status=$(api dv-opz-161 PUT "/$tenant_slug/extensions/161/options" "$acme_cookie" 'max_devices=2')
+check "PUT /extensions/161/options max_devices=2 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api dv-opz-162 PUT "/$tenant_slug/extensions/162/options" "$acme_cookie" 'max_devices=3')
+check "PUT /extensions/162/options max_devices=3 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api dv-opz-163 PUT "/$tenant_slug/extensions/163/options" "$acme_cookie" 'hot_desk=true')
+check "PUT /extensions/163/options hot_desk=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$dv_time"
+for dv_pair in "80:5E:C0:AA:19:61 yealink T54W 161" "00:04:13:AA:19:62 snom D785 161" \
+    "00:0B:82:AA:19:63 grandstream GRP2614 162" "0C:38:3E:AA:19:64 fanvil X4U 162" \
+    "64:16:7F:AA:19:65 poly VVX450 162" "80:5E:C0:AA:19:66 yealink T46U 163"; do
+    read -r dv_m dv_v dv_mo dv_x <<<"$dv_pair"
+    ui_status=$(pv_phone dv-tel POST "/$tenant_slug/phones" "$(pv_phone_json "$dv_m" "$dv_v" "$dv_mo" "$dv_x")")
+    check "POST /$tenant_slug/phones $dv_v $dv_mo $dv_m -> $dv_x: 201 (stato $ui_status: $(head -c 200 /root/ui-dv-tel.body))" test "$ui_status" = "201"
+done
+ui_status=$(ct_post dv-bianchi "$(ct_json Centralino Bianchi "" "" "" ufficio:"02 7654321")")
+check "POST /contacts «Centralino Bianchi» (02 7654321) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(ct_post dv-dupont "$(ct_json Bureau Dupont "" "" "" ufficio:"+33 1 23456789")")
+check "POST /contacts «Bureau Dupont» (+33 1 23456789) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+dv_files=("$dv_mac_y.cfg" "$dv_mac_s.xml" "cfg$dv_mac_g.xml" "$dv_mac_f.cfg" "$dv_mac_p-yggdrasil.cfg" "$dv_mac_d.cfg")
+declare -A dv_sha0=()
+for dv_f in "${dv_files[@]}"; do
+    dv_sha0[$dv_f]=$(dv_sha "$dv_f")
+    check "SHA-256 di $dv_f con la directory mai salvata (${dv_sha0[$dv_f]:0:12})" test "${#dv_sha0[$dv_f]}" = "64"
+done
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y0 "$dv_mac_y.cfg")" = "200"
+check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
+    test "$(grep -c '^remote_phonebook\.\|^features\.remote_phonebook' /root/dv-y0.body || true)" = "0"
+
+echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8; GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
+check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
+check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
+ui_status=$(api dv-predefiniti GET "/$tenant_slug/provisioning/directory" "$acme_cookie")
+check "GET /$tenant_slug/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
+    = "200 (False, True, True, True, 1000, 60, '', None, False, False)"
+check "json_url_example con il token per l'amministratore: ${pv_https}/_prov/<token>/dir/<mac>/directory.json" \
+    test "$(json_get /root/ui-dv-predefiniti.body 'd["json_url_example"]')" = "${dv_url}dir/<mac>/directory.json"
+check "nove URL d'esempio: tre Yealink, due Snom, Grandstream, Fanvil, Poly e il JSON" \
+    test "$(json_get /root/ui-dv-predefiniti.body '[f["vendor"] for f in d["formats"]]')" \
+    = "['yealink', 'yealink', 'yealink', 'snom', 'snom', 'grandstream', 'fanvil', 'poly', None]"
+check "Cache-Control no-store" test "$(header_values dv-predefiniti cache-control)" = "no-store"
+dv_tecnico_cookie=$(rec_login dv-login-tecnico "$tenant_slug" dv16v-tecnico || true)
+check "login di dv16v-tecnico (Phones: Lettura)" test -n "$dv_tecnico_cookie"
+ui_status=$(api dv-lettura GET "/$tenant_slug/provisioning/directory" "$dv_tecnico_cookie")
+check "con Phones: Lettura: 200, url_masked e <token> negli URL d'esempio (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-lettura.body '(d["url_masked"], d["json_url_example"].count("/_prov/<token>/"), all("/_prov/<token>/" in f["url"] for f in d["formats"]))')" \
+    = "200 (True, 1, True)"
+check "la risposta in lettura non contiene il token" not grep -qF -- "$dv_tok" /root/ui-dv-lettura.body
+ui_status=$(api_json dv-lettura-put PUT "/$tenant_slug/provisioning/directory" "$dv_tecnico_cookie" "$(dv_settings)")
+check "con Phones: Lettura il PUT è negato (403, stato $ui_status)" test "$ui_status" = "403"
+for dv_bad in "max_entries=20|max_entries|Le voci vanno da 50 a 5000" "max_entries=5001|max_entries|Le voci vanno da 50 a 5000" \
+    "refresh_min=10|refresh_min|L'intervallo va da 15 a 1440 minuti" "outside_prefix=12345|outside_prefix|Il prefisso per l'esterno ha al massimo 4 cifre" \
+    "outside_prefix=0a|outside_prefix|Il prefisso per l'esterno ha al massimo 4 cifre"; do
+    IFS='|' read -r dv_pair dv_field dv_msg <<<"$dv_bad"
+    ui_status=$(dv_put dv-422 "$dv_pair")
+    check "PUT con $dv_pair -> 422 sul campo $dv_field «$dv_msg» (stato $ui_status)" \
+        test "$ui_status $(json_get /root/ui-dv-422.body 'd["field"] + "|" + d["message"]')" = "422 $dv_field|$dv_msg"
+done
+check "i rifiuti non hanno salvato nulla: ancora spenta e mai salvata" \
+    test "$(api dv-dopo-422 GET "/$tenant_slug/provisioning/directory" "$acme_cookie") $(json_get /root/ui-dv-dopo-422.body '(d["enabled"], d["updated_at"])')" = "200 (False, None)"
+
+echo "-- 2. spenta: salvata spenta, i sei file hanno lo SHA-256 di prima; dir/<mac>/yealink-interni.xml -> 404 vuoto, senza evento"
+ui_status=$(dv_put dv-spenta enabled=false)
+check "PUT /provisioning/directory enabled=false -> 200 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-spenta.body '(d["enabled"], d["updated_at"] is not None)')" = "200 (False, True)"
+for dv_f in "${dv_files[@]}"; do
+    check "$dv_f con la directory spenta: SHA-256 uguale a prima" test "$(dv_sha "$dv_f")" = "${dv_sha0[$dv_f]}"
+done
+dv_ev0=$(dv_events)
+check "directory spenta: yealink-interni.xml -> 404" test "$(dv_get tel spenta "$dv_mac_y" yealink-interni.xml)" = "404"
+check "il 404 ha il corpo vuoto" test ! -s /root/dv-spenta.body
+check "directory spenta: directory.json -> 404" test "$(dv_get tel spenta-json "$dv_mac_y" directory.json)" = "404"
+check "directory spenta: $dv_mac_p-directory.xml di Poly -> 404" test "$(dv_fetch tel spenta-poly "${dv_url}$dv_mac_p-directory.xml")" = "404"
+check "nessun evento prov_scan per $SIPP_PHONE_IP" test "$(dv_events)" = "$dv_ev0"
+
+echo "-- 3. accensione: audit provisioning.directory.set; Yealink con le rubriche remote 1 e 2 e flash_time 3600, Snom con setting-files e dkey_directory, Grandstream P330-P332, Poly con la directory, Fanvil invariato (Task 1)"
+ui_status=$(dv_put dv-accesa)
+check "PUT /provisioning/directory enabled=true -> 200 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-accesa.body '(d["enabled"], d["updated_by"] is not None)')" = "200 (True, True)"
+check "audit_log di acme letto da MongoDB" mongo_rec prov-registri
+check "audit provisioning.directory.set «attiva: enabled»" \
+    grep -q '^acme .*"action":"provisioning.directory.set".*"subject":"attiva: enabled"' "$rec_relay_file"
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-accesa "$dv_mac_y.cfg")" = "200"
+check "Yealink: remote_phonebook.data.1 = yealink-interni.xml «Interni»" \
+    test "$(grep -cxF -e "remote_phonebook.data.1.url = ${dv_url}dir/$dv_mac_y/yealink-interni.xml" -e 'remote_phonebook.data.1.name = Interni' /root/dv-y-accesa.body)" = "2"
+check "Yealink: remote_phonebook.data.2 = yealink-rubrica.xml «Rubrica»" \
+    test "$(grep -cxF -e "remote_phonebook.data.2.url = ${dv_url}dir/$dv_mac_y/yealink-rubrica.xml" -e 'remote_phonebook.data.2.name = Rubrica' /root/dv-y-accesa.body)" = "2"
+check "Yealink: nessuna riga 3 (161 non è legato a un utente)" \
+    test "$(grep -c '^remote_phonebook\.data\.3\.' /root/dv-y-accesa.body || true)" = "0"
+check "Yealink: ricerca del nome spenta e flash_time 3600" \
+    test "$(grep -cxF -e 'features.remote_phonebook.enable = 0' -e 'features.remote_phonebook.flash_time = 3600' /root/dv-y-accesa.body)" = "2"
+check "GET di $dv_mac_s.xml -> 200" test "$(dv_conf s-accesa "$dv_mac_s.xml")" = "200"
+check "Snom: setting-files con snom-tbook.xml" \
+    test "$(dv_xml s-accesa 'root.find("setting-files/file").get("url")')" = "${dv_url}dir/$dv_mac_s/snom-tbook.xml"
+check "Snom: dkey_directory apre snom-menu.xml" \
+    test "$(dv_xml s-accesa 'root.find(".//dkey_directory").text')" = "url ${dv_url}dir/$dv_mac_s/snom-menu.xml"
+check "GET di cfg$dv_mac_g.xml -> 200" test "$(dv_conf g-accesa "cfg$dv_mac_g.xml")" = "200"
+check "Grandstream: P330 3 (HTTPS), P331 con il MAC senza schema, P332 60" \
+    test "$(dv_xml g-accesa '"|".join(next(root.iter(p)).text for p in ("P330", "P331", "P332"))')" = "3|$PBX_IP:8443/_prov/$dv_tok/dir/$dv_mac_g|60"
+check "GET di $dv_mac_p-yggdrasil.cfg -> 200" test "$(dv_conf p-accesa "$dv_mac_p-yggdrasil.cfg")" = "200"
+check "Poly: feature.directory.enabled 1 e dir.local.readonly 1" \
+    test "$(dv_xml p-accesa '"|".join(e.get(k) for k in ("feature.directory.enabled", "dir.local.readonly") for e in root.iter() if k in e.attrib)')" = "1|1"
+# last_fetch si annota al massimo una volta al minuto per IP e file: la
+# richiesta dal container alt (IP diverso) annota lo scaricamento dopo
+# l'accensione, che serve all'avviso rubrica_mai_scaricata più sotto.
+pv_get alt dv-flip-f "${dv_url}$dv_mac_f.cfg" "" >/dev/null 2>&1 || true
+check "Fanvil: il file di configurazione resta uguale (nessuna chiave della rubrica, vincolo 13 del Task 1)" \
+    test "$(dv_sha "$dv_mac_f.cfg")" = "${dv_sha0[$dv_mac_f.cfg]}"
+check "GET di $dv_mac_d.cfg (postazione) -> 200" test "$(dv_conf d-accesa "$dv_mac_d.cfg")" = "200"
+check "Yealink della postazione: rubriche «Interni|Rubrica», nessun «I miei contatti»" test "$(dv_yl_names d-accesa)" = "Interni|Rubrica"
+ui_status=$(dv_detail det-f "$dv_mac_f")
+check "il Fanvil ha scaricato la configurazione ma non la rubrica: avviso rubrica_mai_scaricata (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-f.body '("rubrica_mai_scaricata" in d["warnings"], d["last_directory"])')" = "200 (True, None)"
+ui_status=$(dv_detail det-y "$dv_mac_y")
+check "dettaglio del Yealink: directory.formats con yealink-interni, yealink-rubrica e directory.json, token mascherato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-y.body '([f["name"] for f in d["directory"]["formats"]], all("/_prov/<token>/" in f["url"] for f in d["directory"]["formats"]))')" \
+    = "200 (['yealink-interni.xml', 'yealink-rubrica.xml', 'directory.json'], True)"
+check "il dettaglio non contiene il token" not grep -qF -- "$dv_tok" /root/ui-dv-det-y.body
+
+echo "-- 4. interni Yealink: XML valido (esempio del Task 1), intestazioni, nome ostile con l'escape giusto, numeri degli interni"
+check "yealink-interni.xml -> 200" test "$(dv_get tel yi "$dv_mac_y" yealink-interni.xml)" = "200"
+check "struttura dell'esempio yealink.xml del Task 1" dv_valid tel yi yealink.xml
+check "intestazioni: text/xml; charset=utf-8, private, no-cache, nosniff, nessun Set-Cookie" \
+    test "$(dv_header yi content-type)|$(dv_header yi cache-control)|$(dv_header yi x-content-type-options)|$(dv_header yi set-cookie | wc -l)" \
+    = "text/xml; charset=utf-8|private, no-cache|nosniff|0"
+check "ETag forte di 16 cifre esadecimali ($(dv_header yi etag))" grep -qxE '"[0-9a-f]{16}"' <<<"$(dv_header yi etag)"
+check "titolo «Interni»" test "$(dv_xml yi 'root.find("Title").text')" = "Interni"
+check "162 ha il nome ostile intatto dopo il parsing: «$dv_hostile»" \
+    test "$(dv_xml yi 'next(e.find("Name").text for e in root.iter("DirectoryEntry") if e.find("Telephone").text == "162")')" = "$dv_hostile"
+check "nel corpo il nome ostile è con l'escape (&lt;x&gt; e &amp;), mai <x> crudo" \
+    test "$(grep -cF '&lt;x&gt; &amp; Nicolò' /root/dv-yi.body) $(grep -cF '<x>' /root/dv-yi.body || true)" = "1 0"
+check "161, 162 e 163 con etichetta «Interno» e il numero dell'interno" \
+    test "$(dv_xml yi 'sorted(t.text for t in root.iter("Telephone") if t.get("label") == "Interno" and t.text in ("161", "162", "163"))')" = "['161', '162', '163']"
+check "161 si chiama «$dv_name161»" \
+    test "$(dv_xml yi 'next(e.find("Name").text for e in root.iter("DirectoryEntry") if e.find("Telephone").text == "161")')" = "$dv_name161"
+
+echo "-- 5. rubrica Yealink e numero da comporre: 027654321 (non +39…), 0033… per la Francia; con outside_prefix 0 i numeri esterni hanno lo 0, gli interni no"
+check "yealink-rubrica.xml -> 200" test "$(dv_get tel yr "$dv_mac_y" yealink-rubrica.xml)" = "200"
+check "struttura dell'esempio yealink.xml" dv_valid tel yr yealink.xml
+dv_dial() {
+    dv_xml "$1" 'next(t.text for e in root.iter("DirectoryEntry") if e.find("Name").text == "'"$2"'" for t in e.iter("Telephone"))'
+}
+check "«Centralino Bianchi»: 027654321 con l'etichetta Ufficio" \
+    test "$(dv_dial yr 'Centralino Bianchi') $(dv_xml yr 'next(t.get("label") for e in root.iter("DirectoryEntry") if e.find("Name").text == "Centralino Bianchi" for t in e.iter("Telephone"))')" = "027654321 Ufficio"
+check "«Bureau Dupont»: 0033123456789" test "$(dv_dial yr 'Bureau Dupont')" = "0033123456789"
+check "nessun numero con il + nella rubrica" test "$(grep -c '>+' /root/dv-yr.body || true)" = "0"
+ui_status=$(dv_put dv-prefisso outside_prefix=0)
+check "PUT outside_prefix 0 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "yealink-rubrica.xml con il prefisso -> 200" test "$(dv_get tel yr0 "$dv_mac_y" yealink-rubrica.xml)" = "200"
+check "con il prefisso: 0027654321 e 00033123456789" test "$(dv_dial yr0 'Centralino Bianchi') $(dv_dial yr0 'Bureau Dupont')" = "0027654321 00033123456789"
+check "yealink-interni.xml con il prefisso -> 200" test "$(dv_get tel yi0 "$dv_mac_y" yealink-interni.xml)" = "200"
+check "gli interni restano senza prefisso (161)" test "$(dv_dial yi0 "$dv_name161")" = "161"
+ui_status=$(dv_put dv-prefisso-via)
+check "PUT senza prefisso -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 6. ricerca: Yealink la ignora (Task 1); minibrowser Snom e JSON per nome (bianchi) e per cifre (7654321); q vuoto dà tutto; q di 101 caratteri dà un elenco vuoto"
+check "Yealink: yealink-rubrica.xml?q=bianchi -> 200" test "$(dv_get tel yr-q "$dv_mac_y" 'yealink-rubrica.xml?q=bianchi')" = "200"
+check "Yealink: q ignorato, le stesse voci di yealink-rubrica.xml senza query" \
+    test "$(dv_entries yr-q)" = "$(dv_entries yr)" -a "$(dv_entries yr)" = "2"
+check "Snom: snom-dir-rubrica.xml?q=bianchi -> 200" test "$(dv_get tel sq-nome "$dv_mac_s" 'snom-dir-rubrica.xml?q=bianchi')" = "200"
+check "struttura dell'esempio snom-directory.xml" dv_valid tel sq-nome snom-directory.xml
+check "q=bianchi: solo «Centralino Bianchi (Ufficio)»" \
+    test "$(dv_xml sq-nome '[e.find("Name").text for e in root.iter("DirectoryEntry")]')" = "['Centralino Bianchi (Ufficio)']"
+check "Snom: snom-dir-rubrica.xml?q=7654321 -> 200" test "$(dv_get tel sq-cifre "$dv_mac_s" 'snom-dir-rubrica.xml?q=7654321')" = "200"
+check "q=7654321 (per cifre): solo Bianchi con 027654321" \
+    test "$(dv_xml sq-cifre '[(e.find("Name").text, e.find("Telephone").text) for e in root.iter("DirectoryEntry")]')" = "[('Centralino Bianchi (Ufficio)', '027654321')]"
+check "Snom: snom-dir-rubrica.xml?q= -> 200" test "$(dv_get tel sq-vuoto "$dv_mac_s" 'snom-dir-rubrica.xml?q=')" = "200"
+check "q vuoto: tutta la rubrica (2 voci)" test "$(dv_entries sq-vuoto)" = "2"
+dv_q101=$(python3 -c 'print("a" * 101)')
+check "Snom: q di 101 caratteri -> 200" test "$(dv_get tel sq-lungo "$dv_mac_s" "snom-dir-rubrica.xml?q=$dv_q101")" = "200"
+check "q di 101 caratteri: nessuna voce" test "$(dv_entries sq-lungo)" = "0"
+check "JSON: directory.json?list=rubrica&q=bianchi -> 200" test "$(dv_get tel jq "$dv_mac_s" 'directory.json?list=rubrica&q=bianchi')" = "200"
+check "JSON con q=bianchi: total 1, «Centralino Bianchi»" test "$(dv_json jq '(d["total"], [e["name"] for e in d["entries"]])')" = "(1, ['Centralino Bianchi'])"
+check "JSON con q di 101 caratteri -> 200 con total 0" \
+    test "$(dv_get tel jq-lungo "$dv_mac_s" "directory.json?q=$dv_q101") $(dv_json jq-lungo 'd["total"]')" = "200 0"
+
+echo "-- 7. personali: pd161 crea «Studio Verdi»; 161 legato a pd161: riga «I miei contatti» nel file; elenco vuoto con la scelta spenta, «Studio Verdi» accesa; la scelta non cambia il file"
+dv_cookie_pd=$(pc_login dv-login-pd pd161 || true)
+check "login di pd161" test -n "$dv_cookie_pd"
+ui_status=$(pc_post dv-verdi "$dv_cookie_pd" "$(ct_json Studio Verdi "" "" "" cellulare:"+39 333 7161161")")
+check "pd161: POST /me/contacts «Studio Verdi» (+39 333 7161161) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+dv_id_verdi=$(pc_id dv-verdi)
+check "GET /me di pd161: scelta phone_directory spenta di predefinito" test "$(dv_me dv-me0 "$dv_cookie_pd" 'd["settings"].get("phone_directory", False)')" = "False"
+ui_status=$(pc_link dv-lega 161 "$dv_id_pd161")
+check "PUT /extensions/161/user pd161 -> 200 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-lega.body 'd["user"]["username"]')" = "200 pd161"
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-legato "$dv_mac_y.cfg")" = "200"
+check "Yealink: rubriche «Interni|Rubrica|I miei contatti», la 3 è yealink-personali.xml" \
+    test "$(dv_yl_names y-legato) $(grep -cxF "remote_phonebook.data.3.url = ${dv_url}dir/$dv_mac_y/yealink-personali.xml" /root/dv-y-legato.body)" = "Interni|Rubrica|I miei contatti 1"
+dv_sha_legato=$(dv_sha "$dv_mac_y.cfg")
+check "yealink-personali.xml con la scelta spenta -> 200" test "$(dv_get tel yp0 "$dv_mac_y" yealink-personali.xml)" = "200"
+check "scelta spenta: nessuna voce, titolo «I miei contatti»" test "$(dv_entries yp0) $(dv_xml yp0 'root.find("Title").text')" = "0 I miei contatti"
+ui_status=$(api_json dv-scelta PUT "/$tenant_slug/me/settings" "$dv_cookie_pd" '{"phone_directory":true}')
+check "pd161: PUT /me/settings phone_directory true -> 200 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-scelta.body 'd["phone_directory"]')" = "200 True"
+check "GET /me di pd161: phone_directory true, caller_name ancora true (campo assente resta)" \
+    test "$(dv_me dv-me1 "$dv_cookie_pd" '(d["settings"].get("phone_directory", False), d["settings"]["caller_name"])')" = "(True, True)"
+check "yealink-personali.xml con la scelta accesa -> 200" test "$(dv_get tel yp1 "$dv_mac_y" yealink-personali.xml)" = "200"
+check "struttura dell'esempio yealink.xml" dv_valid tel yp1 yealink.xml
+check "scelta accesa: «Studio Verdi» con $dv_personal_dial (Cellulare)" \
+    test "$(dv_xml yp1 '[(e.find("Name").text, t.get("label"), t.text) for e in root.iter("DirectoryEntry") for t in e.iter("Telephone")]')" \
+    = "[('Studio Verdi', 'Cellulare', '$dv_personal_dial')]"
+check "la scelta non cambia il file Yealink (SHA-256 uguale a prima della scelta)" test "$(dv_sha "$dv_mac_y.cfg")" = "$dv_sha_legato"
+
+echo "-- 8. limite: 60 contatti Prova16v, max_entries 50: rubrica Yealink di 50 voci, last_directory.truncated e rubrica_tagliata; tbook Snom di 50 item con prima gli interni e i personali"
+dv_fail=0
+for i in $(seq -w 1 60); do
+    [ "$(ct_post dv-prova "$(ct_json Prova16v "$i" "" "" "" ufficio:"06 55516$i")")" = "201" ] || dv_fail=$((dv_fail + 1))
+done
+check "60 contatti «Prova16v NN» creati (rifiutati: $dv_fail)" test "$dv_fail" = "0"
+check "rubrica di acme: 62 contatti" test "$(ct_total)" = "62"
+check "JSON degli interni del T54W -> 200" test "$(dv_get tel j-interni "$dv_mac_y" 'directory.json?list=interni')" = "200"
+dv_interni=$(dv_json j-interni '" ".join(e["numbers"][0]["dial"] for e in d["entries"])')
+dv_n_interni=$(dv_json j-interni 'd["total"]')
+check "interni di acme: $dv_n_interni, ognuno con un numero, meno di 49" \
+    test "$(dv_json j-interni 'all(len(e["numbers"]) == 1 for e in d["entries"])')" = "True" -a "$dv_n_interni" -lt 49
+ui_status=$(dv_put dv-50 max_entries=50)
+check "PUT max_entries 50 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+dv_flip "$dv_mac_y" yealink-rubrica.xml
+check "yealink-rubrica.xml -> 200" test "$(dv_get tel yr50 "$dv_mac_y" yealink-rubrica.xml)" = "200"
+check "la rubrica Yealink ha 50 voci" test "$(dv_entries yr50)" = "50"
+ui_status=$(dv_detail det-taglio "$dv_mac_y")
+check "dettaglio: last_directory yealink da $SIPP_PHONE_IP tagliato, avviso rubrica_tagliata (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-taglio.body '(d["last_directory"]["format"], d["last_directory"]["ip"], d["last_directory"]["truncated"], d["last_directory"]["entries"], "rubrica_tagliata" in d["warnings"])')" \
+    = "200 ('yealink', '$SIPP_PHONE_IP', True, 50, True)"
+check "snom-tbook.xml -> 200" test "$(dv_get tel tb50 "$dv_mac_s" snom-tbook.xml)" = "200"
+check "struttura dell'esempio snom-tbook.xml" dv_valid tel tb50 snom-tbook.xml
+check "il tbook ha 50 item" test "$(dv_xml tb50 'len(list(root.iter("item")))')" = "50"
+check "prima gli interni ($dv_n_interni, in ordine), poi il personale $dv_personal_dial" \
+    test "$(dv_xml tb50 '" ".join(i.find("number").text for i in list(root.iter("item"))[:'"$((dv_n_interni + 1))"'])')" = "$dv_interni $dv_personal_dial"
+ui_status=$(dv_put dv-1000)
+check "PUT max_entries 1000 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 9. Snom: tbook valido con complete=\"true\" e un item per numero con i tipi mappati; menu con gli elenchi del telefono e «Cerca nella rubrica»; pagine di 20 voci con «Avanti»; maschera di ricerca"
+check "snom-tbook.xml -> 200" test "$(dv_get tel tb "$dv_mac_s" snom-tbook.xml)" = "200"
+check "struttura dell'esempio snom-tbook.xml" dv_valid tel tb snom-tbook.xml
+check "tbook complete=\"true\"" test "$(dv_xml tb 'root.find("tbook").get("complete")')" = "true"
+check "un item per numero: $dv_n_interni interni, 1 personale, 62 della rubrica; index da 0 consecutivi" \
+    test "$(dv_xml tb '(len(list(root.iter("item"))), [i.get("index") for i in root.iter("item")] == [str(n) for n in range(len(list(root.iter("item"))))])')" \
+    = "($((dv_n_interni + 63)), True)"
+dv_type() {
+    dv_xml tb 'next(i.find("number_type").text for i in root.iter("item") if i.find("number").text == "'"$1"'")'
+}
+check "tipi mappati: interno business, cellulare mobile, ufficio business" \
+    test "$(dv_type 161) $(dv_type "$dv_personal_dial") $(dv_type 027654321)" = "business mobile business"
+check "snom-menu.xml -> 200" test "$(dv_get tel menu "$dv_mac_s" snom-menu.xml)" = "200"
+check "struttura dell'esempio snom-menu.xml" dv_valid tel menu snom-menu.xml
+check "voci del menu: Interni, Rubrica, I miei contatti, Cerca nella rubrica" \
+    test "$(dv_xml menu '"|".join(m.get("name") for m in root.iter("MenuItem"))')" = "Interni|Rubrica|I miei contatti|Cerca nella rubrica"
+check "la voce Rubrica apre snom-dir-rubrica.xml" \
+    test "$(dv_xml menu 'next(m.find("URL").text for m in root.iter("MenuItem") if m.get("name") == "Rubrica")')" = "${dv_url}dir/$dv_mac_s/snom-dir-rubrica.xml"
+check "JSON della rubrica dello Snom -> 200" test "$(dv_get tel j-rubrica "$dv_mac_s" 'directory.json?list=rubrica')" = "200"
+dv_rows=$(dv_json j-rubrica 'sum(len(e["numbers"]) for e in d["entries"])')
+dv_last_page=$(((dv_rows - 1) / 20))
+check "righe della rubrica: 62 (un numero per contatto)" test "$dv_rows" = "62"
+check "snom-dir-rubrica.xml?page=0 -> 200" test "$(dv_get tel p0 "$dv_mac_s" 'snom-dir-rubrica.xml?page=0')" = "200"
+check "struttura dell'esempio snom-directory.xml" dv_valid tel p0 snom-directory.xml
+check "pagina 0: 20 voci e «Avanti» (F4) verso page=1" \
+    test "$(dv_entries p0) $(dv_xml p0 '(root.find("SoftKeyItem/Name").text, root.find("SoftKeyItem/Label").text, root.find("SoftKeyItem/URL").text)')" \
+    = "20 ('F4', 'Avanti', '${dv_url}dir/$dv_mac_s/snom-dir-rubrica.xml?page=1')"
+check "snom-dir-rubrica.xml?page=$dv_last_page (ultima) -> 200" test "$(dv_get tel pu "$dv_mac_s" "snom-dir-rubrica.xml?page=$dv_last_page")" = "200"
+check "ultima pagina: $((dv_rows - 20 * dv_last_page)) voci, nessun «Avanti»" \
+    test "$(dv_entries pu) $(dv_xml pu 'root.find("SoftKeyItem") is None')" = "$((dv_rows - 20 * dv_last_page)) True"
+check "page=1000 (oltre 999) -> 404" test "$(dv_get tel p-oltre "$dv_mac_s" 'snom-dir-rubrica.xml?page=1000')" = "404"
+check "snom-search-rubrica.xml -> 200" test "$(dv_get tel cerca "$dv_mac_s" snom-search-rubrica.xml)" = "200"
+check "struttura dell'esempio snom-input.xml" dv_valid tel cerca snom-input.xml
+check "maschera: Url verso snom-dir-rubrica.xml?q=__X__ e InputToken __X__" \
+    test "$(dv_xml cerca '(root.find("Url").text, root.find("InputItem/InputToken").text)')" \
+    = "('${dv_url}dir/$dv_mac_s/snom-dir-rubrica.xml?q=__X__', '__X__')"
+
+echo "-- 10. Grandstream e Fanvil: phonebook.xml del GRP2614 con i gruppi e i numeri; fanvil.xml del X4U"
+check "phonebook.xml -> 200" test "$(dv_get tel gs "$dv_mac_g" phonebook.xml)" = "200"
+check "struttura dell'esempio grandstream.xml" dv_valid tel gs grandstream.xml
+check "gruppi: 1 Interni e 3 Rubrica (162 non ha un utente: niente personali)" \
+    test "$(dv_xml gs '" ".join(g.find("id").text + ":" + g.find("name").text for g in root.iter("pbgroup"))')" = "1:Interni 3:Rubrica"
+check "«Centralino Bianchi»: Work 027654321, account 0, gruppo 3" \
+    test "$(dv_xml gs 'next((c.find("FirstName").text, c.find("LastName").text, c.find("Phone").get("type"), c.find("Phone/phonenumber").text, c.find("Phone/accountindex").text, c.find("Group").text) for c in root.iter("Contact") if c.find("LastName").text == "Bianchi")')" \
+    = "('Centralino', 'Bianchi', 'Work', '027654321', '0', '3')"
+check "l'interno 162 nel gruppo 1 con il nome ostile" \
+    test "$(dv_xml gs 'next(c.find("FirstName").text for c in root.iter("Contact") if c.find("Phone/phonenumber").text == "162" and c.find("Group").text == "1")')" = "$dv_hostile"
+check "fanvil.xml -> 200" test "$(dv_get tel fv "$dv_mac_f" fanvil.xml)" = "200"
+check "struttura dell'esempio fanvil.xml" dv_valid tel fv fanvil.xml
+check "radice FanvilIPPhoneDirectory, «Centralino Bianchi» con Telephone 027654321" \
+    test "$(dv_xml fv '(root.tag, next(e.find("Telephone").text for e in root.iter("DirectoryEntry") if e.find("Name").text == "Centralino Bianchi"))')" \
+    = "('FanvilIPPhoneDirectory', '027654321')"
+ui_status=$(dv_detail det-f2 "$dv_mac_f")
+check "dopo fanvil.xml il Fanvil non ha più rubrica_mai_scaricata; last_directory fanvil (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-f2.body '("rubrica_mai_scaricata" in d["warnings"], d["last_directory"]["format"])')" = "200 (False, 'fanvil')"
+
+echo "-- 11. Poly: <mac>-directory.xml valido con item_list; 000000000000-directory.xml -> 404 senza evento; PUT -> 405"
+check "$dv_mac_p-directory.xml -> 200" test "$(dv_fetch tel poly "${dv_url}$dv_mac_p-directory.xml")" = "200"
+check "struttura dell'esempio poly.xml" dv_valid tel poly poly.xml
+check "item_list con «Centralino Bianchi» (fn Centralino, ln Bianchi, ct 027654321)" \
+    test "$(dv_xml poly 'next((i.find("fn").text, i.find("ln").text) for i in root.iter("item") if i.find("ct").text == "027654321")')" = "('Centralino', 'Bianchi')"
+check "un ct per numero, senza doppioni" test "$(dv_xml poly 'len([i.find("ct").text for i in root.iter("item")]) == len(set(i.find("ct").text for i in root.iter("item")))')" = "True"
+dv_ev0=$(dv_events)
+check "000000000000-directory.xml -> 404" test "$(dv_fetch tel poly-comune "${dv_url}000000000000-directory.xml")" = "404"
+check "nessun evento prov_scan" test "$(dv_events)" = "$dv_ev0"
+check "PUT di $dv_mac_p-directory.xml -> 405" test "$(http_status -X PUT --data x "https://127.0.0.1:8443/_prov/$dv_tok/$dv_mac_p-directory.xml")" = "405"
+check "POST di dir/<mac>/yealink-interni.xml -> 405" test "$(http_status -X POST --data x "https://127.0.0.1:8443/_prov/$dv_tok/dir/$dv_mac_y/yealink-interni.xml")" = "405"
+
+echo "-- 12. JSON: directory.json con lo schema di §7.8, version 1; list=interni, page=1, q; nessuna email né nota"
+check "directory.json del T54W -> 200 application/json" \
+    test "$(dv_get tel json "$dv_mac_y" directory.json) $(dv_header json content-type)" = "200 application/json; charset=utf-8"
+check "struttura dell'esempio json.json" dv_valid tel json json.json
+check "version 1, list tutte, page 0, page_size 200, non tagliato" \
+    test "$(dv_json json '(d["version"], d["list"], d["page"], d["page_size"], d["truncated"])')" = "(1, 'tutte', 0, 200, False)"
+check "total = voci = $dv_n_interni interni + 1 personale + 62 della rubrica, in quest'ordine" \
+    test "$(dv_json json '(d["total"], len(d["entries"]), [e["list"] for e in d["entries"]] == sorted((e["list"] for e in d["entries"]), key=["interni", "personali", "rubrica"].index))')" \
+    = "($((dv_n_interni + 63)), $((dv_n_interni + 63)), True)"
+check "nessun campo email, notes o id" test "$(grep -cE '"(email|notes|id|_id)"' /root/dv-json.body || true)" = "0"
+check "list=interni: solo interni, total $dv_n_interni" \
+    test "$(dv_json j-interni '(d["list"], sorted(set(e["list"] for e in d["entries"])), d["total"])')" = "('interni', ['interni'], $dv_n_interni)"
+check "directory.json?page=1 -> 200, pagina 1 vuota" \
+    test "$(dv_get tel json-p1 "$dv_mac_y" 'directory.json?page=1') $(dv_json json-p1 '(d["page"], d["entries"], d["total"])')" = "200 (1, [], $((dv_n_interni + 63)))"
+check "directory.json?q=Verdi -> 200 con il solo personale" \
+    test "$(dv_get tel json-q "$dv_mac_y" 'directory.json?q=Verdi') $(dv_json json-q '[(e["list"], e["name"], e["numbers"]) for e in d["entries"]]')" \
+    = "200 [('personali', 'Studio Verdi', [{'type': 'cellulare', 'dial': '$dv_personal_dial'}])]"
+check "list=sconosciuta -> 404" test "$(dv_get tel json-lista "$dv_mac_y" 'directory.json?list=tutti')" = "404"
+
+echo "-- 13. produttore sbagliato: il Yealink chiede snom-tbook.xml, phonebook.xml o un nome inventato -> 404 vuoto, senza evento"
+dv_ev0=$(dv_events)
+for dv_name in snom-tbook.xml phonebook.xml fanvil.xml inventato.xml yealink-INTERNI.xml yealink-tutte.xml; do
+    check "Yealink $dv_mac_y: dir/<mac>/$dv_name -> 404 vuoto" \
+        test "$(dv_get tel sbagliato "$dv_mac_y" "$dv_name")$(stat -c %s /root/dv-sbagliato.body)" = "4040"
+done
+check "il JSON va a tutti: directory.json del Grandstream -> 200" test "$(dv_get tel json-gs "$dv_mac_g" directory.json)" = "200"
+check "nessun evento prov_scan" test "$(dv_events)" = "$dv_ev0"
+
+echo "-- 14. token e MAC: token sconosciuto -> 404 ed evento prov_scan; MAC fuori inventario -> 404 fra gli sconosciuti; token di beta con il MAC di acme -> 404"
+dv_ev_alt=$(pv_events "$SIPP_ALT_IP")
+check "token sconosciuto da $SIPP_ALT_IP -> 404" \
+    test "$(dv_fetch alt token-ignoto "$pv_https/_prov/$dv_fake_token/dir/$dv_mac_y/yealink-interni.xml")" = "404"
+dv_scan_more() {
+    [ "$(pv_events "$SIPP_ALT_IP")" -gt "$dv_ev_alt" ]
+}
+check "un evento prov_scan in più per $SIPP_ALT_IP entro 10 s" wait_for 10 dv_scan_more
+check "MAC fuori inventario 80:5e:c0:aa:19:99 -> 404" test "$(dv_get tel mac-ignoto "$dv_mac_unknown" yealink-interni.xml)" = "404"
+api dv-sconosciuti GET "/$tenant_slug/provisioning/unknown" "$acme_cookie" >/dev/null
+check "80:5e:c0:aa:19:99 fra gli sconosciuti di acme con l'IP $SIPP_PHONE_IP" \
+    test "$(json_get /root/ui-dv-sconosciuti.body "[u['ip'] for u in d if u['mac'] == '80:5e:c0:aa:19:99']")" = "['$SIPP_PHONE_IP']"
+check "token di beta con il MAC del T54W di acme -> 404" \
+    test "$(dv_fetch tel beta "${dv_url_beta}dir/$dv_mac_y/yealink-interni.xml")" = "404"
+check "i 404 hanno tutti il corpo vuoto (nessun oracolo)" \
+    test "$(cat /root/dv-token-ignoto.body /root/dv-mac-ignoto.body /root/dv-beta.body /root/dv-spenta.body | wc -c)" = "0"
+
+echo "-- 18. postazione: 163 occupata da 161 con *11; il telefono della postazione riceve l'elenco personale vuoto e il suo file non ha «I miei contatti»"
+check "endpoint di 163 caricato" wait_for 30 ca_endpoint_loaded "$dv_user163"
+check "REGISTER di $dv_user163 (porta $dv_port163) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$dv_user163" -au "$dv_user163" -ap "$dv_pass163" \
+    -key contact_port "$dv_port163" -p "$dv_port163" -m 1 "$pbx"
+dv_time=$(date +%s)
+ui_status=$(api dv-pin PUT "/$tenant_slug/extensions/161/pin" "$acme_cookie" "pin=$dv_pin")
+check "PUT /extensions/161/pin -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo il PIN, entro 30 s" wait_for 30 reload_ok_since "$dv_time"
+sleep 3
+check "la postazione 163 compone *11, poi 161# e il PIN#" \
+    sipp_relay tel run 40 -sf /sipp/call-desk-login.xml -s '*11' -key user 161 -key pin "$dv_pin" \
+    -key caller "$dv_user163" -au "$dv_user163" -ap "$dv_pass163" -m 1 "$pbx"
+check "la postazione 163 è occupata da 161 entro 10 s" wait_for 10 desk_occupant_is 163 161
+check "yealink-personali.xml del telefono della postazione -> 200" test "$(dv_get tel desk "$dv_mac_d" yealink-personali.xml)" = "200"
+check "elenco personale della postazione vuoto (pd161 ha la scelta accesa)" test "$(dv_entries desk)" = "0"
+check "GET di $dv_mac_d.cfg -> 200" test "$(dv_conf d-occupata "$dv_mac_d.cfg")" = "200"
+check "il file della postazione non ha «I miei contatti»" \
+    test "$(dv_yl_names d-occupata) $(grep -c 'yealink-personali' /root/dv-d-occupata.body || true)" = "Interni|Rubrica 0"
+check "la postazione 163 compone *12" sipp_relay tel run 20 -sf /sipp/call-closed-by-pbx.xml -s '*12' \
+    -key caller "$dv_user163" -au "$dv_user163" -ap "$dv_pass163" -m 1 "$pbx"
+check "la postazione 163 è libera entro 10 s" wait_for 10 desk_occupant_is 163 libera
+
+echo "-- 15. HTTP in chiaro dalla rete fidata: interni e rubrica sì, personali vuoti anche con la scelta accesa, last_directory.scheme http; da un IP non fidato 403"
+ui_status=$(pv_platform "$dv_platform_plain")
+check "PUT /platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+dv_plain_ok() {
+    [ "$(dv_plain tel chiaro-i "$dv_mac_y" yealink-interni.xml)" = "200" ]
+}
+check "HTTP dalla rete fidata: yealink-interni.xml -> 200 entro 15 s" wait_for 15 dv_plain_ok
+check "in chiaro gli interni ci sono (161)" test "$(dv_dial chiaro-i "$dv_name161")" = "161"
+check "HTTP: yealink-rubrica.xml -> 200 con «Centralino Bianchi»" \
+    test "$(dv_plain tel chiaro-r "$dv_mac_y" yealink-rubrica.xml) $(dv_dial chiaro-r 'Centralino Bianchi')" = "200 027654321"
+check "HTTP: yealink-personali.xml -> 200 senza voci (mai personali in chiaro)" \
+    test "$(dv_plain tel chiaro-p "$dv_mac_y" yealink-personali.xml) $(dv_entries chiaro-p)" = "200 0"
+dv_flip "$dv_mac_y" directory.json
+check "HTTP: directory.json -> 200 senza personali" \
+    test "$(dv_plain tel chiaro-j "$dv_mac_y" directory.json) $(dv_json chiaro-j '[e for e in d["entries"] if e["list"] == "personali"]')" = "200 []"
+ui_status=$(dv_detail det-chiaro "$dv_mac_y")
+check "last_directory: json in http da $SIPP_PHONE_IP (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-chiaro.body '(d["last_directory"]["format"], d["last_directory"]["scheme"], d["last_directory"]["ip"])')" \
+    = "200 ('json', 'http', '$SIPP_PHONE_IP')"
+check "HTTP da $SIPP_ALT_IP (non fidato) -> 403 «Provisioning solo in HTTPS»" \
+    test "$(dv_plain alt chiaro-alt "$dv_mac_y" yealink-interni.xml) $(cat /root/dv-chiaro-alt.body)" = "403 Provisioning solo in HTTPS"
+
+echo "-- 16. canale sicuro: 161 «obbligatoria» (SIP cifrato acceso): la directory in HTTP -> 403 SECURE_CONFIG_REFUSED e last_refused; in HTTPS 200"
+dv_time=$(date +%s)
+ui_status=$(api_json dv-tls-on PUT /platform/sip-tls "$platform_cookie" '{"enabled":true}')
+check "PUT /platform/sip-tls enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-dv-tls-on.body))" test "$ui_status" = "200"
+check "5061 in ascolto entro 20 s" wait_for 20 ts_tls_listening
+check "reload riuscito dopo l'accensione del TLS, entro 30 s" wait_for 30 reload_ok_since "$dv_time"
+ui_status=$(api dv-enc PUT "/$tenant_slug/extensions/161" "$acme_cookie" "display_name=$(dv_q "$dv_name161")&encryption=obbligatoria")
+check "PUT 161 encryption=obbligatoria -> 200 (stato $ui_status: $(head -c 200 /root/ui-dv-enc.body))" test "$ui_status" = "200"
+dv_secure_refused() {
+    [ "$(dv_plain tel sicuro "$dv_mac_y" yealink-interni.xml) $(cat /root/dv-sicuro.body)" = "403 Configurazione cifrata: solo in HTTPS" ]
+}
+check "HTTP: yealink-interni.xml di 161 -> 403 «Configurazione cifrata: solo in HTTPS» entro 10 s" wait_for 10 dv_secure_refused
+ui_status=$(dv_detail det-sicuro "$dv_mac_y")
+check "last_refused secure_config_over_http da $SIPP_PHONE_IP (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-sicuro.body '(d["last_refused"]["reason"], d["last_refused"]["ip"])')" = "200 ('secure_config_over_http', '$SIPP_PHONE_IP')"
+check "HTTPS: yealink-interni.xml di 161 -> 200" test "$(dv_get tel sicuro-https "$dv_mac_y" yealink-interni.xml)" = "200"
+check "HTTP: il Grandstream di 162 (nessuna cifratura) -> 200" test "$(dv_plain tel sicuro-gs "$dv_mac_g" phonebook.xml)" = "200"
+# Ultima richiesta della directory del Grandstream prima della raffica del
+# caso 23: la finestra di un minuto del telefono parte al più qui.
+dv_gs_last=$(date +%s)
+ui_status=$(api dv-enc0 PUT "/$tenant_slug/extensions/161" "$acme_cookie" "display_name=$(dv_q "$dv_name161")&encryption=nessuna")
+check "PUT 161 encryption=nessuna -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "tornato «nessuna», HTTP di nuovo 200 entro 10 s" wait_for 10 dv_plain_ok
+dv_ast_pid=$(asterisk_pid)
+ui_status=$(ts_tls_off)
+check "PUT /platform/sip-tls enabled=false restart=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-tls-spegni.body))" test "$ui_status" = "200"
+check "Asterisk riavviato: nuovo PID diverso da $dv_ast_pid entro 120 s" wait_for 120 new_asterisk_running "$dv_ast_pid"
+check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+check "5061 chiusa" not ts_tls_listening
+for x in 161 162 163; do
+    check "endpoint di $x caricato dopo il riavvio entro 60 s" wait_for 60 ca_endpoint_loaded "$tenant_slug-$x"
+done
+
+echo "-- 17. TFTP acceso: <token>/<mac>-directory.xml -> ERROR 1 senza evento; il file di configurazione via TFTP resta servito (stessi byte dell'HTTPS)"
+ui_status=$(ts_put dv-accendi '{"enabled":true}')
+check "PUT /platform/tftp enabled=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la $ts_port UDP è in ascolto entro 20 s" wait_for 20 ts_on_port "$ts_port"
+dv_ev0=$(dv_events)
+check "TFTP: $dv_mac_p-directory.xml -> ERROR 1" ts_expect dv-poly '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$dv_tok/$dv_mac_p-directory.xml"
+check "TFTP: dir/$dv_mac_y/yealink-interni.xml -> ERROR 1" ts_expect dv-dir '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$dv_tok/dir/$dv_mac_y/yealink-interni.xml"
+check "nessun evento prov_scan" test "$(dv_events)" = "$dv_ev0"
+dv_sha_y=$(dv_sha "$dv_mac_y.cfg")
+check "tftp-hpa: <token>/$dv_mac_y.cfg uguale al file in HTTPS" ts_dl hpa dv-y "$dv_tok/$dv_mac_y.cfg" "$dv_sha_y"
+ui_status=$(ts_put dv-spegni '{"enabled":false}')
+check "PUT /platform/tftp enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+ui_status=$(pv_platform "$dv_platform_on")
+check "allow_plain_http di nuovo spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 19. elenchi del tenant: personali spenti (404 e niente riga), rubrica spenta (niente riga «Rubrica»), tutti spenti con enabled -> 422"
+ui_status=$(dv_put dv-senza-pers personal=false)
+check "PUT personal false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "yealink-personali.xml -> 404" test "$(dv_get tel np "$dv_mac_y" yealink-personali.xml)" = "404"
+check "directory.json?list=personali -> 404" test "$(dv_get tel np-json "$dv_mac_y" 'directory.json?list=personali')" = "404"
+check "snom-dir-personali.xml -> 404" test "$(dv_get tel np-snom "$dv_mac_s" snom-dir-personali.xml)" = "404"
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-np "$dv_mac_y.cfg")" = "200"
+check "Yealink: rubriche «Interni|Rubrica», nessuna riga 3" \
+    test "$(dv_yl_names y-np) $(grep -c '^remote_phonebook\.data\.3\.' /root/dv-y-np.body || true)" = "Interni|Rubrica 0"
+check "menu Snom senza «I miei contatti»" \
+    test "$(dv_get tel menu-np "$dv_mac_s" snom-menu.xml) $(dv_xml menu-np '"|".join(m.get("name") for m in root.iter("MenuItem"))')" = "200 Interni|Rubrica|Cerca nella rubrica"
+check "il tbook non ha il personale" \
+    test "$(dv_get tel tb-np "$dv_mac_s" snom-tbook.xml) $(grep -c "$dv_personal_dial" /root/dv-tb-np.body || true)" = "200 0"
+ui_status=$(dv_put dv-senza-rubrica shared=false)
+check "PUT shared false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "yealink-rubrica.xml -> 404" test "$(dv_get tel nr "$dv_mac_y" yealink-rubrica.xml)" = "404"
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-nr "$dv_mac_y.cfg")" = "200"
+check "Yealink: rubriche «Interni|I miei contatti», indici 1 e 2" \
+    test "$(dv_yl_names y-nr) $(grep -cxF "remote_phonebook.data.2.url = ${dv_url}dir/$dv_mac_y/yealink-personali.xml" /root/dv-y-nr.body)" = "Interni|I miei contatti 1"
+ui_status=$(dv_put dv-nessuno extensions=false shared=false personal=false)
+check "tutti gli elenchi spenti con enabled -> 422 sul campo enabled «Scegli almeno un elenco» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-nessuno.body '(d["field"], d["message"])')" = "422 ('enabled', 'Scegli almeno un elenco')"
+ui_status=$(dv_put dv-tutti)
+check "PUT con i tre elenchi -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 20. ETag: due richieste uguali hanno lo stesso ETag; If-None-Match -> 304 senza corpo e last_directory.unchanged; una modifica della rubrica cambia l'ETag"
+check "yealink-interni.xml (prima) -> 200" test "$(dv_get tel et1 "$dv_mac_y" yealink-interni.xml)" = "200"
+check "yealink-interni.xml (seconda) -> 200" test "$(dv_get tel et2 "$dv_mac_y" yealink-interni.xml)" = "200"
+dv_etag=$(dv_header et1 etag)
+check "stesso ETag ($dv_etag)" test -n "$dv_etag" -a "$dv_etag" = "$(dv_header et2 etag)"
+dv_flip "$dv_mac_y" yealink-interni.xml
+fq_sum tel dv-304 GET "${dv_url}dir/$dv_mac_y/yealink-interni.xml" "" "If-None-Match: $dv_etag" || true
+check "If-None-Match uguale -> 304 senza corpo, con l'ETag" \
+    test "$(fq_sum_line dv-304 status) $(fq_sum_line dv-304 size) $(sed -n 's/^header etag: //p' /root/prov-dv-304.txt)" = "304 0 $dv_etag"
+ui_status=$(dv_detail det-304 "$dv_mac_y")
+check "last_directory.unchanged true, da $SIPP_PHONE_IP (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-304.body '(d["last_directory"]["unchanged"], d["last_directory"]["ip"])')" = "200 (True, '$SIPP_PHONE_IP')"
+check "yealink-rubrica.xml (prima della modifica) -> 200" test "$(dv_get tel etr1 "$dv_mac_y" yealink-rubrica.xml)" = "200"
+ui_status=$(ct_post dv-ponte "$(ct_json Ponte Sedici "" "" "" ufficio:"06 5551699")")
+check "POST /contacts «Ponte Sedici» -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "yealink-rubrica.xml (dopo la modifica) -> 200" test "$(dv_get tel etr2 "$dv_mac_y" yealink-rubrica.xml)" = "200"
+check "l'ETag della rubrica è cambiato" test -n "$(dv_header etr1 etag)" -a "$(dv_header etr1 etag)" != "$(dv_header etr2 etag)"
+ui_status=$(api dv-ponte-via DELETE "/$tenant_slug/contacts/$(ct_id dv-ponte)" "$acme_cookie")
+check "DELETE «Ponte Sedici» -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 21. tasto «Rubrica» e template: modelli dei tasti con directory in posizione 3; Yealink linekey.3, Snom fkey col menu, Poly tasto_orfano; spenta, orfano; {{ directory.json_url }} nelle Aggiunte; anteprima con <token>"
+dv_keys='{"keys":[{"module":0,"index":3,"kind":{"type":"directory"}}]}'
+for dv_vm in yealink/T54W snom/D785 poly/VVX450; do
+    ui_status=$(api_json dv-modello PUT "/$tenant_slug/phone-templates/$dv_vm" "$acme_cookie" "$dv_keys")
+    check "PUT /phone-templates/$dv_vm con directory in posizione 3 -> 200 (stato $ui_status: $(head -c 200 /root/ui-dv-modello.body))" test "$ui_status" = "200"
+done
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-tasto "$dv_mac_y.cfg")" = "200"
+check "Yealink: linekey.3 tipo 22, xml_phonebook 1 (la «Rubrica»), etichetta Rubrica" \
+    test "$(grep -cxF -e 'linekey.3.type = 22' -e 'linekey.3.xml_phonebook = 1' -e 'linekey.3.label = Rubrica' /root/dv-y-tasto.body)" = "3"
+check "GET di $dv_mac_s.xml -> 200" test "$(dv_conf s-tasto "$dv_mac_s.xml")" = "200"
+check "Snom: fkey idx 2 «Rubrica» con url del menu" \
+    test "$(dv_xml s-tasto 'next((k.get("idx"), k.get("label"), k.text) for k in root.iter("fkey") if k.text and "snom-menu" in k.text)')" \
+    = "('2', 'Rubrica', 'url ${dv_url}dir/$dv_mac_s/snom-menu.xml')"
+dv_orphans() {
+    json_get "/root/ui-dv-$1.body" '[(w["index"], w["reason"]) for w in d["warnings"] if isinstance(w, dict) and w.get("type") == "tasto_orfano"]'
+}
+ui_status=$(dv_detail det-poly "$dv_mac_p")
+check "Poly: avviso tasto_orfano in posizione 3, «tasto non disponibile su questo modello» (stato $ui_status)" \
+    test "$ui_status $(dv_orphans det-poly)" = "200 [(3, 'tasto non disponibile su questo modello')]"
+ui_status=$(dv_put dv-spenta-tasto enabled=false)
+check "directory spenta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(dv_detail det-orfano "$dv_mac_y")
+check "Yealink: tasto_orfano in posizione 3, «rubrica per i telefoni spenta» (stato $ui_status)" \
+    test "$ui_status $(dv_orphans det-orfano)" = "200 [(3, 'rubrica per i telefoni spenta')]"
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-orfano "$dv_mac_y.cfg")" = "200"
+check "Yealink: linekey.3 senza funzione" grep -qxF 'linekey.3.type = 0' /root/dv-y-orfano.body
+ui_status=$(dv_put dv-riaccesa)
+check "directory di nuovo accesa -> 200 (stato $ui_status)" test "$ui_status" = "200"
+dv_src=$'# dv16v-aggiunte\nphone.dir_json = {{ directory.json_url }}\n'
+ui_status=$(fq_put_template dv-aggiunte yealink/T54W extra "$dv_src")
+check "PUT /phone-files/yealink/T54W extra con {{ directory.json_url }} -> 200 (stato $ui_status: $(head -c 200 /root/ui-dv-aggiunte.body))" test "$ui_status" = "200"
+check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-agg "$dv_mac_y.cfg")" = "200"
+check "il file finisce con phone.dir_json = l'URL JSON del telefono" \
+    test "$(tail -n 1 /root/dv-y-agg.body)" = "phone.dir_json = ${dv_url}dir/$dv_mac_y/directory.json"
+ui_status=$(api dv-anteprima GET "/$tenant_slug/phones/$dv_mac_y/preview" "$acme_cookie")
+check "anteprima del T54W -> 200 con almeno 4 URL della directory (3 rubriche e le Aggiunte), tutti con <token> (stato $ui_status)" \
+    test "$ui_status $(grep -c '/dir/' /root/ui-dv-anteprima.body) $(grep '/dir/' /root/ui-dv-anteprima.body | grep -vcF '/_prov/<token>/dir/' || true)" = "200 4 0"
+check "l'anteprima non contiene il token" not grep -qF -- "$dv_tok" /root/ui-dv-anteprima.body
+ui_status=$(api dv-agg-via DELETE "/$tenant_slug/phone-files/yealink/T54W" "$acme_cookie")
+check "DELETE /phone-files/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for dv_vm in yealink/T54W snom/D785 poly/VVX450; do
+    ui_status=$(api dv-modello-via DELETE "/$tenant_slug/phone-templates/$dv_vm" "$acme_cookie")
+    check "DELETE /phone-templates/$dv_vm -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+
+echo "-- 22. accesso registrato: dettaglio e pagina del telefono con last_directory e nessun campo personale; /me di pd161 con phone_directory_last, dell'amministratore null"
+dv_flip "$dv_mac_y" directory.json
+check "directory.json -> 200" test "$(dv_get tel acc "$dv_mac_y" directory.json)" = "200"
+ui_status=$(dv_detail det-acc "$dv_mac_y")
+check "last_directory: json, https, $SIPP_PHONE_IP, $((dv_n_interni + 62)) voci di interni e rubrica, chiavi di §11 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-acc.body '(d["last_directory"]["format"], d["last_directory"]["scheme"], d["last_directory"]["ip"], d["last_directory"]["entries"], sorted(d["last_directory"]))')" \
+    = "200 ('json', 'https', '$SIPP_PHONE_IP', $((dv_n_interni + 62)), ['at', 'entries', 'format', 'ip', 'scheme', 'search', 'truncated', 'unchanged'])"
+check "nessun campo personale nel dettaglio (last_personal, id di pd161, «Studio Verdi», $dv_personal_dial)" \
+    test "$(grep -cF -e last_personal -e "$dv_id_pd161" -e 'Studio Verdi' -e "$dv_personal_dial" /root/ui-dv-det-acc.body || true)" = "0"
+api dv-elenco GET "/$tenant_slug/phones" "$acme_cookie" >/dev/null
+check "l'elenco dei telefoni ha last_directory_at per il T54W" \
+    test "$(json_get /root/ui-dv-elenco.body "[p['last_directory_at'] is not None for p in (d['items'] if isinstance(d, dict) else d) if p['mac'] == '80:5e:c0:aa:19:61']")" = "[True]"
+ui_status=$(ui_request dv-pagina-tel -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/$dv_mac_y")
+check "pagina del telefono -> 200 con il riquadro «Rubrica», l'ultimo scaricamento e l'IP (stato $ui_status)" \
+    test "$ui_status $(body_has dv-pagina-tel 'data-name="DirectoryPhoneCard"' 'Ultimo scaricamento della rubrica' 'data-name="DirectoryLast"' "$SIPP_PHONE_IP" && echo testi)" = "200 testi"
+check "la pagina del telefono non contiene il token, «Studio Verdi» né $dv_personal_dial" \
+    test "$(grep -cF -e "$dv_tok" -e 'Studio Verdi' -e "$dv_personal_dial" /root/ui-dv-pagina-tel.body || true)" = "0"
+check "GET /me di pd161: phone_directory_last con l'IP $SIPP_PHONE_IP e l'istante" \
+    test "$(dv_me dv-me-ultimo "$dv_cookie_pd" '(d["phone_directory_last"]["ip"], bool(d["phone_directory_last"]["at"]))')" = "('$SIPP_PHONE_IP', True)"
+check "GET /me dell'amministratore: phone_directory_last null" test "$(dv_me dv-me-admin "$acme_cookie" 'd["phone_directory_last"]')" = "None"
+
+echo "-- 23. limiti di risorse: 121 richieste in un minuto dallo stesso telefono, la 121ª -> 429 senza evento; reti del tenant che escludono l'IP -> 404 e last_refused"
+# La finestra del telefono (120 richieste al minuto, PER_PHONE_PER_MIN) è
+# fissa e parte dalla prima richiesta: oltre 60 s dall'ultima del Grandstream
+# la raffica apre una finestra nuova.
+dv_wait=$((61 - ($(date +%s) - dv_gs_last)))
+[ "$dv_wait" -le 0 ] || sleep "$dv_wait"
+dv_ev0=$(dv_events)
+check "121 richieste di phonebook.xml del Grandstream da $SIPP_PHONE_IP" \
+    pv_burst tel dv-raffica 121 "${dv_url}dir/$dv_mac_g/phonebook.xml"
+check "le prime 120 -> 200 ($(head -n 120 /root/prov-dv-raffica.stati | sort | uniq -c | tr -s ' \n' ' '))" \
+    test "$(head -n 120 /root/prov-dv-raffica.stati | sort -u)" = "200"
+check "la 121ª -> 429 con Retry-After in secondi ($(sed -n 121p /root/prov-dv-raffica.retry))" \
+    test "$(sed -n 121p /root/prov-dv-raffica.stati) $(sed -n 121p /root/prov-dv-raffica.retry | grep -cE '^[1-9][0-9]*$')" = "429 1"
+check "nessun evento prov_scan per il 429" test "$(dv_events)" = "$dv_ev0"
+ui_status=$(dv_networks dv-reti-alt "[\"$SIPP_ALT_IP/32\"]")
+check "reti del provisioning di acme: solo $SIPP_ALT_IP/32 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "dal container dei telefoni yealink-interni.xml -> 404" test "$(dv_get tel reti "$dv_mac_y" yealink-interni.xml)" = "404"
+ui_status=$(dv_detail det-reti "$dv_mac_y")
+check "last_refused da $SIPP_PHONE_IP (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-dv-det-reti.body 'd["last_refused"]["ip"]')" = "200 $SIPP_PHONE_IP"
+check "nessun evento prov_scan" test "$(dv_events)" = "$dv_ev0"
+ui_status=$(dv_networks dv-reti-via '[]')
+check "reti del provisioning di nuovo vuote -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 25. pannello e TUI: card «Rubrica sui telefoni», riquadro «Rubrica» del telefono, Switch di «I miei contatti»; directory_settings_get e directory_settings_set, negata senza Phones: Scrittura"
+ui_status=$(ui_request dv-pagina-imp -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=impostazioni")
+check "GET /$tenant_slug/admin/phones?scheda=impostazioni -> 200 con la card «Rubrica sui telefoni» e i suoi campi (stato $ui_status)" \
+    test "$ui_status $(body_has dv-pagina-imp 'data-name="DirectoryCard"' 'Rubrica sui telefoni' 'Servi la rubrica ai telefoni' 'Voci al massimo' "Prefisso per l'esterno" 'Formati per produttore' && echo testi)" = "200 testi"
+ui_status=$(ui_request dv-pagina-imp-l -H "Cookie: $dv_tecnico_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=impostazioni")
+check "la stessa pagina con Phones: Lettura -> 200 senza il token (stato $ui_status)" \
+    test "$ui_status $(grep -cF -- "$dv_tok" /root/ui-dv-pagina-imp-l.body || true)" = "200 0"
+ui_status=$(pc_page dv-pagina-pd "/$tenant_slug/admin/me/contacts" "$dv_cookie_pd")
+check "«I miei contatti» di pd161 -> 200 con lo Switch e l'ultimo scaricamento da $SIPP_PHONE_IP (stato $ui_status)" \
+    test "$ui_status $(body_has dv-pagina-pd 'data-name="PhoneDirectoryCard"' 'Mostra i miei contatti sul telefono' "Ultimo scaricamento sul telefono: " " da $SIPP_PHONE_IP" && echo testi)" = "200 testi"
+check "directory_settings_get (mrossi): accesa, 1000 voci, URL in chiaro" \
+    test "$(ct_tui dv-tui-get '{"op":"directory_settings_get"}' '(r["Ok"]["enabled"], r["Ok"]["max_entries"], r["Ok"]["url_masked"], len(r["Ok"]["formats"]))')" = "(True, 1000, False, 9)"
+dv_form() {
+    printf '{"op":"directory_settings_set","settings":{"enabled":"true","extensions":"true","shared":"true","personal":"true","max_entries":"%s","refresh_min":"60","outside_prefix":""}}' "$1"
+}
+check "directory_settings_set con 20 voci: errore «Le voci vanno da 50 a 5000»" \
+    grep -qF 'Le voci vanno da 50 a 5000' < <(ct_tui dv-tui-422 "$(dv_form 20)" 'r')
+check "directory_settings_set con 1000 voci: Ok, accesa" \
+    test "$(ct_tui dv-tui-set "$(dv_form 1000)" '(r["Ok"]["enabled"], r["Ok"]["max_entries"])')" = "(True, 1000)"
+tui_input dv-tui-tec "$dv_tecnico_login" '{"Call":{"id":1,"op":{"op":"directory_settings_get"}}}' \
+    "{\"Call\":{\"id\":2,\"op\":$(dv_form 1000)}}"
+check "tui --raw come dv16v-tecnico: codice 0" test "$(tui_raw dv-tui-tec "$tui_bin" tui --raw)" = "0"
+check "dv16v-tecnico: directory_settings_get Ok con url_masked" test "$(tui_reply dv-tui-tec 1 'r["Ok"]["url_masked"]')" = "True"
+check "dv16v-tecnico: directory_settings_set negata (nessun Ok)" test "$(tui_reply dv-tui-tec 2 '"Ok" in r')" = "False"
+pc_tui_raw dv-tui-ignota '{"op":"phone_directory_set","enabled":true}'
+check "un'operazione phone_directory_set non esiste: il canale chiude con «messaggio malformato»" \
+    grep -qF 'messaggio malformato' /root/tui-dv-tui-ignota.out
+
+echo "-- 26. backup: un backup manuale e il ripristino del tenant riportano impostazioni della directory, legame e scelta personale; «Studio Verdi» torna sul telefono"
+ui_status=$(bk_send dv-esegui POST /platform/backup/esegui)
+check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
+dv_backup=$(json_get /root/ui-bk-dv-esegui.body 'd["nome"]')
+check "il backup $dv_backup finisce entro 60 s ed è leggibile" \
+    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$dv_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+ui_status=$(dv_put dv-dopo-backup max_entries=500 personal=false)
+check "dopo il backup: max_entries 500 e personali spenti -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json dv-scelta-off PUT "/$tenant_slug/me/settings" "$dv_cookie_pd" '{"phone_directory":false}')
+check "dopo il backup pd161 spegne la scelta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(pc_link dv-scollega 161 null)
+check "dopo il backup 161 scollegato -> 200 (stato $ui_status)" test "$ui_status" = "200"
+dv_time=$(date +%s)
+ui_status=$(bk_send dv-ripristina POST "/platform/backup/file/$dv_backup/ripristina" '{"tenant":"acme"}')
+check "POST /platform/backup/file/$dv_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-dv-ripristina.body))" test "$ui_status" = "200"
+dv_admin_ok() {
+    bk_login_admin && [ "$(api dv-ripr GET "/$tenant_slug/provisioning/directory" "$acme_cookie")" = "200" ]
+}
+check "il tenant torna attivo e l'amministratore entra entro 60 s" wait_for 60 dv_admin_ok
+check "reload riuscito dopo il ripristino, entro 60 s" wait_for 60 reload_ok_since "$dv_time"
+check "impostazioni della directory di nuovo accese, 1000 voci, personali accesi" \
+    test "$(json_get /root/ui-dv-ripr.body '(d["enabled"], d["max_entries"], d["personal"])')" = "(True, 1000, True)"
+check "161 di nuovo legato a pd161" test "$(pc_ext_user 161)" = "pd161"
+dv_login_pd_ok() {
+    dv_cookie_pd=$(pc_login dv-login-pd2 pd161 || true)
+    [ -n "$dv_cookie_pd" ]
+}
+check "pd161 entra dopo il ripristino, entro 30 s" wait_for 30 dv_login_pd_ok
+check "GET /me di pd161: scelta phone_directory di nuovo accesa" test "$(dv_me dv-me-ripr "$dv_cookie_pd" 'd["settings"].get("phone_directory", False)')" = "True"
+check "yealink-personali.xml dopo il ripristino: «Studio Verdi»" \
+    test "$(dv_get tel yp-ripr "$dv_mac_y" yealink-personali.xml) $(dv_xml yp-ripr '[e.find("Name").text for e in root.iter("DirectoryEntry")]')" = "200 ['Studio Verdi']"
+
+echo "-- 27. spegnimento: enabled false, i sei file tornano agli SHA-256 dell'inizio; ogni URL dir/ -> 404"
+ui_status=$(dv_put dv-fine enabled=false)
+check "PUT /provisioning/directory enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+for dv_f in "${dv_files[@]}"; do
+    check "$dv_f: di nuovo lo SHA-256 dell'inizio" test "$(dv_sha "$dv_f")" = "${dv_sha0[$dv_f]}"
+done
+for dv_pair in "$dv_mac_y yealink-interni.xml" "$dv_mac_y yealink-personali.xml" "$dv_mac_s snom-tbook.xml" "$dv_mac_s snom-menu.xml" \
+    "$dv_mac_g phonebook.xml" "$dv_mac_f fanvil.xml" "$dv_mac_y directory.json"; do
+    read -r dv_m dv_name <<<"$dv_pair"
+    check "spenta: dir/$dv_m/$dv_name -> 404" test "$(dv_get tel fine "$dv_m" "$dv_name")" = "404"
+done
+check "spenta: $dv_mac_p-directory.xml -> 404" test "$(dv_fetch tel fine-poly "${dv_url}$dv_mac_p-directory.xml")" = "404"
+
+echo "-- 24. riservatezza: nel log del servizio e in audit_log niente nomi e numeri dei personali, testo cercato (bianchi, 7654321) né token; nessun audit degli scaricamenti"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+check "audit_log di acme: provisioning.directory.set" grep -q '^acme .*"action":"provisioning.directory.set"' "$rec_relay_file"
+check "le sole azioni di audit con «directory» sono provisioning.directory.set (nessun audit degli scaricamenti)" \
+    test "$(grep '^acme ' "$rec_relay_file" | grep -o '"action":"[^"]*"' | grep -i directory | sort -u)" = '"action":"provisioning.directory.set"'
+dv_segreti=("Studio Verdi" "$dv_personal_dial" "333 7161161" "bianchi" "7654321" "$dv_tok")
+dv_etichette=("nome personale «Studio Verdi»" "numero personale da comporre" "numero personale come scritto" "testo cercato «bianchi»" "testo cercato «7654321»" "token di acme")
+for i in "${!dv_segreti[@]}"; do
+    check "${dv_etichette[$i]}: assente da audit_log e platform_audit" not grep -qF -- "${dv_segreti[$i]}" "$rec_relay_file"
+    check "${dv_etichette[$i]}: assente dal log del servizio" absent_from_logs "${dv_segreti[$i]}"
+done
+check "il log del servizio non ha query della directory (?q= o page=)" \
+    test "$(grep -cE '/dir/[0-9a-fA-F]{12}/[^ ]*\?' /var/log/yggdrasil/yggdrasil.log || true)" = "0"
+
+echo "-- pulizia della 16v: telefoni, interni, rubrica, utenti, impostazioni della directory, config.toml di nuovo direct_http su 127.0.0.1"
+for dv_m in "$dv_mac_y" "$dv_mac_s" "$dv_mac_g" "$dv_mac_f" "$dv_mac_p" "$dv_mac_d"; do
+    ui_status=$(api dv-x DELETE "/$tenant_slug/phones/$dv_m" "$acme_cookie")
+    check "DELETE /$tenant_slug/phones/$dv_m (stato $ui_status)" test "$ui_status" = "204"
+done
+api dv-x DELETE "/$tenant_slug/provisioning/unknown/$dv_mac_unknown" "$acme_cookie" >/dev/null || true
+ui_status=$(pc_link dv-x 161 null)
+check "scollegamento di 161 (stato $ui_status)" test "$ui_status" = "200"
+dv_time=$(date +%s)
+for x in 161 162 163; do
+    ui_status=$(api dv-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "rubrica di acme svuotata" ct_delete_all "$acme_cookie" "$tenant_slug"
+check "nessun contatto condiviso in acme" test "$(ct_total)" = "0"
+check "utenti, ruolo, contatti personali, scelte e impostazioni della directory della 16v tolti da MongoDB" mongo_rec directory-pulizia
+sed 's/^/   | /' "$rec_relay_file"
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$dv_time"
+ui_status=$(pv_platform '{"public_url":null,"sip_host":null,"allow_plain_http":false}')
+check "provisioning di piattaforma di nuovo spento (stato $ui_status)" test "$ui_status" = "200"
+cat /root/config.toml.16v >"$config_file"
+check "config.toml di nuovo identico (direct_http su 127.0.0.1), root:yggdrasil 640" \
+    test "$(cmp -s "$config_file" /root/config.toml.16v && echo identico) $(stat -c '%U:%G %a' "$config_file")" = "identico root:yggdrasil 640"
+rm -f /root/config.toml.16v
+restore_on_exit=""
+ui_base="$dv_ui_base_saved"
+health_url="$dv_health_saved"
+pv_restart direct_http
+check "l'HTTPS non ascolta più su $PBX_IP:8443" test "$(http_status "$pv_https/healthz")" = "000"
+rm -rf "$dv_dir" "$dv_tmp"
+rm -f "$tls_dir"/prov16v.* /root/dv-* /root/ui-dv-* /root/ui-bk-dv-* /root/prov-dv-* /root/tui-dv-* /root/tc-dv-* /root/tftp-dv-*
+# Il servizio è stato riavviato: le sezioni successive confrontano con
+# questi PID.
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+else
+    skip_section 16v
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

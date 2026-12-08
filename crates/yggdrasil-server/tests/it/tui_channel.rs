@@ -6323,3 +6323,141 @@ async fn personal_contacts_ops_do_not_exist_in_the_channel() {
     again.call(Op::ExtensionsList).await.unwrap();
     service.shutdown().await;
 }
+
+// --- Rubrica sui telefoni (Fase 3, pezzo 8, Task 7) -------------------------
+
+fn directory_form(enabled: &str, lists: [&str; 3], max: &str) -> ui::DirectoryForm {
+    ui::DirectoryForm {
+        enabled: enabled.into(),
+        extensions: lists[0].into(),
+        shared: lists[1].into(),
+        personal: lists[2].into(),
+        max_entries: max.into(),
+        refresh_min: "60".into(),
+        outside_prefix: "0".into(),
+    }
+}
+
+/// `directory_settings_get` e `directory_settings_set`: stesso servizio e
+/// stessi testi del pannello (422 col campo), `Lettura` per leggere e
+/// `Scrittura` per salvare; nessuna operazione personale nuova.
+#[tokio::test]
+async fn directory_settings_ops_use_the_shared_service() {
+    use yggdrasil_ui::phones::{DIRECTORY_NO_LISTS, INVALID_DIRECTORY_MAX_ENTRIES};
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![(Module::Phones, Level::Lettura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "elenco",
+        vec![(Module::Phones, Level::Elenco)],
+    )
+    .await;
+    let connect = |user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(Some("acme"), user, "password123").await;
+            assert!(matches!(reply, ServerMsg::LoginOk { .. }), "{reply:?}");
+            client
+        }
+    };
+    let mut gestore = connect("gestore").await;
+    let mut lettore = connect("lettore").await;
+    let mut elenco = connect("elenco").await;
+
+    for op in [
+        Op::DirectorySettingsGet,
+        Op::DirectorySettingsSet {
+            settings: directory_form("true", ["true", "true", "false"], "1000"),
+        },
+    ] {
+        assert!(!op.is_platform(), "{op:?}");
+    }
+
+    // Lettura: spenta per difetto, con i limiti di sempre.
+    let off = lettore.call(Op::DirectorySettingsGet).await.unwrap();
+    assert_eq!(off["enabled"], false, "{off}");
+    assert_eq!(off["max_entries"], 1000);
+    assert_eq!(off["url_masked"], true);
+    assert_eq!(elenco.call(Op::DirectorySettingsGet).await, denied());
+
+    // Scrittura negata a chi ha solo `Lettura`.
+    assert_eq!(
+        lettore
+            .call(Op::DirectorySettingsSet {
+                settings: directory_form("true", ["true", "true", "false"], "1000"),
+            })
+            .await,
+        denied()
+    );
+
+    // Errori sul campo con i testi condivisi; nulla salvato.
+    assert_eq!(
+        gestore
+            .call(Op::DirectorySettingsSet {
+                settings: directory_form("true", ["true", "true", "false"], "20"),
+            })
+            .await,
+        Err(ManageError::at(
+            "max_entries",
+            INVALID_DIRECTORY_MAX_ENTRIES
+        ))
+    );
+    assert_eq!(
+        gestore
+            .call(Op::DirectorySettingsSet {
+                settings: directory_form("true", ["false", "false", "false"], "1000"),
+            })
+            .await,
+        Err(ManageError::at("enabled", DIRECTORY_NO_LISTS))
+    );
+    assert_eq!(
+        gestore.call(Op::DirectorySettingsGet).await.unwrap()["enabled"],
+        false
+    );
+
+    // Salvataggio: la risposta è la vista nuova, riletta uguale.
+    let saved = gestore
+        .call(Op::DirectorySettingsSet {
+            settings: directory_form("true", ["true", "false", "true"], "500"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved["enabled"], true, "{saved}");
+    assert_eq!(saved["shared"], false);
+    assert_eq!(saved["personal"], true);
+    assert_eq!(saved["max_entries"], 500);
+    assert_eq!(saved["outside_prefix"], "0");
+    assert_eq!(saved["url_masked"], false);
+    let again = lettore.call(Op::DirectorySettingsGet).await.unwrap();
+    assert_eq!(again["max_entries"], 500);
+    assert_eq!(again["url_masked"], true);
+
+    // Nessuna operazione personale: un nome sconosciuto chiude la
+    // connessione come oggi.
+    gestore
+        .writer
+        .write_all(
+            b"{\"Call\":{\"id\":9,\"op\":{\"op\":\"phone_directory_set\",\"enabled\":true}}}\n",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(gestore.recv().await, ServerMsg::Bye { .. }));
+    gestore.expect_closed().await;
+    service.shutdown().await;
+}

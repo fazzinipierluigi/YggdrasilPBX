@@ -38,11 +38,18 @@ pub struct PersonalSettings {
     /// Usa i contatti personali per il nome del chiamante.
     #[serde(default = "default_caller_name")]
     pub caller_name: bool,
+    /// Mostra i contatti personali sui telefoni dell'interno (pezzo 8).
+    /// Assente: spenta; spenta non si scrive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone_directory: bool,
 }
 
 impl Default for PersonalSettings {
     fn default() -> Self {
-        Self { caller_name: true }
+        Self {
+            caller_name: true,
+            phone_directory: false,
+        }
     }
 }
 
@@ -489,6 +496,23 @@ mod tests {
         let from_bson: PersonalSettings =
             mongodb::bson::from_document(mongodb::bson::doc! { "_id": "u1" }).unwrap();
         assert!(from_bson.caller_name);
+    }
+
+    #[test]
+    fn personal_settings_phone_directory_absent_is_false() {
+        assert!(!PersonalSettings::default().phone_directory);
+        let empty: PersonalSettings = serde_json::from_str("{}").unwrap();
+        assert!(!empty.phone_directory && empty.caller_name);
+        let old: PersonalSettings =
+            mongodb::bson::from_document(mongodb::bson::doc! { "_id": "u1", "caller_name": false })
+                .unwrap();
+        assert!(!old.phone_directory && !old.caller_name);
+        let on: PersonalSettings = serde_json::from_str(r#"{"phone_directory":true}"#).unwrap();
+        assert!(on.phone_directory && on.caller_name);
+        assert_eq!(
+            serde_json::to_string(&on).unwrap(),
+            r#"{"caller_name":true,"phone_directory":true}"#
+        );
     }
 
     #[test]

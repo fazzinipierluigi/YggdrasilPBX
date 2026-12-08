@@ -29,6 +29,7 @@ mod config;
 mod contacts_api;
 mod contacts_exports;
 mod contacts_lookup;
+mod directory_http;
 mod end_to_end_auth;
 mod extensions;
 mod firmware_api;

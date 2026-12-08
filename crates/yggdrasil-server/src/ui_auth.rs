@@ -1707,6 +1707,18 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&sip_host=&resync_min=60&language=it&networks=",
     },
     UiServerFn {
+        path: "/api/directory_settings",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
+        operation: "ui.manage.directory_settings",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/directory_settings_save",
+        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
+        operation: "ui.manage.directory_settings_save",
+        probe_body: "tenant=acme&enabled=false&extensions=true&shared=true&personal=true&max_entries=1000&refresh_min=60&outside_prefix=",
+    },
+    UiServerFn {
         path: "/api/provisioning_rotate",
         access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
         operation: "ui.manage.provisioning_rotate",
@@ -1895,6 +1907,12 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&caller_name=true",
     },
     UiServerFn {
+        path: "/api/personal_phone_directory_save",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_phone_directory_save",
+        probe_body: "tenant=acme&phone_directory=false",
+    },
+    UiServerFn {
         path: "/api/personal_contacts_list",
         access: UiAccess::TenantSelf,
         operation: "ui.manage.personal_contacts_list",
@@ -2041,6 +2059,14 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.provisioning_rotate", route: "POST /api/provisioning_rotate" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.directory_settings", route: "POST /api/directory_settings" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.directory_settings_save", route: "POST /api/directory_settings_save" }
 }
 
 inventory::submit! {

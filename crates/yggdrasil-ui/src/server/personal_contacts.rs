@@ -27,6 +27,24 @@ pub struct PersonalMeView {
     pub extension: Option<PersonalExtensionView>,
     /// «Usa i miei contatti per il nome del chiamante» (predefinito: sì).
     pub caller_name: bool,
+    /// «Mostra i miei contatti sul telefono» (pezzo 8, predefinito: no).
+    #[serde(default)]
+    pub phone_directory: bool,
+    /// Ultimo scaricamento dei propri contatti da un telefono.
+    #[serde(default)]
+    pub phone_directory_last: Option<PhoneDirectoryLastView>,
+    /// Perché la scelta non può valere (valori di
+    /// `crate::personal_contacts::PHONE_DIRECTORY_REASONS`); `None`:
+    /// disponibile.
+    #[serde(default)]
+    pub phone_directory_unavailable: Option<String>,
+}
+
+/// Quando e da dove un telefono ha scaricato i contatti dell'utente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneDirectoryLastView {
+    pub at_unix: i64,
+    pub ip: String,
 }
 
 #[cfg(feature = "ssr")]
@@ -44,6 +62,8 @@ mod backend {
     pub struct PersonalContactsBackend {
         pub personal_me: fn(String) -> ManageFuture<PersonalMeView>,
         pub personal_settings_save: fn(String, bool) -> ManageFuture<PersonalMeView>,
+        /// «Mostra i miei contatti sul telefono» (pezzo 8).
+        pub personal_phone_directory_save: fn(String, bool) -> ManageFuture<PersonalMeView>,
         pub personal_contacts_list: fn(String, String, u64) -> ManageFuture<ContactsView>,
         pub personal_contact_get: fn(String, String) -> ManageFuture<ContactDetail>,
         pub personal_contact_save: fn(String, String, String) -> ManageFuture<SavedContact>,
@@ -79,6 +99,12 @@ personal_fn!(
     /// Salva «Usa i miei contatti per il nome del chiamante». `TenantSelf`.
     "personal_settings_save",
     personal_settings_save(caller_name: bool) -> PersonalMeView
+);
+personal_fn!(
+    /// Salva «Mostra i miei contatti sul telefono»; le altre scelte restano.
+    /// `TenantSelf`.
+    "personal_phone_directory_save",
+    personal_phone_directory_save(phone_directory: bool) -> PersonalMeView
 );
 personal_fn!(
     /// Una pagina dei contatti personali (`page` da 0). `TenantSelf`.

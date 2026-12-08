@@ -1236,3 +1236,47 @@ async fn logs_mask_token_and_never_contain_passwords() {
         "{text}"
     );
 }
+
+// --- Directory per i telefoni (pezzo 8): mai via TFTP ---
+
+/// Review Focus 1: nessuna directory via TFTP (ERROR 1, nessun evento,
+/// nessuno sconosciuto annotato), nemmeno quella Poly sulla rotta comune;
+/// in HTTPS la stessa è servita.
+#[tokio::test]
+async fn tftp_never_serves_directory() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    create_extension(&env.acme, "191", "Piero Poli", "acme")
+        .await
+        .unwrap();
+    create_phone(
+        &env.acme,
+        &phone(POLY_MAC, Vendor::Poly, "VVX450", Some("191")),
+    )
+    .await
+    .unwrap();
+    env.acme
+        .collection::<Document>("provisioning")
+        .insert_one(doc! { "_id": "directory", "enabled": true })
+        .await
+        .unwrap();
+    let (status, body) = https(&env, &prov(&tok, &format!("{POLY_HEX}-directory.xml"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&body).contains("Piero Poli"));
+    for path in [
+        name(&tok, &format!("{POLY_HEX}-directory.xml")),
+        name(&tok, "001122334455-directory.xml"),
+        name(&tok, "000000000000-directory.xml"),
+        format!("{tok}/dir/{POLY_HEX}/directory.json"),
+        format!("{tok}/dir/805ec0aa1601/yealink-interni.xml"),
+    ] {
+        assert_error(download(&env, &path).await, 1, "File not found");
+    }
+    assert_no_events(&env.state).await;
+    assert!(list_unknown(&env.acme).await.unwrap().is_empty());
+    let poly = find_phone(&env.acme, &Mac::parse(POLY_HEX).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(poly.last_directory.unwrap().scheme, FetchScheme::Https);
+}

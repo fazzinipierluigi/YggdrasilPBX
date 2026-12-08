@@ -36,10 +36,14 @@ pub struct ContactStore {
     pub owner: Option<String>,
 }
 
-/// Una voce della directory: etichetta e numeri così come salvati.
+/// Una voce della directory: etichetta, campi del nome e numeri così come
+/// salvati.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryEntry {
     pub label: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub company: String,
     pub numbers: Vec<super::model::StoredNumber>,
 }
 
@@ -139,6 +143,9 @@ impl ContactStore {
             .into_iter()
             .map(|contact| DirectoryEntry {
                 label: contact_label(&contact.fields()),
+                first_name: contact.first_name,
+                last_name: contact.last_name,
+                company: contact.company,
                 numbers: contact.numbers,
             })
             .collect())

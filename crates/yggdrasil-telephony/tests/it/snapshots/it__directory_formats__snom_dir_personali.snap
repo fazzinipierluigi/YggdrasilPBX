@@ -1,0 +1,13 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<SnomIPPhoneDirectory>
+  <Title>I miei contatti</Title>
+  <DirectoryEntry>
+    <Name>Anna Verdi (Casa)</Name>
+    <Telephone>0033123456789</Telephone>
+  </DirectoryEntry>
+</SnomIPPhoneDirectory>

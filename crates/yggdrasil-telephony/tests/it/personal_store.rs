@@ -117,7 +117,7 @@ async fn migration_19_up_creates_indexes_and_down_drops_data() {
 
     // Di nuovo su: gli indici tornano.
     let applied = apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![19]);
+    assert_eq!(applied, vec![19, 20]);
     assert!(
         indexes(&db, "extensions")
             .await
@@ -133,7 +133,13 @@ async fn settings_absent_is_caller_name_true() {
     let settings = yggdrasil_telephony::contacts::load_personal_settings(&db, "u1")
         .await
         .unwrap();
-    assert_eq!(settings, PersonalSettings { caller_name: true });
+    assert_eq!(
+        settings,
+        PersonalSettings {
+            caller_name: true,
+            phone_directory: false,
+        }
+    );
 }
 
 fn fields(first: &str, last: &str, number: &str) -> ContactFields {
@@ -552,9 +558,16 @@ async fn purge_user_data_removes_contacts_settings_and_link() {
                 .await
                 .unwrap();
         }
-        save_personal_settings(&db, owner, &PersonalSettings { caller_name: false })
-            .await
-            .unwrap();
+        save_personal_settings(
+            &db,
+            owner,
+            &PersonalSettings {
+                caller_name: false,
+                phone_directory: false,
+            },
+        )
+        .await
+        .unwrap();
     }
     assert_eq!(purge_user_data(&db, "u1").await.unwrap(), 3);
     assert_eq!(ContactStore::personal(&db, "u1").count().await.unwrap(), 0);
@@ -570,7 +583,10 @@ async fn purge_user_data_removes_contacts_settings_and_link() {
         yggdrasil_telephony::contacts::load_personal_settings(&db, "u2")
             .await
             .unwrap(),
-        PersonalSettings { caller_name: false }
+        PersonalSettings {
+            caller_name: false,
+            phone_directory: false,
+        }
     );
     let ext = find_extension(&db, "100").await.unwrap().unwrap();
     assert_eq!(ext.user_id, None);
@@ -620,13 +636,23 @@ async fn purge_orphans_removes_data_and_links() {
     save_personal_settings(
         &db,
         "solo-impostazioni",
-        &PersonalSettings { caller_name: false },
+        &PersonalSettings {
+            caller_name: false,
+            phone_directory: false,
+        },
     )
     .await
     .unwrap();
-    save_personal_settings(&db, "vivo", &PersonalSettings { caller_name: false })
-        .await
-        .unwrap();
+    save_personal_settings(
+        &db,
+        "vivo",
+        &PersonalSettings {
+            caller_name: false,
+            phone_directory: false,
+        },
+    )
+    .await
+    .unwrap();
 
     let report = purge_orphans(&db).await.unwrap();
     let mut users = report.users.clone();

@@ -2,9 +2,10 @@
 //! `/_prov/{token}/{file}` ([`http`]), l'indice dei token dei tenant
 //! ([`index`]), i limiti per IP ([`guard`]) e il profilo del telefono per i
 //! generatori ([`profile`]), il rendering dei file personalizzati in un
-//! processo figlio ([`render`]) e i file della libreria dei firmware
-//! ([`firmware_files`]).
+//! processo figlio ([`render`]), i file della libreria dei firmware
+//! ([`firmware_files`]) e la directory per i telefoni ([`directory`]).
 
+pub mod directory;
 pub mod fetch;
 pub mod firmware_files;
 pub mod guard;
@@ -14,14 +15,16 @@ pub mod profile;
 pub mod render;
 pub mod rest;
 
+pub use directory::PhoneBucket;
 pub use guard::{Guard, RateLimiter, UnknownMacs};
-pub use http::{PROV_ROUTE, plain_app, router};
+pub use http::{DIR_ROUTE, PROV_ROUTE, plain_app, router};
 pub use index::{IndexEntry, TokenIndex, rebuild_index, refresh_tenant, run_index_refresh};
 pub use profile::{BuiltProfile, KeysOrigin, SIP_PORT, build_profile};
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use yggdrasil_telephony::provisioning::PlatformProvisioning;
+use yggdrasil_telephony::provisioning::directory::BUILD_PERMITS;
 
 /// Cartella della libreria dei firmware.
 pub const FIRMWARE_DIR: &str = "/var/lib/yggdrasil/firmware";
@@ -87,6 +90,11 @@ pub struct ProvisioningShared {
     /// `/proc/self/exe`, valido anche dopo un aggiornamento sul posto (nei
     /// test `env!("CARGO_BIN_EXE_yggdrasil")`).
     pub render_binary: Option<PathBuf>,
+    /// Costruzioni di directory insieme ([`BUILD_PERMITS`] permessi, pezzo 8).
+    pub directory_builds: Arc<tokio::sync::Semaphore>,
+    /// Richieste di directory per telefono (`std::sync::Mutex`, mai tenuto
+    /// attraverso un `await`).
+    pub directory_bucket: Arc<Mutex<PhoneBucket>>,
 }
 
 impl Default for ProvisioningShared {
@@ -104,6 +112,8 @@ impl Default for ProvisioningShared {
             upload_lock: Arc::default(),
             renders: Arc::new(tokio::sync::Semaphore::new(MAX_RENDERS)),
             render_binary: None,
+            directory_builds: Arc::new(tokio::sync::Semaphore::new(BUILD_PERMITS)),
+            directory_bucket: Arc::default(),
         }
     }
 }

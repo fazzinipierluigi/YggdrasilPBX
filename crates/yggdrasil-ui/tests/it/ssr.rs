@@ -1003,6 +1003,29 @@ fn dark_utilities_follow_the_theme_class() {
     );
 }
 
+/// I Badge Success, Warning e Info di rust-ui usano `bg-*-light` e
+/// `text-*-dark`: senza i token nei due temi restano testo senza fondo
+/// (per esempio «Tagliata» e «Ricerca» nella card «Rubrica» del telefono).
+#[test]
+fn badge_status_colors_are_defined_in_both_themes() {
+    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/style/main.css"))
+        .expect("style/main.css");
+    for status in ["success", "warning", "info"] {
+        for shade in ["light", "dark"] {
+            let token = format!("--{status}-{shade}");
+            assert!(
+                css.contains(&format!("--color-{status}-{shade}: var({token});")),
+                "{token}: manca nel @theme"
+            );
+            assert_eq!(
+                css.matches(&format!("{token}: oklch(")).count(),
+                2,
+                "{token}: serve un valore in :root e uno in .dark"
+            );
+        }
+    }
+}
+
 /// Login dal blocco login03 del registro: campi `Field` con etichetta,
 /// `Card`, `ThemeToggle` del registro, marchio con l'icona albero.
 #[test]

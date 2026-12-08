@@ -1,0 +1,46 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="utf-8"?>
+<settings>
+  <tbook complete="true">
+    <item context="active" type="none" fav="false" mod="false" index="0">
+      <first_name></first_name>
+      <last_name>Mario Rossi</last_name>
+      <number>101</number>
+      <number_type>business</number_type>
+    </item>
+    <item context="active" type="none" fav="false" mod="false" index="1">
+      <first_name></first_name>
+      <last_name>Anna Verdi</last_name>
+      <number>0033123456789</number>
+      <number_type>home</number_type>
+    </item>
+    <item context="active" type="none" fav="false" mod="false" index="2">
+      <first_name></first_name>
+      <last_name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Ufficio)</last_name>
+      <number>027654321</number>
+      <number_type>business</number_type>
+    </item>
+    <item context="active" type="none" fav="false" mod="false" index="3">
+      <first_name></first_name>
+      <last_name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Cellulare)</last_name>
+      <number>3331234567</number>
+      <number_type>mobile</number_type>
+    </item>
+    <item context="active" type="none" fav="false" mod="false" index="4">
+      <first_name></first_name>
+      <last_name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Casa)</last_name>
+      <number>0612345678</number>
+      <number_type>home</number_type>
+    </item>
+    <item context="active" type="none" fav="false" mod="false" index="5">
+      <first_name></first_name>
+      <last_name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine (Fax)</last_name>
+      <number>027654322</number>
+      <number_type>fax</number_type>
+    </item>
+  </tbook>
+</settings>

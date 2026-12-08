@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{DeviceKind, ModelInfo};
+use super::catalog::{DeviceKind, ModelInfo, Vendor};
 
 /// Lunghezza massima di un'etichetta, in caratteri.
 pub const MAX_LABEL: usize = 20;
@@ -51,12 +51,27 @@ impl ServiceCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyKind {
-    Line { line: u8 },
-    Blf { extension: String },
-    Park { slot: u32 },
-    SpeedDial { number: String },
-    Service { code: ServiceCode },
+    Line {
+        line: u8,
+    },
+    Blf {
+        extension: String,
+    },
+    Park {
+        slot: u32,
+    },
+    SpeedDial {
+        number: String,
+    },
+    Service {
+        code: ServiceCode,
+    },
+    /// Apre la directory del telefono (pezzo 8).
+    Directory,
 }
+
+/// Etichetta predefinita del tasto della directory.
+pub const DIRECTORY_KEY_LABEL: &str = "Rubrica";
 
 /// Tasto salvato: `module` 0 è il telefono, 1… i moduli di espansione;
 /// `index` parte da 1.
@@ -77,6 +92,8 @@ pub struct KeyContext {
     /// Slot di tutti i lotti di parcheggio.
     pub park_slots: HashSet<u32>,
     pub has_queues: bool,
+    /// Directory per i telefoni accesa nel tenant (pezzo 8).
+    pub directory: bool,
 }
 
 /// Errore di validazione di un tasto, con la sua posizione.
@@ -245,6 +262,8 @@ pub enum KeyAction {
     SpeedDial {
         number: String,
     },
+    /// Directory del telefono (pezzo 8).
+    Directory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -383,6 +402,19 @@ pub fn resolve_keys(
                     number.clone(),
                 )
             }
+            // Solo Yealink e Snom hanno un tasto della rubrica remota (Task 1,
+            // vincoli 4, 9, 12, 13 e 16).
+            KeyKind::Directory => {
+                if !ctx.directory {
+                    warnings.push(orphan("rubrica per i telefoni spenta"));
+                    continue;
+                }
+                if !matches!(model.vendor, Vendor::Yealink | Vendor::Snom) {
+                    warnings.push(orphan("tasto non disponibile su questo modello"));
+                    continue;
+                }
+                (KeyAction::Directory, DIRECTORY_KEY_LABEL.to_string())
+            }
             KeyKind::Service { code } => {
                 if code.is_queue() && !ctx.has_queues {
                     warnings.push(KeyWarning::QueueCodeWithoutQueues { index: key.index });
@@ -438,6 +470,7 @@ mod tests {
             .collect(),
             park_slots: [7161, 7162].into_iter().collect(),
             has_queues: false,
+            directory: false,
         }
     }
 
@@ -592,6 +625,115 @@ mod tests {
         assert!(validate_keys(m, max, &[key(4, 1, blf("101"))], &ctx()).is_err());
         // Più moduli di quelli del modello: valgono comunque solo quelli del modello.
         assert!(validate_keys(m, 9, &[key(4, 1, blf("101"))], &ctx()).is_err());
+    }
+
+    #[test]
+    fn key_kind_directory_serde() {
+        let kind = KeyKind::Directory;
+        assert_eq!(
+            serde_json::to_string(&kind).unwrap(),
+            r#"{"type":"directory"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<KeyKind>(r#"{"type":"directory"}"#).unwrap(),
+            kind
+        );
+        assert_eq!(
+            mongodb::bson::to_bson(&kind).unwrap(),
+            mongodb::bson::Bson::Document(mongodb::bson::doc! { "type": "directory" })
+        );
+        assert_eq!(
+            serde_json::to_string(&KeyAction::Directory).unwrap(),
+            r#"{"type":"directory"}"#
+        );
+        assert_eq!(DIRECTORY_KEY_LABEL, "Rubrica");
+        // Nessun campo da validare: il tasto si salva.
+        let saved = validate_keys(t54w(), 0, &[key(0, 3, KeyKind::Directory)], &ctx()).unwrap();
+        assert_eq!(saved, vec![key(0, 3, KeyKind::Directory)]);
+        // Con la directory spenta il tasto resta orfano.
+        let (keys, warnings) =
+            resolve_keys(t54w(), 0, &[key(0, 3, KeyKind::Directory)], &[1], &ctx());
+        assert!(keys.is_empty());
+        assert_eq!(
+            warnings,
+            vec![KeyWarning::Orphan {
+                module: 0,
+                index: 3,
+                reason: "rubrica per i telefoni spenta".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn directory_key_orphan_when_off_or_poly() {
+        use crate::provisioning::{Vendor, find_model};
+        let on = KeyContext {
+            directory: true,
+            ..ctx()
+        };
+        let keys = [key(0, 2, KeyKind::Directory)];
+        // Accesa: Yealink e Snom hanno il tasto, con l'etichetta predefinita.
+        for (vendor, name) in [(Vendor::Yealink, "T54W"), (Vendor::Snom, "D785")] {
+            let model = find_model(vendor, name).unwrap();
+            let (resolved, warnings) = resolve_keys(model, 0, &keys, &[1], &on);
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+            assert_eq!(
+                resolved,
+                vec![ResolvedKey {
+                    module: 0,
+                    index: 2,
+                    action: KeyAction::Directory,
+                    label: DIRECTORY_KEY_LABEL.into(),
+                }],
+                "{name}"
+            );
+        }
+        // Etichetta propria.
+        let labelled = [Key {
+            label: Some("Contatti".into()),
+            ..key(0, 2, KeyKind::Directory)
+        }];
+        let (resolved, _) = resolve_keys(t54w(), 0, &labelled, &[1], &on);
+        assert_eq!(resolved[0].label, "Contatti");
+        // Grandstream, Fanvil, Poly: nessun tasto documentato.
+        for (vendor, name) in [
+            (Vendor::Grandstream, "GRP2614"),
+            (Vendor::Fanvil, "X4U"),
+            (Vendor::Poly, "VVX450"),
+        ] {
+            let model = find_model(vendor, name).unwrap();
+            let (resolved, warnings) = resolve_keys(model, 0, &keys, &[1], &on);
+            assert!(resolved.is_empty(), "{name}");
+            assert_eq!(
+                warnings,
+                vec![KeyWarning::Orphan {
+                    module: 0,
+                    index: 2,
+                    reason: "tasto non disponibile su questo modello".into(),
+                }],
+                "{name}"
+            );
+        }
+        // Spenta: orfano su ogni produttore, con il suo motivo.
+        for (vendor, name) in [(Vendor::Yealink, "T54W"), (Vendor::Poly, "VVX450")] {
+            let model = find_model(vendor, name).unwrap();
+            let (_, warnings) = resolve_keys(model, 0, &keys, &[1], &ctx());
+            assert_eq!(
+                warnings,
+                vec![KeyWarning::Orphan {
+                    module: 0,
+                    index: 2,
+                    reason: "rubrica per i telefoni spenta".into(),
+                }],
+                "{name}"
+            );
+        }
+        // DECT: posizione inesistente, come ogni tasto.
+        let w70b = find_model(Vendor::Yealink, "W70B").unwrap();
+        let (_, warnings) = resolve_keys(w70b, 0, &keys, &[1], &on);
+        assert!(
+            matches!(&warnings[..], [KeyWarning::Orphan { reason, .. }] if reason == "posizione inesistente sul modello")
+        );
     }
 
     #[test]

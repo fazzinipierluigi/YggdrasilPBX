@@ -352,8 +352,10 @@ pub fn KeysEditor(
                             position_label(line.module, line.index)
                         );
                         match kind.as_str() {
-                            "" => view! { <span class="text-muted-foreground">"—"</span> }
-                                .into_any(),
+                            // La rubrica non ha valore (pezzo 8).
+                            "" | "directory" => {
+                                view! { <span class="text-muted-foreground">"—"</span> }.into_any()
+                            }
                             "speed_dial" => view! {
                                 <Input
                                     id=format!("{id}-value")

@@ -4,6 +4,7 @@
 mod catalog;
 pub mod custom;
 pub mod dhcp;
+pub mod directory;
 pub mod fanvil;
 pub mod file_templates;
 mod firmware;
@@ -36,8 +37,8 @@ pub use firmware_store::{
     FIRMWARE_COLLECTION, FIRMWARE_MIGRATIONS, FirmwareDefaults, PLATFORM_FIRMWARE_ID,
 };
 pub use keys::{
-    Key, KeyAction, KeyContext, KeyError, KeyKind, KeyWarning, ResolvedKey, ServiceCode,
-    resolve_keys, validate_keys,
+    DIRECTORY_KEY_LABEL, Key, KeyAction, KeyContext, KeyError, KeyKind, KeyWarning, ResolvedKey,
+    ServiceCode, resolve_keys, validate_keys,
 };
 pub use mac::Mac;
 pub use model::{
@@ -162,6 +163,16 @@ pub fn masked_profile(profile: &PhoneProfile) -> PhoneProfile {
     // Anche l'URL del firmware porta il token.
     if let Some(firmware) = &mut p.firmware {
         hide(&mut firmware.url);
+    }
+    // E ogni URL della directory (pezzo 8).
+    if let Some(directory) = &mut p.directory {
+        for (_, url) in &mut directory.lists {
+            hide(url);
+        }
+        if let Some(url) = &mut directory.single {
+            hide(url);
+        }
+        hide(&mut directory.json_url);
     }
     p
 }
