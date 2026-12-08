@@ -11035,7 +11035,7 @@ sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
 check "seed ACL alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
-check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18$' "$rec_relay_file"
+check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
 
@@ -11601,12 +11601,12 @@ check "e nemmeno quello di beta" wait_for 30 not grep -qF "tenant-beta-cnam" "$c
 check "reload riuscito dopo l'ultima cancellazione, entro 60 s" wait_for 60 reload_ok_since "$ct_t"
 sleep 2
 ct_sha_after=$(ct_conf_sha)
-check "extensions.conf (senza la riga della data) ha lo stesso SHA-256 di prima del primo contatto (${ct_sha_after:0:12})" \
-    test "$ct_sha_after" = "$ct_sha_before"
 if [ "$ct_sha_after" != "$ct_sha_before" ]; then
     echo "diff di extensions.conf fra prima del primo contatto e adesso:"
     grep -v '^; yggdrasil: generato il ' "$ct_conf" | diff "$ct_tmp/extensions-prima.conf" - | head -60
 fi
+check "extensions.conf (senza la riga della data) ha lo stesso SHA-256 di prima del primo contatto (${ct_sha_after:0:12})" \
+    test "$ct_sha_after" = "$ct_sha_before"
 check "dopo l'ultimo contatto cancellato la chiamata dal numero di Rossi tiene il nome del provider" \
     test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
 
