@@ -20,8 +20,8 @@ use ratatui::widgets::Paragraph;
 use serde_json::Value;
 
 use yggdrasil_ui::contacts::{
-    self as text, CONTACTS_EXPORT_DIR, CallerNameMode, ImportMode, MAX_NUMBERS, NumberType, caller_name_label,
-    number_type_label,
+    self as text, CONTACTS_EXPORT_DIR, CallerNameMode, ImportMode, MAX_NUMBERS, NumberType,
+    caller_name_label, number_type_label,
 };
 use yggdrasil_ui::server::{
     AccessLevel, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsView as Page,

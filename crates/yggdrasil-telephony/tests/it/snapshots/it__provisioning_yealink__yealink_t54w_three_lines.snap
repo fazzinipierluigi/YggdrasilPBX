@@ -1,0 +1,40 @@
+---
+source: crates/yggdrasil-telephony/tests/it/provisioning_yealink.rs
+expression: text(&generate(&p))
+---
+#!version:1.0.0.1
+account.1.enable = 1
+account.1.label = 201
+account.1.display_name = Mario Rossi
+account.1.auth_name = 201
+account.1.user_name = 201
+account.1.password = s3cr3t-sip-pass
+account.1.sip_server.1.address = pbx.example
+account.1.sip_server.1.port = 5060
+account.1.sip_server.1.transport_type = 0
+account.2.enable = 1
+account.2.label = 202
+account.2.display_name = Ufficio
+account.2.auth_name = 202
+account.2.user_name = 202
+account.2.password = s3cr3t-sip-pass-2
+account.2.sip_server.1.address = pbx.example
+account.2.sip_server.1.port = 5060
+account.2.sip_server.1.transport_type = 1
+account.3.enable = 1
+account.3.label = 203
+account.3.display_name = Magazzino
+account.3.auth_name = 203
+account.3.user_name = 203
+account.3.password = s3cr3t-sip-pass-3
+account.3.sip_server.1.address = pbx.example
+account.3.sip_server.1.port = 5060
+account.3.sip_server.1.transport_type = 0
+static.auto_provision.server.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/
+static.auto_provision.power_on = 1
+static.auto_provision.repeat.enable = 1
+static.auto_provision.repeat.minutes = 60
+local_time.time_zone = +1
+local_time.time_zone_name = Italy(Rome)
+lang.gui = Italian
+lang.wui = Italian

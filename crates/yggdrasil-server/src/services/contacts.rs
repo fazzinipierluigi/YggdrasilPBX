@@ -322,7 +322,10 @@ pub async fn lookup(
 /// File CSV della rubrica (con `q` come filtro) e numero delle righe, senza
 /// audit: chi lo scrive su disco registra con [`record_export`] solo dopo il
 /// file.
-pub async fn build_export(tenant: &TenantContext, q: &str) -> Result<(Vec<u8>, usize), ServiceError> {
+pub async fn build_export(
+    tenant: &TenantContext,
+    q: &str,
+) -> Result<(Vec<u8>, usize), ServiceError> {
     check_query(q)?;
     let contacts = store(tenant)
         .search_all(q)

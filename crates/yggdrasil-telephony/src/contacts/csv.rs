@@ -117,9 +117,8 @@ impl FileColumns {
     /// numeri salvati dei tipi senza colonna restano, nel loro ordine,
     /// davanti a quelli del file.
     pub fn merge(&self, stored: &ContactFields, row: &ContactFields) -> ContactFields {
-        let pick = |present: bool, file: &str, kept: &str| {
-            if present { file } else { kept }.to_string()
-        };
+        let pick =
+            |present: bool, file: &str, kept: &str| if present { file } else { kept }.to_string();
         let mut numbers: Vec<ContactNumber> = stored
             .numbers
             .iter()

@@ -1,0 +1,13 @@
+[package]
+name = "yggdrasil-testkit"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Strumenti dei test del workspace (solo dev-dependency): MongoDB di test dal pool persistente o da testcontainers."
+
+[dependencies]
+mongodb = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["fs"] }
+testcontainers-modules = { version = "0.15.0", features = ["mongo", "watchdog"] }

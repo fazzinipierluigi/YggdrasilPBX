@@ -1,0 +1,28 @@
+---
+source: crates/yggdrasil-telephony/tests/it/provisioning_tls.rs
+expression: "text(&generate(&grandstream(Srtp::Mandatory)))"
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<gs_provision version="1">
+  <mac>000b82aa1611</mac>
+  <config version="1">
+    <P271>1</P271>
+    <P270>192</P270>
+    <P47>pbx.example:5061</P47>
+    <P35>192</P35>
+    <P36>192</P36>
+    <P34>s3cr3t-sip-pass</P34>
+    <P3>Mario Rossi</P3>
+    <P130>2</P130>
+    <P183>2</P183>
+    <P2311>1</P2311>
+    <P2367>1</P2367>
+    <P212>2</P212>
+    <P237>pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</P237>
+    <P194>1</P194>
+    <P193>60</P193>
+    <P238>2</P238>
+    <P64>CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00</P64>
+    <P1362>it</P1362>
+  </config>
+</gs_provision>

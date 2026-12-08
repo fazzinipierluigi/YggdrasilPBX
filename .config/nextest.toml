@@ -1,0 +1,19 @@
+# Runner dei test del workspace: cargo-nextest (packaging/dev/test.sh).
+# Un processo per test: i test che toccano segnali, variabili d'ambiente o
+# stato globale restano isolati anche nel binario unico per crate.
+
+[profile.default]
+# Un test oltre 60 s viene segnalato come lento; dopo 3 periodi (3 minuti) il
+# suo processo viene ucciso: nessun test appeso per ore.
+slow-timeout = { period = "60s", terminate-after = 3, grace-period = "5s" }
+# Il primo fallimento non ferma gli altri test: un giro dà il quadro intero.
+fail-fast = false
+# Riepilogo finale con i soli test falliti e lenti.
+final-status-level = "slow"
+status-level = "fail"
+failure-output = "final"
+success-output = "never"
+
+[profile.ci]
+fail-fast = false
+retries = 0

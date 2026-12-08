@@ -17,6 +17,7 @@ members = [
     "crates/yggdrasil-updater",
     "crates/yggdrasil-shared",
     "crates/yggdrasil-auth",
+    "crates/yggdrasil-testkit",
     "muspell",
 ]
 
@@ -41,6 +42,7 @@ yggdrasil-telephony = { path = "crates/yggdrasil-telephony" }
 yggdrasil-updater = { path = "crates/yggdrasil-updater" }
 yggdrasil-ui = { path = "crates/yggdrasil-ui" }
 yggdrasil-tui = { path = "crates/yggdrasil-tui" }
+yggdrasil-testkit = { path = "crates/yggdrasil-testkit" }
 mongodb = "3.9.1"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.20"
@@ -145,6 +147,18 @@ notify = { version = "9.0.0", default-features = false }
 # `cargo info age@0.13.0`. Senza le feature predefinite: `legacy` serve solo ai
 # tipi X25519 classici, deprecati dalla 0.13 e non usati.
 age = { version = "0.13.0", default-features = false }
+
+# Build di sviluppo e test: solo le tabelle delle righe (backtrace con file e
+# riga) per i crate del workspace, nessun debuginfo per le dipendenze. Con il
+# debuginfo completo ogni binario di test del server pesava ~4 GB, di cui
+# 3,2 GB di `.debug_str` (nomi dei tipi generici di Leptos): link lenti, RAM
+# satura e `target/` oltre 100 GB. Per il debugger alzare `debug` in locale.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+debug = false
 
 # Profilo del WASM della UI (lib-profile-release di cargo-leptos): dimensione
 # minima, il WASM è incluso nel binario.

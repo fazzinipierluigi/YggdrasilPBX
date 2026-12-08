@@ -1,0 +1,35 @@
+---
+source: crates/yggdrasil-telephony/tests/it/provisioning_tls.rs
+expression: "text(&generate(&fanvil(Srtp::Optional)))"
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<sysConf>
+    <Version>2.0000000000</Version>
+    <sip>
+        <line index="1">
+            <PhoneNumber>193</PhoneNumber>
+            <DisplayName>Luca Verdi</DisplayName>
+            <RegisterAddr>pbx.example</RegisterAddr>
+            <RegisterPort>5061</RegisterPort>
+            <RegisterUser>193</RegisterUser>
+            <RegisterPswd>s3cr3t-sip-pass</RegisterPswd>
+            <EnableReg>1</EnableReg>
+            <Transport>3</Transport>
+            <MediaCrypto>1</MediaCrypto>
+            <RingType>Type 2</RingType>
+        </line>
+    </sip>
+    <phone>
+        <display>
+            <DefaultLanguage>it</DefaultLanguage>
+        </display>
+    </phone>
+    <ap>
+        <DownloadCommonConf>1</DownloadCommonConf>
+        <FlashServerIP>https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</FlashServerIP>
+        <FlashFileName>$mac.cfg</FlashFileName>
+        <FlashProtocol>5</FlashProtocol>
+        <FlashMode>1</FlashMode>
+        <FlashInterval>1</FlashInterval>
+    </ap>
+</sysConf>

@@ -1419,8 +1419,6 @@ pub async fn routes_with_destination(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testcontainers_modules::mongo::Mongo;
-    use testcontainers_modules::testcontainers::runners::AsyncRunner;
 
     #[test]
     fn temporary_priority_follows_the_highest_used() {
@@ -1429,14 +1427,9 @@ mod tests {
         assert_eq!(temporary_priority(&[u32::MAX, 0, 1]), Some(2));
     }
 
-    async fn swap_fixture() -> (
-        testcontainers_modules::testcontainers::ContainerAsync<Mongo>,
-        Database,
-    ) {
-        let container = Mongo::default().start().await.unwrap();
-        let host = container.get_host().await.unwrap();
-        let port = container.get_host_port_ipv4(27017).await.unwrap();
-        let mongo = yggdrasil_db::MongoContext::connect(&format!("mongodb://{host}:{port}/"))
+    async fn swap_fixture() -> (yggdrasil_testkit::MongoLease, Database) {
+        let container = yggdrasil_testkit::mongo().await;
+        let mongo = yggdrasil_db::MongoContext::connect(container.uri())
             .await
             .unwrap();
         let db = mongo.tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());

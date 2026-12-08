@@ -1,0 +1,12 @@
+---
+source: crates/yggdrasil-telephony/tests/it/provisioning_tls.rs
+expression: text(&generate_secondary(&poly_two()).unwrap())
+---
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<polycomConfig>
+  <reg reg.1.address="194" reg.1.auth.userId="194" reg.1.auth.password="s3cr3t-sip-pass" reg.1.displayName="Mario Rossi" reg.1.label="194" reg.1.server.1.address="pbx.example" reg.1.server.1.port="5061" reg.1.server.1.transport="TLS" reg.1.ringType="ringer3" reg.2.address="195" reg.2.auth.userId="195" reg.2.auth.password="s3cr3t-sip-pass" reg.2.displayName="Anna Bianchi" reg.2.label="195" reg.2.server.1.address="pbx.example" reg.2.server.1.port="5060" reg.2.server.1.transport="UDPOnly" reg.2.ringType="ringer3"/>
+  <sec sec.srtp.enable="1" sec.srtp.offer="1" sec.srtp.require="1" sec.TLS.SIP.strictCertCommonNameValidation="1"/>
+  <prov prov.polling.enabled="1" prov.polling.mode="rel" prov.polling.period="3600"/>
+  <tcpIpApp tcpIpApp.sntp.gmtOffset="3600" tcpIpApp.sntp.daylightSavings.enable="1" tcpIpApp.sntp.daylightSavings.fixedDayEnable="0" tcpIpApp.sntp.daylightSavings.start.month="3" tcpIpApp.sntp.daylightSavings.start.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.start.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.start.time="2" tcpIpApp.sntp.daylightSavings.stop.month="10" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek="1" tcpIpApp.sntp.daylightSavings.stop.dayOfWeek.lastInMonth="1" tcpIpApp.sntp.daylightSavings.stop.time="3"/>
+  <lcl lcl.ml.lang="Italian_Italy"/>
+</polycomConfig>

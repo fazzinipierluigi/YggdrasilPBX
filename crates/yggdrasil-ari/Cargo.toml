@@ -4,6 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# Test d'integrazione in un solo binario (tests/it/main.rs).
+autotests = false
 
 [dependencies]
 reqwest = { workspace = true, features = ["json", "query"] }
@@ -21,3 +23,7 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time"] }
 axum = { workspace = true, features = ["ws"] }
 tracing-subscriber = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

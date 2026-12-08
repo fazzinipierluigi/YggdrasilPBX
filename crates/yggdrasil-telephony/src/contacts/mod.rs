@@ -10,8 +10,8 @@ pub mod rules;
 pub mod store;
 
 pub use csv::{
-    FileColumns, ImportCounts, ImportPlan, ImportReject, ParsedFile, ParsedRow, export_header, export_row,
-    parse_import, plan_import,
+    FileColumns, ImportCounts, ImportPlan, ImportReject, ParsedFile, ParsedRow, export_header,
+    export_row, parse_import, plan_import,
 };
 pub use model::{
     CallerNameMode, Contact, ContactFields, ContactMatch, ContactNumber, ContactPage, ContactPatch,
