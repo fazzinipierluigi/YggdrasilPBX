@@ -11890,7 +11890,7 @@ pc_id178=$(sed -n 's/^personali-utenti-creati pc178=\([^ ]*\) .*/\1/p' "$rec_rel
 pc_id179=$(sed -n 's/^personali-utenti-creati .* pc179=\([^ ]*\)$/\1/p' "$rec_relay_file")
 check "id di pc178 e pc179 letti" test -n "$pc_id178" -a -n "$pc_id179"
 pc_reg_cookie=$(pc_login pc-login-registro pc16u-registro || true)
-check "login di pc16u-registro (Cdr, PersonalData e ActiveCalls: Lettura)" test -n "$pc_reg_cookie"
+check "login di pc16u-registro (Cdr, PersonalData, ActiveCalls e Contacts: Lettura)" test -n "$pc_reg_cookie"
 check "nessun contatto condiviso in acme (la 16t li cancella tutti)" test "$(ct_total)" = "0"
 check "interno 178 creato e registrato (porta $pc_port178)" ca_phone 178 "$pc_port178"
 check "interno 179 creato e registrato (porta $pc_port179)" ca_phone 179 "$pc_port179"
