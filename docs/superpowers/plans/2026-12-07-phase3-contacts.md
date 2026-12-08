@@ -251,7 +251,7 @@ Domande della spec §20, ognuna con l'evidenza (comando, uscita) nel documento; 
 - [x] Commit delle correzioni rimaste aperte (CSV, archivio, TUI, pannello)
 - [x] Merge di `develop` e spostamento dei test nuovi in `tests/it/`
 - [x] Test dei crate toccati con `packaging/dev/test.sh`, clippy e fmt
-- [ ] Merge locale su `develop`
+- [x] Merge locale su `develop`
 
 ### Task 10: Esportazione della rubrica dalla TUI che funziona davvero
 
