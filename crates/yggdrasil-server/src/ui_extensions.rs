@@ -27,8 +27,8 @@ use yggdrasil_ui::server::{
     CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices, ExtensionInput,
     ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage, INVALID_CALLER_ID,
     INVALID_CAN_RECORD, INVALID_MAX_DEVICES, INVALID_MOBILE_DELAY, INVALID_MOBILE_MODE,
-    LinkedUserView, MOBILE_AFTER, MOBILE_TOGETHER, ManageError, ManageFuture, MemberOption,
-    RegistrationState, SIP_PORT, SipCredentials,
+    LinkableUserView, LinkedUserView, MOBILE_AFTER, MOBILE_TOGETHER, ManageError, ManageFuture,
+    MemberOption, RegistrationState, SIP_PORT, SipCredentials,
 };
 
 pub const EXTENSIONS_ELENCO: RequiredPermission = RequiredPermission {
@@ -539,5 +539,71 @@ pub fn desk_logout(tenant: String, desk: String) -> ManageFuture<()> {
         crate::services::hotdesk::logout(&state, &context, &desk)
             .await
             .map_err(|error| fail(error, Entity::Extension))
+    })
+}
+
+/// Gli utenti che si possono collegare a un interno (`Extensions:
+/// Scrittura`): solo i campi minimi.
+pub fn extension_linkable_users(tenant: String) -> ManageFuture<Vec<LinkableUserView>> {
+    Box::pin(async move {
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let users = service::linkable_users(&state, &context)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?;
+        Ok(users
+            .into_iter()
+            .map(|user| LinkableUserView {
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+                extension: user.extension,
+            })
+            .collect())
+    })
+}
+
+/// Errore del legame: i testi del dominio (`LinkError`) sono messaggi
+/// dell'elenco chiuso; un 409 cita solo il numero dell'altro interno.
+fn link_error(error: ServiceError) -> ManageError {
+    let status = error.status();
+    let (field, message) = match &error {
+        ServiceError::Invalid { field, message } | ServiceError::Conflict { field, message } => {
+            (*field, message.clone())
+        }
+        _ => return fail(error, Entity::Extension),
+    };
+    let Some(known) = yggdrasil_ui::extensions::known_link_message(&message) else {
+        return fail(error, Entity::Extension);
+    };
+    let shown = match known.strip_prefix("Utente già legato all'interno ") {
+        Some(number) => ManageError::with_params(
+            Some(field),
+            yggdrasil_ui::extensions::LINK_ALREADY_USED,
+            &[number],
+        ),
+        None => ManageError::at(field, &known),
+    };
+    crate::ui_manage::with_status(status, shown)
+}
+
+/// Collega (`user_id` presente) o scollega l'utente dell'interno
+/// (`Extensions: Scrittura`); rigenera la configurazione.
+pub fn extension_link_set(
+    tenant: String,
+    number: String,
+    user_id: Option<String>,
+) -> ManageFuture<()> {
+    Box::pin(async move {
+        let actor = crate::ui_manage::require_tenant(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        service::set_user_link(
+            &state,
+            &context,
+            &actor.user_id,
+            &number,
+            user_id.as_deref(),
+        )
+        .await
+        .map_err(link_error)
     })
 }

@@ -483,3 +483,25 @@ pub async fn desk_login(tenant: String, desk: String, user: String) -> Result<()
 pub async fn desk_logout(tenant: String, desk: String) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.desk_logout)(tenant, desk).await
 }
+
+/// Utenti che si possono collegare a un interno, per `username`, con
+/// l'interno a cui sono già collegati. Accesso dichiarato:
+/// `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_linkable_users")]
+pub async fn extension_linkable_users(
+    tenant: String,
+) -> Result<Vec<LinkableUserView>, ManageError> {
+    (super::manage::manage_backend()?.extension_linkable_users)(tenant).await
+}
+
+/// Collega l'utente `user_id` all'interno `number`; `user_id` vuoto lo
+/// scollega. Accesso dichiarato: `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_link_set")]
+pub async fn extension_link_set(
+    tenant: String,
+    number: String,
+    user_id: String,
+) -> Result<(), ManageError> {
+    let user = Some(user_id).filter(|id| !id.trim().is_empty());
+    (super::manage::manage_backend()?.extension_link_set)(tenant, number, user).await
+}

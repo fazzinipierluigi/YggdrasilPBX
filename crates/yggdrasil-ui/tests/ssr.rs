@@ -373,13 +373,43 @@ async fn nav_groups_follow_permissions() {
         ..Permissions::default()
     };
     let html = render_with("/acme/", only_status);
-    assert_eq!(group_labels(&html), vec!["Panoramica"], "{html}");
+    assert_eq!(
+        group_labels(&html),
+        vec!["Panoramica", "Personale"],
+        "{html}"
+    );
     let html = render_with("/acme/", all_permissions());
     assert_eq!(
         group_labels(&html),
-        vec!["Panoramica", "Telefonia", "Sistema"],
+        vec!["Panoramica", "Telefonia", "Sistema", "Personale"],
         "{html}"
     );
+}
+
+/// Il gruppo «Personale» è in fondo per ogni sessione del tenant, anche
+/// senza alcun ruolo: è l'unico che un utente senza permessi vede.
+#[tokio::test]
+async fn personal_group_is_for_every_session() {
+    let none = yggdrasil_ui::server::Permissions::default();
+    let html = render_with("/acme/me/contacts", none);
+    assert_eq!(group_labels(&html), vec!["Personale"], "{html}");
+    let sidenav = element(&html, "Sidenav");
+    assert!(sidenav.contains("href=\"/acme/me/contacts\""), "{sidenav}");
+    assert!(sidenav.contains("I miei contatti"), "{sidenav}");
+    assert_eq!(
+        sidenav.matches("data-name=\"SidenavLink\"").count(),
+        1,
+        "{sidenav}"
+    );
+    // La voce è quella della pagina: attiva, e nel breadcrumb.
+    assert_eq!(
+        breadcrumb(&html),
+        vec!["Personale", "I miei contatti"],
+        "{html}"
+    );
+    let html = render_with("/acme/", all_permissions());
+    let sidenav = element(&html, "Sidenav");
+    assert!(sidenav.contains("href=\"/acme/me/contacts\""), "{sidenav}");
 }
 
 #[tokio::test]
@@ -389,8 +419,9 @@ async fn shell_without_permissions_renders() {
         yggdrasil_ui::server::Permissions::default(),
     );
     assert!(html.contains("Yggdrasil PBX"), "{html}");
-    assert!(!html.contains("data-name=\"SidenavLink\""), "{html}");
-    assert!(!html.contains("data-name=\"SidenavGroupLabel\""), "{html}");
+    // Senza permessi resta solo il gruppo «Personale».
+    assert_eq!(group_labels(&html), vec!["Personale"], "{html}");
+    assert!(!html.contains("/acme/admin/"), "{html}");
 }
 
 #[tokio::test]

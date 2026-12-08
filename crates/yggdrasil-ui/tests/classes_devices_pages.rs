@@ -77,8 +77,9 @@ fn class_entry_needs_routes_elenco() {
         ..Permissions::default()
     };
     let nav = tenant_nav_groups("acme", &with_routes);
-    assert_eq!(nav.len(), 1);
+    assert_eq!(nav.len(), 2);
     assert_eq!(nav[0].label, "Telefonia");
+    assert_eq!(nav[1].label, "Personale");
     let classes = nav[0]
         .items
         .iter()

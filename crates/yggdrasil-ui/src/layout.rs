@@ -34,7 +34,7 @@ use icons::{
     DatabaseBackup, FileCog, HardDriveDownload, History, LayoutDashboard, ListOrdered, LockKeyhole,
     Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing,
     Presentation, Server, Settings, ShieldAlert, ShieldCheck, Smartphone, SquareParking, Sun,
-    Table as TableIcon, Users, Voicemail, Workflow,
+    Table as TableIcon, UserRound, Users, Voicemail, Workflow,
 };
 use leptos::prelude::*;
 
@@ -137,6 +137,8 @@ pub enum NavIcon {
     Firmware,
     /// SIP cifrato (TLS e SRTP) della piattaforma.
     SipTls,
+    /// I contatti personali dell'utente (gruppo «Personale»).
+    PersonalContacts,
 }
 
 impl NavIcon {
@@ -167,6 +169,7 @@ impl NavIcon {
             | Self::Provisioning
             | Self::Firmware
             | Self::SipTls => "Piattaforma",
+            Self::PersonalContacts => crate::personal_contacts::NAV_GROUP,
         }
     }
 
@@ -200,6 +203,7 @@ impl NavIcon {
             Self::Provisioning => view! { <FileCog /> }.into_any(),
             Self::Firmware => view! { <HardDriveDownload /> }.into_any(),
             Self::SipTls => view! { <LockKeyhole /> }.into_any(),
+            Self::PersonalContacts => view! { <UserRound /> }.into_any(),
         }
     }
 }
@@ -398,11 +402,23 @@ pub fn tenant_nav(tenant: &str, permissions: &Permissions) -> Vec<NavItem> {
 /// Gruppi della sidebar del tenant, nell'ordine in cui compaiono.
 const TENANT_GROUPS: [&str; 3] = ["Panoramica", "Telefonia", "Sistema"];
 
+/// La voce del gruppo «Personale»: la pagina dei contatti personali, aperta
+/// a ogni sessione del tenant (accesso `TenantSelf`, nessun permesso).
+fn personal_nav_item(tenant: &str) -> NavItem {
+    NavItem::new(
+        format!("/{tenant}/me/contacts"),
+        crate::personal_contacts::PAGE_TITLE,
+        NavIcon::PersonalContacts,
+    )
+}
+
 /// Le voci di [`tenant_nav`] (stessi permessi) nei gruppi della sidebar
 /// web: Panoramica, Telefonia, Sistema. Un gruppo senza voci non compare.
+/// In fondo il gruppo «Personale» con «I miei contatti», per ogni sessione
+/// del tenant (la TUI non lo ha: [`tenant_nav`] non cambia).
 pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGroup> {
     let items = tenant_nav(tenant, permissions);
-    TENANT_GROUPS
+    let mut groups: Vec<NavGroup> = TENANT_GROUPS
         .into_iter()
         .map(|label| NavGroup {
             label,
@@ -413,7 +429,12 @@ pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGrou
                 .collect(),
         })
         .filter(|group| !group.items.is_empty())
-        .collect()
+        .collect();
+    groups.push(NavGroup {
+        label: crate::personal_contacts::NAV_GROUP,
+        items: vec![personal_nav_item(tenant)],
+    });
+    groups
 }
 
 /// Voci della piattaforma, in un solo gruppo (la sessione di piattaforma le

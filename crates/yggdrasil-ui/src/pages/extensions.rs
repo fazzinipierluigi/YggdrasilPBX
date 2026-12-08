@@ -18,6 +18,7 @@ use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLab
 use crate::components::ui::input::InputType;
 use crate::components::ui::textarea::Textarea;
 use crate::pages::encryption::EncryptionChoice;
+use crate::pages::extension_link::LinkedUserCard;
 use crate::pages::follow_me::{FollowMeCard, FollowMeData};
 use crate::pages::manage::{
     CheckField, CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState,
@@ -767,6 +768,13 @@ pub fn ExtensionEditor(
             <div class=EDIT_LAYOUT>
                 <div class="flex flex-col gap-3">
                     <ExtensionReadCard detail=detail.clone() />
+                    <LinkedUserCard
+                        user=detail.user.clone()
+                        hot_desk=is_desk
+                        tenant=tenant.clone()
+                        number=number.clone()
+                        can_write=false
+                    />
                     <DevicesReadCard devices=detail.devices.clone() current=current />
                     {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
@@ -803,6 +811,15 @@ pub fn ExtensionEditor(
                 status=status
             />
             {side}
+            <div class="xl:col-start-1">
+                <LinkedUserCard
+                    user=detail.user.clone()
+                    hot_desk=is_desk
+                    tenant=tenant.clone()
+                    number=number.clone()
+                    can_write=true
+                />
+            </div>
             <div class="xl:col-start-1">
                 {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
