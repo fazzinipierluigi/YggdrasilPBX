@@ -185,8 +185,8 @@
 - [x] **Step 2: Scrivere i test falliti:** (`ui_personal_contacts.rs`) pagina 200 per un utente senza ruoli con i testi attesi e senza dati di altri utenti; server function di creazione, cancellazione multipla, «cancella tutti», scelta personale e prova di un numero solo sui propri dati; id altrui come inesistente; form dell'interno con «Utente collegato» per `Extensions: Scrittura`, solo in lettura per `Lettura`; (`ssr.rs`) barra con il gruppo «Personale» per ogni sessione e solo quello per un utente senza ruoli; (`ui_server_fn_access.rs`) le voci nuove; (`security_text.rs`) ogni testo nuovo in `MANAGE_MESSAGES`.
 - [x] **Step 3: Eseguire** sotto lucchetto `… --test ui_personal_contacts`, `--test ui_server_fn_access`, `--test ui_manage_pages`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls`, `… -p yggdrasil-ui --test security_text` e `… -p yggdrasil-ui --test ssr`. Atteso: FAIL.
 - [x] **Step 4: Implementare** con Card, Switch, Tabs, Data Grid, Input, Textarea, Select, RadioGroup, Badge, Table, Button, Alert, AlertDialog e toast Sonner (spec §12), a tutta larghezza; caricamento del file con lo schema della rubrica condivisa.
-- [ ] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della pagina senza interno, con interno e contatti, del form, dell'anteprima d'importazione con errori e del form dell'interno con «Utente collegato»; guardati, correggere quello che si taglia o esce dalla scheda.
-- [ ] **Step 6: Commit** `feat: contatti personali nel pannello`.
+- [x] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della pagina senza interno, con interno e contatti, del form, dell'anteprima d'importazione con errori e del form dell'interno con «Utente collegato»; guardati, correggere quello che si taglia o esce dalla scheda.
+- [x] **Step 6: Commit** `feat: contatti personali nel pannello`.
 
 ### Task 6: TUI — legame nel form dell'interno (parallelo al Task 5, dopo il suo Step 1)
 
