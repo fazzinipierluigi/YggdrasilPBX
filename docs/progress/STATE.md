@@ -713,8 +713,7 @@ La Fase 3 (provisioning e rubriche) è chiusa: il pezzo 8 (directory per i telef
 `docs/superpowers/specs/2026-12-07-phase3-phone-directory-design.md`, piano
 `docs/superpowers/plans/2026-12-07-phase3-phone-directory.md`) ha tutti i task completati sul
 branch `feat/phase3-phone-directory`, con il giro completo verde su debian-12 (4448 verifiche) e
-alpine-3.22 (4450). Restano la revisione finale del pezzo 8 e il merge locale in `develop`. Poi
-la **Fase 4 — API/WebSocket/Web CTI** (roadmap, kickoff §15): brainstorming, scomposizione in
+alpine-3.22 (4450), unito in `develop` il 2026-12-08 senza push. Prossima: la **Fase 4 — API/WebSocket/Web CTI** (roadmap, kickoff §15): brainstorming, scomposizione in
 pezzi, spec e piano del primo pezzo. Le prove a mano su hardware della Fase 3 (lista in
 `docs/roadmap.md`, «Fase 3 chiusa») vanno nel report del mattino. Processo di test:
 `packaging/dev/test.sh` con filtro, nextest e pool MongoDB (piano
