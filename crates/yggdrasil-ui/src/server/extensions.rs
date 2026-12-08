@@ -108,6 +108,27 @@ pub struct ExtensionDetail {
     /// Cifratura dell'interno (SIP cifrato, Fase 3 pezzo 4).
     #[serde(default = "no_encryption")]
     pub encryption: String,
+    /// Utente collegato all'interno (Fase 3, pezzo 7): solo i campi minimi.
+    #[serde(default)]
+    pub user: Option<LinkedUserView>,
+}
+
+/// L'utente collegato a un interno: mai email, ruoli o password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedUserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+}
+
+/// Un utente che si può collegare a un interno; `extension` è l'interno a
+/// cui è già collegato (la voce non è selezionabile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkableUserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub extension: Option<String>,
 }
 
 /// Dispositivi e reperibilità di un interno (sezione della pagina

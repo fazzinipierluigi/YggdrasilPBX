@@ -476,6 +476,7 @@ fn the_extension_detail_shows_the_encryption() {
     app.on_reply(
         detail,
         Ok(json(&Some(ExtensionDetail {
+            user: None,
             number: "100".into(),
             display_name: "Anna".into(),
             sip_username: "acme-100".into(),

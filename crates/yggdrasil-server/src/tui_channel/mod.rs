@@ -19,6 +19,7 @@
 mod backup;
 mod contacts;
 mod dispatch;
+mod link;
 mod listener;
 mod phones;
 mod recordings;

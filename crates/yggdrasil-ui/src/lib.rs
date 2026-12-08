@@ -13,6 +13,8 @@ pub mod backup;
 pub mod call_apps;
 /// Testi, etichette e tipi della rubrica del tenant, condivisi con la TUI.
 pub mod contacts;
+/// Testi del legame utente-interno (Fase 3, pezzo 7), condivisi con la TUI.
+pub mod extensions;
 /// Componenti rust-ui copiati dal registro (`ui add`): sorgente generato, non
 /// modificato a mano né formattato, così resta uguale byte per byte a quello
 /// del registro.
@@ -20,6 +22,8 @@ pub mod contacts;
 pub mod components;
 pub mod layout;
 pub mod pages;
+/// Testi e limiti dei contatti personali dell'utente (Fase 3, pezzo 7).
+pub mod personal_contacts;
 /// Testi, etichette e validazioni dei telefoni e del provisioning,
 /// condivisi con la TUI e con il server.
 pub mod phones;

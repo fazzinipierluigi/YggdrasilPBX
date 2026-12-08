@@ -27,8 +27,8 @@ use yggdrasil_ui::server::{
     CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices, ExtensionInput,
     ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage, INVALID_CALLER_ID,
     INVALID_CAN_RECORD, INVALID_MAX_DEVICES, INVALID_MOBILE_DELAY, INVALID_MOBILE_MODE,
-    MOBILE_AFTER, MOBILE_TOGETHER, ManageError, ManageFuture, MemberOption, RegistrationState,
-    SIP_PORT, SipCredentials,
+    LinkedUserView, MOBILE_AFTER, MOBILE_TOGETHER, ManageError, ManageFuture, MemberOption,
+    RegistrationState, SIP_PORT, SipCredentials,
 };
 
 pub const EXTENSIONS_ELENCO: RequiredPermission = RequiredPermission {
@@ -182,8 +182,17 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
         let devices = devices(&context, &extension.number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
+        let user = service::linked_user(&state, &context, &extension.number)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?
+            .map(|user| LinkedUserView {
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+            });
         let live = LiveState::read(&state, context.slug.as_str()).await;
         Ok(Some(ExtensionDetail {
+            user,
             registration: live.registration_of(&extension.number),
             active_calls: live.calls_of(&extension.number),
             calls: live.calls,

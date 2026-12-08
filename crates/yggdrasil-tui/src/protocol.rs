@@ -170,6 +170,24 @@ pub enum Op {
     ExtensionClearPin {
         number: String,
     },
+    /// Utenti che si possono legare a un interno (`[LinkableUserView]`):
+    /// `Extensions: Scrittura`, come `GET /extensions/linkable-users`.
+    ExtensionLinkableUsers,
+    /// Lega (`Some`) o scollega (`None`) l'utente dell'interno `number`
+    /// (Fase 3, pezzo 7). Risposta: `null`. Stessi permessi, codici e
+    /// messaggi di `PUT /extensions/{n}/user`.
+    ExtensionLinkSet {
+        number: String,
+        user_id: Option<String>,
+    },
+    /// Salva il modulo dell'interno (`save`: `ExtensionSave`, anche dentro un
+    /// `RecordedSave`) e poi il suo legame con l'utente, se è diverso da
+    /// quello attuale. Se `save` fallisce il legame resta com'è.
+    ExtensionSaveLinked {
+        save: Box<Op>,
+        number: String,
+        user_id: Option<String>,
+    },
     /// Fa entrare `user` nella postazione `desk` (senza PIN).
     DeskLogin {
         desk: String,
@@ -1039,6 +1057,9 @@ impl Op {
             Self::ExtensionSave { .. } => "extension_save",
             Self::ExtensionSetPin { .. } => "extension_set_pin",
             Self::ExtensionClearPin { .. } => "extension_clear_pin",
+            Self::ExtensionLinkableUsers => "extension_linkable_users",
+            Self::ExtensionLinkSet { .. } => "extension_link_set",
+            Self::ExtensionSaveLinked { .. } => "extension_save_linked",
             Self::DeskLogin { .. } => "desk_login",
             Self::DeskLogout { .. } => "desk_logout",
             Self::ClassesList => "classes_list",
@@ -1275,6 +1296,9 @@ impl Op {
             | Self::ExtensionSave { .. }
             | Self::ExtensionSetPin { .. }
             | Self::ExtensionClearPin { .. }
+            | Self::ExtensionLinkableUsers
+            | Self::ExtensionLinkSet { .. }
+            | Self::ExtensionSaveLinked { .. }
             | Self::DeskLogin { .. }
             | Self::DeskLogout { .. }
             | Self::ClassesList
@@ -1883,6 +1907,16 @@ mod tests {
                 pin: Pin("4321".into()),
             },
             Op::ExtensionClearPin { number: s() },
+            Op::ExtensionLinkableUsers,
+            Op::ExtensionLinkSet {
+                number: s(),
+                user_id: Some(s()),
+            },
+            Op::ExtensionSaveLinked {
+                save: Box::new(Op::ExtensionsList),
+                number: s(),
+                user_id: None,
+            },
             Op::DeskLogin {
                 desk: s(),
                 user: s(),
