@@ -210,12 +210,12 @@
 - Consumes: Task 5 (servizi e viste).
 - Produces: in `yggdrasil_ui::phones` almeno `DIRECTORY_CARD = "Rubrica sui telefoni"`, `DIRECTORY_ENABLE`, `DIRECTORY_LISTS`, `DIRECTORY_MAX_ENTRIES`, `DIRECTORY_REFRESH`, `DIRECTORY_OUTSIDE_PREFIX`, `DIRECTORY_SNOM_TBOOK_WARNING`, `DIRECTORY_PLAIN_HTTP_WARNING`, `DIRECTORY_NO_LISTS`, `DIRECTORY_LAST`, `DIRECTORY_TRUNCATED`, `DIRECTORY_NEVER`, `KEY_DIRECTORY = "Rubrica"`; nei testi personali `PHONE_DIRECTORY_SWITCH = "Mostra i miei contatti sul telefono"`, `PHONE_DIRECTORY_HELP` (testo della spec §8.2), `PHONE_DIRECTORY_LAST`, `PHONE_DIRECTORY_UNAVAILABLE`. Tutti i messaggi che arrivano al browser in `MANAGE_MESSAGES`.
 
-- [ ] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi della directory per i telefoni`): il Task 7 parte da qui.
-- [ ] **Step 2: Scrivere i test falliti:** (`ui_phones.rs`) card «Rubrica sui telefoni» con i valori, salvataggio con `Phones: Scrittura` e rifiuto con `Lettura`, 422 con il campo, Alert del tbook e dell'HTTP; riquadro «Rubrica» del telefono con l'ultimo scaricamento e gli avvisi, senza campi personali; tipo «Rubrica» nei tasti; (`ui_personal_contacts.rs`) Switch con il testo di §8.2, disattivato senza interno, con postazione e con i personali spenti dal tenant; ultimo scaricamento solo per sé; (`ui_server_fn_access.rs`) le voci nuove; (`security_text.rs`) i testi nuovi in `MANAGE_MESSAGES`.
-- [ ] **Step 3: Eseguire** sotto lucchetto `… --test ui_phones`, `--test ui_personal_contacts`, `--test ui_server_fn_access`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls`, `… -p yggdrasil-ui --test security_text` e `… -p yggdrasil-ui --test ssr`. Atteso: FAIL.
-- [ ] **Step 4: Implementare** con Card, Switch, Input, Select, Badge, Table, Button, Alert e toast Sonner, a tutta larghezza.
-- [ ] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della card (spenta, accesa, con Alert), del riquadro del telefono (mai scaricata, tagliata), della pagina dei tasti con «Rubrica» e di «I miei contatti» con lo Switch (acceso, spento, non disponibile); guardati, correggere quello che si taglia o esce dalla scheda.
-- [ ] **Step 6: Commit** `feat: directory per i telefoni nel pannello`.
+- [x] **Step 1: Scrivere e committare per primi** i testi di `yggdrasil-ui` e i tipi delle server function (commit `feat: testi condivisi della directory per i telefoni`): il Task 7 parte da qui.
+- [x] **Step 2: Scrivere i test falliti:** (`ui_phones.rs`) card «Rubrica sui telefoni» con i valori, salvataggio con `Phones: Scrittura` e rifiuto con `Lettura`, 422 con il campo, Alert del tbook e dell'HTTP; riquadro «Rubrica» del telefono con l'ultimo scaricamento e gli avvisi, senza campi personali; tipo «Rubrica» nei tasti; (`ui_personal_contacts.rs`) Switch con il testo di §8.2, disattivato senza interno, con postazione e con i personali spenti dal tenant; ultimo scaricamento solo per sé; (`ui_server_fn_access.rs`) le voci nuove; (`security_text.rs`) i testi nuovi in `MANAGE_MESSAGES`.
+- [x] **Step 3: Eseguire** sotto lucchetto `… --test ui_phones`, `--test ui_personal_contacts`, `--test ui_server_fn_access`, poi `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-server --test ui_routes_declared`, `… -p yggdrasil-ui --test no_raw_controls`, `… -p yggdrasil-ui --test security_text` e `… -p yggdrasil-ui --test ssr`. Atteso: FAIL.
+- [x] **Step 4: Implementare** con Card, Switch, Input, Select, Badge, Table, Button, Alert e toast Sonner, a tutta larghezza.
+- [x] **Step 5: Eseguire i test.** Atteso: PASS. Screenshot chiaro e scuro a 1440 e a 390 della card (spenta, accesa, con Alert), del riquadro del telefono (mai scaricata, tagliata), della pagina dei tasti con «Rubrica» e di «I miei contatti» con lo Switch (acceso, spento, non disponibile); guardati, correggere quello che si taglia o esce dalla scheda.
+- [x] **Step 6: Commit** `feat: directory per i telefoni nel pannello`.
 
 ### Task 7: TUI (parallelo al Task 6, dopo il suo Step 1)
 
@@ -227,11 +227,11 @@
 - Consumes: Task 5 (servizi), Task 6 Step 1 (testi).
 - Produces: `Op::DirectorySettingsGet`, `Op::DirectorySettingsSet { settings }` con i nomi `directory_settings_get` e `directory_settings_set` in `Op::name`; form «Rubrica sui telefoni» nella schermata «Provisioning»; «Ultimo scaricamento della rubrica» e avvisi nel dettaglio del telefono; tipo «Rubrica» nei tasti.
 
-- [ ] **Step 1: Scrivere i test falliti:** render del form (spenta e accesa), del dettaglio del telefono con l'ultimo scaricamento e con «mai scaricata», del tipo «Rubrica»; in `tui_channel.rs` le due operazioni con gli stessi codici e messaggi della REST (422 con il campo), rifiutate senza `Phones: Scrittura` (la lettura con `Lettura`), e nessuna operazione personale nuova (un `phone_directory_set` dà l'errore di operazione sconosciuta).
-- [ ] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_manage`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
-- [ ] **Step 4: Eseguire i test.** Atteso: PASS.
-- [ ] **Step 5: Commit** `feat: directory per i telefoni nella TUI`.
+- [x] **Step 1: Scrivere i test falliti:** render del form (spenta e accesa), del dettaglio del telefono con l'ultimo scaricamento e con «mai scaricata», del tipo «Rubrica»; in `tui_channel.rs` le due operazioni con gli stessi codici e messaggi della REST (422 con il campo), rifiutate senza `Phones: Scrittura` (la lettura con `Lettura`), e nessuna operazione personale nuova (un `phone_directory_set` dà l'errore di operazione sconosciuta).
+- [x] **Step 2: Eseguire** `TMPDIR=$PWD/target/tmp timeout -s KILL 900 cargo test -p yggdrasil-tui --test render_manage`, poi sotto lucchetto `… -p yggdrasil-server --test tui_channel`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con i testi di `yggdrasil-ui`.
+- [x] **Step 4: Eseguire i test.** Atteso: PASS.
+- [x] **Step 5: Commit** `feat: directory per i telefoni nella TUI`.
 
 ### Task 8: Prova end-to-end 16v, documenti e chiusura della Fase 3
 
