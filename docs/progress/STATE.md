@@ -1,6 +1,9 @@
 # STATE
 
-Aggiornato: 2026-12-08 (Fase 3, pezzo 6 — rubrica condivisa e nome del chiamante — Task 1-8 sul branch
+Aggiornato: 2026-12-08 (Fase 3, pezzo 7 — contatti personali e legame utente-interno — Task 1-9
+sul branch `feat/phase3-personal-contacts`, prova 16u verde su debian-12 (4051 verifiche) e
+alpine-3.22 (4053 verifiche), suite della workspace 3393 test verdi; prossimo: revisione finale e
+merge; Fase 3, pezzo 6 — rubrica condivisa e nome del chiamante — Task 1-8 sul branch
 `feat/phase3-contacts`, prova 16t verde su debian-12 (280 verifiche della 16t), alpine-3.22 rinviata
 alla fine della Fase 3; prossimo: revisione finale e merge; Fase 3, pezzo 5 — TFTP integrato e guida DHCP, Plug-and-Play rinviato
 alla Fase 11 — Task 1-7 sul branch `feat/phase3-tftp-pnp`, prova 16s verde su debian-12 (212
@@ -32,6 +35,16 @@ branch `feat/phase3-templates-firmware`: sezione 16q verde su debian-12 (2935 ve
 l'ondata finale della revisione) e alpine-3.22 (2914 verifiche, prima dell'ondata); merge in `develop` non ancora eseguito (dettaglio nel JOURNAL
 del 2026-12-05, «Fase 3, pezzo 3»). Limiti: nessun telefono fisico né firmware vero; le parti
 **[ASSUNZIONE]** delle prove preliminari vanno confermate su hardware.
+Pezzo 7 (contatti personali per ogni utente del pannello, anche senza moduli, con la pagina «I miei
+contatti» e la REST `/{t}/me`; legame uno a uno utente-interno impostato dall'amministratore, web
+e TUI; nome del chiamante dai contatti personali dell'utente dell'interno chiamato, poi dalla
+rubrica condivisa, poi dal provider, con una sola `CURL()` per chiamata; pulizia dei dati degli
+utenti rimossi; migrazione 19; spec `docs/superpowers/specs/2026-12-07-phase3-personal-contacts-design.md`)
+completato sul branch `feat/phase3-personal-contacts`, merge non ancora eseguito (dettaglio nel
+JOURNAL del 2026-12-08, «Fase 3, pezzo 7»). Giro completo della prova (sezione 16u) verde su
+debian-12 con 4051 verifiche e su alpine-3.22 con 4053; suite della workspace 3393 test verdi.
+Limiti: nome personale solo quando la destinazione della rotta è un interno; il nome segue la
+chiamata; chi gestisce server, database e backup legge tutto; gestione utenti ancora in MongoDB.
 Pezzo 6 (rubrica condivisa del tenant con CSV, REST, pannello e TUI, e nome del chiamante in entrata
 dal listener su 127.0.0.1; spec `docs/superpowers/specs/2026-12-07-phase3-contacts-design.md`)
 completato sul branch `feat/phase3-contacts`, merge non ancora eseguito (dettaglio nel JOURNAL del
