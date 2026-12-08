@@ -444,6 +444,7 @@ fn record_options_for_extensions_and_routes() {
         Section::Extensions,
         Fetch::EditForm,
         to_json(&Some(ExtensionDetail {
+            user: None,
             encryption: "nessuna".into(),
             number: "100".into(),
             display_name: "Mario".into(),

@@ -270,6 +270,7 @@ async fn new_class_form_has_the_edit_header() {
 
 fn detail(number: &str, devices: ExtensionDevices) -> ExtensionDetail {
     ExtensionDetail {
+        user: None,
         encryption: "nessuna".to_string(),
         number: number.to_string(),
         display_name: "Reception".to_string(),

@@ -647,6 +647,13 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::contacts::UNKNOWN_COLUMN,
     crate::contacts::UNKNOWN_COLUMN_ANY,
     crate::contacts::NOT_UTF8,
+    // Contatti personali e legame utente-interno (Fase 3, pezzo 7).
+    crate::personal_contacts::LIMIT_REACHED,
+    crate::personal_contacts::FILE_TOO_BIG,
+    crate::personal_contacts::FILE_TOO_MANY_ROWS,
+    crate::extensions::LINK_ALREADY_USED,
+    crate::extensions::LINK_HOT_DESK,
+    crate::extensions::LINK_UNKNOWN_USER,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -904,6 +911,8 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "file",
     "caller_name",
     "contacts",
+    // Contatti personali e legame (Fase 3, pezzo 7).
+    "user_id",
     // Tasti, linee in più e impostazioni dei telefoni (Fase 3, pezzo 2).
     "extra_lines",
     "expansion_modules",

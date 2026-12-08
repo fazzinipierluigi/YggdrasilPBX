@@ -400,6 +400,7 @@ fn read_users_open_the_detail_but_cannot_edit() {
     app.on_reply(
         purpose,
         Ok(to_json(&Some(ExtensionDetail {
+            user: None,
             encryption: "nessuna".into(),
             number: "100".into(),
             display_name: "Mario Rossi".into(),
@@ -1461,6 +1462,7 @@ fn late_detail_reply_of_another_item_is_dropped() {
     assert_ne!(first, second);
     let detail = |number: &str, name: &str| {
         to_json(&Some(ExtensionDetail {
+            user: None,
             encryption: "nessuna".into(),
             number: number.into(),
             display_name: name.into(),
@@ -1614,6 +1616,7 @@ fn form_errors_without_a_field_go_on_top() {
         Section::Extensions,
         Fetch::EditForm,
         to_json(&Some(ExtensionDetail {
+            user: None,
             encryption: "nessuna".into(),
             number: "100".into(),
             display_name: "Mario Rossi".into(),
@@ -2060,6 +2063,7 @@ mod classes_devices {
 
     fn detail(number: &str, devices: ExtensionDevices) -> Value {
         to_json(&Some(ExtensionDetail {
+            user: None,
             encryption: "nessuna".into(),
             number: number.into(),
             display_name: format!("Interno {number}"),
