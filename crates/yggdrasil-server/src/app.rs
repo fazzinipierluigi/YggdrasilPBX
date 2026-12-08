@@ -70,6 +70,8 @@ pub fn app_router(state: AppState) -> Router {
         .merge(crate::personal::rest::router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(crate::provisioning::router(state.clone()))
+        // L'API v1 prima del pannello: `/api/v1/...` non è una server function.
+        .merge(crate::api_v1::router(state.clone()))
         .merge(crate::ui::router(state.clone()))
         // Il firewall sta dentro lo strato di `ClientAddr` (aggiunto da
         // `run`, quindi più esterno): vede l'IP del client e rifiuta prima
