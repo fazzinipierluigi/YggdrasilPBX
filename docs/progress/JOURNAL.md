@@ -3477,3 +3477,21 @@ verbosità di Asterisk da non alzare a 3 o più in produzione, perché mostra la
 (vincolo 6). Ruling del piano: 8 (la 16t dopo la «16o (fine)» con interni e DID propri), 1 (prove
 preliminari come cancello), 9 (i `Gosub` per ramo già scritti) e 10 (nessuna ondata finale
 pianificata).
+
+**Chiusura del pezzo 6 (2026-12-08).** Riallineato al nuovo processo di test (un binario per
+crate, nextest, pool MongoDB). Giro completo finale: debian-12 verde con 3747 verifiche,
+alpine-3.22 verde con 3749 verifiche; suite della workspace 3307 test verdi. Difetti trovati
+dai giri completi e corretti:
+- esportazione della rubrica dalla TUI: la 16t fissava ancora il vecchio «limite noto», mentre
+  il servizio scrive già in `/var/lib/yggdrasil/exports/<slug>/` (cartella `0700`, file `0600`);
+  ora la risposta porta anche il percorso completo, che la TUI mostra (Task 10);
+- configurazione generata dipendente dall'ordine naturale di MongoDB: interni, code e trunk si
+  leggevano senza ordinamento, e il ripristino del tenant della 16t li riscriveva in un altro
+  ordine, cambiando `extensions.conf`. Ora `list_extensions`, `list_queues` e `list_trunks`
+  ordinano per `_id`, con una prova che reinserisce i documenti al contrario;
+- prove end-to-end: le migrazioni attese si cercano fra quelle registrate e non come ultima;
+  la 16r aspetta la 5061 dopo il cambio di certificato del caso 18 (la ricarica ricrea il
+  trasporto TLS, spec §6.2 del pezzo 4); la 16t stampa il diff di `extensions.conf` se il
+  confronto finale non torna.
+Ambiente: su alpine serve un `age` statico (`YGGDRASIL_AGE_DIR`), e l'archivio di Asterisk
+va collegato nei worktree.
