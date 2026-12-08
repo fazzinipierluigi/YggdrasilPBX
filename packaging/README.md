@@ -1546,6 +1546,180 @@ seed delle ACL resta alla versione 8 e `check-security` non cambia (17 controlli
   gamba verso il cellulare. Chi gestisce il server, MongoDB o la chiave dei backup legge tutto.
   Gli utenti oltre al primo si creano ancora in MongoDB (la gestione utenti non esiste).
 
+## Rubrica sui telefoni (Fase 3, pezzo 8)
+
+Spec `docs/superpowers/specs/2026-12-07-phase3-phone-directory-design.md`, prove preliminari
+sulla documentazione dei produttori `docs/progress/tasks/2026-12-07-prova-directory.md` (con gli
+esempi in `crates/yggdrasil-telephony/tests/fixtures/directory/`). Migrazione del tenant 20 (`up`
+senza scritture; `down` toglie `last_directory`, `last_personal`, le impostazioni, la scelta
+personale e i tasti `directory`); il seed delle ACL resta alla versione 8, `check-security` non
+cambia (17 controlli) e nessuna porta nuova.
+
+I telefoni scaricano la rubrica dallo stesso server di provisioning, con lo stesso token e lo
+stesso MAC della configurazione: tre elenchi, **interni** (per numero, postazioni comprese),
+**rubrica** (la rubrica condivisa del pezzo 6) e **personali** (i contatti personali dell'utente
+legato alla linea 1 del telefono, pezzo 7).
+
+### Accenderla
+
+Pagina «Provisioning», scheda «Impostazioni», card «Rubrica sui telefoni» (`Phones: Scrittura`),
+oppure `PUT /{t}/provisioning/directory` (lettura con `GET`, `Phones: Lettura`; il token
+nell'URL d'esempio `json_url_example` solo per `Scrittura`, altrimenti `<token>`), oppure la TUI
+(schermata «Provisioning», operazioni `directory_settings_get` e `directory_settings_set`).
+Documento `provisioning/_id: "directory"` del tenant, che un `PUT /{t}/provisioning` non azzera:
+
+| Campo | Predefinito | Regole |
+|---|---|---|
+| `enabled` | `false` | directory servita e URL nei file generati |
+| `extensions`, `shared`, `personal` | `true` | elenchi interni, rubrica e personali; accesa con tutti spenti: 422 «Scegli almeno un elenco» |
+| `max_entries` | 1000 | da 50 a 5000 |
+| `refresh_min` | 60 | da 15 a 1440: ogni quanti minuti i telefoni che lo permettono la riscaricano |
+| `outside_prefix` | `""` | da 0 a 4 cifre davanti ai soli numeri esterni (per i centralini in cui si compone `0` per uscire) |
+
+**Spenta di predefinito**: accenderla cambia i file di configurazione di tutti i telefoni dal
+loro scaricamento successivo e, sugli Snom, sostituisce la rubrica locale del telefono con il
+tbook (la card lo dice con un Alert). Con la directory spenta ogni file generato resta identico
+byte per byte a prima. Audit `provisioning.directory.set` (attiva o spenta e i campi cambiati).
+
+### URL e formati per produttore
+
+Base `{public_url}/_prov/{token}` (l'URL di provisioning, quindi il token attuale e, durante la
+grazia, il precedente); `{mac}` sono le 12 cifre esadecimali (maiuscole accettate); `{elenco}` è
+`interni`, `rubrica` o `personali`. La card mostra la tabella dei formati con l'URL d'esempio.
+
+| Produttore | URL | Contenuto | Nel file di configurazione |
+|---|---|---|---|
+| Yealink (fissi e DECT W) | `…/dir/{mac}/yealink-{elenco}.xml` | un elenco, `YealinkIPPhoneDirectory` con un `Telephone label="…"` per numero | `remote_phonebook.data.N.url` e `.name` per elenco acceso (indici consecutivi da 1, ordine interni, rubrica, «I miei contatti»), `features.remote_phonebook.enable = 0` (nessuna ricerca del nome a ogni chiamata), `features.remote_phonebook.flash_time = max(3600, refresh_min × 60)` |
+| Snom (tbook) | `…/dir/{mac}/snom-tbook.xml` | i tre elenchi uniti, un `item` per numero (`number_type` `business`, `mobile`, `home`, `fax`) | `<setting-files>` con il file |
+| Snom (minibrowser) | `…/dir/{mac}/snom-menu.xml`, `…/snom-dir-{elenco}.xml?q=&page=`, `…/snom-search-{elenco}.xml` | menu, un elenco a pagine di 20 con «Avanti», maschera di ricerca (`InputToken` `__X__`) | `dkey_directory` = `url …/snom-menu.xml` |
+| Grandstream (GRP e GXP) | `…/dir/{mac}/phonebook.xml` (il nome lo aggiunge il telefono) | i tre elenchi uniti, `AddressBook` con un gruppo per elenco e numeri `Work`, `Mobile`, `Home`, `Fax`, `Other` | `P330` 3 (HTTPS) o 1 (HTTP), `P331` cartella senza schema, `P332` = `min(720, max(5, refresh_min))`, `P8462` 0 e `P333` 1 (sostituisci a ogni caricamento) |
+| Fanvil (X-U) | `…/dir/{mac}/fanvil.xml` | i tre elenchi uniti, `FanvilIPPhoneDirectory` | **nessuna chiave**: l'URL si inserisce a mano in «Remote Phonebook» dalla pagina web del telefono (il file di configurazione non cambia) |
+| Poly (VVX ed Edge E) | `…/_prov/{token}/{mac}-directory.xml` (nome chiesto dal telefono, accanto alla configurazione) | i tre elenchi uniti, `item_list` con un `item` per numero, mai due volte lo stesso numero | `feature.directory.enabled="1"`, `dir.local.readonly="1"`, `dir.local.contacts.maxNum="500"`; il telefono la riscarica alla risincronizzazione; un `PUT` riceve 405 |
+| JSON (tutti i telefoni) | `…/dir/{mac}/directory.json?list=&q=&page=` | un elenco o `tutte` (predefinito), pagine di 200 | nessuna |
+
+- Un formato si serve solo ai telefoni del suo produttore (il JSON a ogni telefono in
+  inventario); nome sbagliato, produttore sbagliato, elenco spento, directory spenta: 404 senza
+  evento, con lo stesso corpo. Nessuna directory senza MAC: `000000000000-directory.xml` è 404.
+- Parametri: `q` fino a 100 caratteri (oltre: elenco vuoto, 200), `page` da 0 a 999 (oltre o
+  malformato: 404), gli altri ignorati. Il server accetta `q` sia codificato sia grezzo.
+- Gli Yealink non fanno ricerche remote (il `q` si ignora: cercano nell'elenco scaricato); la
+  ricerca remota c'è nel minibrowser Snom e nel JSON. Semantica della rubrica condivisa: parole
+  tutte presenti, confronto senza accenti né maiuscole, e per le parole con almeno 3 cifre anche
+  sulle cifre dei numeri; al massimo 50 risultati per elenco.
+- Gigaset non ha formato (nessuna rubrica remota dal centralino), né c'è un server LDAP.
+
+Schema del JSON (`application/json; charset=utf-8`; `version` cresce solo con modifiche
+incompatibili; nessun campo `email`, `notes` o id):
+
+```json
+{
+  "version": 1,
+  "list": "tutte",
+  "page": 0,
+  "page_size": 200,
+  "total": 3,
+  "truncated": false,
+  "entries": [
+    {"list": "interni", "name": "Mario Rossi", "first_name": "", "last_name": "", "company": "",
+     "numbers": [{"type": "interno", "dial": "101"}]},
+    {"list": "rubrica", "name": "Studio Bianchi", "first_name": "", "last_name": "Bianchi",
+     "company": "Studio Bianchi",
+     "numbers": [{"type": "ufficio", "dial": "027654321"}, {"type": "cellulare", "dial": "3331234567"}]}
+  ]
+}
+```
+
+`list` della voce: `interni`, `rubrica`, `personali`; `type` del numero: `interno`, `ufficio`,
+`cellulare`, `casa`, `fax`, `altro`; `total` conta le voci dopo il limite e la ricerca,
+`truncated` dice se il limite ha tagliato qualcosa. `name` ha al massimo 64 caratteri, senza
+caratteri di controllo; una voce senza numeri componibili non esce.
+
+**Numero da comporre** (`dial`): gli interni come sono; un numero del Paese del tenant in forma
+nazionale, sole cifre (`+39 02 7654321` → `027654321`); un altro numero internazionale con `00`
+(`+33 1 23456789` → `0033123456789`); un numero breve con le sue cifre; poi `outside_prefix`
+davanti ai soli numeri esterni. Il motivo: i pattern delle rotte in uscita non ammettono `+`.
+
+### Risposte, limiti e accesso registrato
+
+- `Content-Type` del formato, `X-Content-Type-Options: nosniff`, `Cache-Control: private,
+  no-cache`, `ETag` (16 cifre esadecimali del SHA-256 del corpo): con `If-None-Match` uguale 304
+  senza corpo. Nessuna cache lato server: ogni scaricamento costruisce il corpo.
+- **Limite di voci**: il minore fra `max_entries` e il tetto del produttore (Yealink, Snom tbook e
+  Grandstream 1000, Fanvil e Poly 500); per elenco negli URL a un elenco, sul totale nei file
+  uniti, riempito nell'ordine interni, personali, rubrica (la rubrica grande è la prima a perdere
+  voci). Sugli Snom il tetto conta gli `item`, cioè i numeri.
+- **Risorse**: al massimo 8 costruzioni contemporanee per processo (attesa fino a 3 s, poi 503
+  `Retry-After: 5`) e 120 richieste al minuto per telefono (429): senza eventi né blocchi.
+- Le risposte negative seguono le regole della configurazione: token sconosciuto con l'evento
+  `prov_scan` e il limitatore, MAC non in inventario fra gli sconosciuti, reti del tenant con
+  `last_refused`. Una richiesta in HTTP in chiaro passa solo dalle reti fidate con
+  `allow_plain_http`; un telefono il cui profilo vuole il canale sicuro (pezzo 4) che chiede la
+  directory in HTTP riceve 403 `SECURE_CONFIG_REFUSED`. Via TFTP la directory non esce mai
+  (ERROR 1 «File not found», senza evento).
+- **Accesso registrato**: `last_directory` sul telefono (`at`, `ip`, `format`, `scheme`,
+  `entries` degli elenchi interni e rubrica, `truncated`, `search` senza il testo, `unchanged`
+  per un 304), scritto al più una volta al minuto per telefono salvo IP o formato cambiati;
+  `GET /{t}/phones/{mac}` lo mostra con `directory.formats` (URL con `<token>`) e la pagina del
+  telefono nel riquadro «Rubrica» (Badge «Tagliata», «Ricerca», «Invariata»); `GET /{t}/phones`
+  ha `last_directory_at`. Nessun audit per gli scaricamenti. Avvisi nuovi del telefono:
+  `rubrica_tagliata` (l'ultimo scaricamento era tagliato) e `rubrica_mai_scaricata` (directory
+  accesa, configurazione scaricata dopo l'accensione ma mai la directory: firmware senza quel
+  formato o URL bloccato).
+- **Log**: il percorso si scrive mascherato e senza query (`/_prov/***/dir/<mac>/<name>`); mai
+  nomi, numeri, testo cercato o token.
+
+### Contatti personali sul telefono
+
+L'elenco «personali» di un telefono contiene i contatti dell'utente U solo se valgono tutte le
+condizioni: il tenant li ammette (`personal: true`); la linea 1 del telefono è un interno che
+non è una postazione condivisa; l'interno è legato a U (pezzo 7); U ha acceso «Mostra i miei
+contatti sul telefono» nella pagina «I miei contatti» (`PUT /{t}/me/settings` con
+`phone_directory`, spenta di predefinito; audit `personal_settings.update` senza contenuti); la
+richiesta arriva in HTTPS. Senza la prima l'elenco non esiste (404 e nessuna riga nei file);
+senza un'altra è vuoto, senza dire quale manca.
+
+- La riga «I miei contatti» nei file (Yealink, menu Snom) c'è se l'interno della linea 1 è legato
+  e il tenant ammette i personali, anche con la scelta spenta: accendere o spegnere la scelta non
+  cambia il file di configurazione; con la scelta spenta l'elenco arriva vuoto.
+- **Postazioni**: mai contatti personali, nemmeno con un occupante legato, perché il telefono
+  tiene la rubrica in memoria fino al caricamento successivo e l'occupante seguente vedrebbe i
+  contatti del precedente. Le linee 2…N di un telefono non portano mai contatti personali.
+- **Solo HTTPS**: in HTTP in chiaro l'elenco è vuoto; con un `public_url` `http://` la card
+  avvisa «I contatti personali arrivano solo in HTTPS».
+- **Ultimo scaricamento visibile all'utente**: `GET /{t}/me` ha `settings.phone_directory` e
+  `phone_directory_last` (`{at, ip}` o `null`), che la pagina «I miei contatti» mostra sotto la
+  scelta: l'utente vede se i suoi contatti sono stati scaricati da un IP che non conosce. Il
+  dato (`last_personal`) non esce dalla REST e dalle pagine dei telefoni: chi amministra i
+  telefoni vede che un telefono scarica la directory, non se porta contatti personali.
+- **Limite dichiarato**: chi ha il token del tenant e il MAC di un telefono può chiedere quello
+  che chiede il telefono, configurazione con la password SIP e directory con i personali
+  concessi; fra questi c'è chi amministra i telefoni (`Phones: Scrittura` vede l'URL con il
+  token) e chi è nella LAN fidata se il token passa in DHCP o TFTP. Difese: scelta spenta di
+  predefinito, solo HTTPS, ultimo scaricamento visibile all'utente, rotazione del token.
+  L'autenticazione per telefono (mTLS) è nel backlog della Fase 11.
+
+### Tasto «Rubrica» e template
+
+- Tipo di tasto `directory` (`{"type": "directory"}`, etichetta predefinita «Rubrica») nei tasti
+  del telefono e nei modelli dei tasti: Yealink `linekey.N.type = 22` con `xml_phonebook` verso
+  l'elenco «Rubrica», Snom `fkey` `url …/snom-menu.xml`. Su Grandstream, Fanvil e Poly il tasto
+  si salta con l'avviso `tasto_orfano` («tasto non disponibile su questo modello»), e così con la
+  directory spenta («rubrica per i telefoni spenta»).
+- Variabili dei file personalizzati (pezzo 3): `directory` (`none` con la directory spenta),
+  `directory.urls.interni`, `directory.urls.rubrica`, `directory.urls.personali` (URL per elenco
+  dove il formato li prevede, `none` altrimenti), `directory.url` (formato unico del produttore o
+  menu Snom), `directory.json_url`, `directory.refresh_min`; `keys[].action` può valere
+  `directory`. L'anteprima mostra `<token>` in ogni URL della directory, mai il token.
+
+### Backup e assunzioni
+
+Impostazioni, `last_directory` e scelta personale stanno in collezioni già nel backup del tenant
+(`provisioning`, `phones`, `personal_settings`): il ripristino le riporta insieme a telefoni e
+legami. I formati vengono dalla sola documentazione dei produttori, senza hardware: le parti
+**[ASSUNZIONE]** delle prove preliminari (fra cui `label` dei numeri Yealink e tasto 22,
+caricamento del tbook Snom con `setting-files` e `dkey_directory`, P-value Grandstream sui GRP,
+tetto e campi Poly) vanno confermate su un telefono fisico.
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1714,10 +1888,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16u`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16u` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2568,6 +2742,67 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     nome personale solo quando la destinazione della rotta è un interno; il nome segue la
     chiamata; chi gestisce server, database e backup legge tutto; gli utenti si creano in
     MongoDB. La 16m non cambia (17 controlli).
+16v. Directory per i telefoni (Fase 3, pezzo 8). Gira dopo la 16u e prima dei controlli finali e
+    vuole solo la 16c (tenant acme e beta, sessioni, telefoni SIPp). La «16o (fine)» rimette
+    `direct_http`, quindi la 16v rifà da sé quello che la 16o prepara: certificato per l'IP del
+    container e 127.0.0.1 firmato dalla CA della sezione 4, la CA ai container SIPp, `direct_tls`
+    su 0.0.0.0 (HTTPS 8443) e il provisioning di piattaforma; alla fine rimette `config.toml` e
+    `direct_http`. Usa gli aiuti delle 16e, 16m, 16n, 16o, 16p, 16q, 16s, 16t e 16u, che una
+    sezione saltata lascia definiti. Risorse: interni 161 (Paola Diretti, legato a `pd161`), 162
+    (nome ostile: virgolette, `<`, `&`, Unicode) e 163 (postazione, registrata dalla porta
+    5163); utenti `pd161` senza ruoli e `dv16v-tecnico` (ruolo `dv16v-lettura`, Phones:
+    Lettura), creati con mongosh dall'operazione `directory-utenti` di `install-test.sh`;
+    telefoni Yealink T54W e Snom D785 su 161, Grandstream GRP2614, Fanvil X4U e Poly VVX 450 su
+    162, Yealink T46U sulla postazione 163, MAC con il prefisso `aa:19` e un MAC sconosciuto;
+    rubrica con «Centralino Bianchi» (02 7654321), «Bureau Dupont» (+33 1 23456789) e, dal caso
+    8, 60 contatti «Prova16v NN»; contatto personale «Studio Verdi» di `pd161`. Numeri, MAC,
+    nomi e utenti verificati liberi nell'intero script. I file XML e JSON si validano nel
+    container SIPp che li ha scaricati con `packaging/test/sipp/directory16v.py` (XML ben formato
+    e struttura degli esempi del Task 1, copiati in `packaging/test/sipp/directory16v/`). Casi
+    provati (spec §19): migrazione 20 con il seed ancora 8, predefiniti, URL d'esempio con il
+    token solo per `Scrittura`, 422 fuori dai limiti; directory salvata spenta con i sei file
+    allo SHA-256 di prima e `dir/` a 404 senza evento; accensione con audit e le chiavi di
+    Yealink (`remote_phonebook.data.1..2`, `flash_time` 3600), Snom (`setting-files`,
+    `dkey_directory`), Grandstream (`P330`-`P332`) e Poly, Fanvil invariato; interni Yealink con
+    il nome ostile e l'escape giusto; rubrica e numero da comporre (`027654321`, `0033…`,
+    `outside_prefix` 0 solo sugli esterni); ricerca per nome e per cifre sul minibrowser Snom e
+    sul JSON, `q` vuoto e di 101 caratteri; personali con il consenso (riga «I miei contatti»
+    dopo il legame, elenco vuoto con la scelta spenta, «Studio Verdi» con la scelta accesa, file
+    di configurazione invariato fra le due); limite di 50 voci con il taglio, `truncated` e
+    `rubrica_tagliata`, tbook Snom con prima interni e personali; tbook, menu, pagine di 20 voci
+    con «Avanti» e maschera di ricerca Snom; Grandstream, Fanvil e Poly (`000000000000-directory.xml`
+    404, `PUT` 405); JSON con lo schema, `list`, `page` e `q`, senza email né note; produttore
+    sbagliato e nome inventato 404 senza evento; token sconosciuto con `prov_scan`, MAC fuori
+    inventario fra gli sconosciuti, token di beta con il MAC di acme; postazione occupata da 161
+    con `*11` senza personali e senza la riga; HTTP in chiaro dalla rete fidata con i personali
+    vuoti e `scheme` `http`, 403 da un IP non fidato; canale sicuro (403
+    `SECURE_CONFIG_REFUSED` in HTTP con `last_refused`, 200 in HTTPS); TFTP (ERROR 1 senza
+    evento, configurazione servita con gli stessi byte dell'HTTPS); elenchi del tenant spenti;
+    `ETag`, 304 con `unchanged` e `ETag` nuovo dopo una modifica; tasto «Rubrica» (Yealink
+    `linekey.3`, Snom `fkey`, Poly `tasto_orfano`, orfano con la directory spenta) e
+    `{{ directory.json_url }}` nelle «Aggiunte» con l'anteprima a `<token>`; accesso registrato
+    (dettaglio e pagina del telefono senza campi personali, `phone_directory_last` di `pd161`,
+    `null` per l'amministratore); 121ª richiesta in un minuto a 429 senza evento e reti del
+    tenant con `last_refused`; pannello (card, riquadro, Switch) e TUI (`directory_settings_get`,
+    `directory_settings_set`, negata senza Phones: Scrittura); backup e ripristino del tenant con
+    impostazioni, legame e scelta; spegnimento con i sei file di nuovo allo SHA-256 dell'inizio e
+    `dir/` a 404; riservatezza (nomi e numeri dei personali, `bianchi`, `7654321` e il token
+    assenti dal log del servizio e da `audit_log`, nessun audit degli scaricamenti). Scostamenti
+    dalla spec (§19), annotati in testa alla sezione: nel caso 2 non c'è un binario del pezzo 7
+    da confrontare, lo SHA-256 si prende senza il documento delle impostazioni e si confronta
+    con la directory salvata spenta e nel caso 27; nel caso 3 il Fanvil non ha chiavi della
+    rubrica (vincolo 13 del Task 1) e il suo file resta uguale; nel caso 6 Yealink non fa
+    ricerche remote (vincolo 1) e la ricerca si prova sul minibrowser Snom e sul JSON; nel caso 9
+    la maschera Snom ha `InputToken` `__X__` nell'URL, non `QueryStringParam`; ordine 1-14, 18
+    (prima del riavvio di Asterisk del caso 16), 15, 16, 17, 19-23, 25-27 e per ultimo il 24, che
+    cerca nel log tutto quello che la sezione ha fatto. `last_directory` si scrive al più una
+    volta al minuto con IP e formato uguali: dove un caso lo legge, una richiesta dal container
+    alt precede quella dal container dei telefoni (così anche lo scaricamento del Fanvil dopo
+    l'accensione); `phone_directory` assente in `GET /me` vale spenta (il servizio non scrive la
+    scelta spenta). Limiti: nessun telefono fisico, la prova legge i file come il telefono e li
+    confronta con gli esempi del Task 1; le parti **[ASSUNZIONE]** dei formati (prove
+    preliminari) restano da confermare su hardware; nessun telefono manda `If-None-Match` secondo
+    la documentazione, il 304 si prova con `curl`. La 16m non cambia (17 controlli).
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

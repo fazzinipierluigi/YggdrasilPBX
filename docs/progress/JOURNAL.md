@@ -3546,3 +3546,58 @@ effetto combinato provato nel caso 13 della 16u), 5 (snapshot del `Gosub` aggior
 uno nel Task 4), 6 (test d'origine `no_raw_personal_collection_access`), 7 (suite nuove e solo
 test nuovi in fondo a quelle esistenti), 8 (16u subito dopo la 16t con interni 178-181 e DID
 propri) e 9 (nessuna ondata finale pianificata).
+
+## 2026-12-08 — Fase 3, pezzo 8: prova end-to-end 16v (Task 8) e chiusura della Fase 3
+
+Sezione 16v dopo la 16u e prima dei controlli finali, con la sola 16c come dipendenza: la «16o
+(fine)» rimette `direct_http`, quindi la 16v rifà da sé certificato, CA ai container SIPp,
+`direct_tls` e provisioning di piattaforma, e alla fine rimette `config.toml`. Interni 161
+(legato a `pd161`), 162 (nome ostile) e 163 (postazione, porta 5163); utenti `pd161` e
+`dv16v-tecnico` creati con l'operazione `directory-utenti` di `install-test.sh`; sei telefoni
+(Yealink T54W e Snom D785 su 161, Grandstream GRP2614, Fanvil X4U e Poly VVX 450 su 162, Yealink
+T46U sulla postazione); rubrica con «Centralino Bianchi», «Bureau Dupont» e 60 contatti
+«Prova16v NN», contatto personale «Studio Verdi». I file si validano nel container SIPp con
+`packaging/test/sipp/directory16v.py` contro gli esempi del Task 1. I 27 casi della spec §19,
+nell'ordine 1-14, 18, 15, 16, 17, 19-23, 25-27, 24. Scostamenti annotati in testa alla sezione:
+SHA-256 del caso 2 preso senza il documento delle impostazioni (non c'è un binario del pezzo 7
+da confrontare); Fanvil senza chiavi nel file (vincolo 13 del Task 1); ricerca provata sul
+minibrowser Snom e sul JSON perché Yealink non fa ricerche remote (vincolo 1); maschera Snom con
+`InputToken` (vincolo 6).
+
+Esito finale (2026-12-08): giro completo su debian-12 verde con 4448 verifiche, su alpine-3.22
+verde con 4450 verifiche (397 della 16v su entrambi); suite della workspace 3477 test verdi. Il
+controllo 16m di `check-security` non cambia (17) e il seed delle ACL resta alla versione 8.
+
+Difetti trovati e corretti:
+- codice: il profilo d'esempio con cui si validano i template non aveva gli URL della directory,
+  e un file «Aggiunte» con `{{ directory.json_url }}` riceveva 422 «variabile non definita»
+  (spec §12.4); ora, con la directory accesa, il profilo d'esempio ha gli URL degli elenchi
+  accesi (test `template_validation_sees_directory_variables`);
+- pannello: i Badge Success, Warning e Info non avevano colori in nessun tema (token mancanti in
+  `crates/yggdrasil-ui/style/main.css`); i Badge dello scaricamento sono ora con la maiuscola
+  («Tagliata», «Ricerca», «Invariata»); screenshot chiaro e scuro controllati;
+- script 16v: `last_directory` si scrive al più una volta al minuto per IP e file, quindi lo
+  scaricamento del Fanvil dopo l'accensione si annota da un IP diverso; `phone_directory` assente
+  in `GET /me` vale spenta (il servizio non scrive la scelta spenta);
+- il test del protocollo della TUI contava ancora le operazioni di prima: ora sono 203.
+Più le correzioni comuni portate dai pezzi 6 e 7: ordine stabile di interni, code e trunk,
+migrazioni attese cercate fra quelle registrate, attesa della 5061 nella 16r.
+
+Limiti: nessun telefono fisico; le parti **[ASSUNZIONE]** dei formati (prove preliminari) vanno
+confermate su hardware; chi ha token e MAC di un telefono legge quello che legge il telefono,
+compresi i personali concessi (l'utente vede l'IP dell'ultimo scaricamento; mTLS nel backlog
+della Fase 11); niente personali sulle postazioni e sulle linee oltre la prima.
+
+Ruling del piano: 1 (Task 1 come ricerca sulla documentazione con file d'esempio che diventano
+oracoli dei test), 2 (Task 1 prima del riallineamento, Task 2 dopo i merge dei pezzi 4-7), 3
+(dominio e formati in parallelo su file separati, incastro provato nel Task 5), 4 (un solo task
+server per rotta, `decide`, REST, `/me` e TFTP), 5 (nessuno snapshot esistente cambia: la
+directory spenta lascia i file identici), 6 (suite nuove `directory_store`, `directory_formats`,
+`directory_http` e solo test nuovi in fondo alle esistenti), 7 (chiusura della Fase 3 nel Task 8,
+con l'esito della 16v) e 8 (nessuna ondata finale pianificata).
+
+**Fase 3 chiusa.** Gli otto pezzi coprono i cinque criteri d'uscita della scomposizione (tabella
+in `docs/roadmap.md`, «Fase 3 chiusa»), con le eccezioni dichiarate: contatti personali non
+nella TUI, utenti oltre al primo in MongoDB, personali non sulle postazioni, Plug-and-Play nella
+Fase 11, nessun telefono fisico. La lista delle prove a mano su hardware per il report del
+mattino è nella stessa voce della roadmap.
