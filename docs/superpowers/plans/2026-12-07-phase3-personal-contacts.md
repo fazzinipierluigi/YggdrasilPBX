@@ -215,7 +215,7 @@
 - Produces: la sezione 16u con i 23 casi della spec §18; interni 178-181, ring group `rg16u`, rotte `ct16u`, `ct16u2`, `ct16u3`, utenti `pc178` e `pc179` creati con `mongosh`, contatti, legami e file di prova ripuliti a fine sezione (numeri, DID, nomi e utenti verificati liberi rispetto a 16a-16t prima di scriverla).
 
 - [x] **Step 1: Scrivere la sezione 16u**: preparazione (interni, ring group, rotte con la regola d'orario attivabile, utenti senza ruoli, SHA-256 di `extensions.conf` prima del primo legame con zero contatti condivisi) e i 23 casi; il caso 11 conta le richieste dai contatori della ricerca; il caso 19 toglie l'utente da `users` e riavvia il servizio; il caso 23 cerca nomi, numeri ed email dei contatti personali nei log del servizio, in `audit_log` e nel log di Asterisk.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
 - [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16a-16u verdi.
 - [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16a-16u verdi.
 - [ ] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` modificato oltre a quelli del Task 4.
