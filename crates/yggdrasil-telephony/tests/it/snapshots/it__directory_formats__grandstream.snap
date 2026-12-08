@@ -1,0 +1,33 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<AddressBook>
+  <version>1</version>
+  <pbgroup><id>1</id><name>Interni</name></pbgroup>
+  <pbgroup><id>2</id><name>I miei contatti</name></pbgroup>
+  <pbgroup><id>3</id><name>Rubrica</name></pbgroup>
+  <Contact>
+    <FirstName>Mario Rossi</FirstName>
+    <LastName></LastName>
+    <Phone type="Work"><phonenumber>101</phonenumber><accountindex>0</accountindex></Phone>
+    <Group>1</Group>
+  </Contact>
+  <Contact>
+    <FirstName>Anna</FirstName>
+    <LastName>Verdi</LastName>
+    <Phone type="Home"><phonenumber>0033123456789</phonenumber><accountindex>0</accountindex></Phone>
+    <Group>2</Group>
+  </Contact>
+  <Contact>
+    <FirstName>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</FirstName>
+    <LastName></LastName>
+    <Phone type="Work"><phonenumber>027654321</phonenumber><accountindex>0</accountindex></Phone>
+    <Phone type="Mobile"><phonenumber>3331234567</phonenumber><accountindex>0</accountindex></Phone>
+    <Phone type="Home"><phonenumber>0612345678</phonenumber><accountindex>0</accountindex></Phone>
+    <Phone type="Fax"><phonenumber>027654322</phonenumber><accountindex>0</accountindex></Phone>
+    <Group>3</Group>
+  </Contact>
+</AddressBook>

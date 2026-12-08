@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use super::directory::DirectoryLinks;
 use super::settings::{EffectiveSettings, TimeFormat};
 use super::snom::xml_escape;
 use super::{
@@ -451,7 +452,29 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     if let Some(keys) = &profile.keys {
         push_keys(&mut out, profile, keys);
     }
+    if let Some(directory) = &profile.directory {
+        push_directory(&mut out, directory);
+    }
     file(Some(profile.mac.as_str()), out)
+}
+
+/// Rubrica XML (spec §7.5, vincolo 11 del Task 1): `P330` 1 HTTP o 3 HTTPS,
+/// `P331` cartella senza schema (il telefono aggiunge `phonebook.xml`),
+/// `P332` minuti fra 5 e 720, `P8462` 0 (sostituisci) e `P333` 1 (via le
+/// voci modificate a mano).
+fn push_directory(out: &mut String, directory: &DirectoryLinks) {
+    let url = directory.dir_url();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let via = if scheme.eq_ignore_ascii_case("http") {
+        "1"
+    } else {
+        "3"
+    };
+    p(out, 330, via);
+    p(out, 331, rest.trim_end_matches('/'));
+    p(out, 332, &directory.refresh_min.clamp(5, 720).to_string());
+    p(out, 8462, "0");
+    p(out, 333, "1");
 }
 
 /// File comune `cfg<modello>.xml`: provisioning e impostazioni, senza `<mac>`,

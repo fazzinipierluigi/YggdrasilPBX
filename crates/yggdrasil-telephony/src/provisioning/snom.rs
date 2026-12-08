@@ -85,13 +85,19 @@ fn start() -> String {
     String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<settings>\n  <phone-settings>\n")
 }
 
-/// Chiude `<phone-settings>`, aggiunge i tasti (se ci sono) e chiude `<settings>`.
-fn end(mut out: String, keys: Option<String>) -> GeneratedFile {
+/// Chiude `<phone-settings>`, aggiunge i tasti (se ci sono), i file da
+/// caricare (il tbook della directory, se c'è) e chiude `<settings>`.
+fn end(mut out: String, keys: Option<String>, tbook: Option<&str>) -> GeneratedFile {
     out.push_str("  </phone-settings>\n");
     if let Some(keys) = keys {
         out.push_str("  <functionKeys>\n");
         out.push_str(&keys);
         out.push_str("  </functionKeys>\n");
+    }
+    if let Some(url) = tbook {
+        out.push_str("  <setting-files>\n");
+        let _ = writeln!(out, "    <file url=\"{}\"/>", value(url));
+        out.push_str("  </setting-files>\n");
     }
     out.push_str("</settings>\n");
     GeneratedFile {
@@ -157,8 +163,16 @@ fn ringer(ringtone: Ringtone) -> Option<&'static str> {
 
 /// `<fkey idx context label perm>argomento</fkey>` (Task 1, §6 e vincolo 7). I tasti
 /// «linea» sono tasti di chiamata e usano l'identità attiva; BLF e chiamate rapide
-/// l'identità `identity`; le posizioni vuote sono `none`.
-fn fkey(out: &mut String, idx: u32, key: Option<&ResolvedKey>, identity: u8, host: &str) {
+/// l'identità `identity`; la rubrica apre il menu del minibrowser (`menu`,
+/// vuota con la directory spenta); le posizioni vuote sono `none`.
+fn fkey(
+    out: &mut String,
+    idx: u32,
+    key: Option<&ResolvedKey>,
+    identity: u8,
+    host: &str,
+    menu: Option<&str>,
+) {
     let (context, label, argument) = match key {
         None => ("active".to_string(), "", "none".to_string()),
         Some(k) => match &k.action {
@@ -173,9 +187,10 @@ fn fkey(out: &mut String, idx: u32, key: Option<&ResolvedKey>, identity: u8, hos
                 k.label.as_str(),
                 format!("speed {number}"),
             ),
-            // Il tasto della directory arriva al file con il Task 4 del
-            // pezzo 8: per ora posizione vuota.
-            KeyAction::Directory => ("active".to_string(), "", "none".to_string()),
+            KeyAction::Directory => match menu {
+                Some(url) => ("active".to_string(), k.label.as_str(), format!("url {url}")),
+                None => ("active".to_string(), "", "none".to_string()),
+            },
         },
     };
     let _ = writeln!(
@@ -191,6 +206,7 @@ fn fkey(out: &mut String, idx: u32, key: Option<&ResolvedKey>, identity: u8, hos
 fn function_keys(profile: &PhoneProfile, keys: &[ResolvedKey]) -> String {
     let model = profile.model;
     let identity = profile.accounts.first().map_or(1, |a| a.line);
+    let menu = profile.directory.as_ref().and_then(|d| d.single.as_deref());
     let find =
         |module: u8, index: u16| keys.iter().find(|k| k.module == module && k.index == index);
     let mut out = String::new();
@@ -201,6 +217,7 @@ fn function_keys(profile: &PhoneProfile, keys: &[ResolvedKey]) -> String {
             find(0, index),
             identity,
             &profile.sip_host,
+            menu,
         );
     }
     if let Some(exp) = model.expansion {
@@ -216,6 +233,7 @@ fn function_keys(profile: &PhoneProfile, keys: &[ResolvedKey]) -> String {
                     find(module, index),
                     identity,
                     &profile.sip_host,
+                    menu,
                 );
             }
         }
@@ -291,8 +309,15 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             setting(&mut out, "user_ringer", Some(line.line), ringer);
         }
     }
+    // Directory (spec §7.4, vincolo 9 del Task 1): il tasto «Rubrica» del
+    // telefono apre il menu, il tbook si carica con i file delle impostazioni.
+    let directory = profile.directory.as_ref();
+    if let Some(menu) = directory.and_then(|d| d.single.as_deref()) {
+        setting(&mut out, "dkey_directory", None, &format!("url {menu}"));
+    }
+    let tbook = directory.map(|d| format!("{}/snom-tbook.xml", d.dir_url()));
     let keys = profile.keys.as_deref().map(|k| function_keys(profile, k));
-    end(out, keys)
+    end(out, keys, tbook.as_deref())
 }
 
 /// `snom<modello>.htm`: rimanda al file con `{mac}`, nessun segreto.
@@ -306,7 +331,7 @@ pub fn common_file(_model: &'static ModelInfo, common: &CommonProfile) -> Genera
         // Il firmware va solo nel `<mac>.xml` (spec §9.4).
         None,
     );
-    end(out, None)
+    end(out, None, None)
 }
 
 /// `snom<modello>-firmware.htm`: il nome che i telefoni chiedono da soli.

@@ -1,7 +1,6 @@
 //! Formati della directory per produttore (spec §7.3-7.8): funzioni pure
 //! dagli elenchi costruiti al corpo del file.
 //!
-//! Task 2: firme; i corpi li scrive il Task 4.
 
 pub mod fanvil;
 pub mod grandstream;
@@ -11,8 +10,10 @@ pub mod snom;
 pub mod yealink;
 
 use super::store::Built;
-use super::{DirectoryFormat, DirectoryList, DirectoryQuery};
-use crate::provisioning::GeneratedFile;
+use super::{
+    DialNumber, DirectoryEntry, DirectoryFormat, DirectoryList, DirectoryQuery, NumberKind,
+};
+use crate::provisioning::{GeneratedFile, xml_escape};
 
 /// Contesto del rendering: URL della directory del telefono
 /// (`{public_url}/_prov/{token}/dir/{mac}`, per i collegamenti del
@@ -54,10 +55,64 @@ pub fn render(format: DirectoryFormat, built: &Built, ctx: &RenderCtx) -> Genera
     }
 }
 
-/// Corpo vuoto del tipo dato (stub del Task 2).
-pub(crate) fn empty(content_type: &'static str) -> GeneratedFile {
+/// Il corpo come file del tipo dato.
+pub(crate) fn file(body: String, content_type: &'static str) -> GeneratedFile {
     GeneratedFile {
-        body: Vec::new(),
+        body: body.into_bytes(),
         content_type,
     }
+}
+
+/// Testo XML: via i caratteri di controllo (non ammessi in XML 1.0), poi
+/// l'escape di testo e attributi.
+pub(crate) fn text(value: &str) -> String {
+    let clean: String = value.chars().filter(|c| !c.is_control()).collect();
+    xml_escape(&clean)
+}
+
+/// Nome del tipo sul telefono.
+pub(crate) fn kind_label(kind: NumberKind) -> &'static str {
+    match kind {
+        NumberKind::Interno => "Interno",
+        NumberKind::Ufficio => "Ufficio",
+        NumberKind::Cellulare => "Cellulare",
+        NumberKind::Casa => "Casa",
+        NumberKind::Fax => "Fax",
+        NumberKind::Altro => "Altro",
+    }
+}
+
+/// Una riga per numero, con il tipo fra parentesi (minibrowser Snom).
+pub(crate) fn rows(entries: &[DirectoryEntry]) -> Vec<(String, &DialNumber)> {
+    entries
+        .iter()
+        .flat_map(|entry| {
+            entry
+                .numbers
+                .iter()
+                .map(move |n| (format!("{} ({})", entry.name, kind_label(n.kind)), n))
+        })
+        .collect()
+}
+
+/// Codifica percentuale di un valore della query (tutto tranne i caratteri
+/// non riservati di RFC 3986).
+pub(crate) fn query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Elenchi presenti nell'ordine del menu: interni, rubrica, personali.
+pub(crate) fn ordered(lists: &[DirectoryList]) -> Vec<DirectoryList> {
+    DirectoryList::ALL
+        .into_iter()
+        .filter(|list| lists.contains(list))
+        .collect()
 }

@@ -136,9 +136,13 @@ pub async fn key_context(db: &Database) -> Result<KeyContext, TelephonyError> {
         .projection(doc! { "_id": 1 })
         .await?
         .is_some();
+    let directory = super::directory::store::load_directory_settings(db)
+        .await?
+        .enabled;
     Ok(KeyContext {
         extensions,
         park_slots,
         has_queues,
+        directory,
     })
 }

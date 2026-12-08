@@ -13,7 +13,7 @@ use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{FetchScheme, Vendor};
-use super::mask_url;
+use super::{Mac, mask_url};
 
 /// `_id` del documento delle impostazioni nella collezione `provisioning`.
 pub const DIRECTORY_SETTINGS_ID: &str = "directory";
@@ -327,6 +327,64 @@ pub struct DirectoryLinks {
     pub json_url: String,
     pub refresh_min: u32,
     pub https: bool,
+}
+
+impl DirectoryLinks {
+    /// URL della directory per il produttore (spec §7.2, §12.1), dall'URL
+    /// di provisioning (`…/_prov/<token>/`) e dagli elenchi presenti, in
+    /// ordine interni, rubrica, personali: Yealink un URL per elenco; Snom
+    /// gli elenchi del minibrowser e il menu; Grandstream, Fanvil e Poly un
+    /// URL unico. `None` per Gigaset (nessuna rubrica remota).
+    pub fn for_vendor(
+        vendor: Vendor,
+        provisioning_url: &str,
+        mac: &Mac,
+        lists: &[DirectoryList],
+        refresh_min: u32,
+    ) -> Option<Self> {
+        let base = provisioning_url.trim_end_matches('/');
+        let dir = format!("{base}/dir/{}", mac.as_str());
+        let per_list = |prefix: &str| -> Vec<(DirectoryList, String)> {
+            DirectoryList::ALL
+                .into_iter()
+                .filter(|list| lists.contains(list))
+                .map(|list| (list, format!("{dir}/{prefix}{}.xml", list.as_str())))
+                .collect()
+        };
+        let (lists, single) = match vendor {
+            Vendor::Yealink => (per_list("yealink-"), None),
+            Vendor::Snom => (per_list("snom-dir-"), Some(format!("{dir}/snom-menu.xml"))),
+            Vendor::Grandstream => (Vec::new(), Some(format!("{dir}/phonebook.xml"))),
+            Vendor::Fanvil => (Vec::new(), Some(format!("{dir}/fanvil.xml"))),
+            Vendor::Poly => (
+                Vec::new(),
+                Some(format!("{base}/{}-directory.xml", mac.as_str())),
+            ),
+            Vendor::Gigaset => return None,
+        };
+        Some(Self {
+            lists,
+            single,
+            json_url: format!("{dir}/directory.json"),
+            refresh_min,
+            https: base.starts_with("https://"),
+        })
+    }
+
+    /// `{public_url}/_prov/{token}/dir/{mac}`, senza `/` finale.
+    pub fn dir_url(&self) -> &str {
+        self.json_url
+            .strip_suffix("/directory.json")
+            .unwrap_or(&self.json_url)
+    }
+
+    /// URL dell'elenco, se presente.
+    pub fn list_url(&self, list: DirectoryList) -> Option<&str> {
+        self.lists
+            .iter()
+            .find(|(l, _)| *l == list)
+            .map(|(_, url)| url.as_str())
+    }
 }
 
 // Mai il token nei log.

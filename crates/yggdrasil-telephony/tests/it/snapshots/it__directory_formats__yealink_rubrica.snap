@@ -1,0 +1,16 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<YealinkIPPhoneDirectory>
+  <Title>Rubrica</Title>
+  <DirectoryEntry>
+    <Name>Studio &quot;Bianchi&quot; &lt;b&gt;&amp;amp; 100% è€ 日本fine</Name>
+    <Telephone label="Ufficio">027654321</Telephone>
+    <Telephone label="Cellulare">3331234567</Telephone>
+    <Telephone label="Casa">0612345678</Telephone>
+    <Telephone label="Fax">027654322</Telephone>
+  </DirectoryEntry>
+</YealinkIPPhoneDirectory>

@@ -1,0 +1,31 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_files.rs
+assertion_line: 225
+expression: text(&file)
+---
+#!version:1.0.0.1
+account.1.enable = 1
+account.1.label = 201
+account.1.display_name = Mario Rossi
+account.1.auth_name = 201
+account.1.user_name = 201
+account.1.password = s3cr3t-sip-pass
+account.1.sip_server.1.address = pbx.example
+account.1.sip_server.1.port = 5060
+account.1.sip_server.1.transport_type = 0
+static.auto_provision.server.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/
+static.auto_provision.power_on = 1
+static.auto_provision.repeat.enable = 1
+static.auto_provision.repeat.minutes = 60
+local_time.time_zone = +1
+local_time.time_zone_name = Italy(Rome)
+lang.gui = Italian
+lang.wui = Italian
+remote_phonebook.data.1.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/dir/805ec0aa1601/yealink-interni.xml
+remote_phonebook.data.1.name = Interni
+remote_phonebook.data.2.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/dir/805ec0aa1601/yealink-rubrica.xml
+remote_phonebook.data.2.name = Rubrica
+remote_phonebook.data.3.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/dir/805ec0aa1601/yealink-personali.xml
+remote_phonebook.data.3.name = I miei contatti
+features.remote_phonebook.enable = 0
+features.remote_phonebook.flash_time = 3600

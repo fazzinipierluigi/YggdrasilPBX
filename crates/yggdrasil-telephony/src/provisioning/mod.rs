@@ -164,6 +164,16 @@ pub fn masked_profile(profile: &PhoneProfile) -> PhoneProfile {
     if let Some(firmware) = &mut p.firmware {
         hide(&mut firmware.url);
     }
+    // E ogni URL della directory (pezzo 8).
+    if let Some(directory) = &mut p.directory {
+        for (_, url) in &mut directory.lists {
+            hide(url);
+        }
+        if let Some(url) = &mut directory.single {
+            hide(url);
+        }
+        hide(&mut directory.json_url);
+    }
     p
 }
 

@@ -1,0 +1,16 @@
+---
+source: crates/yggdrasil-telephony/tests/it/directory_formats.rs
+assertion_line: 305
+expression: xml
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<SnomIPPhoneInput>
+  <Title>Cerca nella rubrica</Title>
+  <Url>https://pbx.example.it/_prov/Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a/dir/000413a1b2c3/snom-dir-rubrica.xml?q=__X__</Url>
+  <InputItem>
+    <DisplayName>Nome o numero</DisplayName>
+    <InputToken>__X__</InputToken>
+    <InputFlags>a</InputFlags>
+    <DefaultValue></DefaultValue>
+  </InputItem>
+</SnomIPPhoneInput>
