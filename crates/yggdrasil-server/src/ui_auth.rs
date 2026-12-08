@@ -13,7 +13,7 @@
 
 use crate::auth::{SESSION_COOKIE_NAME, tenant_principal};
 use crate::platform_auth::{PLATFORM_SESSION_COOKIE_NAME, PlatformAdminId};
-use crate::tenant::AppState;
+use crate::tenant::{AppState, TenantContext};
 use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
@@ -43,6 +43,11 @@ pub enum UiAccess {
     /// Utente autenticato del tenant, qualunque permesso abbia: solo per
     /// chiudere la propria sessione (logout), che non espone dati.
     TenantSession,
+    /// Utente autenticato del tenant, qualunque ruolo abbia, solo sui propri
+    /// dati (contatti personali): la funzione ricava il proprietario dalla
+    /// sessione con [`require_tenant_self`], mai da un argomento. Distinto da
+    /// `TenantSession`, che resta del solo logout.
+    TenantSelf,
     /// Chiunque, ma solo in modalità setup (piattaforma non ancora
     /// inizializzata): il wizard di primo avvio. Il router della modalità
     /// normale lo rifiuta sempre (pagina → redirect a `/`, server function →
@@ -64,9 +69,10 @@ pub struct UiPage {
 ///
 /// - `PlatformSession`: la guardia verifica la sessione prima della funzione
 ///   (401 senza sessione); la funzione chiama comunque [`require_platform`].
-/// - `Tenant(..)` e `TenantSession`: il tenant è un argomento della funzione,
-///   non un segmento del percorso, quindi la funzione stessa chiama
-///   [`require_tenant`] o [`require_tenant_session`].
+/// - `Tenant(..)`, `TenantSession` e `TenantSelf`: il tenant è un argomento
+///   della funzione, non un segmento del percorso, quindi la funzione stessa
+///   chiama [`require_tenant`], [`require_tenant_session`] o
+///   [`require_tenant_self`].
 ///
 /// `probe_body` è un corpo `application/x-www-form-urlencoded` con argomenti
 /// validi nella forma (tenant `acme` per le voci `Tenant`): la sonda di
@@ -475,6 +481,23 @@ pub const UI_PAGES: &[UiPage] = &[
         path: "/{tenant}/admin/contacts/{id}",
         access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_LETTURA),
         operation: "ui.contact_detail",
+    },
+    // Contatti personali (Fase 3, pezzo 7): ogni utente del tenant, sui
+    // propri dati.
+    UiPage {
+        path: "/{tenant}/admin/me/contacts",
+        access: UiAccess::TenantSelf,
+        operation: "ui.personal_contacts",
+    },
+    UiPage {
+        path: "/{tenant}/admin/me/contacts/new",
+        access: UiAccess::TenantSelf,
+        operation: "ui.personal_contact_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/me/contacts/{id}",
+        access: UiAccess::TenantSelf,
+        operation: "ui.personal_contact_detail",
     },
     // SIP cifrato (Fase 3, pezzo 4): solo la piattaforma.
     UiPage {
@@ -1857,6 +1880,75 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.contact_lookup",
         probe_body: "tenant=acme&number=0612345",
     },
+    // Contatti personali (Fase 3, pezzo 7): `TenantSelf`, sempre sull'utente
+    // della sessione.
+    UiServerFn {
+        path: "/api/personal_me",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_me",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/personal_settings_save",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_settings_save",
+        probe_body: "tenant=acme&caller_name=true",
+    },
+    UiServerFn {
+        path: "/api/personal_contacts_list",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contacts_list",
+        probe_body: "tenant=acme&q=&page=0",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_get",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_get",
+        probe_body: "tenant=acme&id=000000000000000000000000",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_save",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_save",
+        probe_body: "tenant=acme&id=&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_delete",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_delete",
+        probe_body: "tenant=acme&id=000000000000000000000000",
+    },
+    UiServerFn {
+        path: "/api/personal_contacts_delete",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contacts_delete",
+        probe_body: "tenant=acme&ids=000000000000000000000000",
+    },
+    UiServerFn {
+        path: "/api/personal_contacts_delete_all",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contacts_delete_all",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_lookup",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_lookup",
+        probe_body: "tenant=acme&number=0612345",
+    },
+    // Legame utente-interno (Fase 3, pezzo 7): `Extensions: Scrittura`.
+    UiServerFn {
+        path: "/api/extension_linkable_users",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_linkable_users",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/extension_link_set",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_link_set",
+        probe_body: "tenant=acme&number=100&user_id=u1",
+    },
     // SIP cifrato della piattaforma.
     UiServerFn {
         path: "/api/platform_sip_tls",
@@ -2221,6 +2313,14 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.desk_logout", route: "POST /api/desk_logout" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_linkable_users", route: "POST /api/extension_linkable_users" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_link_set", route: "POST /api/extension_link_set" }
 }
 
 inventory::submit! {
@@ -2709,6 +2809,25 @@ pub async fn require_tenant_session(tenant: &str) -> Result<TenantUser, ServerFn
         .map_err(|error| server_fn_rejection(error, login))
 }
 
+/// Come [`require_tenant_session`], per le server function che lavorano sui
+/// dati dell'utente stesso (accesso `TenantSelf`): stato dell'app, contesto
+/// del tenant e id dell'utente della sessione, che è l'unico proprietario
+/// ammesso dei dati personali.
+pub async fn require_tenant_self(
+    tenant: &str,
+) -> Result<(AppState, TenantContext, String), ServerFnError> {
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
+    let user = authenticate_tenant_session(&state, tenant, &jar)
+        .await
+        .map_err(|error| server_fn_rejection(error, login))?;
+    let context = TenantContext {
+        db: state.mongo.tenant(&user.tenant),
+        slug: user.tenant,
+    };
+    Ok((state, context, user.user_id))
+}
+
 /// Come [`require_tenant`], per le server function di piattaforma.
 pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
     let (state, jar) = server_fn_request(LoginPage::Platform).await?;
@@ -2969,7 +3088,9 @@ pub async fn server_fn_access(
         // Il router di questa guardia è quello della modalità normale: il
         // wizard di setup non esiste più.
         UiAccess::SetupMode => Err(StatusCode::FORBIDDEN),
-        UiAccess::Public | UiAccess::Tenant(_) | UiAccess::TenantSession => Ok(None),
+        UiAccess::Public | UiAccess::Tenant(_) | UiAccess::TenantSession | UiAccess::TenantSelf => {
+            Ok(None)
+        }
     }
 }
 
@@ -3081,7 +3202,7 @@ pub async fn ui_guard(
                 .insert(yggdrasil_ui::server::CurrentUser { name });
             next.run(request).await
         }
-        UiAccess::Tenant(_) | UiAccess::TenantSession => {
+        UiAccess::Tenant(_) | UiAccess::TenantSession | UiAccess::TenantSelf => {
             let Some(slug) = tenant else {
                 tracing::error!("pagina del tenant senza segmento {{tenant}}: {path}");
                 return forbidden_response();

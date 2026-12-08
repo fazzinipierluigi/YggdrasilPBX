@@ -1,4 +1,3 @@
-use axum::Router;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tracing_subscriber::layer::SubscriberExt;
@@ -194,82 +193,6 @@ async fn check_security_main(args: &[String]) -> ExitCode {
     let results = check::run_checks(&input);
     print!("{}", check::render_report(&results));
     ExitCode::from(check::exit_code(&results))
-}
-
-fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
-    let tenant_public = Router::new()
-        .route(
-            "/login",
-            axum::routing::post(yggdrasil_server::login::tenant_login),
-        )
-        .route(
-            "/logout",
-            axum::routing::post(yggdrasil_server::login::tenant_logout),
-        );
-    let tenant_routes = yggdrasil_server::mount_with_tenant_prefix(tenant_public).layer(
-        axum::middleware::from_fn_with_state(state.clone(), yggdrasil_server::resolve_tenant),
-    );
-
-    let platform_routes = Router::new()
-        .route(
-            "/platform/login",
-            axum::routing::post(yggdrasil_server::platform_auth::platform_login),
-        )
-        .route(
-            "/platform/logout",
-            axum::routing::post(yggdrasil_server::platform_auth::platform_logout),
-        );
-
-    // `extensions::router`/`trunks::router`/`queues::router`/`call_routes::router`/
-    // `active_calls::router` chiamano
-    // ciascuno `.with_state(state)` internamente e ritornano quindi
-    // `Router<()>` già risolto. `tenant_routes`/`platform_routes` sono
-    // invece ancora `Router<AppState>` a questo punto: per poterli
-    // mergere con i router di dominio bisogna prima risolvere anche loro
-    // in `Router<()>` con un `.with_state()` intermedio, poi mergere tutti
-    // i pezzi (ormai omogenei in `Router<()>`) tra loro.
-    let tenant_and_platform_routes = Router::new()
-        .merge(tenant_routes)
-        .merge(platform_routes)
-        .with_state(state.clone());
-
-    // `/healthz` è montato alla radice, fuori dal layer `resolve_tenant`:
-    // la liveness non deve dipendere da MongoDB né dal tenant di default.
-    // Così anche la UI web (asset e pagine renderizzate da Leptos).
-    tenant_and_platform_routes
-        .merge(yggdrasil_server::health_router())
-        .merge(yggdrasil_server::extensions::router(state.clone()))
-        .merge(yggdrasil_server::trunks::router(state.clone()))
-        .merge(yggdrasil_server::queues::router(state.clone()))
-        .merge(yggdrasil_server::call_routes::router(state.clone()))
-        .merge(yggdrasil_server::classes::router(state.clone()))
-        .merge(yggdrasil_server::schedules::router(state.clone()))
-        .merge(yggdrasil_server::settings::router(state.clone()))
-        .merge(yggdrasil_server::sounds::router(state.clone()))
-        .merge(yggdrasil_server::ivrs::router(state.clone()))
-        .merge(yggdrasil_server::ring_groups::router(state.clone()))
-        .merge(yggdrasil_server::parking::router(state.clone()))
-        .merge(yggdrasil_server::paging::router(state.clone()))
-        .merge(yggdrasil_server::voicemail::rest::router(state.clone()))
-        .merge(yggdrasil_server::conferences::router(state.clone()))
-        .merge(yggdrasil_server::active_calls::router(state.clone()))
-        .merge(yggdrasil_server::cdr::rest::router(state.clone()))
-        .merge(yggdrasil_server::recordings::rest::router(state.clone()))
-        .merge(yggdrasil_server::security::rest::router(state.clone()))
-        .merge(yggdrasil_server::backup::rest::router(state.clone()))
-        .merge(yggdrasil_server::provisioning::rest::router(state.clone()))
-        .merge(yggdrasil_server::sip_tls::rest::router(state.clone()))
-        .merge(yggdrasil_server::contacts::rest::router(state.clone()))
-        // Rotta pubblica dei telefoni: anche lei sotto il firewall.
-        .merge(yggdrasil_server::provisioning::router(state.clone()))
-        .merge(yggdrasil_server::ui::router(state.clone()))
-        // Il firewall sta dentro lo strato di `ClientAddr` (aggiunto da
-        // `run`, quindi più esterno): vede l'IP del client e rifiuta prima
-        // dell'autenticazione e di qualunque handler.
-        .layer(axum::middleware::from_fn_with_state(
-            state,
-            yggdrasil_server::security::http_firewall,
-        ))
 }
 
 /// Rimuove eventuali credenziali incorporate in una connection string Mongo
@@ -629,6 +552,10 @@ async fn service_main() {
         tftp: Default::default(),
     };
 
+    // Dati e legami dei contatti personali di utenti che non esistono più,
+    // dopo le migrazioni e prima della generazione della configurazione.
+    yggdrasil_server::services::personal_contacts::purge_orphans_all(&state).await;
+
     // Istantanea iniziale del firewall HTTP, prima di servire: se non si
     // legge, meglio non partire che servire senza blocchi.
     if let Err(error) = yggdrasil_server::security::rebuild_snapshot(&state).await {
@@ -789,7 +716,7 @@ async fn service_main() {
     let plain_app = yggdrasil_server::provisioning::plain_app(state.clone());
     let served = run_with_asterisk(
         config,
-        placeholder_app(state),
+        yggdrasil_server::app_router(state),
         plain_app,
         asterisk_config,
         None,
@@ -850,7 +777,7 @@ async fn service_main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_tui_args, placeholder_app, redact_mongo_uri, tui_config_failure};
+    use super::{parse_tui_args, redact_mongo_uri, tui_config_failure};
     use axum::http::StatusCode;
     use std::path::PathBuf;
     use tower::ServiceExt;
@@ -885,11 +812,11 @@ mod tests {
         }
     }
 
-    /// `placeholder_app` come la serve `run`, che aggiunge lo strato di
+    /// `app_router` come la serve `run`, che aggiunge lo strato di
     /// `ClientAddr`: qui il client è il loopback (sempre ammesso). Senza
     /// `ClientAddr` il firewall rifiuta.
     fn test_app(state: yggdrasil_server::AppState) -> axum::Router {
-        placeholder_app(state).layer(axum::middleware::from_fn(
+        yggdrasil_server::app_router(state).layer(axum::middleware::from_fn(
             |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
                 request
                     .extensions_mut()
@@ -910,7 +837,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn placeholder_app_serves_the_ui() {
+    async fn app_router_serves_the_ui() {
         let app = test_app(state_without_mongo().await);
 
         // Pagina pubblica (login del tenant); `/` non è più una pagina.
@@ -933,7 +860,7 @@ mod tests {
     /// (per esempio `POST /{tenant}/login` sullo stesso percorso di
     /// `GET /{tenant}/login`). Nessuna richiesta tocca MongoDB.
     #[tokio::test]
-    async fn placeholder_app_keeps_the_ui_guard() {
+    async fn app_router_keeps_the_ui_guard() {
         let app = test_app(state_without_mongo().await);
 
         let dashboard = get(app.clone(), "/acme/").await;

@@ -59,7 +59,7 @@ inventory::submit! {
 }
 
 /// Errore del servizio: i 422 portano `field` e `message` in JSON.
-struct ContactError(ServiceError);
+pub(crate) struct ContactError(pub(crate) ServiceError);
 
 impl From<ServiceError> for ContactError {
     fn from(error: ServiceError) -> Self {
@@ -124,7 +124,7 @@ fn summary(contact: &Contact) -> Value {
     })
 }
 
-fn detail(contact: &Contact) -> Value {
+pub(crate) fn detail(contact: &Contact) -> Value {
     json!({
         "id": contact.id.to_hex(),
         "first_name": contact.first_name,

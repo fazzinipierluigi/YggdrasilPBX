@@ -103,6 +103,7 @@ fn old_documents_read_with_defaults() {
         record_on_demand: true,
         allowed_networks: Vec::new(),
         encryption: Default::default(),
+        user_id: None,
         created_at: DateTime::from_millis(0),
     };
     let mut stored = to_document(&extension).unwrap();

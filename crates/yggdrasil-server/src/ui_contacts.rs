@@ -79,7 +79,7 @@ async fn user_call(
 
 /// Errore di un servizio della rubrica: il testo del dominio passa solo se
 /// è uno dei testi condivisi (citano il campo, mai il valore).
-fn service_error(error: ServiceError) -> ManageError {
+pub(crate) fn service_error(error: ServiceError) -> ManageError {
     match error {
         ServiceError::Invalid { field, message } | ServiceError::TooLarge { field, message } => {
             if is_manage_message(&message) {
@@ -99,11 +99,11 @@ fn service_error(error: ServiceError) -> ManageError {
     }
 }
 
-fn unix(at: DateTime) -> i64 {
+pub(crate) fn unix(at: DateTime) -> i64 {
     at.timestamp_millis().div_euclid(1000)
 }
 
-fn number_views(contact: &Contact) -> Vec<NumberView> {
+pub(crate) fn number_views(contact: &Contact) -> Vec<NumberView> {
     contact
         .numbers
         .iter()
@@ -136,11 +136,11 @@ fn domain_type(kind: texts::NumberType) -> NumberType {
     }
 }
 
-fn label_of(contact: &Contact) -> String {
+pub(crate) fn label_of(contact: &Contact) -> String {
     contact_label(&contact.fields())
 }
 
-fn row(contact: Contact) -> ContactRow {
+pub(crate) fn row(contact: Contact) -> ContactRow {
     ContactRow {
         id: contact.id.to_hex(),
         label: label_of(&contact),
@@ -152,12 +152,12 @@ fn row(contact: Contact) -> ContactRow {
     }
 }
 
-fn parse_form(payload: &str) -> Result<ContactForm, ManageError> {
+pub(crate) fn parse_form(payload: &str) -> Result<ContactForm, ManageError> {
     serde_json::from_str(payload)
         .map_err(|_| rejected_field("payload", texts::INVALID_FORM_PAYLOAD))
 }
 
-fn fields_of(form: ContactForm) -> ContactFields {
+pub(crate) fn fields_of(form: ContactForm) -> ContactFields {
     ContactFields {
         first_name: form.first_name,
         last_name: form.last_name,
@@ -175,7 +175,7 @@ fn fields_of(form: ContactForm) -> ContactFields {
     }
 }
 
-fn patch_of(form: ContactForm) -> ContactPatch {
+pub(crate) fn patch_of(form: ContactForm) -> ContactPatch {
     let fields = fields_of(form);
     ContactPatch {
         first_name: Some(fields.first_name),
@@ -187,7 +187,7 @@ fn patch_of(form: ContactForm) -> ContactPatch {
     }
 }
 
-fn saved(result: service::Saved) -> SavedContact {
+pub(crate) fn saved(result: service::Saved) -> SavedContact {
     SavedContact {
         id: result.contact.id.to_hex(),
         duplicates: result

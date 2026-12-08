@@ -569,3 +569,64 @@ fn completed_from(events: Vec<CallEvent>) -> yggdrasil_server::cdr::collector::C
     assert_eq!(done.len(), 1);
     done.remove(0)
 }
+
+// --- Contatti personali (Fase 3, pezzo 7, Task 4, spec §7.6) ---
+
+#[tokio::test]
+async fn personal_name_never_in_cdr() {
+    use yggdrasil_telephony::contacts::{
+        ContactFields, ContactNumber, ContactStore, NumberType, link_user,
+    };
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let db = ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    // L'interno che risponde (202) è legato a `u202`, che ha il chiamante
+    // fra i suoi contatti personali.
+    db.collection::<mongodb::bson::Document>("users")
+        .insert_one(doc! { "_id": "u202", "username": "u202" })
+        .await
+        .unwrap();
+    link_user(&db, "202", Some("u202")).await.unwrap();
+    let personal = ContactStore::personal(&db, "u202")
+        .create(
+            ContactFields {
+                first_name: "Zia".to_string(),
+                last_name: "Pina".to_string(),
+                numbers: vec![ContactNumber {
+                    r#type: NumberType::Cellulare,
+                    number: "+39 333 1234567".to_string(),
+                }],
+                ..ContactFields::default()
+            },
+            "u202",
+            "IT",
+        )
+        .await
+        .unwrap()
+        .id
+        .to_hex();
+    let no_personal_data = |record: &CdrRecord| {
+        let text = serde_json::to_string(record).unwrap();
+        assert!(!text.contains("Zia"), "{text}");
+        assert!(!text.contains("Pina"), "{text}");
+        assert!(!text.contains(&personal), "{text}");
+    };
+
+    // Nome personale impostato sul canale dopo `ChannelCreated`: nel
+    // registro il nome del provider e nessun contatto.
+    run(&ctx, renamed_after_gosub(INBOUND_QUEUE, "Zia Pina")).await;
+    let records = records(&ctx).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].caller.name.as_deref(), Some("Rossi"));
+    assert_eq!(records[0].caller.contact, None);
+    no_personal_data(&records[0]);
+
+    // Con un contatto condiviso: il nome e l'id condivisi.
+    let shared = add_contact(&ctx, "+393331234567").await;
+    let call = completed_from(renamed_after_gosub(INBOUND_QUEUE, "Zia Pina"));
+    let slugs = vec!["acme".to_string()];
+    let (_, record) = to_record(&ctx, &slugs, call).await.unwrap();
+    assert_eq!(record.caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(record.caller.contact.as_deref(), Some(shared.as_str()));
+    no_personal_data(&record);
+}

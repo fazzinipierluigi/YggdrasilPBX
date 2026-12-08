@@ -322,6 +322,7 @@ fn lockout_error_survives_the_closed_message_list() {
 
 fn detail(networks: Vec<String>) -> ExtensionDetail {
     ExtensionDetail {
+        user: None,
         encryption: "nessuna".into(),
         number: "100".into(),
         display_name: "Reception".into(),

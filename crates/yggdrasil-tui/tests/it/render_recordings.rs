@@ -433,17 +433,19 @@ fn record_options_for_extensions_and_routes() {
     );
     let sent = press(&mut app, KeyCode::Char('e'));
     assert_eq!(
-        ops(&sent).last(),
+        ops(&sent).get(2),
         Some(&Op::RecordOptionsGet {
             target: RecordTarget::Extension,
             key: "100".into()
         })
     );
+    assert_eq!(ops(&sent).last(), Some(&Op::ExtensionLinkableUsers));
     reply(
         &mut app,
         Section::Extensions,
         Fetch::EditForm,
         to_json(&Some(ExtensionDetail {
+            user: None,
             encryption: "nessuna".into(),
             number: "100".into(),
             display_name: "Mario".into(),
@@ -476,6 +478,8 @@ fn record_options_for_extensions_and_routes() {
             announce_missing: true,
         }),
     );
+    // Senza l'elenco degli utenti il modulo non ha il campo del legame.
+    reply(&mut app, Section::Extensions, Fetch::EditForm, Value::Null);
     focus(&mut app, "record_on_demand");
     let out = screen(&app);
     assert!(out.contains("Chiamate in uscita"), "{out}");

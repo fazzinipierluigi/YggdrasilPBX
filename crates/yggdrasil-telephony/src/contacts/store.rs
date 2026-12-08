@@ -10,8 +10,8 @@ use super::rules::{
     validate_contact,
 };
 use super::{
-    CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID, MAX_CONTACTS, MAX_DELETE_IDS, MAX_QUERY_CHARS,
-    PAGE_SIZE,
+    CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID, MAX_CONTACTS, MAX_DELETE_IDS, MAX_PERSONAL_CONTACTS,
+    MAX_QUERY_CHARS, PAGE_SIZE, PERSONAL_CONTACTS_COLLECTION,
 };
 use crate::TelephonyError;
 use crate::settings::SETTINGS_COLLECTION;
@@ -34,6 +34,13 @@ pub struct ContactStore {
     pub db: Database,
     pub collection: String,
     pub owner: Option<String>,
+}
+
+/// Una voce della directory: etichetta e numeri così come salvati.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub label: String,
+    pub numbers: Vec<super::model::StoredNumber>,
 }
 
 fn invalid(message: impl Into<String>) -> TelephonyError {
@@ -98,6 +105,57 @@ impl ContactStore {
             db: db.clone(),
             collection: CONTACTS_COLLECTION.to_string(),
             owner: None,
+        }
+    }
+
+    /// I contatti personali di `owner`: ogni filtro e ogni documento portano
+    /// `owner`. È l'unico costruttore che apre `personal_contacts` con un
+    /// proprietario; `owner` viene dalla sessione, mai da un input.
+    pub fn personal(db: &Database, owner: &str) -> Self {
+        Self {
+            db: db.clone(),
+            collection: PERSONAL_CONTACTS_COLLECTION.to_string(),
+            owner: Some(owner.to_string()),
+        }
+    }
+
+    /// I contatti in ordine `sort_key` con etichetta e numeri, fino a
+    /// `limit` e filtrati da `q`, per la directory dei telefoni.
+    pub async fn directory(
+        &self,
+        limit: u64,
+        q: &str,
+    ) -> Result<Vec<DirectoryEntry>, TelephonyError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let found: Vec<Contact> = self
+            .contacts()
+            .find(self.search_filter(q))
+            .sort(doc! { "sort_key": 1, "_id": 1 })
+            .limit(limit)
+            .await?
+            .try_collect()
+            .await?;
+        Ok(found
+            .into_iter()
+            .map(|contact| DirectoryEntry {
+                label: contact_label(&contact.fields()),
+                numbers: contact.numbers,
+            })
+            .collect())
+    }
+
+    /// Contatti al massimo dell'archivio e messaggio di archivio pieno.
+    pub fn capacity(&self) -> (u64, String) {
+        if self.owner.is_some() {
+            (
+                MAX_PERSONAL_CONTACTS,
+                format!("Contatti personali pieni: al massimo {MAX_PERSONAL_CONTACTS} contatti"),
+            )
+        } else {
+            (
+                MAX_CONTACTS,
+                format!("Rubrica piena: al massimo {MAX_CONTACTS} contatti"),
+            )
         }
     }
 
@@ -221,10 +279,9 @@ impl ContactStore {
         country: &str,
     ) -> Result<Contact, TelephonyError> {
         let fields = prepare(&fields, country)?;
-        if self.count().await? >= MAX_CONTACTS {
-            return Err(TelephonyError::Conflict(format!(
-                "Rubrica piena: al massimo {MAX_CONTACTS} contatti"
-            )));
+        let (max, full) = self.capacity();
+        if self.count().await? >= max {
+            return Err(TelephonyError::Conflict(full));
         }
         let contact = build(ObjectId::new(), &fields, country, by, DateTime::now());
         self.documents()

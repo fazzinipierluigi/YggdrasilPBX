@@ -173,6 +173,11 @@ pub struct Extension {
     /// `nessuna`.
     #[serde(default)]
     pub encryption: Encryption,
+    /// Utente del pannello legato all'interno (`_id` in `users`), impostato
+    /// dall'amministratore; uno a uno (indice unico parziale `user_id_1`).
+    /// Assente nei documenti precedenti e nelle postazioni.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
     pub created_at: DateTime,
 }
 
@@ -199,6 +204,7 @@ impl std::fmt::Debug for Extension {
             .field("record_mode", &self.record_mode)
             .field("record_on_demand", &self.record_on_demand)
             .field("allowed_networks", &self.allowed_networks)
+            .field("user_id", &self.user_id)
             .field("created_at", &self.created_at)
             .finish_non_exhaustive()
     }
@@ -431,6 +437,7 @@ pub async fn create_extension_with_caller_id(
         record_on_demand: false,
         allowed_networks: Vec::new(),
         encryption: Encryption::Nessuna,
+        user_id: None,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -793,4 +800,34 @@ pub async fn set_can_record_sounds(
         )
         .await?;
     Ok(result.matched_count > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_document() -> mongodb::bson::Document {
+        doc! {
+            "_id": "100",
+            "display_name": "Reception",
+            "sip_username": "acme-100",
+            "sip_password": "x",
+            "created_at": DateTime::from_millis(0),
+        }
+    }
+
+    #[test]
+    fn extension_without_user_id_round_trips() {
+        let extension: Extension = mongodb::bson::from_document(legacy_document()).unwrap();
+        assert_eq!(extension.user_id, None);
+        let back = mongodb::bson::to_document(&extension).unwrap();
+        assert!(!back.contains_key("user_id"), "{back:?}");
+
+        let mut linked = extension.clone();
+        linked.user_id = Some("u1".to_string());
+        let document = mongodb::bson::to_document(&linked).unwrap();
+        assert_eq!(document.get_str("user_id"), Ok("u1"));
+        let read: Extension = mongodb::bson::from_document(document).unwrap();
+        assert_eq!(read.user_id.as_deref(), Some("u1"));
+    }
 }

@@ -6103,3 +6103,223 @@ async fn contacts_import_and_export_stay_in_the_tenant_folder() {
     assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
     service.shutdown().await;
 }
+
+// --- Legame utente-interno (Fase 3, pezzo 7) --------------------------------
+
+/// `extension_linkable_users` e `extension_link_set` fanno quello che fanno le
+/// due rotte REST: stessi casi (404, 409, 422), stessi messaggi, stesso
+/// effetto sul dettaglio; il modulo dell'interno salva anche il legame.
+#[tokio::test]
+async fn extension_link_ops_answer_like_the_rest_routes() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    add_extension(state, "acme", "102").await;
+    add_extension(state, "acme", "103").await;
+    let alice = add_user(state, "acme", "alice", Vec::new()).await;
+    let bruno = add_user(state, "acme", "bruno", Vec::new()).await;
+    let slug = TenantSlug::parse("acme").unwrap();
+    state
+        .mongo
+        .tenant(&slug)
+        .collection::<mongodb::bson::Document>("extensions")
+        .update_one(
+            mongodb::bson::doc! { "_id": "103" },
+            mongodb::bson::doc! { "$set": { "hot_desk": true } },
+        )
+        .await
+        .unwrap();
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    admin.login(Some("acme"), "admin", "password123").await;
+
+    // Elenco: id, nome utente e nome visualizzato, mai altro.
+    let users = admin.call(Op::ExtensionLinkableUsers).await.unwrap();
+    let alice_row = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["id"] == alice.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(alice_row["username"], "alice");
+    assert!(alice_row["extension"].is_null());
+    assert!(alice_row.get("email").is_none() && alice_row.get("password").is_none());
+
+    // Lega, e il dettaglio mostra l'utente.
+    let set = |number: &str, user_id: Option<&str>| Op::ExtensionLinkSet {
+        number: number.into(),
+        user_id: user_id.map(str::to_string),
+    };
+    assert_eq!(
+        admin.call(set("101", Some(&alice))).await,
+        Ok(serde_json::Value::Null)
+    );
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["user"]["id"], alice.as_str());
+    assert_eq!(detail["user"]["username"], "alice");
+    let users = admin.call(Op::ExtensionLinkableUsers).await.unwrap();
+    let alice_row = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["id"] == alice.as_str())
+        .unwrap();
+    assert_eq!(alice_row["extension"], "101");
+
+    // 409: l'utente è già di un altro interno, con il numero di quello.
+    assert_eq!(
+        admin.call(set("102", Some(&alice))).await,
+        Err(ManageError::at(
+            "user_id",
+            "Utente già legato all'interno 101"
+        ))
+    );
+    // 422: utente inesistente e postazione condivisa.
+    assert_eq!(
+        admin.call(set("102", Some("nessuno"))).await,
+        Err(ManageError::at("user_id", "Utente inesistente"))
+    );
+    assert_eq!(
+        admin.call(set("103", Some(&bruno))).await,
+        Err(ManageError::at(
+            "user_id",
+            "Una postazione condivisa non si lega a un utente"
+        ))
+    );
+    // 404: interno inesistente.
+    assert_eq!(
+        admin.call(set("999", Some(&bruno))).await,
+        Err(ManageError::general(ui::NOT_FOUND))
+    );
+
+    // Il modulo salva anche il legame, e solo se cambia.
+    let save = |user_id: Option<&str>| Op::ExtensionSaveLinked {
+        save: Box::new(Op::ExtensionSave {
+            input: Box::new(settings("102", "", "1", false)),
+        }),
+        number: "102".into(),
+        user_id: user_id.map(str::to_string),
+    };
+    admin.call(save(Some(&bruno))).await.unwrap();
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "102".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["user"]["id"], bruno.as_str());
+    assert_eq!(
+        admin.call(save(Some(&alice))).await,
+        Err(ManageError::at(
+            "user_id",
+            "Utente già legato all'interno 101"
+        ))
+    );
+    admin.call(save(None)).await.unwrap();
+    let detail = admin
+        .call(Op::ExtensionGet {
+            number: "102".into(),
+        })
+        .await
+        .unwrap();
+    assert!(detail["user"].is_null());
+    // Solo il salvataggio dell'interno: altro dentro il modulo è negato.
+    assert_eq!(
+        admin
+            .call(Op::ExtensionSaveLinked {
+                save: Box::new(Op::ExtensionsList),
+                number: "102".into(),
+                user_id: None,
+            })
+            .await,
+        denied()
+    );
+    service.shutdown().await;
+}
+
+/// Senza `Extensions: Scrittura` (e senza sessione di tenant) nessuna delle
+/// operazioni del legame passa, e il tenant di un altro non si tocca.
+#[tokio::test]
+async fn extension_link_ops_need_extensions_write_and_stay_in_the_tenant() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_extension(state, "acme", "101").await;
+    let alice = add_user(state, "acme", "alice", Vec::new()).await;
+    let (mut lister, _) = Client::connect(&service.socket).await;
+    lister.login(Some("acme"), "lister", "password123").await;
+    let (mut root, _) = Client::connect(&service.socket).await;
+    root.login(None, "root", "password123").await;
+    let (mut bob, _) = Client::connect(&service.socket).await;
+    bob.login(Some("beta"), "bob", "password123").await;
+    for client in [&mut lister, &mut root] {
+        assert_eq!(client.call(Op::ExtensionLinkableUsers).await, denied());
+        assert_eq!(
+            client
+                .call(Op::ExtensionLinkSet {
+                    number: "101".into(),
+                    user_id: Some(alice.clone()),
+                })
+                .await,
+            denied()
+        );
+        assert_eq!(
+            client
+                .call(Op::ExtensionSaveLinked {
+                    save: Box::new(Op::ExtensionSave {
+                        input: Box::new(settings("101", "", "1", false)),
+                    }),
+                    number: "101".into(),
+                    user_id: Some(alice.clone()),
+                })
+                .await,
+            denied()
+        );
+    }
+    // Un altro tenant non vede l'interno di acme.
+    assert_eq!(
+        bob.call(Op::ExtensionLinkSet {
+            number: "101".into(),
+            user_id: None,
+        })
+        .await,
+        Err(ManageError::general(ui::NOT_FOUND))
+    );
+    let detail = {
+        let (mut admin, _) = Client::connect(&service.socket).await;
+        admin.login(Some("acme"), "admin", "password123").await;
+        admin
+            .call(Op::ExtensionGet {
+                number: "101".into(),
+            })
+            .await
+            .unwrap()
+    };
+    assert!(detail["user"].is_null());
+    service.shutdown().await;
+}
+
+/// Nessuna operazione sui contatti personali: un nome sconosciuto riceve
+/// l'errore di oggi (protocollo violato, la connessione si chiude).
+#[tokio::test]
+async fn personal_contacts_ops_do_not_exist_in_the_channel() {
+    let (_mongo, service) = seeded().await;
+    let (mut admin, _) = Client::connect(&service.socket).await;
+    admin.login(Some("acme"), "admin", "password123").await;
+    admin
+        .writer
+        .write_all(b"{\"Call\":{\"id\":7,\"op\":{\"PersonalContactsList\":{}}}}\n")
+        .await
+        .unwrap();
+    assert!(matches!(admin.recv().await, ServerMsg::Bye { .. }));
+    admin.expect_closed().await;
+    // Una connessione nuova funziona.
+    let (mut again, _) = Client::connect(&service.socket).await;
+    again.login(Some("acme"), "admin", "password123").await;
+    again.call(Op::ExtensionsList).await.unwrap();
+    service.shutdown().await;
+}

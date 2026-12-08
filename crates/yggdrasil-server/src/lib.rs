@@ -33,6 +33,7 @@
 //! sezione "Fuori scope" della spec).
 
 pub mod active_calls;
+mod app;
 pub mod auth;
 pub mod backup;
 pub mod call_routes;
@@ -51,6 +52,7 @@ pub mod login;
 pub mod nightly;
 pub mod paging;
 pub mod parking;
+pub mod personal;
 pub mod platform_auth;
 pub mod provisioning;
 mod proxy;
@@ -87,6 +89,7 @@ pub mod ui_dashboard;
 pub mod ui_extensions;
 pub mod ui_firmware;
 pub mod ui_manage;
+pub mod ui_personal_contacts;
 pub mod ui_phones;
 pub mod ui_platform;
 pub mod ui_queues;
@@ -102,6 +105,7 @@ pub mod ui_voicemail;
 pub mod voicemail;
 pub mod voicemail_watch;
 
+pub use app::app_router;
 pub use config::{
     AsteriskRelease, Config, DEFAULT_TUI_SOCKET, LoggingConfig, Mode, ServerConfigError,
     SipTlsSection, asterisk_log_path, load_config,

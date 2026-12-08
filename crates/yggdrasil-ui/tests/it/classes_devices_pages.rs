@@ -77,8 +77,9 @@ fn class_entry_needs_routes_elenco() {
         ..Permissions::default()
     };
     let nav = tenant_nav_groups("acme", &with_routes);
-    assert_eq!(nav.len(), 1);
+    assert_eq!(nav.len(), 2);
     assert_eq!(nav[0].label, "Telefonia");
+    assert_eq!(nav[1].label, "Personale");
     let classes = nav[0]
         .items
         .iter()
@@ -270,6 +271,7 @@ async fn new_class_form_has_the_edit_header() {
 
 fn detail(number: &str, devices: ExtensionDevices) -> ExtensionDetail {
     ExtensionDetail {
+        user: None,
         encryption: "nessuna".to_string(),
         number: number.to_string(),
         display_name: "Reception".to_string(),

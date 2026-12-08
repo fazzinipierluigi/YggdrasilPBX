@@ -3495,3 +3495,54 @@ dai giri completi e corretti:
   confronto finale non torna.
 Ambiente: su alpine serve un `age` statico (`YGGDRASIL_AGE_DIR`), e l'archivio di Asterisk
 va collegato nei worktree.
+
+## 2026-12-08 — Fase 3, pezzo 7: prova end-to-end 16u (Task 7)
+
+Sezione 16u subito dopo la 16t, con la sola 16c come dipendenza: interni 178 e 179 (porte 5178 e
+5179), 180 (postazione) e 181 (creato e cancellato nel caso 18), ring group `rg16u`, orario
+`pc16usempre`, rotte `ct16u`, `ct16u2` (con la regola d'orario verso 178) e `ct16u3` (verso il
+ring group) sui DID 0612000178-0612000180; utenti `pc178` e `pc179` senza ruoli e
+`pc16u-registro` creati con l'operazione `personali-utenti` di `install-test.sh`. I 23 casi della
+spec §18: migrazione 19, accesso senza moduli, legame, CRUD e isolamento fra utenti,
+l'amministratore non legge, nome personale prima di quello condiviso (solo personale, scelta
+spenta, ring group, regola d'orario con una sola ricerca, opzioni del tenant), registro e
+chiamate attive, configurazione invariata, limiti, CSV, «cancella tutti», interno cancellato,
+utente rimosso con pulizia al riavvio, backup e ripristino, pannello e TUI, isolamento fra
+tenant, riservatezza. Ordine 1-12, 14, 13, 15-23 (il caso 13 vuole zero contatti condivisi).
+
+Esito finale (2026-12-08): giro completo su debian-12 verde con 4051 verifiche, su alpine-3.22
+verde con 4053 verifiche; suite della workspace 3393 test verdi. Il controllo 16m di
+`check-security` non cambia (17) e il seed delle ACL resta alla versione 8.
+
+Difetti trovati dai giri completi e corretti (il codice del servizio era giusto tranne che nel
+primo; gli altri erano nelle prove, quasi tutti nello script della 16u):
+- ordine dei controlli del legame: «utente già legato a un altro interno» va controllato prima
+  di «interno già legato a un altro utente»; una regressione l'aveva invertito, ripristinato;
+- il test del protocollo della TUI contava ancora le operazioni di prima: ora sono 201;
+- il ruolo di `pc16u-registro` ha anche Contacts: Lettura, perché senza il registro nasconde
+  l'id del contatto (comportamento voluto, spec del pezzo 6, §11);
+- prima del confronto finale di `extensions.conf` la 16u rimette nome e opzioni di 178: il nome
+  è nel dialplan con `CALLERID(name)` e `max_devices` nei passi di `YGG_DIAL`;
+- il contatto personale nel backup si cerca per nome, cognome ed email, che nel BSON sono campi
+  separati;
+- l'elenco degli utenti legabili si controlla solo su `pc178` e `pc179`;
+- la 16u fa un'importazione vera e una cancellazione multipla vera per trovare in audit
+  `personal_contacts.import` e `personal_contacts.delete`: il servizio non registra le
+  anteprime né le cancellazioni vuote.
+Più le correzioni comuni portate dal pezzo 6: ordine stabile di interni, code e trunk (per
+`_id`), migrazioni attese cercate fra quelle registrate e non come ultima, attesa della 5061
+nella 16r dopo il cambio di certificato del caso 18.
+
+Limiti: nessun telefono fisico; il nome personale si cerca solo quando la destinazione della
+rotta (o della regola d'orario) è un interno: ring group, code e IVR usano la rubrica condivisa;
+il nome segue la chiamata (cellulare, follow-me, filtro segretaria, trasferimenti, `.txt` della
+segreteria); chi gestisce server, database e backup legge tutto; la gestione degli utenti non
+esiste, gli utenti oltre al primo si creano ancora in MongoDB.
+
+Ruling del piano: 1 (nessun task di prova preliminare: la prova del pezzo 6 copre Asterisk), 2
+(riallineamento su `develop` con i pezzi 4, 5 e 6 prima del Task 1), 3 (dominio da solo prima
+del parallelo: un solo filtro per proprietario), 4 (Task 3 e 4 in parallelo su file separati,
+effetto combinato provato nel caso 13 della 16u), 5 (snapshot del `Gosub` aggiornati uno per
+uno nel Task 4), 6 (test d'origine `no_raw_personal_collection_access`), 7 (suite nuove e solo
+test nuovi in fondo a quelle esistenti), 8 (16u subito dopo la 16t con interni 178-181 e DID
+propri) e 9 (nessuna ondata finale pianificata).

@@ -5,6 +5,7 @@
 //! stato globale restano isolati come prima).
 
 mod active_calls;
+mod app_router;
 mod auth;
 mod backup_api;
 mod backup_archive;
@@ -36,6 +37,7 @@ mod hotdesk;
 mod lifecycle;
 mod logging_sighup;
 mod login;
+mod personal_api;
 mod phones_api;
 mod platform_auth;
 mod platform_trunks;
@@ -55,6 +57,7 @@ mod security_bans;
 mod security_check;
 mod security_detection;
 mod security_firewall;
+mod self_routes;
 mod serve;
 mod services;
 mod services_fake;
@@ -87,6 +90,7 @@ mod ui_extensions_queues;
 mod ui_firmware;
 mod ui_login;
 mod ui_manage_pages;
+mod ui_personal_contacts;
 mod ui_phones;
 mod ui_recordings;
 mod ui_route_list_concurrency;

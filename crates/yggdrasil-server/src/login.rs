@@ -228,8 +228,34 @@ pub async fn ui_tenant_login(
     crate::ui_auth::set_response_cookies(
         jar.add(session_cookie(SESSION_COOKIE_NAME, session.token)),
     );
-    crate::ui_auth::redirect_after(&format!("/{}/", slug.as_str()));
+    let landing = landing_path(&state.mongo, &slug, &session.subject_id).await;
+    crate::ui_auth::redirect_after(&landing);
     Ok(())
+}
+
+/// Dove atterra l'utente dopo il login: la dashboard `/{t}/` se ha `Stato:
+/// Lettura`, altrimenti «I miei contatti», che ogni utente del tenant può
+/// aprire (spec dei contatti personali, §11). Un errore nel leggere i ruoli
+/// porta alla dashboard come prima.
+pub async fn landing_path(
+    mongo: &yggdrasil_db::MongoContext,
+    slug: &yggdrasil_db::TenantSlug,
+    user_id: &str,
+) -> String {
+    let dashboard = format!("/{}/", slug.as_str());
+    match yggdrasil_acl::resolve_effective_roles(mongo, slug, user_id).await {
+        Ok(roles)
+            if yggdrasil_acl::effective_level(&roles, yggdrasil_acl::Module::Stato)
+                < yggdrasil_acl::Level::Lettura =>
+        {
+            format!("/{}/admin/me/contacts", slug.as_str())
+        }
+        Ok(_) => dashboard,
+        Err(error) => {
+            tracing::error!("errore interno: {error}");
+            dashboard
+        }
+    }
 }
 
 /// Server function `tenant_logout` della UI: richiede una sessione di quel

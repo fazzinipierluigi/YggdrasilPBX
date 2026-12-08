@@ -3,7 +3,7 @@
 //! dispositivi, cellulare, postazione condivisa) e PIN di accesso alle
 //! postazioni, cifratura (SIP su TLS e SRTP, spec §7.3 e §9.4).
 
-use super::{ServiceError, delete_unless_in_use, non_empty, regenerate_and_reload};
+use super::{ServiceError, audit, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
@@ -176,6 +176,102 @@ pub async fn list_extensions(
         .await
         .map_err(ServiceError::internal)?;
     Ok(extensions.into_iter().map(ExtensionInfo::from).collect())
+}
+
+/// L'utente legato a un interno, con i soli campi minimi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LinkedUser {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+}
+
+/// Gli utenti che si possono legare a un interno, per `username`.
+pub async fn linkable_users(
+    _state: &AppState,
+    tenant: &TenantContext,
+) -> Result<Vec<yggdrasil_telephony::contacts::LinkableUser>, ServiceError> {
+    yggdrasil_telephony::contacts::linkable_users(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)
+}
+
+/// L'utente legato all'interno `number`, se c'è ed esiste ancora. Con
+/// l'interno inesistente: `NotFound`.
+pub async fn linked_user(
+    _state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+) -> Result<Option<LinkedUser>, ServiceError> {
+    use mongodb::bson::{Document, doc};
+    if domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .is_none()
+    {
+        return Err(ServiceError::NotFound);
+    }
+    let Some(id) = yggdrasil_telephony::contacts::linked_user(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+    else {
+        return Ok(None);
+    };
+    let user = tenant
+        .db
+        .collection::<Document>("users")
+        .find_one(doc! { "_id": &id })
+        .projection(doc! { "username": 1, "display_name": 1 })
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(user.map(|user| LinkedUser {
+        username: user.get_str("username").unwrap_or_default().to_string(),
+        display_name: user.get_str("display_name").unwrap_or_default().to_string(),
+        id,
+    }))
+}
+
+/// Lega (`Some`) o scollega (`None`) l'utente dell'interno `number`;
+/// `actor` è l'utente dell'amministratore, per l'audit. Rigenera e ricarica
+/// la configurazione (il nome del chiamante dipende dal legame).
+///
+/// Errori: interno inesistente `NotFound`; utente inesistente o postazione
+/// condivisa `Invalid` su `user_id`; utente già legato altrove `Conflict`
+/// con l'interno nel messaggio; interno già legato a un altro utente
+/// `Conflict`, senza audit né rigenerazione (il legame resta). Un errore del database è `Internal`: il suo
+/// testo resta nel log.
+pub async fn set_user_link(
+    state: &AppState,
+    tenant: &TenantContext,
+    actor: &str,
+    number: &str,
+    user_id: Option<&str>,
+) -> Result<(), ServiceError> {
+    use yggdrasil_telephony::contacts::LinkError;
+    yggdrasil_telephony::contacts::link_user(&tenant.db, number, user_id)
+        .await
+        .map_err(|error| match error {
+            LinkError::UnknownExtension => ServiceError::NotFound,
+            error @ (LinkError::UnknownUser | LinkError::HotDesk) => ServiceError::Invalid {
+                field: "user_id",
+                message: error.to_string(),
+            },
+            error @ (LinkError::AlreadyLinked { .. } | LinkError::ExtensionTaken) => {
+                ServiceError::Conflict {
+                    field: "user_id",
+                    message: error.to_string(),
+                }
+            }
+            LinkError::Other(message) => ServiceError::internal(message),
+        })?;
+    let (action, subject) = match user_id {
+        Some(user_id) => (audit::EXTENSION_USER_LINK, format!("{number} → {user_id}")),
+        None => (audit::EXTENSION_USER_UNLINK, number.to_string()),
+    };
+    if let Err(error) = audit::record(&tenant.db, actor, action, &subject).await {
+        tracing::warn!("audit del tenant non scritto ({action}, utente {actor}): {error:?}");
+    }
+    regenerate_and_reload(state).await
 }
 
 pub async fn get_extension(

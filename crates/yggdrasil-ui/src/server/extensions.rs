@@ -108,6 +108,27 @@ pub struct ExtensionDetail {
     /// Cifratura dell'interno (SIP cifrato, Fase 3 pezzo 4).
     #[serde(default = "no_encryption")]
     pub encryption: String,
+    /// Utente collegato all'interno (Fase 3, pezzo 7): solo i campi minimi.
+    #[serde(default)]
+    pub user: Option<LinkedUserView>,
+}
+
+/// L'utente collegato a un interno: mai email, ruoli o password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedUserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+}
+
+/// Un utente che si può collegare a un interno; `extension` è l'interno a
+/// cui è già collegato (la voce non è selezionabile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkableUserView {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub extension: Option<String>,
 }
 
 /// Dispositivi e reperibilità di un interno (sezione della pagina
@@ -461,4 +482,26 @@ pub async fn desk_login(tenant: String, desk: String, user: String) -> Result<()
 #[server(prefix = "/api", endpoint = "desk_logout")]
 pub async fn desk_logout(tenant: String, desk: String) -> Result<(), ManageError> {
     (super::manage::manage_backend()?.desk_logout)(tenant, desk).await
+}
+
+/// Utenti che si possono collegare a un interno, per `username`, con
+/// l'interno a cui sono già collegati. Accesso dichiarato:
+/// `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_linkable_users")]
+pub async fn extension_linkable_users(
+    tenant: String,
+) -> Result<Vec<LinkableUserView>, ManageError> {
+    (super::manage::manage_backend()?.extension_linkable_users)(tenant).await
+}
+
+/// Collega l'utente `user_id` all'interno `number`; `user_id` vuoto lo
+/// scollega. Accesso dichiarato: `Extensions: Scrittura`.
+#[server(prefix = "/api", endpoint = "extension_link_set")]
+pub async fn extension_link_set(
+    tenant: String,
+    number: String,
+    user_id: String,
+) -> Result<(), ManageError> {
+    let user = Some(user_id).filter(|id| !id.trim().is_empty());
+    (super::manage::manage_backend()?.extension_link_set)(tenant, number, user).await
 }

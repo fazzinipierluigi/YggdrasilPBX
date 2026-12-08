@@ -26,6 +26,7 @@ pub mod hotdesk;
 pub mod ivrs;
 pub mod paging;
 pub mod parking;
+pub mod personal_contacts;
 pub mod phones;
 pub mod platform_audit;
 pub mod platform_trunks;

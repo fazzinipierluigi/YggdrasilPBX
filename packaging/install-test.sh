@@ -597,6 +597,19 @@ print("tenant-beta-creato");
 # - rubrica-seed (16t): le grant di Contacts dei ruoli tenant-admin e
 #   privacy-admin, le versioni di migrazione di ogni proprietario e gli indici
 #   della collezione contacts di acme.
+# - personali-utenti (sezione 16u): in "acme" gli utenti "pc178" e "pc179"
+#   senza ruoli e il ruolo "registro-personali" (Cdr, PersonalData,
+#   ActiveCalls e Contacts: Lettura: senza Contacts il registro non mostra
+#   l'id del contatto) con l'utente "pc16u-registro"; stampa gli id dei
+#   due utenti. Stesso hash di password di mrossi;
+# - personali-seed (16u): versioni di migrazione di ogni proprietario e
+#   indici di personal_contacts ed extensions di acme;
+# - personali-togli <username> (16u): toglie l'utente da users (e la sua
+#   assegnazione dei ruoli), come una rimozione fatta da MongoDB;
+# - personali-stato <id> (16u): contatti personali, personal_settings e
+#   interni legati dell'utente con quell'id;
+# - personali-pulizia [id,…] (16u): toglie gli utenti della 16u, il ruolo,
+#   i loro contatti personali, le scelte e i legami (anche degli id passati).
 # - cifratura-forza <numero>:<valore> (16r): scrive `encryption` di un interno
 #   di acme direttamente in MongoDB, come una modifica fuori dal prodotto
 #   (la REST rifiuta «obbligatoria» a TLS spento): serve allo stato
@@ -713,6 +726,60 @@ if (op === "utenti") {
         print("indici-contacts " + acme.contacts.getIndexes().map(i => EJSON.stringify(i.key)).sort().join(" "));
     } catch (e) { print("indici-contacts errore " + e.message); }
   } catch (e) { print("errore-seed " + e.message); }
+} else if (op === "personali-utenti") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
+    acme.roles.insertOne({_id: "registro-personali", name: "Registro (contatti personali)", priority: role.priority,
+        grants: [{module: "Cdr", level: "Lettura"}, {module: "PersonalData", level: "Lettura"},
+                 {module: "ActiveCalls", level: "Lettura"},
+                 {module: "Contacts", level: "Lettura"}], is_system: false});
+    const ids = {};
+    for (const [username, display, slugs] of [["pc178", "Paola Conti", []], ["pc179", "Piero Costa", []],
+                                              ["pc16u-registro", "pc16u-registro", ["registro-personali"]]]) {
+        const id = require("crypto").randomUUID();
+        acme.users.insertOne({_id: id, display_name: display, username: username, email: null,
+            password_hash: admin.password_hash, created_at: new Date()});
+        acme.role_assignments.insertOne({_id: id, role_slugs: slugs});
+        ids[username] = id;
+    }
+    print("personali-utenti-creati pc178=" + ids.pc178 + " pc179=" + ids.pc179);
+} else if (op === "personali-seed") {
+  try {
+    const byOwner = {};
+    acme.getCollection("_schema_migrations").find().forEach(m => { (byOwner[m.owner] = byOwner[m.owner] || []).push(Number(m.version)); });
+    for (const o of Object.keys(byOwner).sort()) {
+        print("migrazioni " + o + " " + byOwner[o].sort((a, b) => a - b).join(","));
+    }
+    for (const n of ["personal_contacts", "extensions"]) {
+        try {
+            acme.getCollection(n).getIndexes().forEach(i => print("indice " + n + " " + EJSON.stringify(i.key) +
+                " unique=" + (i.unique === true) + " partial=" + EJSON.stringify(i.partialFilterExpression || null)));
+        } catch (e) { print("indici " + n + " errore " + e.message); }
+    }
+  } catch (e) { print("errore-seed " + e.message); }
+} else if (op === "personali-togli") {
+    const u = acme.users.findOne({username: arg});
+    if (!u) { print("utente " + arg + " mancante"); quit(1); }
+    const r = acme.users.deleteOne({_id: u._id});
+    acme.role_assignments.deleteOne({_id: u._id});
+    print("tolto " + arg + " utenti=" + r.deletedCount);
+} else if (op === "personali-stato") {
+    const interni = acme.extensions.find({user_id: arg}).toArray().map(e => e._id);
+    print("contatti=" + acme.personal_contacts.countDocuments({owner: arg}) +
+        " impostazioni=" + acme.personal_settings.countDocuments({_id: arg}) +
+        " interni=" + (interni.length ? interni.join(",") : "-"));
+} else if (op === "personali-pulizia") {
+    const names = ["pc178", "pc179", "pc16u-registro"];
+    const ids = acme.users.find({username: {$in: names}}).toArray().map(u => u._id).concat(arg ? arg.split(",") : []);
+    const c = acme.personal_contacts.deleteMany({owner: {$in: ids}});
+    const s = acme.personal_settings.deleteMany({_id: {$in: ids}});
+    const l = acme.extensions.updateMany({user_id: {$in: ids}}, {$unset: {user_id: ""}});
+    acme.role_assignments.deleteMany({_id: {$in: ids}});
+    const u = acme.users.deleteMany({username: {$in: names}});
+    acme.roles.deleteOne({_id: "registro-personali"});
+    print("pulizia-personali utenti=" + u.deletedCount + " contatti=" + c.deletedCount +
+        " impostazioni=" + s.deletedCount + " legami=" + l.modifiedCount);
 } else if (op === "cifratura-forza") {
     const [number, value] = arg.split(":");
     if (!["nessuna", "preferita", "obbligatoria"].includes(value)) { print("valore non valido"); quit(1); }

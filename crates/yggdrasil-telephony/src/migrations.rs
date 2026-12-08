@@ -5,7 +5,10 @@
 use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
 use crate::conference::{CONFERENCE_ROOMS_COLLECTION, CONFERENCE_SESSIONS_COLLECTION};
-use crate::contacts::{CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID};
+use crate::contacts::{
+    CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID, PERSONAL_CONTACTS_COLLECTION,
+    PERSONAL_SETTINGS_COLLECTION,
+};
 use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
@@ -724,6 +727,66 @@ fn contacts_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Nome dell'indice unico parziale del legame utente-interno.
+const EXTENSION_USER_INDEX: &str = "user_id_1";
+
+/// Contatti personali e legame utente-interno: indici di `personal_contacts`
+/// (chiave dei numeri e ordine dell'elenco, sempre per proprietario) e
+/// indice unico parziale `user_id_1` su `extensions`. Nessun documento cambia.
+fn personal_contacts_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Document>(PERSONAL_CONTACTS_COLLECTION);
+        coll.create_index(
+            IndexModel::builder()
+                .keys(doc! { "owner": 1, "numbers.key": 1 })
+                .build(),
+        )
+        .await?;
+        coll.create_index(
+            IndexModel::builder()
+                .keys(doc! { "owner": 1, "sort_key": 1, "_id": 1 })
+                .build(),
+        )
+        .await?;
+        db.collection::<Document>(EXTENSIONS_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "user_id": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(EXTENSION_USER_INDEX.to_string())
+                            .unique(true)
+                            .partial_filter_expression(doc! { "user_id": { "$type": "string" } })
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Cancella i contatti e le scelte personali, toglie l'indice del legame e
+/// il campo `user_id` degli interni.
+fn personal_contacts_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(PERSONAL_CONTACTS_COLLECTION)
+            .drop()
+            .await?;
+        db.collection::<Document>(PERSONAL_SETTINGS_COLLECTION)
+            .drop()
+            .await?;
+        drop_index_if_present(db, EXTENSIONS_COLLECTION, EXTENSION_USER_INDEX).await?;
+        db.collection::<Document>(EXTENSIONS_COLLECTION)
+            .update_many(
+                doc! { "user_id": { "$exists": true } },
+                doc! { "$unset": { "user_id": "" } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -836,6 +899,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "rubrica condivisa: indici di contacts (numbers.key, sort_key e _id) (down: cancella contacts, il documento contacts di tenant_settings e toglie caller.contact e callee.contact dal registro)",
             up: contacts_up,
             down: contacts_down,
+        },
+        MigrationStep {
+            version: 19,
+            description: "contatti personali e legame utente-interno: indici di personal_contacts (owner con numbers.key, e con sort_key e _id) e indice unico parziale extensions.user_id_1 (down: cancella personal_contacts e personal_settings, toglie l'indice e il campo user_id degli interni)",
+            up: personal_contacts_up,
+            down: personal_contacts_down,
         },
     ],
 };

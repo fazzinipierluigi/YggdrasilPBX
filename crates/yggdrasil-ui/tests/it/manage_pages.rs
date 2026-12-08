@@ -776,6 +776,7 @@ fn assert_edit_header(html: &str, title: &str, form: &str, list: &str) {
 
 fn extension_detail() -> ExtensionDetail {
     ExtensionDetail {
+        user: None,
         encryption: "nessuna".to_string(),
         number: "100".to_string(),
         display_name: "Reception".to_string(),

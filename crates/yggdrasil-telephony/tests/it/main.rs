@@ -27,6 +27,8 @@ mod extension;
 mod firmware_store;
 mod page_group;
 mod parking;
+mod personal_sources;
+mod personal_store;
 mod provisioning_custom;
 mod provisioning_dhcp;
 mod provisioning_fanvil;

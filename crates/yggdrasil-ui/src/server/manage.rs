@@ -647,6 +647,14 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::contacts::UNKNOWN_COLUMN,
     crate::contacts::UNKNOWN_COLUMN_ANY,
     crate::contacts::NOT_UTF8,
+    // Contatti personali e legame utente-interno (Fase 3, pezzo 7).
+    crate::personal_contacts::LIMIT_REACHED,
+    crate::personal_contacts::FILE_TOO_BIG,
+    crate::personal_contacts::FILE_TOO_MANY_ROWS,
+    crate::extensions::LINK_ALREADY_USED,
+    crate::extensions::LINK_EXTENSION_TAKEN,
+    crate::extensions::LINK_HOT_DESK,
+    crate::extensions::LINK_UNKNOWN_USER,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -904,6 +912,8 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "file",
     "caller_name",
     "contacts",
+    // Contatti personali e legame (Fase 3, pezzo 7).
+    "user_id",
     // Tasti, linee in più e impostazioni dei telefoni (Fase 3, pezzo 2).
     "extra_lines",
     "expansion_modules",
@@ -929,7 +939,7 @@ mod backend {
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
     use crate::server::extensions::{
         ExtensionChoices, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionSettingsInput,
-        ExtensionUsage, SipCredentials,
+        ExtensionUsage, LinkableUserView, SipCredentials,
     };
     use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
     use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow, QueueUsage};
@@ -971,6 +981,8 @@ mod backend {
         pub sip_tls: crate::server::sip_tls::SipTlsBackend,
         /// Rubrica condivisa del tenant (Fase 3, pezzo 6).
         pub contacts: crate::server::contacts::ContactsBackend,
+        /// Contatti personali dell'utente (Fase 3, pezzo 7).
+        pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,
@@ -986,6 +998,10 @@ mod backend {
         /// Tenant, postazione e interno che entra.
         pub desk_login: fn(String, String, String) -> ManageFuture<()>,
         pub desk_logout: fn(String, String) -> ManageFuture<()>,
+        /// Utenti collegabili a un interno (Fase 3, pezzo 7).
+        pub extension_linkable_users: fn(String) -> ManageFuture<Vec<LinkableUserView>>,
+        /// Tenant, interno e utente (`None`: scollega).
+        pub extension_link_set: fn(String, String, Option<String>) -> ManageFuture<()>,
         pub classes_list: fn(String) -> ManageFuture<Vec<ClassRow>>,
         pub class_get: fn(String, String) -> ManageFuture<Option<ClassDetail>>,
         pub class_route_options: fn(String) -> ManageFuture<Vec<RouteOption>>,

@@ -526,6 +526,7 @@ fn old_extension_documents_read_without_allowed_networks() {
         record_on_demand: false,
         allowed_networks: vec!["10.0.0.0/8".into()],
         encryption: Default::default(),
+        user_id: None,
         created_at: DateTime::from_millis(0),
     };
     let mut stored = to_document(&extension).unwrap();

@@ -16,6 +16,12 @@
 //! - Tempo massimo lato server [`LOOKUP_TIMEOUT`], contro 1 s di
 //!   `httptimeout` della subroutine.
 //! - Il log non porta mai numeri, nomi né la chiave.
+//! - Con `d=extension:N` cerca prima nei contatti personali dell'utente
+//!   legato a `N` (pezzo 7, spec §7.1 e §7.2): utente esistente, scelta
+//!   personale attiva, poi `ContactStore::personal`; altrimenti la rubrica
+//!   condivisa. Ogni altra destinazione usa solo la condivisa (spec §7.5).
+//!   La risposta non dice da quale fonte arriva il nome; il log non porta
+//!   mai l'utente né il contatto.
 //!
 //! Indirizzo e chiave arrivano ad Asterisk come variabili globali
 //! (`YGG_LOOKUP_KEY` e poi `YGG_LOOKUP`, spec §9.3) scritte via ARI
@@ -39,8 +45,8 @@ use std::time::Duration;
 use yggdrasil_ari::{ActiveCalls, AriClient};
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
 use yggdrasil_telephony::contacts::{
-    CallerNameMode, ContactStore, caller_label, dialplan_safe_name, load_contacts_settings,
-    lookup_keys,
+    CallerNameMode, ContactStore, caller_label, dialplan_safe_name, linked_user,
+    load_contacts_settings, load_personal_settings, lookup_keys,
 };
 use yggdrasil_telephony::route::{Destination, DestinationKind, validate_destination};
 use yggdrasil_telephony::settings::get_settings;
@@ -64,6 +70,8 @@ pub struct LookupShared {
     /// Chiave generata all'avvio, solo in memoria e mai nei log.
     pub key: String,
     pub hits: AtomicU64,
+    /// Nomi trovati nei contatti personali (anche contati in `hits`).
+    pub personal_hits: AtomicU64,
     pub misses: AtomicU64,
     pub refused: AtomicU64,
     pub errors: AtomicU64,
@@ -82,6 +90,7 @@ impl LookupShared {
             addr: Mutex::new(None),
             key,
             hits: AtomicU64::new(0),
+            personal_hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             refused: AtomicU64::new(0),
             errors: AtomicU64::new(0),
@@ -193,8 +202,11 @@ async fn cnam(
     )
     .await;
     let name = match found {
-        Ok(Ok(Some(name))) => {
+        Ok(Ok(Some(Found { name, source }))) => {
             shared.hits.fetch_add(1, Ordering::Relaxed);
+            if source == Source::Personal {
+                shared.personal_hits.fetch_add(1, Ordering::Relaxed);
+            }
             *shared
                 .last_hit
                 .lock()
@@ -231,6 +243,19 @@ fn same_key(given: &[u8], key: &[u8]) -> bool {
 /// Errore del database durante una ricerca (il dettaglio non va nel log).
 struct Failed;
 
+/// Da dove arriva il nome trovato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Personal,
+    Shared,
+}
+
+/// Nome trovato, già ripulito, con la sua fonte.
+struct Found {
+    name: String,
+    source: Source,
+}
+
 /// Nome da mostrare, già ripulito; `None` per ogni caso «nessun nome»
 /// (destinazione malformata, slug non valido, tenant non attivo o
 /// inesistente, `mai`, `se_manca` con un nome del provider, numero senza
@@ -241,8 +266,7 @@ async fn resolve(
     number: &str,
     current_name: &str,
     destination: &str,
-) -> Result<Option<String>, Failed> {
-    // `d` è validato e ignorato in questo pezzo (spec §9.1).
+) -> Result<Option<Found>, Failed> {
     if !destination_is_valid(destination) {
         return Ok(None);
     }
@@ -267,8 +291,47 @@ async fn resolve(
     if keys.is_empty() {
         return Ok(None);
     }
+    if let Some(extension) = destination.strip_prefix("extension:")
+        && let Some(name) = personal_name(&db, extension, &keys).await?
+    {
+        return Ok(Some(Found {
+            name,
+            source: Source::Personal,
+        }));
+    }
     let matches = ContactStore::shared(&db)
         .find_by_keys(&keys)
+        .await
+        .map_err(|_| Failed)?;
+    Ok(caller_label(&matches)
+        .and_then(|label| dialplan_safe_name(&label))
+        .map(|name| Found {
+            name,
+            source: Source::Shared,
+        }))
+}
+
+/// Nome dai contatti personali dell'utente legato all'interno `extension`
+/// (spec §7.2): solo se l'utente esiste e la sua scelta è attiva. Fra più
+/// contatti con lo stesso numero vale la regola dei duplicati, dentro i soli
+/// contatti dell'utente.
+async fn personal_name(
+    db: &mongodb::Database,
+    extension: &str,
+    keys: &[String],
+) -> Result<Option<String>, Failed> {
+    let Some(user_id) = linked_user(db, extension).await.map_err(|_| Failed)? else {
+        return Ok(None);
+    };
+    if !load_personal_settings(db, &user_id)
+        .await
+        .map_err(|_| Failed)?
+        .caller_name
+    {
+        return Ok(None);
+    }
+    let matches = ContactStore::personal(db, &user_id)
+        .find_by_keys(keys)
         .await
         .map_err(|_| Failed)?;
     Ok(caller_label(&matches).and_then(|label| dialplan_safe_name(&label)))
@@ -371,8 +434,8 @@ async fn publish_globals(ari: &AriClient, key: &str, address: &str) {
 /// Nome da mostrare per `number` nel tenant `slug` secondo `caller_name`
 /// (spec §6.4), già ripulito per il dialplan; `None` se non c'è o se la
 /// ricerca non riesce entro [`LOOKUP_TIMEOUT`]. `current_name` è il nome del
-/// provider, `destination` la destinazione effettiva (`extension:101`),
-/// validata e ignorata.
+/// provider, `destination` la destinazione effettiva (`extension:101`):
+/// con un interno legato decide se cercare prima nei contatti personali.
 pub async fn lookup_name(
     state: &AppState,
     slug: &str,
@@ -388,6 +451,7 @@ pub async fn lookup_name(
     .ok()
     .and_then(Result::ok)
     .flatten()
+    .map(|found| found.name)
 }
 
 #[cfg(test)]
