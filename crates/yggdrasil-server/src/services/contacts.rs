@@ -319,12 +319,13 @@ pub async fn lookup(
     })
 }
 
-pub async fn export_csv(
-    _state: &AppState,
+/// File CSV della rubrica (con `q` come filtro) e numero delle righe, senza
+/// audit: chi lo scrive su disco registra con [`record_export`] solo dopo il
+/// file.
+pub async fn build_export(
     tenant: &TenantContext,
-    user: &str,
     q: &str,
-) -> Result<Vec<u8>, ServiceError> {
+) -> Result<(Vec<u8>, usize), ServiceError> {
     check_query(q)?;
     let contacts = store(tenant)
         .search_all(q)
@@ -334,6 +335,11 @@ pub async fn export_csv(
     for contact in &contacts {
         text.push_str(&export_row(contact));
     }
+    Ok((text.into_bytes(), contacts.len()))
+}
+
+/// Audit `contacts.export` di un'esportazione riuscita di `rows` righe.
+pub async fn record_export(tenant: &TenantContext, user: &str, rows: usize, q: &str) {
     let filter = if q.trim().is_empty() {
         "tutta"
     } else {
@@ -343,10 +349,21 @@ pub async fn export_csv(
         tenant,
         user,
         audit::CONTACTS_EXPORT,
-        &format!("{} righe, {filter}", contacts.len()),
+        &format!("{rows} righe, {filter}"),
     )
     .await;
-    Ok(text.into_bytes())
+}
+
+/// Esportazione della REST: il corpo, poi l'audit.
+pub async fn export_csv(
+    _state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    q: &str,
+) -> Result<Vec<u8>, ServiceError> {
+    let (bytes, rows) = build_export(tenant, q).await?;
+    record_export(tenant, user, rows, q).await;
+    Ok(bytes)
 }
 
 pub async fn import_csv(
@@ -376,7 +393,20 @@ pub async fn import_csv(
         .into_iter()
         .collect();
     let count = ids.len() as u64;
-    let plan = plan_import(&ids, count, parsed, mode);
+    // Campi salvati dei contatti del file: le colonne assenti li lasciano.
+    let in_file: Vec<ObjectId> = parsed
+        .rows
+        .iter()
+        .filter_map(|row| row.id)
+        .filter(|id| ids.contains(id))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let stored = store
+        .fields_by_ids(&in_file)
+        .await
+        .map_err(ServiceError::internal)?;
+    let plan = plan_import(&ids, &stored, count, parsed, mode);
     let mut report = ImportReport {
         warnings: plan.warnings.clone(),
         errors: plan.errors.clone(),

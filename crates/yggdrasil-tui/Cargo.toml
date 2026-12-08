@@ -4,6 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# Test d'integrazione in un solo binario (tests/it/main.rs).
+autotests = false
 
 [dependencies]
 crossterm = { workspace = true, features = ["event-stream"] }
@@ -19,3 +21,7 @@ yggdrasil-ui = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

@@ -7,15 +7,18 @@
 //! livello vero di chi chiede va al servizio, che toglie email e note sotto
 //! `Lettura`.
 //!
-//! Importazione ed esportazione stanno nella cartella
-//! `/srv/yggdrasil-import/<slug>/` (come l'audio): il file non viaggia nel
-//! canale. Il nome è un nome solo, la cartella è quella del tenant, mai un
-//! collegamento, un unico errore per ogni problema; il file scritto è `0600`.
+//! Il file non viaggia nel canale. L'importazione legge dalla cartella
+//! `/srv/yggdrasil-import/<slug>/` (come l'audio): un nome solo, la cartella
+//! del tenant, mai un collegamento, un unico errore per ogni problema.
+//! L'esportazione scrive in `/var/lib/yggdrasil/exports/<slug>/`
+//! ([`crate::contacts::exports`]): cartelle `0700` create dal servizio, mai
+//! collegamenti, file `0600`, audit solo dopo il file scritto.
 
+use crate::contacts::exports::{CONTACTS_EXPORT_DIR, prepare_export_dir};
 use crate::services::ServiceError;
 use crate::services::contacts::{self as service, ImportReport, Saved};
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_call_apps::{import_dir, read_import_bytes};
+use crate::ui_call_apps::read_import_bytes;
 use crate::ui_manage::{also_allowed, app_state, require_tenant};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -29,7 +32,9 @@ use yggdrasil_telephony::contacts::{
 };
 use yggdrasil_tui::{ExportedFile, ManageError, Op};
 use yggdrasil_ui::call_apps::SOUND_IMPORT_DIR;
-use yggdrasil_ui::contacts::{self as text, CallerNameMode, ImportMode, NumberType};
+use yggdrasil_ui::contacts::{
+    self as text, CallerNameMode, EXPORT_UNAVAILABLE, ImportMode, NumberType,
+};
 use yggdrasil_ui::server::{
     ACCESS_DENIED, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsView,
     DuplicateView, ImportRowError, ImportSummary, LookupOutcome, LookupStatsView, NOT_FOUND,
@@ -46,10 +51,6 @@ const fn permission(level: Level) -> RequiredPermission {
 const ELENCO: RequiredPermission = permission(Level::Elenco);
 const LETTURA: RequiredPermission = permission(Level::Lettura);
 const SCRITTURA: RequiredPermission = permission(Level::Scrittura);
-
-/// Non si scrive il file di esportazione: la cartella manca o non si può
-/// scrivere.
-const EXPORT_UNAVAILABLE: &str = "Impossibile scrivere il file: controlla che la cartella di importazione del tenant esista e sia scrivibile dall'utente yggdrasil.";
 
 /// Errore del servizio come lo darebbe la REST: 422 e 413 con campo e
 /// messaggio, 404 senza dettagli, tutto il resto il messaggio generico.
@@ -287,27 +288,23 @@ pub async fn import_contacts_file(
         .map_err(service_error)
 }
 
-/// Scrive `rubrica-<AAAAMMGG-hhmmss>.csv` (`0600`) nella cartella di
-/// importazione del tenant sotto `base`, con `q` come filtro.
+/// Scrive `rubrica-<AAAAMMGG-hhmmss>.csv` (`0600`) in `base/<slug>/`
+/// (cartelle `0700` create qui, mai collegamenti), con `q` come filtro;
+/// l'audit segue il file scritto.
 pub async fn export_contacts_file(
-    state: &AppState,
+    _state: &AppState,
     tenant: &TenantContext,
     user: &str,
     base: &Path,
     q: &str,
 ) -> Result<ExportedFile, ManageError> {
-    // La cartella prima dell'esportazione: senza, nulla è letto né registrato.
-    let (base, data_dir) = (base.to_path_buf(), state.asterisk_data_dir.clone());
-    let slug = tenant.slug.as_str().to_string();
-    let dir = tokio::task::spawn_blocking(move || import_dir(&base, &data_dir, &slug))
-        .await
-        .map_err(|_| ManageError::general(SERVICE_UNAVAILABLE))?
-        .map_err(|message| ManageError::at("file", message))?;
-    let bytes = service::export_csv(state, tenant, user, q)
+    let (bytes, rows) = service::build_export(tenant, q)
         .await
         .map_err(service_error)?;
+    let (base, slug) = (base.to_path_buf(), tenant.slug.as_str().to_string());
     let stem = format!("rubrica-{}", jiff::Zoned::now().strftime("%Y%m%d-%H%M%S"));
     let written = tokio::task::spawn_blocking(move || {
+        let dir = prepare_export_dir(&base, &slug)?;
         // Due esportazioni nello stesso secondo: la seconda prende un suffisso.
         for attempt in 0..100u32 {
             let name = if attempt == 0 {
@@ -323,8 +320,12 @@ pub async fn export_contacts_file(
                 .open(dir.join(&name));
             match opened {
                 Ok(mut file) => {
-                    file.write_all(&bytes)?;
-                    file.sync_all()?;
+                    // Un file scritto a metà non resta.
+                    let done = file.write_all(&bytes).and_then(|()| file.sync_all());
+                    if let Err(error) = done {
+                        let _ = std::fs::remove_file(dir.join(&name));
+                        return Err(error);
+                    }
                     return Ok(name);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -339,8 +340,8 @@ pub async fn export_contacts_file(
         tracing::warn!("file di esportazione della rubrica non scritto: {error}");
         ManageError::at("file", EXPORT_UNAVAILABLE)
     })?;
-    let name = written;
-    Ok(ExportedFile { file: name })
+    service::record_export(tenant, user, rows, q).await;
+    Ok(ExportedFile { file: written })
 }
 
 /// Esegue un'operazione della rubrica per il tenant `t`.
@@ -429,7 +430,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::ContactsExportPath { q } => {
             let (state, tenant, user) = caller(&t, LETTURA).await?;
             json_of(
-                export_contacts_file(&state, &tenant, &user, Path::new(SOUND_IMPORT_DIR), &q)
+                export_contacts_file(&state, &tenant, &user, Path::new(CONTACTS_EXPORT_DIR), &q)
                     .await?,
             )
         }

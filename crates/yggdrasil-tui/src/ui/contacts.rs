@@ -1,7 +1,8 @@
 //! Sezione Rubrica del tenant (Fase 3, pezzo 6): elenco con ricerca e
 //! pagine, dettaglio, modulo del contatto con i numeri, cancellazione con
-//! conferma (anche multipla), importazione ed esportazione dalla cartella
-//! `/srv/yggdrasil-import/<slug>/` (il file non viaggia nel canale),
+//! conferma (anche multipla), importazione dalla cartella
+//! `/srv/yggdrasil-import/<slug>/` ed esportazione nella cartella
+//! `/var/lib/yggdrasil/exports/<slug>/` (il file non viaggia nel canale),
 //! impostazioni del nome del chiamante con lo stato della ricerca e «Prova un
 //! numero». Testi, tipi e limiti sono quelli di `yggdrasil_ui::contacts`.
 //!
@@ -18,10 +19,9 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use serde_json::Value;
 
-use yggdrasil_ui::call_apps::SOUND_IMPORT_DIR;
 use yggdrasil_ui::contacts::{
-    self as text, CallerNameMode, ImportMode, MAX_NUMBERS, NumberType, caller_name_label,
-    number_type_label,
+    self as text, CONTACTS_EXPORT_DIR, CallerNameMode, ImportMode, MAX_NUMBERS, NumberType,
+    caller_name_label, number_type_label,
 };
 use yggdrasil_ui::server::{
     AccessLevel, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsView as Page,
@@ -1210,7 +1210,7 @@ fn render_edit(frame: &mut Frame, area: Rect, edit: &EditBox) {
 }
 
 fn render_import(frame: &mut Frame, area: Rect, import: &ImportBox, ctx: &Ctx) {
-    let [upper, lower] = Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(area);
+    let [upper, lower] = Layout::vertical([Constraint::Fill(1), Constraint::Length(6)]).areas(area);
     match (&import.step, &import.form) {
         (Step::Report { summary, done }, form) => {
             let mode = form.as_ref().map(import_mode);
@@ -1239,12 +1239,13 @@ fn render_import(frame: &mut Frame, area: Rect, import: &ImportBox, ctx: &Ctx) {
         heading(text::EXPORT_CARD),
         Line::styled(
             format!(
-                "{}  [{EXPORT_KEY}]  {SOUND_IMPORT_DIR}/{}/",
+                "{}  [{EXPORT_KEY}]  {CONTACTS_EXPORT_DIR}/{}/",
                 text::EXPORT_HINT,
                 tenant_of(ctx)
             ),
             muted_style(),
         ),
+        Line::styled(text::EXPORT_RETENTION_HINT, muted_style()),
     ];
     if let Some(file) = &import.exported {
         lines.push(item(LAST_FILE, file.clone()));

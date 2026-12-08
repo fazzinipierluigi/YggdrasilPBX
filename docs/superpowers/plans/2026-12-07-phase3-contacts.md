@@ -238,13 +238,20 @@ Domande della spec §20, ognuna con l'evidenza (comando, uscita) nel documento; 
 - Consumes: tutto.
 - Produces: la sezione 16t con i 23 casi della spec §19; interni 176-177, rotte `ct16t` e `ct16t2`, contatti e file di prova ripuliti a fine sezione (numeri, DID e nomi verificati liberi rispetto a 16a-16s prima di scriverla).
 
-- [ ] **Step 1: Scrivere la sezione 16t**: preparazione (interni, rotte, utenti con `Contacts: Elenco` e senza modulo, SHA-256 di `extensions.conf` prima del primo contatto) e i 23 casi; il caso 9 aggiunge una regola d'orario attiva verso 177 e controlla nel log delle richieste del listener (contatori) una sola richiesta con `d=extension:177`; il caso 11 conferma i `failurecodes` estesi del vincolo 3 (una risposta 404 con corpo da un ascoltatore di prova non diventa il nome); la 16t non carica moduli di Asterisk assenti (vincolo 14); il caso 15 riscrive `YGG_LOOKUP` via ARI su una porta chiusa e aspetta la riscrittura del servizio; il caso 23 cerca nomi, numeri, email e chiave nei log del servizio, in `audit_log` e nel log di Asterisk.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16a-16t verdi.
+- [x] **Step 1: Scrivere la sezione 16t**: preparazione (interni, rotte, utenti con `Contacts: Elenco` e senza modulo, SHA-256 di `extensions.conf` prima del primo contatto) e i 23 casi; il caso 9 aggiunge una regola d'orario attiva verso 177 e controlla nel log delle richieste del listener (contatori) una sola richiesta con `d=extension:177`; il caso 11 conferma i `failurecodes` estesi del vincolo 3 (una risposta 404 con corpo da un ascoltatore di prova non diventa il nome); la 16t non carica moduli di Asterisk assenti (vincolo 14); il caso 15 riscrive `YGG_LOOKUP` via ARI su una porta chiusa e aspetta la riscrittura del servizio; il caso 23 cerca nomi, numeri, email e chiave nei log del servizio, in `audit_log` e nel log di Asterisk.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16a-16t verdi.
 - [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16a-16t verdi.
-- [ ] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
-- [ ] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, latenza misurata della ricerca, limiti reali (nessun telefono fisico; formati vCard, Google e Outlook nel backlog; nome solo in entrata; verbosità di Asterisk da non alzare a 3 o più in produzione perché mostra la chiave, vincolo 6) e i Ruling di questo piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end della rubrica condivisa`.
+- [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
+- [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, latenza misurata della ricerca, limiti reali (nessun telefono fisico; formati vCard, Google e Outlook nel backlog; nome solo in entrata; verbosità di Asterisk da non alzare a 3 o più in produzione perché mostra la chiave, vincolo 6) e i Ruling di questo piano.
+- [x] **Step 7: Commit** `test: prova end-to-end della rubrica condivisa`.
+
+### Task 9: Riallineamento al nuovo processo di test (develop cad2d0a)
+
+- [x] Commit delle correzioni rimaste aperte (CSV, archivio, TUI, pannello)
+- [x] Merge di `develop` e spostamento dei test nuovi in `tests/it/`
+- [ ] Test dei crate toccati con `packaging/dev/test.sh`, clippy e fmt
+- [ ] Merge locale su `develop`
 
 ---
 

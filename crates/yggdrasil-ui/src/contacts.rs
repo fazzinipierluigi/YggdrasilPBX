@@ -259,6 +259,18 @@ pub const PREVIEW: &str = "Anteprima";
 pub const IMPORT: &str = "Importa";
 pub const EXPORT: &str = "Esporta";
 pub const EXPORT_HINT: &str = "Scarica la rubrica in un file CSV (UTF-8, separatore ;). Con una ricerca nell'elenco si esportano solo i contatti trovati.";
+/// Cartella delle esportazioni della TUI: il servizio scrive il file in
+/// `<CONTACTS_EXPORT_DIR>/<slug>/` (cartelle `0700` create da lui, file
+/// `0600`).
+pub const CONTACTS_EXPORT_DIR: &str = "/var/lib/yggdrasil/exports";
+/// Errore unico della TUI quando il file di esportazione non si scrive: la
+/// cartella non si può creare o scrivere, o al suo posto c'è un collegamento.
+pub const EXPORT_UNAVAILABLE: &str = "Impossibile scrivere il file: controlla che /var/lib/yggdrasil/exports sia una cartella dell'utente yggdrasil, senza collegamenti.";
+/// Giorni dopo i quali il giro notturno cancella un file esportato.
+pub const EXPORT_RETENTION_DAYS: u64 = 7;
+/// Avviso della TUI sotto la cartella dell'esportazione.
+pub const EXPORT_RETENTION_HINT: &str =
+    "Il file contiene email e note: copialo altrove, dopo 7 giorni si cancella da solo.";
 pub const PREVIEW_FIRST: &str =
     "Fai prima l'anteprima del file: l'importazione si abilita senza errori.";
 pub const NO_FILE: &str = "Scegli prima un file";

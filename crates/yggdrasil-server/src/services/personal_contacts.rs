@@ -411,7 +411,20 @@ pub async fn import_csv(
         .collect();
     let count = ids.len() as u64;
     let (max, full) = store.capacity();
-    let plan = plan_import_with_limit(&ids, count, parsed, mode, max, &full);
+    // Campi salvati dei contatti del file: le colonne assenti li lasciano.
+    let in_file: Vec<ObjectId> = parsed
+        .rows
+        .iter()
+        .filter_map(|row| row.id)
+        .filter(|id| ids.contains(id))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let stored = store
+        .fields_by_ids(&in_file)
+        .await
+        .map_err(ServiceError::internal)?;
+    let plan = plan_import_with_limit(&ids, &stored, count, parsed, mode, max, &full);
     let mut report = ImportReport {
         warnings: plan.warnings.clone(),
         errors: plan.errors.clone(),

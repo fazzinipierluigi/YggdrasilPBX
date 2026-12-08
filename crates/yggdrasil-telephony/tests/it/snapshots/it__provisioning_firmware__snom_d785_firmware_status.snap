@@ -1,0 +1,8 @@
+---
+source: crates/yggdrasil-telephony/tests/it/provisioning_firmware.rs
+expression: "text(&snom::firmware_status_file(model, &snom_fw()))"
+---
+<?xml version="1.0" encoding="utf-8"?>
+<firmware-settings>
+  <firmware perm="">https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/fw-0123456789abcdef-snomD785-10.1.184.14-SIP-r.bin</firmware>
+</firmware-settings>

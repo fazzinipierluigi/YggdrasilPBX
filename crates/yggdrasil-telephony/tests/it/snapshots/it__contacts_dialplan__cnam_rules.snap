@@ -1,0 +1,8 @@
+---
+source: crates/yggdrasil-telephony/tests/it/contacts_dialplan.rs
+expression: rules
+---
+exten => 1,1,Gosub(tenant-acme-cnam,s,1(extension:101))
+same => n,Dial(PJSIP/acme-101)
+exten => 2,1,Gosub(tenant-acme-cnam,s,1(hangup:))
+same => n,Goto(tenant-acme-sys_hangup,s,1)

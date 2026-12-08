@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16s, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16t, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -28,6 +28,9 @@
 #   16q: 16p (telefoni e modello dei tasti) e quindi 16o
 #   16s: 16o (HTTPS su 8443, CA, ruoli e utenti della 16o; non usa lo stato
 #        della 16p, 16q e 16r, e gira dopo la 16r)
+#   16t: 16c (tenant acme e beta, trunk prov, sessioni, telefoni SIPp); non
+#        usa lo stato delle altre 16x ma gli aiuti delle sezioni 16f, 16i,
+#        16k, 16l e 16n, che skip_section lascia definiti
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -434,8 +437,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -10552,6 +10555,1082 @@ pid_before=$(asterisk_pid)
 
 else
     skip_section "16o (fine)"
+fi
+if want 16t; then
+echo "== 16t. rubrica condivisa: seed e permessi, CRUD, ricerca, CSV (anteprima, aggiungi, esportazione e ritorno, sostituisci, limiti), nome del chiamante in entrata (forma nazionale e internazionale, regola d'orario, opzioni, sconosciuto, duplicati, caratteri, guasto), listener, configurazione invariata, registro, Paese, isolamento, pannello e TUI, backup, riservatezza"
+# Spec del pezzo 6 della Fase 3 (rubrica condivisa), §19 (sezione scritta dal
+# Task 8 del piano): gira dopo la «16o (fine)» e prima dei controlli finali,
+# indipendente da TLS e provisioning; chiede solo la 16c (tenant acme e beta,
+# trunk prov approvato, telefoni SIPp, sessioni). Gli aiuti delle altre
+# sezioni che usa (ca_phone e ca_did della 16i, cdr_fetch della 16f, rec_login
+# della 16l, bk_* della 16n, ca_tenant_login della 16k) sono funzioni e
+# assegnazioni letterali: le definisce anche skip_section.
+#
+# Interni nuovi 176 (porta 5176) e 177 (porta 5177) con le rotte in entrata
+# ct16t (DID 0612000176 -> 176) e ct16t2 (DID 0612000177 -> 177) e la rotta in
+# uscita ct16tu (_3331234567, prepend 39, trunk prov). Numeri, DID, porte e nomi
+# verificati liberi nell'intero script: 178 e il prefisso aa:18 sono della 16s,
+# 188 della 16r, 199 della 16p, e nessun'altra sezione usa 176, 177, i DID
+# 0612000176 e 0612000177, le porte 5176 e 5177, le rotte ct16t, ct16t2 e
+# ct16tu né le porte 18176, 18177 e 18199 di questa sezione. Il «provider» è il
+# container SIPp prov (sipp/contacts16t/call-from.xml: numero e nome del
+# From a scelta); il telefono è un UAS SIPp (uas.xml) che registra
+# l'INVITE ricevuto (run.sh invite-from e invite-time).
+#
+# Scostamenti dalla spec (§19), scritti anche nel report del Task 8:
+# - ordine: 1, 2, 1 (permessi, serve un contatto con email e note), 3 con i
+#   contatti di prova, 4-8 (CSV), 9-15, 16, 18, 19, 20, 21, 22 e per ultimi la
+#   configurazione invariata (17) e la riservatezza (23);
+# - caso 9: la regola d'orario porta il DID a 177; il listener vero non mostra
+#   la richiesta, quindi per un solo giro di chiamata YGG_LOOKUP punta a un
+#   piccolo inoltratore python3 (sul 127.0.0.1 del container, porta 18176) che
+#   registra percorso e numero di intestazioni X-Ygg-Key e inoltra al listener
+#   vero con la chiave ricevuta; la riscrittura ogni 30 s del servizio può
+#   rimettere l'indirizzo vero a metà prova: la chiamata si ripete (al massimo
+#   3 volte) finché l'inoltratore non vede la richiesta. I contatori di
+#   «Impostazioni» (hits) devono salire di uno;
+# - caso 11: la risposta 404 con corpo viene da un ascoltatore di prova
+#   (stesso script, modo «wrong», porta 18177) su cui punta YGG_LOOKUP;
+# - caso 20: beta non ha trunk (16c punto 9): niente chiamata SIP verso un DID
+#   di beta; l'isolamento si prova con i contatti di beta e acme (stessi numeri,
+#   nomi diversi), con `lookup` dei due tenant e con richieste dirette al
+#   listener (chiave vera letta da Asterisk via ARI) per /cnam/acme, /cnam/beta
+#   e uno slug sconosciuto;
+# - caso 15: la porta chiusa è la 18199 e la riscrittura del servizio si aspetta
+#   fino a 40 s;
+# - caso 14: il comando di prova del contatto ostile scrive in
+#   /var/lib/yggdrasil/ct16t-pwn (il servizio ha PrivateTmp, /tmp del test non
+#   sarebbe quello di Asterisk).
+ct_tmp=/var/tmp/ct16t
+ct_did1=0612000176
+ct_did2=0612000177
+ct_port1=5176
+ct_port2=5177
+ct_proxy_port=18176
+ct_wrong_port=18177
+ct_dead_port=18199
+ct_num_rossi=021234567
+ct_provider_name="Centralino ACME"
+ct_pwn=/var/lib/yggdrasil/ct16t-pwn
+ct_import_dir=/srv/yggdrasil-import/$tenant_slug
+rm -rf "$ct_tmp"
+mkdir -p "$ct_tmp"
+rm -f "$ct_pwn"
+
+# ct_json <nome> <cognome> <azienda> <email> <note> [tipo:numero…]: il JSON di un
+# contatto (ASCII, con le sequenze \u).
+ct_json() {
+    python3 -c '
+import json, sys
+first, last, company, email, notes = sys.argv[1:6]
+numbers = []
+for item in sys.argv[6:]:
+    kind, number = item.split(":", 1)
+    numbers.append({"type": kind, "number": number})
+print(json.dumps({"first_name": first, "last_name": last, "company": company,
+                  "email": email, "notes": notes, "numbers": numbers}))
+' "$@"
+}
+# ct_post <nome> <JSON>: POST /contacts come mrossi; stampa il codice HTTP.
+ct_post() {
+    api_json "$1" POST "/$tenant_slug/contacts" "$acme_cookie" "$2"
+}
+# ct_id <nome>: l'id del contatto nella risposta di ct_post.
+ct_id() {
+    json_get "/root/ui-$1.body" 'd["id"]'
+}
+# ct_search <nome> <q già codificato> [pagina]: GET /contacts come mrossi.
+ct_search() {
+    api "$1" GET "/$tenant_slug/contacts?q=$2&page=${3:-0}" "$acme_cookie"
+}
+# ct_total: il numero di contatti di acme.
+ct_total() {
+    api ct-totale GET "/$tenant_slug/contacts?page=0" "$acme_cookie" >/dev/null
+    json_get /root/ui-ct-totale.body 'd["total"]'
+}
+# ct_import <nome> <modo> <dry_run: true|false> <file>: POST /contacts/import
+# come mrossi; stampa il codice HTTP, corpo in /root/ui-<nome>.body.
+ct_import() {
+    ui_request "$1" -X POST -H "Cookie: $acme_cookie" -H 'Content-Type: text/csv' \
+        --data-binary "@$4" "$ui_base/$tenant_slug/contacts/import?mode=$2&dry_run=$3"
+    head -c 300 "/root/ui-$1.body" | sed "s/^/   | $1: /" >&2 || true
+    echo >&2
+}
+# ct_mode <sempre|se_manca|mai>: PUT /contacts/settings; stampa il codice HTTP.
+ct_mode() {
+    api_json ct-modo PUT "/$tenant_slug/contacts/settings" "$acme_cookie" "{\"caller_name\":\"$1\"}"
+}
+# ct_hits: le ricerche riuscite del listener (scheda «Impostazioni»).
+ct_hits() {
+    api ct-impostazioni GET "/$tenant_slug/contacts/settings" "$acme_cookie" >/dev/null
+    json_get /root/ui-ct-impostazioni.body 'd["lookup"]["hits"]'
+}
+# ct_delete_all <cookie> <slug>: cancella tutti i contatti del tenant a gruppi
+# di una pagina (POST /contacts/delete).
+ct_delete_all() {
+    local cookie=$1 slug=$2 ids
+    while :; do
+        ui_request ct-tutti -H "Cookie: $cookie" "$ui_base/$slug/contacts?page=0" >/dev/null
+        [ "$(json_get /root/ui-ct-tutti.body 'len(d["items"])')" != "0" ] || return 0
+        ids=$(json_get /root/ui-ct-tutti.body 'json.dumps({"ids": [i["id"] for i in d["items"]]})')
+        [ -n "$ids" ] || return 1
+        [ "$(api_json ct-tutti-del POST "/$slug/contacts/delete" "$cookie" "$ids")" = "200" ] || return 1
+    done
+}
+# Estensione di acme in extensions.conf.
+ct_conf=/etc/yggdrasil/asterisk/extensions.conf
+# ct_conf_sha: SHA-256 di extensions.conf senza la riga con la data di generazione.
+ct_conf_sha() {
+    grep -v '^; yggdrasil: generato il ' "$ct_conf" | sha256sum | cut -d' ' -f1
+}
+ct_conf_has_cnam() {
+    grep -qxF "[tenant-$tenant_slug-cnam]" "$ct_conf"
+}
+ct_conf_lacks_cnam() {
+    ! grep -qF "tenant-$tenant_slug-cnam" "$ct_conf"
+}
+# Globali di Asterisk via ARI (ari_curl: credenziali sullo stdin).
+ct_var_get() {
+    ari_curl -G --data-urlencode "variable=$1" "$ari_url/asterisk/variable" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin).get("value", ""))' 2>/dev/null || true
+}
+ct_var_set() {
+    [ "$(ari_curl -o /dev/null -w '%{http_code}' -X POST -G --data-urlencode "variable=$1" \
+        --data-urlencode "value=$2" "$ari_url/asterisk/variable" || true)" = "204" ]
+}
+ct_lookup_published() {
+    [ -n "$(ct_var_get YGG_LOOKUP)" ] && [ -n "$(ct_var_get YGG_LOOKUP_KEY)" ]
+}
+ct_lookup_is() {
+    [ "$(ct_var_get YGG_LOOKUP)" = "$1" ]
+}
+# ct_direct <nome> <percorso e query> [buona|sbagliata|nessuna]: GET diretto al
+# listener vero (ct_real); stampa il codice HTTP; corpo e intestazioni in
+# /root/ct-<nome>.body e .headers. La chiave passa a curl sullo stdin.
+ct_direct() {
+    local name=$1 path=$2 mode=${3:-buona} key=""
+    case "$mode" in
+    buona) key=$(ct_var_get YGG_LOOKUP_KEY) ;;
+    sbagliata) key=00000000000000000000000000000000 ;;
+    esac
+    if [ -n "$key" ]; then
+        printf 'header = "X-Ygg-Key: %s"\n' "$key" |
+            curl -s -o "/root/ct-$name.body" -D "/root/ct-$name.headers" -w '%{http_code}' --max-time 5 \
+                -K - "$ct_real$path" || true
+    else
+        curl -s -o "/root/ct-$name.body" -D "/root/ct-$name.headers" -w '%{http_code}' --max-time 5 \
+            "$ct_real$path" || true
+    fi
+}
+ct_port_listening() {
+    ss -ltnH "sport = :$1" 2>/dev/null | grep -q .
+}
+# ct_proxy_start <porta> <proxy|wrong>: l'inoltratore (o l'ascoltatore
+# sbagliato) in background; log in $ct_tmp/proxy-<porta>.log.
+ct_proxy_start() {
+    : >"$ct_tmp/proxy-$1.log"
+    python3 /root/ct-proxy.py "$1" "$2" "$ct_real" "$ct_tmp/proxy-$1.log" >"$ct_tmp/proxy-$1.out" 2>&1 &
+    echo "$!" >"$ct_tmp/proxy-$1.pid"
+    wait_for 10 ct_port_listening "$1"
+}
+ct_proxy_stop() {
+    local pid
+    pid=$(cat "$ct_tmp/proxy-$1.pid" 2>/dev/null || true)
+    [ -n "$pid" ] || return 0
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
+# ct_proxy_seen <porta>: «n=<richieste> d=<destinazione> keys=<intestazioni>…».
+ct_proxy_seen() {
+    python3 -c '
+import json, sys, urllib.parse
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+parts = []
+for r in rows:
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(r["path"]).query)
+    parts.append("d=%s keys=%d" % (",".join(query.get("d", [])), r["keys"]))
+print("n=%d %s" % (len(rows), " ".join(parts)))
+' "$ct_tmp/proxy-$1.log"
+}
+# ct_call <DID> <numero> <nome del provider|-> <porta dell'UAS>: il provider
+# chiama il DID con quel numero e quel nome nel From (nessun nome con «-»),
+# il telefono con l'UAS sulla porta risponde. Stampa il nome visto dal telefono
+# nel From (vuoto se non c'è) o CHIAMATA-FALLITA; il dettaglio in
+# /root/ct-call.log (stampato su stderr se fallisce).
+ct_call() {
+    local did=$1 number=$2 name=$3 port=$4 display=' ' status=0
+    [ "$name" = "-" ] || display="\"$name\" "
+    {
+        sipp_relay tel start ct-uas -sf /sipp/uas.xml -p "$port" -m 1 &&
+            sipp_relay prov start ct-prov -sf /sipp/contacts16t/call-from.xml -s "$did" \
+                -key caller "$number" -key fromname "$display" -d 1000 -m 1 "$pbx" &&
+            sipp_relay prov wait ct-prov 30 &&
+            sipp_relay tel wait ct-uas 15
+    } >/root/ct-call.log 2>&1 || status=$?
+    if [ "$status" != 0 ]; then
+        sed 's/^/   /' /root/ct-call.log >&2
+        sipp_relay tel stop ct-uas >/dev/null 2>&1 || true
+        sipp_relay prov stop ct-prov >/dev/null 2>&1 || true
+        echo CHIAMATA-FALLITA
+        return 0
+    fi
+    sipp_relay tel invite-from ct-uas 2>/dev/null | sed -n 's/^   | From: *"\(.*\)" *<.*/\1/p' | head -n 1 || true
+}
+# ct_name_is <nome atteso> <argomenti di ct_call>: ct_call dà quel nome.
+ct_name_is() {
+    local expected=$1
+    shift
+    [ "$(ct_call "$@")" = "$expected" ]
+}
+# ct_delay: millisecondi fra l'INVITE del provider e quello ricevuto dal
+# telefono, nell'ultima chiamata di ct_call (-1 se non si leggono).
+ct_delay() {
+    local sent received
+    sent=$(sipp_relay prov invite-time ct-prov | sed -n 's/^   | //p' | head -n 1 || true)
+    received=$(sipp_relay tel invite-time ct-uas | sed -n 's/^   | //p' | head -n 1 || true)
+    python3 -c '
+import sys
+from datetime import datetime
+fmt = "%Y-%m-%d %H:%M:%S.%f"
+a, b = datetime.strptime(sys.argv[1], fmt), datetime.strptime(sys.argv[2], fmt)
+print(int((b - a).total_seconds() * 1000))
+' "$sent" "$received" 2>/dev/null || echo -1
+}
+# ct_proxied_call <porta> <proxy|wrong> <argomenti di ct_call>: ct_call con
+# YGG_LOOKUP che punta all'inoltratore sulla porta (avviato dal chiamante);
+# riprova fino a 3 volte se la riscrittura del servizio ha rimesso l'indirizzo
+# vero (il log dell'inoltratore resta vuoto). Il nome in ct_name; poi
+# YGG_LOOKUP torna all'indirizzo vero.
+ct_proxied_call() {
+    local port=$1 attempt
+    shift 2
+    ct_name=""
+    for attempt in 1 2 3; do
+        : >"$ct_tmp/proxy-$port.log"
+        ct_var_set YGG_LOOKUP "http://127.0.0.1:$port" || true
+        ct_name=$(ct_call "$@")
+        [ -s "$ct_tmp/proxy-$port.log" ] && break
+    done
+    ct_var_set YGG_LOOKUP "$ct_real" || true
+}
+# ct_cdr_fetch <nome> <cookie> <numero>: la prima pagina del registro filtrata
+# per numero (cdr_search); stampa il codice HTTP.
+ct_cdr_fetch() {
+    fn_call "$1" "$2" "$ui_base" cdr_search \
+        "tenant=$tenant_slug&number=&from=&to=&direction=&outcome=&page=0"
+}
+ct_cdr_check() {
+    python3 /root/ct-cdr.py "$@"
+}
+ct_cdr_in_once() {
+    [ "$(ct_cdr_fetch ct-cdr "$ct_reg_cookie" "$ct_did1")" = "200" ] && ct_cdr_check /root/ui-ct-cdr.body in "$@" >/root/ct-cdr.out
+}
+ct_cdr_out_once() {
+    [ "$(ct_cdr_fetch ct-cdr "$ct_reg_cookie" 176)" = "200" ] && ct_cdr_check /root/ui-ct-cdr.body out "$@" >/root/ct-cdr.out
+}
+# ct_cdr_wait <in|out> <argomenti>: aspetta il record (20 s); se manca stampa
+# i record visti.
+ct_cdr_wait() {
+    local kind=$1
+    shift
+    wait_for 20 "ct_cdr_${kind}_once" "$@" || { cat /root/ct-cdr.out; head -c 1500 /root/ui-ct-cdr.body; echo; return 1; }
+}
+# ct_tui <nome> <JSON dell'operazione> <espressione Python su r["Ok"]>: una
+# chiamata nel canale come mrossi; stampa il valore o il testo dell'errore.
+ct_tui() {
+    tui_input "$1" "$ca_tenant_login" "{\"Call\":{\"id\":1,\"op\":$2}}"
+    [ "$(tui_raw "$1" "$tui_bin" tui --raw)" = "0" ] || { echo "canale non riuscito"; return 0; }
+    tui_reply "$1" 1 "(lambda r: $3 if \"Ok\" in r else json.dumps(r[\"Err\"], ensure_ascii=False))(r)"
+}
+# ct_country <codice>: cambia il Paese predefinito del tenant (le altre
+# impostazioni restano); stampa il codice HTTP.
+ct_country() {
+    local retention mask=""
+    fn_call ct-imp-lettura "$acme_cookie" "$ui_base" tenant_settings_get "tenant=$tenant_slug" >/dev/null
+    retention=$(json_get /root/ui-ct-imp-lettura.body 'd["retention_months"]')
+    [ "$(json_get /root/ui-ct-imp-lettura.body 'd["mask_external_names"]')" = "True" ] && mask="&mask_external_names=on"
+    fn_call ct-imp-scrittura "$acme_cookie" "$ui_base" tenant_settings_update \
+        "tenant=$tenant_slug&retention_months=$retention$mask&default_country=$1"
+}
+# ct_lookup <nome> <numero codificato> [cookie] [tenant]: GET /contacts/lookup;
+# stampa il codice HTTP.
+ct_lookup() {
+    api "$1" GET "/${4:-$tenant_slug}/contacts/lookup?number=$2" "${3:-$acme_cookie}"
+}
+# ct_lookup_label <nome>: l'etichetta del contatto trovato o «nessuno».
+ct_lookup_label() {
+    json_get "/root/ui-$1.body" 'd["match"]["label"] if d["match"] else "nessuno"'
+}
+
+# L'inoltratore e l'ascoltatore sbagliato (casi 9, 11): un solo script python3.
+cat >/root/ct-proxy.py <<'PYEOF'
+import http.server
+import json
+import sys
+import urllib.error
+import urllib.request
+
+port, mode, target, log = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        keys = self.headers.get_all("X-Ygg-Key") or []
+        with open(log, "a") as f:
+            f.write(json.dumps({"path": self.path, "keys": len(keys)}) + "\n")
+        if mode == "wrong":
+            code, body = 404, b"ERRORE-DEL-LISTENER"
+        else:
+            request = urllib.request.Request(target + self.path)
+            if keys:
+                request.add_header("X-Ygg-Key", keys[0])
+            try:
+                with urllib.request.urlopen(request, timeout=2) as answer:
+                    code, body = answer.status, answer.read()
+            except urllib.error.HTTPError as error:
+                code, body = error.code, error.read()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PYEOF
+# I file CSV di prova (casi 4-8).
+cat >/root/ct-gen.py <<'PYEOF'
+import csv
+import sys
+
+mode, out = sys.argv[1], sys.argv[2]
+if mode == "anteprima":
+    # BOM e «;»: la riga 3 senza nome né azienda, la riga 7 con un numero non valido.
+    rows = [["Nome", "Cognome", "Azienda", "Email", "Ufficio"],
+            ["Anna", "Prova4", "", "", "06 7000001"],
+            ["", "", "", "", "06 7000002"],
+            ["Bruno", "Prova4", "", "", "06 7000003"],
+            ["Carla", "Prova4", "", "", "06 7000004"],
+            ["Dario", "Prova4", "", "", "06 7000005"],
+            ["Elisa", "Prova4", "", "", "12a"],
+            ["Franco", "Prova4", "", "", "06 7000007"]]
+    with open(out, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f, delimiter=";").writerows(rows)
+elif mode == "cp1252":
+    # Windows-1252 con «,»: 120 contatti, il primo con accenti.
+    rows = [["Nome", "Cognome", "Azienda", "Email", "Cellulare"]]
+    for i in range(1, 121):
+        first = "José" if i == 1 else "Cliente%03d" % i
+        last = "Müller" if i == 1 else "Ñandú%03d" % i
+        rows.append([first, last, "Società Òmega", "c%d@example.test" % i, "+39 070 %d" % (100000 + i)])
+    with open(out, "w", encoding="cp1252", newline="") as f:
+        csv.writer(f, delimiter=",").writerows(rows)
+elif mode == "id":
+    # ID <id> <nome> <cognome> <azienda>: una riga che aggiorna un contatto.
+    ident, first, last, company = sys.argv[3:7]
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f, delimiter=";").writerows([["ID", "Nome", "Cognome", "Azienda"], [ident, first, last, company]])
+elif mode == "grande":
+    # Poco oltre 5 MiB.
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        f.write("Nome;Cognome\n")
+        size = 0
+        while size < 5 * 1024 * 1024 + 2048:
+            line = "Grande;Contatto%08d\n" % size
+            f.write(line)
+            size += len(line)
+elif mode == "intestazione":
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        f.write("Nome;Cognome;Azienda\n")
+elif mode == "sostituisci":
+    # sostituisci <esportato> <file>: tre contatti con ID (dal file esportato) e sette nuovi.
+    src = sys.argv[3]
+    with open(src, encoding="utf-8-sig", newline="") as f:
+        table = list(csv.reader(f, delimiter=";"))
+    header, body = table[0], table[1:]
+    keep = {("Mario", "Rossi"), ("Nicolò", "D'Amico"), ("Luca", "Rossi")}
+    rows = [header] + [r for r in body if (r[1], r[2]) in keep]
+    assert len(rows) == 4, len(rows)
+    for i in range(1, 8):
+        rows.append(["", "Nuovo%d" % i, "Sostituisci", "", "", "06 71%05d" % i] + [""] * (len(header) - 6))
+    with open(out, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f, delimiter=";").writerows(rows)
+elif mode == "tui":
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        csv.writer(f, delimiter=";").writerows([["Nome", "Cognome", "Ufficio"], ["Tui", "Uno", "06 7300001"], ["Tui", "Due", "06 7300002"]])
+PYEOF
+# Controlli sul registro (casi 9 e 18).
+cat >/root/ct-cdr.py <<'PYEOF'
+import json
+import sys
+
+path, mode = sys.argv[1], sys.argv[2]
+rows = json.load(open(path))["rows"]
+if mode == "in":
+    # in <DID> <nome> <id del contatto|->: una chiamata in entrata con quel nome e quel contatto.
+    did, name, contact = sys.argv[3:6]
+    wanted = None if contact == "-" else contact
+    found = [r for r in rows if r["direction"] == "Entrata" and r["callee"]["number"] == did
+             and r["caller"]["name"] == name and r["caller"].get("contact") == wanted]
+elif mode == "out":
+    # out <interno> <nome> <id del contatto>: una chiamata in uscita con il chiamato noto.
+    number, name, contact = sys.argv[3:6]
+    found = [r for r in rows if r["direction"] == "Uscita" and r["caller"]["number"] == number
+             and r["callee"]["external"] and r["callee"]["name"] == name
+             and r["callee"].get("contact") == contact]
+elif mode == "censurato":
+    # censurato <DID> <nome da non vedere>…: i record in entrata al DID ci sono, senza quei nomi e senza contatto.
+    did, names = sys.argv[3], sys.argv[4:]
+    seen = [r for r in rows if r["direction"] == "Entrata" and r["callee"]["number"] == did]
+    bad = [r for r in seen if r["caller"].get("contact") is not None or (r["caller"]["name"] or "") in names]
+    found = seen if not bad else []
+else:
+    sys.exit(2)
+if not found:
+    print("   nessun record adatto; ultimi:", [(r["direction"], r["caller"]["number"], r["caller"]["name"],
+          r["caller"].get("contact"), r["callee"]["number"], r["callee"]["name"], r["callee"].get("contact"))
+          for r in rows[:8]])
+    sys.exit(1)
+PYEOF
+
+echo "-- 0. preparazione: ruoli e utenti della rubrica, interni 176 e 177, rotte ct16t, ct16t2 e ct16tu, moduli di Asterisk"
+ct_time=$(date +%s)
+check "ruoli e utenti della rubrica creati in MongoDB (solo-rubrica-elenco, senza-rubrica, registro-rubrica)" mongo_rec rubrica-ruoli
+check "esito: ruoli creati, senza-rubrica senza grant di Contacts" grep -qx 'ruoli-rubrica-creati senza-rubrica-contacts=0' "$rec_relay_file"
+ct_elenco_cookie=$(rec_login ct-login-elenco "$tenant_slug" rubrica-elenco || true)
+check "login di rubrica-elenco (Contacts: Elenco)" test -n "$ct_elenco_cookie"
+ct_senza_cookie=$(rec_login ct-login-senza "$tenant_slug" senza-rubrica || true)
+check "login di senza-rubrica (senza il modulo)" test -n "$ct_senza_cookie"
+ct_reg_cookie=$(rec_login ct-login-registro "$tenant_slug" rubrica-registro || true)
+check "login di rubrica-registro (Cdr, PersonalData e Contacts: Lettura)" test -n "$ct_reg_cookie"
+for module in func_curl.so res_curl.so func_uri.so; do
+    check "modulo $module in stato Running (la 16t non carica moduli assenti)" module_is_running "$module"
+done
+check "interno 176 creato e registrato (porta $ct_port1)" ca_phone 176 "$ct_port1"
+check "interno 177 creato e registrato (porta $ct_port2)" ca_phone 177 "$ct_port2"
+check "rotta ct16t: DID $ct_did1 -> 176" ca_did ct16t "$ct_did1" extension 176
+check "rotta ct16t2: DID $ct_did2 -> 177" ca_did ct16t2 "$ct_did2" extension 177
+ui_status=$(api ct-rotta-uscita POST "/$tenant_slug/outbound-routes" "$acme_cookie" \
+    'name=ct16tu&priority=40&pattern=_3331234567&strip=0&prepend=39&trunk=prov')
+check "POST /$tenant_slug/outbound-routes ct16tu (_3331234567, prepend 39, trunk prov) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+check "reload riuscito dopo la preparazione, entro 30 s" wait_for 30 reload_ok_since "$ct_time"
+check "il servizio ha scritto YGG_LOOKUP e YGG_LOOKUP_KEY in Asterisk via ARI (entro 60 s)" wait_for 60 ct_lookup_published
+ct_real=$(ct_var_get YGG_LOOKUP)
+check "YGG_LOOKUP è http://127.0.0.1:<porta>, senza barra finale" grep -qE '^http://127\.0\.0\.1:[0-9]+$' <<<"$ct_real"
+ct_lport=${ct_real##*:}
+sleep 2
+ct_sha_before=$(ct_conf_sha)
+check "extensions.conf letto prima del primo contatto (senza la riga della data: ${ct_sha_before:0:12})" test -n "$ct_sha_before"
+check "prima del primo contatto extensions.conf non ha né il context tenant-$tenant_slug-cnam né un Gosub" ct_conf_lacks_cnam
+
+echo "-- 1. seed: tenant-admin Contacts Scrittura, privacy-admin Nessuno, versione 8 del seed, migrazione 18 e indici"
+check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubrica-seed
+sed 's/^/   | /' "$rec_relay_file"
+check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
+check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
+check "seed ACL alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
+check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18$' "$rec_relay_file"
+check "indici di contacts: numbers.key e sort_key" \
+    test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
+
+echo "-- 2. CRUD: creazione di Mario Rossi con e164 calcolati, PUT parziale, rifiuti 422, DELETE 204 poi 404, cancellazione multipla"
+ct_rossi=$(ct_json Mario Rossi Acme mario.rossi@example.test $'Cliente storico\nnota riservata' \
+    ufficio:"02 1234567" cellulare:"+39 333 1234567")
+ct_t=$(date +%s)
+ui_status=$(ct_post ct-rossi "$ct_rossi")
+check "POST /$tenant_slug/contacts Mario Rossi (ufficio 02 1234567, cellulare +39 333 1234567) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201"
+ct_id_rossi=$(ct_id ct-rossi)
+check "l'id è di 24 cifre esadecimali" grep -qE '^[0-9a-f]{24}$' <<<"$ct_id_rossi"
+check "e164 calcolati (+39021234567 e +393331234567) e nessun duplicato" \
+    test "$(json_get /root/ui-ct-rossi.body '[n["e164"] for n in d["numbers"]], d["duplicates"]')" = "(['+39021234567', '+393331234567'], [])"
+check "il primo contatto rigenera: extensions.conf ha il context tenant-$tenant_slug-cnam entro 30 s" wait_for 30 ct_conf_has_cnam
+check "reload riuscito dopo il primo contatto, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
+check "extensions.conf: un Gosub verso tenant-$tenant_slug-cnam con extension:176 (rotta ct16t)" \
+    grep -qF "Gosub(tenant-$tenant_slug-cnam,s,1(extension:176))" "$ct_conf"
+check "extensions.conf: un Gosub con extension:177 (rotta ct16t2)" \
+    grep -qF "Gosub(tenant-$tenant_slug-cnam,s,1(extension:177))" "$ct_conf"
+check "la subroutine ha i timeout di 1 s, failurecodes e la chiave solo nell'intestazione" \
+    test "$(sed -n "/^\[tenant-$tenant_slug-cnam\]/,/^$/p" "$ct_conf" | grep -cE 'conntimeout\)=1|httptimeout\)=1|failurecodes\)=400,401,403,404,500,502,503|httpheader\)=X-Ygg-Key: \$\{YGG_LOOKUP_KEY\}')" = "4"
+ct_sha_first=$(ct_conf_sha)
+check "con un contatto extensions.conf è diverso da prima" test "$ct_sha_first" != "$ct_sha_before"
+ui_status=$(api_json ct-put-note PUT "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie" \
+    '{"notes":"Nota aggiornata\nsu due righe"}')
+check "PUT con il solo notes -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api ct-rossi-dopo GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie")
+check "dopo il PUT parziale i numeri restano (2), l'email anche e le note sono cambiate" \
+    test "$ui_status $(json_get /root/ui-ct-rossi-dopo.body '(len(d["numbers"]), d["email"], d["notes"].replace(chr(10), "|"))')" \
+    = "200 (2, 'mario.rossi@example.test', 'Nota aggiornata|su due righe')"
+ct_rossi_dati=$(json_get /root/ui-ct-rossi-dopo.body '(d["email"], d["notes"], [n["number"] for n in d["numbers"]])')
+ui_status=$(ct_post ct-422-vuoto '{"email":"a@example.test","numbers":[]}')
+check "POST senza nome, cognome né azienda -> 422 sul campo first_name (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-422-vuoto.body 'd["field"]')" = "422 first_name"
+ui_status=$(ct_post ct-422-numero '{"first_name":"Prova","numbers":[{"type":"ufficio","number":"12a"}]}')
+check "POST con il numero 12a -> 422 sul campo numbers (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-422-numero.body 'd["field"]')" = "422 numbers"
+ct_nove=$(python3 -c 'import json; print(json.dumps({"first_name": "Prova", "numbers": [{"type": "altro", "number": "+390600%04d" % i} for i in range(9)]}))')
+ui_status=$(ct_post ct-422-nove "$ct_nove")
+check "POST con 9 numeri -> 422 sul campo numbers (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-422-nove.body 'd["field"]')" = "422 numbers"
+ui_status=$(ct_post ct-422-email '{"first_name":"Prova","email":"senza-chiocciola"}')
+check "POST con un'email senza @ -> 422 sul campo email (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-422-email.body 'd["field"]')" = "422 email"
+ui_status=$(ct_post ct-422-ctrl '{"first_name":"Pro\u0007va"}')
+check "POST con un carattere di controllo nel nome -> 422 sul campo first_name (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-422-ctrl.body 'd["field"]')" = "422 first_name"
+check "i rifiuti non hanno scritto nulla: un solo contatto" test "$(ct_total)" = "1"
+ui_status=$(ct_post ct-temp "$(ct_json Da Cancellare "" "" "" ufficio:"06 7000090")")
+check "POST di un contatto da cancellare -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ct_id_temp=$(ct_id ct-temp)
+ui_status=$(api ct-del1 DELETE "/$tenant_slug/contacts/$ct_id_temp" "$acme_cookie")
+check "DELETE del contatto -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(api ct-del2 DELETE "/$tenant_slug/contacts/$ct_id_temp" "$acme_cookie")
+check "DELETE dello stesso contatto di nuovo -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(api ct-del3 GET "/$tenant_slug/contacts/$ct_id_temp" "$acme_cookie")
+check "GET del contatto cancellato -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(api ct-del4 GET "/$tenant_slug/contacts/non-un-id" "$acme_cookie")
+check "GET di un id non valido -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(ct_post ct-multi1 "$(ct_json Multi Uno "" "" "" ufficio:"06 7000091")")
+ct_id_m1=$(ct_id ct-multi1)
+ui_status=$(ct_post ct-multi2 "$(ct_json Multi Due "" "" "" ufficio:"06 7000092")")
+ct_id_m2=$(ct_id ct-multi2)
+ui_status=$(api_json ct-multi POST "/$tenant_slug/contacts/delete" "$acme_cookie" "{\"ids\":[\"$ct_id_m1\",\"$ct_id_m2\"]}")
+check "POST /contacts/delete con 2 id -> 200, deleted 2 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-multi.body 'd["deleted"]')" = "200 2"
+check "resta solo Mario Rossi" test "$(ct_total)" = "1"
+
+echo "-- 1 (seguito). permessi: Elenco vede l'elenco senza email né note, dettaglio e POST 403; senza il modulo 403 anche sull'elenco"
+ui_status=$(api ct-p-elenco GET "/$tenant_slug/contacts" "$ct_elenco_cookie")
+check "rubrica-elenco: GET /contacts -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "l'elenco ha Mario Rossi con i numeri e senza email né note" \
+    test "$(json_get /root/ui-ct-p-elenco.body '(d["items"][0]["label"], "email" in d["items"][0], "notes" in d["items"][0], len(d["items"][0]["numbers"]))')" \
+    = "('Mario Rossi', False, False, 2)"
+ui_status=$(api ct-p-dettaglio GET "/$tenant_slug/contacts/$ct_id_rossi" "$ct_elenco_cookie")
+check "rubrica-elenco: GET /contacts/{id} -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api_json ct-p-post POST "/$tenant_slug/contacts" "$ct_elenco_cookie" '{"first_name":"Intruso"}')
+check "rubrica-elenco: POST /contacts -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api ct-p-impostazioni GET "/$tenant_slug/contacts/settings" "$ct_elenco_cookie")
+check "rubrica-elenco: GET /contacts/settings -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(ct_lookup ct-p-lookup "%2B39021234567" "$ct_elenco_cookie")
+check "rubrica-elenco: GET /contacts/lookup -> 200 con Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label ct-p-lookup)" = "200 Mario Rossi"
+ui_status=$(api ct-p-senza GET "/$tenant_slug/contacts" "$ct_senza_cookie")
+check "senza-rubrica: GET /contacts -> 403 anche per l'elenco (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(api ct-p-admin GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie")
+check "mrossi (Scrittura): GET /contacts/{id} -> 200 con email e note (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-p-admin.body 'd["email"]')" = "200 mario.rossi@example.test"
+
+echo "-- 3. ricerca: nicolo trova Nicolò D'Amico, acme rossi (AND), per cifre, metacaratteri letterali, limiti"
+ui_status=$(ct_post ct-damico "$(ct_json "Nicolò" "D'Amico" "" "" "" ufficio:"06 5550103")")
+check "POST di Nicolò D'Amico (06 5550103) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ct_id_damico=$(ct_id ct-damico)
+ui_status=$(ct_post ct-luca "$(ct_json Luca Rossi Beta "" "" ufficio:"06 5550105")")
+check "POST di Luca Rossi (Beta, 06 5550105) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ct_id_luca=$(ct_id ct-luca)
+ui_status=$(ct_search ct-q1 nicolo)
+check "q=nicolo -> 1 risultato: Nicolò D'Amico (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q1.body '(d["total"], d["items"][0]["label"])')" = "200 (1, \"Nicolò D'Amico\")"
+ui_status=$(ct_search ct-q2 damico)
+check "q=damico -> 0 risultati (l'apostrofo resta) (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q2.body 'd["total"]')" = "200 0"
+ui_status=$(ct_search ct-q3 "d%27amico")
+check "q=d'amico -> 1 risultato (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q3.body 'd["total"]')" = "200 1"
+ui_status=$(ct_search ct-q4 "acme%20rossi")
+check "q=acme rossi (AND) -> solo Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q4.body '(d["total"], d["items"][0]["label"])')" = "200 (1, 'Mario Rossi')"
+ui_status=$(ct_search ct-q5 rossi)
+check "q=rossi -> Mario e Luca Rossi (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q5.body 'd["total"]')" = "200 2"
+ui_status=$(ct_search ct-q6 1234567)
+check "q=1234567 trova per cifre: solo Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q6.body '(d["total"], d["items"][0]["label"])')" = "200 (1, 'Mario Rossi')"
+ui_status=$(ct_search ct-q7 "%2E%2A")
+check "q=.* (metacaratteri) cerca il testo letterale: 0 risultati (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q7.body 'd["total"]')" = "200 0"
+ui_status=$(ct_search ct-q8 "%28")
+check "q=( non dà errore: 0 risultati (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q8.body 'd["total"]')" = "200 0"
+ct_long=$(python3 -c 'print("a" * 101)')
+ui_status=$(ct_search ct-q9 "$ct_long")
+check "q di 101 caratteri -> 422 sul campo q (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q9.body 'd["field"]')" = "422 q"
+ui_status=$(ct_search ct-q10 "" 400)
+check "page=400 -> 422 sul campo page (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q10.body 'd["field"]')" = "422 page"
+
+echo "-- 4. anteprima e tutto o niente: file con BOM e «;», riga 3 senza nome e riga 7 con un numero non valido"
+python3 /root/ct-gen.py anteprima "$ct_tmp/anteprima.csv"
+ui_status=$(ct_import ct-imp-4 aggiungi false "$ct_tmp/anteprima.csv")
+check "import vero con errori -> 422 (stato $ui_status)" test "$ui_status" = "422"
+check "errori: riga 3 colonna Nome e riga 7 colonna Ufficio" \
+    test "$(json_get /root/ui-ct-imp-4.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "[(3, 'Nome'), (7, 'Ufficio')]"
+check "nessun contatto scritto: ancora 3" test "$(ct_total)" = "3"
+check "il messaggio d'errore non contiene il valore (12a)" not grep -qF 12a /root/ui-ct-imp-4.body
+ui_status=$(ct_import ct-imp-4d aggiungi true "$ct_tmp/anteprima.csv")
+check "lo stesso file con dry_run -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "dry_run: gli stessi errori (righe 3 e 7)" \
+    test "$(json_get /root/ui-ct-imp-4d.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "[(3, 'Nome'), (7, 'Ufficio')]"
+check "dopo l'anteprima ancora 3 contatti" test "$(ct_total)" = "3"
+
+echo "-- 5. importazione «aggiungi»: Windows-1252 con «,» e accenti (120), aggiornamento per ID, ID sconosciuto; pagine"
+python3 /root/ct-gen.py cp1252 "$ct_tmp/cp1252.csv"
+ui_status=$(ct_import ct-imp-5 aggiungi false "$ct_tmp/cp1252.csv")
+check "import di 120 contatti Windows-1252 -> 200, 120 creati (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-imp-5.body '(d["created"], d["updated"], d["deleted"], d["errors"])')" = "200 (120, 0, 0, [])"
+check "avviso di codifica (Windows-1252)" \
+    test "$(json_get /root/ui-ct-imp-5.body 'any("Windows-1252" in w for w in d["warnings"])')" = "True"
+ui_status=$(ct_search ct-q11 jose)
+check "q=jose trova José Müller (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q11.body 'd["total"]')" = "200 1"
+ct_id_jose=$(json_get /root/ui-ct-q11.body 'd["items"][0]["id"]')
+ui_status=$(api ct-jose GET "/$tenant_slug/contacts/$ct_id_jose" "$acme_cookie")
+check "nel dettaglio i nomi accentati sono corretti (José Müller, Società Òmega)" \
+    test "$ui_status $(json_get /root/ui-ct-jose.body '(d["first_name"] == "José", d["last_name"] == "Müller", d["company"] == "Società Òmega")')" \
+    = "200 (True, True, True)"
+check "il totale è 123 (3 + 120)" test "$(ct_total)" = "123"
+ui_status=$(ct_search ct-p0 "" 0)
+check "pagina 0: 50 contatti, page_size 50, totale 123 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-p0.body '(len(d["items"]), d["page_size"], d["total"], d["page"])')" = "200 (50, 50, 123, 0)"
+ui_status=$(ct_search ct-p2 "" 2)
+check "pagina 2: 23 contatti (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-p2.body 'len(d["items"])')" = "200 23"
+ui_status=$(ct_search ct-p3 "" 3)
+check "pagina 3: nessun contatto (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-p3.body 'len(d["items"])')" = "200 0"
+python3 /root/ct-gen.py id "$ct_tmp/id.csv" "$ct_id_luca" Luca Rossi "Beta Srl"
+ui_status=$(ct_import ct-imp-5b aggiungi false "$ct_tmp/id.csv")
+check "una riga con l'ID di Luca Rossi lo aggiorna: 1 aggiornato, 0 creati (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-imp-5b.body '(d["created"], d["updated"])')" = "200 (0, 1)"
+ui_status=$(api ct-luca2 GET "/$tenant_slug/contacts/$ct_id_luca" "$acme_cookie")
+check "Luca Rossi ora ha l'azienda Beta Srl (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-luca2.body 'd["company"]')" = "200 Beta Srl"
+python3 /root/ct-gen.py id "$ct_tmp/id-ignoto.csv" ffffffffffffffffffffffff Zeno Ignoto ""
+ui_status=$(ct_import ct-imp-5c aggiungi false "$ct_tmp/id-ignoto.csv")
+check "un ID sconosciuto è un errore di riga 2 sulla colonna ID -> 422 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-imp-5c.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "422 [(2, 'ID')]"
+check "dopo gli errori il totale è ancora 123" test "$(ct_total)" = "123"
+
+echo "-- 6. esportazione e ritorno: CSV con BOM, «;», '+39… e '=…; «sostituisci» in dry_run (0 creati, 0 tolti, 0 errori) e poi vero, contatti identici"
+ui_status=$(ct_post ct-formula "$(ct_json Formula Prova '=HYPERLINK("http://example.test","clic")' "" "" ufficio:"06 7000099")")
+check "POST di un contatto con l'azienda =HYPERLINK(…) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ct_t6=$(ct_total)
+ui_status=$(api ct-export GET "/$tenant_slug/contacts/export" "$acme_cookie")
+check "GET /contacts/export -> 200 text/csv (stato $ui_status)" \
+    test "$ui_status $(header_values ct-export content-type | cut -d';' -f1)" = "200 text/csv"
+check "Content-Disposition: attachment, rubrica-$tenant_slug-AAAAMMGG.csv" \
+    grep -qiE "^attachment; filename=\"rubrica-$tenant_slug-[0-9]{8}\.csv\"$" < <(header_values ct-export content-disposition | tr -d '\r')
+cp /root/ui-ct-export.body "$ct_tmp/export1.csv"
+check "il CSV comincia con il BOM UTF-8 e l'intestazione ID;Nome;…;Note" \
+    test "$(head -c 3 "$ct_tmp/export1.csv" | od -An -tx1 | tr -d ' ') $(head -n 1 "$ct_tmp/export1.csv" | tail -c +4 | tr -d '\r')" \
+    = "efbbbf ID;Nome;Cognome;Azienda;Email;Ufficio;Cellulare;Casa;Fax;Altro;Note"
+check "fine riga CRLF" test "$(head -n 1 "$ct_tmp/export1.csv" | tail -c 2 | od -An -tx1 | tr -d ' ')" = "0d0a"
+check "il numero +39 333 1234567 esce con l'apostrofo" grep -qF "'+39 333 1234567" "$ct_tmp/export1.csv"
+check "l'azienda =HYPERLINK(…) esce con l'apostrofo" grep -qF "'=HYPERLINK(" "$ct_tmp/export1.csv"
+check "le note di Mario Rossi mantengono l'a capo (due righe fra virgolette)" grep -qF 'Nota aggiornata' "$ct_tmp/export1.csv"
+ui_status=$(ct_import ct-imp-6d sostituisci true "$ct_tmp/export1.csv")
+check "import «sostituisci» del file esportato in dry_run -> 200, 0 creati, 0 tolti, 0 errori, $ct_t6 aggiornati (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-imp-6d.body '(d["created"], d["deleted"], d["errors"], d["updated"])')" = "200 (0, 0, [], $ct_t6)"
+ui_status=$(ct_import ct-imp-6 sostituisci false "$ct_tmp/export1.csv")
+check "import «sostituisci» vero del file esportato -> 200, 0 creati e 0 tolti (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-imp-6.body '(d["created"], d["deleted"], d["errors"])')" = "200 (0, 0, [])"
+ui_status=$(api ct-export2 GET "/$tenant_slug/contacts/export" "$acme_cookie")
+check "esportando di nuovo il file è identico byte per byte (stato $ui_status)" cmp -s /root/ui-ct-export2.body "$ct_tmp/export1.csv"
+api ct-rossi-ritorno GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie" >/dev/null
+check "Mario Rossi è identico: email, note con l'a capo e numeri" \
+    test "$(json_get /root/ui-ct-rossi-ritorno.body '(d["email"], d["notes"], [n["number"] for n in d["numbers"]])')" = "$ct_rossi_dati"
+
+echo "-- 7. «sostituisci»: 10 contatti (3 con ID esistenti): 3 aggiornati, 7 creati, gli altri tolti; audit contacts.import"
+python3 /root/ct-gen.py sostituisci "$ct_tmp/sostituisci.csv" "$ct_tmp/export1.csv"
+ct_t7=$(ct_total)
+ui_status=$(ct_import ct-imp-7 sostituisci false "$ct_tmp/sostituisci.csv")
+check "import «sostituisci» di 10 contatti -> 200: 3 aggiornati, 7 creati, $((ct_t7 - 3)) tolti (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-imp-7.body '(d["updated"], d["created"], d["deleted"], d["errors"])')" = "200 (3, 7, $((ct_t7 - 3)), [])"
+check "dopo l'importazione ci sono 10 contatti" test "$(ct_total)" = "10"
+ui_status=$(api ct-rossi7 GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie")
+check "Mario Rossi ha lo stesso id e i suoi dati (aggiornato dal file)" \
+    test "$ui_status $(json_get /root/ui-ct-rossi7.body '(d["email"], len(d["numbers"]))')" = "200 ('mario.rossi@example.test', 2)"
+check "audit_log di acme letto da MongoDB" mongo_rec prov-registri
+check "audit contacts.import: «sostituisci: 7 nuovi, 3 aggiornati, $((ct_t7 - 3)) tolti»" \
+    grep -q "^acme .*\"action\":\"contacts.import\".*\"subject\":\"sostituisci: 7 nuovi, 3 aggiornati, $((ct_t7 - 3)) tolti\"" "$rec_relay_file"
+
+echo "-- 8. limiti: oltre 5 MiB -> 413; la sola intestazione -> 422"
+python3 /root/ct-gen.py grande "$ct_tmp/grande.csv"
+check "il file di prova supera i 5 MiB ($(stat -c %s "$ct_tmp/grande.csv") byte)" test "$(stat -c %s "$ct_tmp/grande.csv")" -gt 5242880
+ui_status=$(ct_import ct-imp-8 aggiungi true "$ct_tmp/grande.csv")
+check "import di un file oltre 5 MiB -> 413 (stato $ui_status)" test "$ui_status" = "413"
+rm -f "$ct_tmp/grande.csv"
+python3 /root/ct-gen.py intestazione "$ct_tmp/intestazione.csv"
+ui_status=$(ct_import ct-imp-8b aggiungi false "$ct_tmp/intestazione.csv")
+check "import di un file con la sola intestazione -> 422 «Il file non contiene contatti» (stato $ui_status)" \
+    test "$ui_status $(grep -cF 'Il file non contiene contatti' /root/ui-ct-imp-8b.body)" = "422 1"
+check "nessuno dei due rifiuti ha scritto: ancora 10 contatti" test "$(ct_total)" = "10"
+
+echo "-- 9. nome in entrata, forma nazionale: il provider chiama $ct_did1 da $ct_num_rossi senza nome"
+ct_h0=$(ct_hits)
+check "il provider chiama il DID da $ct_num_rossi senza nome: l'INVITE a 176 ha From: \"Mario Rossi\"" \
+    test "$(ct_call "$ct_did1" "$ct_num_rossi" - "$ct_port1")" = "Mario Rossi"
+ct_d=$(ct_delay)
+check "fra l'INVITE al PBX e quello a 176 passa meno di 1 s ($ct_d ms)" test "$ct_d" -ge 0 -a "$ct_d" -lt 1000
+check "la ricerca riuscita è contata dal listener (hits +1)" test "$(ct_hits)" = "$((ct_h0 + 1))"
+ct_t=$(date +%s)
+ui_status=$(api_json ct-orario POST "/$tenant_slug/schedules" "$acme_cookie" \
+    '{"name":"ct16tsempre","rules":[{"months":[1,2,3,4,5,6,7,8,9,10,11,12]}]}')
+check "POST /schedules ct16tsempre (tutti i mesi) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(api_json ct-regole PUT "/$tenant_slug/inbound-routes/ct16t/rules" "$acme_cookie" \
+    '{"rules":[{"schedule":"ct16tsempre","destination":{"kind":"extension","number":"177"}}]}')
+check "PUT /inbound-routes/ct16t/rules: ct16tsempre -> 177 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la regola, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
+check "extensions.conf: il Gosub della regola ha la destinazione extension:177" \
+    test "$(grep -cF "Gosub(tenant-$tenant_slug-cnam,s,1(extension:177))" "$ct_conf")" -ge 2
+check "il telefono di 176 è in ascolto (non deve ricevere INVITE)" sipp_relay tel start ct-uas176 -sf /sipp/uas.xml -p "$ct_port1" -m 1
+check "l'inoltratore del listener è in ascolto sulla porta $ct_proxy_port" ct_proxy_start "$ct_proxy_port" proxy
+ct_h0=$(ct_hits)
+ct_proxied_call "$ct_proxy_port" proxy "$ct_did1" "$ct_num_rossi" - "$ct_port2"
+check "con la regola d'orario attiva il nome arriva a 177: From: \"Mario Rossi\"" test "$ct_name" = "Mario Rossi"
+check "il listener vede una sola richiesta, con d=extension:177 e una sola intestazione X-Ygg-Key ($(ct_proxy_seen "$ct_proxy_port"))" \
+    test "$(ct_proxy_seen "$ct_proxy_port")" = "n=1 d=extension:177 keys=1"
+check "i contatori del listener: una sola ricerca riuscita in più (hits +1)" test "$(ct_hits)" = "$((ct_h0 + 1))"
+ct_proxy_stop "$ct_proxy_port"
+sleep 1
+check "176 non ha ricevuto nessun INVITE (ricevuti: $(sipp_count tel ct-uas176 'INVITE sip:'))" \
+    test "$(sipp_count tel ct-uas176 'INVITE sip:')" = "0"
+check "telefono di 176 fermato" sipp_relay tel stop ct-uas176
+ct_t=$(date +%s)
+ui_status=$(api_json ct-regole2 PUT "/$tenant_slug/inbound-routes/ct16t/rules" "$acme_cookie" '{"rules":[]}')
+check "PUT /inbound-routes/ct16t/rules senza regole -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api ct-orario-del DELETE "/$tenant_slug/schedules/ct16tsempre" "$acme_cookie")
+check "DELETE dell'orario ct16tsempre -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "reload riuscito dopo la pulizia della regola, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
+
+echo "-- 10. forme internazionali: +39021234567, 0039021234567 e 39021234567 danno lo stesso nome"
+for ct_forma in +39021234567 0039021234567 39021234567; do
+    check "il provider chiama da $ct_forma: From: \"Mario Rossi\"" \
+        test "$(ct_call "$ct_did1" "$ct_forma" - "$ct_port1")" = "Mario Rossi"
+done
+
+echo "-- 11. opzione: il provider manda «$ct_provider_name»: sempre, se_manca (con e senza nome), mai; 404 con corpo da un ascoltatore sbagliato"
+check "sempre: arriva «Mario Rossi»" \
+    test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "Mario Rossi"
+ui_status=$(ct_mode se_manca)
+check "PUT /contacts/settings se_manca -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "se_manca con il nome del provider: arriva «$ct_provider_name»" \
+    test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
+check "se_manca senza il nome del provider: arriva «Mario Rossi»" \
+    test "$(ct_call "$ct_did1" "$ct_num_rossi" - "$ct_port1")" = "Mario Rossi"
+ct_t=$(date +%s)
+ui_status=$(ct_mode mai)
+check "PUT /contacts/settings mai -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "con mai extensions.conf non ha più tenant-$tenant_slug-cnam, entro 30 s" wait_for 30 ct_conf_lacks_cnam
+check "reload riuscito dopo il passaggio a mai, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
+check "mai: arriva «$ct_provider_name»" \
+    test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
+ct_t=$(date +%s)
+ui_status=$(ct_mode sempre)
+check "PUT /contacts/settings sempre -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "tornati a sempre il context tenant-$tenant_slug-cnam c'è di nuovo, entro 30 s" wait_for 30 ct_conf_has_cnam
+check "reload riuscito dopo il ritorno a sempre, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
+check "l'ascoltatore sbagliato (404 con corpo) è in ascolto sulla porta $ct_wrong_port" ct_proxy_start "$ct_wrong_port" wrong
+ct_proxied_call "$ct_wrong_port" wrong "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1"
+check "una risposta 404 con corpo non diventa il nome: arriva «$ct_provider_name» (failurecodes estesi)" \
+    test "$ct_name" = "$ct_provider_name"
+check "l'ascoltatore sbagliato ha ricevuto la richiesta ($(ct_proxy_seen "$ct_wrong_port" | cut -d' ' -f1))" \
+    test "$(ct_proxy_seen "$ct_wrong_port" | cut -d' ' -f1)" = "n=1"
+ct_proxy_stop "$ct_wrong_port"
+
+echo "-- 12. numero sconosciuto: arriva il nome del provider"
+check "da un numero non in rubrica (0699000111) arriva «$ct_provider_name»" \
+    test "$(ct_call "$ct_did1" 0699000111 "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
+ct_name=$(ct_call "$ct_did1" 0699000111 - "$ct_port1")
+check "da un numero non in rubrica e senza nome del provider il From non ha un nome della rubrica («${ct_name:-nessuno}»)" \
+    test "$ct_name" = "" -o "$ct_name" = "0699000111"
+
+echo "-- 13. duplicati: stessa azienda e stesso numero -> l'azienda; aziende diverse -> il contatto creato per primo; duplicates nel POST"
+ui_status=$(ct_post ct-dup-a "$(ct_json Anna Bianchi "Acme Spa" "" "" ufficio:"06 5550101")")
+check "POST di Anna Bianchi (Acme Spa, 06 5550101) -> 201 senza duplicati (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-dup-a.body 'd["duplicates"]')" = "201 []"
+ui_status=$(ct_post ct-dup-b "$(ct_json Bruno Gialli "Acme Spa" "" "" ufficio:"06 5550101")")
+check "POST di Bruno Gialli (Acme Spa, stesso numero) -> 201 con duplicates: Anna Bianchi (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-dup-b.body '[x["label"] for x in d["duplicates"]]')" = "201 ['Anna Bianchi']"
+check "da 065550101 arriva «Acme Spa»" test "$(ct_call "$ct_did1" 065550101 - "$ct_port1")" = "Acme Spa"
+ui_status=$(ct_post ct-dup-c "$(ct_json Carla Verdi "Beta Srl" "" "" ufficio:"06 5550102")")
+check "POST di Carla Verdi (Beta Srl, 06 5550102) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+sleep 1
+ui_status=$(ct_post ct-dup-d "$(ct_json Dario Neri "Gamma Srl" "" "" ufficio:"06 5550102")")
+check "POST di Dario Neri (Gamma Srl, stesso numero) -> 201 con duplicates: Carla Verdi (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-dup-d.body '[x["label"] for x in d["duplicates"]]')" = "201 ['Carla Verdi']"
+check "da 065550102 arriva il contatto creato per primo: «Carla Verdi»" \
+    test "$(ct_call "$ct_did1" 065550102 - "$ct_port1")" = "Carla Verdi"
+
+echo "-- 14. caratteri: Nicolò D'Amico arriva intatto in UTF-8; un nome ostile arriva ripulito e nessun comando gira"
+check "da 065550103 arriva «Nicolò D'Amico» (UTF-8 intatto)" \
+    test "$(ct_call "$ct_did1" 065550103 - "$ct_port1")" = "Nicolò D'Amico"
+ct_ostile='${SHELL(touch '"$ct_pwn"')}"; <x>'
+ui_status=$(ct_post ct-ostile "$(ct_json "$ct_ostile" "" "" "" "" ufficio:"06 5550104")")
+check "POST del contatto con il nome \${SHELL(…)}\"; <x> -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "da 065550104 arriva il nome ripulito «SHELL(touch $ct_pwn) x»" \
+    test "$(ct_call "$ct_did1" 065550104 - "$ct_port1")" = "SHELL(touch $ct_pwn) x"
+check "nessun comando è girato: $ct_pwn non esiste" test ! -e "$ct_pwn"
+
+echo "-- 15. guasto: YGG_LOOKUP su una porta chiusa -> la chiamata arriva con il nome del provider entro 2 s; entro 30 s il servizio riscrive e il nome torna"
+# La riscrittura ogni 30 s del servizio può rimettere l'indirizzo vero fra
+# l'impostazione e la chiamata: fino a 3 tentativi, ognuno riparte dalla porta chiusa.
+ct_dead_call() {
+    local attempt
+    ct_name=""
+    for attempt in 1 2 3; do
+        ct_var_set YGG_LOOKUP "http://127.0.0.1:$ct_dead_port" || return 1
+        ct_name=$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")
+        [ "$ct_name" = "$ct_provider_name" ] && return 0
+    done
+    return 1
+}
+check "YGG_LOOKUP su http://127.0.0.1:$ct_dead_port (porta chiusa): la chiamata arriva a 176 con il nome del provider «$ct_provider_name»" \
+    ct_dead_call
+ct_d=$(ct_delay)
+check "fra l'INVITE al PBX e quello a 176 passano meno di 2 s ($ct_d ms)" test "$ct_d" -ge 0 -a "$ct_d" -lt 2000
+check "entro 40 s il servizio riscrive YGG_LOOKUP con l'indirizzo vero" wait_for 40 ct_lookup_is "$ct_real"
+check "dopo la riscrittura il nome torna: «Mario Rossi»" \
+    test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "Mario Rossi"
+
+echo "-- 16. listener: solo su 127.0.0.1; senza chiave o con la chiave sbagliata 403 a corpo vuoto"
+check "ss -ltn: il listener (porta $ct_lport) ascolta una sola volta e solo su 127.0.0.1" \
+    test "$(ss -ltnH "sport = :$ct_lport" | awk '{print $4}' | tr '\n' ' ')" = "127.0.0.1:$ct_lport "
+ui_status=$(ct_direct ct-l1 "/cnam/$tenant_slug?n=%2B39021234567&c=&d=extension%3A176" nessuna)
+check "richiesta senza chiave -> 403 a corpo vuoto (stato $ui_status)" \
+    test "$ui_status $(stat -c %s /root/ct-ct-l1.body)" = "403 0"
+ui_status=$(ct_direct ct-l2 "/cnam/$tenant_slug?n=%2B39021234567&c=&d=extension%3A176" sbagliata)
+check "richiesta con la chiave sbagliata -> 403 a corpo vuoto (stato $ui_status)" \
+    test "$ui_status $(stat -c %s /root/ct-ct-l2.body)" = "403 0"
+ui_status=$(ct_direct ct-l3 "/cnam/$tenant_slug?n=%2B39021234567&c=&d=extension%3A176")
+check "richiesta con la chiave vera -> 200 text/plain; charset=utf-8, corpo «Mario Rossi» (stato $ui_status)" \
+    test "$ui_status $(cat /root/ct-ct-l3.body) $(grep -ci '^content-type: text/plain; charset=utf-8' /root/ct-ct-l3.headers)" = "200 Mario Rossi 1"
+check "la risposta ha Content-Length (una sola scrittura)" grep -qi '^content-length: 11' /root/ct-ct-l3.headers
+ui_status=$(api ct-impostazioni2 GET "/$tenant_slug/contacts/settings" "$acme_cookie")
+check "la scheda delle impostazioni conta le richieste rifiutate (refused >= 2) e il listener attivo (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-impostazioni2.body '(d["lookup"]["active"], d["lookup"]["refused"] >= 2, d["lookup"]["hits"] > 0)')" = "200 (True, True, True)"
+
+echo "-- 18. registro chiamate: nome e contatto della chiamata del caso 9, chiamata in uscita, censura senza PersonalData, CSV"
+check "il record del caso 9 ha caller.name «Mario Rossi» e caller.contact (entro 20 s)" \
+    ct_cdr_wait in "$ct_did1" "Mario Rossi" "$ct_id_rossi"
+check "il provider finto risponde alla chiamata in uscita" sipp_relay prov start ct-out-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "176 chiama 3331234567, il cellulare di Mario Rossi (SIPp di 176: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 3331234567 \
+    -key caller "$ca_user_176" -au "$ca_user_176" -ap "$ca_pass_176" -d 1500 -m 1 "$pbx"
+check "il provider ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" sipp_relay prov wait ct-out-prov 15
+check "il record in uscita da 176 ha callee.name «Mario Rossi» e callee.contact (entro 20 s)" \
+    ct_cdr_wait out 176 "Mario Rossi" "$ct_id_rossi"
+ui_status=$(ct_cdr_fetch ct-cdr-admin "$acme_cookie" "$ct_did1")
+check "mrossi (senza PersonalData): il registro -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "mrossi: nome e contact censurati nei record in entrata al DID (nessun «Mario Rossi», nessun contact)" \
+    ct_cdr_check /root/ui-ct-cdr-admin.body censurato "$ct_did1" "Mario Rossi" "$ct_provider_name"
+ct_ieri=$(date -d "@$(($(date +%s) - 86400))" +%F)
+ct_domani=$(date -d "@$(($(date +%s) + 86400))" +%F)
+ui_status=$(api ct-csv-reg GET "/$tenant_slug/cdr/export?from=$ct_ieri&to=$ct_domani" "$ct_reg_cookie")
+check "rubrica-registro: GET /cdr/export -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "l'esportazione CSV del registro ha il nome «Mario Rossi»" grep -qF 'Mario Rossi' /root/ui-ct-csv-reg.body
+ui_status=$(api ct-csv-admin GET "/$tenant_slug/cdr/export?from=$ct_ieri&to=$ct_domani" "$acme_cookie")
+check "mrossi: GET /cdr/export -> 200 senza il nome del contatto (stato $ui_status)" \
+    test "$ui_status $(grep -cF 'Mario Rossi' /root/ui-ct-csv-admin.body || true)" = "200 0"
+
+echo "-- 19. Paese del tenant: con CH il numero d'ufficio di Rossi cambia chiave; riportato a IT torna"
+ui_status=$(ct_lookup ct-pa1 "%2B39021234567")
+check "con IT: lookup di +39021234567 trova Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label ct-pa1)" = "200 Mario Rossi"
+ui_status=$(ct_country CH)
+check "il Paese predefinito passa a CH (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ct_lookup ct-pa2 "%2B39021234567")
+check "con CH: lookup di +39021234567 non trova più Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label ct-pa2)" = "200 nessuno"
+ui_status=$(ct_lookup ct-pa3 "%2B4121234567")
+check "con CH: lookup di +4121234567 trova Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label ct-pa3)" = "200 Mario Rossi"
+ui_status=$(ct_country IT)
+check "il Paese predefinito torna a IT (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ct_lookup ct-pa4 "%2B39021234567")
+check "con IT di nuovo: lookup di +39021234567 trova Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label ct-pa4)" = "200 Mario Rossi"
+ui_status=$(ct_lookup ct-pa5 "021234567")
+check "con IT: lookup di 021234567 (forma nazionale) trova Mario Rossi (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label ct-pa5)" = "200 Mario Rossi"
+
+echo "-- 20. isolamento: beta ha i suoi contatti (stesso numero, nome diverso); lookup e listener non mescolano i tenant"
+ui_status=$(api_json ct-beta-post POST /beta/contacts "$beta_cookie" \
+    "$(ct_json Cliente Beta "" "" "" ufficio:"02 1234567" cellulare:"06 9876543")")
+check "POST /beta/contacts Cliente Beta (stesso numero d'ufficio di Mario Rossi) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(ct_lookup ct-is1 "%2B39021234567" "$beta_cookie" beta)
+check "lookup di beta per +39021234567: Cliente Beta (stato $ui_status)" test "$ui_status $(ct_lookup_label ct-is1)" = "200 Cliente Beta"
+ui_status=$(ct_lookup ct-is2 "%2B393331234567" "$beta_cookie" beta)
+check "lookup di beta per il cellulare di Rossi: nessuno (stato $ui_status)" test "$ui_status $(ct_lookup_label ct-is2)" = "200 nessuno"
+ui_status=$(ct_lookup ct-is3 "%2B39021234567")
+check "lookup di acme per +39021234567: Mario Rossi, non Cliente Beta (stato $ui_status)" \
+    test "$ui_status $(ct_lookup_label ct-is3)" = "200 Mario Rossi"
+ui_status=$(api ct-is4 GET /beta/contacts "$beta_cookie")
+check "beta vede un solo contatto, Cliente Beta (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-is4.body '(d["total"], d["items"][0]["label"])')" = "200 (1, 'Cliente Beta')"
+ui_status=$(ct_direct ct-is5 "/cnam/beta?n=%2B39021234567&c=&d=extension%3A100")
+check "listener: /cnam/beta per +39021234567 -> «Cliente Beta» (stato $ui_status)" \
+    test "$ui_status $(cat /root/ct-ct-is5.body)" = "200 Cliente Beta"
+ui_status=$(ct_direct ct-is6 "/cnam/$tenant_slug?n=%2B39021234567&c=&d=extension%3A176")
+check "listener: /cnam/$tenant_slug per lo stesso numero -> «Mario Rossi» (stato $ui_status)" \
+    test "$ui_status $(cat /root/ct-ct-is6.body)" = "200 Mario Rossi"
+ui_status=$(ct_direct ct-is7 "/cnam/beta?n=%2B393331234567&c=&d=extension%3A100")
+check "listener: /cnam/beta per il cellulare di Rossi -> risposta vuota (stato $ui_status)" \
+    test "$ui_status $(stat -c %s /root/ct-ct-is7.body)" = "200 0"
+ui_status=$(ct_direct ct-is8 "/cnam/nonesiste?n=%2B39021234567&c=&d=extension%3A100")
+check "listener: uno slug sconosciuto -> risposta vuota come «nessun contatto» (stato $ui_status)" \
+    test "$ui_status $(stat -c %s /root/ct-ct-is8.body)" = "200 0"
+check "extensions.conf: beta ha il suo context cnam e acme il proprio, ognuno chiamato solo dalle proprie rotte" \
+    wait_for 30 grep -qxF "[tenant-beta-cnam]" "$ct_conf"
+check "nessun Gosub verso tenant-beta-cnam nei context di acme" \
+    test "$(grep -c 'Gosub(tenant-beta-cnam' "$ct_conf")" = "0"
+
+echo "-- 21. pannello e TUI: pagine 200 con i testi, 403 senza il modulo; yggdrasil tui --raw con contacts_list, anteprima da cartella, esportazione 0600"
+ct_total_now=$(ct_total)
+for ct_pagina in "/$tenant_slug/admin/contacts|Rubrica" "/$tenant_slug/admin/contacts/new|Nuovo contatto" "/$tenant_slug/admin/contacts/$ct_id_rossi|Contatto"; do
+    ct_path=${ct_pagina%%|*}
+    ct_title=${ct_pagina#*|}
+    ct_nome="ct-pag-${ct_path//\//-}"
+    ui_status=$(ui_request "$ct_nome" -H "Cookie: $acme_cookie" "$ui_base$ct_path")
+    check "GET $ct_path (mrossi) -> 200 con «$ct_title» e il foglio di stile del tema (stato $ui_status)" \
+        test "$ui_status $(body_has "$ct_nome" "$ct_title" /pkg/yggdrasil.css && echo trovato)" = "200 trovato"
+    ui_status=$(ui_request "$ct_nome-negata" -H "Cookie: $ct_senza_cookie" "$ui_base$ct_path")
+    check "GET $ct_path (senza-rubrica) -> 403 «Accesso negato» (stato $ui_status)" \
+        test "$ui_status $(body_has "$ct_nome-negata" 'Accesso negato' && echo negato)" = "403 negato"
+done
+check "la pagina della rubrica è raggiungibile anche con il solo Elenco (200)" \
+    test "$(ui_request ct-pag-elenco -H "Cookie: $ct_elenco_cookie" "$ui_base/$tenant_slug/admin/contacts")" = "200"
+check "contacts_list nel canale locale: il totale è quello della REST ($ct_total_now)" \
+    test "$(ct_tui ct-tui-lista '{"op":"contacts_list","q":"","page":0}' 'r["Ok"]["total"]')" = "$ct_total_now"
+ct_import_dir_creata=0
+if [ ! -d "$ct_import_dir" ]; then
+    install -d -o root -g yggdrasil -m 0750 "$ct_import_dir"
+    ct_import_dir_creata=1
+fi
+python3 /root/ct-gen.py tui "$ct_tmp/rubrica-16t.csv"
+install -o root -g yggdrasil -m 0640 "$ct_tmp/rubrica-16t.csv" "$ct_import_dir/rubrica-16t.csv"
+check "contacts_import_path in anteprima (dry_run): 2 da creare, nulla scritto" \
+    test "$(ct_tui ct-tui-anteprima '{"op":"contacts_import_path","file":"rubrica-16t.csv","mode":"aggiungi","dry_run":true}' '(r["Ok"]["created"], r["Ok"]["errors"])')" = "(2, [])"
+check "dopo l'anteprima i contatti sono ancora $ct_total_now" test "$(ct_total)" = "$ct_total_now"
+check "un nome con percorso è rifiutato come un file mancante" \
+    grep -q 'File non disponibile' < <(ct_tui ct-tui-percorso '{"op":"contacts_import_path","file":"../rubrica-16t.csv","mode":"aggiungi","dry_run":true}' 'r')
+# LIMITE NOTO (Task 8, da decidere): contacts_export_path scrive in
+# /srv/yggdrasil-import/<slug>/, ma l'unità ha ProtectSystem=strict con
+# ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil
+# e install.sh crea la cartella root:yggdrasil 0750 (sola lettura per il
+# servizio, come per l'audio): la scrittura non può riuscire. La prova fissa il
+# comportamento reale: errore chiaro sul campo file, nessun file scritto.
+ct_export=$(ct_tui ct-tui-esporta '{"op":"contacts_export_path","q":""}' 'r["Ok"]["file"]')
+check "contacts_export_path: con la cartella in sola lettura dà l'errore chiaro sul campo file (limite noto: $ct_export)" \
+    grep -q 'Impossibile scrivere il file' <<<"$ct_export"
+check "nessun file rubrica-*.csv scritto nella cartella di importazione" \
+    test "$(find "$ct_import_dir" -name 'rubrica-????????-??????*.csv' 2>/dev/null | wc -l)" = "0"
+rm -f "$ct_import_dir/rubrica-16t.csv"
+if [ "$ct_import_dir_creata" = 1 ]; then
+    rmdir "$ct_import_dir"
+fi
+
+echo "-- 22. backup: un backup manuale contiene contacts e il documento contacts di tenant_settings; il ripristino del tenant riporta contatti e impostazioni, e il nome torna"
+ui_status=$(ct_mode se_manca)
+check "prima del backup: caller_name se_manca (stato $ui_status)" test "$ui_status" = "200"
+ct_total_backup=$(ct_total)
+ui_status=$(bk_send ct-esegui POST /platform/backup/esegui)
+check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
+ct_backup=$(json_get /root/ui-bk-ct-esegui.body 'd["nome"]')
+check "il backup $ct_backup finisce entro 60 s ed è leggibile" \
+    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$ct_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+ct_age=$(bk_age_dir || true)
+check "age disponibile per leggere il backup (${ct_age:-manca})" test -n "$ct_age"
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$ct_tmp/identita.txt"
+chmod 0600 "$ct_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$ct_age/age" -d -i "$ct_tmp/identita.txt" -o "$ct_tmp/backup.tar.gz" "$bk_dir/$ct_backup"
+rm -f "$ct_tmp/identita.txt"
+tar -tzf "$ct_tmp/backup.tar.gz" >"$ct_tmp/backup.list" 2>/dev/null || true
+check "il backup contiene mongo/tenant_$tenant_slug/contacts.bson" \
+    test "$(grep -cxF "mongo/tenant_$tenant_slug/contacts.bson" "$ct_tmp/backup.list")" = "1"
+check "contacts.bson ha i contatti (Rossi)" \
+    test "$(tar -xzOf "$ct_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/contacts.bson" | grep -acF Rossi | sed 's/^[1-9][0-9]*$/si/')" = "si"
+check "tenant_settings.bson ha il documento contacts con caller_name se_manca" \
+    test "$(tar -xzOf "$ct_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/tenant_settings.bson" | grep -acF se_manca | sed 's/^[1-9][0-9]*$/si/')" = "si"
+rm -f "$ct_tmp/backup.tar.gz"
+check "si cancellano tutti i contatti di acme" ct_delete_all "$acme_cookie" "$tenant_slug"
+check "senza contatti il context tenant-$tenant_slug-cnam sparisce, entro 30 s" wait_for 30 ct_conf_lacks_cnam
+ui_status=$(ct_mode mai)
+check "caller_name portato a mai prima del ripristino (stato $ui_status)" test "$ui_status" = "200"
+ct_t=$(date +%s)
+ui_status=$(bk_send ct-ripristina POST "/platform/backup/file/$ct_backup/ripristina" '{"tenant":"acme"}')
+check "POST /platform/backup/file/$ct_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-ct-ripristina.body))" \
+    test "$ui_status" = "200"
+ct_admin_ok() {
+    bk_login_admin && [ "$(api ct-ripr-lista GET "/$tenant_slug/contacts" "$acme_cookie")" = "200" ]
+}
+check "il tenant torna attivo e l'amministratore entra entro 60 s" wait_for 60 ct_admin_ok
+check "reload riuscito dopo il ripristino, entro 60 s" wait_for 60 reload_ok_since "$ct_t"
+check "dopo il ripristino i contatti sono di nuovo $ct_total_backup" test "$(ct_total)" = "$ct_total_backup"
+api ct-ripr-rossi GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie" >/dev/null
+check "Mario Rossi è tornato con lo stesso id, l'email e le note" \
+    test "$(json_get /root/ui-ct-ripr-rossi.body '(d["email"], d["notes"], [n["number"] for n in d["numbers"]])')" = "$ct_rossi_dati"
+ui_status=$(api ct-ripr-imp GET "/$tenant_slug/contacts/settings" "$acme_cookie")
+check "caller_name è tornato se_manca (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-ripr-imp.body 'd["caller_name"]')" = "200 se_manca"
+check "il context tenant-$tenant_slug-cnam segue i contatti ripristinati, entro 60 s" wait_for 60 ct_conf_has_cnam
+check "il telefono di 176 si registra di nuovo" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$ca_user_176" -au "$ca_user_176" -ap "$ca_pass_176" \
+    -key contact_port "$ct_port1" -p "$ct_port1" -m 1 "$pbx"
+check "dopo il ripristino il nome arriva ancora: da $ct_num_rossi senza nome «Mario Rossi» (se_manca), entro 60 s" \
+    wait_for 60 ct_name_is "Mario Rossi" "$ct_did1" "$ct_num_rossi" - "$ct_port1"
+ui_status=$(ct_mode sempre)
+check "caller_name riportato a sempre (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 17. configurazione invariata: tolti tutti i contatti (anche quelli di beta) extensions.conf torna identico a prima del primo contatto"
+check "si cancellano tutti i contatti di beta" ct_delete_all "$beta_cookie" beta
+check "si cancellano tutti i contatti di acme" ct_delete_all "$acme_cookie" "$tenant_slug"
+ct_t=$(date +%s)
+check "senza contatti extensions.conf non ha più nessun context cnam, entro 30 s" wait_for 30 ct_conf_lacks_cnam
+check "e nemmeno quello di beta" wait_for 30 not grep -qF "tenant-beta-cnam" "$ct_conf"
+check "reload riuscito dopo l'ultima cancellazione, entro 60 s" wait_for 60 reload_ok_since "$ct_t"
+sleep 2
+ct_sha_after=$(ct_conf_sha)
+check "extensions.conf (senza la riga della data) ha lo stesso SHA-256 di prima del primo contatto (${ct_sha_after:0:12})" \
+    test "$ct_sha_after" = "$ct_sha_before"
+check "dopo l'ultimo contatto cancellato la chiamata dal numero di Rossi tiene il nome del provider" \
+    test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
+
+echo "-- 23. riservatezza: nomi, numeri, email e chiave del listener assenti dal log del servizio, da audit_log e dal log di Asterisk; azioni di audit presenti"
+ct_key=$(ct_var_get YGG_LOOKUP_KEY)
+check "la chiave del listener è letta da Asterisk (32 byte in esadecimale)" grep -qE '^[0-9a-f]{64}$' <<<"$ct_key"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+for ct_azione in contact.create contact.update contact.delete contacts.delete contacts.import contacts.export contacts.settings; do
+    check "audit_log di acme: $ct_azione" grep -q "^acme .*\"action\":\"$ct_azione\"" "$rec_relay_file"
+done
+ct_segreti=("Mario Rossi" "D'Amico" "Nicolò" "Acme Spa" "Carla Verdi" "Cliente Beta" "mario.rossi@example.test" "02 1234567" "+39 333 1234567" "$ct_key")
+ct_etichette=("il nome Mario Rossi" "il cognome D'Amico" "il nome Nicolò" "l'azienda Acme Spa" "il nome Carla Verdi" "il nome Cliente Beta" "l'email di Rossi" "il numero 02 1234567" "il cellulare +39 333 1234567" "la chiave del listener")
+for i in "${!ct_segreti[@]}"; do
+    check "${ct_etichette[$i]}: assente da audit_log e platform_audit" not grep -qF -- "${ct_segreti[$i]}" "$rec_relay_file"
+    check "${ct_etichette[$i]}: assente dal log del servizio" absent_from_logs "${ct_segreti[$i]}"
+    check "${ct_etichette[$i]}: assente da asterisk.log (verbosità predefinita)" not grep -qF -- "${ct_segreti[$i]}" /var/log/yggdrasil/asterisk.log
+done
+check "nessun URL del listener nel log di Asterisk contiene un nome o una chiave" \
+    test "$(grep -F '/cnam/' /var/log/yggdrasil/asterisk.log | grep -cE 'Rossi|Amico|Nicol|Acme%20Spa|Verdi|Cliente|X-Ygg-Key' || true)" = "0"
+
+echo "-- pulizia della 16t: rotte, interni, file di prova"
+ct_t=$(date +%s)
+ui_status=$(api ct-x1 DELETE "/$tenant_slug/outbound-routes/ct16tu" "$acme_cookie")
+check "DELETE rotta in uscita ct16tu (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+for ct_rotta in ct16t ct16t2; do
+    ui_status=$(api ct-x2 DELETE "/$tenant_slug/inbound-routes/$ct_rotta" "$acme_cookie")
+    check "DELETE rotta in entrata $ct_rotta (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+for x in 176 177; do
+    ui_status=$(api ct-x3 DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
+    check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
+check "nessun file di prova rimasto in $ct_import_dir" test "$(find "$ct_import_dir" -name 'rubrica-*' 2>/dev/null | wc -l)" = "0"
+rm -rf "$ct_tmp" "$ct_pwn"
+rm -f /root/ct-* /root/ui-ct-* /root/ui-bk-ct-* /root/tui-ct-*
+
+else
+    skip_section 16t
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

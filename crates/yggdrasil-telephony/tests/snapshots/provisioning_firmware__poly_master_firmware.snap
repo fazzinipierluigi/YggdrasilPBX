@@ -1,6 +1,0 @@
----
-source: crates/yggdrasil-telephony/tests/provisioning_firmware.rs
-expression: "text(&generate(&with_fw(vvx450(), vvx_fw())))"
----
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<APPLICATION APP_FILE_PATH="fw-0123456789abcdef-3111-48400-001.sip.ld" CONFIG_FILES="64167faa1613-yggdrasil.cfg" MISC_FILES="" LOG_FILE_DIRECTORY="" OVERRIDES_DIRECTORY="" CONTACTS_DIRECTORY="" LICENSE_DIRECTORY="" USER_PROFILES_DIRECTORY="" CALL_LISTS_DIRECTORY=""/>

@@ -20,6 +20,7 @@ use futures::future::try_join_all;
 use mongodb::Database;
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{DateTime, Document, doc};
+use std::collections::HashMap;
 
 /// Contatti per blocco nelle scritture in massa (spec §7.5).
 const BLOCK: usize = 500;
@@ -245,6 +246,24 @@ impl ContactStore {
             .iter()
             .filter_map(|d| d.get_object_id("_id").ok())
             .collect())
+    }
+
+    /// Campi salvati dei contatti con questi id (importazione: le colonne
+    /// assenti dal file lasciano questi valori). Gli id sconosciuti mancano.
+    pub async fn fields_by_ids(
+        &self,
+        ids: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, ContactFields>, TelephonyError> {
+        let mut found = HashMap::with_capacity(ids.len());
+        for block in ids.chunks(BLOCK) {
+            let mut filter = self.base();
+            filter.insert("_id", doc! { "$in": block.to_vec() });
+            let contacts: Vec<Contact> = self.contacts().find(filter).await?.try_collect().await?;
+            for contact in contacts {
+                found.insert(contact.id, contact.fields());
+            }
+        }
+        Ok(found)
     }
 
     pub async fn get(&self, id: ObjectId) -> Result<Option<Contact>, TelephonyError> {

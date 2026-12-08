@@ -1,0 +1,14 @@
+---
+source: crates/yggdrasil-telephony/tests/it/provisioning_files.rs
+expression: "text(&generate_common(m, &common(Vendor::Snom, \"D785\")))"
+---
+<?xml version="1.0" encoding="utf-8"?>
+<settings>
+  <phone-settings>
+    <setting_server perm="R">https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/{mac}.xml</setting_server>
+    <update_policy perm="R">settings_only</update_policy>
+    <settings_refresh_timer perm="R">3600</settings_refresh_timer>
+    <timezone perm="R">ITA+1</timezone>
+    <language perm="R">Italiano</language>
+  </phone-settings>
+</settings>

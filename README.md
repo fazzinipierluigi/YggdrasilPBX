@@ -39,6 +39,16 @@
   Il Plug-and-Play SIP (multicast) è nel backlog della Fase 11: Asterisk tiene la 5060 su
   `0.0.0.0` senza `SO_REUSEADDR` e non c'è modo di entrare nel gruppo senza una patch.
   Dettagli e limiti: `packaging/README.md`, «TFTP e guida DHCP». Prova end-to-end 16s.
+- **Rubrica condivisa e nome del chiamante** (Fase 3, pezzo 6): una rubrica per tenant (nome,
+  cognome, azienda, email, note e fino a 8 numeri) con ricerca, importazione ed esportazione CSV
+  (UTF-8 e Windows-1252, anteprima, «aggiungi» o «sostituisci»), pannello, REST e TUI. In entrata
+  Asterisk chiede al servizio il nome di chi chiama (`CURL()` verso un listener su 127.0.0.1 con una
+  chiave solo nell'intestazione, timeout di 1 s) e lo scrive nel `From`; il nome compare anche nel
+  registro chiamate, in entrata e in uscita. Opzioni: sempre, se manca, mai. Prova end-to-end 16t
+  (280 verifiche della 16t su debian-12). Limiti: nessun telefono fisico; vCard, Google e Outlook
+  nel backlog; il nome si cerca solo in entrata; la verbosità di Asterisk non va alzata a 3 o più
+  in produzione (mostra la chiave); l'esportazione dalla TUI non scrive in `/srv/yggdrasil-import`
+  (sola lettura per il servizio). Dettagli: `packaging/README.md`, sezione 16t.
 - **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
   scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più
