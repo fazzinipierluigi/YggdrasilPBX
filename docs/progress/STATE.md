@@ -36,8 +36,8 @@ Pezzo 6 (rubrica condivisa del tenant con CSV, REST, pannello e TUI, e nome del 
 dal listener su 127.0.0.1; spec `docs/superpowers/specs/2026-12-07-phase3-contacts-design.md`)
 completato sul branch `feat/phase3-contacts`, merge non ancora eseguito (dettaglio nel JOURNAL del
 2026-12-08, «Fase 3, pezzo 6»). Limiti: nessun telefono fisico; vCard, Google e Outlook nel backlog;
-nome solo in entrata; verbosità di Asterisk da non alzare a 3 o più in produzione (mostra la chiave);
-l'esportazione dalla TUI non scrive in `/srv/yggdrasil-import` (sola lettura per il servizio).
+nome solo in entrata; verbosità di Asterisk da non alzare a 3 o più in produzione (mostra la chiave).
+L'esportazione dalla TUI scrive in `/var/lib/yggdrasil/exports/<tenant>/` (Task 10 del piano).
 Pezzo 5 (TFTP integrato in sola lettura e guida DHCP con le opzioni 66, 160 e 43; spec
 `docs/superpowers/specs/2026-12-07-phase3-tftp-pnp-design.md`) completato sul branch
 `feat/phase3-tftp-pnp`, merge non ancora eseguito (dettaglio nel JOURNAL del 2026-12-07, «Fase 3,

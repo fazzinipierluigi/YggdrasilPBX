@@ -47,8 +47,9 @@
   registro chiamate, in entrata e in uscita. Opzioni: sempre, se manca, mai. Prova end-to-end 16t
   (280 verifiche della 16t su debian-12). Limiti: nessun telefono fisico; vCard, Google e Outlook
   nel backlog; il nome si cerca solo in entrata; la verbosità di Asterisk non va alzata a 3 o più
-  in produzione (mostra la chiave); l'esportazione dalla TUI non scrive in `/srv/yggdrasil-import`
-  (sola lettura per il servizio). Dettagli: `packaging/README.md`, sezione 16t.
+  in produzione (mostra la chiave). L'esportazione dalla TUI scrive in
+  `/var/lib/yggdrasil/exports/<tenant>/` (file `0600`, cancellato dopo 7 giorni); l'importazione
+  legge da `/srv/yggdrasil-import/<tenant>/`. Dettagli: `packaging/README.md`, sezione 16t.
 - **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
   scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più

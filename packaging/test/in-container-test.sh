@@ -11483,7 +11483,7 @@ check "extensions.conf: beta ha il suo context cnam e acme il proprio, ognuno ch
 check "nessun Gosub verso tenant-beta-cnam nei context di acme" \
     test "$(grep -c 'Gosub(tenant-beta-cnam' "$ct_conf")" = "0"
 
-echo "-- 21. pannello e TUI: pagine 200 con i testi, 403 senza il modulo; yggdrasil tui --raw con contacts_list, anteprima da cartella, esportazione 0600"
+echo "-- 21. pannello e TUI: pagine 200 con i testi, 403 senza il modulo; yggdrasil tui --raw con contacts_list, anteprima da cartella, esportazione 0600 in /var/lib/yggdrasil/exports"
 ct_total_now=$(ct_total)
 for ct_pagina in "/$tenant_slug/admin/contacts|Rubrica" "/$tenant_slug/admin/contacts/new|Nuovo contatto" "/$tenant_slug/admin/contacts/$ct_id_rossi|Contatto"; do
     ct_path=${ct_pagina%%|*}
@@ -11512,15 +11512,24 @@ check "contacts_import_path in anteprima (dry_run): 2 da creare, nulla scritto" 
 check "dopo l'anteprima i contatti sono ancora $ct_total_now" test "$(ct_total)" = "$ct_total_now"
 check "un nome con percorso è rifiutato come un file mancante" \
     grep -q 'File non disponibile' < <(ct_tui ct-tui-percorso '{"op":"contacts_import_path","file":"../rubrica-16t.csv","mode":"aggiungi","dry_run":true}' 'r')
-# LIMITE NOTO (Task 8, da decidere): contacts_export_path scrive in
-# /srv/yggdrasil-import/<slug>/, ma l'unità ha ProtectSystem=strict con
-# ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil
-# e install.sh crea la cartella root:yggdrasil 0750 (sola lettura per il
-# servizio, come per l'audio): la scrittura non può riuscire. La prova fissa il
-# comportamento reale: errore chiaro sul campo file, nessun file scritto.
-ct_export=$(ct_tui ct-tui-esporta '{"op":"contacts_export_path","q":""}' 'r["Ok"]["file"]')
-check "contacts_export_path: con la cartella in sola lettura dà l'errore chiaro sul campo file (limite noto: $ct_export)" \
-    grep -q 'Impossibile scrivere il file' <<<"$ct_export"
+# L'esportazione scrive nella cartella dei dati del servizio
+# (/var/lib/yggdrasil/exports/<slug>/, cartelle 0700 create dal servizio),
+# scrivibile con systemd (ReadWritePaths) e con OpenRC; la cartella di
+# importazione resta in sola lettura per il servizio. La risposta porta il
+# percorso completo; il file si toglie nella pulizia della 16t.
+ct_export_dir=/var/lib/yggdrasil/exports
+ct_export=$(ct_tui ct-tui-esporta '{"op":"contacts_export_path","q":""}' 'r["Ok"]["path"]')
+check "contacts_export_path: l'esportazione riesce in $ct_export_dir/$tenant_slug/rubrica-AAAAMMGG-hhmmss.csv ($ct_export)" \
+    grep -qE "^$ct_export_dir/$tenant_slug/rubrica-[0-9]{8}-[0-9]{6}(-[0-9]+)?\.csv$" <<<"$ct_export"
+check "il file esportato è yggdrasil:yggdrasil 600" owner_mode_is "$ct_export" "yggdrasil:yggdrasil 600"
+check "cartella delle esportazioni yggdrasil:yggdrasil 700" owner_mode_is "$ct_export_dir" "yggdrasil:yggdrasil 700"
+check "cartella delle esportazioni di $tenant_slug yggdrasil:yggdrasil 700" \
+    owner_mode_is "$ct_export_dir/$tenant_slug" "yggdrasil:yggdrasil 700"
+check "il file esportato comincia con il BOM UTF-8 e l'intestazione ID;Nome;…;Note" \
+    test "$(head -c 3 "$ct_export" 2>/dev/null | od -An -tx1 | tr -d ' ') $(head -n 1 "$ct_export" 2>/dev/null | tail -c +4 | tr -d '\r')" \
+    = "efbbbf ID;Nome;Cognome;Azienda;Email;Ufficio;Cellulare;Casa;Fax;Altro;Note"
+check "il file esportato ha una riga per contatto ($ct_total_now, le note su più righe contano una volta)" \
+    test "$(python3 -c 'import csv,sys; print(sum(1 for _ in csv.reader(open(sys.argv[1], encoding="utf-8-sig", newline=""), delimiter=";")) - 1)' "$ct_export" 2>/dev/null)" = "$ct_total_now"
 check "nessun file rubrica-*.csv scritto nella cartella di importazione" \
     test "$(find "$ct_import_dir" -name 'rubrica-????????-??????*.csv' 2>/dev/null | wc -l)" = "0"
 rm -f "$ct_import_dir/rubrica-16t.csv"
@@ -11626,6 +11635,11 @@ for x in 176 177; do
 done
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
 check "nessun file di prova rimasto in $ct_import_dir" test "$(find "$ct_import_dir" -name 'rubrica-*' 2>/dev/null | wc -l)" = "0"
+case "$ct_export" in
+    "$ct_export_dir/$tenant_slug/rubrica-"*.csv) rm -f -- "$ct_export" ;;
+esac
+check "nessun file esportato rimasto in $ct_export_dir/$tenant_slug" \
+    test "$(find "$ct_export_dir/$tenant_slug" -name 'rubrica-*' 2>/dev/null | wc -l)" = "0"
 rm -rf "$ct_tmp" "$ct_pwn"
 rm -f /root/ct-* /root/ui-ct-* /root/ui-bk-ct-* /root/tui-ct-*
 
@@ -12130,6 +12144,16 @@ check "almeno tre backup in cartella (manuale, prima del ripristino, pianificato
 check "nessun file dei backup (archivi, riepiloghi, chiavi) leggibile da gruppo o altri" \
     test -z "$(find "$bk_dir_21" -maxdepth 1 -type f \( -name 'yggdrasil-*' -o -name 'chiavi.age-identity' \) -perm /077)"
 check "tutto in $bk_dir_21 è dell'utente di servizio" test -z "$(find "$bk_dir_21" ! -user yggdrasil | head -n 1)"
+# Esportazioni della rubrica dalla TUI (16t): cartelle solo dell'utente di
+# servizio.
+if want 16t; then
+    check "cartella delle esportazioni della rubrica yggdrasil:yggdrasil 700" \
+        owner_mode_is /var/lib/yggdrasil/exports "yggdrasil:yggdrasil 700"
+    check "nessun file o cartella delle esportazioni leggibile da gruppo o altri" \
+        test -z "$(find /var/lib/yggdrasil/exports -perm /077 | head -n 1)"
+    check "tutto in /var/lib/yggdrasil/exports è dell'utente di servizio" \
+        test -z "$(find /var/lib/yggdrasil/exports ! -user yggdrasil | head -n 1)"
+fi
 bk_identity_21=$(head -n 1 "$bk_dir_21/chiavi.age-identity")
 check "l'identità dei backup è una chiave post-quantistica" grep -q '^AGE-SECRET-KEY-PQ-1' <<<"$bk_identity_21"
 check "l'identità dei backup non compare nel log del servizio né in quelli dell'init" absent_from_logs "$bk_identity_21"
