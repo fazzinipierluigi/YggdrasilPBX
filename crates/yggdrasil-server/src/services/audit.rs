@@ -68,6 +68,25 @@ pub const CONTACTS_IMPORT: &str = "contacts.import";
 pub const CONTACTS_EXPORT: &str = "contacts.export";
 pub const CONTACTS_SETTINGS: &str = "contacts.settings";
 
+/// Legame utente-interno (oggetto: `<interno> → <id utente>` o l'interno).
+pub const EXTENSION_USER_LINK: &str = "extension.user_link";
+pub const EXTENSION_USER_UNLINK: &str = "extension.user_unlink";
+
+/// Contatti personali (oggetti senza dati personali: id o conteggi).
+pub const PERSONAL_CONTACT_CREATE: &str = "personal_contact.create";
+pub const PERSONAL_CONTACT_UPDATE: &str = "personal_contact.update";
+pub const PERSONAL_CONTACT_DELETE: &str = "personal_contact.delete";
+pub const PERSONAL_CONTACTS_DELETE: &str = "personal_contacts.delete";
+pub const PERSONAL_CONTACTS_DELETE_ALL: &str = "personal_contacts.delete_all";
+pub const PERSONAL_CONTACTS_IMPORT: &str = "personal_contacts.import";
+pub const PERSONAL_CONTACTS_EXPORT: &str = "personal_contacts.export";
+pub const PERSONAL_SETTINGS_UPDATE: &str = "personal_settings.update";
+/// Pulizia di sistema (attore [`SYSTEM_ACTOR`]): id dell'utente e numero
+/// di contatti cancellati.
+pub const PERSONAL_CONTACTS_PURGE: &str = "personal_contacts.purge";
+/// Attore delle voci scritte dal sistema.
+pub const SYSTEM_ACTOR: &str = "sistema";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {

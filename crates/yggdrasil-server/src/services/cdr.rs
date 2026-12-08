@@ -382,6 +382,11 @@ pub async fn settings_update(
             .rekey(&new.default_country)
             .await
             .map_err(ServiceError::internal)?;
+        // Stesso passo per i contatti personali di tutti gli utenti: solo
+        // le chiavi, nessun contenuto (spec dei contatti personali, §9.5).
+        yggdrasil_telephony::contacts::PersonalRekey::run(&tenant.db, &new.default_country)
+            .await
+            .map_err(ServiceError::internal)?;
     }
     if new.timezone != previous.timezone || new.language != previous.language {
         super::regenerate_and_reload(state).await?;

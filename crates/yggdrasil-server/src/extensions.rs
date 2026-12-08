@@ -7,6 +7,7 @@
 //! reload (vedi `yggdrasil_telephony::config_gen::generate_config` e
 //! `AppState::asterisk_reload`).
 
+use crate::auth::TenantUser;
 use crate::services::ServiceError;
 use crate::services::extensions::{
     self as service, ExtensionChanges, ExtensionOptions, NewExtension,
@@ -140,7 +141,10 @@ async fn get_handler(
     Path(NumberPath { number }): Path<NumberPath>,
 ) -> Result<Response, ServiceError> {
     let extension = service::get_extension(&state, &tenant_ctx, &number).await?;
-    Ok(Json(extension).into_response())
+    let user = service::linked_user(&state, &tenant_ctx, &number).await?;
+    let mut value = serde_json::to_value(extension).map_err(ServiceError::internal)?;
+    value["user"] = serde_json::to_value(user).map_err(ServiceError::internal)?;
+    Ok(Json(value).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -390,17 +394,41 @@ async fn clear_pin_handler(
     Ok(StatusCode::OK.into_response())
 }
 
-// --- Legame utente-interno (contratto del Task 1: risponde 501) ---
+// --- Legame utente-interno ---
 
-async fn linkable_users_handler(_auth: Authorized) -> Response {
-    StatusCode::NOT_IMPLEMENTED.into_response()
+async fn linkable_users_handler(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+) -> Result<Response, ServiceError> {
+    Ok(Json(service::linkable_users(&state, &tenant_ctx).await?).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct UserLinkBody {
+    /// `null` (o assente) scollega.
+    #[serde(default)]
+    user_id: Option<String>,
 }
 
 async fn user_link_handler(
     _auth: Authorized,
-    Path(NumberPath { number: _ }): Path<NumberPath>,
-) -> Response {
-    StatusCode::NOT_IMPLEMENTED.into_response()
+    State(state): State<AppState>,
+    Extension(tenant_ctx): Extension<TenantContext>,
+    Extension(TenantUser(actor)): Extension<TenantUser>,
+    Path(NumberPath { number }): Path<NumberPath>,
+    Json(body): Json<UserLinkBody>,
+) -> Result<Response, ServiceError> {
+    service::set_user_link(
+        &state,
+        &tenant_ctx,
+        &actor,
+        &number,
+        body.user_id.as_deref(),
+    )
+    .await?;
+    let user = service::linked_user(&state, &tenant_ctx, &number).await?;
+    Ok(Json(serde_json::json!({ "number": number, "user": user })).into_response())
 }
 
 // --- Postazioni condivise ---

@@ -630,6 +630,10 @@ async fn service_main() {
         tftp: Default::default(),
     };
 
+    // Dati e legami dei contatti personali di utenti che non esistono più,
+    // dopo le migrazioni e prima della generazione della configurazione.
+    yggdrasil_server::services::personal_contacts::purge_orphans_all(&state).await;
+
     // Istantanea iniziale del firewall HTTP, prima di servire: se non si
     // legge, meglio non partire che servire senza blocchi.
     if let Err(error) = yggdrasil_server::security::rebuild_snapshot(&state).await {

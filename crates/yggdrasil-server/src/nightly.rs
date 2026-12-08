@@ -50,6 +50,9 @@ pub async fn run(state: AppState) {
                 () = tokio::time::sleep(wait) => {}
             }
         }
+        // Prima della rigenerazione: un legame tolto dalla pulizia dei
+        // contatti personali arriva alla configurazione di stanotte.
+        crate::services::personal_contacts::purge_orphans_all(&state).await;
         tracing::info!("rigenerazione notturna della configurazione di Asterisk");
         // L'errore è già nel log.
         let _ = regenerate_and_reload(&state).await;
