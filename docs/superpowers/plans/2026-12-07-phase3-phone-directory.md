@@ -244,7 +244,7 @@
 - Produces: la sezione 16v con i 27 casi della spec §19; interni 161-163, utente `pd161`, sei telefoni, contatti `Prova16v NN`, impostazioni e file ripuliti a fine sezione (numeri, MAC, nomi e utenti verificati liberi rispetto a 16a-16u prima di scriverla); la roadmap con la Fase 3 chiusa.
 
 - [x] **Step 1: Scrivere la sezione 16v**: preparazione (SHA-256 dei file di configurazione dei sei telefoni con la directory spenta, interni, utente, legame, telefoni, contatti) e i 27 casi; il caso 17 solo con il TFTP acceso come nella 16s; il caso 23 conta le richieste con un ciclo di `curl`; il caso 24 cerca nomi e numeri dei contatti personali di prova, `bianchi`, `7654321` e il token nel log del servizio e in `audit_log`.
-- [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
+- [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
 - [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16a-16v verdi.
 - [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16a-16v verdi.
 - [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
