@@ -250,8 +250,15 @@ Domande della spec §20, ognuna con l'evidenza (comando, uscita) nel documento; 
 
 - [x] Commit delle correzioni rimaste aperte (CSV, archivio, TUI, pannello)
 - [x] Merge di `develop` e spostamento dei test nuovi in `tests/it/`
-- [ ] Test dei crate toccati con `packaging/dev/test.sh`, clippy e fmt
+- [x] Test dei crate toccati con `packaging/dev/test.sh`, clippy e fmt
 - [ ] Merge locale su `develop`
+
+### Task 10: Esportazione della rubrica dalla TUI che funziona davvero
+
+- [ ] `contacts_export_path` scrive in `/var/lib/yggdrasil/export/<slug>/` (scrivibile dal servizio con systemd e OpenRC), file `0600` come da spec; la risposta riporta il percorso completo; test
+- [ ] 16t: il caso diventa «l'esportazione riesce, file 0600 dell'utente di servizio nella cartella di esportazione», pulizia del file a fine sezione; README e `packaging/README.md` aggiornati
+- [ ] Test dei moduli toccati, clippy e fmt
+- [ ] install-test su debian-12 e alpine-3.22 verdi
 
 ---
 
