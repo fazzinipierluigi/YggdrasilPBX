@@ -50,6 +50,21 @@
   in produzione (mostra la chiave). L'esportazione dalla TUI scrive in
   `/var/lib/yggdrasil/exports/<tenant>/` (file `0600`, cancellato dopo 7 giorni); l'importazione
   legge da `/srv/yggdrasil-import/<tenant>/`. Dettagli: `packaging/README.md`, sezione 16t.
+- **Contatti personali e legame utente-interno** (Fase 3, pezzo 7): ogni utente del pannello,
+  anche senza alcun modulo, ha la pagina «I miei contatti» (`/{t}/admin/me/contacts`, REST
+  `/{t}/me/contacts…`) con gli stessi campi, ricerca e CSV della rubrica condivisa, fino a 2000
+  contatti, e «Cancella tutti i miei contatti». Li vede solo lui: nessun permesso, nemmeno di
+  `tenant-admin`, apre i contatti altrui; audit e log non ne riportano mai i contenuti.
+  L'amministratore con `Extensions: Scrittura` lega un utente a un interno (uno a uno, anche
+  dalla TUI): sulle chiamate in entrata dirette a quell'interno il nome viene prima dai contatti
+  personali dell'utente, poi dalla rubrica condivisa, poi dal provider, con una sola richiesta
+  per chiamata; l'utente può spegnere la scelta. I dati di un utente rimosso si cancellano
+  all'avvio e ogni notte; contatti e legame sono nel backup del tenant. Prova end-to-end 16u.
+  Limiti: il nome personale si cerca solo quando la destinazione della rotta è un interno (ring
+  group, code e IVR usano la rubrica condivisa); il nome segue la chiamata (cellulare, follow-me,
+  trasferimenti, segreteria); chi gestisce server, database o backup legge tutto; gli utenti
+  oltre al primo si creano ancora in MongoDB. Dettagli: `packaging/README.md`, «Contatti
+  personali».
 - **Provisioning dei telefoni** (Fase 3, in corso): inventario per tenant e configurazione
   scaricata in HTTPS da un URL con token per 47 modelli di Yealink (anche le basi DECT W60B,
   W70B, W80B), Snom, Grandstream, Fanvil, Poly e Gigaset (basi DECT N610, N670, N870); più

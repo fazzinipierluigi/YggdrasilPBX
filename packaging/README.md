@@ -1499,6 +1499,53 @@ mostrano che Asterisk lega `0.0.0.0:5060` senza `SO_REUSEADDR` né `SO_REUSEPORT
 `security.log`. L'unica strada senza patch è legare Asterisk a un indirizzo unicast per interfaccia
 (cambia `asterisk_config`). Fino ad allora: DHCP (opzioni 66 e 160) o l'URL scritto a mano.
 
+## Contatti personali (Fase 3, pezzo 7)
+
+Spec `docs/superpowers/specs/2026-12-07-phase3-personal-contacts-design.md`. Migrazione del
+tenant 19 (indici di `personal_contacts` e indice unico parziale `user_id` su `extensions`); il
+seed delle ACL resta alla versione 8 e `check-security` non cambia (17 controlli).
+
+- **Chi li vede.** Ogni utente autenticato del tenant, anche senza ruoli, ha i propri contatti
+  (stessi campi, ricerca e CSV della rubrica condivisa) nella pagina «I miei contatti»
+  (`/{t}/admin/me/contacts`, gruppo «Personale» della barra) e nella REST `/{t}/me` e
+  `/{t}/me/contacts…`. Un utente senza `Stato: Lettura` atterra lì dopo il login. Il
+  proprietario viene solo dalla sessione: nessun parametro, campo o colonna del CSV ne indica un
+  altro, e un id altrui dà lo stesso 404 di un id inesistente. Nessun permesso apre i contatti
+  altrui, nemmeno per `tenant-admin`, `privacy-admin` o il breakglass.
+- **Cosa vede l'amministratore.** Né la rubrica condivisa (elenco, ricerca, esportazione,
+  `lookup`), né il registro chiamate, né le chiamate attive, né la TUI mostrano contatti
+  personali. L'audit ha solo azioni, id e conteggi (`personal_contact.create`, `.update`,
+  `.delete`, `personal_contacts.delete`, `.delete_all`, `.import`, `.export`, `.purge`,
+  `personal_settings.update`, `extension.user_link`, `extension.user_unlink`), mai nomi,
+  numeri, email o note; anteprima e `lookup` non lo scrivono.
+- **Legame con l'interno.** Lo imposta l'amministratore con `Extensions: Scrittura`
+  (`PUT /{t}/extensions/{n}/user` con `{"user_id": "<id>" | null}`, elenco da
+  `GET /{t}/extensions/linkable-users`, campo «Utente collegato» nel form dell'interno del
+  pannello e della TUI). Uno a uno: utente già legato altrove o interno già legato a un altro
+  utente danno 409 e il legame esistente resta; utente inesistente e postazione condivisa 422.
+  L'utente non può legarsi da solo. Ogni legame e scollegamento rigenera la configurazione.
+- **Ordine dei nomi.** Per una chiamata in entrata la cui destinazione è un interno legato: il
+  contatto personale dell'utente (se la sua scelta «Usa i miei contatti per il nome del
+  chiamante» è accesa), poi la rubrica condivisa, poi il nome del provider; l'opzione del tenant
+  (sempre, se manca, mai) vale per entrambe le fonti. Il `Gosub` verso
+  `tenant-{slug}-cnam` sta in ogni ramo di destinazione della rotta, dopo le regole d'orario:
+  una sola `CURL()` per chiamata, con la destinazione vera. Il context esiste con almeno un
+  contatto condiviso o un interno legato; i contatti personali non cambiano mai
+  `extensions.conf`. Nel registro chiamate resta il nome condiviso o quello del provider.
+- **Cancellazione e pulizia.** «Cancella tutti i miei contatti» per l'utente. I contatti, la
+  scelta e il legame di un utente tolto da `users` si cancellano all'avvio del servizio e ogni
+  notte (audit `personal_contacts.purge`, attore `sistema`); nel frattempo un legame orfano non
+  dà nomi. Un interno cancellato porta via il legame, non i contatti.
+- **Backup.** `personal_contacts` e `personal_settings` sono nel backup cifrato del tenant; il
+  ripristino riporta contatti e legami allo stesso istante.
+- **Limiti.** 2000 contatti per utente; importazione fino a 1 MiB (413) e 2000 righe (422). Il
+  nome personale si cerca solo se la destinazione della rotta (o della regola d'orario) è un
+  interno: ring group, code, IVR e le altre destinazioni usano la rubrica condivisa. Il nome
+  segue la chiamata: arriva a tutti i telefoni che squillano per l'interno legato (cellulare,
+  follow-me, filtro segretaria, trasferimenti), al `.txt` della segreteria e al `From` della
+  gamba verso il cellulare. Chi gestisce il server, MongoDB o la chiave dei backup legge tutto.
+  Gli utenti oltre al primo si creano ancora in MongoDB (la gestione utenti non esiste).
+
 ## La unit (systemd)
 
 `After=network-online.target` (con `Wants=`); fino al pezzo 3 c'era anche `mongod.service`,
@@ -1649,6 +1696,14 @@ privilegiati), alla rete Docker e alle immagini di test (quella del sistema e qu
 che si ricostruisce a ogni esecuzione); ogni comando `docker` ha un `timeout`. Non viene
 toccato l'host.
 
+Requisiti d'ambiente verificati sui giri completi: su alpine (musl) l'`age` dell'host collegato
+a glibc non parte («cannot execute») e il caso 8 della 16n lo vuole: serve un `age` 1.3 o più
+recente statico (`CGO_ENABLED=0 go build`), indicato con `YGGDRASIL_AGE_DIR`. In un worktree
+git l'archivio `asterisk-build/dist/asterisk-22.11.0-linux-x86_64.tar.gz` (ignorato da git)
+va collegato da quello del checkout principale (`ln -f`), altrimenti lo script esce subito con
+«artefatto mancante». Due esecuzioni possono girare insieme: container, rete e immagini hanno
+il PID nel nome e non pubblicano porte.
+
 Variabili facoltative: `YGGDRASIL_INSTALL_TEST_MODE` (sotto); `YGGDRASIL_RELEASE_VERSION`
 (quale tarball); `YGGDRASIL_ARTIFACTS_DIR`, una directory da cui prendere tarball, strumento e
 `.sha256` invece di `packaging/dist/` e `asterisk-build/dist/` (per esempio i file di una
@@ -1659,10 +1714,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16t`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16u`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16t` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16u` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2469,6 +2524,50 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     servizio. Limiti: nessun telefono fisico; vCard, Google e Outlook nel
     backlog; il nome si cerca solo in entrata; la verbosità di Asterisk non va alzata a 3 o più in
     produzione perché mostra la chiave del listener. La 16m non cambia (17 controlli).
+16u. Contatti personali e legame utente-interno (Fase 3, pezzo 7). Gira subito dopo la 16t e,
+    come lei, vuole solo la 16c (tenant acme e beta, trunk `prov`, sessioni, telefoni SIPp); usa
+    gli aiuti della 16t (`ct_call`, `ct_json`, `ct_tui`…), che una 16t saltata lascia definiti.
+    Interni 178 (porta 5178) e 179 (porta 5179), 180 (postazione senza telefono) e 181 (senza
+    rotte, creato e cancellato nel caso 18); ring group `rg16u` (178 e 179 insieme); orario
+    `pc16usempre`; rotte `ct16u` (DID 0612000178 a 178), `ct16u2` (DID 0612000179 a 179, con la
+    regola d'orario verso 178 accesa e spenta) e `ct16u3` (DID 0612000180 a `rg16u`). Utenti
+    `pc178` e `pc179` senza ruoli e `pc16u-registro` (Cdr, PersonalData, ActiveCalls e Contacts:
+    Lettura), creati con mongosh dall'operazione `personali-utenti` di `install-test.sh`; gli
+    script python3 e i CSV sono generati dentro la sezione. Casi provati (spec §18):
+    preparazione con lo SHA-256 di `extensions.conf` prima del primo legame; migrazione 19 con
+    gli indici e il seed ancora alla versione 8; accesso senza moduli (atterraggio su «I miei
+    contatti», `/me` senza interno, 403 su rubrica e interni, 401 senza sessione); legame (409
+    per utente o interno già legati, 422 per postazione e utente inesistente, 403 senza
+    Extensions, nome e opzioni dell'interno che non toccano il legame); CRUD personale con
+    rifiuti 422 e `extensions.conf` invariato; isolamento fra utenti (stesso 404 per l'id altrui
+    e per quello inesistente, cancellazione multipla a 0); l'amministratore non legge (né `/me`
+    né rubrica condivisa, `owner` nel corpo o nella query ignorato); nome personale prima di
+    quello condiviso, solo personale, scelta spenta e riaccesa; ring group (nome condiviso a
+    entrambi); regola d'orario (nome di 178 quando la regola porta a 178, una sola ricerca per
+    chiamata dai contatori); opzioni del tenant `se_manca` e `mai`; registro e chiamate attive
+    senza nome né id personali; configurazione invariata (scollegato 178 e senza contatti
+    condivisi lo SHA-256 torna quello di prima); limiti (413, 422 per le righe e per i 2000
+    contatti, nulla scritto); CSV con BOM, `;` e `'+39…` reimportato in «sostituisci» con
+    `dry_run` senza differenze; «cancella tutti»; interno cancellato con i contatti che restano;
+    utente rimosso da `users` con legame orfano senza nomi e pulizia al riavvio; backup e
+    ripristino del tenant con contatti, legame e nome personale che tornano; pannello (gruppo
+    «Personale», «Utente collegato») e TUI (`extension_linkable_users`, `extension_link_set`,
+    nessuna operazione sui contatti personali); isolamento fra tenant; riservatezza (nomi,
+    numeri, email e note assenti dal log del servizio, da `audit_log` e dal log di Asterisk,
+    azioni di audit presenti, comprese `personal_contacts.import` e `personal_contacts.delete`
+    da un'importazione e una cancellazione multipla vere). Scostamenti dalla spec (§18): ordine
+    1-12, 14, 13, 15-23 (il caso 13 vuole zero contatti condivisi); il caso 14 legge le chiamate
+    attive durante una chiamata di 8 s come quella del caso 7; nel caso 19 i telefoni di 178 e
+    179 si registrano di nuovo dopo il riavvio; il caso 22 non chiama via SIP un DID di beta
+    (beta non ha trunk) e prova l'isolamento con richieste dirette a `/cnam/beta` con la chiave
+    vera letta via ARI. Il ruolo di `pc16u-registro` ha anche Contacts: Lettura perché senza il
+    registro nasconde l'id del contatto (spec del pezzo 6, §11); prima del confronto finale di
+    `extensions.conf` la sezione rimette nome e opzioni di 178 (il nome è nel dialplan con
+    `CALLERID(name)`, `max_devices` nei passi di `YGG_DIAL`); il contatto personale nel backup si
+    cerca per nome, cognome ed email, campi separati del BSON. Limiti: nessun telefono fisico;
+    nome personale solo quando la destinazione della rotta è un interno; il nome segue la
+    chiamata; chi gestisce server, database e backup legge tutto; gli utenti si creano in
+    MongoDB. La 16m non cambia (17 controlli).
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

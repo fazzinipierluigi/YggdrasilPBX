@@ -216,16 +216,16 @@
 
 - [x] **Step 1: Scrivere la sezione 16u**: preparazione (interni, ring group, rotte con la regola d'orario attivabile, utenti senza ruoli, SHA-256 di `extensions.conf` prima del primo legame con zero contatti condivisi) e i 23 casi; il caso 11 conta le richieste dai contatori della ricerca; il caso 19 toglie l'utente da `users` e riavvia il servizio; il caso 23 cerca nomi, numeri ed email dei contatti personali nei log del servizio, in `audit_log` e nel log di Asterisk.
 - [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
-- [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16a-16u verdi.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16a-16u verdi.
-- [ ] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` modificato oltre a quelli del Task 4.
-- [ ] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nome personale solo verso un interno come destinazione della rotta; il nome segue la chiamata; chi gestisce server, database e backup legge tutto; gestione utenti ancora in MongoDB) e i Ruling di questo piano.
-- [ ] **Step 7: Commit** `test: prova end-to-end dei contatti personali`.
+- [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16a-16u verdi.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16a-16u verdi.
+- [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` modificato oltre a quelli del Task 4.
+- [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nome personale solo verso un interno come destinazione della rotta; il nome segue la chiamata; chi gestisce server, database e backup legge tutto; gestione utenti ancora in MongoDB) e i Ruling di questo piano.
+- [x] **Step 7: Commit** `test: prova end-to-end dei contatti personali`.
 
 ### Task 8: Riallineamento al nuovo processo di test (develop cad2d0a)
 
 - [x] Merge del pezzo 6 riallineato e spostamento dei test nuovi in `tests/it/`
-- [ ] Test dei crate toccati con `packaging/dev/test.sh`, clippy e fmt
+- [x] Test dei crate toccati con `packaging/dev/test.sh`, clippy e fmt
 
 ### Task 9: Correzioni emerse scrivendo la 16u
 

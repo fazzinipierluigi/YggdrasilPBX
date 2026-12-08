@@ -1,6 +1,6 @@
 # Roadmap
 
-Aggiornato: 2026-12-07
+Aggiornato: 2026-12-08
 
 Fonte: `docs/kickoff.md` §15 (dodici fasi), con il catalogo funzionale in
 `docs/feature-catalog.md` come dettaglio delle fasi 2-8. Stato reale verificato sul codice
@@ -27,6 +27,24 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
   (`docs/mongodb.md`; ADR-0001, correzione 2026-10-06);
 - Docker usato solo come strumento di test (container MongoDB della suite, test di
   installazione su matrice di distribuzioni); il prodotto non usa container.
+
+## Fase 3, pezzo 7: contatti personali e legame utente-interno (branch `feat/phase3-personal-contacts`, merge non ancora eseguito)
+
+Spec `docs/superpowers/specs/2026-12-07-phase3-personal-contacts-design.md`, piano
+`docs/superpowers/plans/2026-12-07-phase3-personal-contacts.md`. Legame facoltativo uno a uno
+fra un utente del pannello e un interno, impostato dall'amministratore (`Extensions:
+Scrittura`, web e TUI); contatti personali per ogni utente autenticato, anche senza moduli
+(stessi campi, ricerca e CSV della rubrica condivisa, collezione `personal_contacts` separata,
+fino a 2000 per utente), pagina «I miei contatti» e REST `/{t}/me`; nome del chiamante dai
+contatti personali dell'utente dell'interno chiamato, poi dalla rubrica condivisa, poi dal
+provider, con una sola `CURL()` per chiamata (il `Gosub` sta in ogni ramo di destinazione);
+pulizia dei dati degli utenti rimossi all'avvio e ogni notte; audit senza contenuti; backup;
+migrazione del tenant 19; seed delle ACL (8) e `check-security` (17) invariati. Prova 16u verde
+il 2026-12-08: giro completo su debian-12 con 4051 verifiche e su alpine-3.22 con 4053
+verifiche; suite della workspace 3393 test verdi. Limiti: nome personale solo quando la
+destinazione della rotta è un interno; il nome segue la chiamata (cellulare, follow-me,
+trasferimenti, segreteria); chi gestisce server, database e backup legge tutto; gli utenti oltre
+al primo si creano ancora in MongoDB.
 
 ## Fase 3, pezzo 6: rubrica condivisa e nome del chiamante (branch `feat/phase3-contacts`, merge non ancora eseguito)
 
@@ -157,7 +175,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 0 | Fondamenta: workspace, 4 ADR, RBAC minimo, Mongo, supervisor di Asterisk. Uscita: su macchina pulita `yggdrasil` si auto-bootstrappa con Asterisk, **la UI temata risponde**, un accesso senza permesso riceve 403 | **Chiusa** il 2026-10-16 (UI web, merge di `feat/phase0-ui` in `develop`). La verifica end-to-end di una chiamata su Asterisk reale passa alla Fase 1 (confermato dall'utente) |
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) chiuso (merge in `develop` il 2026-11-30). Pezzo 6 (registrazioni ed esportazione del registro, §5, spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) chiuso (merge in `develop` il 2026-12-01), con la prova end-to-end (sezione 16l) verde su debian-12 e alpine-3.22. Pezzo 7 (sicurezza, §9: firewall applicativo, rilevamento delle intrusioni, controllo dell'hardening, spec `docs/superpowers/specs/2026-12-01-phase2-security-design.md`) chiuso (merge in `develop` il 2026-12-02), con la prova end-to-end (sezione 16m) verde su debian-12 e alpine-3.22. Pezzo 8 (backup e ripristino, §11, spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`) chiuso (merge in `develop` il 2026-12-04): backup interni opzionali e spenti di default, ripristino di un tenant a caldo e ripristino completo a freddo, prova end-to-end nella sezione 16n verde su debian-12 e alpine-3.22. La Fase 2 è chiusa |
-| 3 | Provisioning e rubriche | In corso, in pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning HTTPS, sezione 16o) chiuso (merge in `develop` il 2026-12-05). Pezzo 2 (catalogo dei modelli e tasti programmabili, sezione 16p) chiuso (merge in `develop` il 2026-12-05). Pezzo 3 (file personalizzati e firmware, sezione 16q) completato sul branch `feat/phase3-templates-firmware`, prova end-to-end verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito. Pezzo 5 (TFTP integrato e guida DHCP, sezione 16s; Plug-and-Play rinviato alla Fase 11) completato sul branch `feat/phase3-tftp-pnp`, prova verde su debian-12; merge non ancora eseguito. Pezzo 6 (rubrica condivisa e nome del chiamante, sezione 16t) completato sul branch `feat/phase3-contacts`, prova verde su debian-12; merge non ancora eseguito |
+| 3 | Provisioning e rubriche | In corso, in pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`). Pezzo 1 (telefoni e provisioning HTTPS, sezione 16o) chiuso (merge in `develop` il 2026-12-05). Pezzo 2 (catalogo dei modelli e tasti programmabili, sezione 16p) chiuso (merge in `develop` il 2026-12-05). Pezzo 3 (file personalizzati e firmware, sezione 16q) completato sul branch `feat/phase3-templates-firmware`, prova end-to-end verde su debian-12 e alpine-3.22; merge in `develop` non ancora eseguito. Pezzo 5 (TFTP integrato e guida DHCP, sezione 16s; Plug-and-Play rinviato alla Fase 11) completato sul branch `feat/phase3-tftp-pnp`, prova verde su debian-12; merge non ancora eseguito. Pezzo 6 (rubrica condivisa e nome del chiamante, sezione 16t) completato sul branch `feat/phase3-contacts`, prova verde su debian-12; merge non ancora eseguito. Pezzo 7 (contatti personali e legame utente-interno, sezione 16u) completato sul branch `feat/phase3-personal-contacts`, giro completo verde su debian-12 e alpine-3.22; merge non ancora eseguito |
 | 4 | API/WebSocket/Web CTI | Da fare |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
 | 6 | AI Agents v1: vault, tre tipi di tool, tool di sistema, tre fasi, Agent Studio | Da fare; `yggdrasil-bifrost`, `yggdrasil-vault`, `yggdrasil-sandbox`, `muspell` vuoti |
