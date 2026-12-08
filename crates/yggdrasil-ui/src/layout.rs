@@ -406,7 +406,7 @@ const TENANT_GROUPS: [&str; 3] = ["Panoramica", "Telefonia", "Sistema"];
 /// a ogni sessione del tenant (accesso `TenantSelf`, nessun permesso).
 fn personal_nav_item(tenant: &str) -> NavItem {
     NavItem::new(
-        format!("/{tenant}/me/contacts"),
+        format!("/{tenant}/admin/me/contacts"),
         crate::personal_contacts::PAGE_TITLE,
         NavIcon::PersonalContacts,
     )

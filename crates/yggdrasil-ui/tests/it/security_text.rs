@@ -311,6 +311,7 @@ fn every_personal_and_link_message_reaches_the_browser() {
         "Una postazione condivisa non si lega a un utente"
     ));
     assert!(is_manage_message("Utente inesistente"));
+    assert!(is_manage_message("Interno già legato a un altro utente"));
 }
 
 #[test]
@@ -326,6 +327,10 @@ fn link_messages_outside_the_list_are_not_known() {
     assert_eq!(
         extension_texts::known_link_message("Utente già legato all'interno a b"),
         None
+    );
+    assert_eq!(
+        extension_texts::known_link_message("Interno già legato a un altro utente").as_deref(),
+        Some(extension_texts::LINK_EXTENSION_TAKEN)
     );
     assert_eq!(extension_texts::known_link_message("segreto"), None);
 }

@@ -300,8 +300,11 @@ contatti fa una ricerca vuota (circa 2 ms) per chiamata.
   ruoli, password né altro.
 - Rifiuti: utente inesistente 422 (`field: user_id`); utente già legato a un altro interno 409
   con il numero di quell'interno (va scollegato prima: niente spostamenti impliciti)
-  **[scelta mia]**; interno postazione (`hot_desk: true`) 422 («Una postazione condivisa non si
-  lega a un utente»: è di chi la occupa, §15); interno inesistente 404.
+  **[scelta mia]**; interno già legato a un altro utente 409 «Interno già legato a un altro
+  utente» (`field: user_id`): il legame esistente resta, senza audit né rigenerazione; va
+  scollegato prima, come per l'utente (rifare lo stesso legame è un 200 innocuo); interno
+  postazione (`hot_desk: true`) 422 («Una postazione condivisa non si lega a un utente»: è di
+  chi la occupa, §15); interno inesistente 404.
 - L'utente **non** può legarsi da solo **[scelta mia]**: si darebbe i nomi delle chiamate di un
   interno altrui.
 - Il dettaglio dell'interno (`Extensions: Lettura`) mostra l'utente legato (`username` e
@@ -395,14 +398,17 @@ Rotte dell'amministratore (con `RequiredPermission` su `Extensions`):
 
 ## 11. Pagine di accesso e barra
 
+- **Percorsi delle pagine**: sotto `/{t}/admin/me/contacts…`, come ogni pagina del pannello;
+  la REST resta `/{t}/me/contacts…` (§10). Stessi percorsi per pagina e REST mandavano axum in
+  panic all'unione dei router (`Overlapping method route`).
 - **Atterraggio dopo il login**: `/{t}/` se l'utente ha `Stato: Lettura`, altrimenti
-  `/{t}/me/contacts` **[scelta mia]**: un utente senza ruoli oggi atterra su «Accesso negato».
+  `/{t}/admin/me/contacts` **[scelta mia]**: un utente senza ruoli oggi atterra su «Accesso negato».
 - **Barra**: un gruppo nuovo «Personale» in fondo a `tenant_nav_groups`, con «I miei contatti»
   per ogni sessione del tenant. `tenant_nav` (condivisa con la TUI) non cambia.
 
 ## 12. Pannello web (solo componenti rust-ui, a tutta larghezza)
 
-- **Pagina «I miei contatti»** (`/{t}/me/contacts`, `UiAccess::TenantSelf`):
+- **Pagina «I miei contatti»** (`/{t}/admin/me/contacts`, `UiAccess::TenantSelf`):
   - Card in alto «Il tuo interno»: numero e nome dell'interno legato, oppure «Nessun interno
     collegato: chiedi all'amministratore»; Switch «Usa i miei contatti per il nome del
     chiamante» (disattivato e spiegato se non c'è interno) e una riga che dice che vale solo per
@@ -413,7 +419,7 @@ Rotte dell'amministratore (con `RequiredPermission` su `Extensions`):
     esporta» (come la rubrica condivisa, con i limiti personali).
   - Nota fissa sulla riservatezza: «Questi contatti li vedi solo tu. Il nome di un contatto può
     comparire sui telefoni che ricevono la chiamata dal tuo interno.»
-- **Form** (`/{t}/me/contacts/new`, `/{t}/me/contacts/{id}`): lo stesso componente del form
+- **Form** (`/{t}/admin/me/contacts/new`, `/{t}/admin/me/contacts/{id}`): lo stesso componente del form
   della rubrica condivisa, con il percorso di salvataggio personale.
 - **Form dell'interno** (amministratore): Select (o Combobox, se il catalogo rust-ui del
   progetto lo offre) «Utente collegato» con «Nessuno» e gli utenti di `linkable-users` (quelli
@@ -487,7 +493,7 @@ che numeri, DID, nomi e utenti siano liberi.
 **Casi.**
 1. **Migrazione.** Dopo l'avvio sul database dei pezzi precedenti: migrazione 19 applicata,
    indici di §9.3 presenti, seed delle ACL ancora alla versione 8.
-2. **Accesso dell'utente senza moduli.** `pc178` entra: il login porta a `/{t}/me/contacts`
+2. **Accesso dell'utente senza moduli.** `pc178` entra: il login porta a `/{t}/admin/me/contacts`
    (200, testi attesi); `GET /{t}/me` 200 con `extension: null`; `/{t}/me/contacts` 200 vuoto;
    `/{t}/contacts` e `/{t}/extensions` 403; senza sessione 401 su ogni rotta `/me`.
 3. **Legame.** L'amministratore lega `pc178` a 178: 200, `GET /{t}/me` di `pc178` mostra 178,

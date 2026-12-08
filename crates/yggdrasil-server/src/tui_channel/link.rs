@@ -4,7 +4,7 @@
 //! rotte REST (`GET /extensions/linkable-users`, `PUT /extensions/{n}/user`):
 //! stesso permesso (`Extensions: Scrittura`), stessi casi (interno
 //! inesistente 404, utente inesistente o postazione 422, utente già legato
-//! altrove 409) e stessi messaggi. Un errore del database è il messaggio
+//! altrove o interno già legato a un altro utente 409) e stessi messaggi. Un errore del database è il messaggio
 //! generico: il testo resta nel log.
 
 use crate::services::ServiceError;

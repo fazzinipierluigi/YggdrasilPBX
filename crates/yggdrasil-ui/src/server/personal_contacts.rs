@@ -1,4 +1,4 @@
-//! Tipi delle pagine dei contatti personali (`/{t}/me/contacts`), Fase 3,
+//! Tipi delle pagine dei contatti personali (`/{t}/admin/me/contacts`), Fase 3,
 //! pezzo 7. Righe, moduli, dettagli e prove di un numero sono quelli della
 //! rubrica condivisa ([`super::contacts`]): qui solo l'utente e il suo
 //! interno.

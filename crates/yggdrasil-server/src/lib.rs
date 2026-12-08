@@ -33,6 +33,7 @@
 //! sezione "Fuori scope" della spec).
 
 pub mod active_calls;
+mod app;
 pub mod auth;
 pub mod backup;
 pub mod call_routes;
@@ -104,6 +105,7 @@ pub mod ui_voicemail;
 pub mod voicemail;
 pub mod voicemail_watch;
 
+pub use app::app_router;
 pub use config::{
     AsteriskRelease, Config, DEFAULT_TUI_SOCKET, LoggingConfig, Mode, ServerConfigError,
     SipTlsSection, asterisk_log_path, load_config,

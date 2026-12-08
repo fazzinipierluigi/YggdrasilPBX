@@ -652,6 +652,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::personal_contacts::FILE_TOO_BIG,
     crate::personal_contacts::FILE_TOO_MANY_ROWS,
     crate::extensions::LINK_ALREADY_USED,
+    crate::extensions::LINK_EXTENSION_TAKEN,
     crate::extensions::LINK_HOT_DESK,
     crate::extensions::LINK_UNKNOWN_USER,
     INVALID_RECORDING_RETENTION,

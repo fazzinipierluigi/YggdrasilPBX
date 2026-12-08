@@ -485,17 +485,17 @@ pub const UI_PAGES: &[UiPage] = &[
     // Contatti personali (Fase 3, pezzo 7): ogni utente del tenant, sui
     // propri dati.
     UiPage {
-        path: "/{tenant}/me/contacts",
+        path: "/{tenant}/admin/me/contacts",
         access: UiAccess::TenantSelf,
         operation: "ui.personal_contacts",
     },
     UiPage {
-        path: "/{tenant}/me/contacts/new",
+        path: "/{tenant}/admin/me/contacts/new",
         access: UiAccess::TenantSelf,
         operation: "ui.personal_contact_new",
     },
     UiPage {
-        path: "/{tenant}/me/contacts/{id}",
+        path: "/{tenant}/admin/me/contacts/{id}",
         access: UiAccess::TenantSelf,
         operation: "ui.personal_contact_detail",
     },

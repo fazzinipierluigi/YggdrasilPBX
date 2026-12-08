@@ -125,7 +125,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/schedules", "Orari"),
     ("/acme/admin/classes", "Classi di servizio"),
     ("/acme/admin/settings", "Impostazioni"),
-    ("/acme/me/contacts", "I miei contatti"),
+    ("/acme/admin/me/contacts", "I miei contatti"),
 ];
 
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn entries_are_filtered_by_the_permissions_of_the_user() {
     let expected = owned(&[
         ("/acme/admin/extensions", "Interni"),
         ("/acme/admin/queues", "Code"),
-        ("/acme/me/contacts", "I miei contatti"),
+        ("/acme/admin/me/contacts", "I miei contatti"),
     ]);
     assert_eq!(sidebar_links(&html), expected, "{html}");
     assert_eq!(mobile_links(&html), expected, "{html}");
@@ -189,7 +189,7 @@ fn dashboard_entry_requires_stato_lettura() {
             NavGroup {
                 label: "Personale",
                 items: vec![NavItem {
-                    href: "/acme/me/contacts".to_string(),
+                    href: "/acme/admin/me/contacts".to_string(),
                     label: "I miei contatti",
                     icon: NavIcon::PersonalContacts,
                     active: false,
@@ -458,7 +458,7 @@ async fn platform_shell_has_the_platform_entries() {
 async fn no_permissions_in_context_means_no_entries() {
     let html = render("/acme/admin/extensions", None);
     // Resta solo la voce «Personale»: non chiede alcun permesso.
-    let only = owned(&[("/acme/me/contacts", "I miei contatti")]);
+    let only = owned(&[("/acme/admin/me/contacts", "I miei contatti")]);
     assert_eq!(sidebar_links(&html), only, "{html}");
     assert_eq!(mobile_links(&html), only, "{html}");
 }

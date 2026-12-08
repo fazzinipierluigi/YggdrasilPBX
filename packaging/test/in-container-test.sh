@@ -11909,12 +11909,12 @@ check "indice di extensions { user_id } unico e parziale (solo stringhe)" \
 echo "-- 2. accesso senza moduli: pc178 atterra su «I miei contatti», /me senza interno, 403 su rubrica e interni, 401 senza sessione"
 pc_cookie178=$(pc_login pc-login-178 pc178 || true)
 check "login di pc178 (nessun ruolo) -> 303 con il cookie" test -n "$pc_cookie178"
-check "il login di pc178 porta a /$tenant_slug/me/contacts ($(header_values pc-login-178 location))" \
-    test "$(header_values pc-login-178 location)" = "/$tenant_slug/me/contacts"
+check "il login di pc178 porta a /$tenant_slug/admin/me/contacts ($(header_values pc-login-178 location))" \
+    test "$(header_values pc-login-178 location)" = "/$tenant_slug/admin/me/contacts"
 pc_cookie179=$(pc_login pc-login-179 pc179 || true)
 check "login di pc179 (nessun ruolo)" test -n "$pc_cookie179"
-ui_status=$(pc_page pc-pagina-178 "/$tenant_slug/me/contacts" "$pc_cookie178")
-check "pagina /$tenant_slug/me/contacts di pc178 -> 200 con «I miei contatti», «Nessun interno collegato» e la nota di riservatezza (stato $ui_status)" \
+ui_status=$(pc_page pc-pagina-178 "/$tenant_slug/admin/me/contacts" "$pc_cookie178")
+check "pagina /$tenant_slug/admin/me/contacts di pc178 -> 200 con «I miei contatti», «Nessun interno collegato» e la nota di riservatezza (stato $ui_status)" \
     test "$ui_status $(body_has pc-pagina-178 'I miei contatti' 'Nessun interno collegato' 'Questi contatti li vedi solo tu.' /pkg/yggdrasil.css && echo trovato)" = "200 trovato"
 ui_status=$(api pc-me178 GET "/$tenant_slug/me" "$pc_cookie178")
 check "GET /$tenant_slug/me di pc178 -> 200: username pc178, extension null, caller_name true (stato $ui_status)" \
@@ -11959,8 +11959,8 @@ ui_status=$(pc_link pc-lega-doppio 179 "$pc_id178")
 check "PUT /extensions/179/user pc178 (già su 178) -> 409 «Utente già legato all'interno 178» (stato $ui_status)" \
     test "$ui_status $(cat /root/ui-pc-lega-doppio.body)" = "409 Utente già legato all'interno 178"
 ui_status=$(pc_link pc-lega-occupato 178 "$pc_id179")
-check "PUT /extensions/178/user pc179 (178 già legato a pc178) -> 409 (stato $ui_status: $(head -c 200 /root/ui-pc-lega-occupato.body))" \
-    test "$ui_status" = "409"
+check "PUT /extensions/178/user pc179 (178 già legato a pc178) -> 409 «Interno già legato a un altro utente» (stato $ui_status: $(head -c 200 /root/ui-pc-lega-occupato.body))" \
+    test "$ui_status $(cat /root/ui-pc-lega-occupato.body)" = "409 Interno già legato a un altro utente"
 check "178 resta legato a pc178" test "$(pc_ext_user 178)" = "pc178"
 ui_status=$(pc_link pc-lega-postazione 180 "$pc_id179")
 check "PUT /extensions/180/user (postazione) -> 422 «Una postazione condivisa non si lega a un utente» (stato $ui_status)" \
@@ -12377,11 +12377,11 @@ check "dopo il ripristino verso 178 arriva ancora «$pc_studio», entro 60 s" \
     wait_for 60 ct_name_is "$pc_studio" "$pc_did1" "$pc_num" - "$pc_port178"
 
 echo "-- 21. pannello e TUI: barra di pc178 con il solo gruppo «Personale», «Utente collegato» nel form di 178, extension_linkable_users ed extension_link_set, nessuna operazione sui contatti personali"
-ui_status=$(pc_page pc-pagina-barra "/$tenant_slug/me/contacts" "$pc_cookie178")
+ui_status=$(pc_page pc-pagina-barra "/$tenant_slug/admin/me/contacts" "$pc_cookie178")
 check "pagina di pc178 -> 200 con il gruppo «Personale» e la voce «I miei contatti» (stato $ui_status)" \
-    test "$ui_status $(body_has pc-pagina-barra Personale "href=\"/$tenant_slug/me/contacts\"" && echo trovato)" = "200 trovato"
-check "la barra di pc178 non ha voci di gestione (nessun link a /$tenant_slug/admin/)" \
-    test "$(grep -cF "href=\"/$tenant_slug/admin/" /root/ui-pc-pagina-barra.body || true)" = "0"
+    test "$ui_status $(body_has pc-pagina-barra Personale "href=\"/$tenant_slug/admin/me/contacts\"" && echo trovato)" = "200 trovato"
+check "la barra di pc178 non ha voci di gestione (nessun link a /$tenant_slug/admin/ fuori da /$tenant_slug/admin/me/)" \
+    test "$(grep -oE "href=\"/$tenant_slug/admin/[^\"]*\"" /root/ui-pc-pagina-barra.body | grep -vcF "href=\"/$tenant_slug/admin/me/" || true)" = "0"
 check "la pagina di pc178 mostra l'interno 178 e i suoi contatti" body_has pc-pagina-barra 178 "$pc_studio"
 check "la pagina di pc178 non mostra contatti di altri (nessun «$pc_verdini»)" not body_has pc-pagina-barra "$pc_verdini"
 ui_status=$(pc_page pc-form178 "/$tenant_slug/admin/extensions/178" "$acme_cookie")

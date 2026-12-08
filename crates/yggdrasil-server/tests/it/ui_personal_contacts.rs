@@ -1,6 +1,6 @@
 //! Pannello web dei contatti personali e legame utente-interno (Fase 3,
 //! pezzo 7, Task 5), dal router della UI con MongoDB:
-//! - le pagine `/{t}/me/contacts` sono `TenantSelf`: si aprono a un utente
+//! - le pagine `/{t}/admin/me/contacts` sono `TenantSelf`: si aprono a un utente
 //!   senza alcun ruolo e mostrano solo i suoi dati;
 //! - le server function personali lavorano solo sull'utente della sessione:
 //!   un id altrui risponde come uno inesistente (stesso stato, stesso corpo);
@@ -271,9 +271,9 @@ async fn make_extension(fx: &Fixture, number: &str, name: &str) {
 #[test]
 fn the_personal_pages_and_server_functions_are_declared_as_tenant_self() {
     for path in [
-        "/{tenant}/me/contacts",
-        "/{tenant}/me/contacts/new",
-        "/{tenant}/me/contacts/{id}",
+        "/{tenant}/admin/me/contacts",
+        "/{tenant}/admin/me/contacts/new",
+        "/{tenant}/admin/me/contacts/{id}",
     ] {
         let page = UI_PAGES
             .iter()
@@ -332,7 +332,7 @@ async fn page_opens_for_a_user_without_roles_and_shows_only_their_data() {
     seed(&fx, &alice.id, "Mario", "Rossi", "+390612345678").await;
     seed(&fx, &bruno.id, "Giulia", "Verdi", "+390698765432").await;
 
-    let reply = page(&fx, "/acme/me/contacts", &alice.cookie).await;
+    let reply = page(&fx, "/acme/admin/me/contacts", &alice.cookie).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     for text in [
         "I miei contatti",
@@ -357,7 +357,11 @@ async fn page_opens_for_a_user_without_roles_and_shows_only_their_data() {
     assert!(!reply.body.contains("+390698765432"));
     // Un utente senza ruoli non ha le voci del tenant, solo «Personale».
     assert!(!reply.body.contains("Rubrica"));
-    assert!(!reply.body.contains("/acme/admin/"));
+    // Nessun percorso del pannello fuori dalle proprie pagine.
+    assert_eq!(
+        reply.body.matches("/acme/admin/").count(),
+        reply.body.matches("/acme/admin/me/").count()
+    );
 }
 
 #[tokio::test]
@@ -368,7 +372,7 @@ async fn page_shows_the_linked_extension() {
     yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state), "101", Some(&alice.id))
         .await
         .unwrap();
-    let reply = page(&fx, "/acme/me/contacts", &alice.cookie).await;
+    let reply = page(&fx, "/acme/admin/me/contacts", &alice.cookie).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert!(reply.body.contains("Alice interno"));
     assert!(reply.body.contains("101"));
@@ -383,21 +387,31 @@ async fn form_pages_open_for_the_owner_and_not_found_for_others() {
     let mine = seed(&fx, &alice.id, "Mario", "Rossi", "+390612345678").await;
     let theirs = seed(&fx, &bruno.id, "Giulia", "Verdi", "+390698765432").await;
 
-    let new = page(&fx, "/acme/me/contacts/new", &alice.cookie).await;
+    let new = page(&fx, "/acme/admin/me/contacts/new", &alice.cookie).await;
     assert_eq!(new.status, StatusCode::OK, "{}", new.body);
     assert!(new.body.contains("Nuovo contatto personale"));
     assert!(new.body.contains("Aggiungi numero"));
 
-    let detail = page(&fx, &format!("/acme/me/contacts/{mine}"), &alice.cookie).await;
+    let detail = page(
+        &fx,
+        &format!("/acme/admin/me/contacts/{mine}"),
+        &alice.cookie,
+    )
+    .await;
     assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
     assert!(detail.body.contains("Mario"));
     assert!(detail.body.contains(SECRET_NOTE));
 
     // Un id altrui e uno inesistente rispondono allo stesso modo.
-    let foreign = page(&fx, &format!("/acme/me/contacts/{theirs}"), &alice.cookie).await;
+    let foreign = page(
+        &fx,
+        &format!("/acme/admin/me/contacts/{theirs}"),
+        &alice.cookie,
+    )
+    .await;
     let missing = page(
         &fx,
-        "/acme/me/contacts/000000000000000000000000",
+        "/acme/admin/me/contacts/000000000000000000000000",
         &alice.cookie,
     )
     .await;
@@ -422,7 +436,7 @@ async fn pages_need_a_session_of_the_tenant() {
     let reply = send(
         &fx,
         axum::http::Request::builder()
-            .uri("/acme/me/contacts")
+            .uri("/acme/admin/me/contacts")
             .header(header::HOST, "pbx.example.it:8443")
             .header(header::ACCEPT, "text/html")
             .body(axum::body::Body::empty())

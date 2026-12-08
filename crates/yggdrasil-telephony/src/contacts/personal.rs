@@ -71,6 +71,8 @@ pub enum LinkError {
     UnknownUser,
     /// L'utente è già legato a un altro interno.
     AlreadyLinked { extension: String },
+    /// L'interno è già legato a un altro utente.
+    ExtensionTaken,
     /// Una postazione condivisa non si lega a un utente.
     HotDesk,
     /// L'interno non esiste.
@@ -86,6 +88,7 @@ impl std::fmt::Display for LinkError {
             Self::AlreadyLinked { extension } => {
                 write!(f, "Utente già legato all'interno {extension}")
             }
+            Self::ExtensionTaken => write!(f, "Interno già legato a un altro utente"),
             Self::HotDesk => write!(f, "Una postazione condivisa non si lega a un utente"),
             Self::UnknownExtension => write!(f, "Interno inesistente"),
             Self::Other(message) => write!(f, "{message}"),
@@ -202,7 +205,9 @@ pub async fn linkable_users(db: &Database) -> Result<Vec<LinkableUser>, Telephon
 }
 
 /// Lega (`Some`) o scollega (`None`) l'utente dell'interno. Un utente legato
-/// altrove dà `AlreadyLinked` (l'indice unico è l'arbitro, senza gare).
+/// altrove dà `AlreadyLinked` (l'indice unico è l'arbitro, senza gare); un
+/// interno legato a un altro utente dà `ExtensionTaken` e il legame resta
+/// (va scollegato prima). Rifare lo stesso legame è innocuo.
 pub async fn link_user(
     db: &Database,
     extension: &str,
@@ -211,7 +216,7 @@ pub async fn link_user(
     let extensions = db.collection::<Document>(EXTENSIONS);
     let existing = extensions
         .find_one(doc! { "_id": extension })
-        .projection(doc! { "hot_desk": 1 })
+        .projection(doc! { "hot_desk": 1, "user_id": 1 })
         .await
         .map_err(TelephonyError::from)?
         .ok_or(LinkError::UnknownExtension)?;
@@ -231,14 +236,38 @@ pub async fn link_user(
     if !user_exists(db, user_id).await? {
         return Err(LinkError::UnknownUser);
     }
+    if existing
+        .get_str("user_id")
+        .is_ok_and(|current| current != user_id)
+    {
+        return Err(LinkError::ExtensionTaken);
+    }
+    // Il filtro ripete i controlli: un legame o una postazione arrivati nel
+    // frattempo non vengono sovrascritti.
     let result = extensions
         .update_one(
-            doc! { "_id": extension, "hot_desk": { "$ne": true } },
+            doc! {
+                "_id": extension,
+                "hot_desk": { "$ne": true },
+                "user_id": { "$in": [Bson::Null, user_id] },
+            },
             doc! { "$set": { "user_id": user_id } },
         )
         .await;
     match result {
-        Ok(done) if done.matched_count == 0 => Err(LinkError::HotDesk),
+        Ok(done) if done.matched_count == 0 => {
+            let now = extensions
+                .find_one(doc! { "_id": extension })
+                .projection(doc! { "hot_desk": 1 })
+                .await
+                .map_err(TelephonyError::from)?
+                .ok_or(LinkError::UnknownExtension)?;
+            if now.get_bool("hot_desk").unwrap_or(false) {
+                Err(LinkError::HotDesk)
+            } else {
+                Err(LinkError::ExtensionTaken)
+            }
+        }
         Ok(_) => Ok(()),
         Err(error) if is_duplicate_key_error(&error) => {
             let other = extensions

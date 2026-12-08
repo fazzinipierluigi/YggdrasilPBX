@@ -391,10 +391,13 @@ async fn nav_groups_follow_permissions() {
 #[tokio::test]
 async fn personal_group_is_for_every_session() {
     let none = yggdrasil_ui::server::Permissions::default();
-    let html = render_with("/acme/me/contacts", none);
+    let html = render_with("/acme/admin/me/contacts", none);
     assert_eq!(group_labels(&html), vec!["Personale"], "{html}");
     let sidenav = element(&html, "Sidenav");
-    assert!(sidenav.contains("href=\"/acme/me/contacts\""), "{sidenav}");
+    assert!(
+        sidenav.contains("href=\"/acme/admin/me/contacts\""),
+        "{sidenav}"
+    );
     assert!(sidenav.contains("I miei contatti"), "{sidenav}");
     assert_eq!(
         sidenav.matches("data-name=\"SidenavLink\"").count(),
@@ -409,7 +412,10 @@ async fn personal_group_is_for_every_session() {
     );
     let html = render_with("/acme/", all_permissions());
     let sidenav = element(&html, "Sidenav");
-    assert!(sidenav.contains("href=\"/acme/me/contacts\""), "{sidenav}");
+    assert!(
+        sidenav.contains("href=\"/acme/admin/me/contacts\""),
+        "{sidenav}"
+    );
 }
 
 #[tokio::test]
@@ -421,7 +427,12 @@ async fn shell_without_permissions_renders() {
     assert!(html.contains("Yggdrasil PBX"), "{html}");
     // Senza permessi resta solo il gruppo «Personale».
     assert_eq!(group_labels(&html), vec!["Personale"], "{html}");
-    assert!(!html.contains("/acme/admin/"), "{html}");
+    // Nessun percorso del pannello fuori da «I miei contatti».
+    assert_eq!(
+        html.matches("/acme/admin/").count(),
+        html.matches("/acme/admin/me/").count(),
+        "{html}"
+    );
 }
 
 #[tokio::test]

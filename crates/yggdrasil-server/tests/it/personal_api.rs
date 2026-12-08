@@ -959,6 +959,63 @@ async fn link_errors_404_409_422() {
     assert!(!unknown.text().contains("mongodb"));
 }
 
+/// Un interno già legato a un altro utente: 409, il legame resta e nessun
+/// audit né rigenerazione; lo stesso legame rifatto resta un 200.
+#[tokio::test]
+async fn link_to_a_taken_extension_is_409() {
+    let fx = fixture().await;
+    let admin = add_user(&fx.state, "acme", "admin", &admin_grants()).await;
+    let alice = add_user(&fx.state, "acme", "alice", &[]).await;
+    let bruno = add_user(&fx.state, "acme", "bruno", &[]).await;
+    extension(&fx, "101").await;
+    let put = |user: &str| {
+        let router = fx.extensions.clone();
+        let cookie = admin.cookie.clone();
+        let body = json!({"user_id": user});
+        async move {
+            send(
+                &router,
+                "PUT",
+                "/acme/extensions/101/user",
+                &cookie,
+                Some(body),
+            )
+            .await
+        }
+    };
+    assert_eq!(put(&alice.id).await.status, StatusCode::OK);
+    assert!(reloaded(&fx.state).await);
+    let audits = audit::list(&fx.ctx.db).await.unwrap().len();
+
+    let taken = put(&bruno.id).await;
+    assert_eq!(taken.status, StatusCode::CONFLICT, "{}", taken.text());
+    // Nessun dato dell'altro utente nella risposta.
+    assert_eq!(taken.text(), "Interno già legato a un altro utente");
+    let detail = send(
+        &fx.extensions,
+        "GET",
+        "/acme/extensions/101",
+        &admin.cookie,
+        None,
+    )
+    .await;
+    assert_eq!(detail.json()["user"]["id"], alice.id);
+    assert_eq!(audit::list(&fx.ctx.db).await.unwrap().len(), audits);
+    assert!(!reloaded(&fx.state).await, "un rifiuto ha rigenerato");
+
+    // Lo stesso utente di nuovo: idempotente.
+    assert_eq!(put(&alice.id).await.status, StatusCode::OK);
+    let detail = send(
+        &fx.extensions,
+        "GET",
+        "/acme/extensions/101",
+        &admin.cookie,
+        None,
+    )
+    .await;
+    assert_eq!(detail.json()["user"]["id"], alice.id);
+}
+
 #[tokio::test]
 async fn link_and_unlink_regenerate_and_audit() {
     let fx = fixture().await;
@@ -1188,9 +1245,9 @@ async fn login_lands_on_my_contacts_without_stato() {
         let slug = slug.clone();
         async move { yggdrasil_server::login::landing_path(&mongo, &slug, &id).await }
     };
-    assert_eq!(land(nobody.id).await, "/acme/me/contacts");
-    assert_eq!(land(contacts_only.id).await, "/acme/me/contacts");
-    assert_eq!(land(elenco.id).await, "/acme/me/contacts");
+    assert_eq!(land(nobody.id).await, "/acme/admin/me/contacts");
+    assert_eq!(land(contacts_only.id).await, "/acme/admin/me/contacts");
+    assert_eq!(land(elenco.id).await, "/acme/admin/me/contacts");
     assert_eq!(land(lettura.id).await, "/acme/");
 }
 
