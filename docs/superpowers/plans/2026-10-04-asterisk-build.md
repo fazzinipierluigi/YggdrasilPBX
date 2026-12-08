@@ -1,5 +1,7 @@
 # Build di Asterisk — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Produrre con uno script riproducibile il tarball firmato di Asterisk 22 LTS (PJSIP + ARI) che l'updater esistente installa e il supervisor esistente avvia fino a rispondere su ARI.
@@ -54,7 +56,7 @@ Condizioni che la spec implica e che i test automatici del piano non esercitano.
   - binario `yggdrasil-sign` con sottocomandi `gen-key <privata> <pubblica>`, `sign <privata> <tarball>`, `verify <pubblica> <tarball>`. Codice di uscita 0 a successo, 1 su errore, 2 su uso errato.
   - Formato dei file di chiave: 32 byte grezzi ciascuno.
 
-- [ ] **Step 1: Dipendenze**
+- [x] **Step 1: Dipendenze**
 
 `crates/yggdrasil-tools/Cargo.toml` diventa:
 
@@ -78,7 +80,7 @@ tar = { workspace = true }
 flate2 = { workspace = true }
 ```
 
-- [ ] **Step 2: Scrivere i test che falliscono**
+- [x] **Step 2: Scrivere i test che falliscono**
 
 Creare `crates/yggdrasil-tools/tests/sign.rs`:
 
@@ -206,7 +208,7 @@ fn key_generation_refuses_to_overwrite_existing_files() {
 
 Aggiungere `base64 = { workspace = true }` anche a `[dev-dependencies]` solo se il test non compila senza (è già una dipendenza normale del crate).
 
-- [ ] **Step 3: Eseguire e verificare che falliscono**
+- [x] **Step 3: Eseguire e verificare che falliscono**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-asterisk-build/logs
@@ -215,7 +217,7 @@ cargo test --no-fail-fast -p yggdrasil-tools > .superpowers/sdd/2026-10-04-aster
 
 Expected: `EXIT_CODE=101` per errore di compilazione (le tre funzioni non esistono).
 
-- [ ] **Step 4: Implementare la libreria**
+- [x] **Step 4: Implementare la libreria**
 
 `crates/yggdrasil-tools/src/lib.rs` diventa:
 
@@ -365,7 +367,7 @@ pub fn verify_tarball(public_path: &Path, tarball: &Path) -> Result<(), ToolErro
 
 Se le firme reali di `copy_and_sign_tar` o `verify_tar` in `zipsign-api` 0.2 differiscono (leggere i sorgenti del crate in `~/.cargo/registry` o l'uso esistente in `crates/yggdrasil-updater/src/install.rs` e `crates/yggdrasil-updater/tests/install.rs`), adattare con la minima variazione che mantiene il comportamento descritto e riportarlo.
 
-- [ ] **Step 5: Implementare il binario**
+- [x] **Step 5: Implementare il binario**
 
 Creare `crates/yggdrasil-tools/src/bin/yggdrasil-sign.rs`:
 
@@ -413,7 +415,7 @@ fn main() -> ExitCode {
 
 `gen-key` stampa su stdout solo la chiave pubblica in base64. La chiave privata non viene mai stampata.
 
-- [ ] **Step 6: Verificare**
+- [x] **Step 6: Verificare**
 
 ```bash
 cargo test --no-fail-fast -p yggdrasil-tools > .superpowers/sdd/2026-10-04-asterisk-build/logs/t1-green.log 2>&1; echo EXIT_CODE=$?
@@ -423,7 +425,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-asterisk-build/logs/t1-fmt
 
 Expected: tre `EXIT_CODE=0`, 6 test passati. Se `cargo fmt --all --check` fallisce, eseguire `cargo fmt -p yggdrasil-tools` e nient'altro.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-tools Cargo.lock
@@ -446,7 +448,7 @@ git commit -m "feat: yggdrasil-sign, chiavi ed25519 e firma zipsign dei tarball"
   - `generate_minimal_config` scrive `astmoddir => <data_dir>/versions/asterisk/<version>/modules`, scrive `modules.conf` e crea le directory di lavoro;
   - binario `yggdrasil-asterisk-config --data-dir <dir> --config-dir <dir> --version <v> --ari-port <porta> --ari-username <utente> --ari-password <password>`: genera la configurazione minima con il codice reale del supervisor. Uscita 0 a successo, 1 su errore, 2 su uso errato.
 
-- [ ] **Step 1: Scrivere i test che falliscono**
+- [x] **Step 1: Scrivere i test che falliscono**
 
 In fondo a `crates/yggdrasil-asterisk-supervisor/tests/asterisk_config.rs`:
 
@@ -507,7 +509,7 @@ fn working_directories_are_created() {
 }
 ```
 
-- [ ] **Step 2: Eseguire e verificare che falliscono**
+- [x] **Step 2: Eseguire e verificare che falliscono**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-asterisk-build/logs
@@ -516,7 +518,7 @@ cargo test --no-fail-fast -p yggdrasil-asterisk-supervisor --test asterisk_confi
 
 Expected: `EXIT_CODE=101`; falliscono i tre test nuovi, gli altri passano.
 
-- [ ] **Step 3: Implementare**
+- [x] **Step 3: Implementare**
 
 In `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs`, dentro `generate_minimal_config`:
 
@@ -558,7 +560,7 @@ Dopo la scrittura di `asterisk.conf` aggiungere:
 
 Se un test esistente del crate (`tests/asterisk_config.rs` o i moduli `tests` in `src/`) asserisce il vecchio valore di `astmoddir`, aggiornarlo al nuovo e riportarlo.
 
-- [ ] **Step 4: Binario che genera la configurazione**
+- [x] **Step 4: Binario che genera la configurazione**
 
 In `crates/yggdrasil-tools/Cargo.toml`, in `[dependencies]`, aggiungere:
 
@@ -643,7 +645,7 @@ fn main() -> ExitCode {
 }
 ```
 
-- [ ] **Step 5: Verificare**
+- [x] **Step 5: Verificare**
 
 ```bash
 cargo test --no-fail-fast -p yggdrasil-asterisk-supervisor -- --test-threads=1 > .superpowers/sdd/2026-10-04-asterisk-build/logs/t2-green.log 2>&1; echo EXIT_CODE=$?
@@ -658,7 +660,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-asterisk-build/logs/t2-fmt
 
 Expected: tutti `EXIT_CODE=0`; `ls` elenca `ari.conf asterisk.conf http.conf modules.conf`. Il `rm -rf` riguarda solo la directory appena creata sotto `asterisk-build/dist/`. `asterisk-build/dist/` non è ancora git-ignored (lo sarà dal Task 3): non aggiungerla al commit.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs crates/yggdrasil-asterisk-supervisor/tests/asterisk_config.rs crates/yggdrasil-tools Cargo.lock
@@ -684,7 +686,7 @@ git commit -m "fix: configurazione minima per un Asterisk installato dall'update
 
 Questo task è esplorativo: Asterisk non è mai stato compilato in questo ambiente. Gli script qui sotto sono il punto di partenza. Se un passo fallisce, leggere l'errore, applicare la correzione più piccola che mantiene il risultato descritto in "Produces", e registrare nel report ogni correzione con l'errore che l'ha motivata. La build dura 10–20 minuti e richiede rete e Docker: usare un timeout ampio e mandare l'output su file.
 
-- [ ] **Step 1: Ignorare gli artefatti**
+- [x] **Step 1: Ignorare gli artefatti**
 
 Aggiungere in fondo a `.gitignore`:
 
@@ -692,7 +694,7 @@ Aggiungere in fondo a `.gitignore`:
 /asterisk-build/dist
 ```
 
-- [ ] **Step 2: Fissare versioni e digest con valori reali**
+- [x] **Step 2: Fissare versioni e digest con valori reali**
 
 Ottenere i valori con questi comandi (output su file sotto `.superpowers/sdd/2026-10-04-asterisk-build/logs/`), senza inventarne nessuno:
 
@@ -731,7 +733,7 @@ DEBIAN_SLIM_IMAGE=<valore di RepoDigests per debian:12-slim, forma debian@sha256
 
 Le parti tra `<…>` vanno sostituite con i valori reali: il file committato non deve contenere parentesi angolari.
 
-- [ ] **Step 3: Script eseguito dentro il container**
+- [x] **Step 3: Script eseguito dentro il container**
 
 Creare `asterisk-build/container-build.sh` (eseguibile):
 
@@ -809,7 +811,7 @@ tar -C "$pkg" -czf "/out/$ARTIFACT_NAME.tar.gz" .
 chown "$HOST_UID:$HOST_GID" "/out/$ARTIFACT_NAME.tar.gz" "$deps_file"
 ```
 
-- [ ] **Step 4: Script sull'host**
+- [x] **Step 4: Script sull'host**
 
 Creare `asterisk-build/build.sh` (eseguibile):
 
@@ -858,7 +860,7 @@ echo "tarball firmato: $dist/$artifact.tar.gz"
 echo "prerequisiti di runtime: $dist/$artifact.runtime-deps.txt"
 ```
 
-- [ ] **Step 5: Controlli rapidi, prima della build lunga**
+- [x] **Step 5: Controlli rapidi, prima della build lunga**
 
 ```bash
 chmod +x asterisk-build/build.sh asterisk-build/container-build.sh
@@ -870,7 +872,7 @@ YGGDRASIL_SIGNING_KEY=/percorso/inesistente asterisk-build/build.sh > .superpowe
 
 Expected: i due `bash -n` danno `EXIT_CODE=0`; le due esecuzioni senza chiave valida danno `EXIT_CODE=1`, con il messaggio che nomina `YGGDRASIL_SIGNING_KEY` nel log e senza avviare alcun container.
 
-- [ ] **Step 6: Chiave di sviluppo e build reale**
+- [x] **Step 6: Chiave di sviluppo e build reale**
 
 La chiave di sviluppo va FUORI dal repository. Usare la directory `~/.config/yggdrasil-dev/` dell'utente:
 
@@ -893,7 +895,7 @@ YGGDRASIL_SIGNING_KEY="$HOME/.config/yggdrasil-dev/asterisk-signing.priv" asteri
 
 Expected: `EXIT_CODE=0`. In caso di errore: leggere la coda del log, correggere lo script, rieseguire. Ogni correzione va nel report con l'errore che l'ha motivata. Fermarsi con BLOCKED se dopo un numero ragionevole di tentativi (indicativamente 6 build) non si arriva al tarball, riportando l'ultimo errore.
 
-- [ ] **Step 7: Verificare l'artefatto**
+- [x] **Step 7: Verificare l'artefatto**
 
 Con `A` = `asterisk-build/dist/asterisk-<ASTERISK_VERSION>-linux-x86_64`:
 
@@ -906,7 +908,7 @@ git status --short
 
 Expected: i due file esistono; `verify` dà `EXIT_CODE=0`; `runtime-deps.txt` elenca almeno un pacchetto; `git status --short` non mostra nulla sotto `asterisk-build/dist/` né alcun file di chiave. Riportare dimensione del tarball ed elenco dei pacchetti.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add .gitignore asterisk-build/versions.env asterisk-build/build.sh asterisk-build/container-build.sh
@@ -928,7 +930,7 @@ git commit -m "feat: script di build del tarball firmato di Asterisk 22 in conta
 
 Anche questo task è esplorativo: lo smoke test dirà quali file di configurazione e directory mancano a un Asterisk reale. Per ogni mancanza: aggiungere prima un test in `tests/asterisk_config.rs` che fallisce, poi la modifica in `generate_minimal_config`, poi rieseguire lo smoke test. Le correzioni che riguardano il contenuto del tarball vanno in `container-build.sh`, seguite da una nuova build (Task 3, Step 6). Registrare ogni scoperta nel report: sintomo nel log di Asterisk, causa, modifica.
 
-- [ ] **Step 1: Script eseguito dentro il container pulito**
+- [x] **Step 1: Script eseguito dentro il container pulito**
 
 Creare `asterisk-build/container-smoke.sh` (eseguibile):
 
@@ -988,7 +990,7 @@ fi
 echo "ARI risponde 200 con le credenziali configurate e 401 con credenziali sbagliate"
 ```
 
-- [ ] **Step 2: Script sull'host**
+- [x] **Step 2: Script sull'host**
 
 Creare `asterisk-build/smoke-test.sh` (eseguibile):
 
@@ -1066,7 +1068,7 @@ docker run --rm \
 
 La directory di lavoro è montata nel container allo stesso percorso dell'host, perché `asterisk.conf` contiene percorsi assoluti.
 
-- [ ] **Step 3: Eseguire lo smoke test e iterare**
+- [x] **Step 3: Eseguire lo smoke test e iterare**
 
 ```bash
 chmod +x asterisk-build/smoke-test.sh asterisk-build/container-smoke.sh
@@ -1085,7 +1087,7 @@ Numerare i log dei tentativi (`t4-smoke-1.log`, `t4-smoke-2.log`, …). Per ogni
 
 Non indebolire le condizioni di successo dello script (ARI 200 con le credenziali giuste, 401 con quelle sbagliate) per farlo passare. Fermarsi con BLOCKED se dopo un numero ragionevole di tentativi (indicativamente 8) ARI non risponde 200, riportando l'ultimo log.
 
-- [ ] **Step 4: Controllo del fallimento**
+- [x] **Step 4: Controllo del fallimento**
 
 Dimostrare che lo smoke test fallisce quando deve. Eseguirlo con una chiave pubblica diversa da quella di firma:
 
@@ -1098,7 +1100,7 @@ docker ps --format '{{.Image}} {{.Status}}'
 
 Expected: lo smoke test con la chiave sbagliata dà `EXIT_CODE` diverso da 0 con `verifica della firma fallita` nel log, senza avviare il container. `docker ps` non mostra container dello smoke test rimasti in esecuzione.
 
-- [ ] **Step 5: Verifica finale del task**
+- [x] **Step 5: Verifica finale del task**
 
 ```bash
 YGGDRASIL_VERIFY_KEY="$HOME/.config/yggdrasil-dev/asterisk-signing.pub" asterisk-build/smoke-test.sh > .superpowers/sdd/2026-10-04-asterisk-build/logs/t4-smoke-final.log 2>&1; echo EXIT_CODE=$?
@@ -1110,7 +1112,7 @@ git status --short
 
 Expected: tutti `EXIT_CODE=0`; il log finale termina con `ARI risponde 200 con le credenziali configurate e 401 con credenziali sbagliate`; `git status --short` mostra solo i file di questo task.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add asterisk-build/smoke-test.sh asterisk-build/container-smoke.sh asterisk-build/container-build.sh crates/yggdrasil-asterisk-supervisor
@@ -1132,7 +1134,7 @@ Aggiungere al commit solo i file realmente modificati.
 - Consumes: i commit dei Task 1–4 e i report dei Task 3 e 4 (`.superpowers/sdd/2026-10-04-asterisk-build/task-3-report.md`, `task-4-report.md`) per versione, pacchetti di runtime e scoperte.
 - Produces: niente.
 
-- [ ] **Step 1: Suite completa, clippy, fmt, controllo `unwrap`**
+- [x] **Step 1: Suite completa, clippy, fmt, controllo `unwrap`**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-asterisk-build/logs
@@ -1145,7 +1147,7 @@ grep -n '^+.*\(\.unwrap()\|\.expect(\|panic!(\)' .superpowers/sdd/2026-10-04-ast
 
 Expected: i primi quattro `EXIT_CODE=0`; l'ultimo `grep` non stampa righe (`EXIT_CODE=1`). Calcolare il totale dei test sommando i `N passed` delle righe `test result:`: è superiore a 322 (almeno 6 nuovi in `yggdrasil-tools` e 3 in `yggdrasil-asterisk-supervisor`); riportare il numero esatto. Se un test fallisce o clippy/fmt non sono puliti: non toccare i documenti, riportare BLOCKED.
 
-- [ ] **Step 2: `asterisk-build/README.md`**
+- [x] **Step 2: `asterisk-build/README.md`**
 
 Sostituire il contenuto con una guida in italiano che contenga, con i valori reali presi da `versions.env` e dai report dei Task 3 e 4:
 - cosa produce la directory (tarball firmato, layout `asterisk` / `lib/` / `modules/`, file dei prerequisiti di runtime) e su quali sistemi gira (glibc ≥ 2.36: Debian 12 e successivi, Ubuntu 24.04 e successivi, Arch);
@@ -1160,7 +1162,7 @@ Sostituire il contenuto con una guida in italiano che contenga, con i valori rea
 
 Nessun segnaposto: ogni comando deve essere eseguibile così com'è scritto, salvo i percorsi delle chiavi indicati tra `<…>`.
 
-- [ ] **Step 3: `STATE.md` e `JOURNAL.md`**
+- [x] **Step 3: `STATE.md` e `JOURNAL.md`**
 
 In `docs/progress/STATE.md`: aggiornare la riga `Aggiornato:` in `Aggiornato: 2026-10-04 (packaging, pezzo 1: build di Asterisk)`; inserire prima di `## PROSSIMA AZIONE CONCRETA` una voce `- **Build di Asterisk** (packaging, pezzo 1; branch `feat/asterisk-build`): …` che riporti: strumento `yggdrasil-sign`, script di build in container Debian 12 con versione e digest fissati, layout e rilocabilità del tarball, modifiche a `generate_minimal_config`, smoke test, versione di Asterisk compilata, totale dei test reale. Nella sezione `## PROSSIMA AZIONE CONCRETA`: la prima frase e la voce sul merge vanno riscritte per questo branch (merge di `feat/asterisk-build` non ancora eseguito, solo dopo conferma utente); il paragrafo sul packaging va aggiornato dicendo che il pezzo 1 è fatto e restano il pezzo 2 (unit systemd e layout di installazione) e il pezzo 3 (workflow di release CI, con la riconciliazione tra ADR-0001 e ADR-0004 sulla firma). Le voci di backlog esistenti restano invariate.
 
@@ -1168,7 +1170,7 @@ In `docs/progress/JOURNAL.md`: aggiungere in fondo una voce `## 2026-10-04 — P
 
 Ogni affermazione deve corrispondere a un commit o a un log: niente numeri stimati.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add asterisk-build/README.md docs/progress/STATE.md docs/progress/JOURNAL.md

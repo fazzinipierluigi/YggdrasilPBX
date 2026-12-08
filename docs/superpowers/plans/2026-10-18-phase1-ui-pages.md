@@ -1,5 +1,7 @@
 # Pagine di gestione della UI e trunk IP dalla piattaforma (Fase 1, pezzo 2) — piano
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** pagine web complete e facili da usare per interni, code, trunk, rotte e chiamate attive
@@ -86,11 +88,11 @@ test del crate telefonia.
 - Gli handler REST diventano adattatori sottili sullo strato di servizio; nessuna risposta REST
   esistente cambia (i test REST esistenti restano verdi senza modifiche alle asserzioni).
 
-- [ ] Test rossi: `services.rs` copre per ogni entità valido/invalido/duplicato/riferimento
+- [x] Test rossi: `services.rs` copre per ogni entità valido/invalido/duplicato/riferimento
   mancante/in uso (con nomi), rigenera password (password diversa, username uguale, config
   rigenerata), riordino (su, giù, estremi, nessuna violazione d'indice).
-- [ ] Implementazione; suite completa verde (test REST invariati).
-- [ ] Commit `feat: strato di servizio condiviso fra API e UI, rigenerazione della password SIP, riordino delle rotte in uscita`.
+- [x] Implementazione; suite completa verde (test REST invariati).
+- [x] Commit `feat: strato di servizio condiviso fra API e UI, rigenerazione della password SIP, riordino delle rotte in uscita`.
 
 ### Task 2: Trunk IP approvati dalla piattaforma
 
@@ -114,10 +116,10 @@ test del crate telefonia.
   i campi.
 - API REST dei trunk: `approval` e `rejection_reason` in lettura; nessun campo scrivibile nuovo.
 
-- [ ] Test rossi: pending non generato, approved generato, cambio host → pending, revoca,
+- [x] Test rossi: pending non generato, approved generato, cambio host → pending, revoca,
   conflitto all'approvazione, messaggio senza tenant altrui, migrazione up/down, isolamento.
-- [ ] Implementazione; suite verde.
-- [ ] Commit `feat: trunk IP approvati dalla piattaforma`.
+- [x] Implementazione; suite verde.
+- [x] Commit `feat: trunk IP approvati dalla piattaforma`.
 
 ### Task 3: Stato di registrazione da ARI
 
@@ -133,9 +135,9 @@ test del crate telefonia.
   filtrato sul tenant con la stessa regola di `tenant_of` (endpoint `{slug}-{id}` esatto).
   Credenziali ARI dalla stessa fonte di `run_events`.
 
-- [ ] Test rossi (server ARI di prova: online/offline, ARI giù → `Unavailable`, isolamento).
-- [ ] Implementazione; test verdi.
-- [ ] Commit `feat: stato di registrazione degli endpoint da ARI`.
+- [x] Test rossi (server ARI di prova: online/offline, ARI giù → `Unavailable`, isolamento).
+- [x] Implementazione; test verdi.
+- [x] Commit `feat: stato di registrazione degli endpoint da ARI`.
 
 ### Task 4: Fondamenta della UI di gestione
 
@@ -160,10 +162,10 @@ server function), `crates/yggdrasil-ui/src/app.rs` (rotte). Test: SSR della shel
 - Pagine vuote con titolo per tutti i percorsi del Global Constraints (riempite nei task 5-7),
   dichiarate in `UI_PAGES`.
 
-- [ ] Test rossi: SSR della shell con le voci attese per un admin, voci filtrate per un utente
+- [x] Test rossi: SSR della shell con le voci attese per un admin, voci filtrate per un utente
   con soli alcuni moduli, ogni pagina nuova 200 / 403 / redirect come da dichiarazione.
-- [ ] Implementazione; `build-site.sh`; suite verde.
-- [ ] Commit `feat: fondamenta della UI di gestione (componenti, navigazione, errori, backend)`.
+- [x] Implementazione; `build-site.sh`; suite verde.
+- [x] Commit `feat: fondamenta della UI di gestione (componenti, navigazione, errori, backend)`.
 
 ### Task 5: Pagine di interni e code
 
@@ -176,9 +178,9 @@ validazione e errori per campo; credenziali SIP mostrate una sola volta dopo cre
 rigenerazione con copia; conferma di eliminazione con l'elenco dei blocchi; multi-selezione dei
 membri della coda con ricerca; strategie con descrizione.
 
-- [ ] Test rossi (Review Focus 1, 2, 3, 5).
-- [ ] Implementazione; `build-site.sh`; suite verde.
-- [ ] Commit `feat: pagine di interni e code`.
+- [x] Test rossi (Review Focus 1, 2, 3, 5).
+- [x] Implementazione; `build-site.sh`; suite verde.
+- [x] Commit `feat: pagine di interni e code`.
 
 ### Task 6: Pagine di trunk e rotte
 
@@ -193,10 +195,10 @@ riordino su/giù, trasformazione in chiaro, anteprima del numero, aiuto sulla si
 "qualsiasi numero" per il DID, select di trunk e destinazioni, avviso sulle rotte che usano un
 trunk non approvato.
 
-- [ ] Test rossi: `route_preview` (tabella di casi: `_0X.`, `_00X.`, `_NXX`, `_[2-5]X.`, `!`,
+- [x] Test rossi: `route_preview` (tabella di casi: `_0X.`, `_00X.`, `_NXX`, `_[2-5]X.`, `!`,
   strip, prepend, numero non preso), SSR, server function, isolamento, Review Focus 4.
-- [ ] Implementazione; `build-site.sh`; suite verde.
-- [ ] Commit `feat: pagine di trunk e rotte`.
+- [x] Implementazione; `build-site.sh`; suite verde.
+- [x] Commit `feat: pagine di trunk e rotte`.
 
 ### Task 7: Chiamate attive, dashboard, pagine della piattaforma
 
@@ -208,25 +210,25 @@ stato in italiano, durata), Dashboard (conteggi che portano alle pagine), piatta
 (in attesa con Approva/Rifiuta con motivo, approvati con Revoca), Chiamate attive di tutti i
 tenant con colonna tenant.
 
-- [ ] Test rossi: SSR, server function (piattaforma `PlatformSession`, tenant isolato), funzione
+- [x] Test rossi: SSR, server function (piattaforma `PlatformSession`, tenant isolato), funzione
   pura della durata e della traduzione degli stati.
-- [ ] Implementazione; `build-site.sh`; suite verde.
-- [ ] Commit `feat: chiamate attive, dashboard con conteggi, approvazione dei trunk IP nella UI`.
+- [x] Implementazione; `build-site.sh`; suite verde.
+- [x] Commit `feat: chiamate attive, dashboard con conteggi, approvazione dei trunk IP nella UI`.
 
 ### Task 8: Test di installazione, release, documenti
 
 **Files:** `packaging/test/in-container-test.sh` (e `packaging/install-test.sh` se serve),
 `packaging/README.md`, `docs/roadmap.md`, `docs/progress/{STATE,JOURNAL}.md`, la spec.
 
-- [ ] Il flusso end-to-end del pezzo 1 crea il trunk `ip`, lo fa approvare dalla piattaforma (API
+- [x] Il flusso end-to-end del pezzo 1 crea il trunk `ip`, lo fa approvare dalla piattaforma (API
   della server function o REST di piattaforma) e solo dopo esegue le chiamate; verifica che prima
   dell'approvazione il provider non sia riconosciuto.
-- [ ] Le pagine nuove rispondono 200 con il tema per l'amministratore e 403 per un utente senza il
+- [x] Le pagine nuove rispondono 200 con il tema per l'amministratore e 403 per un utente senza il
   modulo; una server function di creazione via `/api/...` con Origin corretto funziona.
-- [ ] `build-release.sh` (chiave come percorso), matrice ridotta debian-12 e alpine-3.22,
+- [x] `build-release.sh` (chiave come percorso), matrice ridotta debian-12 e alpine-3.22,
   explicit e rendered, uno alla volta.
-- [ ] Documenti: README (approvazione dei trunk IP), roadmap (pezzo 2 completato sul branch,
+- [x] Documenti: README (approvazione dei trunk IP), roadmap (pezzo 2 completato sul branch,
   merge in attesa), STATE e JOURNAL (merge NON eseguito), spec con stato e "Scostamenti decisi in
   esecuzione" da tutte le righe "Ruling:" del ledger. Dimensioni di binario e WASM misurate.
-- [ ] Suite, fmt, clippy, shellcheck verdi; Docker pulito.
-- [ ] Commit `test: pagine di gestione nel test di installazione, documenti (Fase 1, pezzo 2)`.
+- [x] Suite, fmt, clippy, shellcheck verdi; Docker pulito.
+- [x] Commit `test: pagine di gestione nel test di installazione, documenti (Fase 1, pezzo 2)`.

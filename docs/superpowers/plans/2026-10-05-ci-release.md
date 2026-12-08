@@ -1,5 +1,7 @@
 # CI e release — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Un tag SEMVER pubblica una release GitHub con artefatti firmati e un `install.sh` che installa senza parametri; ogni push e pull request verso `develop` e `master` passa per un gate di test.
@@ -48,7 +50,7 @@
   - `yggdrasil_tools::public_key_base64(private_path: &Path) -> Result<String, ToolError>`;
   - `yggdrasil-sign public-key <file-privata>`: stampa su stdout la chiave pubblica in base64 standard seguita da a-capo, uscita 0; errore → uscita 1; uso errato → uscita 2. Gli altri sottocomandi restano invariati.
 
-- [ ] **Step 1: Test che falliscono**
+- [x] **Step 1: Test che falliscono**
 
 In fondo a `crates/yggdrasil-tools/tests/sign.rs` (aggiungere `public_key_base64` all'import di `yggdrasil_tools`):
 
@@ -98,7 +100,7 @@ fn deriving_from_a_missing_private_key_fails() {
 }
 ```
 
-- [ ] **Step 2: Rosso**
+- [x] **Step 2: Rosso**
 
 ```bash
 L=/home/gigi/Scrivania/Projects/YggdrasilPBX/.superpowers/sdd/2026-10-05-ci-release/logs; mkdir -p $L
@@ -107,7 +109,7 @@ cargo test --no-fail-fast -p yggdrasil-tools --test sign > $L/t1-red.log 2>&1; e
 
 Expected: `EXIT_CODE=101`, errore di compilazione (`public_key_base64` non esiste).
 
-- [ ] **Step 3: Libreria**
+- [x] **Step 3: Libreria**
 
 In `crates/yggdrasil-tools/src/lib.rs`, accanto a `generate_key_pair`:
 
@@ -125,7 +127,7 @@ pub fn public_key_base64(private_path: &Path) -> Result<String, ToolError> {
 
 Se `generate_key_pair` contiene la stessa codifica, riusarla senza duplicare la riga (estrarre una funzione privata solo se la duplicazione è reale).
 
-- [ ] **Step 4: Binario**
+- [x] **Step 4: Binario**
 
 In `crates/yggdrasil-tools/src/bin/yggdrasil-sign.rs`: aggiornare il commento di testa e `USAGE` con la riga `yggdrasil-sign public-key <file-privata>`; il parsing oggi accetta solo tre argomenti. Sostituire l'inizio di `main` con:
 
@@ -162,7 +164,7 @@ In `crates/yggdrasil-tools/src/bin/yggdrasil-sign.rs`: aggiornare il commento di
 
 Il `match outcome` finale resta invariato.
 
-- [ ] **Step 5: Verde, binario, lint**
+- [x] **Step 5: Verde, binario, lint**
 
 ```bash
 cargo test --no-fail-fast -p yggdrasil-tools > $L/t1-green.log 2>&1; echo EXIT_CODE=$?
@@ -177,7 +179,7 @@ cargo fmt --all --check > $L/t1-fmt.log 2>&1; echo EXIT_CODE=$?
 
 Expected: `0`, `0`, `0`, `0` (i due output coincidono), `2`, poi `0`, `0`. La coppia di prova è usa-e-getta e sta sotto `packaging/dist/` (git-ignored): viene cancellata. Sensibilità: mutare `public_key_base64` perché ritorni una stringa fissa (`CARGO_TARGET_DIR=$PWD/target-mut`, da cancellare) → `derived_public_key_matches_the_generated_one` fallisce; log `$L/t1-mut.log`.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-tools
@@ -209,11 +211,11 @@ git commit -m "feat: yggdrasil-sign public-key, chiave pubblica derivata dalla p
 
 Leggere prima `packaging/build-release.sh`, `packaging/install.sh` (testa e `parse_args`), `packaging/install-test.sh`, `packaging/test/in-container-test.sh`, `asterisk-build/build.sh`: i nuovi script seguono lo stesso stile.
 
-- [ ] **Step 1: `YGGDRASIL_RELEASE_VERSION` in `build-release.sh`**
+- [x] **Step 1: `YGGDRASIL_RELEASE_VERSION` in `build-release.sh`**
 
 Dopo il calcolo di `version` da `Cargo.toml`: se `YGGDRASIL_RELEASE_VERSION` è impostata e non vuota, validarla con `^[0-9A-Za-z+-][0-9A-Za-z.+-]*$` (la stessa regola che `install.sh` applica a `VERSION`: verificare l'espressione reale in `install.sh` e usare quella) e usarla al posto di `version`; valore non valido → messaggio e uscita 1, prima di qualunque `docker run`.
 
-- [ ] **Step 2: `check-release-tag.sh`**
+- [x] **Step 2: `check-release-tag.sh`**
 
 Regole, nell'ordine, ciascuna con un messaggio d'errore proprio:
 1. il tag corrisponde a `^[0-9]+\.[0-9]+\.[0-9]+$` (stabile) oppure a `^[0-9]+\.[0-9]+\.[0-9]+-canary\.[0-9]+$` (canary); altrimenti errore;
@@ -222,13 +224,13 @@ Regole, nell'ordine, ciascuna con un messaggio d'errore proprio:
 
 Il tag è un argomento: non viene mai valutato dalla shell (niente `eval`, niente espansione non quotata).
 
-- [ ] **Step 3: `check-release-key.sh`**
+- [x] **Step 3: `check-release-key.sh`**
 
 - file della chiave pubblica (`${RELEASE_PUBLIC_KEY_FILE:-<repo>/packaging/release-signing.pub.b64}`) assente → errore: `manca <percorso>: generare la coppia di chiavi di release e committare la chiave pubblica (vedi packaging/README.md)`;
 - contenuto: una riga, base64 di 32 byte, altrimenti errore;
 - chiave pubblica derivata con `cargo run --quiet --locked -p yggdrasil-tools --bin yggdrasil-sign -- public-key "$1"` e confrontata; diversa → errore `la chiave privata non corrisponde a <percorso>`, senza stampare né l'una né l'altra chiave privata (la pubblica può comparire).
 
-- [ ] **Step 4: `render-install.sh`**
+- [x] **Step 4: `render-install.sh`**
 
 - tutti i parametri sono obbligatori; uso errato → uscita 2;
 - validazione: `--base-url` deve iniziare con `https://` o `http://` e contenere solo `[A-Za-z0-9._~:/?#@!&=+,;%-]` (niente apici, `$`, backtick, spazi, a-capo); versioni con la regola di `VERSION`; SHA-256 `^[0-9a-f]{64}$`; chiave pubblica `^[A-Za-z0-9+/]{43}=$`; qualunque altro valore → uscita 2 con il nome del parametro;
@@ -237,7 +239,7 @@ Il tag è un argomento: non viene mai valutato dalla shell (niente `eval`, nient
 - output scritto in un file temporaneo accanto alla destinazione e rinominato; modo `0755`;
 - dopo la scrittura: `bash -n` sul file generato; fallimento → errore e file rimosso.
 
-- [ ] **Step 5: `assemble-release.sh`**
+- [x] **Step 5: `assemble-release.sh`**
 
 - controlla che esistano in `packaging/dist/` e `asterisk-build/dist/` i file attesi per `--tag` e per `ASTERISK_VERSION` di `asterisk-build/versions.env`; messaggio chiaro su cosa manca;
 - copia in `--output` (directory nuova o vuota, altrimenti errore) i due tarball, `runtime-deps.txt`, lo strumento di verifica e il suo `.sha256`;
@@ -245,7 +247,7 @@ Il tag è un argomento: non viene mai valutato dalla shell (niente `eval`, nient
 - `SHA256SUMS`: `sha256sum` di tutti i file della directory (escluso `SHA256SUMS`), in ordine alfabetico, eseguito dentro la directory (nomi senza percorso);
 - verifica finale: `sha256sum -c SHA256SUMS` dentro la directory.
 
-- [ ] **Step 6: Modalità `rendered` del test di installazione**
+- [x] **Step 6: Modalità `rendered` del test di installazione**
 
 `YGGDRASIL_INSTALL_TEST_MODE` = `explicit` (default, comportamento attuale) oppure `rendered`; altro valore → errore. In modalità `rendered`:
 - sull'host `install-test.sh` NON può conoscere l'URL del server HTTPS interno al container prima di avviarlo: lo script generato va prodotto dentro il container, dopo che il server HTTPS locale è in ascolto, chiamando `render-install.sh` (montato o copiato negli artefatti del test insieme al sorgente `install.sh`) con `--base-url https://localhost:<porta>`; in alternativa fissare la porta e generarlo sull'host. Scegliere la via più semplice che lascia invariate le verifiche esistenti e riportarla;
@@ -253,7 +255,7 @@ Il tag è un argomento: non viene mai valutato dalla shell (niente `eval`, nient
 - verifiche in più, solo in questa modalità: lo script generato contiene i sette `DEFAULT_*` non vuoti; `config.toml` contiene l'URL, la versione e la chiave di Asterisk attesi;
 - la versione di `yggdrasil` nello script generato è quella del file `VERSION` del tarball in uso.
 
-- [ ] **Step 7: Prove locali**
+- [x] **Step 7: Prove locali**
 
 Tutte con output su file ed exit code registrato (`$L/t2-*.log`):
 
@@ -283,7 +285,7 @@ docker ps -a --format '{{.Names}} {{.Status}}'
 
 Expected: entrambi `0`; la modalità `explicit` mantiene le 192 verifiche; riportare il numero della modalità `rendered`. Nessun container residuo (i tre preesistenti `sad_carson`, `gifted_moore`, `eloquent_yalow` non sono tuoi). Mutazione di controllo: uno script generato con `DEFAULT_ASTERISK_VERSION` sbagliata fa fallire la modalità `rendered`; log.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add packaging/build-release.sh packaging/render-install.sh packaging/check-release-tag.sh packaging/check-release-key.sh packaging/assemble-release.sh packaging/install-test.sh packaging/test/in-container-test.sh
@@ -304,7 +306,7 @@ git commit -m "feat: script di release, controllo di tag e chiave, install.sh ge
 
 I workflow non sono eseguibili in questo lavoro: il repository GitHub non esiste. Verifica: `actionlint` in container e lettura critica. Ogni passo `run:` chiama uno script già provato nel Task 2 o un comando banale.
 
-- [ ] **Step 1: Commit SHA delle azioni**
+- [x] **Step 1: Commit SHA delle azioni**
 
 Per ciascuna azione usata ricavare il commit del tag di versione maggiore corrente, senza inventarlo:
 
@@ -316,7 +318,7 @@ done > $L/t3-actions.log 2>&1; echo EXIT_CODE=$?
 
 Per i tag annotati usare lo SHA del commit puntato (riga `^{}`): rilanciare `git ls-remote` senza il filtro per il tag scelto e riportare entrambe le righe. Scegliere per ogni azione l'ultimo tag stabile `vN.x.y`. Nei workflow: `uses: owner/repo@<sha completo> # vN.x.y`. Se la rete non è raggiungibile: BLOCKED.
 
-- [ ] **Step 2: `ci.yml`**
+- [x] **Step 2: `ci.yml`**
 
 ```yaml
 name: ci
@@ -359,7 +361,7 @@ jobs:
 
 Nota sul `concurrency` con `workflow_call`: quando il workflow è richiamato da `release.yml` il gruppo non deve cancellare la release in corso; se `actionlint` o la lettura mostrano un problema, spostare `concurrency` in modo che valga solo per gli eventi `push`/`pull_request` e riportarlo.
 
-- [ ] **Step 3: `release.yml`**
+- [x] **Step 3: `release.yml`**
 
 Sostituire il contenuto mantenendo il commento di testa aggiornato e i due filtri di tag. Struttura obbligatoria:
 
@@ -447,7 +449,7 @@ Regole per il passo della chiave (Review Focus 1):
 
 Regole generali (Review Focus 2): nessuna espressione `${{ … }}` dentro `run:`; i valori di `github.*` passano da `env:`. Nessun `set -x`. `GITHUB_TOKEN` usato solo dal job `publish`. Il job `build` non ha permessi di scrittura.
 
-- [ ] **Step 4: Analisi statica**
+- [x] **Step 4: Analisi statica**
 
 ```bash
 docker pull rhysd/actionlint:latest > $L/t3-pull.log 2>&1; echo EXIT_CODE=$?
@@ -461,11 +463,11 @@ Expected: `EXIT_CODE=0` e log vuoto. Riportare la versione dell'immagine (`docke
 - i passi di `build` nell'ordine indicato; la rimozione della chiave ha `if: always()`;
 - nessun percorso della chiave privata dentro `$GITHUB_WORKSPACE` o dentro la directory caricata come artefatto.
 
-- [ ] **Step 5: Simulazione locale della sequenza del job `build`**
+- [x] **Step 5: Simulazione locale della sequenza del job `build`**
 
 Senza GitHub: eseguire in locale, nell'ordine, gli stessi comandi dei passi di `build` che non dipendono dal runner, con la chiave di sviluppo e un file pubblico di prova (`RELEASE_PUBLIC_KEY_FILE` sotto `packaging/dist/`), e un tag fittizio passato come argomento (nessun tag creato): `check-release-key.sh`, `asterisk-build/build.sh`, `asterisk-build/smoke-test.sh`, `packaging/build-release.sh` con `YGGDRASIL_RELEASE_VERSION=0.1.0-canary.1`, `install-test.sh` in modalità `rendered`, `assemble-release.sh` con `--tag 0.1.0-canary.1`. Log `$L/t3-sim-*.log` con exit code. `check-release-tag.sh` è già provato nel Task 2 in un repository usa-e-getta: non rieseguirlo sul repository reale. Alla fine rifare `packaging/build-release.sh` senza variabile (stato di default) e cancellare le directory di prova. `docker ps -a` senza container tuoi.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add .github/workflows/ci.yml .github/workflows/release.yml
@@ -486,7 +488,7 @@ git commit -m "feat: workflow di CI e di release (gate, build firmate, test di i
 - Consumes: commit dei Task 1–3 e i report `task-N-report.md` in `/home/gigi/Scrivania/Projects/YggdrasilPBX/.superpowers/sdd/2026-10-05-ci-release/`.
 - Produces: niente.
 
-- [ ] **Step 1: Suite completa**
+- [x] **Step 1: Suite completa**
 
 ```bash
 cargo test --workspace -- --test-threads=1 > $L/t4-suite.log 2>&1; echo EXIT_CODE=$?
@@ -498,13 +500,13 @@ grep -n '^+.*\(\.unwrap()\|\.expect(\|panic!(\)' $L/t4-src.diff; echo EXIT_CODE=
 
 Expected: i primi quattro `0`; il `grep` non stampa righe (`EXIT_CODE=1`). Totale = somma dei `N passed`: superiore a 350 (almeno +4 dal Task 1); numero esatto nel report. Se qualcosa fallisce: BLOCKED, senza toccare i documenti.
 
-- [ ] **Step 2: ADR**
+- [x] **Step 2: ADR**
 
 In `docs/progress/DECISIONS.md`, senza cancellare il testo originale:
 - ADR-0001: aggiungere in fondo alla sezione un blocco `- **Correzione 2026-10-05** (packaging, pezzo 3):` con: firma = zipsign (ed25519), obbligatoria, l'unica verificata dal codice (updater e `install.sh`); `actions/attest-build-provenance` come informazione supplementare che nessun codice verifica; `SHA256SUMS` come controllo di trasporto; chiave privata come secret dell'environment `release`, pubblica in `packaging/release-signing.pub.b64`; gate `cargo test --workspace -- --test-threads=1`; supporto dichiarato Debian 12 x86_64 (il tarball di Asterisk dipende dai soname di Debian 12); motivo: ADR-0004 e il codice usavano già zipsign.
 - ADR-0004: blocco `- **Nota 2026-10-05**:` — nel codice la chiave pubblica di Asterisk sta in `platform_config` (scritta dal wizard dalla sezione `[asterisk]` del TOML) e quella di `yggdrasil` nei default di `install.sh`; "chiave pubblica compilata nel binario" resta l'opzione prevista per il self-update, non realizzato; decisione dell'utente del 2026-10-05: il servizio può scrivere in `/var/lib/yggdrasil` per il self-update diretto, e `install.sh` vi opera solo come utente di servizio.
 
-- [ ] **Step 3: `packaging/README.md`**
+- [x] **Step 3: `packaging/README.md`**
 
 Sezione nuova "Rilascio", in italiano, con valori reali:
 - cosa fanno `ci.yml` e `release.yml`, job per job, e quali script chiamano;
@@ -517,13 +519,13 @@ Sezione nuova "Rilascio", in italiano, con valori reali:
 
 Nessun percorso della home, nessun materiale di chiave, nessuna parentesi angolare nei comandi.
 
-- [ ] **Step 4: `STATE.md` e `JOURNAL.md`**
+- [x] **Step 4: `STATE.md` e `JOURNAL.md`**
 
 `docs/progress/STATE.md`: riga `Aggiornato:` a `2026-10-05 (packaging, pezzo 3: CI e release)`; voce `- **CI e release** (packaging, pezzo 3; branch `feat/ci-release`): …` prima di `## PROSSIMA AZIONE CONCRETA`; in quella sezione: pezzo 3 completato sul branch, merge NON ancora eseguito (solo dopo conferma dell'utente, nessun push); packaging concluso salvo il primo rilascio reale, che richiede le azioni dell'utente elencate nel README; togliere dal backlog le voci chiuse (default di release vuoti, gate dell'ADR senza `--test-threads=1`, riconciliazione ADR-0001/ADR-0004); aggiungere quelle nuove (workflow mai eseguiti; rotazione della chiave manuale; ARM64); le altre restano invariate.
 
 `docs/progress/JOURNAL.md`: voce `## 2026-10-05 — Packaging, pezzo 3: CI e release` con riferimenti a spec e piano, componenti, decisioni dell'utente (repository non ancora esistente, zipsign più attestazione, una chiave con pubblica nel repository), SHA delle azioni con il comando d'origine, scoperte dei task, verifiche con numeri reali, ciò che resta non provato.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add docs/progress/DECISIONS.md packaging/README.md docs/progress/STATE.md docs/progress/JOURNAL.md

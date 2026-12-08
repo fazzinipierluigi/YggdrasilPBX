@@ -1,5 +1,7 @@
 # Asterisk Lifecycle Wiring Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Start and supervise both the HTTP/TLS server and the Asterisk supervisor from the same `yggdrasil` process, sharing one shutdown signal, so that either subsystem failing brings down the whole process.
@@ -41,7 +43,7 @@
 
 This crate has no MongoDB dependency today. Add one, and copy the exact existing test harness pattern — do not invent a new one.
 
-- [ ] **Step 1: Add dependencies**
+- [x] **Step 1: Add dependencies**
 
 In `crates/yggdrasil-asterisk-supervisor/Cargo.toml`, add to `[dependencies]` (after the existing `reqwest` line):
 
@@ -58,7 +60,7 @@ testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
 
 (bare local version, matching the identical choice already made by `yggdrasil-db`/`yggdrasil-acl`/`yggdrasil-server` for this same dependency — not centralized in `[workspace.dependencies]`, for consistency with that existing convention.)
 
-- [ ] **Step 2: Create the shared test harness**
+- [x] **Step 2: Create the shared test harness**
 
 Create `crates/yggdrasil-asterisk-supervisor/tests/common/mod.rs` (identical, line for line, to the harness already in `crates/yggdrasil-db/tests/common/mod.rs` — same pattern, no reinvention):
 
@@ -105,7 +107,7 @@ This harness returns a `yggdrasil_db::MongoContext`, so `yggdrasil-db` must also
 yggdrasil-db = { workspace = true }
 ```
 
-- [ ] **Step 3: Verify the workspace still builds**
+- [x] **Step 3: Verify the workspace still builds**
 
 Run: `cargo build --workspace`
 Expected: success (nothing references the new harness yet, so no test target compiles it until Task 2 adds `mod common;`).
@@ -113,7 +115,7 @@ Expected: success (nothing references the new harness yet, so no test target com
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor -- --check && cargo clippy -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/Cargo.toml crates/yggdrasil-asterisk-supervisor/tests/common/mod.rs Cargo.lock
@@ -136,7 +138,7 @@ git commit -m "chore(yggdrasil-asterisk-supervisor): aggiungi mongodb e harness 
 
 `zipsign_api::VerifyingKey::from_bytes(bytes: &[u8; 32]) -> Result<VerifyingKey, SignatureError>` is the real, verified signature (checked against `ed25519-dalek` 2.2.0 source in this plan's research) — `VerifyingKey` in this crate is `zipsign_api::VerifyingKey`, already imported by `config.rs`.
 
-- [ ] **Step 1: Add the new error variants**
+- [x] **Step 1: Add the new error variants**
 
 In `crates/yggdrasil-asterisk-supervisor/src/error.rs`, add three variants to the existing `SupervisorError` enum (do not remove or rename the existing four):
 
@@ -155,7 +157,7 @@ In `crates/yggdrasil-asterisk-supervisor/src/error.rs`, add three variants to th
 
 The full enum after this change has 7 variants: `Updater`, `Ari`, `Io`, `ProcessExitedUnexpectedly` (unchanged), plus the three above.
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 Create `crates/yggdrasil-asterisk-supervisor/tests/platform_config.rs`:
 
@@ -257,12 +259,12 @@ async fn wrong_length_public_key_gives_a_clear_error() {
 
 Add `base64` as a dev-dependency test-side import: it is already a normal dependency of this crate (`base64 = "0.22"`), so the test file can use it directly with no `Cargo.toml` change.
 
-- [ ] **Step 3: Run the tests, verify they fail**
+- [x] **Step 3: Run the tests, verify they fail**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test platform_config`
 Expected: FAIL (compile error) — `load_config` does not exist yet.
 
-- [ ] **Step 4: Implement `load_config`**
+- [x] **Step 4: Implement `load_config`**
 
 Create `crates/yggdrasil-asterisk-supervisor/src/platform_config.rs`:
 
@@ -352,7 +354,7 @@ pub async fn load_config(db: &mongodb::Database) -> Result<SupervisorConfig, Sup
 }
 ```
 
-- [ ] **Step 5: Wire the module**
+- [x] **Step 5: Wire the module**
 
 In `crates/yggdrasil-asterisk-supervisor/src/lib.rs`, add `mod platform_config;` (alphabetically, after `mod install;` and before `mod supervisor;`), and add to the `pub use` list:
 
@@ -360,17 +362,17 @@ In `crates/yggdrasil-asterisk-supervisor/src/lib.rs`, add `mod platform_config;`
 pub use platform_config::load_config;
 ```
 
-- [ ] **Step 6: Run the tests, verify they pass**
+- [x] **Step 6: Run the tests, verify they pass**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test platform_config`
 Expected: PASS (4 tests).
 
-- [ ] **Step 7: Verify fmt/clippy**
+- [x] **Step 7: Verify fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor -- --check && cargo clippy -p yggdrasil-asterisk-supervisor --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/src/platform_config.rs crates/yggdrasil-asterisk-supervisor/src/error.rs crates/yggdrasil-asterisk-supervisor/src/lib.rs crates/yggdrasil-asterisk-supervisor/tests/platform_config.rs
@@ -392,7 +394,7 @@ git commit -m "feat(yggdrasil-asterisk-supervisor): aggiungi load_config (Superv
 
 `yggdrasil_asterisk_supervisor::run` does **not** return `Err` on an ordinary process crash — a crash is retried forever with exponential backoff (this is existing, correct, already-tested behavior; see `crates/yggdrasil-asterisk-supervisor/src/supervisor.rs`). It only returns `Err` on a **failure to spawn the process at all** (e.g. the binary path does not exist), or on a config-generation/install failure. The test below exercises exactly that path — pointing `asterisk_binary_override` at a nonexistent file — not the `fake_asterisk` crash-marker fixture, which is designed to succeed on restart and would not demonstrate a failure here at all.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `crates/yggdrasil-server/tests/lifecycle.rs`:
 
@@ -518,7 +520,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
 
 Nota sul secondo test: serve un binario `fake_asterisk` raggiungibile da questo crate. `yggdrasil-server` non ha un proprio fixture di questo tipo — aggiungilo come `[[bin]]` di test in questo stesso crate (non riusare quello di `yggdrasil-asterisk-supervisor`, che appartiene a un altro crate e non è raggiungibile da qui tramite `CARGO_BIN_EXE_`). Crea `crates/yggdrasil-server/src/bin/fake_asterisk_lifecycle_test.rs`, copiando **esattamente** la stessa logica già presente in `crates/yggdrasil-asterisk-supervisor/src/bin/fake_asterisk.rs` (stesso comportamento: legge `FAKE_ASTERISK_PORT`/`FAKE_ASTERISK_ARI_USER`/`FAKE_ASTERISK_ARI_PASS`, risponde su `/ari/asterisk/info`, ignora `FAKE_ASTERISK_EXIT_AFTER_MS` dato che questo test non lo imposta mai) — stesso fixture, duplicato perché ogni crate `[[bin]]` di test deve vivere nel crate che lo consuma via `env!("CARGO_BIN_EXE_...")`. Questo richiede aggiungere `axum`, `base64`, `serde_json` come dipendenze **normali** di `yggdrasil-server` se non già presenti (verifica il `Cargo.toml` attuale: `axum` c'è già; `base64`/`serde_json` no, aggiungili con `cargo add base64 --package yggdrasil-server` e `cargo add serde_json --package yggdrasil-server`, senza `--dev`, perché un `[[bin]]` non può usare dev-dependency).
 
-- [ ] **Step 2: Crea il binario fittizio**
+- [x] **Step 2: Crea il binario fittizio**
 
 Crea `crates/yggdrasil-server/src/bin/fake_asterisk_lifecycle_test.rs`:
 
@@ -590,16 +592,16 @@ async fn main() {
 }
 ```
 
-- [ ] **Step 3: Aggiungi `tempfile` come dev-dependency se non già presente**
+- [x] **Step 3: Aggiungi `tempfile` come dev-dependency se non già presente**
 
 `tempfile` è già dev-dependency di questo crate (aggiunta da un piano precedente) — verifica con `grep tempfile crates/yggdrasil-server/Cargo.toml` prima di aggiungerla di nuovo.
 
-- [ ] **Step 4: Esegui i test, verifica il fallimento**
+- [x] **Step 4: Esegui i test, verifica il fallimento**
 
 Run: `cargo test -p yggdrasil-server --test lifecycle`
 Expected: FAIL — `run_with_asterisk` non esiste ancora.
 
-- [ ] **Step 5: Implementa `run_with_asterisk`**
+- [x] **Step 5: Implementa `run_with_asterisk`**
 
 Crea `crates/yggdrasil-server/src/lifecycle.rs`:
 
@@ -650,7 +652,7 @@ pub async fn run_with_asterisk(
 
 Nota: `use crate::run;` importa la funzione `run` del layer HTTP/TLS tramite il suo re-export pubblico già presente in cima a `lib.rs` (`pub use serve::run;`) — path semplice e univoco, nessuna ambiguità col modulo `serve` stesso.
 
-- [ ] **Step 6: Aggiorna `lib.rs`**
+- [x] **Step 6: Aggiorna `lib.rs`**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `mod lifecycle;` (in ordine alfabetico, dopo `mod config;` e prima di `mod proxy;`), e aggiungi al `pub use`:
 
@@ -658,17 +660,17 @@ In `crates/yggdrasil-server/src/lib.rs`, aggiungi `mod lifecycle;` (in ordine al
 pub use lifecycle::run_with_asterisk;
 ```
 
-- [ ] **Step 7: Esegui i test, verifica il successo**
+- [x] **Step 7: Esegui i test, verifica il successo**
 
 Run: `cargo test -p yggdrasil-server --test lifecycle`
 Expected: PASS (2 test).
 
-- [ ] **Step 8: Verifica fmt/clippy**
+- [x] **Step 8: Verifica fmt/clippy**
 
 Run: `cargo fmt -p yggdrasil-server -- --check && cargo clippy -p yggdrasil-server --all-targets -- -D warnings`
 Expected: clean.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/lifecycle.rs crates/yggdrasil-server/src/lib.rs crates/yggdrasil-server/src/bin/fake_asterisk_lifecycle_test.rs crates/yggdrasil-server/tests/lifecycle.rs crates/yggdrasil-server/Cargo.toml Cargo.lock
@@ -688,7 +690,7 @@ git commit -m "feat(yggdrasil-server): aggiungi run_with_asterisk (orchestrazion
 - Consumes: `run_with_asterisk` (Task 3), `yggdrasil_asterisk_supervisor::load_config` (Task 2).
 - Produces: nessuna nuova interfaccia — solo wiring del binario reale.
 
-- [ ] **Step 1: Leggi il file attuale**
+- [x] **Step 1: Leggi il file attuale**
 
 `crates/yggdrasil-server/src/main.rs` oggi (letto dal vero file prima di scrivere questo piano, verifica comunque tu stesso che non sia cambiato):
 
@@ -760,7 +762,7 @@ async fn main() {
 
 Nota: la funzione libreria `load_config` (configurazione HTTP/TLS da file) e la nuova `yggdrasil_asterisk_supervisor::load_config` (configurazione Asterisk da Mongo) hanno lo stesso nome ma vivono in crate diversi — nello Step 2 sotto, importa quest'ultima con un alias per evitare l'ambiguità.
 
-- [ ] **Step 2: Riscrivi `main.rs`**
+- [x] **Step 2: Riscrivi `main.rs`**
 
 Sostituisci il file intero con:
 
@@ -850,7 +852,7 @@ async fn main() {
 
 Zero `unwrap()`/`panic!()`/`.expect()` — vincolo globale del piano, `main.rs` non è esente.
 
-- [ ] **Step 3: Verifica l'intero crate e il workspace**
+- [x] **Step 3: Verifica l'intero crate e il workspace**
 
 Run: `cargo build --workspace`
 Expected: successo.
@@ -867,7 +869,7 @@ Expected: clean.
 Run: `cargo test --workspace -- --test-threads=1`
 Expected: successo — deve includere i 132 test preesistenti più i nuovi di questo piano. Copia il numero reale osservato nell'aggiornamento di STATE.md/JOURNAL.md, non un calcolo.
 
-- [ ] **Step 4: Aggiorna il tracciamento di progresso**
+- [x] **Step 4: Aggiorna il tracciamento di progresso**
 
 Leggi `docs/progress/STATE.md` e `docs/progress/JOURNAL.md` per intero prima di modificarli, per imitarne stile e struttura (non sovrascrivere le voci precedenti, aggiungi in coda).
 

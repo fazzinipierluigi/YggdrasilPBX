@@ -1,5 +1,7 @@
 # Correttezza e robustezza (locali) Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Chiudere otto voci di correttezza e robustezza con fix locali, ciascuna con test o verifica dichiarata.
@@ -38,7 +40,7 @@
 - Consumes: `tracing` già importato in `main.rs`.
 - Produces: nessuno.
 
-- [ ] **Step 1: Sostituire il primo handler (riga 192-195)**
+- [x] **Step 1: Sostituire il primo handler (riga 192-195)**
 
 Da:
 ```rust
@@ -57,7 +59,7 @@ A:
         });
 ```
 
-- [ ] **Step 2: Sostituire il secondo handler (riga 241-243)**
+- [x] **Step 2: Sostituire il secondo handler (riga 241-243)**
 
 Da:
 ```rust
@@ -74,12 +76,12 @@ A:
     };
 ```
 
-- [ ] **Step 3: Verifica**
+- [x] **Step 3: Verifica**
 
 Run: `cargo build -p yggdrasil-server > "$SCRATCH/t1-build.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/main.rs
@@ -98,7 +100,7 @@ git commit -m "fix: logga errore di ascolto ctrl_c invece di ignorarlo"
 - Consumes: `run(config, binary_override, shutdown, reload)` (firma invariata); `shutdown` è già pinnato con `tokio::pin!` a riga 47, quindi `&mut shutdown` è utilizzabile in `select!`.
 - Produces: nessuno.
 
-- [ ] **Step 1: Scrivere il test che fallisce**
+- [x] **Step 1: Scrivere il test che fallisce**
 
 Aggiungere in `tests/lifecycle.rs` il test seguente. Per costruire `SupervisorConfig`, copiare il helper esistente usato dagli altri test del file (cercare la funzione che costruisce la config nei test di `lifecycle.rs`) e sovrascrivere solo `restart_backoff` e `health_check_interval`.
 
@@ -132,12 +134,12 @@ async fn shutdown_interrupts_restart_backoff() {
 
 Nota: se `BackoffConfig` o il path del modulo `supervisor` differiscono (es. re-export in `lib.rs`), usare il path reale trovato con `grep -n "pub use\|pub mod" crates/yggdrasil-asterisk-supervisor/src/lib.rs`. Non cambiare la firma di `run`.
 
-- [ ] **Step 2: Eseguire e verificare il fallimento**
+- [x] **Step 2: Eseguire e verificare il fallimento**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test lifecycle shutdown_interrupts_restart_backoff -- --test-threads=1 > "$SCRATCH/t2-red.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE` diverso da 0, test fallisce per timeout o asserzione `elapsed < 5s` (il sleep da 60 s blocca).
 
-- [ ] **Step 3: Implementare**
+- [x] **Step 3: Implementare**
 
 In `supervisor.rs`, sostituire le righe 128-131:
 ```rust
@@ -160,12 +162,12 @@ con:
         }
 ```
 
-- [ ] **Step 4: Eseguire e verificare il passaggio**
+- [x] **Step 4: Eseguire e verificare il passaggio**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test lifecycle -- --test-threads=1 > "$SCRATCH/t2-green.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`, inclusi i test lifecycle esistenti.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor/src/supervisor.rs crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs
@@ -184,7 +186,7 @@ git commit -m "fix: il backoff del supervisor è interrotto dallo shutdown"
 - Consumes: `redirect_router()` (firma invariata).
 - Produces: nessuno.
 
-- [ ] **Step 1: Test che fallisce (richiesta raw senza Host)**
+- [x] **Step 1: Test che fallisce (richiesta raw senza Host)**
 
 Aggiungere in `tests/redirect.rs`:
 
@@ -208,12 +210,12 @@ async fn request_without_host_gets_400_and_no_location() {
 }
 ```
 
-- [ ] **Step 2: Verificare il fallimento**
+- [x] **Step 2: Verificare il fallimento**
 
 Run: `cargo test -p yggdrasil-server --test redirect > "$SCRATCH/t3-red.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE` diverso da 0; la risposta attuale è 301 con `Location: https:///acme`.
 
-- [ ] **Step 3: Implementare**
+- [x] **Step 3: Implementare**
 
 Sostituire `redirect_to_https` in `redirect.rs`:
 
@@ -243,12 +245,12 @@ async fn redirect_to_https(request: Request) -> Response {
 
 Nota: `.unwrap_or("/")` su `path_and_query` non è un `unwrap` vietato (è `unwrap_or`), resta invariato.
 
-- [ ] **Step 4: Verificare il passaggio**
+- [x] **Step 4: Verificare il passaggio**
 
 Run: `cargo test -p yggdrasil-server --test redirect > "$SCRATCH/t3-green.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/redirect.rs crates/yggdrasil-server/tests/redirect.rs
@@ -267,7 +269,7 @@ git commit -m "fix: redirect HTTPS risponde 400 se manca Host"
 - Consumes: `SETUP_PATH_PREFIX` (costante pubblica, invariata); `setup_mode_redirect` (firma invariata).
 - Produces: nessuno.
 
-- [ ] **Step 1: Test che fallisce**
+- [x] **Step 1: Test che fallisce**
 
 In `tests/setup_redirect.rs` copiare la struttura del test esistente `non_setup_route_is_redirected_to_setup` (righe 23-47: stesso helper `test_router`, stesso client senza redirect follow). Aggiungere:
 
@@ -283,12 +285,12 @@ async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
 
 Nota per l'implementer: sostituire il commento con il corpo completo copiato dal test esistente, cambiando solo il path richiesto. Non lasciare il corpo vuoto. Aggiungere anche asserzione `location == "/setup"`.
 
-- [ ] **Step 2: Verificare il fallimento**
+- [x] **Step 2: Verificare il fallimento**
 
 Run: `cargo test -p yggdrasil-server --test setup_redirect > "$SCRATCH/t4-red.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE` diverso da 0 sul nuovo test (risposta 404 invece di 307).
 
-- [ ] **Step 3: Implementare**
+- [x] **Step 3: Implementare**
 
 In `setup.rs`:
 ```rust
@@ -301,12 +303,12 @@ pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Respons
 }
 ```
 
-- [ ] **Step 4: Verificare il passaggio**
+- [x] **Step 4: Verificare il passaggio**
 
 Run: `cargo test -p yggdrasil-server --test setup_redirect > "$SCRATCH/t4-green.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/setup.rs crates/yggdrasil-server/tests/setup_redirect.rs
@@ -324,7 +326,7 @@ git commit -m "fix: il setup mode ammette solo /setup e /setup/* come path esent
 - Consumes: `hash_password` (firma invariata).
 - Produces: nessuno.
 
-- [ ] **Step 1: Test che fallisce**
+- [x] **Step 1: Test che fallisce**
 
 Aggiungere nel `mod tests` di `password.rs`:
 
@@ -337,24 +339,24 @@ Aggiungere nel `mod tests` di `password.rs`:
     }
 ```
 
-- [ ] **Step 2: Verificare il fallimento**
+- [x] **Step 2: Verificare il fallimento**
 
 Run: `cargo test -p yggdrasil-auth password > "$SCRATCH/t5-red.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE` diverso da 0 (la password passa perché 14 byte ≥ 8).
 
-- [ ] **Step 3: Implementare**
+- [x] **Step 3: Implementare**
 
 Riga 14:
 ```rust
     if plain.chars().count() < MIN_PASSWORD_LEN {
 ```
 
-- [ ] **Step 4: Verificare il passaggio**
+- [x] **Step 4: Verificare il passaggio**
 
 Run: `cargo test -p yggdrasil-auth > "$SCRATCH/t5-green.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-auth/src/password.rs
@@ -372,7 +374,7 @@ git commit -m "fix: lunghezza minima password contata in caratteri, non in byte"
 - Consumes: `AuthRejection::Internal` (invariato).
 - Produces: nessuno.
 
-- [ ] **Step 1: Implementare**
+- [x] **Step 1: Implementare**
 
 Sostituire:
 ```rust
@@ -390,12 +392,12 @@ con:
 
 Nessun test nuovo: il comportamento HTTP è invariato (500). Verifica in Task 9.
 
-- [ ] **Step 2: Verifica compilazione**
+- [x] **Step 2: Verifica compilazione**
 
 Run: `cargo build -p yggdrasil-server > "$SCRATCH/t6-build.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/auth.rs
@@ -416,11 +418,11 @@ git commit -m "fix: logga TenantContext assente prima del 500"
 
 Contratto attuale, da preservare: ruoli mancanti vengono saltati (`if let Some`), non danno errore. Lista vuota non interroga. Ordine = ordine di `role_slugs`.
 
-- [ ] **Step 1: Test di contratto (prima della modifica, deve passare già)**
+- [x] **Step 1: Test di contratto (prima della modifica, deve passare già)**
 
 Test: assegnazione con `role_slugs = ["b", "mancante", "a"]` e ruoli `a`, `b` esistenti restituisce `[b, a]` nell'ordine di `role_slugs`, senza errore. Scriverlo nello harness di test esistente. Eseguire: `cargo test -p yggdrasil-acl > "$SCRATCH/t7-pre.log" 2>&1; echo EXIT_CODE=$?` → `EXIT_CODE=0`. Questo test fissa il contratto prima del cambio.
 
-- [ ] **Step 2: Implementare**
+- [x] **Step 2: Implementare**
 
 Sostituire il corpo di `resolve_effective_roles` dopo il `let Some(assignment) ... else` con:
 
@@ -449,12 +451,12 @@ Sostituire il corpo di `resolve_effective_roles` dopo il `let Some(assignment) .
 
 Nota: `role.slug()` è un placeholder del nome: sostituire con il campo reale verificato allo Step precedente. Se `Role` non è `Clone`, usare `into_iter` su `fetched` con `Vec` riordinata via `position`. `try_collect` richiede `use futures::TryStreamExt;` in cima al file (verificare che `futures` sia dipendenza di `yggdrasil-acl`; se no, aggiungerla con `workspace = true`).
 
-- [ ] **Step 3: Verificare**
+- [x] **Step 3: Verificare**
 
 Run: `cargo test -p yggdrasil-acl > "$SCRATCH/t7-green.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`, incluso il test di contratto dello Step 1.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-acl/src/assignment.rs crates/yggdrasil-acl/tests/ crates/yggdrasil-acl/Cargo.toml
@@ -478,7 +480,7 @@ git commit -m "perf: risoluzione ruoli in una query \$in, ordine preservato"
 
 Correzione alla spec: timeout 300 s, non 30 s. In `reqwest`, `RequestBuilder::timeout` copre anche la lettura del body; 30 s ucciderebbe download legittimi di tarball grandi su link lenti.
 
-- [ ] **Step 1: Variante di errore**
+- [x] **Step 1: Variante di errore**
 
 In `error.rs` aggiungere:
 ```rust
@@ -486,7 +488,7 @@ In `error.rs` aggiungere:
     DownloadTooLarge { limit: u64 },
 ```
 
-- [ ] **Step 2: Test che fallisce**
+- [x] **Step 2: Test che fallisce**
 
 In `install.rs` aggiungere `#[cfg(test)] mod tests` con:
 
@@ -549,12 +551,12 @@ mod tests {
 
 Nota: `tempfile` deve essere in `[dev-dependencies]` di `yggdrasil-updater` (verificare; è già usato dai test di install). Se `Duration` non è nel scope, aggiungere `use std::time::Duration;`.
 
-- [ ] **Step 3: Verificare il fallimento**
+- [x] **Step 3: Verificare il fallimento**
 
 Run: `cargo test -p yggdrasil-updater --lib > "$SCRATCH/t8-red.log" 2>&1; echo EXIT_CODE=$?`
 Expected: non compila (signature e costanti assenti). Accettabile come rosso.
 
-- [ ] **Step 4: Implementare**
+- [x] **Step 4: Implementare**
 
 In `install.rs`:
 ```rust
@@ -600,12 +602,12 @@ async fn download_to_file(
 
 Aggiungere `use std::time::Duration;` se assente.
 
-- [ ] **Step 5: Verificare il passaggio, poi i test di integrazione install**
+- [x] **Step 5: Verificare il passaggio, poi i test di integrazione install**
 
 Run: `cargo test -p yggdrasil-updater > "$SCRATCH/t8-green.log" 2>&1; echo EXIT_CODE=$?`
 Expected: `EXIT_CODE=0`, inclusi `tests/install.rs` esistenti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-updater/src/error.rs crates/yggdrasil-updater/src/install.rs
@@ -620,7 +622,7 @@ git commit -m "fix: download dell'updater con timeout e cap di dimensione"
 - Modify: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (sezione Completato, PROSSIMA AZIONE, voce datata, backlog residuo con le voci separate: drain shutdown, lock provision_tenant, generate_config atomico, healthz da verificare, collisione cross-entità)
 - Modify: `docs/superpowers/specs/2026-10-03-correctness-robustness-design.md` (correzioni C7 e C8, già decise)
 
-- [ ] **Step 1: Verifica completa, output su file, nessuna pipe**
+- [x] **Step 1: Verifica completa, output su file, nessuna pipe**
 
 ```bash
 cargo fmt --check > "$SCRATCH/final-fmt.log" 2>&1; echo EXIT_CODE=$?
@@ -629,18 +631,18 @@ cargo test --workspace -- --test-threads=1 > "$SCRATCH/final-test.log" 2>&1; ech
 ```
 Expected: tre `EXIT_CODE=0`. Se un test fallisce, riportare l'output e fermarsi.
 
-- [ ] **Step 2: Controllo zero unwrap/expect/panic introdotti in src/**
+- [x] **Step 2: Controllo zero unwrap/expect/panic introdotti in src/**
 
 ```bash
 git diff develop -- '*/src/*' | grep -E '^\+.*(\.unwrap\(\)|\.expect\(|panic!)' > "$SCRATCH/final-unwrap.log"; echo EXIT_CODE=$?
 ```
 Expected: file vuoto (grep exit 1 significa nessuna riga, accettabile; verificare che il file sia vuoto).
 
-- [ ] **Step 3: Aggiornare STATE.md e JOURNAL.md**
+- [x] **Step 3: Aggiornare STATE.md e JOURNAL.md**
 
 Registrare: pezzo 4 completato, otto voci chiuse con commit, voci separate come backlog residuo, correzioni C7 e C8 rispetto alla spec.
 
-- [ ] **Step 4: Commit docs**
+- [x] **Step 4: Commit docs**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md docs/superpowers/specs/2026-10-03-correctness-robustness-design.md docs/superpowers/plans/2026-10-03-correctness-robustness.md

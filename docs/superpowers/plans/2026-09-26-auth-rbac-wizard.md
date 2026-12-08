@@ -1,5 +1,7 @@
 # Autenticazione utente + wiring RBAC + wizard primo avvio Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Autenticazione utente con sessione e cookie firmato, wiring dell'identità autenticata sul RBAC già esistente (`yggdrasil-acl`), e un wizard HTTP di primo avvio (`/setup`) che crea l'account di gestione piattaforma, il tenant di default con il suo amministratore, e il documento `platform_config` stub.
@@ -43,7 +45,7 @@
 - Consumes: nulla (primo task del crate).
 - Produces: `yggdrasil_auth::AuthError` (variante `WeakPassword`, `Hash`, `InvalidCredentials`, `UsernameTaken`, `Db`, `Migration` — le ultime due usate dai task successivi), `yggdrasil_auth::password::{hash_password, verify_password}`.
 
-- [ ] **Step 1: Aggiungi il crate al workspace e le nuove dipendenze condivise**
+- [x] **Step 1: Aggiungi il crate al workspace e le nuove dipendenze condivise**
 
 In `/home/gigi/Scrivania/Projects/YggdrasilPBX/Cargo.toml`, aggiungi `"crates/yggdrasil-auth"` all'array `members` (in ordine alfabetico dopo `"crates/yggdrasil-asterisk-supervisor"` non serve, basta in coda prima di `"muspell"`), e queste righe in `[workspace.dependencies]`:
 
@@ -55,7 +57,7 @@ rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 ```
 
-- [ ] **Step 2: Crea il manifest del nuovo crate**
+- [x] **Step 2: Crea il manifest del nuovo crate**
 
 `crates/yggdrasil-auth/Cargo.toml`:
 
@@ -84,7 +86,7 @@ testcontainers-modules = { version = "0.15.0", features = ["mongo"] }
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
 ```
 
-- [ ] **Step 3: Scrivi `AuthError`**
+- [x] **Step 3: Scrivi `AuthError`**
 
 `crates/yggdrasil-auth/src/error.rs`:
 
@@ -134,7 +136,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 4: Test fallimentare per l'hashing password**
+- [x] **Step 4: Test fallimentare per l'hashing password**
 
 `crates/yggdrasil-auth/src/password.rs` (solo i test, per ora):
 
@@ -169,12 +171,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-auth --lib password:: 2>&1 | tail -20`
 Expected: FAIL — `hash_password`/`verify_password` non esistono ancora.
 
-- [ ] **Step 5: Implementa l'hashing**
+- [x] **Step 5: Implementa l'hashing**
 
 Aggiungi in cima a `crates/yggdrasil-auth/src/password.rs` (sopra il modulo test):
 
@@ -206,7 +208,7 @@ pub fn verify_password(plain: &str, hash: &str) -> Result<bool, AuthError> {
 }
 ```
 
-- [ ] **Step 6: Crea `lib.rs`**
+- [x] **Step 6: Crea `lib.rs`**
 
 `crates/yggdrasil-auth/src/lib.rs`:
 
@@ -222,17 +224,17 @@ pub use error::AuthError;
 pub use password::{hash_password, verify_password};
 ```
 
-- [ ] **Step 7: Esegui i test e verifica che passino**
+- [x] **Step 7: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-auth 2>&1 | tail -30`
 Expected: PASS, tutti i test di `error.rs` e `password.rs` verdi.
 
-- [ ] **Step 8: Formattazione e lint**
+- [x] **Step 8: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-auth && cargo clippy -p yggdrasil-auth -- -D warnings`
 Expected: nessun output da fmt (già formattato), clippy pulito.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add Cargo.toml crates/yggdrasil-auth
@@ -253,7 +255,7 @@ git commit -m "feat(yggdrasil-auth): scaffold crate, AuthError, hashing password
 - Consumes: `AuthError::Db` (Task 1).
 - Produces: `yggdrasil_auth::session::{Session, generate_token, create_session, validate_session, delete_session, TENANT_SESSIONS_COLLECTION, PLATFORM_SESSIONS_COLLECTION}`.
 
-- [ ] **Step 1: Helper di test con Mongo reale**
+- [x] **Step 1: Helper di test con Mongo reale**
 
 `crates/yggdrasil-auth/tests/common/mod.rs`:
 
@@ -294,7 +296,7 @@ pub async fn start() -> TestMongo {
 }
 ```
 
-- [ ] **Step 2: Test fallimentare per sessione**
+- [x] **Step 2: Test fallimentare per sessione**
 
 `crates/yggdrasil-auth/tests/session.rs`:
 
@@ -367,12 +369,12 @@ async fn validate_unknown_token_returns_none() {
 }
 ```
 
-- [ ] **Step 3: Verifica che fallisca**
+- [x] **Step 3: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-auth --test session 2>&1 | tail -20`
 Expected: FAIL — il modulo `session` non esiste ancora (o `create_session` non trovato).
 
-- [ ] **Step 4: Implementa `session.rs`**
+- [x] **Step 4: Implementa `session.rs`**
 
 `crates/yggdrasil-auth/src/session.rs`:
 
@@ -447,7 +449,7 @@ pub async fn delete_session(db: &Database, collection: &str, token: &str) -> Res
 }
 ```
 
-- [ ] **Step 5: Esporta il modulo**
+- [x] **Step 5: Esporta il modulo**
 
 In `crates/yggdrasil-auth/src/lib.rs`, aggiungi `pub mod session;` (pubblico, a differenza di `error`/`password` che restano privati con re-export — `session` espone anche le costanti di nome collezione che i consumatori esterni useranno direttamente, quindi il modulo intero va reso pubblico):
 
@@ -460,17 +462,17 @@ pub use error::AuthError;
 pub use password::{hash_password, verify_password};
 ```
 
-- [ ] **Step 6: Esegui i test e verifica che passino**
+- [x] **Step 6: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-auth 2>&1 | tail -30`
 Expected: PASS su tutti e 4 i test di `session.rs`.
 
-- [ ] **Step 7: Formattazione e lint**
+- [x] **Step 7: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-auth && cargo clippy -p yggdrasil-auth -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/yggdrasil-auth
@@ -490,7 +492,7 @@ git commit -m "feat(yggdrasil-auth): modello Session e CRUD (create/validate/del
 - Consumes: `hash_password` (Task 1), `AuthError` (Task 1).
 - Produces: `yggdrasil_auth::user::{User, USERS_COLLECTION, USER_MIGRATIONS, create_user, find_user_by_username}`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-auth/tests/user.rs`:
 
@@ -547,12 +549,12 @@ async fn find_user_by_unknown_username_returns_none() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-auth --test user 2>&1 | tail -20`
 Expected: FAIL — il modulo `user` non esiste ancora.
 
-- [ ] **Step 3: Implementa `user.rs`**
+- [x] **Step 3: Implementa `user.rs`**
 
 `crates/yggdrasil-auth/src/user.rs`:
 
@@ -657,21 +659,21 @@ pub async fn find_user_by_username(db: &Database, username: &str) -> Result<Opti
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-auth/src/lib.rs`, aggiungi `pub mod user;` sotto `pub mod session;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-auth 2>&1 | tail -30`
 Expected: PASS su tutti i test di `user.rs` (e quelli precedenti restano verdi).
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-auth && cargo clippy -p yggdrasil-auth -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-auth
@@ -691,7 +693,7 @@ git commit -m "feat(yggdrasil-auth): modello User tenant-scoped con indice unico
 - Consumes: `hash_password`, `AuthError` (Task 1). Stessa struttura di `user.rs` (Task 3), duplicata deliberatamente: sono due collezioni/database diversi con lo stesso schema, non un'astrazione condivisa forzata (i due tipi divergeranno probabilmente in futuro, es. `PlatformAdmin` non avrà mai `RoleAssignment`).
 - Produces: `yggdrasil_auth::platform_admin::{PlatformAdmin, PLATFORM_ADMINS_COLLECTION, PLATFORM_ADMIN_MIGRATIONS, create_platform_admin, find_platform_admin_by_username}`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-auth/tests/platform_admin.rs`:
 
@@ -737,12 +739,12 @@ async fn create_platform_admin_with_duplicate_username_fails() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-auth --test platform_admin 2>&1 | tail -20`
 Expected: FAIL — il modulo `platform_admin` non esiste ancora.
 
-- [ ] **Step 3: Implementa `platform_admin.rs`**
+- [x] **Step 3: Implementa `platform_admin.rs`**
 
 `crates/yggdrasil-auth/src/platform_admin.rs`:
 
@@ -850,21 +852,21 @@ pub async fn find_platform_admin_by_username(
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-auth/src/lib.rs`, aggiungi `pub mod platform_admin;` sotto `pub mod user;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-auth 2>&1 | tail -40`
 Expected: PASS su tutto (Task 1-4 insieme).
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-auth && cargo clippy -p yggdrasil-auth -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-auth
@@ -884,7 +886,7 @@ git commit -m "feat(yggdrasil-auth): modello PlatformAdmin control-scoped"
 - Consumes: `yggdrasil_db::{MongoContext, list_active_tenants, default_tenant}`, `USERS_COLLECTION`/`User` (Task 3), `PLATFORM_ADMINS_COLLECTION`/`PlatformAdmin` (Task 4), `yggdrasil_asterisk_supervisor::{load_config, SupervisorError}` (esistente, invariato).
 - Produces: `yggdrasil_auth::bootstrap::is_platform_bootstrapped(mongo: &MongoContext) -> Result<bool, AuthError>`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-auth/tests/bootstrap.rs`:
 
@@ -968,12 +970,12 @@ async fn all_four_conditions_satisfied_is_bootstrapped() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-auth --test bootstrap 2>&1 | tail -20`
 Expected: FAIL — il modulo `bootstrap` non esiste ancora.
 
-- [ ] **Step 3: Implementa `bootstrap.rs`**
+- [x] **Step 3: Implementa `bootstrap.rs`**
 
 `crates/yggdrasil-auth/src/bootstrap.rs`:
 
@@ -1020,21 +1022,21 @@ pub async fn is_platform_bootstrapped(mongo: &MongoContext) -> Result<bool, Auth
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-auth/src/lib.rs`, aggiungi `pub mod bootstrap;` sotto `pub mod platform_admin;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-auth 2>&1 | tail -50`
 Expected: PASS su tutto.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-auth && cargo clippy -p yggdrasil-auth -- -D warnings`
 Expected: puliti (risolvi qui l'eventuale aggiustamento del Step 3).
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-auth
@@ -1058,7 +1060,7 @@ git commit -m "feat(yggdrasil-auth): is_platform_bootstrapped (4 condizioni)"
 - Consumes: `yggdrasil_auth::session::{validate_session, TENANT_SESSIONS_COLLECTION}` (Task 2), `yggdrasil_acl::{resolve_effective_roles, EffectiveRoles}` (esistenti, invariati), `TenantContext` (esistente, invariato).
 - Produces: `yggdrasil_server::{AppState}` con nuovo campo `key: axum_extra::extract::cookie::Key`, `yggdrasil_server::auth::{authenticate_tenant_user, AuthRejection, SESSION_COOKIE_NAME}`.
 
-- [ ] **Step 1: Aggiungi le dipendenze**
+- [x] **Step 1: Aggiungi le dipendenze**
 
 In `crates/yggdrasil-server/Cargo.toml`, sotto `mongodb = { workspace = true }`, aggiungi:
 
@@ -1067,7 +1069,7 @@ yggdrasil-auth = { workspace = true }
 axum-extra = { workspace = true }
 ```
 
-- [ ] **Step 2: Aggiungi il campo `key` ad `AppState`**
+- [x] **Step 2: Aggiungi il campo `key` ad `AppState`**
 
 In `crates/yggdrasil-server/src/tenant.rs`, sostituisci:
 
@@ -1094,7 +1096,7 @@ impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {
 }
 ```
 
-- [ ] **Step 3: Genera una chiave di test riutilizzabile**
+- [x] **Step 3: Genera una chiave di test riutilizzabile**
 
 Crea `crates/yggdrasil-server/tests/common/mod.rs` aggiungendo, in coda al file esistente (non sostituire il contenuto attuale, aggiungi sotto):
 
@@ -1105,7 +1107,7 @@ pub fn test_cookie_key() -> axum_extra::extract::cookie::Key {
 }
 ```
 
-- [ ] **Step 4: Aggiorna tutte le costruzioni esistenti di `AppState` nei test**
+- [x] **Step 4: Aggiorna tutte le costruzioni esistenti di `AppState` nei test**
 
 In `crates/yggdrasil-server/tests/tenant_resolution.rs`, ognuna delle 7 occorrenze di:
 
@@ -1126,7 +1128,7 @@ diventa:
 
 (Stesso cambiamento identico in tutte le 7 occorrenze del file — nessuna delle due righe cambia altrove.)
 
-- [ ] **Step 5: Test fallimentare per il middleware**
+- [x] **Step 5: Test fallimentare per il middleware**
 
 `crates/yggdrasil-server/tests/auth.rs`:
 
@@ -1280,12 +1282,12 @@ async fn request_with_expired_session_is_rejected() {
 }
 ```
 
-- [ ] **Step 6: Verifica che fallisca**
+- [x] **Step 6: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test auth 2>&1 | tail -30`
 Expected: FAIL — compilazione, `yggdrasil_server::auth` non esiste ancora.
 
-- [ ] **Step 7: Implementa il middleware**
+- [x] **Step 7: Implementa il middleware**
 
 `crates/yggdrasil-server/src/auth.rs`:
 
@@ -1347,11 +1349,11 @@ pub async fn authenticate_tenant_user(
 
 Nota: questo middleware va montato DOPO `resolve_tenant` nell'ordine di composizione di `Router::layer` — in axum i layer applicati per ultimi eseguono per primi sulla richiesta in entrata, quindi nel router di test `authenticate_tenant_user` è aggiunto con `.layer(...)` PRIMA (nel codice) di `resolve_tenant`, così che `resolve_tenant` giri per primo e popoli `TenantContext` prima che il middleware di autenticazione lo legga — esattamente come nello Step 5.
 
-- [ ] **Step 8: Esporta il modulo**
+- [x] **Step 8: Esporta il modulo**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `pub mod auth;` (verifica la posizione esatta leggendo il file: aggiungilo accanto alle altre dichiarazioni `pub mod`/`mod` già presenti, senza rimuoverne nessuna).
 
-- [ ] **Step 9: Carica la chiave in `main.rs`**
+- [x] **Step 9: Carica la chiave in `main.rs`**
 
 In `crates/yggdrasil-server/src/main.rs`, dopo il blocco che legge `MONGODB_URI` e prima della creazione di `AppState`, aggiungi:
 
@@ -1397,17 +1399,17 @@ in:
     };
 ```
 
-- [ ] **Step 10: Esegui i test e verifica che passino**
+- [x] **Step 10: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test auth --test tenant_resolution 2>&1 | tail -50`
 Expected: PASS su tutti i test nuovi e su tutti i 7 test esistenti di `tenant_resolution.rs` (ancora verdi dopo l'aggiunta del campo `key`).
 
-- [ ] **Step 11: Formattazione e lint**
+- [x] **Step 11: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 12: Commit**
+- [x] **Step 12: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -1427,7 +1429,7 @@ git commit -m "feat(yggdrasil-server): AppState.key, middleware authenticate_ten
 - Consumes: `yggdrasil_auth::user::find_user_by_username`, `yggdrasil_auth::verify_password`, `yggdrasil_auth::session::{create_session, delete_session, TENANT_SESSIONS_COLLECTION}` (Task 2-3), `TenantContext` (esistente), `SESSION_COOKIE_NAME` (Task 6).
 - Produces: `yggdrasil_server::login::{tenant_login, tenant_logout, TenantLoginForm}`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-server/tests/login.rs`:
 
@@ -1537,12 +1539,12 @@ async fn login_with_unknown_username_returns_same_401_as_wrong_password() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test login 2>&1 | tail -30`
 Expected: FAIL — `yggdrasil_server::login` non esiste ancora.
 
-- [ ] **Step 3: Implementa `login.rs`**
+- [x] **Step 3: Implementa `login.rs`**
 
 `crates/yggdrasil-server/src/login.rs`:
 
@@ -1607,21 +1609,21 @@ pub async fn tenant_logout(
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `pub mod login;` accanto a `pub mod auth;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test login 2>&1 | tail -30`
 Expected: PASS su tutti e 3 i test.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -1641,7 +1643,7 @@ git commit -m "feat(yggdrasil-server): rotte login/logout tenant-scoped"
 - Consumes: `yggdrasil_auth::platform_admin::find_platform_admin_by_username`, `yggdrasil_auth::verify_password`, `yggdrasil_auth::session::{create_session, delete_session, validate_session, PLATFORM_SESSIONS_COLLECTION}` (Task 2, 4), `AppState` (Task 6).
 - Produces: `yggdrasil_server::platform_auth::{authenticate_platform_admin, platform_login, platform_logout, PlatformAdminId, PLATFORM_SESSION_COOKIE_NAME, PlatformLoginForm}`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-server/tests/platform_auth.rs`:
 
@@ -1765,12 +1767,12 @@ async fn login_with_wrong_password_returns_401() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test platform_auth 2>&1 | tail -30`
 Expected: FAIL — `yggdrasil_server::platform_auth` non esiste ancora.
 
-- [ ] **Step 3: Implementa `platform_auth.rs`**
+- [x] **Step 3: Implementa `platform_auth.rs`**
 
 `crates/yggdrasil-server/src/platform_auth.rs`:
 
@@ -1862,21 +1864,21 @@ pub async fn platform_logout(State(state): State<AppState>, jar: SignedCookieJar
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `pub mod platform_auth;` accanto a `pub mod login;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test platform_auth 2>&1 | tail -30`
 Expected: PASS su tutti e 3 i test.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -1897,7 +1899,7 @@ git commit -m "feat(yggdrasil-server): middleware e rotte login/logout piattafor
 - Consumes: `yggdrasil_auth::bootstrap::is_platform_bootstrapped` (Task 5).
 - Produces: `yggdrasil_server::setup::{setup_mode_redirect, SETUP_PATH_PREFIX}`.
 
-- [ ] **Step 1: Test fallimentare per il redirect**
+- [x] **Step 1: Test fallimentare per il redirect**
 
 `crates/yggdrasil-server/tests/setup_redirect.rs`:
 
@@ -1961,12 +1963,12 @@ async fn setup_route_itself_is_not_redirected() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test setup_redirect 2>&1 | tail -20`
 Expected: FAIL — `yggdrasil_server::setup` non esiste ancora.
 
-- [ ] **Step 3: Implementa il middleware di redirect**
+- [x] **Step 3: Implementa il middleware di redirect**
 
 `crates/yggdrasil-server/src/setup.rs`:
 
@@ -1988,16 +1990,16 @@ pub async fn setup_mode_redirect(request: Request, next: Next) -> Result<Respons
 
 Nota: questo middleware non ha bisogno di `State(AppState)` (non consulta il database — la decisione se montarlo è già presa da `main.rs` prima di costruire il router, in base a `is_platform_bootstrapped` valutato una sola volta all'avvio, come da spec "setup-mode-poi-restart": nessun nuovo controllo Mongo per ogni richiesta).
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `pub mod setup;` accanto a `pub mod platform_auth;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test setup_redirect 2>&1 | tail -20`
 Expected: PASS su entrambi i test.
 
-- [ ] **Step 6: Ristruttura `main.rs` per il ramo setup-mode**
+- [x] **Step 6: Ristruttura `main.rs` per il ramo setup-mode**
 
 Leggi per intero `crates/yggdrasil-server/src/main.rs` prima di modificarlo (è cambiato nei task precedenti di questo piano — contiene già il caricamento di `YGGDRASIL_SESSION_KEY` dal Task 6). Sostituisci il blocco che va dalla chiamata a `load_asterisk_config` fino alla fine di `main()` con:
 
@@ -2051,22 +2053,22 @@ Leggi per intero `crates/yggdrasil-server/src/main.rs` prima di modificarlo (è 
 
 La route placeholder `/setup` in questo task ritorna solo una stringa fissa: le rotte reali del wizard sostituiscono questo handler nei Task 10-11 (stesso path, stesso router, nessun altro punto da modificare in `main.rs` dopo questo task).
 
-- [ ] **Step 7: Verifica manuale della compilazione**
+- [x] **Step 7: Verifica manuale della compilazione**
 
 Run: `cargo build -p yggdrasil-server 2>&1 | tail -30`
 Expected: nessun errore di compilazione.
 
-- [ ] **Step 8: Esegui l'intera suite del crate**
+- [x] **Step 8: Esegui l'intera suite del crate**
 
 Run: `cargo test -p yggdrasil-server 2>&1 | tail -60`
 Expected: PASS su tutto (compresi i test già esistenti di `lifecycle.rs`, invariati).
 
-- [ ] **Step 9: Formattazione e lint**
+- [x] **Step 9: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -2087,7 +2089,7 @@ git commit -m "feat(yggdrasil-server): setup mode in main.rs, redirect verso /se
 - Consumes: `yggdrasil_auth::platform_admin::create_platform_admin`, `yggdrasil_auth::user::create_user`, `yggdrasil_acl::assign_roles`, `yggdrasil_db::provision_tenant`, `yggdrasil_acl::SEED_MIGRATIONS`, `yggdrasil_auth::bootstrap::is_platform_bootstrapped` (parzialmente riusato per il resume — vedi Step 3).
 - Produces: `yggdrasil_server::setup::{wizard_router, WizardStep}` (funzione che costruisce il sotto-router del wizard, montata da `main.rs`).
 
-- [ ] **Step 1: Test fallimentare per i primi due step, incluso il resume**
+- [x] **Step 1: Test fallimentare per i primi due step, incluso il resume**
 
 `crates/yggdrasil-server/tests/setup_wizard.rs`:
 
@@ -2229,12 +2231,12 @@ async fn get_setup_resumes_at_step2_when_step1_already_done() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test setup_wizard 2>&1 | tail -30`
 Expected: FAIL — `wizard_router` non esiste ancora.
 
-- [ ] **Step 3: Estendi `setup.rs` con lo stato del wizard e i primi due step**
+- [x] **Step 3: Estendi `setup.rs` con lo stato del wizard e i primi due step**
 
 Sostituisci il contenuto di `crates/yggdrasil-server/src/setup.rs` (mantieni `SETUP_PATH_PREFIX` e `setup_mode_redirect` già scritti nel Task 9, aggiungendo sotto):
 
@@ -2376,7 +2378,7 @@ pub fn wizard_router(state: AppState) -> Router {
 
 Nota sull'unicità di `MigrationSet` fra crate: qui viene definito un `EMPTY_CONTROL_MIGRATIONS` locale a `yggdrasil-server` (owner `"yggdrasil-server-setup-control"`), diverso da qualunque `EMPTY_SET` usato nei test di `yggdrasil-db` — l'`owner` distingue le righe in `_schema_migrations`, quindi non c'è collisione anche se il nome della costante Rust fosse uguale altrove.
 
-- [ ] **Step 4: Verifica che `step1_twice_fails_the_second_time` passi già con l'errore di duplicato**
+- [x] **Step 4: Verifica che `step1_twice_fails_the_second_time` passi già con l'errore di duplicato**
 
 Nessun codice aggiuntivo necessario: l'indice unico su `username` (Task 4) più `is_duplicate_key_error` in `create_platform_admin` già garantiscono `AuthError::UsernameTaken` al secondo tentativo — ma verifica che la migration dell'indice sia stata effettivamente applicata prima del primo insert. Se il test fallisce perché l'indice non esiste ancora sul database di test (nessuna chiamata a `apply_pending` nel percorso del wizard), aggiungi in cima a `platform_admin_step`, prima della chiamata a `create_platform_admin`:
 
@@ -2388,12 +2390,12 @@ Nessun codice aggiuntivo necessario: l'indice unico su `username` (Task 4) più 
 
 (idempotente per costruzione, `apply_pending` non riapplica una migration già registrata — sicuro da chiamare ad ogni richiesta).
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test setup_wizard 2>&1 | tail -40`
 Expected: PASS su tutti e 4 i test.
 
-- [ ] **Step 6: Sostituisci il router placeholder in `main.rs` con `wizard_router`**
+- [x] **Step 6: Sostituisci il router placeholder in `main.rs` con `wizard_router`**
 
 Nel blocco setup-mode scritto nel Task 9, sostituisci:
 
@@ -2411,17 +2413,17 @@ con:
             .layer(axum::middleware::from_fn(yggdrasil_server::setup::setup_mode_redirect));
 ```
 
-- [ ] **Step 7: Verifica la compilazione e l'intera suite del crate**
+- [x] **Step 7: Verifica la compilazione e l'intera suite del crate**
 
 Run: `cargo build -p yggdrasil-server && cargo test -p yggdrasil-server 2>&1 | tail -80`
 Expected: nessun errore, tutti i test verdi (compresi quelli dei Task 6-9).
 
-- [ ] **Step 8: Formattazione e lint**
+- [x] **Step 8: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -2443,7 +2445,7 @@ git commit -m "feat(yggdrasil-server): wizard step 1 (platform admin) e step 2 (
 - Consumes: `SupervisorConfig`, `BackoffConfig` (da `yggdrasil_asterisk_supervisor`, esistenti, invariati).
 - Produces: `AppState.shutdown: tokio_util::sync::CancellationToken`; `yggdrasil_server::setup::wizard_router` ora include anche `/setup/config`.
 
-- [ ] **Step 1: Aggiungi il campo `shutdown` ad `AppState`**
+- [x] **Step 1: Aggiungi il campo `shutdown` ad `AppState`**
 
 In `crates/yggdrasil-server/src/tenant.rs`:
 
@@ -2458,7 +2460,7 @@ pub struct AppState {
 
 (`impl FromRef<AppState> for Key` scritto nel Task 6 resta invariato: `FromRef` legge solo il campo `key`, non serve toccarlo.)
 
-- [ ] **Step 2: Aggiorna ogni costruzione di `AppState` con il nuovo campo**
+- [x] **Step 2: Aggiorna ogni costruzione di `AppState` con il nuovo campo**
 
 Cerca ogni occorrenza di `AppState {` in `crates/yggdrasil-server/` (test e `main.rs`) e aggiungi `shutdown: tokio_util::sync::CancellationToken::new(),` come terzo campo in ciascuna. Nei test, un token nuovo e mai osservato va benissimo (nessun test dei Task 6-10 verifica lo shutdown, quindi un token "orfano" per costruzione non altera il comportamento atteso). In `main.rs`, il token deve invece essere quello REALE condiviso con il segnale di shutdown — vedi Step 4.
 
@@ -2467,7 +2469,7 @@ Verifica con:
 Run: `grep -rn "AppState {" crates/yggdrasil-server/ | wc -l`
 Expected: conta quante occorrenze totali esistono (dovrebbero essere le 7 di `tenant_resolution.rs` più quelle introdotte nei Task 6-10 in `auth.rs`/`login.rs`/`platform_auth.rs`/`setup_wizard.rs`/`main.rs`) e aggiornale tutte.
 
-- [ ] **Step 3: Test fallimentare per lo step 3**
+- [x] **Step 3: Test fallimentare per lo step 3**
 
 Aggiungi in coda a `crates/yggdrasil-server/tests/setup_wizard.rs`:
 
@@ -2504,12 +2506,12 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
 }
 ```
 
-- [ ] **Step 4: Verifica che fallisca**
+- [x] **Step 4: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test setup_wizard step3 2>&1 | tail -30`
 Expected: FAIL — la rotta `/setup/config` non esiste ancora, e `AppState` non ha ancora il campo `shutdown` (fallirà prima in compilazione se lo Step 2 di questo task non è stato applicato in tutti i punti — completa lo Step 2 prima di eseguire questo test).
 
-- [ ] **Step 5: Implementa lo step 3**
+- [x] **Step 5: Implementa lo step 3**
 
 In `crates/yggdrasil-server/src/setup.rs`, aggiungi:
 
@@ -2571,7 +2573,7 @@ non tre campi piatti — non deviare da questa forma.
 
 Aggiorna anche `current_step` per includere lo step 3 nel calcolo del resume (dopo il controllo sui tenant attivi, prima di ritornare `"/setup/config"` di default, verifica se il documento esiste già — se sì, il wizard è di fatto concluso; non serve un valore di ritorno dedicato per questo piano, il redirect generico su `/setup` in quel caso può restare `"/setup/config"` dato che il POST è comunque idempotente lato operatore, ma se preferisci maggiore precisione aggiungi un controllo esplicito speculare a quello sugli altri tre).
 
-- [ ] **Step 6: Passa il token reale di shutdown in `main.rs`**
+- [x] **Step 6: Passa il token reale di shutdown in `main.rs`**
 
 In `crates/yggdrasil-server/src/main.rs`, prima della costruzione di `AppState`, crea il token:
 
@@ -2608,22 +2610,22 @@ e nel ramo setup-mode scritto nel Task 9/10, sostituisci il blocco `shutdown` lo
 
 Il ramo normale (bootstrapped, `run_with_asterisk`) resta con il proprio `shutdown` locale basato solo su `ctrl_c()` come già scritto nel Task 9 — non condivide il token di `AppState`, perché fuori dal setup mode nessun handler chiama più `state.shutdown.cancel()`.
 
-- [ ] **Step 7: Esegui i test e verifica che passino**
+- [x] **Step 7: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test setup_wizard 2>&1 | tail -40`
 Expected: PASS su tutti e 5 i test.
 
-- [ ] **Step 8: Verifica la compilazione e l'intera suite del crate**
+- [x] **Step 8: Verifica la compilazione e l'intera suite del crate**
 
 Run: `cargo build -p yggdrasil-server && cargo test -p yggdrasil-server 2>&1 | tail -100`
 Expected: nessun errore, tutti i test verdi.
 
-- [ ] **Step 9: Formattazione e lint**
+- [x] **Step 9: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -2640,7 +2642,7 @@ git commit -m "feat(yggdrasil-server): wizard step 3 (config Asterisk stub), arr
 **Interfaces:**
 - Consumes: tutto quanto prodotto dai Task 1-11 (nessuna nuova interfaccia pubblica prodotta da questo task — solo test).
 
-- [ ] **Step 1: Scrivi il test end-to-end completo**
+- [x] **Step 1: Scrivi il test end-to-end completo**
 
 `crates/yggdrasil-server/tests/end_to_end_auth.rs`:
 
@@ -2770,22 +2772,22 @@ async fn setup_mode_never_reaches_asterisk_ari_port() {
 }
 ```
 
-- [ ] **Step 2: Esegui il test e verifica che passi**
+- [x] **Step 2: Esegui il test e verifica che passi**
 
 Run: `cargo test -p yggdrasil-server --test end_to_end_auth 2>&1 | tail -50`
 Expected: PASS su entrambi i test. Se `full_wizard_then_login_then_authorized_request` fallisce per un mismatch di nomi/percorsi rispetto a quanto scritto nei Task 6-11, correggi qui il test o (se il codice di produzione è quello sbagliato) il file toccato dal task corrispondente — non introdurre una terza variante diversa da entrambi.
 
-- [ ] **Step 3: Esegui l'intera suite del workspace**
+- [x] **Step 3: Esegui l'intera suite del workspace**
 
 Run: `cargo test --workspace 2>&1 | tail -100`
 Expected: PASS su tutti i crate del workspace, nessuna regressione nei pezzi già mergiati.
 
-- [ ] **Step 4: Formattazione e lint sull'intero workspace**
+- [x] **Step 4: Formattazione e lint sull'intero workspace**
 
 Run: `cargo fmt --check && cargo clippy --workspace -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -2805,11 +2807,11 @@ I task precedenti hanno costruito e testato in isolamento tutti i pezzi (middlew
 - Consumes: `yggdrasil_server::auth::authenticate_tenant_user` (Task 6), `yggdrasil_server::login::{tenant_login, tenant_logout}` (Task 7), `yggdrasil_server::platform_auth::{authenticate_platform_admin, platform_login, platform_logout}` (Task 8).
 - Produces: nessuna nuova interfaccia pubblica — solo wiring nel binario.
 
-- [ ] **Step 1: Leggi `placeholder_app` nella sua forma attuale**
+- [x] **Step 1: Leggi `placeholder_app` nella sua forma attuale**
 
 Apri `crates/yggdrasil-server/src/main.rs` e individua la funzione `placeholder_app` (dovrebbe essere ancora nella forma vista prima di questo piano, con solo `/healthz`).
 
-- [ ] **Step 2: Estendi `placeholder_app` con le rotte tenant e piattaforma**
+- [x] **Step 2: Estendi `placeholder_app` con le rotte tenant e piattaforma**
 
 Sostituisci l'intera funzione `placeholder_app` con:
 
@@ -2844,27 +2846,27 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
 
 Nota: `/healthz` resta pubblica (non protetta da `authenticate_tenant_user`) — è un endpoint di liveness, non una rotta di dominio; nessuna rotta di dominio protetta esiste ancora in questo pezzo (le rotte `Extensions`/`Trunks`/`Queues` che useranno davvero `Authorized` sono pezzi futuri). `authenticate_tenant_user` e `authenticate_platform_admin` restano quindi disponibili come infrastruttura pronta (già montate e testate nei Task 6/8) ma non ancora applicate a nessuna rotta di produzione in questo binario, perché non c'è ancora nulla da proteggere: applicarle qui senza una rotta reale da proteggere sarebbe uno strato morto, non wiring.
 
-- [ ] **Step 3: Verifica la compilazione**
+- [x] **Step 3: Verifica la compilazione**
 
 Run: `cargo build -p yggdrasil-server 2>&1 | tail -30`
 Expected: nessun errore.
 
-- [ ] **Step 4: Esegui l'intera suite del crate**
+- [x] **Step 4: Esegui l'intera suite del crate**
 
 Run: `cargo test -p yggdrasil-server 2>&1 | tail -100`
 Expected: PASS su tutto, inclusi i test di `lifecycle.rs`/`config.rs`/`serve.rs` che dipendono da `placeholder_app` — se qualcuno di questi costruisce richieste dirette a percorsi diversi da `/healthz` e si aspettava un 404, verifica che il nuovo `/login`/`/logout`/`/platform/login`/`/platform/logout` non li tocchino (percorsi distinti, nessuna sovrapposizione prevista).
 
-- [ ] **Step 5: Formattazione e lint**
+- [x] **Step 5: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Suite completa del workspace**
+- [x] **Step 6: Suite completa del workspace**
 
 Run: `cargo test --workspace && cargo fmt --check && cargo clippy --workspace -- -D warnings`
 Expected: tutto verde — questo è l'ultimo task del piano.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server

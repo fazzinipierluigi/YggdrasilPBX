@@ -1,5 +1,7 @@
 # Extensions, Trunks, Queues Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Entità di dominio Extension/Trunk/Queue (tenant-scoped, CRUD protetto da RBAC già esistente) con generazione dinamica della configurazione Asterisk (`pjsip.conf`/`extensions.conf`/`queues.conf`) e riavvio del processo Asterisk ad ogni modifica, per soddisfare il criterio di uscita di Fase 0 ("sistema in grado di effettuare una chiamata").
@@ -46,7 +48,7 @@
 - Consumes: nulla (primo task del crate applicativo).
 - Produces: `yggdrasil_telephony::TelephonyError`, `yggdrasil_telephony::extension::{Extension, EXTENSIONS_COLLECTION, create_extension, find_extension, list_extensions, update_extension, delete_extension}`.
 
-- [ ] **Step 1: Verifica l'appartenenza al workspace e aggiungi le dipendenze del crate**
+- [x] **Step 1: Verifica l'appartenenza al workspace e aggiungi le dipendenze del crate**
 
 Verifica che `"crates/yggdrasil-telephony"` sia già in `members` nel `Cargo.toml` radice (dovrebbe esserlo, il crate esiste già vuoto). `crates/yggdrasil-telephony/Cargo.toml`:
 
@@ -73,7 +75,7 @@ tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
 tempfile = { workspace = true }
 ```
 
-- [ ] **Step 2: Scrivi `TelephonyError`**
+- [x] **Step 2: Scrivi `TelephonyError`**
 
 `crates/yggdrasil-telephony/src/error.rs`:
 
@@ -109,7 +111,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Helper di test con Mongo reale**
+- [x] **Step 3: Helper di test con Mongo reale**
 
 `crates/yggdrasil-telephony/tests/common/mod.rs` (identico al pattern già usato in `yggdrasil-auth`/`yggdrasil-acl`):
 
@@ -150,7 +152,7 @@ pub async fn start() -> TestMongo {
 }
 ```
 
-- [ ] **Step 4: Test fallimentare per `Extension`**
+- [x] **Step 4: Test fallimentare per `Extension`**
 
 `crates/yggdrasil-telephony/tests/extension.rs`:
 
@@ -244,12 +246,12 @@ async fn delete_unknown_number_returns_false() {
 }
 ```
 
-- [ ] **Step 5: Verifica che fallisca**
+- [x] **Step 5: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-telephony --test extension 2>&1 | tail -30`
 Expected: FAIL — il modulo `extension` non esiste ancora.
 
-- [ ] **Step 6: Implementa `extension.rs`**
+- [x] **Step 6: Implementa `extension.rs`**
 
 `crates/yggdrasil-telephony/src/extension.rs`:
 
@@ -356,7 +358,7 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
 }
 ```
 
-- [ ] **Step 7: Crea `lib.rs`**
+- [x] **Step 7: Crea `lib.rs`**
 
 `crates/yggdrasil-telephony/src/lib.rs` (sostituisce interamente il commento placeholder attuale):
 
@@ -374,17 +376,17 @@ pub mod extension;
 pub use error::TelephonyError;
 ```
 
-- [ ] **Step 8: Esegui i test e verifica che passino**
+- [x] **Step 8: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-telephony 2>&1 | tail -30`
 Expected: PASS su tutti i test.
 
-- [ ] **Step 9: Formattazione e lint**
+- [x] **Step 9: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-telephony && cargo clippy -p yggdrasil-telephony -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```bash
 git add Cargo.toml crates/yggdrasil-telephony
@@ -404,7 +406,7 @@ git commit -m "feat(yggdrasil-telephony): scaffold crate, TelephonyError, modell
 - Consumes: `TelephonyError` (Task 1).
 - Produces: `yggdrasil_telephony::trunk::{Trunk, TRUNKS_COLLECTION, create_trunk, find_trunk, list_trunks, update_trunk, delete_trunk}`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-telephony/tests/trunk.rs`:
 
@@ -500,12 +502,12 @@ async fn delete_unknown_name_returns_false() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-telephony --test trunk 2>&1 | tail -30`
 Expected: FAIL — il modulo `trunk` non esiste ancora.
 
-- [ ] **Step 3: Implementa `trunk.rs`**
+- [x] **Step 3: Implementa `trunk.rs`**
 
 `crates/yggdrasil-telephony/src/trunk.rs`:
 
@@ -621,21 +623,21 @@ pub async fn delete_trunk(db: &Database, name: &str) -> Result<bool, TelephonyEr
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-telephony/src/lib.rs`, aggiungi `pub mod trunk;` sotto `pub mod extension;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-telephony 2>&1 | tail -40`
 Expected: PASS su tutto (Task 1-2 insieme).
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-telephony && cargo clippy -p yggdrasil-telephony -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-telephony
@@ -655,7 +657,7 @@ git commit -m "feat(yggdrasil-telephony): modello Trunk"
 - Consumes: `TelephonyError` (Task 1).
 - Produces: `yggdrasil_telephony::queue::{Queue, QueueStrategy, QUEUES_COLLECTION, create_queue, find_queue, list_queues, update_queue, delete_queue}`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-telephony/tests/queue.rs`:
 
@@ -750,12 +752,12 @@ async fn delete_unknown_number_returns_false() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-telephony --test queue 2>&1 | tail -30`
 Expected: FAIL — il modulo `queue` non esiste ancora.
 
-- [ ] **Step 3: Implementa `queue.rs`**
+- [x] **Step 3: Implementa `queue.rs`**
 
 `crates/yggdrasil-telephony/src/queue.rs`:
 
@@ -892,21 +894,21 @@ pub async fn delete_queue(db: &Database, number: &str) -> Result<bool, Telephony
 
 Nota: `as_storage_str()` scrive la stringa `$set` a mano invece di (de)serializzare l'enum tramite `mongodb::bson::to_bson` — evita deliberatamente una conversione fallibile aggiuntiva in un singolo campo di un `update_one`. La stringa DEVE restare byte-per-byte identica a quella che `#[serde(rename_all = "snake_case")]` produce in lettura (`ring_all`/`least_recent`/`random`), altrimenti `find_queue` non riuscirebbe più a deserializzare il documento aggiornato — verificato dal test `update_replaces_mutable_fields_and_returns_true` (Step 1), che rilegge il documento dopo l'update.
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-telephony/src/lib.rs`, aggiungi `pub mod queue;` sotto `pub mod trunk;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-telephony 2>&1 | tail -50`
 Expected: PASS su tutto (Task 1-3 insieme).
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-telephony && cargo clippy -p yggdrasil-telephony -- -D warnings`
 Expected: puliti (risolvi qui l'eventuale aggiustamento del Step 3).
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-telephony
@@ -926,7 +928,7 @@ git commit -m "feat(yggdrasil-telephony): modello Queue"
 - Consumes: `Extension`/`Trunk`/`Queue` e le rispettive funzioni `list_*` (Task 1-3), `yggdrasil_db::{MongoContext, TenantSlug, list_active_tenants}` (esistenti, invariati).
 - Produces: `yggdrasil_telephony::config_gen::generate_config(mongo: &MongoContext, config_dir: &Path) -> Result<(), TelephonyError>`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-telephony/tests/config_gen.rs`:
 
@@ -1036,12 +1038,12 @@ async fn generate_config_writes_queue_section_and_dialplan_entry() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-telephony --test config_gen 2>&1 | tail -40`
 Expected: FAIL — il modulo `config_gen` non esiste ancora.
 
-- [ ] **Step 3: Implementa `config_gen.rs`**
+- [x] **Step 3: Implementa `config_gen.rs`**
 
 `crates/yggdrasil-telephony/src/config_gen.rs`:
 
@@ -1151,21 +1153,21 @@ pub async fn generate_config(mongo: &MongoContext, config_dir: &Path) -> Result<
 
 Nota: `TenantSlug::parse` ritorna `Result<TenantSlug, yggdrasil_db::DbError>` — l'operatore `?` funziona qui perché `TelephonyError::Migration` ha `#[from] yggdrasil_db::DbError` (Task 1). `yggdrasil_db::list_active_tenants` ritorna `Result<_, DbError>`, stesso meccanismo.
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-telephony/src/lib.rs`, aggiungi `pub mod config_gen;` sotto `pub mod queue;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-telephony 2>&1 | tail -60`
 Expected: PASS su tutto (Task 1-4 insieme).
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-telephony && cargo clippy -p yggdrasil-telephony -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-telephony
@@ -1184,7 +1186,7 @@ git commit -m "feat(yggdrasil-telephony): generate_config (pjsip.conf/extensions
 - Consumes: nessuna nuova.
 - Produces: `generate_minimal_config` invariata nella firma, non scrive più `pjsip.conf`.
 
-- [ ] **Step 1: Aggiorna il test esistente**
+- [x] **Step 1: Aggiorna il test esistente**
 
 In `crates/yggdrasil-asterisk-supervisor/tests/asterisk_config.rs`, nel test `writes_all_expected_files`, rimuovi la riga:
 
@@ -1194,12 +1196,12 @@ In `crates/yggdrasil-asterisk-supervisor/tests/asterisk_config.rs`, nel test `wr
 
 (le altre tre asserzioni — `asterisk.conf`/`http.conf`/`ari.conf` — restano invariate).
 
-- [ ] **Step 2: Verifica che il test passi ancora (senza modificare il codice di produzione) e poi fallisca sul contenuto**
+- [x] **Step 2: Verifica che il test passi ancora (senza modificare il codice di produzione) e poi fallisca sul contenuto**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test asterisk_config 2>&1 | tail -20`
 Expected: PASS ancora (il codice di produzione non è stato toccato, `pjsip.conf` viene ancora scritto ma non più verificato — questo è temporaneo, il prossimo step lo rimuove davvero).
 
-- [ ] **Step 3: Rimuovi la scrittura di `pjsip.conf` da `generate_minimal_config`**
+- [x] **Step 3: Rimuovi la scrittura di `pjsip.conf` da `generate_minimal_config`**
 
 In `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs`, rimuovi l'intero blocco:
 
@@ -1224,17 +1226,17 @@ In `crates/yggdrasil-asterisk-supervisor/src/asterisk_config.rs`, rimuovi l'inte
 
 (la funzione termina quindi con `Ok(())` subito dopo il blocco `ari.conf`/`set_permissions` che lo precede).
 
-- [ ] **Step 4: Esegui i test e verifica che passino**
+- [x] **Step 4: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor 2>&1 | tail -40`
 Expected: PASS su tutto (nessuna occorrenza di `pjsip.conf` più verificata).
 
-- [ ] **Step 5: Formattazione e lint**
+- [x] **Step 5: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor && cargo clippy -p yggdrasil-asterisk-supervisor -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor
@@ -1254,7 +1256,7 @@ git commit -m "refactor(yggdrasil-asterisk-supervisor): generate_minimal_config 
 - Consumes: nessuna nuova.
 - Produces: `pub async fn run(config: SupervisorConfig, binary_override: Option<PathBuf>, shutdown: impl Future<Output = ()>, reload: std::sync::Arc<tokio::sync::Notify>) -> Result<(), SupervisorError>` (firma cambiata: nuovo quarto parametro, e non chiama più `generate_minimal_config` internamente).
 
-- [ ] **Step 1: Aggiorna i test esistenti per la nuova firma e per la generazione esterna della config**
+- [x] **Step 1: Aggiorna i test esistenti per la nuova firma e per la generazione esterna della config**
 
 In `crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs`, in ENTRAMBI i test (`run_starts_the_process_and_stops_on_shutdown`, `run_restarts_the_process_after_a_crash`):
 
@@ -1269,7 +1271,7 @@ In `crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs`, in ENTRAMBI i test
    ```
    (un `Notify` mai notificato in questi due test — non stanno testando il reload, solo che la firma compili e il comportamento esistente resti invariato).
 
-- [ ] **Step 2: Scrivi il test fallimentare per il reload**
+- [x] **Step 2: Scrivi il test fallimentare per il reload**
 
 Aggiungi in coda a `crates/yggdrasil-asterisk-supervisor/tests/lifecycle.rs`:
 
@@ -1323,12 +1325,12 @@ async fn reload_signal_restarts_immediately_without_backoff() {
 }
 ```
 
-- [ ] **Step 3: Verifica che fallisca**
+- [x] **Step 3: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor --test lifecycle 2>&1 | tail -40`
 Expected: FAIL — `run` non accetta ancora un quarto parametro `reload`, errore di compilazione.
 
-- [ ] **Step 4: Modifica `supervisor::run()`**
+- [x] **Step 4: Modifica `supervisor::run()`**
 
 In `crates/yggdrasil-asterisk-supervisor/src/supervisor.rs`, sostituisci la firma e il corpo:
 
@@ -1405,21 +1407,21 @@ pub async fn run(
 
 Nota sulla variabile rinominata `should_restart` → `should_backoff`: prima significava "il processo va riavviato" (sempre vero se si esce dal loop interno senza `return`), ora distingue ESPLICITAMENTE se il riavvio deve anche attendere il backoff (`true`, crash reale o health-check fallito) oppure no (`false`, reload volontario). In entrambi i casi il loop esterno riparte comunque (nessun `return` fuori dal ramo shutdown) — solo l'attesa del backoff è condizionale. Preserva intatte le note di correzione già presenti nel file originale su dove viene dichiarato `backoff` (fuori dal loop esterno, per non azzerare l'escalation).
 
-- [ ] **Step 5: Verifica che `generate_minimal_config` sia già esportata pubblicamente**
+- [x] **Step 5: Verifica che `generate_minimal_config` sia già esportata pubblicamente**
 
 Controlla `crates/yggdrasil-asterisk-supervisor/src/lib.rs`: se `generate_minimal_config` non è già in un `pub use`, aggiungilo (dovrebbe già esserlo, dato che i test di `asterisk_config.rs` la usano già come `yggdrasil_asterisk_supervisor::generate_minimal_config`).
 
-- [ ] **Step 6: Esegui i test e verifica che passino**
+- [x] **Step 6: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-asterisk-supervisor -- --test-threads=1 2>&1 | tail -60`
 Expected: PASS su tutto, incluso il nuovo test di reload.
 
-- [ ] **Step 7: Formattazione e lint**
+- [x] **Step 7: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-asterisk-supervisor && cargo clippy -p yggdrasil-asterisk-supervisor -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/yggdrasil-asterisk-supervisor
@@ -1438,7 +1440,7 @@ git commit -m "feat(yggdrasil-asterisk-supervisor): canale di reload esplicito (
 - Consumes: nuova firma di `yggdrasil_asterisk_supervisor::run` (Task 6).
 - Produces: `pub async fn run_with_asterisk(http_config: Config, app: Router, asterisk_config: SupervisorConfig, asterisk_binary_override: Option<PathBuf>, shutdown: impl Future<Output = ()> + Send + 'static, asterisk_reload: std::sync::Arc<tokio::sync::Notify>) -> Result<(), String>` (nuovo sesto parametro).
 
-- [ ] **Step 1: Aggiorna i test esistenti**
+- [x] **Step 1: Aggiorna i test esistenti**
 
 In `crates/yggdrasil-server/tests/lifecycle.rs`, in ENTRAMBI i test, prima della chiamata a `run_with_asterisk` aggiungi la generazione esplicita della config (come nel Task 6):
 
@@ -1454,12 +1456,12 @@ std::sync::Arc::new(tokio::sync::Notify::new())
 
 (un `Notify` mai notificato — questi test non esercitano il reload, solo che tutto compili e il comportamento esistente resti invariato). Aggiungi `use yggdrasil_asterisk_supervisor::generate_minimal_config;` (o qualifica per intero) in testa al file se non già importato.
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test lifecycle 2>&1 | tail -30`
 Expected: FAIL — `run_with_asterisk` non accetta ancora un sesto parametro.
 
-- [ ] **Step 3: Modifica `run_with_asterisk`**
+- [x] **Step 3: Modifica `run_with_asterisk`**
 
 In `crates/yggdrasil-server/src/lifecycle.rs`, sostituisci la firma e la chiamata interna a `yggdrasil_asterisk_supervisor::run`:
 
@@ -1507,17 +1509,17 @@ pub async fn run_with_asterisk(
 }
 ```
 
-- [ ] **Step 4: Esegui i test e verifica che passino**
+- [x] **Step 4: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test lifecycle -- --test-threads=1 2>&1 | tail -40`
 Expected: PASS.
 
-- [ ] **Step 5: Formattazione e lint**
+- [x] **Step 5: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -1537,12 +1539,12 @@ git commit -m "feat(yggdrasil-server): run_with_asterisk inoltra il canale di re
 - Consumes: nessuna.
 - Produces: `AppState` con due nuovi campi: `pub asterisk_reload: std::sync::Arc<tokio::sync::Notify>`, `pub asterisk_config_dir: std::path::PathBuf`.
 
-- [ ] **Step 1: Conta le costruzioni esistenti**
+- [x] **Step 1: Conta le costruzioni esistenti**
 
 Run: `grep -rn "AppState {" crates/yggdrasil-server/`
 Expected: elenca ogni costruzione (dovrebbero essere ~37, verifica il numero esatto nel tuo checkout — la definizione dello struct in `tenant.rs` NON è una costruzione, non contarla). Usa questo elenco come checklist: OGNI riga tranne la definizione va aggiornata con i due nuovi campi.
 
-- [ ] **Step 2: Aggiungi i campi allo struct**
+- [x] **Step 2: Aggiungi i campi allo struct**
 
 In `crates/yggdrasil-server/src/tenant.rs`:
 
@@ -1559,7 +1561,7 @@ pub struct AppState {
 
 (`impl FromRef<AppState> for Key` resta invariato, legge solo il campo `key`).
 
-- [ ] **Step 3: Aggiorna ogni costruzione nei test**
+- [x] **Step 3: Aggiorna ogni costruzione nei test**
 
 Per ognuna delle occorrenze elencate allo Step 1 (eccetto la definizione), aggiungi due righe:
 
@@ -1570,22 +1572,22 @@ Per ognuna delle occorrenze elencate allo Step 1 (eccetto la definizione), aggiu
 
 Un valore "placeholder" va bene nei test che non esercitano la generazione di configurazione telefonia (la stragrande maggioranza) — solo il Task 13 (integration test) userà un valore reale (una tempdir dedicata).
 
-- [ ] **Step 4: Verifica che compili (non ci sono ancora test nuovi per questo task, solo un refactor strutturale)**
+- [x] **Step 4: Verifica che compili (non ci sono ancora test nuovi per questo task, solo un refactor strutturale)**
 
 Run: `cargo build -p yggdrasil-server --tests 2>&1 | tail -60`
 Expected: nessun errore di compilazione. Se manca una costruzione, il compilatore lo segnala con un errore "missing field" — usalo per trovare eventuali occorrenze sfuggite al grep dello Step 1.
 
-- [ ] **Step 5: Esegui l'intera suite del crate**
+- [x] **Step 5: Esegui l'intera suite del crate**
 
 Run: `cargo test -p yggdrasil-server -- --test-threads=1 2>&1 | tail -80`
 Expected: PASS su tutto, nessuna regressione.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -1603,15 +1605,15 @@ git commit -m "feat(yggdrasil-server): AppState guadagna asterisk_reload e aster
 - Consumes: `yggdrasil_asterisk_supervisor::generate_minimal_config` (esistente, invariata nella firma), `yggdrasil_telephony::config_gen::generate_config` (Task 4), nuova firma di `run_with_asterisk` (Task 7), `AppState` con i due nuovi campi (Task 8).
 - Produces: nessuna nuova interfaccia pubblica — solo wiring nel binario.
 
-- [ ] **Step 1: Leggi `main.rs` nella sua forma attuale**
+- [x] **Step 1: Leggi `main.rs` nella sua forma attuale**
 
 Il file è cambiato molto nei pezzi precedenti — leggilo per intero prima di modificarlo, non fidarti di frammenti visti altrove.
 
-- [ ] **Step 2: Aggiungi la dipendenza da `yggdrasil-telephony`**
+- [x] **Step 2: Aggiungi la dipendenza da `yggdrasil-telephony`**
 
 In `crates/yggdrasil-server/Cargo.toml`, aggiungi `yggdrasil-telephony = { workspace = true }` sotto `yggdrasil-auth = { workspace = true }` (verifica che `yggdrasil-telephony` sia già in `[workspace.dependencies]` nel `Cargo.toml` radice — se non lo è ancora, aggiungi anche lì `yggdrasil-telephony = { path = "crates/yggdrasil-telephony" }`).
 
-- [ ] **Step 3: Costruisci il token di reload e passalo ad `AppState`**
+- [x] **Step 3: Costruisci il token di reload e passalo ad `AppState`**
 
 Dopo la riga `let shutdown_token = tokio_util::sync::CancellationToken::new();`, aggiungi:
 
@@ -1780,22 +1782,22 @@ async fn main() {
 
 Nota: `mongo` viene mosso in `Arc::new(mongo)` due volte in due rami DIVERSI e mutuamente esclusivi (`if !platform_bootstrapped { ...; return; }` poi, sotto, il ramo bootstrapped) — questo compila perché il primo ramo termina con `return`, quindi il compilatore sa che `mongo` non è stato ancora mosso quando si raggiunge il secondo `Arc::new(mongo)`. `load_asterisk_config(&mongo.control())` usa `mongo` PRIMA che sia mosso (per riferimento), poi `Arc::new(mongo)` lo muove — stesso ordine già presente nel codice originale, invariato in questo punto specifico salvo lo spostamento a monte del blocco `if`.
 
-- [ ] **Step 4: Verifica la compilazione**
+- [x] **Step 4: Verifica la compilazione**
 
 Run: `cargo build -p yggdrasil-server 2>&1 | tail -40`
 Expected: nessun errore.
 
-- [ ] **Step 5: Esegui l'intera suite del crate**
+- [x] **Step 5: Esegui l'intera suite del crate**
 
 Run: `cargo test -p yggdrasil-server -- --test-threads=1 2>&1 | tail -100`
 Expected: PASS su tutto.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy --workspace -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server Cargo.toml
@@ -1816,7 +1818,7 @@ git commit -m "feat(yggdrasil-server): main.rs genera config bootstrap+telefonia
 - Consumes: `yggdrasil_telephony::extension::{create_extension, find_extension, list_extensions, update_extension, delete_extension}` (Task 1), `yggdrasil_telephony::config_gen::generate_config` (Task 4), `yggdrasil_acl::{Authorized, RequiredPermission, Module, Level}` (esistenti, invariati), `AppState` con `asterisk_reload`/`asterisk_config_dir` (Task 8), `TenantContext` (esistente), `authenticate_tenant_user`/`resolve_tenant` (esistenti).
 - Produces: `yggdrasil_server::extensions::router(state: AppState) -> Router`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-server/tests/extensions.rs`:
 
@@ -2074,12 +2076,12 @@ async fn delete_with_scrittura_permission_removes_extension() {
 }
 ```
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test extensions 2>&1 | tail -50`
 Expected: FAIL — `yggdrasil_server::extensions` non esiste ancora.
 
-- [ ] **Step 3: Implementa `extensions.rs`**
+- [x] **Step 3: Implementa `extensions.rs`**
 
 `crates/yggdrasil-server/src/extensions.rs`:
 
@@ -2263,21 +2265,21 @@ pub fn router(state: AppState) -> Router {
 
 Nota: `axum::extract::Extension` (per `Extension<TenantContext>` nei parametri handler) e `axum::Extension` (per `Extension(RequiredPermission {...})` nel wiring del router, usato come valore da passare al layer) sono lo STESSO tipo `axum::Extension<T>` — nel codice sopra il primo è usato come estrattore (posizione parametro), il secondo come `tower::Layer` tramite l'impl `Layer` di `Extension<T>` stesso (stesso pattern già verificato nei test di `yggdrasil-acl`). Non serve un import separato, `axum::Extension` funziona in entrambi i ruoli.
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `pub mod extensions;` accanto agli altri `pub mod`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test extensions -- --test-threads=1 2>&1 | tail -60`
 Expected: PASS su tutti i test.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server Cargo.toml
@@ -2297,18 +2299,18 @@ git commit -m "feat(yggdrasil-server): rotte CRUD Extensions con RBAC e rigenera
 - Consumes: `yggdrasil_telephony::trunk::{create_trunk, find_trunk, list_trunks, update_trunk, delete_trunk}` (Task 2), stesso pattern RBAC/regen del Task 10.
 - Produces: `yggdrasil_server::trunks::router(state: AppState) -> Router`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-server/tests/trunks.rs` — stessa struttura del Task 10 (`list_with_elenco_permission_returns_200`, `list_without_sufficient_permission_returns_403`, `create_with_scrittura_permission_returns_201_and_triggers_config_regen`, `create_with_duplicate_name_returns_409`, `get_unknown_name_returns_404`, `delete_with_scrittura_permission_removes_trunk`), adattata ai campi di `Trunk` (`name`/`display_name`/`host`/`port`/`username`/`password` invece di `number`/`display_name`) e con `Module::Trunks` al posto di `Module::Extensions`. Riusa `setup_tenant_with_user_role`/`login_session_cookie` (copiali identici da `tests/extensions.rs`, stesso file `tests/common/mod.rs` sottostante — se preferisci evitare la duplicazione, spostali in `tests/common/mod.rs` come funzioni condivise; entrambe le soluzioni sono accettabili, scegli quella più pulita nel momento in cui scrivi il codice).
 
 Corpo del form di creazione: `"name=provider1&display_name=Provider&host=sip.provider.test&port=5060&username=user1&password=secret1"`. Verifica dopo la creazione che `pjsip.conf` contenga `[acme-provider1]`.
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test trunks 2>&1 | tail -50`
 Expected: FAIL — `yggdrasil_server::trunks` non esiste ancora.
 
-- [ ] **Step 3: Implementa `trunks.rs`**
+- [x] **Step 3: Implementa `trunks.rs`**
 
 Stessa struttura di `extensions.rs` (Task 10), adattata:
 
@@ -2510,21 +2512,21 @@ pub fn router(state: AppState) -> Router {
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `pub mod trunks;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test trunks -- --test-threads=1 2>&1 | tail -60`
 Expected: PASS.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -2544,18 +2546,18 @@ git commit -m "feat(yggdrasil-server): rotte CRUD Trunks con RBAC e rigenerazion
 - Consumes: `yggdrasil_telephony::queue::{QueueStrategy, create_queue, find_queue, list_queues, update_queue, delete_queue}` (Task 3), stesso pattern RBAC/regen dei Task 10-11.
 - Produces: `yggdrasil_server::queues::router(state: AppState) -> Router`.
 
-- [ ] **Step 1: Test fallimentare**
+- [x] **Step 1: Test fallimentare**
 
 `crates/yggdrasil-server/tests/queues.rs` — stessa struttura dei Task 10-11, adattata ai campi di `Queue` (`number`/`display_name`/`strategy`/`members`) e con `Module::Queues`. Per `members` (un `Vec<String>`), il form deve serializzarlo come stringa separata da virgole (es. `members=100,101`) — il `Form`/`UpdateQueueForm`/`CreateQueueForm` deserializzano `members: String` e la funzione handler la spacca su `,` filtrando le stringhe vuote prima di passarla a `create_queue`/`update_queue` (nessuna libreria esterna necessaria, `form.members.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()`). `strategy` nel form è una stringa (`"ring_all"`/`"least_recent"`/`"random"`, coerente con `#[serde(rename_all = "snake_case")]` di `QueueStrategy`) deserializzata direttamente come `QueueStrategy` da `serde` (verifica che `axum::Form` invochi `serde::Deserialize` sul campo enum esattamente come su una stringa qualunque — dovrebbe funzionare senza codice aggiuntivo, dato che `QueueStrategy` deriva già `Deserialize`).
 
 Corpo di creazione: `"number=600&display_name=Supporto&strategy=ring_all&members=100,101"`. Verifica dopo la creazione che `queues.conf` contenga `[acme-600]` e `member => PJSIP/acme-100`.
 
-- [ ] **Step 2: Verifica che fallisca**
+- [x] **Step 2: Verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server --test queues 2>&1 | tail -50`
 Expected: FAIL — `yggdrasil_server::queues` non esiste ancora.
 
-- [ ] **Step 3: Implementa `queues.rs`**
+- [x] **Step 3: Implementa `queues.rs`**
 
 Stessa struttura di `extensions.rs`/`trunks.rs`, adattata:
 
@@ -2748,21 +2750,21 @@ pub fn router(state: AppState) -> Router {
 }
 ```
 
-- [ ] **Step 4: Esporta il modulo**
+- [x] **Step 4: Esporta il modulo**
 
 In `crates/yggdrasil-server/src/lib.rs`, aggiungi `pub mod queues;`.
 
-- [ ] **Step 5: Esegui i test e verifica che passino**
+- [x] **Step 5: Esegui i test e verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test queues -- --test-threads=1 2>&1 | tail -60`
 Expected: PASS.
 
-- [ ] **Step 6: Formattazione e lint**
+- [x] **Step 6: Formattazione e lint**
 
 Run: `cargo fmt -p yggdrasil-server && cargo clippy -p yggdrasil-server -- -D warnings`
 Expected: puliti.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add crates/yggdrasil-server
@@ -2781,7 +2783,7 @@ git commit -m "feat(yggdrasil-server): rotte CRUD Queues con RBAC e rigenerazion
 - Consumes: `yggdrasil_server::{extensions, trunks, queues}::router` (Task 10-12).
 - Produces: nessuna nuova interfaccia pubblica — wiring nel binario + test.
 
-- [ ] **Step 1: Monta le tre rotte nel binario reale**
+- [x] **Step 1: Monta le tre rotte nel binario reale**
 
 In `crates/yggdrasil-server/src/main.rs`, funzione `placeholder_app`, aggiungi le tre rotte di dominio al merge finale:
 
@@ -2824,7 +2826,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
 
 Nota: `extensions::router`/`trunks::router`/`queues::router` chiamano ciascuno internamente `.with_state(state)`, ritornando `Router` (già risolto, `Router<()>`) — esattamente come `tenant_routes`/`platform_routes` in questa stessa funzione (che pure derivano da `Router<AppState>` risolti con `.with_state` nel merge finale). Verifica che il merge finale compili: se emerge un conflitto di tipo `Router<S>` con `S` diverso, confronta con il pattern già funzionante di `login`/`platform_auth` in questo stesso file (nessuna `.with_state()` chiamata sui singoli pezzi PRIMA del merge finale, tranne quelle già incapsulate dentro le funzioni `router()` stesse — se `extensions::router` interna already chiama `.with_state(state)`, il valore che ritorna è già `Router<()>`, mergeable con gli altri `Router<()>` già presenti in questa funzione).
 
-- [ ] **Step 2: Scrivi il test di integrazione end-to-end**
+- [x] **Step 2: Scrivi il test di integrazione end-to-end**
 
 `crates/yggdrasil-server/tests/telephony_end_to_end.rs`:
 
@@ -2930,22 +2932,22 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
 }
 ```
 
-- [ ] **Step 3: Verifica la compilazione e l'intera suite del crate**
+- [x] **Step 3: Verifica la compilazione e l'intera suite del crate**
 
 Run: `cargo build -p yggdrasil-server && cargo test -p yggdrasil-server -- --test-threads=1 2>&1 | tail -150`
 Expected: nessun errore, tutti i test verdi.
 
-- [ ] **Step 4: Esegui l'intera suite del workspace**
+- [x] **Step 4: Esegui l'intera suite del workspace**
 
 Run: `cargo test --workspace -- --test-threads=1 2>&1 | tail -150`
 Expected: PASS su tutti i crate del workspace, nessuna regressione nei pezzi già mergiati.
 
-- [ ] **Step 5: Formattazione e lint sull'intero workspace**
+- [x] **Step 5: Formattazione e lint sull'intero workspace**
 
 Run: `cargo fmt --check && cargo clippy --workspace -- -D warnings`
 Expected: tutto verde — questo è l'ultimo task del piano.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server

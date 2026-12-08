@@ -1,5 +1,7 @@
 # File e persistenza — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Rendere sicure rispetto a interruzioni e chiamate concorrenti tre scritture: il provisioning di un tenant, i temporanei dell'updater, i file di configurazione Asterisk generati.
@@ -46,7 +48,7 @@ Condizioni che la spec implica e che nessun test del piano esercita in modo dete
 - Consumes: `yggdrasil_db::{MigrationSet, MigrationStep, DbError, provision_tenant, get_tenant, TenantSlug, TenantStatus}`. `MigrationStep { version: u32, description: &'static str, up: fn(&Database) -> BoxFuture<'_, Result<(), DbError>>, down: fn(&Database) -> BoxFuture<'_, Result<(), DbError>> }`.
 - Produces: `provision_tenant` è sicura per chiamate concorrenti nello stesso processo. Firma invariata.
 
-- [ ] **Step 1: Scrivere il test che fallisce**
+- [x] **Step 1: Scrivere il test che fallisce**
 
 In `crates/yggdrasil-db/tests/provisioning.rs` aggiungere agli import in testa (senza duplicare nomi già importati):
 
@@ -116,7 +118,7 @@ async fn concurrent_provisioning_of_same_tenant_runs_migrations_once() {
 
 Se `DbError` non converte da `mongodb::error::Error` con `?`, usare la conversione che il crate già offre (leggere `crates/yggdrasil-db/src/error.rs`) e riportarlo. Se le migrazioni dei test esistenti in `tests/migrations.rs` costruiscono gli step in un altro modo, seguire quello stile mantenendo lo stesso comportamento.
 
-- [ ] **Step 2: Eseguire il test e verificare che fallisce**
+- [x] **Step 2: Eseguire il test e verificare che fallisce**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-files-persistence/logs
@@ -125,7 +127,7 @@ cargo test --no-fail-fast -p yggdrasil-db --test provisioning concurrent_provisi
 
 Expected: `EXIT_CODE=101`. Fallisce su `seconda chiamata` o `prima chiamata` (errore di chiave duplicata sull'inserimento del tenant) oppure sul contatore diverso da 1. Registrare nel report quale delle due.
 
-- [ ] **Step 3: Aggiungere la dipendenza**
+- [x] **Step 3: Aggiungere la dipendenza**
 
 In `crates/yggdrasil-db/Cargo.toml`, in `[dependencies]`, aggiungere:
 
@@ -135,7 +137,7 @@ tokio = { workspace = true, features = ["sync"] }
 
 La riga `tokio` già presente in `[dev-dependencies]` resta invariata.
 
-- [ ] **Step 4: Implementare il lock**
+- [x] **Step 4: Implementare il lock**
 
 In `crates/yggdrasil-db/src/tenant.rs`, sopra il doc comment di `provision_tenant`, aggiungere:
 
@@ -166,7 +168,7 @@ Come prima istruzione del corpo di `provision_tenant` aggiungere:
     let _guard = PROVISION_LOCK.lock().await;
 ```
 
-- [ ] **Step 5: Verificare**
+- [x] **Step 5: Verificare**
 
 ```bash
 cargo test --no-fail-fast -p yggdrasil-db -- --test-threads=1 > .superpowers/sdd/2026-10-04-files-persistence/logs/t1-green.log 2>&1; echo EXIT_CODE=$?
@@ -176,7 +178,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-files-persistence/logs/t1-
 
 Expected: tre `EXIT_CODE=0`. Se `cargo fmt --all --check` fallisce, eseguire `rustfmt` solo sui file toccati.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-db/Cargo.toml crates/yggdrasil-db/src/tenant.rs crates/yggdrasil-db/tests/provisioning.rs Cargo.lock
@@ -195,7 +197,7 @@ git commit -m "fix: provision_tenant serializzato con un lock di processo"
 - Consumes: helper già presenti in `tests/install.rs`: `build_signed_tarball(signing_key: &SigningKey) -> Vec<u8>`, `test_signing_key() -> SigningKey`. `install_from_url(client: &reqwest::Client, download_url: &str, public_keys: &[VerifyingKey], target: VersionedInstall) -> Result<InstalledVersion, UpdaterError>`. I temporanei vivono in `<root>/versions/<component>/`: `.download-<version>.tar.gz.tmp` (file) e `.extract-<version>.tmp` (directory).
 - Produces: nessun temporaneo resta in `<root>/versions/<component>/` dopo un'installazione non completata. Firma invariata.
 
-- [ ] **Step 1: Scrivere i test che falliscono**
+- [x] **Step 1: Scrivere i test che falliscono**
 
 In `crates/yggdrasil-updater/tests/install.rs` aggiungere in fondo:
 
@@ -340,7 +342,7 @@ async fn cancelled_download_leaves_no_temporary_file() {
 
 Se `futures` o `flate2` non sono risolvibili nei test del crate, aggiungerli a `[dev-dependencies]` di `crates/yggdrasil-updater/Cargo.toml` con `{ workspace = true }` e riportarlo (sono già dipendenze normali del crate, quindi dovrebbero essere visibili). Se il test dell'archivio non estraibile non fallisce in estrazione ma prima (firma) o non fallisce affatto, non forzarlo: riportare l'esito esatto e fermarsi con NEEDS_CONTEXT su quel solo test, completando gli altri due.
 
-- [ ] **Step 2: Eseguire i test e verificare che falliscono**
+- [x] **Step 2: Eseguire i test e verificare che falliscono**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-files-persistence/logs
@@ -349,7 +351,7 @@ cargo test --no-fail-fast -p yggdrasil-updater --test install > .superpowers/sdd
 
 Expected: `EXIT_CODE=101`. Falliscono i tre test nuovi sull'asserzione `temporary_leftovers` (elenco non vuoto); i tre test esistenti passano.
 
-- [ ] **Step 3: Implementare la guardia**
+- [x] **Step 3: Implementare la guardia**
 
 In `crates/yggdrasil-updater/src/install.rs`, sopra `install_from_url`, aggiungere:
 
@@ -403,7 +405,7 @@ e più sotto rimuovere la riga, ora duplicata,
 
 Non toccare altro: il ramo che rimuove il download dopo una firma non valida e la pulizia preventiva di `tmp_extract` restano come sono. Non modificare `download_to_file`: il test `download_body_stall_hits_timeout` nel modulo `tests` dello stesso file legge il file parziale lasciato da quella funzione.
 
-- [ ] **Step 4: Verificare**
+- [x] **Step 4: Verificare**
 
 ```bash
 cargo test --no-fail-fast -p yggdrasil-updater > .superpowers/sdd/2026-10-04-files-persistence/logs/t2-green.log 2>&1; echo EXIT_CODE=$?
@@ -413,7 +415,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-files-persistence/logs/t2-
 
 Expected: tre `EXIT_CODE=0`; tutti i test del crate passano, compresi quelli del modulo `tests` di `src/install.rs`. Se `cargo fmt --all --check` fallisce, eseguire `rustfmt` solo sui file toccati.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-updater
@@ -433,7 +435,7 @@ git commit -m "fix: l'updater rimuove i temporanei di un'installazione non compl
 - Consumes: helper già presenti in `tests/config_gen.rs`: `make_active_tenant(mongo: &MongoContext, slug: &str, display_name: &str)` (async), `create_extension`, `generate_config(mongo: &MongoContext, config_dir: &Path) -> Result<(), TelephonyError>`.
 - Produces: `generate_config` scrive `pjsip.conf`, `extensions.conf`, `queues.conf` con temporaneo + rename ed è serializzata nel processo. Firma invariata. Nome dei temporanei: `.{nome}.tmp` nella stessa directory.
 
-- [ ] **Step 1: Scrivere i test**
+- [x] **Step 1: Scrivere i test**
 
 In fondo a `crates/yggdrasil-telephony/tests/config_gen.rs`:
 
@@ -551,7 +553,7 @@ async fn concurrent_generations_all_succeed_with_complete_files() {
 
 Se `let ctx = std::sync::Arc::new(mongo.ctx);` non compila (spostamento parziale da `TestMongo`), ottenere un contesto condivisibile nel modo più semplice che il crate offre (per esempio `MongoContext::connect(&mongo.uri)` se `uri` è disponibile nel `common` di questo crate) e riportarlo. Il container deve restare vivo fino alla fine del test.
 
-- [ ] **Step 2: Eseguire i test e registrare il rosso**
+- [x] **Step 2: Eseguire i test e registrare il rosso**
 
 ```bash
 mkdir -p .superpowers/sdd/2026-10-04-files-persistence/logs
@@ -560,7 +562,7 @@ cargo test --no-fail-fast -p yggdrasil-telephony --test config_gen -- --test-thr
 
 Expected: `EXIT_CODE=101`. Fallisce `regeneration_replaces_files_atomically_for_an_open_reader` (il lettore vede il contenuto nuovo). Gli altri tre test nuovi passano già: sono guardie (nessun temporaneo esiste nel codice attuale; la scrittura in place non si intreccia in modo osservabile). Registrare nel report l'esito reale di ciascuno dei quattro.
 
-- [ ] **Step 3: Aggiungere la dipendenza**
+- [x] **Step 3: Aggiungere la dipendenza**
 
 In `crates/yggdrasil-telephony/Cargo.toml`, in `[dependencies]`, aggiungere:
 
@@ -570,7 +572,7 @@ tokio = { workspace = true, features = ["sync"] }
 
 La riga `tokio` già presente in `[dev-dependencies]` resta invariata.
 
-- [ ] **Step 4: Scrittura atomica, ancora senza lock**
+- [x] **Step 4: Scrittura atomica, ancora senza lock**
 
 In `crates/yggdrasil-telephony/src/config_gen.rs` sostituire l'intera funzione `write_secret_file` (doc comment compreso) con:
 
@@ -641,7 +643,7 @@ diventano
     write_atomic(&config_dir.join("queues.conf"), &queues_conf, Some(0o600))?;
 ```
 
-- [ ] **Step 5: Eseguire i test senza lock e registrare l'esito della concorrenza**
+- [x] **Step 5: Eseguire i test senza lock e registrare l'esito della concorrenza**
 
 ```bash
 for i in 1 2 3 4 5; do cargo test --no-fail-fast -p yggdrasil-telephony --test config_gen -- --test-threads=1 > .superpowers/sdd/2026-10-04-files-persistence/logs/t3-nolock-$i.log 2>&1; echo "run $i EXIT_CODE=$?"; done
@@ -649,7 +651,7 @@ for i in 1 2 3 4 5; do cargo test --no-fail-fast -p yggdrasil-telephony --test c
 
 Expected: `regeneration_replaces_files_atomically_for_an_open_reader` ora passa. `concurrent_generations_all_succeed_with_complete_files` può fallire in uno o più run (due chiamate condividono lo stesso nome di temporaneo: il rename della seconda non trova più il file). La corsa tra thread non è deterministica: registrare nel report in quanti run su 5 fallisce, anche se sono zero. Non modificare il test per forzare il fallimento.
 
-- [ ] **Step 6: Aggiungere il lock**
+- [x] **Step 6: Aggiungere il lock**
 
 In `crates/yggdrasil-telephony/src/config_gen.rs`, sopra `generate_config`, aggiungere:
 
@@ -671,7 +673,7 @@ Come prima istruzione del corpo di `generate_config` aggiungere:
 
 Aggiornare il doc comment di modulo in testa al file con una frase in coda: `I tre file sono sostituiti in modo atomico (temporaneo + rename) e la generazione è serializzata nel processo; non c'è rollback tra i file.`
 
-- [ ] **Step 7: Verificare**
+- [x] **Step 7: Verificare**
 
 ```bash
 for i in 1 2 3 4 5; do cargo test --no-fail-fast -p yggdrasil-telephony --test config_gen -- --test-threads=1 > .superpowers/sdd/2026-10-04-files-persistence/logs/t3-green-$i.log 2>&1; echo "run $i EXIT_CODE=$?"; done
@@ -683,7 +685,7 @@ cargo fmt --all --check > .superpowers/sdd/2026-10-04-files-persistence/logs/t3-
 
 Expected: tutti `EXIT_CODE=0`, in tutti e 5 i run. Se `cargo fmt --all --check` fallisce, eseguire `rustfmt` solo sui file toccati.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/yggdrasil-telephony Cargo.lock
@@ -702,7 +704,7 @@ git commit -m "fix: generate_config sostituisce i file in modo atomico ed è ser
 - Consumes: i commit dei Task 1–3.
 - Produces: niente.
 
-- [ ] **Step 1: Suite completa, clippy, fmt, controllo `unwrap`**
+- [x] **Step 1: Suite completa, clippy, fmt, controllo `unwrap`**
 
 Sia `BASE` il commit da cui parte il branch (`git merge-base develop HEAD`).
 
@@ -717,7 +719,7 @@ grep -n '^+.*\(\.unwrap()\|\.expect(\|panic!(\)' .superpowers/sdd/2026-10-04-fil
 
 Expected: i primi quattro `EXIT_CODE=0`. L'ultimo `grep` non stampa righe (`EXIT_CODE=1`). Calcolare il totale dei test sommando i `N passed` delle righe `test result:` del log; atteso 321 (313 + 8 nuovi: 1 db, 3 updater, 4 telephony), con `0 failed` ovunque. Se il totale reale è diverso, scrivere nei documenti il numero reale e segnalarlo. Se un test fallisce o clippy/fmt non sono puliti: non toccare i documenti, non committare, riportare BLOCKED.
 
-- [ ] **Step 2: Voce di completamento in `STATE.md`**
+- [x] **Step 2: Voce di completamento in `STATE.md`**
 
 Aggiornare la riga `Aggiornato:` in `Aggiornato: 2026-10-04 (backlog residuo, tema 3 di 3: file e persistenza)`.
 
@@ -745,7 +747,7 @@ Nella sezione `## PROSSIMA AZIONE CONCRETA` (leggerla prima per intero):
 - rimuovere la voce di elenco `tema 3, file e persistenza: …` (chiusa da questo tema);
 - lasciare invariate la voce `emerso dalla review finale del tema 2 …`, le voci `rinviato` e `scartato` e il paragrafo sul packaging.
 
-- [ ] **Step 3: Voce in `JOURNAL.md`**
+- [x] **Step 3: Voce in `JOURNAL.md`**
 
 Aggiungere in fondo al file:
 
@@ -788,7 +790,7 @@ Verifiche finali: suite completa 321 passati, 0 falliti; `clippy -D warnings` e
 
 Se nello Step 5 del Task 3 il test di concorrenza è fallito almeno una volta senza il lock, sostituire il terzo punto dei "Rischi dichiarati" con: `- H: senza il lock il test di concorrenza fallisce in N run su 5 (vedi log \`t3-nolock-*\`).`, con N reale letto dal report del Task 3 (`.superpowers/sdd/2026-10-04-files-persistence/task-3-report.md`).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md

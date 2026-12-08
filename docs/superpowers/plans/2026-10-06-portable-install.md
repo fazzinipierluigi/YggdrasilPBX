@@ -1,5 +1,7 @@
 # Installazione portabile — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Un solo `install.sh` e una sola coppia di tarball installano il centralino su Linux x86_64 con systemd oppure OpenRC, senza installare pacchetti; MongoDB è un prerequisito esterno, indicato con un URI e documentato.
@@ -73,7 +75,7 @@ Le versioni vengono da `https://endoflife.date/api/<distribuzione>.json` (2026-1
 
 Leggere prima `packaging/build-release.sh`, `packaging/container-build-release.sh`, `packaging/README.md` (sezione sulla build), `asterisk-build/build.sh`, `asterisk-build/smoke-test.sh`.
 
-- [ ] **Step 1: Build statica**
+- [x] **Step 1: Build statica**
 
 In `container-build-release.sh`: `rustup target add x86_64-unknown-linux-musl`; pacchetti di build necessari a compilare le dipendenze C per musl (per esempio `musl-tools`, più ciò che `aws-lc-sys` e `ring` chiedono: ricavarlo dall'errore di build, non a memoria, e riportarlo); `cargo build --release --locked --target x86_64-unknown-linux-musl` per i due binari; copia da `target/x86_64-unknown-linux-musl/release/`. La cache esistente in `packaging/dist/cache/` resta utilizzabile.
 
@@ -92,11 +94,11 @@ done
 
 (`readelf` è in `binutils`, già presente con `build-essential`; verificare.) Se un binario `static-pie` risulta con `INTERP` assente ma `ldd` lo dichiara dinamico, vale `readelf`.
 
-- [ ] **Step 2: Strumenti usati dentro i container di Asterisk**
+- [x] **Step 2: Strumenti usati dentro i container di Asterisk**
 
 `asterisk-build/build.sh` e `smoke-test.sh` compilano sull'host `yggdrasil-sign`, `yggdrasil-asterisk-config`, `yggdrasil-ari-ping` e li eseguono in container Debian. Dal Task 2 gireranno anche in container Alpine e AlmaLinux 8: devono essere statici. Scegliere e riportare la via più semplice: compilarli con `--target x86_64-unknown-linux-musl` sull'host SOLO se il target è già installato (`rustup target list --installed`), altrimenti compilarli nel container di build del Task 1 e prenderli da `packaging/dist/`. NON installare target o pacchetti sull'host: se il target manca sull'host, vale la seconda via. Aggiungere `--locked` dove manca (voce di backlog).
 
-- [ ] **Step 3: Prove**
+- [x] **Step 3: Prove**
 
 ```bash
 L=/home/gigi/Scrivania/Projects/YggdrasilPBX/.superpowers/sdd/2026-10-06-portable-install/logs; mkdir -p $L
@@ -109,7 +111,7 @@ Poi, ciascuna con log ed exit code:
 - TLS con i certificati del sistema, dove un errore di collegamento statico si vede: in `alpine:3.22` con `ca-certificates` installato nel container, `yggdrasil-sign verify` non basta (non usa la rete); usare il test di installazione esistente come prova: `YGGDRASIL_VERIFY_KEY="$HOME/.config/yggdrasil-dev/asterisk-signing.pub" packaging/install-test.sh` → `EXIT_CODE=0`, 192 verifiche (Debian 12, script ancora invariato): prova che il binario statico scarica Asterisk in HTTPS con la CA locale e parla con MongoDB.
 - `cargo test --workspace --no-fail-fast -- --test-threads=1` NON serve qui (nessun `src/` toccato); `bash -n` e shellcheck (`koalaman/shellcheck:stable`, già locale) sugli script toccati.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add packaging asterisk-build
@@ -130,7 +132,7 @@ git commit -m "feat: yggdrasil e strumenti compilati statici (musl), nessuna dip
 
 **Questo task è la prova di fattibilità della spec (componente C).** Se, dopo un tentativo serio, Asterisk non parte o non carica i moduli su Alpine 3.22 o AlmaLinux 8 per una causa che non si risolve dentro questo task: NON forzare, NON allentare le prove. Tornare con `BLOCKED`, la causa precisa, i log, e ciò che è stato tentato. Il lavoro si ferma lì e la decisione torna all'utente.
 
-- [ ] **Step 1: Raccolta delle librerie**
+- [x] **Step 1: Raccolta delle librerie**
 
 In `container-build.sh`, dopo la costruzione di `$pkg`:
 - rinominare il binario in `$pkg/asterisk.bin`;
@@ -141,7 +143,7 @@ In `container-build.sh`, dopo la costruzione di `$pkg`:
 - `LIBRARIES.txt`: per ogni file di `lib/` non costruito da Asterisk, il pacchetto Debian d'origine e la versione (`dpkg -S`, `dpkg-query -W`), stessa robustezza dell'analisi attuale di `dpkg -S`;
 - eliminare la produzione di `runtime-deps.txt` e la variabile `deps_file`; aggiornare `give_output_to_host_user`.
 
-- [ ] **Step 2: Wrapper**
+- [x] **Step 2: Wrapper**
 
 `asterisk-build/asterisk-wrapper.sh`, `#!/bin/sh`, POSIX, senza bashismi (verificare con `shellcheck --shell=sh` e con `dash -n`):
 
@@ -156,11 +158,11 @@ exec "$here/lib/ld-linux-x86-64.so.2" --library-path "$here/lib" --argv0 asteris
 
 Verificare che `--argv0` esista nel loader dell'immagine di build (`ld-linux-x86-64.so.2 --help`); se manca, toglierlo e riportarlo. `LD_LIBRARY_PATH`, `LD_PRELOAD` e le altre variabili `LD_*` ereditate vanno tolte dall'ambiente prima dell'`exec` (`unset`), perché farebbero entrare librerie del sistema. Conseguenza da verificare e riportare: il nome del processo (`/proc/PID/comm`) diventa quello del loader, non `asterisk`.
 
-- [ ] **Step 3: Verifica di chiusura nella build**
+- [x] **Step 3: Verifica di chiusura nella build**
 
 Sostituire la prova di rilocabilità: per ogni ELF di `$pkg` (binario, moduli, librerie), eseguire il loader INCLUSO in modalità elenco (`"$pkg/lib/ld-linux-x86-64.so.2" --library-path "$pkg/lib" --list <file>`) e fallire se una riga risolve fuori da `$pkg` o dice `not found`. La build fallisce con il nome del file.
 
-- [ ] **Step 4: Smoke test su tre sistemi**
+- [x] **Step 4: Smoke test su tre sistemi**
 
 Adattare `smoke-test.sh` e `container-smoke.sh`: nessun pacchetto di runtime installato per Asterisk (via `$RUNTIME_PACKAGES`); gli strumenti che la prova usa (`socat`, `curl`, `util-linux`) si installano con il gestore dell'immagine, scelto dentro `container-smoke.sh` in base a ciò che c'è (`apt-get`, `dnf`, `apk`); se `container-smoke.sh` usa bash, su Alpine bash si installa con `apk` prima (oppure lo script diventa `sh`: scegliere e riportare). Asterisk si avvia SEMPRE tramite il wrapper `asterisk`.
 
@@ -184,12 +186,12 @@ Expected: tutti `0`. Riportare dimensione del tarball prima e dopo, numero di fi
 
 Mutazione di controllo: togliere una libreria da `lib/` di un tarball estratto (copia sotto `asterisk-build/dist/`) → la verifica di chiusura o lo smoke test fallisce; log.
 
-- [ ] **Step 5: Conseguenze sul resto**
+- [x] **Step 5: Conseguenze sul resto**
 
 - `packaging/build-release.sh` oggi copia `runtime-deps.txt` nel tarball di `yggdrasil` e fallirebbe senza: in questo task va fatto il minimo perché `packaging/build-release.sh` continui a funzionare (il file esce dal tarball; `install.sh` oggi lo pretende a `install.sh:397` e lo usa in `install_packages`). Scelta obbligata: in questo task NON toccare `install.sh`; lasciare che `build-release.sh` continui a includere un `runtime-deps.txt` VUOTO di soli commenti non è ammesso (`install.sh` rifiuta un elenco vuoto? verificarlo). Se `install.sh` attuale non può funzionare con il tarball nuovo, dichiararlo: il test di installazione resta rosso fino al Task 3, e NON va eseguito qui. Riportare lo stato esatto.
 - `packaging/test/in-container-test.sh:198,216` usa `pgrep -x asterisk`: con il wrapper il nome del processo cambia. NON toccarlo qui: riportare nel report il nome osservato, serve al Task 3.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add asterisk-build
@@ -215,23 +217,23 @@ git commit -m "feat: tarball di Asterisk autonomo, librerie, glibc e loader incl
 
 Leggere per intero `packaging/install.sh`, `packaging/install-test.sh`, `packaging/test/in-container-test.sh`, `packaging/README.md` (modello di sicurezza), e il report del Task 2 (nome del processo, layout del tarball).
 
-- [ ] **Step 1: `install.sh`, ciò che esce**
+- [x] **Step 1: `install.sh`, ciò che esce**
 
 Rimuovere: `check_platform` nella forma attuale, `apt_install`, `package_installed`, `install_download_tools`, `install_packages`, `install_mongodb`, `MONGODB_SERIES`, `MONGODB_KEY_URL`, il requisito di `runtime-deps.txt` in `extract_release`, ogni testo che parla di Debian 12, di pacchetti o di MongoDB installato dallo script (uso, messaggi finali). Il messaggio di aggiornamento non deve contenere `systemctl start yggdrasil`, `wizard`, `ssh -L` (verifica esistente del test).
 
-- [ ] **Step 2: `install.sh`, requisiti**
+- [x] **Step 2: `install.sh`, requisiti**
 
 `check_requirements`, PRIMA di qualunque modifica al sistema e subito dopo `parse_args`: raccoglie tutte le mancanze e, se ce ne sono, le stampa in un solo messaggio ed esce con 1. Controlli: `uname -s` = `Linux`; `uname -m` = `x86_64`; init riconosciuto — systemd se esiste `/run/systemd/system` e c'è `systemctl`, OpenRC se c'è `rc-service` e (`/run/openrc` esiste oppure `/sbin/openrc` esiste), altrimenti errore "init non supportato: servono systemd oppure OpenRC"; comandi usati dallo script (elenco ricavato dallo script stesso, non a memoria: `curl`, `tar`, `sha256sum`, `install`, `mktemp`, `setsid`, lo strumento per cambiare utente, quelli per creare utente e gruppo, e gli altri che emergono); archivio di certificati CA presente (uno fra i percorsi usuali: `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/cert.pem`, `/etc/ssl/ca-bundle.pem`; se nessuno esiste, errore che dice di installare i certificati CA). Il messaggio nomina il comando mancante, non il pacchetto.
 
 MongoDB: URI assente → `usage_error` con il testo: `manca l'URI di MongoDB: indicarlo con la variabile d'ambiente MONGODB_URI oppure con --mongodb-uri. MongoDB va installato e configurato a parte: vedi docs/mongodb.md`. Le validazioni esistenti dell'URI (vuoto, caratteri di controllo) restano. Lo script non contatta MongoDB.
 
-- [ ] **Step 3: `install.sh`, utente e cambio di utente**
+- [x] **Step 3: `install.sh`, utente e cambio di utente**
 
 `create_user`: `groupadd`/`useradd` se presenti, altrimenti `addgroup`/`adduser` di BusyBox, con gli stessi attributi (sistema, nessuna shell di login, home `/var/lib/yggdrasil` non creata dallo strumento, gruppo omonimo). Idempotente come oggi.
 
 `as_service_user`: oggi usa `runuser` con `env -i`, `cd /`, `setsid`, chiusura dei descrittori ≥3, output su file. Se `runuser` manca su un sistema della matrice (verificarlo in `alpine:3.22` con `command -v runuser`; BusyBox ha `su`, e `runuser` sta in un pacchetto di util-linux), scegliere UNA delle due vie e motivarla: (a) `runuser` resta un comando richiesto ovunque (l'utente lo installa: sul sistema di test lo installa il Dockerfile); (b) un sostituto con le stesse garanzie. Preferire (a) se evita un secondo percorso di codice da rivedere per la sicurezza. In entrambi i casi la sezione 20 del test gira anche su Alpine con le stesse asserzioni.
 
-- [ ] **Step 4: Init**
+- [x] **Step 4: Init**
 
 `packaging/yggdrasil.service`: togliere `mongod.service` da `After=`. Nient'altro.
 
@@ -241,7 +243,7 @@ MongoDB: URI assente → `usage_error` con il testo: `manca l'URI di MongoDB: in
 
 `build-release.sh`: tarball con `VERSION yggdrasil yggdrasil.service yggdrasil.openrc`; niente `runtime-deps.txt`, niente dipendenza da `asterisk-build/dist/*.runtime-deps.txt`. `extract_release` in `install.sh` pretende i quattro file.
 
-- [ ] **Step 5: Test, impalcatura**
+- [x] **Step 5: Test, impalcatura**
 
 `packaging/test/Dockerfile.deb` (da quello attuale): systemd più gli strumenti che ORA sono prerequisiti dell'utente (`curl`, `ca-certificates`, `util-linux` per `runuser`/`setsid`, `bash`) e quelli del test (`openssl`, `python3`, `procps`, `iproute2`). `packaging/test/Dockerfile.apk`: `openrc`, `bash`, `curl`, `ca-certificates`, `util-linux` (e il pacchetto che fornisce `runuser`, se scelta la via (a)), `shadow` SOLO se serve davvero (preferire `adduser` di BusyBox: è il caso reale), `openssl`, `python3`, `procps`, `iproute2`, e ciò che serve perché OpenRC parta come PID 1 in un container (`CMD ["/sbin/init"]`; riportare gli accorgimenti necessari, per esempio servizi da disattivare). I nomi dei pacchetti si verificano con il gestore dell'immagine, non a memoria.
 
@@ -249,7 +251,7 @@ MongoDB: URI assente → `usage_error` con il testo: `manca l'URI di MongoDB: in
 
 `in-container-test.sh`: funzioni `svc_*` per l'init; `asterisk_pid` e `no_asterisk_process` adattati al nome reale del processo (dal report del Task 2) senza perdere precisione (devono trovare SOLO il processo Asterisk dell'utente di servizio: per esempio confronto su `/proc/PID/cmdline` o `exe`); CA locale installata nello store di sistema con il comando della famiglia (`update-ca-certificates` su deb e apk — verificare; il Task 4 aggiunge rpm e pacman).
 
-- [ ] **Step 6: Test, verifiche**
+- [x] **Step 6: Test, verifiche**
 
 Restano tutte le sezioni 1–21, con queste differenze:
 - sezione 1 e seguenti: tolte le verifiche "curl non è nell'immagine", "curl è ora installato", "pacchetti nuovi"; al loro posto: elenco dei pacchetti installati (comando della famiglia) IDENTICO prima e dopo `install.sh`, e nessun processo di un gestore di pacchetti avviato;
@@ -261,7 +263,7 @@ Restano tutte le sezioni 1–21, con queste differenze:
 
 Entrambe le modalità `explicit` e `rendered`.
 
-- [ ] **Step 7: Esecuzione**
+- [x] **Step 7: Esecuzione**
 
 Rifare prima la build (`packaging/build-release.sh`, log `$L/t3-build.log`). Poi, ciascuna con log ed exit code:
 
@@ -276,7 +278,7 @@ docker ps -a --format '{{.Names}} {{.Status}}'; docker network ls --format '{{.N
 
 Expected: tutti `0`; numero di verifiche per esecuzione riportato; nessun container né rete tuoi. Ogni esecuzione ripetuta 3 volte per sistema in modalità `explicit` (la sonda della sezione 20 ha una storia di instabilità: tre verdi su tre, altrimenti riportare il log del fallimento senza ritentare fino al verde). Controlli statici: `bash -n`, shellcheck sugli script bash, `shellcheck --shell=sh` sul file OpenRC se applicabile (altrimenti riportare perché no); `grep -nE '\b(apt|apt-get|dpkg|dnf|yum|rpm|pacman|apk|zypper)\b' packaging/install.sh` senza occorrenze eseguibili (commenti ammessi solo se necessari: meglio nessuna). Mutazione: `install.sh` che non esce sull'URI assente → la prova negativa fallisce; log.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add -A packaging
@@ -295,21 +297,21 @@ git commit -m "feat: install.sh portabile, nessun pacchetto installato, MongoDB 
 - Consumes: tutto il Task 3.
 - Produces (usato dal Task 5): `packaging/test/systems.txt` con le quattordici righe della sezione "Matrice"; `packaging/install-test-matrix.sh [--mode explicit|rendered|both]`: esegue `install-test.sh` per ogni riga, in sequenza, un log per sistema e modalità in una directory indicata da `--logs <dir>` (obbligatoria), riepilogo finale `id modalità esito verifiche secondi`, uscita 0 solo se tutte verdi; non si ferma al primo fallimento.
 
-- [ ] **Step 1: Immagini**
+- [x] **Step 1: Immagini**
 
 Per ogni riga della sezione "Matrice": `docker manifest inspect <immagine>` (log `$L/t4-manifest.log`, exit code per immagine). Immagine inesistente → riportarla, NON sostituirla; la riga resta fuori da `systems.txt` con la motivazione nel report. Il `docker pull` delle immagini esistenti è previsto dal piano.
 
-- [ ] **Step 2: Dockerfile per famiglia**
+- [x] **Step 2: Dockerfile per famiglia**
 
 `Dockerfile.rpm` (Fedora, AlmaLinux 8/9/10: `dnf`; systemd già presente o da installare; prerequisiti dell'utente e strumenti del test; `update-ca-trust` per la CA locale) e `Dockerfile.pacman` (Arch). Nomi dei pacchetti verificati con il gestore. Dove una versione ha un nome di pacchetto diverso (per esempio AlmaLinux 8), gestirlo nel Dockerfile con una condizione, non con un Dockerfile in più. `Dockerfile.deb` deve reggere Debian 12/13 e Ubuntu 22.04/24.04/26.04.
 
-- [ ] **Step 3: Girare la matrice e correggere**
+- [x] **Step 3: Girare la matrice e correggere**
 
 Un sistema alla volta, modalità `explicit`, poi `rendered`. Ogni fallimento si diagnostica dal log (causa, non sintomo) e si corregge nel punto giusto: Dockerfile (prerequisito mancante nell'immagine), `in-container-test.sh` (differenza del sistema che il test non prevedeva), `install.sh` (difetto reale di portabilità). VIETATO: allentare un'asserzione, saltare una sezione su un sistema senza una ragione tecnica scritta nel test e nel report, ritentare fino al verde. Una correzione a `install.sh` va riprovata su `debian-12` e `alpine-3.22`.
 
 Se un sistema NON può far girare il proprio init in un container Docker su questo host (per esempio systemd vecchio su cgroup v2): non forzare; riportare la causa con il log, lasciare la riga in `systems.txt` commentata con il motivo, e dichiararlo. È una limitazione della prova, non del prodotto, e va distinta nel report.
 
-- [ ] **Step 4: Esecuzione finale**
+- [x] **Step 4: Esecuzione finale**
 
 ```bash
 YGGDRASIL_VERIFY_KEY="$HOME/.config/yggdrasil-dev/asterisk-signing.pub" packaging/install-test-matrix.sh --mode both --logs $L/t4-matrix > $L/t4-matrix.log 2>&1; echo EXIT_CODE=$?
@@ -318,7 +320,7 @@ docker ps -a --format '{{.Names}} {{.Status}}'; docker network ls --format '{{.N
 
 Expected: `0`, riepilogo con 28 righe verdi (o meno, con le esclusioni motivate). Tabella nel report: sistema, init, verifiche `explicit`, verifiche `rendered`, secondi. Spazio su disco usato dalle immagini (`docker system df`) prima e dopo, riportato. Host intatto: `id yggdrasil` fallisce, `/etc/yggdrasil` e `/var/lib/yggdrasil` assenti. `bash -n` e shellcheck sugli script toccati.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A packaging
@@ -336,11 +338,11 @@ git commit -m "feat: test di installazione su matrice di distribuzioni (systemd 
 - Consumes: Task 1–4.
 - Produces: file della release: `yggdrasil-<v>-linux-x86_64.tar.gz`, `asterisk-<av>-linux-x86_64.tar.gz`, `yggdrasil-sign-linux-x86_64`, `yggdrasil-sign-linux-x86_64.sha256`, `install.sh`, `SHA256SUMS` (sei file); `YGGDRASIL_ARTIFACTS_DIR=<dir>` per `install-test.sh`: prende i due tarball e lo strumento da quella directory invece che da `packaging/dist/` e `asterisk-build/dist/`.
 
-- [ ] **Step 1: `assemble-release.sh`**
+- [x] **Step 1: `assemble-release.sh`**
 
 Togliere `runtime-deps.txt` (controllo di esistenza, copia, `SHA256SUMS`). Rieseguire le prove del pezzo 3 che esistono ancora come comandi documentati nel README di packaging (assemblaggio valido, chiave pubblica diversa → 1, tag diverso da `VERSION` → 1), log `$L/t5-assemble*.log`.
 
-- [ ] **Step 2: `release.yml`**
+- [x] **Step 2: `release.yml`**
 
 Struttura nuova, permessi minimi per job, nessun `${{ }}` dentro `run:`, azioni agli SHA già fissati (nessuna azione nuova):
 - `gate`, `preflight`: invariati;
@@ -351,11 +353,11 @@ Struttura nuova, permessi minimi per job, nessun `${{ }}` dentro `run:`, azioni 
 
 Commento di testa aggiornato (sei job). Il valore di `matrix.system` viene dal repository (file tracciato), ma passa comunque da `env:`.
 
-- [ ] **Step 3: Verifiche**
+- [x] **Step 3: Verifiche**
 
 `actionlint` (immagine `rhysd/actionlint:latest`, già locale) → exit 0, nessun output. Controlli a mano riportati: nessun `${{` dentro `run:`; il job `install-test` non ha `environment` né `secrets`; nessun passo dopo la rimozione usa la chiave privata; `publish` dipende da `install-test`. Simulazione locale di `matrix-setup` (lo stesso comando, output JSON valido: verificato con `python3 -c 'import json,sys; json.load(sys.stdin)'`). Simulazione locale di `install-test` con `YGGDRASIL_ARTIFACTS_DIR` che punta a una directory assemblata, su `debian-12` e `alpine-3.22`, modalità `rendered` → `0`. shellcheck e `bash -n`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add packaging .github/workflows/release.yml
@@ -373,7 +375,7 @@ git commit -m "feat: release senza runtime-deps, test di installazione su matric
 **Interfaces:**
 - Consumes: commit e report dei Task 1–5 in `/home/gigi/Scrivania/Projects/YggdrasilPBX/.superpowers/sdd/2026-10-06-portable-install/`.
 
-- [ ] **Step 1: Suite completa**
+- [x] **Step 1: Suite completa**
 
 ```bash
 cargo test --workspace --no-fail-fast -- --test-threads=1 > $L/t6-suite.log 2>&1; echo EXIT_CODE=$?
@@ -383,7 +385,7 @@ cargo fmt --all --check > $L/t6-fmt.log 2>&1; echo EXIT_CODE=$?
 
 Expected: tutti `0`; totale = somma dei `N passed`, atteso 354 se nessun `src/` è cambiato; numero esatto nel report. Fallimento → `BLOCKED`, senza toccare i documenti.
 
-- [ ] **Step 2: `docs/mongodb.md`**
+- [x] **Step 2: `docs/mongodb.md`**
 
 In italiano, con comandi reali e provati dove possibile (quelli usati dal test di installazione per creare l'utente sono provati: citarli da lì):
 - perché MongoDB non è installato dallo script;
@@ -396,21 +398,21 @@ In italiano, con comandi reali e provati dove possibile (quelli usati dal test d
 - backup: a carico di chi amministra MongoDB, con rimando verificato;
 - non provato: replica set, TLS verso MongoDB, versioni diverse da quella provata, MongoDB Atlas.
 
-- [ ] **Step 3: README, ADR, spec**
+- [x] **Step 3: README, ADR, spec**
 
 - `packaging/README.md`: requisiti (Linux x86_64, systemd oppure OpenRC, bash, comandi richiesti con l'elenco reale di `check_requirements`, certificati CA, MongoDB raggiungibile); matrice con la tabella dei risultati reali del Task 4; differenze su OpenRC (nessun hardening); cosa `install.sh` non fa più; test su matrice e come lanciarlo; workflow aggiornato; "non provato" aggiornato: SELinux su Fedora e AlmaLinux (i container non lo applicano; come accorgersene: `getenforce`, `ausearch -m avc`), macchine vere contro container, allocatore di musl, workflow mai eseguiti con quattordici job. Togliere ogni affermazione superata ("solo Debian 12", MongoDB installato dallo script, `runtime-deps.txt`, 192/201 verifiche se cambiate).
 - `asterisk-build/README.md`: layout nuovo del tarball, wrapper, `LIBRARIES.txt`, sistemi dello smoke test, conseguenza sugli aggiornamenti di sicurezza delle librerie, nome del processo.
 - `docs/progress/DECISIONS.md`: ADR-0001, blocco `- **Correzione 2026-10-06** (packaging, pezzo 4):` supporto = Linux x86_64 con systemd oppure OpenRC; binari autonomi (musl statico; Asterisk con glibc e loader inclusi); MongoDB prerequisito esterno; motivo (decisione dell'utente: alta affidabilità, qualsiasi distribuzione). Il testo precedente resta.
 - Spec dei pezzi 1, 2, 3: in fondo, nota datata "Superato dal pezzo 4 (2026-10-06)" con i punti superati e il rimando alla spec nuova. Spec del pezzo 4: riga di stato "approvata dall'utente il 2026-10-06", sezione "Scostamenti decisi in esecuzione" con ciò che i report dichiarano.
 
-- [ ] **Step 4: `STATE.md` e `JOURNAL.md`**
+- [x] **Step 4: `STATE.md` e `JOURNAL.md`**
 
 `STATE.md`: riga `Aggiornato:`; voce `- **Installazione portabile** (packaging, pezzo 4; branch `feat/portable-install`): …` prima di `## PROSSIMA AZIONE CONCRETA`; in quella sezione: pezzo 4 completato sul branch, merge NON eseguito (solo dopo conferma dell'utente, nessun push); backlog chiuso (MongoDB locale senza autenticazione; `--locked` in `asterisk-build`; supporto solo Debian 12); backlog nuovo (SELinux, prestazioni di musl, aggiornamenti di sicurezza delle librerie incluse, sistemi eventualmente non provabili in container, automatismo di aggiornamento della matrice).
 `JOURNAL.md`: voce `## 2026-10-06 — Packaging, pezzo 4: installazione portabile` con spec, piano, decisioni dell'utente, componenti, scoperte dei task, tabella della matrice, numeri reali, non provato.
 
 Nessun percorso della home, nessun materiale di chiave, nessuna parentesi angolare nei comandi.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add docs packaging/README.md asterisk-build/README.md

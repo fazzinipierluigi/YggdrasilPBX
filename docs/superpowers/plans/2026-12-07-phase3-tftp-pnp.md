@@ -211,7 +211,7 @@ Domande della spec §21, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - [x] **Step 1: Scrivere la sezione 16s**: preparazione (interni, telefoni, SHA-256 dei file in HTTPS, firmware finto da 3 MiB, reti fidate) e i 17 casi; il caso 2 controlla `CapEff` del servizio e che unità, script e `pjsip.conf` non cambino; il caso 12 crea e toglie la tabella `inet ygg_tftp` (hook `prerouting`, priority `dstnat`, `udp dport 69 redirect to :6969`) con il `NET_ADMIN` del container.
 - [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
 - [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o-16s verdi.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o-16s verdi.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o-16s verdi. Verificato il 2026-12-08 dal giro completo su alpine-3.22 del pezzo 6 (3749 verifiche, 16a-16t verdi).
 - [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
 - [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico; valori DHCP con `assumption` da confermare su hardware; host con più indirizzi), il Plug-and-Play nel backlog della Fase 11 con il motivo e la strada senza patch (spec §1), e i Ruling di questo piano.
 - [x] **Step 7: Commit** `test: prova end-to-end del TFTP e della guida DHCP`.

@@ -1,5 +1,7 @@
 # Layer di logging strutturato — Implementation Plan
 
+> **Chiuso.** Pezzo completato e unito in `develop` (vedi `docs/progress/JOURNAL.md`); le caselle sono state spuntate a posteriori il 2026-12-08, perché all'epoca il piano non si spuntava.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Sostituire i 55 `eprintln!`/`println!` grezzi di `yggdrasil-server` con `tracing`, scrivendo su un file configurabile che sopravvive a rotazione esterna via logrotate (modalità `create` + riapertura su `SIGHUP`).
@@ -61,7 +63,7 @@
 - Produce: `pub struct LoggingConfig { pub path: PathBuf, pub level: tracing::level_filters::LevelFilter }`, `Config.logging: LoggingConfig` (nuovo campo pubblico), `ServerConfigError::InvalidLogLevel { level: String }`.
 - Consuma: nessuna interfaccia da task precedenti (primo task del piano).
 
-- [ ] **Step 1: Aggiungi le dipendenze**
+- [x] **Step 1: Aggiungi le dipendenze**
 
 In `Cargo.toml` (root), dentro `[workspace.dependencies]` — la sezione non è ordinata alfabeticamente (le dipendenze esterne sono elencate in ordine di introduzione, non alfabetico: verificato leggendo il file reale), aggiungi semplicemente in fondo:
 
@@ -85,12 +87,12 @@ libc = "0.2.189"
 
 (già risolta transitivamente allo stesso numero di versione — verificato in `Cargo.lock`, nessun bump nell'albero delle dipendenze).
 
-- [ ] **Step 2: Verifica che il workspace compili ancora**
+- [x] **Step 2: Verifica che il workspace compili ancora**
 
 Run: `cargo build --workspace`
 Expected: OK (le nuove dipendenze non sono ancora usate da nessun codice, solo dichiarate).
 
-- [ ] **Step 3: Scrivi i test falliti per la sezione `[logging]`**
+- [x] **Step 3: Scrivi i test falliti per la sezione `[logging]`**
 
 Aggiungi in fondo a `crates/yggdrasil-server/tests/config.rs` (nello stesso file, stesso pattern `write_temp_config`):
 
@@ -182,12 +184,12 @@ tenant_routing = "segment"
 }
 ```
 
-- [ ] **Step 4: Esegui i test, verifica che falliscano**
+- [x] **Step 4: Esegui i test, verifica che falliscano**
 
 Run: `cargo test -p yggdrasil-server --test config -- --test-threads=1`
 Expected: FAIL — `Config` non ha ancora un campo `logging`, `ServerConfigError` non ha ancora `InvalidLogLevel` (errore di compilazione, non solo di asserzione — atteso).
 
-- [ ] **Step 5: Implementa `LoggingSection`/`LoggingConfig`/`InvalidLogLevel`**
+- [x] **Step 5: Implementa `LoggingSection`/`LoggingConfig`/`InvalidLogLevel`**
 
 In `crates/yggdrasil-server/src/config.rs`, aggiungi in testa (dopo gli `use` esistenti):
 
@@ -277,12 +279,12 @@ Modifica il blocco `Ok(Config { ... })` finale per includere il nuovo campo:
     })
 ```
 
-- [ ] **Step 6: Esegui i nuovi test, verifica che passino**
+- [x] **Step 6: Esegui i nuovi test, verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test config -- --test-threads=1`
 Expected: PASS (11 test: 7 esistenti + 4 nuovi — ma i 7 esistenti falliranno ancora, vedi Step 7).
 
-- [ ] **Step 7: Aggiorna le 7 fixture esistenti in `tests/config.rs`**
+- [x] **Step 7: Aggiorna le 7 fixture esistenti in `tests/config.rs`**
 
 Ognuna delle 7 stringhe TOML esistenti in `crates/yggdrasil-server/tests/config.rs` (`parses_direct_http_mode`, `parses_direct_tls_mode_with_all_required_fields`, `parses_behind_proxy_mode`, `direct_tls_missing_https_port_fails_to_parse`, `rejects_tenant_routing_domain`, `rejects_matching_http_and_https_ports_in_direct_tls`, `rejects_invalid_bind_addr`) guadagna, in coda al blocco `[server]` esistente, prima del chiudi-stringa raw `"#`:
 
@@ -294,7 +296,7 @@ path = "/var/log/yggdrasil/yggdrasil.log"
 
 (riga vuota prima di `[logging]` per separarla dal blocco `[server]`, coerente con lo stile delle fixture nuove dello Step 3). `missing_config_file_gives_a_clear_error_not_a_panic` non scrive TOML, resta invariato.
 
-- [ ] **Step 8: Aggiorna `write_setup_config` in `tests/end_to_end_auth.rs`**
+- [x] **Step 8: Aggiorna `write_setup_config` in `tests/end_to_end_auth.rs`**
 
 Questo helper alimenta `setup_mode_never_reaches_asterisk_ari_port`, che spawna il binario `yggdrasil` REALE — a partire da Task 5 quel processo aprirà davvero il file al path configurato, quindi serve un path scrivibile reale, non un placeholder. Sostituisci (righe 163-176):
 
@@ -330,17 +332,17 @@ E il chiamante in `setup_mode_never_reaches_asterisk_ari_port`, sostituisci la r
 
 (`_log_dir` va tenuto in vita per tutta la durata del test — un `TempDir` cancella la propria directory quando droppato, e il processo figlio scriverà nel file dentro di essa per tutta la durata del test).
 
-- [ ] **Step 9: Esegui tutti i test, verifica che passino**
+- [x] **Step 9: Esegui tutti i test, verifica che passino**
 
 Run: `cargo test -p yggdrasil-server -- --test-threads=1`
 Expected: PASS, nessuna regressione.
 
-- [ ] **Step 10: Verifica formattazione e lint**
+- [x] **Step 10: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 11: Commit**
+- [x] **Step 11: Commit**
 
 ```bash
 git add Cargo.toml Cargo.lock crates/yggdrasil-server/Cargo.toml crates/yggdrasil-server/src/config.rs crates/yggdrasil-server/tests/config.rs crates/yggdrasil-server/tests/end_to_end_auth.rs
@@ -359,7 +361,7 @@ git commit -m "feat(yggdrasil-server): sezione [logging] in config.toml"
 - Consuma: nessuna interfaccia da task precedenti (usa solo `std`).
 - Produce: `pub struct ReopenableFileWriter` con `pub fn open(path: &std::path::Path) -> std::io::Result<Self>`, `pub fn reopen(&self) -> std::io::Result<()>`, `impl Clone for ReopenableFileWriter`, `impl<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> for ReopenableFileWriter`. Consumato da Task 3 (subscriber), Task 4 (SIGHUP), Task 5 (main.rs).
 
-- [ ] **Step 1: Scrivi i test falliti**
+- [x] **Step 1: Scrivi i test falliti**
 
 Crea `crates/yggdrasil-server/src/logging.rs` con SOLO questo contenuto iniziale (i test, l'implementazione arriva allo Step 3):
 
@@ -531,17 +533,17 @@ mod logging;
 
 (privato per ora — Task 5 lo renderà `pub mod logging;` quando `main.rs` avrà bisogno di chiamarlo dall'esterno del crate; per ora i test sono `#[cfg(test)] mod tests` nello stesso file, non serve visibilità pubblica).
 
-- [ ] **Step 2: Esegui i test, verifica che passino già** (l'implementazione è già nello Step 1 insieme ai test — questo piano segue TDD nella struttura dei task, non necessariamente rosso-poi-verde dentro un singolo file nuovo quando l'implementazione è già dettata dallo spec riga per riga; verifica comunque che compilino e passino davvero, non fidarti della prosa)
+- [x] **Step 2: Esegui i test, verifica che passino già** (l'implementazione è già nello Step 1 insieme ai test — questo piano segue TDD nella struttura dei task, non necessariamente rosso-poi-verde dentro un singolo file nuovo quando l'implementazione è già dettata dallo spec riga per riga; verifica comunque che compilino e passino davvero, non fidarti della prosa)
 
 Run: `cargo test -p yggdrasil-server logging:: -- --test-threads=1`
 Expected: PASS, 5 test.
 
-- [ ] **Step 3: Verifica formattazione e lint**
+- [x] **Step 3: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/logging.rs crates/yggdrasil-server/src/lib.rs
@@ -561,7 +563,7 @@ git commit -m "feat(yggdrasil-server): ReopenableFileWriter riapribile su rotazi
 
 **Nota sull'API reale verificata in questa fase di piano** (lo spec la lasciava esplicitamente da confermare): `tracing_subscriber::reload::Handle::reload` **non funziona** su un layer `Filtered` (il tipo che produce `.with_filter(...)`) — la documentazione ufficiale lo dice esplicitamente ("`Handle::reload` cannot be used with the `Filtered` layer; use `Handle::modify` instead"). Poiché vogliamo sostituire ATOMICAMENTE sia il writer sia il livello in un colpo solo, usiamo `Filtered<fmt::Layer<..., BoxMakeWriter>, LevelFilter, Registry>` come tipo avvolto da `reload::Layer`, e `Handle::modify` (che dà accesso mutabile sia a `Filtered::inner_mut()` che a `Filtered::filter_mut()`) invece di `Handle::reload`.
 
-- [ ] **Step 1: Scrivi il test fallito**
+- [x] **Step 1: Scrivi il test fallito**
 
 Aggiungi in fondo al modulo `tests` di `crates/yggdrasil-server/src/logging.rs` (dentro `#[cfg(test)] mod tests`, dopo i test esistenti — serve un writer di test in-memory, aggiungilo prima del nuovo test):
 
@@ -629,12 +631,12 @@ Aggiungi in fondo al modulo `tests` di `crates/yggdrasil-server/src/logging.rs` 
     }
 ```
 
-- [ ] **Step 2: Esegui il test, verifica che fallisca**
+- [x] **Step 2: Esegui il test, verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server logging::tests::switch_to_file -- --test-threads=1`
 Expected: FAIL — `build_bootstrap_layer_with_writer`/`LoggingHandle`/`switch_to_file` non esistono ancora (errore di compilazione).
 
-- [ ] **Step 3: Implementa `LoggingHandle`**
+- [x] **Step 3: Implementa `LoggingHandle`**
 
 In `crates/yggdrasil-server/src/logging.rs`, aggiungi dopo l'`impl MakeWriter for ReopenableFileWriter` (fuori dal modulo `tests`):
 
@@ -705,17 +707,17 @@ pub fn build_bootstrap_layer() -> (
 }
 ```
 
-- [ ] **Step 4: Esegui il test, verifica che passi**
+- [x] **Step 4: Esegui il test, verifica che passi**
 
 Run: `cargo test -p yggdrasil-server logging:: -- --test-threads=1`
 Expected: PASS, 6 test (5 di Task 2 + 1 nuovo).
 
-- [ ] **Step 5: Verifica formattazione e lint**
+- [x] **Step 5: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/logging.rs
@@ -733,7 +735,7 @@ git commit -m "feat(yggdrasil-server): reload atomico writer+livello per il subs
 - Consuma: `ReopenableFileWriter` (Task 2).
 - Produce: `pub fn spawn_sighup_reopen_task(writer: ReopenableFileWriter)`. Consumato da Task 5 (`main.rs`), esercitato end-to-end da Task 7.
 
-- [ ] **Step 1: Scrivi il test fallito**
+- [x] **Step 1: Scrivi il test fallito**
 
 Aggiungi in fondo al modulo `tests`:
 
@@ -773,12 +775,12 @@ Aggiungi in fondo al modulo `tests`:
     }
 ```
 
-- [ ] **Step 2: Esegui il test, verifica che fallisca**
+- [x] **Step 2: Esegui il test, verifica che fallisca**
 
 Run: `cargo test -p yggdrasil-server logging::tests::sighup_triggers -- --test-threads=1`
 Expected: FAIL — `spawn_sighup_reopen_task` non esiste ancora.
 
-- [ ] **Step 3: Implementa `spawn_sighup_reopen_task`**
+- [x] **Step 3: Implementa `spawn_sighup_reopen_task`**
 
 In `crates/yggdrasil-server/src/logging.rs`, aggiungi (fuori dal modulo `tests`):
 
@@ -809,17 +811,17 @@ pub fn spawn_sighup_reopen_task(writer: ReopenableFileWriter) {
 }
 ```
 
-- [ ] **Step 4: Esegui il test, verifica che passi**
+- [x] **Step 4: Esegui il test, verifica che passi**
 
 Run: `cargo test -p yggdrasil-server logging:: -- --test-threads=1`
 Expected: PASS, 7 test.
 
-- [ ] **Step 5: Verifica formattazione e lint**
+- [x] **Step 5: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/logging.rs
@@ -838,11 +840,11 @@ git commit -m "feat(yggdrasil-server): task SIGHUP per il reopen del file di log
 - Consuma: `yggdrasil_server::logging::{build_bootstrap_layer, LoggingHandle, ReopenableFileWriter, spawn_sighup_reopen_task}` (Task 2-4), `Config.logging: LoggingConfig` (Task 1).
 - Produce: nessuna nuova interfaccia pubblica — questo task collega `main.rs` a quanto costruito nei task precedenti.
 
-- [ ] **Step 1: Rendi pubblico il modulo `logging`**
+- [x] **Step 1: Rendi pubblico il modulo `logging`**
 
 In `crates/yggdrasil-server/src/lib.rs`, cambia `mod logging;` in `pub mod logging;`.
 
-- [ ] **Step 2: Riscrivi l'inizio di `main()`**
+- [x] **Step 2: Riscrivi l'inizio di `main()`**
 
 In `crates/yggdrasil-server/src/main.rs`, aggiungi due `use` in cima al file, insieme a quelli esistenti (servono per `.with()`/`.init()` sul subscriber):
 
@@ -1023,17 +1025,17 @@ async fn main() {
 
 Nota: il task `SIGHUP` viene avviato UNA VOLTA, prima del ramo `if !platform_bootstrapped`, quindi copre entrambi i rami (setup mode e bootstrapped) — coerente con la spec ("il task SIGHUP viene avviato... in entrambi i rami"; qui è più semplice avviarlo una sola volta prima della biforcazione, stesso effetto).
 
-- [ ] **Step 3: Esegui l'intera suite, verifica che passi**
+- [x] **Step 3: Esegui l'intera suite, verifica che passi**
 
 Run: `cargo test --workspace -- --test-threads=1`
 Expected: PASS — nessuna regressione (i test esistenti che spawnano il binario reale ora passano attraverso il nuovo percorso di logging grazie al Task 1 Step 8).
 
-- [ ] **Step 4: Verifica formattazione e lint**
+- [x] **Step 4: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/main.rs crates/yggdrasil-server/src/lib.rs
@@ -1060,31 +1062,31 @@ git commit -m "feat(yggdrasil-server): main.rs usa tracing (bootstrap+file+SIGHU
 
 Questo task è puramente meccanico: OGNI occorrenza di `eprintln!(...)` in questi 8 file diventa `tracing::error!(...)`, stessi argomenti, nessun'altra modifica. Tutte le occorrenze in questi file precedono la costruzione di uno `StatusCode::INTERNAL_SERVER_ERROR` (verificato in fase di piano leggendo ogni sito) — rientrano quindi uniformemente nella categoria "errore fatale per la richiesta" della mappatura di severità (§ Global Constraints).
 
-- [ ] **Step 1: Verifica il conteggio e l'elenco esatto prima di iniziare**
+- [x] **Step 1: Verifica il conteggio e l'elenco esatto prima di iniziare**
 
 Run: `grep -rn "eprintln!" crates/yggdrasil-server/src/{login,trunks,queues,setup,auth,extensions,platform_auth,tenant}.rs`
 Expected: 43 righe totali (55 meno le 12 di `main.rs` già migrate in Task 5). Se il conteggio non torna, qualcosa è cambiato dal momento in cui questo piano è stato scritto — rileggi i file coinvolti prima di procedere, non assumere che il piano sia ancora accurato riga per riga.
 
-- [ ] **Step 2: Sostituisci `eprintln!` con `tracing::error!` in ciascuno degli 8 file**
+- [x] **Step 2: Sostituisci `eprintln!` con `tracing::error!` in ciascuno degli 8 file**
 
 Per ogni file, ogni occorrenza `eprintln!("errore interno: {error}");` (o il testo specifico del sito, es. `"errore rigenerazione configurazione telefonia: {error}"` in `trunks.rs`/`queues.rs`/`extensions.rs`, `"errore di risoluzione tenant: {self}"` in `tenant.rs`) diventa la stessa chiamata con `tracing::error!` al posto di `eprintln!` — nessun cambio di messaggio, nessun cambio di argomenti.
 
-- [ ] **Step 3: Verifica che non resti nessun `eprintln!`/`println!` nel crate**
+- [x] **Step 3: Verifica che non resti nessun `eprintln!`/`println!` nel crate**
 
 Run: `grep -rn "eprintln!\|println!" crates/yggdrasil-server/src`
 Expected: nessun risultato.
 
-- [ ] **Step 4: Esegui l'intera suite**
+- [x] **Step 4: Esegui l'intera suite**
 
 Run: `cargo test --workspace -- --test-threads=1`
 Expected: PASS.
 
-- [ ] **Step 5: Verifica formattazione e lint**
+- [x] **Step 5: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/yggdrasil-server/src/{login,trunks,queues,setup,auth,extensions,platform_auth,tenant}.rs
@@ -1103,7 +1105,7 @@ git commit -m "refactor(yggdrasil-server): migra i restanti eprintln! a tracing:
 - Consuma: il binario `yggdrasil` reale (`env!("CARGO_BIN_EXE_yggdrasil")`), stesso pattern di `crates/yggdrasil-server/tests/end_to_end_auth.rs::setup_mode_never_reaches_asterisk_ari_port` (letto in fase di piano).
 - Produce: nessuna interfaccia — solo test.
 
-- [ ] **Step 1: Scrivi il test end-to-end del reopen su `SIGHUP`**
+- [x] **Step 1: Scrivi il test end-to-end del reopen su `SIGHUP`**
 
 Crea `crates/yggdrasil-server/tests/logging_sighup.rs`:
 
@@ -1301,22 +1303,22 @@ Aggiungi in testa al file, insieme agli altri `use`:
 use std::os::unix::fs::PermissionsExt;
 ```
 
-- [ ] **Step 2: Esegui i test, verifica che passino**
+- [x] **Step 2: Esegui i test, verifica che passino**
 
 Run: `cargo test -p yggdrasil-server --test logging_sighup -- --test-threads=1`
 Expected: PASS, 2 test.
 
-- [ ] **Step 3: Esegui l'intera suite**
+- [x] **Step 3: Esegui l'intera suite**
 
 Run: `cargo test --workspace -- --test-threads=1`
 Expected: PASS.
 
-- [ ] **Step 4: Verifica formattazione e lint**
+- [x] **Step 4: Verifica formattazione e lint**
 
 Run: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings`
 Expected: OK.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/yggdrasil-server/tests/logging_sighup.rs
@@ -1335,7 +1337,7 @@ git commit -m "test(yggdrasil-server): end-to-end reopen su SIGHUP e fail-closed
 - Consuma: tutto quanto prodotto dai Task 1-7.
 - Produce: nessuna interfaccia — solo documentazione.
 
-- [ ] **Step 1: Verifica finale completa**
+- [x] **Step 1: Verifica finale completa**
 
 Run in sequenza:
 ```bash
@@ -1347,15 +1349,15 @@ grep -rn "eprintln!\|println!" crates/yggdrasil-server/src
 ```
 Expected: tutti i test passano, fmt/clippy puliti, il primo grep trova solo occorrenze preesistenti fuori scope di questo piano (se ne trova di nuove nei file toccati da questo piano, vanno rimosse prima di procedere), il secondo grep non trova nulla.
 
-- [ ] **Step 2: Aggiorna `docs/progress/STATE.md`**
+- [x] **Step 2: Aggiorna `docs/progress/STATE.md`**
 
 Aggiungi una voce nella sezione "Completato", seguendo lo stesso stile delle voci precedenti (vedi la voce "Rotte di dominio Extensions/Trunks/Queues" già presente), descrivendo: nuovo layer `tracing`+`tracing-subscriber` in `yggdrasil-server`, `ReopenableFileWriter` con reopen su `SIGHUP` (rotazione esterna via logrotate `create`), sezione `[logging]` in `config.toml`, migrazione di tutti i 55 `eprintln!`/`println!` esistenti. Aggiorna anche "PROSSIMA AZIONE CONCRETA": questo era il sotto-pezzo 1 di 5 della pulizia backlog — restano 4 sotto-pezzi (sicurezza, correttezza-robustezza, copertura-test, stile-debito-tecnico), il prossimo da scegliere con l'utente.
 
-- [ ] **Step 3: Aggiorna `docs/progress/JOURNAL.md`**
+- [x] **Step 3: Aggiorna `docs/progress/JOURNAL.md`**
 
 Aggiungi una voce datata per questo pezzo, stesso stile delle voci precedenti (task completati, verifiche finali, eventuali finding della review finale whole-branch una volta eseguita — questo passo va ripetuto/integrato dopo quella review, non prima).
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/progress/STATE.md docs/progress/JOURNAL.md

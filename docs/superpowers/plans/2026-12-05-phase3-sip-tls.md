@@ -281,7 +281,7 @@ Domande della spec §22, ognuna con l'evidenza (fonte, comando, uscita) nel docu
 - [x] **Step 1: Scrivere la sezione 16r**: preparazione (interni, telefoni, SHA-256 dei file, certificati di rinnovo, scaduto, con chiave sbagliata, a 10 giorni e del provider con openssl e la CA della 16o) e i 20 casi; il caso 3 gira prima dell'accensione; il caso 11 verifica la chiamata UDP in corso secondo la scelta del Task 1.
 - [x] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
 - [x] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16o-16r verdi.
-- [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o-16r verdi.
+- [x] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16o-16r verdi. Verificato il 2026-12-08 dal giro completo su alpine-3.22 del pezzo 6 (3749 verifiche, 16a-16t verdi).
 - [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
 - [x] **Step 6: Aggiornare README, `packaging/README.md`, roadmap, JOURNAL e STATE** con esiti, numero di verifiche per sistema, limiti reali (nessun telefono fisico; SRTP provato come deciso dal Task 1; parti **[ASSUNZIONE]** del Task 1 da confermare su hardware) e i Ruling di questo piano.
 - [x] **Step 7: Commit** `test: prova end-to-end del SIP su TLS e SRTP`.
