@@ -93,6 +93,12 @@
 
 ---
 
+### Task 0: Riallineamento al nuovo processo di test e al pezzo 7
+
+- [ ] Merge del pezzo 7 riallineato e spostamento dei test nuovi in `tests/it/`
+- [ ] Clippy e fmt verdi
+- [ ] Comandi di test del piano letti come `packaging/dev/test.sh -p <crate> <modulo>::` (le suite `--test <nome>` sono moduli di `tests/it/`)
+
 ### Task 1: Prove preliminari (cancello del piano)
 
 **Files:**
