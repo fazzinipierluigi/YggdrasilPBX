@@ -229,11 +229,11 @@
 
 ### Task 9: Correzioni emerse scrivendo la 16u
 
-- [ ] Router completo dell'applicazione estratto da `main.rs` in una funzione della libreria, con un test che lo costruisce (oggi `GET /{tenant}/me/contacts` della REST e della pagina vanno in panic al merge: «Overlapping method route»)
-- [ ] Pagine «I miei contatti» spostate in `/{t}/admin/me/contacts` (pagine sotto `/admin`, REST fuori), con link, reindirizzamento del login, test, spec e 16u aggiornati
-- [ ] Legare un utente a un interno già legato a un altro utente risponde 409 e lascia il legame esistente (caso 3 della 16u), spec §8.2 allineata
-- [ ] Test dei moduli toccati con `packaging/dev/test.sh`, clippy e fmt
-- [ ] Commit
+- [x] Router completo dell'applicazione estratto da `main.rs` in una funzione della libreria, con un test che lo costruisce (oggi `GET /{tenant}/me/contacts` della REST e della pagina vanno in panic al merge: «Overlapping method route»)
+- [x] Pagine «I miei contatti» spostate in `/{t}/admin/me/contacts` (pagine sotto `/admin`, REST fuori), con link, reindirizzamento del login, test, spec e 16u aggiornati
+- [x] Legare un utente a un interno già legato a un altro utente risponde 409 e lascia il legame esistente (caso 3 della 16u), spec §8.2 allineata
+- [x] Test dei moduli toccati con `packaging/dev/test.sh`, clippy e fmt
+- [x] Commit
 
 ---
 
