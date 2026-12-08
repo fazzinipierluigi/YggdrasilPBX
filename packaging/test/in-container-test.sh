@@ -9683,7 +9683,9 @@ check "il 409 elenca i riferimenti: acme con 2 interni, 1 telefono e 1 trunk" \
     test "$(json_get /root/ui-tr-p-spegni-riferimenti.body '[(r["tenant"], r["extensions"], r["phones"], r["trunks"]) for r in d["references"]]')" = "[('acme', 2, 1, 1)]"
 check "il 409 porta il messaggio dei riferimenti" \
     grep -qF 'Il SIP cifrato è in uso' /root/ui-tr-p-spegni-riferimenti.body
-check "ancora acceso: 5061 in ascolto" tr_tls_listening
+# Il caso 18 ha appena cambiato e rimesso il certificato: la ricarica ricrea
+# il trasporto TLS (spec §6.2) e la 5061 può essere chiusa per un attimo.
+check "ancora acceso: 5061 in ascolto (entro 30 s)" wait_for 30 tr_tls_listening
 ui_status=$(api tr-via-rotta DELETE "/$tenant_slug/outbound-routes/tls16r" "$acme_cookie")
 check "DELETE rotta tls16r (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
 ui_status=$(api tr-via-trunk DELETE "/$tenant_slug/trunks/tlsprov" "$acme_cookie")
