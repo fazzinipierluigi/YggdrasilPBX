@@ -12867,6 +12867,10 @@ check "Grandstream: P330 3 (HTTPS), P331 con il MAC senza schema, P332 60" \
 check "GET di $dv_mac_p-yggdrasil.cfg -> 200" test "$(dv_conf p-accesa "$dv_mac_p-yggdrasil.cfg")" = "200"
 check "Poly: feature.directory.enabled 1 e dir.local.readonly 1" \
     test "$(dv_xml p-accesa '"|".join(e.get(k) for k in ("feature.directory.enabled", "dir.local.readonly") for e in root.iter() if k in e.attrib)')" = "1|1"
+# last_fetch si annota al massimo una volta al minuto per IP e file: la
+# richiesta dal container alt (IP diverso) annota lo scaricamento dopo
+# l'accensione, che serve all'avviso rubrica_mai_scaricata più sotto.
+pv_get alt dv-flip-f "${dv_url}$dv_mac_f.cfg" "" >/dev/null 2>&1 || true
 check "Fanvil: il file di configurazione resta uguale (nessuna chiave della rubrica, vincolo 13 del Task 1)" \
     test "$(dv_sha "$dv_mac_f.cfg")" = "${dv_sha0[$dv_mac_f.cfg]}"
 check "GET di $dv_mac_d.cfg (postazione) -> 200" test "$(dv_conf d-accesa "$dv_mac_d.cfg")" = "200"
