@@ -281,3 +281,92 @@ fn tftp_messages_reach_the_browser() {
     assert_eq!(parse_tftp_port("5060"), Err(TFTP_PORT_IS_SIP));
     assert_eq!(parse_tftp_port("5061"), Err(TFTP_PORT_IS_SIP));
 }
+
+// --- Contatti personali e legame utente-interno (Fase 3, pezzo 7) ----------
+
+use yggdrasil_ui::extensions::{self as extension_texts, MESSAGES as LINK_MESSAGES};
+use yggdrasil_ui::personal_contacts::{self as personal, MESSAGES as PERSONAL_MESSAGES};
+
+#[test]
+fn every_personal_and_link_message_reaches_the_browser() {
+    for message in PERSONAL_MESSAGES.iter().chain(LINK_MESSAGES) {
+        assert!(MANAGE_MESSAGES.contains(message), "{message}");
+        if !message.contains("{}") {
+            assert!(is_manage_message(message), "{message}");
+        }
+    }
+    // I testi del dominio, con il numero dell'altro interno.
+    assert!(is_manage_message("Utente già legato all'interno 101"));
+    assert!(!is_manage_message(
+        "Utente già legato all'interno due parole"
+    ));
+    assert!(is_manage_message(
+        "Contatti personali pieni: al massimo 2000 contatti"
+    ));
+    assert!(is_manage_message("Il file supera 1 MiB"));
+    assert!(is_manage_message(
+        "Il file supera le 2000 righe di contatti"
+    ));
+    assert!(is_manage_message(
+        "Una postazione condivisa non si lega a un utente"
+    ));
+    assert!(is_manage_message("Utente inesistente"));
+}
+
+#[test]
+fn link_messages_outside_the_list_are_not_known() {
+    assert_eq!(
+        extension_texts::known_link_message("Utente già legato all'interno 101").as_deref(),
+        Some("Utente già legato all'interno 101")
+    );
+    assert_eq!(
+        extension_texts::known_link_message(extension_texts::LINK_HOT_DESK).as_deref(),
+        Some(extension_texts::LINK_HOT_DESK)
+    );
+    assert_eq!(
+        extension_texts::known_link_message("Utente già legato all'interno a b"),
+        None
+    );
+    assert_eq!(extension_texts::known_link_message("segreto"), None);
+}
+
+#[test]
+fn personal_texts_keep_the_values_of_the_spec() {
+    assert_eq!(personal::PAGE_TITLE, "I miei contatti");
+    assert_eq!(personal::NAV_GROUP, "Personale");
+    assert_eq!(personal::YOUR_EXTENSION, "Il tuo interno");
+    assert_eq!(
+        personal::NO_EXTENSION,
+        "Nessun interno collegato: chiedi all'amministratore"
+    );
+    assert_eq!(
+        personal::CALLER_NAME_SWITCH,
+        "Usa i miei contatti per il nome del chiamante"
+    );
+    assert_eq!(
+        personal::PRIVACY_NOTE,
+        "Questi contatti li vedi solo tu. Il nome di un contatto può comparire sui telefoni che ricevono la chiamata dal tuo interno."
+    );
+    assert_eq!(personal::DELETE_ALL, "Cancella tutti i miei contatti");
+    assert_eq!(personal::MAX_PERSONAL_CONTACTS, 2000);
+    assert_eq!(personal::MAX_PERSONAL_IMPORT_BYTES, 1024 * 1024);
+    assert_eq!(personal::import_file_error(1024 * 1024), None);
+    assert_eq!(
+        personal::import_file_error(1024 * 1024 + 1),
+        Some(personal::UPLOAD_TOO_LARGE)
+    );
+    assert_eq!(
+        personal::delete_all_confirm(1),
+        "Cancellare il tuo unico contatto?"
+    );
+    assert_eq!(
+        personal::delete_all_confirm(12),
+        "Cancellare tutti i tuoi 12 contatti?"
+    );
+    assert_eq!(extension_texts::LINKED_USER, "Utente collegato");
+    assert_eq!(extension_texts::LINKED_USER_NONE, "Nessuno");
+    assert_eq!(
+        extension_texts::linked_elsewhere("101"),
+        "già all'interno 101"
+    );
+}

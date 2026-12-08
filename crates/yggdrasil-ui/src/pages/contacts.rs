@@ -40,11 +40,14 @@ use crate::pages::manage::{
     general_error, link_button_class, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::personal_contacts as personal;
 use crate::server::{
-    AccessLevel, ContactDelete, ContactDetail, ContactForm, ContactLookup, ContactRow, ContactSave,
-    ContactSettingsView, ContactsDelete, ContactsSettingsSave, ContactsView, ImportSummary,
-    ManageError, NumberView, contact_get, contacts_list, contacts_settings, current_permissions,
-    is_manage_message,
+    AccessLevel, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsSettingsSave,
+    ContactsView, ImportSummary, ManageError, NumberView, contact_delete, contact_get,
+    contact_lookup, contact_save, contacts_delete, contacts_list, contacts_settings,
+    current_permissions, is_manage_message, personal_contact_delete, personal_contact_lookup,
+    personal_contact_save, personal_contacts_delete, personal_contacts_delete_all,
+    personal_contacts_list,
 };
 use icons::BookUser;
 use leptos::prelude::*;
@@ -61,6 +64,143 @@ pub const TABS: [(&str, &str); 3] = [
     ("importa", texts::TAB_IMPORT_EXPORT),
     ("impostazioni", texts::TAB_SETTINGS),
 ];
+
+/// Di chi sono i contatti di una pagina: della rubrica condivisa del tenant
+/// o personali dell'utente (Fase 3, pezzo 7). Le pagine personali riusano
+/// gli stessi componenti con le server function e i percorsi propri.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    #[default]
+    Shared,
+    Personal,
+}
+
+impl Scope {
+    /// Percorso dell'elenco.
+    pub fn list_path(self, tenant: &str) -> String {
+        match self {
+            Scope::Shared => format!("/{tenant}/admin/contacts"),
+            Scope::Personal => format!("/{tenant}/me/contacts"),
+        }
+    }
+
+    /// Percorso del contatto `id`.
+    pub fn detail_path(self, tenant: &str, id: &str) -> String {
+        format!("{}/{id}", self.list_path(tenant))
+    }
+
+    /// Percorso del modulo nuovo.
+    pub fn new_path(self, tenant: &str) -> String {
+        format!("{}/new", self.list_path(tenant))
+    }
+
+    fn new_label(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::NEW_CONTACT,
+            Scope::Personal => personal::NEW_CONTACT,
+        }
+    }
+
+    fn back_label(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::BACK_TO_LIST,
+            Scope::Personal => personal::BACK_TO_LIST,
+        }
+    }
+
+    fn delete_description(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::DELETE_DESCRIPTION,
+            Scope::Personal => personal::DELETE_DESCRIPTION,
+        }
+    }
+
+    fn no_contacts(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::NO_CONTACTS,
+            Scope::Personal => personal::NO_CONTACTS,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::PAGE_TITLE,
+            Scope::Personal => personal::PAGE_TITLE,
+        }
+    }
+
+    fn import_file_hint(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::IMPORT_FILE_HINT,
+            Scope::Personal => personal::IMPORT_FILE_HINT,
+        }
+    }
+
+    fn mode_add_hint(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::IMPORT_MODE_ADD_HINT,
+            Scope::Personal => personal::IMPORT_MODE_ADD_HINT,
+        }
+    }
+
+    fn mode_replace_hint(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::IMPORT_MODE_REPLACE_HINT,
+            Scope::Personal => personal::IMPORT_MODE_REPLACE_HINT,
+        }
+    }
+
+    fn export_hint(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::EXPORT_HINT,
+            Scope::Personal => personal::EXPORT_HINT,
+        }
+    }
+
+    fn replace_confirm(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::REPLACE_CONFIRM,
+            Scope::Personal => personal::REPLACE_CONFIRM,
+        }
+    }
+
+    fn replace_confirm_description(self) -> &'static str {
+        match self {
+            Scope::Shared => texts::REPLACE_CONFIRM_DESCRIPTION,
+            Scope::Personal => personal::REPLACE_CONFIRM_DESCRIPTION,
+        }
+    }
+
+    fn replace_removes(self, deleted: u64) -> String {
+        match self {
+            Scope::Shared => texts::replace_removes_text(deleted),
+            Scope::Personal => personal::replace_removes_text(deleted),
+        }
+    }
+
+    fn file_error(self, size: u64) -> Option<&'static str> {
+        match self {
+            Scope::Shared => texts::import_file_error(size),
+            Scope::Personal => personal::import_file_error(size),
+        }
+    }
+
+    /// Indirizzo REST dell'esportazione.
+    fn export_href(self, tenant: &str, query: &str) -> String {
+        match self {
+            Scope::Shared => export_href(tenant, query),
+            Scope::Personal => personal_export_href(tenant, query),
+        }
+    }
+
+    /// Indirizzo REST dell'importazione.
+    fn import_href(self, tenant: &str, mode: ImportMode, dry_run: bool) -> String {
+        match self {
+            Scope::Shared => import_href(tenant, mode, dry_run),
+            Scope::Personal => personal_import_href(tenant, mode, dry_run),
+        }
+    }
+}
 
 /// La scheda dall'URL (`?scheda=…`), fra quelle visibili; la prima se manca.
 pub fn tab_of(value: Option<String>, with_read: bool) -> &'static str {
@@ -103,6 +243,24 @@ pub fn export_href(tenant: &str, query: &str) -> String {
 pub fn import_href(tenant: &str, mode: ImportMode, dry_run: bool) -> String {
     format!(
         "/{tenant}/contacts/import?mode={}&dry_run={dry_run}",
+        mode.value()
+    )
+}
+
+/// Indirizzo REST dell'esportazione dei contatti personali.
+pub fn personal_export_href(tenant: &str, query: &str) -> String {
+    let query = query.trim();
+    if query.is_empty() {
+        format!("/{tenant}/me/contacts/export")
+    } else {
+        format!("/{tenant}/me/contacts/export?q={}", encode_query(query))
+    }
+}
+
+/// Indirizzo REST dell'importazione dei contatti personali.
+pub fn personal_import_href(tenant: &str, mode: ImportMode, dry_run: bool) -> String {
+    format!(
+        "/{tenant}/me/contacts/import?mode={}&dry_run={dry_run}",
         mode.value()
     )
 }
@@ -279,13 +437,14 @@ fn numbers_cell(row: &ContactRow) -> AnyView {
 
 /// Scheda «Contatti».
 #[component]
-fn ContactsTab(
+pub fn ContactsTab(
     tenant: String,
     can_write: bool,
     initial_q: String,
     initial_page: u64,
     /// La ricerca applicata (la usa anche l'esportazione).
     search: RwSignal<String>,
+    #[prop(default = Scope::Shared)] scope: Scope,
 ) -> impl IntoView {
     let hydrated = use_hydrated();
     let typed = RwSignal::new(initial_q);
@@ -293,7 +452,16 @@ fn ContactsTab(
     let reload = RwSignal::new(0u32);
     let selected = RwSignal::new(HashSet::<String>::new());
     let toast = RwSignal::new(None::<String>);
-    let delete = ServerAction::<ContactsDelete>::new();
+    let delete = Action::new(move |input: &(String, String)| {
+        let (tenant, ids) = input.clone();
+        async move {
+            match scope {
+                Scope::Shared => contacts_delete(tenant, ids).await,
+                Scope::Personal => personal_contacts_delete(tenant, ids).await,
+            }
+        }
+    });
+    let total = RwSignal::new(0u64);
     let timer = StoredValue::new(None::<leptos::leptos_dom::helpers::TimeoutHandle>);
     // Ricerca: si applica 300 ms dopo l'ultimo tasto (solo nel browser).
     Effect::new(move |previous: Option<()>| {
@@ -320,9 +488,22 @@ fn ContactsTab(
         let tenant = tenant.clone();
         Resource::new(
             move || (search.get(), page.get(), reload.get()),
-            move |(q, page, _)| contacts_list(tenant.clone(), q, page),
+            move |(q, page, _)| {
+                let tenant = tenant.clone();
+                async move {
+                    match scope {
+                        Scope::Shared => contacts_list(tenant, q, page).await,
+                        Scope::Personal => personal_contacts_list(tenant, q, page).await,
+                    }
+                }
+            },
         )
     };
+    Effect::new(move |_| {
+        if let Some(Ok(view)) = data.get() {
+            total.set(view.total);
+        }
+    });
     Effect::new(move |_| {
         if let Some(result) = delete.value().get() {
             match result {
@@ -338,10 +519,7 @@ fn ContactsTab(
     let confirm_tenant = tenant.clone();
     let confirm = move |_| {
         let ids: Vec<String> = selected.with(|ids| ids.iter().cloned().collect());
-        delete.dispatch(ContactsDelete {
-            tenant: confirm_tenant.clone(),
-            ids: ids.join(","),
-        });
+        delete.dispatch((confirm_tenant.clone(), ids.join(",")));
     };
     let count = move || selected.with(HashSet::len);
     let delete_tool = can_write.then(|| {
@@ -363,7 +541,7 @@ fn ContactsTab(
                                     }
                                 }}
                             </AlertDialogTitle>
-                            <AlertDialogDescription>{texts::DELETE_DESCRIPTION}</AlertDialogDescription>
+                            <AlertDialogDescription>{scope.delete_description()}</AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
                             <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
@@ -374,6 +552,55 @@ fn ContactsTab(
                                 on:click=confirm.clone()
                             >
                                 {texts::DELETE_CONTACT}
+                            </Button>
+                        </AlertDialogFooter>
+                    </AlertDialogBody>
+                </AlertDialogContent>
+            </AlertDialog>
+        }
+    });
+    let delete_all = Action::new(move |tenant: &String| {
+        let tenant = tenant.clone();
+        async move { personal_contacts_delete_all(tenant).await }
+    });
+    Effect::new(move |_| {
+        if let Some(result) = delete_all.value().get() {
+            match result {
+                Ok(count) => {
+                    toast.set(Some(personal::delete_all_done(count)));
+                    selected.update(HashSet::clear);
+                    reload.update(|n| *n += 1);
+                }
+                Err(error) => toast.set(Some(error.sanitized().message)),
+            }
+        }
+    });
+    let delete_all_tenant = tenant.clone();
+    let delete_all_tool = (scope == Scope::Personal).then(|| {
+        view! {
+            <AlertDialog>
+                <AlertDialogTrigger variant=ButtonVariant::Outline size=ButtonSize::Sm class="shrink-0">
+                    {personal::DELETE_ALL}
+                </AlertDialogTrigger>
+                <AlertDialogContent class="max-w-lg">
+                    <AlertDialogBody>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>
+                                {move || personal::delete_all_confirm(total.get())}
+                            </AlertDialogTitle>
+                            <AlertDialogDescription>{personal::DELETE_ALL_DESCRIPTION}</AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                            <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
+                            <Button
+                                variant=ButtonVariant::Destructive
+                                attr:data-dialog-close=use_dialog_trigger_id()
+                                attr:disabled=move || !hydrated.get() || total.get() == 0 || delete_all.pending().get()
+                                on:click=move |_| {
+                                    delete_all.dispatch(delete_all_tenant.clone());
+                                }
+                            >
+                                {personal::DELETE_ALL_ACTION}
                             </Button>
                         </AlertDialogFooter>
                     </AlertDialogBody>
@@ -407,6 +634,7 @@ fn ContactsTab(
                     />
                 </form>
                 {delete_tool}
+                {delete_all_tool}
             </div>
             <Transition fallback=Loading>
                 {move || {
@@ -420,6 +648,7 @@ fn ContactsTab(
                                     can_write=can_write
                                     page=page
                                     selected=selected
+                                    scope=scope
                                 />
                             }
                                 .into_any()
@@ -441,22 +670,23 @@ fn ContactsList(
     can_write: bool,
     page: RwSignal<u64>,
     selected: RwSignal<HashSet<String>>,
+    scope: Scope,
 ) -> impl IntoView {
-    let can_open = current_permissions().contacts >= AccessLevel::Lettura;
+    let can_open =
+        scope == Scope::Personal || current_permissions().contacts >= AccessLevel::Lettura;
     if view.rows.is_empty() {
         let searching = !view.rows.is_empty() || view.total == 0 && view.page > 0;
         let description = if searching {
             texts::NO_RESULTS
         } else {
-            texts::NO_CONTACTS
+            scope.no_contacts()
         };
         let action = can_write.then(|| {
-            view! { <NewButton href=format!("/{tenant}/admin/contacts/new") label=texts::NEW_CONTACT /> }
-                .into_any()
+            view! { <NewButton href=scope.new_path(&tenant) label=scope.new_label() /> }.into_any()
         });
         return view! {
             <EmptyState
-                title=texts::PAGE_TITLE
+                title=scope.title()
                 description=description
                 icon=view! { <BookUser /> }.into_any()
                 action=action
@@ -485,7 +715,7 @@ fn ContactsList(
     };
     let detail = {
         let tenant = tenant.clone();
-        move |row: &ContactRow| format!("/{tenant}/admin/contacts/{}", row.id)
+        move |row: &ContactRow| scope.detail_path(&tenant, &row.id)
     };
     let row_href = {
         let detail = detail.clone();
@@ -548,7 +778,7 @@ fn ContactsList(
                     })}
             </div>
             <ListGrid
-                label=texts::PAGE_TITLE
+                label=scope.title()
                 columns=contact_columns(can_write, view.details_visible)
                 rows=Signal::stored(view.rows)
                 row_key=Arc::new(|row: &ContactRow| row.id.clone())
@@ -605,7 +835,7 @@ fn upload_failure(status: u16, body: &str) -> String {
         .and_then(|value| value["message"].as_str().map(str::to_string))
         .filter(|message| is_manage_message(message));
     match status {
-        413 => texts::UPLOAD_TOO_LARGE.to_string(),
+        413 => known.unwrap_or_else(|| texts::UPLOAD_TOO_LARGE.to_string()),
         401 | 403 => texts::UPLOAD_EXPIRED.to_string(),
         _ => known.unwrap_or_else(|| texts::IMPORT_FAILED.to_string()),
     }
@@ -660,7 +890,12 @@ fn send_import(
 
 /// Scheda «Importa ed esporta».
 #[component]
-fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) -> impl IntoView {
+pub fn ImportExportTab(
+    tenant: String,
+    can_write: bool,
+    search: RwSignal<String>,
+    #[prop(default = Scope::Shared)] scope: Scope,
+) -> impl IntoView {
     let hydrated = use_hydrated();
     let state = RwSignal::new(Upload::Idle);
     let mode = RwSignal::new(ImportMode::Aggiungi.value().to_string());
@@ -680,7 +915,7 @@ fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) ->
     });
     let chosen_file = move || -> Option<web_sys::File> {
         let file = input.get()?.files()?.get(0)?;
-        if let Some(problem) = texts::import_file_error(file.size() as u64) {
+        if let Some(problem) = scope.file_error(file.size() as u64) {
             state.set(Upload::Failed(problem.to_string()));
             return None;
         }
@@ -696,7 +931,7 @@ fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) ->
         };
         let mode = current_mode();
         send_import(
-            import_href(&preview_tenant, mode, true),
+            scope.import_href(&preview_tenant, mode, true),
             file,
             true,
             mode,
@@ -710,7 +945,7 @@ fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) ->
         };
         let mode = current_mode();
         send_import(
-            import_href(&import_tenant, mode, false),
+            scope.import_href(&import_tenant, mode, false),
             file,
             false,
             mode,
@@ -740,7 +975,7 @@ fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) ->
                             attr:accept=".csv,.txt,text/csv"
                             on:change=move |_| state.set(Upload::Idle)
                         />
-                        <FieldDescription class="text-xs">{texts::IMPORT_FILE_HINT}</FieldDescription>
+                        <FieldDescription class="text-xs">{scope.import_file_hint()}</FieldDescription>
                     </Field>
                     <Field class="gap-2">
                         <FieldLabel>{texts::IMPORT_MODE_LABEL}</FieldLabel>
@@ -749,14 +984,14 @@ fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) ->
                                 <RadioGroupItem value=ImportMode::Aggiungi.value() id="contacts-mode-add" />
                                 <span class="flex flex-col">
                                     <span class="font-medium">{texts::IMPORT_MODE_ADD}</span>
-                                    <span class="text-xs text-muted-foreground">{texts::IMPORT_MODE_ADD_HINT}</span>
+                                    <span class="text-xs text-muted-foreground">{scope.mode_add_hint()}</span>
                                 </span>
                             </label>
                             <label class="flex items-start gap-2 text-sm">
                                 <RadioGroupItem value=ImportMode::Sostituisci.value() id="contacts-mode-replace" />
                                 <span class="flex flex-col">
                                     <span class="font-medium">{texts::IMPORT_MODE_REPLACE}</span>
-                                    <span class="text-xs text-muted-foreground">{texts::IMPORT_MODE_REPLACE_HINT}</span>
+                                    <span class="text-xs text-muted-foreground">{scope.mode_replace_hint()}</span>
                                 </span>
                             </label>
                         </RadioGroup>
@@ -784,14 +1019,14 @@ fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) ->
                                         <AlertDialogContent class="max-w-lg">
                                             <AlertDialogBody>
                                                 <AlertDialogHeader>
-                                                    <AlertDialogTitle>{texts::REPLACE_CONFIRM}</AlertDialogTitle>
+                                                    <AlertDialogTitle>{scope.replace_confirm()}</AlertDialogTitle>
                                                     <AlertDialogDescription>
                                                         {move || {
                                                             if importable.get() {
                                                                 format!(
                                                                     "{} {}",
-                                                                    texts::replace_removes_text(removes.get()),
-                                                                    texts::REPLACE_CONFIRM_DESCRIPTION,
+                                                                    scope.replace_removes(removes.get()),
+                                                                    scope.replace_confirm_description(),
                                                                 )
                                                             } else {
                                                                 texts::PREVIEW_FIRST.to_string()
@@ -848,11 +1083,11 @@ fn ImportExportTab(tenant: String, can_write: bool, search: RwSignal<String>) ->
     view! {
         <div class="flex w-full min-w-0 flex-col gap-3" data-name="ImportExportTab">
             {import_card}
-            <SectionCard title=texts::EXPORT_CARD description=texts::EXPORT_HINT>
+            <SectionCard title=texts::EXPORT_CARD description=scope.export_hint()>
                 <a
                     data-name="ContactsExport"
                     class=link_button_class(ButtonVariant::Outline)
-                    href=move || export_href(&export_tenant, &search.get())
+                    href=move || scope.export_href(&export_tenant, &search.get())
                     rel="external"
                     download=""
                 >
@@ -1064,17 +1299,23 @@ fn SettingsTab(view: ContactSettingsView, tenant: String, can_write: bool) -> im
 
 /// «Prova un numero»: il nome che avrebbe e il contatto trovato.
 #[component]
-fn LookupTest(tenant: String) -> impl IntoView {
+pub fn LookupTest(tenant: String, #[prop(default = Scope::Shared)] scope: Scope) -> impl IntoView {
     let hydrated = use_hydrated();
     let number = RwSignal::new(String::new());
-    let lookup = ServerAction::<ContactLookup>::new();
-    let can_open = current_permissions().contacts >= AccessLevel::Lettura;
+    let lookup = Action::new(move |input: &(String, String)| {
+        let (tenant, number) = input.clone();
+        async move {
+            match scope {
+                Scope::Shared => contact_lookup(tenant, number).await,
+                Scope::Personal => personal_contact_lookup(tenant, number).await,
+            }
+        }
+    });
+    let can_open =
+        scope == Scope::Personal || current_permissions().contacts >= AccessLevel::Lettura;
     let run_tenant = tenant.clone();
     let run = move || {
-        lookup.dispatch(ContactLookup {
-            tenant: run_tenant.clone(),
-            number: number.get_untracked(),
-        });
+        lookup.dispatch((run_tenant.clone(), number.get_untracked()));
     };
     let run_submit = run.clone();
     let result = move || {
@@ -1086,7 +1327,7 @@ fn LookupTest(tenant: String) -> impl IntoView {
                     Some(found) if can_open => view! {
                         <a
                             class="underline underline-offset-4"
-                            href=format!("/{tenant}/admin/contacts/{}", found.id)
+                            href=scope.detail_path(&tenant, &found.id)
                             rel="external"
                         >
                             {found.label}
@@ -1261,7 +1502,11 @@ pub fn ContactDetailPage() -> impl IntoView {
 /// Modulo del contatto, nuovo (`detail` assente) o esistente (con
 /// `can_write`).
 #[component]
-fn ContactFormView(tenant: String, detail: Option<(ContactDetail, bool)>) -> impl IntoView {
+pub fn ContactFormView(
+    tenant: String,
+    detail: Option<(ContactDetail, bool)>,
+    #[prop(default = Scope::Shared)] scope: Scope,
+) -> impl IntoView {
     let hydrated = use_hydrated();
     let (existing, can_write) = match detail {
         Some((detail, can_write)) => (Some(detail), can_write),
@@ -1297,15 +1542,31 @@ fn ContactFormView(tenant: String, detail: Option<(ContactDetail, bool)>) -> imp
     if existing.is_none() {
         numbers.update(|rows| rows.push(new_row(NumberType::Ufficio, String::new())));
     }
-    let save = ServerAction::<ContactSave>::new();
-    let delete = ServerAction::<ContactDelete>::new();
+    let save = Action::new(move |input: &(String, String, String)| {
+        let (tenant, id, payload) = input.clone();
+        async move {
+            match scope {
+                Scope::Shared => contact_save(tenant, id, payload).await,
+                Scope::Personal => personal_contact_save(tenant, id, payload).await,
+            }
+        }
+    });
+    let delete = Action::new(move |input: &(String, String)| {
+        let (tenant, id) = input.clone();
+        async move {
+            match scope {
+                Scope::Shared => contact_delete(tenant, id).await,
+                Scope::Personal => personal_contact_delete(tenant, id).await,
+            }
+        }
+    });
     let error = Signal::derive(move || match (save.value().get(), delete.value().get()) {
         (_, Some(Err(error))) | (Some(Err(error)), _) => Some(error),
         _ => None,
     });
     let duplicates = RwSignal::new(Vec::new());
     let saved = RwSignal::new(false);
-    let list_path = format!("/{tenant}/admin/contacts");
+    let list_path = scope.list_path(&tenant);
     let after_save = list_path.clone();
     Effect::new(move |_| {
         if let Some(Ok(result)) = save.value().get() {
@@ -1329,15 +1590,11 @@ fn ContactFormView(tenant: String, detail: Option<(ContactDetail, bool)>) -> imp
         event.prevent_default();
         let payload = serde_json::to_string(&form_of(first, last, company, email, notes, numbers))
             .unwrap_or_default();
-        save.dispatch(ContactSave {
-            tenant: submit_tenant.clone(),
-            id: id.get_untracked(),
-            payload,
-        });
+        save.dispatch((submit_tenant.clone(), id.get_untracked(), payload));
     };
     let title = match &label {
         Some(label) => format!("{}: {label}", texts::EDIT_CONTACT),
-        None => texts::NEW_CONTACT.to_string(),
+        None => scope.new_label().to_string(),
     };
     let pending = Signal::derive(move || save.pending().get());
     let disabled = Signal::derive(move || !hydrated.get());
@@ -1432,7 +1689,7 @@ fn ContactFormView(tenant: String, detail: Option<(ContactDetail, bool)>) -> imp
                             <li>
                                 <a
                                     class="underline underline-offset-4"
-                                    href=format!("/{tenant}/admin/contacts/{}", other.id)
+                                    href=scope.detail_path(&tenant, &other.id)
                                     rel="external"
                                 >
                                     {other.label}
@@ -1448,7 +1705,7 @@ fn ContactFormView(tenant: String, detail: Option<(ContactDetail, bool)>) -> imp
                             <p>{texts::DUPLICATES_NOTE}</p>
                             <ul class="list-disc pl-5">{items}</ul>
                             <a class=link_button_class(ButtonVariant::Outline) href=back rel="external">
-                                {texts::BACK_TO_LIST}
+                                {scope.back_label()}
                             </a>
                         </AlertDescription>
                     </Alert>
@@ -1469,7 +1726,7 @@ fn ContactFormView(tenant: String, detail: Option<(ContactDetail, bool)>) -> imp
                         <AlertDialogBody>
                             <AlertDialogHeader>
                                 <AlertDialogTitle>{texts::delete_contact_question(&shown)}</AlertDialogTitle>
-                                <AlertDialogDescription>{texts::DELETE_DESCRIPTION}</AlertDialogDescription>
+                                <AlertDialogDescription>{scope.delete_description()}</AlertDialogDescription>
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                                 <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
@@ -1478,10 +1735,7 @@ fn ContactFormView(tenant: String, detail: Option<(ContactDetail, bool)>) -> imp
                                     attr:data-dialog-close=use_dialog_trigger_id()
                                     attr:disabled=move || !hydrated.get() || delete.pending().get()
                                     on:click=move |_| {
-                                        delete.dispatch(ContactDelete {
-                                            tenant: tenant.clone(),
-                                            id: id.get_untracked(),
-                                        });
+                                        delete.dispatch((tenant.clone(), id.get_untracked()));
                                     }
                                 >
                                     {texts::DELETE_CONTACT}

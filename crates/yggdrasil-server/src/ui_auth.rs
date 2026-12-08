@@ -482,6 +482,23 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_LETTURA),
         operation: "ui.contact_detail",
     },
+    // Contatti personali (Fase 3, pezzo 7): ogni utente del tenant, sui
+    // propri dati.
+    UiPage {
+        path: "/{tenant}/me/contacts",
+        access: UiAccess::TenantSelf,
+        operation: "ui.personal_contacts",
+    },
+    UiPage {
+        path: "/{tenant}/me/contacts/new",
+        access: UiAccess::TenantSelf,
+        operation: "ui.personal_contact_new",
+    },
+    UiPage {
+        path: "/{tenant}/me/contacts/{id}",
+        access: UiAccess::TenantSelf,
+        operation: "ui.personal_contact_detail",
+    },
     // SIP cifrato (Fase 3, pezzo 4): solo la piattaforma.
     UiPage {
         path: "/platform/admin/sip-tls",
@@ -1863,6 +1880,75 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.contact_lookup",
         probe_body: "tenant=acme&number=0612345",
     },
+    // Contatti personali (Fase 3, pezzo 7): `TenantSelf`, sempre sull'utente
+    // della sessione.
+    UiServerFn {
+        path: "/api/personal_me",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_me",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/personal_settings_save",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_settings_save",
+        probe_body: "tenant=acme&caller_name=true",
+    },
+    UiServerFn {
+        path: "/api/personal_contacts_list",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contacts_list",
+        probe_body: "tenant=acme&q=&page=0",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_get",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_get",
+        probe_body: "tenant=acme&id=000000000000000000000000",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_save",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_save",
+        probe_body: "tenant=acme&id=&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_delete",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_delete",
+        probe_body: "tenant=acme&id=000000000000000000000000",
+    },
+    UiServerFn {
+        path: "/api/personal_contacts_delete",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contacts_delete",
+        probe_body: "tenant=acme&ids=000000000000000000000000",
+    },
+    UiServerFn {
+        path: "/api/personal_contacts_delete_all",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contacts_delete_all",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/personal_contact_lookup",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.personal_contact_lookup",
+        probe_body: "tenant=acme&number=0612345",
+    },
+    // Legame utente-interno (Fase 3, pezzo 7): `Extensions: Scrittura`.
+    UiServerFn {
+        path: "/api/extension_linkable_users",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_linkable_users",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/extension_link_set",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+        operation: "ui.manage.extension_link_set",
+        probe_body: "tenant=acme&number=100&user_id=u1",
+    },
     // SIP cifrato della piattaforma.
     UiServerFn {
         path: "/api/platform_sip_tls",
@@ -2227,6 +2313,14 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.desk_logout", route: "POST /api/desk_logout" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_linkable_users", route: "POST /api/extension_linkable_users" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_link_set", route: "POST /api/extension_link_set" }
 }
 
 inventory::submit! {

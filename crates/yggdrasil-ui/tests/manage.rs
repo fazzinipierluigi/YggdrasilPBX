@@ -102,7 +102,7 @@ fn owned(links: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Voci nell'ordine dei gruppi: Panoramica, Telefonia, Sistema.
+/// Voci nell'ordine dei gruppi: Panoramica, Telefonia, Sistema, Personale.
 const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/", "Dashboard"),
     ("/acme/admin/calls", "Chiamate attive"),
@@ -125,6 +125,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/schedules", "Orari"),
     ("/acme/admin/classes", "Classi di servizio"),
     ("/acme/admin/settings", "Impostazioni"),
+    ("/acme/me/contacts", "I miei contatti"),
 ];
 
 #[tokio::test]
@@ -151,6 +152,7 @@ async fn entries_are_filtered_by_the_permissions_of_the_user() {
     let expected = owned(&[
         ("/acme/admin/extensions", "Interni"),
         ("/acme/admin/queues", "Code"),
+        ("/acme/me/contacts", "I miei contatti"),
     ]);
     assert_eq!(sidebar_links(&html), expected, "{html}");
     assert_eq!(mobile_links(&html), expected, "{html}");
@@ -174,15 +176,26 @@ fn dashboard_entry_requires_stato_lettura() {
     };
     assert_eq!(
         tenant_nav_groups("acme", &lettura),
-        vec![NavGroup {
-            label: "Panoramica",
-            items: vec![NavItem {
-                href: "/acme/".to_string(),
-                label: "Dashboard",
-                icon: NavIcon::Dashboard,
-                active: false,
-            }],
-        }]
+        vec![
+            NavGroup {
+                label: "Panoramica",
+                items: vec![NavItem {
+                    href: "/acme/".to_string(),
+                    label: "Dashboard",
+                    icon: NavIcon::Dashboard,
+                    active: false,
+                }],
+            },
+            NavGroup {
+                label: "Personale",
+                items: vec![NavItem {
+                    href: "/acme/me/contacts".to_string(),
+                    label: "I miei contatti",
+                    icon: NavIcon::PersonalContacts,
+                    active: false,
+                }],
+            },
+        ]
     );
 }
 
@@ -277,6 +290,7 @@ fn tenant_entries_are_grouped() {
                 ]
             ),
             ("Sistema", vec!["Impostazioni"]),
+            ("Personale", vec!["I miei contatti"]),
         ]
     );
     let only_queues = Permissions {
@@ -284,8 +298,9 @@ fn tenant_entries_are_grouped() {
         ..Permissions::default()
     };
     let nav = tenant_nav_groups("acme", &only_queues);
-    assert_eq!(nav.len(), 1);
+    assert_eq!(nav.len(), 2);
     assert_eq!(nav[0].label, "Telefonia");
+    assert_eq!(nav[1].label, "Personale");
     // Ogni voce ha la sua icona.
     let icons: Vec<NavIcon> = tenant_nav_groups("acme", &admin())
         .iter()
@@ -315,6 +330,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Schedules,
             NavIcon::Classes,
             NavIcon::Settings,
+            NavIcon::PersonalContacts,
         ]
     );
 }
@@ -327,7 +343,7 @@ fn every_module_maps_to_its_entries() {
                 trunks: AccessLevel::Elenco,
                 ..Permissions::default()
             },
-            vec!["Trunk"],
+            vec!["Trunk", "I miei contatti"],
         ),
         (
             Permissions {
@@ -339,6 +355,7 @@ fn every_module_maps_to_its_entries() {
                 "Rotte in entrata",
                 "Orari",
                 "Classi di servizio",
+                "I miei contatti",
             ],
         ),
         (
@@ -346,9 +363,9 @@ fn every_module_maps_to_its_entries() {
                 active_calls: AccessLevel::Elenco,
                 ..Permissions::default()
             },
-            vec!["Chiamate attive"],
+            vec!["Chiamate attive", "I miei contatti"],
         ),
-        (Permissions::default(), vec![]),
+        (Permissions::default(), vec!["I miei contatti"]),
     ] {
         let nav = labels(&tenant_nav_groups("acme", &permissions));
         assert_eq!(nav, expected, "{permissions:?}");
@@ -440,8 +457,10 @@ async fn platform_shell_has_the_platform_entries() {
 #[tokio::test]
 async fn no_permissions_in_context_means_no_entries() {
     let html = render("/acme/admin/extensions", None);
-    assert!(sidebar_links(&html).is_empty(), "{html}");
-    assert!(mobile_links(&html).is_empty(), "{html}");
+    // Resta solo la voce «Personale»: non chiede alcun permesso.
+    let only = owned(&[("/acme/me/contacts", "I miei contatti")]);
+    assert_eq!(sidebar_links(&html), only, "{html}");
+    assert_eq!(mobile_links(&html), only, "{html}");
 }
 
 /// Stub di `window.ScrollLock` nell'`<head>`, prima di qualunque script dei

@@ -938,7 +938,7 @@ mod backend {
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
     use crate::server::extensions::{
         ExtensionChoices, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionSettingsInput,
-        ExtensionUsage, SipCredentials,
+        ExtensionUsage, LinkableUserView, SipCredentials,
     };
     use crate::server::platform_trunks::{PlatformTrunkRow, PlatformTrunkTarget};
     use crate::server::queues::{MemberOption, QueueDetail, QueueInput, QueueRow, QueueUsage};
@@ -980,6 +980,8 @@ mod backend {
         pub sip_tls: crate::server::sip_tls::SipTlsBackend,
         /// Rubrica condivisa del tenant (Fase 3, pezzo 6).
         pub contacts: crate::server::contacts::ContactsBackend,
+        /// Contatti personali dell'utente (Fase 3, pezzo 7).
+        pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,
@@ -995,6 +997,10 @@ mod backend {
         /// Tenant, postazione e interno che entra.
         pub desk_login: fn(String, String, String) -> ManageFuture<()>,
         pub desk_logout: fn(String, String) -> ManageFuture<()>,
+        /// Utenti collegabili a un interno (Fase 3, pezzo 7).
+        pub extension_linkable_users: fn(String) -> ManageFuture<Vec<LinkableUserView>>,
+        /// Tenant, interno e utente (`None`: scollega).
+        pub extension_link_set: fn(String, String, Option<String>) -> ManageFuture<()>,
         pub classes_list: fn(String) -> ManageFuture<Vec<ClassRow>>,
         pub class_get: fn(String, String) -> ManageFuture<Option<ClassDetail>>,
         pub class_route_options: fn(String) -> ManageFuture<Vec<RouteOption>>,
