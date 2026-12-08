@@ -12382,8 +12382,12 @@ for pc_coll in personal_contacts personal_settings; do
     check "il backup contiene mongo/tenant_$tenant_slug/$pc_coll.bson" \
         test "$(grep -cxF "mongo/tenant_$tenant_slug/$pc_coll.bson" "$pc_tmp/backup.list")" = "1"
 done
-check "personal_contacts.bson ha i contatti di pc178 («$pc_studio»)" \
-    test "$(tar -xzOf "$pc_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/personal_contacts.bson" | grep -acF "$pc_studio" | sed 's/^[1-9][0-9]*$/si/')" = "si"
+# Nome e cognome sono due campi del documento: nel BSON si cercano separati,
+# insieme all'email del contatto.
+tar -xzOf "$pc_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/personal_contacts.bson" >"$pc_tmp/personal_contacts.bson"
+check "personal_contacts.bson ha i contatti di pc178 («$pc_studio»: nome, cognome ed email)" \
+    test "$(for pc_s in Studio Bianchi "$pc_email"; do grep -qaF "$pc_s" "$pc_tmp/personal_contacts.bson" && echo si; done | wc -l)" = "3"
+rm -f "$pc_tmp/personal_contacts.bson"
 rm -f "$pc_tmp/backup.tar.gz"
 ui_status=$(api_json pc-tutti178 POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie178" '{"confirm":true}')
 check "pc178 cancella tutti i suoi contatti dopo il backup -> 200, deleted $pc_count178 (stato $ui_status)" \
