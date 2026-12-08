@@ -598,8 +598,9 @@ print("tenant-beta-creato");
 #   privacy-admin, le versioni di migrazione di ogni proprietario e gli indici
 #   della collezione contacts di acme.
 # - personali-utenti (sezione 16u): in "acme" gli utenti "pc178" e "pc179"
-#   senza ruoli e il ruolo "registro-personali" (Cdr, PersonalData e
-#   ActiveCalls: Lettura) con l'utente "pc16u-registro"; stampa gli id dei
+#   senza ruoli e il ruolo "registro-personali" (Cdr, PersonalData,
+#   ActiveCalls e Contacts: Lettura: senza Contacts il registro non mostra
+#   l'id del contatto) con l'utente "pc16u-registro"; stampa gli id dei
 #   due utenti. Stesso hash di password di mrossi;
 # - personali-seed (16u): versioni di migrazione di ogni proprietario e
 #   indici di personal_contacts ed extensions di acme;
@@ -731,7 +732,8 @@ if (op === "utenti") {
     if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
     acme.roles.insertOne({_id: "registro-personali", name: "Registro (contatti personali)", priority: role.priority,
         grants: [{module: "Cdr", level: "Lettura"}, {module: "PersonalData", level: "Lettura"},
-                 {module: "ActiveCalls", level: "Lettura"}], is_system: false});
+                 {module: "ActiveCalls", level: "Lettura"},
+                 {module: "Contacts", level: "Lettura"}], is_system: false});
     const ids = {};
     for (const [username, display, slugs] of [["pc178", "Paola Conti", []], ["pc179", "Piero Costa", []],
                                               ["pc16u-registro", "pc16u-registro", ["registro-personali"]]]) {
