@@ -55,6 +55,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     phones: crate::ui_phones::BACKEND,
     contacts: crate::ui_contacts::BACKEND,
     personal: crate::ui_personal_contacts::BACKEND,
+    users: crate::ui_users::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,

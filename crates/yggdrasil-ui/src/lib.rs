@@ -40,6 +40,9 @@ pub mod routing;
 pub mod security;
 pub mod server;
 pub mod theme_toggle;
+/// Testi di utenti, ruoli e cambio della password (Fase 4, pezzo 1),
+/// condivisi con la TUI.
+pub mod users;
 /// Utilità rust-ui (`query`, richiesta da `use_pagination`) copiate dal
 /// registro: sorgente generato, come i componenti.
 #[rustfmt::skip]

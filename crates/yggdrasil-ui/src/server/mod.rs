@@ -34,6 +34,7 @@ pub mod setup;
 pub mod sip_tls;
 pub mod status;
 pub mod trunks;
+pub mod users;
 pub mod voicemail;
 
 pub use backup::*;
@@ -67,6 +68,7 @@ pub use status::{
     tenant_system_status,
 };
 pub use trunks::*;
+pub use users::*;
 pub use voicemail::*;
 
 /// Utente della pagina corrente (nome utente del tenant o

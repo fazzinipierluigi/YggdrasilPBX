@@ -2011,6 +2011,123 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform.firmware_default",
         probe_body: "vendor=yealink&model=T54W&version=",
     },
+    // Utenti, ruoli e cambio password (Fase 4, pezzo 1): `Users` del
+    // tenant, `TenantSelf` per il cambio della propria password (ammesso
+    // con la sessione limitata), la piattaforma per gli utenti dei tenant.
+    UiServerFn {
+        path: "/api/ui_users_list",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.manage.users_list",
+        probe_body: "tenant=acme&q=&after=",
+    },
+    UiServerFn {
+        path: "/api/ui_users_get",
+        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
+        operation: "ui.manage.users_get",
+        probe_body: "tenant=acme&id=u1",
+    },
+    UiServerFn {
+        path: "/api/ui_users_create",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_create",
+        probe_body: "tenant=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_users_update",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_update",
+        probe_body: "tenant=acme&id=u1&display_name=Sonda&email=&active=true",
+    },
+    UiServerFn {
+        path: "/api/ui_users_delete",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_delete",
+        probe_body: "tenant=acme&id=u1",
+    },
+    UiServerFn {
+        path: "/api/ui_users_set_roles",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_set_roles",
+        probe_body: "tenant=acme&id=u1&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_users_reset_password",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_reset_password",
+        probe_body: "tenant=acme&id=u1&password=",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_list",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.manage.roles_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_get",
+        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
+        operation: "ui.manage.roles_get",
+        probe_body: "tenant=acme&slug=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_create",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.roles_create",
+        probe_body: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_update",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.roles_update",
+        probe_body: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_delete",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.roles_delete",
+        probe_body: "tenant=acme&slug=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_modules",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.manage.roles_modules",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_change_password",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.change_password",
+        probe_body: "tenant=acme&current_password=sonda123&new_password=sonda456",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenants_list",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenants_list",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_list",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_list",
+        probe_body: "slug=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_create",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_create",
+        probe_body: "slug=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_set_roles",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_set_roles",
+        probe_body: "slug=acme&id=u1&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_reset_password",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_reset_password",
+        probe_body: "slug=acme&id=u1&password=",
+    },
 ];
 
 inventory::submit! {
@@ -2689,6 +2806,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         call_recordings: level(Module::CallRecordings),
         phones: level(Module::Phones),
         contacts: level(Module::Contacts),
+        users: level(Module::Users),
     }
 }
 
@@ -3485,6 +3603,7 @@ mod tests {
                 call_recordings: AccessLevel::Nessuno,
                 phones: AccessLevel::Nessuno,
                 contacts: AccessLevel::Nessuno,
+                users: AccessLevel::Nessuno,
             }
         );
         assert_eq!(
