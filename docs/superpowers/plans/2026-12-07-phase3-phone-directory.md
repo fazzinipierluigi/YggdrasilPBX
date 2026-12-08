@@ -197,6 +197,7 @@
 - [ ] **Step 2: Eseguire** sotto lucchetto `TMPDIR=$PWD/target/tmp RUST_TEST_THREADS=4 flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/testcontainers.lock timeout -s KILL 900 cargo test -p yggdrasil-server --test directory_http`, poi la suite TFTP. Atteso: FAIL.
 - [ ] **Step 3: Implementare.**
 - [ ] **Step 4: Eseguire** lo Step 2, poi sotto lucchetto, una alla volta, `--test provisioning_http`, `--test provisioning_routing`, `--test phones_api`, `--test personal_api`, `--test public_routes`, `--test backup_mongo`. Atteso: PASS, asserzioni esistenti invariate.
+- [ ] **Step 4b: `PUT /me/settings` e la pagina «I miei contatti» non azzerano `phone_directory`** (campo assente = resta; oggi il documento delle impostazioni personali viene sostituito intero): test e correzione.
 - [ ] **Step 5: Commit** `feat: directory servita ai telefoni`.
 
 ### Task 6: Pannello web (parallelo al Task 7)
