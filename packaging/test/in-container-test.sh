@@ -12059,11 +12059,15 @@ done
 ui_status=$(api_json pc-multi-altrui POST "/$tenant_slug/me/contacts/delete" "$pc_cookie179" "{\"ids\":[\"$pc_id_studio\"]}")
 check "pc179: POST /me/contacts/delete con l'id di pc178 -> 200, deleted 0 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-multi-altrui.body 'd["deleted"]')" = "200 0"
-# Una cancellazione multipla che toglie davvero qualcosa (per l'audit
-# personal_contacts.delete del caso 22): pc179 crea un contatto e lo toglie.
-ui_status=$(pc_post pc-multi-tmp "$pc_cookie179" "$(ct_json Multiplo Sedicu "" "" "" ufficio:"+39 06 5432999")")
-check "pc179: POST /me/contacts «Multiplo Sedicu» -> 201 (stato $ui_status)" test "$ui_status" = "201"
-pc_id_multi=$(pc_id pc-multi-tmp)
+# Un'importazione vera e una cancellazione multipla che toglie davvero
+# qualcosa (per gli audit personal_contacts.import e personal_contacts.delete
+# del caso 23): pc179 importa un contatto e lo toglie.
+python3 /root/pc-gen.py righe "$pc_tmp/uno.csv" 1
+ui_status=$(pc_import pc-imp-uno "$pc_cookie179" aggiungi false "$pc_tmp/uno.csv")
+check "pc179: importazione vera di un contatto -> 200, 1 creato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-imp-uno.body 'd["created"]')" = "200 1"
+api pc-multi-elenco GET "/$tenant_slug/me/contacts?page=0" "$pc_cookie179" >/dev/null
+pc_id_multi=$(json_get /root/ui-pc-multi-elenco.body 'd["items"][0]["id"]')
 ui_status=$(api_json pc-multi-propri POST "/$tenant_slug/me/contacts/delete" "$pc_cookie179" "{\"ids\":[\"$pc_id_multi\"]}")
 check "pc179: POST /me/contacts/delete con il proprio id -> 200, deleted 1 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-multi-propri.body 'd["deleted"]')" = "200 1"
