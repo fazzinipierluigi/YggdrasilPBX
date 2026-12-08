@@ -612,3 +612,162 @@ fn create_form_accepts_the_tls_transport() {
     };
     assert!(matches!(op, Op::PhoneCreate { input } if input.transport == "tls"));
 }
+
+// --- Rubrica sui telefoni (pezzo 8) -------------------------------------
+
+fn directory_json(enabled: bool, plain_http: bool) -> Value {
+    json!({
+        "enabled": enabled,
+        "extensions": true,
+        "shared": true,
+        "personal": false,
+        "max_entries": 1000,
+        "refresh_min": 60,
+        "outside_prefix": "0",
+        "updated_unix": null,
+        "url_masked": true,
+        "formats": [
+            {"vendor": "yealink",
+             "url": "https://pbx.example.org/_prov/<token>/dir/<mac>/yealink-interni.xml"},
+            {"vendor": null,
+             "url": "https://pbx.example.org/_prov/<token>/dir/<mac>/directory.json"}
+        ],
+        "plain_http": plain_http
+    })
+}
+
+/// La scheda «Rubrica» (7): valori, avvisi, URL d'esempio con il token
+/// mascherato; il modulo manda i campi del pannello.
+#[test]
+fn directory_tab_shows_the_settings_and_saves_them() {
+    use yggdrasil_ui::phones::{
+        DIRECTORY_CARD, DIRECTORY_ENABLE, DIRECTORY_MAX_ENTRIES, DIRECTORY_PLAIN_HTTP_WARNING,
+        DIRECTORY_SAVED, DIRECTORY_SNOM_TBOOK_WARNING,
+    };
+    use yggdrasil_ui::server::DirectoryForm;
+
+    let mut app = tenant(AccessLevel::Scrittura);
+    open(&mut app, "Telefoni");
+    press(&mut app, KeyCode::Char('7'));
+    let now = app.now;
+    assert!(app.on_tick(now).contains(&Action::Call {
+        purpose: Purpose::Phones(PhonesCall::Directory),
+        op: Op::DirectorySettingsGet,
+    }));
+    call(
+        &mut app,
+        PhonesCall::Directory,
+        directory_json(false, false),
+    );
+    let out = screen(&app);
+    for text in [
+        DIRECTORY_CARD,
+        &format!("{DIRECTORY_ENABLE}: No"),
+        &format!("{DIRECTORY_MAX_ENTRIES}: 1000"),
+        &DIRECTORY_SNOM_TBOOK_WARNING[..30],
+        "yealink-interni.xml",
+        "<token>",
+    ] {
+        assert!(out.contains(text), "manca «{text}»:\n{out}");
+    }
+    assert!(!out.contains(DIRECTORY_PLAIN_HTTP_WARNING), "{out}");
+    call(&mut app, PhonesCall::Directory, directory_json(true, true));
+    let out = screen(&app);
+    assert!(out.contains(&format!("{DIRECTORY_ENABLE}: Sì")), "{out}");
+    assert!(out.contains(DIRECTORY_PLAIN_HTTP_WARNING), "{out}");
+
+    press(&mut app, KeyCode::Char('m'));
+    let actions = press(&mut app, KeyCode::Enter);
+    let [Action::Call { op, .. }] = actions.as_slice() else {
+        panic!("atteso un solo comando: {actions:?}");
+    };
+    assert_eq!(
+        *op,
+        Op::DirectorySettingsSet {
+            settings: DirectoryForm {
+                enabled: "true".into(),
+                extensions: "true".into(),
+                shared: "true".into(),
+                personal: "false".into(),
+                max_entries: "1000".into(),
+                refresh_min: "60".into(),
+                outside_prefix: "0".into(),
+            },
+        }
+    );
+    app.on_reply(Purpose::Submit, Ok(directory_json(true, true)));
+    assert!(screen(&app).contains(DIRECTORY_SAVED), "{}", screen(&app));
+}
+
+/// Un errore del server sul campo resta nel modulo, con il testo condiviso.
+#[test]
+fn directory_form_shows_the_server_error() {
+    use yggdrasil_ui::phones::DIRECTORY_NO_LISTS;
+
+    let mut app = tenant(AccessLevel::Scrittura);
+    open(&mut app, "Telefoni");
+    press(&mut app, KeyCode::Char('7'));
+    call(&mut app, PhonesCall::Directory, directory_json(true, false));
+    press(&mut app, KeyCode::Char('m'));
+    press(&mut app, KeyCode::Enter);
+    app.on_reply(
+        Purpose::Submit,
+        Err(yggdrasil_tui::ClientError::Manage(
+            yggdrasil_tui::ManageError::at("enabled", DIRECTORY_NO_LISTS),
+        )),
+    );
+    assert!(
+        screen(&app).contains(DIRECTORY_NO_LISTS),
+        "{}",
+        screen(&app)
+    );
+}
+
+/// Dettaglio del telefono: «Mai scaricata» con l'avviso, poi l'ultimo
+/// scaricamento con «tagliata» e «ricerca» e l'avviso della rubrica
+/// tagliata.
+#[test]
+fn detail_shows_the_last_directory_fetch() {
+    use yggdrasil_ui::phones::{
+        DIRECTORY_LAST, DIRECTORY_NEVER, DIRECTORY_NEVER_WARNING, DIRECTORY_SEARCH,
+        DIRECTORY_TRUNCATED, DIRECTORY_TRUNCATED_WARNING,
+    };
+
+    let mut app = tenant(AccessLevel::Lettura);
+    open(&mut app, "Telefoni");
+    call(&mut app, PhonesCall::List, phones_json());
+    press(&mut app, KeyCode::Enter);
+    let mut detail = detail_json();
+    detail["warnings"] = json!(["rubrica_mai_scaricata"]);
+    detail["directory"] = json!({"formats": [
+        {"name": "yealink-interni.xml",
+         "url": "https://pbx.example.org/_prov/<token>/dir/805ec0aa1601/yealink-interni.xml"}
+    ]});
+    call(&mut app, PhonesCall::Detail, detail.clone());
+    let out = screen(&app);
+    assert!(
+        out.contains(&format!("{DIRECTORY_LAST}: {DIRECTORY_NEVER}")),
+        "{out}"
+    );
+    assert!(out.contains(&DIRECTORY_NEVER_WARNING[..40]), "{out}");
+
+    detail["warnings"] = json!(["rubrica_tagliata"]);
+    detail["last_directory"] = json!({
+        "at": "2026-12-07T10:42:00Z", "ip": "192.0.2.10", "format": "yealink",
+        "scheme": "https", "entries": 1000, "truncated": true, "search": true,
+        "unchanged": false
+    });
+    call(&mut app, PhonesCall::Detail, detail);
+    let out = screen(&app);
+    for text in [
+        "2026-12-07 10:42",
+        "192.0.2.10",
+        "Yealink",
+        "1000 voci",
+        DIRECTORY_TRUNCATED,
+        DIRECTORY_SEARCH,
+        &DIRECTORY_TRUNCATED_WARNING[..40],
+    ] {
+        assert!(out.contains(text), "manca «{text}»:\n{out}");
+    }
+}

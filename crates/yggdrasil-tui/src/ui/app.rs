@@ -284,6 +284,8 @@ pub enum Submit {
     Phone(crate::ui::phones::PhoneSave),
     /// Impostazioni del provisioning del tenant.
     ProvisioningSettings,
+    /// Rubrica sui telefoni (pezzo 8).
+    DirectorySettings,
     /// Nuovo URL del provisioning, con lo slug del tenant da scrivere.
     ProvisioningRotate(String),
     /// Provisioning di piattaforma: chi attiva l'HTTP in chiaro, spento sul
@@ -345,6 +347,7 @@ impl Submit {
             Self::Language => Ok(settings::language_op(form)),
             Self::Phone(save) => phones::phone_op(save, form),
             Self::ProvisioningSettings => phones::settings_op(form),
+            Self::DirectorySettings => phones::directory_op(form),
             Self::ProvisioningRotate(slug) => phones::rotate_op(slug, form),
             Self::PlatformProvisioning => Ok(provisioning::op(form)),
             Self::Tftp => provisioning::tftp_op(form),
@@ -416,6 +419,7 @@ impl Submit {
             Self::Language => settings::language_done(),
             Self::Phone(_) => phones::phone_done(),
             Self::ProvisioningSettings => phones::settings_done(),
+            Self::DirectorySettings => phones::directory_done(),
             Self::ProvisioningRotate(_) => phones::rotate_done(),
             Self::PlatformProvisioning => provisioning::done(),
             Self::Tftp => provisioning::tftp_done(),
