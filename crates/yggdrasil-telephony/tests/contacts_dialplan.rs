@@ -318,3 +318,200 @@ fn cnam_subroutine_form() {
         "Gosub(tenant-acme-cnam,s,1(voicemail_main:))"
     );
 }
+
+// --- Fase 3, pezzo 7, Task 4: contatti personali (spec §7.3 e §7.7) ---
+
+/// Utente `user_id` nel tenant, legato all'interno `extension`.
+async fn link(db: &mongodb::Database, extension: &str, user_id: &str) {
+    db.collection::<mongodb::bson::Document>("users")
+        .insert_one(mongodb::bson::doc! { "_id": user_id, "username": user_id })
+        .await
+        .unwrap();
+    yggdrasil_telephony::contacts::personal::link_user(db, extension, Some(user_id))
+        .await
+        .unwrap();
+}
+
+/// Gli indici delle righe con `needle`.
+fn lines_with(lines: &[String], needle: &str) -> Vec<usize> {
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains(needle))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[tokio::test]
+async fn no_links_no_contacts_no_cnam() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let before = generate(&mongo).await;
+    assert!(!before.contains("cnam"), "{before}");
+
+    // Un utente senza legame non cambia nulla.
+    db.collection::<mongodb::bson::Document>("users")
+        .insert_one(mongodb::bson::doc! { "_id": "u100", "username": "u100" })
+        .await
+        .unwrap();
+    assert_eq!(generate(&mongo).await, before);
+
+    // Un legame tolto: di nuovo il testo di prima, identico.
+    link(&db, "100", "u101").await;
+    assert_ne!(generate(&mongo).await, before);
+    yggdrasil_telephony::contacts::personal::link_user(&db, "100", None)
+        .await
+        .unwrap();
+    assert_eq!(generate(&mongo).await, before);
+}
+
+#[tokio::test]
+async fn link_alone_enables_cnam() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    // Nessun contatto condiviso, un interno legato.
+    link(&db, "101", "u101").await;
+    let text = generate(&mongo).await;
+    assert!(text.contains(&format!("[{CNAM_CONTEXT}]")), "{text}");
+    let subroutine = cnam_context("acme");
+    assert!(text.contains(&subroutine), "{text}");
+    let route = exten(section(&text, TRUNK_CONTEXT), "0612345");
+    let gosubs = lines_with(&route, "Gosub(tenant-acme-cnam");
+    assert_eq!(gosubs.len(), 1, "{route:#?}");
+    assert!(route[gosubs[0]].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
+}
+
+#[tokio::test]
+async fn mode_mai_ignores_links() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    let before = generate(&mongo).await;
+
+    link(&db, "100", "u100").await;
+    set_mode(&db, CallerNameMode::Mai).await;
+    assert_eq!(generate(&mongo).await, before);
+    // Anche con un contatto condiviso.
+    add_contact(&db).await;
+    assert_eq!(generate(&mongo).await, before);
+
+    set_mode(&db, CallerNameMode::SeManca).await;
+    assert!(
+        generate(&mongo)
+            .await
+            .contains(&format!("[{CNAM_CONTEXT}]"))
+    );
+}
+
+/// Rotta `ufficio` con tre regole d'orario: verso 101, verso 100 e verso il
+/// ring group `vendite`; interno 100 legato.
+async fn three_rules(mongo: &common::TestMongo) -> String {
+    let db = tenant(mongo).await;
+    let group = yggdrasil_telephony::ring_group::RingGroup::new(
+        "vendite",
+        vec![
+            yggdrasil_telephony::ring_group::RingMember::Extension("100".to_string()),
+            yggdrasil_telephony::ring_group::RingMember::Extension("101".to_string()),
+        ],
+        to(DestinationKind::Hangup, ""),
+    );
+    yggdrasil_telephony::ring_group::create_ring_group(&db, &group)
+        .await
+        .unwrap();
+    for name in ["Notte", "Pranzo", "Festivi"] {
+        create_schedule(&db, name, None, &[ScheduleRule::default()])
+            .await
+            .unwrap();
+    }
+    let rule = |schedule: &str, destination: Destination| InboundRule {
+        schedule: schedule.to_string(),
+        destination,
+    };
+    set_inbound_rules(
+        &db,
+        "ufficio",
+        &[
+            rule("Notte", to(DestinationKind::Extension, "101")),
+            rule("Pranzo", to(DestinationKind::Extension, "100")),
+            rule("Festivi", to(DestinationKind::RingGroup, "vendite")),
+        ],
+    )
+    .await
+    .unwrap();
+    link(&db, "100", "u100").await;
+    generate(mongo).await
+}
+
+#[tokio::test]
+async fn gosub_in_every_destination_branch() {
+    let mongo = common::start().await;
+    let text = three_rules(&mongo).await;
+
+    // Rotta: nessun `Gosub` prima dei `GotoIf` delle regole; il solo
+    // `Gosub` porta la destinazione predefinita, subito prima del `Dial`.
+    let route = exten(section(&text, TRUNK_CONTEXT), "0612345");
+    let gosubs = lines_with(&route, "Gosub(tenant-acme-cnam");
+    let rules = lines_with(&route, "GotoIf($[${YGG_SCH}=1]");
+    assert_eq!(rules.len(), 3, "{route:#?}");
+    assert_eq!(gosubs.len(), 1, "{route:#?}");
+    assert!(rules.iter().all(|rule| *rule < gosubs[0]), "{route:#?}");
+    assert!(route[gosubs[0]].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
+    assert!(
+        route[gosubs[0] + 1].ends_with("Dial(PJSIP/acme-100)"),
+        "{route:#?}"
+    );
+
+    // Ogni ramo delle regole comincia con il `Gosub` della sua destinazione.
+    let branches = section(&text, "tenant-acme-in_ufficio");
+    for (position, d) in [
+        ("1", "extension:101"),
+        ("2", "extension:100"),
+        ("3", "ring_group:vendite"),
+    ] {
+        let branch = exten(branches, position);
+        assert_eq!(
+            branch[0],
+            format!("exten => {position},1,Gosub(tenant-acme-cnam,s,1({d}))"),
+            "{branch:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn one_lookup_per_call_path() {
+    let mongo = common::start().await;
+    let text = three_rules(&mongo).await;
+    // Il ramo predefinito (la rotta) e ogni ramo delle regole hanno un solo
+    // `Gosub`; la rotta salta ai rami prima del proprio.
+    let route = exten(section(&text, TRUNK_CONTEXT), "0612345");
+    assert_eq!(lines_with(&route, "Gosub(tenant-acme-cnam").len(), 1);
+    let branches = section(&text, "tenant-acme-in_ufficio");
+    for position in ["1", "2", "3"] {
+        let branch = exten(branches, position);
+        assert_eq!(
+            lines_with(&branch, "Gosub(tenant-acme-cnam").len(),
+            1,
+            "{branch:#?}"
+        );
+    }
+    assert_eq!(branches.matches("Gosub(tenant-acme-cnam").count(), 3);
+    // Il ring group non ripete la ricerca.
+    let group = section(&text, "tenant-acme-rg_vendite");
+    assert!(!group.contains("cnam"), "{group}");
+}
+
+#[test]
+fn cnam_subroutine_has_guard() {
+    let text = cnam_context("acme");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[1],
+        "exten => s,1,GotoIf($[\"${YGG_CNAM}\" != \"\"]?out)"
+    );
+    assert_eq!(lines[2], "same => n,Set(YGG_CNAM=1)");
+    let mark = text.find("Set(YGG_CNAM=1)").unwrap();
+    let header = text.find("Set(CURLOPT(httpheader)").unwrap();
+    assert!(mark < header, "{text}");
+    // Variabile di canale semplice: non passa ai canali del `Dial`.
+    assert!(!text.contains("_YGG_CNAM"), "{text}");
+    assert_eq!(text.matches("CURL(").count(), 1, "{text}");
+}
