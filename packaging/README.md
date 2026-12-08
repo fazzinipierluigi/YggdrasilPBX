@@ -2460,10 +2460,13 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     di prova; il caso 20 non chiama via SIP un DID di beta (beta non ha trunk) e prova
     l'isolamento con le ricerche e con richieste dirette a `/cnam/<slug>`; il guasto del caso 15
     si rifà fino a 3 volte perché il servizio riscrive `YGG_LOOKUP` ogni 30 s; il registro si
-    legge senza filtro sul numero. Limite trovato: l'esportazione della rubrica dalla TUI
-    (`contacts_export_path`) non può scrivere in `/srv/yggdrasil-import/<tenant>/`, perché
-    l'unità ha `ProtectSystem=strict` e la cartella è `root:yggdrasil` 0750; la prova fissa
-    l'errore chiaro sul campo file. Limiti: nessun telefono fisico; vCard, Google e Outlook nel
+    legge senza filtro sul numero. L'esportazione della rubrica dalla TUI
+    (`contacts_export_path`) scrive in `/var/lib/yggdrasil/exports/<tenant>/` (cartelle
+    `yggdrasil:yggdrasil` 0700 create dal servizio, file 0600, scrivibili con systemd e con
+    OpenRC; la cartella di importazione resta in sola lettura per il servizio): la prova controlla
+    percorso, proprietario e modo, intestazione e una riga per contatto, poi toglie il file; la
+    sezione 21 controlla che tutto in `/var/lib/yggdrasil/exports` sia solo dell'utente di
+    servizio. Limiti: nessun telefono fisico; vCard, Google e Outlook nel
     backlog; il nome si cerca solo in entrata; la verbosità di Asterisk non va alzata a 3 o più in
     produzione perché mostra la chiave del listener. La 16m non cambia (17 controlli).
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,

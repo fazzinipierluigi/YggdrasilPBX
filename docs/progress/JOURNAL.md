@@ -3464,6 +3464,14 @@ cartella `root:yggdrasil` 0750: l'esportazione non può riuscire sotto systemd. 
 l'errore chiaro sul campo file. Strade: spostare l'esportazione sotto `/var/lib/yggdrasil` o dare
 al servizio una cartella scrivibile.
 
+Risolto (Task 10 del piano): l'esportazione scrive in `/var/lib/yggdrasil/exports/<tenant>/`
+(cartelle `0700` create dal servizio, file `0600`, pulizia notturna dopo 7 giorni), dentro
+`ReadWritePaths` con systemd e scrivibile anche con OpenRC. Il codice ci scriveva già dal commit
+`20e6ccf`, ma la 16t aspettava ancora l'errore (e su alpine falliva perché la scrittura riusciva). La risposta della TUI porta anche il percorso completo (`path`), che la
+schermata mostra. La 16t ora controlla che l'esportazione riesca (percorso, `yggdrasil:yggdrasil`
+0600, intestazione, una riga per contatto) e toglie il file; la sezione 21 controlla i permessi
+di `/var/lib/yggdrasil/exports`.
+
 Limiti: nessun telefono fisico; vCard, Google e Outlook nel backlog; nome solo in entrata;
 verbosità di Asterisk da non alzare a 3 o più in produzione, perché mostra la chiave del listener
 (vincolo 6). Ruling del piano: 8 (la 16t dopo la «16o (fine)» con interni e DID propri), 1 (prove

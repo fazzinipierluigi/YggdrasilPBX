@@ -6034,13 +6034,15 @@ async fn contacts_import_and_export_stay_in_the_tenant_folder() {
         };
     }
     let exported = export!("").await.unwrap();
-    let name = exported.file;
+    let name = exported.file.clone();
     assert!(
         name.starts_with("rubrica-") && name.ends_with(".csv") && name.len() == 27,
         "{name}"
     );
     let own_export = exports.join("acme");
     let path = own_export.join(&name);
+    // La risposta porta anche il percorso completo, da mostrare nella TUI.
+    assert_eq!(exported.path, path.to_string_lossy());
     assert_eq!(mode_of(&path), 0o600);
     assert_eq!(mode_of(&exports), 0o700);
     assert_eq!(mode_of(&own_export), 0o700);

@@ -795,8 +795,10 @@ pub enum Op {
         dry_run: bool,
     },
     /// Scrive `rubrica-<AAAAMMGG-hhmmss>.csv` (permessi `0600`) nella
-    /// cartella di importazione del tenant, con la ricerca `q` come filtro.
-    /// Risposta: `ExportedFile`. `Contacts: Lettura`.
+    /// cartella delle esportazioni del tenant
+    /// (`/var/lib/yggdrasil/exports/<slug>/`, cartelle `0700` create dal
+    /// servizio), con la ricerca `q` come filtro. Risposta: `ExportedFile`.
+    /// `Contacts: Lettura`.
     ContactsExportPath {
         q: String,
     },
@@ -809,8 +811,10 @@ pub enum Op {
 /// File scritto da `ContactsExportPath`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportedFile {
-    /// Solo il nome, dentro la cartella di importazione del tenant.
+    /// Solo il nome, dentro la cartella delle esportazioni del tenant.
     pub file: String,
+    /// Percorso completo del file sulla macchina del servizio.
+    pub path: String,
 }
 
 /// Scelta del firmware del tenant per un modello, come il corpo di `PUT

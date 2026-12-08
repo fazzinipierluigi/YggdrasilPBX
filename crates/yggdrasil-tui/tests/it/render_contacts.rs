@@ -529,7 +529,7 @@ fn clean_preview_then_import_and_replace_confirmation() {
 }
 
 #[test]
-fn export_uses_the_current_search_and_shows_the_file_name() {
+fn export_uses_the_current_search_and_shows_the_full_path() {
     let mut app = tenant(AccessLevel::Lettura);
     open_list(&mut app, &two_contacts());
     press(&mut app, KeyCode::Char('/'));
@@ -552,9 +552,17 @@ fn export_uses_the_current_search_and_shows_the_file_name() {
     let (purpose, op) =
         only(&app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL)));
     assert_eq!(op, Op::ContactsExportPath { q: "ross".into() });
-    app.on_reply(purpose, Ok(json!({"file": "rubrica-20261207-120000.csv"})));
+    let path = format!(
+        "{}/acme/rubrica-20261207-120000.csv",
+        text::CONTACTS_EXPORT_DIR
+    );
+    app.on_reply(
+        purpose,
+        Ok(json!({"file": "rubrica-20261207-120000.csv", "path": path})),
+    );
+    // La schermata mostra il percorso completo del file scritto.
     let out = screen(&app);
-    assert!(out.contains("rubrica-20261207-120000.csv"), "{out}");
+    assert!(out.contains(&path), "{out}");
 }
 
 fn settings(active: bool) -> ContactSettingsView {

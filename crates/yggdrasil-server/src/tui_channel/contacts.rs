@@ -289,8 +289,10 @@ pub async fn import_contacts_file(
 }
 
 /// Scrive `rubrica-<AAAAMMGG-hhmmss>.csv` (`0600`) in `base/<slug>/`
-/// (cartelle `0700` create qui, mai collegamenti), con `q` come filtro;
-/// l'audit segue il file scritto.
+/// (in produzione `/var/lib/yggdrasil/exports`, scrivibile dal servizio con
+/// systemd e con OpenRC; cartelle `0700` create qui, mai collegamenti), con
+/// `q` come filtro; l'audit segue il file scritto. La risposta porta il nome
+/// e il percorso completo.
 pub async fn export_contacts_file(
     _state: &AppState,
     tenant: &TenantContext,
@@ -326,7 +328,7 @@ pub async fn export_contacts_file(
                         let _ = std::fs::remove_file(dir.join(&name));
                         return Err(error);
                     }
-                    return Ok(name);
+                    return Ok((name.clone(), dir.join(&name)));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -341,7 +343,11 @@ pub async fn export_contacts_file(
         ManageError::at("file", EXPORT_UNAVAILABLE)
     })?;
     service::record_export(tenant, user, rows, q).await;
-    Ok(ExportedFile { file: written })
+    let (file, path) = written;
+    Ok(ExportedFile {
+        file,
+        path: path.to_string_lossy().into_owned(),
+    })
 }
 
 /// Esegue un'operazione della rubrica per il tenant `t`.
