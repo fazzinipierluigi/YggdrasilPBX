@@ -916,3 +916,35 @@ async fn link_functions_need_scrittura_and_report_closed_list_errors() {
     .await;
     assert_eq!(detail.json()["user"], serde_json::Value::Null);
 }
+
+/// Pezzo 8, Step 4b: salvare il nome del chiamante dalla pagina non spegne
+/// `phone_directory` (il documento delle scelte non si sostituisce intero).
+#[tokio::test]
+async fn caller_name_save_keeps_phone_directory() {
+    let fx = fixture().await;
+    let alice = person(&fx.state, "alice", vec![]).await;
+    let db = tenant_db(&fx.state);
+    yggdrasil_telephony::contacts::save_personal_settings(
+        &db,
+        &alice.id,
+        &yggdrasil_telephony::contacts::PersonalSettings {
+            caller_name: true,
+            phone_directory: true,
+        },
+    )
+    .await
+    .unwrap();
+    let saved = call(
+        &fx,
+        "personal_settings_save",
+        "tenant=acme&caller_name=false",
+        &alice.cookie,
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let settings = yggdrasil_telephony::contacts::load_personal_settings(&db, &alice.id)
+        .await
+        .unwrap();
+    assert!(!settings.caller_name);
+    assert!(settings.phone_directory);
+}

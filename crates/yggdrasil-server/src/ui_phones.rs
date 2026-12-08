@@ -224,6 +224,8 @@ fn warning_name(warning: &PhoneWarning) -> &'static str {
         PhoneWarning::TemplateInvalid => "file_personalizzato_non_valido",
         PhoneWarning::SecureConfigRefused => "cifrato_rifiutato_in_chiaro",
         PhoneWarning::CertificateHostMismatch => "certificato_non_copre_host",
+        PhoneWarning::DirectoryTruncated => "rubrica_tagliata",
+        PhoneWarning::DirectoryNeverFetched => "rubrica_mai_scaricata",
         PhoneWarning::Firmware(_) => "firmware_mancante",
         // Il dettaglio con posizione e motivo è in `key_warnings`.
         PhoneWarning::Key(KeyWarning::Orphan { .. }) => "tasto_orfano",

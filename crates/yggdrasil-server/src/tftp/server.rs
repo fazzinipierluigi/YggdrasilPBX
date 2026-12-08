@@ -321,6 +321,12 @@ async fn handle(state: &AppState, request: Request) {
             fail(ERR_UNDEFINED, "Server busy, retry").await;
             return;
         }
+        // La directory non passa mai dal TFTP (`decide` la rifiuta prima):
+        // per sicurezza, come un file che non c'è.
+        Decision::Directory(_) | Decision::Throttled(_) => {
+            fail(ERR_NOT_FOUND, "File not found").await;
+            return;
+        }
         Decision::Failed => {
             fail(ERR_UNDEFINED, "Server error").await;
             return;

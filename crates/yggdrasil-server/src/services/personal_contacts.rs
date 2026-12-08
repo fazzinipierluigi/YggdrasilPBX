@@ -13,7 +13,7 @@ use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{Document, doc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::contacts::{
@@ -24,6 +24,7 @@ use yggdrasil_telephony::contacts::{
     lookup_keys, parse_import, plan_import_with_limit, purge_orphans, save_personal_settings,
     validate_contact,
 };
+use yggdrasil_telephony::provisioning::directory::store::last_personal_of;
 
 /// L'utente della sessione, il suo interno e le sue scelte (`GET /me`).
 #[derive(Debug, Clone, Serialize)]
@@ -33,6 +34,25 @@ pub struct Me {
     pub display_name: String,
     pub extension: Option<LinkedExtension>,
     pub settings: PersonalSettings,
+    /// Ultimo scaricamento dei propri contatti da un telefono (pezzo 8,
+    /// spec §8.6); `null` se mai.
+    pub phone_directory_last: Option<PhoneDirectoryLast>,
+}
+
+/// Quando e da dove un telefono ha scaricato i contatti dell'utente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PhoneDirectoryLast {
+    /// RFC 3339.
+    pub at: String,
+    pub ip: String,
+}
+
+/// Scelte da cambiare (`PUT /me/settings`): un campo assente resta com'è.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PersonalSettingsPatch {
+    pub caller_name: Option<bool>,
+    pub phone_directory: Option<bool>,
 }
 
 /// Pagine possibili dell'elenco (da 0): oltre non ci può essere nulla.
@@ -126,15 +146,34 @@ pub async fn me(
         settings: load_personal_settings(&tenant.db, owner)
             .await
             .map_err(ServiceError::internal)?,
+        phone_directory_last: last_personal_of(&tenant.db, owner)
+            .await
+            .map_err(ServiceError::internal)?
+            .map(|last| PhoneDirectoryLast {
+                at: last.at.try_to_rfc3339_string().unwrap_or_default(),
+                ip: last.ip,
+            }),
     })
 }
 
+/// Cambia le scelte dell'utente: i campi assenti di `patch` restano come
+/// sono (salvare il nome del chiamante non spegne `phone_directory`).
+/// Restituisce le scelte salvate.
 pub async fn settings_set(
     _state: &AppState,
     tenant: &TenantContext,
     owner: &str,
-    settings: PersonalSettings,
+    patch: PersonalSettingsPatch,
 ) -> Result<PersonalSettings, ServiceError> {
+    let mut settings = load_personal_settings(&tenant.db, owner)
+        .await
+        .map_err(ServiceError::internal)?;
+    if let Some(caller_name) = patch.caller_name {
+        settings.caller_name = caller_name;
+    }
+    if let Some(phone_directory) = patch.phone_directory {
+        settings.phone_directory = phone_directory;
+    }
     save_personal_settings(&tenant.db, owner, &settings)
         .await
         .map_err(ServiceError::internal)?;
@@ -142,10 +181,23 @@ pub async fn settings_set(
         tenant,
         owner,
         audit::PERSONAL_SETTINGS_UPDATE,
-        &settings.caller_name.to_string(),
+        &settings_subject(&settings, patch),
     )
     .await;
     Ok(settings)
+}
+
+/// Oggetto dell'audit: il nome del chiamante (`true`/`false`, come nel
+/// pezzo 7) e `phone_directory: sì|no` se la richiesta la porta.
+fn settings_subject(settings: &PersonalSettings, patch: PersonalSettingsPatch) -> String {
+    let mut parts = Vec::with_capacity(2);
+    if patch.caller_name.is_some() || patch.phone_directory.is_none() {
+        parts.push(settings.caller_name.to_string());
+    }
+    if let Some(on) = patch.phone_directory {
+        parts.push(format!("phone_directory: {}", if on { "sì" } else { "no" }));
+    }
+    parts.join(", ")
 }
 
 pub async fn list(

@@ -162,6 +162,28 @@ pub async fn record_personal(
     .await
 }
 
+/// Ultimo scaricamento dei contatti personali di `user_id` da un telefono
+/// (`last_personal` più recente con quel `user_id`, spec §8.6); solo per
+/// `GET /me` dell'utente stesso.
+pub async fn last_personal_of(
+    db: &Database,
+    user_id: &str,
+) -> Result<Option<LastPersonal>, TelephonyError> {
+    let found = db
+        .collection::<Document>(PHONES_COLLECTION)
+        .find_one(doc! { "last_personal.user_id": user_id })
+        .sort(doc! { "last_personal.at": -1 })
+        .projection(doc! { "last_personal": 1 })
+        .await?;
+    let Some(last) = found
+        .as_ref()
+        .and_then(|d| d.get_document("last_personal").ok())
+    else {
+        return Ok(None);
+    };
+    Ok(mongodb::bson::from_document(last.clone()).ok())
+}
+
 /// Proprietario dei personali del telefono (condizioni 2-4 della spec
 /// §8.1): linea 1 non postazione, interno legato a un utente esistente con
 /// la scelta accesa; altrimenti `None`.

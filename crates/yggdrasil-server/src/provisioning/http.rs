@@ -44,6 +44,10 @@
 //!     `prov_scan` e nessun limitatore (il telefono è noto). I file comuni e
 //!     i firmware restano serviti in chiaro (nessuna password).
 //!
+//! 11. directory per i telefoni (pezzo 8): `dir/{mac}/{name}` e la
+//!     directory Poly `<mac>-directory.xml` seguono gli stessi passi, poi
+//!     quelli di [`super::directory`] (spec §9.2 del pezzo 8).
+//!
 //! Il limitatore da 60 al minuto per IP e gli eventi `prov_scan` contano solo
 //! le risposte negative (404/403): un file servito a un token e a un MAC
 //! validi non è mai limitato né contato. Gli IP fidati non sono limitati.
@@ -207,7 +211,26 @@ async fn serve(
         user_agent,
     };
 
-    let response = match decide(&state, &asked).await {
+    let decision = decide(&state, &asked).await;
+    let response = answer(&state, &asked, decision, &masked, &method, &headers).await;
+    tracing::debug!(
+        "provisioning {} {masked} da {ip}",
+        response.status().as_u16()
+    );
+    response
+}
+
+/// Traduce la decisione in risposta HTTP (rotta della configurazione e
+/// della directory).
+pub(crate) async fn answer(
+    state: &AppState,
+    asked: &Asked<'_>,
+    decision: Decision,
+    masked: &str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Response {
+    match decision {
         Decision::Serve(generated, fetch) => {
             let mut response = with_safe_headers(StatusCode::OK, Body::from(generated.body));
             response.headers_mut().insert(
@@ -215,16 +238,17 @@ async fn serve(
                 HeaderValue::from_static(generated.content_type),
             );
             if let Some(fetch) = fetch {
-                record_served(&fetch, &masked).await;
+                record_served(&fetch, masked).await;
             }
             response
         }
+        Decision::Directory(job) => super::directory::respond(asked, *job, headers, masked).await,
         Decision::Firmware(firmware) => {
-            serve_firmware(&state, &asked, firmware, method == Method::HEAD).await
+            serve_firmware(state, asked, firmware, *method == Method::HEAD).await
         }
-        Decision::Refuse(refusal) => refuse(&state, &asked, refusal).await,
+        Decision::Refuse(refusal) => refuse(state, asked, refusal).await,
         Decision::SecureRefused { db, mac } => {
-            record_secure_refused(&db, &mac, &asked).await;
+            record_secure_refused(&db, &mac, asked).await;
             text_response(StatusCode::FORBIDDEN, SECURE_CONFIG_REFUSED)
         }
         Decision::Busy => {
@@ -235,13 +259,16 @@ async fn serve(
             );
             response
         }
+        Decision::Throttled(wait) => {
+            let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
+            let mut response = with_safe_headers(StatusCode::TOO_MANY_REQUESTS, Body::empty());
+            if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            response
+        }
         Decision::Failed => with_safe_headers(StatusCode::INTERNAL_SERVER_ERROR, Body::empty()),
-    };
-    tracing::debug!(
-        "provisioning {} {masked} da {ip}",
-        response.status().as_u16()
-    );
-    response
+    }
 }
 
 /// Nome del produttore come nel JSON (`yealink`).

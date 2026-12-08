@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yggdrasil_telephony::contacts::{
     Contact, ContactFields, ContactMatch, ContactPatch, ImportMode, MAX_PERSONAL_IMPORT_BYTES,
-    PersonalSettings, contact_label,
+    contact_label,
 };
 
 inventory::submit! {
@@ -162,9 +162,9 @@ async fn settings_handler(
     State(state): State<AppState>,
     Extension(tenant): Extension<TenantContext>,
     Extension(TenantUser(owner)): Extension<TenantUser>,
-    Json(settings): Json<PersonalSettings>,
+    Json(patch): Json<service::PersonalSettingsPatch>,
 ) -> Result<Response, ContactError> {
-    Ok(Json(service::settings_set(&state, &tenant, &owner, settings).await?).into_response())
+    Ok(Json(service::settings_set(&state, &tenant, &owner, patch).await?).into_response())
 }
 
 #[derive(Debug, Deserialize)]

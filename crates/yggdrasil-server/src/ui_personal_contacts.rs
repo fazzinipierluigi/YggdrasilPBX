@@ -15,7 +15,6 @@ use crate::ui_contacts::{
     fields_of, label_of, number_views, parse_form, patch_of, row, saved, service_error, unix,
 };
 use crate::ui_manage::redirect_to;
-use yggdrasil_telephony::contacts::PersonalSettings;
 use yggdrasil_ui::server::{
     ContactDetail, ContactForm, ContactsView, DuplicateView, LookupOutcome, ManageError,
     ManageFuture, PersonalContactsBackend, PersonalExtensionView, PersonalMeView, SavedContact,
@@ -70,9 +69,9 @@ fn personal_settings_save(tenant: String, caller_name: bool) -> ManageFuture<Per
             &state,
             &context,
             &owner,
-            PersonalSettings {
-                caller_name,
-                ..PersonalSettings::default()
+            service::PersonalSettingsPatch {
+                caller_name: Some(caller_name),
+                phone_directory: None,
             },
         )
         .await
