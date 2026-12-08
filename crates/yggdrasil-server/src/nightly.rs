@@ -5,12 +5,15 @@
 //! rigenera già in `main`; qui gira un solo task, che rigenera una volta per
 //! notte con lo stesso percorso delle modifiche (`regenerate_and_reload`, la
 //! generazione è comunque serializzata nel processo) e si ferma con lo
-//! spegnimento del servizio.
+//! spegnimento del servizio. Nello stesso giro si puliscono le esportazioni
+//! della rubrica dalla TUI ([`prune_contact_exports`]).
 
+use crate::contacts::exports::{CONTACTS_EXPORT_DIR, EXPORT_RETENTION, prune};
 use crate::services::regenerate_and_reload;
 use crate::tenant::AppState;
 use jiff::civil::Date;
 use jiff::{SignedDuration, Timestamp, ToSpan, Zoned};
+use std::path::Path;
 
 /// Ora del giorno, nel fuso del server, della rigenerazione notturna.
 pub const NIGHTLY_HOUR: i8 = 3;
@@ -53,6 +56,39 @@ pub async fn run(state: AppState) {
         tracing::info!("rigenerazione notturna della configurazione di Asterisk");
         // L'errore è già nel log.
         let _ = regenerate_and_reload(&state).await;
+        prune_contact_exports(&state, Path::new(CONTACTS_EXPORT_DIR)).await;
+    }
+}
+
+/// Cancella sotto `base` le esportazioni della rubrica più vecchie di 7
+/// giorni e le cartelle dei tenant che non ci sono più. Senza l'elenco dei
+/// tenant non si tocca nulla; gli errori restano nel log.
+pub async fn prune_contact_exports(state: &AppState, base: &Path) {
+    let live = match yggdrasil_db::list_tenant_slugs(&state.mongo).await {
+        Ok(live) => live,
+        Err(error) => {
+            tracing::warn!("pulizia delle esportazioni della rubrica saltata: {error}");
+            return;
+        }
+    };
+    let base = base.to_path_buf();
+    let pruned = tokio::task::spawn_blocking(move || {
+        prune(&base, &live, std::time::SystemTime::now(), EXPORT_RETENTION)
+    })
+    .await;
+    match pruned {
+        Ok(Ok(report)) if report.files + report.tenants > 0 => tracing::info!(
+            "esportazioni della rubrica cancellate: {} file scaduti, {} cartelle di tenant non più presenti",
+            report.files,
+            report.tenants
+        ),
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!("pulizia delle esportazioni della rubrica non riuscita: {error}");
+        }
+        Err(error) => {
+            tracing::warn!("pulizia delle esportazioni della rubrica interrotta: {error}");
+        }
     }
 }
 
@@ -68,6 +104,7 @@ mod tests {
             .await
             .unwrap();
         crate::tenant::AppState {
+            contacts_lookup: Default::default(),
             mongo: std::sync::Arc::new(mongo),
             key: axum_extra::extract::cookie::Key::generate(),
             shutdown: tokio_util::sync::CancellationToken::new(),

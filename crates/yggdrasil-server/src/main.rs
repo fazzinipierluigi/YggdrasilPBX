@@ -259,6 +259,7 @@ fn placeholder_app(state: yggdrasil_server::AppState) -> Router {
         .merge(yggdrasil_server::backup::rest::router(state.clone()))
         .merge(yggdrasil_server::provisioning::rest::router(state.clone()))
         .merge(yggdrasil_server::sip_tls::rest::router(state.clone()))
+        .merge(yggdrasil_server::contacts::rest::router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(yggdrasil_server::provisioning::router(state.clone()))
         .merge(yggdrasil_server::ui::router(state.clone()))
@@ -463,6 +464,7 @@ async fn service_main() {
         drop(asterisk_control_rx);
         let release = config.asterisk_release.clone();
         let state = yggdrasil_server::AppState {
+            contacts_lookup: Default::default(),
             mongo: std::sync::Arc::new(mongo),
             key: session_key,
             shutdown: shutdown_token.clone(),
@@ -591,6 +593,7 @@ async fn service_main() {
     }
 
     let state = yggdrasil_server::AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo),
         key: session_key,
         shutdown: shutdown_token.clone(),
@@ -738,6 +741,12 @@ async fn service_main() {
     let provisioning_index = tokio::spawn(yggdrasil_server::provisioning::run_index_refresh(
         state.clone(),
     ));
+    // Listener interno del nome del chiamante: apre `127.0.0.1` solo qui, in
+    // modo normale con Asterisk configurato (non in modalità setup).
+    let contacts_lookup = tokio::spawn(yggdrasil_server::contacts::lookup::run(
+        state.clone(),
+        shutdown_token.clone(),
+    ));
     // Certificato del SIP cifrato: controllo all'avvio e ogni 10 minuti.
     let sip_tls_watch =
         yggdrasil_server::sip_tls::watch::spawn(state.clone(), shutdown_token.clone());
@@ -811,6 +820,9 @@ async fn service_main() {
             "aggiornamento dell'indice del provisioning terminato in modo anomalo: {error}"
         );
     }
+    if let Err(error) = contacts_lookup.await {
+        tracing::error!("listener del nome del chiamante terminato in modo anomalo: {error}");
+    }
     if let Err(error) = sip_tls_watch.await {
         tracing::error!(
             "controllo del certificato del SIP cifrato terminato in modo anomalo: {error}"
@@ -852,6 +864,7 @@ mod tests {
             .await
             .unwrap();
         yggdrasil_server::AppState {
+            contacts_lookup: Default::default(),
             mongo: std::sync::Arc::new(mongo),
             key: axum_extra::extract::cookie::Key::generate(),
             shutdown: tokio_util::sync::CancellationToken::new(),

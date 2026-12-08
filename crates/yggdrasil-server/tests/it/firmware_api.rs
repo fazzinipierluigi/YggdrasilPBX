@@ -80,6 +80,7 @@ async fn fixture() -> Fx {
         ..Default::default()
     };
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(
             yggdrasil_db::MongoContext::connect(&mongo.uri)
                 .await

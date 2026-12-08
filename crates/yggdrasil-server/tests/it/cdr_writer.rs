@@ -422,3 +422,150 @@ async fn mobile_number_is_censored_like_other_external_numbers() {
         .unwrap();
     assert_eq!(ring.subject, display_number(&normalized));
 }
+
+// --- Rubrica condivisa (Fase 3, pezzo 6, Task 5): nome dal contatto ---
+
+/// Contatto `Mario Rossi` della rubrica condivisa di `acme` con `number`;
+/// restituisce il suo id in esadecimale.
+async fn add_contact(ctx: &MongoContext, number: &str) -> String {
+    use yggdrasil_telephony::contacts::{ContactFields, ContactNumber, ContactStore, NumberType};
+    let db = ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    let fields = ContactFields {
+        first_name: "Mario".to_string(),
+        last_name: "Rossi".to_string(),
+        numbers: vec![ContactNumber {
+            r#type: NumberType::Cellulare,
+            number: number.to_string(),
+        }],
+        ..ContactFields::default()
+    };
+    ContactStore::shared(&db)
+        .create(fields, "u1", "IT")
+        .await
+        .unwrap()
+        .id
+        .to_hex()
+}
+
+/// La fixture in entrata con il nome del chiamante cambiato dopo la prima
+/// apparizione, come lo vede il collettore dopo il `Gosub` del nome: un
+/// evento `ChannelCallerId` e il nuovo nome in tutti gli eventi seguenti.
+fn renamed_after_gosub(fixture: &str, name: &str) -> Vec<CallEvent> {
+    let caller_id = r#"{"type":"ChannelCallerId","timestamp":"2026-10-30T09:14:02.005+0100","caller_presentation":0,"caller_presentation_txt":"Presentation Allowed, Not Screened","channel":{"id":"1793348042.10","name":"PJSIP/acme-Telecom-0000000a","state":"Ring","caller":{"name":"NAME","number":"+393331234567"},"connected":{"name":"","number":""},"dialplan":{"context":"from-trunk-acme-Telecom","exten":"0612345678","priority":5},"creationtime":"2026-10-30T09:14:02.000+0100","channelvars":{"CHANNEL(linkedid)":"1793348042.10"}}}"#
+        .replace("NAME", name);
+    let mut lines: Vec<String> = fixture
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    for line in lines.iter_mut().skip(1) {
+        *line = line.replace(
+            r#""caller":{"name":"Rossi""#,
+            &format!(r#""caller":{{"name":"{name}""#),
+        );
+    }
+    lines.insert(1, caller_id);
+    lines
+        .iter()
+        .filter_map(|line| parse_call_event(line))
+        .collect()
+}
+
+#[tokio::test]
+async fn inbound_caller_gets_contact_name_and_id() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let id = add_contact(&ctx, "333 1234567").await;
+    run(&ctx, events(INBOUND_QUEUE)).await;
+
+    let records = records(&ctx).await;
+    assert_eq!(records.len(), 1);
+    let caller = &records[0].caller;
+    assert_eq!(caller.kind, PartyKind::External);
+    assert_eq!(caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(caller.contact.as_deref(), Some(id.as_str()));
+    // Il chiamato è un numero del tenant: nessun contatto.
+    assert_eq!(records[0].callee.contact, None);
+}
+
+#[tokio::test]
+async fn outbound_callee_gets_contact_name() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let id = add_contact(&ctx, "+44 20 7123 4912").await;
+    let slugs = vec!["acme".to_string()];
+    let call = snapshot_call("201", Direction::Outbound, "201", "00442071234912");
+    let (_, record) = to_record(&ctx, &slugs, call).await.unwrap();
+    assert_eq!(record.caller.kind, PartyKind::Extension);
+    assert_eq!(record.caller.contact, None);
+    assert_eq!(record.callee.kind, PartyKind::External);
+    assert_eq!(record.callee.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(record.callee.contact.as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn contact_name_even_with_mode_mai() {
+    use yggdrasil_telephony::contacts::{CallerNameMode, ContactsSettings, save_contacts_settings};
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let id = add_contact(&ctx, "+393331234567").await;
+    let db = ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    save_contacts_settings(
+        &db,
+        &ContactsSettings {
+            caller_name: CallerNameMode::Mai,
+        },
+    )
+    .await
+    .unwrap();
+    run(&ctx, events(INBOUND_QUEUE)).await;
+
+    let records = records(&ctx).await;
+    assert_eq!(records[0].caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(records[0].caller.contact.as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn no_contact_keeps_channel_name() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    // Un contatto con un altro numero non cambia nulla.
+    add_contact(&ctx, "+390299999999").await;
+    run(&ctx, events(INBOUND_QUEUE)).await;
+
+    let records = records(&ctx).await;
+    assert_eq!(records[0].caller.name.as_deref(), Some("Rossi"));
+    assert_eq!(records[0].caller.contact, None);
+}
+
+#[tokio::test]
+async fn name_changed_after_gosub_is_ignored() {
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    // Senza contatto: resta il nome della prima apparizione (il provider),
+    // non quello messo dalla subroutine.
+    run(&ctx, renamed_after_gosub(INBOUND_QUEUE, "Dalla Subroutine")).await;
+    let records = records(&ctx).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].caller.name.as_deref(), Some("Rossi"));
+    assert_eq!(records[0].caller.contact, None);
+
+    // Con il contatto: il nome del contatto, qualunque cosa dica l'evento.
+    let id = add_contact(&ctx, "+393331234567").await;
+    let call = completed_from(renamed_after_gosub(INBOUND_QUEUE, "Dalla Subroutine"));
+    let slugs = vec!["acme".to_string()];
+    let (_, record) = to_record(&ctx, &slugs, call).await.unwrap();
+    assert_eq!(record.caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(record.caller.contact.as_deref(), Some(id.as_str()));
+}
+
+/// L'unica chiamata conclusa dal collettore per questi eventi.
+fn completed_from(events: Vec<CallEvent>) -> yggdrasil_server::cdr::collector::CompletedCall {
+    let mut collector = Collector::new();
+    let mut done = Vec::new();
+    for event in events {
+        done.extend(collector.apply(event));
+    }
+    assert_eq!(done.len(), 1);
+    done.remove(0)
+}

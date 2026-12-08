@@ -6,6 +6,7 @@ use crate::pages::calls::{PlatformCallsPage, TenantCallsPage};
 use crate::pages::cdr::TenantCdrPage;
 use crate::pages::classes::{ClassDetailPage, ClassNewPage, ClassesPage};
 use crate::pages::conferences::{ConferenceDetailPage, ConferenceNewPage, ConferencesPage};
+use crate::pages::contacts::{ContactDetailPage, ContactNewPage, ContactsPage};
 use crate::pages::errors::NotFound;
 use crate::pages::extensions::{ExtensionDetailPage, ExtensionNewPage, ExtensionsPage};
 use crate::pages::firmware::FirmwarePage;
@@ -114,6 +115,9 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/extensions") view=ExtensionsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/extensions/new") view=ExtensionNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/extensions/:number") view=ExtensionDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/contacts") view=ContactsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/contacts/new") view=ContactNewPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/contacts/:id") view=ContactDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones") view=PhonesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/new") view=PhoneNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/phones/:mac") view=PhoneDetailPage ssr=SsrMode::Async />

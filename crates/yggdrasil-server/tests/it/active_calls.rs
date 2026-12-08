@@ -16,6 +16,7 @@ use yggdrasil_server::AppState;
 
 async fn state(mongo: &common::TestMongo, calls: ActiveCalls) -> AppState {
     AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(
             yggdrasil_db::MongoContext::connect(&mongo.uri)
                 .await

@@ -71,6 +71,7 @@ async fn fixture() -> Fixture {
     std::fs::create_dir_all(&config_dir).unwrap();
     let (calls, active_calls) = tokio::sync::watch::channel(ActiveCalls::Unavailable);
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

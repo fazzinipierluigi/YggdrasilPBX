@@ -67,6 +67,15 @@
 #       «rc <codice>», «size <byte>» (o «-») e «sha256 <esadecimale>» (o «-»)
 #       del file scaricato (/work/<nome>.bin), poi «log <ultima riga>» del client.
 #       Codice 0 se il client è stato eseguito, qualunque sia il suo esito.
+#   run.sh invite-from <nome>
+#       stampa la riga «From:» del primo INVITE nel file dei messaggi di quel
+#       sipp (ricevuto da un UAS o inviato da un UAC), senza il fine riga;
+#       fallisce (codice 1) se il file manca o non ha un INVITE con il From.
+#       È il nome del chiamante che la sezione 16t (rubrica) legge sul telefono.
+#   run.sh invite-time <nome>
+#       stampa l'istante del primo INVITE nel file dei messaggi, come
+#       «AAAA-MM-GG HH:MM:SS.microsecondi» (l'orario dell'intestazione del
+#       messaggio, nel fuso del container); fallisce come invite-from.
 #   run.sh sipp-subscribe <nome> <utente> <password> <numero> <pbx>
 #       sottoscrizione BLF (subscribe.xml): SUBSCRIBE con Event: dialog per
 #       <numero> come l'utente SIP <utente> (digest con <password>) verso
@@ -358,6 +367,26 @@ tftp-get)
         echo "sha256 -"
     fi
     echo "log $(tail -n 1 "$work/$name.log" 2>/dev/null || true)"
+    ;;
+invite-from | invite-time)
+    name=$1
+    valid_name "$name"
+    if [ ! -f "$work/$name.msg" ]; then
+        echo "file dei messaggi assente: $work/$name.msg" >&2
+        exit 1
+    fi
+    # Ogni messaggio comincia con «---- AAAA-MM-GG HH:MM:SS.micro», poi una
+    # riga «UDP message sent/received», una vuota e il messaggio.
+    if [ "$command" = invite-from ]; then
+        found=$(awk '/^INVITE sip:/ { inside = 1 } inside && /^From:/ { sub(/\r$/, ""); print; exit }' "$work/$name.msg")
+    else
+        found=$(awk '/^-----------------------------------------------/ { stamp = $2 " " $3 } /^INVITE sip:/ { print stamp; exit }' "$work/$name.msg")
+    fi
+    if [ -z "$found" ]; then
+        echo "nessun INVITE in $work/$name.msg" >&2
+        exit 1
+    fi
+    printf '%s\n' "$found"
     ;;
 sipp-subscribe)
     name=$1

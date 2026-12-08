@@ -150,6 +150,7 @@ async fn env() -> Env {
 /// rigenerazione è quella vera.
 fn app_state(env: &Env) -> AppState {
     AppState {
+        contacts_lookup: Default::default(),
         mongo: env.mongo.clone(),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

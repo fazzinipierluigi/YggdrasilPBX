@@ -72,6 +72,7 @@ async fn fixture() -> Fixture {
     let config = tempdir::Dir::new();
     let (calls_tx, calls_rx) = tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

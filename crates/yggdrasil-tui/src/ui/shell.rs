@@ -21,6 +21,7 @@ use crate::ui::app::{Action, Effects, Env, Purpose, STATUS_PERIOD, decode};
 use crate::ui::backup::BackupView;
 use crate::ui::calls::CallsView;
 use crate::ui::cdr::CdrView;
+use crate::ui::contacts::ContactsView;
 use crate::ui::firmware::FirmwareView;
 use crate::ui::layout::{KeyHint, muted_style, wrapped};
 use crate::ui::logs::LogView;
@@ -64,6 +65,7 @@ pub enum Section {
     LogYggdrasil,
     Cdr,
     Recordings,
+    Contacts,
     Settings,
 }
 
@@ -97,6 +99,7 @@ impl Section {
             Self::LogYggdrasil => "Log Yggdrasil",
             Self::Cdr => "CDR",
             Self::Recordings => "Registrazioni",
+            Self::Contacts => yggdrasil_ui::contacts::PAGE_TITLE,
             Self::Settings => "Impostazioni",
         }
     }
@@ -191,6 +194,9 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                 })
                 .map_or(sections.len(), |index| index + 1);
             sections.splice(at..at, voice_sections);
+            // La rubrica si vede con `Contacts: Elenco`.
+            sections
+                .extend((permissions.contacts >= AccessLevel::Elenco).then_some(Section::Contacts));
             sections.extend(cdr);
             // Le registrazioni seguono il registro chiamate (`CallRecordings`
             // è un altro modulo: `Lettura` basta per vederle).
@@ -240,6 +246,7 @@ pub enum Content {
     Provisioning(ProvisioningView),
     Firmware(Box<FirmwareView>),
     Phones(Box<PhonesView>),
+    Contacts(Box<ContactsView>),
     Backup(BackupView),
     SipTls(SipTlsPage),
     /// Interni, code, audio, IVR, ring group, trunk, rotte, orari e classi
@@ -264,6 +271,7 @@ impl Content {
             Section::Provisioning => (Self::Provisioning(ProvisioningView::new()), Vec::new()),
             Section::Firmware => (Self::Firmware(Box::default()), Vec::new()),
             Section::Phones => (Self::Phones(Box::default()), Vec::new()),
+            Section::Contacts => (Self::Contacts(Box::default()), Vec::new()),
             Section::Backup => (Self::Backup(BackupView::new()), Vec::new()),
             Section::SipTls => (Self::SipTls(SipTlsPage::new()), Vec::new()),
             Section::LogAsterisk => (
@@ -312,6 +320,7 @@ impl Content {
             Self::Provisioning(view) => view.tick(),
             Self::Firmware(view) => view.tick(),
             Self::Phones(view) => view.tick(ctx),
+            Self::Contacts(view) => view.tick(),
             Self::Backup(view) => view.tick(ctx),
             Self::SipTls(view) => view.tick(ctx),
             Self::Manage(view) => view.tick(ctx),
@@ -330,6 +339,7 @@ impl Content {
             Self::Provisioning(view) => view.refresh(),
             Self::Firmware(view) => view.refresh(),
             Self::Phones(view) => view.refresh(),
+            Self::Contacts(view) => view.refresh(),
             Self::Backup(view) => view.refresh(),
             Self::SipTls(view) => view.refresh(),
             Self::Manage(view) => view.refresh(),
@@ -345,6 +355,7 @@ impl Content {
             Self::Log(_, view) => view.editing(),
             Self::Manage(view) => view.captures_input(),
             Self::Cdr(view) => view.captures_input(),
+            Self::Contacts(view) => view.captures_input(),
             _ => false,
         }
     }
@@ -355,6 +366,7 @@ impl Content {
         match self {
             Self::Manage(view) => view.handles_esc(),
             Self::Phones(view) => view.handles_esc(),
+            Self::Contacts(view) => view.handles_esc(),
             Self::Cdr(view) => view.handles_esc(),
             _ => false,
         }
@@ -369,6 +381,7 @@ impl Content {
             Self::Provisioning(view) => view.handle_key(key),
             Self::Firmware(view) => view.handle_key(key),
             Self::Phones(view) => view.handle_key(key, ctx),
+            Self::Contacts(view) => view.handle_key(key, ctx),
             Self::Backup(view) => view.handle_key(key),
             Self::SipTls(view) => view.handle_key(key),
             Self::Manage(view) => view.handle_key(key, ctx),
@@ -397,6 +410,7 @@ impl Content {
             (Self::Provisioning(view), Purpose::Tftp) => view.on_tftp_reply(result),
             (Self::Firmware(view), Purpose::Firmware) => view.on_reply(result),
             (Self::Phones(view), Purpose::Phones(call)) => return view.on_reply(call, result),
+            (Self::Contacts(view), Purpose::Contacts(call)) => return view.on_reply(call, result),
             (Self::Backup(view), Purpose::Backup(call)) => return view.on_reply(call, result),
             (Self::SipTls(view), Purpose::SipTls) => view.on_reply(result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
@@ -421,6 +435,7 @@ impl Content {
             Self::Provisioning(view) => view.keys(),
             Self::Firmware(view) => view.keys(),
             Self::Phones(view) => view.keys(),
+            Self::Contacts(view) => view.keys(ctx),
             Self::Backup(view) => view.keys(),
             Self::SipTls(view) => view.keys(),
             Self::Manage(view) => view.keys(ctx),
@@ -440,6 +455,7 @@ impl Content {
             Self::Provisioning(view) => view.render(frame, area),
             Self::Firmware(view) => view.render(frame, area),
             Self::Phones(view) => view.render(frame, area),
+            Self::Contacts(view) => view.render(frame, area, ctx),
             Self::Backup(view) => view.render(frame, area),
             Self::SipTls(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),

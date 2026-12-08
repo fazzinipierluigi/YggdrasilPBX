@@ -25,6 +25,7 @@ async fn lazy_state() -> AppState {
 
 async fn state_on(uri: &str) -> AppState {
     AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(yggdrasil_db::MongoContext::connect(uri).await.unwrap()),
         key: axum_extra::extract::cookie::Key::generate(),
         shutdown: tokio_util::sync::CancellationToken::new(),

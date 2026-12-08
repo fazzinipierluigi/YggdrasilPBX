@@ -84,6 +84,7 @@ fn test_router(state: AppState) -> Router {
 async fn list_with_elenco_permission_returns_200() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -120,6 +121,7 @@ async fn list_with_elenco_permission_returns_200() {
 async fn list_without_sufficient_permission_returns_403() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -157,6 +159,7 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -203,6 +206,7 @@ async fn create_with_duplicate_name_returns_409() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -261,6 +265,7 @@ async fn create_with_duplicate_name_returns_409() {
 async fn get_unknown_name_returns_404() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -298,6 +303,7 @@ async fn delete_with_scrittura_permission_removes_trunk() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -350,6 +356,7 @@ async fn put_valid_trunk_updates_and_regenerates_config() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -436,6 +443,7 @@ async fn put_unknown_trunk_returns_404_and_does_not_regenerate_config() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -503,6 +511,7 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -564,6 +573,7 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -634,6 +644,7 @@ async fn tls_fixture() -> TlsFx {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(
             yggdrasil_db::MongoContext::connect(&mongo.uri)
                 .await

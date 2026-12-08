@@ -48,6 +48,7 @@ async fn resolves_tenant_from_path_segment() {
     .await
     .unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -90,6 +91,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
     .await
     .unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -123,6 +125,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
 async fn unknown_tenant_slug_returns_404() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -161,6 +164,7 @@ async fn suspended_tenant_returns_403() {
     .await
     .unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -199,6 +203,7 @@ async fn provisioning_tenant_returns_403() {
     .await
     .unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -228,6 +233,7 @@ async fn provisioning_tenant_returns_403() {
 async fn no_active_tenants_at_all_returns_503_on_root_request() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -266,6 +272,7 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
     .await
     .unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

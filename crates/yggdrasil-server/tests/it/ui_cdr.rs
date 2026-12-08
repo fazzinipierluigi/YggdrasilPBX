@@ -45,6 +45,7 @@ async fn fixture() -> Fixture {
         .unwrap();
     let (calls_tx, calls_rx) = tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -298,6 +299,7 @@ fn inbound(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Rossi".to_string()),
             e164: Some(CALLER.to_string()),
             country: Some("IT".to_string()),
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::TenantNumber,
@@ -305,6 +307,7 @@ fn inbound(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Centralino".to_string()),
             e164: Some("+390612345678".to_string()),
             country: None,
+            contact: None,
         },
         outcome: OutcomeKind::Answered,
         answered_by: Some("202".to_string()),
@@ -353,6 +356,7 @@ fn internal(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Mario".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::Extension,
@@ -360,6 +364,7 @@ fn internal(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Luisa".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         outcome: OutcomeKind::NoAnswer,
         answered_by: None,
@@ -390,6 +395,7 @@ fn outbound(id: &str, started_ms: i64) -> CdrRecord {
             name: Some("Mario".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::External,
@@ -397,6 +403,7 @@ fn outbound(id: &str, started_ms: i64) -> CdrRecord {
             name: None,
             e164: Some("+442071234912".to_string()),
             country: Some("GB".to_string()),
+            contact: None,
         },
         outcome: OutcomeKind::Busy,
         answered_by: None,
@@ -1402,4 +1409,113 @@ fn schedule_failover_and_channel_limit_steps() {
         step_columns(&refused),
         ["+0s", "Trunk pieno", "A", "rifiutata come occupato", ""].map(str::to_string)
     );
+}
+
+/// Rubrica (Fase 3, pezzo 6): l'id del contatto segue il nome. Si toglie
+/// quando il nome è censurato o il numero è nascosto, resta per chi vede
+/// i numeri.
+#[test]
+fn censored_name_drops_contact() {
+    use yggdrasil_server::services::cdr::censor;
+    let contact = "65a1b2c3d4e5f60718293a4b".to_string();
+    let mut record = inbound("a", T0);
+    record.caller.name = Some("Mario Rossi".to_string());
+    record.caller.contact = Some(contact.clone());
+
+    // Nessun `PersonalData`, nomi censurati (predefinito): niente contatto.
+    let hidden = censor(record.clone(), &TenantSettings::default(), false);
+    assert_eq!(hidden.caller.name.as_deref(), Some("•••"));
+    assert_eq!(hidden.caller.contact, None);
+
+    // Nome in chiaro ma numero nascosto: il contatto si toglie lo stesso.
+    let names_shown = TenantSettings {
+        mask_external_names: false,
+        ..TenantSettings::default()
+    };
+    let numbers_hidden = censor(record.clone(), &names_shown, false);
+    assert_eq!(numbers_hidden.caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(numbers_hidden.caller.contact, None);
+
+    // Chi vede i numeri vede anche il contatto.
+    let shown = censor(record, &TenantSettings::default(), true);
+    assert_eq!(shown.caller.name.as_deref(), Some("Mario Rossi"));
+    assert_eq!(shown.caller.contact.as_deref(), Some(contact.as_str()));
+}
+
+/// Rubrica (Fase 3, pezzo 6): il link al contatto nel registro compare solo
+/// con `Contacts: Lettura`; senza, l'id non lascia il server (né nel JSON né
+/// nella pagina).
+#[tokio::test]
+async fn contact_link_only_with_contacts_lettura() {
+    let fixture = fixture().await;
+    let contact = "65a1b2c3d4e5f60718293a4b";
+    let mut record = inbound("a", T0);
+    record.caller.contact = Some(contact.to_string());
+    insert(&fixture.state, "acme", &record).await;
+    let with = user_with(
+        &fixture.state,
+        "con-rubrica",
+        vec![
+            (Module::Cdr, Level::Lettura),
+            (Module::PersonalData, Level::Lettura),
+            (Module::Contacts, Level::Lettura),
+        ],
+    )
+    .await;
+    let without = user_with(
+        &fixture.state,
+        "senza-rubrica",
+        vec![
+            (Module::Cdr, Level::Lettura),
+            (Module::PersonalData, Level::Lettura),
+            (Module::Contacts, Level::Elenco),
+        ],
+    )
+    .await;
+
+    let page = search(&fixture, &with).await;
+    assert_eq!(rows(&page)[0]["caller"]["contact"], contact);
+    let page = search(&fixture, &without).await;
+    assert!(rows(&page)[0]["caller"]["contact"].is_null());
+    assert!(
+        !search_with(
+            &fixture,
+            &without,
+            "acme",
+            "number=&from=&to=&direction=&outcome=",
+            0
+        )
+        .await
+        .body
+        .contains(contact)
+    );
+
+    // La pagina: il nome è un link solo con `Contacts: Lettura`.
+    for (cookie, linked) in [(&with, true), (&without, false)] {
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/acme/admin/cdr")
+                    .header(header::COOKIE, cookie.as_str())
+                    .header(header::HOST, "pbx.example.it:8443")
+                    .header(header::ACCEPT, "text/html")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert_eq!(
+            html.contains(&format!("/acme/admin/contacts/{contact}")),
+            linked,
+            "{linked}"
+        );
+        assert!(!html.contains("CdrContactLink") || linked);
+    }
 }

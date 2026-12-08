@@ -38,6 +38,7 @@ async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
     let ctx = MongoContext::connect(&mongo.uri).await.unwrap();
     let (status, receiver) = status_channel();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

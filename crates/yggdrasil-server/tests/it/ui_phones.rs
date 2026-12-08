@@ -65,6 +65,7 @@ async fn fixture() -> Fixture {
         .unwrap();
     let config = tempfile::tempdir().unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

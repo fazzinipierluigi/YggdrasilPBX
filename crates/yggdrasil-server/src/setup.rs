@@ -778,6 +778,7 @@ mod tests {
         .await
         .unwrap();
         let state = AppState {
+            contacts_lookup: Default::default(),
             mongo: std::sync::Arc::new(mongo),
             key: axum_extra::extract::cookie::Key::generate(),
             shutdown: tokio_util::sync::CancellationToken::new(),

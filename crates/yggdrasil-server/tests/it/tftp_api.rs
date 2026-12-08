@@ -70,6 +70,7 @@ async fn fixture() -> Fx {
         asterisk_data_dir: tmp.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         tftp: Default::default(),
+        contacts_lookup: Default::default(),
     };
     state
         .mongo

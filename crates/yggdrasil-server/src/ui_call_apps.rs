@@ -16,7 +16,7 @@ use crate::ui_queues::{QUEUES_ELENCO, QUEUES_LETTURA, QUEUES_SCRITTURA};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::config_gen::refused_exits_for_number;
 use yggdrasil_telephony::follow_me::FollowMeStep;
@@ -650,6 +650,12 @@ pub fn read_import_file(
     if let Some(problem) = sound_file_error(file, 0) {
         return Err(problem);
     }
+    read_import_bytes(base, data_dir, slug, file, MAX_SOUND_FILE, SOUND_TOO_LARGE)
+}
+
+/// La cartella di importazione del tenant `slug` sotto `base`: una cartella
+/// vera (mai un collegamento) fuori dai dati del servizio.
+pub fn import_dir(base: &Path, data_dir: &Path, slug: &str) -> Result<PathBuf, &'static str> {
     let dir = base.join(slug);
     let is_dir = std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir());
     if !is_dir {
@@ -660,6 +666,24 @@ pub fn read_import_file(
     if real.starts_with(&reserved) {
         return Err(SOUND_IMPORT_UNAVAILABLE);
     }
+    Ok(real)
+}
+
+/// Legge `file` (solo un nome, senza controllo del tipo) dalla cartella di
+/// importazione del tenant, con gli stessi controlli di
+/// [`read_import_file`]; oltre `max` byte è `too_large`.
+pub fn read_import_bytes(
+    base: &Path,
+    data_dir: &Path,
+    slug: &str,
+    file: &str,
+    max: u64,
+    too_large: &'static str,
+) -> Result<Vec<u8>, &'static str> {
+    if !sound_import_name_ok(file) {
+        return Err(SOUND_IMPORT_UNAVAILABLE);
+    }
+    let real = import_dir(base, data_dir, slug)?;
     let opened = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -669,16 +693,16 @@ pub fn read_import_file(
     if !meta.is_file() {
         return Err(SOUND_IMPORT_UNAVAILABLE);
     }
-    if meta.len() > MAX_SOUND_FILE {
-        return Err(SOUND_TOO_LARGE);
+    if meta.len() > max {
+        return Err(too_large);
     }
     let mut bytes = Vec::new();
     opened
-        .take(MAX_SOUND_FILE + 1)
+        .take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| SOUND_IMPORT_UNAVAILABLE)?;
-    if bytes.len() as u64 > MAX_SOUND_FILE {
-        return Err(SOUND_TOO_LARGE);
+    if bytes.len() as u64 > max {
+        return Err(too_large);
     }
     Ok(bytes)
 }

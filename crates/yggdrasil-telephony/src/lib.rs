@@ -9,6 +9,8 @@ pub mod cdr;
 pub mod class_of_service;
 pub mod conference;
 pub mod config_gen;
+pub mod config_gen_contacts;
+pub mod contacts;
 mod error;
 pub mod extension;
 pub mod follow_me;

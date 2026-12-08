@@ -168,6 +168,7 @@ async fn fixture_with(astdb: Option<Arc<dyn AstDb>>) -> Fixture {
         .unwrap();
     let config = tempdir::Dir::new();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

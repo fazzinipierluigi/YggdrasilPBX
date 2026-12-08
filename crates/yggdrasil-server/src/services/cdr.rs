@@ -273,6 +273,11 @@ fn censor_party(party: &mut Party, country: &str, numbers_visible: bool, mask_na
     if party.name.is_some() && (mask_names || carries_number) {
         party.name = Some(MASKED_NAME.to_string());
     }
+    // Il contatto della rubrica segue il nome (spec §11): si toglie quando
+    // il nome è censurato o il numero è nascosto.
+    if mask_names || carries_number || !numbers_visible {
+        party.contact = None;
+    }
 }
 
 fn censor_step(step: &mut Step, country: &str, numbers_visible: bool, extensions: &[String]) {
@@ -370,6 +375,14 @@ pub async fn settings_update(
             },
             error => ServiceError::internal(error),
         })?;
+    if new.default_country != previous.default_country {
+        // Le chiavi dei numeri della rubrica dipendono dal Paese (spec
+        // della rubrica, §7.5): si riscrivono prima di rispondere.
+        yggdrasil_telephony::contacts::ContactStore::shared(&tenant.db)
+            .rekey(&new.default_country)
+            .await
+            .map_err(ServiceError::internal)?;
+    }
     if new.timezone != previous.timezone || new.language != previous.language {
         super::regenerate_and_reload(state).await?;
     }
@@ -430,6 +443,7 @@ mod tests {
             name: Some(name.to_string()),
             e164: Some(number.to_string()),
             country: None,
+            contact: None,
         }
     }
 
@@ -608,6 +622,7 @@ mod tests {
             name: Some("299123456".to_string()),
             e164: Some("+299123456".to_string()),
             country: Some("GL".to_string()),
+            contact: None,
         };
         let censored = censor(input, &settings, false);
         assert_eq!(censored.caller.name.as_deref(), Some(MASKED_NAME));
@@ -636,6 +651,7 @@ mod tests {
             name: None,
             e164: Some("+390612345678".to_string()),
             country: Some("IT".to_string()),
+            contact: None,
         };
         let settings = TenantSettings {
             default_country: "FR".to_string(),

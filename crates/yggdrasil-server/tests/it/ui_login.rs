@@ -27,6 +27,7 @@ const PLATFORM_LOGIN_PAGE: &str = "https://pbx.example/platform/login";
 
 fn app_state(ctx: yggdrasil_db::MongoContext) -> AppState {
     AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

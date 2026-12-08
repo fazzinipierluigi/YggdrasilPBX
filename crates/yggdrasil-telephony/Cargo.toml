@@ -26,6 +26,9 @@ rubato = { workspace = true }
 minijinja = { workspace = true }
 serde_json = { workspace = true }
 quick-xml = "0.41.0"
+csv = { workspace = true }
+encoding_rs = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [dev-dependencies]
 yggdrasil-testkit = { workspace = true }

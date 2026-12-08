@@ -30,6 +30,8 @@ pub enum Module {
     Conferences,
     /// Telefoni e provisioning.
     Phones,
+    /// Rubrica aziendale condivisa e nome del chiamante.
+    Contacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -113,6 +115,7 @@ mod tests {
             (Module::Voicemail, "Voicemail"),
             (Module::Conferences, "Conferences"),
             (Module::Phones, "Phones"),
+            (Module::Contacts, "Contacts"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));

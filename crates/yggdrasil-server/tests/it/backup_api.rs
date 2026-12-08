@@ -154,6 +154,7 @@ async fn fixture_with(asterisk: bool) -> Fixture {
         BackupShared::new(dir.clone())
     };
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo,
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

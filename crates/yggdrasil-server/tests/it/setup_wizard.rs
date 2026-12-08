@@ -35,6 +35,7 @@ async fn body_text(response: axum::http::Response<axum::body::Body>) -> String {
 async fn step1_creates_platform_admin() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -72,6 +73,7 @@ async fn step1_creates_platform_admin() {
 async fn step1_twice_with_same_username_is_rejected_by_step_guard() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -125,6 +127,7 @@ async fn step1_twice_with_same_username_is_rejected_by_step_guard() {
 async fn step1_twice_with_different_username_is_still_rejected() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -189,6 +192,7 @@ async fn step1_twice_with_different_username_is_still_rejected() {
 async fn step1_empty_email_field_is_stored_as_none() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -242,6 +246,7 @@ async fn create_platform_admin_directly(state: &AppState) {
 async fn step2_creates_tenant_admin_with_tenant_admin_role() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -289,6 +294,7 @@ async fn step2_creates_tenant_admin_with_tenant_admin_role() {
 async fn step2_twice_fails_the_second_time() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -340,6 +346,7 @@ async fn step2_twice_fails_the_second_time() {
 async fn step2_rejects_slug_of_tenant_already_active_created_outside_the_wizard() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -404,6 +411,7 @@ async fn step2_rejects_slug_of_tenant_already_active_created_outside_the_wizard(
 async fn step2_with_weak_password_returns_400_not_500() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -445,6 +453,7 @@ async fn step2_recovers_after_weak_password_on_same_slug() {
     // mutante prima di `create_user`, non la prima).
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -501,6 +510,7 @@ async fn step2_recovers_after_weak_password_on_same_slug() {
 async fn get_setup_resumes_at_step2_when_step1_already_done() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -564,6 +574,7 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
     let mongo = common::start().await;
     let shutdown = tokio_util::sync::CancellationToken::new();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: shutdown.clone(),
@@ -612,6 +623,7 @@ async fn step3_writes_placeholder_platform_config_and_cancels_shutdown_token() {
 async fn step3_with_release_writes_real_values_and_plain_restart_message() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -681,6 +693,7 @@ async fn step3_with_release_writes_real_values_and_plain_restart_message() {
 async fn step3_without_release_still_asks_for_the_manual_update() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -717,6 +730,7 @@ async fn step3_without_release_still_asks_for_the_manual_update() {
 async fn step3_twice_is_idempotent_not_a_500() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -782,6 +796,7 @@ async fn step3_twice_is_idempotent_not_a_500() {
 async fn historic_step_pages_redirect_to_the_leptos_wizard() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -874,6 +889,7 @@ async fn cross_site_wizard_posts_are_rejected() {
     let mongo = common::start().await;
     let shutdown = tokio_util::sync::CancellationToken::new();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: shutdown.clone(),

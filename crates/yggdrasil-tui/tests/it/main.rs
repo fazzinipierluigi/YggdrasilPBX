@@ -10,6 +10,7 @@ mod offline;
 mod render;
 mod render_backup;
 mod render_call_apps;
+mod render_contacts;
 mod render_manage;
 mod render_phone_files;
 mod render_phone_keys;

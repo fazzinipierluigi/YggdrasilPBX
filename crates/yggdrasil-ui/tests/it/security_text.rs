@@ -178,6 +178,87 @@ fn domain_refusals_map_to_shared_texts() {
     assert_eq!(phone_no_secure_sip_mac("altro"), None);
 }
 
+// --- Rubrica (Fase 3, pezzo 6) ---------------------------------------------
+
+use yggdrasil_ui::contacts::{
+    self as contacts, CallerNameMode, ImportMode, MESSAGES as CONTACT_MESSAGES, NumberType,
+    caller_name_label, known_row_message, number_type_label,
+};
+
+#[test]
+fn every_contacts_message_reaches_the_browser() {
+    for message in CONTACT_MESSAGES {
+        assert!(MANAGE_MESSAGES.contains(message), "{message}");
+        if !message.contains("{}") {
+            assert!(is_manage_message(message), "{message}");
+        }
+    }
+    // Ogni testo del dominio, con i suoi parametri.
+    for message in [
+        "Il campo nome supera i 100 caratteri",
+        "Il campo azienda supera i 150 caratteri",
+        "Il campo email supera i 254 caratteri",
+        "Il campo note supera i 2000 caratteri",
+        "Il campo cognome contiene caratteri non ammessi",
+        "La colonna Cellulare è ripetuta nell'intestazione",
+        "Colonna sconosciuta ignorata: Indirizzo",
+    ] {
+        assert!(is_manage_message(message), "{message}");
+    }
+    // Un testo libero (il nome di una colonna con spazi) non passa.
+    assert!(!is_manage_message(
+        "Colonna sconosciuta ignorata: due parole"
+    ));
+}
+
+#[test]
+fn row_messages_outside_the_list_become_a_fixed_text() {
+    let known = |message: &str| is_manage_message(message);
+    assert_eq!(
+        known_row_message(contacts::ID_REPEATED, known).as_deref(),
+        Some(contacts::ID_REPEATED)
+    );
+    assert_eq!(
+        known_row_message("Colonna sconosciuta ignorata: due parole", known).as_deref(),
+        Some(contacts::UNKNOWN_COLUMN_ANY)
+    );
+    assert_eq!(known_row_message("segreto: 3331234567", known), None);
+}
+
+#[test]
+fn contacts_texts_keep_the_values_of_the_spec() {
+    assert_eq!(contacts::PAGE_TITLE, "Rubrica");
+    assert_eq!(contacts::TAB_CONTACTS, "Contatti");
+    assert_eq!(contacts::TAB_IMPORT_EXPORT, "Importa ed esporta");
+    assert_eq!(contacts::TAB_SETTINGS, "Impostazioni");
+    assert_eq!(contacts::NEW_CONTACT, "Nuovo contatto");
+    assert_eq!(contacts::IMPORT_MODE_ADD, "Aggiungi");
+    assert_eq!(contacts::IMPORT_MODE_REPLACE, "Sostituisci la rubrica");
+    assert_eq!(number_type_label(NumberType::Cellulare), "Cellulare");
+    for kind in NumberType::ALL {
+        assert_eq!(NumberType::from_value(kind.value()), Some(kind));
+        let serde = serde_json::to_string(&kind).unwrap();
+        assert_eq!(serde, format!("\"{}\"", kind.value()));
+    }
+    for mode in CallerNameMode::ALL {
+        assert_eq!(CallerNameMode::from_value(mode.value()), Some(mode));
+        let serde = serde_json::to_string(&mode).unwrap();
+        assert_eq!(serde, format!("\"{}\"", mode.value()));
+        let (label, explanation) = caller_name_label(mode);
+        assert!(!label.is_empty() && !explanation.is_empty());
+    }
+    assert_eq!(
+        ImportMode::from_value("sostituisci"),
+        Some(ImportMode::Sostituisci)
+    );
+    assert_eq!(ImportMode::from_value("altro"), None);
+    assert_eq!(contacts::report_text(3, 2, 0), "3 nuovi, 2 aggiornati");
+    assert_eq!(
+        contacts::report_text(3, 2, 5),
+        "3 nuovi, 2 aggiornati, 5 tolti"
+    );
+}
+
 /// I testi del TFTP (Fase 3, pezzo 5) arrivano al browser dall'elenco chiuso
 /// e le porte rifiutate hanno i messaggi dei 422.
 #[test]

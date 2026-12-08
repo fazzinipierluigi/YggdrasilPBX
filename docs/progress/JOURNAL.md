@@ -3430,3 +3430,68 @@ hardware; con più indirizzi sull'host la risposta esce dall'indirizzo scelto da
 Plug-and-Play SIP nel backlog della Fase 11 (motivo e strada senza patch nel Task 1, §2).
 Ruling del piano: 6 (la 16s dentro la `direct_tls` della 16o, `NET_ADMIN` solo al sistema in
 prova), 3 (suite nuove e client reali solo nella 16s) e 8 (nessuna ondata finale pianificata).
+
+## 2026-12-08 — Fase 3, pezzo 6: prova end-to-end 16t (Task 8)
+
+Sezione 16t dopo la «16o (fine)»: interni 176 e 177, DID 0612000176 e 0612000177, rotte `ct16t`,
+`ct16t2` e `ct16tu`; ruoli e utenti di prova creati da `install-test.sh` (`rubrica-ruoli`,
+`rubrica-seed`); scenario SIPp `contacts16t/call-from.xml` e `run.sh invite-from` e
+`invite-time` per leggere sul telefono il nome e l'istante dell'INVITE. I 23 casi della spec §19:
+seed, CRUD, permessi, ricerca, anteprima e tutto-o-niente, importazione «aggiungi» (Windows-1252,
+ID, pagine), esportazione e ritorno, «sostituisci», limiti, nome in entrata (anche con regola
+d'orario verso 177, una sola richiesta con `d=extension:177`), forme internazionali, opzioni,
+numero sconosciuto, duplicati, caratteri, guasto, listener, configurazione invariata, registro,
+Paese, isolamento, pannello e TUI, backup, riservatezza. Esito: debian-12 verde con
+`E2E_SECTIONS=16t` (692 verifiche in tutto, 280 della 16t, 4 min 46 s); alpine-3.22 e la suite
+intera rinviate alla fine della Fase 3. Latenza misurata: l'INVITE al telefono arriva 7 ms dopo
+quello al PBX con il nome trovato e 6 ms con il listener irraggiungibile (la ricerca sui 20 000
+contatti si misura nei test del Task 3). Il controllo 16m di `check-security` non cambia (17).
+
+Cose imparate dalla prova reale:
+- La riscrittura di `YGG_LOOKUP` ogni 30 s può rimettere l'indirizzo vero fra l'impostazione e la
+  chiamata: le prove con l'inoltratore e con la porta chiusa si ripetono fino a 3 volte.
+- Un'anteprima con errori riporta in `created` quanti contatti si creerebbero: non è zero.
+- Il filtro per numero del registro non trova il DID scritto per intero: la prova legge la prima
+  pagina senza filtro.
+- Le versioni di migrazione sono `Long` in mongosh: si convertono con `Number` prima di ordinarle.
+- Due volte su otto la prova si è fermata prima della 16t (wizard di setup e trunk `reg` della
+  16c, stato 000): ritentata, senza relazione con la rubrica.
+
+Difetto trovato (da decidere): `contacts_export_path` della TUI scrive in
+`/srv/yggdrasil-import/<tenant>/`, ma l'unità ha `ProtectSystem=strict` con
+`ReadWritePaths=/var/lib/yggdrasil /etc/yggdrasil/asterisk /var/log/yggdrasil` e `install.sh` crea la
+cartella `root:yggdrasil` 0750: l'esportazione non può riuscire sotto systemd. La 16t fissa
+l'errore chiaro sul campo file. Strade: spostare l'esportazione sotto `/var/lib/yggdrasil` o dare
+al servizio una cartella scrivibile.
+
+Risolto (Task 10 del piano): l'esportazione scrive in `/var/lib/yggdrasil/exports/<tenant>/`
+(cartelle `0700` create dal servizio, file `0600`, pulizia notturna dopo 7 giorni), dentro
+`ReadWritePaths` con systemd e scrivibile anche con OpenRC. Il codice ci scriveva già dal commit
+`20e6ccf`, ma la 16t aspettava ancora l'errore (e su alpine falliva perché la scrittura riusciva). La risposta della TUI porta anche il percorso completo (`path`), che la
+schermata mostra. La 16t ora controlla che l'esportazione riesca (percorso, `yggdrasil:yggdrasil`
+0600, intestazione, una riga per contatto) e toglie il file; la sezione 21 controlla i permessi
+di `/var/lib/yggdrasil/exports`.
+
+Limiti: nessun telefono fisico; vCard, Google e Outlook nel backlog; nome solo in entrata;
+verbosità di Asterisk da non alzare a 3 o più in produzione, perché mostra la chiave del listener
+(vincolo 6). Ruling del piano: 8 (la 16t dopo la «16o (fine)» con interni e DID propri), 1 (prove
+preliminari come cancello), 9 (i `Gosub` per ramo già scritti) e 10 (nessuna ondata finale
+pianificata).
+
+**Chiusura del pezzo 6 (2026-12-08).** Riallineato al nuovo processo di test (un binario per
+crate, nextest, pool MongoDB). Giro completo finale: debian-12 verde con 3747 verifiche,
+alpine-3.22 verde con 3749 verifiche; suite della workspace 3307 test verdi. Difetti trovati
+dai giri completi e corretti:
+- esportazione della rubrica dalla TUI: la 16t fissava ancora il vecchio «limite noto», mentre
+  il servizio scrive già in `/var/lib/yggdrasil/exports/<slug>/` (cartella `0700`, file `0600`);
+  ora la risposta porta anche il percorso completo, che la TUI mostra (Task 10);
+- configurazione generata dipendente dall'ordine naturale di MongoDB: interni, code e trunk si
+  leggevano senza ordinamento, e il ripristino del tenant della 16t li riscriveva in un altro
+  ordine, cambiando `extensions.conf`. Ora `list_extensions`, `list_queues` e `list_trunks`
+  ordinano per `_id`, con una prova che reinserisce i documenti al contrario;
+- prove end-to-end: le migrazioni attese si cercano fra quelle registrate e non come ultima;
+  la 16r aspetta la 5061 dopo il cambio di certificato del caso 18 (la ricarica ricrea il
+  trasporto TLS, spec §6.2 del pezzo 4); la 16t stampa il diff di `extensions.conf` se il
+  confronto finale non torna.
+Ambiente: su alpine serve un `age` statico (`YGGDRASIL_AGE_DIR`), e l'archivio di Asterisk
+va collegato nei worktree.

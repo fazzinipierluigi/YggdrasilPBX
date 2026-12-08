@@ -69,6 +69,7 @@ async fn fixture_with(
     let config = tempdir::Dir::new();
     let (calls_tx, calls_rx) = tokio::sync::watch::channel(calls);
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

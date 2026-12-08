@@ -54,6 +54,7 @@ fn record() -> CdrRecord {
             name: Some("Rossi".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         callee: Party {
             kind: PartyKind::Extension,
@@ -61,6 +62,7 @@ fn record() -> CdrRecord {
             name: Some("Anna".to_string()),
             e164: None,
             country: None,
+            contact: None,
         },
         outcome: OutcomeKind::Answered,
         answered_by: Some("201".to_string()),

@@ -320,6 +320,16 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::FirmwareLibrary
         | Op::FirmwareDefaultSet { .. }
         | Op::FirmwareDelete { .. }) => super::phones::run(op, t).await,
+        op @ (Op::ContactsList { .. }
+        | Op::ContactGet { .. }
+        | Op::ContactSave { .. }
+        | Op::ContactDelete { .. }
+        | Op::ContactsDelete { .. }
+        | Op::ContactLookup { .. }
+        | Op::ContactsImportPath { .. }
+        | Op::ContactsExportPath { .. }
+        | Op::ContactsSettingsGet
+        | Op::ContactsSettingsSet { .. }) => super::contacts::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }

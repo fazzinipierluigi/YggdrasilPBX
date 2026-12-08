@@ -63,6 +63,9 @@ pub struct Permissions {
     /// Telefoni e provisioning.
     #[serde(default)]
     pub phones: AccessLevel,
+    /// Rubrica condivisa.
+    #[serde(default)]
+    pub contacts: AccessLevel,
 }
 
 impl Permissions {
@@ -85,6 +88,7 @@ impl Permissions {
             conferences: level,
             call_recordings: level,
             phones: level,
+            contacts: level,
         }
     }
 }
@@ -611,6 +615,38 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     // TFTP integrato (Fase 3, pezzo 5).
     crate::phones::INVALID_TFTP_PORT,
     crate::phones::TFTP_PORT_IS_SIP,
+    // Rubrica (Fase 3, pezzo 6): testi condivisi con la TUI.
+    crate::contacts::NAME_REQUIRED,
+    crate::contacts::FIELD_TOO_LONG_100,
+    crate::contacts::FIELD_TOO_LONG_150,
+    crate::contacts::FIELD_TOO_LONG_254,
+    crate::contacts::FIELD_TOO_LONG_2000,
+    crate::contacts::FIELD_BAD_CHARS,
+    crate::contacts::INVALID_CONTACT_EMAIL,
+    crate::contacts::TOO_MANY_NUMBERS,
+    crate::contacts::INVALID_CONTACT_NUMBER,
+    crate::contacts::DUPLICATE_CONTACT_NUMBER,
+    crate::contacts::CONTACTS_FULL,
+    crate::contacts::QUERY_TOO_LONG,
+    crate::contacts::PAGE_OUT_OF_RANGE,
+    crate::contacts::TOO_MANY_IDS,
+    crate::contacts::INVALID_CONTACT_ID,
+    crate::contacts::INVALID_NUMBER_TYPE,
+    crate::contacts::INVALID_CALLER_NAME,
+    crate::contacts::INVALID_FORM_PAYLOAD,
+    crate::contacts::FILE_TOO_BIG,
+    crate::contacts::FILE_EMPTY,
+    crate::contacts::FILE_NO_COLUMNS,
+    crate::contacts::FILE_UNREADABLE,
+    crate::contacts::FILE_TOO_MANY_ROWS,
+    crate::contacts::COLUMN_REPEATED,
+    crate::contacts::ROW_TOO_WIDE,
+    crate::contacts::ID_INVALID,
+    crate::contacts::ID_REPEATED,
+    crate::contacts::ID_UNKNOWN,
+    crate::contacts::UNKNOWN_COLUMN,
+    crate::contacts::UNKNOWN_COLUMN_ANY,
+    crate::contacts::NOT_UTF8,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -856,6 +892,18 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "sip_host",
     "public_url",
     "allow_plain_http",
+    // Rubrica (Fase 3, pezzo 6).
+    "first_name",
+    "last_name",
+    "company",
+    "notes",
+    "numbers",
+    "ids",
+    "q",
+    "page",
+    "file",
+    "caller_name",
+    "contacts",
     // Tasti, linee in più e impostazioni dei telefoni (Fase 3, pezzo 2).
     "extra_lines",
     "expansion_modules",
@@ -921,6 +969,8 @@ mod backend {
         pub firmware: crate::server::firmware::FirmwareBackend,
         /// SIP cifrato della piattaforma (Fase 3, pezzo 4).
         pub sip_tls: crate::server::sip_tls::SipTlsBackend,
+        /// Rubrica condivisa del tenant (Fase 3, pezzo 6).
+        pub contacts: crate::server::contacts::ContactsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,

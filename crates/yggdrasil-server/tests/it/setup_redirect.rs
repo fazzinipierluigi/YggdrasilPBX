@@ -21,6 +21,7 @@ fn test_router(state: AppState) -> Router {
 async fn non_setup_route_is_redirected_to_setup() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -61,6 +62,7 @@ async fn non_setup_route_is_redirected_to_setup() {
 async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -101,6 +103,7 @@ async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
 async fn setup_route_itself_is_not_redirected() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -134,6 +137,7 @@ async fn setup_route_itself_is_not_redirected() {
 async fn healthz_is_served_in_setup_mode_without_redirect() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -167,6 +171,7 @@ async fn healthz_is_served_in_setup_mode_without_redirect() {
 async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

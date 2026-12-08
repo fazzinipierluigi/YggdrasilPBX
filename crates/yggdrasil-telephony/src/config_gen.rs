@@ -91,6 +91,8 @@ pub const TENANT_MOH_CONF: &str = "musiconhold-tenants.conf";
 
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
+use crate::config_gen_contacts::{cnam_context, cnam_gosub};
+use crate::contacts::{CallerNameMode, ContactStore, load_contacts_settings};
 use crate::error::TelephonyError;
 use crate::extension::{
     Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode, is_numeric_number,
@@ -1558,6 +1560,14 @@ fn inbound_trunk_context(
             steps.push(format!(
                 "GotoIf($[${{YGG_SCH}}=1]?{rule_context},{position},1)"
             ));
+            // Nome del chiamante: primo passo del ramo della regola.
+            let rule_target = if targets.cnam {
+                std::iter::once(cnam_gosub(slug, destination))
+                    .chain(rule_target)
+                    .collect()
+            } else {
+                rule_target
+            };
             rule_targets.push_str(&exten_block(&position.to_string(), &rule_target));
         }
         if !rule_targets.is_empty() {
@@ -1567,6 +1577,11 @@ fn inbound_trunk_context(
                 route.destination.kind.as_storage_str()
             ));
             rule_contexts.push_str(&format!("[{rule_context}]\n{rule_targets}\n"));
+        }
+        // Nome del chiamante: dopo registrazione e regole, subito prima
+        // della destinazione predefinita.
+        if targets.cnam {
+            steps.push(cnam_gosub(slug, &route.destination));
         }
         steps.extend(target);
         let steps = trunk_tls_guarded(trunk, steps);
@@ -1639,6 +1654,9 @@ struct InboundTargets<'a> {
     apps: &'a apps::AppTargets<'a>,
     /// Registrazioni del tenant (vedi `config_gen_recording.rs`).
     recording: &'a rec::TenantRecording<'a>,
+    /// Nome del chiamante dalla rubrica: un `Gosub` per ramo di
+    /// destinazione (vedi `config_gen_contacts.rs`).
+    cnam: bool,
 }
 
 impl InboundTargets<'_> {
@@ -2609,6 +2627,10 @@ struct TenantData {
     recording_announce_sound: Option<String>,
     /// Trunk saltati dal degrado del SIP cifrato (spec §12).
     tls_trunks_skipped: usize,
+    /// Nome del chiamante dalla rubrica (Fase 3, pezzo 6, spec §9.2): almeno
+    /// un contatto e `caller_name` diverso da `mai`. Senza, né la subroutine
+    /// né i `Gosub` (testo identico a prima).
+    cnam: bool,
 }
 
 /// Perché un trunk non entra nella configurazione.
@@ -2821,7 +2843,9 @@ async fn load_tenant(
     ivrs.retain(|ivr| valid_name("l'IVR", &ivr.name));
     let mut ring_groups = list_ring_groups(&db).await?;
     ring_groups.retain(|group| valid_name("il ring group", &group.name));
+    let cnam = caller_name_lookup(slug.as_str(), &db).await;
     Ok(TenantData {
+        cnam,
         classes,
         schedules,
         timezone,
@@ -2842,6 +2866,26 @@ async fn load_tenant(
         outbound_routes: list_outbound_routes(&db).await?,
         inbound_routes: list_inbound_routes(&db).await?,
         slug,
+    })
+}
+
+/// `true` se il tenant ha almeno un contatto nella rubrica condivisa e
+/// `caller_name` diverso da `mai` (spec §9.2). Rubrica o impostazioni
+/// illeggibili: nessuna ricerca, con un `warn` (la chiamata tiene il nome
+/// del provider, la generazione continua).
+async fn caller_name_lookup(slug: &str, db: &mongodb::Database) -> bool {
+    let read = async {
+        let settings = load_contacts_settings(db).await?;
+        if settings.caller_name == CallerNameMode::Mai {
+            return Ok(false);
+        }
+        Ok::<bool, TelephonyError>(ContactStore::shared(db).count().await? > 0)
+    };
+    read.await.unwrap_or_else(|error| {
+        tracing::warn!(
+            "tenant {slug}: rubrica illeggibile ({error}); nessuna ricerca del nome del chiamante"
+        );
+        false
     })
 }
 
@@ -3836,6 +3880,7 @@ pub async fn generate_config_with_ca_root(
             schedules: &schedules,
             apps: &apps,
             recording: &recording,
+            cnam: tenant.cnam,
         };
 
         for trunk in &tenant.trunks {
@@ -3855,6 +3900,9 @@ pub async fn generate_config_with_ca_root(
                 inbound_trunk_context(slug_str, trunk, &tenant.inbound_routes, &targets);
             tenant_contexts.push_str(&inbound);
             tenant_contexts.push_str(&rules);
+        }
+        if tenant.cnam {
+            tenant_contexts.push_str(&cnam_context(slug_str));
         }
         tenant_contexts.push_str(&schedule_contexts);
         tenant_contexts.push_str(&app_contexts);

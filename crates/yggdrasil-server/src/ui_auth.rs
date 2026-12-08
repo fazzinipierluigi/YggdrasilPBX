@@ -459,6 +459,23 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::PlatformSession,
         operation: "ui.platform_firmware",
     },
+    // Rubrica (Fase 3, pezzo 6): elenco `Contacts: Elenco`, creazione
+    // `Scrittura`, pagina del contatto `Lettura`.
+    UiPage {
+        path: "/{tenant}/admin/contacts",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_ELENCO),
+        operation: "ui.contacts",
+    },
+    UiPage {
+        path: "/{tenant}/admin/contacts/new",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+        operation: "ui.contact_new",
+    },
+    UiPage {
+        path: "/{tenant}/admin/contacts/{id}",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_LETTURA),
+        operation: "ui.contact_detail",
+    },
     // SIP cifrato (Fase 3, pezzo 4): solo la piattaforma.
     UiPage {
         path: "/platform/admin/sip-tls",
@@ -1791,6 +1808,55 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.phone_firmware_choice",
         probe_body: "tenant=acme&vendor=yealink&model=T54W&choice=platform",
     },
+    // Rubrica del tenant (modulo `Contacts`).
+    UiServerFn {
+        path: "/api/contacts_list",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_ELENCO),
+        operation: "ui.manage.contacts_list",
+        probe_body: "tenant=acme&q=&page=0",
+    },
+    UiServerFn {
+        path: "/api/contact_get",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_LETTURA),
+        operation: "ui.manage.contact_get",
+        probe_body: "tenant=acme&id=65a1b2c3d4e5f60718293a4b",
+    },
+    UiServerFn {
+        path: "/api/contact_save",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+        operation: "ui.manage.contact_save",
+        probe_body: "tenant=acme&id=&payload=%7B%7D",
+    },
+    UiServerFn {
+        path: "/api/contact_delete",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+        operation: "ui.manage.contact_delete",
+        probe_body: "tenant=acme&id=65a1b2c3d4e5f60718293a4b",
+    },
+    UiServerFn {
+        path: "/api/contacts_delete",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+        operation: "ui.manage.contacts_delete",
+        probe_body: "tenant=acme&ids=",
+    },
+    UiServerFn {
+        path: "/api/contacts_settings",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_LETTURA),
+        operation: "ui.manage.contacts_settings",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/contacts_settings_save",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+        operation: "ui.manage.contacts_settings_save",
+        probe_body: "tenant=acme&caller_name=sempre",
+    },
+    UiServerFn {
+        path: "/api/contact_lookup",
+        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_ELENCO),
+        operation: "ui.manage.contact_lookup",
+        probe_body: "tenant=acme&number=0612345",
+    },
     // SIP cifrato della piattaforma.
     UiServerFn {
         path: "/api/platform_sip_tls",
@@ -2485,6 +2551,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         conferences: level(Module::Conferences),
         call_recordings: level(Module::CallRecordings),
         phones: level(Module::Phones),
+        contacts: level(Module::Contacts),
     }
 }
 
@@ -3200,6 +3267,7 @@ mod tests {
                 conferences: AccessLevel::Nessuno,
                 call_recordings: AccessLevel::Nessuno,
                 phones: AccessLevel::Nessuno,
+                contacts: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

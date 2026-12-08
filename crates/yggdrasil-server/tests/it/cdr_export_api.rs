@@ -57,6 +57,7 @@ async fn fixture() -> Fixture {
     let config_dir = dir.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -182,6 +183,7 @@ fn party(kind: PartyKind, number: &str, name: &str) -> Party {
         name: Some(name.to_string()),
         e164: matches!(kind, PartyKind::External).then(|| number.to_string()),
         country: matches!(kind, PartyKind::External).then(|| "IT".to_string()),
+        contact: None,
     }
 }
 

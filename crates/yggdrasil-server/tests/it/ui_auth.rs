@@ -26,6 +26,7 @@ async fn state() -> (common::TestMongo, AppState) {
         .await
         .unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
@@ -436,6 +437,7 @@ async fn unreachable_mongodb_gives_the_themed_503() {
             .await
             .unwrap();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

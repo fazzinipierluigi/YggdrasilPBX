@@ -63,6 +63,7 @@ async fn fixture() -> Fixture {
         asterisk_data_dir: config.path().to_path_buf(),
         asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
         tftp: Default::default(),
+        contacts_lookup: Default::default(),
         sip_tls: Default::default(),
         provisioning: Default::default(),
     };

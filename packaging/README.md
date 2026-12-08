@@ -1659,10 +1659,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16s`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16t`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16s` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16t` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2431,6 +2431,44 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     gira per ultimo perché spegne il TLS riavviando Asterisk. Limiti: nessun telefono fisico, i
     valori DHCP con `assumption` restano da confermare su hardware. I controlli di
     `check-security` della 16m passano da 16 a 17.
+16t. Rubrica condivisa e nome del chiamante (Fase 3, pezzo 6). Gira dopo la «16o (fine)» e vuole solo
+    la 16c (tenant acme e beta, trunk `prov`, sessioni, telefoni SIPp): indipendente da TLS e
+    provisioning. Interni 176 e 177 (porte 5176 e 5177), rotte `ct16t` (DID 0612000176 a 176),
+    `ct16t2` (DID 0612000177 a 177) e `ct16tu` (uscita `_3331234567`, prefisso 39). Strumenti
+    nuovi: scenario `packaging/test/sipp/contacts16t/call-from.xml` (il provider chiama con
+    numero e nome del `From` a scelta), `run.sh invite-from` e `run.sh invite-time` (il telefono
+    SIPp legge il nome e l'istante dell'INVITE), operazioni `rubrica-ruoli` e `rubrica-seed` di
+    `install-test.sh`, un piccolo inoltratore python3 che mostra la richiesta del listener. Casi
+    provati: seed (Contacts Scrittura a `tenant-admin`, Nessuno a `privacy-admin`, seed 8,
+    migrazione 18, indici); CRUD con rifiuti 422; permessi (Elenco: nessuna email né note, dettaglio
+    403; senza modulo: 403); ricerca (accenti, AND, cifre, metacaratteri letterali, limiti);
+    CSV (anteprima con errori di riga e colonna, Windows-1252 con 120 contatti, aggiornamento per
+    ID, pagine da 50, esportazione con formule protette, «sostituisci» identico byte per byte,
+    «sostituisci» con 10 righe, 413 e 422); nome in entrata (forme nazionale e internazionale,
+    meno di 1 s, regola d'orario con una sola richiesta `d=extension:177` e una sola intestazione
+    `X-Ygg-Key`, opzioni sempre, se_manca e mai, risposta 404 con corpo che non diventa il nome,
+    numero sconosciuto, duplicati, UTF-8 e nome ostile ripulito senza che giri un comando,
+    guasto del listener con chiamata entro 2 s e ripresa alla riscrittura); listener solo su
+    127.0.0.1 con 403 a corpo vuoto senza chiave o con la chiave sbagliata; registro chiamate
+    (nome e contatto in entrata e in uscita, censura senza `PersonalData`, CSV); Paese del tenant
+    (CH e IT); isolamento fra tenant; pannello e TUI; backup e ripristino del tenant; riservatezza
+    (nomi, numeri, email e chiave assenti dai log e da audit); `extensions.conf` identico a prima
+    del primo contatto una volta tolti tutti i contatti. Misure: l'INVITE arriva al telefono 7 ms
+    dopo quello al PBX con il nome trovato e 6 ms con il listener irraggiungibile. Scostamenti
+    dalla spec (§19): ordine dei casi; nel caso 9 un inoltratore fa da listener per una sola
+    chiamata (il vero non mostra le richieste); la risposta 404 con corpo viene da un ascoltatore
+    di prova; il caso 20 non chiama via SIP un DID di beta (beta non ha trunk) e prova
+    l'isolamento con le ricerche e con richieste dirette a `/cnam/<slug>`; il guasto del caso 15
+    si rifà fino a 3 volte perché il servizio riscrive `YGG_LOOKUP` ogni 30 s; il registro si
+    legge senza filtro sul numero. L'esportazione della rubrica dalla TUI
+    (`contacts_export_path`) scrive in `/var/lib/yggdrasil/exports/<tenant>/` (cartelle
+    `yggdrasil:yggdrasil` 0700 create dal servizio, file 0600, scrivibili con systemd e con
+    OpenRC; la cartella di importazione resta in sola lettura per il servizio): la prova controlla
+    percorso, proprietario e modo, intestazione e una riga per contatto, poi toglie il file; la
+    sezione 21 controlla che tutto in `/var/lib/yggdrasil/exports` sia solo dell'utente di
+    servizio. Limiti: nessun telefono fisico; vCard, Google e Outlook nel
+    backlog; il nome si cerca solo in entrata; la verbosità di Asterisk non va alzata a 3 o più in
+    produzione perché mostra la chiave del listener. La 16m non cambia (17 controlli).
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

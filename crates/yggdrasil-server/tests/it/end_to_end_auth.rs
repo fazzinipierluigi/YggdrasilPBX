@@ -63,6 +63,7 @@ async fn oneshot(
 async fn full_wizard_then_login_then_authorized_request() {
     let mongo = common::start().await;
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo.ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),

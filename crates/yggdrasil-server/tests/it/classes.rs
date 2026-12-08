@@ -16,6 +16,7 @@ const FORM: &str = "application/x-www-form-urlencoded";
 
 async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
     AppState {
+        contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(
             yggdrasil_db::MongoContext::connect(&mongo.uri)
                 .await

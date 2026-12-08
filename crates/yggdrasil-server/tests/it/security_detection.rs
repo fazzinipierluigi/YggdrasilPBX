@@ -1168,6 +1168,7 @@ async fn module_status_is_read_through_ari() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let state = |ari| yggdrasil_server::AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(
             // Mai interrogato: il driver si collega alla prima operazione.
             yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/")

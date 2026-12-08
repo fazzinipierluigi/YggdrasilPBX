@@ -67,6 +67,7 @@ async fn fixture(source: bool) -> Fixture {
     });
     let (control_tx, _control_rx) = yggdrasil_asterisk_supervisor::control_channel();
     let state = AppState {
+        contacts_lookup: Default::default(),
         mongo: Arc::new(ctx),
         key: common::test_cookie_key(),
         shutdown: tokio_util::sync::CancellationToken::new(),
