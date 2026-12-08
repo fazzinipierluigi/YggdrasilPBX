@@ -11912,6 +11912,7 @@ check "YGG_LOOKUP è http://127.0.0.1:<porta>" grep -qE '^http://127\.0\.0\.1:[0
 check "senza contatti condivisi né legami extensions.conf non ha tenant-$tenant_slug-cnam" ct_conf_lacks_cnam
 sleep 2
 pc_sha0=$(ct_conf_sha)
+grep -v '^; yggdrasil: generato il ' "$ct_conf" > /root/extensions-prima-16u.conf
 check "SHA-256 di extensions.conf prima del primo legame (senza la riga della data: ${pc_sha0:0:12})" test -n "$pc_sha0"
 
 echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8"
@@ -12219,6 +12220,14 @@ ui_status=$(api pc-temp-del DELETE "/$tenant_slug/me/contacts/$(pc_id pc-temp)" 
 check "e lo cancella -> 204 (stato $ui_status)" test "$ui_status" = "204"
 sleep 3
 check "creazione e cancellazione di contatti personali non cambiano extensions.conf" test "$(ct_conf_sha)" = "$pc_sha_link"
+# Nome e opzioni di 178 tornano come alla creazione (ca_phone): il nome è nel
+# dialplan (CALLERID(name)) e max_devices nei passi di YGG_DIAL, e il confronto
+# finale con lo SHA-256 di prima del legame vale solo per il context cnam.
+ui_status=$(api pc-nome178-orig PUT "/$tenant_slug/extensions/178" "$acme_cookie" 'display_name=Prova+178')
+check "PUT /extensions/178 (nome di nuovo «Prova 178») -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api pc-opz178-orig PUT "/$tenant_slug/extensions/178/options" "$acme_cookie" \
+    'class_of_service=&max_devices=1&hot_desk=false&can_record_sounds=false')
+check "PUT /extensions/178/options (max_devices di nuovo 1) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 pc_t=$(date +%s)
 ui_status=$(pc_link pc-scollega178 178 null)
 check "PUT /extensions/178/user null (scollegamento) -> 200, nessun utente (stato $ui_status)" \
@@ -12227,6 +12236,10 @@ check "senza legami né contatti condivisi il context sparisce, entro 30 s" wait
 check "reload riuscito dopo lo scollegamento, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
 sleep 2
 pc_sha_after=$(ct_conf_sha)
+if [ "$pc_sha_after" != "$pc_sha0" ]; then
+    echo "diff di extensions.conf fra prima del primo legame e adesso:"
+    grep -v '^; yggdrasil: generato il ' "$ct_conf" | diff /root/extensions-prima-16u.conf - | head -60
+fi
 check "extensions.conf ha di nuovo lo SHA-256 di prima del legame (${pc_sha_after:0:12})" test "$pc_sha_after" = "$pc_sha0"
 check "GET /me di pc178: nessun interno" test "$(pc_me_ext "$pc_cookie178")" = "nessuno"
 pc_t=$(date +%s)
