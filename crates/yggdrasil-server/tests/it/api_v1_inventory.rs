@@ -121,6 +121,12 @@ fn every_v1_route_declares_permission() {
     declared.extend(inventory::iter::<SelfRoute>().map(|route| route.route.to_string()));
     declared.extend(inventory::iter::<PublicRoute>().map(|route| route.route.to_string()));
     for route in V1_ROUTES {
+        // Le rotte della piattaforma non hanno un permesso di modulo: stanno
+        // dietro la sessione dell'amministratore (`V1Platform`), e
+        // `api_v1_platform::platform_routes_refuse_tenant_cookie` prova il 401.
+        if route.path.starts_with("/api/v1/platform/") {
+            continue;
+        }
         let key = format!("{} {}", route.method, route.path);
         assert!(declared.contains(&key), "{key} senza dichiarazione");
     }
@@ -133,4 +139,177 @@ fn server_fn_prefix_never_v1() {
         .filter(|path| *path == "/api/v1" || path.starts_with("/api/v1/"))
         .collect();
     assert!(offending.is_empty(), "{offending:?}");
+}
+
+async fn state() -> (common::TestMongo, AppState) {
+    let mongo = common::start().await;
+    let state = AppState {
+        contacts_lookup: Default::default(),
+        tftp: Default::default(),
+        mongo: Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        backup: Default::default(),
+        asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
+        provisioning: Default::default(),
+    };
+    (mongo, state)
+}
+
+async fn status_of(state: &AppState, method: &str, path: &str) -> (StatusCode, Value) {
+    let response = yggdrasil_server::api_v1::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Percorso della tabella con i parametri sostituiti da un valore qualunque.
+fn concrete(path: &str) -> String {
+    let mut out = String::new();
+    let mut in_param = false;
+    for c in path.chars() {
+        match c {
+            '{' => {
+                in_param = true;
+                out.push('x');
+            }
+            '}' => in_param = false,
+            c if !in_param => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn declared_method_is_the_mounted_one() {
+    let (_mongo, state) = state().await;
+    for route in V1_ROUTES {
+        let path = concrete(route.path);
+        let (status, _) = status_of(&state, route.method, &path).await;
+        assert_ne!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{} {} dichiarata ma non montata",
+            route.method,
+            route.path
+        );
+        assert_ne!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{} {}",
+            route.method,
+            route.path
+        );
+        // Un metodo che la tabella non dichiara per questo percorso: 405.
+        let declared: BTreeSet<&str> = V1_ROUTES
+            .iter()
+            .filter(|other| other.path == route.path)
+            .map(|other| other.method)
+            .collect();
+        let undeclared = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+            .into_iter()
+            .find(|method| !declared.contains(method))
+            .unwrap();
+        let (status, body) = status_of(&state, undeclared, &path).await;
+        assert_eq!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{undeclared} {}",
+            route.path
+        );
+        assert_eq!(
+            body["error"]["code"], "method_not_allowed",
+            "{}",
+            route.path
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_v1_path_is_json_404_outside_stays_the_panel() {
+    let (_mongo, state) = state().await;
+    let (status, body) = status_of(&state, "GET", "/api/v1/non-esiste").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+    let (status, body) = status_of(&state, "GET", "/api/v1/users/x/niente/altro").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+
+    // Dal router completo: fuori da /api/v1 resta il fallback del pannello.
+    let app = || {
+        yggdrasil_server::app_router(state.clone()).layer(axum::middleware::from_fn(
+            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                request
+                    .extensions_mut()
+                    .insert(yggdrasil_server::ClientAddr(std::net::IpAddr::from([
+                        127, 0, 0, 1,
+                    ])));
+                next.run(request).await
+            },
+        ))
+    };
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/non-esiste")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "not_found");
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .uri("/percorso/che/non/esiste")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|body| body.get("error").cloned())
+            .is_none(),
+        "il pannello non deve rispondere con l'errore v1"
+    );
 }

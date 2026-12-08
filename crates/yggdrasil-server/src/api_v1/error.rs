@@ -33,7 +33,7 @@ pub struct ErrorDetail {
     /// Codice stabile: `unauthenticated`, `forbidden`, `tenant_mismatch`,
     /// `password_change_required`, `not_found`, `validation`, `conflict`,
     /// `duplicate`, `in_use`, `last_user_manager`, `unsupported_auth_source`,
-    /// `internal`.
+    /// `method_not_allowed`, `internal`.
     pub code: String,
     /// Messaggio in italiano per chi legge.
     pub message: String,
@@ -95,6 +95,20 @@ impl ApiError {
             StatusCode::FORBIDDEN,
             "password_change_required",
             "Devi prima cambiare la password.",
+        )
+    }
+
+    /// 404: percorso sconosciuto sotto `/api/v1`.
+    pub fn route_not_found() -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", "Percorso sconosciuto.")
+    }
+
+    /// 405: il percorso esiste ma non con questo metodo.
+    pub fn method_not_allowed() -> Self {
+        Self::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "Metodo non ammesso per questo percorso.",
         )
     }
 

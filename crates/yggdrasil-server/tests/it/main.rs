@@ -7,6 +7,8 @@
 mod active_calls;
 mod api_v1_core;
 mod api_v1_inventory;
+mod api_v1_platform;
+mod api_v1_users;
 mod app_router;
 mod auth;
 mod backup_api;

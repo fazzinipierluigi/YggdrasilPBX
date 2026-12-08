@@ -9,17 +9,26 @@
 
 mod error;
 mod extract;
+pub mod me;
 mod page;
+pub mod platform;
+pub mod roles;
+pub mod users;
 
 pub use error::{ApiError, ErrorBody, ErrorDetail};
-pub use extract::{TENANT_HEADER, V1Platform, V1Query, V1Tenant, v1_permission};
+pub use extract::{TENANT_HEADER, V1Json, V1Platform, V1Query, V1Tenant, v1_permission};
 pub use page::{Cursor, DEFAULT_LIMIT, ListQuery, ListResponse, MAX_LIMIT};
 
 use crate::tenant::AppState;
-use axum::routing::{MethodRouter, get};
+use axum::extract::Request;
+use axum::http::{StatusCode, header};
+use axum::middleware::{Next, from_fn};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodRouter, any, delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use utoipa::OpenApi;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+use yggdrasil_acl::{Level, Module};
 
 /// Una rotta della v1: metodo, percorso completo e costruttore del suo
 /// `MethodRouter` (con la guardia di rotta già applicata).
@@ -29,12 +38,177 @@ pub struct V1Route {
     pub handler: fn() -> MethodRouter<AppState>,
 }
 
-/// Tutte le rotte della v1.
-pub const V1_ROUTES: &[V1Route] = &[V1Route {
-    method: "GET",
-    path: "/api/v1/openapi.json",
-    handler: || get(openapi_json),
-}];
+/// Tutte le rotte della v1. Le rotte del tenant hanno la guardia
+/// [`v1_permission`] (e la loro `PermissionDeclaration` più sotto); quelle di
+/// `me` chiedono solo la sessione; quelle della piattaforma estraggono
+/// [`V1Platform`].
+pub const V1_ROUTES: &[V1Route] = &[
+    V1Route {
+        method: "GET",
+        path: "/api/v1/openapi.json",
+        handler: || get(openapi_json),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/users",
+        handler: || get(users::list).route_layer(v1_permission(Module::Users, Level::Elenco)),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/users",
+        handler: || post(users::create).route_layer(v1_permission(Module::Users, Level::Scrittura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/users/{id}",
+        handler: || get(users::get_one).route_layer(v1_permission(Module::Users, Level::Lettura)),
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/users/{id}",
+        handler: || patch(users::patch).route_layer(v1_permission(Module::Users, Level::Scrittura)),
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/users/{id}",
+        handler: || {
+            delete(users::delete_one).route_layer(v1_permission(Module::Users, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "PUT",
+        path: "/api/v1/users/{id}/roles",
+        handler: || {
+            put(users::set_roles).route_layer(v1_permission(Module::Users, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/users/{id}/password-reset",
+        handler: || {
+            post(users::password_reset).route_layer(v1_permission(Module::Users, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/roles",
+        handler: || get(roles::list).route_layer(v1_permission(Module::Users, Level::Elenco)),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/roles",
+        handler: || post(roles::create).route_layer(v1_permission(Module::Users, Level::Scrittura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/roles/{slug}",
+        handler: || get(roles::get_one).route_layer(v1_permission(Module::Users, Level::Lettura)),
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/roles/{slug}",
+        handler: || patch(roles::patch).route_layer(v1_permission(Module::Users, Level::Scrittura)),
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/roles/{slug}",
+        handler: || {
+            delete(roles::delete_one).route_layer(v1_permission(Module::Users, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/permissions/modules",
+        handler: || get(roles::modules).route_layer(v1_permission(Module::Users, Level::Elenco)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me",
+        handler: || get(me::get_me),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/password",
+        handler: || post(me::change_password),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/platform/tenants/{slug}/users",
+        handler: || get(platform::list_users),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/platform/tenants/{slug}/users",
+        handler: || post(platform::create_user),
+    },
+    V1Route {
+        method: "PUT",
+        path: "/api/v1/platform/tenants/{slug}/users/{id}/roles",
+        handler: || put(platform::set_roles),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/platform/tenants/{slug}/users/{id}/password-reset",
+        handler: || post(platform::password_reset),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/platform/tenants/{slug}/roles",
+        handler: || get(platform::list_roles),
+    },
+];
+
+/// Dichiara un permesso di modulo per una rotta del tenant.
+macro_rules! declare {
+    ($level:ident, $operation:literal, $route:literal) => {
+        inventory::submit! {
+            yggdrasil_acl::PermissionDeclaration {
+                module: Module::Users,
+                level: Level::$level,
+                operation: $operation,
+                route: $route,
+            }
+        }
+    };
+}
+
+declare!(Elenco, "api_v1.users.list", "GET /api/v1/users");
+declare!(Scrittura, "api_v1.users.create", "POST /api/v1/users");
+declare!(Lettura, "api_v1.users.read", "GET /api/v1/users/{id}");
+declare!(Scrittura, "api_v1.users.update", "PATCH /api/v1/users/{id}");
+declare!(
+    Scrittura,
+    "api_v1.users.delete",
+    "DELETE /api/v1/users/{id}"
+);
+declare!(
+    Scrittura,
+    "api_v1.users.roles",
+    "PUT /api/v1/users/{id}/roles"
+);
+declare!(
+    Scrittura,
+    "api_v1.users.password_reset",
+    "POST /api/v1/users/{id}/password-reset"
+);
+declare!(Elenco, "api_v1.roles.list", "GET /api/v1/roles");
+declare!(Scrittura, "api_v1.roles.create", "POST /api/v1/roles");
+declare!(Lettura, "api_v1.roles.read", "GET /api/v1/roles/{slug}");
+declare!(
+    Scrittura,
+    "api_v1.roles.update",
+    "PATCH /api/v1/roles/{slug}"
+);
+declare!(
+    Scrittura,
+    "api_v1.roles.delete",
+    "DELETE /api/v1/roles/{slug}"
+);
+declare!(
+    Elenco,
+    "api_v1.permissions.modules",
+    "GET /api/v1/permissions/modules"
+);
 
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
@@ -50,7 +224,29 @@ inventory::submit! {
         title = "Yggdrasil PBX API v1",
         description = "API REST del tenant e della piattaforma. Sessione: cookie `ygg_session`."
     ),
-    components(schemas(ErrorBody, ErrorDetail))
+    components(schemas(ErrorBody, ErrorDetail)),
+    paths(
+        users::list,
+        users::create,
+        users::get_one,
+        users::patch,
+        users::delete_one,
+        users::set_roles,
+        users::password_reset,
+        roles::list,
+        roles::create,
+        roles::get_one,
+        roles::patch,
+        roles::delete_one,
+        roles::modules,
+        me::get_me,
+        me::change_password,
+        platform::list_users,
+        platform::create_user,
+        platform::set_roles,
+        platform::password_reset,
+        platform::list_roles,
+    )
 )]
 struct ApiDoc;
 
@@ -63,6 +259,12 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
             "session",
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
                 crate::auth::SESSION_COOKIE_NAME,
+            ))),
+        );
+        components.add_security_scheme(
+            "platform_session",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                crate::platform_auth::PLATFORM_SESSION_COOKIE_NAME,
             ))),
         );
     }
@@ -79,13 +281,41 @@ fn mount(router: Router<AppState>, routes: &[V1Route]) -> Router<AppState> {
     })
 }
 
-/// Router `/api/v1`, con lo stato già applicato. Montato da
-/// [`crate::app_router`] prima del router del pannello.
-pub fn router(state: AppState) -> Router {
-    mount(Router::new(), V1_ROUTES)
+/// 404 con l'errore unico per ogni percorso sconosciuto sotto `/api/v1`.
+async fn unknown_route() -> ApiError {
+    ApiError::route_not_found()
+}
+
+/// 405 con l'errore unico: il router risponde con il corpo vuoto, qui lo
+/// si rimpiazza tenendo l'intestazione `Allow`.
+async fn json_method_not_allowed(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+    if response.status() != StatusCode::METHOD_NOT_ALLOWED {
+        return response;
+    }
+    let allow = response.headers().get(header::ALLOW).cloned();
+    let mut json = ApiError::method_not_allowed().into_response();
+    if let Some(allow) = allow {
+        json.headers_mut().insert(header::ALLOW, allow);
+    }
+    json
+}
+
+/// Le rotte di [`V1_ROUTES`] più `extra`, con 404 e 405 in JSON, solo sotto
+/// `/api/v1`: il resto dell'applicazione tiene il proprio fallback.
+fn assemble(state: AppState, extra: Router<AppState>) -> Router {
+    mount(extra, V1_ROUTES)
+        .route("/api/v1/{*rest}", any(unknown_route))
+        .layer(from_fn(json_method_not_allowed))
         // La guardia di rotta legge lo stato dalla richiesta.
         .layer(Extension(state.clone()))
         .with_state(state)
+}
+
+/// Router `/api/v1`, con lo stato già applicato. Montato da
+/// [`crate::app_router`] prima del router del pannello.
+pub fn router(state: AppState) -> Router {
+    assemble(state, Router::new())
 }
 
 /// Solo per i test: il router v1 con in più `GET|POST /api/v1/_probe`
@@ -93,9 +323,6 @@ pub fn router(state: AppState) -> Router {
 /// Non è mai montato dal router di produzione.
 #[doc(hidden)]
 pub fn probe_router(state: AppState) -> Router {
-    use axum::routing::post;
-    use yggdrasil_acl::{Level, Module};
-
     async fn probe_get(
         session: V1Tenant,
         V1Query(query): V1Query<ListQuery>,
@@ -111,14 +338,11 @@ pub fn probe_router(state: AppState) -> Router {
         Json(serde_json::json!({}))
     }
 
-    let probe = Router::new()
-        .route(
-            "/api/v1/_probe",
-            get(probe_get)
-                .merge(post(probe_post))
-                .route_layer(v1_permission(Module::Users, Level::Elenco)),
-        )
-        .layer(Extension(state.clone()))
-        .with_state(state.clone());
-    router(state).merge(probe)
+    let probe = Router::new().route(
+        "/api/v1/_probe",
+        get(probe_get)
+            .merge(post(probe_post))
+            .route_layer(v1_permission(Module::Users, Level::Elenco)),
+    );
+    assemble(state, probe)
 }

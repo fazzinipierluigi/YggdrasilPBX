@@ -177,6 +177,61 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
     }
 }
 
+/// Corpo JSON con l'errore unico: un corpo illeggibile o con un campo
+/// sbagliato è `validation` sul campo che l'ha causato.
+pub struct V1Json<T>(pub T);
+
+/// Nomi dei campi dei corpi della v1, per attribuire l'errore al campo.
+const BODY_FIELDS: [&str; 15] = [
+    "username",
+    "display_name",
+    "email",
+    "password",
+    "roles",
+    "active",
+    "slug",
+    "name",
+    "description",
+    "priority",
+    "grants",
+    "current_password",
+    "new_password",
+    "level",
+    "module",
+];
+
+impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Json<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match axum::Json::<T>::from_request(request, state).await {
+            Ok(axum::Json(value)) => Ok(V1Json(value)),
+            Err(rejection) => {
+                let text = rejection.body_text();
+                let field = BODY_FIELDS
+                    .iter()
+                    .copied()
+                    .find(|field| text.contains(&format!("`{field}`")))
+                    .unwrap_or("body");
+                let status = if matches!(
+                    rejection,
+                    axum::extract::rejection::JsonRejection::JsonDataError(_)
+                ) {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                Err(ApiError::new(
+                    status,
+                    "validation",
+                    format!("Il corpo della richiesta non è valido ({field})."),
+                )
+                .with_field(field))
+            }
+        }
+    }
+}
+
 async fn permission_middleware(
     module: Module,
     level: Level,
