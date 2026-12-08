@@ -12062,6 +12062,14 @@ done
 ui_status=$(api_json pc-multi-altrui POST "/$tenant_slug/me/contacts/delete" "$pc_cookie179" "{\"ids\":[\"$pc_id_studio\"]}")
 check "pc179: POST /me/contacts/delete con l'id di pc178 -> 200, deleted 0 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-multi-altrui.body 'd["deleted"]')" = "200 0"
+# Una cancellazione multipla che toglie davvero qualcosa (per l'audit
+# personal_contacts.delete del caso 22): pc179 crea un contatto e lo toglie.
+ui_status=$(pc_post pc-multi-tmp "$pc_cookie179" "$(ct_json Multiplo Sedicu "" "" "" ufficio:"+39 06 5432999")")
+check "pc179: POST /me/contacts «Multiplo Sedicu» -> 201 (stato $ui_status)" test "$ui_status" = "201"
+pc_id_multi=$(pc_id pc-multi-tmp)
+ui_status=$(api_json pc-multi-propri POST "/$tenant_slug/me/contacts/delete" "$pc_cookie179" "{\"ids\":[\"$pc_id_multi\"]}")
+check "pc179: POST /me/contacts/delete con il proprio id -> 200, deleted 1 (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-multi-propri.body 'd["deleted"]')" = "200 1"
 ui_status=$(api pc-studio-intatto GET "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178")
 check "il contatto di pc178 è intatto (note non cambiate)" \
     test "$ui_status $(json_get /root/ui-pc-studio-intatto.body 'd["notes"]')" = "200 Nota personale 16u aggiornata"
