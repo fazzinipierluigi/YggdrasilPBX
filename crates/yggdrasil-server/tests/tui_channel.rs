@@ -6009,10 +6009,28 @@ async fn contacts_import_and_export_stay_in_the_tenant_folder() {
     assert_eq!((replaced.created, replaced.deleted), (1, 2));
     assert_eq!(count(&mut reader).await, 1);
 
-    // Esportazione: file `0600` nella cartella del tenant, mai altrove.
+    // Esportazione: cartelle `0700` create dal servizio sotto la cartella
+    // delle esportazioni, file `0600`, mai nella cartella d'importazione.
+    use yggdrasil_server::services::audit;
+    let exports = root.path().join("exports");
+    let mode_of = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    async fn exported_audits(context: &TenantContext) -> usize {
+        audit::list(&context.db)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.action == audit::CONTACTS_EXPORT)
+            .count()
+    }
     macro_rules! export {
         ($q:expr) => {
-            export_contacts_file(state, &context, "utente", &base, $q)
+            export_contacts_file(state, &context, "utente", &exports, $q)
         };
     }
     let exported = export!("").await.unwrap();
@@ -6021,33 +6039,65 @@ async fn contacts_import_and_export_stay_in_the_tenant_folder() {
         name.starts_with("rubrica-") && name.ends_with(".csv") && name.len() == 27,
         "{name}"
     );
-    let path = own.join(&name);
-    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    let own_export = exports.join("acme");
+    let path = own_export.join(&name);
+    assert_eq!(mode_of(&path), 0o600);
+    assert_eq!(mode_of(&exports), 0o700);
+    assert_eq!(mode_of(&own_export), 0o700);
     let body = std::fs::read_to_string(&path).unwrap();
     assert!(body.contains("Nuovo"), "{body}");
     assert!(body.contains("0699999999"), "{body}");
+    assert!(!own.join(&name).exists());
     assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
-    // Cartella del tenant mancante, o collegamento a un'altra: errore unico.
+    assert_eq!(exported_audits(&context).await, 1);
+    // Un collegamento al posto della cartella del tenant: errore unico,
+    // niente scritto altrove, nessun audit.
     let slug = TenantSlug::parse("gamma").unwrap();
     let gamma = TenantContext {
         db: state.mongo.tenant(&slug),
         slug,
     };
-    let error = export_contacts_file(state, &gamma, "utente", &base, "")
+    std::os::unix::fs::symlink(&other, exports.join("gamma")).unwrap();
+    let error = export_contacts_file(state, &gamma, "utente", &exports, "")
         .await
         .unwrap_err();
-    assert_eq!(error.message, SOUND_IMPORT_UNAVAILABLE);
+    assert_eq!(error.field.as_deref(), Some("file"));
+    assert_eq!(error.message, text::EXPORT_UNAVAILABLE);
     assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
+    assert_eq!(exported_audits(&gamma).await, 0);
     // Una ricerca che non trova nulla esporta solo l'intestazione.
     let empty = export!("zzzz").await.unwrap();
-    let body = std::fs::read_to_string(own.join(&empty.file)).unwrap();
+    let body = std::fs::read_to_string(own_export.join(&empty.file)).unwrap();
     assert_eq!(body.lines().count(), 1, "{body}");
-    // Dal canale: `Lettura` basta, `Elenco` no; qui la cartella vera manca.
+    assert_eq!(exported_audits(&context).await, 2);
+    // Dal canale: `Lettura` basta, `Elenco` no; qui la cartella vera
+    // (`/var/lib/yggdrasil/exports`) non si può creare: nessun audit.
     let error = reader
         .call(Op::ContactsExportPath { q: String::new() })
         .await
         .unwrap_err();
-    assert_eq!(error.message, SOUND_IMPORT_UNAVAILABLE);
+    assert_eq!(error.message, text::EXPORT_UNAVAILABLE);
+    assert_eq!(exported_audits(&context).await, 2);
+
+    // Giro notturno: i file oltre 7 giorni e le cartelle dei tenant che non
+    // ci sono più se ne vanno; il resto, e il bersaglio dei collegamenti,
+    // resta.
+    let old = own_export.join("rubrica-vecchio.csv");
+    std::fs::write(&old, b"Nome\n").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400))
+        .unwrap();
+    let deleted = exports.join("andato");
+    std::fs::create_dir(&deleted).unwrap();
+    std::fs::write(deleted.join("rubrica.csv"), b"Nome\n").unwrap();
+    yggdrasil_server::nightly::prune_contact_exports(state, &exports).await;
+    assert!(!old.exists());
+    assert!(path.exists());
+    assert!(!deleted.exists());
+    assert!(own_export.is_dir());
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 1);
     service.shutdown().await;
 }

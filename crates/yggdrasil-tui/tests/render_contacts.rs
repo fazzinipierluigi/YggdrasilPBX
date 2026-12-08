@@ -541,6 +541,14 @@ fn export_uses_the_current_search_and_shows_the_file_name() {
     let out = screen(&app);
     assert!(out.contains(text::EXPORT_CARD), "{out}");
     assert!(!out.contains(text::IMPORT_FILE), "{out}");
+    // Il file va nella cartella delle esportazioni, non in quella
+    // d'importazione, e si dice che dopo 7 giorni si cancella.
+    assert!(
+        out.contains(&format!("{}/", text::CONTACTS_EXPORT_DIR)),
+        "{out}"
+    );
+    assert!(!out.contains("/srv/yggdrasil-import"), "{out}");
+    assert!(out.contains("7 giorni"), "{out}");
     let (purpose, op) =
         only(&app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL)));
     assert_eq!(op, Op::ContactsExportPath { q: "ross".into() });

@@ -10,7 +10,7 @@ use super::rules::{
 use super::{MAX_CONTACTS, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS, MAX_REPORTED_ERRORS};
 use crate::cdr::export::csv_field;
 use mongodb::bson::oid::ObjectId;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const SEPARATOR: &str = ";";
 const LINE_END: &str = "\r\n";
@@ -38,12 +38,109 @@ pub struct ParsedRow {
 }
 
 /// File letto e riconosciuto. `errors` porta le righe che non si sono
-/// potute leggere (ID non valido, troppe colonne).
+/// potute leggere (ID non valido, troppe colonne); `columns` dice quali
+/// colonne di dati ci sono nell'intestazione.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedFile {
     pub rows: Vec<ParsedRow>,
     pub warnings: Vec<String>,
     pub errors: Vec<RowError>,
+    pub columns: FileColumns,
+}
+
+/// Colonne di dati presenti nell'intestazione del file. Per una riga con ID
+/// le colonne assenti lasciano i valori salvati; una colonna presente ma
+/// vuota svuota il campo (spec §14.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileColumns {
+    pub first_name: bool,
+    pub last_name: bool,
+    pub company: bool,
+    pub email: bool,
+    pub notes: bool,
+    /// Tipi di numero con la loro colonna.
+    pub numbers: Vec<NumberType>,
+}
+
+impl FileColumns {
+    /// Tutte le colonne di dati (il file esportato).
+    pub fn all() -> Self {
+        FileColumns {
+            first_name: true,
+            last_name: true,
+            company: true,
+            email: true,
+            notes: true,
+            numbers: NUMBER_TYPES.to_vec(),
+        }
+    }
+
+    fn add(&mut self, column: Column) {
+        match column {
+            Column::Id => {}
+            Column::FirstName => self.first_name = true,
+            Column::LastName => self.last_name = true,
+            Column::Company => self.company = true,
+            Column::Email => self.email = true,
+            Column::Notes => self.notes = true,
+            Column::Number(kind) => self.numbers.push(kind),
+        }
+    }
+
+    /// Etichette delle colonne di dati che mancano, nell'ordine del file
+    /// esportato.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        for (present, column) in [
+            (self.first_name, Column::FirstName),
+            (self.last_name, Column::LastName),
+            (self.company, Column::Company),
+            (self.email, Column::Email),
+        ] {
+            if !present {
+                missing.push(column_label(column));
+            }
+        }
+        for kind in NUMBER_TYPES {
+            if !self.numbers.contains(&kind) {
+                missing.push(column_label(Column::Number(kind)));
+            }
+        }
+        if !self.notes {
+            missing.push(column_label(Column::Notes));
+        }
+        missing
+    }
+
+    /// Campi di una riga con ID sopra quelli salvati: dalle colonne presenti
+    /// il valore del file (anche vuoto), dalle assenti quello salvato. I
+    /// numeri salvati dei tipi senza colonna restano, nel loro ordine,
+    /// davanti a quelli del file.
+    pub fn merge(&self, stored: &ContactFields, row: &ContactFields) -> ContactFields {
+        let pick = |present: bool, file: &str, kept: &str| {
+            if present { file } else { kept }.to_string()
+        };
+        let mut numbers: Vec<ContactNumber> = stored
+            .numbers
+            .iter()
+            .filter(|n| !self.numbers.contains(&n.r#type))
+            .cloned()
+            .collect();
+        numbers.extend(
+            row.numbers
+                .iter()
+                .filter(|n| self.numbers.contains(&n.r#type))
+                .cloned(),
+        );
+        ContactFields {
+            first_name: pick(self.first_name, &row.first_name, &stored.first_name),
+            last_name: pick(self.last_name, &row.last_name, &stored.last_name),
+            company: pick(self.company, &row.company, &stored.company),
+            email: pick(self.email, &row.email, &stored.email),
+            notes: pick(self.notes, &row.notes, &stored.notes),
+            numbers,
+        }
+    }
 }
 
 /// File rifiutato per intero (dimensione, codifica, intestazione).
@@ -216,6 +313,7 @@ pub fn parse_import(bytes: &[u8]) -> Result<ParsedFile, ImportReject> {
                     )));
                 }
                 known.push(column);
+                file.columns.add(column);
                 columns.push(Some(column));
             }
             None => {
@@ -341,8 +439,13 @@ fn error_column(error: &FieldError, fields: &ContactFields) -> &'static str {
 }
 
 /// Confronta il file con la rubrica e dice che cosa scrivere.
+///
+/// `stored` porta i campi salvati almeno dei contatti i cui ID sono nel
+/// file: una riga con ID aggiorna solo i campi delle colonne presenti, il
+/// resto viene da lì (le colonne assenti non svuotano nulla).
 pub fn plan_import(
     existing_ids: &HashSet<ObjectId>,
+    stored: &HashMap<ObjectId, ContactFields>,
     count: u64,
     file: ParsedFile,
     mode: ImportMode,
@@ -352,30 +455,44 @@ pub fn plan_import(
         errors: file.errors,
         ..ImportPlan::default()
     };
+    let columns = file.columns;
     let mut seen: HashSet<ObjectId> = HashSet::new();
     for row in file.rows {
-        if let Err(error) = validate_contact(&row.fields) {
+        let fields = match row.id.and_then(|id| stored.get(&id)) {
+            Some(kept) => clean_fields(&columns.merge(kept, &row.fields)),
+            None => row.fields,
+        };
+        if let Err(error) = validate_contact(&fields) {
             plan.errors.push(RowError {
                 row: row.line,
-                column: error_column(&error, &row.fields).to_string(),
+                column: error_column(&error, &fields).to_string(),
                 message: error.message,
             });
             continue;
         }
         match row.id {
-            None => plan.create.push(row.fields),
+            None => plan.create.push(fields),
             Some(id) if !seen.insert(id) => plan.errors.push(RowError {
                 row: row.line,
                 column: "ID".to_string(),
                 message: "L'ID è ripetuto nel file".to_string(),
             }),
-            Some(id) if existing_ids.contains(&id) => plan.update.push((id, row.fields)),
+            Some(id) if existing_ids.contains(&id) && stored.contains_key(&id) => {
+                plan.update.push((id, fields))
+            }
             Some(_) => plan.errors.push(RowError {
                 row: row.line,
                 column: "ID".to_string(),
                 message: "L'ID non corrisponde a nessun contatto".to_string(),
             }),
         }
+    }
+    let missing = columns.missing();
+    if !plan.update.is_empty() && !missing.is_empty() {
+        plan.warnings.push(format!(
+            "Colonne assenti dal file: {}. Nei contatti aggiornati restano i valori salvati.",
+            missing.join(", ")
+        ));
     }
     let kept: HashSet<ObjectId> = plan.update.iter().map(|(id, _)| *id).collect();
     let mut would_delete: Vec<ObjectId> = match mode {

@@ -10,7 +10,7 @@ pub mod rules;
 pub mod store;
 
 pub use csv::{
-    ImportCounts, ImportPlan, ImportReject, ParsedFile, ParsedRow, export_header, export_row,
+    FileColumns, ImportCounts, ImportPlan, ImportReject, ParsedFile, ParsedRow, export_header, export_row,
     parse_import, plan_import,
 };
 pub use model::{

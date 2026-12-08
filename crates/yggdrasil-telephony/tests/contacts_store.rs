@@ -527,8 +527,13 @@ async fn apply_import_sostituisci_keeps_ids_and_deletes_after_writing() {
         "ID;Nome;Cognome;Ufficio\n{};Marco;Rossi;02 7654321\n;Nuovo;Contatto;\n",
         keep.id
     );
+    let stored = store
+        .fields_by_ids(&existing.iter().copied().collect::<Vec<_>>())
+        .await
+        .unwrap();
     let plan = plan_import(
         &existing,
+        &stored,
         store.count().await.unwrap(),
         parse_import(text.as_bytes()).unwrap(),
         ImportMode::Sostituisci,
@@ -544,6 +549,61 @@ async fn apply_import_sostituisci_keeps_ids_and_deletes_after_writing() {
     assert!(store.get(gone.id).await.unwrap().is_none());
     assert_eq!(store.count().await.unwrap(), 2);
     assert_eq!(store.list("nuovo", 0).await.unwrap().total, 1);
+}
+
+/// Importazione con ID e intestazione parziale: le colonne assenti lasciano
+/// i valori salvati, una colonna presente e vuota svuota il campo.
+#[tokio::test]
+async fn apply_import_with_partial_header_keeps_absent_columns() {
+    let (_mongo, store) = store().await;
+    let mut stored = fields("Mario", "Rossi", "ACME", &["02 1234567"]);
+    stored.email = "m@acme.it".into();
+    stored.notes = "cliente storico".into();
+    stored.numbers.push(ContactNumber {
+        r#type: NumberType::Cellulare,
+        number: "333 1112222".into(),
+    });
+    let created = store.create(stored, "u", "IT").await.unwrap();
+    let existing: std::collections::HashSet<_> =
+        store.all_ids().await.unwrap().into_iter().collect();
+    let found = store.fields_by_ids(&[created.id, ObjectId::new()]).await.unwrap();
+    assert_eq!(found.len(), 1);
+
+    // Nome e Cellulare dal file; Azienda presente e vuota; il resto resta.
+    let text = format!(
+        "ID;Nome;Azienda;Cellulare\n{};Marco;;333 9998888\n",
+        created.id
+    );
+    let plan = plan_import(
+        &existing,
+        &found,
+        1,
+        parse_import(text.as_bytes()).unwrap(),
+        ImportMode::Aggiungi,
+    );
+    assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+    let counts = store.apply_import(&plan, "u2", "IT").await.unwrap();
+    assert_eq!(counts.updated, 1);
+    let after = store.get(created.id).await.unwrap().unwrap();
+    assert_eq!(after.first_name, "Marco");
+    assert_eq!(after.last_name, "Rossi");
+    assert_eq!(after.company, "");
+    assert_eq!(after.email, "m@acme.it");
+    assert_eq!(after.notes, "cliente storico");
+    let numbers: Vec<_> = after
+        .numbers
+        .iter()
+        .map(|n| (n.r#type, n.number.as_str()))
+        .collect();
+    assert_eq!(
+        numbers,
+        vec![
+            (NumberType::Ufficio, "02 1234567"),
+            (NumberType::Cellulare, "333 9998888"),
+        ]
+    );
+    // La ricerca vede ancora l'email e il numero salvato.
+    assert_eq!(store.list("1234567", 0).await.unwrap().total, 1);
 }
 
 #[tokio::test]
