@@ -7703,11 +7703,11 @@ dependencies = [
  "inventory",
  "mongodb",
  "serde",
- "testcontainers-modules",
  "thiserror 2.0.20",
  "tokio",
  "tower",
  "yggdrasil-db",
+ "yggdrasil-testkit",
 ]
 
 [[package]]
@@ -7741,13 +7741,13 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
- "testcontainers-modules",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-db",
+ "yggdrasil-testkit",
  "yggdrasil-updater",
  "zipsign-api",
 ]
@@ -7762,12 +7762,12 @@ dependencies = [
  "mongodb",
  "rand 0.8.8",
  "serde",
- "testcontainers-modules",
  "thiserror 2.0.20",
  "tokio",
  "uuid",
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-db",
+ "yggdrasil-testkit",
 ]
 
 [[package]]
@@ -7781,9 +7781,9 @@ dependencies = [
  "futures",
  "mongodb",
  "serde",
- "testcontainers-modules",
  "thiserror 2.0.20",
  "tokio",
+ "yggdrasil-testkit",
 ]
 
 [[package]]
@@ -7823,7 +7823,6 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tempfile",
- "testcontainers-modules",
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",
@@ -7840,6 +7839,7 @@ dependencies = [
  "yggdrasil-db",
  "yggdrasil-server",
  "yggdrasil-telephony",
+ "yggdrasil-testkit",
  "yggdrasil-tui",
  "yggdrasil-ui",
 ]
@@ -7868,12 +7868,22 @@ dependencies = [
  "sha2 0.10.9",
  "symphonia",
  "tempfile",
- "testcontainers-modules",
  "thiserror 2.0.20",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "yggdrasil-db",
+ "yggdrasil-testkit",
+]
+
+[[package]]
+name = "yggdrasil-testkit"
+version = "0.1.0"
+dependencies = [
+ "mongodb",
+ "rustix",
+ "testcontainers-modules",
+ "tokio",
 ]
 
 [[package]]

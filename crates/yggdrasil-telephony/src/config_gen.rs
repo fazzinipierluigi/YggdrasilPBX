@@ -4101,19 +4101,14 @@ mod tests {
     async fn reread_before_rename_keeps_a_phone_change() {
         use crate::extension::create_extension;
         use crate::voicemail::{Secret, VoicemailBox, get_box, set_box};
-        use testcontainers_modules::{mongo::Mongo, testcontainers::runners::AsyncRunner};
         use yggdrasil_db::{MigrationSet, MongoContext, TenantSlug, provision_tenant};
 
         const EMPTY: MigrationSet = MigrationSet {
             owner: "config-gen-unit-test",
             steps: &[],
         };
-        let container = Mongo::default().start().await.unwrap();
-        let host = container.get_host().await.unwrap();
-        let port = container.get_host_port_ipv4(27017).await.unwrap();
-        let mongo = MongoContext::connect(&format!("mongodb://{host}:{port}/"))
-            .await
-            .unwrap();
+        let container = yggdrasil_testkit::mongo().await;
+        let mongo = MongoContext::connect(container.uri()).await.unwrap();
         let slug = TenantSlug::parse("acme").unwrap();
         provision_tenant(&mongo, slug.clone(), "acme", &EMPTY, &[&EMPTY])
             .await

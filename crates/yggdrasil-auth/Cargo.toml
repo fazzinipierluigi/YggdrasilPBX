@@ -4,6 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# Test d'integrazione in un solo binario (tests/it/main.rs).
+autotests = false
 
 [dependencies]
 yggdrasil-db = { workspace = true }
@@ -18,5 +20,9 @@ uuid = { workspace = true }
 base64 = { workspace = true }
 
 [dev-dependencies]
-testcontainers-modules = { version = "0.15.0", features = ["mongo", "watchdog"] }
+yggdrasil-testkit = { workspace = true }
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

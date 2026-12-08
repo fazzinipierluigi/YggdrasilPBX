@@ -1,0 +1,94 @@
+---
+source: crates/yggdrasil-telephony/tests/it/provisioning_snom.rs
+expression: text(&generate(&d785_keys_with_d7()))
+---
+<?xml version="1.0" encoding="utf-8"?>
+<settings>
+  <phone-settings>
+    <user_active idx="1" perm="R">on</user_active>
+    <user_realname idx="1" perm="R">Mario Rossi</user_realname>
+    <user_name idx="1" perm="R">201</user_name>
+    <user_pass idx="1" perm="R">s3cr3t-sip-pass</user_pass>
+    <user_host idx="1" perm="R">pbx.example:5060</user_host>
+    <user_outbound idx="1" perm="R">pbx.example:5060;transport=tcp</user_outbound>
+    <setting_server perm="R">https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/{mac}.xml</setting_server>
+    <update_policy perm="R">settings_only</update_policy>
+    <settings_refresh_timer perm="R">3600</settings_refresh_timer>
+    <timezone perm="R">ITA+1</timezone>
+    <language perm="R">Italiano</language>
+  </phone-settings>
+  <functionKeys>
+    <fkey idx="0" context="active" label="Linea 1" perm="R">line</fkey>
+    <fkey idx="1" context="1" label="Anna Bianchi" perm="R">blf sip:191@pbx.example</fkey>
+    <fkey idx="2" context="1" label="Parcheggio 7161" perm="R">blf sip:7161@pbx.example</fkey>
+    <fkey idx="3" context="1" label="Segreteria" perm="R">speed *97</fkey>
+    <fkey idx="4" context="active" label="" perm="R">none</fkey>
+    <fkey idx="5" context="active" label="" perm="R">none</fkey>
+    <fkey idx="6" context="active" label="" perm="R">none</fkey>
+    <fkey idx="7" context="active" label="" perm="R">none</fkey>
+    <fkey idx="8" context="active" label="" perm="R">none</fkey>
+    <fkey idx="9" context="active" label="" perm="R">none</fkey>
+    <fkey idx="10" context="active" label="" perm="R">none</fkey>
+    <fkey idx="11" context="active" label="" perm="R">none</fkey>
+    <fkey idx="12" context="active" label="" perm="R">none</fkey>
+    <fkey idx="13" context="active" label="" perm="R">none</fkey>
+    <fkey idx="14" context="active" label="" perm="R">none</fkey>
+    <fkey idx="15" context="active" label="" perm="R">none</fkey>
+    <fkey idx="16" context="active" label="" perm="R">none</fkey>
+    <fkey idx="17" context="active" label="" perm="R">none</fkey>
+    <fkey idx="18" context="active" label="" perm="R">none</fkey>
+    <fkey idx="19" context="active" label="" perm="R">none</fkey>
+    <fkey idx="20" context="active" label="" perm="R">none</fkey>
+    <fkey idx="21" context="active" label="" perm="R">none</fkey>
+    <fkey idx="22" context="active" label="" perm="R">none</fkey>
+    <fkey idx="23" context="active" label="" perm="R">none</fkey>
+    <fkey idx="24" context="1" label="Luca Verdi" perm="R">blf sip:193@pbx.example</fkey>
+    <fkey idx="25" context="active" label="" perm="R">none</fkey>
+    <fkey idx="26" context="active" label="" perm="R">none</fkey>
+    <fkey idx="27" context="active" label="" perm="R">none</fkey>
+    <fkey idx="28" context="active" label="" perm="R">none</fkey>
+    <fkey idx="29" context="active" label="" perm="R">none</fkey>
+    <fkey idx="30" context="active" label="" perm="R">none</fkey>
+    <fkey idx="31" context="active" label="" perm="R">none</fkey>
+    <fkey idx="32" context="active" label="" perm="R">none</fkey>
+    <fkey idx="33" context="active" label="" perm="R">none</fkey>
+    <fkey idx="34" context="active" label="" perm="R">none</fkey>
+    <fkey idx="35" context="active" label="" perm="R">none</fkey>
+    <fkey idx="36" context="active" label="" perm="R">none</fkey>
+    <fkey idx="37" context="active" label="" perm="R">none</fkey>
+    <fkey idx="38" context="active" label="" perm="R">none</fkey>
+    <fkey idx="39" context="active" label="" perm="R">none</fkey>
+    <fkey idx="40" context="active" label="" perm="R">none</fkey>
+    <fkey idx="41" context="active" label="" perm="R">none</fkey>
+    <fkey idx="42" context="active" label="" perm="R">none</fkey>
+    <fkey idx="43" context="active" label="" perm="R">none</fkey>
+    <fkey idx="44" context="active" label="" perm="R">none</fkey>
+    <fkey idx="45" context="active" label="" perm="R">none</fkey>
+    <fkey idx="46" context="active" label="" perm="R">none</fkey>
+    <fkey idx="47" context="active" label="" perm="R">none</fkey>
+    <fkey idx="48" context="active" label="" perm="R">none</fkey>
+    <fkey idx="49" context="active" label="" perm="R">none</fkey>
+    <fkey idx="50" context="active" label="" perm="R">none</fkey>
+    <fkey idx="51" context="active" label="" perm="R">none</fkey>
+    <fkey idx="52" context="active" label="" perm="R">none</fkey>
+    <fkey idx="53" context="active" label="" perm="R">none</fkey>
+    <fkey idx="54" context="active" label="" perm="R">none</fkey>
+    <fkey idx="55" context="active" label="" perm="R">none</fkey>
+    <fkey idx="56" context="active" label="" perm="R">none</fkey>
+    <fkey idx="57" context="active" label="" perm="R">none</fkey>
+    <fkey idx="58" context="active" label="" perm="R">none</fkey>
+    <fkey idx="59" context="active" label="" perm="R">none</fkey>
+    <fkey idx="60" context="active" label="" perm="R">none</fkey>
+    <fkey idx="61" context="active" label="" perm="R">none</fkey>
+    <fkey idx="62" context="active" label="" perm="R">none</fkey>
+    <fkey idx="63" context="active" label="" perm="R">none</fkey>
+    <fkey idx="64" context="active" label="" perm="R">none</fkey>
+    <fkey idx="65" context="active" label="" perm="R">none</fkey>
+    <fkey idx="66" context="active" label="" perm="R">none</fkey>
+    <fkey idx="67" context="active" label="" perm="R">none</fkey>
+    <fkey idx="68" context="active" label="" perm="R">none</fkey>
+    <fkey idx="69" context="active" label="" perm="R">none</fkey>
+    <fkey idx="70" context="active" label="" perm="R">none</fkey>
+    <fkey idx="71" context="active" label="" perm="R">none</fkey>
+  </functionKeys>
+</settings>

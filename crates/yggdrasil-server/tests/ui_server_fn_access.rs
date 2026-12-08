@@ -15,6 +15,7 @@
 //! montate SENZA la guardia: quella che chiama `require_tenant` o
 //! `require_platform` passa la sonda, quella che non controlla nulla no.
 
+#[path = "it/common/mod.rs"]
 mod common;
 
 use axum::Router;

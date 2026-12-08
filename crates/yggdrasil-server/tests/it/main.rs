@@ -1,0 +1,132 @@
+//! Unico binario dei test d'integrazione del crate: ogni file è un modulo.
+//! Un binario per file voleva dire un link dell'intero crate per ciascuno
+//! (nel server 94 link da ~4 GB). Lanciare con `packaging/dev/test.sh`
+//! (nextest: un processo per test, quindi segnali, variabili d'ambiente e
+//! stato globale restano isolati come prima).
+
+mod active_calls;
+mod auth;
+mod backup_api;
+mod backup_archive;
+mod backup_cli;
+mod backup_mongo;
+mod backup_ops;
+mod build_site_check;
+mod call_apps_api;
+mod call_routes;
+mod call_services_api;
+mod call_services_conference;
+mod call_services_filter;
+mod call_services_paging;
+mod call_services_parking;
+mod cdr_export_api;
+mod cdr_writer;
+mod classes;
+mod common;
+mod conferences_api;
+mod config;
+mod end_to_end_auth;
+mod extensions;
+mod firmware_api;
+mod health;
+mod hotdesk;
+mod lifecycle;
+mod logging_sighup;
+mod login;
+mod phones_api;
+mod platform_auth;
+mod platform_trunks;
+mod provisioning_http;
+mod provisioning_routing;
+mod proxy;
+mod public_routes;
+mod queues;
+mod recordings_api;
+mod recordings_purge;
+mod redirect;
+mod registration;
+mod routing_rules;
+mod schedules;
+mod security_api;
+mod security_bans;
+mod security_check;
+mod security_detection;
+mod security_firewall;
+mod serve;
+mod services;
+mod services_fake;
+mod setup_host;
+mod setup_redirect;
+mod setup_wizard;
+mod shutdown_signals;
+mod sip_tls_api;
+mod telephony_end_to_end;
+mod template_render;
+mod tenant_migrations_startup;
+mod tenant_resolution;
+mod tftp_api;
+mod tftp_server;
+mod tls;
+mod trunks;
+mod tui_channel;
+mod ui_assets;
+mod ui_auth;
+mod ui_backup;
+mod ui_call_apps;
+mod ui_call_services;
+mod ui_calls_platform;
+mod ui_cdr;
+mod ui_classes_devices;
+mod ui_dashboard;
+mod ui_dashboard_multi_thread;
+mod ui_extensions_queues;
+mod ui_firmware;
+mod ui_login;
+mod ui_manage_pages;
+mod ui_phones;
+mod ui_recordings;
+mod ui_route_list_concurrency;
+mod ui_routes_declared;
+mod ui_routing;
+mod ui_security;
+mod ui_setup;
+mod ui_sip_tls;
+mod ui_split_manifest;
+mod ui_tftp;
+mod ui_trunks_routes;
+mod ui_voicemail;
+mod voicemail_api;
+mod voicemail_notify;
+mod voicemail_spool;
+
+/// File di `tests/` compilati come binari separati (`[[test]]` in Cargo.toml).
+const SEPARATE_BINARIES: &[&str] = &["ui_server_fn_access", "ui_server_fn_undeclared"];
+
+/// Con `autotests = false` cargo ignora in silenzio un file `tests/<nome>.rs`
+/// che non sia dichiarato in `Cargo.toml`: ogni file di test va aggiunto qui
+/// come modulo di questo binario (o, solo per ragioni precise, come `[[test]]`).
+#[test]
+fn every_test_file_is_compiled() {
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let main = include_str!("main.rs");
+    let mut missing = Vec::new();
+    for (dir, allowed) in [
+        (tests.clone(), SEPARATE_BINARIES),
+        (tests.join("it"), &["main"][..]),
+    ] {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let stem = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                let declared = dir != tests && main.contains(&format!("mod {stem};"));
+                if !allowed.contains(&stem.as_str()) && !declared {
+                    missing.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "file di test non compilati: {missing:?}"
+    );
+}
