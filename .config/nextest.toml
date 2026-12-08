@@ -17,3 +17,10 @@ success-output = "never"
 [profile.ci]
 fail-fast = false
 retries = 0
+
+# Test che misurano un tempo (nome con `_under_<n>ms` o `_under_<n>_ms`):
+# girano da soli, senza altri test in parallelo, altrimenti il carico della
+# suite completa li fa fallire a caso.
+[[profile.default.overrides]]
+filter = 'test(/_under_[0-9]+_?ms/)'
+threads-required = "num-cpus"
