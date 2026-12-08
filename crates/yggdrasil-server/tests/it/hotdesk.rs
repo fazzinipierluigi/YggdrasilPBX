@@ -265,6 +265,7 @@ async fn setup_tenant(state: &AppState, tenant: &str, user_id: &str, grants: Vec
         .insert_one(Role {
             slug: "test-role".to_string(),
             name: "Test Role".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants,
@@ -285,6 +286,7 @@ fn write_extensions() -> Vec<GrantEntry> {
 
 async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> String {
     let slug = TenantSlug::parse(tenant).unwrap();
+    common::ensure_user(&state.mongo.tenant(&slug), user_id).await;
     let session = yggdrasil_auth::session::create_session(
         &state.mongo.tenant(&slug),
         yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
@@ -663,6 +665,7 @@ async fn the_recording_permission_is_set_from_rest() {
         .insert_one(Role {
             slug: "reader-role".to_string(),
             name: "Reader".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

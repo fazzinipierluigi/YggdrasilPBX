@@ -45,7 +45,9 @@ pub async fn authenticate_platform_admin(
         }
         Err(crate::ui_auth::UiAuthError::Internal) => Err(StatusCode::INTERNAL_SERVER_ERROR),
         Err(
-            crate::ui_auth::UiAuthError::Unauthenticated | crate::ui_auth::UiAuthError::Forbidden,
+            crate::ui_auth::UiAuthError::Unauthenticated
+            | crate::ui_auth::UiAuthError::Forbidden
+            | crate::ui_auth::UiAuthError::PasswordChangeRequired,
         ) => Ok(unauthorized_clearing_cookie(raw_jar)),
     }
 }

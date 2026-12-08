@@ -237,6 +237,15 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         },
         // Solo il caricamento degli audio, che il pannello limita prima di
         // inviare (Task 9). `TooMany` è solo dell'esportazione REST.
+        // Utenti e ruoli (Fase 4): i testi propri arrivano con le pagine;
+        // fin lì il rifiuto è l'accesso negato, il resto il messaggio
+        // generico.
+        ServiceError::Forbidden | ServiceError::PasswordChangeRequired => {
+            ManageError::general(ui::ACCESS_DENIED)
+        }
+        ServiceError::LastUserManager | ServiceError::UnsupportedAuthSource => {
+            ManageError::general(ui::SERVICE_UNAVAILABLE)
+        }
         ServiceError::TooLarge { .. }
         | ServiceError::NoSpace { .. }
         | ServiceError::TooMany { .. }

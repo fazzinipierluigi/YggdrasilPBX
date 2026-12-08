@@ -63,6 +63,7 @@ async fn user_with(state: &AppState, slug: &TenantSlug, role: &str, level: Level
         .insert_one(Role {
             slug: role.to_string(),
             name: role.to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

@@ -218,6 +218,7 @@ async fn tenant_user(state: &AppState, slug: &str) -> String {
         .insert_one(Role {
             slug: "tutto".to_string(),
             name: "tutto".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

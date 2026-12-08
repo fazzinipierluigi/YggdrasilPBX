@@ -91,6 +91,7 @@ async fn add_role(state: &AppState, tenant: &str, role: &str, module: Module, le
         .insert_one(Role {
             slug: role.to_string(),
             name: role.to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry { module, level }],
@@ -533,4 +534,101 @@ async fn login_pages_are_public() {
     let response = get(&state, "/platform/login", None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(html(response).await.contains("Accesso alla piattaforma"));
+}
+
+/// Chiamata del client WASM a una server function (`Accept: application/json`).
+async fn server_fn(
+    state: &AppState,
+    path: &str,
+    body: &str,
+    cookie: &str,
+) -> axum::response::Response {
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json")
+        .header(header::COOKIE, cookie)
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    ui::router(state.clone()).oneshot(request).await.unwrap()
+}
+
+/// Imposta i campi `set` nel documento dell'utente `user_id` di `tenant`.
+async fn set_user_fields(
+    state: &AppState,
+    tenant: &str,
+    user_id: &str,
+    set: mongodb::bson::Document,
+) {
+    state
+        .mongo
+        .tenant(&TenantSlug::parse(tenant).unwrap())
+        .collection::<mongodb::bson::Document>("users")
+        .update_one(
+            mongodb::bson::doc! { "_id": user_id },
+            mongodb::bson::doc! { "$set": set },
+        )
+        .await
+        .unwrap();
+}
+
+/// Utente disattivato con una sessione aperta: la pagina rimanda al login,
+/// la server function risponde 401, come senza sessione.
+#[tokio::test]
+async fn ui_disabled_user_unauthenticated() {
+    let (_mongo, state) = state().await;
+    add_tenant(&state, "acme", TenantStatus::Active).await;
+    let user = add_user(&state, "acme", "mrossi", vec!["tenant-admin".into()]).await;
+    let cookie = tenant_cookie(&state, "acme", &user).await;
+    set_user_fields(
+        &state,
+        "acme",
+        &user,
+        mongodb::bson::doc! { "active": false },
+    )
+    .await;
+
+    assert_redirect(&get(&state, "/acme/", Some(&cookie)).await, "/acme/login");
+    let response = server_fn(&state, "/api/tenant_system_status", "tenant=acme", &cookie).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// Sessione limitata (password da cambiare): una server function qualunque
+/// risponde 403 e una pagina porta al cambio della password; il logout
+/// resta possibile.
+#[tokio::test]
+async fn must_change_blocks_server_fn() {
+    let (_mongo, state) = state().await;
+    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
+    let user = add_user(&state, "acme", "mrossi", vec!["osservatore".into()]).await;
+    let cookie = tenant_cookie(&state, "acme", &user).await;
+    let status = server_fn(&state, "/api/tenant_system_status", "tenant=acme", &cookie).await;
+    assert_eq!(status.status(), StatusCode::OK);
+    set_user_fields(
+        &state,
+        "acme",
+        &user,
+        mongodb::bson::doc! { "must_change_password": true },
+    )
+    .await;
+
+    let status = server_fn(&state, "/api/tenant_system_status", "tenant=acme", &cookie).await;
+    assert_eq!(status.status(), StatusCode::FORBIDDEN);
+    assert_redirect(
+        &get(&state, "/acme/", Some(&cookie)).await,
+        "/acme/password",
+    );
+
+    let logout = server_fn(&state, "/api/tenant_logout", "tenant=acme", &cookie).await;
+    assert!(logout.status().is_success(), "{}", logout.status());
+    let sessions = state
+        .mongo
+        .tenant(&TenantSlug::parse("acme").unwrap())
+        .collection::<mongodb::bson::Document>(TENANT_SESSIONS_COLLECTION)
+        .count_documents(mongodb::bson::doc! {})
+        .await
+        .unwrap();
+    assert_eq!(sessions, 0);
 }

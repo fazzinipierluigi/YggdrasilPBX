@@ -75,6 +75,7 @@ async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
         .insert_one(Role {
             slug: "lettore".to_string(),
             name: "lettore".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

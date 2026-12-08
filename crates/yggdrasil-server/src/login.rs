@@ -8,9 +8,10 @@ use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use serde::Deserialize;
 use std::time::Duration;
 use yggdrasil_auth::session::{
-    Session, TENANT_SESSIONS_COLLECTION, create_session, delete_session,
+    Session, TENANT_SESSIONS_COLLECTION, create_session, delete_session, session_cookie_value,
+    split_session_cookie,
 };
-use yggdrasil_auth::user::find_user_by_username;
+use yggdrasil_auth::user::{find_user_by_username, set_last_login_at};
 use yggdrasil_auth::{DUMMY_PASSWORD_HASH, verify_password};
 
 pub(crate) const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -45,8 +46,8 @@ pub(crate) fn server_fn_client_ip() -> Option<std::net::IpAddr> {
 /// [`crate::platform_auth::create_platform_session`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginError {
-    /// Utente inesistente o password sbagliata (non distinti, nessuna
-    /// enumerazione degli utenti).
+    /// Utente inesistente, disattivato o password sbagliata (non distinti,
+    /// nessuna enumerazione degli utenti).
     InvalidCredentials,
     /// Errore interno (MongoDB, hash): il dettaglio è già nel log.
     Internal,
@@ -66,10 +67,13 @@ pub fn session_cookie(name: &'static str, token: String) -> Cookie<'static> {
 }
 
 /// Verifica `username`/`password` nella collezione `users` di `db` (il
-/// database del tenant) e, se valide, crea la sessione del tenant.
+/// database del tenant) e, se valide e l'utente è attivo, crea la sessione
+/// del tenant e scrive `last_login_at`.
 ///
 /// Con un utente inesistente esegue comunque una verifica fittizia della
-/// password, per non rivelare con i tempi di risposta quali utenti esistono.
+/// password, per non rivelare con i tempi di risposta quali utenti esistono;
+/// un utente disattivato è rifiutato dopo la verifica vera, con lo stesso
+/// costo e lo stesso esito delle credenziali sbagliate.
 pub async fn create_tenant_session(
     db: &mongodb::Database,
     username: &str,
@@ -87,13 +91,25 @@ pub async fn create_tenant_session(
     };
 
     let valid = verify_password(password, &user.password_hash).map_err(internal)?;
-    if !valid {
+    if !valid || !user.active {
         return Err(LoginError::InvalidCredentials);
     }
 
-    create_session(db, TENANT_SESSIONS_COLLECTION, &user.user_id, SESSION_TTL)
+    let session = create_session(db, TENANT_SESSIONS_COLLECTION, &user.user_id, SESSION_TTL)
         .await
-        .map_err(internal)
+        .map_err(internal)?;
+    // La sessione c'è già: un errore sull'ora dell'ultimo login resta nel
+    // log e non fa fallire l'accesso.
+    if let Err(error) = set_last_login_at(db, &user.user_id).await {
+        tracing::error!("ultimo login non registrato: {error}");
+    }
+    Ok(session)
+}
+
+/// Token della sessione del tenant nel valore del cookie (`<slug>.<token>`
+/// o, di prima, solo il token).
+fn session_token(cookie_value: &str) -> &str {
+    split_session_cookie(cookie_value).1
 }
 
 /// Verifica della password contro `DUMMY_PASSWORD_HASH`, con lo stesso costo
@@ -139,7 +155,8 @@ pub async fn tenant_login(
             report_failure(&state, error, client.map(|Extension(client)| client.0));
             status_of(error)
         })?;
-    let jar = jar.add(session_cookie(SESSION_COOKIE_NAME, session.token));
+    let value = session_cookie_value(&tenant_ctx.slug, &session.token);
+    let jar = jar.add(session_cookie(SESSION_COOKIE_NAME, value));
     Ok((jar, StatusCode::OK).into_response())
 }
 
@@ -148,12 +165,16 @@ pub async fn tenant_logout(
     jar: SignedCookieJar,
 ) -> Result<Response, StatusCode> {
     if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
-        delete_session(&tenant_ctx.db, TENANT_SESSIONS_COLLECTION, cookie.value())
-            .await
-            .map_err(|error| {
-                tracing::error!("errore interno: {error}");
-                StatusCode::INTERNAL_SERVER_ERROR
-            })?;
+        delete_session(
+            &tenant_ctx.db,
+            TENANT_SESSIONS_COLLECTION,
+            session_token(cookie.value()),
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!("errore interno: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     }
     let jar = jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/"));
     Ok((jar, StatusCode::OK).into_response())
@@ -225,9 +246,10 @@ pub async fn ui_tenant_login(
         report_failure(&state, error, server_fn_client_ip());
         login_failure(error, login)
     })?;
-    crate::ui_auth::set_response_cookies(
-        jar.add(session_cookie(SESSION_COOKIE_NAME, session.token)),
-    );
+    crate::ui_auth::set_response_cookies(jar.add(session_cookie(
+        SESSION_COOKIE_NAME,
+        session_cookie_value(&slug, &session.token),
+    )));
     let landing = landing_path(&state.mongo, &slug, &session.subject_id).await;
     crate::ui_auth::redirect_after(&landing);
     Ok(())
@@ -268,7 +290,7 @@ pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::Ser
         delete_session(
             &state.mongo.tenant(&user.tenant),
             TENANT_SESSIONS_COLLECTION,
-            cookie.value(),
+            session_token(cookie.value()),
         )
         .await
         .map_err(|error| login_failure(internal(error), login))?;

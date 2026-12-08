@@ -156,6 +156,7 @@ async fn tenant_user(state: &AppState, username: &str, grants: Vec<(Module, Leve
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: grants

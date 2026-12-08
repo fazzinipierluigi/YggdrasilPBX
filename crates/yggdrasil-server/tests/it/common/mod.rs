@@ -37,3 +37,26 @@ pub async fn start() -> TestMongo {
 pub fn test_cookie_key() -> axum_extra::extract::cookie::Key {
     axum_extra::extract::cookie::Key::generate()
 }
+
+/// Documento minimo in `users` per l'utente `user_id` del database del
+/// tenant `tenant_db`, se manca: dalla Fase 4 ogni richiesta autenticata
+/// controlla che l'utente della sessione esista e sia attivo, e i test che
+/// aprono una sessione senza creare l'utente ne hanno bisogno. Un utente
+/// già presente resta com'è.
+#[allow(dead_code)]
+pub async fn ensure_user(tenant_db: &mongodb::Database, user_id: &str) {
+    tenant_db
+        .collection::<mongodb::bson::Document>("users")
+        .update_one(
+            mongodb::bson::doc! { "_id": user_id },
+            mongodb::bson::doc! { "$setOnInsert": {
+                "display_name": user_id,
+                "username": format!("sessione-{user_id}"),
+                "password_hash": "-",
+                "created_at": mongodb::bson::DateTime::now(),
+            } },
+        )
+        .upsert(true)
+        .await
+        .expect("utente della sessione di test");
+}

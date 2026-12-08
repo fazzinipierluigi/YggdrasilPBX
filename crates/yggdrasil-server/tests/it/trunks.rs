@@ -34,6 +34,7 @@ async fn setup_tenant_with_user_role(
         .insert_one(Role {
             slug: "test-role".to_string(),
             name: "Test Role".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry { module, level }],
@@ -48,6 +49,7 @@ async fn setup_tenant_with_user_role(
 async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str) -> String {
     let slug = TenantSlug::parse(tenant_slug).unwrap();
     let tenant_db = state.mongo.tenant(&slug);
+    common::ensure_user(&tenant_db, user_id).await;
     let session = yggdrasil_auth::session::create_session(
         &tenant_db,
         yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,

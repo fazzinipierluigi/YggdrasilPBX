@@ -955,3 +955,50 @@ async fn cross_site_wizard_posts_are_rejected() {
     }
     assert!(shutdown.is_cancelled());
 }
+
+/// Il primo utente del tenant ha scelto lui la password: nasce attivo,
+/// locale e senza obbligo di cambiarla (spec della Fase 4, pezzo 1, §16).
+#[tokio::test]
+async fn first_user_active_without_forced_change() {
+    let mongo = common::start().await;
+    let state = AppState {
+        contacts_lookup: Default::default(),
+        mongo: std::sync::Arc::new(mongo.ctx),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        backup: Default::default(),
+        asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
+        provisioning: Default::default(),
+        tftp: Default::default(),
+    };
+    create_platform_admin_directly(&state).await;
+    let router = test_router(state.clone());
+
+    let request = form_request(
+        "/setup/tenant",
+        "tenant_slug=acme&tenant_name=Acme&display_name=Mario+Rossi&username=mrossi&password=password123",
+    );
+    let response = router.oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    let user = yggdrasil_auth::user::find_user_by_username(&tenant_db, "mrossi")
+        .await
+        .unwrap()
+        .expect("l'utente admin del tenant deve esistere");
+    assert!(user.active);
+    assert!(!user.must_change_password);
+    assert_eq!(user.auth_source, yggdrasil_auth::user::AuthSource::Local);
+    assert_eq!(user.updated_at, Some(user.created_at));
+    assert_eq!(user.last_login_at, None);
+}

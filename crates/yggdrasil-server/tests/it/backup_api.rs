@@ -962,6 +962,7 @@ async fn non_platform_user_gets_401_or_403() {
         .insert_one(Role {
             slug: "test-role".to_string(),
             name: "Test Role".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

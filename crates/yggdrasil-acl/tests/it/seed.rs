@@ -96,7 +96,7 @@ async fn fresh_seed_grants_stato_lettura_to_tenant_admin_only() {
     let db = mongo.ctx.tenant(&TenantSlug::parse("gamma").unwrap());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
@@ -202,6 +202,7 @@ async fn stato_step_down_removes_the_grant_from_custom_roles_too() {
         .insert_one(yggdrasil_acl::Role {
             slug: "osservatore".to_string(),
             name: "Osservatore".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![
@@ -291,6 +292,7 @@ async fn v3_grants_routes_and_active_calls_and_down_removes_them() {
         .insert_one(yggdrasil_acl::Role {
             slug: "centralinista".to_string(),
             name: "Centralinista".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![
@@ -407,7 +409,7 @@ async fn acl_seed_includes_voicemail_and_conferences() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Voicemail).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![6, 7, 8]);
+    assert_eq!(applied, vec![6, 7, 8, 9]);
     let tenant_admin = role(&db, "tenant-admin").await;
     let privacy_admin = role(&db, "privacy-admin").await;
     for module in [Module::Voicemail, Module::Conferences] {
@@ -434,7 +436,7 @@ async fn seed_v7_grants_phones_to_tenant_admin_only() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Phones).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![7, 8]);
+    assert_eq!(applied, vec![7, 8, 9]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::Phones),
         vec![Level::Scrittura]
@@ -462,7 +464,7 @@ async fn seed_8_grants_contacts_to_builtin_roles_idempotently() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Contacts).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![8]);
+    assert_eq!(applied, vec![8, 9]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::Contacts),
         vec![Level::Scrittura]

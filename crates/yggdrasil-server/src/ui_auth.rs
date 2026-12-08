@@ -2596,6 +2596,10 @@ pub enum UiAuthError {
     Unauthenticated,
     /// Sessione valida senza il permesso richiesto: 403.
     Forbidden,
+    /// Sessione limitata (password da cambiare) fuori dalle
+    /// [`crate::auth::PASSWORD_CHANGE_ROUTES`]: le pagine portano alla
+    /// pagina del cambio, le server function rispondono 403.
+    PasswordChangeRequired,
     /// Errore interno (MongoDB): 500, dettagli solo nel log.
     Internal,
 }
@@ -2614,13 +2618,17 @@ pub struct TenantUser {
 /// La sessione è cercata nel database del tenant indicato: il cookie di un
 /// altro tenant non vi esiste e dà `Unauthenticated`, come un tenant
 /// inesistente o non attivo e un utente cancellato.
+///
+/// Si chiama dentro una server function: la sessione limitata vale solo per
+/// la server function della richiesta ([`server_fn_route`]).
 pub async fn authorize_tenant(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
     required: RequiredPermission,
 ) -> Result<TenantUser, UiAuthError> {
-    let (user, principal) = authenticate_tenant(state, tenant, jar).await?;
+    let route = server_fn_route();
+    let (user, principal) = authenticate_tenant(state, tenant, jar, Some(route.pair())).await?;
     check_permission(&principal.roles, principal.elevated, required)
         .map_err(|_| UiAuthError::Forbidden)?;
     Ok(user)
@@ -2629,13 +2637,16 @@ pub async fn authorize_tenant(
 /// Come [`authorize_tenant`] (senza controllo se `required` è `None`), con
 /// i livelli dei moduli dell'utente per la navigazione della pagina
 /// ([`ui_permissions`]).
+/// `route` è la rotta della richiesta per la sessione limitata (`None`:
+/// solo l'identità, per la TUI dopo il login).
 async fn authorize_tenant_page(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
     required: Option<RequiredPermission>,
+    route: Option<(&str, &str)>,
 ) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), UiAuthError> {
-    let (user, principal) = authenticate_tenant(state, tenant, jar).await?;
+    let (user, principal) = authenticate_tenant(state, tenant, jar, route).await?;
     if let Some(required) = required {
         check_permission(&principal.roles, principal.elevated, required)
             .map_err(|_| UiAuthError::Forbidden)?;
@@ -2682,21 +2693,56 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
 }
 
 /// Come [`authorize_tenant`] senza il controllo del permesso: utente
-/// autenticato di quel tenant (accesso `TenantSession`).
+/// autenticato di quel tenant (accesso `TenantSession`). Anche questa si
+/// chiama dentro una server function.
 pub async fn authenticate_tenant_session(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
 ) -> Result<TenantUser, UiAuthError> {
-    authenticate_tenant(state, tenant, jar)
+    let route = server_fn_route();
+    authenticate_tenant(state, tenant, jar, Some(route.pair()))
         .await
         .map(|(user, _)| user)
 }
 
+/// Metodo e percorso della server function della richiesta corrente (dal
+/// contesto di Leptos), per la sessione limitata. Senza contesto un
+/// percorso vuoto, che nessuna rotta ammessa contiene (rifiuto).
+fn server_fn_route() -> ServerFnRoute {
+    match use_context::<axum::http::request::Parts>() {
+        Some(parts) => ServerFnRoute {
+            method: parts.method.as_str().to_string(),
+            path: parts.uri.path().to_string(),
+        },
+        None => ServerFnRoute {
+            method: String::new(),
+            path: String::new(),
+        },
+    }
+}
+
+/// Rotta di una server function: metodo e percorso.
+struct ServerFnRoute {
+    method: String,
+    path: String,
+}
+
+impl ServerFnRoute {
+    fn pair(&self) -> (&str, &str) {
+        (&self.method, &self.path)
+    }
+}
+
+/// Sessione del cookie per il tenant `tenant` → utente e principale. Con
+/// `route` (metodo e percorso della rotta) una sessione limitata vale solo
+/// sulle [`crate::auth::PASSWORD_CHANGE_ROUTES`] (`PasswordChangeRequired`
+/// altrove); senza, si cerca solo l'identità.
 async fn authenticate_tenant(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
+    route: Option<(&str, &str)>,
 ) -> Result<(TenantUser, crate::auth::TenantPrincipal), UiAuthError> {
     let Ok(slug) = TenantSlug::parse(tenant) else {
         return Err(UiAuthError::Unauthenticated);
@@ -2716,6 +2762,12 @@ async fn authenticate_tenant(
     else {
         return Err(UiAuthError::Unauthenticated);
     };
+    if let Some((method, path)) = route
+        && principal.must_change_password
+        && !crate::auth::password_change_route(method, path)
+    {
+        return Err(UiAuthError::PasswordChangeRequired);
+    }
     let Some(user) = db
         .collection::<User>(USERS_COLLECTION)
         .find_one(doc! { "_id": &principal.user_id })
@@ -2742,7 +2794,7 @@ pub async fn tenant_identity(
     tenant: &str,
     jar: &SignedCookieJar,
 ) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), UiAuthError> {
-    authorize_tenant_page(state, tenant, jar, None).await
+    authorize_tenant_page(state, tenant, jar, None, None).await
 }
 
 /// Amministratore e nome utente della sessione di piattaforma nel cookie di
@@ -2820,7 +2872,8 @@ pub async fn require_tenant_with_permissions(
 ) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), ServerFnError> {
     let login = LoginPage::Tenant(tenant);
     let (state, jar) = server_fn_request(login).await?;
-    authorize_tenant_page(&state, tenant, &jar, Some(required))
+    let route = server_fn_route();
+    authorize_tenant_page(&state, tenant, &jar, Some(required), Some(route.pair()))
         .await
         .map_err(|error| server_fn_rejection(error, login))
 }
@@ -2919,7 +2972,9 @@ pub(crate) async fn server_fn_request(
 fn server_fn_rejection(error: UiAuthError, login: LoginPage<'_>) -> ServerFnError {
     let (status, message) = match error {
         UiAuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, SESSION_MISSING),
-        UiAuthError::Forbidden => (StatusCode::FORBIDDEN, ACCESS_DENIED),
+        UiAuthError::Forbidden | UiAuthError::PasswordChangeRequired => {
+            (StatusCode::FORBIDDEN, ACCESS_DENIED)
+        }
         UiAuthError::Internal => (StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE),
     };
     server_fn_failure(status, message, login)
@@ -3107,9 +3162,11 @@ pub async fn server_fn_access(
         UiAccess::PlatformSession => match authorize_platform(state, jar).await {
             Ok(admin) => Ok(Some(admin)),
             Err(UiAuthError::Internal) => Err(StatusCode::SERVICE_UNAVAILABLE),
-            Err(UiAuthError::Unauthenticated | UiAuthError::Forbidden) => {
-                Err(StatusCode::UNAUTHORIZED)
-            }
+            Err(
+                UiAuthError::Unauthenticated
+                | UiAuthError::Forbidden
+                | UiAuthError::PasswordChangeRequired,
+            ) => Err(StatusCode::UNAUTHORIZED),
         },
         // Il router di questa guardia è quello della modalità normale: il
         // wizard di setup non esiste più.
@@ -3237,7 +3294,15 @@ pub async fn ui_guard(
                 UiAccess::Tenant(required) => Some(required),
                 _ => None,
             };
-            let outcome = authorize_tenant_page(&state, slug.as_str(), &jar, required).await;
+            let outcome = authorize_tenant_page(
+                &state,
+                slug.as_str(),
+                &jar,
+                required,
+                // HEAD vale come GET (la guardia serve entrambi).
+                Some(("GET", &path)),
+            )
+            .await;
             match outcome {
                 Ok((user, permissions)) => {
                     request
@@ -3248,6 +3313,10 @@ pub async fn ui_guard(
                     request.extensions_mut().insert(permissions);
                     request.extensions_mut().insert(user);
                     next.run(request).await
+                }
+                // Sessione limitata: alla pagina del cambio della password.
+                Err(UiAuthError::PasswordChangeRequired) => {
+                    Redirect::to(&format!("/{}/password", slug.as_str())).into_response()
                 }
                 Err(error) => rejection(error, &format!("/{}/login", slug.as_str())),
             }
@@ -3309,7 +3378,7 @@ pub async fn root_redirect(State(state): State<AppState>) -> Response {
 fn rejection(error: UiAuthError, login: &str) -> Response {
     match error {
         UiAuthError::Unauthenticated => Redirect::to(login).into_response(),
-        UiAuthError::Forbidden => forbidden_response(),
+        UiAuthError::Forbidden | UiAuthError::PasswordChangeRequired => forbidden_response(),
         UiAuthError::Internal => unavailable_response(),
     }
 }
@@ -3353,6 +3422,7 @@ mod tests {
         Role {
             slug: "ruolo".to_string(),
             name: "ruolo".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: grants
