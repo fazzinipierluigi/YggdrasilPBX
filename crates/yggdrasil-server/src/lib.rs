@@ -33,6 +33,7 @@
 //! sezione "Fuori scope" della spec).
 
 pub mod active_calls;
+pub mod api_v1;
 mod app;
 pub mod auth;
 pub mod backup;

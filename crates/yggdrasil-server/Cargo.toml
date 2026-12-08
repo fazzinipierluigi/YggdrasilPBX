@@ -38,6 +38,9 @@ mongodb = { workspace = true }
 yggdrasil-auth = { workspace = true }
 axum-extra = { workspace = true }
 base64 = { workspace = true }
+utoipa = { workspace = true }
+# Già nel Cargo.lock tramite axum: qui per il tipo `Layer` della guardia di rotta v1.
+tower = "0.5.3"
 serde_json = { workspace = true }
 uuid = { workspace = true }
 inventory = { workspace = true }
