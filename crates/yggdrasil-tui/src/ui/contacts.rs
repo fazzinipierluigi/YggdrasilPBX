@@ -427,9 +427,9 @@ impl ContactsView {
                 match result.and_then(decode::<ExportedFile>) {
                     Ok(exported) => {
                         if let Mode::Import(import) = &mut self.mode {
-                            import.exported = Some(exported.file.clone());
+                            import.exported = Some(exported.path.clone());
                         }
-                        Effects::notice(Notice::ok(format!("{EXPORTED}: {}", exported.file)))
+                        Effects::notice(Notice::ok(format!("{EXPORTED}: {}", exported.path)))
                     }
                     Err(error) => Effects::notice(Notice::error(error.message)),
                 }

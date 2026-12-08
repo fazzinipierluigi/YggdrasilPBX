@@ -537,7 +537,7 @@ Tutte con il prefisso del tenant e `RequiredPermission` sul modulo `Contacts`.
   dettaglio e form (numeri con tipo), cancellazione con conferma.
 - «Importa»: nome del file nella cartella `/srv/yggdrasil-import/<slug>/` (come l'audio), modo,
   anteprima con gli errori per riga, conferma; «Esporta»: scrive
-  `rubrica-<AAAAMMGG-hhmmss>.csv` nella stessa cartella con permessi `0600` e mostra il nome
+  `rubrica-<AAAAMMGG-hhmmss>.csv` in `/var/lib/yggdrasil/exports/<slug>/` (cartella `0700` dell'utente di servizio, l'unica scrivibile anche con `ProtectSystem=strict`) con permessi `0600` e mostra il percorso completo
   **[scelta mia]**.
 - «Impostazioni»: nome del chiamante e stato della ricerca; «Prova un numero».
 - Operazioni nuove del canale: `contacts_list`, `contact_get`, `contact_save`,
