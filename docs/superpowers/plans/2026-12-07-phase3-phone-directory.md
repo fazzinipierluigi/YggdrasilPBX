@@ -247,10 +247,10 @@
 - [ ] **Step 2: Eseguire `YGGDRASIL_SIGNING_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.priv packaging/build-release.sh`.** Atteso: exit 0.
 - [ ] **Step 3: Eseguire `YGGDRASIL_VERIFY_KEY=$HOME/.config/yggdrasil-dev/asterisk-signing.pub packaging/install-test.sh debian-12`.** Atteso: exit 0, 16a-16v verdi.
 - [ ] **Step 4: Lo stesso su `alpine-3.22`.** Atteso: exit 0, 16a-16v verdi.
-- [ ] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
+- [x] **Step 5: Eseguire i test per crate e per suite, uno alla volta** (mai l'intera workspace), più clippy e fmt. Atteso: 0 falliti, nessun container rimasto, nessun `.snap` esistente modificato.
 - [ ] **Step 6: Aggiornare README e `packaging/README.md`** («Rubrica sui telefoni» della spec §21, con lo schema JSON e gli URL per produttore).
 - [ ] **Step 7: Chiudere la Fase 3 in `docs/roadmap.md`**: voce del pezzo 8 con esiti e numero di verifiche per sistema, poi una voce «Fase 3 chiusa» con la tabella dei criteri d'uscita della spec §23 compilata con le sezioni verdi, le eccezioni dichiarate (personali non in TUI, utenti oltre al primo in MongoDB, personali non sulle postazioni, Plug-and-Play nella Fase 11, nessun telefono fisico) e la lista delle prove a mano su hardware per il report del mattino; aggiornare JOURNAL e STATE con i Ruling di questo piano.
-- [ ] **Screenshot chiaro e scuro** della card «Rubrica sui telefoni», della card «Rubrica» nel dettaglio del telefono e dello Switch in «I miei contatti» (sito ricostruito con `packaging/ui/build-site.sh`, chromium headless), controllati contro le regole rust-ui.
+- [x] **Screenshot chiaro e scuro** della card «Rubrica sui telefoni», della card «Rubrica» nel dettaglio del telefono e dello Switch in «I miei contatti» (sito ricostruito con `packaging/ui/build-site.sh`, chromium headless), controllati contro le regole rust-ui.
 - [ ] **Step 8: Commit** `test: prova end-to-end della directory per i telefoni e chiusura della Fase 3`.
 
 ---
