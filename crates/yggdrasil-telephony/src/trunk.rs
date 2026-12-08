@@ -443,6 +443,9 @@ pub async fn list_trunks(db: &Database) -> Result<Vec<Trunk>, TelephonyError> {
     let mut cursor = db
         .collection::<Trunk>(TRUNKS_COLLECTION)
         .find(doc! {})
+        // Ordine stabile: la generazione della configurazione non dipende
+        // dall\'ordine naturale di MongoDB (che un ripristino cambia).
+        .sort(doc! { "_id": 1 })
         .await?;
     let mut result = Vec::new();
     while let Some(trunk) = cursor.try_next().await? {
