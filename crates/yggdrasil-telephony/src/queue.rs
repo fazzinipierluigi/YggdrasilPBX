@@ -424,6 +424,9 @@ pub async fn list_queues(db: &Database) -> Result<Vec<Queue>, TelephonyError> {
     let mut cursor = db
         .collection::<Queue>(QUEUES_COLLECTION)
         .find(doc! {})
+        // Ordine stabile: la generazione della configurazione non dipende
+        // dall\'ordine naturale di MongoDB (che un ripristino cambia).
+        .sort(doc! { "_id": 1 })
         .await?;
     let mut result = Vec::new();
     while let Some(queue) = cursor.try_next().await? {
