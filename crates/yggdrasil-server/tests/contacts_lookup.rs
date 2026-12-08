@@ -21,7 +21,7 @@ use yggdrasil_server::AppState;
 use yggdrasil_server::contacts::lookup::{self, KEY_HEADER, LOOKUP_TIMEOUT};
 use yggdrasil_telephony::contacts::{
     CallerNameMode, ContactFields, ContactNumber, ContactStore, ContactsSettings, NumberType,
-    save_contacts_settings,
+    PersonalSettings, link_user, save_contacts_settings, save_personal_settings,
 };
 
 const NUMBER: &str = "+390212345678";
@@ -746,6 +746,386 @@ async fn logs_never_carry_number_name_or_key() {
         "Provider Nome",
         key.as_str(),
         silent.contacts_lookup.key.as_str(),
+    ] {
+        assert!(!text.contains(secret), "{secret} nel log:\n{text}");
+    }
+}
+
+// --- Contatti personali (Fase 3, pezzo 7, Task 4, spec §7.1, §7.2, §7.5) ---
+
+/// Interno `extension` di `acme` (documento minimo).
+async fn add_extension(state: &AppState, extension: &str) {
+    tenant_db(state, "acme")
+        .collection::<mongodb::bson::Document>("extensions")
+        .insert_one(mongodb::bson::doc! { "_id": extension, "display_name": "Interno" })
+        .await
+        .unwrap();
+}
+
+/// Utente `user_id` di `acme` legato all'interno `extension`.
+async fn link(state: &AppState, extension: &str, user_id: &str) {
+    let db = tenant_db(state, "acme");
+    add_extension(state, extension).await;
+    db.collection::<mongodb::bson::Document>("users")
+        .insert_one(mongodb::bson::doc! { "_id": user_id, "username": user_id })
+        .await
+        .unwrap();
+    link_user(&db, extension, Some(user_id)).await.unwrap();
+}
+
+/// Contatto personale di `owner` in `acme`; restituisce l'id.
+async fn add_personal(
+    state: &AppState,
+    owner: &str,
+    first: &str,
+    last: &str,
+    number: &str,
+) -> String {
+    let fields = ContactFields {
+        first_name: first.to_string(),
+        last_name: last.to_string(),
+        numbers: vec![ContactNumber {
+            r#type: NumberType::Cellulare,
+            number: number.to_string(),
+        }],
+        ..ContactFields::default()
+    };
+    ContactStore::personal(&tenant_db(state, "acme"), owner)
+        .create(fields, owner, "IT")
+        .await
+        .unwrap()
+        .id
+        .to_hex()
+}
+
+/// `acme` con `Mario Rossi` condiviso, l'interno 101 legato a `u101` con
+/// `Zia Pina` allo stesso numero e `Solo Mio` a un numero solo personale.
+async fn acme_personal(state: &AppState) {
+    acme(state).await;
+    link(state, "101", "u101").await;
+    add_personal(state, "u101", "Zia", "Pina", "02 12345678").await;
+    add_personal(state, "u101", "Solo", "Mio", "06 5555555").await;
+}
+
+async fn name_for(state: &AppState, addr: SocketAddr, n: &str, c: &str, d: &str) -> String {
+    cnam(state, addr, "acme", n, c, d).await.body
+}
+
+#[tokio::test]
+async fn personal_before_shared_before_provider() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme_personal(&state).await;
+    add_extension(&state, "100").await;
+    let (addr, _shutdown) = start(&state).await;
+    // Personale prima della condivisa.
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "Provider", "extension:101").await,
+        "Zia Pina"
+    );
+    assert_eq!(
+        name_for(&state, addr, "065555555", "", "extension:101").await,
+        "Solo Mio"
+    );
+    // Altro interno: la condivisa.
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "Provider", "extension:100").await,
+        "Mario Rossi"
+    );
+    // Nessuno dei due: il provider (risposta vuota).
+    assert_eq!(
+        name_for(&state, addr, "0299999999", "Provider", "extension:101").await,
+        ""
+    );
+}
+
+#[tokio::test]
+async fn personal_only_for_extension_destination() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme_personal(&state).await;
+    let (addr, _shutdown) = start(&state).await;
+    for d in [
+        "ring_group:101",
+        "queue:101",
+        "ivr:101",
+        "voicemail:101",
+        "",
+    ] {
+        assert_eq!(
+            name_for(&state, addr, NUMBER, "", d).await,
+            "Mario Rossi",
+            "{d}"
+        );
+        assert_eq!(name_for(&state, addr, "065555555", "", d).await, "", "{d}");
+    }
+}
+
+#[tokio::test]
+async fn personal_choice_off_uses_shared() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme_personal(&state).await;
+    save_personal_settings(
+        &tenant_db(&state, "acme"),
+        "u101",
+        &PersonalSettings { caller_name: false },
+    )
+    .await
+    .unwrap();
+    let (addr, _shutdown) = start(&state).await;
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "", "extension:101").await,
+        "Mario Rossi"
+    );
+    assert_eq!(
+        name_for(&state, addr, "065555555", "", "extension:101").await,
+        ""
+    );
+    // Di nuovo attiva.
+    save_personal_settings(
+        &tenant_db(&state, "acme"),
+        "u101",
+        &PersonalSettings { caller_name: true },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "", "extension:101").await,
+        "Zia Pina"
+    );
+}
+
+#[tokio::test]
+async fn orphan_link_gives_no_personal_name() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme_personal(&state).await;
+    // L'utente sparisce fra due pulizie: il legame resta, il nome no.
+    tenant_db(&state, "acme")
+        .collection::<mongodb::bson::Document>("users")
+        .delete_one(mongodb::bson::doc! { "_id": "u101" })
+        .await
+        .unwrap();
+    let (addr, _shutdown) = start(&state).await;
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "", "extension:101").await,
+        "Mario Rossi"
+    );
+    assert_eq!(
+        name_for(&state, addr, "065555555", "", "extension:101").await,
+        ""
+    );
+}
+
+#[tokio::test]
+async fn unlinked_extension_uses_shared() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme_personal(&state).await;
+    add_extension(&state, "102").await;
+    let (addr, _shutdown) = start(&state).await;
+    // Interno senza legame e interno inesistente.
+    for d in ["extension:102", "extension:199"] {
+        assert_eq!(
+            name_for(&state, addr, NUMBER, "", d).await,
+            "Mario Rossi",
+            "{d}"
+        );
+        assert_eq!(name_for(&state, addr, "065555555", "", d).await, "", "{d}");
+    }
+    // Legame tolto.
+    link_user(&tenant_db(&state, "acme"), "101", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "", "extension:101").await,
+        "Mario Rossi"
+    );
+}
+
+#[tokio::test]
+async fn se_manca_and_mai_apply_to_personal() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme_personal(&state).await;
+    let (addr, _shutdown) = start(&state).await;
+
+    set_mode(&state, "acme", CallerNameMode::SeManca).await;
+    assert_eq!(
+        name_for(&state, addr, "065555555", "Provider Srl", "extension:101").await,
+        ""
+    );
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "Provider Srl", "extension:101").await,
+        ""
+    );
+    assert_eq!(
+        name_for(&state, addr, "065555555", "", "extension:101").await,
+        "Solo Mio"
+    );
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "anonymous", "extension:101").await,
+        "Zia Pina"
+    );
+
+    set_mode(&state, "acme", CallerNameMode::Mai).await;
+    assert_eq!(
+        name_for(&state, addr, "065555555", "", "extension:101").await,
+        ""
+    );
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "", "extension:101").await,
+        ""
+    );
+}
+
+#[tokio::test]
+async fn personal_hits_counted() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme_personal(&state).await;
+    let (addr, _shutdown) = start(&state).await;
+    let stats = &state.contacts_lookup;
+    assert_eq!(stats.personal_hits.load(Ordering::Relaxed), 0);
+
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "", "extension:101").await,
+        "Zia Pina"
+    );
+    assert_eq!(
+        name_for(&state, addr, NUMBER, "", "queue:600").await,
+        "Mario Rossi"
+    );
+    assert_eq!(
+        name_for(&state, addr, "0299999999", "", "extension:101").await,
+        ""
+    );
+
+    // Un nome personale è anche un `hit`.
+    assert_eq!(stats.personal_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(stats.hits.load(Ordering::Relaxed), 2);
+    assert_eq!(stats.misses.load(Ordering::Relaxed), 1);
+}
+
+/// Proxy TCP verso `target` che ritarda di `delay` ogni blocco mandato dal
+/// client: un MongoDB lento.
+async fn slow_proxy(target: String, delay: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let target = target.clone();
+            tokio::spawn(async move {
+                let Ok(server) = tokio::net::TcpStream::connect(&target).await else {
+                    return;
+                };
+                let (mut client_read, mut client_write) = client.into_split();
+                let (mut server_read, mut server_write) = server.into_split();
+                let up = async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(read) = client_read.read(&mut buf).await {
+                        if read == 0 {
+                            break;
+                        }
+                        tokio::time::sleep(delay).await;
+                        if server_write.write_all(&buf[..read]).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                let down = async move {
+                    let _ = tokio::io::copy(&mut server_read, &mut client_write).await;
+                };
+                tokio::join!(up, down);
+            });
+        }
+    });
+    addr.to_string()
+}
+
+#[tokio::test]
+async fn personal_lookup_within_500_ms() {
+    let mongo = common::start().await;
+    let fast = state(&mongo).await;
+    acme_personal(&fast).await;
+    // Stessi dati, letti attraverso un MongoDB che risponde con 120 ms di
+    // ritardo per richiesta: il ramo personale non sfora il tempo massimo.
+    let target = mongo
+        .uri
+        .trim_start_matches("mongodb://")
+        .split(['/', '?'])
+        .next()
+        .unwrap()
+        .to_string();
+    let proxy = slow_proxy(target, Duration::from_millis(120)).await;
+    let ctx = MongoContext::connect(&format!("mongodb://{proxy}/?directConnection=true"))
+        .await
+        .unwrap();
+    let slow = state_with(ctx, None, watch::channel(ActiveCalls::Unavailable).1);
+    let (addr, _shutdown) = start(&slow).await;
+    for _ in 0..2 {
+        let started = Instant::now();
+        let reply = cnam(&slow, addr, "acme", NUMBER, "", "extension:101").await;
+        let elapsed = started.elapsed();
+        assert_eq!((reply.status, reply.body.as_str()), (200, ""));
+        assert!(elapsed >= LOOKUP_TIMEOUT, "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(900), "{elapsed:?}");
+    }
+    assert_eq!(slow.contacts_lookup.errors.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        slow.contacts_lookup.personal_hits.load(Ordering::Relaxed),
+        0
+    );
+}
+
+#[tokio::test]
+async fn logs_never_carry_personal_data() {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    acme(&state).await;
+    link(&state, "101", "utente-segreto").await;
+    let personal = add_personal(&state, "utente-segreto", "Zia", "Pina", "06 5555555").await;
+    let (addr, _shutdown) = start(&state).await;
+    name_for(&state, addr, "065555555", "Provider Nome", "extension:101").await;
+    name_for(&state, addr, NUMBER, "Provider Nome", "extension:101").await;
+    name_for(&state, addr, "0644444444", "Provider Nome", "extension:101").await;
+    // Lo stesso con il legame orfano e con la scelta spenta.
+    save_personal_settings(
+        &tenant_db(&state, "acme"),
+        "utente-segreto",
+        &PersonalSettings { caller_name: false },
+    )
+    .await
+    .unwrap();
+    name_for(&state, addr, "065555555", "Provider Nome", "extension:101").await;
+    tenant_db(&state, "acme")
+        .collection::<mongodb::bson::Document>("users")
+        .delete_one(mongodb::bson::doc! { "_id": "utente-segreto" })
+        .await
+        .unwrap();
+    name_for(&state, addr, "065555555", "Provider Nome", "extension:101").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    for secret in [
+        "Zia",
+        "Pina",
+        "5555555",
+        "Mario",
+        "12345678",
+        "44444444",
+        "Provider Nome",
+        "utente-segreto",
+        personal.as_str(),
+        state.contacts_lookup.key.as_str(),
     ] {
         assert!(!text.contains(secret), "{secret} nel log:\n{text}");
     }

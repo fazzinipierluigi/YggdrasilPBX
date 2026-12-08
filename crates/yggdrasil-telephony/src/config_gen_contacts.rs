@@ -2,8 +2,11 @@
 //! §9.2): la subroutine `tenant-{slug}-cnam` chiede il nome al listener
 //! interno del servizio con `CURL()` e un `Gosub` per ramo di destinazione
 //! la chiama con la destinazione vera. Solo per i tenant con almeno un
-//! contatto e `caller_name` diverso da `mai`: gli altri tenant hanno il testo
-//! di prima, identico.
+//! contatto condiviso o un interno legato a un utente (pezzo 7, spec §7.7)
+//! e `caller_name` diverso da `mai`: gli altri tenant hanno il testo di
+//! prima, identico. Con `d=extension:N` il listener cerca prima nei contatti
+//! personali dell'utente legato a `N` (pezzo 7, spec §7.2); il dialplan non
+//! sa da quale fonte arriva il nome.
 //!
 //! La forma della subroutine è quella provata dal Task 1
 //! (`docs/progress/tasks/2026-12-07-prova-rubrica.md`, vincoli 1-5):

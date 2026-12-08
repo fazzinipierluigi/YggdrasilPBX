@@ -95,8 +95,8 @@ use crate::config_gen_contacts::{cnam_context, cnam_gosub};
 use crate::contacts::{CallerNameMode, ContactStore, load_contacts_settings};
 use crate::error::TelephonyError;
 use crate::extension::{
-    Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode, is_numeric_number,
-    list_extensions,
+    EXTENSIONS_COLLECTION, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode,
+    is_numeric_number, list_extensions,
 };
 use crate::ivr::{Ivr, list_ivrs};
 use crate::page_group::{PageGroup, list_page_groups};
@@ -2869,17 +2869,28 @@ async fn load_tenant(
     })
 }
 
-/// `true` se il tenant ha almeno un contatto nella rubrica condivisa e
-/// `caller_name` diverso da `mai` (spec §9.2). Rubrica o impostazioni
-/// illeggibili: nessuna ricerca, con un `warn` (la chiamata tiene il nome
-/// del provider, la generazione continua).
+/// `true` se il tenant ha almeno un contatto nella rubrica condivisa o
+/// almeno un interno legato a un utente, e `caller_name` diverso da `mai`
+/// (spec §9.2 del pezzo 6 e §7.7 del pezzo 7). Il numero di contatti
+/// personali non conta: crearli o cancellarli non rigenera mai la
+/// configurazione. Rubrica, interni o impostazioni illeggibili: nessuna
+/// ricerca, con un `warn` (la chiamata tiene il nome del provider, la
+/// generazione continua).
 async fn caller_name_lookup(slug: &str, db: &mongodb::Database) -> bool {
     let read = async {
         let settings = load_contacts_settings(db).await?;
         if settings.caller_name == CallerNameMode::Mai {
             return Ok(false);
         }
-        Ok::<bool, TelephonyError>(ContactStore::shared(db).count().await? > 0)
+        if ContactStore::shared(db).count().await? > 0 {
+            return Ok(true);
+        }
+        let linked = db
+            .collection::<mongodb::bson::Document>(EXTENSIONS_COLLECTION)
+            .count_documents(mongodb::bson::doc! { "user_id": { "$type": "string" } })
+            .limit(1)
+            .await?;
+        Ok::<bool, TelephonyError>(linked > 0)
     };
     read.await.unwrap_or_else(|error| {
         tracing::warn!(
