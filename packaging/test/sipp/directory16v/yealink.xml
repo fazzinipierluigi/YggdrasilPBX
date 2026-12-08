@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio scritto a mano (nessun telefono). Fonte: radice YealinkIPPhoneDirectory, DirectoryEntry/Name/Telephone da b.j4.lc/?p=1740 (formato che il telefono legge davvero, la doc Yealink con MenuItem/Prompt/URI e' errata) e dal manuale T54S p.283 (elementi DirectoryEntry, Name, Telephone). ASSUNZIONE: attributo label su Telephone (mostrato dalla guida Yeastar con radice YeastarIPPhoneDirectory, non da una pagina Yealink). Documento verificato 2026-12-07. -->
+<YealinkIPPhoneDirectory>
+  <Title>Rubrica</Title>
+  <DirectoryEntry>
+    <Name>Studio Bianchi</Name>
+    <Telephone label="Ufficio">027654321</Telephone>
+    <Telephone label="Cellulare">3331234567</Telephone>
+  </DirectoryEntry>
+</YealinkIPPhoneDirectory>

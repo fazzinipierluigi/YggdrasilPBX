@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Esempio scritto a mano (nessun telefono). Fonte: pagina SnomIPPhoneInput di service.snom.com: Url (sottotag) "fetched after the user presses OK. All occurrences of the string defined in the InputToken element will be replaced by the entered value"; InputItem con DisplayName, InputToken, InputFlags (a = testo), DefaultValue; esempio ufficiale con Url ...myvar=__X__ e InputToken __X__. CORREZIONE alla spec: non QueryStringParam (che la pagina corrente non elenca) ma InputToken dentro l'URL. ASSUNZIONE: il valore inserito sostituisce il token senza codifica percentuale. -->
+<SnomIPPhoneInput>
+  <Title>Cerca nella rubrica</Title>
+  <Url>https://pbx.example.it/_prov/&lt;token&gt;/dir/000413a1b2c3/snom-dir-rubrica.xml?q=__X__</Url>
+  <InputItem>
+    <DisplayName>Nome o numero</DisplayName>
+    <InputToken>__X__</InputToken>
+    <InputFlags>a</InputFlags>
+    <DefaultValue></DefaultValue>
+  </InputItem>
+</SnomIPPhoneInput>

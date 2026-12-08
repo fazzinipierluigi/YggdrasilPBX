@@ -609,6 +609,12 @@ print("tenant-beta-creato");
 #   interni legati dell'utente con quell'id;
 # - personali-pulizia [id,…] (16u): toglie gli utenti della 16u, il ruolo,
 #   i loro contatti personali, le scelte e i legami (anche degli id passati).
+# - directory-utenti (sezione 16v): in "acme" l'utente "pd161" senza ruoli e il
+#   ruolo "dv16v-lettura" (Phones: Lettura) con l'utente "dv16v-tecnico"; stampa
+#   l'id di pd161. Stesso hash di password di mrossi;
+# - directory-pulizia (16v): toglie gli utenti della 16v, il ruolo, i
+#   contatti personali, le scelte e i legami di pd161 e il documento
+#   provisioning/_id "directory" (impostazioni della directory per i telefoni).
 # - cifratura-forza <numero>:<valore> (16r): scrive `encryption` di un interno
 #   di acme direttamente in MongoDB, come una modifica fuori dal prodotto
 #   (la REST rifiuta «obbligatoria» a TLS spento): serve allo stato
@@ -778,6 +784,34 @@ if (op === "utenti") {
     acme.roles.deleteOne({_id: "registro-personali"});
     print("pulizia-personali utenti=" + u.deletedCount + " contatti=" + c.deletedCount +
         " impostazioni=" + s.deletedCount + " legami=" + l.modifiedCount);
+} else if (op === "directory-utenti") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
+    acme.roles.insertOne({_id: "dv16v-lettura", name: "Telefoni in lettura (16v)", priority: role.priority,
+        grants: [{module: "Phones", level: "Lettura"}], is_system: false});
+    const ids = {};
+    for (const [username, display, slugs] of [["pd161", "Paola Diretti", []],
+                                              ["dv16v-tecnico", "dv16v-tecnico", ["dv16v-lettura"]]]) {
+        const id = require("crypto").randomUUID();
+        acme.users.insertOne({_id: id, display_name: display, username: username, email: null,
+            password_hash: admin.password_hash, created_at: new Date()});
+        acme.role_assignments.insertOne({_id: id, role_slugs: slugs});
+        ids[username] = id;
+    }
+    print("directory-utenti-creati pd161=" + ids.pd161);
+} else if (op === "directory-pulizia") {
+    const names = ["pd161", "dv16v-tecnico"];
+    const ids = acme.users.find({username: {$in: names}}).toArray().map(u => u._id);
+    const c = acme.personal_contacts.deleteMany({owner: {$in: ids}});
+    const s = acme.personal_settings.deleteMany({_id: {$in: ids}});
+    const l = acme.extensions.updateMany({user_id: {$in: ids}}, {$unset: {user_id: ""}});
+    acme.role_assignments.deleteMany({_id: {$in: ids}});
+    const u = acme.users.deleteMany({username: {$in: names}});
+    acme.roles.deleteOne({_id: "dv16v-lettura"});
+    const d = acme.provisioning.deleteOne({_id: "directory"});
+    print("pulizia-directory utenti=" + u.deletedCount + " contatti=" + c.deletedCount +
+        " impostazioni=" + s.deletedCount + " legami=" + l.modifiedCount + " rubrica=" + d.deletedCount);
 } else if (op === "cifratura-forza") {
     const [number, value] = arg.split(":");
     if (!["nessuna", "preferita", "obbligatoria"].includes(value)) { print("valore non valido"); quit(1); }
