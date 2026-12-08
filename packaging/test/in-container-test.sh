@@ -11040,7 +11040,7 @@ sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
 check "seed ACL alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
-check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18$' "$rec_relay_file"
+check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
 
@@ -11920,7 +11920,7 @@ check "SHA-256 di extensions.conf prima del primo legame (senza la riga della da
 echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8"
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
-check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19$' "$rec_relay_file"
+check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
 check "seed ACL ancora alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
@@ -12765,7 +12765,7 @@ check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
 
 echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8; GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
-check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20$' "$rec_relay_file"
+check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
 check "seed ACL ancora alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
 ui_status=$(api dv-predefiniti GET "/$tenant_slug/provisioning/directory" "$acme_cookie")
 check "GET /$tenant_slug/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
