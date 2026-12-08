@@ -11024,6 +11024,8 @@ check "YGG_LOOKUP è http://127.0.0.1:<porta>, senza barra finale" grep -qE '^ht
 ct_lport=${ct_real##*:}
 sleep 2
 ct_sha_before=$(ct_conf_sha)
+# Copia per il diff della diagnosi se il caso 17 trova un file diverso.
+grep -v '^; yggdrasil: generato il ' "$ct_conf" > "$ct_tmp/extensions-prima.conf"
 check "extensions.conf letto prima del primo contatto (senza la riga della data: ${ct_sha_before:0:12})" test -n "$ct_sha_before"
 check "prima del primo contatto extensions.conf non ha né il context tenant-$tenant_slug-cnam né un Gosub" ct_conf_lacks_cnam
 
@@ -11601,6 +11603,10 @@ sleep 2
 ct_sha_after=$(ct_conf_sha)
 check "extensions.conf (senza la riga della data) ha lo stesso SHA-256 di prima del primo contatto (${ct_sha_after:0:12})" \
     test "$ct_sha_after" = "$ct_sha_before"
+if [ "$ct_sha_after" != "$ct_sha_before" ]; then
+    echo "diff di extensions.conf fra prima del primo contatto e adesso:"
+    grep -v '^; yggdrasil: generato il ' "$ct_conf" | diff "$ct_tmp/extensions-prima.conf" - | head -60
+fi
 check "dopo l'ultimo contatto cancellato la chiamata dal numero di Rossi tiene il nome del provider" \
     test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
 
