@@ -1179,6 +1179,74 @@ pub async fn me(
     Ok(MeView { user, permissions })
 }
 
+// ---------------------------------------------------------------------------
+// Azioni mostrate (sola presentazione: ogni scrittura rifà i controlli)
+// ---------------------------------------------------------------------------
+
+/// Che cosa `actor` può fare su un utente, con le stesse regole delle
+/// scritture di questo modulo (§6.3-§6.6). Serve a pannello e TUI per
+/// mostrare solo le azioni che il servizio accetterebbe; non è un permesso:
+/// ogni scrittura controlla di nuovo, nel blocco del tenant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserActions {
+    pub edit: bool,
+    pub toggle_active: bool,
+    pub delete: bool,
+    pub reset_password: bool,
+    pub set_roles: bool,
+}
+
+/// Azioni di `actor` su ognuno di `users` (una lettura dei ruoli in tutto).
+pub async fn user_actions(
+    tenant: &TenantContext,
+    actor: &Actor,
+    users: &[UserView],
+) -> Result<Vec<UserActions>, ServiceError> {
+    // La piattaforma crea, assegna ruoli e reimposta: niente altro (§6.6).
+    if matches!(actor, Actor::Platform { .. }) {
+        return Ok(users
+            .iter()
+            .map(|_| UserActions {
+                reset_password: true,
+                set_roles: true,
+                ..UserActions::default()
+            })
+            .collect());
+    }
+    if require_writer(actor).is_err() {
+        return Ok(users.iter().map(|_| UserActions::default()).collect());
+    }
+    let all = all_roles(&tenant.db).await?;
+    Ok(users
+        .iter()
+        .map(|user| {
+            let within = require_within(actor, &levels_of(&user.roles, &all)).is_ok();
+            let other = forbid_self(actor, &user.id).is_ok();
+            UserActions {
+                edit: within,
+                toggle_active: within && other,
+                delete: within && other,
+                reset_password: within && other,
+                set_roles: within && other,
+            }
+        })
+        .collect())
+}
+
+/// `actor` scrive su utenti e ruoli (`Users: Scrittura` propria, o la
+/// piattaforma).
+pub fn can_write(actor: &Actor) -> bool {
+    require_writer(actor).is_ok()
+}
+
+/// Un ruolo con le voci `grants` si può concedere o togliere (§6.2).
+pub fn can_grant(actor: &Actor, grants: &[yggdrasil_acl::GrantEntry]) -> bool {
+    match actor {
+        Actor::Platform { .. } => true,
+        Actor::Tenant { own, .. } => grants_within(grants, own),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

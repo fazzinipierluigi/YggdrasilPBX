@@ -25,6 +25,8 @@ pub const PASSWORD_CHANGE_ROUTES: &[&str] = &[
     "GET /{tenant}/password",
     "POST /api/ui_change_password",
     "POST /api/tenant_logout",
+    // Canale locale della TUI: le chiamate sintetiche sono `POST /tui/<op>`.
+    "POST /tui/password_change",
 ];
 
 /// `method` e `path` (il percorso della rotta, con i parametri come
@@ -174,4 +176,16 @@ pub async fn tenant_principal(
         elevated,
         must_change_password: user.must_change_password,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::password_change_route;
+
+    #[test]
+    fn tui_limited_session_reaches_only_password_change() {
+        assert!(password_change_route("POST", "/tui/password_change"));
+        assert!(!password_change_route("POST", "/tui/users_list"));
+        assert!(!password_change_route("GET", "/tui/password_change"));
+    }
 }

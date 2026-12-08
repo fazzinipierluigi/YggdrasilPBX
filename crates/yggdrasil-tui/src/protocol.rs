@@ -13,8 +13,8 @@ use yggdrasil_ui::server::{
     AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, DirectoryForm,
     ExtensionInput, ExtensionSettingsInput, InboundRouteInput, KeyRow, KeysForm, NetworkInput,
     OutboundRouteInput, PathViewChoice, PhoneForm, Pin, PlatformProvisioningForm,
-    PlatformTrunkTarget, ProvisioningForm, QueueInput, ScheduleInput, TenantSettingsForm,
-    TrunkInput,
+    PlatformTrunkTarget, ProvisioningForm, QueueInput, RoleInput, ScheduleInput,
+    TenantSettingsForm, TrunkInput, UserInput, UserUpdateInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -125,7 +125,23 @@ pub enum Identity {
         tenant: String,
         username: String,
         permissions: Permissions,
+        /// Sessione limitata: la password è temporanea e l'unica
+        /// operazione ammessa è il suo cambio.
+        #[serde(default)]
+        must_change_password: bool,
     },
+}
+
+/// Password di un'operazione: viaggia come stringa nel JSON verso il
+/// servizio, mai nel `Debug` (quello di `Op` e dei messaggi) né nel log.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("\"<oscurato>\"")
+    }
 }
 
 /// Operazione richiesta dalla TUI. Le varianti del tenant non portano il
@@ -816,6 +832,73 @@ pub enum Op {
     DirectorySettingsSet {
         settings: DirectoryForm,
     },
+    // Utenti, ruoli e cambio password (Fase 4, pezzo 1). Le password
+    // viaggiano come `Secret`: mai nel `Debug` né nel log.
+    /// Ricerca `q` (vuota: tutti) e pagina dopo il cursore `after`.
+    UsersList {
+        q: String,
+        after: String,
+    },
+    UserGet {
+        id: String,
+    },
+    UserCreate {
+        input: UserInput,
+    },
+    UserUpdate {
+        id: String,
+        input: UserUpdateInput,
+    },
+    UserDelete {
+        id: String,
+    },
+    UserSetRoles {
+        id: String,
+        roles: Vec<String>,
+    },
+    /// Password scelta; vuota: la genera il servizio.
+    UserResetPassword {
+        id: String,
+        password: Secret,
+    },
+    RolesList,
+    RoleGet {
+        slug: String,
+    },
+    RoleCreate {
+        input: RoleInput,
+    },
+    RoleUpdate {
+        input: RoleInput,
+    },
+    RoleDelete {
+        slug: String,
+    },
+    ModuleCatalog,
+    /// Cambio della propria password: ammesso anche con la sessione
+    /// limitata.
+    PasswordChange {
+        current_password: Secret,
+        new_password: Secret,
+    },
+    /// Utenti del tenant `slug` (sessione di piattaforma).
+    PlatformTenantUsersList {
+        slug: String,
+    },
+    PlatformTenantUserCreate {
+        slug: String,
+        input: UserInput,
+    },
+    PlatformTenantUserSetRoles {
+        slug: String,
+        id: String,
+        roles: Vec<String>,
+    },
+    PlatformTenantUserResetPassword {
+        slug: String,
+        id: String,
+        password: Secret,
+    },
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1259,6 +1342,24 @@ impl Op {
             Self::ContactsSettingsSet { .. } => "contacts_settings_set",
             Self::DirectorySettingsGet => "directory_settings_get",
             Self::DirectorySettingsSet { .. } => "directory_settings_set",
+            Self::UsersList { .. } => "users_list",
+            Self::UserGet { .. } => "user_get",
+            Self::UserCreate { .. } => "user_create",
+            Self::UserUpdate { .. } => "user_update",
+            Self::UserDelete { .. } => "user_delete",
+            Self::UserSetRoles { .. } => "user_set_roles",
+            Self::UserResetPassword { .. } => "user_reset_password",
+            Self::RolesList => "roles_list",
+            Self::RoleGet { .. } => "role_get",
+            Self::RoleCreate { .. } => "role_create",
+            Self::RoleUpdate { .. } => "role_update",
+            Self::RoleDelete { .. } => "role_delete",
+            Self::ModuleCatalog => "module_catalog",
+            Self::PasswordChange { .. } => "password_change",
+            Self::PlatformTenantUsersList { .. } => "platform_tenant_users_list",
+            Self::PlatformTenantUserCreate { .. } => "platform_tenant_user_create",
+            Self::PlatformTenantUserSetRoles { .. } => "platform_tenant_user_set_roles",
+            Self::PlatformTenantUserResetPassword { .. } => "platform_tenant_user_reset_password",
         }
     }
 
@@ -1299,7 +1400,11 @@ impl Op {
             | Self::TftpSet { .. }
             | Self::FirmwareLibrary
             | Self::FirmwareDefaultSet { .. }
-            | Self::FirmwareDelete { .. } => true,
+            | Self::FirmwareDelete { .. }
+            | Self::PlatformTenantUsersList { .. }
+            | Self::PlatformTenantUserCreate { .. }
+            | Self::PlatformTenantUserSetRoles { .. }
+            | Self::PlatformTenantUserResetPassword { .. } => true,
             Self::TenantSystemStatus
             | Self::ExtensionsList
             | Self::ExtensionGet { .. }
@@ -1468,7 +1573,21 @@ impl Op {
             | Self::ContactsSettingsGet
             | Self::ContactsSettingsSet { .. }
             | Self::DirectorySettingsGet
-            | Self::DirectorySettingsSet { .. } => false,
+            | Self::DirectorySettingsSet { .. }
+            | Self::UsersList { .. }
+            | Self::UserGet { .. }
+            | Self::UserCreate { .. }
+            | Self::UserUpdate { .. }
+            | Self::UserDelete { .. }
+            | Self::UserSetRoles { .. }
+            | Self::UserResetPassword { .. }
+            | Self::RolesList
+            | Self::RoleGet { .. }
+            | Self::RoleCreate { .. }
+            | Self::RoleUpdate { .. }
+            | Self::RoleDelete { .. }
+            | Self::ModuleCatalog
+            | Self::PasswordChange { .. } => false,
         }
     }
 }
@@ -1696,6 +1815,7 @@ mod tests {
                     tenant: "acme".into(),
                     username: "admin".into(),
                     permissions: Permissions::default(),
+                    must_change_password: false,
                 },
             },
             ServerMsg::LoginFailed {
@@ -2344,13 +2464,60 @@ mod tests {
             Op::DirectorySettingsSet {
                 settings: DirectoryForm::default(),
             },
+            Op::UsersList { q: s(), after: s() },
+            Op::UserGet { id: s() },
+            Op::UserCreate {
+                input: UserInput::default(),
+            },
+            Op::UserUpdate {
+                id: s(),
+                input: UserUpdateInput::default(),
+            },
+            Op::UserDelete { id: s() },
+            Op::UserSetRoles {
+                id: s(),
+                roles: vec![s()],
+            },
+            Op::UserResetPassword {
+                id: s(),
+                password: Secret(s()),
+            },
+            Op::RolesList,
+            Op::RoleGet { slug: s() },
+            Op::RoleCreate {
+                input: RoleInput::default(),
+            },
+            Op::RoleUpdate {
+                input: RoleInput::default(),
+            },
+            Op::RoleDelete { slug: s() },
+            Op::ModuleCatalog,
+            Op::PasswordChange {
+                current_password: Secret(s()),
+                new_password: Secret(s()),
+            },
+            Op::PlatformTenantUsersList { slug: s() },
+            Op::PlatformTenantUserCreate {
+                slug: s(),
+                input: UserInput::default(),
+            },
+            Op::PlatformTenantUserSetRoles {
+                slug: s(),
+                id: s(),
+                roles: vec![s()],
+            },
+            Op::PlatformTenantUserResetPassword {
+                slug: s(),
+                id: s(),
+                password: Secret(s()),
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 203);
+        assert_eq!(ops.len(), 221);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

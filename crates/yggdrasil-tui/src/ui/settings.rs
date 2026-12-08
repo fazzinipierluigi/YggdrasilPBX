@@ -383,6 +383,7 @@ mod tests {
                 cdr: AccessLevel::Lettura,
                 ..Permissions::default()
             },
+            must_change_password: false,
         };
         let system = SystemPanel {
             status: None,

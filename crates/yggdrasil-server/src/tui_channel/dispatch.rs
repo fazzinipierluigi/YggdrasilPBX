@@ -336,6 +336,24 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::ContactsExportPath { .. }
         | Op::ContactsSettingsGet
         | Op::ContactsSettingsSet { .. }) => super::contacts::run(op, t).await,
+        op @ (Op::UsersList { .. }
+        | Op::UserGet { .. }
+        | Op::UserCreate { .. }
+        | Op::UserUpdate { .. }
+        | Op::UserDelete { .. }
+        | Op::UserSetRoles { .. }
+        | Op::UserResetPassword { .. }
+        | Op::RolesList
+        | Op::RoleGet { .. }
+        | Op::RoleCreate { .. }
+        | Op::RoleUpdate { .. }
+        | Op::RoleDelete { .. }
+        | Op::ModuleCatalog
+        | Op::PasswordChange { .. }
+        | Op::PlatformTenantUsersList { .. }
+        | Op::PlatformTenantUserCreate { .. }
+        | Op::PlatformTenantUserSetRoles { .. }
+        | Op::PlatformTenantUserResetPassword { .. }) => super::users::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }
