@@ -401,6 +401,12 @@ pub enum RequestedFile {
     FirmwareStatus {
         model: &'static ModelInfo,
     },
+    /// Directory del telefono: `<mac>-directory.xml` di Poly sulla rotta
+    /// principale o un nome sotto `dir/{mac}/` (spec §9.1 del pezzo 8).
+    Directory {
+        mac: Mac,
+        format: super::directory::DirectoryFormat,
+    },
 }
 
 fn mac_file(candidates: &'static [Vendor], part: FilePart, mac: Mac) -> Option<RequestedFile> {
@@ -426,7 +432,8 @@ fn mac_stem(stem: &str) -> Option<Mac> {
 /// (`cfg<mac>`, `cfg.xml`, `provisioning.xml`, `<mac>-phone.cfg`…). Un nome
 /// comune condiviso da più modelli torna il primo della famiglia. In più i
 /// firmware `fw-<16 cifre esadecimali minuscole>-<almeno un carattere>` e lo
-/// stato del firmware Snom `snom<modello>-firmware.htm`.
+/// stato del firmware Snom `snom<modello>-firmware.htm` e la directory Poly
+/// `<mac>-directory.xml`.
 pub fn parse_file_name(name: &str) -> Option<RequestedFile> {
     if !super::is_valid_file_name(name) {
         return None;
@@ -456,6 +463,15 @@ pub fn parse_file_name(name: &str) -> Option<RequestedFile> {
     {
         let model = models_of(Vendor::Snom).find(|m| m.model.eq_ignore_ascii_case(model))?;
         return Some(RequestedFile::FirmwareStatus { model });
+    }
+    // Directory Poly: mai senza MAC (il comune `000000000000-directory.xml`
+    // non esiste).
+    if let Some(stem) = lower.strip_suffix("-directory.xml") {
+        let mac = mac_stem(stem).filter(|_| stem != "000000000000")?;
+        return Some(RequestedFile::Directory {
+            mac,
+            format: super::directory::DirectoryFormat::Poly,
+        });
     }
     if let Some(stem) = lower.strip_suffix("-yggdrasil.cfg") {
         return mac_file(&[Vendor::Poly], FilePart::PolyPhone, mac_stem(stem)?);
@@ -499,6 +515,7 @@ pub fn vendor_hint(name: &str) -> Option<Vendor> {
             Some(model.vendor)
         }
         RequestedFile::Firmware { .. } => None,
+        RequestedFile::Directory { format, .. } => format.vendor(),
     }
 }
 
@@ -672,6 +689,45 @@ mod tests {
     }
 
     #[test]
+    fn poly_directory_name_is_recognized_and_common_is_not() {
+        use crate::provisioning::directory::DirectoryFormat;
+        for name in ["64167faa1613-directory.xml", "64167FAA1613-DIRECTORY.XML"] {
+            assert_eq!(
+                parse_file_name(name),
+                Some(RequestedFile::Directory {
+                    mac: mac("64167faa1613"),
+                    format: DirectoryFormat::Poly,
+                }),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            vendor_hint("64167faa1613-directory.xml"),
+            Some(Vendor::Poly)
+        );
+        // Nessuna directory senza MAC: il file comune Poly non esiste.
+        for name in [
+            "000000000000-directory.xml",
+            "64167faa161-directory.xml",
+            "64167faa1613-directory.cfg",
+            "64167faa1613-dir.xml",
+            "-directory.xml",
+            "64167faa1613-directory.xml.bak",
+        ] {
+            assert_eq!(parse_file_name(name), None, "{name}");
+        }
+        // I nomi della rotta `dir/` non sono file della rotta principale.
+        for name in ["phonebook.xml", "yealink-interni.xml", "directory.json"] {
+            assert_eq!(parse_file_name(name), None, "{name}");
+        }
+        // Il file del telefono Poly resta quello di prima.
+        assert_eq!(
+            parse_file_name("64167faa1613-yggdrasil.cfg"),
+            mac_file(&[Vendor::Poly], FilePart::PolyPhone, "64167faa1613")
+        );
+    }
+
+    #[test]
     fn grandstream_and_poly_names() {
         for name in ["cfg000b82aa1611.xml", "CFG000B82AA1611.XML"] {
             assert_eq!(
@@ -720,7 +776,6 @@ mod tests {
             "provisioning.xml",
             "64167faa1613-phone.cfg",
             "64167faa1613-web.cfg",
-            "64167faa1613-directory.xml",
             "64167faa1613-app.log",
             "sip.ld",
             "cfg000b82aa1611.bin",

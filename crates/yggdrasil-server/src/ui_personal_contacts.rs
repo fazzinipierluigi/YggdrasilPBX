@@ -66,9 +66,17 @@ fn personal_me(tenant: String) -> ManageFuture<PersonalMeView> {
 fn personal_settings_save(tenant: String, caller_name: bool) -> ManageFuture<PersonalMeView> {
     Box::pin(async move {
         let (state, context, owner) = self_call(&tenant).await?;
-        service::settings_set(&state, &context, &owner, PersonalSettings { caller_name })
-            .await
-            .map_err(service_error)?;
+        service::settings_set(
+            &state,
+            &context,
+            &owner,
+            PersonalSettings {
+                caller_name,
+                ..PersonalSettings::default()
+            },
+        )
+        .await
+        .map_err(service_error)?;
         service::me(&state, &context, &owner)
             .await
             .map(me_view)

@@ -379,6 +379,7 @@ pub fn template_vars(
                 KeyAction::Line { line } => ("line", json!(line)),
                 KeyAction::Blf { number } => ("blf", json!(number)),
                 KeyAction::SpeedDial { number } => ("speed_dial", json!(number)),
+                KeyAction::Directory => ("directory", serde_json::Value::Null),
             };
             json!({
                 "module": key.module,
@@ -863,6 +864,7 @@ mod tests {
             expansion_modules: 0,
             firmware: None,
             secure_provisioned: false,
+            directory: None,
         };
         let message = format!("cannot convert Segreta-Lunga and Segreta; url /_prov/{token}/x");
         let clean = redact(&message, &profile);

@@ -347,6 +347,9 @@ fn push_key(out: &mut String, pos: &Position, key: Option<&ResolvedKey>, account
         KeyAction::SpeedDial { number } => {
             Some((codes.speed, account, k.label.as_str(), number.as_str()))
         }
+        // Il tasto della directory arriva al file con il Task 4 del pezzo 8:
+        // per ora posizione vuota.
+        KeyAction::Directory => None,
     });
     let (mode, account, name, number) = match written {
         Some(w) => w,

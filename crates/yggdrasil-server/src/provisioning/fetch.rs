@@ -420,6 +420,9 @@ pub async fn decide(state: &AppState, asked: &Asked<'_>) -> Decision {
             };
             Decision::Serve(generate_common(model, &common), None)
         }
+        // Directory del telefono (pezzo 8): il ramo lo scrive il Task 5;
+        // fino ad allora 404 senza evento, come un nome non riconosciuto.
+        RequestedFile::Directory { .. } => Decision::Refuse(Refusal::not_found()),
         // 11. File del telefono.
         RequestedFile::MacFile {
             candidates,

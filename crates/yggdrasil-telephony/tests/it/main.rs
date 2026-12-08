@@ -23,6 +23,7 @@ mod contacts_dialplan;
 mod contacts_rules;
 mod contacts_store;
 mod dialplan;
+mod directory_store;
 mod extension;
 mod firmware_store;
 mod page_group;

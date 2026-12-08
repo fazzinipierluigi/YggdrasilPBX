@@ -4,6 +4,7 @@
 mod catalog;
 pub mod custom;
 pub mod dhcp;
+pub mod directory;
 pub mod fanvil;
 pub mod file_templates;
 mod firmware;
@@ -36,8 +37,8 @@ pub use firmware_store::{
     FIRMWARE_COLLECTION, FIRMWARE_MIGRATIONS, FirmwareDefaults, PLATFORM_FIRMWARE_ID,
 };
 pub use keys::{
-    Key, KeyAction, KeyContext, KeyError, KeyKind, KeyWarning, ResolvedKey, ServiceCode,
-    resolve_keys, validate_keys,
+    DIRECTORY_KEY_LABEL, Key, KeyAction, KeyContext, KeyError, KeyKind, KeyWarning, ResolvedKey,
+    ServiceCode, resolve_keys, validate_keys,
 };
 pub use mac::Mac;
 pub use model::{

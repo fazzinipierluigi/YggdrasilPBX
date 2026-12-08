@@ -869,7 +869,10 @@ async fn personal_choice_off_uses_shared() {
     save_personal_settings(
         &tenant_db(&state, "acme"),
         "u101",
-        &PersonalSettings { caller_name: false },
+        &PersonalSettings {
+            caller_name: false,
+            phone_directory: false,
+        },
     )
     .await
     .unwrap();
@@ -886,7 +889,10 @@ async fn personal_choice_off_uses_shared() {
     save_personal_settings(
         &tenant_db(&state, "acme"),
         "u101",
-        &PersonalSettings { caller_name: true },
+        &PersonalSettings {
+            caller_name: true,
+            phone_directory: false,
+        },
     )
     .await
     .unwrap();
@@ -1101,7 +1107,10 @@ async fn logs_never_carry_personal_data() {
     save_personal_settings(
         &tenant_db(&state, "acme"),
         "utente-segreto",
-        &PersonalSettings { caller_name: false },
+        &PersonalSettings {
+            caller_name: false,
+            phone_directory: false,
+        },
     )
     .await
     .unwrap();

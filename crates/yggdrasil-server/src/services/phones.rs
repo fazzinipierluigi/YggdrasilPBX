@@ -1422,6 +1422,7 @@ async fn sample(
         expansion_modules: 0,
         firmware: None,
         secure_provisioned: false,
+        directory: None,
     };
     Ok(sample_profile(model, &base))
 }
@@ -1988,6 +1989,10 @@ pub async fn unknown(
                 Some(RequestedFile::Common { model } | RequestedFile::FirmwareStatus { model }) => {
                     std::slice::from_ref(&model.vendor)
                 }
+                Some(RequestedFile::Directory { format, .. }) => match format.vendor() {
+                    Some(Vendor::Poly) => &[Vendor::Poly],
+                    _ => &[],
+                },
                 Some(RequestedFile::Firmware { .. }) | None => &[],
             };
             let model = model_from_user_agent(&u.user_agent)

@@ -1076,7 +1076,10 @@ async fn startup_purges_orphans() {
     save_personal_settings(
         &fx.ctx.db,
         &alice.id,
-        &PersonalSettings { caller_name: false },
+        &PersonalSettings {
+            caller_name: false,
+            phone_directory: false,
+        },
     )
     .await
     .unwrap();

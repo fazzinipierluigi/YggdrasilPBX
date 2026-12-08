@@ -283,7 +283,8 @@ fn push_keys(out: &mut String, model: &ModelInfo, keys: &[ResolvedKey]) {
     for pos in 1..=model.keys {
         let key = keys.iter().find(|k| k.module == 0 && k.index == pos);
         let (category, index) = match key.map(|k| (&k.action, k.label.as_str())) {
-            None => ("Unassigned", None),
+            // Poly non ha un tasto della directory (Task 1, vincolo 16).
+            None | Some((KeyAction::Directory, _)) => ("Unassigned", None),
             Some((KeyAction::Line { line }, _)) => ("Line", Some(u16::from(*line))),
             Some((KeyAction::Blf { number }, label)) => {
                 blfs += 1;

@@ -155,6 +155,9 @@ fn push_key(out: &mut String, prefix: &str, key: Option<&ResolvedKey>, default_l
             KeyAction::SpeedDial { number } => {
                 ("13", default_line, number.as_str(), k.label.as_str())
             }
+            // Il tasto della directory arriva al file con il Task 4 del
+            // pezzo 8: per ora posizione vuota.
+            KeyAction::Directory => ("0", default_line, "", ""),
         },
     };
     push(out, &format!("{prefix}.type"), kind);

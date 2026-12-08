@@ -51,12 +51,27 @@ impl ServiceCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyKind {
-    Line { line: u8 },
-    Blf { extension: String },
-    Park { slot: u32 },
-    SpeedDial { number: String },
-    Service { code: ServiceCode },
+    Line {
+        line: u8,
+    },
+    Blf {
+        extension: String,
+    },
+    Park {
+        slot: u32,
+    },
+    SpeedDial {
+        number: String,
+    },
+    Service {
+        code: ServiceCode,
+    },
+    /// Apre la directory del telefono (pezzo 8).
+    Directory,
 }
+
+/// Etichetta predefinita del tasto della directory.
+pub const DIRECTORY_KEY_LABEL: &str = "Rubrica";
 
 /// Tasto salvato: `module` 0 è il telefono, 1… i moduli di espansione;
 /// `index` parte da 1.
@@ -245,6 +260,8 @@ pub enum KeyAction {
     SpeedDial {
         number: String,
     },
+    /// Directory del telefono (pezzo 8).
+    Directory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -382,6 +399,12 @@ pub fn resolve_keys(
                     },
                     number.clone(),
                 )
+            }
+            // La directory non arriva ancora ai generatori (Task 4 del
+            // pezzo 8): il tasto è orfano come con la directory spenta.
+            KeyKind::Directory => {
+                warnings.push(orphan("rubrica per i telefoni spenta"));
+                continue;
             }
             KeyKind::Service { code } => {
                 if code.is_queue() && !ctx.has_queues {
@@ -592,6 +615,43 @@ mod tests {
         assert!(validate_keys(m, max, &[key(4, 1, blf("101"))], &ctx()).is_err());
         // Più moduli di quelli del modello: valgono comunque solo quelli del modello.
         assert!(validate_keys(m, 9, &[key(4, 1, blf("101"))], &ctx()).is_err());
+    }
+
+    #[test]
+    fn key_kind_directory_serde() {
+        let kind = KeyKind::Directory;
+        assert_eq!(
+            serde_json::to_string(&kind).unwrap(),
+            r#"{"type":"directory"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<KeyKind>(r#"{"type":"directory"}"#).unwrap(),
+            kind
+        );
+        assert_eq!(
+            mongodb::bson::to_bson(&kind).unwrap(),
+            mongodb::bson::Bson::Document(mongodb::bson::doc! { "type": "directory" })
+        );
+        assert_eq!(
+            serde_json::to_string(&KeyAction::Directory).unwrap(),
+            r#"{"type":"directory"}"#
+        );
+        assert_eq!(DIRECTORY_KEY_LABEL, "Rubrica");
+        // Nessun campo da validare: il tasto si salva.
+        let saved = validate_keys(t54w(), 0, &[key(0, 3, KeyKind::Directory)], &ctx()).unwrap();
+        assert_eq!(saved, vec![key(0, 3, KeyKind::Directory)]);
+        // Finché la directory non arriva ai generatori il tasto resta orfano.
+        let (keys, warnings) =
+            resolve_keys(t54w(), 0, &[key(0, 3, KeyKind::Directory)], &[1], &ctx());
+        assert!(keys.is_empty());
+        assert_eq!(
+            warnings,
+            vec![KeyWarning::Orphan {
+                module: 0,
+                index: 3,
+                reason: "rubrica per i telefoni spenta".into(),
+            }]
+        );
     }
 
     #[test]

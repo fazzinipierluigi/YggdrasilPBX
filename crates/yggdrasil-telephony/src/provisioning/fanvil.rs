@@ -53,6 +53,8 @@ fn dss(key: Option<&ResolvedKey>) -> (&'static str, String, String) {
             KeyAction::Line { line } => ("2", format!("SIP{line}"), k.label.clone()),
             KeyAction::Blf { number } => ("1", format!("{number}@1/bc"), k.label.clone()),
             KeyAction::SpeedDial { number } => ("1", format!("{number}@1/f"), k.label.clone()),
+            // Fanvil non ha un tasto della directory (Task 1, vincolo 13).
+            KeyAction::Directory => ("0", String::new(), String::new()),
         },
     }
 }

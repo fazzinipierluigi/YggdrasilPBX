@@ -62,6 +62,7 @@ fn profile(model: &str, mac: &str, accounts: Vec<LineAccount>) -> PhoneProfile {
         expansion_modules: 0,
         firmware: None,
         secure_provisioned: false,
+        directory: None,
     }
 }
 

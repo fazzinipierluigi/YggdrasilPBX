@@ -2572,3 +2572,84 @@ async fn secure_warning_covers_tftp_reason() {
     .unwrap();
     assert!(!pending().await);
 }
+
+// Directory per i telefoni (pezzo 8, Task 2): la rotta esiste e, finché il
+// Task 5 non la riempie, risponde 404 come un nome non riconosciuto.
+
+#[tokio::test]
+async fn directory_route_exists_and_is_404_while_stubbed() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    for name in [
+        "yealink-interni.xml",
+        "yealink-rubrica.xml?q=Rossi",
+        "directory.json?list=tutte&page=0",
+        "sconosciuto.xml",
+    ] {
+        let reply = get(&env, &format!("/_prov/{tok}/dir/805ec0aa1601/{name}")).await;
+        assert_negative(&reply);
+        let head = call(
+            &env,
+            Method::HEAD,
+            &format!("/_prov/{tok}/dir/805ec0aa1601/{name}"),
+            IP,
+            ClientScheme::Https,
+        )
+        .await;
+        assert_eq!(head.status, StatusCode::NOT_FOUND, "{name}");
+    }
+    // La directory Poly sulla rotta esistente: 404 anche lei.
+    assert_negative(&get(&env, &prov(&tok, "805ec0aa1601-directory.xml")).await);
+    assert_negative(&get(&env, &prov(&tok, "000000000000-directory.xml")).await);
+    assert_no_events(&env.state).await;
+    assert!(list_unknown(&env.acme).await.unwrap().is_empty());
+    let phone = find_phone(&env.acme, &Mac::parse("805ec0aa1601").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(phone.last_fetch.is_none() && phone.last_directory.is_none());
+}
+
+#[tokio::test]
+async fn directory_route_rejects_post_with_405() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    for method in [Method::POST, Method::PUT, Method::DELETE] {
+        let reply = call(
+            &env,
+            method.clone(),
+            &format!("/_prov/{tok}/dir/805ec0aa1601/yealink-interni.xml"),
+            IP,
+            ClientScheme::Https,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{method}");
+    }
+}
+
+#[test]
+fn masked_path_dir_has_no_query() {
+    use yggdrasil_server::provisioning::http::masked_path_dir;
+    assert_eq!(
+        masked_path_dir("805ec0aa1601", "snom-dir-rubrica.xml"),
+        "/_prov/***/dir/805ec0aa1601/snom-dir-rubrica.xml"
+    );
+    // MAC normalizzato in minuscolo.
+    assert_eq!(
+        masked_path_dir("805EC0AA1601", "directory.json"),
+        "/_prov/***/dir/805ec0aa1601/directory.json"
+    );
+    // Mai la query né un nome o un MAC malformati.
+    for (mac, name) in [
+        ("805ec0aa1601", "snom-dir-rubrica.xml?q=Rossi"),
+        ("805ec0aa1601", "a\nRossi"),
+        ("805ec0aa1601", "../Rossi"),
+        ("Rossi", "directory.json"),
+        ("805ec0aa160", "directory.json"),
+    ] {
+        let masked = masked_path_dir(mac, name);
+        assert!(!masked.contains("Rossi"), "{masked}");
+        assert!(!masked.contains('?') && !masked.contains('\n'), "{masked}");
+        assert!(masked.starts_with("/_prov/***/dir/"), "{masked}");
+    }
+}

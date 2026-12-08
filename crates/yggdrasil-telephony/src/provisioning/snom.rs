@@ -173,6 +173,9 @@ fn fkey(out: &mut String, idx: u32, key: Option<&ResolvedKey>, identity: u8, hos
                 k.label.as_str(),
                 format!("speed {number}"),
             ),
+            // Il tasto della directory arriva al file con il Task 4 del
+            // pezzo 8: per ora posizione vuota.
+            KeyAction::Directory => ("active".to_string(), "", "none".to_string()),
         },
     };
     let _ = writeln!(

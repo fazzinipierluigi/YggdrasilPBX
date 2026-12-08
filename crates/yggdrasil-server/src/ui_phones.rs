@@ -983,6 +983,7 @@ pub(crate) fn key_row(key: &Key) -> KeyRow {
         KeyKind::Park { slot } => ("park", slot.to_string()),
         KeyKind::SpeedDial { number } => ("speed_dial", number.clone()),
         KeyKind::Service { code } => ("service", service_code_name(*code).to_string()),
+        KeyKind::Directory => ("directory", String::new()),
     };
     KeyRow {
         module: key.module,
@@ -998,6 +999,7 @@ fn effective_key_row(key: &ResolvedKey) -> EffectiveKeyRow {
         KeyAction::Line { line } => ("line", line.to_string()),
         KeyAction::Blf { number } => ("blf", number.clone()),
         KeyAction::SpeedDial { number } => ("speed_dial", number.clone()),
+        KeyAction::Directory => ("directory", String::new()),
     };
     EffectiveKeyRow {
         module: key.module,
@@ -1022,6 +1024,9 @@ fn keys_of_rows(rows: &[KeyRow]) -> Result<Vec<Key>, Vec<KeyErrorRow>> {
         let value = row.value.trim();
         let kind = match row.kind.as_str() {
             "" => continue,
+            // Il tasto della directory non ha valore (pezzo 8): un tasto
+            // salvato dalla REST torna uguale dall'editor.
+            "directory" => Ok(KeyKind::Directory),
             _ if value.is_empty() => Err(texts::KEY_VALUE_MISSING),
             "line" => value
                 .parse::<u8>()

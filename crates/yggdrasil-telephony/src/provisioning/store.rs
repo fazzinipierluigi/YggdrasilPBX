@@ -232,6 +232,8 @@ pub async fn create_phone(db: &Database, input: &PhoneInput) -> Result<Phone, Te
         expansion_modules: input.expansion_modules.unwrap_or(0),
         overrides: input.overrides.clone().unwrap_or_default(),
         keys: None,
+        last_directory: None,
+        last_personal: None,
         secure_provisioned: false,
     };
     db.collection::<Phone>(PHONES_COLLECTION)

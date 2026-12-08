@@ -71,6 +71,9 @@ use yggdrasil_telephony::security::{Verdict, canonical_ip, verdict};
 /// Percorso della rotta pubblica.
 pub const PROV_ROUTE: &str = "/_prov/{token}/{file}";
 
+/// Percorso della directory per i telefoni (pezzo 8).
+pub const DIR_ROUTE: &str = "/_prov/{token}/dir/{mac}/{name}";
+
 /// Corpo del 403 per lo schema HTTP rifiutato.
 pub const PLAIN_HTTP_REFUSED: &str = "Provisioning solo in HTTPS";
 
@@ -92,11 +95,20 @@ inventory::submit! {
     }
 }
 
-/// La rotta pubblica, solo `GET` (`HEAD` incluso da axum; gli altri metodi
-/// 405). Va dentro lo strato di `ClientAddr` e del firewall.
+inventory::submit! {
+    yggdrasil_acl::PublicRoute {
+        route: "GET|HEAD /_prov/{token}/dir/{mac}/{name}",
+        reason: "rubrica dei telefoni: autenticata dal token del tenant e dal MAC nell'inventario",
+    }
+}
+
+/// Le rotte pubbliche (configurazione e directory), solo `GET` (`HEAD`
+/// incluso da axum; gli altri metodi 405). Vanno dentro lo strato di
+/// `ClientAddr` e del firewall.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route(PROV_ROUTE, get(serve))
+        .route(DIR_ROUTE, get(super::directory::serve))
         .with_state(state)
 }
 
@@ -114,6 +126,28 @@ pub fn masked_path(file: &str) -> String {
     } else {
         "/_prov/***/<nome non valido>".to_string()
     }
+}
+
+/// Percorso della directory da scrivere nei log: token mascherato, MAC
+/// normalizzato e nome solo se validi, **mai la query** (`q` è testo
+/// dell'utente).
+pub fn masked_path_dir(mac: &str, name: &str) -> String {
+    let mac = if mac.len() == 12 && mac.bytes().all(|b| b.is_ascii_hexdigit()) {
+        mac.to_ascii_lowercase()
+    } else {
+        "<mac non valido>".to_string()
+    };
+    let name = if is_valid_file_name(name) {
+        name
+    } else {
+        "<nome non valido>"
+    };
+    format!("/_prov/***/dir/{mac}/{name}")
+}
+
+/// Risposta senza corpo con le intestazioni sicure.
+pub(crate) fn empty_response(status: StatusCode) -> Response {
+    with_safe_headers(status, Body::empty())
 }
 
 fn with_safe_headers(status: StatusCode, body: Body) -> Response {

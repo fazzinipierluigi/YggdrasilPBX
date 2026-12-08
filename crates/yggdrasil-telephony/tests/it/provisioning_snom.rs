@@ -61,6 +61,7 @@ fn d785(transport: Transport) -> PhoneProfile {
         expansion_modules: 0,
         firmware: None,
         secure_provisioned: false,
+        directory: None,
     }
 }
 
