@@ -236,6 +236,18 @@ pub async fn link_user(
     if !user_exists(db, user_id).await? {
         return Err(LinkError::UnknownUser);
     }
+    // Utente già legato a un altro interno: rifiuto con il numero di quello,
+    // anche se l'interno chiesto è a sua volta di qualcun altro (messaggio
+    // più utile, e lo stesso di prima del controllo sull'interno preso).
+    if let Some(other) = extensions
+        .find_one(doc! { "user_id": user_id, "_id": { "$ne": extension } })
+        .projection(doc! { "_id": 1 })
+        .await
+        .map_err(TelephonyError::from)?
+        .and_then(|d| d.get_str("_id").ok().map(str::to_string))
+    {
+        return Err(LinkError::AlreadyLinked { extension: other });
+    }
     if existing
         .get_str("user_id")
         .is_ok_and(|current| current != user_id)
