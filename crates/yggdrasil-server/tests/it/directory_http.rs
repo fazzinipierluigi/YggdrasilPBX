@@ -1825,3 +1825,50 @@ async fn tenant_isolation_of_directory() {
     assert_eq!(beta_unknown.len(), 1);
     assert_eq!(beta_unknown[0].mac.as_str(), YEALINK);
 }
+
+/// Template personalizzati (spec §12.4): con la directory accesa il profilo
+/// d'esempio della validazione ha gli URL della directory, e «Aggiunte» con
+/// `{{ directory.json_url }}` si salva; spenta, `directory` è `none`.
+#[tokio::test]
+async fn template_validation_sees_directory_variables() {
+    let env = env().await;
+    let router = phones_router(&env);
+    let writer = add_user(
+        &env.acme,
+        &env.state,
+        "scrittore",
+        &[(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    let writer = login(&env, &env.acme, &writer).await;
+    let body = json!({
+        "mode": "extra",
+        "source": "# yggdrasil\nyggdrasil.dir = {{ directory.json_url }}\n",
+    });
+
+    directory_on(&env.acme).await;
+    let saved = rest(
+        &router,
+        "PUT",
+        "/acme/phone-files/yealink/T54W",
+        &writer,
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+
+    directory(&env.acme, doc! { "enabled": false }).await;
+    let off = json!({
+        "mode": "extra",
+        "source": "{% if directory is none %}# yggdrasil spenta{% endif %}\n",
+    });
+    let saved = rest(
+        &router,
+        "PUT",
+        "/acme/phone-files/yealink/T54W",
+        &writer,
+        Some(off),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+}

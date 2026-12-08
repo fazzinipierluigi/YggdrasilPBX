@@ -1518,20 +1518,41 @@ async fn sample(
         .map_err(internal)?
         .timezone;
     let mac = Mac::parse("000000000001").map_err(internal)?;
+    let provisioning_url = provisioning_url(&public_url, &settings.token);
+    // Directory (spec §12.4): con la directory accesa il campione ha gli URL
+    // degli elenchi accesi nel tenant, come un telefono vero; spenta, `none`.
+    let directory_settings = load_directory_settings(&tenant.db)
+        .await
+        .map_err(internal)?;
+    let directory = if directory_settings.enabled {
+        let lists: Vec<DirectoryList> = DirectoryList::ALL
+            .into_iter()
+            .filter(|list| directory_settings.list_enabled(*list))
+            .collect();
+        DirectoryLinks::for_vendor(
+            model.vendor,
+            &provisioning_url,
+            &mac,
+            &lists,
+            directory_settings.refresh_min,
+        )
+    } else {
+        None
+    };
     let base = PhoneProfile {
         mac,
         model,
         accounts: Vec::new(),
         sip_host,
         sip_port: SIP_PORT,
-        provisioning_url: provisioning_url(&public_url, &settings.token),
+        provisioning_url,
         settings: effective_settings(&timezone, &settings, &PhoneOverrides::default()),
         resync_min: settings.resync_min,
         keys: None,
         expansion_modules: 0,
         firmware: None,
         secure_provisioned: false,
-        directory: None,
+        directory,
     };
     Ok(sample_profile(model, &base))
 }
