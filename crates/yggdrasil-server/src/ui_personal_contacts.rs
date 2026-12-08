@@ -15,14 +15,18 @@ use crate::ui_contacts::{
     fields_of, label_of, number_views, parse_form, patch_of, row, saved, service_error, unix,
 };
 use crate::ui_manage::redirect_to;
+use yggdrasil_telephony::extension::find_extension;
+use yggdrasil_telephony::provisioning::directory::store::load_directory_settings;
 use yggdrasil_ui::server::{
     ContactDetail, ContactForm, ContactsView, DuplicateView, LookupOutcome, ManageError,
-    ManageFuture, PersonalContactsBackend, PersonalExtensionView, PersonalMeView, SavedContact,
+    ManageFuture, PersonalContactsBackend, PersonalExtensionView, PersonalMeView,
+    PhoneDirectoryLastView, SavedContact,
 };
 
 pub const BACKEND: PersonalContactsBackend = PersonalContactsBackend {
     personal_me,
     personal_settings_save,
+    personal_phone_directory_save,
     personal_contacts_list,
     personal_contact_get,
     personal_contact_save,
@@ -40,8 +44,40 @@ async fn self_call(tenant: &str) -> Result<(AppState, TenantContext, String), Ma
         .map_err(ManageError::from)
 }
 
-fn me_view(me: Me) -> PersonalMeView {
-    PersonalMeView {
+/// Perché «Mostra i miei contatti sul telefono» non può valere (spec §15):
+/// nessun interno legato, interno postazione, o tenant che non manda i
+/// personali ai telefoni (rubrica spenta o elenco personale spento).
+async fn phone_directory_unavailable(
+    context: &TenantContext,
+    me: &Me,
+) -> Result<Option<&'static str>, ManageError> {
+    let Some(extension) = &me.extension else {
+        return Ok(Some("senza_interno"));
+    };
+    let hot_desk = find_extension(&context.db, &extension.number)
+        .await
+        .map_err(|_| unavailable())?
+        .is_some_and(|extension| extension.hot_desk);
+    if hot_desk {
+        return Ok(Some("postazione"));
+    }
+    let settings = load_directory_settings(&context.db)
+        .await
+        .map_err(|_| unavailable())?;
+    if !settings.enabled || !settings.personal {
+        return Ok(Some("spenti"));
+    }
+    Ok(None)
+}
+
+fn unavailable() -> ManageError {
+    tracing::error!("lettura della rubrica sui telefoni non riuscita");
+    ManageError::general(yggdrasil_ui::server::SERVICE_UNAVAILABLE)
+}
+
+async fn me_view(context: &TenantContext, me: Me) -> Result<PersonalMeView, ManageError> {
+    let unavailable = phone_directory_unavailable(context, &me).await?;
+    Ok(PersonalMeView {
         username: me.username,
         display_name: me.display_name,
         extension: me.extension.map(|extension| PersonalExtensionView {
@@ -49,16 +85,34 @@ fn me_view(me: Me) -> PersonalMeView {
             display_name: extension.display_name,
         }),
         caller_name: me.settings.caller_name,
-    }
+        phone_directory: me.settings.phone_directory,
+        phone_directory_last: me.phone_directory_last.and_then(|last| {
+            let at = mongodb::bson::DateTime::parse_rfc3339_str(&last.at).ok()?;
+            Some(PhoneDirectoryLastView {
+                at_unix: at.timestamp_millis().div_euclid(1000),
+                ip: last.ip,
+            })
+        }),
+        phone_directory_unavailable: unavailable.map(str::to_string),
+    })
+}
+
+/// L'utente della sessione, dopo un salvataggio o una lettura.
+async fn me_of(
+    state: &AppState,
+    context: &TenantContext,
+    owner: &str,
+) -> Result<PersonalMeView, ManageError> {
+    let me = service::me(state, context, owner)
+        .await
+        .map_err(service_error)?;
+    me_view(context, me).await
 }
 
 fn personal_me(tenant: String) -> ManageFuture<PersonalMeView> {
     Box::pin(async move {
         let (state, context, owner) = self_call(&tenant).await?;
-        service::me(&state, &context, &owner)
-            .await
-            .map(me_view)
-            .map_err(service_error)
+        me_of(&state, &context, &owner).await
     })
 }
 
@@ -76,10 +130,31 @@ fn personal_settings_save(tenant: String, caller_name: bool) -> ManageFuture<Per
         )
         .await
         .map_err(service_error)?;
-        service::me(&state, &context, &owner)
-            .await
-            .map(me_view)
-            .map_err(service_error)
+        me_of(&state, &context, &owner).await
+    })
+}
+
+/// «Mostra i miei contatti sul telefono»: il nome del chiamante resta.
+/// Salvata anche quando non può valere (la pagina tiene lo Switch spento):
+/// vale appena l'interno o il tenant lo permettono.
+fn personal_phone_directory_save(
+    tenant: String,
+    phone_directory: bool,
+) -> ManageFuture<PersonalMeView> {
+    Box::pin(async move {
+        let (state, context, owner) = self_call(&tenant).await?;
+        service::settings_set(
+            &state,
+            &context,
+            &owner,
+            service::PersonalSettingsPatch {
+                caller_name: None,
+                phone_directory: Some(phone_directory),
+            },
+        )
+        .await
+        .map_err(service_error)?;
+        me_of(&state, &context, &owner).await
     })
 }
 

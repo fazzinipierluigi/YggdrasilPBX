@@ -35,7 +35,8 @@ use yggdrasil_ui::phones::{
     conflict_message, invalid_message, parse_mac, parse_networks, validate_label, validate_resync,
 };
 use yggdrasil_ui::server::{
-    DhcpHintView, EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView,
+    DhcpHintView, DirectoryFetchRow, DirectoryForm, DirectoryFormatRow, DirectorySettingsView,
+    DirectoryUrlRow, EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView,
     ExtensionSlot, ExtraLineRow, FetchRow, FileTemplateEditorView, FileTemplateRowView,
     FirmwareRowView, KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow,
     KeyTemplateView, KeyWarningRow, KeysForm, ListenerStatusView, ManageError, ManageFuture,
@@ -91,6 +92,8 @@ pub const BACKEND: PhonesBackend = PhonesBackend {
     file_delete,
     firmware,
     firmware_choice,
+    directory,
+    directory_save,
 };
 
 /// Pagina dei telefoni dopo un'azione riuscita, con la scheda e l'esito
@@ -245,6 +248,7 @@ fn phone_row(row: ServicePhoneRow) -> PhoneRow {
         last_fetch_unix: unix(row.last_fetch_at),
         last_fetch_ip: row.last_fetch_ip,
         last_fetch_scheme: row.last_fetch_scheme.map(|s| scheme_name(s).to_string()),
+        last_directory_unix: unix(row.last_directory_at),
     }
 }
 
@@ -394,6 +398,27 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             current: detail.firmware.current,
             status: firmware_status_name(detail.firmware.status).to_string(),
         },
+        // Mai `last_personal`: il servizio non lo dà al dettaglio.
+        last_directory: detail.last_directory.map(|last| DirectoryFetchRow {
+            at_unix: unix(last.at).unwrap_or_default(),
+            ip: last.ip,
+            format: last.format,
+            scheme: scheme_name(last.scheme).to_string(),
+            entries: last.entries,
+            truncated: last.truncated,
+            search: last.search,
+            unchanged: last.unchanged,
+        }),
+        directory_urls: detail.directory.map(|directory| {
+            directory
+                .formats
+                .into_iter()
+                .map(|format| DirectoryUrlRow {
+                    name: format.name,
+                    url: format.url,
+                })
+                .collect()
+        }),
     }
 }
 
@@ -826,6 +851,93 @@ fn rotate(tenant: String, immediate: bool) -> ManageFuture<()> {
             context.slug.as_str(),
             "impostazioni",
             "url_nuovo",
+        ));
+        Ok(())
+    })
+}
+
+// ------------------------------------------- rubrica sui telefoni ----
+
+/// Vista della card «Rubrica sui telefoni» (anche per la TUI).
+pub(crate) fn directory_view(view: service::DirectorySettingsView) -> DirectorySettingsView {
+    DirectorySettingsView {
+        enabled: view.enabled,
+        extensions: view.extensions,
+        shared: view.shared,
+        personal: view.personal,
+        max_entries: view.max_entries,
+        refresh_min: view.refresh_min,
+        outside_prefix: view.outside_prefix,
+        updated_unix: unix(view.updated_at),
+        url_masked: view.url_masked,
+        formats: view
+            .formats
+            .into_iter()
+            .map(|format| DirectoryFormatRow {
+                vendor: format.vendor.map(|vendor| vendor_name(vendor).to_string()),
+                url: format.url,
+            })
+            .collect(),
+        plain_http: view.plain_http,
+    }
+}
+
+/// Campi del modulo della rubrica convalidati con i testi condivisi (anche
+/// per il canale della TUI): gli interruttori sono `true` o altro (spento),
+/// i numeri interi; i limiti li controlla il servizio.
+pub(crate) fn directory_input(
+    form: DirectoryForm,
+) -> Result<service::DirectorySettingsInput, ManageError> {
+    let number = |field: &'static str, text: &str| {
+        text.trim()
+            .parse::<u32>()
+            .map_err(|_| rejected_field(field, texts::directory_invalid_message(field)))
+    };
+    Ok(service::DirectorySettingsInput {
+        enabled: form.enabled == "true",
+        extensions: form.extensions == "true",
+        shared: form.shared == "true",
+        personal: form.personal == "true",
+        max_entries: number("max_entries", &form.max_entries)?,
+        refresh_min: number("refresh_min", &form.refresh_min)?,
+        outside_prefix: form.outside_prefix.trim().to_string(),
+    })
+}
+
+/// Esito del servizio della rubrica nei messaggi condivisi: il campo con il
+/// testo dell'elenco chiuso, mai quello del dominio.
+pub(crate) fn directory_fail(error: ServiceError) -> ManageError {
+    match &error {
+        ServiceError::Invalid { field, .. } => crate::ui_manage::with_status(
+            error.status(),
+            ManageError::at(field, texts::directory_invalid_message(field)),
+        ),
+        _ => phones_fail(error),
+    }
+}
+
+fn directory(tenant: String) -> ManageFuture<DirectorySettingsView> {
+    Box::pin(async move {
+        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let can_write = also_allowed(&state, context.slug.as_str(), PHONES_SCRITTURA).await;
+        let view = service::directory_settings(&state, &context, can_write)
+            .await
+            .map_err(phones_fail)?;
+        Ok(directory_view(view))
+    })
+}
+
+fn directory_save(tenant: String, form: DirectoryForm) -> ManageFuture<()> {
+    Box::pin(async move {
+        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let input = directory_input(form)?;
+        service::save_directory_settings(&state, &context, &user, input)
+            .await
+            .map_err(directory_fail)?;
+        redirect_to(&done_path(
+            context.slug.as_str(),
+            "impostazioni",
+            "rubrica_salvata",
         ));
         Ok(())
     })

@@ -193,6 +193,7 @@ pub fn phones_notice(outcome: Option<String>) -> Option<&'static str> {
         "modello_eliminato" => crate::phones::TEMPLATE_DELETED,
         "file_ripristinato" => crate::phones::FILE_RESET,
         "firmware_scelto" => crate::phones::FIRMWARE_CHOICE_SAVED,
+        "rubrica_salvata" => crate::phones::DIRECTORY_SAVED,
         _ => return None,
     };
     Some(text)

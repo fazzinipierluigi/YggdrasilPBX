@@ -30,6 +30,9 @@ pub struct PhoneRow {
     pub last_fetch_ip: Option<String>,
     /// `http` o `https`.
     pub last_fetch_scheme: Option<String>,
+    /// Ultimo scaricamento della rubrica (pezzo 8).
+    #[serde(default)]
+    pub last_directory_unix: Option<i64>,
 }
 
 /// La scheda «Telefoni»: righe e stato del provisioning.
@@ -125,6 +128,40 @@ pub struct PhoneDetailView {
     /// `firmware_mancante`, testo con `crate::phones::firmware_missing_text`).
     #[serde(default)]
     pub missing_firmware: Option<String>,
+    /// Ultimo scaricamento della rubrica (pezzo 8): mai nomi, numeri, testo
+    /// cercato né contatti personali.
+    #[serde(default)]
+    pub last_directory: Option<DirectoryFetchRow>,
+    /// URL della rubrica serviti al telefono, con il token `<token>`;
+    /// `None` con la rubrica spenta o un modello senza rubrica remota.
+    #[serde(default)]
+    pub directory_urls: Option<Vec<DirectoryUrlRow>>,
+}
+
+/// Ultimo scaricamento della rubrica di un telefono (pezzo 8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryFetchRow {
+    pub at_unix: i64,
+    pub ip: String,
+    /// Valore di `crate::phones::DIRECTORY_FORMAT_NAMES`.
+    pub format: String,
+    /// `http` o `https`.
+    pub scheme: String,
+    /// Voci degli elenchi interni e rubrica.
+    pub entries: u32,
+    pub truncated: bool,
+    /// La richiesta era una ricerca (mai il testo).
+    pub search: bool,
+    /// Risposta 304: la rubrica sul telefono era già quella.
+    pub unchanged: bool,
+}
+
+/// Un URL della rubrica servito al telefono (token `<token>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryUrlRow {
+    /// Nome del file (`yealink-rubrica.xml`, `directory.json`…).
+    pub name: String,
+    pub url: String,
 }
 
 fn no_file_template() -> String {
@@ -682,6 +719,84 @@ pub struct PlatformProvisioningForm {
     pub allow_plain_http: String,
 }
 
+/// Card «Rubrica sui telefoni» della scheda Impostazioni (pezzo 8) e form
+/// della TUI. Gli URL d'esempio hanno il token solo per chi ha `Phones:
+/// Scrittura` (`url_masked` falso); `Debug` è scritto a mano: mai il token.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DirectorySettingsView {
+    pub enabled: bool,
+    pub extensions: bool,
+    pub shared: bool,
+    pub personal: bool,
+    pub max_entries: u32,
+    pub refresh_min: u32,
+    pub outside_prefix: String,
+    /// Ultimo salvataggio.
+    pub updated_unix: Option<i64>,
+    pub url_masked: bool,
+    /// URL d'esempio per produttore (vuoto con il provisioning spento).
+    pub formats: Vec<DirectoryFormatRow>,
+    /// URL pubblico in HTTP: i contatti personali non arrivano.
+    pub plain_http: bool,
+}
+
+/// Un URL d'esempio della rubrica: `vendor` serde del produttore
+/// (`crate::phones::VENDORS`), `None` per il JSON servito a tutti.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryFormatRow {
+    pub vendor: Option<String>,
+    /// Può contenere il token: mai nei log.
+    pub url: String,
+}
+
+impl std::fmt::Debug for DirectoryFormatRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectoryFormatRow")
+            .field("vendor", &self.vendor)
+            .field("url", &mask_prov_url(&self.url))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for DirectorySettingsView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectorySettingsView")
+            .field("enabled", &self.enabled)
+            .field("extensions", &self.extensions)
+            .field("shared", &self.shared)
+            .field("personal", &self.personal)
+            .field("max_entries", &self.max_entries)
+            .field("refresh_min", &self.refresh_min)
+            .field("outside_prefix", &self.outside_prefix)
+            .field("updated_unix", &self.updated_unix)
+            .field("url_masked", &self.url_masked)
+            .field("formats", &self.formats)
+            .field("plain_http", &self.plain_http)
+            .finish()
+    }
+}
+
+/// Rubrica sui telefoni (campi del modulo, anche della TUI): i quattro
+/// interruttori `true` o `false`, i numeri come testo, convalidati dal
+/// server con i testi di `crate::phones`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DirectoryForm {
+    #[serde(default)]
+    pub enabled: String,
+    #[serde(default)]
+    pub extensions: String,
+    #[serde(default)]
+    pub shared: String,
+    #[serde(default)]
+    pub personal: String,
+    #[serde(default)]
+    pub max_entries: String,
+    #[serde(default)]
+    pub refresh_min: String,
+    #[serde(default)]
+    pub outside_prefix: String,
+}
+
 // ---------------------------------------------------- server function ----
 
 /// Elenco dei telefoni. Accesso dichiarato: `Phones: Elenco`.
@@ -878,6 +993,41 @@ pub async fn provisioning_rotate(
     #[server(default)] immediate: String,
 ) -> Result<(), ManageError> {
     (phones_backend()?.rotate)(tenant, immediate == "true").await
+}
+
+/// Rubrica sui telefoni (pezzo 8); gli URL d'esempio con il token solo a
+/// chi ha `Phones: Scrittura`. Accesso dichiarato: `Phones: Lettura`.
+#[server(prefix = "/api", endpoint = "directory_settings")]
+pub async fn directory_settings(tenant: String) -> Result<DirectorySettingsView, ManageError> {
+    (phones_backend()?.directory)(tenant).await
+}
+
+/// Salva la rubrica sui telefoni. Accesso dichiarato: `Phones: Scrittura`.
+#[allow(clippy::too_many_arguments)]
+#[server(prefix = "/api", endpoint = "directory_settings_save")]
+pub async fn directory_settings_save(
+    tenant: String,
+    #[server(default)] enabled: String,
+    #[server(default)] extensions: String,
+    #[server(default)] shared: String,
+    #[server(default)] personal: String,
+    #[server(default)] max_entries: String,
+    #[server(default)] refresh_min: String,
+    #[server(default)] outside_prefix: String,
+) -> Result<(), ManageError> {
+    (phones_backend()?.directory_save)(
+        tenant,
+        DirectoryForm {
+            enabled,
+            extensions,
+            shared,
+            personal,
+            max_entries,
+            refresh_min,
+            outside_prefix,
+        },
+    )
+    .await
 }
 
 /// Telefoni assegnati all'interno `number` (pagina dell'interno). Accesso
@@ -1189,11 +1339,12 @@ pub use backend::{PhonesBackend, phones_backend};
 #[cfg(feature = "ssr")]
 mod backend {
     use super::{
-        FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, KeyErrorRow, KeyRow,
-        KeyTemplateRow, KeyTemplateView, KeysForm, ModelView, PhoneDetailView, PhoneForm,
-        PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesView, PlatformProvisioningForm,
-        PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, TemplatePreviewView,
-        TemplateSaveOutcome, TftpForm, TftpSettingsView, UnknownPhoneRow,
+        DirectoryForm, DirectorySettingsView, FileTemplateEditorView, FileTemplateRowView,
+        FirmwareRowView, KeyErrorRow, KeyRow, KeyTemplateRow, KeyTemplateView, KeysForm, ModelView,
+        PhoneDetailView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesView,
+        PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
+        ProvisioningSettingsView, TemplatePreviewView, TemplateSaveOutcome, TftpForm,
+        TftpSettingsView, UnknownPhoneRow,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -1243,6 +1394,9 @@ mod backend {
         pub firmware: fn(String) -> ManageFuture<Vec<FirmwareRowView>>,
         /// Tenant, produttore, modello e valore della scelta.
         pub firmware_choice: fn(String, String, String, String) -> ManageFuture<()>,
+        /// Rubrica sui telefoni (Fase 3, pezzo 8).
+        pub directory: fn(String) -> ManageFuture<DirectorySettingsView>,
+        pub directory_save: fn(String, DirectoryForm) -> ManageFuture<()>,
     }
 
     /// Backend di `ManageBackend`; se manca dal contesto, un errore generico.

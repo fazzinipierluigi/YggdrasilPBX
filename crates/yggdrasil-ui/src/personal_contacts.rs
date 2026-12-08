@@ -38,6 +38,45 @@ pub const CALLER_NAME_HELP: &str = "Vale solo per le chiamate dirette al tuo int
 pub const CALLER_NAME_NO_EXTENSION: &str =
     "Serve un interno collegato: finché non c'è, la scelta non ha effetto.";
 pub const CALLER_NAME_SAVED: &str = "Scelta salvata";
+// ------------------------------------------- rubrica sul telefono ----
+//
+// Fase 3, pezzo 8: la scelta personale «Mostra i miei contatti sul
+// telefono» (spenta di predefinito) e l'ultimo scaricamento (spec §8.2 e
+// §8.6).
+
+pub const PHONE_DIRECTORY_SWITCH: &str = "Mostra i miei contatti sul telefono";
+pub const PHONE_DIRECTORY_HELP: &str = "I tuoi contatti compaiono sui telefoni del tuo interno. Chi gestisce i telefoni del centralino può tecnicamente scaricare la rubrica di un telefono: accendi solo se ti va bene.";
+/// Etichetta dell'ultimo scaricamento: «Ultimo scaricamento sul telefono:
+/// 7 dicembre 2026, 10:42 UTC da 192.0.2.10».
+pub const PHONE_DIRECTORY_LAST: &str = "Ultimo scaricamento sul telefono";
+pub const PHONE_DIRECTORY_NEVER: &str = "Nessun telefono ha ancora scaricato i tuoi contatti.";
+pub const PHONE_DIRECTORY_SAVED: &str = "Scelta salvata";
+/// Badge della scelta che non può valere.
+pub const PHONE_DIRECTORY_UNAVAILABLE: &str = "Non disponibile";
+pub const PHONE_DIRECTORY_NO_EXTENSION: &str =
+    "Serve un interno collegato: chiedi all'amministratore.";
+pub const PHONE_DIRECTORY_HOT_DESK: &str = "Il tuo interno è una postazione condivisa: i contatti personali non vanno mai sui telefoni delle postazioni.";
+pub const PHONE_DIRECTORY_TENANT_OFF: &str =
+    "Il centralino non manda i contatti personali ai telefoni.";
+
+/// Motivi per cui la scelta non può valere (`PersonalMeView::
+/// phone_directory_unavailable`) e il loro testo.
+pub const PHONE_DIRECTORY_REASONS: [(&str, &str); 3] = [
+    ("senza_interno", PHONE_DIRECTORY_NO_EXTENSION),
+    ("postazione", PHONE_DIRECTORY_HOT_DESK),
+    ("spenti", PHONE_DIRECTORY_TENANT_OFF),
+];
+
+/// Testo del motivo; il valore stesso se sconosciuto.
+pub fn phone_directory_reason(value: &str) -> String {
+    crate::security::label_of(&PHONE_DIRECTORY_REASONS, value)
+}
+
+/// «Ultimo scaricamento sul telefono: {quando} da {ip}».
+pub fn phone_directory_last_text(when: &str, ip: &str) -> String {
+    format!("{PHONE_DIRECTORY_LAST}: {when} da {ip}")
+}
+
 pub const PRIVACY_NOTE: &str = "Questi contatti li vedi solo tu. Il nome di un contatto può comparire sui telefoni che ricevono la chiamata dal tuo interno.";
 
 // ----------------------------------------------------------- elenco ----
