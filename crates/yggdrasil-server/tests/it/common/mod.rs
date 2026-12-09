@@ -211,14 +211,20 @@ pub async fn ws_silent(ws: &mut WsClient, wait: std::time::Duration) {
     }
 }
 
+/// Finestra entro cui due passi `ring` consecutivi sono squilli in
+/// parallelo (stesso `Dial` o `Dial` dello stesso istante).
+#[allow(dead_code)]
+pub const PARALLEL_RING_MS: i64 = 50;
+
 /// Record del registro chiamate da confrontare fra due strade della stessa
-/// scena (chiamate in Stasis, Fase 4 pezzo 4): senza `_id`, istanti
-/// (anche `offset_ms` dei passi) e durate. Al posto delle durate resta il
-/// loro segno (`"positivo"`, `0`, `"negativo"` o `null`) e al posto di
-/// `answered_at` la sua presenza: due record uguali hanno durate positive
-/// negli stessi punti. I passi `ring` consecutivi (squilli in parallelo) sono
-/// ordinati per `subject`: Asterisk non garantisce l'ordine fra canali
-/// paralleli, e a parità di millisecondo nemmeno quello fra i loro `Dial`.
+/// scena (chiamate in Stasis, Fase 4 pezzo 4) con [`assert_same_path`]:
+/// senza `_id` e istanti assoluti. Al posto delle durate resta il loro segno
+/// (`"positivo"`, `0`, `"negativo"` o `null`) e al posto di `answered_at` la
+/// sua presenza: due record uguali hanno durate positive negli stessi punti.
+/// `offset_ms` dei passi resta, e si confronta con una tolleranza. I passi
+/// `ring` consecutivi entro [`PARALLEL_RING_MS`] dal primo (squilli in
+/// parallelo) sono ordinati per `subject`: Asterisk non garantisce l'ordine
+/// fra canali paralleli. Un ordine invertito fra squilli lontani resta.
 #[allow(dead_code)]
 pub fn normalized(record: &yggdrasil_telephony::cdr::record::CdrRecord) -> serde_json::Value {
     use serde_json::Value;
@@ -253,24 +259,56 @@ pub fn normalized(record: &yggdrasil_telephony::cdr::record::CdrRecord) -> serde
         .and_then(Value::as_array_mut)
         .expect("passi del record");
     for step in steps.iter_mut() {
-        if let Some(step) = step.as_object_mut() {
-            step.remove("offset_ms");
-        }
         let signed = sign(&step["duration_ms"]);
         step["duration_ms"] = signed;
     }
+    let offset = |step: &Value| step["offset_ms"].as_i64().expect("offset_ms del passo");
     let mut start = 0;
     while start < steps.len() {
         let mut end = start;
-        while end < steps.len() && steps[end]["kind"] == "ring" {
+        while end < steps.len()
+            && steps[end]["kind"] == "ring"
+            && offset(&steps[end]) - offset(&steps[start]) <= PARALLEL_RING_MS
+        {
             end += 1;
         }
-        if end > start {
+        if end > start + 1 {
             steps[start..end].sort_by_key(|step| step["subject"].to_string());
-            start = end;
-        } else {
-            start += 1;
         }
+        start = end.max(start + 1);
     }
     value
+}
+
+/// Confronta due record di [`normalized`]: `offset_ms` di ogni passo
+/// entro `tolerance_ms`, tutto il resto uguale.
+#[allow(dead_code)]
+pub fn assert_same_path(
+    left: &serde_json::Value,
+    right: &serde_json::Value,
+    tolerance_ms: i64,
+    label: &str,
+) {
+    fn split(value: &serde_json::Value) -> (serde_json::Value, Vec<i64>) {
+        let mut value = value.clone();
+        let mut offsets = Vec::new();
+        for step in value["steps"].as_array_mut().expect("passi").iter_mut() {
+            let offset = step
+                .as_object_mut()
+                .and_then(|step| step.remove("offset_ms"))
+                .and_then(|offset| offset.as_i64())
+                .expect("offset_ms del passo");
+            offsets.push(offset);
+        }
+        (value, offsets)
+    }
+    let (left, left_offsets) = split(left);
+    let (right, right_offsets) = split(right);
+    assert_eq!(left, right, "{label}");
+    for (n, (l, r)) in left_offsets.iter().zip(&right_offsets).enumerate() {
+        assert!(
+            (l - r).abs() <= tolerance_ms,
+            "{label}: passo {n}, offset {l} e {r} oltre {tolerance_ms} ms"
+        );
+    }
 }

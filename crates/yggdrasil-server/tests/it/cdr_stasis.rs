@@ -13,6 +13,18 @@ use yggdrasil_server::cdr::writer::to_record;
 use yggdrasil_telephony::cdr::record::{CdrRecord, Step};
 use yggdrasil_telephony::extension::create_extension;
 
+/// Scarto ammesso fra gli `offset_ms` dei passi delle due strade. In
+/// Stasis ogni passo arriva più tardi di qualche decina di millisecondi
+/// (bridge, gamba e `Dial` di ARI: 6-22 ms nelle nove scene), e due scene
+/// hanno uno scarto di mezzo secondo che non viene dal collettore: il
+/// `Local/_attended` che entra nel bridge del server nel trasferimento
+/// assistito (+518 ms, attesa di Asterisk) e il riaggancio del chiamato nel
+/// trasferimento di chi chiama (-491 ms, tempi dello script della prova).
+/// 600 ms coprono questi casi con un margine e restano sotto i tempi delle
+/// scene (squilli di almeno 500 ms, conversazioni di secondi): un passo
+/// spostato di un'azione intera non passa.
+const OFFSET_TOLERANCE_MS: i64 = 600;
+
 /// Le nove scene della prova del Task 1.
 pub const SCENES: [&str; 9] = [
     "internal_answered",
@@ -135,10 +147,11 @@ async fn stasis_path_same_record() {
                 step.duration_ms = ring(&dial);
             }
         }
-        assert_eq!(
-            common::normalized(&stasis),
-            common::normalized(&dial),
-            "{scene}"
+        common::assert_same_path(
+            &common::normalized(&stasis),
+            &common::normalized(&dial),
+            OFFSET_TOLERANCE_MS,
+            scene,
         );
     }
 }

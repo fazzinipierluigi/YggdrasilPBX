@@ -366,6 +366,21 @@ Prova: coppie di fixture registrate nel Task 1 (§17) per la stessa scena con le
 test confronta i due record dopo aver tolto id, istanti e durate (che devono essere positivi in
 entrambi). I test esistenti del collettore e di `cdr_writer` restano invariati.
 
+Nota del 2026-12-09 (Task 3, prova sulle fixture del Task 1): due differenze vengono da
+Asterisk, non dal collettore, e il collettore non le corregge.
+- Dopo un `Dial()` senza risposta verso la voicemail, la causa di chiusura di chi chiama
+  (`detail` del passo `hangup`) vale `16 Normal Clearing` in Stasis e `0 Unknown` con il `Dial()`
+  classico. Il `Dial()` classico copia su chi chiama la causa 0 del telefono che non ha risposto;
+  in Stasis il `Dial()` è del `;2`. 16 è la causa vera del BYE, quindi il collettore non la
+  riscrive.
+- Con il telefono occupato lo squillo dura 0 ms in Stasis (`Dial` e `BUSY` nello stesso istante)
+  e 2 ms con il `Dial()` classico: è lo stesso rifiuto immediato, e non si vede.
+
+Il test (`cdr_stasis::stasis_path_same_record`) controlla i valori esatti delle due strade e
+confronta il resto.
+- Gli `offset_ms` dei passi si confrontano con una tolleranza di 600 ms.
+- Gli squilli paralleli entro 50 ms si confrontano a meno dell'ordine.
+
 ## 10. Eventi del pezzo 3
 
 - `call.*` nascono dallo stesso `Collector` (§9): stessi tipi, stesso `data.call`, stesso `id`
