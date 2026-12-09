@@ -85,7 +85,9 @@ async fn generate_config_writes_qualified_pjsip_sections_for_extension() {
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("[tenant-acme]"));
-    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+    assert!(dialplan.contains(
+        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+    ));
 }
 
 #[tokio::test]
@@ -319,7 +321,9 @@ async fn generate_config_keeps_only_the_extension_when_a_queue_shares_its_number
         .unwrap();
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
-    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+    assert!(dialplan.contains(
+        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+    ));
     assert!(
         !dialplan.contains("Queue(acme-100)"),
         "il dialplan non deve contenere due exten per lo stesso numero:\n{dialplan}"
@@ -449,7 +453,9 @@ async fn concurrent_generations_all_succeed_with_complete_files() {
     assert!(pjsip.contains("[transport-udp]"));
     assert!(pjsip.contains("[acme-100]"));
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
-    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+    assert!(dialplan.contains(
+        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+    ));
     assert_eq!(temporary_leftovers(tmp.path()), Vec::<String>::new());
 }
 
@@ -811,9 +817,11 @@ async fn outbound_dial_applies_strip_and_prepend() {
         .find("same => n,Set(CALLERID(num)=")
         .expect("Set del CallerID dopo il marcatore");
     let dial = route
-        .find("same => n,Dial(PJSIP/+39${FILTER(0123456789*#+,${EXTEN:1})}@acme-prov)\n")
+        .find("same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/+39${FILTER(0123456789*#+,${EXTEN:1})}@acme-prov,,,${CONTEXT},${EXTEN}))\n")
         .expect("Dial con strip e prepend");
-    let hangup = route.find("same => n,Hangup()\n").expect("Hangup finale");
+    let hangup = route
+        .find("same => n,Hangup(${YGG_DIALCAUSE})\n")
+        .expect("Hangup finale");
     assert!(set < dial && dial < hangup, "{route}");
 }
 
@@ -1161,7 +1169,7 @@ async fn inbound_routes_generate_from_trunk_context() {
 
     let inbound = context(&dialplan, "from-trunk-acme-prov");
     let exact = inbound
-        .find("exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Dial(PJSIP/acme-100)\n")
+        .find("exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n")
         .expect("DID esatto");
     let any = inbound
         .find("exten => _[+0-9].,1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Goto(tenant-acme-q_600,s,1)\n")
@@ -1248,7 +1256,9 @@ async fn tenants_never_include_each_other() {
         assert!(!body.contains(&format!("@{other}-")), "[{name}]\n{body}");
         checked += 1;
     }
-    assert_eq!(checked, 8, "{dialplan}");
+    // Per tenant: il context del tenant, l'interno, la subroutine dei
+    // `Dial` e la gamba, la rotta in uscita, il trunk.
+    assert_eq!(checked, 12, "{dialplan}");
 }
 
 /// Controllo dei riferimenti e scrittura non sono atomici (vedi
@@ -1356,7 +1366,7 @@ async fn orphan_routes_are_skipped_without_failing() {
     assert!(!dialplan.contains("gone"), "{dialplan}");
     let inbound = context(&dialplan, "from-trunk-acme-prov");
     assert!(
-        inbound.contains("exten => 111,1,UserEvent(YggStep,kind: inbound_route,route: buona,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Dial(PJSIP/acme-100)\n"),
+        inbound.contains("exten => 111,1,UserEvent(YggStep,kind: inbound_route,route: buona,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"),
         "{inbound}"
     );
     assert!(!inbound.contains("exten => 222,"), "{inbound}");
@@ -1393,7 +1403,7 @@ async fn unrouted_s_and_short_dids_reach_the_catch_all() {
     assert_eq!(
         inbound,
         "exten => 0612345678,1,UserEvent(YggStep,kind: inbound_route,route: ufficio,trunk: prov,did: ${FILTER(0-9+,${EXTEN})})\n\
-         same => n,Dial(PJSIP/acme-100)\n\
+         same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n\
          exten => h,1,Hangup()\n\
          exten => _[+0-9a-zA-Z*#]!,1,Log(NOTICE,tenant acme: DID ${FILTER(0-9a-zA-Z+*#,${EXTEN})} senza rotta sul trunk prov)\n\
          same => n,Hangup(1)\n\n"
@@ -1511,6 +1521,8 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
         [
             "tenant-acme",
             "tenant-acme-sys_internal",
+            "tenant-acme-sys_dial",
+            "tenant-acme-sys_dleg",
             "tenant-acme-out_30",
             "tenant-acme-out_40",
             "from-trunk-acme-badcid",
@@ -1528,7 +1540,7 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
         "{dialplan}"
     );
     let inbound = context(&dialplan, "from-trunk-acme-prov");
-    assert!(!inbound.contains("Dial("), "{inbound}");
+    assert!(!inbound.contains("-sys_dial,s,1("), "{inbound}");
     for injected in ["[x]", "[evil]", "Hangup\n", "PJSIP/1)", "set_var=X"] {
         assert!(!dialplan.contains(injected), "{injected}:\n{dialplan}");
     }
@@ -1703,12 +1715,12 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
     let (_, dialplan) = generate(&mongo).await;
 
     assert!(
-        dialplan.contains("same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-prov)\n"),
+        dialplan.contains("same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-prov,,,${CONTEXT},${EXTEN}))\n"),
         "{dialplan}"
     );
     assert!(
         dialplan
-            .contains("same => n,Dial(PJSIP/+39${FILTER(0123456789*#+,${EXTEN:1})}@acme-prov)\n"),
+            .contains("same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/+39${FILTER(0123456789*#+,${EXTEN:1})}@acme-prov,,,${CONTEXT},${EXTEN}))\n"),
         "{dialplan}"
     );
     // Nessun `${EXTEN` o `${CALLERID(` fuori da un `FILTER`: tolti i
@@ -1722,6 +1734,14 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
         "${FILTER(0-9a-zA-Z+*#,${EXTEN})}",
         // DID nel marcatore del registro chiamate.
         "${FILTER(0-9+,${EXTEN})}",
+        // Exten d'origine, ultimo argomento del `Gosub` verso `sys_dial`
+        // (spec §7.1): non tocca le destinazioni e non è rivalutato.
+        ",${CONTEXT},${EXTEN}))",
+        // La gamba trova chi chiama con il suo `uniqueid` e ne copia il
+        // CallerID come valore di `Set`.
+        "${FILTER(0-9.,${EXTEN})}",
+        "Set(CALLERID(all)=${IMPORT(${YGG_SC_FROM},CALLERID(all))})",
+        "Set(CALLERID(pres)=${IMPORT(${YGG_SC_FROM},CALLERID(pres))})",
     ] {
         rest = rest.replace(filtered, "");
     }
@@ -1815,8 +1835,9 @@ async fn slugs_with_dashes_never_share_generated_names() {
     let acme = context(&dialplan, "tenant-acme");
     assert!(acme.contains("include => tenant-acme-out_1\n"), "{acme}");
     assert!(
-        context(&dialplan, "tenant-acme-sys_internal")
-            .contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        context(&dialplan, "tenant-acme-sys_internal").contains(
+            "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{dialplan}"
     );
     let other = context(&dialplan, "tenant-acme-out-1");
@@ -1826,7 +1847,7 @@ async fn slugs_with_dashes_never_share_generated_names() {
     );
     assert!(
         context(&dialplan, "tenant-acme-out-1-sys_internal")
-            .contains("exten => 100,1,Dial(PJSIP/acme-out-1-100)\n"),
+            .contains("exten => 100,1,Gosub(tenant-acme-out-1-sys_dial,s,1(PJSIP/acme-out-1-100,,,${CONTEXT},${EXTEN}))\n"),
         "{dialplan}"
     );
     for (name, body) in [("tenant-acme", &acme), ("tenant-acme-out-1", &other)] {
@@ -1839,11 +1860,12 @@ async fn slugs_with_dashes_never_share_generated_names() {
         assert_eq!(includes, [internal.as_str(), expected.as_str()], "[{name}]");
     }
     assert!(
-        context(&dialplan, "tenant-acme-out_1").contains("@acme-prov)\n"),
+        context(&dialplan, "tenant-acme-out_1").contains("@acme-prov,,,${CONTEXT},${EXTEN}))\n"),
         "{dialplan}"
     );
     assert!(
-        context(&dialplan, "tenant-acme-out-1-out_1").contains("@acme-out-1-prov)\n"),
+        context(&dialplan, "tenant-acme-out-1-out_1")
+            .contains("@acme-out-1-prov,,,${CONTEXT},${EXTEN}))\n"),
         "{dialplan}"
     );
 }
@@ -2074,7 +2096,7 @@ async fn cdr_markers_in_dialplan() {
         assert!(
             inbound.contains(&format!(
                 "exten => {exten},1,UserEvent(YggStep,kind: inbound_route,route: tutto,trunk: Telecom,did: {did})\n\
-                 same => n,Dial(PJSIP/acme-100)\n"
+                 same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${{CONTEXT}},${{EXTEN}}))\n"
             )),
             "{inbound}"
         );
@@ -2292,7 +2314,9 @@ async fn extension_without_class_keeps_every_route() {
     );
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
-        internal.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        internal.contains(
+            "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{internal}"
     );
     assert!(includes(&internal).is_empty(), "{internal}");
@@ -2509,13 +2533,16 @@ async fn several_phones_ring_every_registered_contact() {
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     assert_eq!(
         exten_of(&internal, "100"),
-        format!("{}same => n,Dial(${{YGG_DIAL}})\n", contacts_block("100")),
+        format!(
+            "{}same => n,Gosub(tenant-acme-sys_dial,s,1(${{YGG_DIAL}},,,${{CONTEXT}},${{EXTEN}}))\n",
+            contacts_block("100")
+        ),
         "{internal}"
     );
     // Un solo telefono: il `Dial` della Fase 1, invariato.
     assert_eq!(
         exten_of(&internal, "101"),
-        "exten => 101,1,Dial(PJSIP/acme-101)\n"
+        "exten => 101,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))\n"
     );
     // La rotta in entrata verso 100 passa dal suo `exten`, quella verso
     // 101 resta un `Dial` diretto.
@@ -2525,7 +2552,9 @@ async fn several_phones_ring_every_registered_contact() {
         "{inbound}"
     );
     assert!(
-        inbound.contains("same => n,Dial(PJSIP/acme-101)\n"),
+        inbound.contains(
+            "same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{inbound}"
     );
     assert!(!inbound.contains("PJSIP/acme-100"), "{inbound}");
@@ -2559,14 +2588,14 @@ async fn several_phones_with_desk_and_mobile_keep_one_dial() {
          same => n,GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/acme/hotdesk/${{YGG_AT}})}})}}\"!=\"100\"]?dial)\n\
          same => n,GotoIf($[! ${{DIALPLAN_EXISTS(tenant-acme-desk_${{YGG_AT}})}}]?dial)\n\
          same => n,Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/acme-${{YGG_AT}})\n\
-         same => n(dial),Dial(${{YGG_DIAL}}&Local/0331234567@tenant-acme-mob_100)\n",
+         same => n(dial),Gosub(tenant-acme-sys_dial,s,1(${{YGG_DIAL}}&Local/0331234567@tenant-acme-mob_100,,,${{CONTEXT}},${{EXTEN}}))\n",
         contacts_block("100")
     );
     assert_eq!(exten_of(&internal, "100"), expected, "{internal}");
     // La postazione ha sempre un solo telefono.
     assert_eq!(
         exten_of(&internal, "200"),
-        "exten => 200,1,Dial(PJSIP/acme-200)\n"
+        "exten => 200,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-200,,,${CONTEXT},${EXTEN}))\n"
     );
 }
 
@@ -2592,12 +2621,14 @@ async fn mobile_together_rings_with_the_phones_through_the_class() {
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     let dials: Vec<&str> = internal
         .lines()
-        .filter(|line| line.contains("Dial("))
+        .filter(|line| line.contains("-sys_dial,s,1("))
         .collect();
     // Due telefoni: `YGG_DIAL` ha un canale per contatto registrato.
     assert_eq!(
         dials,
-        ["same => n,Dial(${YGG_DIAL}&Local/0331234567@tenant-acme-mob_100)"],
+        [
+            "same => n,Gosub(tenant-acme-sys_dial,s,1(${YGG_DIAL}&Local/0331234567@tenant-acme-mob_100,,,${CONTEXT},${EXTEN}))"
+        ],
         "{internal}"
     );
     let mobile = context(&dialplan, "tenant-acme-mob_100");
@@ -2635,7 +2666,7 @@ async fn mobile_after_rings_later_and_phones_at_once() {
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
         internal
-            .contains("exten => 100,1,Dial(PJSIP/acme-100&Local/0331234567@tenant-acme-mob_100)\n"),
+            .contains("exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100&Local/0331234567@tenant-acme-mob_100,,,${CONTEXT},${EXTEN}))\n"),
         "{internal}"
     );
     let mobile = context(&dialplan, "tenant-acme-mob_100");
@@ -2683,7 +2714,9 @@ async fn unreachable_mobile_never_rings_and_warns() {
     assert!(!dialplan.contains("mob_"), "{dialplan}");
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
-        internal.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        internal.contains(
+            "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{internal}"
     );
     assert!(
@@ -2743,7 +2776,9 @@ async fn queues_never_ring_the_members_mobile() {
     // Il canale dell'operatore fa squillare i telefoni, mai il cellulare.
     let agents = context(&dialplan, "tenant-acme-sys_agent");
     assert!(
-        agents.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        agents.contains(
+            "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{agents}"
     );
     assert!(!agents.contains("mob_"), "{agents}");
@@ -2852,7 +2887,7 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
     assert_eq!(
         desk,
         "exten => h,1,Hangup()\n\
-         exten => s,1,Hangup()\n\
+         exten => s,1,Hangup(${YGG_DIALCAUSE})\n\
          exten => _[+0-9a-zA-Z*#]!,1,Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})\n\
          same => n,GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)\n\
          same => n,GotoIf($[${LEN(${EXTEN})} != ${LEN(${YGG_EXTEN})}]?end)\n\
@@ -2871,7 +2906,7 @@ async fn desk_endpoint_follows_the_occupant_from_astdb() {
          same => n,GotoIf($[\"${FILTER(0-9a-zA-Z_,${DB(ygg/acme/at/${YGG_USER})})}\"!=\"200\"]?free)\n\
          same => n,Goto(tenant-acme-as_${YGG_USER},${YGG_EXTEN},1)\n\
          same => n(free),Goto(tenant-acme-cos_interni,${YGG_EXTEN},1)\n\
-         same => n(end),Hangup()\n\n"
+         same => n(end),Hangup(${YGG_DIALCAUSE})\n\n"
     );
     // L'occupante esce con il suo CallerID e la sua classe.
     let user = context(&dialplan, "tenant-acme-as_100");
@@ -2919,7 +2954,7 @@ async fn calls_to_a_pin_holder_also_ring_the_occupied_desk() {
              same => n,GotoIf($[\"${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/${YGG_AT})})}\"!=\"100\"]?dial)\n\
              same => n,GotoIf($[! ${DIALPLAN_EXISTS(tenant-acme-desk_${YGG_AT})}]?dial)\n\
              same => n,Set(YGG_DIAL=${YGG_DIAL}&PJSIP/acme-${YGG_AT})\n\
-             same => n(dial),Dial(${YGG_DIAL}&Local/0331234567@tenant-acme-mob_100)\n"
+             same => n(dial),Gosub(tenant-acme-sys_dial,s,1(${YGG_DIAL}&Local/0331234567@tenant-acme-mob_100,,,${CONTEXT},${EXTEN}))\n"
         ),
         "{internal}"
     );
@@ -2933,7 +2968,9 @@ async fn calls_to_a_pin_holder_also_ring_the_occupied_desk() {
         "{internal}"
     );
     assert!(
-        internal.contains("exten => 200,1,Dial(PJSIP/acme-200)\n"),
+        internal.contains(
+            "exten => 200,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-200,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{internal}"
     );
 }
@@ -3064,7 +3101,9 @@ async fn pin_without_desks_keeps_the_plain_dial() {
     assert!(!dialplan.contains("sys_hotdesk"), "{dialplan}");
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
-        internal.contains("exten => 100,1,Dial(PJSIP/acme-100)\n"),
+        internal.contains(
+            "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{internal}"
     );
 }
@@ -3204,11 +3243,11 @@ async fn numbers_with_letters_never_get_hot_desking_contexts() {
     );
     let internal = context(&dialplan, "tenant-acme-sys_internal");
     assert!(
-        internal.contains("exten => mario,1,Dial(PJSIP/acme-mario)\n"),
+        internal.contains("exten => mario,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-mario,,,${CONTEXT},${EXTEN}))\n"),
         "{internal}"
     );
     assert!(
-        internal.contains("exten => sala2,1,Dial(PJSIP/acme-sala2)\n"),
+        internal.contains("exten => sala2,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-sala2,,,${CONTEXT},${EXTEN}))\n"),
         "{internal}"
     );
     let desk = typed_section(&pjsip, "acme-sala2", "endpoint").unwrap();
@@ -4171,14 +4210,14 @@ mod schedules {
              same => n,UserEvent(YggStep,kind: schedule,route: ufficio,schedule: Sera,matched: ${{YGG_SCH}},destination: extension,number: 101)\n\
              same => n,GotoIf($[${{YGG_SCH}}=1]?tenant-acme-in_ufficio,2,1)\n\
              same => n,UserEvent(YggStep,kind: schedule,route: ufficio,schedule: ,matched: 1,destination: extension,number: 100)\n\
-             same => n,Dial(PJSIP/acme-100)\n"
+             same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${{CONTEXT}},${{EXTEN}}))\n"
         );
         assert!(inbound.contains(&expected), "{inbound}");
         let targets = context(&dialplan, "tenant-acme-in_ufficio");
         assert!(
             targets.starts_with(
                 "exten => 1,1,Goto(tenant-acme-q_600,s,1)\n\
-                 exten => 2,1,Dial(PJSIP/acme-101)\n"
+                 exten => 2,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))\n"
             ),
             "{targets}"
         );
@@ -4209,7 +4248,7 @@ mod schedules {
         let inbound = context(&dialplan, "from-trunk-acme-prov");
         assert!(
             inbound.starts_with(&format!(
-                "exten => 0612345678,1,{MARKER}\nsame => n,Dial(PJSIP/acme-100)\nexten => h,1,Hangup()\n"
+                "exten => 0612345678,1,{MARKER}\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${{CONTEXT}},${{EXTEN}}))\nexten => h,1,Hangup()\n"
             )),
             "{inbound}"
         );
@@ -4267,7 +4306,7 @@ mod schedules {
             inbound.contains("GotoIf($[${YGG_SCH}=1]?tenant-acme-in_ufficio,3,1)\n"),
             "{inbound}"
         );
-        assert!(inbound.contains("schedule: ,matched: 1,destination: extension,number: 100)\nsame => n,Dial(PJSIP/acme-100)\n"), "{inbound}");
+        assert!(inbound.contains("schedule: ,matched: 1,destination: extension,number: 100)\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"), "{inbound}");
         assert!(logs.contains("WARN"), "{logs}");
         assert!(logs.contains("Sera"), "{logs}");
         assert!(logs.contains("699"), "{logs}");
@@ -4278,7 +4317,7 @@ mod schedules {
         let inbound = context(&dialplan, "from-trunk-acme-prov");
         assert!(
             inbound.starts_with(&format!(
-                "exten => 0612345678,1,{MARKER}\nsame => n,Dial(PJSIP/acme-100)\n"
+                "exten => 0612345678,1,{MARKER}\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${{CONTEXT}},${{EXTEN}}))\n"
             )),
             "{inbound}"
         );
@@ -4698,8 +4737,8 @@ mod outbound {
 
     const PHASE1: &str = "exten => _0X.,1,UserEvent(YggStep,kind: outbound_route,route: nazionali,trunk: prov)\n\
          same => n,Set(CALLERID(num)=${IF($[\"${YGG_OUT_CID}\"!=\"\"]?${YGG_OUT_CID}:${FILTER(0123456789+,${CALLERID(num)})})})\n\
-         same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-prov)\n\
-         same => n,Hangup()\n";
+         same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-prov,,,${CONTEXT},${EXTEN}))\n\
+         same => n,Hangup(${YGG_DIALCAUSE})\n";
 
     /// Una rotta della Fase 1 (documento con `trunk`, migrato a un gruppo
     /// «altrimenti» di un solo trunk) dà lo stesso testo di prima; così
@@ -4820,7 +4859,7 @@ mod outbound {
             "\"acme-100\"",
             "\"acme-101\"",
             "=\"x06\"",
-            "@acme-e)",
+            "@acme-e,",
         ]
         .iter()
         .map(|needle| {
@@ -4896,11 +4935,11 @@ mod outbound {
         let body = context(&dialplan, "tenant-acme-out_10");
         assert!(
             body.contains(
-                "same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-a)\n\
-                 same => n,UserEvent(YggStep,kind: trunk_try,trunk: a,status: ${DIALSTATUS},cause: ${HANGUPCAUSE})\n\
+                "same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-a,,,${CONTEXT},${EXTEN}))\n\
+                 same => n,UserEvent(YggStep,kind: trunk_try,trunk: a,status: ${DIALSTATUS},cause: ${YGG_DIALCAUSE})\n\
                  same => n,GotoIf($[\"${DIALSTATUS}\"!=\"CHANUNAVAIL\" & \"${DIALSTATUS}\"!=\"CONGESTION\"]?done)\n\
-                 same => n,GotoIf($[\"${DIALSTATUS}\"=\"CHANUNAVAIL\" & (\"${HANGUPCAUSE}\"=\"1\" | \"${HANGUPCAUSE}\"=\"3\" | \"${HANGUPCAUSE}\"=\"28\")]?done)\n\
-                 same => n,Dial(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-b)\n"
+                 same => n,GotoIf($[\"${DIALSTATUS}\"=\"CHANUNAVAIL\" & (\"${YGG_DIALCAUSE}\"=\"1\" | \"${YGG_DIALCAUSE}\"=\"3\" | \"${YGG_DIALCAUSE}\"=\"28\")]?done)\n\
+                 same => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/${FILTER(0123456789*#+,${EXTEN:0})}@acme-b,,,${CONTEXT},${EXTEN}))\n"
             ),
             "{body}"
         );
@@ -5143,7 +5182,7 @@ mod outbound {
             "{body}"
         );
         assert!(
-            body.contains("@acme-a,,b(ygg-trunk-group^s^1(acme_a)))\n"),
+            body.contains("@acme-a,,b(ygg-trunk-group^s^1(acme_a)),${CONTEXT},${EXTEN}))\n"),
             "{body}"
         );
         assert!(!body.contains("Set(GROUP"), "{body}");
@@ -5254,7 +5293,7 @@ mod outbound {
         // Senza limite il trunk resta come prima.
         let free = context(&dialplan, "from-trunk-acme-free");
         assert!(
-            free.starts_with("exten => 222,1,UserEvent(YggStep,kind: inbound_route,route: libero,trunk: free,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Dial(PJSIP/acme-100)\n"),
+            free.starts_with("exten => 222,1,UserEvent(YggStep,kind: inbound_route,route: libero,trunk: free,did: ${FILTER(0-9+,${EXTEN})})\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"),
             "{free}"
         );
         assert!(!free.contains("GROUP"), "{free}");
@@ -5376,7 +5415,7 @@ mod outbound {
             let groups: Vec<String> = body
                 .lines()
                 .filter_map(|line| line.split(",,b(ygg-trunk-group^s^1(").nth(1))
-                .filter_map(|rest| rest.strip_suffix(")))"))
+                .filter_map(|rest| rest.strip_suffix(")),${CONTEXT},${EXTEN}))"))
                 .map(str::to_string)
                 .collect();
             assert_eq!(groups.len(), count, "{body}");
@@ -5415,7 +5454,7 @@ mod outbound {
         let name = outbound
             .lines()
             .find_map(|line| line.split("^s^1(acme_Prov-").nth(1))
-            .and_then(|rest| rest.strip_suffix(")))"))
+            .and_then(|rest| rest.strip_suffix(")),${CONTEXT},${EXTEN}))"))
             .unwrap();
         assert!(
             outbound.contains(&format!("GROUP_COUNT(acme_Prov-{name}@ygg_trunk)")),

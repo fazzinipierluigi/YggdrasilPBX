@@ -540,12 +540,12 @@ async fn follow_me_keeps_the_extension_ringing_during_external_steps() {
     assert!(block.contains("exten => x2,1,Wait(35)\n"), "{block}");
     assert!(
         block.contains(&format!(
-            "Dial(Local/{MOBILE}@tenant-acme-ext_out,20,U(tenant-acme-fma_100^1^1))"
+            "Gosub(tenant-acme-sys_dial,s,1(Local/{MOBILE}@tenant-acme-ext_out,20,U(tenant-acme-fma_100^1^1),${{CONTEXT}},${{EXTEN}}))"
         )),
         "{block}"
     );
     assert!(
-        block.contains("Dial(PJSIP/acme-101,10,U(tenant-acme-fma_100^2^0))"),
+        block.contains("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,10,U(tenant-acme-fma_100^2^0),${CONTEXT},${EXTEN}))"),
         "{block}"
     );
     assert_eq!(events(&outcome, "result: no_answer").len(), 1);
@@ -809,7 +809,9 @@ async fn a_mobile_together_still_rings_with_an_active_follow_me() {
     let generated = generate(&mongo).await;
     let block = section(&generated.text, "tenant-acme-fm_100");
     assert!(
-        block.contains("Dial(PJSIP/acme-100&Local/0612377777@tenant-acme-mob_100"),
+        block.contains(
+            "Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100&Local/0612377777@tenant-acme-mob_100"
+        ),
         "{block}"
     );
 }
@@ -1160,11 +1162,11 @@ async fn follow_me_leaves_time_for_the_confirmation() {
     let generated = generate(&mongo).await;
     let block = section(&generated.text, "tenant-acme-fm_100");
     assert!(
-        block.contains("Dial(PJSIP/acme-100,35,U(tenant-acme-fma_100^0^0))"),
+        block.contains("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,35,U(tenant-acme-fma_100^0^0),${CONTEXT},${EXTEN}))"),
         "{block}"
     );
     assert!(
-        block.contains("Dial(Local/phones@tenant-acme-fm_100&Local/x1@tenant-acme-fm_100,65)"),
+        block.contains("Gosub(tenant-acme-sys_dial,s,1(Local/phones@tenant-acme-fm_100&Local/x1@tenant-acme-fm_100,65,,${CONTEXT},${EXTEN}))"),
         "{block}"
     );
 
@@ -1178,7 +1180,7 @@ async fn follow_me_leaves_time_for_the_confirmation() {
     let generated = generate(&mongo).await;
     let block = section(&generated.text, "tenant-acme-fm_100");
     assert!(
-        block.contains("Dial(Local/phones@tenant-acme-fm_100&Local/x1@tenant-acme-fm_100,35)"),
+        block.contains("Gosub(tenant-acme-sys_dial,s,1(Local/phones@tenant-acme-fm_100&Local/x1@tenant-acme-fm_100,35,,${CONTEXT},${EXTEN}))"),
         "{block}"
     );
 }

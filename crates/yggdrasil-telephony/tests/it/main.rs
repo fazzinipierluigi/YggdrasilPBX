@@ -56,6 +56,7 @@ mod security;
 mod settings;
 mod sip_tls_store;
 mod sound;
+mod stasis_dialplan;
 mod template_sandbox;
 mod trunk;
 mod voicemail;

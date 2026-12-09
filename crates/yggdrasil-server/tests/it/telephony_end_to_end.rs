@@ -182,8 +182,12 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
     assert!(pjsip.contains("[acme-101]"));
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
-    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
-    assert!(dialplan.contains("exten => 101,1,Dial(PJSIP/acme-101)"));
+    assert!(dialplan.contains(
+        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+    ));
+    assert!(dialplan.contains(
+        "exten => 101,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"
+    ));
 }
 
 /// Copre il rischio principale del Task 13: che il merge di tutte le
@@ -333,8 +337,12 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
     assert!(pjsip.contains("[acme-101]"));
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
-    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
-    assert!(dialplan.contains("exten => 101,1,Dial(PJSIP/acme-101)"));
+    assert!(dialplan.contains(
+        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+    ));
+    assert!(dialplan.contains(
+        "exten => 101,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"
+    ));
 
     // 5. Le rotte di piattaforma coesistono nello stesso router: credenziali
     // sbagliate raggiungono comunque l'handler (401, non 404).

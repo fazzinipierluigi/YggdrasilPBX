@@ -152,6 +152,93 @@ pub fn dial_leg_context(slug: &str) -> String {
     format!("tenant-{slug}-sys_dleg")
 }
 
+/// Chiusura dopo un `Dial` (Ruling V10 del Task 1, spec §7.3): con la causa
+/// del `Dial` in [`DIAL_CAUSE_VAR`], perché sulla strada di Stasis il canale
+/// di chi chiama non la ha (ARI non scrive la causa) e `Hangup()`
+/// chiuderebbe con 16, che chan_pjsip manda come 603 al posto di 404 o 486.
+/// Con il `Dial()` classico la variabile vale la causa che il canale ha già,
+/// e vuota (nessun `Dial`) equivale a `Hangup()`. La scrivono tutti i
+/// context del tenant tranne gli exten `h`, gli hangup handler (che
+/// chiudono con `Return()`) e la gamba.
+const DIAL_HANGUP: &str = "Hangup(${YGG_DIALCAUSE})";
+
+/// Passo che sostituisce `Dial(destinations,timeout,options)` (spec §7.3):
+/// il `Gosub` verso [`dial_subroutine`] con gli stessi argomenti, vuoti se
+/// assenti, più il context e l'exten d'origine, valutati sul canale di chi
+/// chiama prima del `Gosub`.
+fn dial_step(slug: &str, destinations: &str, timeout: &str, options: &str) -> String {
+    format!(
+        "Gosub({},s,1({destinations},{timeout},{options},${{CONTEXT}},${{EXTEN}}))",
+        dial_subroutine(slug)
+    )
+}
+
+/// Context [`dial_subroutine`] (spec §7.1). La guardia `TIMEOUT(absolute)`
+/// porta all'estensione `T` (il `Dial()` classico) se il server non la
+/// annulla; un canale `Local` (gamba del server, membro di un ring group,
+/// cellulare…) fa sempre il `Dial()` classico, così un solo bridge per
+/// chiamata; `YGG_SC_HANDLED` si azzera a ogni ingresso, per i `Dial` in
+/// fila dello stesso canale.
+fn dial_subroutine_text(slug: &str) -> String {
+    let steps = [
+        format!("Set({SC_HANDLED_VAR}=)"),
+        "GotoIf($[\"${CHANNEL(channeltype)}\"=\"Local\"]?plain)".to_string(),
+        format!("Set({SC_DIAL_VAR}=${{ARG1}})"),
+        format!("Set({SC_TIMEOUT_VAR}=${{ARG2}})"),
+        format!("Set({SC_OPTIONS_VAR}=${{ARG3}})"),
+        format!("Set({SC_ORIGIN_VAR}=${{ARG4}},${{ARG5}})"),
+        format!("Set(TIMEOUT(absolute)={DIAL_GUARD_S})"),
+        format!("Stasis({CALLS_APP},dial,{slug})"),
+        "Set(TIMEOUT(absolute)=0)".to_string(),
+        format!("GotoIf($[\"${{{SC_HANDLED_VAR}}}\"=\"1\"]?done)"),
+        "(plain)Dial(${ARG1},${ARG2},${ARG3})".to_string(),
+        format!("Set({DIAL_CAUSE_VAR}=${{HANGUPCAUSE}})"),
+        "(done)Return()".to_string(),
+    ];
+    let timeout = [
+        "Set(TIMEOUT(absolute)=0)".to_string(),
+        "Goto(s,plain)".to_string(),
+    ];
+    format!(
+        "[{}]\n{}{}\n",
+        dial_subroutine(slug),
+        exten_block("s", &steps),
+        exten_block("T", &timeout)
+    )
+}
+
+/// Context [`dial_leg_context`] (spec §7.2): la gamba `Local` del server,
+/// con exten l'`uniqueid` di chi chiama, da cui importa CallerID, le
+/// variabili ereditate ([`LEG_INHERITED_VARS`]) e gli argomenti del `Dial`;
+/// l'esito torna a chi chiama con `SHARED`.
+fn dial_leg_text(slug: &str) -> String {
+    let import = |name: &str| format!("${{IMPORT(${{{SC_FROM_VAR}}},{name})}}");
+    let mut steps = vec![
+        format!("Set({SC_FROM_VAR}=${{FILTER(0-9.,${{EXTEN}})}})"),
+        format!("Set(CALLERID(all)={})", import("CALLERID(all)")),
+        format!("Set(CALLERID(pres)={})", import("CALLERID(pres)")),
+    ];
+    steps.extend(LEG_INHERITED_VARS.iter().map(|name| {
+        let value = import(name);
+        format!("ExecIf($[\"{value}\"!=\"\"]?Set(__{name}={value}))")
+    }));
+    steps.extend([
+        format!(
+            "Dial({},{},{})",
+            import(SC_DIAL_VAR),
+            import(SC_TIMEOUT_VAR),
+            import(SC_OPTIONS_VAR)
+        ),
+        format!("Set(SHARED({SC_RESULT_VAR},${{{SC_FROM_VAR}}})=${{DIALSTATUS}},${{HANGUPCAUSE}})"),
+        "Hangup()".to_string(),
+    ]);
+    format!(
+        "[{}]\n{}\n",
+        dial_leg_context(slug),
+        exten_block("_X.", &steps)
+    )
+}
+
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
 use crate::config_gen_contacts::{cnam_context, cnam_gosub};
@@ -1179,7 +1266,8 @@ impl Attempts<'_> {
     /// controlla (pieno: marcatore `status: FULL` e trunk successivo, o
     /// congestione se era l'ultimo) e fa entrare il canale del trunk nel suo
     /// gruppo. Dopo il `Dial` (che con una risposta non torna) il marcatore
-    /// `trunk_try` registra `DIALSTATUS` e `HANGUPCAUSE`; si prova il trunk
+    /// `trunk_try` registra `DIALSTATUS` e la causa (`YGG_DIALCAUSE`, scritta
+    /// dalla subroutine o dal server); si prova il trunk
     /// successivo solo con `CHANUNAVAIL` o `CONGESTION`, cioè se il trunk
     /// non ha portato la chiamata, ma non con `CHANUNAVAIL` e una causa di
     /// [`REFUSED_NUMBER_CAUSES`]: il numero è stato rifiutato e un altro
@@ -1220,17 +1308,21 @@ impl Attempts<'_> {
                 Some(_) => format!("b({TRUNK_GROUP_CONTEXT}^s^1({group}))"),
                 None => String::new(),
             };
-            let options = rec::dial_tail("", &format!("{group_option}{}", self.recording));
-            plan.push(format!(
-                "Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{name}{options})",
-                prepend = route.prepend,
-                strip = route.strip,
+            plan.push(dial_step(
+                slug,
+                &format!(
+                    "PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{name}",
+                    prepend = route.prepend,
+                    strip = route.strip,
+                ),
+                "",
+                &format!("{group_option}{}", self.recording),
             ));
             plan.push(format!(
-                "UserEvent(YggStep,kind: trunk_try,trunk: {name},status: ${{DIALSTATUS}},cause: ${{HANGUPCAUSE}})"
+                "UserEvent(YggStep,kind: trunk_try,trunk: {name},status: ${{DIALSTATUS}},cause: ${{{DIAL_CAUSE_VAR}}})"
             ));
             if last {
-                plan.push("Hangup()".to_string());
+                plan.push(DIAL_HANGUP.to_string());
                 continue;
             }
             self.done = true;
@@ -1240,7 +1332,7 @@ impl Attempts<'_> {
             );
             let refused: Vec<String> = REFUSED_NUMBER_CAUSES
                 .iter()
-                .map(|cause| format!("\"${{HANGUPCAUSE}}\"=\"{cause}\""))
+                .map(|cause| format!("\"${{{DIAL_CAUSE_VAR}}}\"=\"{cause}\""))
                 .collect();
             plan.push(format!(
                 "GotoIf($[\"${{DIALSTATUS}}\"=\"CHANUNAVAIL\" & ({})]?done)",
@@ -1361,12 +1453,20 @@ fn outbound_route_context(
              exten => {pattern},1,UserEvent(YggStep,kind: outbound_route,route: {name},trunk: {trunk})\n\
              {recording}\
              same => n,Set(CALLERID(num)=${{IF($[\"${{YGG_OUT_CID}}\"!=\"\"]?${{YGG_OUT_CID}}:{fallback})}})\n\
-             same => n,Dial(PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk}{options})\n\
-             same => n,Hangup()\n\n",
-            prepend = route.prepend,
-            strip = route.strip,
+             same => n,{dial}\n\
+             same => n,{DIAL_HANGUP}\n\n",
+            dial = dial_step(
+                slug,
+                &format!(
+                    "PJSIP/{prepend}${{FILTER(0123456789*#+,${{EXTEN:{strip}}})}}@{slug}-{trunk}",
+                    prepend = route.prepend,
+                    strip = route.strip,
+                    trunk = trunk.name,
+                ),
+                "",
+                &recording_options,
+            ),
             trunk = trunk.name,
-            options = rec::dial_tail("", &recording_options),
         ));
     }
 
@@ -1501,7 +1601,7 @@ fn outbound_route_context(
     }
     if attempts.done {
         plan.label("done".to_string());
-        plan.push("Hangup()".to_string());
+        plan.push(DIAL_HANGUP.to_string());
     }
     Some(format!("{header}{}\n", exten_block(pattern, &plan.steps)))
 }
@@ -1742,7 +1842,7 @@ impl InboundTargets<'_> {
             DestinationKind::Extension => self
                 .extension_numbers
                 .contains(number)
-                .then(|| vec![format!("Dial(PJSIP/{slug}-{number})")]),
+                .then(|| vec![dial_step(slug, &format!("PJSIP/{slug}-{number}"), "", "")]),
             DestinationKind::Queue => self
                 .queue_numbers
                 .contains(number)
@@ -2249,9 +2349,9 @@ fn extension_exten(
 ) -> String {
     let number = plan.extension.number.as_str();
     let timeout = timeout
-        .map(|seconds| format!(",{seconds}"))
+        .map(|seconds| seconds.to_string())
         .unwrap_or_default();
-    let timeout = rec::dial_tail(&timeout, options);
+    let dial = |destinations: &str| dial_step(slug, destinations, &timeout, options);
     let mobile = plan
         .mobile
         .map(|(target, _)| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
@@ -2267,11 +2367,11 @@ fn extension_exten(
         if !check.is_empty() || !voicemail.is_empty() || !recording.is_empty() {
             let mut steps = check;
             steps.extend_from_slice(recording);
-            steps.push(format!("Dial(PJSIP/{slug}-{number}{mobile}{timeout})"));
+            steps.push(dial(&format!("PJSIP/{slug}-{number}{mobile}")));
             steps.extend_from_slice(voicemail);
             return exten_block(number, &steps);
         }
-        return format!("exten => {number},1,Dial(PJSIP/{slug}-{number}{mobile}{timeout})\n");
+        return exten_block(number, &[dial(&format!("PJSIP/{slug}-{number}{mobile}"))]);
     }
     let mut steps = check;
     if contacts {
@@ -2281,12 +2381,12 @@ fn extension_exten(
     }
     steps.extend_from_slice(recording);
     if !desk {
-        steps.push(format!("Dial(${{YGG_DIAL}}{mobile}{timeout})"));
+        steps.push(dial(&format!("${{YGG_DIAL}}{mobile}")));
         steps.extend_from_slice(voicemail);
         return exten_block(number, &steps);
     }
     steps.extend(desk_steps(slug, number));
-    steps.push(format!("(dial)Dial(${{YGG_DIAL}}{mobile}{timeout})"));
+    steps.push(format!("(dial){}", dial(&format!("${{YGG_DIAL}}{mobile}"))));
     steps.extend_from_slice(voicemail);
     exten_block(number, &steps)
 }
@@ -2447,10 +2547,10 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
         crossed,
         format!("Goto(tenant-{slug}-as_${{YGG_USER}},{exten},1)"),
         format!("(free)Goto({},{exten},1)", plan.outgoing),
-        "(end)Hangup()".to_string(),
+        format!("(end){DIAL_HANGUP}"),
     ];
     Some(format!(
-        "[tenant-{slug}-desk_{desk}]\nexten => h,1,Hangup()\nexten => s,1,Hangup()\n{}\n",
+        "[tenant-{slug}-desk_{desk}]\nexten => h,1,Hangup()\nexten => s,1,{DIAL_HANGUP}\n{}\n",
         exten_block("_[+0-9a-zA-Z*#]!", &steps)
     ))
 }
@@ -2472,7 +2572,7 @@ fn refuse_steps() -> [String; 4] {
         "(refuse)Answer()".to_string(),
         "Playtones(480+620/250,0/250)".to_string(),
         "Wait(3)".to_string(),
-        "Hangup()".to_string(),
+        DIAL_HANGUP.to_string(),
     ]
 }
 
@@ -2559,7 +2659,7 @@ fn hotdesk_context(slug: &str) -> String {
         "UserEvent(YggHotDesk,action: login,desk: ${YGG_DESK},user: ${YGG_USER})".to_string(),
         "Playtones(!523/150,!659/150,!784/300)".to_string(),
         "Wait(1)".to_string(),
-        "Hangup()".to_string(),
+        DIAL_HANGUP.to_string(),
         format!("(bad)Set(YGG_N=${{FILTER(0-9,${{DB({})}})}})", db("pinfirst", "YGG_DESK")),
         "GotoIf($[0${YGG_N} + 900 > ${EPOCH}]?count)".to_string(),
         format!("Set(DB({})=${{EPOCH}})", db("pinfirst", "YGG_DESK")),
@@ -2622,7 +2722,7 @@ fn hotdesk_context(slug: &str) -> String {
             .to_string(),
         "(done)Playtones(!784/150,!659/150,!523/300)".to_string(),
         "Wait(1)".to_string(),
-        "Hangup()".to_string(),
+        DIAL_HANGUP.to_string(),
     ]);
     logout.extend(refuse_steps());
 
@@ -4083,6 +4183,10 @@ pub async fn generate_config_with_ca_root(
         dialplan.push('\n');
         dialplan.push_str(&internal_context);
         dialplan.push('\n');
+        // Ogni `Dial` del tenant passa dalla subroutine; anche senza interni
+        // (spec §7.3).
+        dialplan.push_str(&dial_subroutine_text(slug_str));
+        dialplan.push_str(&dial_leg_text(slug_str));
         dialplan.push_str(&tenant_contexts);
         dialplan.push_str(&extension_contexts);
         dialplan.push_str(&recording.dialplan());

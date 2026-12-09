@@ -593,13 +593,3 @@ fn mixmonitor_line(root: &str) -> String {
         "MixMonitor({root}/${{STRFTIME(${{YGG_REC_START}},UTC,%Y/%m/%d)}}/${{CHANNEL(linkedid)}}-${{YGG_REC_START}}-r.wav,bi(YGG_REC_ID))"
     )
 }
-
-/// Argomenti del `Dial` dopo le destinazioni: `timeout` (`,{secondi}` o
-/// vuoto) e le opzioni `options`.
-pub(super) fn dial_tail(timeout: &str, options: &str) -> String {
-    match (timeout.is_empty(), options.is_empty()) {
-        (_, true) => timeout.to_string(),
-        (true, false) => format!(",,{options}"),
-        (false, false) => format!("{timeout},{options}"),
-    }
-}

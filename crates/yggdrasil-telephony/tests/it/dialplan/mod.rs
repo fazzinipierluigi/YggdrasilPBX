@@ -23,6 +23,13 @@
 //!   `QUEUE_MEMBER(…,paused,…)` e `FIELDNUM` (Task 6 del pezzo 3);
 //! - `Stasis` con l'applicazione non connessa prosegue al passo seguente con
 //!   `STASISSTATUS=FAILED` (Task 1 del pezzo 4);
+//! - `Gosub(tenant-…-sys_dial,s,1(…))` esegue la subroutine con gli
+//!   argomenti in `ARG1`…`ARG5` (divisi alle virgole fuori dalle parentesi,
+//!   dopo la sostituzione delle variabili) e riprende al passo seguente
+//!   dopo il `Return`; `Stasis(yggdrasil-calls,…)` prosegue come se il
+//!   server non avesse preso la chiamata (la guardia scade), quindi il
+//!   `Dial` classico; `CHANNEL(channeltype)` è `Local` per un canale `Local`
+//!   e `PJSIP` per gli altri (Fase 4, pezzo 4).
 //! - `DIALPLAN_EXISTS(context,exten,1)` vale anche per un exten che
 //!   corrisponde a un pattern del context; `CUT(var,delim,n)` è il campo
 //!   `n` (da 1) di `var`.
@@ -212,6 +219,8 @@ pub enum End {
     Congestion,
     Busy,
     Answered,
+    /// `Return` di una subroutine.
+    Returned,
 }
 
 #[derive(Debug)]
@@ -246,6 +255,8 @@ pub struct Outcome {
     pub device_states: HashMap<String, String>,
     /// `VoiceMail(…)` e `VoiceMailMain(…)` eseguiti, con gli argomenti.
     pub voicemail: Vec<String>,
+    /// Argomenti di ogni `Stasis` dell'applicazione `yggdrasil-calls`.
+    pub calls: Vec<String>,
 }
 
 impl Outcome {
@@ -275,11 +286,14 @@ struct Shared {
     stasis: Vec<String>,
     device_states: HashMap<String, String>,
     voicemail: Vec<String>,
+    calls: Vec<String>,
 }
 
 struct Machine<'a> {
     call: &'a Call,
     number: String,
+    /// `${CONTEXT}`.
+    context: String,
     endpoint: Option<String>,
     vars: HashMap<String, String>,
     /// Variabili che passano ai canali creati dal `Dial` (`__`).
@@ -287,6 +301,26 @@ struct Machine<'a> {
     groups: HashMap<String, String>,
     /// Chiave in `Call::confirms` di questo canale (canale chiamato).
     callee: Option<String>,
+}
+
+/// Argomenti di un'applicazione divisi alle virgole fuori dalle parentesi,
+/// come `AST_STANDARD_RAW_ARGS`.
+fn split_args(text: &str) -> Vec<String> {
+    let mut args = vec![String::new()];
+    let mut depth = 0i32;
+    for c in text.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            args.push(String::new());
+        } else {
+            args.last_mut().unwrap().push(c);
+        }
+    }
+    args
 }
 
 fn matching(text: &str, start: usize, open: char, close: char) -> usize {
@@ -618,6 +652,14 @@ impl Machine<'_> {
         if let Some(key) = call("DB") {
             return shared.db.get(key).cloned().unwrap_or_default();
         }
+        if inner == "CHANNEL(channeltype)" {
+            return if self.endpoint.is_some() {
+                "PJSIP"
+            } else {
+                "Local"
+            }
+            .to_string();
+        }
         if inner == "CHANNEL(endpoint)" {
             return self
                 .endpoint
@@ -630,6 +672,8 @@ impl Machine<'_> {
         };
         let value = if name == "EXTEN" {
             self.number.clone()
+        } else if name == "CONTEXT" {
+            self.context.clone()
         } else {
             self.vars.get(name).cloned().unwrap_or_default()
         };
@@ -672,6 +716,7 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
     let mut machine = Machine {
         call,
         number: call.number.clone(),
+        context: context.to_string(),
         endpoint: call.endpoint.clone(),
         vars: call.vars.clone(),
         inherit: HashSet::new(),
@@ -695,6 +740,7 @@ pub fn run(contexts: &Dialplan, context: &str, exten: &str, call: &Call) -> Outc
         stasis: shared.stasis,
         device_states: shared.device_states,
         voicemail: shared.voicemail,
+        calls: shared.calls,
     }
 }
 
@@ -721,6 +767,7 @@ fn execute(
         assert_eq!(found.len(), 1, "etichetta {name}");
         found[0]
     };
+    machine.context = context.clone();
     let mut pc = 0;
     loop {
         shared.steps += 1;
@@ -801,6 +848,11 @@ fn execute(
                 }
                 None
             }
+            "Stasis" if args.starts_with("yggdrasil-calls,") => {
+                let args = machine.subst(args, shared);
+                shared.calls.push(args);
+                None
+            }
             "Stasis" => {
                 let args = machine.subst(args, shared);
                 shared.stasis.push(args);
@@ -820,7 +872,7 @@ fn execute(
             }
             "Return" => {
                 assert!(gosub, "Return fuori da una subroutine");
-                return End::Hangup;
+                return End::Returned;
             }
             "UserEvent" => {
                 let event = machine.subst(args, shared);
@@ -902,6 +954,28 @@ fn execute(
                 }
                 None
             }
+            "Gosub" if args.contains("-sys_dial,s,1(") => {
+                let full = machine.subst(args, shared);
+                let (target, rest) = full.split_once(",s,1(").unwrap();
+                let values = split_args(rest.strip_suffix(')').unwrap());
+                let names: Vec<String> = (1..=values.len()).map(|i| format!("ARG{i}")).collect();
+                let saved: Vec<Option<String>> =
+                    names.iter().map(|name| machine.vars.remove(name)).collect();
+                for (name, value) in names.iter().zip(values) {
+                    machine.vars.insert(name.clone(), value);
+                }
+                let number = std::mem::replace(&mut machine.number, "s".to_string());
+                let end = execute(contexts, target, "s", machine, shared, true);
+                machine.number = number;
+                machine.context = context.clone();
+                for (name, value) in names.into_iter().zip(saved) {
+                    match value {
+                        Some(value) => machine.vars.insert(name, value),
+                        None => machine.vars.remove(&name),
+                    };
+                }
+                (end != End::Returned).then_some(end)
+            }
             "Gosub" => {
                 let target = args.strip_suffix(",s,1").unwrap();
                 assert!(contexts.contains_key(target), "Gosub verso {target}");
@@ -922,6 +996,7 @@ fn execute(
                 match target.map(|t| t.split(',').collect::<Vec<_>>()) {
                     Some(parts) if parts.len() == 3 => {
                         context = parts[0].to_string();
+                        machine.context = context.clone();
                         steps = find_exten(contexts, parts[0], parts[1])
                             .unwrap_or_else(|| panic!("salto verso {args}"));
                         machine.number = parts[1].to_string();
@@ -961,6 +1036,9 @@ fn dial(
     args: &str,
 ) -> Option<End> {
     let args = machine.subst(args, shared);
+    // Gli argomenti vuoti in coda (`Dial(${ARG1},${ARG2},${ARG3})` della
+    // subroutine) come il `Dial` scritto senza.
+    let args = args.trim_end_matches(',').to_string();
     shared.dial_args.push(args.clone());
     let mut fields = args.splitn(3, ',');
     let targets = fields.next().unwrap().to_string();
@@ -993,6 +1071,7 @@ fn dial(
             let mut child = Machine {
                 call: machine.call,
                 number: exten.to_string(),
+                context: context.to_string(),
                 endpoint: None,
                 vars,
                 inherit,
@@ -1049,6 +1128,7 @@ fn dial(
                     let mut callee_machine = Machine {
                         call: machine.call,
                         number: "s".to_string(),
+                        context: context.clone(),
                         endpoint: None,
                         vars,
                         inherit: HashSet::new(),

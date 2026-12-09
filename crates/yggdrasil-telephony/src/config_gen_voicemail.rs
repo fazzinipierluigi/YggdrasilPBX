@@ -54,7 +54,7 @@
 //! `kind: voicemail_access,mailbox: {casella}` ([`access_marker`], vuota per
 //! `*98` e `voicemail_main`) prima di `VoiceMailMain`.
 
-use super::{context_name, dialplan_name, exten_block};
+use super::{DIAL_HANGUP, context_name, dialplan_name, exten_block};
 use crate::error::TelephonyError;
 use crate::extension::{Extension, is_numeric_number};
 use crate::voicemail::{
@@ -383,7 +383,7 @@ pub(super) fn box_dialplan(
                 format!("UserEvent(YggStep,kind: voicemail,mailbox: {number})"),
                 format!("Set(CHANNEL(hangup_handler_push)={context},{VOICEMAIL_END_EXTEN},1)"),
                 format!("VoiceMail({number}@{},{flag})", voicemail_context(slug)),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ],
         ));
     }
@@ -422,7 +422,7 @@ pub(super) fn main_dialplan(slug: &str, language: &str) -> String {
                 format!("Set(CHANNEL(language)={language})"),
                 access_marker(""),
                 format!("VoiceMailMain(@{})", voicemail_context(slug)),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ],
         )
     )

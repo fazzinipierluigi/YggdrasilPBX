@@ -192,7 +192,10 @@ async fn cnam_only_with_contacts_and_mode() {
     let route = exten(section(&text, TRUNK_CONTEXT), "0612345");
     let gosub = route.iter().position(|l| l.contains("Gosub(")).unwrap();
     let limit = route.iter().position(|l| l.contains("GROUP(")).unwrap();
-    let dial = route.iter().position(|l| l.contains("Dial(")).unwrap();
+    let dial = route
+        .iter()
+        .position(|l| l.contains("-sys_dial,s,1("))
+        .unwrap();
     assert!(limit < gosub && gosub + 1 == dial, "{route:#?}");
     assert!(route[gosub].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
 }
@@ -243,7 +246,8 @@ async fn gosub_per_destination_branch() {
     assert!(last_rule < gosub, "{route:#?}");
     assert!(route[gosub].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
     assert!(
-        route[gosub + 1].ends_with("Dial(PJSIP/acme-100)"),
+        route[gosub + 1]
+            .ends_with("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"),
         "{route:#?}"
     );
 
@@ -254,13 +258,20 @@ async fn gosub_per_destination_branch() {
         first[0],
         "exten => 1,1,Gosub(tenant-acme-cnam,s,1(extension:101))"
     );
-    assert!(first[1].ends_with("Dial(PJSIP/acme-101)"), "{first:#?}");
+    assert!(
+        first[1].ends_with("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"),
+        "{first:#?}"
+    );
     let second = exten(rules, "2");
     assert_eq!(
         second[0],
         "exten => 2,1,Gosub(tenant-acme-cnam,s,1(hangup:))"
     );
-    assert_eq!(rules.matches("Gosub(").count(), 2, "{rules}");
+    assert_eq!(
+        rules.matches("Gosub(tenant-acme-cnam,").count(),
+        2,
+        "{rules}"
+    );
     insta::assert_snapshot!("cnam_rules", rules);
 }
 
@@ -456,7 +467,8 @@ async fn gosub_in_every_destination_branch() {
     assert!(rules.iter().all(|rule| *rule < gosubs[0]), "{route:#?}");
     assert!(route[gosubs[0]].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
     assert!(
-        route[gosubs[0] + 1].ends_with("Dial(PJSIP/acme-100)"),
+        route[gosubs[0] + 1]
+            .ends_with("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"),
         "{route:#?}"
     );
 

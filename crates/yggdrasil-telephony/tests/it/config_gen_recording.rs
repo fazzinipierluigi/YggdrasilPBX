@@ -221,7 +221,14 @@ async fn inbound_route_with_record_starts_mixmonitor() {
         &format!("Gosub({RECSTART},s,1(inbound_route,ingresso,p,beep))"),
     );
     assert!(gosub > at(&route, "kind: inbound_route,route: ingresso"));
-    assert!(gosub < at(&route, "Dial(PJSIP/acme-100)"), "{route}");
+    assert!(
+        gosub
+            < at(
+                &route,
+                "Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+            ),
+        "{route}"
+    );
 
     let start = section(&generated.text, RECSTART);
     let stop = at(start, "StopMixMonitor()");
@@ -299,7 +306,7 @@ async fn outbound_route_announces_to_callee_with_dial_a() {
             generated.sound("avviso")
         ),
     );
-    let dial = at(route, "@acme-prov,,${YGG_REC_DIAL})");
+    let dial = at(route, "@acme-prov,,${YGG_REC_DIAL},${CONTEXT},${EXTEN}))");
     assert!(gosub < dial, "{route}");
 
     // Il chiamato sente l'avviso (separatore `:`), il chiamante il bip; la
@@ -356,7 +363,7 @@ async fn extension_modes_cover_inbound_outbound_all() {
         // In uscita: la regola di chi chiama, letta dal suo endpoint.
         assert!(steps.contains(&caller), "{steps}");
         assert!(
-            steps.contains(&format!("Dial(PJSIP/acme-{number},,${{YGG_REC_DIAL}})")),
+            steps.contains(&format!("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-{number},,${{YGG_REC_DIAL}},${{CONTEXT}},${{EXTEN}}))")),
             "{steps}"
         );
     }
@@ -372,7 +379,10 @@ async fn extension_modes_cover_inbound_outbound_all() {
         )),
         "{route}"
     );
-    assert!(route.contains(",,${YGG_REC_DIAL})"), "{route}");
+    assert!(
+        route.contains(",,${YGG_REC_DIAL},${CONTEXT},${EXTEN}))"),
+        "{route}"
+    );
 
     // Dal trunk: la chiamata passa dall'exten dell'interno, segnata come
     // esterna.
@@ -474,7 +484,7 @@ async fn on_demand_adds_x_only_for_authorised_extensions() {
         "{to_100}"
     );
     assert!(
-        to_100.contains("Dial(PJSIP/acme-100,,${YGG_REC_DIAL}${YGG_OD_DIAL})"),
+        to_100.contains("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,${YGG_REC_DIAL}${YGG_OD_DIAL},${CONTEXT},${EXTEN}))"),
         "{to_100}"
     );
     let to_101 = exten(internal, "101");
@@ -488,7 +498,7 @@ async fn on_demand_adds_x_only_for_authorised_extensions() {
     let route = section(&generated.text, "tenant-acme-out_1");
     assert!(route.contains(&format!("Gosub({ODSETUP},s,1)")), "{route}");
     assert!(
-        route.contains(",,${YGG_REC_DIAL}${YGG_OD_DIAL})"),
+        route.contains(",,${YGG_REC_DIAL}${YGG_OD_DIAL},${CONTEXT},${EXTEN}))"),
         "{route}"
     );
     let queue = section(&generated.text, "tenant-acme-q_600");
@@ -635,7 +645,7 @@ async fn extension_rule_covers_group_queue_and_follow_me_members() {
     // Coda: il telefono del membro nel context degli operatori.
     let agent = exten(section(&generated.text, "tenant-acme-sys_agent"), "101");
     assert!(
-        agent.contains(&format!("Dial(PJSIP/acme-101,,U({answer}^101^beep))")),
+        agent.contains(&format!("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,U({answer}^101^beep),${{CONTEXT}},${{EXTEN}}))")),
         "{agent}"
     );
     let other = exten(section(&generated.text, "tenant-acme-sys_agent"), "102");
