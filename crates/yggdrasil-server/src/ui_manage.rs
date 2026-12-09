@@ -56,6 +56,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     contacts: crate::ui_contacts::BACKEND,
     personal: crate::ui_personal_contacts::BACKEND,
     users: crate::ui_users::BACKEND,
+    applications: crate::ui_applications::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
@@ -251,13 +252,16 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ServiceError::UnsupportedAuthSource => {
             ManageError::general(yggdrasil_ui::users::UNSUPPORTED_AUTH_SOURCE)
         }
-        // `LimitReached` è solo delle applicazioni, che le loro pagine
-        // traducono con i propri testi condivisi.
+        // `LimitReached` è solo delle applicazioni: le loro pagine
+        // (`crate::ui_applications`) dicono quale limite; qui il testo
+        // condiviso senza contesto.
+        ServiceError::LimitReached { .. } => {
+            ManageError::general(yggdrasil_ui::applications::LIMIT_REACHED)
+        }
         ServiceError::TooLarge { .. }
         | ServiceError::NoSpace { .. }
         | ServiceError::TooMany { .. }
         | ServiceError::FileMissing { .. }
-        | ServiceError::LimitReached { .. }
         | ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
     };
     (status, error)

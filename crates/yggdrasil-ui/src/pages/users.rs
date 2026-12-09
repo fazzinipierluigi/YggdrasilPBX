@@ -365,7 +365,11 @@ fn status_cell(row: &UserRow) -> AnyView {
 /// l'esito, con l'elenco non aggiornato. La chiusura la fa lo script del
 /// dialogo (`data-state="closed"` sul contenuto, che contiene `anchor`),
 /// prima che il clic o il tasto arrivino alla finestra.
-fn reload_when_closed(anchor: NodeRef<leptos::html::Div>, done: Signal<bool>, href: String) {
+pub(crate) fn reload_when_closed(
+    anchor: NodeRef<leptos::html::Div>,
+    done: Signal<bool>,
+    href: String,
+) {
     let check = move || {
         if !done.get_untracked() {
             return;

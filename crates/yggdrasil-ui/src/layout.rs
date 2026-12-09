@@ -30,11 +30,12 @@ use crate::server::{
 };
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
-    AudioLines, BellRing, BookUser, Building2, CalendarClock, ChartNoAxesGantt, ChevronsUpDown,
-    DatabaseBackup, FileCog, HardDriveDownload, History, KeyRound, LayoutDashboard, ListOrdered,
-    LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall, PhoneIncoming,
-    PhoneOutgoing, Presentation, Server, Settings, ShieldAlert, ShieldCheck, ShieldUser,
-    Smartphone, SquareParking, Sun, Table as TableIcon, UserRound, Users, Voicemail, Workflow,
+    AudioLines, BellRing, Blocks, BookUser, Building2, CalendarClock, ChartNoAxesGantt,
+    ChevronsUpDown, DatabaseBackup, FileCog, HardDriveDownload, History, KeyRound, LayoutDashboard,
+    ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall,
+    PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert, ShieldCheck,
+    ShieldUser, Smartphone, SquareParking, Sun, Table as TableIcon, UserRound, Users, Voicemail,
+    Workflow,
 };
 use leptos::prelude::*;
 
@@ -143,6 +144,8 @@ pub enum NavIcon {
     Users,
     /// Ruoli del tenant (gruppo «Utenti e ruoli»).
     Roles,
+    /// Applicazioni del tenant e loro token (gruppo «Utenti e ruoli»).
+    Applications,
     /// Tenant della piattaforma e i loro utenti.
     Tenants,
 }
@@ -177,7 +180,7 @@ impl NavIcon {
             | Self::SipTls
             | Self::Tenants => "Piattaforma",
             Self::PersonalContacts => crate::personal_contacts::NAV_GROUP,
-            Self::Users | Self::Roles => crate::users::NAV_GROUP,
+            Self::Users | Self::Roles | Self::Applications => crate::users::NAV_GROUP,
         }
     }
 
@@ -214,6 +217,7 @@ impl NavIcon {
             Self::PersonalContacts => view! { <UserRound /> }.into_any(),
             Self::Users => view! { <Users /> }.into_any(),
             Self::Roles => view! { <ShieldUser /> }.into_any(),
+            Self::Applications => view! { <Blocks /> }.into_any(),
             Self::Tenants => view! { <Building2 /> }.into_any(),
         }
     }
@@ -423,29 +427,39 @@ fn personal_nav_item(tenant: &str) -> NavItem {
     )
 }
 
-/// Il gruppo «Utenti e ruoli» (Fase 4), con `Users: Elenco` (lo stesso
-/// permesso delle due pagine).
+/// Il gruppo «Utenti e ruoli» (Fase 4): utenti e ruoli con `Users: Elenco`,
+/// applicazioni con `Applications: Elenco` (gli stessi permessi delle
+/// pagine). Senza voci non compare.
 fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> {
-    (permissions.users >= AccessLevel::Elenco).then(|| NavGroup {
+    let mut items = Vec::new();
+    if permissions.users >= AccessLevel::Elenco {
+        items.push(NavItem::new(
+            format!("/{tenant}/admin/users"),
+            crate::users::USERS_TITLE,
+            NavIcon::Users,
+        ));
+        items.push(NavItem::new(
+            format!("/{tenant}/admin/roles"),
+            crate::users::ROLES_TITLE,
+            NavIcon::Roles,
+        ));
+    }
+    if permissions.applications >= AccessLevel::Elenco {
+        items.push(NavItem::new(
+            format!("/{tenant}/admin/applications"),
+            crate::applications::TITLE,
+            NavIcon::Applications,
+        ));
+    }
+    (!items.is_empty()).then_some(NavGroup {
         label: crate::users::NAV_GROUP,
-        items: vec![
-            NavItem::new(
-                format!("/{tenant}/admin/users"),
-                crate::users::USERS_TITLE,
-                NavIcon::Users,
-            ),
-            NavItem::new(
-                format!("/{tenant}/admin/roles"),
-                crate::users::ROLES_TITLE,
-                NavIcon::Roles,
-            ),
-        ],
+        items,
     })
 }
 
 /// Le voci di [`tenant_nav`] (stessi permessi) nei gruppi della sidebar
 /// web: Panoramica, Telefonia, Sistema, poi «Utenti e ruoli» con
-/// `Users: Elenco`. Un gruppo senza voci non compare. In fondo il gruppo
+/// `Users: Elenco` o `Applications: Elenco`. Un gruppo senza voci non compare. In fondo il gruppo
 /// «Personale» con «I miei contatti», per ogni sessione del tenant (la TUI non lo ha: [`tenant_nav`] non cambia).
 pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGroup> {
     let items = tenant_nav(tenant, permissions);

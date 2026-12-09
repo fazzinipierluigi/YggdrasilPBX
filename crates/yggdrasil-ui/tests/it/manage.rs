@@ -128,6 +128,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/settings", "Impostazioni"),
     ("/acme/admin/users", "Utenti"),
     ("/acme/admin/roles", "Ruoli"),
+    ("/acme/admin/applications", "Applicazioni"),
     ("/acme/admin/me/contacts", "I miei contatti"),
 ];
 
@@ -293,7 +294,7 @@ fn tenant_entries_are_grouped() {
                 ]
             ),
             ("Sistema", vec!["Impostazioni"]),
-            ("Utenti e ruoli", vec!["Utenti", "Ruoli"]),
+            ("Utenti e ruoli", vec!["Utenti", "Ruoli", "Applicazioni"]),
             ("Personale", vec!["I miei contatti"]),
         ]
     );
@@ -336,6 +337,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Settings,
             NavIcon::Users,
             NavIcon::Roles,
+            NavIcon::Applications,
             NavIcon::PersonalContacts,
         ]
     );

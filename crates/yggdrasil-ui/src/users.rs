@@ -188,8 +188,9 @@ pub const PASSWORD_CHANGE_REQUIRED: &str = "Devi prima cambiare la password";
 /// `unsupported_auth_source`.
 pub const UNSUPPORTED_AUTH_SOURCE: &str =
     "La password di questo utente non si gestisce dal centralino";
-/// Il blocco di utenti e ruoli è occupato da un'altra modifica.
-pub const BUSY: &str = "Un'altra modifica di utenti e ruoli è in corso: riprovare";
+/// Il blocco amministrativo del tenant (utenti, ruoli, applicazioni) è
+/// occupato da un'altra modifica.
+pub const BUSY: &str = "Un'altra modifica amministrativa è in corso: riprovare";
 /// `not_found` dell'utente o del ruolo.
 pub const USER_NOT_FOUND: &str =
     "L'utente non esiste: potrebbe essere stato eliminato. Ricaricare la pagina";

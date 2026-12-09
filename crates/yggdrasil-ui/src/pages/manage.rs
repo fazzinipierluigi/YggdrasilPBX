@@ -2165,6 +2165,10 @@ pub fn DateField(
     label: &'static str,
     value: String,
     #[prop(optional_no_strip)] error: Option<String>,
+    /// Segue la data scelta (`AAAA-MM-GG`, vuota se cancellata), per chi la
+    /// manda con una server function invece che con il modulo.
+    #[prop(optional)]
+    bind: Option<RwSignal<String>>,
 ) -> impl IntoView {
     use crate::components::ui::date_picker::{
         DatePicker, DatePickerCell, DatePickerHeader, DatePickerNavButton, DatePickerRow,
@@ -2189,6 +2193,9 @@ pub fn DateField(
     let set = move |date: Option<time::Date>| {
         chosen.set(date);
         raw.set(date.map(iso_date).unwrap_or_default());
+        if let Some(bind) = bind {
+            bind.set(date.map(iso_date).unwrap_or_default());
+        }
         start.set(date.unwrap_or(time::Date::MIN));
         end.set(date.unwrap_or(time::Date::MIN));
         close_popover(content.get_untracked());

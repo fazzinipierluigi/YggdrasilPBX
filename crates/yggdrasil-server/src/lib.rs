@@ -78,6 +78,7 @@ pub mod tls;
 pub mod trunks;
 pub mod tui_channel;
 pub mod ui;
+pub mod ui_applications;
 pub mod ui_auth;
 pub mod ui_backup;
 pub mod ui_call_apps;
