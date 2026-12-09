@@ -342,7 +342,7 @@ fn expected_subroutine(slug: &str) -> String {
          same => n,Set(TIMEOUT(absolute)=0)\n\
          same => n,GotoIf($[\"${{YGG_SC_HANDLED}}\"=\"1\"]?done)\n\
          same => n(plain),Dial(${{ARG1}},${{ARG2}},${{ARG3}})\n\
-         same => n,Set(YGG_DIALCAUSE=${{HANGUPCAUSE}})\n\
+         same => n,Set(YGG_DIALCAUSE=${{IF($[\"${{HANGUPCAUSE}}\"=\"0\"]?:${{HANGUPCAUSE}})}})\n\
          same => n(done),Return()\n\
          exten => T,1,Set(TIMEOUT(absolute)=0)\n\
          same => n,Goto(s,plain)\n"

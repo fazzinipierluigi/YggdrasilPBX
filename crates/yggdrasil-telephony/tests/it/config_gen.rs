@@ -4969,7 +4969,8 @@ mod outbound {
             let outcome = run(&contexts, "tenant-acme-out_10", "_0X.", &first);
             assert_eq!(outcome.endpoints().join(","), expected, "{status}");
             assert_eq!(outcome.end, End::Hangup, "{status}");
-            let (dialstatus, cause) = status.split_once('/').unwrap_or((status, "0"));
+            // Causa 0 (nessuna): `YGG_DIALCAUSE` resta vuota (spec §7.1).
+            let (dialstatus, cause) = status.split_once('/').unwrap_or((status, ""));
             assert_eq!(
                 outcome.events[1],
                 format!("YggStep,kind: trunk_try,trunk: a,status: {dialstatus},cause: {cause}")

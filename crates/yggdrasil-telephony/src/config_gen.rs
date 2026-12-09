@@ -192,7 +192,9 @@ fn dial_subroutine_text(slug: &str) -> String {
         "Set(TIMEOUT(absolute)=0)".to_string(),
         format!("GotoIf($[\"${{{SC_HANDLED_VAR}}}\"=\"1\"]?done)"),
         "(plain)Dial(${ARG1},${ARG2},${ARG3})".to_string(),
-        format!("Set({DIAL_CAUSE_VAR}=${{HANGUPCAUSE}})"),
+        // Causa 0 (nessuna) → vuota: `Hangup(0)` scrive un avviso su
+        // Asterisk 22.11, `Hangup()` no.
+        format!("Set({DIAL_CAUSE_VAR}=${{IF($[\"${{HANGUPCAUSE}}\"=\"0\"]?:${{HANGUPCAUSE}})}})"),
         "(done)Return()".to_string(),
     ];
     let timeout = [

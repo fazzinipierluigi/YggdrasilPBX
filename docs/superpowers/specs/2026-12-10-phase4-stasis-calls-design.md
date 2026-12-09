@@ -184,7 +184,8 @@ come oggi.
 | server che cade con la gamba già creata | il bridge resta in Asterisk e la conversazione continua; alla riconnessione la riconciliazione (§8.4) chiude chi è rimasto solo e completa chi aspetta un esito | server, dopo |
 
 Il `Dial()` classico è lo stesso testo di oggi, eseguito sul canale di chi chiama dentro la
-subroutine, con `YGG_DIALCAUSE=${HANGUPCAUSE}` subito dopo. Il registro chiamate lo ricostruisce
+subroutine, con `YGG_DIALCAUSE` uguale a `${HANGUPCAUSE}` subito dopo (vuota se la causa è 0,
+§7.1). Il registro chiamate lo ricostruisce
 come oggi. Nessun rifiuto in nessun caso **[scelta mia]** (ADR-0005: aggiornamento con re-exec,
 riconnessione di ARI).
 
@@ -209,13 +210,18 @@ exten => s,1,Set(YGG_SC_HANDLED=)
  same => n,Set(TIMEOUT(absolute)=0)
  same => n,GotoIf($["${YGG_SC_HANDLED}"="1"]?done)
  same => n(plain),Dial(${ARG1},${ARG2},${ARG3})
- same => n,Set(YGG_DIALCAUSE=${HANGUPCAUSE})
+ same => n,Set(YGG_DIALCAUSE=${IF($["${HANGUPCAUSE}"="0"]?:${HANGUPCAUSE})})
  same => n(done),Return()
 exten => T,1,Set(TIMEOUT(absolute)=0)
  same => n,Goto(s,plain)
 ```
 
 Testo esatto lasciato a chi costruisce, purché i passi, i nomi e l'ordine siano questi.
+
+Nota del 2026-12-09 (revisione del Task 2): con la causa 0 (nessuna causa, per esempio un
+`Dial()` senza risposta) `YGG_DIALCAUSE` resta vuota. `Hangup(${YGG_DIALCAUSE})` diventa allora
+`Hangup()`, mentre `Hangup(0)` su Asterisk 22.11 scrive
+`WARNING Invalid cause given to Hangup()`. Il server scrive già vuota per l'esito illeggibile.
 
 ### 7.2 Gamba `tenant-{slug}-sys_dleg`
 
