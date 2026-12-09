@@ -231,6 +231,13 @@ impl From<ServiceError> for ApiError {
     fn from(error: ServiceError) -> Self {
         let status = error.status();
         match error {
+            // Un cursore che si decodifica ma non è una chiave dell'elenco è un
+            // parametro sbagliato come uno illeggibile: 400 `validation` su
+            // `cursor` su ogni rotta v1 a cursore (unico punto di mappatura).
+            ServiceError::Invalid {
+                field: "cursor",
+                message,
+            } => Self::validation("cursor", message),
             ServiceError::Invalid { field, message }
             | ServiceError::Malformed { field, message }
             | ServiceError::ReferenceMissing { field, message }

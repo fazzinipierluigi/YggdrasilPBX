@@ -457,3 +457,22 @@ async fn token_body_syntax_400_data_422() {
     );
     assert_eq!(reply.code(), "validation");
 }
+
+/// Cursore illeggibile dell'elenco: 400 `validation` su `cursor`, sia non
+/// base64url sia base64url valido con una chiave che non è un nome.
+#[tokio::test]
+async fn list_bad_cursor_400() {
+    let fx = fixture().await;
+    let cookie = admin(&fx).await;
+    for uri in [
+        // Non base64url.
+        "/api/v1/applications?cursor=%21%21",
+        // base64url valido, byte che non sono un nome (0xFF non è UTF-8).
+        "/api/v1/applications?cursor=_w",
+    ] {
+        let (status, body) = call(&fx, "GET", uri, Some(&cookie), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert_eq!(code(&body), "validation", "{uri}");
+        assert_eq!(body["error"]["field"], "cursor", "{uri}");
+    }
+}

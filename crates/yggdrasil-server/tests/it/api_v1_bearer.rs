@@ -466,17 +466,23 @@ async fn bearer_on_platform_401() {
 #[tokio::test]
 async fn bearer_on_server_fn_ignored() {
     let fx = fixture().await;
+    // Il token ha `Cdr: Scrittura`: la ricerca dello storico del pannello
+    // (`Cdr: Lettura`) gli sarebbe concessa se il Bearer contasse.
     let (_, _, value) = app_with_token(&fx, "App", &[(Module::Cdr, Level::Scrittura)]).await;
     let call = |auth: Option<String>| {
         let mut request = Request::builder()
             .method("POST")
-            .uri("/api/ui_users_list")
+            .uri("/api/cdr_search")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::HOST, "pbx.example.it:8443");
         if let Some(auth) = auth {
             request = request.header(header::AUTHORIZATION, auth);
         }
-        request.body(axum::body::Body::from("tenant=acme")).unwrap()
+        request
+            .body(axum::body::Body::from(
+                "tenant=acme&number=&from=&to=&direction=&outcome=&page=1",
+            ))
+            .unwrap()
     };
     let run = |request: Request<axum::body::Body>| {
         let state = fx.state.clone();

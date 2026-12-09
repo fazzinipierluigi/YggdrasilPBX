@@ -398,7 +398,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
 pub struct V1Json<T>(pub T);
 
 /// Nomi dei campi dei corpi della v1, per attribuire l'errore al campo.
-const BODY_FIELDS: [&str; 23] = [
+const BODY_FIELDS: [&str; 24] = [
     "username",
     "display_name",
     "email",
@@ -422,6 +422,7 @@ const BODY_FIELDS: [&str; 23] = [
     "ids",
     "caller_name",
     "phone_directory",
+    "confirm",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del

@@ -237,18 +237,6 @@ impl CdrListQuery {
     }
 }
 
-/// Un cursore che si decodifica ma non è una chiave dello storico è un
-/// parametro sbagliato come uno illeggibile: 400 `validation` su `cursor`.
-fn cursor_error(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::Invalid {
-            field: "cursor",
-            message,
-        } => ApiError::validation("cursor", message),
-        other => other.into(),
-    }
-}
-
 /// `PersonalData: Lettura` del chiamante: numeri esterni completi.
 fn numbers_visible(session: &V1Tenant) -> bool {
     session.caller.permits(Module::PersonalData, Level::Lettura)
@@ -299,8 +287,7 @@ pub async fn search(
         page,
         numbers_visible(&session),
     )
-    .await
-    .map_err(cursor_error)?;
+    .await?;
     Ok(Json(ListResponse::from_page(Page {
         items: found
             .items

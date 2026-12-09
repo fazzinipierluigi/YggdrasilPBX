@@ -802,6 +802,30 @@ async fn delete_all_only_own_and_audit() {
     .await;
     assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(refused.field(), "confirm");
+    // Conferma del tipo sbagliato: errore del corpo attribuito a `confirm`.
+    let wrong_type = send(
+        &fx.api,
+        "POST",
+        "/api/v1/me/contacts/delete-all",
+        &alice.cookie,
+        Some(json!({"confirm": "x"})),
+    )
+    .await;
+    assert_eq!(wrong_type.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(wrong_type.code(), "validation");
+    assert_eq!(wrong_type.field(), "confirm");
+    // Cursore con una chiave che non è dei contatti personali: 400 su `cursor`.
+    let bad_cursor = send(
+        &fx.api,
+        "GET",
+        "/api/v1/me/contacts?cursor=YWJj",
+        &alice.cookie,
+        None,
+    )
+    .await;
+    assert_eq!(bad_cursor.status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_cursor.code(), "validation");
+    assert_eq!(bad_cursor.field(), "cursor");
     let reply = send(
         &fx.api,
         "POST",

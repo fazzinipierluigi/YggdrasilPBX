@@ -1181,7 +1181,7 @@ async fn list_limits_cursor_and_query() {
         ("/api/v1/contacts?cursor=YWJj", "cursor"),
     ] {
         let r = send(&fx.router, "GET", uri, &fx.admin, None).await;
-        assert!(r.status.is_client_error(), "{uri}: {}", r.status);
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{uri}");
         assert_eq!(r.code(), "validation", "{uri}");
         assert_eq!(r.field(), field, "{uri}");
     }

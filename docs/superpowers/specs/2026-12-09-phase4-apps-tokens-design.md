@@ -292,7 +292,7 @@ effettivo per ogni modulo). È la prima chiamata di un integratore per verificar
 
 | Metodo e percorso | Permesso | Cosa |
 |---|---|---|
-| `GET /api/v1/applications` | Applications: Elenco | elenco (filtri `q` sul nome, `active`), cursore sul nome |
+| `GET /api/v1/applications` | Applications: Elenco | elenco (filtri `q` su nome e descrizione, `active`), cursore sul nome |
 | `POST /api/v1/applications` | Applications: Scrittura | crea (`name`, `description`, `grants`) |
 | `GET /api/v1/applications/{id}` | Applications: Lettura | dettaglio con i token |
 | `PATCH /api/v1/applications/{id}` | Applications: Scrittura | `name`, `description`, `grants`, `active` |
@@ -308,6 +308,8 @@ effettivo per ogni modulo). È la prima chiamata di un integratore per verificar
 
 Convenzioni del pezzo 1 per tutto: JSON, errore unico, `limit` e `cursor`, `POST` 201 con la
 risorsa, `PATCH` sui campi presenti, `DELETE` 204, date RFC 3339 in UTC.
+Un `cursor` illeggibile (non base64url o con una chiave che non è dell'elenco) è 400
+`validation` con field `cursor` su ogni rotta a cursore.
 
 ### 11.1 Rubrica condivisa (`Contacts`)
 

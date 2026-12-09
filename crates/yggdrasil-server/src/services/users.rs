@@ -333,7 +333,7 @@ async fn acquire_admin_lock(db: &Database) -> Result<String, ServiceError> {
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(ServiceError::Busy {
-                message: "un'altra modifica di utenti e ruoli è in corso: riprovare".to_string(),
+                message: "Un'altra modifica di amministrazione è in corso: riprova.".to_string(),
             });
         }
         tokio::time::sleep(ADMIN_LOCK_RETRY).await;
