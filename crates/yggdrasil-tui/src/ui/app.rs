@@ -45,8 +45,8 @@ use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking,
-    phone_keys, phones, provisioning, queues, ring_groups, route_rules, schedules,
-    secretary_filter, security, settings, sounds, trunk_pricing, trunks,
+    password, phone_keys, phones, provisioning, queues, ring_groups, roles, route_rules, schedules,
+    secretary_filter, security, settings, sounds, trunk_pricing, trunks, users,
 };
 
 pub use crate::ui::poll::Poll;
@@ -171,6 +171,8 @@ pub enum Purpose {
     Phones(crate::ui::phones::PhonesCall),
     /// Una chiamata della sezione Rubrica.
     Contacts(crate::ui::contacts::ContactsCall),
+    /// Utenti di un tenant, dalla piattaforma.
+    PlatformUsers(crate::ui::users::PlatformCall),
     /// Lettura del provisioning di piattaforma.
     Provisioning,
     /// Lettura del TFTP della piattaforma (nella sezione Provisioning).
@@ -255,6 +257,18 @@ pub enum Submit {
     /// La rotta, e se una sua regola oraria esce verso un numero esterno.
     InboundRoute(Save, bool),
     Class(Save),
+    /// Utente nuovo o modificato (nome, email, stato).
+    User(Save),
+    /// Ruoli di un utente (l'id).
+    UserRoles(String),
+    /// Reimpostazione della password di un utente (l'id).
+    UserPassword(String),
+    /// Ruolo nuovo o modificato, con i moduli dei campi dei livelli.
+    Role(Save, Vec<String>),
+    /// Cambio della propria password.
+    PasswordChange,
+    /// Utenti di un tenant dalla piattaforma.
+    PlatformUser(crate::ui::users::PlatformSave),
     /// PIN di accesso alle postazioni dell'interno (il numero).
     Pin(String),
     /// Chi far entrare nella postazione (il numero della postazione).
@@ -329,6 +343,12 @@ impl Submit {
                 inbound_routes::op(save, *rules_external, form)
             }
             Self::Class(save) => classes::op(save, form),
+            Self::User(save) => users::op(save, form),
+            Self::UserRoles(id) => Ok(users::roles_op(id, form)),
+            Self::UserPassword(id) => users::password_op(id, form),
+            Self::Role(save, modules) => roles::op(save, modules, form),
+            Self::PasswordChange => password::op(form),
+            Self::PlatformUser(save) => users::platform_op(save, form),
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
             Self::DeskLogin(desk) => Ok(extensions::desk_login_op(desk, form)),
             Self::Settings => settings::op(form),
@@ -401,6 +421,12 @@ impl Submit {
             Self::OutboundRoute(save) => outbound_routes::done(save, form),
             Self::InboundRoute(save, _) => inbound_routes::done(save, form),
             Self::Class(save) => classes::done(save, form),
+            Self::User(save) => users::done(save),
+            Self::UserRoles(_) => yggdrasil_ui::users::ROLES_SAVED.to_string(),
+            Self::UserPassword(_) => yggdrasil_ui::users::PASSWORD_RESET_DONE.to_string(),
+            Self::Role(save, _) => roles::done(save),
+            Self::PasswordChange => password::done(),
+            Self::PlatformUser(save) => users::platform_done(save),
             Self::Pin(_) => "PIN impostato".to_string(),
             Self::DeskLogin(desk) => extensions::desk_login_done(desk, form),
             Self::Settings => settings::done(),
@@ -475,13 +501,26 @@ impl Submit {
         error
     }
 
-    /// Campo segreto da svuotare dopo un errore (il PIN): non resta nel
-    /// modulo in attesa di un nuovo invio.
-    fn secret_field(&self) -> Option<&'static str> {
+    /// Campi segreti da svuotare dopo un errore (il PIN, le password): non
+    /// restano nel modulo in attesa di un nuovo invio.
+    fn secret_fields(&self) -> &'static [&'static str] {
         match self {
-            Self::Pin(_) => Some("pin"),
-            _ => None,
+            Self::Pin(_) => &["pin"],
+            Self::PasswordChange => &["current_password", "new_password", "confirm_password"],
+            Self::UserPassword(_) | Self::PlatformUser(_) => &["password"],
+            Self::User(Save::Create) => &["password"],
+            _ => &[],
         }
+    }
+
+    /// Finestra con la password generata, mostrata una sola volta.
+    fn reveal(&self, reply: &Value) -> Option<Confirm> {
+        users::reveal(self, reply)
+    }
+
+    /// L'invio riuscito toglie la sessione limitata (cambio della password).
+    fn unlocks(&self) -> bool {
+        matches!(self, Self::PasswordChange)
     }
 }
 
@@ -789,10 +828,15 @@ impl App {
         match result {
             Ok(identity) => {
                 let mut actions = self.leave();
+                let forced = password::must_change(&identity);
                 let (mut main, opened) = Main::new(identity, &self.env);
                 actions.extend(opened);
                 actions.extend(main.tick(self.now));
                 self.set_screen(Screen::Main(Box::new(main)));
+                // Password temporanea: si apre subito il solo cambio.
+                if forced {
+                    self.overlays.push(password::PasswordView::overlay(true));
+                }
                 actions
             }
             Err(LoginFailure::Disconnected) => self.connection_lost(None),
@@ -857,6 +901,7 @@ impl App {
             | Purpose::Language
             | Purpose::Phones(..)
             | Purpose::Contacts(..)
+            | Purpose::PlatformUsers(..)
             | Purpose::Provisioning
             | Purpose::Tftp
             | Purpose::Firmware
@@ -972,7 +1017,12 @@ impl App {
                         let done = overlay.submit.done(&overlay.form, &value);
                         let credentials = overlay.submit.returns_credentials();
                         let warnings = overlay.submit.warnings(&value);
+                        let reveal = overlay.submit.reveal(&value);
+                        let unlocks = overlay.submit.unlocks();
                         self.overlays.remove(index);
+                        if unlocks {
+                            main.unlock();
+                        }
                         main.refresh();
                         let mut effects = Effects::notice(Notice::ok(done));
                         if !warnings.is_empty() {
@@ -980,6 +1030,9 @@ impl App {
                                 "Ripristino da completare",
                                 warnings,
                             )));
+                        }
+                        if let Some(confirm) = reveal {
+                            effects.overlay = Some(Overlay::Confirm(confirm));
                         }
                         if credentials {
                             match decode::<SipCredentials>(value) {
@@ -995,10 +1048,10 @@ impl App {
                         overlay.busy = false;
                         let error = overlay.submit.placed(error);
                         overlay.form.apply_error(&error);
-                        if let Some(name) = overlay.submit.secret_field()
-                            && let Some(field) = overlay.form.field_mut(name)
-                        {
-                            field.value.clear();
+                        for name in overlay.submit.secret_fields() {
+                            if let Some(field) = overlay.form.field_mut(name) {
+                                field.value.clear();
+                            }
                         }
                         Effects::default()
                     }

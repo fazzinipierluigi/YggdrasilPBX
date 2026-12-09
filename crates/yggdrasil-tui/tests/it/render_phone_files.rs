@@ -95,6 +95,7 @@ fn platform() -> App {
 
 fn tenant(phones: AccessLevel) -> App {
     login(Identity::Tenant {
+        must_change_password: false,
         tenant: "acme".into(),
         username: "mario".into(),
         permissions: Permissions {

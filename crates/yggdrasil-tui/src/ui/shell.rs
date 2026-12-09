@@ -26,6 +26,7 @@ use crate::ui::firmware::FirmwareView;
 use crate::ui::layout::{KeyHint, muted_style, wrapped};
 use crate::ui::logs::LogView;
 use crate::ui::manage::ManageView;
+use crate::ui::password::{PasswordView, must_change};
 use crate::ui::phones::PhonesView;
 use crate::ui::platform_trunks::TrunksView;
 use crate::ui::poll::Poll;
@@ -34,6 +35,7 @@ use crate::ui::security::SecurityView;
 use crate::ui::settings::SettingsView;
 use crate::ui::sip_tls::SipTlsPage;
 use crate::ui::status::{self, StatusView};
+use crate::ui::users::PlatformUsersView;
 
 /// Voci del menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,11 @@ pub enum Section {
     Cdr,
     Recordings,
     Contacts,
+    Users,
+    Roles,
+    Password,
+    /// Utenti dei tenant, dalla piattaforma.
+    PlatformUsers,
     Settings,
 }
 
@@ -100,6 +107,10 @@ impl Section {
             Self::Cdr => "CDR",
             Self::Recordings => "Registrazioni",
             Self::Contacts => yggdrasil_ui::contacts::PAGE_TITLE,
+            Self::Users => yggdrasil_ui::users::USERS_TITLE,
+            Self::Roles => yggdrasil_ui::users::ROLES_TITLE,
+            Self::Password => yggdrasil_ui::users::PASSWORD_TITLE,
+            Self::PlatformUsers => yggdrasil_ui::users::PLATFORM_TENANTS_TITLE,
             Self::Settings => "Impostazioni",
         }
     }
@@ -147,6 +158,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             Section::Provisioning,
             Section::Firmware,
             Section::Backup,
+            Section::PlatformUsers,
             Section::LogAsterisk,
             Section::LogYggdrasil,
         ],
@@ -155,6 +167,10 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             permissions,
             ..
         } => {
+            // Password temporanea: solo il cambio.
+            if must_change(identity) {
+                return vec![Section::Password];
+            }
             let allowed: Vec<String> = tenant_nav(tenant, permissions)
                 .into_iter()
                 .map(|item| item.href)
@@ -205,6 +221,12 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                     .then_some(Section::Recordings),
             );
             sections.extend(settings);
+            // Utenti e ruoli si vedono con `Users: Elenco`; il cambio della
+            // propria password è di ogni utente.
+            if permissions.users >= AccessLevel::Elenco {
+                sections.extend([Section::Users, Section::Roles]);
+            }
+            sections.push(Section::Password);
             sections
         }
     }
@@ -247,6 +269,8 @@ pub enum Content {
     Firmware(Box<FirmwareView>),
     Phones(Box<PhonesView>),
     Contacts(Box<ContactsView>),
+    Password(PasswordView),
+    PlatformUsers(Box<PlatformUsersView>),
     Backup(BackupView),
     SipTls(SipTlsPage),
     /// Interni, code, audio, IVR, ring group, trunk, rotte, orari e classi
@@ -272,6 +296,8 @@ impl Content {
             Section::Firmware => (Self::Firmware(Box::default()), Vec::new()),
             Section::Phones => (Self::Phones(Box::default()), Vec::new()),
             Section::Contacts => (Self::Contacts(Box::default()), Vec::new()),
+            Section::Password => (Self::Password(PasswordView::new()), Vec::new()),
+            Section::PlatformUsers => (Self::PlatformUsers(Box::default()), Vec::new()),
             Section::Backup => (Self::Backup(BackupView::new()), Vec::new()),
             Section::SipTls => (Self::SipTls(SipTlsPage::new()), Vec::new()),
             Section::LogAsterisk => (
@@ -299,7 +325,9 @@ impl Content {
             | Section::OutboundRoutes
             | Section::InboundRoutes
             | Section::Schedules
-            | Section::Classes => (Self::Empty, Vec::new()),
+            | Section::Classes
+            | Section::Users
+            | Section::Roles => (Self::Empty, Vec::new()),
         }
     }
 
@@ -321,12 +349,13 @@ impl Content {
             Self::Firmware(view) => view.tick(),
             Self::Phones(view) => view.tick(ctx),
             Self::Contacts(view) => view.tick(),
+            Self::PlatformUsers(view) => view.tick(),
             Self::Backup(view) => view.tick(ctx),
             Self::SipTls(view) => view.tick(ctx),
             Self::Manage(view) => view.tick(ctx),
             Self::Cdr(view) => view.tick(),
             Self::Settings(view) => view.tick(),
-            Self::Log(..) | Self::Empty => Vec::new(),
+            Self::Password(_) | Self::Log(..) | Self::Empty => Vec::new(),
         }
     }
 
@@ -340,12 +369,13 @@ impl Content {
             Self::Firmware(view) => view.refresh(),
             Self::Phones(view) => view.refresh(),
             Self::Contacts(view) => view.refresh(),
+            Self::PlatformUsers(view) => view.refresh(),
             Self::Backup(view) => view.refresh(),
             Self::SipTls(view) => view.refresh(),
             Self::Manage(view) => view.refresh(),
             Self::Cdr(view) => view.refresh(),
             Self::Settings(view) => view.refresh(),
-            Self::Log(..) | Self::Empty => {}
+            Self::Password(_) | Self::Log(..) | Self::Empty => {}
         }
     }
 
@@ -356,6 +386,7 @@ impl Content {
             Self::Manage(view) => view.captures_input(),
             Self::Cdr(view) => view.captures_input(),
             Self::Contacts(view) => view.captures_input(),
+            Self::PlatformUsers(view) => view.captures_input(),
             _ => false,
         }
     }
@@ -367,6 +398,7 @@ impl Content {
             Self::Manage(view) => view.handles_esc(),
             Self::Phones(view) => view.handles_esc(),
             Self::Contacts(view) => view.handles_esc(),
+            Self::PlatformUsers(view) => view.handles_esc(),
             Self::Cdr(view) => view.handles_esc(),
             _ => false,
         }
@@ -382,6 +414,8 @@ impl Content {
             Self::Firmware(view) => view.handle_key(key),
             Self::Phones(view) => view.handle_key(key, ctx),
             Self::Contacts(view) => view.handle_key(key, ctx),
+            Self::Password(view) => view.handle_key(key, must_change(ctx.identity)),
+            Self::PlatformUsers(view) => view.handle_key(key),
             Self::Backup(view) => view.handle_key(key),
             Self::SipTls(view) => view.handle_key(key),
             Self::Manage(view) => view.handle_key(key, ctx),
@@ -411,6 +445,7 @@ impl Content {
             (Self::Firmware(view), Purpose::Firmware) => view.on_reply(result),
             (Self::Phones(view), Purpose::Phones(call)) => return view.on_reply(call, result),
             (Self::Contacts(view), Purpose::Contacts(call)) => return view.on_reply(call, result),
+            (Self::PlatformUsers(view), Purpose::PlatformUsers(_)) => return view.on_reply(result),
             (Self::Backup(view), Purpose::Backup(call)) => return view.on_reply(call, result),
             (Self::SipTls(view), Purpose::SipTls) => view.on_reply(result),
             (Self::Cdr(view), Purpose::Cdr(fetch)) => return view.on_reply(fetch, result),
@@ -436,6 +471,8 @@ impl Content {
             Self::Firmware(view) => view.keys(),
             Self::Phones(view) => view.keys(),
             Self::Contacts(view) => view.keys(ctx),
+            Self::Password(view) => view.keys(),
+            Self::PlatformUsers(view) => view.keys(),
             Self::Backup(view) => view.keys(),
             Self::SipTls(view) => view.keys(),
             Self::Manage(view) => view.keys(ctx),
@@ -456,6 +493,8 @@ impl Content {
             Self::Firmware(view) => view.render(frame, area),
             Self::Phones(view) => view.render(frame, area),
             Self::Contacts(view) => view.render(frame, area, ctx),
+            Self::Password(view) => view.render(frame, area, must_change(ctx.identity)),
+            Self::PlatformUsers(view) => view.render(frame, area),
             Self::Backup(view) => view.render(frame, area),
             Self::SipTls(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),
@@ -505,9 +544,10 @@ impl Main {
         let first = menu.first().copied();
         let (enabled, can_stop_service) = match &identity {
             Identity::Platform { .. } => (true, env.is_root && env.init.is_some()),
-            Identity::Tenant { permissions, .. } => {
-                (permissions.stato >= AccessLevel::Lettura, false)
-            }
+            Identity::Tenant { permissions, .. } => (
+                permissions.stato >= AccessLevel::Lettura && !must_change(&identity),
+                false,
+            ),
         };
         let (content, actions) = match first {
             Some(first) => Content::open(first),
@@ -576,6 +616,26 @@ impl Main {
         actions.extend(opened);
         actions.extend(self.tick(now));
         actions
+    }
+
+    /// Password cambiata: la sessione non è più limitata, il menu torna
+    /// intero.
+    pub(crate) fn unlock(&mut self) {
+        if let Identity::Tenant {
+            must_change_password,
+            permissions,
+            ..
+        } = &mut self.identity
+        {
+            *must_change_password = false;
+            self.system.enabled = permissions.stato >= AccessLevel::Lettura;
+        }
+        self.menu = menu_for(&self.identity);
+        self.cursor = self
+            .menu
+            .iter()
+            .position(|section| *section == Section::Password)
+            .unwrap_or(0);
     }
 
     pub(crate) fn refresh(&mut self) {

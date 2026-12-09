@@ -22,7 +22,7 @@ use yggdrasil_auth::session::{
 use yggdrasil_db::TenantSlug;
 use yggdrasil_tui::{
     ClientMsg, FrameError, Identity, LogChunk, LogFollower, LogKind, LogPaths, MAX_FRAME,
-    ManageError, PROTOCOL_VERSION, ServerMsg, ServiceMode, read_frame, write_frame,
+    ManageError, Op, PROTOCOL_VERSION, ServerMsg, ServiceMode, read_frame, write_frame,
 };
 use yggdrasil_ui::server::{
     INVALID_CREDENTIALS, SERVICE_UNAVAILABLE, SESSION_MISSING, SETUP_REQUIRED,
@@ -56,6 +56,8 @@ pub(super) enum Auth {
         tenant: TenantSlug,
         token: String,
         cookie: HeaderValue,
+        /// Sessione limitata: password da cambiare, solo `PasswordChange`.
+        limited: bool,
     },
 }
 
@@ -71,6 +73,11 @@ impl Auth {
             Auth::Platform { .. } => None,
             Auth::Tenant { tenant, .. } => Some(tenant.as_str()),
         }
+    }
+
+    /// La sessione deve prima cambiare la password.
+    pub(super) fn limited(&self) -> bool {
+        matches!(self, Auth::Tenant { limited: true, .. })
     }
 }
 
@@ -247,10 +254,23 @@ impl Connection {
             }
             ClientMsg::Call { id, op } => {
                 let name = op.name();
+                let changes_password = matches!(op, Op::PasswordChange { .. });
                 let result = match &self.auth {
                     None => Err(ManageError::general(SESSION_MISSING)),
+                    // Sessione limitata: solo il cambio della password (la
+                    // guardia delle rotte lo ripete, vedi
+                    // `auth::PASSWORD_CHANGE_ROUTES`).
+                    Some(auth) if auth.limited() && !changes_password => Err(ManageError::general(
+                        yggdrasil_ui::users::PASSWORD_CHANGE_REQUIRED,
+                    )),
                     Some(auth) => dispatch::call(&self.shared.state, auth, op).await,
                 };
+                if changes_password
+                    && result.is_ok()
+                    && let Some(Auth::Tenant { limited, .. }) = &mut self.auth
+                {
+                    *limited = false;
+                }
                 match &result {
                     Ok(_) => tracing::debug!("canale locale della TUI: {name} riuscita"),
                     Err(error) => tracing::info!(
@@ -357,16 +377,24 @@ impl Connection {
             discard(state, Some(&slug), &session.token).await;
             return Err(SERVICE_UNAVAILABLE);
         };
+        let limited =
+            yggdrasil_auth::user::find_user_by_id(&state.mongo.tenant(&slug), &user.user_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|user| user.must_change_password);
         Ok((
             Auth::Tenant {
                 tenant: slug.clone(),
                 token: session.token,
                 cookie,
+                limited,
             },
             Identity::Tenant {
                 tenant: slug.as_str().to_string(),
                 username: user.username,
                 permissions,
+                must_change_password: limited,
             },
         ))
     }

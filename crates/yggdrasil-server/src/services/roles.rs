@@ -505,6 +505,45 @@ pub async fn delete_role(
     Ok(())
 }
 
+/// Che cosa `actor` può fare su un ruolo (sola presentazione: le scritture
+/// controllano di nuovo, §6.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoleActions {
+    pub editable: bool,
+    pub deletable: bool,
+}
+
+/// Modifica ed eliminazione: solo ruoli personalizzati entro i propri
+/// livelli (la modifica anche entro la propria priorità); mai la
+/// piattaforma, che non tocca i ruoli del tenant (§6.6).
+pub fn role_actions(actor: &Actor, role: &RoleView) -> RoleActions {
+    if role.is_system || require_role_writer(actor).is_err() {
+        return RoleActions::default();
+    }
+    let within = super::users::can_grant(actor, &role.grants);
+    RoleActions {
+        editable: within && role.priority <= max_priority(actor),
+        deletable: within,
+    }
+}
+
+/// Priorità più alta che `actor` può dare a un ruolo: la propria.
+pub fn max_priority(actor: &Actor) -> u8 {
+    match actor {
+        Actor::Tenant { priority, .. } => *priority,
+        Actor::Platform { .. } => 0,
+    }
+}
+
+/// Livello più alto che `actor` può concedere su `module`: il proprio
+/// (`Nessuno` per la piattaforma, che non modifica i ruoli).
+pub fn max_level(actor: &Actor, module: Module) -> Level {
+    match actor {
+        Actor::Tenant { own, .. } => own.get(&module).copied().unwrap_or(Level::Nessuno),
+        Actor::Platform { .. } => Level::Nessuno,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
