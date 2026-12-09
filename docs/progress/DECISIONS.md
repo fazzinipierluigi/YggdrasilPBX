@@ -229,6 +229,10 @@
   - Il `Dial()` scompare dal dialplan fuori da `sys_dial` e `sys_dleg` (un test lo garantisce).
   - `${HANGUPCAUSE}` dopo il `Dial()` diventa `${YGG_DIALCAUSE}`: la causa è una proprietà del
     canale che ARI non scrive.
+    Per lo stesso motivo (nota del 2026-12-09, prova del Task 1, V10) ogni `Hangup()` senza
+    argomento raggiungibile da chi chiama dopo il `Gosub` diventa `Hangup(${YGG_DIALCAUSE})`:
+    senza la causa del `Dial` Asterisk risponderebbe 603 invece di 404 o 486. Ripiego e
+    perimetro non cambiano.
   - Il server tiene un registro delle chiamate in Stasis per i pezzi 5 e 11.
   - Comportamenti di Asterisk 22.11 da provare prima del codice: bridge prima della risposta,
     `T` dopo `Stasis()`, `SHARED` e `IMPORT` fra canali, trasferimenti con gamba `Local`, tasto

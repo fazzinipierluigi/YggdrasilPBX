@@ -89,6 +89,69 @@ pub use vm::{
 /// dipende dal supervisore; un test di `yggdrasil-server` le confronta).
 pub const TENANT_MOH_CONF: &str = "musiconhold-tenants.conf";
 
+// Chiamate degli interni in Stasis (Fase 4, pezzo 4, ADR-0005; spec
+// `docs/superpowers/specs/2026-12-10-phase4-stasis-calls-design.md`, §7 e
+// §15). Contratti condivisi fra il generatore del dialplan, il server
+// (applicazione `yggdrasil-calls`) e il registro chiamate; valori provati su
+// Asterisk 22.11 (`docs/progress/tasks/2026-12-10-prova-stasis-chiamate.md`).
+
+/// Applicazione Stasis del server che crea i bridge delle chiamate e chiama
+/// i destinatari. Argomenti: `dial,{slug}` per chi chiama, `leg,{slug}` per
+/// la gamba.
+pub const CALLS_APP: &str = "yggdrasil-calls";
+
+/// Secondi di `TIMEOUT(absolute)` scritti prima di `Stasis()`: se il server
+/// non li annulla, l'estensione `T` della subroutine fa il `Dial()` classico.
+pub const DIAL_GUARD_S: u32 = 3;
+
+/// Destinazioni del `Dial` (argomento 1 della subroutine), su chi chiama.
+pub const SC_DIAL_VAR: &str = "YGG_SC_DIAL";
+/// Timeout del `Dial` (argomento 2), su chi chiama.
+pub const SC_TIMEOUT_VAR: &str = "YGG_SC_TIMEOUT";
+/// Opzioni del `Dial` (argomento 3), su chi chiama.
+pub const SC_OPTIONS_VAR: &str = "YGG_SC_OPTIONS";
+/// `<context>,<exten>` d'origine (argomenti 4 e 5), su chi chiama: il
+/// registro chiamate ne ricava l'interno composto.
+pub const SC_ORIGIN_VAR: &str = "YGG_SC_ORIGIN";
+/// `1` scritto dal server quando ha servito il `Dial`: la subroutine salta
+/// il `Dial()` classico.
+pub const SC_HANDLED_VAR: &str = "YGG_SC_HANDLED";
+/// Esito della gamba, `<DIALSTATUS>,<HANGUPCAUSE>`, scritto dal `;2` con
+/// `SHARED(…,<uniqueid di chi chiama>)` e letto dal server su chi chiama.
+pub const SC_RESULT_VAR: &str = "YGG_SC_RESULT";
+/// `uniqueid` di chi chiama, sulla gamba (exten di `sys_dleg`).
+pub const SC_FROM_VAR: &str = "YGG_SC_FROM";
+/// Causa del `Dial` letta dal dialplan dopo la subroutine, al posto di
+/// `${HANGUPCAUSE}`: ARI non scrive la causa di un canale.
+pub const DIAL_CAUSE_VAR: &str = "YGG_DIALCAUSE";
+
+/// Variabili ereditate (`__`) che la gamba importa da chi chiama: ogni
+/// `Set(__X=` o `Set(_X=` del dialplan generato ha `X` in questo elenco.
+pub const LEG_INHERITED_VARS: [&str; 11] = [
+    "DYNAMIC_FEATURES",
+    "TOUCH_MIXMONITOR",
+    "TOUCH_MIXMONITOR_FORMAT",
+    "TOUCH_MIXMONITOR_MESSAGE_START",
+    "TOUCH_MIXMONITOR_MESSAGE_STOP",
+    "TOUCH_MIXMONITOR_PREFIX",
+    "YGG_FM_EXT",
+    "YGG_FM_OUT",
+    "YGG_REC",
+    "YGG_REC_TRUNK",
+    "YGG_XCLASS",
+];
+
+/// Subroutine `tenant-{slug}-sys_dial`, che sostituisce ogni `Dial()` del
+/// tenant (spec §7.1).
+pub fn dial_subroutine(slug: &str) -> String {
+    format!("tenant-{slug}-sys_dial")
+}
+
+/// Context `tenant-{slug}-sys_dleg` della gamba del server (spec §7.2).
+pub fn dial_leg_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_dleg")
+}
+
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
 use crate::config_gen_contacts::{cnam_context, cnam_gosub};
@@ -4152,6 +4215,60 @@ async fn commit_voicemail_conf(
 mod tests {
     use super::{is_internal_number, pattern_matches};
     use std::collections::HashSet;
+
+    /// Contratti delle chiamate in Stasis: i valori della tabella del piano
+    /// (Valori) e della spec §15.
+    #[test]
+    fn calls_contract_values() {
+        use super::{
+            CALLS_APP, DIAL_CAUSE_VAR, DIAL_GUARD_S, LEG_INHERITED_VARS, SC_DIAL_VAR, SC_FROM_VAR,
+            SC_HANDLED_VAR, SC_OPTIONS_VAR, SC_ORIGIN_VAR, SC_RESULT_VAR, SC_TIMEOUT_VAR,
+            dial_leg_context, dial_subroutine,
+        };
+        assert_eq!(CALLS_APP, "yggdrasil-calls");
+        assert_eq!(DIAL_GUARD_S, 3);
+        assert_eq!(dial_subroutine("acme"), "tenant-acme-sys_dial");
+        assert_eq!(dial_leg_context("acme"), "tenant-acme-sys_dleg");
+        assert_eq!(dial_subroutine("acme-100"), "tenant-acme-100-sys_dial");
+        assert_eq!(
+            [
+                SC_DIAL_VAR,
+                SC_TIMEOUT_VAR,
+                SC_OPTIONS_VAR,
+                SC_ORIGIN_VAR,
+                SC_HANDLED_VAR,
+                SC_RESULT_VAR,
+                SC_FROM_VAR,
+                DIAL_CAUSE_VAR,
+            ],
+            [
+                "YGG_SC_DIAL",
+                "YGG_SC_TIMEOUT",
+                "YGG_SC_OPTIONS",
+                "YGG_SC_ORIGIN",
+                "YGG_SC_HANDLED",
+                "YGG_SC_RESULT",
+                "YGG_SC_FROM",
+                "YGG_DIALCAUSE",
+            ]
+        );
+        assert_eq!(
+            LEG_INHERITED_VARS,
+            [
+                "DYNAMIC_FEATURES",
+                "TOUCH_MIXMONITOR",
+                "TOUCH_MIXMONITOR_FORMAT",
+                "TOUCH_MIXMONITOR_MESSAGE_START",
+                "TOUCH_MIXMONITOR_MESSAGE_STOP",
+                "TOUCH_MIXMONITOR_PREFIX",
+                "YGG_FM_EXT",
+                "YGG_FM_OUT",
+                "YGG_REC",
+                "YGG_REC_TRUNK",
+                "YGG_XCLASS",
+            ]
+        );
+    }
 
     /// La rilettura subito prima della rinomina: un PIN cambiato dal
     /// telefono dopo che la generazione ha letto i dati (e scritto il

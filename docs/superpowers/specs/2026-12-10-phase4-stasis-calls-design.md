@@ -251,6 +251,14 @@ exten => _X.,1,Set(YGG_SC_FROM=${FILTER(0-9.,${EXTEN})})
   non può scrivere (V5 del §17) **[scelta mia]**. `DIALSTATUS` resta.
 - Nessun `Dial()` usa `g`, `G()` o `F()`: un test lo controlla, perché con queste opzioni il
   dialplan proseguirebbe sul `;2` dopo la risposta invece che su chi chiama.
+- **Nota del 2026-12-09 (Task 1, V10)**: ogni `Hangup()` senza argomento dei context del tenant
+  che il canale di chi chiama può raggiungere dopo il `Gosub` (fine della rotta in uscita,
+  destinazione «riaggancia», fine degli exten dopo il `Dial`) diventa
+  `Hangup(${YGG_DIALCAUSE})`; restano `Hangup()` gli exten `h` e le subroutine degli hangup
+  handler. Con la strada di Stasis il canale di chi chiama non ha la causa del `Dial` (ARI non la
+  scrive, V5) e `Hangup()` chiude con 16, che chan_pjsip manda come 603 al posto di 404 o 486
+  (provato). Con il `Dial()` classico `YGG_DIALCAUSE` è la causa che il canale ha già: il codice
+  resta quello di oggi. Test `hangup_keeps_dial_cause`.
 - Un test (`no_bare_dial`) controlla che nel dialplan generato di un tenant con tutte le
   funzioni non ci sia `Dial(` fuori da `sys_dial` e `sys_dleg`.
 - Ogni tenant ha sempre `sys_dial` e `sys_dleg`, anche senza interni.
@@ -380,9 +388,9 @@ entrambi). I test esistenti del collettore e di `cdr_writer` restano invariati.
 | BLF e hint | canali dei telefoni invariati | 16q, f4d caso 2 |
 | CallerID e nome dalla rubrica verso il chiamato | `CALLERID(all)` e `pres` importati dal `;2` (V3) | 16h, 16t, f4d |
 | CallerID in uscita, classi, regole delle rotte | valutati prima del `Gosub` | 16h, 16k, f4d caso 4 |
-| registrazioni (regole, avviso, tasto `*1`) | `MixMonitor` sul canale di chi chiama o del chiamato come oggi; `*1` attraverso la gamba (V8) | 16l, 16n |
+| registrazioni (regole, avviso, tasto `*1`) | `MixMonitor` sul canale di chi chiama o del chiamato come oggi; `*1` attraverso la gamba (V8: il tratto parte sul chiamato, il marcatore `on_demand` arriva con `last` vuoto e i tratti si trovano dal `linkedid`, nota del 2026-12-09) | 16l, 16n |
 | musica d'attesa | `Local` senza `/m` o driver del canale (V6) | f4c caso 8, f4d caso 6 |
-| codici di risposta (486, 480, 404, 503, voicemail) | prodotti dal dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS` | 16h, 16j, f4d caso 5 |
+| codici di risposta (486, 480, 404, 503, voicemail) | prodotti dal dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS`; dopo un `Dial` fallito `Hangup(${YGG_DIALCAUSE})` al posto di `Hangup()` (nota del 2026-12-09, V10, §7.3) | 16h, 16j, f4d caso 5 |
 | trasferimenti dal telefono | §6.3 (V7) | 16i, f4c caso 7, f4d caso 7 |
 
 ## 12. Sicurezza e dati
@@ -469,6 +477,18 @@ un esito che non ha ripiego ferma l'esecutore, che chiede al coordinatore.
 | V8 | tasto `*1` di chi chiama (`X`) attraverso bridge e gamba | il tratto registrato parte, l'hangup handler emette il suo `UserEvent` | la subroutine fa il `Dial()` classico quando `YGG_OD_DIAL` di chi chiama contiene `X` (chi chiama può registrare a richiesta): quelle chiamate non sono controllabili dall'API, limite scritto |
 | V9 | variabili ereditate | le `LEG_INHERITED_VARS` arrivano al chiamato; si annota se `originator` le eredita già | nessuno (l'import esplicito resta comunque) |
 | V10 | codici con la strada di Stasis: occupato (486 dal telefono e `Busy()` del dialplan), non registrato, nessuna risposta verso la voicemail | stesso codice SIP e stessi messaggi verso chi chiama del `Dial()` classico | nessuno: ci si ferma e si chiede |
+
+**Esito della prova (nota del 2026-12-09, `docs/progress/tasks/2026-12-10-prova-stasis-chiamate.md`)**:
+V1-V7 e V9 **REALIZZABILI**, nessun ripiego applicato (bridge prima della risposta con 180, 183 e
+audio; guardia `T` a 3,0 s con il WebSocket aperto e 409 sulla scrittura tardiva;
+`STASISSTATUS=FAILED` immediato con l'app non connessa; `IMPORT` e `SHARED` per `uniqueid`;
+squillo oltre 60 s; musica d'attesa nelle due direzioni; i quattro trasferimenti; le variabili
+`__` arrivano già con `originator`). V8 **REALIZZABILE CON AVVERTENZA**: il tratto del tasto `*1`
+parte sul chiamato e il marcatore dell'hangup handler di chi chiama ha `last` vuoto; i tratti si
+trovano dal `linkedid` come oggi, nessun ripiego. V10 **REALIZZABILE CON AVVERTENZA**: i casi
+della tabella danno gli stessi codici, ma un `Hangup()` senza argomento dopo un `Dial` fallito dà
+603 con Stasis (404 o 486 col `Dial()` classico); il §17 non ha ripiego e il Task 1 ha deciso
+(Ruling) `Hangup(${YGG_DIALCAUSE})` nel generatore (§7.3, §11).
 
 Il Task 1 registra anche le **coppie di fixture** (WebSocket `subscribeAll`, come
 `run_events`) per la stessa scena con le due strade (la seconda con la subroutine forzata a
