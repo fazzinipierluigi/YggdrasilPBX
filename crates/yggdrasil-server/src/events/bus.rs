@@ -247,6 +247,13 @@ impl EventBus {
             .insert(data.extension.clone(), data);
     }
 
+    /// Toglie un interno dall'istantanea del tenant (interno cancellato).
+    pub fn remove_extension_state(&self, tenant: &str, extension: &str) {
+        if let Some(state) = self.state().tenants.get_mut(tenant) {
+            state.extensions.remove(extension);
+        }
+    }
+
     /// ARI raggiungibile o no (`snapshot.available`).
     pub fn set_available(&self, available: bool) {
         self.state().available = available;

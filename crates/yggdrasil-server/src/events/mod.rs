@@ -9,6 +9,7 @@
 pub mod bus;
 pub mod calls;
 pub mod catalog;
+pub mod extensions;
 pub mod model;
 pub mod pipeline;
 pub mod resolve;

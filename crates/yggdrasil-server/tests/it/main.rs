@@ -40,6 +40,7 @@ mod contacts_lookup;
 mod directory_http;
 mod end_to_end_auth;
 mod events_calls;
+mod events_extensions;
 mod extensions;
 mod firmware_api;
 mod health;
