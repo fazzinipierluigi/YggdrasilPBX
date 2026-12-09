@@ -832,6 +832,31 @@ async fn transfer_keeps_session() {
         .await;
 }
 
+/// Chi chiama trasferisce alla cieca (f4d, Asterisk 22.11): Asterisk mette
+/// un `Local` nel bridge al suo posto, ma il canale di chi ha trasferito
+/// resta in Stasis (`yggdrasil-calls`, fermo in `sys_dial`) e non arriva né
+/// `StasisEnd` né `ChannelDestroyed`. Con il `Dial()` classico Asterisk lo
+/// chiude; qui il server deve chiuderlo, altrimenti resta appeso finché il
+/// telefono non manda il BYE, e lo storico non chiude la chiamata.
+#[tokio::test]
+async fn caller_transfer_hangs_up_transferer() {
+    let h = harness().await;
+    h.talking().await;
+    let entered = "1795506737.7";
+    h.send(
+        entered,
+        StasisEvent::Transfer {
+            channel: entered.to_string(),
+            replaced: Some(U.to_string()),
+        },
+    );
+    // Nessun `End` né `Destroyed` di chi ha trasferito.
+    h.wait_for(&format!("hangup {U}")).await;
+    h.settle().await;
+    assert!(!h.ari.has(&format!("hangup {LEG}")));
+    assert!(!h.ari.has(&format!("destroy {BRIDGE}")));
+}
+
 #[tokio::test]
 async fn unknown_args_continue() {
     let h = harness().await;

@@ -383,8 +383,18 @@ impl CallSession {
             }
             (State::Talking, Input::Transfer { channel, replaced }) => {
                 if replaced == self.caller {
+                    // Chi ha trasferito resta in Stasis, fermo in `sys_dial`,
+                    // senza `StasisEnd` né `ChannelDestroyed` (f4d, Asterisk
+                    // 22.11): lo si chiude come fa il `Dial()` classico.
+                    // Gamba e bridge restano. In un lotto: il telefono può
+                    // aver già mandato il BYE.
                     self.caller = channel;
-                } else if self.leg.as_deref() == Some(replaced.as_str()) {
+                    return vec![Action::Close(vec![Action::Hangup { channel: replaced }])];
+                }
+                // Il `;1` della gamba è un `Local` senza REFER: un
+                // trasferimento non lo sostituisce mai davvero; se succede,
+                // basta seguirlo.
+                if self.leg.as_deref() == Some(replaced.as_str()) {
                     self.leg = Some(channel);
                 }
                 Vec::new()
@@ -848,7 +858,8 @@ mod tests {
             channel: "1795506737.9".to_string(),
             replaced: UID.to_string(),
         });
-        assert!(actions.is_empty());
+        // Chi ha trasferito si chiude; gamba e bridge restano.
+        assert_eq!(actions, close(vec![hangup(UID)]));
         assert_eq!(session.state(), State::Talking);
         assert_eq!(session.caller(), "1795506737.9");
 
