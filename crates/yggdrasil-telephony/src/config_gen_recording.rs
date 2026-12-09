@@ -31,7 +31,8 @@
 //!   Il tasto del chiamante, già acceso con `X` prima del `Dial`, diventa il
 //!   bip d'errore: `ygg_recdeny` e `YGG_REC` vanno anche sul canale
 //!   principale della chiamata (`MASTER_CHANNEL`), che entra nel bridge dopo
-//!   la `U()`. Un tratto a richiesta già aperto si chiude solo se è sul canale
+//!   la `U()`, e con `EXPORT` sul `;2` della gamba del server che fa il
+//!   `Dial` in Stasis (`YGG_DIALER`). Un tratto a richiesta già aperto si chiude solo se è sul canale
 //!   del chiamato (`StopMixMonitor`): uno sul canale del chiamante resta
 //!   (limite, scostamento della spec, da provare nel Task 10).
 //!   Le postazioni: in uscita valgono regola e tasto dell'occupante (il suo
@@ -65,7 +66,7 @@
 //! `__YGG_REC_TRUNK=1`: la regola «in entrata» di un interno suona allora
 //! l'avviso a chi chiama, che è esterno (§11.9).
 
-use super::{context_name, exten_block};
+use super::{DIALER_VAR, context_name, exten_block};
 use crate::extension::Extension;
 use crate::queue::Queue;
 use crate::recording::{ExtensionRecordMode, RecordOption};
@@ -520,7 +521,12 @@ impl<'a> TenantRecording<'a> {
                         // `linkedid` della chiamata.
                         "Set(MASTER_CHANNEL(__YGG_REC)=1)".to_string(),
                         "Set(MASTER_CHANNEL(__DYNAMIC_FEATURES)=ygg_recdeny)".to_string(),
-                        "StopMixMonitor()".to_string(),
+                        // In Stasis il `Dial(…,X)` di chi chiama gira sul
+                        // `;2` della gamba del server: i tasti valgono lì.
+                        format!("GotoIf($[\"${{{DIALER_VAR}}}\"=\"\"]?stop)"),
+                        format!("Set(EXPORT(${{{DIALER_VAR}}},__YGG_REC)=1)"),
+                        format!("Set(EXPORT(${{{DIALER_VAR}}},__DYNAMIC_FEATURES)=ygg_recdeny)"),
+                        "(stop)StopMixMonitor()".to_string(),
                         "GotoIf($[\"${ARG2}\"=\"\"]?start)".to_string(),
                         "Playback(${ARG2})".to_string(),
                         "(start)Set(YGG_REC_START=${EPOCH})".to_string(),

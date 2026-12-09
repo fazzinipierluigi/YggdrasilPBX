@@ -773,6 +773,20 @@ async fn route_queue_and_member_rules_start_one_recording() {
         let position = at(answer, line);
         assert!(guard < position && position < mix, "{line} in {answer}");
     }
+    // In Stasis il `Dial(…,X)` di chi chiama gira sul `;2` della gamba del
+    // server (`YGG_DIALER`, vuota con il `Dial()` classico): anche lì.
+    let lines = [
+        "Set(MASTER_CHANNEL(__DYNAMIC_FEATURES)=ygg_recdeny)",
+        "GotoIf($[\"${YGG_DIALER}\"=\"\"]?stop)",
+        "Set(EXPORT(${YGG_DIALER},__YGG_REC)=1)",
+        "Set(EXPORT(${YGG_DIALER},__DYNAMIC_FEATURES)=ygg_recdeny)",
+        "n(stop),StopMixMonitor()",
+    ];
+    let positions: Vec<usize> = lines.iter().map(|line| at(answer, line)).collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{answer}"
+    );
 }
 
 /// Con una regola attiva (avviso `p` o `c`) il tasto preparato dopo non dà

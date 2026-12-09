@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use yggdrasil_db::{MigrationSet, TenantSlug, provision_tenant};
 use yggdrasil_telephony::class_of_service::create_class_of_service;
 use yggdrasil_telephony::config_gen::{
-    CALLS_APP, DIAL_CAUSE_VAR, DIAL_GUARD_S, LEG_INHERITED_VARS, PARK_RETURN_EXTEN,
+    CALLS_APP, DIAL_CAUSE_VAR, DIAL_GUARD_S, DIALER_VAR, LEG_INHERITED_VARS, PARK_RETURN_EXTEN,
     PARK_RETURN_RING_S, PARKER_VAR, VOICEMAIL_RING_S, dial_leg_context, dial_subroutine,
     generate_config,
 };
@@ -383,7 +383,8 @@ async fn dial_leg_text() {
         ));
     }
     expected.push_str(&format!(
-        "same => n,Dial({},{},{})\n\
+        "same => n,Set(__YGG_DIALER=${{CHANNEL(name)}})\n\
+         same => n,Dial({},{},{})\n\
          same => n,Set(SHARED(YGG_SC_RESULT,${{YGG_SC_FROM}})=${{DIALSTATUS}},${{HANGUPCAUSE}})\n\
          same => n,Hangup()\n",
         import("YGG_SC_DIAL"),
@@ -767,6 +768,11 @@ async fn inherited_vars_complete() {
             .split('=')
             .next()
             .unwrap();
+        // `YGG_DIALER` la scrive la gamba stessa (il canale del suo
+        // `Dial`), per i canali che chiama: non viene da chi chiama.
+        if name == DIALER_VAR {
+            continue;
+        }
         assert!(
             LEG_INHERITED_VARS.contains(&name),
             "{name} ereditata ma non importata dalla gamba"

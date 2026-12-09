@@ -124,6 +124,10 @@ pub const SC_FROM_VAR: &str = "YGG_SC_FROM";
 /// Causa del `Dial` letta dal dialplan dopo la subroutine, al posto di
 /// `${HANGUPCAUSE}`: ARI non scrive la causa di un canale.
 pub const DIAL_CAUSE_VAR: &str = "YGG_DIALCAUSE";
+/// Nome del canale `;2` della gamba del server, che fa il `Dial` (ereditata
+/// dai canali chiamati): i tasti (`DYNAMIC_FEATURES`) di chi chiama valgono
+/// lì, non su `MASTER_CHANNEL`. Vuota con il `Dial()` classico.
+pub const DIALER_VAR: &str = "YGG_DIALER";
 
 /// Variabili ereditate (`__`) che la gamba importa da chi chiama: ogni
 /// `Set(__X=` o `Set(_X=` del dialplan generato ha `X` in questo elenco.
@@ -225,6 +229,7 @@ fn dial_leg_text(slug: &str) -> String {
         format!("ExecIf($[\"{value}\"!=\"\"]?Set(__{name}={value}))")
     }));
     steps.extend([
+        format!("Set(__{DIALER_VAR}=${{CHANNEL(name)}})"),
         format!(
             "Dial({},{},{})",
             import(SC_DIAL_VAR),
