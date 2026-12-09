@@ -13735,8 +13735,9 @@ check "GET /api/v1/openapi.json senza cookie -> 200 (stato $ui_status)" test "$u
 check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
     test "$(f4a_get openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
 # Le rotte del pezzo 2 (applicazioni, credenziale, rubrica, personali,
-# storico, chiamate attive) le prova la f4b: qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls"))))')
+# storico, chiamate attive) le prova la f4b, quelle del pezzo 3 (eventi) la
+# f4c: qui restano fuori dal confronto.
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/events"))))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle del pezzo 2, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
