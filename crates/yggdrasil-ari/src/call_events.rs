@@ -89,8 +89,9 @@ pub enum AriCallEvent {
     ChannelHold(AriChannel),
     /// Il canale torna dall'attesa. Il registro chiamate lo ignora.
     ChannelUnhold(AriChannel),
-    /// Cambia lo stato di un endpoint (`online`, `offline`, ...). Il
-    /// registro chiamate lo ignora.
+    /// Cambia lo stato di un endpoint (`online`, `offline`, ...): da
+    /// `EndpointStateChange`, `PeerStatusChange` o `ContactStatusChange`.
+    /// Il registro chiamate lo ignora.
     EndpointStateChange(AriEndpoint),
 }
 
@@ -114,8 +115,10 @@ struct Raw {
     cause_txt: Option<String>,
     #[serde(default)]
     caller: Option<AriChannel>,
+    /// Canale in `Dial`; in `PeerStatusChange` è un altro oggetto (lo stato
+    /// del peer): si interpreta solo per `Dial`.
     #[serde(default)]
-    peer: Option<AriChannel>,
+    peer: Option<Value>,
     #[serde(default)]
     dialstring: Option<String>,
     #[serde(default)]
@@ -183,7 +186,7 @@ pub fn parse_call_event(text: &str) -> Option<CallEvent> {
         },
         "Dial" => AriCallEvent::Dial {
             caller: raw.caller,
-            peer: raw.peer?,
+            peer: serde_json::from_value(raw.peer?).ok()?,
             dialstring: raw.dialstring.unwrap_or_default(),
             dialstatus: raw.dialstatus.unwrap_or_default(),
         },
@@ -225,7 +228,13 @@ pub fn parse_call_event(text: &str) -> Option<CallEvent> {
         },
         "ChannelHold" => AriCallEvent::ChannelHold(raw.channel?),
         "ChannelUnhold" => AriCallEvent::ChannelUnhold(raw.channel?),
-        "EndpointStateChange" => AriCallEvent::EndpointStateChange(raw.endpoint?),
+        // Asterisk 22 alla REGISTER (e alla scadenza) di un telefono
+        // pubblica solo PeerStatusChange e ContactStatusChange, con lo stato
+        // dell'endpoint nel campo `endpoint`: valgono come
+        // EndpointStateChange.
+        "EndpointStateChange" | "PeerStatusChange" | "ContactStatusChange" => {
+            AriCallEvent::EndpointStateChange(raw.endpoint?)
+        }
         _ => return None,
     };
     Some(CallEvent::Event { at_ms, event })
@@ -472,6 +481,46 @@ mod tests {
         }
         // Senza i campi necessari: nessun evento.
         for kind in ["ChannelHold", "ChannelUnhold", "EndpointStateChange"] {
+            let v = json!({"type": kind});
+            assert!(parse_call_event(&v.to_string()).is_none(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn peer_and_contact_status_carry_endpoint_state() {
+        // Asterisk 22.11 alla REGISTER di un telefono (qualify spento): solo
+        // PeerStatusChange e ContactStatusChange, nessun EndpointStateChange
+        // (eventi grezzi della prova f4c). Lo stato dell'endpoint è nel
+        // campo `endpoint` di entrambi.
+        let endpoint = json!({
+            "technology": "PJSIP", "resource": "acme-149", "state": "online",
+            "channel_ids": []
+        });
+        let peer = json!({
+            "type": "PeerStatusChange", "endpoint": endpoint,
+            "peer": {"peer_status": "Reachable"},
+            "asterisk_id": "02:42:ac:11:00:02"
+        });
+        let contact = json!({
+            "type": "ContactStatusChange", "endpoint": endpoint,
+            "contact_info": {
+                "uri": "sip:acme-149@172.19.0.3:5099", "contact_status": "NonQualified",
+                "aor": "acme-149", "roundtrip_usec": "0"
+            },
+            "asterisk_id": "02:42:ac:11:00:02"
+        });
+        for event in [peer, contact] {
+            let (_, e) = parse(event);
+            match e {
+                AriCallEvent::EndpointStateChange(endpoint) => {
+                    assert_eq!(endpoint.technology, "PJSIP");
+                    assert_eq!(endpoint.resource, "acme-149");
+                    assert_eq!(endpoint.state.as_deref(), Some("online"));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for kind in ["PeerStatusChange", "ContactStatusChange"] {
             let v = json!({"type": kind});
             assert!(parse_call_event(&v.to_string()).is_none(), "{kind}");
         }
