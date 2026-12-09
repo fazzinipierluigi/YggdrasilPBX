@@ -234,6 +234,17 @@
     senza la causa del `Dial` Asterisk risponderebbe 603 invece di 404 o 486. Ripiego e
     perimetro non cambiano.
   - Il server tiene un registro delle chiamate in Stasis per i pezzi 5 e 11.
+  - Nota del 2026-12-10: con la gamba il `Dial(…,X)` gira sul `;2`, quindi i tasti di chi
+    chiama (`*1`, `DYNAMIC_FEATURES`) valgono lì. Il `;2` scrive `__YGG_DIALER` con il proprio
+    nome e `sys_recanswer` porta `YGG_REC` e `DYNAMIC_FEATURES` su quel canale con
+    `EXPORT(${YGG_DIALER},…)`. La variabile la scrive solo il `;2`, nessun ingresso non fidato
+    la imposta e non passa fra tenant; con il `Dial()` classico è vuota e i passi si saltano.
+  - Nota del 2026-12-10: un esito `ANSWER` (conversazione già avvenuta) chiude chi chiama
+    invece di riportarlo nel dialplan, nella sessione e nella riconciliazione, come il
+    `Dial()` classico senza `g`: un `continue` richiamerebbe il membro successivo di un ring
+    group o di un filtro in ordine. Il server scrive `ANSWER,16` in `SHARED(YGG_SC_RESULT)`
+    alla risposta, così anche una chiamata finita senza esito del `;2` (trasferimento cieco
+    del chiamato con il server giù) non richiama la destinazione.
   - Il registro chiamate è lo stesso per le due strade, con due eccezioni che vengono da Asterisk.
     Nota del 2026-12-09, Task 3 del pezzo 4, spec §9.
     - Dopo un `Dial()` senza risposta verso la voicemail, la causa di chiusura di chi chiama è
