@@ -391,6 +391,29 @@ confronta il resto.
 - Gli `offset_ms` dei passi si confrontano con una tolleranza di 600 ms.
 - Gli squilli paralleli entro 50 ms si confrontano a meno dell'ordine.
 
+Nota del 2026-12-09 (16l, caso 11): differenza accettata, non corretta.
+- Scena: chi chiama ha acceso il tasto `*1` e trasferisce alla cieca verso una coda (o un'altra
+  destinazione) con una regola di registrazione.
+- Il tratto a richiesta gira sul canale del chiamato: `automixmon` avvia `MixMonitor` sull'altro
+  canale del bridge, cioè sul telefono chiamato.
+- Con il `Dial()` classico entra nella coda il canale del chiamato. `StopMixMonitor()` di
+  `sys_recstart` chiude il tratto e `ygg_recdeny` arriva sul suo canale.
+- In Stasis il chiamato resta nel `Dial` del `;2`. Nella coda entra il `Local` messo da
+  Asterisk al posto di chi chiama: `StopMixMonitor()` e `ygg_recdeny` agiscono su quel `Local`.
+- Conseguenza: il tratto a richiesta resta aperto fino alla fine della chiamata, insieme alla
+  registrazione della coda. Il suo marcatore `on_demand` arriva alla chiusura. Dopo il
+  trasferimento il tasto `*1` del chiamato non dà il bip d'errore.
+- Perché non si corregge:
+  - `StopMixMonitor` agisce solo sul canale che lo esegue;
+  - nessuna funzione del dialplan ferma un `MixMonitor` su un altro canale;
+  - `ChannelRedirect` del chiamato romperebbe il `Dial` del `;2`;
+  - l'azione AMI `StopMixMonitor` richiede l'AMI, spento per scelta (`check-security`,
+    controllo 13);
+  - ARI non ferma un `MixMonitor` e non esegue dialplan su un canale fuori da Stasis;
+  - un `SendDTMF(*1)` verso la gamba commuta il tasto senza sapere se il tratto è aperto.
+- Si riapre con il pezzo 5, se il server prende i trasferimenti, o con un modo di fermare il
+  tratto da ARI.
+
 ## 10. Eventi del pezzo 3
 
 - `call.*` nascono dallo stesso `Collector` (§9): stessi tipi, stesso `data.call`, stesso `id`
@@ -413,7 +436,7 @@ confronta il resto.
 | BLF e hint | canali dei telefoni invariati | 16q, f4d caso 2 |
 | CallerID e nome dalla rubrica verso il chiamato | `CALLERID(all)` e `pres` importati dal `;2` (V3) | 16h, 16t, f4d |
 | CallerID in uscita, classi, regole delle rotte | valutati prima del `Gosub` | 16h, 16k, f4d caso 4 |
-| registrazioni (regole, avviso, tasto `*1`) | `MixMonitor` sul canale di chi chiama o del chiamato come oggi; `*1` attraverso la gamba (V8: il tratto parte sul chiamato, il marcatore `on_demand` arriva con `last` vuoto e i tratti si trovano dal `linkedid`, nota del 2026-12-09) | 16l, 16n |
+| registrazioni (regole, avviso, tasto `*1`) | `MixMonitor` sul canale di chi chiama o del chiamato come oggi; `*1` attraverso la gamba (V8: il tratto parte sul chiamato, il marcatore `on_demand` arriva con `last` vuoto e i tratti si trovano dal `linkedid`, nota del 2026-12-09; con un trasferimento cieco di chi chiama verso una destinazione che registra il tratto resta aperto, differenza accettata in §9) | 16l, 16n |
 | musica d'attesa | `Local` senza `/m` o driver del canale (V6) | f4c caso 8, f4d caso 6 |
 | codici di risposta (486, 480, 404, 503, voicemail) | prodotti dal dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS`; dopo un `Dial` fallito `Hangup(${YGG_DIALCAUSE})` al posto di `Hangup()` (nota del 2026-12-09, V10, §7.3) | 16h, 16j, f4d caso 5 |
 | trasferimenti dal telefono | §6.3 (V7) | 16i, f4c caso 7, f4d caso 7 |
