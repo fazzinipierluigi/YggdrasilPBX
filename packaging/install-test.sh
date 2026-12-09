@@ -34,8 +34,8 @@
 #   non rifare ogni volta i ~45 minuti dell'esecuzione completa. Assente o
 #   "all": gira tutto. Con un elenco girano sempre l'installazione e le
 #   sezioni 1-16b, poi solo le sezioni scelte e quelle da cui dipendono (la
-#   16r e la 16s vogliono la 16o, la 16q la 16p e la 16o, ogni 16d..16s la 16c, la f4a
-#   e la f4b la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
+#   16r e la 16s vogliono la 16o, la 16q la 16p e la 16o, ogni 16d..16s la 16c, la f4a,
+#   la f4b e la f4c la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
 #   girano solo se scelte ("post" = tutte). Mappa delle dipendenze in testa a
 #   packaging/test/in-container-test.sh.
 # Chiamate end-to-end (sezione 16c del test nel container): tre container
