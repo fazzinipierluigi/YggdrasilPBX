@@ -8,7 +8,8 @@
 //! `transfer` nuovo (identità `(kind, at_ms, subject)`) → `Ringing` o
 //! `Transferred`, `answered_ms` che compare → `Answered`. `ChannelHold` e
 //! `ChannelUnhold` di un canale di una chiamata aperta danno `Held` e
-//! `Resumed`; ogni chiamata conclusa dal collettore dà `Ended`.
+//! `Resumed` (solo ai cambi: nessun `Resumed` per un canale mai messo in
+//! attesa); ogni chiamata conclusa dal collettore dà `Ended`.
 //!
 //! Una chiamata assorbita da un'altra (consultazione di un trasferimento
 //! assistito) sparisce senza `Ended`: [`CallTracker::take_merged`] ne dà le
@@ -57,6 +58,8 @@ struct Seen {
     /// Passi `ring` e `transfer` già segnalati: `(kind, at_ms, subject)`.
     steps: HashSet<(String, i64, String)>,
     answered: bool,
+    /// Canali in attesa: `Resumed` solo per questi, `Held` una volta.
+    held: HashSet<String>,
 }
 
 /// Inseguitore delle chiamate aperte.
@@ -213,6 +216,14 @@ impl CallTracker {
         if let Some((held, at_ms, channel, endpoint)) = hold
             && let Some(key) = self.collector.call_of_channel(&channel)
             && let Some(call) = self.collector.peek(key)
+            && let Some(seen) = self.seen.get_mut(key)
+            // Solo i cambi veri: Asterisk manda anche ChannelUnhold a un
+            // canale mai messo in attesa (chi trasferisce alla cieca).
+            && (if held {
+                seen.held.insert(channel)
+            } else {
+                seen.held.remove(&channel)
+            })
         {
             let kind = if held {
                 SignalKind::Held { endpoint }
@@ -611,6 +622,35 @@ mod tests {
         assert!(
             tracker
                 .apply(event("ChannelUnhold", 8, json!({"channel": stranger})))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unhold_without_hold_is_ignored() {
+        // Asterisk 22 manda ChannelUnhold al canale che trasferisce alla
+        // cieca (REFER) anche se non era in attesa (prova f4c, caso 7):
+        // nessun `Resumed` senza un `Held` prima, nessun `Held` doppio.
+        let mut tracker = CallTracker::default();
+        feed(&mut tracker, answered_call());
+        assert!(
+            tracker
+                .apply(event("ChannelUnhold", 6, json!({"channel": callee()})))
+                .is_empty()
+        );
+        let held = tracker.apply(event("ChannelHold", 7, json!({"channel": callee()})));
+        assert_eq!(held.len(), 1);
+        assert!(
+            tracker
+                .apply(event("ChannelHold", 8, json!({"channel": callee()})))
+                .is_empty()
+        );
+        let resumed = tracker.apply(event("ChannelUnhold", 9, json!({"channel": callee()})));
+        assert_eq!(resumed.len(), 1);
+        assert!(matches!(resumed[0].kind, SignalKind::Resumed { .. }));
+        assert!(
+            tracker
+                .apply(event("ChannelUnhold", 10, json!({"channel": callee()})))
                 .is_empty()
         );
     }
