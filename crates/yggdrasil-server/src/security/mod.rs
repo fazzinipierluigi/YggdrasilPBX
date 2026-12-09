@@ -117,6 +117,9 @@ pub struct SecurityShared {
     /// Un blocco è cambiato nel DB ma l'istantanea non si è ricostruita: la
     /// scadenza dei blocchi la riprova.
     pub snapshot_dirty: Arc<std::sync::atomic::AtomicBool>,
+    /// Secchielli e ultimo uso dei token delle applicazioni (spec Fase 4,
+    /// pezzo 2, §9.5).
+    pub api_limits: Arc<Mutex<crate::services::api_limits::ApiLimits>>,
 }
 
 impl SecurityShared {
@@ -129,6 +132,7 @@ impl SecurityShared {
             acl_refresh: AclRefresher::new(),
             ban_wake: Arc::new(tokio::sync::Notify::new()),
             snapshot_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            api_limits: Arc::new(Mutex::new(Default::default())),
         }
     }
 

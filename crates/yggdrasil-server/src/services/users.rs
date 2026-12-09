@@ -300,7 +300,7 @@ pub(super) async fn guard_last_manager(
     Ok(())
 }
 
-fn is_duplicate(error: &mongodb::error::Error) -> bool {
+pub(super) fn is_duplicate(error: &mongodb::error::Error) -> bool {
     yggdrasil_db::is_duplicate_key_error(error)
         || matches!(
             error.kind.as_ref(),
@@ -612,7 +612,7 @@ async fn view_of(db: &Database, id: &str) -> Result<UserView, ServiceError> {
 
 /// Testo cercato come espressione regolare letterale (ogni carattere ASCII
 /// non alfanumerico preceduto da `\`).
-fn literal_regex(text: &str) -> String {
+pub(super) fn literal_regex(text: &str) -> String {
     let mut pattern = String::with_capacity(text.len() * 2);
     for c in text.chars() {
         if c.is_ascii() && !c.is_ascii_alphanumeric() && c != ' ' {

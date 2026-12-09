@@ -10,6 +10,7 @@ mod api_v1_inventory;
 mod api_v1_platform;
 mod api_v1_users;
 mod app_router;
+mod applications_service;
 mod auth;
 mod backup_api;
 mod backup_archive;

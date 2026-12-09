@@ -12,6 +12,7 @@
 //! [`ServiceError::into_response`], la UI con i propri messaggi.
 
 pub mod actor;
+pub mod api_limits;
 pub mod applications;
 pub mod astdb;
 pub mod audit;
