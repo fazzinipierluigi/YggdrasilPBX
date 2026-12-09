@@ -380,6 +380,10 @@ struct OpenCall {
     /// `YGG_SC_ORIGIN` (`<context>,<exten>`) di chi chiama, per id del suo
     /// canale: dà l'interno composto ai `Dial` della sua gamba del server.
     origins: HashMap<String, String>,
+    /// Context ed exten da cui ogni canale è entrato nella subroutine
+    /// `sys_dial` (`LOCAL(ARG4)` e `LOCAL(ARG5)` del `Gosub`), per id del
+    /// canale: il punto del `Dial()` prima del pezzo 4.
+    gosub_origins: HashMap<String, (String, String)>,
 }
 
 /// Canale entrato in un bridge di ripresa: chiave della sua chiamata, id e
@@ -624,6 +628,25 @@ impl Collector {
                             call.origins.remove(&channel.id);
                         } else {
                             call.origins.insert(channel.id.clone(), value);
+                        }
+                    }
+                } else if let Some(arg) = gosub_origin_arg(&variable)
+                    && channel
+                        .dialplan
+                        .as_ref()
+                        .is_some_and(|d| is_dial_subroutine(&d.context))
+                {
+                    // Il `Gosub` verso `sys_dial` passa il context e l'exten
+                    // del `Dial()` (spec §7.1): `ARG4` apre l'origine,
+                    // `ARG5` la completa.
+                    if let Some(key) = self.channel_call.get(&channel.id).cloned()
+                        && let Some(call) = self.calls.get_mut(&key)
+                    {
+                        let origin = call.gosub_origins.entry(channel.id.clone()).or_default();
+                        if arg == 4 {
+                            *origin = (value, String::new());
+                        } else {
+                            origin.1 = value;
                         }
                     }
                 } else if variable == PARK_STEP_VAR {
@@ -940,7 +963,7 @@ impl Collector {
                         Some(leg) if is_server_leg(&leg.name) => server_leg_caller(&leg.name)
                             .and_then(|uniqueid| call.origins.get(uniqueid))
                             .and_then(|origin| origin_extension(origin, &leg.name)),
-                        _ => dialed_extension(caller),
+                        _ => call.dialed_extension(caller),
                     };
                     Some(match dialed {
                         Some(dialed) if dialed != answered && rang_dialed(&dialed) => dialed,
@@ -1212,6 +1235,7 @@ impl Collector {
         call.ring_callers.extend(other.ring_callers);
         // I canali passano di chiamata con l'origine di chi chiama.
         call.origins.extend(other.origins);
+        call.gosub_origins.extend(other.gosub_origins);
         if keep_steps {
             // Il peer di un `Dial` non è un'entrata: un canale verso il
             // trunk nasce nel context `from-trunk-…` dell'endpoint, e da
@@ -1316,11 +1340,36 @@ impl OpenCall {
             paging: false,
             voicemail: None,
             origins: HashMap::new(),
+            gosub_origins: HashMap::new(),
         }
     }
 
     fn channel_mut(&mut self, id: &str) -> Option<&mut ChannelState> {
         self.channels.iter_mut().find(|c| c.info.id == id)
+    }
+
+    /// Interno chiamato con un `Dial` del canale `caller`: dalla subroutine
+    /// `sys_dial` (ripiego classico, canali `Local`) è l'exten da cui il
+    /// canale vi è entrato, altrimenti quello del canale (vedi
+    /// [`dialed_extension`]).
+    fn dialed_extension(&self, caller: Option<&AriChannel>) -> Option<String> {
+        let behind = caller.filter(|c| {
+            c.dialplan
+                .as_ref()
+                .is_some_and(|d| d.app_name == "Dial" && is_dial_subroutine(&d.context))
+        });
+        match behind {
+            Some(caller) => self
+                .gosub_origins
+                .get(&caller.id)
+                .filter(|(context, exten)| {
+                    context.starts_with("tenant-")
+                        && !exten.is_empty()
+                        && exten.chars().all(|c| c.is_ascii_digit())
+                })
+                .map(|(_, exten)| exten.clone()),
+            None => dialed_extension(caller),
+        }
     }
 
     /// Canale che ha risposto al `Dial` fatto dall'altra gamba della gamba
@@ -2808,6 +2857,24 @@ fn dialed_extension(caller: Option<&AriChannel>) -> Option<String> {
                 && d.exten.chars().all(|c| c.is_ascii_digit())
         })
         .map(|d| d.exten.clone())
+}
+
+/// Context `tenant-{slug}-sys_dial` della subroutine che sostituisce ogni
+/// `Dial()` del tenant.
+fn is_dial_subroutine(context: &str) -> bool {
+    context
+        .strip_prefix("tenant-")
+        .and_then(|rest| rest.strip_suffix("-sys_dial"))
+        .is_some_and(|slug| !slug.is_empty())
+}
+
+/// `LOCAL(ARG4)` e `LOCAL(ARG5)` di un `Gosub`: 4 o 5.
+fn gosub_origin_arg(variable: &str) -> Option<u8> {
+    match variable {
+        "LOCAL(ARG4)" => Some(4),
+        "LOCAL(ARG5)" => Some(5),
+        _ => None,
+    }
 }
 
 /// Context `tenant-{slug}-out_{priorità}` di una rotta in uscita.
@@ -6626,6 +6693,181 @@ mod stasis_tests {
                 .map(String::as_str),
             Some("tenant-acme-sys_internal,153")
         );
+    }
+
+    /// Un `Dial` classico dietro la subroutine `sys_dial` (ripiego,
+    /// `Local` che salta a `plain`), come lo produce il dialplan del Task 2:
+    /// chi chiama nasce in `origin` (`context`, `exten`), il `Gosub` scrive
+    /// `LOCAL(ARG4)` e `LOCAL(ARG5)` con il canale già in `sys_dial`, e il
+    /// `Dial` parte da `sys_dial`, exten `s`. Chiama i telefoni dell'interno
+    /// `exten` (con il cellulare, se `mobile`) e la postazione 160 da lui
+    /// occupata, che risponde. `subroutine = false`: lo stesso `Dial` prima
+    /// del pezzo 4, dal context d'origine.
+    fn desk_behind_subroutine(
+        caller_name: &str,
+        origin: (&str, &str),
+        mobile: bool,
+        subroutine: bool,
+    ) -> CompletedCall {
+        let (context, exten) = origin;
+        let created = channel("20.1", caller_name, context, exten, "");
+        let at_gosub = channel("20.1", caller_name, "tenant-acme-sys_dial", "s", "Gosub");
+        let dialing = if subroutine {
+            channel("20.1", caller_name, "tenant-acme-sys_dial", "s", "Dial")
+        } else {
+            channel("20.1", caller_name, context, exten, "Dial")
+        };
+        let phone = channel(
+            "20.4",
+            &format!("PJSIP/acme-{exten}-00000002"),
+            "tenant-acme",
+            "s",
+            "AppDial",
+        );
+        let desk = channel(
+            "20.5",
+            "PJSIP/acme-160-00000003",
+            "tenant-acme",
+            "s",
+            "AppDial",
+        );
+        let cell = channel(
+            "20.6",
+            &format!("Local/3331234567@tenant-acme-mob_{exten}-00000004;1"),
+            &format!("tenant-acme-mob_{exten}"),
+            "3331234567",
+            "",
+        );
+        let arg = |n: u8, value: &str| {
+            at(
+                1,
+                AriCallEvent::ChannelVarset {
+                    channel: Some(at_gosub.clone()),
+                    variable: format!("LOCAL(ARG{n})"),
+                    value: value.to_string(),
+                },
+            )
+        };
+        let mut events = vec![at(0, AriCallEvent::ChannelCreated(created.clone()))];
+        if subroutine {
+            events.extend([
+                arg(1, &format!("PJSIP/acme-{exten}&PJSIP/acme-160")),
+                arg(2, "20"),
+                arg(3, ""),
+                arg(4, context),
+                arg(5, exten),
+            ]);
+        }
+        events.extend([
+            at(2, AriCallEvent::ChannelCreated(phone.clone())),
+            at(2, AriCallEvent::ChannelCreated(desk.clone())),
+            dial(3, Some(&dialing), &phone, &format!("acme-{exten}"), ""),
+            dial(3, Some(&dialing), &desk, "acme-160", ""),
+        ]);
+        if mobile {
+            events.extend([
+                at(2, AriCallEvent::ChannelCreated(cell.clone())),
+                dial(
+                    3,
+                    Some(&dialing),
+                    &cell,
+                    &format!("3331234567@tenant-acme-mob_{exten}"),
+                    "",
+                ),
+                dial(2000, Some(&dialing), &cell, "", "CANCEL"),
+                destroyed(2001, &cell),
+            ]);
+        }
+        events.extend([
+            dial(2000, Some(&dialing), &desk, "", "ANSWER"),
+            dial(2000, Some(&dialing), &phone, "", "CANCEL"),
+            destroyed(2001, &phone),
+            destroyed(9000, &created),
+            destroyed(9001, &desk),
+        ]);
+        let mut done = feed(events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        done.remove(0)
+    }
+
+    /// (a) Ripiego classico verso un interno: `sys_dial` salta a `plain`.
+    #[test]
+    fn classic_fallback_behind_subroutine_keeps_dialed_extension() {
+        for subroutine in [false, true] {
+            let call = desk_behind_subroutine(
+                "PJSIP/acme-200-00000001",
+                ("tenant-acme", "101"),
+                false,
+                subroutine,
+            );
+            assert_eq!(call.answered_by.as_deref(), Some("101"), "{subroutine}");
+        }
+    }
+
+    /// (b) Operatore di coda: il `Local/{interno}@…-sys_agent` passa da
+    /// `sys_dial` e va a `plain` senza `YGG_SC_ORIGIN`.
+    #[test]
+    fn queue_agent_behind_subroutine_keeps_dialed_extension() {
+        for subroutine in [false, true] {
+            let call = desk_behind_subroutine(
+                "Local/100@tenant-acme-sys_agent-00000001;2",
+                ("tenant-acme-sys_agent", "100"),
+                false,
+                subroutine,
+            );
+            assert_eq!(call.answered_by.as_deref(), Some("100"), "{subroutine}");
+        }
+    }
+
+    /// (c) Interno con il cellulare nello stesso `Dial`, e ritorno a chi ha
+    /// parcheggiato (`Local/{interno}@…-sys_svcring`).
+    #[test]
+    fn mobile_and_park_return_behind_subroutine_keep_dialed_extension() {
+        for subroutine in [false, true] {
+            let call = desk_behind_subroutine(
+                "PJSIP/acme-200-00000001",
+                ("tenant-acme-sys_internal", "101"),
+                true,
+                subroutine,
+            );
+            assert_eq!(call.answered_by.as_deref(), Some("101"), "{subroutine}");
+            let call = desk_behind_subroutine(
+                "Local/101@tenant-acme-sys_svcring-00000001;2",
+                ("tenant-acme-sys_svcring", "101"),
+                false,
+                subroutine,
+            );
+            assert_eq!(call.answered_by.as_deref(), Some("101"), "{subroutine}");
+        }
+    }
+
+    /// Gli argomenti di un altro `Gosub` (non `sys_dial`) non contano.
+    #[test]
+    fn args_of_other_subroutines_ignored() {
+        let caller = channel(
+            "30.1",
+            "PJSIP/acme-200-00000001",
+            "tenant-acme-rec_sub",
+            "s",
+            "Gosub",
+        );
+        let mut collector = Collector::new();
+        collector.apply(at(0, AriCallEvent::ChannelCreated(caller.clone())));
+        for (n, value) in [(4, "tenant-acme"), (5, "101")] {
+            collector.apply(at(
+                1,
+                AriCallEvent::ChannelVarset {
+                    channel: Some(caller.clone()),
+                    variable: format!("LOCAL(ARG{n})"),
+                    value: value.to_string(),
+                },
+            ));
+        }
+        let key = collector
+            .call_of_channel("30.1")
+            .expect("chiamata")
+            .to_string();
+        assert!(collector.calls[&key].gosub_origins.is_empty());
     }
 
     #[test]
