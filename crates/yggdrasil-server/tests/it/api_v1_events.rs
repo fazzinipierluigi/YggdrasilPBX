@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 use yggdrasil_acl::{Level, Module};
 use yggdrasil_auth::app_token::APP_TOKENS_COLLECTION;
-use yggdrasil_server::events::bus::TenantEvent;
+use yggdrasil_server::events::bus::{SnapshotChange, TenantEvent};
 use yggdrasil_server::events::model::{ExtensionStateData, ExtensionStatus};
 use yggdrasil_server::events::ws::ProtocolTimings;
 use yggdrasil_server::services::applications;
@@ -77,6 +77,7 @@ fn fake(tenant: &str, kind: &'static str, n: u32) -> TenantEvent {
         at_ms: 1_796_000_000_000 + i64::from(n),
         full: json!({"call": {"id": format!("1.{n}"), "caller": {"number": "+393331234567"}}}),
         masked: json!({"call": {"id": format!("1.{n}"), "caller": {"number": "+39333*****67"}}}),
+        snapshot: SnapshotChange::None,
     }
 }
 
@@ -459,18 +460,23 @@ async fn snapshot_after_subscribe() {
     let fx = fixture().await;
     let bus = fx.state.services.events();
     bus.set_available(true);
-    bus.set_open_call(
-        "acme",
-        "1.1",
-        json!({"id": "1.1", "caller": {"number": "+393331234567"}}),
-        json!({"id": "1.1", "caller": {"number": "+39333*****67"}}),
-    );
-    bus.set_open_call(
-        "acme-100",
-        "9.9",
-        json!({"id": "9.9"}),
-        json!({"id": "9.9"}),
-    );
+    let open = |id: &str, full: Value, masked: Value| SnapshotChange::OpenCall {
+        id: id.to_string(),
+        full,
+        masked,
+    };
+    bus.publish(TenantEvent {
+        snapshot: open(
+            "1.1",
+            json!({"id": "1.1", "caller": {"number": "+393331234567"}}),
+            json!({"id": "1.1", "caller": {"number": "+39333*****67"}}),
+        ),
+        ..fake("acme", "call.started", 1)
+    });
+    bus.publish(TenantEvent {
+        snapshot: open("9.9", json!({"id": "9.9"}), json!({"id": "9.9"})),
+        ..fake("acme-100", "call.started", 9)
+    });
     let state = ExtensionStateData {
         extension: "101".to_string(),
         name: "Anna".to_string(),
@@ -478,9 +484,11 @@ async fn snapshot_after_subscribe() {
         status: ExtensionStatus::Idle,
         ringing: false,
     };
-    bus.set_extension_state("acme", state.clone());
-    // Un evento già pubblicato prima della sottoscrizione non arriva.
-    publish(&fx, fake("acme", "call.started", 1));
+    bus.publish(TenantEvent {
+        snapshot: SnapshotChange::Extension(state.clone()),
+        ..fake("acme", "extension.state", 2)
+    });
+    // Gli eventi già nell'istantanea non arrivano.
 
     let (_, _, token) = app_with_token(
         &fx,
@@ -662,4 +670,145 @@ fn openapi_has_events_routes_and_schemas() {
     ] {
         assert!(schemas.get(name).is_some(), "manca lo schema {name}");
     }
+}
+
+// ------------------------------------------------------------ fix round 1
+
+/// Un secondo `subscribe` non fa perdere gli eventi già in coda dei tipi
+/// sottoscritti prima (anche senza stato, come `call.ended`).
+#[tokio::test]
+async fn second_subscribe_keeps_queued_events() {
+    let fx = fixture().await;
+    let (_, _, token) = app_with_token(
+        &fx,
+        "App",
+        &[
+            (Module::ActiveCalls, Level::Elenco),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = open_bearer(addr, &token).await;
+    subscribe(&mut ws, &["call.ended"]).await;
+    let id = publish(&fx, fake("acme", "call.ended", 1));
+    ws_send(
+        &mut ws,
+        json!({"type": "subscribe", "events": ["extension.state"]}),
+    )
+    .await;
+    let mut kinds = Vec::new();
+    let mut delivered = None;
+    for _ in 0..3 {
+        let message = ws_recv(&mut ws).await;
+        if message["type"] == "event" {
+            delivered = Some(message["event"]["id"].clone());
+        }
+        kinds.push(message["type"].as_str().unwrap().to_string());
+    }
+    assert_eq!(delivered, Some(json!(id)), "{kinds:?}");
+    assert!(kinds.contains(&"subscribed".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"snapshot".to_string()), "{kinds:?}");
+    ws_silent(&mut ws, QUIET).await;
+}
+
+/// Il tenant atteso dell'apertura vale anche per il token del messaggio
+/// `auth`.
+#[tokio::test]
+async fn auth_message_tenant_mismatch_4401() {
+    let fx = fixture().await;
+    let (_, _, token) = app_with_token(&fx, "App", &[]).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = ws_open(addr, EVENTS, &[("yggdrasil-tenant", "altro")])
+        .await
+        .expect("apertura senza credenziale");
+    ws_send(&mut ws, json!({"type": "auth", "token": token})).await;
+    assert_eq!(ws_close(&mut ws).await, (4401, "unauthenticated".into()));
+    // Con il tenant giusto passa.
+    let mut ws = ws_open(addr, EVENTS, &[("yggdrasil-tenant", "acme")])
+        .await
+        .unwrap();
+    ws_send(&mut ws, json!({"type": "auth", "token": token})).await;
+    assert_eq!(ws_recv(&mut ws).await["type"], "authenticated");
+}
+
+#[tokio::test]
+async fn cookie_must_change_password_403() {
+    let fx = fixture().await;
+    let user = add_user(&fx, "limitato", &["tenant-admin"]).await;
+    fx.tenant
+        .db
+        .collection::<Document>("users")
+        .update_one(
+            doc! { "_id": &user },
+            doc! { "$set": { "must_change_password": true } },
+        )
+        .await
+        .unwrap();
+    let cookie = cookie_of(&fx, &user).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let rejected = ws_open(addr, EVENTS, &[("cookie", &cookie)])
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.status, StatusCode::FORBIDDEN);
+    assert_eq!(rejected.body["error"]["code"], "password_change_required");
+}
+
+#[tokio::test]
+async fn auth_rate_limited_4429() {
+    let fx = fixture().await;
+    let (_, token_id, token) = app_with_token(&fx, "App", &[]).await;
+    {
+        let mut limits = fx.state.security.api_limits.lock().unwrap();
+        let now = std::time::Instant::now();
+        let mut emptied = false;
+        for _ in 0..1000 {
+            if limits.check(&token_id, now).is_err() {
+                emptied = true;
+                break;
+            }
+        }
+        assert!(emptied, "secchiello mai vuoto");
+    }
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = ws_open(addr, EVENTS, &[]).await.unwrap();
+    ws_send(&mut ws, json!({"type": "auth", "token": token})).await;
+    assert_eq!(ws_close(&mut ws).await, (4429, "rate_limited".into()));
+}
+
+#[tokio::test]
+async fn get_without_upgrade_400_or_401() {
+    let fx = fixture().await;
+    let (_, _, token) = app_with_token(&fx, "App", &[]).await;
+    let reply = bearer(&fx, "GET", EVENTS, &token, None).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    assert_eq!(reply.code(), "validation");
+    let reply = send(
+        &fx,
+        Request::builder()
+            .uri(EVENTS)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.code(), "unauthenticated");
+}
+
+#[tokio::test]
+async fn binary_frame_before_and_after_auth() {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let fx = fixture().await;
+    let (_, _, token) = app_with_token(&fx, "App", &[]).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = ws_open(addr, EVENTS, &[]).await.unwrap();
+    ws.send(Message::binary(b"{}".to_vec())).await.unwrap();
+    assert_eq!(ws_close(&mut ws).await, (4401, "unauthenticated".into()));
+
+    let mut ws = ws_open(addr, EVENTS, &[]).await.unwrap();
+    ws_send(&mut ws, json!({"type": "auth", "token": token})).await;
+    assert_eq!(ws_recv(&mut ws).await["type"], "authenticated");
+    ws.send(Message::binary(b"{}".to_vec())).await.unwrap();
+    assert_eq!(ws_close(&mut ws).await, (4400, "invalid_message".into()));
 }

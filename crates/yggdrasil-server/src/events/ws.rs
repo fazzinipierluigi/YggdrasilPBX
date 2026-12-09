@@ -9,10 +9,9 @@
 //! questo modulo riporta token, numeri o nomi; il motivo di una chiusura è
 //! sempre e solo il codice in inglese.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Extension;
 use axum::extract::State;
@@ -25,12 +24,15 @@ use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use utoipa::ToSchema;
 
+pub use super::bus::ProtocolTimings;
 use super::bus::PublishedEvent;
 use super::catalog::{self, CATALOG};
 use super::model::{CallEventView, EventEnvelope, ExtensionStateData};
 use crate::ClientAddr;
 use crate::api_v1::credential::{CredentialBody, credential_body};
-use crate::api_v1::{ApiError, V1Tenant, authenticate_bearer_value, authenticate_ws_upgrade};
+use crate::api_v1::{
+    ApiError, V1Tenant, authenticate_bearer_value, authenticate_ws_upgrade, tenant_header,
+};
 use crate::services::events as rules;
 use crate::tenant::AppState;
 
@@ -151,51 +153,28 @@ impl Close {
     }
 }
 
-/// Tempi del protocollo (spec §10.1, §10.4, §10.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProtocolTimings {
-    /// Attesa del primo messaggio `auth`.
-    pub auth: Duration,
-    /// Intervallo dei ping del server.
-    pub ping: Duration,
-    /// Chiusura dopo questo tempo senza frame dal client.
-    pub idle: Duration,
-    /// Intervallo della rilettura della credenziale.
-    pub recheck: Duration,
-}
-
-impl Default for ProtocolTimings {
-    fn default() -> Self {
-        Self {
-            auth: Duration::from_secs(10),
-            ping: Duration::from_secs(30),
-            idle: Duration::from_secs(75),
-            recheck: Duration::from_secs(30),
-        }
-    }
-}
-
 /// Ciò che decide se un evento va a una connessione.
 #[derive(Debug, Clone, Copy)]
 pub struct ConnView<'a> {
     /// Slug del tenant della credenziale.
     pub tenant: &'a str,
-    /// Tipi sottoscritti e permessi.
-    pub subscribed: &'a BTreeSet<&'static str>,
+    /// Tipi sottoscritti e permessi, ciascuno con il `seq` già coperto
+    /// dall'istantanea mandata quando il tipo è stato aggiunto: un tipo
+    /// aggiunto dopo non fa perdere nulla a quelli che c'erano già.
+    pub subscribed: &'a BTreeMap<&'static str, u64>,
     /// `PersonalData: Lettura`: vista `full`, altrimenti `masked`.
     pub numbers_visible: bool,
-    /// `seq` già coperto (consegnato o nell'istantanea).
+    /// `seq` dell'ultimo evento già esaminato dalla connessione.
     pub last_seq: u64,
 }
 
 /// La busta da mandare a `conn`, se l'evento le spetta: stesso tenant (slug
-/// uguale, mai un prefisso), tipo sottoscritto, `seq` non ancora coperto;
-/// vista `full` o `masked` secondo i permessi della connessione.
+/// uguale, mai un prefisso), tipo sottoscritto, `seq` oltre l'ultimo
+/// esaminato e oltre l'istantanea del tipo; vista `full` o `masked` secondo
+/// i permessi della connessione.
 pub fn deliverable<'a>(conn: &ConnView<'_>, event: &'a PublishedEvent) -> Option<&'a str> {
-    if event.tenant != conn.tenant
-        || !conn.subscribed.contains(event.kind)
-        || event.seq <= conn.last_seq
-    {
+    let covered = *conn.subscribed.get(event.kind)?;
+    if event.tenant != conn.tenant || event.seq <= conn.last_seq.max(covered) {
         return None;
     }
     Some(if conn.numbers_visible {
@@ -239,13 +218,16 @@ pub async fn events_ws(
         .into_response();
     };
     let timings = state.services.events().protocol_timings();
+    // Il tenant atteso vale anche per il token del messaggio `auth`.
+    let expected_tenant = tenant_header(&headers).map(str::to_string);
     ws.on_upgrade(move |socket| async move {
         let mut connection = Connection {
             state,
             ip,
+            expected_tenant,
             tenant: None,
             token: None,
-            subscribed: BTreeSet::new(),
+            subscribed: BTreeMap::new(),
             numbers_visible: false,
             last_seq: 0,
             events: None,
@@ -263,11 +245,14 @@ pub async fn events_ws(
 struct Connection {
     state: AppState,
     ip: Option<IpAddr>,
+    /// `Yggdrasil-Tenant` dell'apertura, se c'era.
+    expected_tenant: Option<String>,
     tenant: Option<V1Tenant>,
     /// Token del primo messaggio, per rileggere la credenziale.
     #[allow(dead_code)]
     token: Option<String>,
-    subscribed: BTreeSet<&'static str>,
+    /// Tipo sottoscritto → `seq` dell'istantanea mandata quando è entrato.
+    subscribed: BTreeMap<&'static str, u64>,
     numbers_visible: bool,
     last_seq: u64,
     /// Ricevitore del bus, aperto alla prima sottoscrizione.
@@ -362,9 +347,14 @@ impl Connection {
         let Ok(ClientMessage::Auth { token }) = serde_json::from_str::<ClientMessage>(&text) else {
             return Err(Some(Close::UNAUTHENTICATED));
         };
-        let tenant = authenticate_bearer_value(&self.state, &token, self.ip, None)
-            .await
-            .map_err(|error| Some(Close::of_rejection(&error)))?;
+        let tenant = authenticate_bearer_value(
+            &self.state,
+            &token,
+            self.ip,
+            self.expected_tenant.as_deref(),
+        )
+        .await
+        .map_err(|error| Some(Close::of_rejection(&error)))?;
         let credential = credential_body(&self.state, &tenant)
             .await
             .map_err(|_| Some(Close::INTERNAL))?;
@@ -400,19 +390,22 @@ impl Connection {
         let (allowed, denied) = rules::subscription(&tenant.caller, patterns)
             .map_err(|_| Some(Close::INVALID_MESSAGE))?;
         let slug = tenant.ctx.slug.as_str().to_string();
-        self.subscribed.extend(allowed);
         let bus = self.state.services.events();
         // Il ricevitore prima dell'istantanea: nessun evento resta fra le
-        // due; quelli già coperti dall'istantanea si scartano col `seq`.
+        // due. Per i tipi nuovi gli eventi già nell'istantanea si scartano
+        // col `seq`; i tipi già sottoscritti tengono il loro limite e non
+        // perdono gli eventi ancora in coda.
         if self.events.is_none() {
             self.events = Some(bus.subscribe());
         }
         let snapshot = bus.snapshot(&slug);
-        self.last_seq = self.last_seq.max(snapshot.seq);
+        for name in allowed {
+            self.subscribed.entry(name).or_insert(snapshot.seq);
+        }
         let subscribed = ServerMessage::Subscribed {
             events: CATALOG
                 .iter()
-                .filter(|t| self.subscribed.contains(t.name))
+                .filter(|t| self.subscribed.contains_key(t.name))
                 .map(|t| t.name.to_string())
                 .collect(),
             denied: denied
@@ -425,7 +418,7 @@ impl Connection {
             resumed: false,
         };
         send(socket, &subscribed).await?;
-        let calls = if self.subscribed.iter().any(|t| t.starts_with("call.")) {
+        let calls = if self.subscribed.keys().any(|t| t.starts_with("call.")) {
             snapshot
                 .calls
                 .into_iter()
@@ -434,7 +427,7 @@ impl Connection {
         } else {
             Vec::new()
         };
-        let extensions = if self.subscribed.contains("extension.state") {
+        let extensions = if self.subscribed.contains_key("extension.state") {
             snapshot.extensions
         } else {
             Vec::new()
@@ -486,6 +479,8 @@ async fn send_text(socket: &mut WebSocket, text: String) -> Result<(), End> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::json;
 
     use super::*;
@@ -503,7 +498,7 @@ mod tests {
 
     #[test]
     fn deliverable_filters_tenant_type_seq_and_view() {
-        let subscribed = BTreeSet::from(["call.started"]);
+        let subscribed = BTreeMap::from([("call.started", 0), ("call.ended", 9)]);
         let conn = ConnView {
             tenant: "acme",
             subscribed: &subscribed,
@@ -520,7 +515,10 @@ mod tests {
         for other in ["acme-100", "acm", "ACME", ""] {
             assert_eq!(deliverable(&conn, &event(7, other, "call.started")), None);
         }
-        assert_eq!(deliverable(&conn, &event(7, "acme", "call.ended")), None);
+        assert_eq!(deliverable(&conn, &event(7, "acme", "call.held")), None);
+        // Oltre l'ultimo esaminato ma dentro l'istantanea del tipo.
+        assert_eq!(deliverable(&conn, &event(9, "acme", "call.ended")), None);
+        assert!(deliverable(&conn, &event(10, "acme", "call.ended")).is_some());
         assert_eq!(deliverable(&conn, &event(5, "acme", "call.started")), None);
         assert_eq!(deliverable(&conn, &event(1, "acme", "call.started")), None);
     }

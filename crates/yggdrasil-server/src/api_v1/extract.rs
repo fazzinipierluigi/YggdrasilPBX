@@ -216,7 +216,7 @@ pub(crate) async fn authenticate_bearer_value(
 
 /// Valore di `Yggdrasil-Tenant`: un valore con byte non validi diventa la
 /// stringa vuota, che non è mai uno slug (quindi `tenant_mismatch`).
-fn tenant_header(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn tenant_header(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(TENANT_HEADER)
         .map(|value| value.to_str().unwrap_or(""))
