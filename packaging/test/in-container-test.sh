@@ -6038,7 +6038,14 @@ for rec_target in 642:coda 651:ring-group; do
     check "${rec_target#*:}: registro: un passo recording dell'interno 145 (regola)" rec_steps caller:143 '[("145", "regola")]'
 done
 
-echo "-- 11. tratto a richiesta, poi trasferimento cieco verso la coda registrata: il tratto si chiude, parte la regola, *1 dà il bip d'errore (Review Focus 2)"
+# In Stasis (spec §9, nota del 2026-12-09 sulla 16l caso 11) il chiamato resta
+# nel Dial della gamba: nella coda entra il Local messo da Asterisk al posto
+# di chi chiama, e StopMixMonitor e ygg_recdeny della regola agiscono su quel
+# Local. Il tratto a richiesta su 144 resta aperto fino a fine chiamata,
+# accanto alla registrazione della coda, e il suo marcatore arriva alla
+# chiusura; il *1 di 144 dopo il trasferimento non dà il bip d'errore e non
+# si prova. Differenza accettata.
+echo "-- 11. tratto a richiesta, poi trasferimento cieco verso la coda registrata: parte la regola, il tratto resta aperto fino a fine chiamata (spec §9)"
 check "elenco" rec_mark
 ca_mark
 check "143 chiama 144" vk ph143 call 144
@@ -6055,14 +6062,11 @@ check "143 chiude il suo dialogo dopo il trasferimento" vk ph143 bye
 check "144 aspetta l'avviso e la risposta di 141" vk ph144 sleep 7
 rec_rule_file=$(find "$rec_root" -name "$rec_linkedid-*-r.wav" | head -n 1)
 check "la regola della coda apre un file con il linkedid della chiamata (${rec_rule_file:-nessuno})" test -n "$rec_rule_file"
-check "il tratto a richiesta è chiuso (StopMixMonitor della regola)" rec_not_growing "$rec_od_file"
 check "il file della regola cresce" rec_growing "$rec_rule_file"
-check "144 preme *1" vk ph144 dtmf '*1'
-check "144 aspetta" vk ph144 sleep 3
-check "log: il bip d'errore (beeperr) a 144" ca_heard 144 beeperr
-check "nessun tratto nuovo in spool/monitor" rec_monitor_is 1
+check "il tratto a richiesta resta aperto accanto alla regola (cresce, spec §9)" rec_growing "$rec_od_file"
+check "un solo tratto in spool/monitor" rec_monitor_is 1
 check "144 chiude" vk ph144 bye
-check "a chiamata chiusa il tratto lascia spool/monitor" wait_for 20 rec_monitor_is 0
+check "a chiamata chiusa il tratto si chiude e lascia spool/monitor" wait_for 20 rec_monitor_is 0
 check "elenco: il tratto a richiesta di 143 e la registrazione della coda 640, stessa chiamata, WAV coerenti" \
     rec_new 'sorted(pairs) == [("on_demand", "143"), ("queue", "640")] and len({r["linkedid"] for r in rs}) == 1 and all(wav_ok(r) for r in rs)'
 check "registro: il passo del tratto a richiesta e quello della coda sulla stessa chiamata" \
