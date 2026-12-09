@@ -523,6 +523,11 @@ fn continued(channel: &str) -> String {
     format!("continue {channel} ,,0")
 }
 
+/// Azzeramento dell'esito di un `Dial` precedente.
+fn reset(channel: &str) -> String {
+    format!("setvar {channel} SHARED(YGG_SC_RESULT)=")
+}
+
 fn handled(channel: &str) -> String {
     format!("setvar {channel} YGG_SC_HANDLED=1")
 }
@@ -536,6 +541,7 @@ async fn answered_call_full_flow() {
         h.ari.actions(),
         [
             format!("setvar {U} TIMEOUT(absolute)=0"),
+            reset(U),
             format!("bridge {BRIDGE} mixing"),
             format!("add {BRIDGE} {U}"),
             format!("create Local/{U}@tenant-acme-sys_dleg/n"),
@@ -623,7 +629,11 @@ async fn suspended_tenant_falls_back() {
     h.settle().await;
     assert_eq!(
         h.ari.actions(),
-        [format!("setvar {U} TIMEOUT(absolute)=0"), continued(U)]
+        [
+            format!("setvar {U} TIMEOUT(absolute)=0"),
+            reset(U),
+            continued(U)
+        ]
     );
 }
 
@@ -636,7 +646,11 @@ async fn prefix_slug_rejected() {
     h.settle().await;
     assert_eq!(
         h.ari.actions(),
-        [format!("setvar {U} TIMEOUT(absolute)=0"), continued(U)]
+        [
+            format!("setvar {U} TIMEOUT(absolute)=0"),
+            reset(U),
+            continued(U)
+        ]
     );
 }
 
@@ -666,6 +680,7 @@ async fn create_channel_error_falls_back() {
         actions,
         [
             format!("setvar {U} TIMEOUT(absolute)=0"),
+            reset(U),
             format!("bridge {BRIDGE} mixing"),
             format!("add {BRIDGE} {U}"),
             format!("create Local/{U}@tenant-acme-sys_dleg/n"),
@@ -772,16 +787,142 @@ async fn orphan_leg_hung_up() {
 }
 
 #[tokio::test]
-async fn continue_failure_hangs_up_as_last_resort() {
+async fn continue_failure_rearms_the_guard() {
     // Due errori 500 di `continue` dopo il ripiego: il canale resterebbe in
-    // Stasis senza guardia, quindi lo si chiude.
+    // Stasis senza guardia; riarmata, `T` lo porta al `Dial()` classico.
     let h = harness().await;
     h.ari.fail("continue_in_dialplan", 500, 2);
+    h.start("boh");
+    h.wait_for(&format!("setvar {U} TIMEOUT(absolute)=1")).await;
+    h.settle().await;
+    assert_eq!(
+        h.ari.actions(),
+        [
+            continued(U),
+            continued(U),
+            format!("setvar {U} TIMEOUT(absolute)=1")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn continue_failure_hangs_up_as_last_resort() {
+    // Anche la guardia non si riarma: solo allora il canale si chiude.
+    let h = harness().await;
+    h.ari.fail("continue_in_dialplan", 500, 2);
+    h.ari.fail("set_variable", 500, 1);
     h.start("boh");
     h.wait_for(&format!("hangup {U}")).await;
     assert_eq!(
         h.ari.actions(),
-        [continued(U), continued(U), format!("hangup {U}")]
+        [
+            continued(U),
+            continued(U),
+            format!("setvar {U} TIMEOUT(absolute)=1"),
+            format!("hangup {U}")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn guard_error_falls_back_once() {
+    // 500 su `TIMEOUT(absolute)=0`: un solo `continue`, nessun nuovo
+    // tentativo della guardia e nessuna chiusura.
+    let h = harness().await;
+    h.ari.fail("set_variable", 500, 1);
+    h.start("dial,acme");
+    h.wait_for(&continued(U)).await;
+    h.settle().await;
+    assert_eq!(
+        h.ari.actions(),
+        [format!("setvar {U} TIMEOUT(absolute)=0"), continued(U)]
+    );
+}
+
+#[tokio::test]
+async fn missing_channel_name_falls_back() {
+    // `CHANNEL(name)` assente (canale già uscito): ripiego, nessun bridge.
+    let h = harness().await;
+    h.send(
+        U,
+        StasisEvent::Start {
+            channel: U.to_string(),
+            args: vec!["dial".to_string(), "acme".to_string()],
+        },
+    );
+    h.wait_for(&continued(U)).await;
+    h.settle().await;
+    assert_eq!(
+        h.ari.actions(),
+        [
+            format!("setvar {U} TIMEOUT(absolute)=0"),
+            reset(U),
+            continued(U)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn foreign_pjsip_channel_falls_back() {
+    // Canali PJSIP che non sono del tenant degli argomenti.
+    let h = harness().await;
+    for (id, name) in [
+        ("1795506737.11", "PJSIP/other-100-00000001"),
+        ("1795506737.12", "PJSIP/acme-00000001"),
+    ] {
+        h.start_named(id, name, "dial,acme");
+        h.wait_for(&continued(id)).await;
+    }
+    h.settle().await;
+    assert!(!h.ari.actions().iter().any(|a| a.starts_with("bridge ")));
+}
+
+#[tokio::test]
+async fn sequential_dials_never_reuse_the_result() {
+    // Il primo `Dial` lascia `BUSY,17`; la seconda gamba sparisce senza
+    // esito: l'esito vecchio non vale, `CHANUNAVAIL`.
+    let h = harness().await;
+    h.ringing().await;
+    h.ari.set_var(U, "SHARED(YGG_SC_RESULT)", "BUSY,17");
+    h.destroyed(LEG);
+    h.wait_for(&continued(U)).await;
+    h.end(U);
+
+    h.start("dial,acme");
+    h.wait_until(
+        || {
+            h.ari
+                .actions()
+                .iter()
+                .filter(|a| a.starts_with("dial "))
+                .count()
+                == 2
+        },
+        "secondo dial",
+    )
+    .await;
+    h.destroyed(LEG);
+    h.wait_for(&format!("setvar {U} DIALSTATUS=CHANUNAVAIL"))
+        .await;
+    h.wait_until(
+        || {
+            h.ari
+                .actions()
+                .iter()
+                .filter(|a| **a == continued(U))
+                .count()
+                == 2
+        },
+        "secondo continue",
+    )
+    .await;
+    assert_eq!(
+        h.ari
+            .actions()
+            .iter()
+            .filter(|a| **a == format!("setvar {U} DIALSTATUS=BUSY"))
+            .count(),
+        1
     );
 }
 
@@ -984,7 +1125,7 @@ async fn logs_have_no_numbers() {
     h.wait_for(&format!("destroy {BRIDGE}")).await;
     h.ari.fail("continue_in_dialplan", 500, 2);
     h.start_named("1795506737.3", NAME, "boh");
-    h.wait_for("hangup 1795506737.3").await;
+    h.wait_for("setvar 1795506737.3 TIMEOUT(absolute)=1").await;
     h.ari.add_channel(live(
         "1795506737.4",
         NAME,
@@ -1006,4 +1147,119 @@ async fn logs_have_no_numbers() {
         assert!(!line.contains(CALLER_NAME), "{line}");
         assert!(!line.contains("PJSIP/"), "{line}");
     }
+}
+
+#[tokio::test]
+async fn reconcile_lonely_answered_caller_settles() {
+    // Chi chiama era già `Up` (DID con annuncio, IVR) e la gamba è uscita
+    // mentre il server era fermo: esito, non chiusura.
+    let h = harness().await;
+    h.ari
+        .add_channel(live(U, NAME, "Up", "yggdrasil-calls,dial,acme"));
+    h.ari.add_bridge(BRIDGE, &[U]);
+    h.ari.set_var(U, "SHARED(YGG_SC_RESULT)", "NOANSWER,19");
+    h.connected();
+    h.wait_for(&continued(U)).await;
+    assert_eq!(
+        h.ari.actions(),
+        [
+            format!("destroy {BRIDGE}"),
+            format!("setvar {U} DIALSTATUS=NOANSWER"),
+            format!("setvar {U} YGG_DIALCAUSE=19"),
+            handled(U),
+            continued(U),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reconcile_rebuilds_ringing_session() {
+    // Riavvio durante lo squillo: la gamba non ha risposto, la sessione
+    // ricostruita aspetta e la mancata risposta dà l'esito a chi chiama.
+    let h = harness().await;
+    h.ari
+        .add_channel(live(U, NAME, "Ring", "yggdrasil-calls,dial,acme"));
+    h.ari.add_channel(live(
+        LEG,
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;1",
+        "Ringing",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.ari.add_bridge(BRIDGE, &[U, LEG]);
+    h.connected();
+    h.settle().await;
+    assert!(h.ari.actions().is_empty(), "{:?}", h.ari.actions());
+    assert!(h.registry.calls_of("acme").is_empty());
+
+    h.ari.set_var(U, "SHARED(YGG_SC_RESULT)", "BUSY,17");
+    h.destroyed(LEG);
+    h.wait_for(&continued(U)).await;
+    assert_eq!(
+        h.ari.actions(),
+        [
+            format!("destroy {BRIDGE}"),
+            format!("setvar {U} DIALSTATUS=BUSY"),
+            format!("setvar {U} YGG_DIALCAUSE=17"),
+            handled(U),
+            continued(U),
+        ]
+    );
+    assert!(!h.ari.has(&format!("hangup {U}")));
+}
+
+#[tokio::test]
+async fn reconcile_rebuilt_ringing_session_registers_on_answer() {
+    let h = harness().await;
+    h.ari
+        .add_channel(live(U, NAME, "Ring", "yggdrasil-calls,dial,acme"));
+    h.ari.add_channel(live(
+        LEG,
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;1",
+        "Ringing",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.ari.add_bridge(BRIDGE, &[U, LEG]);
+    h.ari.set_var(U, "CHANNEL(linkedid)", LINKEDID);
+    h.connected();
+    h.settle().await;
+    h.answered(LEG);
+    h.wait_until(|| h.registry.by_linkedid(LINKEDID).is_some(), "registro")
+        .await;
+    assert!(h.ari.has(&format!("answer {U}")));
+}
+
+#[tokio::test]
+async fn reconcile_orphan_leg_closed() {
+    // Una gamba fuori da ogni bridge e senza sessione.
+    let h = harness().await;
+    h.ari.add_channel(live(
+        LEG,
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;1",
+        "Ringing",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.connected();
+    h.wait_for(&format!("hangup {LEG}")).await;
+    h.settle().await;
+    assert_eq!(h.ari.actions(), [format!("hangup {LEG}")]);
+}
+
+#[tokio::test]
+async fn reconnect_registers_leg_answered_meanwhile() {
+    // La gamba ha risposto durante la disconnessione (evento perso).
+    let h = harness().await;
+    h.ringing().await;
+    h.ari
+        .add_channel(live(U, NAME, "Up", "yggdrasil-calls,dial,acme"));
+    h.ari.add_channel(live(
+        LEG,
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;1",
+        "Up",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.connected();
+    h.wait_until(|| h.registry.by_linkedid(LINKEDID).is_some(), "registro")
+        .await;
+    assert!(h.ari.has(&format!("answer {U}")));
+    assert!(!h.ari.has(&continued(U)));
 }

@@ -4,9 +4,9 @@
 //! - le azioni semplici sono passi: alla prima che fallisce il runner si
 //!   ferma e manda `AriFailed`;
 //! - un lotto [`Action::Close`] gira sempre per intero; gli errori vanno nel
-//!   log e non diventano `AriFailed`. Un `Close` annidato (la sessione non lo
-//!   emette) viene eseguito in linea nel lotto che lo contiene, un livello
-//!   solo; più in fondo è ignorato con un avviso.
+//!   log e non diventano `AriFailed`. I `Close` annidati (la sessione non li
+//!   emette) si aprono a ogni livello e le loro azioni girano in linea, in
+//!   ordine.
 //!
 //! Scelte del runner:
 //! - `ClearGuard`: 404 o 409 → `GuardFailed` (canale già uscito per la
@@ -22,29 +22,30 @@
 //!   (gli eventi di `yggdrasil-calls` non lo portano); senza, l'`uniqueid`.
 //! - `Continue` ([`continue_caller`]): 404 o 409 vuol dire che il canale non
 //!   è più in Stasis e non c'è altro da fare; un altro errore si riprova una
-//!   volta e, se resta, il canale viene chiuso come ultima risorsa (sarebbe
-//!   rimasto in Stasis senza guardia per sempre).
+//!   volta e, se resta, si riarma la guardia con `TIMEOUT(absolute)=1`:
+//!   l'estensione `T` di `sys_dial` porta al `Dial()` classico. Solo se
+//!   anche questa scrittura fallisce il canale viene chiuso (sarebbe rimasto
+//!   in Stasis senza guardia per sempre).
+//! - `Reconnected`: le parti uscite durante la disconnessione valgono come
+//!   uscite adesso; una gamba `Up` mentre la sessione squilla vale come
+//!   risposta.
 //! - `RemoveFromBridge` tollera 404 e 422, `DestroyBridge` 404.
 
-use super::session::{Action, BRIDGE_TYPE, CallSession, Input, parse_result};
+use super::session::{Action, BRIDGE_TYPE, CallSession, Input, RESULT_VAR, State, parse_result};
 use super::{CallEvent, CallHandle, CallSessions, Sender, Shared};
 use crate::call_services::{ServicesAri, ServicesContext, tenant_db};
 use std::collections::HashSet;
 use tokio::sync::mpsc::{UnboundedReceiver, WeakUnboundedSender};
 use yggdrasil_ari::{AriError, StasisEvent, tenant_of};
-use yggdrasil_telephony::config_gen::SC_RESULT_VAR;
 
 /// Variabile della guardia scritta dal dialplan prima di `Stasis()`.
 pub const GUARD_VAR: &str = "TIMEOUT(absolute)";
+/// Guardia riarmata quando `continue` non riesce: fra un secondo `T`.
+pub const LAST_RESORT_GUARD: &str = "1";
 /// Funzione letta per il nome del canale di chi chiama.
 pub const NAME_VAR: &str = "CHANNEL(name)";
 /// Funzione letta per il `linkedid` della chiamata.
 pub const LINKEDID_VAR: &str = "CHANNEL(linkedid)";
-
-/// `SHARED(YGG_SC_RESULT)`, l'esito scritto dalla gamba su chi chiama.
-pub fn result_var() -> String {
-    format!("SHARED({SC_RESULT_VAR})")
-}
 
 /// Stato HTTP di un errore ARI, se è una risposta.
 pub(crate) fn status(error: &AriError) -> Option<u16> {
@@ -78,6 +79,23 @@ pub(crate) async fn continue_caller(ari: &dyn ServicesAri, channel: &str) {
                 describe(error)
             ),
         }
+    }
+    // Ultima risorsa senza rifiuto: la guardia riarmata fa scattare `T` di
+    // `sys_dial`, che porta al `Dial()` classico (`plain`).
+    match ari
+        .set_variable(channel, GUARD_VAR, LAST_RESORT_GUARD)
+        .await
+    {
+        Ok(()) => {
+            tracing::error!(
+                "chiamate: {channel} resterebbe in Stasis; guardia riarmata ({LAST_RESORT_GUARD} s)"
+            );
+            return;
+        }
+        Err(error) => tracing::error!(
+            "chiamate: guardia di {channel} non riarmata: {}",
+            describe(error)
+        ),
     }
     tracing::error!("chiamate: {channel} resterebbe in Stasis senza guardia; chiuso");
     if let Err(error) = ari.hangup(channel).await {
@@ -205,11 +223,7 @@ impl Runner {
     /// (la sessione non mette nei lotti azioni che rispondono).
     async fn close(&self, session: &CallSession, lot: Vec<Action>) -> Option<Input> {
         let mut reply = None;
-        let flat = lot.into_iter().flat_map(|action| match action {
-            Action::Close(inner) => inner,
-            other => vec![other],
-        });
-        for action in flat {
+        for action in flatten(lot) {
             match self.step(session, &action).await {
                 Outcome::Done => {}
                 Outcome::Reply(input) => reply = Some(input),
@@ -301,7 +315,7 @@ impl Runner {
                 other => other,
             },
             Action::ReadResult => {
-                return match ari.get_variable(caller, &result_var()).await {
+                return match ari.get_variable(caller, RESULT_VAR).await {
                     Ok(value) => {
                         Outcome::Reply(Input::Result(value.as_deref().and_then(parse_result)))
                     }
@@ -322,10 +336,8 @@ impl Runner {
             Action::Hangup { channel } if channel.is_empty() => Ok(()),
             Action::Hangup { channel } => ari.hangup(channel).await,
             Action::Abandon => Ok(()),
-            Action::Close(_) => {
-                tracing::warn!("chiamate: lotto di chiusura annidato ignorato ({caller})");
-                Ok(())
-            }
+            // Un passo non è mai un lotto: `drive` e `close` li aprono prima.
+            Action::Close(_) => Ok(()),
         };
         match result {
             Ok(()) => Outcome::Done,
@@ -381,7 +393,18 @@ impl Runner {
                 return;
             }
         };
-        let live: HashSet<String> = channels.into_iter().map(|channel| channel.id).collect();
+        let live: HashSet<String> = channels.iter().map(|channel| channel.id.clone()).collect();
+        // La gamba ha risposto durante la disconnessione.
+        let leg_up = channels
+            .iter()
+            .any(|channel| channel.id == session.leg() && channel.state == "Up");
+        if leg_up && session.state() == State::Ringing {
+            tracing::info!(
+                "chiamate: {} ha risposto durante la disconnessione",
+                session.leg()
+            );
+            self.drive(session, Input::LegAnswered).await;
+        }
         for channel in [session.caller().to_string(), session.leg().to_string()] {
             if session.is_finished() {
                 break;
@@ -395,6 +418,16 @@ impl Runner {
             }
         }
     }
+}
+
+/// Azioni di un lotto con i lotti annidati aperti, a ogni livello, in ordine.
+fn flatten(lot: Vec<Action>) -> Vec<Action> {
+    lot.into_iter()
+        .flat_map(|action| match action {
+            Action::Close(inner) => flatten(inner),
+            other => vec![other],
+        })
+        .collect()
 }
 
 /// Nome di un'azione per i log (senza valori).

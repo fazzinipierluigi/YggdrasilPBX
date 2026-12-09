@@ -4,19 +4,29 @@
 //! canali):
 //! - bridge `ygg-call-*` vuoto (o solo con canali spariti): distrutto;
 //! - bridge `ygg-call-*` con un canale solo: si chiudono il canale e il
-//!   bridge. Eccezione: se il canale è chi chiama ancora senza risposta
-//!   (la gamba è uscita prima di rispondere mentre il server era giù), si
-//!   distrugge il bridge e lo si tratta come chi aspetta un esito (§6.4:
-//!   «completa chi aspetta un esito»);
+//!   bridge. Eccezione: se il canale è chi chiama (la gamba è uscita mentre
+//!   il server era giù), si distrugge il bridge e lo si tratta come chi
+//!   aspetta un esito (§6.4: «completa chi aspetta un esito»), anche se è
+//!   già `Up` (risposto dal dialplan prima del `Dial`: DID con annuncio,
+//!   IVR);
 //! - chi chiama in `yggdrasil-calls` (`dial`) senza bridge e senza gamba:
 //!   con un esito in `SHARED(YGG_SC_RESULT)` lo si applica come al passo 10
 //!   del §6.2, altrimenti `continue` senza `YGG_SC_HANDLED` (ripiego);
-//! - bridge con due canali vivi: si ricostruisce la sessione `Talking` e la
-//!   si registra nel [`CallRegistry`].
+//! - bridge con due canali vivi: si ricostruisce la sessione. Se il `;1`
+//!   della gamba (`ygg-leg-{uniqueid}`) è `Up`, o se al suo posto c'è un
+//!   canale entrato con un trasferimento, la chiamata era risposta: sessione
+//!   `Talking`, registrata nel [`CallRegistry`]. Altrimenti la gamba squilla
+//!   ancora: sessione `Ringing`, non registrata, che alla mancata risposta
+//!   dà l'esito a chi chiama;
+//! - gamba `ygg-leg-*` fuori da ogni bridge e senza sessione: chiusa.
+//!
+//! Prima di ogni `continue` si ricontrolla che nessuna sessione possieda
+//! il canale (uno `StasisStart` arrivato durante la riconciliazione).
 
-use super::runner::{LINKEDID_VAR, continue_caller, describe, result_var, status};
+use super::runner::{LINKEDID_VAR, continue_caller, describe, status};
 use super::session::{
-    CallSession, DIAL_ARG, DIALSTATUS_VAR, LEG_ARG, bridge_id, leg_id, parse_result,
+    CallSession, DIAL_ARG, DIALSTATUS_VAR, LEG_ARG, RESULT_VAR, bridge_id, dial_cause, leg_id,
+    parse_result,
 };
 use super::{CallHandle, CallRegistry, CallSessions};
 use crate::call_services::ServicesAri;
@@ -35,8 +45,12 @@ pub struct CallsReconcileReport {
     pub results_applied: usize,
     /// Chi chiama riportato nel dialplan senza esito (ripiego).
     pub fallbacks: usize,
-    /// Sessioni `Talking` ricostruite.
+    /// Sessioni `Talking` ricostruite (chiamate risposte).
     pub rebuilt: usize,
+    /// Sessioni `Ringing` ricostruite (gamba che squilla ancora).
+    pub rebuilt_ringing: usize,
+    /// Gambe fuori da ogni bridge e senza sessione, chiuse.
+    pub orphan_legs_closed: usize,
 }
 
 /// Argomenti di `Stasis()` di un canale in `yggdrasil-calls`: tipo
@@ -94,17 +108,14 @@ pub async fn reconcile(
                 destroy(ari, &bridge.id).await;
                 report.empty_destroyed += 1;
             }
-            [only]
-                if only.id == uniqueid
-                    && only.state != "Up"
-                    && calls_args(only).is_some_and(|(kind, _)| kind == DIAL_ARG) =>
-            {
+            [only] if only.id == uniqueid => {
                 tracing::info!(
-                    "chiamate: {} solo nel bridge senza risposta; esito della gamba",
-                    only.id
+                    "chiamate: {} solo nel bridge {}; esito della gamba",
+                    only.id,
+                    bridge.id
                 );
                 destroy(ari, &bridge.id).await;
-                settle(ari, &only.id, &mut report).await;
+                settle(ari, sessions, &only.id, &mut report).await;
             }
             [only] => {
                 tracing::info!(
@@ -118,10 +129,11 @@ pub async fn reconcile(
                 destroy(ari, &bridge.id).await;
                 report.lonely_closed += 1;
             }
-            _ => {
-                rebuild(ari, registry, sessions, uniqueid, &alive).await;
-                report.rebuilt += 1;
-            }
+            _ => match rebuild(ari, registry, sessions, uniqueid, &alive).await {
+                Some(true) => report.rebuilt += 1,
+                Some(false) => report.rebuilt_ringing += 1,
+                None => {}
+            },
         }
     }
     for channel in &channels {
@@ -135,7 +147,21 @@ pub async fn reconcile(
             continue;
         }
         tracing::info!("chiamate: {} in attesa senza sessione", channel.id);
-        settle(ari, &channel.id, &mut report).await;
+        settle(ari, sessions, &channel.id, &mut report).await;
+    }
+    let leg_prefix = leg_id("");
+    for channel in &channels {
+        if !channel.id.starts_with(leg_prefix.as_str())
+            || bridged.contains(channel.id.as_str())
+            || sessions.is_live(&channel.id)
+        {
+            continue;
+        }
+        tracing::info!("chiamate: gamba {} fuori dai bridge; chiusa", channel.id);
+        if let Err(error) = ari.hangup(&channel.id).await {
+            tracing::warn!("chiamate: chiusura di {}: {}", channel.id, describe(error));
+        }
+        report.orphan_legs_closed += 1;
     }
     Ok(report)
 }
@@ -150,12 +176,22 @@ async fn destroy(ari: &dyn ServicesAri, bridge: &str) {
 }
 
 /// Chi chiama aspetta un esito: lo si applica se c'è, altrimenti ripiego.
-async fn settle(ari: &dyn ServicesAri, channel: &str, report: &mut CallsReconcileReport) {
-    let raw = ari.get_variable(channel, &result_var()).await;
+/// Nulla se intanto una sessione ha preso il canale.
+async fn settle(
+    ari: &dyn ServicesAri,
+    sessions: &CallSessions,
+    channel: &str,
+    report: &mut CallsReconcileReport,
+) {
+    if sessions.is_live(channel) {
+        return;
+    }
+    let raw = ari.get_variable(channel, RESULT_VAR).await;
     let result = raw.ok().flatten().as_deref().and_then(parse_result);
     match result {
         Some((dial_status, cause)) => {
             tracing::info!("chiamate: esito {dial_status} ({cause}) applicato a {channel}");
+            let cause = dial_cause(&cause);
             for (name, value) in [
                 (DIALSTATUS_VAR, dial_status.as_str()),
                 (DIAL_CAUSE_VAR, cause.as_str()),
@@ -172,32 +208,32 @@ async fn settle(ari: &dyn ServicesAri, channel: &str, report: &mut CallsReconcil
             report.fallbacks += 1;
         }
     }
+    if sessions.is_live(channel) {
+        tracing::info!("chiamate: {channel} preso da una sessione; nessun continue");
+        return;
+    }
     continue_caller(ari, channel).await;
 }
 
-/// Bridge con due canali vivi: sessione `Talking` ricostruita.
+/// Bridge con due canali vivi: sessione ricostruita. `Some(true)` se la
+/// chiamata era risposta (`Talking`, registrata), `Some(false)` se la gamba
+/// squilla ancora (`Ringing`), `None` se i canali non bastano.
 async fn rebuild(
     ari: &dyn ServicesAri,
     registry: &CallRegistry,
     sessions: &CallSessions,
     uniqueid: &str,
     alive: &[&AriChannel],
-) {
+) -> Option<bool> {
     let leg_name = leg_id(uniqueid);
-    let Some(caller) = alive
+    let caller = alive
         .iter()
         .find(|c| c.id == uniqueid)
-        .or_else(|| alive.iter().find(|c| c.id != leg_name))
-    else {
-        return;
-    };
-    let Some(leg) = alive
+        .or_else(|| alive.iter().find(|c| c.id != leg_name))?;
+    let leg = alive
         .iter()
         .find(|c| c.id == leg_name)
-        .or_else(|| alive.iter().find(|c| c.id != caller.id))
-    else {
-        return;
-    };
+        .or_else(|| alive.iter().find(|c| c.id != caller.id))?;
     let slug = alive
         .iter()
         .find_map(|c| {
@@ -218,10 +254,20 @@ async fn rebuild(
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| uniqueid.to_string()),
     };
+    // Il `;1` originale non `Up` vuol dire squillo in corso; un canale
+    // diverso al posto della gamba è entrato con un trasferimento, che
+    // avviene solo dopo la risposta.
+    let answered = leg.id != leg_name || leg.state == "Up";
     tracing::info!(
-        "chiamate: sessione di {} ricostruita (tenant {slug}, linkedid {linkedid})",
+        "chiamate: sessione di {} ricostruita (tenant {slug}, linkedid {linkedid}, risposta {answered})",
         bridge_id(uniqueid)
     );
+    if !answered {
+        sessions.resume(CallSession::resumed(
+            &caller.id, uniqueid, &slug, &leg.id, false,
+        ));
+        return Some(false);
+    }
     registry.register(CallHandle {
         tenant: slug.clone(),
         linkedid,
@@ -230,7 +276,10 @@ async fn rebuild(
         leg_channel: leg.id.clone(),
         answered: true,
     });
-    sessions.resume(CallSession::resumed(&caller.id, uniqueid, &slug, &leg.id));
+    sessions.resume(CallSession::resumed(
+        &caller.id, uniqueid, &slug, &leg.id, true,
+    ));
+    Some(true)
 }
 
 #[cfg(test)]

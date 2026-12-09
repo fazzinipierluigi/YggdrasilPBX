@@ -302,12 +302,12 @@ Stati: `Guarding` (timeout da annullare) → `Bridging` (bridge e gamba in creaz
 | Ingresso | Stato | Azioni |
 |---|---|---|
 | `Start { caller, args: ["dial", slug] }` | — | `ClearGuard(caller)` |
-| `GuardCleared` | `Guarding` | `CheckTenant`; poi `CreateBridge`, `AddToBridge(caller)`, `CreateLeg`, `AddToBridge(leg)`, `DialLeg` |
+| `GuardCleared` | `Guarding` | `SetVar SHARED(YGG_SC_RESULT)=` vuota (nota 2026-12-09: azzera l'esito di un `Dial` precedente dello stesso canale; se fallisce, ripiego), `CheckTenant`; poi `CreateBridge`, `AddToBridge(caller)`, `CreateLeg`, `AddToBridge(leg)`, `DialLeg` |
 | `GuardFailed` (404/409) | `Guarding` | nessuna; `Abandoned` |
 | `TenantRejected` o errore ARI prima di `DialLeg` | qualsiasi prima di `Ringing` | `DestroyBridge` se creato, `HangupLeg` se creata, `Continue(caller)` senza `YGG_SC_HANDLED` |
 | `LegAnswered` | `Ringing` | `Answer(caller)` (idempotente), `Register` |
 | `LegDestroyed` | `Ringing` | `RemoveFromBridge(caller)`, `DestroyBridge`, `ReadResult(caller)` |
-| `Result(status, cause)` | `Resulting` | `SetVar DIALSTATUS`, `SetVar YGG_DIALCAUSE`, `SetVar YGG_SC_HANDLED=1`, `Continue(caller)` |
+| `Result(status, cause)` | `Resulting` | `SetVar DIALSTATUS`, `SetVar YGG_DIALCAUSE` (vuota se la causa è `0`, come il dialplan dopo il `Dial()` classico), `SetVar YGG_SC_HANDLED=1`, `Continue(caller)` |
 | `Result` vuoto o illeggibile | `Resulting` | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE` vuota, `YGG_SC_HANDLED=1`, `Continue` **[scelta mia]** (nota 2026-12-09: vuota e non `0`, perché `Hangup(0)` scrive un avviso e chiude con 16 come `Hangup()` vuoto) |
 | `LegDestroyed` o `CallerDestroyed` | `Talking` | `Hangup` dell'altra parte, `DestroyBridge`, `Unregister` |
 | `CallerDestroyed` | `Ringing` o prima | `HangupLeg` se c'è, `DestroyBridge` se c'è |
@@ -335,13 +335,17 @@ prima di crearla, con l'id scelto). `Start` con argomenti sconosciuti: `continue
 A ogni `Connected` del WebSocket di `yggdrasil-calls` (e all'avvio), dopo
 `GET /channels` e `GET /bridges`:
 - bridge `ygg-call-*` con un canale solo e nessuna sessione viva: si chiude il canale e il
-  bridge;
+  bridge; se il canale è chi chiama, anche già `Up`, si distrugge il bridge e lo si tratta
+  come il caso di chi aspetta un esito (nota 2026-12-09);
 - bridge `ygg-call-*` vuoto: si distrugge;
 - canale di chi chiama in `yggdrasil-calls` senza bridge e senza gamba: se
   `SHARED(YGG_SC_RESULT)` ha un esito, lo si applica come al passo 10 del §6.2; altrimenti
   `continue` senza `YGG_SC_HANDLED` (ripiego);
 - bridge con due canali vivi: si ricostruisce la sessione `Talking` e la si registra nel
-  `CallRegistry` (il pezzo 5 potrà controllarla).
+  `CallRegistry` (il pezzo 5 potrà controllarla) se il `;1` della gamba è `Up` (o se al suo
+  posto c'è un canale entrato con un trasferimento); altrimenti la gamba squilla ancora e si
+  ricostruisce una sessione `Ringing` non registrata (nota 2026-12-09);
+- gamba `ygg-leg-*` fuori da ogni bridge e senza sessione: si chiude (nota 2026-12-09).
 
 ### 8.5 Registro per i pezzi 5 e 11
 
@@ -448,7 +452,7 @@ Asterisk.
 | bridge | tipo `mixing`, id `ygg-call-{uniqueid}` |
 | guardia | `TIMEOUT(absolute)=3` prima di `Stasis()`; il server scrive `TIMEOUT(absolute)=0` come prima azione |
 | variabili su chi chiama | `YGG_SC_DIAL`, `YGG_SC_TIMEOUT`, `YGG_SC_OPTIONS`, `YGG_SC_ORIGIN` (`<context>,<exten>`), `YGG_SC_HANDLED` (`1` dal server), `DIALSTATUS`, `YGG_DIALCAUSE` |
-| esito della gamba | `SHARED(YGG_SC_RESULT)` su chi chiama = `<DIALSTATUS>,<HANGUPCAUSE>` |
+| esito della gamba | `SHARED(YGG_SC_RESULT)` su chi chiama = `<DIALSTATUS>,<HANGUPCAUSE>`; il server lo azzera (valore vuoto) dopo `TIMEOUT(absolute)=0`, a ogni ingresso (nota 2026-12-09) |
 | variabili della gamba | `YGG_SC_FROM` (`uniqueid` di chi chiama) e le `LEG_INHERITED_VARS` (11) |
 | `dial` della gamba | `POST /channels/{leg}/dial?caller={chi chiama}`, senza `timeout` |
 | fine dopo la risposta | `DELETE /channels/{id}?reason=normal` dell'altra parte |

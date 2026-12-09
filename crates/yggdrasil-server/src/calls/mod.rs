@@ -288,12 +288,11 @@ pub async fn run_calls(
                 }
             }
             StasisEvent::Start { args, .. } => {
-                // L'id di un canale è il suo `uniqueid`; il nome lo legge il
-                // runner al controllo del tenant.
+                // L'id di un canale è il suo `uniqueid`; il nome (per
+                // `tenant_of`) lo legge il runner al controllo del tenant.
                 let start = Input::Start {
                     caller: channel.clone(),
                     uniqueid: channel.clone(),
-                    channel_name: String::new(),
                     args,
                 };
                 sessions.open(&channel, start);

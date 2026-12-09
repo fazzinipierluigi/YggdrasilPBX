@@ -34,7 +34,7 @@
 //! ripiego (`Continue`); se il canale era già uscito, il `Continue` fallisce
 //! senza danni. Il runner non deve ritentare `ClearGuard`.
 
-use yggdrasil_ari::{AppCreate, tenant_of};
+use yggdrasil_ari::AppCreate;
 use yggdrasil_telephony::config_gen::{
     CALLS_APP, DIAL_CAUSE_VAR, SC_HANDLED_VAR, dial_leg_context,
 };
@@ -49,6 +49,9 @@ pub const BRIDGE_TYPE: &str = "mixing";
 pub const DIALSTATUS_VAR: &str = "DIALSTATUS";
 /// `DIALSTATUS` scritto quando l'esito della gamba manca o è illeggibile.
 pub const UNREADABLE_STATUS: &str = "CHANUNAVAIL";
+/// Esito della gamba su chi chiama: `SHARED(YGG_SC_RESULT)`, letto dopo la
+/// gamba e azzerato a ogni ingresso.
+pub const RESULT_VAR: &str = "SHARED(YGG_SC_RESULT)";
 /// `YGG_DIALCAUSE` scritto quando l'esito della gamba manca o è illeggibile:
 /// vuota, perché su Asterisk 22.11 `Hangup(0)` scrive un avviso nel log e
 /// chiude comunque con 16, mentre `Hangup()` con la variabile vuota chiude
@@ -81,6 +84,18 @@ pub fn leg_request(slug: &str, caller_id: &str, uniqueid: &str) -> AppCreate {
     }
 }
 
+/// Valore di `YGG_DIALCAUSE` per la causa `cause` dell'esito: `0` diventa
+/// vuota, come fa il dialplan dopo il `Dial()` classico, perché su Asterisk
+/// 22.11 `Hangup(0)` scrive un avviso e chiude comunque con 16, mentre
+/// `Hangup()` con la variabile vuota chiude con 16 senza avviso.
+pub fn dial_cause(cause: &str) -> String {
+    if cause == "0" {
+        String::new()
+    } else {
+        cause.to_string()
+    }
+}
+
 /// Esito `<DIALSTATUS>,<HANGUPCAUSE>` letto da `SHARED(YGG_SC_RESULT)`.
 /// `None` se il valore è vuoto, se manca la virgola o se una delle due parti
 /// non ha la forma attesa (stato in maiuscole, causa numerica): il server
@@ -100,7 +115,6 @@ pub enum Input {
     Start {
         caller: String,
         uniqueid: String,
-        channel_name: String,
         args: Vec<String>,
     },
     /// `TIMEOUT(absolute)=0` scritto (204).
@@ -142,7 +156,10 @@ pub enum Action {
     CreateLeg(AppCreate),
     /// `dial` della gamba con chi chiama come `caller`, senza `timeout`.
     DialLeg,
-    /// Risponde a chi chiama (idempotente: 204 anche se già risposto).
+    /// Risponde a chi chiama (idempotente: 204 anche se già risposto). Il
+    /// runner ne ignora il fallimento (solo un avviso nel log) e prosegue con
+    /// `Register`: dopo la risposta della gamba Asterisk ha già risposto a chi
+    /// chiama, e in `Talking` la sessione ignora comunque `AriFailed`.
     Answer,
     /// Registra la chiamata nel `CallRegistry`.
     Register,
@@ -198,7 +215,6 @@ pub struct CallSession {
     state: State,
     caller: String,
     uniqueid: String,
-    channel_name: String,
     slug: String,
     /// Id del `;1` della gamba, una volta richiesta.
     leg: Option<String>,
@@ -216,20 +232,25 @@ impl CallSession {
             state: State::Idle,
             caller: String::new(),
             uniqueid: String::new(),
-            channel_name: String::new(),
             slug: String::new(),
             leg: None,
         }
     }
 
-    /// Sessione `Talking` ricostruita dalla riconciliazione (spec §8.4): un
-    /// bridge `ygg-call-{uniqueid}` con due canali vivi e nessuna sessione.
-    pub fn resumed(caller: &str, uniqueid: &str, slug: &str, leg: &str) -> Self {
+    /// Sessione ricostruita dalla riconciliazione (spec §8.4): un bridge
+    /// `ygg-call-{uniqueid}` con due canali vivi e nessuna sessione.
+    /// `Talking` se la gamba ha risposto (`answered`), altrimenti `Ringing`:
+    /// la gamba squilla ancora e la mancata risposta deve dare l'esito a chi
+    /// chiama.
+    pub fn resumed(caller: &str, uniqueid: &str, slug: &str, leg: &str, answered: bool) -> Self {
         Self {
-            state: State::Talking,
+            state: if answered {
+                State::Talking
+            } else {
+                State::Ringing
+            },
             caller: caller.to_string(),
             uniqueid: uniqueid.to_string(),
-            channel_name: String::new(),
             slug: slug.to_string(),
             leg: Some(leg.to_string()),
         }
@@ -299,10 +320,9 @@ impl CallSession {
                 Input::Start {
                     caller,
                     uniqueid,
-                    channel_name,
                     args,
                 },
-            ) => self.start(caller, uniqueid, channel_name, &args),
+            ) => self.start(caller, uniqueid, &args),
             (State::Guarding, Input::GuardCleared) => self.guard_cleared(),
             (State::Guarding, Input::GuardFailed) => {
                 self.state = State::Abandoned;
@@ -370,16 +390,9 @@ impl CallSession {
         }
     }
 
-    fn start(
-        &mut self,
-        caller: String,
-        uniqueid: String,
-        channel_name: String,
-        args: &[String],
-    ) -> Vec<Action> {
+    fn start(&mut self, caller: String, uniqueid: String, args: &[String]) -> Vec<Action> {
         self.caller = caller;
         self.uniqueid = uniqueid;
-        self.channel_name = channel_name;
         match args {
             [kind, slug] if kind == DIAL_ARG && !slug.is_empty() => {
                 self.slug = slug.clone();
@@ -396,17 +409,23 @@ impl CallSession {
         }
     }
 
-    /// Guardia annullata: un canale PJSIP di un altro tenant torna subito al
-    /// `Dial()` classico; altrimenti si controlla il tenant.
+    /// Guardia annullata: si azzera l'esito di un `Dial` precedente dello
+    /// stesso canale (`SHARED(YGG_SC_RESULT)`, che il dialplan non azzera) e
+    /// si controlla il tenant. Il controllo del canale `PJSIP/…`
+    /// (`tenant_of`) è nel runner, insieme a quello del tenant attivo: il nome
+    /// del canale non arriva con lo `StasisStart`. Se l'azzeramento fallisce,
+    /// `AriFailed` in `Checking` dà il ripiego.
     fn guard_cleared(&mut self) -> Vec<Action> {
-        let pjsip = self.channel_name.starts_with("PJSIP/");
-        if pjsip && tenant_of(&self.channel_name, std::slice::from_ref(&self.slug)).is_none() {
-            return self.fall_back();
-        }
         self.state = State::Checking;
-        vec![Action::CheckTenant {
-            slug: self.slug.clone(),
-        }]
+        vec![
+            Action::SetVar {
+                name: RESULT_VAR,
+                value: String::new(),
+            },
+            Action::CheckTenant {
+                slug: self.slug.clone(),
+            },
+        ]
     }
 
     fn bridge_and_dial(&mut self) -> Vec<Action> {
@@ -469,7 +488,7 @@ impl CallSession {
             },
             Action::SetVar {
                 name: DIAL_CAUSE_VAR,
-                value: cause,
+                value: dial_cause(&cause),
             },
             Action::SetVar {
                 name: SC_HANDLED_VAR,
@@ -485,14 +504,12 @@ mod tests {
     use super::*;
 
     const UID: &str = "1795506737.1";
-    const NAME: &str = "PJSIP/acme-100-00000001";
     const LEG: &str = "ygg-leg-1795506737.1";
 
     fn start_input(args: &[&str]) -> Input {
         Input::Start {
             caller: UID.to_string(),
             uniqueid: UID.to_string(),
-            channel_name: NAME.to_string(),
             args: args.iter().map(|a| a.to_string()).collect(),
         }
     }
@@ -603,9 +620,12 @@ mod tests {
         let actions = session.on(Input::GuardCleared);
         assert_eq!(
             actions,
-            [Action::CheckTenant {
-                slug: "acme".to_string()
-            }]
+            [
+                set("SHARED(YGG_SC_RESULT)", ""),
+                Action::CheckTenant {
+                    slug: "acme".to_string()
+                }
+            ]
         );
         assert_eq!(session.state(), State::Checking);
     }
@@ -670,44 +690,6 @@ mod tests {
         assert_eq!(actions, close(vec![Action::Continue]));
         assert!(!sets_handled(&actions));
         assert_eq!(session.state(), State::Closed);
-
-        // Canale PJSIP di un altro tenant: nessun controllo, subito il
-        // ripiego.
-        for (name, slug) in [
-            ("PJSIP/other-100-00000001", "acme"),
-            // `acme-100` non è prefisso di `acme`: il canale è dell'interno
-            // 100 di `acme`.
-            ("PJSIP/acme-100-00000001", "acme-100"),
-            ("PJSIP/acme-00000001", "acme"),
-        ] {
-            let mut session = CallSession::new();
-            session.on(Input::Start {
-                caller: UID.to_string(),
-                uniqueid: UID.to_string(),
-                channel_name: name.to_string(),
-                args: vec!["dial".to_string(), slug.to_string()],
-            });
-            let actions = session.on(Input::GuardCleared);
-            assert_eq!(actions, close(vec![Action::Continue]), "{name} {slug}");
-            assert!(session.is_finished());
-        }
-    }
-
-    #[test]
-    fn non_pjsip_channel_checks_tenant() {
-        let mut session = CallSession::new();
-        session.on(Input::Start {
-            caller: UID.to_string(),
-            uniqueid: UID.to_string(),
-            channel_name: "IAX2/acme-1".to_string(),
-            args: vec!["dial".to_string(), "acme".to_string()],
-        });
-        assert_eq!(
-            session.on(Input::GuardCleared),
-            [Action::CheckTenant {
-                slug: "acme".to_string()
-            }]
-        );
     }
 
     #[test]
@@ -1080,7 +1062,7 @@ mod tests {
 
     #[test]
     fn resumed_session_closes_like_talking() {
-        let mut session = CallSession::resumed(UID, UID, "acme", LEG);
+        let mut session = CallSession::resumed(UID, UID, "acme", LEG, true);
         assert_eq!(session.state(), State::Talking);
         assert_eq!(session.bridge(), "ygg-call-1795506737.1");
         assert_eq!(session.end_of(LEG), Some(Input::LegDestroyed));
@@ -1089,5 +1071,64 @@ mod tests {
             close(vec![hangup(UID), Action::DestroyBridge, Action::Unregister])
         );
         assert!(session.is_finished());
+    }
+
+    #[test]
+    fn resumed_ringing_session_reads_the_result() {
+        let mut session = CallSession::resumed(UID, UID, "acme", LEG, false);
+        assert_eq!(session.state(), State::Ringing);
+        assert_eq!(
+            session.on(Input::LegDestroyed),
+            [
+                Action::Close(vec![Action::DestroyBridge]),
+                Action::ReadResult
+            ]
+        );
+        let mut session = CallSession::resumed(UID, UID, "acme", LEG, false);
+        assert_eq!(
+            session.on(Input::LegAnswered),
+            [Action::Answer, Action::Register]
+        );
+    }
+
+    #[test]
+    fn result_var_is_the_shared_result() {
+        assert_eq!(
+            RESULT_VAR,
+            format!("SHARED({})", yggdrasil_telephony::config_gen::SC_RESULT_VAR)
+        );
+    }
+
+    #[test]
+    fn guard_reset_failure_falls_back() {
+        // L'azzeramento dell'esito fallisce: `AriFailed` in `Checking`.
+        let mut session = started();
+        let attempted = drive(
+            &mut session,
+            Input::GuardCleared,
+            |a| matches!(a, Action::SetVar { name, .. } if *name == RESULT_VAR),
+            None,
+        );
+        assert_eq!(attempted.last(), Some(&Action::Continue));
+        assert!(session.is_finished());
+    }
+
+    #[test]
+    fn zero_cause_becomes_empty() {
+        let mut session = resulting();
+        let actions = session.on(Input::Result(Some((
+            "CHANUNAVAIL".to_string(),
+            "0".to_string(),
+        ))));
+        assert_eq!(
+            actions,
+            close(vec![
+                set("DIALSTATUS", "CHANUNAVAIL"),
+                set("YGG_DIALCAUSE", ""),
+                set("YGG_SC_HANDLED", "1"),
+                Action::Continue,
+            ])
+        );
+        assert_eq!(dial_cause("17"), "17");
     }
 }
