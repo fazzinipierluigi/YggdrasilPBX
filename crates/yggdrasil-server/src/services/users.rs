@@ -779,21 +779,12 @@ pub async fn create_user(
     new: NewUser,
 ) -> Result<CreatedUser, ServiceError> {
     require_writer(actor)?;
-    validate_username(&new.username)?;
+    let username = new.username.trim().to_string();
+    validate_username(&username)?;
     let display_name = validate_display_name(&new.display_name)?;
     let email = validate_email(new.email)?;
     if let Some(password) = &new.password {
         validate_password("password", password)?;
-    }
-    let roles = all_roles(&tenant.db).await?;
-    let slugs = resolve_roles(new.roles, &roles)?;
-    require_grantable(actor, &slugs, &roles)?;
-    if yggdrasil_auth::user::find_user_by_username(&tenant.db, &new.username)
-        .await
-        .map_err(ServiceError::internal)?
-        .is_some()
-    {
-        return Err(ServiceError::Duplicate { field: "username" });
     }
     let generated_password = match new.password {
         Some(_) => None,
@@ -807,7 +798,7 @@ pub async fn create_user(
     let user = User {
         user_id: uuid::Uuid::new_v4().to_string(),
         display_name,
-        username: new.username,
+        username,
         email,
         password_hash,
         created_at: now,
@@ -818,30 +809,48 @@ pub async fn create_user(
         updated_at: Some(now),
         last_login_at: None,
     };
-    tenant
-        .db
-        .collection::<User>(USERS_COLLECTION)
-        .insert_one(&user)
-        .await
-        .map_err(|error| {
-            if is_duplicate(&error) {
-                ServiceError::Duplicate { field: "username" }
-            } else {
-                ServiceError::internal(error)
-            }
-        })?;
-    if let Err(error) =
-        yggdrasil_acl::assign_roles(&state.mongo, &tenant.slug, &user.user_id, slugs).await
-    {
-        // Senza ruoli l'utente creato a metà non serve: si toglie.
-        let _ = tenant
+    // Ruoli, regole e scritture stanno nel blocco del tenant, come in
+    // `set_user_roles` (l'hash, lento, si è calcolato prima).
+    let slugs = with_admin_lock(&tenant.db, async {
+        let roles = all_roles(&tenant.db).await?;
+        let slugs = resolve_roles(new.roles, &roles)?;
+        require_grantable(actor, &slugs, &roles)?;
+        if yggdrasil_auth::user::find_user_by_username(&tenant.db, &user.username)
+            .await
+            .map_err(ServiceError::internal)?
+            .is_some()
+        {
+            return Err(ServiceError::Duplicate { field: "username" });
+        }
+        tenant
             .db
             .collection::<User>(USERS_COLLECTION)
-            .delete_one(doc! { "_id": &user.user_id })
-            .await;
-        return Err(ServiceError::internal(error));
-    }
-    record_audit(state, tenant, actor, audit::USER_CREATE, &user.username).await;
+            .insert_one(&user)
+            .await
+            .map_err(|error| {
+                if is_duplicate(&error) {
+                    ServiceError::Duplicate { field: "username" }
+                } else {
+                    ServiceError::internal(error)
+                }
+            })?;
+        if let Err(error) =
+            yggdrasil_acl::assign_roles(&state.mongo, &tenant.slug, &user.user_id, slugs.clone())
+                .await
+        {
+            // Senza ruoli l'utente creato a metà non serve: si toglie.
+            let _ = tenant
+                .db
+                .collection::<User>(USERS_COLLECTION)
+                .delete_one(doc! { "_id": &user.user_id })
+                .await;
+            return Err(ServiceError::internal(error));
+        }
+        Ok(slugs)
+    })
+    .await?;
+    let subject = format!("{}: nessuno → {}", user.username, slug_list(&slugs));
+    record_audit(state, tenant, actor, audit::USER_CREATE, &subject).await;
     let view = view_of(&tenant.db, &user.user_id).await?;
     Ok(CreatedUser {
         user: view,
@@ -957,7 +966,8 @@ pub async fn update_user(
 /// riletto l'utente e rifatto le regole; l'audit si scrive subito dopo.
 /// Il resto (sessioni, legame dell'interno con la rigenerazione, dati
 /// personali) è pulizia: un errore resta nel log e la cancellazione è
-/// comunque riuscita (gli avanzi li toglie la pulizia degli orfani).
+/// comunque riuscita: gli avanzi restano nel log con `warn` e non c'è una
+/// pulizia automatica, vanno tolti a mano.
 pub async fn delete_user(
     state: &AppState,
     tenant: &TenantContext,
@@ -1134,10 +1144,10 @@ pub async fn reset_password(
         Ok(target.username)
     })
     .await?;
+    record_audit(state, tenant, actor, audit::USER_PASSWORD_RESET, &username).await;
     delete_user_sessions(&tenant.db, id, None)
         .await
         .map_err(ServiceError::internal)?;
-    record_audit(state, tenant, actor, audit::USER_PASSWORD_RESET, &username).await;
     Ok(generated)
 }
 

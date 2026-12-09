@@ -1023,6 +1023,59 @@ async fn filters_q_active_role() {
 }
 
 #[tokio::test]
+async fn create_audits_assigned_roles() {
+    let fx = fixture().await;
+    let admin = add_user(&fx, "admin", &["tenant-admin"]).await;
+    let admin = actor(&fx, &admin).await;
+    users::create_user(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        new_user("mario", Some("password-lunga"), &["tenant-admin"]),
+    )
+    .await
+    .unwrap();
+    users::create_user(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        new_user("senza", Some("password-lunga"), &[]),
+    )
+    .await
+    .unwrap();
+    let entries = audit::list(&fx.tenant.db).await.unwrap();
+    let subjects: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry.action == audit::USER_CREATE)
+        .map(|entry| entry.subject.as_str())
+        .collect();
+    assert!(
+        subjects.contains(&"mario: nessuno → tenant-admin"),
+        "{subjects:?}"
+    );
+    assert!(
+        subjects.contains(&"senza: nessuno → nessuno"),
+        "{subjects:?}"
+    );
+}
+
+#[tokio::test]
+async fn create_trims_username() {
+    let fx = fixture().await;
+    let admin = add_user(&fx, "admin", &["tenant-admin"]).await;
+    let admin = actor(&fx, &admin).await;
+    let created = users::create_user(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        new_user("  mario ", Some("password-lunga"), &[]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.user.username, "mario");
+}
+
+#[tokio::test]
 async fn platform_assigns_privacy_admin() {
     let fx = fixture().await;
     let id = add_user(&fx, "mario", &["tenant-admin"]).await;
@@ -1089,7 +1142,8 @@ async fn platform_assigns_privacy_admin() {
     assert!(
         pairs
             .iter()
-            .any(|(action, subject)| action == "tenant_user.create" && subject == "acme/luca"),
+            .any(|(action, subject)| action == "tenant_user.create"
+                && subject == "acme/luca: nessuno → privacy-admin"),
         "{pairs:?}"
     );
     assert!(control.iter().all(|entry| entry.user == "pa1"));

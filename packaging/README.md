@@ -2844,6 +2844,9 @@ f4a. Utenti e ruoli (Fase 4, pezzo 1). Gira dopo la 16v e prima dei controlli fi
     prova con la piattaforma (§6.5 vale anche per lei) sul tenant beta; nel caso 8 la password
     reimpostata di `mrossi` è scelta e poi rimessa a `password123`, che usano la TUI e le sezioni
     successive; ordine 1-9, 11, pulizia e per ultimo il 10.
+    Sintomo se due ruoli scritti a mano nel tenant hanno lo stesso nome: la migrazione 9 non crea
+    l'indice unico `name_1` sui ruoli (errore `E11000 duplicate key` con `index: name_1` nel log
+    all'avvio o alla migrazione del tenant); si rinominano i ruoli doppi e si riavvia.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

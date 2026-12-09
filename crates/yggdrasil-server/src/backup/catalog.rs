@@ -85,6 +85,8 @@ pub const TENANT_EXCLUDED: &[&str] = &[
     "voicemail_notifications",
     "voicemail_written_pins",
     "provisioning_unknown",
+    // Blocco di esercizio degli amministratori degli utenti: mai da ripristinare.
+    crate::services::users::ADMIN_LOCK_COLLECTION,
 ];
 
 /// Documenti di `platform_config` (per `_id`) che non si salvano mai: lo stato
@@ -103,5 +105,25 @@ pub fn classify(kind: DbKind, name: &str) -> Classification {
         Classification::Excluded
     } else {
         Classification::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_lock_is_excluded_from_tenant_backups() {
+        assert_eq!(
+            classify(
+                DbKind::Tenant,
+                crate::services::users::ADMIN_LOCK_COLLECTION
+            ),
+            Classification::Excluded
+        );
+        assert_eq!(
+            classify(DbKind::Tenant, "user_admin_lock"),
+            Classification::Excluded
+        );
     }
 }

@@ -16,7 +16,7 @@ use crate::services::users::{
 };
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{app_state, require_platform, require_tenant};
-use crate::ui_users;
+use crate::ui_users::{self, Subject};
 use serde::Serialize;
 use serde_json::Value;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
@@ -50,57 +50,12 @@ fn json_of<T: Serialize>(value: T) -> Result<Value, ManageError> {
     serde_json::to_value(value).map_err(|_| unavailable())
 }
 
-/// Rifiuto del servizio con i testi condivisi, sul campo che lo causa;
-/// `not_found` dice quale entità manca.
-fn service_error(error: ServiceError, not_found: &str) -> ManageError {
-    match error {
-        ServiceError::Invalid { field, message } => {
-            let known = match field {
-                "username" => Some(text::INVALID_USERNAME),
-                "display_name" => Some(text::INVALID_DISPLAY_NAME),
-                "email" => Some(text::INVALID_USER_EMAIL),
-                "password" => Some(text::WEAK_PASSWORD),
-                "new_password" if message.contains("diversa") => Some(text::SAME_PASSWORD),
-                "new_password" => Some(text::WEAK_PASSWORD),
-                "current_password" => Some(text::WRONG_CURRENT_PASSWORD),
-                "roles" => Some(text::UNKNOWN_ROLE),
-                "slug" => Some(text::INVALID_ROLE_SLUG),
-                "name" => Some(text::INVALID_ROLE_NAME),
-                "description" => Some(text::INVALID_ROLE_DESCRIPTION),
-                "priority" => Some(text::INVALID_ROLE_PRIORITY),
-                "grants" => Some(text::INVALID_GRANTS),
-                _ => None,
-            };
-            known.map_or_else(unavailable, |known| ManageError::at(field, known))
-        }
-        ServiceError::Duplicate { field } => match field {
-            "username" => ManageError::at(field, text::DUPLICATE_USERNAME),
-            "slug" => ManageError::at(field, text::DUPLICATE_ROLE_SLUG),
-            "name" => ManageError::at(field, text::DUPLICATE_ROLE_NAME),
-            _ => unavailable(),
-        },
-        ServiceError::NotFound => ManageError::general(not_found),
-        ServiceError::InUse { by } => {
-            let names: Vec<&str> = by.iter().map(String::as_str).collect();
-            ManageError::with_params(None, text::ROLE_IN_USE, &names)
-        }
-        ServiceError::Forbidden => ManageError::general(text::FORBIDDEN),
-        ServiceError::LastUserManager => ManageError::general(text::LAST_USER_MANAGER),
-        ServiceError::PasswordChangeRequired => {
-            ManageError::general(text::PASSWORD_CHANGE_REQUIRED)
-        }
-        ServiceError::UnsupportedAuthSource => ManageError::general(text::UNSUPPORTED_AUTH_SOURCE),
-        ServiceError::Busy { .. } | ServiceError::Modified => ManageError::general(text::BUSY),
-        _ => unavailable(),
-    }
-}
-
 fn user_error(error: ServiceError) -> ManageError {
-    service_error(error, text::USER_NOT_FOUND)
+    ui_users::manage_error(error, Subject::User)
 }
 
 fn role_error(error: ServiceError) -> ManageError {
-    service_error(error, text::ROLE_NOT_FOUND)
+    ui_users::manage_error(error, Subject::Role)
 }
 
 async fn user_rows(
@@ -458,4 +413,60 @@ fn session_token(state: &AppState) -> Option<String> {
             .1
             .to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn samples() -> Vec<ServiceError> {
+        vec![
+            ServiceError::Invalid {
+                field: "username",
+                message: "x".into(),
+            },
+            ServiceError::Invalid {
+                field: "campo_ignoto",
+                message: "x".into(),
+            },
+            ServiceError::Duplicate { field: "username" },
+            ServiceError::Duplicate { field: "altro" },
+            ServiceError::InUse {
+                by: (0..100).map(|n| format!("utente{n}")).collect(),
+            },
+            ServiceError::NotFound,
+            ServiceError::Forbidden,
+            ServiceError::LastUserManager,
+            ServiceError::Modified,
+            ServiceError::Busy {
+                message: String::new(),
+            },
+            ServiceError::Internal,
+        ]
+    }
+
+    #[test]
+    fn panel_and_tui_give_the_same_message() {
+        for (user, role) in samples().into_iter().zip(samples()) {
+            assert_eq!(
+                user_error(user.clone()),
+                ui_users::fail(user, Subject::User)
+            );
+            assert_eq!(
+                role_error(role.clone()),
+                ui_users::fail(role, Subject::Role)
+            );
+        }
+    }
+
+    #[test]
+    fn modified_is_busy_and_unknown_fields_are_generic_values() {
+        let modified = user_error(ServiceError::Modified);
+        assert_eq!(modified, ManageError::general(text::BUSY));
+        let unknown = user_error(ServiceError::Invalid {
+            field: "campo_ignoto",
+            message: String::new(),
+        });
+        assert_eq!(unknown.message, yggdrasil_ui::server::INVALID_VALUE);
+    }
 }

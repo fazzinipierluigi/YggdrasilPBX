@@ -228,7 +228,7 @@ async fn platform_audit_both_sides() {
         control
             .iter()
             .any(|entry| entry.action == platform_audit::TENANT_USER_CREATE
-                && entry.subject == "acme/capo"),
+                && entry.subject == "acme/capo: nessuno → tenant-admin"),
         "{control:?}"
     );
     // Nessuna password in nessuna delle due voci.

@@ -90,6 +90,22 @@ async fn admin(fx: &Fx) -> (String, String) {
 }
 
 #[tokio::test]
+async fn create_trims_username() {
+    let fx = fixture().await;
+    let (_, cookie) = admin(&fx).await;
+    let (status, body) = call(
+        &fx,
+        "POST",
+        "/api/v1/users",
+        Some(&cookie),
+        Some(json!({"username": " mario", "display_name": "Mario", "password": "password123"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["user"]["username"], "mario");
+}
+
+#[tokio::test]
 async fn crud_users_roundtrip() {
     let fx = fixture().await;
     let (_, cookie) = admin(&fx).await;

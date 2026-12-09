@@ -126,16 +126,16 @@ fn unavailable() -> ManageError {
 
 /// Di che cosa parla l'operazione (il testo di «non trovato»).
 #[derive(Clone, Copy)]
-enum Subject {
+pub(crate) enum Subject {
     User,
     Role,
 }
 
-/// Messaggio dell'elenco chiuso per un esito dei servizi di utenti e ruoli,
-/// con lo stato HTTP sulla risposta. Il testo del dominio non esce mai.
-fn fail(error: ServiceError, subject: Subject) -> ManageError {
-    let status = error.status();
-    let error = match error {
+/// Messaggio dell'elenco chiuso (con il campo) per un esito dei servizi di
+/// utenti e ruoli: lo usano il pannello e la TUI, così dicono lo stesso testo.
+/// Il testo del dominio non esce mai.
+pub(crate) fn manage_error(error: ServiceError, subject: Subject) -> ManageError {
+    match error {
         ServiceError::Invalid { field, message } => ManageError::at(
             field,
             match field {
@@ -179,10 +179,15 @@ fn fail(error: ServiceError, subject: Subject) -> ManageError {
             ManageError::general(texts::PASSWORD_CHANGE_REQUIRED)
         }
         ServiceError::UnsupportedAuthSource => ManageError::general(texts::UNSUPPORTED_AUTH_SOURCE),
-        ServiceError::Busy { .. } => ManageError::general(texts::BUSY),
+        ServiceError::Busy { .. } | ServiceError::Modified => ManageError::general(texts::BUSY),
         _ => ManageError::general(SERVICE_UNAVAILABLE),
-    };
-    with_status(status, error)
+    }
+}
+
+/// [`manage_error`] con lo stato HTTP sulla risposta.
+pub(crate) fn fail(error: ServiceError, subject: Subject) -> ManageError {
+    let status = error.status();
+    with_status(status, manage_error(error, subject))
 }
 
 // --------------------------------------------------------------- viste ----
@@ -379,7 +384,7 @@ fn chosen_password(value: String) -> Option<String> {
 
 pub(crate) fn new_user(input: UserInput) -> NewUser {
     NewUser {
-        username: input.username.trim().to_string(),
+        username: input.username,
         display_name: input.display_name,
         email: non_empty(input.email),
         password: chosen_password(input.password),

@@ -60,7 +60,7 @@ fn default_active() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct User {
     #[serde(rename = "_id")]
     pub user_id: String,
@@ -92,6 +92,54 @@ pub struct User {
     /// Ultimo login riuscito; `None` se l'utente non è mai entrato.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_login_at: Option<DateTime>,
+}
+
+/// Senza `password_hash`: l'hash non deve finire nel log né nei messaggi di
+/// errore dei test.
+impl std::fmt::Debug for User {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("User")
+            .field("user_id", &self.user_id)
+            .field("display_name", &self.display_name)
+            .field("username", &self.username)
+            .field("email", &self.email)
+            .field("password_hash", &"<omesso>")
+            .field("created_at", &self.created_at)
+            .field("cdr_path_view", &self.cdr_path_view)
+            .field("active", &self.active)
+            .field("auth_source", &self.auth_source)
+            .field("must_change_password", &self.must_change_password)
+            .field("updated_at", &self.updated_at)
+            .field("last_login_at", &self.last_login_at)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn debug_omits_password_hash() {
+        let user = User {
+            user_id: "u1".into(),
+            display_name: "Mario".into(),
+            username: "mario".into(),
+            email: None,
+            password_hash: "$argon2id$segretissimo".into(),
+            created_at: DateTime::now(),
+            cdr_path_view: None,
+            active: true,
+            auth_source: AuthSource::Local,
+            must_change_password: false,
+            updated_at: None,
+            last_login_at: None,
+        };
+        let text = format!("{user:?}");
+        assert!(!text.contains("segretissimo"), "{text}");
+        assert!(!text.contains("argon2id"), "{text}");
+        assert!(text.contains("mario"));
+    }
 }
 
 fn create_username_index(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
