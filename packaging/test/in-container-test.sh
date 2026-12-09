@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -40,6 +40,10 @@
 #        dopo la 16v con login propri e usa gli aiuti delle 16b, 16c, 16e e
 #        16h (ui_request, reload_ok_since, tui_*, api_json…), che
 #        skip_section lascia definiti
+#   f4b: 16c (tenant acme e beta, trunk prov approvato, telefoni SIPp,
+#        amministratore della piattaforma); gira dopo la f4a con login
+#        propri e usa gli aiuti delle 16b, 16c, 16e, 16m e 16n (v1,
+#        tui_*, sec_*, bk_*…), che skip_section lascia definiti
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -446,8 +450,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -11258,6 +11262,8 @@ ui_status=$(ct_search ct-p0 "")
 check "prima pagina (limit predefinito 50): 50 contatti e next_cursor (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-p0.body '(len(d["items"]), d["next_cursor"] is not None)')" = "200 (50, True)"
 ui_status=$(ct_search ct-p1 "" "cursor=$(json_get /root/ui-ct-p0.body 'd["next_cursor"]')")
+check "seconda pagina seguendo next_cursor: 50 contatti (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-p1.body 'len(d["items"])')" = "200 50"
 ui_status=$(ct_search ct-p2 "" "cursor=$(json_get /root/ui-ct-p1.body 'd["next_cursor"]')")
 check "terza pagina seguendo next_cursor: 23 contatti (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-p2.body 'len(d["items"])')" = "200 23"
 check "la terza pagina è l'ultima: next_cursor null, nessun id ripetuto nelle tre pagine" \
@@ -14110,6 +14116,781 @@ rm -f /root/ui-f4a-* /root/tui-f4a-* /root/f4a-*
 
 else
     skip_section f4a
+fi
+if want f4b; then
+echo "== f4b. applicazioni e token: applicazione e scalata, token mostrato una volta, rubrica, CSV, storico e chiamate attive col token, rotte vietate, tenant, rotazione, scadenza e sospensione, frequenza, token sbagliati e blocco, pannello e TUI, backup, audit e riservatezza"
+# Spec delle applicazioni e dei token (Fase 4, pezzo 2), §18 (sezione
+# scritta dal Task 10 del piano): gira dopo la f4a e prima dei controlli
+# finali; chiede solo la 16c (tenant acme e beta, trunk prov approvato,
+# telefoni SIPp, amministratore della piattaforma). Login nuovi per mrossi
+# di acme e di beta e per la piattaforma: le sezioni precedenti possono aver
+# chiuso le sessioni.
+#
+# Il token passa a curl da un file di intestazioni (-H @file, modo 600) e
+# non compare mai nel log del test: f4b_show oscura il campo value e ogni
+# token intero nei corpi stampati; il file della risposta di creazione si
+# cancella appena letto il valore.
+#
+# Dati della sezione, verificati liberi nell'intero script: le applicazioni
+# f4b-gestionale (i casi), f4b-privata e f4b-utenti (rifiutate), l'interno
+# 148 (porta 5098 dei telefoni, DID 0612000148 dal provider), il ruolo
+# f4b-ruolo e l'utente f4b-utente (caso 9), i contatti con «Fquattrob» o
+# «Gestionale F4b» e quello di beta «Riservato F4b»; variabili e file con il
+# prefisso f4b_ (/root/ui-f4b-*, /root/tui-f4b-*, $f4b_tmp).
+#
+# Scostamenti dalla spec (§18) e dall'ordine:
+# - caso 3, chiamata SIPp: il provider (trunk per IP) chiama il DID del
+#   nuovo interno 148 dal numero esterno 0699887766 (call-noauth.xml): due
+#   canali, il chiamante esterno da mascherare; lo storico usa il record di
+#   questa chiamata;
+# - caso 8: il pannello ascolta solo su 127.0.0.1 (loopback, fidato): come
+#   la 16m (caso 6) la sezione passa per poco a behind_proxy su 0.0.0.0 con
+#   un riavvio, e le richieste partono dall'IP di questo container
+#   ($PBX_IP, non fidato); un secondo riavvio rimette la configurazione;
+# - caso 9: l'elenco del pannello si legge dalla server function della
+#   pagina (ui_applications_list), la pagina si prova con il codice HTTP;
+# - ordine: 0-7, 9, 8, 10 (backup, prima della cancellazione), pulizia e
+#   per ultimo audit e log, che cercano tutto quello che la sezione ha fatto.
+f4b_ext=148
+f4b_port=5098
+f4b_did=0612000148
+f4b_caller=0699887766
+f4b_tmp=/var/tmp/f4b
+f4b_user_password1=Utente-f4b-1
+f4b_user_password2=Utente-f4b-2
+f4b_base="$ui_base"
+# Base, interfaccia d'uscita e Yggdrasil-Tenant delle richieste di f4b_req;
+# f4b_retry=1 ripete una richiesta che riceve 429 dopo Retry-After.
+f4b_iface=
+f4b_tenant_header=
+f4b_retry=1
+
+# f4b_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4b-; corpo in /root/ui-f4b-<nome>.body.
+f4b_v1() {
+    v1 "f4b-$1" "${@:2}"
+}
+# f4b_req <nome> <file del token|-> <metodo> <percorso> [argomenti di curl…]:
+# una richiesta con il token letto dal file di intestazioni (mai sulla riga
+# di comando); stampa il codice HTTP, corpo in /root/ui-f4b-<nome>.body.
+f4b_req() {
+    local name=$1 auth=$2 method=$3 path=$4 status try wait
+    shift 4
+    local -a args=(-X "$method")
+    [ "$auth" = - ] || args+=(-H "@$auth")
+    [ -z "$f4b_iface" ] || args+=(--interface "$f4b_iface")
+    [ -z "$f4b_tenant_header" ] || args+=(-H "Yggdrasil-Tenant: $f4b_tenant_header")
+    for try in 1 2 3; do
+        status=$(ui_request "f4b-$name" "${args[@]}" "$@" "$f4b_base$path")
+        if [ "$status" != 429 ] || [ "$f4b_retry" != 1 ]; then
+            break
+        fi
+        wait=$(header_values "f4b-$name" retry-after)
+        echo "   | f4b-$name: 429 (tentativo $try), nuovo tentativo fra ${wait:-1} s" >&2
+        sleep "${wait:-1}"
+    done
+    echo "$status"
+}
+# f4b_tok <nome> <file del token> <metodo> <percorso> [JSON]: f4b_req con il
+# corpo JSON facoltativo.
+f4b_tok() {
+    if [ $# -gt 4 ]; then
+        f4b_req "$1" "$2" "$3" "$4" -H 'Content-Type: application/json' --data "$5"
+    else
+        f4b_req "$1" "$2" "$3" "$4"
+    fi
+}
+# f4b_show <nome> <stato>: diagnostica prima di un controllo, il codice e
+# l'inizio del corpo (value, password e ogni token intero oscurati).
+f4b_show() {
+    printf '   | f4b-%s: %s ' "$1" "$2"
+    python3 -c '
+import json, re, sys
+raw = open(sys.argv[1], "rb").read()
+token = re.compile(r"yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+def hide(x):
+    if isinstance(x, dict):
+        return {k: ("***" if k in ("value", "generated_password", "password") else hide(v)) for k, v in x.items()}
+    if isinstance(x, list):
+        return [hide(v) for v in x]
+    if isinstance(x, str):
+        return token.sub("***", x)
+    return x
+try:
+    text = json.dumps(hide(json.loads(raw)), ensure_ascii=False)
+except Exception:
+    text = token.sub("***", raw.decode("utf-8", "replace"))
+print(text[:500].replace("\n", " "))
+' "/root/ui-f4b-$1.body" 2>/dev/null || echo
+}
+# f4b_get <nome> <espressione Python su d>: valore dal corpo JSON.
+f4b_get() {
+    json_get "/root/ui-f4b-$1.body" "$2"
+}
+# f4b_code <nome>: il codice dell'errore unico, o nulla.
+f4b_code() {
+    f4b_get "$1" 'd["error"]["code"]'
+}
+# f4b_bearer <nome>: WWW-Authenticate della risposta.
+f4b_bearer() {
+    header_values "f4b-$1" www-authenticate | tr -d '\r' | head -n 1
+}
+# f4b_login <nome> <tenant> <utente> <password>: login (POST
+# /api/tenant_login, come il form del pannello); stampa il cookie, o nulla.
+f4b_login() {
+    local status
+    status=$(ui_request "f4b-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4b-$1: login di $3 in $2 -> $status ($(header_values "f4b-$1" location))" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4b-$1"
+    fi
+    return 0
+}
+# f4b_str <testo>: il testo come stringa JSON.
+f4b_str() {
+    python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
+}
+# f4b_tui <nome> <utente> <password> <JSON dell'operazione> <espressione
+# Python su r>: login nel canale locale e una chiamata (come f4a_tui).
+f4b_tui() {
+    tui_input "f4b-$1" "{\"Login\":{\"tenant\":\"$tenant_slug\",\"username\":\"$2\",\"password\":$(f4b_str "$3")}}" \
+        "{\"Call\":{\"id\":1,\"op\":$4}}"
+    [ "$(tui_raw "f4b-$1" "$tui_bin" tui --raw)" = "0" ] || { echo "canale non riuscito: $(head -c 300 "/root/tui-f4b-$1.err")"; return 0; }
+    tui_reply "f4b-$1" 1 "$5"
+}
+# f4b_take_token <nome> <file>: dalla risposta di creazione /root/ui-f4b-<nome>.body
+# scrive il file di intestazioni (Authorization: Bearer, modo 600) e
+# cancella la risposta; il valore resta nel file.
+f4b_take_token() {
+    (umask 077 && json_get "/root/ui-f4b-$1.body" '"Authorization: Bearer " + d["value"]' >"$2")
+    rm -f "/root/ui-f4b-$1.body"
+}
+# f4b_value <file>: il token intero dal file di intestazioni (non stampato).
+f4b_value() {
+    sed -n 's/^Authorization: Bearer //p' "$1"
+}
+# f4b_secret <file>: il segreto (l'ultima parte) del token del file.
+f4b_secret() {
+    f4b_value "$1" | sed 's/^.*_//'
+}
+# f4b_cred_is <nome> <file> <stato e codice attesi>: GET /api/v1/credential
+# col token; vero se «<stato> <codice>» (codice vuoto per 200) è quello atteso.
+f4b_cred_is() {
+    local status
+    status=$(f4b_tok "$1" "$2" GET /api/v1/credential)
+    [ "$status $(f4b_code "$1")" = "$3" ]
+}
+# f4b_calls <nome> <file del token|cookie:…>: le chiamate attive del tenant
+# col token; stampa il numero di canali, o "non-disponibile".
+f4b_calls() {
+    f4b_tok "$1" "$2" GET /api/v1/calls/active >/dev/null
+    f4b_get "$1" 'len(d["items"]) if d["available"] else "non-disponibile"'
+}
+f4b_calls_is() {
+    [ "$(f4b_calls "$1" "$2")" = "$3" ]
+}
+# f4b_cdr_ready: lo storico ha il record della chiamata verso 148.
+f4b_cdr_ready() {
+    [ "$(f4b_tok cdr-148 "$f4b_auth1" GET "/api/v1/cdr?number=$f4b_ext")" = "200" ] &&
+        [ "$(f4b_get cdr-148 'len(d["items"])')" -ge 1 ] 2>/dev/null
+}
+# f4b_rfc3339_in <secondi>: l'istante fra <secondi> secondi, RFC 3339 UTC.
+f4b_rfc3339_in() {
+    python3 -c '
+import datetime, sys
+t = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(sys.argv[1]))
+print(t.strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
+}
+# f4b_events_sf: gli eventi del rilevamento come li legge la pagina
+# «Sicurezza» (server function platform_security_events), nel corpo
+# /root/ui-f4b-eventi.body.
+f4b_events_sf() {
+    ui_request f4b-eventi -X POST -H "Cookie: $platform_cookie" \
+        -H 'Content-Type: application/x-www-form-urlencoded' --data '' "$ui_base/api/platform_security_events"
+}
+# f4b_restore_config: rimette config.toml com'era (anche se un controllo
+# fallisce durante il caso 8).
+f4b_restore_config() {
+    if [ -f /root/config.toml.f4b ]; then
+        cat /root/config.toml.f4b >"$config_file" && rm -f /root/config.toml.f4b
+    fi
+}
+# f4b_registri: audit e app_tokens di acme da MongoDB, in /root/f4b-registri.txt.
+f4b_registri() {
+    mongo_rec f4b-registri && cp "$rec_relay_file" /root/f4b-registri.txt
+}
+
+echo "-- 0. preparazione: login di mrossi (acme e beta) e della piattaforma"
+rm -rf "$f4b_tmp"
+mkdir -m 0700 -p "$f4b_tmp"
+f4b_auth1="$f4b_tmp/token-principale.hdr"
+f4b_auth2="$f4b_tmp/token-rotazione.hdr"
+f4b_auth3="$f4b_tmp/token-breve.hdr"
+f4b_admin=$(f4b_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4b_admin"
+f4b_beta=$(f4b_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4b_beta"
+ui_request f4b-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4b-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+ui_status=$(f4b_v1 me-admin GET /api/v1/me "$f4b_admin")
+f4b_show me-admin "$ui_status"
+f4b_admin_id=$(f4b_get me-admin 'd["id"]')
+check "GET /api/v1/me di mrossi -> 200 con Applications: Scrittura e PersonalData: Nessuno (stato $ui_status)" \
+    test "$ui_status $(f4b_get me-admin '(d["permissions"].get("Applications"), d["permissions"].get("PersonalData", "Nessuno"))')" \
+    = "200 ('Scrittura', 'Nessuno')"
+
+echo "-- 1. applicazione f4b-gestionale (Contacts Scrittura, Cdr Lettura, ActiveCalls Elenco); PersonalData oltre i propri livelli -> 403, Users mai concedibile -> 422"
+ui_status=$(f4b_v1 app POST /api/v1/applications "$f4b_admin" \
+    '{"name":"f4b-gestionale","description":"Gestionale di prova","grants":[{"module":"Contacts","level":"Scrittura"},{"module":"Cdr","level":"Lettura"},{"module":"ActiveCalls","level":"Elenco"}]}')
+f4b_show app "$ui_status"
+f4b_app_id=$(f4b_get app 'd["id"]')
+check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
+    test "$ui_status $(f4b_get app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
+    = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
+check "i grants escono per tutti i moduli concedibili, senza Users né Applications" \
+    test "$(f4b_get app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(18, set())"
+ui_status=$(f4b_v1 app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
+f4b_show app-modifica "$ui_status"
+check "PATCH della descrizione -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4b_get app-modifica 'd["description"]')" = "200 Gestionale di prova (f4b)"
+ui_status=$(f4b_v1 app-privata POST /api/v1/applications "$f4b_admin" \
+    '{"name":"f4b-privata","grants":[{"module":"PersonalData","level":"Lettura"}]}')
+f4b_show app-privata "$ui_status"
+check "un'applicazione con PersonalData: Lettura (sopra i livelli di mrossi) -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4b_code app-privata)" = "403 forbidden"
+ui_status=$(f4b_v1 app-utenti POST /api/v1/applications "$f4b_admin" \
+    '{"name":"f4b-utenti","grants":[{"module":"Users","level":"Lettura"}]}')
+f4b_show app-utenti "$ui_status"
+check "un'applicazione con Users -> 422 validation su grants (stato $ui_status)" \
+    test "$ui_status $(f4b_code app-utenti) $(f4b_get app-utenti 'd["error"]["field"]')" = "422 validation grants"
+ui_status=$(f4b_v1 app-elenco GET "/api/v1/applications?q=f4b" "$f4b_admin")
+f4b_show app-elenco "$ui_status"
+check "l'elenco con q=f4b ha solo f4b-gestionale (stato $ui_status)" \
+    test "$ui_status $(f4b_get app-elenco '[a["name"] for a in d["items"]]')" = "200 ['f4b-gestionale']"
+
+echo "-- 2. token: il valore solo nella risposta di creazione; il dettaglio mostra prefisso e stato active, mai il valore né l'hash"
+ui_status=$(f4b_v1 token1 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" '{"label":"principale"}')
+f4b_show token1 "$ui_status"
+f4b_tid1=$(f4b_get token1 'd["id"]')
+f4b_prefix1=$(f4b_get token1 'd["prefix"]')
+check "POST /api/v1/applications/<id>/tokens -> 201, active, prefisso yggt_${tenant_slug}_<id> (stato $ui_status)" \
+    test "$ui_status $(f4b_get token1 '(d["status"], d["label"], d["prefix"] == "yggt_'"$tenant_slug"'_" + d["id"], len(d["id"]))')" \
+    = "201 ('active', 'principale', True, 16)"
+check "la risposta di creazione ha value che comincia con il prefisso" \
+    test "$(f4b_get token1 'd["value"].startswith(d["prefix"] + "_")')" = "True"
+f4b_take_token token1 "$f4b_auth1"
+check "token intero: yggt_<slug>_<16 esadecimali>_<43 alfanumerici> (non stampato)" \
+    grep -qxE "yggt_${tenant_slug}_[0-9a-f]{16}_[A-Za-z0-9]{43}" <<<"$(f4b_value "$f4b_auth1")"
+check "il prefisso è la parte pubblica del token" test "$(f4b_value "$f4b_auth1" | cut -d_ -f1-3)" = "$f4b_prefix1"
+check "file del token: root 600" test "$(stat -c '%U %a' "$f4b_auth1")" = "root 600"
+ui_status=$(f4b_v1 dettaglio GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+f4b_show dettaglio "$ui_status"
+check "GET /api/v1/applications/<id> -> 200 con il token: prefisso, active, nessun value né hash (stato $ui_status)" \
+    test "$ui_status $(f4b_get dettaglio '([(t["id"], t["prefix"], t["status"], "value" in t, "secret_hash" in t) for t in d["tokens"]], d["active_tokens"])')" \
+    = "200 ([('$f4b_tid1', '$f4b_prefix1', 'active', False, False)], 1)"
+check "il segreto non compare nel dettaglio" not grep -qF -- "$(f4b_secret "$f4b_auth1")" /root/ui-f4b-dettaglio.body
+
+echo "-- 3. col token: credenziale, rubrica (scrive, legge, cerca, elimina), CSV in prova e vero, esportazione, chiamate attive durante una chiamata SIPp con i numeri mascherati, storico con cursore, dettaglio ed esportazione mascherata"
+ui_status=$(f4b_tok credenziale "$f4b_auth1" GET /api/v1/credential)
+f4b_show credenziale "$ui_status"
+check "GET /api/v1/credential -> 200 application f4b-gestionale, token col prefisso, senza scadenza (stato $ui_status)" \
+    test "$ui_status $(f4b_get credenziale '(d["kind"], d["application"]["id"] == "'"$f4b_app_id"'", d["application"]["name"], d["token"]["id"], d["token"]["prefix"], d["token"]["expires_at"], d.get("user_id"))')" \
+    = "200 ('application', True, 'f4b-gestionale', '$f4b_tid1', '$f4b_prefix1', None, None)"
+check "permessi della credenziale: quelli dell'applicazione, Nessuno altrove" \
+    test "$(f4b_get credenziale '(d["permissions"]["Contacts"], d["permissions"]["Cdr"], d["permissions"]["ActiveCalls"], d["permissions"]["PersonalData"], d["permissions"]["Users"], d["permissions"]["Applications"], d["permissions"]["Extensions"])')" \
+    = "('Scrittura', 'Lettura', 'Elenco', 'Nessuno', 'Nessuno', 'Nessuno', 'Nessuno')"
+ui_status=$(f4b_tok contatto "$f4b_auth1" POST /api/v1/contacts \
+    '{"first_name":"Fabio","last_name":"Gestionale F4b","company":"F4b Srl","email":"","notes":"","numbers":[{"type":"ufficio","number":"06 7148001"}]}')
+f4b_show contatto "$ui_status"
+f4b_contact=$(f4b_get contatto 'd["id"]')
+check "POST /api/v1/contacts col token -> 201 (stato $ui_status)" test "$ui_status $(f4b_get contatto 'd["last_name"]')" = "201 Gestionale F4b"
+ui_status=$(f4b_tok contatto-letto "$f4b_auth1" GET "/api/v1/contacts/$f4b_contact")
+f4b_show contatto-letto "$ui_status"
+check "GET /api/v1/contacts/<id> col token -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4b_get contatto-letto '(d["first_name"], d["company"])')" = "200 ('Fabio', 'F4b Srl')"
+ui_status=$(f4b_tok contatto-modifica "$f4b_auth1" PATCH "/api/v1/contacts/$f4b_contact" '{"company":"F4b Spa"}')
+f4b_show contatto-modifica "$ui_status"
+check "PATCH /api/v1/contacts/<id> col token -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4b_get contatto-modifica 'd["company"]')" = "200 F4b Spa"
+ui_status=$(f4b_tok contatto-cerca "$f4b_auth1" GET "/api/v1/contacts?q=gestionale%20f4b")
+f4b_show contatto-cerca "$ui_status"
+check "GET /api/v1/contacts?q=gestionale f4b col token -> 200, il contatto (stato $ui_status)" \
+    test "$ui_status $(f4b_get contatto-cerca '[c["id"] for c in d["items"]]')" = "200 ['$f4b_contact']"
+ui_status=$(f4b_tok contatto-via "$f4b_auth1" DELETE "/api/v1/contacts/$f4b_contact")
+f4b_show contatto-via "$ui_status"
+check "DELETE /api/v1/contacts/<id> col token -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4b_tok contatto-assente "$f4b_auth1" GET "/api/v1/contacts/$f4b_contact")
+f4b_show contatto-assente "$ui_status"
+check "il contatto cancellato -> 404 not_found (stato $ui_status)" test "$ui_status $(f4b_code contatto-assente)" = "404 not_found"
+printf 'Nome;Cognome;Ufficio\nImport;Fquattrob Uno;06 7148101\nImport;Fquattrob Due;06 7148102\n' >"$f4b_tmp/import.csv"
+ui_status=$(f4b_req import-prova "$f4b_auth1" POST "/api/v1/contacts/import?mode=aggiungi&dry_run=true" \
+    -H 'Content-Type: text/csv' --data-binary "@$f4b_tmp/import.csv")
+f4b_show import-prova "$ui_status"
+check "import in prova (text/csv) col token -> 200, 2 da creare, nessun errore (stato $ui_status)" \
+    test "$ui_status $(f4b_get import-prova '(d["created"], d["updated"], d["errors"])')" = "200 (2, 0, [])"
+ui_status=$(f4b_tok cerca-import "$f4b_auth1" GET "/api/v1/contacts?q=fquattrob")
+check "dopo la prova nessun contatto Fquattrob (stato $ui_status)" test "$ui_status $(f4b_get cerca-import 'len(d["items"])')" = "200 0"
+ui_status=$(f4b_req import "$f4b_auth1" POST "/api/v1/contacts/import?mode=aggiungi&dry_run=false" \
+    -H 'Content-Type: text/csv' --data-binary "@$f4b_tmp/import.csv")
+f4b_show import "$ui_status"
+check "import vero col token -> 200, 2 creati (stato $ui_status)" \
+    test "$ui_status $(f4b_get import '(d["created"], d["updated"], d["errors"])')" = "200 (2, 0, [])"
+ui_status=$(f4b_tok cerca-import "$f4b_auth1" GET "/api/v1/contacts?q=fquattrob")
+f4b_show cerca-import "$ui_status"
+check "la ricerca trova i due contatti importati (stato $ui_status)" \
+    test "$ui_status $(f4b_get cerca-import 'sorted(c["last_name"] for c in d["items"])')" = "200 ['Fquattrob Due', 'Fquattrob Uno']"
+f4b_import_ids=$(f4b_get cerca-import 'json.dumps([c["id"] for c in d["items"]])')
+ui_status=$(f4b_req export "$f4b_auth1" GET "/api/v1/contacts/export?q=fquattrob")
+echo "   | f4b-export: $ui_status $(header_values f4b-export content-type), $(wc -l </root/ui-f4b-export.body) righe"
+check "GET /api/v1/contacts/export col token -> 200 text/csv con i due contatti (stato $ui_status)" \
+    test "$ui_status $(header_values f4b-export content-type | grep -c '^text/csv') $(grep -c 'Fquattrob' /root/ui-f4b-export.body)" = "200 1 2"
+ui_status=$(f4b_tok bulk "$f4b_auth1" POST /api/v1/contacts/bulk-delete "{\"ids\":$f4b_import_ids}")
+f4b_show bulk "$ui_status"
+check "POST /api/v1/contacts/bulk-delete col token -> 200, 2 cancellati (stato $ui_status)" \
+    test "$ui_status $(f4b_get bulk 'd["deleted"]')" = "200 2"
+
+# Chiamata: interno 148 (registrato sulla 5098 dei telefoni), DID dal
+# provider con il chiamante esterno $f4b_caller.
+f4b_t=$(date +%s)
+ui_status=$(api f4b-interno POST "/$tenant_slug/extensions" "$f4b_admin" "number=$f4b_ext&display_name=Gestionale+F4b")
+echo "   | f4b-interno: $ui_status"
+check "POST /$tenant_slug/extensions $f4b_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4b_sip_user=$(json_get /root/ui-f4b-interno.body 'd["sip_username"]')
+f4b_sip_password=$(json_get /root/ui-f4b-interno.body 'd["sip_password"]')
+ui_status=$(api f4b-rotta POST "/$tenant_slug/inbound-routes" "$f4b_admin" \
+    "name=f4b&trunk=prov&did=$f4b_did&destination_kind=extension&destination_number=$f4b_ext")
+echo "   | f4b-rotta: $ui_status $(head -c 200 /root/ui-f4b-rotta.body)"
+check "POST /$tenant_slug/inbound-routes DID $f4b_did -> $f4b_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo interno e rotta, entro 30 s" wait_for 30 reload_ok_since "$f4b_t"
+check "l'endpoint $f4b_sip_user è caricato in Asterisk entro 30 s" wait_for 30 ari_endpoint_exists "$f4b_sip_user"
+check "REGISTER di $f4b_sip_user (Contact sulla porta $f4b_port) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$f4b_sip_user" -au "$f4b_sip_user" -ap "$f4b_sip_password" \
+    -key contact_port "$f4b_port" -p "$f4b_port" -m 1 "$pbx"
+check "chiamate attive col token prima della chiamata: 0 canali" f4b_calls_is calls-0 "$f4b_auth1" 0
+check "UAS di $f4b_ext in ascolto" sipp_relay tel start f4b-uas -sf /sipp/uas.xml -p "$f4b_port" -m 1
+check "il provider chiama $f4b_did da $f4b_caller (20 s)" \
+    sipp_relay prov start f4b-chiamata -sf /sipp/call-noauth.xml -s "$f4b_did" -d 20000 -m 1 "$pbx"
+check "GET /api/v1/calls/active col token: 2 canali entro 10 s" wait_for 10 f4b_calls_is calls "$f4b_auth1" 2
+f4b_show calls "2"
+check "chiamate attive col token: available, canali di acme con channel_id, endpoint e stato" \
+    test "$(f4b_get calls '(d["available"], all(c["channel_id"] and c["endpoint"].startswith("'"$tenant_slug"'-") and c["state"] for c in d["items"]), d["next_cursor"])')" \
+    = "(True, True, None)"
+check "chiamate attive col token: il numero esterno $f4b_caller mascherato (nessun 9887766, «•» presente)" \
+    test "$(f4b_get calls '(any("9887766" in c["caller"] + c["connected"] for c in d["items"]), any("•" in c["caller"] + c["connected"] for c in d["items"]))')" \
+    = "(False, True)"
+f4b_v1 calls-piattaforma GET /api/v1/platform/calls/active "$platform_cookie" >/dev/null
+check "la piattaforma vede il numero completo ($f4b_caller) nelle stesse chiamate" \
+    test "$(f4b_get calls-piattaforma 'any("9887766" in c["caller"] + c["connected"] for c in d["items"])')" = "True"
+check "la chiamata finisce (SIPp del provider: codice 0)" sipp_relay prov wait f4b-chiamata 60
+check "$f4b_ext ha risposto e ha ricevuto il BYE (SIPp di $f4b_ext: codice 0)" sipp_relay tel wait f4b-uas 15
+check "dopo il BYE: 0 canali col token entro 10 s" wait_for 10 f4b_calls_is calls "$f4b_auth1" 0
+check "lo storico ha il record della chiamata verso $f4b_ext entro 30 s" wait_for 30 f4b_cdr_ready
+f4b_show cdr-148 "200"
+f4b_cdr_id=$(f4b_get cdr-148 'd["items"][0]["id"]')
+check "il record: entrata, risposta, chiamante esterno mascherato e senza e164" \
+    test "$(f4b_get cdr-148 '(d["items"][0]["direction"], d["items"][0]["outcome"], d["items"][0]["caller"]["kind"], "9887766" in d["items"][0]["caller"]["number"], d["items"][0]["caller"]["e164"])')" \
+    = "('inbound', 'answered', 'external', False, None)"
+ui_status=$(f4b_tok cdr-p1 "$f4b_auth1" GET "/api/v1/cdr?limit=1")
+f4b_show cdr-p1 "$ui_status"
+check "GET /api/v1/cdr?limit=1 col token -> 200, una voce e next_cursor (stato $ui_status)" \
+    test "$ui_status $(f4b_get cdr-p1 '(len(d["items"]), d["next_cursor"] is not None)')" = "200 (1, True)"
+ui_status=$(f4b_tok cdr-p2 "$f4b_auth1" GET "/api/v1/cdr?limit=1&cursor=$(f4b_get cdr-p1 'd["next_cursor"]')")
+f4b_show cdr-p2 "$ui_status"
+check "la pagina seguente col cursore -> 200, una voce diversa e più vecchia (stato $ui_status)" \
+    test "$ui_status $(python3 -c 'import json, sys; a, b = (json.load(open(f))["items"][0] for f in sys.argv[1:]); print((a["id"] != b["id"], b["started_at"] <= a["started_at"]))' /root/ui-f4b-cdr-p1.body /root/ui-f4b-cdr-p2.body)" \
+    = "200 (True, True)"
+ui_status=$(f4b_tok cdr-dettaglio "$f4b_auth1" GET "/api/v1/cdr/$f4b_cdr_id")
+f4b_show cdr-dettaglio "$ui_status"
+check "GET /api/v1/cdr/<id> col token -> 200, lo stesso record, numero esterno mascherato (stato $ui_status)" \
+    test "$ui_status $(f4b_get cdr-dettaglio '(d["id"] == "'"$f4b_cdr_id"'", "9887766" in json.dumps(d))')" = "200 (True, False)"
+ui_status=$(f4b_req cdr-export "$f4b_auth1" GET "/api/v1/cdr/export?number=$f4b_ext")
+echo "   | f4b-cdr-export: $ui_status $(header_values f4b-cdr-export content-type), $(wc -l </root/ui-f4b-cdr-export.body) righe"
+check "GET /api/v1/cdr/export col token -> 200 text/csv con almeno un record (stato $ui_status)" \
+    test "$ui_status $(header_values f4b-cdr-export content-type | grep -c '^text/csv') $(sed -n '2,$p' /root/ui-f4b-cdr-export.body | grep -c . | sed 's/^[1-9][0-9]*$/si/')" = "200 1 si"
+check "nell'esportazione il numero esterno è mascherato (nessun 9887766, «•» presente)" \
+    test "$(grep -c 9887766 /root/ui-f4b-cdr-export.body) $(grep -cF '•' /root/ui-f4b-cdr-export.body | sed 's/^[1-9][0-9]*$/si/')" = "0 si"
+f4b_t=$(date +%s)
+ui_status=$(api f4b-rotta-via DELETE "/$tenant_slug/inbound-routes/f4b" "$f4b_admin")
+check "DELETE della rotta f4b (pulizia) (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(api f4b-interno-via DELETE "/$tenant_slug/extensions/$f4b_ext" "$f4b_admin")
+check "DELETE /$tenant_slug/extensions/$f4b_ext (pulizia) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4b_t"
+
+echo "-- 4. col token: 403 forbidden su utenti e applicazioni, 403 user_required su /me, 401 sulle rotte della piattaforma e su quelle interne del pannello"
+for f4b_route in /api/v1/users /api/v1/applications; do
+    ui_status=$(f4b_tok vietata "$f4b_auth1" GET "$f4b_route")
+    f4b_show vietata "$ui_status"
+    check "GET $f4b_route col token -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4b_code vietata)" = "403 forbidden"
+done
+for f4b_route in /api/v1/me/contacts /api/v1/me; do
+    ui_status=$(f4b_tok utente "$f4b_auth1" GET "$f4b_route")
+    f4b_show utente "$ui_status"
+    check "GET $f4b_route col token -> 403 user_required (stato $ui_status)" test "$ui_status $(f4b_code utente)" = "403 user_required"
+done
+for f4b_route in /api/v1/platform/calls/active "/api/v1/platform/tenants/$tenant_slug/users"; do
+    ui_status=$(f4b_tok piattaforma "$f4b_auth1" GET "$f4b_route")
+    f4b_show piattaforma "$ui_status"
+    check "GET $f4b_route col token -> 401 (stato $ui_status)" test "$ui_status" = "401"
+done
+for f4b_route in "GET /$tenant_slug/contacts/export" "POST /$tenant_slug/contacts/import?mode=aggiungi&dry_run=true" \
+    "GET /$tenant_slug/me/contacts/export" "POST /$tenant_slug/me/contacts/import?mode=aggiungi&dry_run=true" \
+    "GET /$tenant_slug/cdr/export"; do
+    if [ "${f4b_route%% *}" = POST ]; then
+        ui_status=$(f4b_req pannello "$f4b_auth1" POST "${f4b_route#* }" -H 'Content-Type: text/csv' --data-binary "@$f4b_tmp/import.csv")
+    else
+        ui_status=$(f4b_req pannello "$f4b_auth1" GET "${f4b_route#* }")
+    fi
+    f4b_show pannello "$ui_status"
+    check "rotta interna del pannello $f4b_route col token (solo cookie) -> 401 (stato $ui_status)" test "$ui_status" = "401"
+done
+
+echo "-- 5. Yggdrasil-Tenant: beta col token di acme -> 403 tenant_mismatch; i dati di beta non compaiono"
+ui_status=$(f4b_v1 beta-contatto POST /api/v1/contacts "$f4b_beta" \
+    '{"first_name":"Beta","last_name":"Riservato F4b","company":"","email":"","notes":"","numbers":[{"type":"ufficio","number":"06 7148900"}]}')
+f4b_show beta-contatto "$ui_status"
+f4b_beta_contact=$(f4b_get beta-contatto 'd["id"]')
+check "mrossi di beta crea il contatto «Riservato F4b» -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4b_tenant_header=beta
+for f4b_route in /api/v1/contacts /api/v1/credential; do
+    ui_status=$(f4b_tok mismatch "$f4b_auth1" GET "$f4b_route")
+    f4b_show mismatch "$ui_status"
+    check "GET $f4b_route col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
+        test "$ui_status $(f4b_code mismatch)" = "403 tenant_mismatch"
+done
+f4b_tenant_header=$tenant_slug
+ui_status=$(f4b_tok match "$f4b_auth1" GET /api/v1/credential)
+check "con Yggdrasil-Tenant: $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f4b_tenant_header=
+ui_status=$(f4b_tok beta-cerca "$f4b_auth1" GET "/api/v1/contacts?q=riservato%20f4b")
+f4b_show beta-cerca "$ui_status"
+check "col token di acme la ricerca di «Riservato F4b» non trova nulla (stato $ui_status)" \
+    test "$ui_status $(f4b_get beta-cerca 'len(d["items"])')" = "200 0"
+ui_status=$(f4b_tok beta-id "$f4b_auth1" GET "/api/v1/contacts/$f4b_beta_contact")
+f4b_show beta-id "$ui_status"
+check "col token di acme l'id del contatto di beta -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4b_code beta-id)" = "404 not_found"
+ui_status=$(f4b_v1 beta-via DELETE "/api/v1/contacts/$f4b_beta_contact" "$f4b_beta")
+check "il contatto di beta cancellato (pulizia) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 6. rotazione (secondo token, il primo revocato -> 401 token_revoked), scadenza (401 token_expired), sospensione (401 application_disabled) e riattivazione"
+ui_status=$(f4b_v1 token2 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" '{"label":"rotazione"}')
+f4b_show token2 "$ui_status"
+f4b_tid2=$(f4b_get token2 'd["id"]')
+check "secondo token -> 201 (stato $ui_status)" test "$ui_status $(f4b_get token2 'd["status"]')" = "201 active"
+f4b_take_token token2 "$f4b_auth2"
+check "il secondo token funziona: GET /api/v1/credential -> 200" f4b_cred_is cred2 "$f4b_auth2" "200 "
+ui_status=$(f4b_v1 revoca DELETE "/api/v1/applications/$f4b_app_id/tokens/$f4b_tid1" "$f4b_admin")
+f4b_show revoca "$ui_status"
+check "DELETE /api/v1/applications/<id>/tokens/<primo> -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4b_tok revocato "$f4b_auth1" GET /api/v1/credential)
+f4b_show revocato "$ui_status"
+check "il primo token subito -> 401 token_revoked con WWW-Authenticate: Bearer (stato $ui_status, $(f4b_bearer revocato))" \
+    test "$ui_status $(f4b_code revocato) $(f4b_bearer revocato | cut -d' ' -f1)" = "401 token_revoked Bearer"
+check "il secondo continua: 200" f4b_cred_is cred2 "$f4b_auth2" "200 "
+ui_status=$(f4b_v1 revoca-ancora DELETE "/api/v1/applications/$f4b_app_id/tokens/$f4b_tid1" "$f4b_admin")
+check "revocare di nuovo il primo -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4b_v1 token3 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" \
+    "{\"label\":\"breve\",\"expires_at\":\"$(f4b_rfc3339_in 8)\"}")
+f4b_show token3 "$ui_status"
+f4b_tid3=$(f4b_get token3 'd["id"]')
+check "token con scadenza fra 8 s -> 201 con expires_at (stato $ui_status)" \
+    test "$ui_status $(f4b_get token3 '(d["status"], d["expires_at"] is not None)')" = "201 ('active', True)"
+f4b_take_token token3 "$f4b_auth3"
+check "prima della scadenza il token breve funziona: 200" f4b_cred_is cred3 "$f4b_auth3" "200 "
+ui_status=$(f4b_v1 scadenza-passata POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" \
+    "{\"label\":\"passato\",\"expires_at\":\"$(f4b_rfc3339_in -60)\"}")
+f4b_show scadenza-passata "$ui_status"
+check "una scadenza nel passato -> 422 validation su expires_at (stato $ui_status)" \
+    test "$ui_status $(f4b_code scadenza-passata) $(f4b_get scadenza-passata 'd["error"]["field"]')" = "422 validation expires_at"
+check "dopo la scadenza: 401 token_expired entro 20 s" wait_for 20 f4b_cred_is cred3 "$f4b_auth3" "401 token_expired"
+check "il 401 token_expired porta WWW-Authenticate: Bearer ($(f4b_bearer cred3))" test "$(f4b_bearer cred3 | cut -d' ' -f1)" = "Bearer"
+ui_status=$(f4b_v1 stati GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+f4b_show stati "$ui_status"
+check "il dettaglio: principale revocato, rotazione attivo e usato, breve scaduto; un token attivo (stato $ui_status)" \
+    test "$ui_status $(f4b_get stati '(sorted((t["label"], t["status"], t["revoked_at"] is not None) for t in d["tokens"]), [t["last_used_at"] is not None for t in d["tokens"] if t["label"] == "rotazione"], d["active_tokens"])')" \
+    = "200 ([('breve', 'expired', False), ('principale', 'revoked', True), ('rotazione', 'active', False)], [True], 1)"
+ui_status=$(f4b_v1 sospendi PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"active":false}')
+f4b_show sospendi "$ui_status"
+check "PATCH active=false -> 200 (stato $ui_status)" test "$ui_status $(f4b_get sospendi 'd["active"]')" = "200 False"
+check "applicazione sospesa: il secondo token -> 401 application_disabled" f4b_cred_is sospeso "$f4b_auth2" "401 application_disabled"
+ui_status=$(f4b_v1 riattiva PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"active":true}')
+f4b_show riattiva "$ui_status"
+check "PATCH active=true -> 200 (stato $ui_status)" test "$ui_status $(f4b_get riattiva 'd["active"]')" = "200 True"
+check "riattivata: il secondo token -> 200" f4b_cred_is riattivato "$f4b_auth2" "200 "
+
+echo "-- 7. frequenza: una raffica oltre il secchiello (60) -> 429 rate_limited con Retry-After"
+cat >"$f4b_tmp/raffica.py" <<'PYEOF'
+# Raffica di GET /api/v1/credential con il token del file di intestazioni
+# (argv[1]) su argv[2]: 150 richieste su 30 thread. Stampa i conteggi per
+# codice e, per il primo 429, Retry-After e il codice d'errore.
+import concurrent.futures, json, sys, urllib.error, urllib.request
+header = open(sys.argv[1]).read().strip()
+name, value = header.split(": ", 1)
+def one(_):
+    req = urllib.request.Request(sys.argv[2], headers={name: value})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, None, None
+    except urllib.error.HTTPError as e:
+        body = e.read()
+        code = None
+        try:
+            code = json.loads(body)["error"]["code"]
+        except Exception:
+            pass
+        return e.code, e.headers.get("Retry-After"), code
+    except Exception:
+        return 0, None, None
+with concurrent.futures.ThreadPoolExecutor(30) as pool:
+    results = list(pool.map(one, range(150)))
+counts = {}
+for status, _, _ in results:
+    counts[status] = counts.get(status, 0) + 1
+first = next(((ra, code) for status, ra, code in results if status == 429), (None, None))
+print(json.dumps({"counts": {str(k): v for k, v in sorted(counts.items())}, "retry_after": first[0], "code": first[1]}))
+PYEOF
+# Secchiello pieno prima della raffica (60 richieste, 10 al secondo).
+sleep 7
+python3 "$f4b_tmp/raffica.py" "$f4b_auth2" "$ui_base/api/v1/credential" >/root/ui-f4b-raffica.body
+f4b_show raffica "raffica"
+check "raffica di 150 richieste col token: solo 200 e 429, almeno 60 di 200 e almeno un 429" \
+    test "$(f4b_get raffica '(set(d["counts"]) <= {"200", "429"}, d["counts"].get("200", 0) >= 60, d["counts"].get("429", 0) > 0)')" = "(True, True, True)"
+check "il 429 ha Retry-After in secondi interi (>= 1) e il codice rate_limited" \
+    test "$(f4b_get raffica '(int(d["retry_after"]) >= 1, d["code"])')" = "(True, 'rate_limited')"
+sleep 7
+check "dopo la pausa il token risponde di nuovo 200" f4b_cred_is dopo-raffica "$f4b_auth2" "200 "
+
+echo "-- 9. pannello e TUI: la pagina «Applicazioni», la sua server function e la TUI hanno lo stesso elenco della v1 e gli stessi esiti di permessi"
+ui_status=$(f4b_v1 elenco-v1 GET "/api/v1/applications?q=f4b" "$f4b_admin")
+f4b_v1_list=$(f4b_get elenco-v1 '[(a["name"], a["active"], a["active_tokens"]) for a in d["items"]]')
+echo "   | v1: $ui_status $f4b_v1_list"
+check "v1 (mrossi): f4b-gestionale attiva con un token attivo (stato $ui_status)" \
+    test "$ui_status $f4b_v1_list" = "200 [('f4b-gestionale', True, 1)]"
+ui_status=$(ui_request f4b-pagina -H "Cookie: $f4b_admin" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/applications")
+echo "   | f4b-pagina: $ui_status $(header_values f4b-pagina location)"
+check "GET /$tenant_slug/admin/applications (mrossi) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request f4b-pagina-scheda -H "Cookie: $f4b_admin" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/applications/$f4b_app_id")
+check "GET /$tenant_slug/admin/applications/<id> (mrossi) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request f4b-sf -X POST -H "Cookie: $f4b_admin" -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data "tenant=$tenant_slug&q=f4b&after=" "$ui_base/api/ui_applications_list")
+f4b_show sf "$ui_status"
+check "server function ui_applications_list (mrossi) -> 200, stesso elenco della v1, azioni permesse, crea (stato $ui_status)" \
+    test "$ui_status $(f4b_get sf '[(a["name"], a["active"], a["active_tokens"]) for a in d["applications"]]') $(f4b_get sf '([a["can_act"] for a in d["applications"]], d["can_write"])')" \
+    = "200 $f4b_v1_list ([True], True)"
+f4b_out=$(f4b_tui tui-elenco mrossi password123 '{"op":"applications_list","q":"f4b","after":""}' \
+    '([(a["name"], a["active"], a["active_tokens"]) for a in r["Ok"]["applications"]], [a["can_act"] for a in r["Ok"]["applications"]]) if "Ok" in r else r')
+echo "   | f4b-tui-elenco: $f4b_out"
+check "TUI di mrossi: applications_list con lo stesso elenco della v1, azioni permesse" \
+    test "$f4b_out" = "($f4b_v1_list, [True])"
+f4b_out=$(f4b_tui tui-scheda mrossi password123 "{\"op\":\"application_get\",\"id\":\"$f4b_app_id\"}" \
+    'sorted((t["label"], t["state"], t["prefix"]) for t in r["Ok"]["tokens"]) if "Ok" in r else r')
+echo "   | f4b-tui-scheda: $f4b_out"
+check "TUI di mrossi: application_get con i tre token, prefissi e stati, mai i valori" \
+    test "$f4b_out" = "[('breve', 'expired', 'yggt_${tenant_slug}_$f4b_tid3'), ('principale', 'revoked', '$f4b_prefix1'), ('rotazione', 'active', 'yggt_${tenant_slug}_$f4b_tid2')]"
+check "la risposta della TUI non ha il segreto di nessun token" \
+    not grep -qF -e "$(f4b_secret "$f4b_auth1")" -e "$(f4b_secret "$f4b_auth2")" -e "$(f4b_secret "$f4b_auth3")" /root/tui-f4b-tui-scheda.out
+ui_status=$(f4b_v1 ruolo POST /api/v1/roles "$f4b_admin" \
+    '{"slug":"f4b-ruolo","name":"Ruolo f4b","grants":[{"module":"Contacts","level":"Elenco"}]}')
+f4b_show ruolo "$ui_status"
+check "ruolo f4b-ruolo (solo Contacts: Elenco) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4b_v1 utente-nuovo POST /api/v1/users "$f4b_admin" \
+    "{\"username\":\"f4b-utente\",\"display_name\":\"Utente f4b\",\"password\":$(f4b_str "$f4b_user_password1"),\"roles\":[\"f4b-ruolo\"]}")
+f4b_show utente-nuovo "$ui_status"
+f4b_user_id=$(f4b_get utente-nuovo 'd["user"]["id"]')
+check "utente f4b-utente con f4b-ruolo -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4b_user=$(f4b_login login-utente "$tenant_slug" f4b-utente "$f4b_user_password1")
+check "login di f4b-utente: cookie (sessione limitata)" test -n "$f4b_user"
+ui_status=$(f4b_v1 utente-cambio POST /api/v1/me/password "$f4b_user" \
+    "{\"current_password\":$(f4b_str "$f4b_user_password1"),\"new_password\":$(f4b_str "$f4b_user_password2")}")
+check "f4b-utente cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4b_v1 utente-v1 GET /api/v1/applications "$f4b_user")
+f4b_show utente-v1 "$ui_status"
+check "f4b-utente (senza Applications): GET /api/v1/applications -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4b_code utente-v1)" = "403 forbidden"
+ui_status=$(ui_request f4b-utente-pagina -H "Cookie: $f4b_user" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/applications")
+check "f4b-utente: la pagina delle applicazioni -> 403 (stato $ui_status)" test "$ui_status" = "403"
+f4b_out=$(f4b_tui tui-utente f4b-utente "$f4b_user_password2" '{"op":"applications_list","q":"","after":""}' '"Err" in r')
+echo "   | f4b-tui-utente: $f4b_out $(tui_reply f4b-tui-utente 1 'r.get("Err")')"
+check "TUI di f4b-utente: applications_list rifiutata, come il 403 della v1" test "$f4b_out" = "True"
+ui_status=$(f4b_v1 utente-via DELETE "/api/v1/users/$f4b_user_id" "$f4b_admin")
+check "f4b-utente cancellato (pulizia) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4b_v1 ruolo-via DELETE /api/v1/roles/f4b-ruolo "$f4b_admin")
+check "f4b-ruolo cancellato (pulizia) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 8. token sbagliati da un IP non fidato ($PBX_IP): un token scaduto ripetuto non blocca; oltre la soglia web_login l'IP è bloccato, l'evento api compare nella pagina «Sicurezza», poi lo sblocco"
+cp -p "$config_file" /root/config.toml.f4b
+restore_on_exit=f4b_restore_config
+python3 - "$config_file" <<'PYEOF'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace('mode = "direct_http"', 'mode = "behind_proxy"', 1)
+text = text.replace('bind_addr = "127.0.0.1"', 'bind_addr = "0.0.0.0"\ntrusted_proxies = ["127.0.0.1/32", "::1/128"]', 1)
+with open(path, "w") as f:
+    f.write(text)
+PYEOF
+check "config.toml in behind_proxy su 0.0.0.0, trusted_proxies loopback (root:yggdrasil 640)" \
+    test "$(grep -cxE 'mode = "behind_proxy"|bind_addr = "0.0.0.0"|trusted_proxies = \["127.0.0.1/32", "::1/128"\]' "$config_file") $(stat -c '%U:%G %a' "$config_file")" \
+    = "3 root:yggdrasil 640"
+old_main_pid=$(svc_pid)
+old_asterisk_pid=$(asterisk_pid)
+check "riavvio del servizio ($init_system) in behind_proxy" svc_restart
+check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_running "$old_asterisk_pid"
+check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+check "nessun blocco per $PBX_IP prima della prova" sec_not_banned "$PBX_IP"
+f4b_base="http://$PBX_IP:8080"
+f4b_iface="$PBX_IP"
+check "da $PBX_IP il token di rotazione funziona: 200" f4b_cred_is esterno "$f4b_auth2" "200 "
+f4b_statuses=""
+for i in $(seq 1 12); do
+    f4b_statuses+="$(f4b_tok scaduto "$f4b_auth3" GET /api/v1/credential) $(f4b_code scaduto), "
+done
+echo "   | token scaduto da $PBX_IP, 12 volte: $f4b_statuses"
+check "token scaduto 12 volte da $PBX_IP: sempre 401 token_expired" \
+    test "$(grep -o '401 token_expired' <<<"$f4b_statuses" | wc -l)" = "12"
+sleep 3
+check "dopo 12 token scaduti (oltre la soglia di 10) $PBX_IP non è bloccato" sec_not_banned "$PBX_IP"
+check "nessun evento per $PBX_IP: i rifiuti con il segreto giusto non contano" test "$(sec_events "$PBX_IP" contato)" = "0"
+f4b_id1=$(f4b_value "$f4b_auth1" | cut -d_ -f3)
+f4b_bad="$f4b_tmp/token-sbagliato.hdr"
+f4b_statuses=""
+for i in $(seq 1 10); do
+    case $((i % 4)) in
+    0) f4b_wrong="non-un-token-$i" ;;
+    1) f4b_wrong="yggt_${tenant_slug}_${f4b_id1}_$(printf 'S%042d' "$i")" ;;
+    2) f4b_wrong="yggt_${tenant_slug}_$(printf '%016x' "$i")_$(printf 'Z%042d' "$i")" ;;
+    3) f4b_wrong="yggt_inesistente_$(printf '%016x' "$i")_$(printf 'Q%042d' "$i")" ;;
+    esac
+    (umask 077 && printf 'Authorization: Bearer %s\n' "$f4b_wrong" >"$f4b_bad")
+    f4b_statuses+="$(f4b_tok sbagliato "$f4b_bad" GET /api/v1/credential) $(f4b_code sbagliato) $(f4b_bearer sbagliato | cut -d' ' -f1), "
+done
+echo "   | token sbagliati da $PBX_IP (malformato, segreto sbagliato, sconosciuto, tenant inesistente): $f4b_statuses"
+check "10 token sbagliati da $PBX_IP: sempre 401 unauthenticated con WWW-Authenticate: Bearer" \
+    test "$(grep -o '401 unauthenticated Bearer' <<<"$f4b_statuses" | wc -l)" = "10"
+check "blocco web_login di $PBX_IP entro 15 s" wait_for 15 sec_banned "$PBX_IP" web_login
+check "il blocco ha ambito web e nessun autore" \
+    test "$(sec_ban_field "$PBX_IP" web_login '(b["scope"], b["by"])')" = "('web', None)"
+ui_status=$(f4b_tok bloccato "$f4b_auth2" GET /api/v1/credential)
+f4b_show bloccato "$ui_status"
+check "da $PBX_IP bloccato anche il token giusto -> 403 «Accesso non consentito da questa rete» (stato $ui_status)" \
+    test "$ui_status $(cat /root/ui-f4b-bloccato.body)" = "403 Accesso non consentito da questa rete"
+check "eventi di $PBX_IP: 10 con fonte api, 9 contati e 1 blocco (regola web_login)" \
+    test "$(sec_events "$PBX_IP" contato web_login) $(sec_events "$PBX_IP" blocco web_login) $(json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$PBX_IP' and e['source'] == 'api'])")" = "9 1 10"
+ui_status=$(f4b_events_sf)
+check "pagina «Sicurezza» (server function platform_security_events) -> 200 con gli eventi api di $PBX_IP (stato $ui_status)" \
+    test "$ui_status $(f4b_get eventi "len([e for e in d if e['ip'] == '$PBX_IP' and e['source'] == 'api' and e['rule'] == 'web_login'])")" = "200 10"
+ui_status=$(ui_request f4b-sicurezza -H "Cookie: $platform_cookie" -H 'Accept: text/html' "$ui_base/platform/admin/security")
+check "GET /platform/admin/security (piattaforma) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "sblocco di $PBX_IP via REST (204)" sec_unban "$PBX_IP" web_login
+check "da $PBX_IP dopo lo sblocco il token funziona: 200" f4b_cred_is sbloccato "$f4b_auth2" "200 "
+f4b_base="$ui_base"
+f4b_iface=
+rm -f "$f4b_bad"
+cat /root/config.toml.f4b >"$config_file"
+check "config.toml di nuovo identico (direct_http su 127.0.0.1), root:yggdrasil 640" \
+    test "$(cmp -s "$config_file" /root/config.toml.f4b && echo identico) $(stat -c '%U:%G %a' "$config_file")" = "identico root:yggdrasil 640"
+rm -f /root/config.toml.f4b
+restore_on_exit=""
+old_main_pid=$(svc_pid)
+old_asterisk_pid=$(asterisk_pid)
+check "riavvio del servizio ($init_system) in direct_http" svc_restart
+check "nuovo processo principale e /healthz a 200 entro 60 s" wait_for 60 restarted_and_healthy "$old_main_pid"
+check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_running "$old_asterisk_pid"
+check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
+check "il pannello non ascolta più su $PBX_IP" test "$(ui_request f4b-chiuso --interface "$PBX_IP" "http://$PBX_IP:8080/healthz")" = "000"
+check "chiamate attive di nuovo disponibili col token (0 canali) entro 60 s" wait_for 60 f4b_calls_is calls-dopo "$f4b_auth2" 0
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "-- 10a. backup: applications e app_tokens nel backup del tenant, con l'hash e mai il valore né il segreto; in MongoDB secret_hash è lo SHA-256 del segreto"
+check "applicazioni e token letti da MongoDB" f4b_registri
+f4b_hash2=$(printf '%s' "$(f4b_secret "$f4b_auth2")" | sha256sum | cut -d' ' -f1)
+grep '^token ' /root/f4b-registri.txt | python3 -c '
+import json, sys
+for line in sys.stdin:
+    d = json.loads(line[len("token "):])
+    print("   | token %s: campi %s" % (d["_id"], sorted(d)))'
+check "in app_tokens il token di rotazione ha secret_hash = SHA-256 del segreto (64 esadecimali)" \
+    grep -qE "^token .*\"_id\":\"$f4b_tid2\".*\"secret_hash\":\"$f4b_hash2\"" /root/f4b-registri.txt
+for f4b_auth in "$f4b_auth1" "$f4b_auth2" "$f4b_auth3"; do
+    check "nessun segreto né valore di token in app_tokens" \
+        not grep -qF -e "$(f4b_secret "$f4b_auth")" -e "$(f4b_value "$f4b_auth")" /root/f4b-registri.txt
+done
+ui_status=$(api f4b-backup POST /platform/backup/esegui "$platform_cookie")
+check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
+f4b_backup=$(json_get /root/ui-f4b-backup.body 'd["nome"]')
+check "il backup $f4b_backup finisce entro 60 s ed è leggibile" \
+    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$f4b_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+f4b_age=$(bk_age_dir || true)
+check "age disponibile per leggere il backup (${f4b_age:-manca})" test -n "$f4b_age"
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$f4b_tmp/identita.txt"
+chmod 0600 "$f4b_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$f4b_age/age" -d -i "$f4b_tmp/identita.txt" -o "$f4b_tmp/backup.tar.gz" "$bk_dir/$f4b_backup"
+rm -f "$f4b_tmp/identita.txt"
+tar -tzf "$f4b_tmp/backup.tar.gz" >"$f4b_tmp/backup.list" 2>/dev/null || true
+for f4b_coll in applications app_tokens; do
+    check "il backup contiene mongo/tenant_$tenant_slug/$f4b_coll.bson" \
+        test "$(grep -cxF "mongo/tenant_$tenant_slug/$f4b_coll.bson" "$f4b_tmp/backup.list")" = "1"
+done
+tar -xzOf "$f4b_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/applications.bson" >"$f4b_tmp/applications.bson" 2>/dev/null || true
+tar -xzOf "$f4b_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/app_tokens.bson" >"$f4b_tmp/app_tokens.bson" 2>/dev/null || true
+check "applications.bson ha f4b-gestionale" test "$(grep -acF f4b-gestionale "$f4b_tmp/applications.bson" | sed 's/^[1-9][0-9]*$/si/')" = "si"
+check "app_tokens.bson ha l'id e l'hash del token di rotazione" \
+    test "$(grep -acF "$f4b_tid2" "$f4b_tmp/app_tokens.bson" | sed 's/^[1-9][0-9]*$/si/') $(grep -acF "$f4b_hash2" "$f4b_tmp/app_tokens.bson" | sed 's/^[1-9][0-9]*$/si/')" = "si si"
+for f4b_auth in "$f4b_auth1" "$f4b_auth2" "$f4b_auth3"; do
+    check "nessun segreto di token nel backup del tenant (tutto il tar)" \
+        test "$(tar -xzOf "$f4b_tmp/backup.tar.gz" | grep -acF -- "$(f4b_secret "$f4b_auth")")" = "0"
+done
+rm -f "$f4b_tmp/backup.tar.gz" "$f4b_tmp/applications.bson" "$f4b_tmp/app_tokens.bson"
+
+echo "-- pulizia della f4b: f4b-gestionale cancellata con i suoi token; il token di rotazione -> 401 unauthenticated"
+ui_status=$(f4b_v1 app-via DELETE "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+f4b_show app-via "$ui_status"
+check "DELETE /api/v1/applications/<id> -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "il token di un'applicazione cancellata -> 401 unauthenticated" f4b_cred_is cancellata "$f4b_auth2" "401 unauthenticated"
+ui_status=$(f4b_v1 app-assente GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+check "l'applicazione cancellata -> 404 not_found (stato $ui_status)" test "$ui_status $(f4b_code app-assente)" = "404 not_found"
+
+echo "-- 10. audit e riservatezza: voci application.*, scritture col token con attore applicazione:<id>; valori e segreti assenti da log, audit e MongoDB"
+check "audit e app_tokens letti da MongoDB" f4b_registri
+grep -v '^voce \|^token ' /root/f4b-registri.txt | sed 's/^/   | /'
+for f4b_entry in "application.create f4b-gestionale $f4b_admin_id" "application.update f4b-gestionale $f4b_admin_id" \
+    "application.token_create f4b-gestionale: $f4b_tid1" "application.token_create f4b-gestionale: $f4b_tid2" \
+    "application.token_create f4b-gestionale: $f4b_tid3" "application.token_revoke f4b-gestionale: $f4b_tid1" \
+    "application.disable f4b-gestionale $f4b_admin_id" "application.enable f4b-gestionale $f4b_admin_id" \
+    "application.delete f4b-gestionale $f4b_admin_id"; do
+    check "audit di acme: $f4b_entry" grep -qF "acme $f4b_entry" /root/f4b-registri.txt
+done
+check "la seconda revoca dello stesso token non ha scritto una voce nuova (una sola token_revoke di $f4b_tid1)" \
+    test "$(grep -cF "acme application.token_revoke f4b-gestionale: $f4b_tid1" /root/f4b-registri.txt)" = "1"
+check "le applicazioni rifiutate (f4b-privata, f4b-utenti) non sono nell'audit" \
+    not grep -qE '^acme application\.[a-z_]+ f4b-(privata|utenti)' /root/f4b-registri.txt
+for f4b_entry in contact.create contact.update contact.delete contacts.import contacts.export contacts.delete cdr.export; do
+    check "audit di acme: $f4b_entry fatta col token, attore applicazione:$f4b_app_id" \
+        grep -qE "^acme $f4b_entry .* applicazione:$f4b_app_id\$" /root/f4b-registri.txt
+done
+check "l'import in prova col token non ha scritto voci (un solo contacts.import dell'applicazione)" \
+    test "$(grep -cE "^acme contacts\.import .* applicazione:$f4b_app_id\$" /root/f4b-registri.txt)" = "1"
+for f4b_auth in "$f4b_auth1" "$f4b_auth2" "$f4b_auth3"; do
+    f4b_secret_value=$(f4b_secret "$f4b_auth")
+    check "un segreto di token (${#f4b_secret_value} caratteri) assente dall'audit e da app_tokens" \
+        not grep -qF -- "$f4b_secret_value" /root/f4b-registri.txt
+    check "lo stesso segreto assente dal log del servizio e da quelli dell'init" absent_from_logs "$f4b_secret_value"
+    check "il token intero assente dal log del servizio" absent_from_logs "$(f4b_value "$f4b_auth")"
+    check "il token intero assente dal log di questa prova" not grep -qF -- "$(f4b_value "$f4b_auth")" "$test_log"
+done
+check "dopo la cancellazione nessun documento di app_tokens dell'applicazione" \
+    not grep -qF "\"app_id\":\"$f4b_app_id\"" /root/f4b-registri.txt
+rm -rf "$f4b_tmp"
+rm -f /root/ui-f4b-* /root/tui-f4b-* /root/f4b-*
+
+else
+    skip_section f4b
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

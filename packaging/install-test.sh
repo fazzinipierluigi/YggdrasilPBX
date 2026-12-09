@@ -35,7 +35,7 @@
 #   "all": gira tutto. Con un elenco girano sempre l'installazione e le
 #   sezioni 1-16b, poi solo le sezioni scelte e quelle da cui dipendono (la
 #   16r e la 16s vogliono la 16o, la 16q la 16p e la 16o, ogni 16d..16s la 16c, la f4a
-#   la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
+#   e la f4b la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
 #   girano solo se scelte ("post" = tutte). Mappa delle dipendenze in testa a
 #   packaging/test/in-container-test.sh.
 # Chiamate end-to-end (sezione 16c del test nel container): tre container
@@ -627,6 +627,11 @@ print("tenant-beta-creato");
 #   (azione, oggetto, attore) e quelle tenant_user.* di platform_audit
 #   (azione, oggetto), una per riga, precedute da "acme " o "piattaforma ",
 #   poi le stesse voci intere in EJSON precedute da "voce ".
+# - f4b-registri (sezione f4b, applicazioni e token): le voci di audit_log
+#   di acme con un'azione application.* o con un attore applicazione:<id>
+#   (azione, oggetto, attore), una per riga e precedute da "acme ", poi le
+#   stesse voci intere in EJSON precedute da "voce ", poi i documenti di
+#   app_tokens di acme in EJSON preceduti da "token ".
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
 recordings_js='
 const conn = new Mongo(process.env.MONGODB_URI);
@@ -841,6 +846,12 @@ if (op === "utenti") {
     tenantEntries.forEach(e => print("acme " + e.action + " " + e.subject + " " + e.user));
     platformEntries.forEach(e => print("piattaforma " + e.action + " " + e.subject));
     tenantEntries.concat(platformEntries).forEach(e => print("voce " + EJSON.stringify(e)));
+} else if (op === "f4b-registri") {
+    const entries = acme.audit_log.find({$or: [{action: /^application\./}, {user: /^applicazione:/}]})
+        .sort({at: 1, _id: 1}).toArray();
+    entries.forEach(e => print("acme " + e.action + " " + e.subject + " " + e.user));
+    entries.forEach(e => print("voce " + EJSON.stringify(e)));
+    acme.app_tokens.find().sort({_id: 1}).forEach(d => print("token " + EJSON.stringify(d)));
 } else if (op === "impronta") {
     // Backup (sezione 16n). Argomento: "db" oppure "db:coll1,coll2". Una riga
     // per collezione con numero di documenti e SHA-256 dei documenti in
