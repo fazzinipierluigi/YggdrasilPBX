@@ -39,10 +39,10 @@ use crate::pages::roles::{GrantsEditor, grant_levels, grants_field};
 use crate::pages::users::{RowDialogButton, RowDialogKey, reload_when_closed};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
-    ApplicationDetail, ApplicationRow, ApplicationsView, CreatedTokenView, ManageError, ModuleView,
-    TokenRow, TokenState, ui_applications_create, ui_applications_delete, ui_applications_get,
-    ui_applications_list, ui_applications_token_create, ui_applications_token_revoke,
-    ui_applications_update,
+    AccessLevel, ApplicationDetail, ApplicationRow, ApplicationsView, CreatedTokenView,
+    ManageError, ModuleView, TokenRow, TokenState, current_permissions, ui_applications_create,
+    ui_applications_delete, ui_applications_get, ui_applications_list, ui_applications_set_active,
+    ui_applications_token_create, ui_applications_token_revoke, ui_applications_update,
 };
 use icons::{Ban, Power, PowerOff, Trash2, TriangleAlert};
 use leptos::prelude::*;
@@ -138,6 +138,9 @@ pub fn ApplicationsPage() -> impl IntoView {
     let after = query.get("dopo").unwrap_or_default();
     let q = query.get("q").unwrap_or_default();
     let search = RwSignal::new(q.clone());
+    // La scheda chiede `Applications: Lettura`: con il solo `Elenco` il nome
+    // non porta a una pagina che risponderebbe «accesso negato».
+    let can_read = current_permissions().applications >= AccessLevel::Lettura;
     let data = {
         let tenant = tenant.clone();
         // La ricerca dell'URL va al server: l'elenco è a pagine.
@@ -156,7 +159,13 @@ pub fn ApplicationsPage() -> impl IntoView {
                             match data.await {
                                 Ok(view) => {
                                     view! {
-                                        <ApplicationsBody view=view tenant=tenant notice=notice search=search />
+                                        <ApplicationsBody
+                                            view=view
+                                            tenant=tenant
+                                            notice=notice
+                                            search=search
+                                            can_read=can_read
+                                        />
                                     }
                                         .into_any()
                                 }
@@ -183,6 +192,7 @@ fn ApplicationsBody(
     tenant: String,
     notice: Option<&'static str>,
     search: RwSignal<String>,
+    can_read: bool,
 ) -> impl IntoView {
     let actions = view.can_write.then(|| {
         view! { <NewApplicationDialog tenant=tenant.clone() modules=view.modules.clone() /> }
@@ -227,7 +237,9 @@ fn ApplicationsBody(
         _ => when(row.last_used_unix, texts::NEVER),
     });
     let detail_tenant = tenant.clone();
-    let row_href = Arc::new(move |row: &ApplicationRow| Some(detail_href(&detail_tenant, &row.id)));
+    let row_href = Arc::new(move |row: &ApplicationRow| {
+        can_read.then(|| detail_href(&detail_tenant, &row.id))
+    });
     let acting = view.can_write && view.applications.iter().any(|row| row.can_act);
     // Prima i dialoghi delle righe (fuori dalla griglia), poi la griglia con
     // i pulsanti che li aprono.
@@ -476,24 +488,6 @@ fn NewApplicationDialog(tenant: String, modules: Vec<ModuleView>) -> impl IntoVi
     .into_any()
 }
 
-/// Dati come si vogliono dopo, dai campi della riga con lo stato `active`.
-async fn save_row(
-    tenant: String,
-    row: ApplicationRow,
-    active: bool,
-) -> Result<ApplicationDetail, ManageError> {
-    let grants = crate::users::join_grants(&row.grants);
-    ui_applications_update(
-        tenant,
-        row.id,
-        row.name,
-        row.description.unwrap_or_default(),
-        grants,
-        active,
-    )
-    .await
-}
-
 /// «Sospendi» o «Riattiva» dall'elenco.
 #[component]
 fn ToggleApplicationDialog(row: ApplicationRow, tenant: String) -> impl IntoView {
@@ -501,7 +495,9 @@ fn ToggleApplicationDialog(row: ApplicationRow, tenant: String) -> impl IntoView
     let activate = !row.active;
     let save = {
         let (tenant, row) = (tenant.clone(), row.clone());
-        Action::new(move |_: &()| save_row(tenant.clone(), row.clone(), activate))
+        Action::new(move |_: &()| {
+            ui_applications_set_active(tenant.clone(), row.id.clone(), activate)
+        })
     };
     let pending = save.pending();
     let error = Signal::derive(move || save.value().get().and_then(Result::err));

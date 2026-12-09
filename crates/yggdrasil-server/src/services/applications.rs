@@ -201,6 +201,16 @@ pub fn can_act_on(actor: &Actor, app: &ApplicationView) -> bool {
     require_writer(actor).is_ok_and(|own| grants_within(&app.grants, own))
 }
 
+/// Livello più alto di `module` che `actor` può concedere a
+/// un'applicazione: il suo livello proprio se scrive le applicazioni,
+/// altrimenti `Nessuno` (§6.3). Pannello e TUI spengono i livelli sopra.
+pub fn max_grantable(actor: &Actor, module: Module) -> Level {
+    require_writer(actor)
+        .ok()
+        .and_then(|own| own.get(&module).copied())
+        .unwrap_or(Level::Nessuno)
+}
+
 // ---------------------------------------------------------------------------
 // Validazione (spec §7.1, §8.2-§8.3)
 // ---------------------------------------------------------------------------

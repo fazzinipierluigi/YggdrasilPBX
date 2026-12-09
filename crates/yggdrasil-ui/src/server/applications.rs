@@ -174,6 +174,8 @@ mod backend {
         /// Tenant, id e dati come si vogliono dopo.
         pub ui_applications_update:
             fn(String, String, ApplicationUpdateInput) -> ManageFuture<ApplicationDetail>,
+        /// Tenant, id e stato voluto: il resto dell'applicazione non cambia.
+        pub ui_applications_set_active: fn(String, String, bool) -> ManageFuture<ApplicationDetail>,
         pub ui_applications_delete: fn(String, String) -> ManageFuture<()>,
         /// Tenant, id dell'applicazione e token: il valore solo qui.
         pub ui_applications_token_create:
@@ -246,6 +248,17 @@ pub async fn ui_applications_update(
         active,
     };
     (backend()?.ui_applications_update)(tenant, id, input).await
+}
+
+/// Sospende (`active` falso) o riattiva un'applicazione senza toccare nome,
+/// descrizione e permessi. `Applications: Scrittura`.
+#[server(prefix = "/api", endpoint = "ui_applications_set_active")]
+pub async fn ui_applications_set_active(
+    tenant: String,
+    id: String,
+    active: bool,
+) -> Result<ApplicationDetail, ManageError> {
+    (backend()?.ui_applications_set_active)(tenant, id, active).await
 }
 
 /// Elimina un'applicazione e tutti i suoi token. `Applications: Scrittura`.

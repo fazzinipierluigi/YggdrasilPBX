@@ -55,6 +55,7 @@ pub const BACKEND: ApplicationsBackend = ApplicationsBackend {
     ui_applications_get,
     ui_applications_create,
     ui_applications_update,
+    ui_applications_set_active,
     ui_applications_delete,
     ui_applications_token_create,
     ui_applications_token_revoke,
@@ -195,10 +196,6 @@ pub(crate) fn detail(actor: &Actor, app: ApplicationView) -> ApplicationDetail {
 /// con il livello più alto che `actor` può concedere: i suoi livelli
 /// propri se scrive le applicazioni, altrimenti `Nessuno`.
 pub(crate) fn modules(actor: &Actor) -> Vec<ModuleView> {
-    let own = match actor {
-        Actor::Tenant { own, .. } if applications::can_write(actor) => Some(own),
-        _ => None,
-    };
     roles::module_catalog()
         .into_iter()
         .filter(|info| grantable_to_applications(info.module))
@@ -206,10 +203,7 @@ pub(crate) fn modules(actor: &Actor) -> Vec<ModuleView> {
             module: module_key(info.module),
             label: info.label.to_string(),
             description: info.description.to_string(),
-            max_level: access_level(
-                own.and_then(|own| own.get(&info.module).copied())
-                    .unwrap_or(Level::Nessuno),
-            ),
+            max_level: access_level(applications::max_grantable(actor, info.module)),
         })
         .collect()
 }
@@ -238,6 +232,17 @@ pub(crate) fn application_patch(
         grants: Some(grant_entries(&input.grants)?),
         active: Some(input.active),
     })
+}
+
+/// Solo lo stato: nome, descrizione e permessi restano quelli salvati
+/// (anche se un altro amministratore li ha cambiati dopo il caricamento).
+pub(crate) fn active_patch(active: bool) -> ApplicationPatch {
+    ApplicationPatch {
+        name: None,
+        description: None,
+        grants: None,
+        active: Some(active),
+    }
 }
 
 /// Token nuovo dai campi del modulo: l'ultimo giorno `AAAA-MM-GG` diventa
@@ -333,6 +338,21 @@ fn ui_applications_update(
     })
 }
 
+fn ui_applications_set_active(
+    tenant: String,
+    id: String,
+    active: bool,
+) -> ManageFuture<ApplicationDetail> {
+    Box::pin(async move {
+        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let app =
+            applications::update_application(&state, &context, &actor, &id, active_patch(active))
+                .await
+                .map_err(|error| fail(error, Subject::Application))?;
+        Ok(detail(&actor, app))
+    })
+}
+
 fn ui_applications_delete(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
@@ -386,6 +406,9 @@ inventory::submit! {
 }
 inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_update", route: "POST /api/ui_applications_update" }
+}
+inventory::submit! {
+    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_set_active", route: "POST /api/ui_applications_set_active" }
 }
 inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_delete", route: "POST /api/ui_applications_delete" }

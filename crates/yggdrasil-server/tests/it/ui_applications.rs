@@ -751,3 +751,97 @@ async fn revoke_and_disable_roundtrip() {
         .unwrap();
     assert_eq!(tokens, 0);
 }
+
+#[tokio::test]
+async fn toggle_keeps_grants_changed_meanwhile() {
+    let fx = fixture().await;
+    let first = person(&fx.state, "primo", &["tenant-admin"]).await;
+    let second = person(&fx.state, "secondo", &["tenant-admin"]).await;
+    let id = create_app(&fx, &first, "Crm", "Contacts:Scrittura,Cdr:Lettura").await;
+
+    // Il primo amministratore apre l'elenco con i permessi di allora.
+    let list = call(&fx, "ui_applications_list", "tenant=acme", &first).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    // Il secondo li riduce nel frattempo.
+    let reduced = call(
+        &fx,
+        "ui_applications_update",
+        &format!("tenant=acme&id={id}&name=Crm&description=&grants=Contacts:Lettura&active=true"),
+        &second,
+    )
+    .await;
+    assert_eq!(reduced.status, StatusCode::OK, "{}", reduced.body);
+
+    let grants = |value: &serde_json::Value| value["application"]["grants"].clone();
+    for active in [false, true] {
+        let toggled = call(
+            &fx,
+            "ui_applications_set_active",
+            &format!("tenant=acme&id={id}&active={active}"),
+            &first,
+        )
+        .await;
+        assert_eq!(toggled.status, StatusCode::OK, "{}", toggled.body);
+        let value = toggled.json();
+        assert_eq!(value["application"]["active"], active);
+        assert_eq!(grants(&value), grants(&reduced.json()));
+        assert_eq!(value["application"]["name"], "Crm");
+    }
+    let stored = db(&fx.state)
+        .collection::<ApplicationDoc>(APPLICATIONS_COLLECTION)
+        .find_one(doc! { "_id": &id })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.active);
+    assert_eq!(stored.grants.len(), 1);
+    assert_eq!(stored.grants[0].module, Module::Contacts);
+    assert_eq!(stored.grants[0].level, Level::Lettura);
+
+    // Senza `Applications: Scrittura` lo stato non cambia.
+    role(
+        &fx.state,
+        "integratori",
+        &[(Module::Applications, Level::Lettura)],
+    )
+    .await;
+    let reader = person(&fx.state, "lettore", &["integratori"]).await;
+    let refused = call(
+        &fx,
+        "ui_applications_set_active",
+        &format!("tenant=acme&id={id}&active=false"),
+        &reader,
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+}
+
+#[tokio::test]
+async fn list_links_detail_only_with_lettura() {
+    let fx = fixture().await;
+    let id = insert_app(&fx.state, "Crm", &[(Module::Contacts, Level::Lettura)]).await;
+    role(
+        &fx.state,
+        "elenco",
+        &[(Module::Applications, Level::Elenco)],
+    )
+    .await;
+    role(
+        &fx.state,
+        "lettura",
+        &[(Module::Applications, Level::Lettura)],
+    )
+    .await;
+    let lister = person(&fx.state, "elencatore", &["elenco"]).await;
+    let reader = person(&fx.state, "lettore", &["lettura"]).await;
+    let link = format!("href=\"/acme/admin/applications/{id}\"");
+
+    let html = page(&fx, "/acme/admin/applications", &lister).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(html.body.contains("Crm"), "{}", html.body);
+    assert!(!html.body.contains(&link), "{}", html.body);
+
+    let html = page(&fx, "/acme/admin/applications", &reader).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(html.body.contains(&link), "{}", html.body);
+}

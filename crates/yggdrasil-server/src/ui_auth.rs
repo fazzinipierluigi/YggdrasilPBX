@@ -2155,6 +2155,12 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&id=a1&name=Sonda&description=&grants=&active=true",
     },
     UiServerFn {
+        path: "/api/ui_applications_set_active",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.applications_set_active",
+        probe_body: "tenant=acme&id=a1&active=true",
+    },
+    UiServerFn {
         path: "/api/ui_applications_delete",
         access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
         operation: "ui.manage.applications_delete",

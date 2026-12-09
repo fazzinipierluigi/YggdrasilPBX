@@ -197,10 +197,20 @@ const tenantPages = [
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body,
     });
-    const made = await post('ui_applications_create', 'tenant=${tenant}&name=Gestionale+paghe&description=Esporta+lo+storico+delle+chiamate&grants=Cdr:Lettura,Contacts:Scrittura,ActiveCalls:Elenco');
+    // Un duplicato è ignorato: l'applicazione si ritrova dall'elenco.
+    await post('ui_applications_create', 'tenant=${tenant}&name=Gestionale+paghe&description=Esporta+lo+storico+delle+chiamate&grants=Cdr:Lettura,Contacts:Scrittura,ActiveCalls:Elenco');
     await post('ui_applications_create', 'tenant=${tenant}&name=CRM+commerciale&description=&grants=Contacts:Lettura');
-    if (made.ok) {
-      const app = await made.json();
+    const list = await (await post('ui_applications_list', 'tenant=${tenant}')).json();
+    const app = list.applications.find((a) => a.name === 'Gestionale paghe');
+    if (app) {
+      // Il token «server-paghe» del giro prima si revoca prima di ricrearlo:
+      // senza, dopo 5 giri il limite dei token attivi scatta.
+      const detail = await (await post('ui_applications_get', 'tenant=${tenant}&id=' + app.id)).json();
+      for (const t of detail.tokens) {
+        if (t.state === 'active' && t.label === 'server-paghe') {
+          await post('ui_applications_token_revoke', 'tenant=${tenant}&id=' + app.id + '&token_id=' + t.id);
+        }
+      }
       await post('ui_applications_token_create', 'tenant=${tenant}&id=' + app.id + '&label=server-paghe&expires_on=');
     }
   })()`],
