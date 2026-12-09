@@ -10,9 +10,29 @@
 //! vede la fine delle richieste di bridge e gamba, e un `AriFailed` arriva
 //! solo da quelle finché la gamba non risponde o esce.
 //!
-//! Il runner esegue le azioni di un ingresso in ordine e si ferma alla prima
-//! che fallisce, mandando `AriFailed`. `Hangup` e `DestroyBridge` di una
-//! risorsa mai creata non fanno danni (ARI risponde 404).
+//! # Contratto del runner
+//!
+//! Le azioni di un ingresso sono di due classi:
+//! - **passi**: le azioni semplici, eseguite in ordine; ognuna condiziona le
+//!   successive, quindi alla prima che fallisce il runner si ferma e manda
+//!   [`Input::AriFailed`];
+//! - **lotti di chiusura** ([`Action::Close`]): il runner esegue sempre tutte
+//!   le azioni del lotto, in ordine, anche se alcune falliscono; annota gli
+//!   errori nel log e non manda `AriFailed`. Un lotto è l'ultima cosa che la
+//!   sessione chiede in quello stato (pulizie, ripiego, esito): un errore a
+//!   metà non deve saltare il `DestroyBridge` o il `Continue` che seguono.
+//!   Il fallimento di un lotto non ferma i passi che lo seguono nello
+//!   stesso ingresso. I lotti non si annidano.
+//!
+//! `Hangup` e `DestroyBridge` di una risorsa mai creata o già sparita non
+//! fanno danni (ARI risponde 404, tollerato).
+//!
+//! `ClearGuard`: solo un 404 o un 409 (canale già uscito per la guardia,
+//! prova V2) vale [`Input::GuardFailed`]. Un timeout, un errore di rete o un
+//! 5xx vale `AriFailed`: la scrittura potrebbe essere arrivata e il canale
+//! essere ancora in Stasis senza guardia, quindi la sessione tenta il
+//! ripiego (`Continue`); se il canale era già uscito, il `Continue` fallisce
+//! senza danni. Il runner non deve ritentare `ClearGuard`.
 
 use yggdrasil_ari::{AppCreate, tenant_of};
 use yggdrasil_telephony::config_gen::{
@@ -125,7 +145,8 @@ pub enum Action {
     Register,
     /// Toglie la chiamata dal `CallRegistry`.
     Unregister,
-    /// Toglie `channel` dal bridge della chiamata.
+    /// Toglie `channel` dal bridge della chiamata. La sessione non la
+    /// emette (distruggere il bridge basta); resta per la riconciliazione.
     RemoveFromBridge { channel: String },
     /// Distrugge il bridge della chiamata.
     DestroyBridge,
@@ -140,6 +161,11 @@ pub enum Action {
     Hangup { channel: String },
     /// La sessione finisce senza altre azioni.
     Abandon,
+    /// Lotto di chiusura: il runner esegue tutte le azioni, in ordine,
+    /// anche se qualcuna fallisce, e non manda `AriFailed` (vedi il
+    /// contratto del runner nella documentazione del modulo). Non contiene
+    /// altri `Close`.
+    Close(Vec<Action>),
 }
 
 /// Stato della sessione.
@@ -262,10 +288,12 @@ impl CallSession {
                 },
             ) => self.start(caller, uniqueid, channel_name, &args),
             (State::Guarding, Input::GuardCleared) => self.guard_cleared(),
-            (State::Guarding, Input::GuardFailed | Input::AriFailed) => {
+            (State::Guarding, Input::GuardFailed) => {
                 self.state = State::Abandoned;
                 vec![Action::Abandon]
             }
+            // Esito della scrittura incerto (timeout, rete, 5xx): ripiego.
+            (State::Guarding, Input::AriFailed) => self.fall_back(),
             (State::Checking, Input::TenantChecked { active: true }) => self.bridge_and_dial(),
             (State::Checking, Input::TenantChecked { active: false } | Input::AriFailed) => {
                 self.fall_back()
@@ -275,30 +303,36 @@ impl CallSession {
                 Vec::new()
             }
             (State::Ringing, Input::AriFailed) => {
-                let mut actions = self.close_ringing();
-                actions.push(Action::Continue);
-                actions
+                self.state = State::Closed;
+                vec![Action::Close(vec![
+                    self.hangup_leg(),
+                    Action::DestroyBridge,
+                    Action::Continue,
+                ])]
             }
             (State::Ringing, Input::LegAnswered) => {
                 self.state = State::Talking;
                 vec![Action::Answer, Action::Register]
             }
             (State::Ringing, Input::LegDestroyed) => {
+                // Distruggere il bridge basta a toglierne chi chiama, che
+                // resta nell'applicazione: niente `RemoveFromBridge`, che
+                // con chi chiama già uscito darebbe un 404 da gestire. Il
+                // lotto non ferma la lettura dell'esito.
                 self.state = State::Resulting;
                 vec![
-                    Action::RemoveFromBridge {
-                        channel: self.caller.clone(),
-                    },
-                    Action::DestroyBridge,
+                    Action::Close(vec![Action::DestroyBridge]),
                     Action::ReadResult,
                 ]
             }
             (State::Ringing, Input::CallerDestroyed) => self.close_ringing(),
             (State::Resulting, Input::Result(result)) => self.apply_result(result),
             (State::Resulting, Input::AriFailed) => self.apply_result(None),
+            // La chiamata non era registrata (nessuna risposta): solo il
+            // bridge, nel caso la distruzione di `LegDestroyed` sia fallita.
             (State::Resulting, Input::CallerDestroyed) => {
                 self.state = State::Closed;
-                Vec::new()
+                vec![Action::Close(vec![Action::DestroyBridge])]
             }
             (State::Talking, Input::LegDestroyed) => {
                 let caller = self.caller.clone();
@@ -379,28 +413,32 @@ impl CallSession {
     /// `Dial()` classico.
     fn fall_back(&mut self) -> Vec<Action> {
         self.state = State::Closed;
-        vec![Action::Continue]
+        vec![Action::Close(vec![Action::Continue])]
+    }
+
+    fn hangup_leg(&self) -> Action {
+        Action::Hangup {
+            channel: self.leg().to_string(),
+        }
     }
 
     /// Chiude gamba e bridge prima della risposta.
     fn close_ringing(&mut self) -> Vec<Action> {
         self.state = State::Closed;
-        vec![
-            Action::Hangup {
-                channel: self.leg().to_string(),
-            },
+        vec![Action::Close(vec![
+            self.hangup_leg(),
             Action::DestroyBridge,
-        ]
+        ])]
     }
 
     /// Una parte è uscita dopo la risposta: si chiude `other`.
     fn close_talking(&mut self, other: String) -> Vec<Action> {
         self.state = State::Closed;
-        vec![
+        vec![Action::Close(vec![
             Action::Hangup { channel: other },
             Action::DestroyBridge,
             Action::Unregister,
-        ]
+        ])]
     }
 
     /// Copia l'esito della gamba su chi chiama e lo riporta nel dialplan.
@@ -408,7 +446,7 @@ impl CallSession {
         self.state = State::Closed;
         let (status, cause) =
             result.unwrap_or_else(|| (UNREADABLE_STATUS.to_string(), UNREADABLE_CAUSE.to_string()));
-        vec![
+        vec![Action::Close(vec![
             Action::SetVar {
                 name: DIALSTATUS_VAR,
                 value: status,
@@ -422,7 +460,7 @@ impl CallSession {
                 value: "1".to_string(),
             },
             Action::Continue,
-        ]
+        ])]
     }
 }
 
@@ -475,10 +513,64 @@ mod tests {
         }
     }
 
-    fn sets_handled(actions: &[Action]) -> bool {
+    fn close(actions: Vec<Action>) -> Vec<Action> {
+        vec![Action::Close(actions)]
+    }
+
+    /// Azioni semplici, con quelle dei lotti di chiusura in fila.
+    fn flat(actions: &[Action]) -> Vec<Action> {
         actions
             .iter()
+            .flat_map(|a| match a {
+                Action::Close(lot) => lot.clone(),
+                other => vec![other.clone()],
+            })
+            .collect()
+    }
+
+    fn sets_handled(actions: &[Action]) -> bool {
+        flat(actions)
+            .iter()
             .any(|a| matches!(a, Action::SetVar { name, .. } if *name == "YGG_SC_HANDLED"))
+    }
+
+    /// Runner di prova che segue il contratto del modulo: i passi si fermano
+    /// al primo che fallisce e mandano `AriFailed`; i lotti di chiusura
+    /// girano per intero e non mandano nulla. `fails` dice quali azioni
+    /// falliscono; `ReadResult` risponde con `result`. Restituisce le azioni
+    /// tentate, in ordine.
+    fn drive(
+        session: &mut CallSession,
+        input: Input,
+        fails: impl Fn(&Action) -> bool,
+        result: Option<(String, String)>,
+    ) -> Vec<Action> {
+        let mut attempted = Vec::new();
+        let mut next = Some(input);
+        while let Some(input) = next.take() {
+            for action in session.on(input) {
+                match action {
+                    Action::Close(lot) => attempted.extend(lot),
+                    step => {
+                        attempted.push(step.clone());
+                        if fails(&step) {
+                            next = Some(Input::AriFailed);
+                            break;
+                        }
+                        if step == Action::ReadResult {
+                            next = Some(Input::Result(result.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        attempted
+    }
+
+    fn hangup(channel: &str) -> Action {
+        Action::Hangup {
+            channel: channel.to_string(),
+        }
     }
 
     #[test]
@@ -543,10 +635,14 @@ mod tests {
     }
 
     #[test]
-    fn ari_failure_of_the_guard_abandons() {
+    fn ari_failure_of_the_guard_falls_back() {
+        // Timeout o 5xx di `TIMEOUT(absolute)=0`: la scrittura può essere
+        // arrivata, quindi si tenta il ripiego invece di abbandonare.
         let mut session = started();
-        assert_eq!(session.on(Input::AriFailed), [Action::Abandon]);
-        assert_eq!(session.state(), State::Abandoned);
+        let actions = session.on(Input::AriFailed);
+        assert_eq!(actions, close(vec![Action::Continue]));
+        assert!(!sets_handled(&actions));
+        assert_eq!(session.state(), State::Closed);
     }
 
     #[test]
@@ -555,7 +651,7 @@ mod tests {
         let mut session = started();
         session.on(Input::GuardCleared);
         let actions = session.on(Input::TenantChecked { active: false });
-        assert_eq!(actions, [Action::Continue]);
+        assert_eq!(actions, close(vec![Action::Continue]));
         assert!(!sets_handled(&actions));
         assert_eq!(session.state(), State::Closed);
 
@@ -576,7 +672,7 @@ mod tests {
                 args: vec!["dial".to_string(), slug.to_string()],
             });
             let actions = session.on(Input::GuardCleared);
-            assert_eq!(actions, [Action::Continue], "{name} {slug}");
+            assert_eq!(actions, close(vec![Action::Continue]), "{name} {slug}");
             assert!(session.is_finished());
         }
     }
@@ -602,7 +698,7 @@ mod tests {
     fn tenant_check_failure_falls_back() {
         let mut session = started();
         session.on(Input::GuardCleared);
-        assert_eq!(session.on(Input::AriFailed), [Action::Continue]);
+        assert_eq!(session.on(Input::AriFailed), close(vec![Action::Continue]));
         assert_eq!(session.state(), State::Closed);
     }
 
@@ -612,13 +708,7 @@ mod tests {
         let actions = session.on(Input::AriFailed);
         assert_eq!(
             actions,
-            [
-                Action::Hangup {
-                    channel: LEG.to_string()
-                },
-                Action::DestroyBridge,
-                Action::Continue,
-            ]
+            close(vec![hangup(LEG), Action::DestroyBridge, Action::Continue])
         );
         assert!(!sets_handled(&actions));
         assert_eq!(session.state(), State::Closed);
@@ -642,10 +732,7 @@ mod tests {
         assert_eq!(
             session.on(Input::LegDestroyed),
             [
-                Action::RemoveFromBridge {
-                    channel: UID.to_string()
-                },
-                Action::DestroyBridge,
+                Action::Close(vec![Action::DestroyBridge]),
                 Action::ReadResult,
             ]
         );
@@ -658,12 +745,12 @@ mod tests {
         let actions = session.on(Input::Result(Some(("BUSY".to_string(), "17".to_string()))));
         assert_eq!(
             actions,
-            [
+            close(vec![
                 set("DIALSTATUS", "BUSY"),
                 set("YGG_DIALCAUSE", "17"),
                 set("YGG_SC_HANDLED", "1"),
                 Action::Continue,
-            ]
+            ])
         );
         assert_eq!(session.state(), State::Closed);
         assert!(session.is_finished());
@@ -671,12 +758,12 @@ mod tests {
 
     #[test]
     fn result_unreadable_is_chanunavail() {
-        let expected = [
+        let expected = close(vec![
             set("DIALSTATUS", "CHANUNAVAIL"),
             set("YGG_DIALCAUSE", "0"),
             set("YGG_SC_HANDLED", "1"),
             Action::Continue,
-        ];
+        ]);
         let mut session = resulting();
         assert_eq!(session.on(Input::Result(None)), expected);
         // Lettura dell'esito fallita: stesso ripiego.
@@ -687,10 +774,15 @@ mod tests {
     #[test]
     fn caller_gone_before_result() {
         let mut session = resulting();
-        assert!(session.on(Input::CallerDestroyed).is_empty());
+        // Solo il bridge, se la distruzione di `LegDestroyed` è fallita; la
+        // chiamata non era registrata.
+        assert_eq!(
+            session.on(Input::CallerDestroyed),
+            close(vec![Action::DestroyBridge])
+        );
         assert!(session.is_finished());
         let actions = session.on(Input::Result(Some(("BUSY".to_string(), "17".to_string()))));
-        assert!(!actions.contains(&Action::Continue), "{actions:?}");
+        assert!(!flat(&actions).contains(&Action::Continue), "{actions:?}");
         assert!(actions.is_empty());
     }
 
@@ -699,12 +791,7 @@ mod tests {
         let mut session = ringing();
         assert_eq!(
             session.on(Input::CallerDestroyed),
-            [
-                Action::Hangup {
-                    channel: LEG.to_string()
-                },
-                Action::DestroyBridge,
-            ]
+            close(vec![hangup(LEG), Action::DestroyBridge])
         );
         assert!(session.is_finished());
     }
@@ -728,26 +815,14 @@ mod tests {
         let mut session = talking();
         assert_eq!(
             session.on(Input::LegDestroyed),
-            [
-                Action::Hangup {
-                    channel: UID.to_string()
-                },
-                Action::DestroyBridge,
-                Action::Unregister,
-            ]
+            close(vec![hangup(UID), Action::DestroyBridge, Action::Unregister])
         );
         assert!(session.is_finished());
 
         let mut session = talking();
         assert_eq!(
             session.on(Input::CallerDestroyed),
-            [
-                Action::Hangup {
-                    channel: LEG.to_string()
-                },
-                Action::DestroyBridge,
-                Action::Unregister,
-            ]
+            close(vec![hangup(LEG), Action::DestroyBridge, Action::Unregister])
         );
         assert!(session.is_finished());
         // Un'altra fine dopo la chiusura non fa nulla.
@@ -774,13 +849,11 @@ mod tests {
         assert_eq!(session.end_of(LEG), Some(Input::LegDestroyed));
         assert_eq!(
             session.on(Input::LegDestroyed),
-            [
-                Action::Hangup {
-                    channel: "1795506737.9".to_string()
-                },
+            close(vec![
+                hangup("1795506737.9"),
                 Action::DestroyBridge,
                 Action::Unregister,
-            ]
+            ])
         );
     }
 
@@ -821,7 +894,7 @@ mod tests {
         for args in [&[][..], &["dial"], &["dial", ""], &["park", "acme"]] {
             let mut session = CallSession::new();
             let actions = session.on(start_input(args));
-            assert_eq!(actions, [Action::Continue], "{args:?}");
+            assert_eq!(actions, close(vec![Action::Continue]), "{args:?}");
             assert!(session.is_finished());
         }
     }
@@ -844,6 +917,116 @@ mod tests {
         assert!(session.on(Input::LegAnswered).is_empty());
         assert!(session.on(Input::AriFailed).is_empty());
         assert_eq!(session.state(), State::Talking);
+    }
+
+    fn busy() -> Option<(String, String)> {
+        Some(("BUSY".to_string(), "17".to_string()))
+    }
+
+    #[test]
+    fn ringing_close_survives_a_failed_hangup() {
+        // Chi chiama riaggancia mentre squilla e la chiusura della gamba
+        // fallisce: il bridge si distrugge lo stesso.
+        let mut session = ringing();
+        let attempted = drive(
+            &mut session,
+            Input::CallerDestroyed,
+            |a| matches!(a, Action::Hangup { .. }),
+            None,
+        );
+        assert_eq!(attempted, [hangup(LEG), Action::DestroyBridge]);
+
+        // Ripiego dopo un errore di `CreateLeg`, con anche la chiusura della
+        // gamba fallita: bridge distrutto e `Continue` tentati.
+        let mut session = started();
+        session.on(Input::GuardCleared);
+        let attempted = drive(
+            &mut session,
+            Input::TenantChecked { active: true },
+            |a| matches!(a, Action::CreateLeg(_) | Action::Hangup { .. }),
+            None,
+        );
+        assert_eq!(
+            attempted[attempted.len() - 3..],
+            [hangup(LEG), Action::DestroyBridge, Action::Continue]
+        );
+        assert!(!attempted.contains(&Action::DialLeg));
+        assert!(!sets_handled(&attempted));
+        assert!(session.is_finished());
+    }
+
+    #[test]
+    fn result_close_survives_a_failed_set_var() {
+        let mut session = resulting();
+        let attempted = drive(
+            &mut session,
+            Input::Result(busy()),
+            |a| matches!(a, Action::SetVar { name, .. } if *name == "DIALSTATUS"),
+            None,
+        );
+        assert_eq!(
+            attempted,
+            [
+                set("DIALSTATUS", "BUSY"),
+                set("YGG_DIALCAUSE", "17"),
+                set("YGG_SC_HANDLED", "1"),
+                Action::Continue,
+            ]
+        );
+        assert!(session.is_finished());
+    }
+
+    #[test]
+    fn failed_bridge_destroy_still_reads_the_result() {
+        // `DestroyBridge` fallito dopo la fine della gamba: l'esito si legge
+        // e si applica lo stesso, con i valori veri.
+        let mut session = ringing();
+        let attempted = drive(
+            &mut session,
+            Input::LegDestroyed,
+            |a| *a == Action::DestroyBridge,
+            busy(),
+        );
+        assert_eq!(
+            attempted,
+            [
+                Action::DestroyBridge,
+                Action::ReadResult,
+                set("DIALSTATUS", "BUSY"),
+                set("YGG_DIALCAUSE", "17"),
+                set("YGG_SC_HANDLED", "1"),
+                Action::Continue,
+            ]
+        );
+        // Chi chiama esce prima dell'esito: il bridge si riprova, anche se
+        // fallisce di nuovo.
+        let mut session = resulting();
+        let attempted = drive(&mut session, Input::CallerDestroyed, |_| true, None);
+        assert_eq!(attempted, [Action::DestroyBridge]);
+        assert!(session.is_finished());
+    }
+
+    #[test]
+    fn talking_close_survives_a_failed_hangup() {
+        let mut session = talking();
+        let attempted = drive(
+            &mut session,
+            Input::LegDestroyed,
+            |a| matches!(a, Action::Hangup { .. }),
+            None,
+        );
+        assert_eq!(
+            attempted,
+            [hangup(UID), Action::DestroyBridge, Action::Unregister]
+        );
+        // Anche con ogni azione fallita.
+        let mut session = talking();
+        let attempted = drive(&mut session, Input::CallerDestroyed, |_| true, None);
+        assert_eq!(
+            attempted,
+            [hangup(LEG), Action::DestroyBridge, Action::Unregister]
+        );
+        assert!(session.is_finished());
     }
 
     #[test]

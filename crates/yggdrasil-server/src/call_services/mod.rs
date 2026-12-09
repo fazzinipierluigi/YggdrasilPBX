@@ -74,6 +74,10 @@ pub use reconcile::{ReconcileReport, reconcile};
 /// (`crate::calls`); nei test un finto.
 pub trait ServicesAri: Send + Sync {
     fn answer<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
+    /// Chiude il canale; uno già chiuso non è un errore. Per `AriClient`
+    /// manda `DELETE /channels/{id}?reason=normal`: `normal` è anche il
+    /// motivo che Asterisk usa quando manca, quindi per i servizi di
+    /// chiamata esistenti non cambia nulla.
     fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
     /// Fa sentire il tono di chiamata al canale.
     fn ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;

@@ -410,15 +410,17 @@ impl ServicesAri for FakeAri {
         if let Err(error) = self.outcome("remove_from_bridge") {
             return Box::pin(async move { Err(error) });
         }
-        if let Some(found) = self
-            .bridges
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|found| found.id == bridge)
-        {
-            found.channels.retain(|other| other != channel);
-        }
-        ok()
+        // Come Asterisk: 404 senza il bridge, 422 se il canale non c'è.
+        let mut bridges = self.bridges.lock().unwrap();
+        let status = match bridges.iter_mut().find(|found| found.id == bridge) {
+            None => Some(404),
+            Some(found) if !found.channels.iter().any(|other| other == channel) => Some(422),
+            Some(found) => {
+                found.channels.retain(|other| other != channel);
+                None
+            }
+        };
+        drop(bridges);
+        Box::pin(async move { status.map_or(Ok(()), |s| Err(AriError::UnexpectedStatus(s))) })
     }
 }
