@@ -398,7 +398,13 @@ pub(crate) async fn recheck_credential(
             }
             let principal = crate::auth::tenant_principal(state, slug, &current.ctx.db, token)
                 .await
-                .map_err(|_| ApiError::internal())?
+                .map_err(|_| {
+                    tracing::warn!(
+                        "rilettura della sessione del WebSocket degli eventi non riuscita (tenant {})",
+                        slug.as_str()
+                    );
+                    ApiError::internal()
+                })?
                 .filter(|principal| !principal.must_change_password)
                 .ok_or_else(ApiError::unauthenticated)?;
             Ok(V1Tenant {

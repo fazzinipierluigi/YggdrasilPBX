@@ -11,7 +11,7 @@ use crate::common::{self, WS_WAIT, WsClient, ws_close, ws_open, ws_recv, ws_send
 use crate::users_service::{Fx, actor, add_role, add_user, fixture};
 
 use axum::http::StatusCode;
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use mongodb::bson::{DateTime, Document, doc};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -612,4 +612,94 @@ async fn close_reasons_have_no_secrets() {
         seen,
         ["unauthenticated", "invalid_message", "token_revoked"]
     );
+}
+
+// ------------------------------------------------------------ fix round 1
+
+/// Un client che non legge mai (la finestra TCP va a zero): la scrittura
+/// scade dopo `timings.write`, la connessione si abbandona e il suo posto
+/// fra le connessioni della credenziale si libera. Gli eventi restano sotto
+/// la capacità del canale: il posto non si libera per `lagged`.
+#[tokio::test]
+async fn stalled_writer_frees_slot() {
+    let fx = fixture().await;
+    set_timings(
+        &fx,
+        ProtocolTimings {
+            write: Duration::from_millis(300),
+            ..ProtocolTimings::default()
+        },
+    );
+    let (_, _, token) = app_with_token(&fx, "App", &[(Module::ActiveCalls, Level::Elenco)]).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut stalled = open_bearer(addr, &token).await;
+    subscribe_from(&mut stalled, &["call.*"], None).await;
+    assert_eq!(ws_recv(&mut stalled).await["type"], "snapshot");
+    // Le altre nove non sottoscrivono: nessuna scrittura verso di loro.
+    let mut others = Vec::new();
+    for _ in 0..9 {
+        let mut ws = open_bearer(addr, &token).await;
+        barrier(&mut ws).await;
+        others.push(ws);
+    }
+    let big = "x".repeat(32 * 1024);
+    let mut published = 0;
+    let mut reopened = None;
+    while published < 3000 {
+        for _ in 0..50 {
+            let mut event = fake("acme", "call.ringing", published);
+            event.full["pad"] = json!(big);
+            event.masked["pad"] = json!(big);
+            publish(&fx, event);
+            published += 1;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Ok(ws) = ws_open(addr, EVENTS, &[("authorization", &auth_header(&token))]).await {
+            reopened = Some(ws);
+            break;
+        }
+    }
+    let mut reopened = reopened.expect("posto liberato dalla scrittura scaduta");
+    assert!((published as usize) < BROADCAST_CAPACITY);
+    barrier(&mut reopened).await;
+    drop(stalled);
+}
+
+/// I ping del protocollo del client contano nel limite di frequenza.
+#[tokio::test]
+async fn protocol_ping_flood_4429() {
+    let fx = fixture().await;
+    let (_, _, token) = app_with_token(&fx, "App", &[]).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = open_bearer(addr, &token).await;
+    for _ in 0..21 {
+        ws.send(Message::Ping(Default::default())).await.unwrap();
+    }
+    assert_eq!(ws_close(&mut ws).await, (4429, "rate_limited".into()));
+}
+
+/// `resume_after` su un secondo `subscribe` si ignora: niente ripresa,
+/// risposta come senza ripresa.
+#[tokio::test]
+async fn resume_ignored_on_second_subscribe() {
+    let fx = fixture().await;
+    let (_, _, token) = app_with_token(
+        &fx,
+        "App",
+        &[
+            (Module::ActiveCalls, Level::Elenco),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let old = publish(&fx, fake("acme", "call.started", 1));
+    publish(&fx, fake("acme", "extension.state", 2));
+    let mut ws = open_bearer(addr, &token).await;
+    subscribe_from(&mut ws, &["call.*"], None).await;
+    assert_eq!(ws_recv(&mut ws).await["type"], "snapshot");
+    let subscribed = subscribe_from(&mut ws, &["extension.state"], Some(&old)).await;
+    assert_eq!(subscribed["resumed"], false);
+    assert_eq!(ws_recv(&mut ws).await["type"], "snapshot");
+    ws_silent(&mut ws, QUIET).await;
 }

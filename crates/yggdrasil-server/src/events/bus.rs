@@ -55,6 +55,9 @@ pub struct ProtocolTimings {
     pub idle: Duration,
     /// Intervallo della rilettura della credenziale.
     pub recheck: Duration,
+    /// Tempo massimo di ogni scrittura sul socket: oltre, il client non
+    /// legge e la connessione si abbandona senza chiusura.
+    pub write: Duration,
 }
 
 impl Default for ProtocolTimings {
@@ -64,6 +67,7 @@ impl Default for ProtocolTimings {
             ping: Duration::from_secs(30),
             idle: Duration::from_secs(75),
             recheck: Duration::from_secs(30),
+            write: Duration::from_secs(10),
         }
     }
 }

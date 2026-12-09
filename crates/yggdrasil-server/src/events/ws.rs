@@ -403,13 +403,13 @@ impl Connection {
 
     async fn run(mut self, mut socket: WebSocket) {
         if let Err(Some(close)) = self.serve(&mut socket).await {
-            let _ = socket
-                .send(Message::Close(Some(CloseFrame {
-                    code: close.code,
-                    reason: close.reason.into(),
-                })))
-                .await;
+            let frame = Message::Close(Some(CloseFrame {
+                code: close.code,
+                reason: close.reason.into(),
+            }));
+            let _ = write(&mut socket, frame, self.timings.write).await;
         }
+        // Qui il task finisce e i posti (guardie) si liberano.
     }
 
     async fn serve(&mut self, socket: &mut WebSocket) -> Result<(), End> {
@@ -442,10 +442,7 @@ impl Connection {
                     return Err(Some(Close::HEARTBEAT_TIMEOUT));
                 }
                 _ = ping.tick() => {
-                    socket
-                        .send(Message::Ping(Default::default()))
-                        .await
-                        .map_err(|_| None)?;
+                    write(socket, Message::Ping(Default::default()), self.timings.write).await?;
                 }
                 frame = socket.recv() => {
                     if let Some(text) = self.frame(frame)? {
@@ -463,7 +460,7 @@ impl Connection {
 
     /// Un frame del client: il testo di un messaggio, `None` per i ping e i
     /// pong del protocollo. Ogni frame vale per l'heartbeat; ogni messaggio
-    /// conta per il limite di frequenza. Un frame binario non è un
+    /// e ogni ping del client contano per il limite di frequenza. Un frame binario non è un
     /// messaggio valido; chiusura o errore: il client se n'è andato (1009
     /// se il messaggio supera il limite del lettore).
     fn frame(
@@ -481,7 +478,13 @@ impl Connection {
                 self.count_message()?;
                 Ok(Some(text))
             }
-            Message::Ping(_) | Message::Pong(_) => Ok(None),
+            // I ping del client contano come messaggi (un client può
+            // mandarne a raffica); i pong rispondono ai ping del server.
+            Message::Ping(_) => {
+                self.count_message()?;
+                Ok(None)
+            }
+            Message::Pong(_) => Ok(None),
             Message::Binary(_) => Err(Some(Close::INVALID_MESSAGE)),
             Message::Close(_) => Err(None),
         }
@@ -556,7 +559,12 @@ impl Connection {
         self.slot = Some(slot);
         self.token = Some(token);
         self.set_credential(tenant);
-        send(socket, &ServerMessage::Authenticated { credential }).await
+        send(
+            socket,
+            &ServerMessage::Authenticated { credential },
+            self.timings.write,
+        )
+        .await
     }
 
     /// Rilegge la credenziale (§10.6): permessi e vista dei numeri di
@@ -599,7 +607,7 @@ impl Connection {
                 }
                 Ok(())
             }
-            ClientMessage::Ping => send(socket, &ServerMessage::Pong).await,
+            ClientMessage::Ping => send(socket, &ServerMessage::Pong, self.timings.write).await,
         }
     }
 
@@ -621,11 +629,19 @@ impl Connection {
         // già mandati con la ripresa si scartano col `seq`; i tipi già
         // sottoscritti tengono il loro limite e non perdono gli eventi
         // ancora in coda.
-        if self.events.is_none() {
+        //
+        // La ripresa vale solo al primo `subscribe` della connessione (che
+        // apre il ricevitore): su un `subscribe` successivo `resume_after`
+        // si ignora, perché gli eventi già in coda dei tipi sottoscritti
+        // andrebbero persi saltando avanti; si risponde come senza ripresa.
+        let first = self.events.is_none();
+        if first {
             self.events = Some(bus.subscribe());
         }
         // Ripresa (§10.5): `id` nella finestra del tenant della credenziale.
-        let replay = resume_after.and_then(|id| Some((seq_of(id)?, bus.replay_after(&slug, id)?)));
+        let replay = resume_after
+            .filter(|_| first)
+            .and_then(|id| Some((seq_of(id)?, bus.replay_after(&slug, id)?)));
         let (covered, snapshot) = match &replay {
             Some((from, _)) => (*from, None),
             None => {
@@ -651,7 +667,7 @@ impl Connection {
                 .collect(),
             resumed: replay.is_some(),
         };
-        send(socket, &subscribed).await?;
+        send(socket, &subscribed, self.timings.write).await?;
         if let Some((_, missed)) = replay {
             // Con la sottoscrizione, i permessi e la vista di adesso.
             for event in missed {
@@ -683,6 +699,7 @@ impl Connection {
                 calls,
                 extensions,
             },
+            self.timings.write,
         )
         .await
     }
@@ -700,25 +717,37 @@ impl Connection {
         let frame = deliverable(&view, event).map(event_frame);
         self.last_seq = self.last_seq.max(event.seq);
         match frame {
-            Some(frame) => send_text(socket, frame).await,
+            Some(frame) => send_text(socket, frame, self.timings.write).await,
             None => Ok(()),
         }
     }
 }
 
-async fn send(socket: &mut WebSocket, message: &ServerMessage) -> Result<(), End> {
+async fn send(socket: &mut WebSocket, message: &ServerMessage, limit: Duration) -> Result<(), End> {
     let text = serde_json::to_string(message).map_err(|error| {
         tracing::error!("messaggio del WebSocket degli eventi non serializzabile: {error}");
         Some(Close::INTERNAL)
     })?;
-    send_text(socket, text).await
+    send_text(socket, text, limit).await
 }
 
-async fn send_text(socket: &mut WebSocket, text: String) -> Result<(), End> {
-    socket
-        .send(Message::Text(text.into()))
-        .await
-        .map_err(|_| None)
+async fn send_text(socket: &mut WebSocket, text: String, limit: Duration) -> Result<(), End> {
+    write(socket, Message::Text(text.into()), limit).await
+}
+
+/// Ogni scrittura sul socket ha un tempo massimo: un client che non legge
+/// (finestra TCP a zero) non tiene il task fermo per sempre. Allo scadere,
+/// o con un errore, la connessione si abbandona senza chiusura (`None`):
+/// il task finisce e libera il posto.
+async fn write(socket: &mut WebSocket, message: Message, limit: Duration) -> Result<(), End> {
+    match tokio::time::timeout(limit, socket.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(None),
+        Err(_) => {
+            tracing::debug!("scrittura sul WebSocket degli eventi oltre il tempo: abbandonata");
+            Err(None)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -833,5 +862,6 @@ mod tests {
         assert_eq!(timings.ping, Duration::from_secs(30));
         assert_eq!(timings.idle, Duration::from_secs(75));
         assert_eq!(timings.recheck, Duration::from_secs(30));
+        assert_eq!(timings.write, Duration::from_secs(10));
     }
 }
