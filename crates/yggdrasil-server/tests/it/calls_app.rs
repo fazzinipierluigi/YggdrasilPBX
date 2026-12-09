@@ -1263,3 +1263,103 @@ async fn reconnect_registers_leg_answered_meanwhile() {
     assert!(h.ari.has(&format!("answer {U}")));
     assert!(!h.ari.has(&continued(U)));
 }
+
+/// `;2` della gamba, che esegue il `Dial()` verso i destinatari.
+fn leg_two(state: &str) -> AriChannel {
+    let mut channel = live(
+        &format!("{LEG}-2"),
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;2",
+        state,
+        "",
+    );
+    if let Some(dialplan) = channel.dialplan.as_mut() {
+        dialplan.context = "tenant-acme-sys_dleg".to_string();
+        dialplan.app_name = "Dial".to_string();
+        dialplan.app_data = "PJSIP/acme-101,,".to_string();
+    }
+    channel
+}
+
+#[tokio::test]
+async fn reconnect_leaves_ringing_leg_two_alone() {
+    let h = harness().await;
+    h.ringing().await;
+    h.ari
+        .add_channel(live(U, NAME, "Ring", "yggdrasil-calls,dial,acme"));
+    h.ari.add_channel(live(
+        LEG,
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;1",
+        "Ringing",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.ari.add_channel(leg_two("Ringing"));
+    let before = h.ari.actions().len();
+    h.connected();
+    h.settle().await;
+    assert_eq!(h.ari.actions()[before..], [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn reconnect_leaves_talking_leg_two_alone() {
+    let h = harness().await;
+    h.talking().await;
+    h.ari
+        .add_channel(live(U, NAME, "Up", "yggdrasil-calls,dial,acme"));
+    h.ari.add_channel(live(
+        LEG,
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;1",
+        "Up",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.ari.add_channel(leg_two("Up"));
+    let before = h.ari.actions().len();
+    h.connected();
+    h.settle().await;
+    assert_eq!(h.ari.actions()[before..], [] as [String; 0]);
+    assert!(h.registry.by_linkedid(LINKEDID).is_some());
+}
+
+#[tokio::test]
+async fn reconcile_lonely_caller_after_answer_closed() {
+    // Chi chiama aveva parlato: con l'esito `ANSWER` si chiude, nessun
+    // `continue` che richiami il membro successivo di un ring group.
+    let h = harness().await;
+    h.ari
+        .add_channel(live(U, NAME, "Up", "yggdrasil-calls,dial,acme"));
+    h.ari.add_bridge(BRIDGE, &[U]);
+    h.ari.set_var(U, "SHARED(YGG_SC_RESULT)", "ANSWER,16");
+    h.connected();
+    h.wait_for(&format!("hangup {U}")).await;
+    h.settle().await;
+    assert_eq!(
+        h.ari.actions(),
+        [format!("destroy {BRIDGE}"), format!("hangup {U}")]
+    );
+}
+
+#[tokio::test]
+async fn reconcile_idle_leg_closed_and_caller_falls_back() {
+    // Gamba creata e mai chiamata (`Down`): non squillerà mai.
+    let h = harness().await;
+    h.ari
+        .add_channel(live(U, NAME, "Ring", "yggdrasil-calls,dial,acme"));
+    h.ari.add_channel(live(
+        LEG,
+        "Local/1795506737.1@tenant-acme-sys_dleg-00000001;1",
+        "Down",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.ari.add_bridge(BRIDGE, &[U, LEG]);
+    h.connected();
+    h.wait_for(&continued(U)).await;
+    h.settle().await;
+    assert_eq!(
+        h.ari.actions(),
+        [
+            format!("hangup {LEG}"),
+            format!("destroy {BRIDGE}"),
+            continued(U)
+        ]
+    );
+    assert!(h.registry.calls_of("acme").is_empty());
+}

@@ -47,6 +47,9 @@ pub const LEG_ARG: &str = "leg";
 pub const BRIDGE_TYPE: &str = "mixing";
 /// Variabile del `Dial` letta dal dialplan dopo la subroutine.
 pub const DIALSTATUS_VAR: &str = "DIALSTATUS";
+/// `DIALSTATUS` di una gamba che aveva risposto: la conversazione è finita e
+/// chi chiama si chiude, come dopo il `Dial()` classico senza `g`.
+pub const ANSWER_STATUS: &str = "ANSWER";
 /// `DIALSTATUS` scritto quando l'esito della gamba manca o è illeggibile.
 pub const UNREADABLE_STATUS: &str = "CHANUNAVAIL";
 /// Esito della gamba su chi chiama: `SHARED(YGG_SC_RESULT)`, letto dopo la
@@ -477,8 +480,19 @@ impl CallSession {
     }
 
     /// Copia l'esito della gamba su chi chiama e lo riporta nel dialplan.
+    /// Con `ANSWER` (risposta persa, per esempio durante una disconnessione)
+    /// chi chiama si chiude invece di tornare al dialplan: un `continue`
+    /// richiamerebbe il membro successivo di un ring group in ordine.
     fn apply_result(&mut self, result: Option<(String, String)>) -> Vec<Action> {
         self.state = State::Closed;
+        if result
+            .as_ref()
+            .is_some_and(|(status, _)| status == ANSWER_STATUS)
+        {
+            return vec![Action::Close(vec![Action::Hangup {
+                channel: self.caller.clone(),
+            }])];
+        }
         let (status, cause) =
             result.unwrap_or_else(|| (UNREADABLE_STATUS.to_string(), UNREADABLE_CAUSE.to_string()));
         vec![Action::Close(vec![
@@ -1130,5 +1144,16 @@ mod tests {
             ])
         );
         assert_eq!(dial_cause("17"), "17");
+    }
+
+    #[test]
+    fn answer_result_closes_the_caller() {
+        let mut session = resulting();
+        let actions = session.on(Input::Result(Some((
+            "ANSWER".to_string(),
+            "16".to_string(),
+        ))));
+        assert_eq!(actions, close(vec![hangup(UID)]));
+        assert!(session.is_finished());
     }
 }
