@@ -1975,6 +1975,20 @@ api() {
         ui_request "$name" -X "$method" -H "Cookie: $cookie" "$ui_base$path"
     fi
 }
+# v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: una richiesta all'API v1
+# con il cookie della sessione (di tenant o di piattaforma; «-» senza) e il
+# corpo JSON facoltativo; con v1_tenant_header non vuoto manda anche
+# Yggdrasil-Tenant. Stampa il codice HTTP; corpo e intestazioni come
+# ui_request (/root/ui-<nome>.body).
+v1_tenant_header=
+v1() {
+    local name=$1 method=$2 path=$3 cookie=$4
+    local -a args=(-X "$method")
+    [ "$cookie" = - ] || args+=(-H "Cookie: $cookie")
+    [ -z "$v1_tenant_header" ] || args+=(-H "Yggdrasil-Tenant: $v1_tenant_header")
+    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
+    ui_request "$name" "${args[@]}" "$ui_base$path"
+}
 # Stato di Asterisk della dashboard di piattaforma, in /root/ui-stato-piattaforma.body.
 platform_status() {
     ui_request stato-piattaforma -X POST -H "Cookie: $platform_cookie" \
@@ -1994,11 +2008,13 @@ reloads_above() {
     reloads=$(status_field 'd["asterisk"]["reloads"]')
     [ -n "$reloads" ] && [ "$reloads" -gt "$1" ]
 }
-# calls_count <percorso> <cookie>: canali delle chiamate attive, oppure
-# "non-disponibile" (available: false) o nulla (errore).
+# calls_count <percorso> <cookie>: canali delle chiamate attive (items di
+# GET /api/v1/calls/active, tenant dal cookie, o di
+# GET /api/v1/platform/calls/active), oppure "non-disponibile"
+# (available: false) o nulla (errore).
 calls_count() {
-    api chiamate GET "$1" "$2" >/dev/null
-    json_get /root/ui-chiamate.body 'len(d["calls"]) if d["available"] else "non-disponibile"'
+    v1 chiamate GET "$1" "$2" >/dev/null
+    json_get /root/ui-chiamate.body 'len(d["items"]) if d["available"] else "non-disponibile"'
 }
 calls_count_is() {
     [ "$(calls_count "$1" "$2")" = "$3" ]
@@ -2043,7 +2059,7 @@ beta_cookie=$(session_cookie login-beta)
 check "il login nel tenant beta imposta il cookie ygg_session" test -n "$beta_cookie"
 acme_cookie="$admin_cookie"
 check "chiamate attive di acme disponibili (client degli eventi ARI collegato) e 0 entro 60 s" \
-    wait_for 60 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+    wait_for 60 calls_count_is /api/v1/calls/active "$acme_cookie" 0
 restarts_before=$(status_field 'd["asterisk"]["restarts"]')
 check "la dashboard di piattaforma riporta i riavvii di Asterisk (restarts: ${restarts_before:-nessuno})" \
     test -n "$restarts_before"
@@ -2155,13 +2171,13 @@ echo "-- 2. 100 chiama 101: la chiamata compare fra le chiamate attive e poi spa
 check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
 check "100 chiama 101 (10 s)" sipp_relay tel start chiamata-1 -sf /sipp/call-auth.xml -s 101 \
     -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 10000 -m 1 "$pbx"
-check "GET /$tenant_slug/calls/active: 2 canali (available: true) entro 8 s" \
-    wait_for 8 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
-api chiamate-piattaforma GET /platform/calls/active "$platform_cookie" >/dev/null
-platform_tenants=$(json_get /root/ui-chiamate-piattaforma.body '" ".join(sorted(str(c["tenant"]) for c in d["calls"]))')
-check "GET /platform/calls/active: 2 canali, entrambi del tenant acme ($platform_tenants)" \
+check "GET /api/v1/calls/active: 2 canali (available: true) entro 8 s" \
+    wait_for 8 calls_count_is /api/v1/calls/active "$acme_cookie" 2
+v1 chiamate-piattaforma GET /api/v1/platform/calls/active "$platform_cookie" >/dev/null
+platform_tenants=$(json_get /root/ui-chiamate-piattaforma.body '" ".join(sorted(str(c["tenant"]) for c in d["items"]))')
+check "GET /api/v1/platform/calls/active: 2 canali, entrambi del tenant acme ($platform_tenants)" \
     test "$platform_tenants" = "acme acme"
-check "GET /beta/calls/active: 0 canali" calls_count_is /beta/calls/active "$beta_cookie" 0
+check "GET /api/v1/calls/active con il cookie di beta: 0 canali" calls_count_is /api/v1/calls/active "$beta_cookie" 0
 check "la chiamata finisce con il BYE dello scenario (SIPp di 100: codice 0)" \
     sipp_relay tel wait chiamata-1 40
 check "101 ha risposto e ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
@@ -2169,8 +2185,8 @@ check "101 ha risposto e ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay 
 invites_101=$(sipp_count tel uas-101 'INVITE sip:')
 check "il conteggio dei messaggi vede l'INVITE ricevuto da 101 (ricevuti: ${invites_101:-?})" \
     test "$invites_101" -gt 0
-check "dopo il BYE: 0 canali in /$tenant_slug/calls/active entro 10 s" \
-    wait_for 10 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+check "dopo il BYE: 0 canali in /api/v1/calls/active entro 10 s" \
+    wait_for 10 calls_count_is /api/v1/calls/active "$acme_cookie" 0
 
 echo "-- 3. modifica CRUD durante una chiamata di 20 s: reload, non riavvio"
 reloads_before=$(status_field 'd["asterisk"]["reloads"]')
@@ -2178,14 +2194,14 @@ check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 
 check "100 chiama 101 (20 s)" sipp_relay tel start chiamata-2 -sf /sipp/call-auth.xml -s 101 \
     -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 20000 -m 1 "$pbx"
 check "chiamata in corso: 2 canali entro 8 s" \
-    wait_for 8 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+    wait_for 8 calls_count_is /api/v1/calls/active "$acme_cookie" 2
 ui_status=$(api modifica-101 PUT "/$tenant_slug/extensions/101" "$acme_cookie" 'display_name=Ufficio+vendite')
 check "PUT /$tenant_slug/extensions/101 durante la chiamata -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload via ARI eseguito durante la chiamata entro 15 s (reloads oltre $reloads_before)" \
     wait_for 15 reloads_above "$reloads_before"
 check "il reload è riuscito" test "$(status_field 'd["asterisk"]["last_reload"]["ok"]')" = "True"
 check "durante la chiamata, dopo il reload: ancora 2 canali" \
-    calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+    calls_count_is /api/v1/calls/active "$acme_cookie" 2
 check "la chiamata finisce con il BYE previsto dopo 20 s (SIPp di 100: codice 0)" \
     sipp_relay tel wait chiamata-2 60
 check "101 ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
@@ -2195,7 +2211,7 @@ check "restarts della dashboard di piattaforma invariato ($restarts_before)" \
 check "dopo il reload UDP e TCP 5060 in ascolto, del processo asterisk (PID $ast_pid)" \
     sip_ports_of "$ast_pid"
 check "dopo il BYE: 0 canali entro 10 s" \
-    wait_for 10 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+    wait_for 10 calls_count_is /api/v1/calls/active "$acme_cookie" 0
 
 echo "-- 4. 100 chiama 0123456: il provider riceve 39123456 con il CallerID 0612345600"
 check "provider finto in ascolto (verifica Request-URI e From)" \
@@ -2296,10 +2312,10 @@ check "Asterisk si registra, il provider chiama il Contact con line e 101 rispon
 check "101 ha risposto e ha ricevuto il BYE (SIPp di 101: codice 0)" sipp_relay tel wait uas-101 15
 check "PID di asterisk invariato ($ast_pid)" test "$(asterisk_pid)" = "$ast_pid"
 
-check "nessun canale rimasto: 0 in /$tenant_slug/calls/active" \
-    wait_for 10 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
-check "nessun canale rimasto: 0 in /platform/calls/active" \
-    calls_count_is /platform/calls/active "$platform_cookie" 0
+check "nessun canale rimasto: 0 in /api/v1/calls/active" \
+    wait_for 10 calls_count_is /api/v1/calls/active "$acme_cookie" 0
+check "nessun canale rimasto: 0 in /api/v1/platform/calls/active" \
+    calls_count_is /api/v1/platform/calls/active "$platform_cookie" 0
 check "nessun canale rimasto in Asterisk (GET /ari/channels)" test "$(ari_channel_count)" = "0"
 check "a fine sezione il PID di asterisk è ancora $ast_pid" test "$(asterisk_pid)" = "$ast_pid"
 check "a fine sezione restarts è ancora $restarts_before" \
@@ -9482,7 +9498,7 @@ check "prima del rinnovo l'handshake e il pannello HTTPS mostrano il certificato
 check "186 risponde (UDP, la chiamata deve durare oltre la ricarica)" tr_answerer tr-a186r 186 60
 tp_start tel tr-udp-call "$PBX_IP" call "$tr_user_187" "$tr_pass_187" 186 20
 check "chiamata UDP 187 -> 186 in corso: 2 canali entro 15 s" \
-    wait_for 15 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+    wait_for 15 calls_count_is /api/v1/calls/active "$acme_cookie" 2
 check "il certificato di rinnovo è al posto della sorgente (root:yggdrasil 640)" tr_set_source "$tr_dir/renew.crt" "$tr_dir/renew.key"
 ui_status=$(tr_reload ricarica)
 check "POST /platform/sip-tls/reload -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-p-ricarica.body))" test "$ui_status" = "200"
@@ -9497,7 +9513,7 @@ check "l'handshake mostra il certificato nuovo (SHA-256 diverso da prima) entro 
 tr_short_renew=$(echo "$tr_fp_renew" | cut -c1-16)
 check "chiave del certificato nuovo sip-$tr_short_renew.key yggdrasil:yggdrasil 600" owner_mode_is "$tr_tlsdir/sip-$tr_short_renew.key" "yggdrasil:yggdrasil 600"
 check "il pannello HTTPS (8443) presenta il certificato nuovo" test "$(tr_panel_fp)" = "$tr_fp_renew"
-check "la chiamata UDP è ancora in corso dopo la ricarica: 2 canali" calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 2
+check "la chiamata UDP è ancora in corso dopo la ricarica: 2 canali" calls_count_is /api/v1/calls/active "$acme_cookie" 2
 tp_end tel tr-udp-call 60
 tp_end tel tr-a186r 60
 check "la chiamata UDP non è caduta: nessuna «CADUTA», chiusa dal suo BYE (200)" \
@@ -10592,6 +10608,12 @@ echo "== 16t. rubrica condivisa: seed e permessi, CRUD, ricerca, CSV (anteprima,
 # From a scelta); il telefono è un UAS SIPp (uas.xml) che registra
 # l'INVITE ricevuto (run.sh invite-from e invite-time).
 #
+# Dalla Fase 4 (pezzo 2) la rubrica si prova sull'API v1 con la sessione
+# (/api/v1/contacts: limit e cursor, PATCH, bulk-delete, errori nel corpo
+# unico, import_rejected con error.rows); il ritorno del caso 6 resta sulle
+# rotte interne del pannello (/$tenant_slug/contacts/export e
+# /$tenant_slug/contacts/import) e il file si confronta con l'export della v1.
+#
 # Scostamenti dalla spec (§19), scritti anche nel report del Task 8:
 # - ordine: 1, 2, 1 (permessi, serve un contatto con email e note), 3 con i
 #   contatti di prova, 4-8 (CSV), 9-15, 16, 18, 19, 20, 21, 22 e per ultimi la
@@ -10646,50 +10668,76 @@ print(json.dumps({"first_name": first, "last_name": last, "company": company,
                   "email": email, "notes": notes, "numbers": numbers}))
 ' "$@"
 }
-# ct_post <nome> <JSON>: POST /contacts come mrossi; stampa il codice HTTP.
+# ct_post <nome> <JSON>: POST /api/v1/contacts come mrossi; stampa il codice
+# HTTP.
 ct_post() {
-    api_json "$1" POST "/$tenant_slug/contacts" "$acme_cookie" "$2"
+    v1 "$1" POST /api/v1/contacts "$acme_cookie" "$2"
 }
 # ct_id <nome>: l'id del contatto nella risposta di ct_post.
 ct_id() {
     json_get "/root/ui-$1.body" 'd["id"]'
 }
-# ct_search <nome> <q già codificato> [pagina]: GET /contacts come mrossi.
+# ct_search <nome> <q già codificato> [altri parametri]: GET /api/v1/contacts
+# come mrossi.
 ct_search() {
-    api "$1" GET "/$tenant_slug/contacts?q=$2&page=${3:-0}" "$acme_cookie"
+    v1 "$1" GET "/api/v1/contacts?q=$2${3:+&$3}" "$acme_cookie"
 }
-# ct_total: il numero di contatti di acme.
+# v1_count <nome> <percorso> <cookie>: le voci di una collezione v1, contate
+# seguendo next_cursor a pagine da 200; nulla se una pagina non è 200.
+v1_count() {
+    local name=$1 path=$2 cookie=$3 total=0 n cursor="" sep="?"
+    case "$path" in *\?*) sep="&" ;; esac
+    while :; do
+        [ "$(v1 "$name" GET "$path${sep}limit=200${cursor:+&cursor=$cursor}" "$cookie")" = "200" ] || return 0
+        n=$(json_get "/root/ui-$name.body" 'len(d["items"])')
+        total=$((total + n))
+        cursor=$(json_get "/root/ui-$name.body" 'd["next_cursor"] or ""')
+        [ -n "$cursor" ] || break
+    done
+    echo "$total"
+}
+# ct_total: il numero di contatti di acme (GET /api/v1/contacts, tutte le
+# pagine).
 ct_total() {
-    api ct-totale GET "/$tenant_slug/contacts?page=0" "$acme_cookie" >/dev/null
-    json_get /root/ui-ct-totale.body 'd["total"]'
+    v1_count ct-totale /api/v1/contacts "$acme_cookie"
 }
-# ct_import <nome> <modo> <dry_run: true|false> <file>: POST /contacts/import
-# come mrossi; stampa il codice HTTP, corpo in /root/ui-<nome>.body.
+# ct_import <nome> <modo> <dry_run: true|false> <file>: POST
+# /api/v1/contacts/import (corpo text/csv) come mrossi; con
+# ct_import_path=/$tenant_slug/contacts/import usa la rotta interna del
+# pannello. Stampa il codice HTTP, corpo in /root/ui-<nome>.body.
+ct_import_path=/api/v1/contacts/import
 ct_import() {
     ui_request "$1" -X POST -H "Cookie: $acme_cookie" -H 'Content-Type: text/csv' \
-        --data-binary "@$4" "$ui_base/$tenant_slug/contacts/import?mode=$2&dry_run=$3"
+        --data-binary "@$4" "$ui_base$ct_import_path?mode=$2&dry_run=$3"
     head -c 300 "/root/ui-$1.body" | sed "s/^/   | $1: /" >&2 || true
     echo >&2
 }
-# ct_mode <sempre|se_manca|mai>: PUT /contacts/settings; stampa il codice HTTP.
+# ct_import_errors <nome>: le coppie (riga, colonna) degli errori di
+# un'importazione: error.rows di import_rejected (422) o errors del rapporto
+# in anteprima.
+ct_import_errors() {
+    json_get "/root/ui-$1.body" '[(e["row"], e["column"]) for e in (d["error"]["rows"] if "error" in d else d["errors"])]'
+}
+# ct_mode <sempre|se_manca|mai>: PUT /api/v1/contacts/settings; stampa il
+# codice HTTP.
 ct_mode() {
-    api_json ct-modo PUT "/$tenant_slug/contacts/settings" "$acme_cookie" "{\"caller_name\":\"$1\"}"
+    v1 ct-modo PUT /api/v1/contacts/settings "$acme_cookie" "{\"caller_name\":\"$1\"}"
 }
 # ct_hits: le ricerche riuscite del listener (scheda «Impostazioni»).
 ct_hits() {
-    api ct-impostazioni GET "/$tenant_slug/contacts/settings" "$acme_cookie" >/dev/null
+    v1 ct-impostazioni GET /api/v1/contacts/settings "$acme_cookie" >/dev/null
     json_get /root/ui-ct-impostazioni.body 'd["lookup"]["hits"]'
 }
-# ct_delete_all <cookie> <slug>: cancella tutti i contatti del tenant a gruppi
-# di una pagina (POST /contacts/delete).
+# ct_delete_all <cookie>: cancella tutti i contatti del tenant del cookie a
+# gruppi di 200 (POST /api/v1/contacts/bulk-delete).
 ct_delete_all() {
-    local cookie=$1 slug=$2 ids
+    local cookie=$1 ids
     while :; do
-        ui_request ct-tutti -H "Cookie: $cookie" "$ui_base/$slug/contacts?page=0" >/dev/null
+        v1 ct-tutti GET "/api/v1/contacts?limit=200" "$cookie" >/dev/null
         [ "$(json_get /root/ui-ct-tutti.body 'len(d["items"])')" != "0" ] || return 0
         ids=$(json_get /root/ui-ct-tutti.body 'json.dumps({"ids": [i["id"] for i in d["items"]]})')
         [ -n "$ids" ] || return 1
-        [ "$(api_json ct-tutti-del POST "/$slug/contacts/delete" "$cookie" "$ids")" = "200" ] || return 1
+        [ "$(v1 ct-tutti-del POST /api/v1/contacts/bulk-delete "$cookie" "$ids")" = "200" ] || return 1
     done
 }
 # Estensione di acme in extensions.conf.
@@ -10867,10 +10915,10 @@ ct_country() {
     fn_call ct-imp-scrittura "$acme_cookie" "$ui_base" tenant_settings_update \
         "tenant=$tenant_slug&retention_months=$retention$mask&default_country=$1"
 }
-# ct_lookup <nome> <numero codificato> [cookie] [tenant]: GET /contacts/lookup;
-# stampa il codice HTTP.
+# ct_lookup <nome> <numero codificato> [cookie]: GET
+# /api/v1/contacts/lookup (tenant dal cookie); stampa il codice HTTP.
 ct_lookup() {
-    api "$1" GET "/${4:-$tenant_slug}/contacts/lookup?number=$2" "${3:-$acme_cookie}"
+    v1 "$1" GET "/api/v1/contacts/lookup?number=$2" "${3:-$acme_cookie}"
 }
 # ct_lookup_label <nome>: l'etichetta del contatto trovato o «nessuno».
 ct_lookup_label() {
@@ -11044,22 +11092,22 @@ grep -v '^; yggdrasil: generato il ' "$ct_conf" > "$ct_tmp/extensions-prima.conf
 check "extensions.conf letto prima del primo contatto (senza la riga della data: ${ct_sha_before:0:12})" test -n "$ct_sha_before"
 check "prima del primo contatto extensions.conf non ha né il context tenant-$tenant_slug-cnam né un Gosub" ct_conf_lacks_cnam
 
-echo "-- 1. seed: tenant-admin Contacts Scrittura, privacy-admin Nessuno, versioni 8 e 9 del seed, migrazione 18 e indici"
+echo "-- 1. seed: tenant-admin Contacts Scrittura, privacy-admin Nessuno, versioni 8, 9 e 10 del seed, migrazione 18 e indici"
 check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubrica-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi solo la 9, modulo Users della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9 e la 10, moduli Users e Applications della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
 
-echo "-- 2. CRUD: creazione di Mario Rossi con e164 calcolati, PUT parziale, rifiuti 422, DELETE 204 poi 404, cancellazione multipla"
+echo "-- 2. CRUD: creazione di Mario Rossi con e164 calcolati, PATCH parziale, rifiuti 422, DELETE 204 poi 404, cancellazione multipla"
 ct_rossi=$(ct_json Mario Rossi Acme mario.rossi@example.test $'Cliente storico\nnota riservata' \
     ufficio:"02 1234567" cellulare:"+39 333 1234567")
 ct_t=$(date +%s)
 ui_status=$(ct_post ct-rossi "$ct_rossi")
-check "POST /$tenant_slug/contacts Mario Rossi (ufficio 02 1234567, cellulare +39 333 1234567) -> 201 (stato $ui_status)" \
+check "POST /api/v1/contacts Mario Rossi (ufficio 02 1234567, cellulare +39 333 1234567) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 ct_id_rossi=$(ct_id ct-rossi)
 check "l'id è di 24 cifre esadecimali" grep -qE '^[0-9a-f]{24}$' <<<"$ct_id_rossi"
@@ -11075,70 +11123,70 @@ check "la subroutine ha i timeout di 1 s, failurecodes e la chiave solo nell'int
     test "$(sed -n "/^\[tenant-$tenant_slug-cnam\]/,/^$/p" "$ct_conf" | grep -cE 'conntimeout\)=1|httptimeout\)=1|failurecodes\)=400,401,403,404,500,502,503|httpheader\)=X-Ygg-Key: \$\{YGG_LOOKUP_KEY\}')" = "4"
 ct_sha_first=$(ct_conf_sha)
 check "con un contatto extensions.conf è diverso da prima" test "$ct_sha_first" != "$ct_sha_before"
-ui_status=$(api_json ct-put-note PUT "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie" \
+ui_status=$(v1 ct-put-note PATCH "/api/v1/contacts/$ct_id_rossi" "$acme_cookie" \
     '{"notes":"Nota aggiornata\nsu due righe"}')
-check "PUT con il solo notes -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api ct-rossi-dopo GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie")
-check "dopo il PUT parziale i numeri restano (2), l'email anche e le note sono cambiate" \
+check "PATCH con il solo notes -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1 ct-rossi-dopo GET "/api/v1/contacts/$ct_id_rossi" "$acme_cookie")
+check "dopo il PATCH parziale i numeri restano (2), l'email anche e le note sono cambiate" \
     test "$ui_status $(json_get /root/ui-ct-rossi-dopo.body '(len(d["numbers"]), d["email"], d["notes"].replace(chr(10), "|"))')" \
     = "200 (2, 'mario.rossi@example.test', 'Nota aggiornata|su due righe')"
 ct_rossi_dati=$(json_get /root/ui-ct-rossi-dopo.body '(d["email"], d["notes"], [n["number"] for n in d["numbers"]])')
 ui_status=$(ct_post ct-422-vuoto '{"email":"a@example.test","numbers":[]}')
 check "POST senza nome, cognome né azienda -> 422 sul campo first_name (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-422-vuoto.body 'd["field"]')" = "422 first_name"
+    test "$ui_status $(json_get /root/ui-ct-422-vuoto.body 'd["error"]["field"]')" = "422 first_name"
 ui_status=$(ct_post ct-422-numero '{"first_name":"Prova","numbers":[{"type":"ufficio","number":"12a"}]}')
 check "POST con il numero 12a -> 422 sul campo numbers (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-422-numero.body 'd["field"]')" = "422 numbers"
+    test "$ui_status $(json_get /root/ui-ct-422-numero.body 'd["error"]["field"]')" = "422 numbers"
 ct_nove=$(python3 -c 'import json; print(json.dumps({"first_name": "Prova", "numbers": [{"type": "altro", "number": "+390600%04d" % i} for i in range(9)]}))')
 ui_status=$(ct_post ct-422-nove "$ct_nove")
 check "POST con 9 numeri -> 422 sul campo numbers (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-422-nove.body 'd["field"]')" = "422 numbers"
+    test "$ui_status $(json_get /root/ui-ct-422-nove.body 'd["error"]["field"]')" = "422 numbers"
 ui_status=$(ct_post ct-422-email '{"first_name":"Prova","email":"senza-chiocciola"}')
 check "POST con un'email senza @ -> 422 sul campo email (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-422-email.body 'd["field"]')" = "422 email"
+    test "$ui_status $(json_get /root/ui-ct-422-email.body 'd["error"]["field"]')" = "422 email"
 ui_status=$(ct_post ct-422-ctrl '{"first_name":"Pro\u0007va"}')
 check "POST con un carattere di controllo nel nome -> 422 sul campo first_name (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-422-ctrl.body 'd["field"]')" = "422 first_name"
+    test "$ui_status $(json_get /root/ui-ct-422-ctrl.body 'd["error"]["field"]')" = "422 first_name"
 check "i rifiuti non hanno scritto nulla: un solo contatto" test "$(ct_total)" = "1"
 ui_status=$(ct_post ct-temp "$(ct_json Da Cancellare "" "" "" ufficio:"06 7000090")")
 check "POST di un contatto da cancellare -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ct_id_temp=$(ct_id ct-temp)
-ui_status=$(api ct-del1 DELETE "/$tenant_slug/contacts/$ct_id_temp" "$acme_cookie")
+ui_status=$(v1 ct-del1 DELETE "/api/v1/contacts/$ct_id_temp" "$acme_cookie")
 check "DELETE del contatto -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(api ct-del2 DELETE "/$tenant_slug/contacts/$ct_id_temp" "$acme_cookie")
+ui_status=$(v1 ct-del2 DELETE "/api/v1/contacts/$ct_id_temp" "$acme_cookie")
 check "DELETE dello stesso contatto di nuovo -> 404 (stato $ui_status)" test "$ui_status" = "404"
-ui_status=$(api ct-del3 GET "/$tenant_slug/contacts/$ct_id_temp" "$acme_cookie")
+ui_status=$(v1 ct-del3 GET "/api/v1/contacts/$ct_id_temp" "$acme_cookie")
 check "GET del contatto cancellato -> 404 (stato $ui_status)" test "$ui_status" = "404"
-ui_status=$(api ct-del4 GET "/$tenant_slug/contacts/non-un-id" "$acme_cookie")
+ui_status=$(v1 ct-del4 GET /api/v1/contacts/non-un-id "$acme_cookie")
 check "GET di un id non valido -> 404 (stato $ui_status)" test "$ui_status" = "404"
 ui_status=$(ct_post ct-multi1 "$(ct_json Multi Uno "" "" "" ufficio:"06 7000091")")
 ct_id_m1=$(ct_id ct-multi1)
 ui_status=$(ct_post ct-multi2 "$(ct_json Multi Due "" "" "" ufficio:"06 7000092")")
 ct_id_m2=$(ct_id ct-multi2)
-ui_status=$(api_json ct-multi POST "/$tenant_slug/contacts/delete" "$acme_cookie" "{\"ids\":[\"$ct_id_m1\",\"$ct_id_m2\"]}")
-check "POST /contacts/delete con 2 id -> 200, deleted 2 (stato $ui_status)" \
+ui_status=$(v1 ct-multi POST /api/v1/contacts/bulk-delete "$acme_cookie" "{\"ids\":[\"$ct_id_m1\",\"$ct_id_m2\"]}")
+check "POST /api/v1/contacts/bulk-delete con 2 id -> 200, deleted 2 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-multi.body 'd["deleted"]')" = "200 2"
 check "resta solo Mario Rossi" test "$(ct_total)" = "1"
 
 echo "-- 1 (seguito). permessi: Elenco vede l'elenco senza email né note, dettaglio e POST 403; senza il modulo 403 anche sull'elenco"
-ui_status=$(api ct-p-elenco GET "/$tenant_slug/contacts" "$ct_elenco_cookie")
-check "rubrica-elenco: GET /contacts -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1 ct-p-elenco GET /api/v1/contacts "$ct_elenco_cookie")
+check "rubrica-elenco: GET /api/v1/contacts -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "l'elenco ha Mario Rossi con i numeri e senza email né note" \
     test "$(json_get /root/ui-ct-p-elenco.body '(d["items"][0]["label"], "email" in d["items"][0], "notes" in d["items"][0], len(d["items"][0]["numbers"]))')" \
     = "('Mario Rossi', False, False, 2)"
-ui_status=$(api ct-p-dettaglio GET "/$tenant_slug/contacts/$ct_id_rossi" "$ct_elenco_cookie")
-check "rubrica-elenco: GET /contacts/{id} -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api_json ct-p-post POST "/$tenant_slug/contacts" "$ct_elenco_cookie" '{"first_name":"Intruso"}')
-check "rubrica-elenco: POST /contacts -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api ct-p-impostazioni GET "/$tenant_slug/contacts/settings" "$ct_elenco_cookie")
-check "rubrica-elenco: GET /contacts/settings -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1 ct-p-dettaglio GET "/api/v1/contacts/$ct_id_rossi" "$ct_elenco_cookie")
+check "rubrica-elenco: GET /api/v1/contacts/{id} -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1 ct-p-post POST /api/v1/contacts "$ct_elenco_cookie" '{"first_name":"Intruso"}')
+check "rubrica-elenco: POST /api/v1/contacts -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1 ct-p-impostazioni GET /api/v1/contacts/settings "$ct_elenco_cookie")
+check "rubrica-elenco: GET /api/v1/contacts/settings -> 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(ct_lookup ct-p-lookup "%2B39021234567" "$ct_elenco_cookie")
-check "rubrica-elenco: GET /contacts/lookup -> 200 con Mario Rossi (stato $ui_status)" \
+check "rubrica-elenco: GET /api/v1/contacts/lookup -> 200 con Mario Rossi (stato $ui_status)" \
     test "$ui_status $(ct_lookup_label ct-p-lookup)" = "200 Mario Rossi"
-ui_status=$(api ct-p-senza GET "/$tenant_slug/contacts" "$ct_senza_cookie")
-check "senza-rubrica: GET /contacts -> 403 anche per l'elenco (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api ct-p-admin GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie")
-check "mrossi (Scrittura): GET /contacts/{id} -> 200 con email e note (stato $ui_status)" \
+ui_status=$(v1 ct-p-senza GET /api/v1/contacts "$ct_senza_cookie")
+check "senza-rubrica: GET /api/v1/contacts -> 403 anche per l'elenco (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1 ct-p-admin GET "/api/v1/contacts/$ct_id_rossi" "$acme_cookie")
+check "mrossi (Scrittura): GET /api/v1/contacts/{id} -> 200 con email e note (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-p-admin.body 'd["email"]')" = "200 mario.rossi@example.test"
 
 echo "-- 3. ricerca: nicolo trova Nicolò D'Amico, acme rossi (AND), per cifre, metacaratteri letterali, limiti"
@@ -11150,45 +11198,45 @@ check "POST di Luca Rossi (Beta, 06 5550105) -> 201 (stato $ui_status)" test "$u
 ct_id_luca=$(ct_id ct-luca)
 ui_status=$(ct_search ct-q1 nicolo)
 check "q=nicolo -> 1 risultato: Nicolò D'Amico (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-q1.body '(d["total"], d["items"][0]["label"])')" = "200 (1, \"Nicolò D'Amico\")"
+    test "$ui_status $(json_get /root/ui-ct-q1.body '(len(d["items"]), d["items"][0]["label"])')" = "200 (1, \"Nicolò D'Amico\")"
 ui_status=$(ct_search ct-q2 damico)
 check "q=damico -> 0 risultati (l'apostrofo resta) (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-q2.body 'd["total"]')" = "200 0"
+    test "$ui_status $(json_get /root/ui-ct-q2.body 'len(d["items"])')" = "200 0"
 ui_status=$(ct_search ct-q3 "d%27amico")
-check "q=d'amico -> 1 risultato (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q3.body 'd["total"]')" = "200 1"
+check "q=d'amico -> 1 risultato (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q3.body 'len(d["items"])')" = "200 1"
 ui_status=$(ct_search ct-q4 "acme%20rossi")
 check "q=acme rossi (AND) -> solo Mario Rossi (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-q4.body '(d["total"], d["items"][0]["label"])')" = "200 (1, 'Mario Rossi')"
+    test "$ui_status $(json_get /root/ui-ct-q4.body '(len(d["items"]), d["items"][0]["label"])')" = "200 (1, 'Mario Rossi')"
 ui_status=$(ct_search ct-q5 rossi)
-check "q=rossi -> Mario e Luca Rossi (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q5.body 'd["total"]')" = "200 2"
+check "q=rossi -> Mario e Luca Rossi (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q5.body 'len(d["items"])')" = "200 2"
 ui_status=$(ct_search ct-q6 1234567)
 check "q=1234567 trova per cifre: solo Mario Rossi (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-q6.body '(d["total"], d["items"][0]["label"])')" = "200 (1, 'Mario Rossi')"
+    test "$ui_status $(json_get /root/ui-ct-q6.body '(len(d["items"]), d["items"][0]["label"])')" = "200 (1, 'Mario Rossi')"
 ui_status=$(ct_search ct-q7 "%2E%2A")
 check "q=.* (metacaratteri) cerca il testo letterale: 0 risultati (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-q7.body 'd["total"]')" = "200 0"
+    test "$ui_status $(json_get /root/ui-ct-q7.body 'len(d["items"])')" = "200 0"
 ui_status=$(ct_search ct-q8 "%28")
-check "q=( non dà errore: 0 risultati (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q8.body 'd["total"]')" = "200 0"
+check "q=( non dà errore: 0 risultati (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q8.body 'len(d["items"])')" = "200 0"
 ct_long=$(python3 -c 'print("a" * 101)')
 ui_status=$(ct_search ct-q9 "$ct_long")
 check "q di 101 caratteri -> 422 sul campo q (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-q9.body 'd["field"]')" = "422 q"
-ui_status=$(ct_search ct-q10 "" 400)
-check "page=400 -> 422 sul campo page (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-q10.body 'd["field"]')" = "422 page"
+    test "$ui_status $(json_get /root/ui-ct-q9.body 'd["error"]["field"]')" = "422 q"
+ui_status=$(ct_search ct-q10 "" limit=201)
+check "limit=201 -> 400 validation sul campo limit (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-q10.body '(d["error"]["code"], d["error"]["field"])')" = "400 ('validation', 'limit')"
 
 echo "-- 4. anteprima e tutto o niente: file con BOM e «;», riga 3 senza nome e riga 7 con un numero non valido"
 python3 /root/ct-gen.py anteprima "$ct_tmp/anteprima.csv"
 ui_status=$(ct_import ct-imp-4 aggiungi false "$ct_tmp/anteprima.csv")
 check "import vero con errori -> 422 (stato $ui_status)" test "$ui_status" = "422"
-check "errori: riga 3 colonna Nome e riga 7 colonna Ufficio" \
-    test "$(json_get /root/ui-ct-imp-4.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "[(3, 'Nome'), (7, 'Ufficio')]"
+check "errori (import_rejected, error.rows): riga 3 colonna Nome e riga 7 colonna Ufficio" \
+    test "$(json_get /root/ui-ct-imp-4.body 'd["error"]["code"]') $(ct_import_errors ct-imp-4)" = "import_rejected [(3, 'Nome'), (7, 'Ufficio')]"
 check "nessun contatto scritto: ancora 3" test "$(ct_total)" = "3"
 check "il messaggio d'errore non contiene il valore (12a)" not grep -qF 12a /root/ui-ct-imp-4.body
 ui_status=$(ct_import ct-imp-4d aggiungi true "$ct_tmp/anteprima.csv")
 check "lo stesso file con dry_run -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "dry_run: gli stessi errori (righe 3 e 7)" \
-    test "$(json_get /root/ui-ct-imp-4d.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "[(3, 'Nome'), (7, 'Ufficio')]"
+    test "$(ct_import_errors ct-imp-4d)" = "[(3, 'Nome'), (7, 'Ufficio')]"
 check "dopo l'anteprima ancora 3 contatti" test "$(ct_total)" = "3"
 
 echo "-- 5. importazione «aggiungi»: Windows-1252 con «,» e accenti (120), aggiornamento per ID, ID sconosciuto; pagine"
@@ -11199,31 +11247,32 @@ check "import di 120 contatti Windows-1252 -> 200, 120 creati (stato $ui_status)
 check "avviso di codifica (Windows-1252)" \
     test "$(json_get /root/ui-ct-imp-5.body 'any("Windows-1252" in w for w in d["warnings"])')" = "True"
 ui_status=$(ct_search ct-q11 jose)
-check "q=jose trova José Müller (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q11.body 'd["total"]')" = "200 1"
+check "q=jose trova José Müller (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-q11.body 'len(d["items"])')" = "200 1"
 ct_id_jose=$(json_get /root/ui-ct-q11.body 'd["items"][0]["id"]')
-ui_status=$(api ct-jose GET "/$tenant_slug/contacts/$ct_id_jose" "$acme_cookie")
+ui_status=$(v1 ct-jose GET "/api/v1/contacts/$ct_id_jose" "$acme_cookie")
 check "nel dettaglio i nomi accentati sono corretti (José Müller, Società Òmega)" \
     test "$ui_status $(json_get /root/ui-ct-jose.body '(d["first_name"] == "José", d["last_name"] == "Müller", d["company"] == "Società Òmega")')" \
     = "200 (True, True, True)"
 check "il totale è 123 (3 + 120)" test "$(ct_total)" = "123"
-ui_status=$(ct_search ct-p0 "" 0)
-check "pagina 0: 50 contatti, page_size 50, totale 123 (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-p0.body '(len(d["items"]), d["page_size"], d["total"], d["page"])')" = "200 (50, 50, 123, 0)"
-ui_status=$(ct_search ct-p2 "" 2)
-check "pagina 2: 23 contatti (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-p2.body 'len(d["items"])')" = "200 23"
-ui_status=$(ct_search ct-p3 "" 3)
-check "pagina 3: nessun contatto (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-p3.body 'len(d["items"])')" = "200 0"
+ui_status=$(ct_search ct-p0 "")
+check "prima pagina (limit predefinito 50): 50 contatti e next_cursor (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-ct-p0.body '(len(d["items"]), d["next_cursor"] is not None)')" = "200 (50, True)"
+ui_status=$(ct_search ct-p1 "" "cursor=$(json_get /root/ui-ct-p0.body 'd["next_cursor"]')")
+ui_status=$(ct_search ct-p2 "" "cursor=$(json_get /root/ui-ct-p1.body 'd["next_cursor"]')")
+check "terza pagina seguendo next_cursor: 23 contatti (stato $ui_status)" test "$ui_status $(json_get /root/ui-ct-p2.body 'len(d["items"])')" = "200 23"
+check "la terza pagina è l'ultima: next_cursor null, nessun id ripetuto nelle tre pagine" \
+    test "$(json_get /root/ui-ct-p2.body 'd["next_cursor"]') $(python3 -c 'import json, sys; print(len({i["id"] for f in sys.argv[1:] for i in json.load(open(f))["items"]}))' /root/ui-ct-p0.body /root/ui-ct-p1.body /root/ui-ct-p2.body)" = "None 123"
 python3 /root/ct-gen.py id "$ct_tmp/id.csv" "$ct_id_luca" Luca Rossi "Beta Srl"
 ui_status=$(ct_import ct-imp-5b aggiungi false "$ct_tmp/id.csv")
 check "una riga con l'ID di Luca Rossi lo aggiorna: 1 aggiornato, 0 creati (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-imp-5b.body '(d["created"], d["updated"])')" = "200 (0, 1)"
-ui_status=$(api ct-luca2 GET "/$tenant_slug/contacts/$ct_id_luca" "$acme_cookie")
+ui_status=$(v1 ct-luca2 GET "/api/v1/contacts/$ct_id_luca" "$acme_cookie")
 check "Luca Rossi ora ha l'azienda Beta Srl (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-luca2.body 'd["company"]')" = "200 Beta Srl"
 python3 /root/ct-gen.py id "$ct_tmp/id-ignoto.csv" ffffffffffffffffffffffff Zeno Ignoto ""
 ui_status=$(ct_import ct-imp-5c aggiungi false "$ct_tmp/id-ignoto.csv")
 check "un ID sconosciuto è un errore di riga 2 sulla colonna ID -> 422 (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-imp-5c.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "422 [(2, 'ID')]"
+    test "$ui_status $(ct_import_errors ct-imp-5c)" = "422 [(2, 'ID')]"
 check "dopo gli errori il totale è ancora 123" test "$(ct_total)" = "123"
 
 echo "-- 6. esportazione e ritorno: CSV con BOM, «;», '+39… e '=…; «sostituisci» in dry_run (0 creati, 0 tolti, 0 errori) e poi vero, contatti identici"
@@ -11231,7 +11280,7 @@ ui_status=$(ct_post ct-formula "$(ct_json Formula Prova '=HYPERLINK("http://exam
 check "POST di un contatto con l'azienda =HYPERLINK(…) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ct_t6=$(ct_total)
 ui_status=$(api ct-export GET "/$tenant_slug/contacts/export" "$acme_cookie")
-check "GET /contacts/export -> 200 text/csv (stato $ui_status)" \
+check "GET /$tenant_slug/contacts/export (link del pannello) -> 200 text/csv (stato $ui_status)" \
     test "$ui_status $(header_values ct-export content-type | cut -d';' -f1)" = "200 text/csv"
 check "Content-Disposition: attachment, rubrica-$tenant_slug-AAAAMMGG.csv" \
     grep -qiE "^attachment; filename=\"rubrica-$tenant_slug-[0-9]{8}\.csv\"$" < <(header_values ct-export content-disposition | tr -d '\r')
@@ -11243,15 +11292,19 @@ check "fine riga CRLF" test "$(head -n 1 "$ct_tmp/export1.csv" | tail -c 2 | od 
 check "il numero +39 333 1234567 esce con l'apostrofo" grep -qF "'+39 333 1234567" "$ct_tmp/export1.csv"
 check "l'azienda =HYPERLINK(…) esce con l'apostrofo" grep -qF "'=HYPERLINK(" "$ct_tmp/export1.csv"
 check "le note di Mario Rossi mantengono l'a capo (due righe fra virgolette)" grep -qF 'Nota aggiornata' "$ct_tmp/export1.csv"
+# Il ritorno passa dal caricamento del pannello (rotta interna); l'export
+# della v1 deve dare lo stesso file.
+ct_import_path=/$tenant_slug/contacts/import
 ui_status=$(ct_import ct-imp-6d sostituisci true "$ct_tmp/export1.csv")
 check "import «sostituisci» del file esportato in dry_run -> 200, 0 creati, 0 tolti, 0 errori, $ct_t6 aggiornati (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-imp-6d.body '(d["created"], d["deleted"], d["errors"], d["updated"])')" = "200 (0, 0, [], $ct_t6)"
 ui_status=$(ct_import ct-imp-6 sostituisci false "$ct_tmp/export1.csv")
 check "import «sostituisci» vero del file esportato -> 200, 0 creati e 0 tolti (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-imp-6.body '(d["created"], d["deleted"], d["errors"])')" = "200 (0, 0, [])"
-ui_status=$(api ct-export2 GET "/$tenant_slug/contacts/export" "$acme_cookie")
-check "esportando di nuovo il file è identico byte per byte (stato $ui_status)" cmp -s /root/ui-ct-export2.body "$ct_tmp/export1.csv"
-api ct-rossi-ritorno GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie" >/dev/null
+ct_import_path=/api/v1/contacts/import
+ui_status=$(v1 ct-export2 GET /api/v1/contacts/export "$acme_cookie")
+check "esportando di nuovo da GET /api/v1/contacts/export il file è identico byte per byte (stato $ui_status)" cmp -s /root/ui-ct-export2.body "$ct_tmp/export1.csv"
+v1 ct-rossi-ritorno GET "/api/v1/contacts/$ct_id_rossi" "$acme_cookie" >/dev/null
 check "Mario Rossi è identico: email, note con l'a capo e numeri" \
     test "$(json_get /root/ui-ct-rossi-ritorno.body '(d["email"], d["notes"], [n["number"] for n in d["numbers"]])')" = "$ct_rossi_dati"
 
@@ -11262,7 +11315,7 @@ ui_status=$(ct_import ct-imp-7 sostituisci false "$ct_tmp/sostituisci.csv")
 check "import «sostituisci» di 10 contatti -> 200: 3 aggiornati, 7 creati, $((ct_t7 - 3)) tolti (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-imp-7.body '(d["updated"], d["created"], d["deleted"], d["errors"])')" = "200 (3, 7, $((ct_t7 - 3)), [])"
 check "dopo l'importazione ci sono 10 contatti" test "$(ct_total)" = "10"
-ui_status=$(api ct-rossi7 GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie")
+ui_status=$(v1 ct-rossi7 GET "/api/v1/contacts/$ct_id_rossi" "$acme_cookie")
 check "Mario Rossi ha lo stesso id e i suoi dati (aggiornato dal file)" \
     test "$ui_status $(json_get /root/ui-ct-rossi7.body '(d["email"], len(d["numbers"]))')" = "200 ('mario.rossi@example.test', 2)"
 check "audit_log di acme letto da MongoDB" mongo_rec prov-registri
@@ -11328,21 +11381,21 @@ echo "-- 11. opzione: il provider manda «$ct_provider_name»: sempre, se_manca 
 check "sempre: arriva «Mario Rossi»" \
     test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "Mario Rossi"
 ui_status=$(ct_mode se_manca)
-check "PUT /contacts/settings se_manca -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/contacts/settings se_manca -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "se_manca con il nome del provider: arriva «$ct_provider_name»" \
     test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
 check "se_manca senza il nome del provider: arriva «Mario Rossi»" \
     test "$(ct_call "$ct_did1" "$ct_num_rossi" - "$ct_port1")" = "Mario Rossi"
 ct_t=$(date +%s)
 ui_status=$(ct_mode mai)
-check "PUT /contacts/settings mai -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/contacts/settings mai -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "con mai extensions.conf non ha più tenant-$tenant_slug-cnam, entro 30 s" wait_for 30 ct_conf_lacks_cnam
 check "reload riuscito dopo il passaggio a mai, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
 check "mai: arriva «$ct_provider_name»" \
     test "$(ct_call "$ct_did1" "$ct_num_rossi" "$ct_provider_name" "$ct_port1")" = "$ct_provider_name"
 ct_t=$(date +%s)
 ui_status=$(ct_mode sempre)
-check "PUT /contacts/settings sempre -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/contacts/settings sempre -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "tornati a sempre il context tenant-$tenant_slug-cnam c'è di nuovo, entro 30 s" wait_for 30 ct_conf_has_cnam
 check "reload riuscito dopo il ritorno a sempre, entro 30 s" wait_for 30 reload_ok_since "$ct_t"
 check "l'ascoltatore sbagliato (404 con corpo) è in ascolto sulla porta $ct_wrong_port" ct_proxy_start "$ct_wrong_port" wrong
@@ -11421,7 +11474,7 @@ ui_status=$(ct_direct ct-l3 "/cnam/$tenant_slug?n=%2B39021234567&c=&d=extension%
 check "richiesta con la chiave vera -> 200 text/plain; charset=utf-8, corpo «Mario Rossi» (stato $ui_status)" \
     test "$ui_status $(cat /root/ct-ct-l3.body) $(grep -ci '^content-type: text/plain; charset=utf-8' /root/ct-ct-l3.headers)" = "200 Mario Rossi 1"
 check "la risposta ha Content-Length (una sola scrittura)" grep -qi '^content-length: 11' /root/ct-ct-l3.headers
-ui_status=$(api ct-impostazioni2 GET "/$tenant_slug/contacts/settings" "$acme_cookie")
+ui_status=$(v1 ct-impostazioni2 GET /api/v1/contacts/settings "$acme_cookie")
 check "la scheda delle impostazioni conta le richieste rifiutate (refused >= 2) e il listener attivo (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-impostazioni2.body '(d["lookup"]["active"], d["lookup"]["refused"] >= 2, d["lookup"]["hits"] > 0)')" = "200 (True, True, True)"
 
@@ -11470,19 +11523,19 @@ check "con IT: lookup di 021234567 (forma nazionale) trova Mario Rossi (stato $u
     test "$ui_status $(ct_lookup_label ct-pa5)" = "200 Mario Rossi"
 
 echo "-- 20. isolamento: beta ha i suoi contatti (stesso numero, nome diverso); lookup e listener non mescolano i tenant"
-ui_status=$(api_json ct-beta-post POST /beta/contacts "$beta_cookie" \
+ui_status=$(v1 ct-beta-post POST /api/v1/contacts "$beta_cookie" \
     "$(ct_json Cliente Beta "" "" "" ufficio:"02 1234567" cellulare:"06 9876543")")
-check "POST /beta/contacts Cliente Beta (stesso numero d'ufficio di Mario Rossi) -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(ct_lookup ct-is1 "%2B39021234567" "$beta_cookie" beta)
+check "POST /api/v1/contacts con il cookie di beta: Cliente Beta (stesso numero d'ufficio di Mario Rossi) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(ct_lookup ct-is1 "%2B39021234567" "$beta_cookie")
 check "lookup di beta per +39021234567: Cliente Beta (stato $ui_status)" test "$ui_status $(ct_lookup_label ct-is1)" = "200 Cliente Beta"
-ui_status=$(ct_lookup ct-is2 "%2B393331234567" "$beta_cookie" beta)
+ui_status=$(ct_lookup ct-is2 "%2B393331234567" "$beta_cookie")
 check "lookup di beta per il cellulare di Rossi: nessuno (stato $ui_status)" test "$ui_status $(ct_lookup_label ct-is2)" = "200 nessuno"
 ui_status=$(ct_lookup ct-is3 "%2B39021234567")
 check "lookup di acme per +39021234567: Mario Rossi, non Cliente Beta (stato $ui_status)" \
     test "$ui_status $(ct_lookup_label ct-is3)" = "200 Mario Rossi"
-ui_status=$(api ct-is4 GET /beta/contacts "$beta_cookie")
+ui_status=$(v1 ct-is4 GET /api/v1/contacts "$beta_cookie")
 check "beta vede un solo contatto, Cliente Beta (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ct-is4.body '(d["total"], d["items"][0]["label"])')" = "200 (1, 'Cliente Beta')"
+    test "$ui_status $(json_get /root/ui-ct-is4.body '(len(d["items"]), d["items"][0]["label"])')" = "200 (1, 'Cliente Beta')"
 ui_status=$(ct_direct ct-is5 "/cnam/beta?n=%2B39021234567&c=&d=extension%3A100")
 check "listener: /cnam/beta per +39021234567 -> «Cliente Beta» (stato $ui_status)" \
     test "$ui_status $(cat /root/ct-ct-is5.body)" = "200 Cliente Beta"
@@ -11515,7 +11568,7 @@ for ct_pagina in "/$tenant_slug/admin/contacts|Rubrica" "/$tenant_slug/admin/con
 done
 check "la pagina della rubrica è raggiungibile anche con il solo Elenco (200)" \
     test "$(ui_request ct-pag-elenco -H "Cookie: $ct_elenco_cookie" "$ui_base/$tenant_slug/admin/contacts")" = "200"
-check "contacts_list nel canale locale: il totale è quello della REST ($ct_total_now)" \
+check "contacts_list nel canale locale: il totale è quello della v1 ($ct_total_now)" \
     test "$(ct_tui ct-tui-lista '{"op":"contacts_list","q":"","page":0}' 'r["Ok"]["total"]')" = "$ct_total_now"
 ct_import_dir_creata=0
 if [ ! -d "$ct_import_dir" ]; then
@@ -11578,7 +11631,7 @@ check "contacts.bson ha i contatti (Rossi)" \
 check "tenant_settings.bson ha il documento contacts con caller_name se_manca" \
     test "$(tar -xzOf "$ct_tmp/backup.tar.gz" "mongo/tenant_$tenant_slug/tenant_settings.bson" | grep -acF se_manca | sed 's/^[1-9][0-9]*$/si/')" = "si"
 rm -f "$ct_tmp/backup.tar.gz"
-check "si cancellano tutti i contatti di acme" ct_delete_all "$acme_cookie" "$tenant_slug"
+check "si cancellano tutti i contatti di acme" ct_delete_all "$acme_cookie"
 check "senza contatti il context tenant-$tenant_slug-cnam sparisce, entro 30 s" wait_for 30 ct_conf_lacks_cnam
 ui_status=$(ct_mode mai)
 check "caller_name portato a mai prima del ripristino (stato $ui_status)" test "$ui_status" = "200"
@@ -11587,15 +11640,15 @@ ui_status=$(bk_send ct-ripristina POST "/platform/backup/file/$ct_backup/riprist
 check "POST /platform/backup/file/$ct_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-ct-ripristina.body))" \
     test "$ui_status" = "200"
 ct_admin_ok() {
-    bk_login_admin && [ "$(api ct-ripr-lista GET "/$tenant_slug/contacts" "$acme_cookie")" = "200" ]
+    bk_login_admin && [ "$(v1 ct-ripr-lista GET /api/v1/contacts "$acme_cookie")" = "200" ]
 }
 check "il tenant torna attivo e l'amministratore entra entro 60 s" wait_for 60 ct_admin_ok
 check "reload riuscito dopo il ripristino, entro 60 s" wait_for 60 reload_ok_since "$ct_t"
 check "dopo il ripristino i contatti sono di nuovo $ct_total_backup" test "$(ct_total)" = "$ct_total_backup"
-api ct-ripr-rossi GET "/$tenant_slug/contacts/$ct_id_rossi" "$acme_cookie" >/dev/null
+v1 ct-ripr-rossi GET "/api/v1/contacts/$ct_id_rossi" "$acme_cookie" >/dev/null
 check "Mario Rossi è tornato con lo stesso id, l'email e le note" \
     test "$(json_get /root/ui-ct-ripr-rossi.body '(d["email"], d["notes"], [n["number"] for n in d["numbers"]])')" = "$ct_rossi_dati"
-ui_status=$(api ct-ripr-imp GET "/$tenant_slug/contacts/settings" "$acme_cookie")
+ui_status=$(v1 ct-ripr-imp GET /api/v1/contacts/settings "$acme_cookie")
 check "caller_name è tornato se_manca (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ct-ripr-imp.body 'd["caller_name"]')" = "200 se_manca"
 check "il context tenant-$tenant_slug-cnam segue i contatti ripristinati, entro 60 s" wait_for 60 ct_conf_has_cnam
@@ -11608,8 +11661,8 @@ ui_status=$(ct_mode sempre)
 check "caller_name riportato a sempre (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 17. configurazione invariata: tolti tutti i contatti (anche quelli di beta) extensions.conf torna identico a prima del primo contatto"
-check "si cancellano tutti i contatti di beta" ct_delete_all "$beta_cookie" beta
-check "si cancellano tutti i contatti di acme" ct_delete_all "$acme_cookie" "$tenant_slug"
+check "si cancellano tutti i contatti di beta" ct_delete_all "$beta_cookie"
+check "si cancellano tutti i contatti di acme" ct_delete_all "$acme_cookie"
 ct_t=$(date +%s)
 check "senza contatti extensions.conf non ha più nessun context cnam, entro 30 s" wait_for 30 ct_conf_lacks_cnam
 check "e nemmeno quello di beta" wait_for 30 not grep -qF "tenant-beta-cnam" "$ct_conf"
@@ -11722,14 +11775,15 @@ pc_email=studio.bianchi@example.test
 rm -rf "$pc_tmp"
 mkdir -p "$pc_tmp"
 
-# pc_total <cookie>: il numero dei propri contatti personali.
+# pc_total <cookie>: il numero dei propri contatti personali (GET
+# /api/v1/me/contacts, tutte le pagine).
 pc_total() {
-    api pc-totale GET "/$tenant_slug/me/contacts?page=0" "$1" >/dev/null
-    json_get /root/ui-pc-totale.body 'd["total"]'
+    v1_count pc-totale /api/v1/me/contacts "$1"
 }
-# pc_post <nome> <cookie> <JSON>: POST /me/contacts; stampa il codice HTTP.
+# pc_post <nome> <cookie> <JSON>: POST /api/v1/me/contacts; stampa il codice
+# HTTP.
 pc_post() {
-    api_json "$1" POST "/$tenant_slug/me/contacts" "$2" "$3"
+    v1 "$1" POST /api/v1/me/contacts "$2" "$3"
 }
 # pc_id <nome>: l'id del contatto nella risposta di pc_post.
 pc_id() {
@@ -11737,14 +11791,17 @@ pc_id() {
 }
 # pc_labels <cookie>: le etichette dei propri contatti (prima pagina), una per riga.
 pc_labels() {
-    api pc-etichette GET "/$tenant_slug/me/contacts?page=0" "$1" >/dev/null
+    v1 pc-etichette GET /api/v1/me/contacts "$1" >/dev/null
     json_get /root/ui-pc-etichette.body '"\n".join(i["label"] for i in d["items"])'
 }
-# pc_import <nome> <cookie> <modo> <dry_run> <file>: POST /me/contacts/import;
-# stampa il codice HTTP, corpo in /root/ui-<nome>.body.
+# pc_import <nome> <cookie> <modo> <dry_run> <file>: POST
+# /api/v1/me/contacts/import (corpo text/csv); con
+# pc_import_path=/$tenant_slug/me/contacts/import usa la rotta interna del
+# pannello. Stampa il codice HTTP, corpo in /root/ui-<nome>.body.
+pc_import_path=/api/v1/me/contacts/import
 pc_import() {
     ui_request "$1" -X POST -H "Cookie: $2" -H 'Content-Type: text/csv' \
-        --data-binary "@$5" "$ui_base/$tenant_slug/me/contacts/import?mode=$3&dry_run=$4"
+        --data-binary "@$5" "$ui_base$pc_import_path?mode=$3&dry_run=$4"
     head -c 300 "/root/ui-$1.body" | sed "s/^/   | $1: /" >&2 || true
     echo >&2
 }
@@ -11760,18 +11817,19 @@ pc_ext_user() {
     api pc-dettaglio GET "/$tenant_slug/extensions/$1" "$acme_cookie" >/dev/null
     json_get /root/ui-pc-dettaglio.body 'd["user"]["username"] if d.get("user") else "nessuno"'
 }
-# pc_me_ext <cookie>: il numero dell'interno in GET /me, o «nessuno».
+# pc_me_ext <cookie>: il numero dell'interno in GET /api/v1/me, o «nessuno».
 pc_me_ext() {
-    api pc-me GET "/$tenant_slug/me" "$1" >/dev/null
-    json_get /root/ui-pc-me.body 'd["extension"]["number"] if d["extension"] else "nessuno"'
+    v1 pc-me GET /api/v1/me "$1" >/dev/null
+    json_get /root/ui-pc-me.body 'd["extension"] or "nessuno"'
 }
-# pc_choice <cookie> <true|false>: PUT /me/settings; stampa il codice HTTP.
+# pc_choice <cookie> <true|false>: PATCH /api/v1/me/settings; stampa il
+# codice HTTP.
 pc_choice() {
-    api_json pc-scelta PUT "/$tenant_slug/me/settings" "$1" "{\"caller_name\":$2}"
+    v1 pc-scelta PATCH /api/v1/me/settings "$1" "{\"caller_name\":$2}"
 }
 # pc_lookups: le ricerche del listener finite con un nome o senza (hits + misses).
 pc_lookups() {
-    api pc-contatori GET "/$tenant_slug/contacts/settings" "$acme_cookie" >/dev/null
+    v1 pc-contatori GET /api/v1/contacts/settings "$acme_cookie" >/dev/null
     json_get /root/ui-pc-contatori.body 'd["lookup"]["hits"] + d["lookup"]["misses"]'
 }
 # pc_page <nome> <percorso> <cookie>: una pagina del pannello (Accept:
@@ -11928,11 +11986,11 @@ pc_sha0=$(ct_conf_sha)
 grep -v '^; yggdrasil: generato il ' "$ct_conf" > /root/extensions-prima-16u.conf
 check "SHA-256 di extensions.conf prima del primo legame (senza la riga della data: ${pc_sha0:0:12})" test -n "$pc_sha0"
 
-echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8 (più la 9 della Fase 4)"
+echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8 (più la 9 e la 10 della Fase 4)"
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9 (modulo Users della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9 e la 10 (moduli Users e Applications della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -11950,27 +12008,28 @@ check "login di pc179 (nessun ruolo)" test -n "$pc_cookie179"
 ui_status=$(pc_page pc-pagina-178 "/$tenant_slug/admin/me/contacts" "$pc_cookie178")
 check "pagina /$tenant_slug/admin/me/contacts di pc178 -> 200 con «I miei contatti», «Nessun interno collegato» e la nota di riservatezza (stato $ui_status)" \
     test "$ui_status $(body_has pc-pagina-178 'I miei contatti' 'Nessun interno collegato' 'Questi contatti li vedi solo tu.' /pkg/yggdrasil.css && echo trovato)" = "200 trovato"
-ui_status=$(api pc-me178 GET "/$tenant_slug/me" "$pc_cookie178")
-check "GET /$tenant_slug/me di pc178 -> 200: username pc178, extension null, caller_name true (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-me178.body '(d["id"] == "'"$pc_id178"'", d["username"], d["extension"], d["settings"]["caller_name"])')" \
-    = "200 (True, 'pc178', None, True)"
-ui_status=$(api pc-lista0 GET "/$tenant_slug/me/contacts" "$pc_cookie178")
-check "GET /$tenant_slug/me/contacts di pc178 -> 200 vuoto (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-lista0.body '(d["total"], d["items"])')" = "200 (0, [])"
-ui_status=$(api pc-rubrica178 GET "/$tenant_slug/contacts" "$pc_cookie178")
-check "pc178: GET /$tenant_slug/contacts -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1 pc-me178 GET /api/v1/me "$pc_cookie178")
+pc_status2=$(v1 pc-me178-scelte GET /api/v1/me/settings "$pc_cookie178")
+check "GET /api/v1/me e /api/v1/me/settings di pc178 -> 200: username pc178, extension null, caller_name true (stati $ui_status e $pc_status2)" \
+    test "$ui_status $pc_status2 $(json_get /root/ui-pc-me178.body '(d["id"] == "'"$pc_id178"'", d["username"], d["extension"])') $(json_get /root/ui-pc-me178-scelte.body 'd["caller_name"]')" \
+    = "200 200 (True, 'pc178', None) True"
+ui_status=$(v1 pc-lista0 GET /api/v1/me/contacts "$pc_cookie178")
+check "GET /api/v1/me/contacts di pc178 -> 200 vuoto (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-lista0.body '(d["items"], d["next_cursor"])')" = "200 ([], None)"
+ui_status=$(v1 pc-rubrica178 GET /api/v1/contacts "$pc_cookie178")
+check "pc178: GET /api/v1/contacts -> 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(api pc-interni178 GET "/$tenant_slug/extensions" "$pc_cookie178")
 check "pc178: GET /$tenant_slug/extensions -> 403 (stato $ui_status)" test "$ui_status" = "403"
-for pc_rotta in "GET /me" "PUT /me/settings" "GET /me/contacts" "POST /me/contacts" \
-    "GET /me/contacts/ffffffffffffffffffffffff" "PUT /me/contacts/ffffffffffffffffffffffff" \
-    "DELETE /me/contacts/ffffffffffffffffffffffff" "POST /me/contacts/delete" "POST /me/contacts/delete-all" \
+for pc_rotta in "GET /me" "PATCH /me/settings" "GET /me/contacts" "POST /me/contacts" \
+    "GET /me/contacts/ffffffffffffffffffffffff" "PATCH /me/contacts/ffffffffffffffffffffffff" \
+    "DELETE /me/contacts/ffffffffffffffffffffffff" "POST /me/contacts/bulk-delete" "POST /me/contacts/delete-all" \
     "GET /me/contacts/lookup?number=027654321" "GET /me/contacts/export" "POST /me/contacts/import?mode=aggiungi&dry_run=true"; do
     pc_metodo=${pc_rotta%% *}
     pc_dati=()
-    case "$pc_metodo" in POST | PUT) pc_dati=(--data '{}') ;; esac
+    case "$pc_metodo" in POST | PATCH) pc_dati=(--data '{}') ;; esac
     ui_status=$(ui_request pc-anonimo -X "$pc_metodo" -H 'Content-Type: application/json' \
-        "${pc_dati[@]}" "$ui_base/$tenant_slug${pc_rotta#* }")
-    check "senza sessione: $pc_rotta -> 401 (stato $ui_status)" test "$ui_status" = "401"
+        "${pc_dati[@]}" "$ui_base/api/v1${pc_rotta#* }")
+    check "senza sessione: ${pc_rotta%% *} /api/v1${pc_rotta#* } -> 401 (stato $ui_status)" test "$ui_status" = "401"
 done
 
 echo "-- 3. legame: l'amministratore lega pc178 a 178; 409 per pc178 su 179 e per pc179 su 178, 422 per la postazione e l'utente inesistente, 403 senza Extensions; nome e opzioni di 178 non toccano il legame"
@@ -12022,35 +12081,35 @@ check "PUT /extensions/178/options -> 200 (stato $ui_status)" test "$ui_status" 
 check "dopo nome e opzioni 178 è ancora legato a pc178" test "$(pc_ext_user 178)" = "pc178"
 check "reload riuscito dopo le modifiche di 178, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
 
-echo "-- 4. CRUD personale: «$pc_studio» con +39 02 7654321, PUT con le sole note, rifiuti 422; i contatti personali non cambiano extensions.conf"
+echo "-- 4. CRUD personale: «$pc_studio» con +39 02 7654321, PATCH con le sole note, rifiuti 422; i contatti personali non cambiano extensions.conf"
 pc_sha_link=$(ct_conf_sha)
 ui_status=$(pc_post pc-studio "$pc_cookie178" "$(ct_json Studio Bianchi "" "$pc_email" "Nota personale 16u" ufficio:"+39 02 7654321")")
-check "POST /me/contacts «$pc_studio» (+39 02 7654321) -> 201 senza duplicati (stato $ui_status)" \
+check "POST /api/v1/me/contacts «$pc_studio» (+39 02 7654321) -> 201 senza duplicati (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-studio.body '([n["e164"] for n in d["numbers"]], d["duplicates"])')" = "201 (['+39027654321'], [])"
 pc_id_studio=$(pc_id pc-studio)
 check "l'id è di 24 cifre esadecimali" grep -qE '^[0-9a-f]{24}$' <<<"$pc_id_studio"
-ui_status=$(api_json pc-note PUT "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178" '{"notes":"Nota personale 16u aggiornata"}')
-check "PUT con le sole note -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api pc-studio-dopo GET "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178")
-check "dopo il PUT parziale numero ed email restano, le note cambiano" \
+ui_status=$(v1 pc-note PATCH "/api/v1/me/contacts/$pc_id_studio" "$pc_cookie178" '{"notes":"Nota personale 16u aggiornata"}')
+check "PATCH con le sole note -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1 pc-studio-dopo GET "/api/v1/me/contacts/$pc_id_studio" "$pc_cookie178")
+check "dopo il PATCH parziale numero ed email restano, le note cambiano" \
     test "$ui_status $(json_get /root/ui-pc-studio-dopo.body '([n["number"] for n in d["numbers"]], d["email"], d["notes"])')" \
     = "200 (['+39 02 7654321'], '$pc_email', 'Nota personale 16u aggiornata')"
 ui_status=$(pc_post pc-422-vuoto "$pc_cookie178" '{"email":"a@example.test","numbers":[]}')
 check "POST senza nome, cognome né azienda -> 422 sul campo first_name (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-422-vuoto.body 'd["field"]')" = "422 first_name"
+    test "$ui_status $(json_get /root/ui-pc-422-vuoto.body 'd["error"]["field"]')" = "422 first_name"
 ui_status=$(pc_post pc-422-numero "$pc_cookie178" '{"first_name":"Prova","numbers":[{"type":"ufficio","number":"12a"}]}')
 check "POST con il numero 12a -> 422 sul campo numbers (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-422-numero.body 'd["field"]')" = "422 numbers"
+    test "$ui_status $(json_get /root/ui-pc-422-numero.body 'd["error"]["field"]')" = "422 numbers"
 pc_nove=$(python3 -c 'import json; print(json.dumps({"first_name": "Prova", "numbers": [{"type": "altro", "number": "+390600%04d" % i} for i in range(9)]}))')
 ui_status=$(pc_post pc-422-nove "$pc_cookie178" "$pc_nove")
 check "POST con 9 numeri -> 422 sul campo numbers (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-422-nove.body 'd["field"]')" = "422 numbers"
+    test "$ui_status $(json_get /root/ui-pc-422-nove.body 'd["error"]["field"]')" = "422 numbers"
 ui_status=$(pc_post pc-422-email "$pc_cookie178" '{"first_name":"Prova","email":"senza-chiocciola"}')
 check "POST con un'email senza @ -> 422 sul campo email (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-422-email.body 'd["field"]')" = "422 email"
+    test "$ui_status $(json_get /root/ui-pc-422-email.body 'd["error"]["field"]')" = "422 email"
 ui_status=$(pc_post pc-422-ctrl "$pc_cookie178" '{"first_name":"Pro\u0007va"}')
 check "POST con un carattere di controllo nel nome -> 422 sul campo first_name (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-422-ctrl.body 'd["field"]')" = "422 first_name"
+    test "$ui_status $(json_get /root/ui-pc-422-ctrl.body 'd["error"]["field"]')" = "422 first_name"
 check "i rifiuti non hanno scritto nulla: pc178 ha un solo contatto" test "$(pc_total "$pc_cookie178")" = "1"
 sleep 3
 check "creare un contatto personale non cambia extensions.conf (SHA-256 uguale a dopo il legame)" \
@@ -12058,19 +12117,19 @@ check "creare un contatto personale non cambia extensions.conf (SHA-256 uguale a
 
 echo "-- 5. isolamento fra utenti: pc179 con l'id di pc178 ha lo stesso 404 di un id inesistente; cancellazione multipla 0; elenco, esportazione e CSV"
 pc_ignoto=ffffffffffffffffffffffff
-for pc_metodo in GET PUT DELETE; do
-    if [ "$pc_metodo" = PUT ]; then
-        s1=$(api_json pc-altrui PUT "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie179" '{"notes":"intruso"}')
-        s2=$(api_json pc-ignoto PUT "/$tenant_slug/me/contacts/$pc_ignoto" "$pc_cookie179" '{"notes":"intruso"}')
+for pc_metodo in GET PATCH DELETE; do
+    if [ "$pc_metodo" = PATCH ]; then
+        s1=$(v1 pc-altrui PATCH "/api/v1/me/contacts/$pc_id_studio" "$pc_cookie179" '{"notes":"intruso"}')
+        s2=$(v1 pc-ignoto PATCH "/api/v1/me/contacts/$pc_ignoto" "$pc_cookie179" '{"notes":"intruso"}')
     else
-        s1=$(api pc-altrui "$pc_metodo" "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie179")
-        s2=$(api pc-ignoto "$pc_metodo" "/$tenant_slug/me/contacts/$pc_ignoto" "$pc_cookie179")
+        s1=$(v1 pc-altrui "$pc_metodo" "/api/v1/me/contacts/$pc_id_studio" "$pc_cookie179")
+        s2=$(v1 pc-ignoto "$pc_metodo" "/api/v1/me/contacts/$pc_ignoto" "$pc_cookie179")
     fi
     check "pc179: $pc_metodo dell'id di pc178 -> 404 con lo stesso corpo di un id inesistente (stati $s1 e $s2)" \
         test "$s1 $s2 $(cmp -s /root/ui-pc-altrui.body /root/ui-pc-ignoto.body && echo uguale)" = "404 404 uguale"
 done
-ui_status=$(api_json pc-multi-altrui POST "/$tenant_slug/me/contacts/delete" "$pc_cookie179" "{\"ids\":[\"$pc_id_studio\"]}")
-check "pc179: POST /me/contacts/delete con l'id di pc178 -> 200, deleted 0 (stato $ui_status)" \
+ui_status=$(v1 pc-multi-altrui POST /api/v1/me/contacts/bulk-delete "$pc_cookie179" "{\"ids\":[\"$pc_id_studio\"]}")
+check "pc179: POST /api/v1/me/contacts/bulk-delete con l'id di pc178 -> 200, deleted 0 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-multi-altrui.body 'd["deleted"]')" = "200 0"
 # Un'importazione vera e una cancellazione multipla che toglie davvero
 # qualcosa (per gli audit personal_contacts.import e personal_contacts.delete
@@ -12079,19 +12138,19 @@ python3 /root/pc-gen.py righe "$pc_tmp/uno.csv" 1
 ui_status=$(pc_import pc-imp-uno "$pc_cookie179" aggiungi false "$pc_tmp/uno.csv")
 check "pc179: importazione vera di un contatto -> 200, 1 creato (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-imp-uno.body 'd["created"]')" = "200 1"
-api pc-multi-elenco GET "/$tenant_slug/me/contacts?page=0" "$pc_cookie179" >/dev/null
+v1 pc-multi-elenco GET /api/v1/me/contacts "$pc_cookie179" >/dev/null
 pc_id_multi=$(json_get /root/ui-pc-multi-elenco.body 'd["items"][0]["id"]')
-ui_status=$(api_json pc-multi-propri POST "/$tenant_slug/me/contacts/delete" "$pc_cookie179" "{\"ids\":[\"$pc_id_multi\"]}")
-check "pc179: POST /me/contacts/delete con il proprio id -> 200, deleted 1 (stato $ui_status)" \
+ui_status=$(v1 pc-multi-propri POST /api/v1/me/contacts/bulk-delete "$pc_cookie179" "{\"ids\":[\"$pc_id_multi\"]}")
+check "pc179: POST /api/v1/me/contacts/bulk-delete con il proprio id -> 200, deleted 1 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-multi-propri.body 'd["deleted"]')" = "200 1"
-ui_status=$(api pc-studio-intatto GET "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178")
+ui_status=$(v1 pc-studio-intatto GET "/api/v1/me/contacts/$pc_id_studio" "$pc_cookie178")
 check "il contatto di pc178 è intatto (note non cambiate)" \
     test "$ui_status $(json_get /root/ui-pc-studio-intatto.body 'd["notes"]')" = "200 Nota personale 16u aggiornata"
 check "l'elenco di pc179 è vuoto" test "$(pc_total "$pc_cookie179")" = "0"
-ui_status=$(api pc-export179 GET "/$tenant_slug/me/contacts/export" "$pc_cookie179")
+ui_status=$(v1 pc-export179 GET /api/v1/me/contacts/export "$pc_cookie179")
 check "l'esportazione di pc179 -> 200 senza «$pc_studio» (stato $ui_status)" \
     test "$ui_status $(grep -cF "$pc_studio" /root/ui-pc-export179.body || true)" = "200 0"
-ui_status=$(api pc-lookup179 GET "/$tenant_slug/me/contacts/lookup?number=%2B39027654321" "$pc_cookie179")
+ui_status=$(v1 pc-lookup179 GET "/api/v1/me/contacts/lookup?number=%2B39027654321" "$pc_cookie179")
 check "lookup personale di pc179 per +39027654321: nessuno (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-lookup179.body 'd["match"]')" = "200 None"
 python3 /root/pc-gen.py id "$pc_tmp/altrui.csv" "$pc_id_studio"
@@ -12099,41 +12158,41 @@ python3 /root/pc-gen.py id "$pc_tmp/ignoto.csv" "$pc_ignoto"
 s1=$(pc_import pc-imp-altrui "$pc_cookie179" aggiungi false "$pc_tmp/altrui.csv")
 s2=$(pc_import pc-imp-ignoto "$pc_cookie179" aggiungi false "$pc_tmp/ignoto.csv")
 check "pc179: un CSV con l'ID di pc178 -> 422, errore di riga 2 sulla colonna ID (stato $s1)" \
-    test "$s1 $(json_get /root/ui-pc-imp-altrui.body '[(e["row"], e["column"]) for e in d["errors"]]')" = "422 [(2, 'ID')]"
+    test "$s1 $(ct_import_errors pc-imp-altrui)" = "422 [(2, 'ID')]"
 check "lo stesso errore di un ID sconosciuto (stato $s2, messaggi uguali)" \
-    test "$s2 $(json_get /root/ui-pc-imp-altrui.body 'd["errors"]')" = "422 $(json_get /root/ui-pc-imp-ignoto.body 'd["errors"]')"
+    test "$s2 $(json_get /root/ui-pc-imp-altrui.body 'd["error"]["rows"]')" = "422 $(json_get /root/ui-pc-imp-ignoto.body 'd["error"]["rows"]')"
 check "il CSV non ha scritto nulla: pc179 ha ancora 0 contatti" test "$(pc_total "$pc_cookie179")" = "0"
 
 echo "-- 6. l'amministratore non legge: /me/contacts di mrossi vuoto; rubrica condivisa (elenco, ricerca, esportazione, lookup) senza «$pc_studio»; owner nel corpo o nella query ignorato"
-ui_status=$(api pc-admin-me GET "/$tenant_slug/me/contacts?owner=$pc_id178" "$acme_cookie")
-check "mrossi: GET /me/contacts?owner=<id di pc178> -> 200 vuoto (solo i suoi) (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-admin-me.body 'd["total"]')" = "200 0"
-ui_status=$(api pc-admin-rubrica GET "/$tenant_slug/contacts" "$acme_cookie")
-check "mrossi: GET /contacts -> 200 senza «$pc_studio» (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-admin-rubrica.body 'd["total"]') $(grep -cF "$pc_studio" /root/ui-pc-admin-rubrica.body || true)" = "200 0 0"
+ui_status=$(v1 pc-admin-me GET "/api/v1/me/contacts?owner=$pc_id178" "$acme_cookie")
+check "mrossi: GET /api/v1/me/contacts?owner=<id di pc178> -> 200 vuoto (solo i suoi) (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-admin-me.body 'len(d["items"])')" = "200 0"
+ui_status=$(v1 pc-admin-rubrica GET /api/v1/contacts "$acme_cookie")
+check "mrossi: GET /api/v1/contacts -> 200 senza «$pc_studio» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-admin-rubrica.body 'len(d["items"])') $(grep -cF "$pc_studio" /root/ui-pc-admin-rubrica.body || true)" = "200 0 0"
 ui_status=$(ct_search pc-admin-cifre 7654321)
-check "mrossi: GET /contacts?q=7654321 -> nessun risultato (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-admin-cifre.body 'd["total"]')" = "200 0"
+check "mrossi: GET /api/v1/contacts?q=7654321 -> nessun risultato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-admin-cifre.body 'len(d["items"])')" = "200 0"
 ui_status=$(api pc-admin-export GET "/$tenant_slug/contacts/export" "$acme_cookie")
-check "mrossi: GET /contacts/export -> 200 senza «$pc_studio» (stato $ui_status)" \
+check "mrossi: GET /$tenant_slug/contacts/export (link del pannello) -> 200 senza «$pc_studio» (stato $ui_status)" \
     test "$ui_status $(grep -cF "$pc_studio" /root/ui-pc-admin-export.body || true)" = "200 0"
 ui_status=$(ct_lookup pc-admin-lookup "%2B39027654321")
-check "mrossi: GET /contacts/lookup di +39027654321 -> nessuno (stato $ui_status)" \
+check "mrossi: GET /api/v1/contacts/lookup di +39027654321 -> nessuno (stato $ui_status)" \
     test "$ui_status $(ct_lookup_label pc-admin-lookup)" = "200 nessuno"
 ui_status=$(pc_post pc-admin-owner "$acme_cookie" "{\"first_name\":\"Intruso\",\"last_name\":\"Sedici\",\"owner\":\"$pc_id178\"}")
-check "mrossi: POST /me/contacts con owner di pc178 nel corpo -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "mrossi: POST /api/v1/me/contacts con owner di pc178 nel corpo -> 201 (stato $ui_status)" test "$ui_status" = "201"
 pc_id_intruso=$(pc_id pc-admin-owner)
-ui_status=$(api pc-intruso178 GET "/$tenant_slug/me/contacts/$pc_id_intruso" "$pc_cookie178")
+ui_status=$(v1 pc-intruso178 GET "/api/v1/me/contacts/$pc_id_intruso" "$pc_cookie178")
 check "il contatto creato da mrossi non è di pc178 (GET -> 404, stato $ui_status)" test "$ui_status" = "404"
 check "pc178 ha ancora un solo contatto" test "$(pc_total "$pc_cookie178")" = "1"
-ui_status=$(api pc-intruso-admin GET "/$tenant_slug/me/contacts/$pc_id_intruso" "$acme_cookie")
+ui_status=$(v1 pc-intruso-admin GET "/api/v1/me/contacts/$pc_id_intruso" "$acme_cookie")
 check "il contatto è di mrossi (GET -> 200, stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api pc-intruso-del DELETE "/$tenant_slug/me/contacts/$pc_id_intruso" "$acme_cookie")
+ui_status=$(v1 pc-intruso-del DELETE "/api/v1/me/contacts/$pc_id_intruso" "$acme_cookie")
 check "mrossi cancella il suo contatto -> 204 (stato $ui_status)" test "$ui_status" = "204"
 
 echo "-- 7. nome personale prima di quello condiviso: «$pc_shared» nella rubrica, «$pc_studio» nei contatti di pc178"
 ui_status=$(ct_post pc-condiviso "$(ct_json Centralino Bianchi "" "" "" ufficio:"02 7654321")")
-check "POST /contacts «$pc_shared» (02 7654321) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/contacts «$pc_shared» (02 7654321) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 pc_id_shared=$(ct_id pc-condiviso)
 check "il provider chiama $pc_did1 da $pc_num senza nome: l'INVITE a 178 ha From: \"$pc_studio\"" \
     test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_studio"
@@ -12142,7 +12201,7 @@ check "il provider chiama $pc_did2 dallo stesso numero: l'INVITE a 179 ha From: 
 
 echo "-- 8. solo personale: «$pc_ditta» ($pc_num_only) solo nei contatti di pc178"
 ui_status=$(pc_post pc-ditta "$pc_cookie178" "$(ct_json Ditta Personale "" "" "" ufficio:"06 5432178")")
-check "POST /me/contacts «$pc_ditta» (06 5432178) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/me/contacts «$pc_ditta» (06 5432178) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 pc_id_ditta=$(pc_id pc-ditta)
 check "verso 178 (il provider manda «$pc_provider») arriva il nome personale «$pc_ditta»" \
     test "$(ct_call "$pc_did1" "$pc_num_only" "$pc_provider" "$pc_port178")" = "$pc_ditta"
@@ -12151,14 +12210,14 @@ check "verso 179 arriva il nome del provider «$pc_provider»" \
 
 echo "-- 9. scelta personale: spenta arriva «$pc_shared», riaccesa «$pc_studio»"
 ui_status=$(pc_choice "$pc_cookie178" false)
-check "PUT /me/settings caller_name false -> 200 (stato $ui_status)" \
+check "PATCH /api/v1/me/settings caller_name false -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-scelta.body 'd["caller_name"]')" = "200 False"
-check "GET /me di pc178: caller_name false" \
-    test "$(api pc-me-scelta GET "/$tenant_slug/me" "$pc_cookie178") $(json_get /root/ui-pc-me-scelta.body 'd["settings"]["caller_name"]')" = "200 False"
+check "GET /api/v1/me/settings di pc178: caller_name false" \
+    test "$(v1 pc-me-scelta GET /api/v1/me/settings "$pc_cookie178") $(json_get /root/ui-pc-me-scelta.body 'd["caller_name"]')" = "200 False"
 check "con la scelta spenta verso 178 arriva «$pc_shared»" \
     test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_shared"
 ui_status=$(pc_choice "$pc_cookie178" true)
-check "PUT /me/settings caller_name true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/me/settings caller_name true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "con la scelta riaccesa verso 178 arriva «$pc_studio»" \
     test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_studio"
 
@@ -12190,14 +12249,14 @@ check "le ricerche del listener crescono di uno anche qui" test "$(pc_lookups)" 
 
 echo "-- 12. opzioni del tenant: se_manca con «$pc_provider» dal provider; mai senza context né nome personale"
 ui_status=$(ct_mode se_manca)
-check "PUT /contacts/settings se_manca -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/contacts/settings se_manca -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "se_manca con il nome del provider: verso 178 arriva «$pc_provider»" \
     test "$(ct_call "$pc_did1" "$pc_num" "$pc_provider" "$pc_port178")" = "$pc_provider"
 check "se_manca senza il nome del provider: verso 178 arriva «$pc_studio»" \
     test "$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")" = "$pc_studio"
 pc_t=$(date +%s)
 ui_status=$(ct_mode mai)
-check "PUT /contacts/settings mai -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/contacts/settings mai -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "con mai extensions.conf non ha tenant-$tenant_slug-cnam (anche con il legame), entro 30 s" wait_for 30 ct_conf_lacks_cnam
 check "reload riuscito dopo il passaggio a mai, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
 pc_name=$(ct_call "$pc_did1" "$pc_num" - "$pc_port178")
@@ -12205,7 +12264,7 @@ check "mai: verso 178 nessun nome personale né condiviso («${pc_name:-nessuno}
     test "$pc_name" = "" -o "$pc_name" = "$pc_num"
 pc_t=$(date +%s)
 ui_status=$(ct_mode sempre)
-check "PUT /contacts/settings sempre -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/contacts/settings sempre -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "tornati a sempre il context c'è di nuovo, entro 30 s" wait_for 30 ct_conf_has_cnam
 check "reload riuscito dopo il ritorno a sempre, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
 
@@ -12220,8 +12279,8 @@ check "178 risponde alla chiamata lunga" sipp_relay tel start pc-uas-lunga -sf /
 check "il provider chiama $pc_did1 da $pc_num per 8 s" sipp_relay prov start pc-prov-lunga -sf /sipp/contacts16t/call-from.xml \
     -s "$pc_did1" -key caller "$pc_num" -key fromname ' ' -d 8000 -m 1 "$pbx"
 pc_active() {
-    [ "$(api pc-attive GET "/$tenant_slug/calls/active" "$pc_reg_cookie")" = "200" ] &&
-        [ "$(json_get /root/ui-pc-attive.body 'len(d["calls"]) if d["available"] else 0')" -ge 1 ]
+    [ "$(v1 pc-attive GET /api/v1/calls/active "$pc_reg_cookie")" = "200" ] &&
+        [ "$(json_get /root/ui-pc-attive.body 'len(d["items"]) if d["available"] else 0')" -ge 1 ]
 }
 check "chiamate attive (pc16u-registro): la chiamata compare entro 6 s" wait_for 6 pc_active
 check "le chiamate attive non mostrano «$pc_studio» né l'id del contatto personale" \
@@ -12232,7 +12291,7 @@ check "la chiamata lunga a 178 aveva comunque il nome personale «$pc_studio»" 
 
 echo "-- 13. configurazione invariata: senza contatti condivisi, scollegato 178 lo SHA-256 torna quello di prima del legame; i contatti personali non lo cambiano"
 pc_t=$(date +%s)
-ui_status=$(api pc-condiviso-del DELETE "/$tenant_slug/contacts/$pc_id_shared" "$acme_cookie")
+ui_status=$(v1 pc-condiviso-del DELETE "/api/v1/contacts/$pc_id_shared" "$acme_cookie")
 check "DELETE del contatto condiviso «$pc_shared» -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "nessun contatto condiviso in acme" test "$(ct_total)" = "0"
 check "reload riuscito dopo la cancellazione, entro 30 s" wait_for 30 reload_ok_since "$pc_t"
@@ -12241,7 +12300,7 @@ sleep 2
 pc_sha_link=$(ct_conf_sha)
 ui_status=$(pc_post pc-temp "$pc_cookie178" "$(ct_json Temporaneo Sedici "" "" "" ufficio:"06 5432199")")
 check "pc178 crea un contatto temporaneo -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(api pc-temp-del DELETE "/$tenant_slug/me/contacts/$(pc_id pc-temp)" "$pc_cookie178")
+ui_status=$(v1 pc-temp-del DELETE "/api/v1/me/contacts/$(pc_id pc-temp)" "$pc_cookie178")
 check "e lo cancella -> 204 (stato $ui_status)" test "$ui_status" = "204"
 sleep 3
 check "creazione e cancellazione di contatti personali non cambiano extensions.conf" test "$(ct_conf_sha)" = "$pc_sha_link"
@@ -12266,7 +12325,7 @@ if [ "$pc_sha_after" != "$pc_sha0" ]; then
     grep -v '^; yggdrasil: generato il ' "$ct_conf" | diff /root/extensions-prima-16u.conf - | head -60
 fi
 check "extensions.conf ha di nuovo lo SHA-256 di prima del legame (${pc_sha_after:0:12})" test "$pc_sha_after" = "$pc_sha0"
-check "GET /me di pc178: nessun interno" test "$(pc_me_ext "$pc_cookie178")" = "nessuno"
+check "GET /api/v1/me di pc178: nessun interno" test "$(pc_me_ext "$pc_cookie178")" = "nessuno"
 pc_t=$(date +%s)
 ui_status=$(pc_link pc-rilega178 178 "$pc_id178")
 check "pc178 legato di nuovo a 178 -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -12283,17 +12342,17 @@ rm -f "$pc_tmp/grande.csv"
 python3 /root/pc-gen.py righe "$pc_tmp/righe.csv" 2001
 ui_status=$(pc_import pc-imp-righe "$pc_cookie178" aggiungi false "$pc_tmp/righe.csv")
 check "import di 2001 righe -> 422 «Il file supera le 2000 righe di contatti» (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-imp-righe.body 'd["message"]')" = "422 Il file supera le 2000 righe di contatti"
+    test "$ui_status $(json_get /root/ui-pc-imp-righe.body 'd["error"]["message"]')" = "422 Il file supera le 2000 righe di contatti"
 python3 /root/pc-gen.py righe "$pc_tmp/pieno.csv" "$((2001 - pc_count178))"
 ui_status=$(pc_import pc-imp-pieno "$pc_cookie178" aggiungi false "$pc_tmp/pieno.csv")
 check "import di $((2001 - pc_count178)) contatti con $pc_count178 già salvati (2001 in tutto) -> 422 «Contatti personali pieni» (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-imp-pieno.body 'd["errors"][0]["message"]')" = "422 Contatti personali pieni: al massimo 2000 contatti"
+    test "$ui_status $(json_get /root/ui-pc-imp-pieno.body 'd["error"]["rows"][0]["message"]')" = "422 Contatti personali pieni: al massimo 2000 contatti"
 check "nulla scritto: pc178 ha ancora $pc_count178 contatti" test "$(pc_total "$pc_cookie178")" = "$pc_count178"
 rm -f "$pc_tmp/righe.csv" "$pc_tmp/pieno.csv"
 
 echo "-- 16. CSV: esportazione personale con BOM, «;» e '+39…; reimportata in «sostituisci» con dry_run: 0 creati, 0 tolti, 0 errori"
 ui_status=$(api pc-export GET "/$tenant_slug/me/contacts/export" "$pc_cookie178")
-check "GET /me/contacts/export -> 200 text/csv (stato $ui_status)" \
+check "GET /$tenant_slug/me/contacts/export (link del pannello) -> 200 text/csv (stato $ui_status)" \
     test "$ui_status $(header_values pc-export content-type | cut -d';' -f1)" = "200 text/csv"
 check "Content-Disposition: attachment, contatti-personali-AAAAMMGG.csv" \
     grep -qE '^attachment; filename="contatti-personali-[0-9]{8}\.csv"$' < <(header_values pc-export content-disposition | tr -d '\r')
@@ -12304,7 +12363,10 @@ check "il CSV comincia con il BOM UTF-8 e l'intestazione ID;Nome;…;Note" \
 check "il numero +39 02 7654321 esce con l'apostrofo" grep -qF "'+39 02 7654321" "$pc_tmp/export.csv"
 check "l'esportazione ha solo i contatti di pc178 ($pc_count178 righe dopo l'intestazione)" \
     test "$(python3 -c 'import csv, sys; print(len(list(csv.reader(open(sys.argv[1], encoding="utf-8-sig"), delimiter=";"))) - 1)' "$pc_tmp/export.csv")" = "$pc_count178"
+# Il ritorno passa dal caricamento del pannello (rotta interna).
+pc_import_path=/$tenant_slug/me/contacts/import
 ui_status=$(pc_import pc-imp-ritorno "$pc_cookie178" sostituisci true "$pc_tmp/export.csv")
+pc_import_path=/api/v1/me/contacts/import
 check "import «sostituisci» del file esportato in dry_run -> 200, 0 creati, 0 tolti, 0 errori (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-imp-ritorno.body '(d["created"], d["deleted"], d["errors"])')" = "200 (0, 0, [])"
 
@@ -12313,10 +12375,10 @@ for i in 1 2 3; do
     ui_status=$(pc_post pc-tre-$i "$pc_cookie179" "$(ct_json Tre "Sedici$i" "" "" "" ufficio:"06 543226$i")")
     check "pc179 crea il contatto $i di 3 -> 201 (stato $ui_status)" test "$ui_status" = "201"
 done
-ui_status=$(api_json pc-tutti-no POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie179" '{}')
+ui_status=$(v1 pc-tutti-no POST /api/v1/me/contacts/delete-all "$pc_cookie179" '{}')
 check "delete-all senza confirm -> 422 sul campo confirm (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pc-tutti-no.body 'd["field"]')" = "422 confirm"
-ui_status=$(api_json pc-tutti POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie179" '{"confirm":true}')
+    test "$ui_status $(json_get /root/ui-pc-tutti-no.body 'd["error"]["field"]')" = "422 confirm"
+ui_status=$(v1 pc-tutti POST /api/v1/me/contacts/delete-all "$pc_cookie179" '{"confirm":true}')
 check "delete-all di pc179 -> 200, deleted 3 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-tutti.body 'd["deleted"]')" = "200 3"
 check "pc179 non ha più contatti" test "$(pc_total "$pc_cookie179")" = "0"
@@ -12330,10 +12392,10 @@ check "POST interno 181 (senza rotte) -> 201 (stato $ui_status)" test "$ui_statu
 pc_t=$(date +%s)
 ui_status=$(pc_link pc-lega181 181 "$pc_id179")
 check "PUT /extensions/181/user pc179 -> 200 (stato $ui_status)" test "$ui_status" = "200"
-check "GET /me di pc179 mostra 181" test "$(pc_me_ext "$pc_cookie179")" = "181"
+check "GET /api/v1/me di pc179 mostra 181" test "$(pc_me_ext "$pc_cookie179")" = "181"
 ui_status=$(api pc-del181 DELETE "/$tenant_slug/extensions/181" "$acme_cookie")
 check "DELETE interno 181 -> 204 (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
-check "GET /me di pc179: extension null" test "$(pc_me_ext "$pc_cookie179")" = "nessuno"
+check "GET /api/v1/me di pc179: extension null" test "$(pc_me_ext "$pc_cookie179")" = "nessuno"
 check "i contatti personali di pc179 restano (1)" test "$(pc_total "$pc_cookie179")" = "1"
 ui_status=$(pc_link pc-lega179 179 "$pc_id179")
 check "pc179 si lega di nuovo, a 179 -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -12354,8 +12416,8 @@ check "pc179 tolto da users con mongosh" mongo_rec personali-togli pc179
 check "esito: un utente tolto" grep -qx 'tolto pc179 utenti=1' "$rec_relay_file"
 check "prima del riavvio il legame orfano non dà nomi: verso 179 arriva «$pc_provider»" \
     test "$(ct_call "$pc_did2" "$pc_num179" "$pc_provider" "$pc_port179")" = "$pc_provider"
-ui_status=$(api pc-orfano-me GET "/$tenant_slug/me" "$pc_cookie179")
-check "la sessione di pc179 non apre più /me (stato $ui_status)" test "$ui_status" != "200"
+ui_status=$(v1 pc-orfano-me GET /api/v1/me "$pc_cookie179")
+check "la sessione di pc179 non apre più /api/v1/me (stato $ui_status)" test "$ui_status" != "200"
 old_main_pid=$(svc_pid)
 old_asterisk_pid=$(asterisk_pid)
 check "riavvio del servizio ($init_system): la pulizia gira all'avvio" svc_restart
@@ -12366,7 +12428,7 @@ pid_before=$(asterisk_pid)
 check "GET /ari/asterisk/info -> 200 entro 60 s" wait_for 60 ari_info_is_200
 check "l'amministratore entra di nuovo" wait_for 30 bk_login_admin
 check "chiamate attive di acme disponibili (client ARI collegato) entro 60 s" \
-    wait_for 60 calls_count_is "/$tenant_slug/calls/active" "$acme_cookie" 0
+    wait_for 60 calls_count_is /api/v1/calls/active "$acme_cookie" 0
 check "YGG_LOOKUP e YGG_LOOKUP_KEY di nuovo in Asterisk, entro 60 s" wait_for 60 ct_lookup_published
 pc_real=$(ct_var_get YGG_LOOKUP)
 pc_cookie178=$(pc_login pc-login-178b pc178 || true)
@@ -12411,7 +12473,7 @@ check "personal_contacts.bson ha i contatti di pc178 («$pc_studio»: nome, cogn
     test "$(for pc_s in Studio Bianchi "$pc_email"; do grep -qaF "$pc_s" "$pc_tmp/personal_contacts.bson" && echo si; done | wc -l)" = "3"
 rm -f "$pc_tmp/personal_contacts.bson"
 rm -f "$pc_tmp/backup.tar.gz"
-ui_status=$(api_json pc-tutti178 POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie178" '{"confirm":true}')
+ui_status=$(v1 pc-tutti178 POST /api/v1/me/contacts/delete-all "$pc_cookie178" '{"confirm":true}')
 check "pc178 cancella tutti i suoi contatti dopo il backup -> 200, deleted $pc_count178 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pc-tutti178.body 'd["deleted"]')" = "200 $pc_count178"
 ui_status=$(pc_link pc-scollega-backup 178 null)
@@ -12431,7 +12493,7 @@ pc_login178_ok() {
 }
 check "pc178 entra dopo il ripristino, entro 30 s" wait_for 30 pc_login178_ok
 check "dopo il ripristino pc178 ha di nuovo $pc_count178 contatti" test "$(pc_total "$pc_cookie178")" = "$pc_count178"
-check "«$pc_studio» è tornato con lo stesso id" test "$(api pc-ripr-studio GET "/$tenant_slug/me/contacts/$pc_id_studio" "$pc_cookie178")" = "200"
+check "«$pc_studio» è tornato con lo stesso id" test "$(v1 pc-ripr-studio GET "/api/v1/me/contacts/$pc_id_studio" "$pc_cookie178")" = "200"
 check "178 è di nuovo legato a pc178" test "$(pc_ext_user 178)" = "pc178"
 check "il context tenant-$tenant_slug-cnam c'è, entro 60 s" wait_for 60 ct_conf_has_cnam
 check "il telefono di 178 si registra di nuovo" pc_reregister 178
@@ -12466,11 +12528,17 @@ check "un'operazione personal_contacts_list non esiste: il canale chiude con «m
     grep -qF 'messaggio malformato' /root/tui-pc-tui-ignota.out
 check "e non c'è nessuna risposta all'operazione" not grep -qF '"Reply"' /root/tui-pc-tui-ignota.out
 
-echo "-- 22. isolamento fra tenant: la sessione di pc178 su beta 401; il listener per beta non dà nomi personali di acme"
-ui_status=$(api pc-beta GET /beta/me/contacts "$pc_cookie178")
-check "pc178 su /beta/me/contacts -> 401 (stato $ui_status)" test "$ui_status" = "401"
-ui_status=$(api pc-beta-me GET /beta/me "$pc_cookie178")
-check "pc178 su /beta/me -> 401 (stato $ui_status)" test "$ui_status" = "401"
+echo "-- 22. isolamento fra tenant: la sessione di pc178 con Yggdrasil-Tenant: beta 403 tenant_mismatch; il listener per beta non dà nomi personali di acme"
+v1_tenant_header=beta
+ui_status=$(v1 pc-beta GET /api/v1/me/contacts "$pc_cookie178")
+ui_status2=$(v1 pc-beta-me GET /api/v1/me "$pc_cookie178")
+v1_tenant_header=
+echo "   | pc-beta: $ui_status $(head -c 200 /root/ui-pc-beta.body)"
+echo "   | pc-beta-me: $ui_status2 $(head -c 200 /root/ui-pc-beta-me.body)"
+check "pc178 su GET /api/v1/me/contacts con Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pc-beta.body 'd["error"]["code"]')" = "403 tenant_mismatch"
+check "pc178 su GET /api/v1/me con Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status2)" \
+    test "$ui_status2 $(json_get /root/ui-pc-beta-me.body 'd["error"]["code"]')" = "403 tenant_mismatch"
 ui_status=$(pc_direct pc-l-acme "/cnam/$tenant_slug?n=%2B39027654321&c=&d=extension%3A178")
 check "listener: /cnam/$tenant_slug con extension:178 -> «$pc_studio» (stato $ui_status)" \
     test "$ui_status $(cat /root/pc-pc-l-acme.body)" = "200 $pc_studio"
@@ -12498,7 +12566,7 @@ check "nessun URL del listener nel log di Asterisk contiene un nome personale" \
 
 echo "-- pulizia della 16u: legami, contatti personali, utenti, rotte, ring group, orario, interni, file di prova"
 pc_t=$(date +%s)
-ui_status=$(api_json pc-x0 POST "/$tenant_slug/me/contacts/delete-all" "$pc_cookie178" '{"confirm":true}')
+ui_status=$(v1 pc-x0 POST /api/v1/me/contacts/delete-all "$pc_cookie178" '{"confirm":true}')
 check "pc178 cancella i suoi contatti (stato $ui_status)" test "$ui_status" = "200"
 for x in 178 179; do
     ui_status=$(pc_link pc-x1 "$x" null)
@@ -12690,9 +12758,10 @@ dv_networks() {
     api_json "$1" PUT "/$tenant_slug/provisioning" "$acme_cookie" \
         "$(json_get /root/ui-dv-prov-lettura.body 'json.dumps({"sip_host": d["sip_host"], "resync_min": d["resync_min"], "language": d["language"], "networks": '"$2"'})')"
 }
-# dv_me <nome> <cookie> <espressione Python su d>: GET /me; stampa il valore.
+# dv_me <nome> <cookie> <espressione Python su d>: GET /api/v1/me/settings
+# (scelte personali e phone_directory_last); stampa il valore.
 dv_me() {
-    api "$1" GET "/$tenant_slug/me" "$2" >/dev/null
+    v1 "$1" GET /api/v1/me/settings "$2" >/dev/null
     json_get "/root/ui-$1.body" "$3"
 }
 # dv_events: gli eventi prov_scan del container dei telefoni.
@@ -12789,9 +12858,9 @@ for dv_pair in "80:5E:C0:AA:19:61 yealink T54W 161" "00:04:13:AA:19:62 snom D785
     check "POST /$tenant_slug/phones $dv_v $dv_mo $dv_m -> $dv_x: 201 (stato $ui_status: $(head -c 200 /root/ui-dv-tel.body))" test "$ui_status" = "201"
 done
 ui_status=$(ct_post dv-bianchi "$(ct_json Centralino Bianchi "" "" "" ufficio:"02 7654321")")
-check "POST /contacts «Centralino Bianchi» (02 7654321) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/contacts «Centralino Bianchi» (02 7654321) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ui_status=$(ct_post dv-dupont "$(ct_json Bureau Dupont "" "" "" ufficio:"+33 1 23456789")")
-check "POST /contacts «Bureau Dupont» (+33 1 23456789) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/contacts «Bureau Dupont» (+33 1 23456789) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 dv_files=("$dv_mac_y.cfg" "$dv_mac_s.xml" "cfg$dv_mac_g.xml" "$dv_mac_f.cfg" "$dv_mac_p-yggdrasil.cfg" "$dv_mac_d.cfg")
 declare -A dv_sha0=()
 for dv_f in "${dv_files[@]}"; do
@@ -12802,10 +12871,10 @@ check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y0 "$dv_mac_y.cfg")" = "200"
 check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
     test "$(grep -c '^remote_phonebook\.\|^features\.remote_phonebook' /root/dv-y0.body || true)" = "0"
 
-echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9 della Fase 4); GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
+echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9 e la 10 della Fase 4); GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9 (modulo Users della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9 e la 10 (moduli Users e Applications della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10$' "$rec_relay_file"
 ui_status=$(api dv-predefiniti GET "/$tenant_slug/provisioning/directory" "$acme_cookie")
 check "GET /$tenant_slug/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -12955,9 +13024,9 @@ echo "-- 7. personali: pd161 crea «Studio Verdi»; 161 legato a pd161: riga «I
 dv_cookie_pd=$(pc_login dv-login-pd pd161 || true)
 check "login di pd161" test -n "$dv_cookie_pd"
 ui_status=$(pc_post dv-verdi "$dv_cookie_pd" "$(ct_json Studio Verdi "" "" "" cellulare:"+39 333 7161161")")
-check "pd161: POST /me/contacts «Studio Verdi» (+39 333 7161161) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "pd161: POST /api/v1/me/contacts «Studio Verdi» (+39 333 7161161) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 dv_id_verdi=$(pc_id dv-verdi)
-check "GET /me di pd161: scelta phone_directory spenta di predefinito" test "$(dv_me dv-me0 "$dv_cookie_pd" 'd["settings"].get("phone_directory", False)')" = "False"
+check "GET /api/v1/me/settings di pd161: scelta phone_directory spenta di predefinito" test "$(dv_me dv-me0 "$dv_cookie_pd" 'd["phone_directory"]')" = "False"
 ui_status=$(pc_link dv-lega 161 "$dv_id_pd161")
 check "PUT /extensions/161/user pd161 -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-lega.body 'd["user"]["username"]')" = "200 pd161"
@@ -12967,11 +13036,11 @@ check "Yealink: rubriche «Interni|Rubrica|I miei contatti», la 3 è yealink-pe
 dv_sha_legato=$(dv_sha "$dv_mac_y.cfg")
 check "yealink-personali.xml con la scelta spenta -> 200" test "$(dv_get tel yp0 "$dv_mac_y" yealink-personali.xml)" = "200"
 check "scelta spenta: nessuna voce, titolo «I miei contatti»" test "$(dv_entries yp0) $(dv_xml yp0 'root.find("Title").text')" = "0 I miei contatti"
-ui_status=$(api_json dv-scelta PUT "/$tenant_slug/me/settings" "$dv_cookie_pd" '{"phone_directory":true}')
-check "pd161: PUT /me/settings phone_directory true -> 200 (stato $ui_status)" \
+ui_status=$(v1 dv-scelta PATCH /api/v1/me/settings "$dv_cookie_pd" '{"phone_directory":true}')
+check "pd161: PATCH /api/v1/me/settings phone_directory true -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-scelta.body 'd["phone_directory"]')" = "200 True"
-check "GET /me di pd161: phone_directory true, caller_name ancora true (campo assente resta)" \
-    test "$(dv_me dv-me1 "$dv_cookie_pd" '(d["settings"].get("phone_directory", False), d["settings"]["caller_name"])')" = "(True, True)"
+check "GET /api/v1/me/settings di pd161: phone_directory true, caller_name ancora true (campo assente resta)" \
+    test "$(dv_me dv-me1 "$dv_cookie_pd" '(d["phone_directory"], d["caller_name"])')" = "(True, True)"
 check "yealink-personali.xml con la scelta accesa -> 200" test "$(dv_get tel yp1 "$dv_mac_y" yealink-personali.xml)" = "200"
 check "struttura dell'esempio yealink.xml" dv_valid tel yp1 yealink.xml
 check "scelta accesa: «Studio Verdi» con $dv_personal_dial (Cellulare)" \
@@ -13255,10 +13324,10 @@ check "last_directory.unchanged true, da $SIPP_PHONE_IP (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-det-304.body '(d["last_directory"]["unchanged"], d["last_directory"]["ip"])')" = "200 (True, '$SIPP_PHONE_IP')"
 check "yealink-rubrica.xml (prima della modifica) -> 200" test "$(dv_get tel etr1 "$dv_mac_y" yealink-rubrica.xml)" = "200"
 ui_status=$(ct_post dv-ponte "$(ct_json Ponte Sedici "" "" "" ufficio:"06 5551699")")
-check "POST /contacts «Ponte Sedici» -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/contacts «Ponte Sedici» -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "yealink-rubrica.xml (dopo la modifica) -> 200" test "$(dv_get tel etr2 "$dv_mac_y" yealink-rubrica.xml)" = "200"
 check "l'ETag della rubrica è cambiato" test -n "$(dv_header etr1 etag)" -a "$(dv_header etr1 etag)" != "$(dv_header etr2 etag)"
-ui_status=$(api dv-ponte-via DELETE "/$tenant_slug/contacts/$(ct_id dv-ponte)" "$acme_cookie")
+ui_status=$(v1 dv-ponte-via DELETE "/api/v1/contacts/$(ct_id dv-ponte)" "$acme_cookie")
 check "DELETE «Ponte Sedici» -> 204 (stato $ui_status)" test "$ui_status" = "204"
 
 echo "-- 21. tasto «Rubrica» e template: modelli dei tasti con directory in posizione 3; Yealink linekey.3, Snom fkey col menu, Poly tasto_orfano; spenta, orfano; {{ directory.json_url }} nelle Aggiunte; anteprima con <token>"
@@ -13323,9 +13392,9 @@ check "pagina del telefono -> 200 con il riquadro «Rubrica», l'ultimo scaricam
     test "$ui_status $(body_has dv-pagina-tel 'data-name="DirectoryPhoneCard"' 'Ultimo scaricamento della rubrica' 'data-name="DirectoryLast"' "$SIPP_PHONE_IP" && echo testi)" = "200 testi"
 check "la pagina del telefono non contiene il token, «Studio Verdi» né $dv_personal_dial" \
     test "$(grep -cF -e "$dv_tok" -e 'Studio Verdi' -e "$dv_personal_dial" /root/ui-dv-pagina-tel.body || true)" = "0"
-check "GET /me di pd161: phone_directory_last con l'IP $SIPP_PHONE_IP e l'istante" \
+check "GET /api/v1/me/settings di pd161: phone_directory_last con l'IP $SIPP_PHONE_IP e l'istante" \
     test "$(dv_me dv-me-ultimo "$dv_cookie_pd" '(d["phone_directory_last"]["ip"], bool(d["phone_directory_last"]["at"]))')" = "('$SIPP_PHONE_IP', True)"
-check "GET /me dell'amministratore: phone_directory_last null" test "$(dv_me dv-me-admin "$acme_cookie" 'd["phone_directory_last"]')" = "None"
+check "GET /api/v1/me/settings dell'amministratore: phone_directory_last null" test "$(dv_me dv-me-admin "$acme_cookie" 'd["phone_directory_last"]')" = "None"
 
 echo "-- 23. limiti di risorse: 121 richieste in un minuto dallo stesso telefono, la 121ª -> 429 senza evento; reti del tenant che escludono l'IP -> 404 e last_refused"
 # La finestra del telefono (120 richieste al minuto, PER_PHONE_PER_MIN) è
@@ -13387,7 +13456,7 @@ check "il backup $dv_backup finisce entro 60 s ed è leggibile" \
     wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$dv_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
 ui_status=$(dv_put dv-dopo-backup max_entries=500 personal=false)
 check "dopo il backup: max_entries 500 e personali spenti -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api_json dv-scelta-off PUT "/$tenant_slug/me/settings" "$dv_cookie_pd" '{"phone_directory":false}')
+ui_status=$(v1 dv-scelta-off PATCH /api/v1/me/settings "$dv_cookie_pd" '{"phone_directory":false}')
 check "dopo il backup pd161 spegne la scelta -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(pc_link dv-scollega 161 null)
 check "dopo il backup 161 scollegato -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -13407,7 +13476,7 @@ dv_login_pd_ok() {
     [ -n "$dv_cookie_pd" ]
 }
 check "pd161 entra dopo il ripristino, entro 30 s" wait_for 30 dv_login_pd_ok
-check "GET /me di pd161: scelta phone_directory di nuovo accesa" test "$(dv_me dv-me-ripr "$dv_cookie_pd" 'd["settings"].get("phone_directory", False)')" = "True"
+check "GET /api/v1/me/settings di pd161: scelta phone_directory di nuovo accesa" test "$(dv_me dv-me-ripr "$dv_cookie_pd" 'd["phone_directory"]')" = "True"
 check "yealink-personali.xml dopo il ripristino: «Studio Verdi»" \
     test "$(dv_get tel yp-ripr "$dv_mac_y" yealink-personali.xml) $(dv_xml yp-ripr '[e.find("Name").text for e in root.iter("DirectoryEntry")]')" = "200 ['Studio Verdi']"
 
@@ -13451,7 +13520,7 @@ for x in 161 162 163; do
     ui_status=$(api dv-x DELETE "/$tenant_slug/extensions/$x" "$acme_cookie")
     check "DELETE interno $x (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
 done
-check "rubrica di acme svuotata" ct_delete_all "$acme_cookie" "$tenant_slug"
+check "rubrica di acme svuotata" ct_delete_all "$acme_cookie"
 check "nessun contatto condiviso in acme" test "$(ct_total)" = "0"
 check "utenti, ruolo, contatti personali, scelte e impostazioni della directory della 16v tolti da MongoDB" mongo_rec directory-pulizia
 sed 's/^/   | /' "$rec_relay_file"
@@ -13483,7 +13552,7 @@ echo "== f4a. utenti e ruoli: OpenAPI, errore unico e tenant, ruoli e scalata, s
 # del piano): gira dopo la 16v e prima dei controlli finali; chiede solo la
 # 16c (tenant acme e beta, amministratore della piattaforma). Tutto passa
 # dalla v1 (/api/v1, cookie ygg_session = <slug>.<token> dal login) salvo
-# gli interni e i contatti personali (REST di oggi), la TUI (caso 11) e due
+# gli interni (REST di oggi), la TUI (caso 11) e due
 # letture in MongoDB con mongo_rec (f4a-stato per la cancellazione del caso
 # 9, f4a-audit per il caso 10). Login nuovi per l'amministratore di acme
 # (mrossi) e per la piattaforma: le sezioni precedenti possono aver chiuso
@@ -13523,15 +13592,11 @@ f4a_link_password2=Legato-f4a-2
 f4a_conf=/etc/yggdrasil/asterisk/extensions.conf
 f4a_routes_expected='DELETE /api/v1/roles/{slug}|DELETE /api/v1/users/{id}|GET /api/v1/me|GET /api/v1/permissions/modules|GET /api/v1/platform/tenants/{slug}/roles|GET /api/v1/platform/tenants/{slug}/users|GET /api/v1/roles|GET /api/v1/roles/{slug}|GET /api/v1/users|GET /api/v1/users/{id}|PATCH /api/v1/roles/{slug}|PATCH /api/v1/users/{id}|POST /api/v1/me/password|POST /api/v1/platform/tenants/{slug}/users|POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset|POST /api/v1/roles|POST /api/v1/users|POST /api/v1/users/{id}/password-reset|PUT /api/v1/platform/tenants/{slug}/users/{id}/roles|PUT /api/v1/users/{id}/roles'
 
-# f4a_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: una richiesta alla v1
-# (o alla REST di oggi) con il cookie e il corpo JSON facoltativo; stampa il
-# codice HTTP, corpo in /root/ui-f4a-<nome>.body.
+# f4a_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4a-; stampa il codice HTTP, corpo in
+# /root/ui-f4a-<nome>.body.
 f4a_v1() {
-    local name=$1 method=$2 path=$3 cookie=$4
-    local -a args=(-X "$method")
-    [ "$cookie" = - ] || args+=(-H "Cookie: $cookie")
-    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
-    ui_request "f4a-$name" "${args[@]}" "$ui_base$path"
+    v1 "f4a-$1" "${@:2}"
 }
 # f4a_show <nome> <stato>: diagnostica prima di un controllo, il codice e
 # l'inizio del corpo (generated_password e password oscurate).
@@ -13658,9 +13723,11 @@ printf '   | f4a-openapi: %s openapi=%s version=%s\n' "$ui_status" "$(f4a_get op
 check "GET /api/v1/openapi.json senza cookie -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
     test "$(f4a_get openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete")))')
+# Le rotte del pezzo 2 (applicazioni, credenziale, rubrica, personali,
+# storico, chiamate attive) le prova la f4b: qui restano fuori dal confronto.
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls"))))')
 echo "   | rotte: $f4a_routes"
-check "le rotte dell'OpenAPI sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
+check "le rotte dell'OpenAPI, tolte quelle del pezzo 2, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
 echo "-- 2. errore unico: 401 senza sessione, 403 tenant_mismatch con Yggdrasil-Tenant sbagliato, 404 e 405 in JSON"
 ui_status=$(f4a_v1 anonimo GET /api/v1/users -)
@@ -13710,9 +13777,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(f4a_v1 moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 19 moduli, Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 20 moduli (con Applications del pezzo 2), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(f4a_get moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (19, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (20, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(f4a_v1 operatore POST /api/v1/users "$f4a_admin" \
@@ -13935,11 +14002,11 @@ check "PUT /$tenant_slug/extensions/$f4a_ext/user legato-f4a -> 200 (stato $ui_s
     test "$ui_status $(f4a_get lega 'd["user"]["username"]')" = "200 legato-f4a"
 check "reload riuscito dopo il legame, entro 30 s" wait_for 30 reload_ok_since "$f4a_t"
 echo "   | SHA-256 di extensions.conf: prima del legame ${f4a_sha1:0:12}, dopo $(f4a_conf_sha | cut -c1-12)"
-ui_status=$(f4a_v1 legato-contatto POST "/$tenant_slug/me/contacts" "$f4a_link" \
+ui_status=$(f4a_v1 legato-contatto POST /api/v1/me/contacts "$f4a_link" \
     '{"first_name":"Studio","last_name":"F4a","company":"","email":"","notes":"","numbers":[{"type":"ufficio","number":"+39 02 4444147"}]}')
 f4a_show legato-contatto "$ui_status"
 check "legato-f4a crea un contatto personale -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(f4a_v1 legato-scelta PUT "/$tenant_slug/me/settings" "$f4a_link" '{"caller_name":true}')
+ui_status=$(f4a_v1 legato-scelta PATCH /api/v1/me/settings "$f4a_link" '{"caller_name":true}')
 f4a_show legato-scelta "$ui_status"
 check "legato-f4a salva la scelta del nome personale -> 200 (stato $ui_status)" test "$ui_status" = "200"
 f4a_out=$(f4a_state "$f4a_link_id")
