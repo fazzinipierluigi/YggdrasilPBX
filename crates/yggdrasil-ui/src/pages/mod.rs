@@ -1,6 +1,7 @@
 //! Pagine della UI. Ogni percorso ha una voce in
 //! `yggdrasil_server::ui_auth::UI_PAGES` con il suo accesso.
 
+pub mod applications;
 pub mod backup;
 pub mod calls;
 pub mod cdr;

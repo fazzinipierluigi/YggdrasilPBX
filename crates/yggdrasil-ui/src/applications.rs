@@ -15,6 +15,8 @@ use crate::server::TokenState;
 pub const TITLE: &str = "Applicazioni";
 pub const DESCRIPTION: &str = "Programmi esterni che usano l'API del centralino con un token. Ogni applicazione ha i suoi permessi per modulo, mai sopra i tuoi; Utenti e ruoli e Applicazioni non si concedono.";
 pub const DETAIL_DESCRIPTION: &str = "Nome, permessi e stato dell'applicazione, e i suoi token. Un token si vede intero solo quando lo crei.";
+/// Scheda con nome, descrizione, stato e permessi.
+pub const SETTINGS_TITLE: &str = "Dati e permessi";
 pub const TOKENS_TITLE: &str = "Token";
 pub const TOKENS_DESCRIPTION: &str = "Al massimo 5 token attivi per applicazione: per ruotare, crea il nuovo, aggiorna il programma e revoca il vecchio.";
 

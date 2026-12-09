@@ -231,6 +231,60 @@ fn level_in(grants: &[GrantView], module: &str) -> AccessLevel {
         .map_or(AccessLevel::Nessuno, |grant| grant.level)
 }
 
+/// Livello scelto per ogni modulo dell'editor dei permessi, nell'ordine dei
+/// moduli.
+pub type GrantLevels = Vec<(String, RwSignal<AccessLevel>)>;
+
+/// Livelli iniziali dell'editor: uno per modulo di `modules`, da `grants`.
+pub fn grant_levels(modules: &[ModuleView], grants: &[GrantView]) -> GrantLevels {
+    modules
+        .iter()
+        .map(|module| {
+            (
+                module.module.clone(),
+                RwSignal::new(level_in(grants, &module.module)),
+            )
+        })
+        .collect()
+}
+
+/// Campo `grants` delle server function dai livelli scelti
+/// (`Extensions:Scrittura,Cdr:Lettura`, senza le voci `Nessuno`).
+pub fn grants_field(levels: &GrantLevels) -> String {
+    texts::join_grants(
+        &levels
+            .iter()
+            .map(|(module, level)| GrantView {
+                module: module.clone(),
+                level: level.get_untracked(),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Editor dei permessi: una riga per modulo (nome, descrizione, scelta del
+/// livello), con i livelli sopra i propri spenti e spiegati. Lo usano i
+/// ruoli e le applicazioni; `hidden` toglie dei moduli (per nome come
+/// nell'API) anche se il server li mandasse.
+#[component]
+pub fn GrantsEditor(
+    #[prop(into)] prefix: String,
+    modules: Vec<ModuleView>,
+    levels: GrantLevels,
+    read_only: bool,
+    #[prop(optional)] hidden: &'static [&'static str],
+) -> impl IntoView {
+    let rows = levels
+        .into_iter()
+        .zip(modules)
+        .filter(|(_, module)| !hidden.contains(&module.module.as_str()))
+        .map(|((_, level), module)| {
+            view! { <ModuleRow prefix=prefix.clone() module=module level=level read_only=read_only /> }
+        })
+        .collect_view();
+    view! { <ul class="flex flex-col" data-name="GrantsEditor">{rows}</ul> }.into_any()
+}
+
 /// Una riga dell'editor: il modulo, la sua descrizione e la scelta del
 /// livello; i livelli sopra `max_level` sono spenti (se l'editor si può
 /// usare).
@@ -370,31 +424,13 @@ fn RoleDialog(
         .as_ref()
         .map(|row| row.grants.clone())
         .unwrap_or_default();
-    let levels: Vec<(String, RwSignal<AccessLevel>)> = modules
-        .iter()
-        .map(|module| {
-            (
-                module.module.clone(),
-                RwSignal::new(level_in(&grants, &module.module)),
-            )
-        })
-        .collect();
+    let levels = grant_levels(&modules, &grants);
     let chosen = StoredValue::new(levels.clone());
     let save = {
         let tenant = tenant.clone();
         Action::new(move |_: &()| {
             let tenant = tenant.clone();
-            let grants = chosen.with_value(|levels| {
-                texts::join_grants(
-                    &levels
-                        .iter()
-                        .map(|(module, level)| GrantView {
-                            module: module.clone(),
-                            level: level.get_untracked(),
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            });
+            let grants = chosen.with_value(grants_field);
             let (slug, name, description, priority) = (
                 slug.get_untracked(),
                 name.get_untracked(),
@@ -441,13 +477,14 @@ fn RoleDialog(
         Editor::View(row) if !row.editable => Some(texts::ROLE_ABOVE_OWN),
         Editor::View(_) => None,
     };
-    let rows = levels
-        .into_iter()
-        .zip(modules.iter().cloned())
-        .map(|((_, level), module)| {
-            view! { <ModuleRow prefix=prefix.clone() module=module level=level read_only=read_only /> }
-        })
-        .collect_view();
+    let rows = view! {
+        <GrantsEditor
+            prefix=prefix.clone()
+            modules=modules.to_vec()
+            levels=levels
+            read_only=read_only
+        />
+    };
     let fields = ["slug", "name", "description", "priority", "grants"];
     let error_tenant = tenant.clone();
     // Costruiti dentro il dialogo: `DialogClose` ne legge il contesto.
@@ -547,7 +584,7 @@ fn RoleDialog(
                                 field_error(error.get(), "grants")
                                     .map(|message| view! { <FieldError>{message}</FieldError> })
                             }}
-                            <ul class="flex flex-col">{rows}</ul>
+                            {rows}
                         </div>
                         {footer}
                     </div>

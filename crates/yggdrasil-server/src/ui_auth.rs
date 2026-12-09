@@ -513,6 +513,19 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
         operation: "ui.roles",
     },
+    // Applicazioni e token (Fase 4, pezzo 2): elenco con `Applications:
+    // Elenco`, scheda con `Lettura`; le scritture le controllano le server
+    // function.
+    UiPage {
+        path: "/{tenant}/admin/applications",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_ELENCO),
+        operation: "ui.applications",
+    },
+    UiPage {
+        path: "/{tenant}/admin/applications/{id}",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+        operation: "ui.application_detail",
+    },
     UiPage {
         path: "/{tenant}/password",
         access: UiAccess::TenantSelf,
