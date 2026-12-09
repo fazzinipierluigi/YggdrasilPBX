@@ -550,8 +550,28 @@ fn phones_router(env: &Env) -> Router {
     yggdrasil_server::provisioning::rest::router(env.state.clone())
 }
 
+/// Router della v1: le scelte personali stanno in `/api/v1/me/settings`.
 fn me_router(env: &Env) -> Router {
-    yggdrasil_server::personal::rest::router(env.state.clone())
+    yggdrasil_server::api_v1::router(env.state.clone())
+}
+
+/// Cookie `<slug>.<token>` della v1 per l'utente `user` di acme.
+async fn login_v1(env: &Env, user: &str) -> String {
+    let session = yggdrasil_auth::session::create_session(
+        &env.acme,
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        user,
+        Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    cookie(
+        &env.state,
+        yggdrasil_auth::session::session_cookie_value(
+            &TenantSlug::parse("acme").unwrap(),
+            &session.token,
+        ),
+    )
 }
 
 // --- Prove ---
@@ -1705,48 +1725,50 @@ async fn settings_rest_permissions_and_audit() {
     assert_served(&interni, XML);
 }
 
-/// `GET /me`: la scelta e l'ultimo scaricamento dei propri contatti, solo
-/// per sé; `PUT /me/settings` con `phone_directory`.
+/// `GET /api/v1/me/settings`: la scelta e l'ultimo scaricamento dei propri
+/// contatti, solo per sé; `PATCH /api/v1/me/settings` con `phone_directory`.
 #[tokio::test]
 async fn me_reports_phone_directory_last_only_for_self() {
     let env = env().await;
     directory_on(&env.acme).await;
     let router = me_router(&env);
-    let me = login(&env, &env.acme, &env.pd161).await;
+    let me = login_v1(&env, &env.pd161).await;
     let other = add_user(&env.acme, &env.state, "altro", &[]).await;
-    let other = login(&env, &env.acme, &other).await;
+    let other = login_v1(&env, &other).await;
 
-    let before = rest(&router, "GET", "/acme/me", &me, None).await;
+    let before = rest(&router, "GET", "/api/v1/me/settings", &me, None).await;
     assert_eq!(before.status, StatusCode::OK, "{}", before.body);
     assert!(
         before.json()["phone_directory_last"].is_null(),
         "{}",
         before.body
     );
-    let put = rest(
+    let patch = rest(
         &router,
-        "PUT",
-        "/acme/me/settings",
+        "PATCH",
+        "/api/v1/me/settings",
         &me,
         Some(json!({"phone_directory": true})),
     )
     .await;
-    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
-    assert_eq!(put.json()["phone_directory"], true);
+    assert_eq!(patch.status, StatusCode::OK, "{}", patch.body);
+    assert_eq!(patch.json()["phone_directory"], true);
     assert_served(
         &get(&env, &dir(&env.tok, YEALINK, "yealink-personali.xml")).await,
         XML,
     );
 
-    let after = rest(&router, "GET", "/acme/me", &me, None).await.json();
-    assert_eq!(after["settings"]["phone_directory"], true);
+    let after = rest(&router, "GET", "/api/v1/me/settings", &me, None)
+        .await
+        .json();
+    assert_eq!(after["phone_directory"], true);
     assert_eq!(after["phone_directory_last"]["ip"], IP);
     assert!(after["phone_directory_last"]["at"].is_string(), "{after}");
     assert!(
         after["phone_directory_last"].get("user_id").is_none(),
         "{after}"
     );
-    let theirs = rest(&router, "GET", "/acme/me", &other, None).await;
+    let theirs = rest(&router, "GET", "/api/v1/me/settings", &other, None).await;
     assert!(
         theirs.json()["phone_directory_last"].is_null(),
         "{}",
@@ -1763,47 +1785,44 @@ async fn me_reports_phone_directory_last_only_for_self() {
     );
 }
 
-/// Step 4b: un campo assente in `PUT /me/settings` resta com'è.
+/// Step 4b: un campo assente in `PATCH /api/v1/me/settings` resta com'è.
 #[tokio::test]
 async fn me_settings_absent_field_is_kept() {
     let env = env().await;
     let router = me_router(&env);
-    let me = login(&env, &env.acme, &env.pd161).await;
+    let me = login_v1(&env, &env.pd161).await;
     rest(
         &router,
-        "PUT",
-        "/acme/me/settings",
+        "PATCH",
+        "/api/v1/me/settings",
         &me,
         Some(json!({"phone_directory": true})),
     )
     .await;
-    let put = rest(
+    let patch = rest(
         &router,
-        "PUT",
-        "/acme/me/settings",
+        "PATCH",
+        "/api/v1/me/settings",
         &me,
         Some(json!({"caller_name": false})),
     )
     .await;
-    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
-    assert_eq!(
-        put.json(),
-        json!({"caller_name": false, "phone_directory": true})
-    );
-    let settings = rest(&router, "GET", "/acme/me", &me, None).await.json()["settings"].clone();
-    assert_eq!(
-        settings,
-        json!({"caller_name": false, "phone_directory": true})
-    );
-    let put = rest(
+    assert_eq!(patch.status, StatusCode::OK, "{}", patch.body);
+    let choices = |body: Value| (body["caller_name"].clone(), body["phone_directory"].clone());
+    assert_eq!(choices(patch.json()), (json!(false), json!(true)));
+    let settings = rest(&router, "GET", "/api/v1/me/settings", &me, None)
+        .await
+        .json();
+    assert_eq!(choices(settings), (json!(false), json!(true)));
+    let patch = rest(
         &router,
-        "PUT",
-        "/acme/me/settings",
+        "PATCH",
+        "/api/v1/me/settings",
         &me,
         Some(json!({"phone_directory": false})),
     )
     .await;
-    assert_eq!(put.json(), json!({"caller_name": false}));
+    assert_eq!(choices(patch.json()), (json!(false), json!(false)));
 }
 
 #[tokio::test]

@@ -8,11 +8,13 @@
 //! `SelfRoute`).
 
 pub mod applications;
+pub mod contacts;
 pub mod credential;
 mod error;
 mod extract;
 pub mod me;
 mod page;
+pub mod personal;
 pub mod platform;
 pub mod roles;
 pub mod users;
@@ -24,7 +26,7 @@ pub use extract::{
 pub use page::{Cursor, DEFAULT_LIMIT, ListQuery, ListResponse, MAX_LIMIT};
 
 use crate::tenant::AppState;
-use axum::extract::Request;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
@@ -33,6 +35,7 @@ use axum::{Extension, Json, Router};
 use utoipa::OpenApi;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use yggdrasil_acl::{Level, Module};
+use yggdrasil_telephony::contacts::{MAX_IMPORT_BYTES, MAX_PERSONAL_IMPORT_BYTES};
 
 /// Una rotta della v1: metodo, percorso completo e costruttore del suo
 /// `MethodRouter` (con la guardia di rotta già applicata).
@@ -183,6 +186,86 @@ pub const V1_ROUTES: &[V1Route] = &[
     },
     V1Route {
         method: "GET",
+        path: "/api/v1/contacts",
+        handler: || get(contacts::list).route_layer(v1_permission(Module::Contacts, Level::Elenco)),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/contacts",
+        handler: || {
+            post(contacts::create).route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/{id}",
+        handler: || {
+            get(contacts::get_one).route_layer(v1_permission(Module::Contacts, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/contacts/{id}",
+        handler: || {
+            patch(contacts::patch).route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/contacts/{id}",
+        handler: || {
+            delete(contacts::delete_one)
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/contacts/bulk-delete",
+        handler: || {
+            post(contacts::bulk_delete)
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/lookup",
+        handler: || {
+            get(contacts::lookup).route_layer(v1_permission(Module::Contacts, Level::Elenco))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/export",
+        handler: || {
+            get(contacts::export).route_layer(v1_permission(Module::Contacts, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/contacts/import",
+        handler: || {
+            post(contacts::import)
+                .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/settings",
+        handler: || {
+            get(contacts::settings_get).route_layer(v1_permission(Module::Contacts, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "PUT",
+        path: "/api/v1/contacts/settings",
+        handler: || {
+            put(contacts::settings_put)
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
         path: "/api/v1/credential",
         handler: || get(credential::get_credential),
     },
@@ -195,6 +278,66 @@ pub const V1_ROUTES: &[V1Route] = &[
         method: "POST",
         path: "/api/v1/me/password",
         handler: || post(me::change_password),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts",
+        handler: || get(personal::list),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts",
+        handler: || post(personal::create),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts/{id}",
+        handler: || get(personal::get_one),
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/me/contacts/{id}",
+        handler: || patch(personal::patch),
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/me/contacts/{id}",
+        handler: || delete(personal::delete_one),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts/bulk-delete",
+        handler: || post(personal::bulk_delete),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts/delete-all",
+        handler: || post(personal::delete_all),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts/lookup",
+        handler: || get(personal::lookup),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts/export",
+        handler: || get(personal::export),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts/import",
+        handler: || post(personal::import).layer(DefaultBodyLimit::max(MAX_PERSONAL_IMPORT_BYTES)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/settings",
+        handler: || get(personal::settings_get),
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/me/settings",
+        handler: || patch(personal::settings_patch),
     },
     V1Route {
         method: "GET",
@@ -344,6 +487,73 @@ declare!(
     "DELETE /api/v1/applications/{id}/tokens/{token_id}"
 );
 
+declare!(
+    Contacts,
+    Elenco,
+    "api_v1.contacts.list",
+    "GET /api/v1/contacts"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.create",
+    "POST /api/v1/contacts"
+);
+declare!(
+    Contacts,
+    Lettura,
+    "api_v1.contacts.read",
+    "GET /api/v1/contacts/{id}"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.update",
+    "PATCH /api/v1/contacts/{id}"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.delete",
+    "DELETE /api/v1/contacts/{id}"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.bulk_delete",
+    "POST /api/v1/contacts/bulk-delete"
+);
+declare!(
+    Contacts,
+    Elenco,
+    "api_v1.contacts.lookup",
+    "GET /api/v1/contacts/lookup"
+);
+declare!(
+    Contacts,
+    Lettura,
+    "api_v1.contacts.export",
+    "GET /api/v1/contacts/export"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.import",
+    "POST /api/v1/contacts/import"
+);
+declare!(
+    Contacts,
+    Lettura,
+    "api_v1.contacts.settings_read",
+    "GET /api/v1/contacts/settings"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.settings_update",
+    "PUT /api/v1/contacts/settings"
+);
+
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
         route: "GET /api/v1/openapi.json",
@@ -380,9 +590,32 @@ inventory::submit! {
         applications::delete_one,
         applications::create_token,
         applications::revoke_token,
+        contacts::list,
+        contacts::create,
+        contacts::get_one,
+        contacts::patch,
+        contacts::delete_one,
+        contacts::bulk_delete,
+        contacts::lookup,
+        contacts::export,
+        contacts::import,
+        contacts::settings_get,
+        contacts::settings_put,
         credential::get_credential,
         me::get_me,
         me::change_password,
+        personal::list,
+        personal::create,
+        personal::get_one,
+        personal::patch,
+        personal::delete_one,
+        personal::bulk_delete,
+        personal::delete_all,
+        personal::lookup,
+        personal::export,
+        personal::import,
+        personal::settings_get,
+        personal::settings_patch,
         platform::list_users,
         platform::create_user,
         platform::set_roles,

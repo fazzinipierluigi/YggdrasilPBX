@@ -1,14 +1,18 @@
-//! REST dei contatti personali (`personal::rest`), legame utente-interno,
-//! pulizia e atterraggio del login: ogni utente vede solo i propri dati
-//! (anche amministratori e breakglass), un id altrui risponde come uno
-//! inesistente, le scritture personali non rigenerano la configurazione, il
-//! legame sì, e log e audit non portano mai dati dei contatti. Con
-//! MongoDB: sotto `flock`.
+//! Contatti e scelte personali nella v1 (`/api/v1/me/contacts`,
+//! `/api/v1/me/settings`, spec Fase 4 §11.2), legame utente-interno, pulizia
+//! e atterraggio del login: ogni utente vede solo i propri dati (anche
+//! amministratori e breakglass), un id altrui risponde come uno inesistente,
+//! un'applicazione riceve sempre 403 `user_required`, le scritture personali
+//! non rigenerano la configurazione, il legame sì, e log e audit non portano
+//! mai dati dei contatti. Convertiti dai casi della REST di prima
+//! (`personal_api`). Con MongoDB: sotto `flock`.
 
+use crate::api_v1_bearer::app_with_token;
 use crate::common;
+use crate::users_service;
 
 use axum::Router;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -72,7 +76,30 @@ async fn setup_tenant(state: &AppState, tenant: &str) {
 
 struct Person {
     id: String,
+    /// Cookie `<slug>.<token>`, valido per la v1 e per il pannello.
     cookie: String,
+    /// Il token della sessione, senza lo slug.
+    token: String,
+}
+
+fn signed(state: &AppState, value: String) -> String {
+    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
+        axum_extra::extract::cookie::Cookie::new(
+            yggdrasil_server::auth::SESSION_COOKIE_NAME,
+            value,
+        ),
+    );
+    use axum::response::IntoResponse;
+    jar.into_response()
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
 }
 
 /// Un utente vero del tenant (in `users`), con i permessi di modulo dati e
@@ -125,27 +152,13 @@ async fn add_user(
     )
     .await
     .unwrap();
-    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
-        axum_extra::extract::cookie::Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
-        ),
-    );
-    use axum::response::IntoResponse;
-    let cookie = jar
-        .into_response()
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
     Person {
         id: user.user_id,
-        cookie,
+        cookie: signed(
+            state,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
+        ),
+        token: session.token,
     }
 }
 
@@ -168,22 +181,36 @@ impl Reply {
     fn json(&self) -> Value {
         serde_json::from_slice(&self.bytes).unwrap_or(Value::Null)
     }
+    fn code(&self) -> String {
+        self.json()["error"]["code"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    }
+    fn field(&self) -> String {
+        self.json()["error"]["field"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    }
 }
 
-async fn send_raw(
+async fn send_with(
     router: &Router,
     method: &str,
     uri: &str,
-    cookie: &str,
+    headers: &[(header::HeaderName, String)],
     body: Option<(&str, Vec<u8>)>,
 ) -> Reply {
-    let request = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(axum::http::header::COOKIE, cookie);
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        if !value.is_empty() {
+            request = request.header(name, value);
+        }
+    }
     let request = match body {
         Some((content_type, body)) => request
-            .header(axum::http::header::CONTENT_TYPE, content_type)
+            .header(header::CONTENT_TYPE, content_type)
             .body(axum::body::Body::from(body)),
         None => request.body(axum::body::Body::empty()),
     }
@@ -200,6 +227,23 @@ async fn send_raw(
         headers,
         bytes,
     }
+}
+
+async fn send_raw(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<(&str, Vec<u8>)>,
+) -> Reply {
+    send_with(
+        router,
+        method,
+        uri,
+        &[(header::COOKIE, cookie.to_string())],
+        body,
+    )
+    .await
 }
 
 async fn send(
@@ -233,8 +277,8 @@ struct Fixture {
     _mongo: common::TestMongo,
     _tmp: tempfile::TempDir,
     state: AppState,
-    me: Router,
-    shared: Router,
+    /// Router della v1: contatti personali e rubrica condivisa.
+    api: Router,
     extensions: Router,
     ctx: TenantContext,
 }
@@ -248,8 +292,7 @@ async fn fixture() -> Fixture {
     Fixture {
         _mongo: mongo,
         _tmp: tmp,
-        me: yggdrasil_server::personal::rest::router(state.clone()),
-        shared: yggdrasil_server::contacts::rest::router(state.clone()),
+        api: yggdrasil_server::api_v1::router(state.clone()),
         extensions: yggdrasil_server::extensions::router(state.clone()),
         state,
         ctx,
@@ -266,7 +309,14 @@ fn mario() -> Value {
 }
 
 async fn create(fx: &Fixture, who: &Person, body: Value) -> Reply {
-    send(&fx.me, "POST", "/acme/me/contacts", &who.cookie, Some(body)).await
+    send(
+        &fx.api,
+        "POST",
+        "/api/v1/me/contacts",
+        &who.cookie,
+        Some(body),
+    )
+    .await
 }
 
 async fn create_id(fx: &Fixture, who: &Person, body: Value) -> String {
@@ -277,13 +327,20 @@ async fn create_id(fx: &Fixture, who: &Person, body: Value) -> String {
 
 async fn import(fx: &Fixture, who: &Person, query: &str, body: Vec<u8>) -> Reply {
     send_raw(
-        &fx.me,
+        &fx.api,
         "POST",
-        &format!("/acme/me/contacts/import?{query}"),
+        &format!("/api/v1/me/contacts/import?{query}"),
         &who.cookie,
         Some((CSV, body)),
     )
     .await
+}
+
+fn items(reply: &Reply) -> Vec<Value> {
+    reply.json()["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn admin_grants() -> Vec<(Module, Level)> {
@@ -301,30 +358,40 @@ async fn self_routes_work_without_any_module() {
     let fx = fixture().await;
     let nobody = add_user(&fx.state, "acme", "senza-ruoli", &[]).await;
     assert_eq!(
-        send(&fx.me, "GET", "/acme/me", &nobody.cookie, None)
+        send(&fx.api, "GET", "/api/v1/me/settings", &nobody.cookie, None)
             .await
             .status,
         StatusCode::OK
     );
     let id = create_id(&fx, &nobody, mario()).await;
     for (method, uri) in [
-        ("GET", "/acme/me/contacts".to_string()),
-        ("GET", format!("/acme/me/contacts/{id}")),
-        ("GET", "/acme/me/contacts/lookup?number=0212345678".into()),
-        ("GET", "/acme/me/contacts/export".to_string()),
+        ("GET", "/api/v1/me/contacts".to_string()),
+        ("GET", format!("/api/v1/me/contacts/{id}")),
+        ("GET", "/api/v1/me/contacts/lookup?number=0212345678".into()),
+        ("GET", "/api/v1/me/contacts/export".to_string()),
     ] {
-        let reply = send(&fx.me, method, &uri, &nobody.cookie, None).await;
+        let reply = send(&fx.api, method, &uri, &nobody.cookie, None).await;
         assert_eq!(reply.status, StatusCode::OK, "{uri}");
     }
-    let put = send(
-        &fx.me,
-        "PUT",
-        "/acme/me/settings",
+    let patch = send(
+        &fx.api,
+        "PATCH",
+        "/api/v1/me/settings",
         &nobody.cookie,
         Some(json!({"caller_name": false})),
     )
     .await;
-    assert_eq!(put.status, StatusCode::OK);
+    assert_eq!(patch.status, StatusCode::OK);
+    // Senza sessione: 401 su ogni rotta personale.
+    for (method, uri) in [
+        ("GET", "/api/v1/me/settings".to_string()),
+        ("GET", "/api/v1/me/contacts".to_string()),
+        ("GET", format!("/api/v1/me/contacts/{id}")),
+    ] {
+        let reply = send(&fx.api, method, &uri, "", None).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(reply.code(), "unauthenticated");
+    }
 }
 
 #[tokio::test]
@@ -334,22 +401,114 @@ async fn other_users_contact_is_404_like_missing() {
     let bob = add_user(&fx.state, "acme", "bob", &[]).await;
     let id = create_id(&fx, &alice, mario()).await;
     let missing = mongodb::bson::oid::ObjectId::new().to_hex();
-    let uri = |id: &str| format!("/acme/me/contacts/{id}");
-    for method in ["GET", "PUT", "DELETE"] {
-        let body = (method == "PUT").then(|| json!({"company": "X"}));
-        let foreign = send(&fx.me, method, &uri(&id), &bob.cookie, body.clone()).await;
-        let absent = send(&fx.me, method, &uri(&missing), &bob.cookie, body.clone()).await;
-        let malformed = send(&fx.me, method, &uri("zzz"), &bob.cookie, body).await;
+    let uri = |id: &str| format!("/api/v1/me/contacts/{id}");
+    for method in ["GET", "PATCH", "DELETE"] {
+        let body = (method == "PATCH").then(|| json!({"company": "X"}));
+        let foreign = send(&fx.api, method, &uri(&id), &bob.cookie, body.clone()).await;
+        let absent = send(&fx.api, method, &uri(&missing), &bob.cookie, body.clone()).await;
+        let malformed = send(&fx.api, method, &uri("zzz"), &bob.cookie, body).await;
         assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{method}");
+        assert_eq!(foreign.code(), "not_found", "{method}");
         assert_eq!(foreign.status, absent.status, "{method}");
         assert_eq!(foreign.bytes, absent.bytes, "{method}");
         assert_eq!(foreign.status, malformed.status, "{method}");
         assert_eq!(foreign.bytes, malformed.bytes, "{method}");
     }
     // Il contatto di Alice è intatto.
-    let still = send(&fx.me, "GET", &uri(&id), &alice.cookie, None).await;
+    let still = send(&fx.api, "GET", &uri(&id), &alice.cookie, None).await;
     assert_eq!(still.status, StatusCode::OK);
     assert_eq!(still.json()["company"], "ACME");
+}
+
+/// Il proprietario è solo l'utente della sessione: l'id di un altro utente
+/// nel percorso, nella query o nel corpo non apre i suoi contatti (404
+/// uguale a un id inesistente) e non sposta i propri.
+#[tokio::test]
+async fn personal_owner_is_session_only() {
+    let fx = fixture().await;
+    let alice = add_user(&fx.state, "acme", "alice", &[]).await;
+    let bob = add_user(&fx.state, "acme", "bob", &admin_grants()).await;
+    let id = create_id(&fx, &alice, mario()).await;
+    let missing = mongodb::bson::oid::ObjectId::new().to_hex();
+    // L'id dell'utente al posto di quello del contatto: come inesistente.
+    let as_user = send(
+        &fx.api,
+        "GET",
+        &format!("/api/v1/me/contacts/{}", alice.id),
+        &bob.cookie,
+        None,
+    )
+    .await;
+    let absent = send(
+        &fx.api,
+        "GET",
+        &format!("/api/v1/me/contacts/{missing}"),
+        &bob.cookie,
+        None,
+    )
+    .await;
+    let foreign = send(
+        &fx.api,
+        "GET",
+        &format!(
+            "/api/v1/me/contacts/{id}?owner={}&user_id={}",
+            alice.id, alice.id
+        ),
+        &bob.cookie,
+        None,
+    )
+    .await;
+    for reply in [&as_user, &foreign] {
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+        assert_eq!(reply.bytes, absent.bytes);
+    }
+    let list = send(
+        &fx.api,
+        "GET",
+        &format!(
+            "/api/v1/me/contacts?owner={}&user_id={}",
+            alice.id, alice.id
+        ),
+        &bob.cookie,
+        None,
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert!(items(&list).is_empty());
+    let export = send(
+        &fx.api,
+        "GET",
+        &format!("/api/v1/me/contacts/export?owner={}", alice.id),
+        &bob.cookie,
+        None,
+    )
+    .await;
+    assert!(!export.text().contains("Rossi"));
+    let deleted = send(
+        &fx.api,
+        "POST",
+        "/api/v1/me/contacts/bulk-delete",
+        &bob.cookie,
+        Some(json!({"ids": [id], "owner": alice.id})),
+    )
+    .await;
+    assert_eq!(deleted.json()["deleted"], 0);
+    let all = send(
+        &fx.api,
+        "POST",
+        &format!("/api/v1/me/contacts/delete-all?owner={}", alice.id),
+        &bob.cookie,
+        Some(json!({"confirm": true, "owner": alice.id})),
+    )
+    .await;
+    assert_eq!(all.json()["deleted"], 0);
+    assert_eq!(
+        ContactStore::personal(&fx.ctx.db, &alice.id)
+            .count()
+            .await
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -362,27 +521,27 @@ async fn owner_in_body_or_query_is_ignored() {
     body["owner"] = json!(alice.id);
     body["first_name"] = json!("Bruno");
     let reply = send(
-        &fx.me,
+        &fx.api,
         "POST",
-        &format!("/acme/me/contacts?owner={}", alice.id),
+        &format!("/api/v1/me/contacts?owner={}", alice.id),
         &bob.cookie,
         Some(body),
     )
     .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
     let list = send(
-        &fx.me,
+        &fx.api,
         "GET",
-        &format!("/acme/me/contacts?owner={}", alice.id),
+        &format!("/api/v1/me/contacts?owner={}", alice.id),
         &bob.cookie,
         None,
     )
     .await;
-    assert_eq!(list.json()["total"], 1);
-    assert_eq!(list.json()["items"][0]["first_name"], "Bruno");
-    let alices = send(&fx.me, "GET", "/acme/me/contacts", &alice.cookie, None).await;
-    assert_eq!(alices.json()["total"], 1);
-    assert_eq!(alices.json()["items"][0]["first_name"], "Mario");
+    assert_eq!(items(&list).len(), 1);
+    assert_eq!(items(&list)[0]["first_name"], "Bruno");
+    let alices = send(&fx.api, "GET", "/api/v1/me/contacts", &alice.cookie, None).await;
+    assert_eq!(items(&alices).len(), 1);
+    assert_eq!(items(&alices)[0]["first_name"], "Mario");
     // Il documento porta il proprietario della sessione.
     let store = ContactStore::personal(&fx.ctx.db, &bob.id);
     assert_eq!(store.count().await.unwrap(), 1);
@@ -418,14 +577,14 @@ async fn admin_cannot_reach_personal_contacts() {
     .await
     .unwrap();
     for who in [&tenant_admin, &privacy_admin, &glass] {
-        let list = send(&fx.me, "GET", "/acme/me/contacts", &who.cookie, None).await;
+        let list = send(&fx.api, "GET", "/api/v1/me/contacts", &who.cookie, None).await;
         assert_eq!(list.status, StatusCode::OK);
-        assert_eq!(list.json()["total"], 0);
+        assert!(items(&list).is_empty());
         for method in ["GET", "DELETE"] {
             let reply = send(
-                &fx.me,
+                &fx.api,
                 method,
-                &format!("/acme/me/contacts/{id}"),
+                &format!("/api/v1/me/contacts/{id}"),
                 &who.cookie,
                 None,
             )
@@ -433,21 +592,28 @@ async fn admin_cannot_reach_personal_contacts() {
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method}");
         }
         let found = send(
-            &fx.me,
+            &fx.api,
             "GET",
-            "/acme/me/contacts/lookup?number=0212345678",
+            "/api/v1/me/contacts/lookup?number=0212345678",
             &who.cookie,
             None,
         )
         .await;
         assert!(found.json()["match"].is_null());
-        let export = send(&fx.me, "GET", "/acme/me/contacts/export", &who.cookie, None).await;
+        let export = send(
+            &fx.api,
+            "GET",
+            "/api/v1/me/contacts/export",
+            &who.cookie,
+            None,
+        )
+        .await;
         assert!(!export.text().contains("Rossi"));
     }
     let still = send(
-        &fx.me,
+        &fx.api,
         "GET",
-        &format!("/acme/me/contacts/{id}"),
+        &format!("/api/v1/me/contacts/{id}"),
         &alice.cookie,
         None,
     )
@@ -462,28 +628,28 @@ async fn shared_contacts_never_see_personal() {
     let admin = add_user(&fx.state, "acme", "admin", &admin_grants()).await;
     create_id(&fx, &alice, mario()).await;
     let list = send(
-        &fx.shared,
+        &fx.api,
         "GET",
-        "/acme/contacts?q=rossi",
+        "/api/v1/contacts?q=rossi",
         &admin.cookie,
         None,
     )
     .await;
     assert_eq!(list.status, StatusCode::OK);
-    assert_eq!(list.json()["total"], 0);
+    assert!(items(&list).is_empty());
     let export = send(
-        &fx.shared,
+        &fx.api,
         "GET",
-        "/acme/contacts/export",
+        "/api/v1/contacts/export",
         &admin.cookie,
         None,
     )
     .await;
     assert!(!export.text().contains("Rossi"));
     let lookup = send(
-        &fx.shared,
+        &fx.api,
         "GET",
-        "/acme/contacts/lookup?number=0212345678",
+        "/api/v1/contacts/lookup?number=0212345678",
         &admin.cookie,
         None,
     )
@@ -492,17 +658,17 @@ async fn shared_contacts_never_see_personal() {
     assert!(lookup.json()["name"].is_null());
     // Il contatto condiviso con lo stesso numero non si mescola.
     send(
-        &fx.shared,
+        &fx.api,
         "POST",
-        "/acme/contacts",
+        "/api/v1/contacts",
         &admin.cookie,
         Some(json!({"first_name": "Condiviso", "numbers": [{"type": "ufficio", "number": "0212345678"}]})),
     )
     .await;
     let mine = send(
-        &fx.me,
+        &fx.api,
         "GET",
-        "/acme/me/contacts/lookup?number=0212345678",
+        "/api/v1/me/contacts/lookup?number=0212345678",
         &alice.cookie,
         None,
     )
@@ -511,14 +677,14 @@ async fn shared_contacts_never_see_personal() {
 }
 
 #[tokio::test]
-async fn put_without_numbers_keeps_them() {
+async fn patch_without_numbers_keeps_them() {
     let fx = fixture().await;
     let alice = add_user(&fx.state, "acme", "alice", &[]).await;
     let id = create_id(&fx, &alice, mario()).await;
     let reply = send(
-        &fx.me,
-        "PUT",
-        &format!("/acme/me/contacts/{id}"),
+        &fx.api,
+        "PATCH",
+        &format!("/api/v1/me/contacts/{id}"),
         &alice.cookie,
         Some(json!({"company": "Nuova"})),
     )
@@ -540,7 +706,8 @@ async fn validation_errors_carry_the_field() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(reply.json()["field"], "numbers");
+    assert_eq!(reply.code(), "validation");
+    assert_eq!(reply.field(), "numbers");
     let first = create_id(
         &fx,
         &alice,
@@ -576,19 +743,20 @@ async fn bulk_delete_counts_only_own() {
     let b1 = create_id(&fx, &bob, mario()).await;
     let b2 = create_id(&fx, &bob, json!({"first_name": "B2"})).await;
     let reply = send(
-        &fx.me,
+        &fx.api,
         "POST",
-        "/acme/me/contacts/delete",
+        "/api/v1/me/contacts/bulk-delete",
         &alice.cookie,
         Some(json!({"ids": [a1, b1, b2, "non-valido-xx"]})),
     )
     .await;
     // Un id malformato nell'elenco è un errore di richiesta, non un conteggio.
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.field(), "ids");
     let reply = send(
-        &fx.me,
+        &fx.api,
         "POST",
-        "/acme/me/contacts/delete",
+        "/api/v1/me/contacts/bulk-delete",
         &alice.cookie,
         Some(json!({"ids": [a1, b1, b2]})),
     )
@@ -606,9 +774,9 @@ async fn bulk_delete_counts_only_own() {
         .map(|_| mongodb::bson::oid::ObjectId::new().to_hex())
         .collect();
     let reply = send(
-        &fx.me,
+        &fx.api,
         "POST",
-        "/acme/me/contacts/delete",
+        "/api/v1/me/contacts/bulk-delete",
         &alice.cookie,
         Some(json!({"ids": too_many})),
     )
@@ -625,19 +793,19 @@ async fn delete_all_only_own_and_audit() {
     create_id(&fx, &alice, json!({"first_name": "Due"})).await;
     create_id(&fx, &bob, mario()).await;
     let refused = send(
-        &fx.me,
+        &fx.api,
         "POST",
-        "/acme/me/contacts/delete-all",
+        "/api/v1/me/contacts/delete-all",
         &alice.cookie,
         Some(json!({"confirm": false})),
     )
     .await;
     assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(refused.json()["field"], "confirm");
+    assert_eq!(refused.field(), "confirm");
     let reply = send(
-        &fx.me,
+        &fx.api,
         "POST",
-        "/acme/me/contacts/delete-all",
+        "/api/v1/me/contacts/delete-all",
         &alice.cookie,
         Some(json!({"confirm": true})),
     )
@@ -669,16 +837,18 @@ fn rows(count: usize) -> Vec<u8> {
 async fn personal_import_limits_1_mib_and_2000() {
     let fx = fixture().await;
     let alice = add_user(&fx.state, "acme", "alice", &[]).await;
-    // Oltre 1 MiB: 413, senza leggere tutto il corpo.
+    // Oltre 1 MiB: 413 col corpo unico, senza leggere tutto il corpo.
     let mut big = b"Nome;Note;Ufficio\r\nA;".to_vec();
     big.extend(std::iter::repeat_n(b'x', 1024 * 1024 + 10));
     big.extend_from_slice(b";0212345678\r\n");
     let reply = import(&fx, &alice, "mode=aggiungi", big).await;
     assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(reply.code(), "validation", "{}", reply.text());
+    assert_eq!(reply.field(), "file");
     // Più di 2000 righe: rifiutato per intero.
     let reply = import(&fx, &alice, "mode=aggiungi", rows(2001)).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(reply.json()["field"], "file");
+    assert_eq!(reply.field(), "file");
     assert_eq!(
         ContactStore::personal(&fx.ctx.db, &alice.id)
             .count()
@@ -693,7 +863,7 @@ async fn personal_import_limits_1_mib_and_2000() {
     let full = create(&fx, &alice, json!({"first_name": "Uno in più"})).await;
     assert_eq!(full.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        full.json()["message"]
+        full.json()["error"]["message"]
             .as_str()
             .unwrap()
             .contains("Contatti personali pieni: al massimo 2000 contatti")
@@ -730,15 +900,21 @@ async fn personal_export_filename_and_round_trip() {
     .await;
     create_id(&fx, &bob, json!({"first_name": "Solo di Bob"})).await;
     let export = send(
-        &fx.me,
+        &fx.api,
         "GET",
-        "/acme/me/contacts/export",
+        "/api/v1/me/contacts/export",
         &alice.cookie,
         None,
     )
     .await;
     assert_eq!(export.status, StatusCode::OK);
-    let disposition = export.headers[axum::http::header::CONTENT_DISPOSITION]
+    assert!(
+        export.headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/csv")
+    );
+    let disposition = export.headers[header::CONTENT_DISPOSITION]
         .to_str()
         .unwrap();
     let name = disposition
@@ -758,6 +934,7 @@ async fn personal_export_filename_and_round_trip() {
     // Un ID altrui dà lo stesso errore di riga di un ID sconosciuto.
     let foreign = import(&fx, &bob, "mode=aggiungi", export.bytes.clone()).await;
     assert_eq!(foreign.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(foreign.code(), "import_rejected");
     let unknown_id = mongodb::bson::oid::ObjectId::new().to_hex();
     let unknown = import(
         &fx,
@@ -768,12 +945,12 @@ async fn personal_export_filename_and_round_trip() {
     .await;
     assert_eq!(unknown.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
-        foreign.json()["errors"][0]["message"],
-        unknown.json()["errors"][0]["message"]
+        foreign.json()["error"]["rows"][0]["message"],
+        unknown.json()["error"]["rows"][0]["message"]
     );
     assert_eq!(
-        foreign.json()["errors"][0]["column"],
-        unknown.json()["errors"][0]["column"]
+        foreign.json()["error"]["rows"][0]["column"],
+        unknown.json()["error"]["rows"][0]["column"]
     );
 }
 
@@ -784,20 +961,20 @@ async fn lookup_is_personal_only() {
     let bob = add_user(&fx.state, "acme", "bob", &[]).await;
     create_id(&fx, &alice, mario()).await;
     let hit = send(
-        &fx.me,
+        &fx.api,
         "GET",
-        "/acme/me/contacts/lookup?number=%2B390212345678",
+        "/api/v1/me/contacts/lookup?number=%2B390212345678",
         &alice.cookie,
         None,
     )
     .await;
     assert_eq!(hit.json()["match"]["label"], "Mario Rossi");
     assert!(hit.json()["name"].is_string());
-    assert!(!hit.json()["keys"].as_array().unwrap().is_empty());
+    assert!(hit.json().get("keys").is_none());
     let miss = send(
-        &fx.me,
+        &fx.api,
         "GET",
-        "/acme/me/contacts/lookup?number=%2B390212345678",
+        "/api/v1/me/contacts/lookup?number=%2B390212345678",
         &bob.cookie,
         None,
     )
@@ -806,37 +983,42 @@ async fn lookup_is_personal_only() {
     assert!(miss.json()["name"].is_null());
 }
 
+/// Era `GET /{t}/me`: l'utente e l'interno legato stanno in
+/// `GET /api/v1/me` (pezzo 1), le scelte in `GET /api/v1/me/settings`.
 #[tokio::test]
 async fn me_reports_extension_and_settings() {
     let fx = fixture().await;
     let alice = add_user(&fx.state, "acme", "alice", &[]).await;
-    let before = send(&fx.me, "GET", "/acme/me", &alice.cookie, None).await;
-    assert_eq!(before.json()["id"], alice.id);
-    assert_eq!(before.json()["username"], "alice");
-    assert_eq!(before.json()["display_name"], "Nome di alice");
-    assert!(before.json()["extension"].is_null());
-    assert_eq!(before.json()["settings"], json!({"caller_name": true}));
+    let me = send(&fx.api, "GET", "/api/v1/me", &alice.cookie, None).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.text());
+    assert_eq!(me.json()["id"], alice.id);
+    assert_eq!(me.json()["username"], "alice");
+    assert_eq!(me.json()["display_name"], "Nome di alice");
+    assert!(me.json()["extension"].is_null());
+    let before = send(&fx.api, "GET", "/api/v1/me/settings", &alice.cookie, None).await;
+    assert_eq!(
+        before.json(),
+        json!({"caller_name": true, "phone_directory": false, "phone_directory_last": null})
+    );
     yggdrasil_telephony::extension::create_extension(&fx.ctx.db, "101", "Alice interno", "acme")
         .await
         .unwrap();
     yggdrasil_telephony::contacts::link_user(&fx.ctx.db, "101", Some(&alice.id))
         .await
         .unwrap();
-    let put = send(
-        &fx.me,
-        "PUT",
-        "/acme/me/settings",
+    let patch = send(
+        &fx.api,
+        "PATCH",
+        "/api/v1/me/settings",
         &alice.cookie,
         Some(json!({"caller_name": false})),
     )
     .await;
-    assert_eq!(put.json(), json!({"caller_name": false}));
-    let after = send(&fx.me, "GET", "/acme/me", &alice.cookie, None).await;
-    assert_eq!(
-        after.json()["extension"],
-        json!({"number": "101", "display_name": "Alice interno"})
-    );
-    assert_eq!(after.json()["settings"], json!({"caller_name": false}));
+    assert_eq!(patch.json()["caller_name"], false);
+    let me = send(&fx.api, "GET", "/api/v1/me", &alice.cookie, None).await;
+    assert_eq!(me.json()["extension"], "101");
+    let after = send(&fx.api, "GET", "/api/v1/me/settings", &alice.cookie, None).await;
+    assert_eq!(after.json()["caller_name"], false);
     let entries = audit::list(&fx.ctx.db).await.unwrap();
     let entry = entries
         .iter()
@@ -846,6 +1028,43 @@ async fn me_reports_extension_and_settings() {
         (entry.user.as_str(), entry.subject.as_str()),
         (alice.id.as_str(), "false")
     );
+}
+
+/// `PATCH /api/v1/me/settings` cambia solo i campi presenti.
+#[tokio::test]
+async fn me_settings_patch_partial() {
+    let fx = fixture().await;
+    let alice = add_user(&fx.state, "acme", "alice", &[]).await;
+    let patch = |body: Value| {
+        let router = fx.api.clone();
+        let cookie = alice.cookie.clone();
+        async move { send(&router, "PATCH", "/api/v1/me/settings", &cookie, Some(body)).await }
+    };
+    let reply = patch(json!({"phone_directory": true})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.json()["caller_name"], true);
+    assert_eq!(reply.json()["phone_directory"], true);
+    let reply = patch(json!({"caller_name": false})).await;
+    assert_eq!(reply.json()["caller_name"], false);
+    assert_eq!(reply.json()["phone_directory"], true);
+    let reply = patch(json!({})).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()["caller_name"], false);
+    assert_eq!(reply.json()["phone_directory"], true);
+    let got = send(&fx.api, "GET", "/api/v1/me/settings", &alice.cookie, None).await;
+    assert_eq!(got.json()["caller_name"], false);
+    assert_eq!(got.json()["phone_directory"], true);
+    let bad = patch(json!({"caller_name": "sì"})).await;
+    assert_eq!(
+        bad.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        bad.text()
+    );
+    assert_eq!(bad.code(), "validation");
+    assert_eq!(bad.field(), "caller_name");
+    let bad = patch(json!({"phone_directory": 1})).await;
+    assert_eq!(bad.field(), "phone_directory");
 }
 
 #[tokio::test]
@@ -861,26 +1080,26 @@ async fn personal_writes_never_regenerate() {
     // Primo contatto, aggiornamento, cancellazioni, importazione, scelta.
     let id = create_id(&fx, &alice, mario()).await;
     send(
-        &fx.me,
-        "PUT",
-        &format!("/acme/me/contacts/{id}"),
+        &fx.api,
+        "PATCH",
+        &format!("/api/v1/me/contacts/{id}"),
         &alice.cookie,
         Some(json!({"company": "Y"})),
     )
     .await;
     import(&fx, &alice, "mode=sostituisci", rows(3)).await;
     send(
-        &fx.me,
-        "PUT",
-        "/acme/me/settings",
+        &fx.api,
+        "PATCH",
+        "/api/v1/me/settings",
         &alice.cookie,
         Some(json!({"caller_name": false})),
     )
     .await;
     send(
-        &fx.me,
+        &fx.api,
         "POST",
-        "/acme/me/contacts/delete-all",
+        "/api/v1/me/contacts/delete-all",
         &alice.cookie,
         Some(json!({"confirm": true})),
     )
@@ -889,6 +1108,80 @@ async fn personal_writes_never_regenerate() {
         !reloaded(&fx.state).await,
         "una scrittura personale ha rigenerato"
     );
+}
+
+/// Ogni rotta di spec §11.2 con il Bearer di un'applicazione, anche con
+/// tutti i permessi concedibili: 403 `user_required`, mai dati.
+#[tokio::test]
+async fn app_cannot_read_personal_contacts() {
+    let fx = users_service::fixture().await;
+    let (_, _, token) = app_with_token(
+        &fx,
+        "Tutto",
+        &[
+            (Module::Contacts, Level::Scrittura),
+            (Module::PersonalData, Level::Scrittura),
+        ],
+    )
+    .await;
+    let router = yggdrasil_server::api_v1::router(fx.state.clone());
+    let id = mongodb::bson::oid::ObjectId::new().to_hex();
+    type Route = (&'static str, String, Option<(&'static str, Vec<u8>)>);
+    let routes: Vec<Route> = vec![
+        ("GET", "/api/v1/me/contacts".into(), None),
+        (
+            "POST",
+            "/api/v1/me/contacts".into(),
+            Some((JSON, mario().to_string().into_bytes())),
+        ),
+        ("GET", format!("/api/v1/me/contacts/{id}"), None),
+        (
+            "PATCH",
+            format!("/api/v1/me/contacts/{id}"),
+            Some((JSON, b"{}".to_vec())),
+        ),
+        ("DELETE", format!("/api/v1/me/contacts/{id}"), None),
+        (
+            "POST",
+            "/api/v1/me/contacts/bulk-delete".into(),
+            Some((JSON, br#"{"ids":[]}"#.to_vec())),
+        ),
+        (
+            "POST",
+            "/api/v1/me/contacts/delete-all".into(),
+            Some((JSON, br#"{"confirm":true}"#.to_vec())),
+        ),
+        (
+            "GET",
+            "/api/v1/me/contacts/lookup?number=0212345678".into(),
+            None,
+        ),
+        ("GET", "/api/v1/me/contacts/export".into(), None),
+        (
+            "POST",
+            "/api/v1/me/contacts/import?mode=aggiungi&dry_run=true".into(),
+            Some((CSV, b"Nome\r\nA\r\n".to_vec())),
+        ),
+        ("GET", "/api/v1/me/settings".into(), None),
+        (
+            "PATCH",
+            "/api/v1/me/settings".into(),
+            Some((JSON, br#"{"caller_name":false}"#.to_vec())),
+        ),
+    ];
+    assert_eq!(routes.len(), 12, "le dodici rotte di spec §11.2");
+    for (method, uri, body) in routes {
+        let reply = send_with(
+            &router,
+            method,
+            &uri,
+            &[(header::AUTHORIZATION, format!("Bearer {token}"))],
+            body,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(reply.code(), "user_required", "{method} {uri}");
+    }
 }
 
 async fn extension(fx: &Fixture, number: &str) {
@@ -1262,26 +1555,39 @@ async fn tenant_isolation_of_me() {
     let alice = add_user(&fx.state, "acme", "alice", &[]).await;
     let other = add_user(&fx.state, "beta", "alice", &[]).await;
     create_id(&fx, &alice, mario()).await;
-    // Il cookie di un tenant non apre l'altro, su nessuna rotta personale.
+    // Il cookie di un tenant non apre l'altro, su nessuna rotta personale:
+    // con il tenant atteso diverso è 403 `tenant_mismatch`.
     for (method, uri) in [
-        ("GET", "/beta/me"),
-        ("GET", "/beta/me/contacts"),
-        ("POST", "/beta/me/contacts"),
-        ("GET", "/beta/me/contacts/export"),
+        ("GET", "/api/v1/me/settings"),
+        ("GET", "/api/v1/me/contacts"),
+        ("POST", "/api/v1/me/contacts"),
+        ("GET", "/api/v1/me/contacts/export"),
     ] {
-        let reply = send(&fx.me, method, uri, &alice.cookie, Some(json!({}))).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{uri}");
+        let reply = send_with(
+            &fx.api,
+            method,
+            uri,
+            &[
+                (header::COOKIE, alice.cookie.clone()),
+                (
+                    header::HeaderName::from_static("yggdrasil-tenant"),
+                    "beta".into(),
+                ),
+            ],
+            Some((JSON, b"{}".to_vec())),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(reply.code(), "tenant_mismatch", "{uri}");
     }
     // Un utente omonimo dell'altro tenant ha i suoi dati, vuoti.
-    let theirs = send(&fx.me, "GET", "/beta/me/contacts", &other.cookie, None).await;
+    let theirs = send(&fx.api, "GET", "/api/v1/me/contacts", &other.cookie, None).await;
     assert_eq!(theirs.status, StatusCode::OK);
-    assert_eq!(theirs.json()["total"], 0);
-    assert_eq!(
-        send(&fx.me, "GET", "/acme/me/contacts", &other.cookie, None)
-            .await
-            .status,
-        StatusCode::UNAUTHORIZED
-    );
+    assert!(items(&theirs).is_empty());
+    // Il token di beta con lo slug di acme non è una sessione di acme.
+    let forged = signed(&fx.state, format!("acme.{}", other.token));
+    let reply = send(&fx.api, "GET", "/api/v1/me/contacts", &forged, None).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
 
 #[derive(Clone, Default)]
@@ -1325,33 +1631,33 @@ async fn logs_and_audit_carry_no_contact_data() {
     create(&fx, &alice, body).await;
     create(&fx, &alice, json!({"first_name": "Zorbaqwx", "email": "zorba@qwx-mail.it", "numbers": [{"type": "ufficio", "number": "xx0287654321"}]})).await;
     send(
-        &fx.me,
-        "PUT",
-        &format!("/acme/me/contacts/{id}"),
+        &fx.api,
+        "PATCH",
+        &format!("/api/v1/me/contacts/{id}"),
         &alice.cookie,
         Some(json!({"last_name": "Quuxmarker2"})),
     )
     .await;
     for uri in [
-        "/acme/me/contacts?q=zorbaqwx",
-        "/acme/me/contacts/lookup?number=0287654321",
-        "/acme/me/contacts/export",
+        "/api/v1/me/contacts?q=zorbaqwx",
+        "/api/v1/me/contacts/lookup?number=0287654321",
+        "/api/v1/me/contacts/export",
     ] {
-        send(&fx.me, "GET", uri, &alice.cookie, None).await;
+        send(&fx.api, "GET", uri, &alice.cookie, None).await;
     }
     import(&fx, &alice, "mode=aggiungi", b"Nome;Cognome;Ufficio\r\nZorbaqwx;Quuxmarker;0287654321x\r\nZorbaqwx;Quuxmarker;0287654321\r\n".to_vec()).await;
     send(
-        &fx.me,
+        &fx.api,
         "DELETE",
-        &format!("/acme/me/contacts/{id}"),
+        &format!("/api/v1/me/contacts/{id}"),
         &alice.cookie,
         None,
     )
     .await;
     send(
-        &fx.me,
+        &fx.api,
         "POST",
-        "/acme/me/contacts/delete-all",
+        "/api/v1/me/contacts/delete-all",
         &alice.cookie,
         Some(json!({"confirm": true})),
     )

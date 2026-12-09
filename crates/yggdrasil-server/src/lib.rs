@@ -52,6 +52,7 @@ pub mod logging;
 pub mod login;
 pub mod nightly;
 pub mod paging;
+pub mod panel_files;
 pub mod parking;
 pub mod personal;
 pub mod platform_auth;

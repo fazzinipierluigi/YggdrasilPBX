@@ -325,7 +325,9 @@ impl FromRequestParts<AppState> for V1Platform {
 pub struct V1Query<T>(pub T);
 
 /// Nomi dei parametri di query della v1, per attribuire l'errore al campo.
-const QUERY_FIELDS: [&str; 5] = ["limit", "cursor", "q", "active", "role"];
+const QUERY_FIELDS: [&str; 8] = [
+    "limit", "cursor", "q", "active", "role", "number", "mode", "dry_run",
+];
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
     type Rejection = ApiError;
@@ -354,7 +356,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
 pub struct V1Json<T>(pub T);
 
 /// Nomi dei campi dei corpi della v1, per attribuire l'errore al campo.
-const BODY_FIELDS: [&str; 15] = [
+const BODY_FIELDS: [&str; 23] = [
     "username",
     "display_name",
     "email",
@@ -370,7 +372,35 @@ const BODY_FIELDS: [&str; 15] = [
     "new_password",
     "level",
     "module",
+    "first_name",
+    "last_name",
+    "company",
+    "numbers",
+    "notes",
+    "ids",
+    "caller_name",
+    "phone_directory",
 ];
+
+/// Campo a cui attribuire un corpo illeggibile: il primo segmento del
+/// percorso dell'errore (`numbers[0].type: ...` → `numbers`), altrimenti il
+/// campo citato fra apici inversi (`missing field `name``), altrimenti
+/// `body`.
+fn body_field(text: &str) -> &'static str {
+    let from_path = text
+        .split_once("target type: ")
+        .and_then(|(_, rest)| rest.split_once(": "))
+        .and_then(|(path, _)| path.split(['.', '[']).next())
+        .and_then(|top| BODY_FIELDS.iter().copied().find(|field| *field == top));
+    from_path
+        .or_else(|| {
+            BODY_FIELDS
+                .iter()
+                .copied()
+                .find(|field| text.contains(&format!("`{field}`")))
+        })
+        .unwrap_or("body")
+}
 
 impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Json<T> {
     type Rejection = ApiError;
@@ -379,12 +409,7 @@ impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Js
         match axum::Json::<T>::from_request(request, state).await {
             Ok(axum::Json(value)) => Ok(V1Json(value)),
             Err(rejection) => {
-                let text = rejection.body_text();
-                let field = BODY_FIELDS
-                    .iter()
-                    .copied()
-                    .find(|field| text.contains(&format!("`{field}`")))
-                    .unwrap_or("body");
+                let field = body_field(&rejection.body_text());
                 let status = if matches!(
                     rejection,
                     axum::extract::rejection::JsonRejection::JsonDataError(_)

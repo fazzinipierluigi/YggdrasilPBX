@@ -1,14 +1,19 @@
-//! REST della rubrica (`contacts::rest`) e servizi: permessi per livello,
-//! elenco senza email e note, duplicati, validazione con il campo,
-//! cancellazione multipla, ricerca del nome, esportazione e importazione
-//! (anteprima, tutto o niente, 413), rigenerazione solo al passaggio da
-//! vuota a piena, impostazioni, rekey al cambio di Paese, log e audit senza
-//! dati personali e isolamento dei tenant. Con MongoDB: sotto `flock`.
+//! Rubrica condivisa nella v1 (`/api/v1/contacts`, spec Fase 4 §11.1) e
+//! servizi: permessi per livello (200/201/204, 401, 403), elenco a cursore
+//! senza email e note, duplicati, validazione con il campo, cancellazione
+//! multipla, ricerca del nome, esportazione e importazione (anteprima, tutto
+//! o niente con `import_rejected`, 413 col corpo unico), rigenerazione solo
+//! al passaggio da vuota a piena, impostazioni, rekey al cambio di Paese, log
+//! e audit senza dati personali, isolamento dei tenant e scritture di
+//! un'applicazione con il suo attore. Convertiti dai casi della REST di
+//! prima (`contacts_api`). Con MongoDB: sotto `flock`.
 
+use crate::api_v1_bearer::app_with_token;
 use crate::common;
+use crate::users_service;
 
 use axum::Router;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -70,6 +75,27 @@ async fn setup_tenant(state: &AppState, tenant: &str) {
     .unwrap();
 }
 
+/// Cookie firmato `<slug>.<token>` della v1.
+fn cookie(state: &AppState, slug: &TenantSlug, token: &str) -> String {
+    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
+        axum_extra::extract::cookie::Cookie::new(
+            yggdrasil_server::auth::SESSION_COOKIE_NAME,
+            yggdrasil_auth::session::session_cookie_value(slug, token),
+        ),
+    );
+    use axum::response::IntoResponse;
+    jar.into_response()
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
 async fn add_user(state: &AppState, tenant: &str, user_id: &str, level: Option<Level>) -> String {
     let slug = TenantSlug::parse(tenant).unwrap();
     let db = state.mongo.tenant(&slug);
@@ -104,27 +130,11 @@ async fn add_user(state: &AppState, tenant: &str, user_id: &str, level: Option<L
     )
     .await
     .unwrap();
-    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
-        axum_extra::extract::cookie::Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
-        ),
-    );
-    use axum::response::IntoResponse;
-    jar.into_response()
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
+    cookie(state, &slug, &session.token)
 }
 
 fn app(state: &AppState) -> Router {
-    yggdrasil_server::contacts::rest::router(state.clone())
+    yggdrasil_server::api_v1::router(state.clone())
 }
 
 fn tenant(state: &AppState, slug: &str) -> TenantContext {
@@ -133,35 +143,51 @@ fn tenant(state: &AppState, slug: &str) -> TenantContext {
     TenantContext { slug, db }
 }
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    bytes: Vec<u8>,
+pub(crate) struct Reply {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub bytes: Vec<u8>,
 }
 
 impl Reply {
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.bytes).to_string()
     }
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         serde_json::from_slice(&self.bytes).unwrap_or(Value::Null)
+    }
+    pub fn code(&self) -> String {
+        self.json()["error"]["code"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    }
+    pub fn field(&self) -> String {
+        self.json()["error"]["field"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
     }
 }
 
-async fn send_raw(
+/// Richiesta con le intestazioni `headers` (una vuota non si manda) e il
+/// corpo, se c'è.
+pub(crate) async fn send_with(
     router: &Router,
     method: &str,
     uri: &str,
-    cookie: &str,
+    headers: &[(header::HeaderName, String)],
     body: Option<(&str, Vec<u8>)>,
 ) -> Reply {
-    let request = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(axum::http::header::COOKIE, cookie);
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        if !value.is_empty() {
+            request = request.header(name, value);
+        }
+    }
     let request = match body {
         Some((content_type, body)) => request
-            .header(axum::http::header::CONTENT_TYPE, content_type)
+            .header(header::CONTENT_TYPE, content_type)
             .body(axum::body::Body::from(body)),
         None => request.body(axum::body::Body::empty()),
     }
@@ -178,6 +204,23 @@ async fn send_raw(
         headers,
         bytes,
     }
+}
+
+async fn send_raw(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    cookie: &str,
+    body: Option<(&str, Vec<u8>)>,
+) -> Reply {
+    send_with(
+        router,
+        method,
+        uri,
+        &[(header::COOKIE, cookie.to_string())],
+        body,
+    )
+    .await
 }
 
 async fn send(
@@ -240,11 +283,18 @@ fn mario() -> Value {
 }
 
 async fn create(fx: &Fixture, body: Value) -> Reply {
-    send(&fx.router, "POST", "/acme/contacts", &fx.admin, Some(body)).await
+    send(
+        &fx.router,
+        "POST",
+        "/api/v1/contacts",
+        &fx.admin,
+        Some(body),
+    )
+    .await
 }
 
 #[tokio::test]
-async fn every_route_is_declared_with_its_level() {
+async fn contacts_200_401_403_per_route() {
     let fx = fixture().await;
     let none = add_user(&fx.state, "acme", "none", None).await;
     let elenco = add_user(&fx.state, "acme", "elenco", Some(Level::Elenco)).await;
@@ -254,85 +304,115 @@ async fn every_route_is_declared_with_its_level() {
         .unwrap()
         .to_string();
     let csv = b"Nome;Cognome\r\nAnna;Bianchi\r\n".to_vec();
-    type Route = (&'static str, String, Level, Option<(&'static str, Vec<u8>)>);
+    type Route = (
+        &'static str,
+        String,
+        Level,
+        StatusCode,
+        Option<(&'static str, Vec<u8>)>,
+    );
     let routes: Vec<Route> = vec![
-        ("GET", "/acme/contacts".into(), Level::Elenco, None),
         (
             "GET",
-            "/acme/contacts/lookup?number=0212345678".into(),
+            "/api/v1/contacts".into(),
             Level::Elenco,
+            StatusCode::OK,
             None,
         ),
-        ("GET", format!("/acme/contacts/{id}"), Level::Lettura, None),
-        ("GET", "/acme/contacts/export".into(), Level::Lettura, None),
         (
             "GET",
-            "/acme/contacts/settings".into(),
+            "/api/v1/contacts/lookup?number=0212345678".into(),
+            Level::Elenco,
+            StatusCode::OK,
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/contacts/{id}"),
             Level::Lettura,
+            StatusCode::OK,
+            None,
+        ),
+        (
+            "GET",
+            "/api/v1/contacts/export".into(),
+            Level::Lettura,
+            StatusCode::OK,
+            None,
+        ),
+        (
+            "GET",
+            "/api/v1/contacts/settings".into(),
+            Level::Lettura,
+            StatusCode::OK,
             None,
         ),
         (
             "POST",
-            "/acme/contacts".into(),
+            "/api/v1/contacts".into(),
             Level::Scrittura,
+            StatusCode::CREATED,
             Some((JSON, mario().to_string().into_bytes())),
         ),
         (
-            "PUT",
-            format!("/acme/contacts/{id}"),
+            "PATCH",
+            format!("/api/v1/contacts/{id}"),
             Level::Scrittura,
+            StatusCode::OK,
             Some((JSON, b"{}".to_vec())),
         ),
         (
             "POST",
-            "/acme/contacts/delete".into(),
+            "/api/v1/contacts/bulk-delete".into(),
             Level::Scrittura,
+            StatusCode::OK,
             Some((JSON, br#"{"ids":[]}"#.to_vec())),
         ),
         (
             "POST",
-            "/acme/contacts/import?mode=aggiungi&dry_run=true".into(),
+            "/api/v1/contacts/import?mode=aggiungi&dry_run=true".into(),
             Level::Scrittura,
+            StatusCode::OK,
             Some((CSV, csv)),
         ),
         (
             "PUT",
-            "/acme/contacts/settings".into(),
+            "/api/v1/contacts/settings".into(),
             Level::Scrittura,
+            StatusCode::OK,
             Some((JSON, br#"{"caller_name":"sempre"}"#.to_vec())),
         ),
         (
             "DELETE",
-            format!("/acme/contacts/{id}"),
+            format!("/api/v1/contacts/{id}"),
             Level::Scrittura,
+            StatusCode::NO_CONTENT,
             None,
         ),
     ];
-    for (method, uri, needed, body) in routes {
+    assert_eq!(routes.len(), 11, "le undici rotte di spec §11.1");
+    for (method, uri, needed, ok, body) in routes {
+        let r = send_raw(&fx.router, method, &uri, "", body.clone()).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {uri} anonimo");
+        assert_eq!(r.code(), "unauthenticated", "{method} {uri}");
         let r = send_raw(&fx.router, method, &uri, &none, body.clone()).await;
         assert_eq!(
             r.status,
             StatusCode::FORBIDDEN,
             "{method} {uri} senza modulo"
         );
+        assert_eq!(r.code(), "forbidden");
         for (cookie, level) in [(&elenco, Level::Elenco), (&lettura, Level::Lettura)] {
             let r = send_raw(&fx.router, method, &uri, cookie, body.clone()).await;
             if level < needed {
                 assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri} {level:?}");
+                assert_eq!(r.code(), "forbidden");
             } else {
-                assert!(
-                    r.status.is_success(),
-                    "{method} {uri} {level:?}: {}",
-                    r.status
-                );
+                assert_eq!(r.status, ok, "{method} {uri} {level:?}: {}", r.text());
             }
         }
         let r = send_raw(&fx.router, method, &uri, &fx.admin, body).await;
-        assert!(
-            r.status.is_success() || r.status == StatusCode::NOT_FOUND,
-            "{method} {uri} scrittura: {}",
-            r.status
-        );
+        assert_eq!(r.status, ok, "{method} {uri} scrittura: {}", r.text());
     }
 }
 
@@ -342,11 +422,12 @@ async fn elenco_hides_email_and_notes() {
     let elenco = add_user(&fx.state, "acme", "elenco", Some(Level::Elenco)).await;
     let created = create(&fx, mario()).await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
-    let list = send(&fx.router, "GET", "/acme/contacts", &elenco, None).await;
+    let list = send(&fx.router, "GET", "/api/v1/contacts", &elenco, None).await;
     assert_eq!(list.status, StatusCode::OK);
     let body = list.json();
-    assert_eq!(body["total"], 1);
-    assert_eq!(body["page_size"], 50);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert!(body["next_cursor"].is_null());
+    assert!(body.get("total").is_none() && body.get("page").is_none());
     let item = &body["items"][0];
     assert_eq!(item["label"], "Mario Rossi");
     assert_eq!(item["numbers"][0]["type"], "ufficio");
@@ -360,7 +441,7 @@ async fn elenco_hides_email_and_notes() {
     let detail = send(
         &fx.router,
         "GET",
-        &format!("/acme/contacts/{id}"),
+        &format!("/api/v1/contacts/{id}"),
         &fx.admin,
         None,
     )
@@ -369,8 +450,9 @@ async fn elenco_hides_email_and_notes() {
     assert_eq!(d["email"], "mario@acme.it");
     assert_eq!(d["numbers"][1]["e164"], "+393331234567");
     assert!(d["created_at"].is_string() && d["updated_at"].is_string());
-    let bad = send(&fx.router, "GET", "/acme/contacts/xyz", &fx.admin, None).await;
+    let bad = send(&fx.router, "GET", "/api/v1/contacts/xyz", &fx.admin, None).await;
     assert_eq!(bad.status, StatusCode::NOT_FOUND);
+    assert_eq!(bad.code(), "not_found");
 }
 
 #[tokio::test]
@@ -389,50 +471,50 @@ async fn create_returns_duplicates() {
     assert_eq!(dup[0]["id"], first["id"]);
     assert_eq!(dup[0]["label"], "Mario Rossi");
     assert_eq!(dup[0]["number"], "02 1234 5678");
-    // Anche l'aggiornamento li segnala.
+    // Anche la modifica li segnala.
     let id = second.json()["id"].as_str().unwrap().to_string();
-    let put = send(
+    let patch = send(
         &fx.router,
-        "PUT",
-        &format!("/acme/contacts/{id}"),
+        "PATCH",
+        &format!("/api/v1/contacts/{id}"),
         &fx.admin,
         Some(json!({"notes": "x"})),
     )
     .await;
-    assert_eq!(put.status, StatusCode::OK);
-    assert_eq!(put.json()["duplicates"].as_array().unwrap().len(), 1);
+    assert_eq!(patch.status, StatusCode::OK);
+    assert_eq!(patch.json()["duplicates"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn put_without_numbers_keeps_them() {
+async fn patch_without_numbers_keeps_them() {
     let fx = fixture().await;
     let id = create(&fx, mario()).await.json()["id"]
         .as_str()
         .unwrap()
         .to_string();
-    let uri = format!("/acme/contacts/{id}");
-    let put = send(
+    let uri = format!("/api/v1/contacts/{id}");
+    let patch = send(
         &fx.router,
-        "PUT",
+        "PATCH",
         &uri,
         &fx.admin,
         Some(json!({"company": ""})),
     )
     .await;
-    assert_eq!(put.status, StatusCode::OK, "{}", put.text());
-    let body = put.json();
+    assert_eq!(patch.status, StatusCode::OK, "{}", patch.text());
+    let body = patch.json();
     assert_eq!(body["company"], "");
     assert_eq!(body["first_name"], "Mario");
     assert_eq!(body["numbers"].as_array().unwrap().len(), 2);
-    let put = send(
+    let patch = send(
         &fx.router,
-        "PUT",
+        "PATCH",
         &uri,
         &fx.admin,
         Some(json!({"numbers": []})),
     )
     .await;
-    assert_eq!(put.json()["numbers"], json!([]));
+    assert_eq!(patch.json()["numbers"], json!([]));
 }
 
 #[tokio::test]
@@ -440,11 +522,12 @@ async fn validation_errors_name_the_field() {
     let fx = fixture().await;
     let r = create(&fx, json!({"email": "a@b.it"})).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.code(), "validation");
     assert_eq!(
-        r.json()["message"],
+        r.json()["error"]["message"],
         "Serve un nome, un cognome o un'azienda"
     );
-    assert!(r.json()["field"].is_string());
+    assert!(r.json()["error"]["field"].is_string());
     let r = create(
         &fx,
         json!({"first_name": "A", "email": "senza-chiocciola",
@@ -452,13 +535,13 @@ async fn validation_errors_name_the_field() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(r.json()["field"], "email");
+    assert_eq!(r.field(), "email");
     let r = create(
         &fx,
         json!({"first_name": "A", "numbers": [{"type": "ufficio", "number": "abc"}]}),
     )
     .await;
-    assert_eq!(r.json()["field"], "numbers");
+    assert_eq!(r.field(), "numbers");
     let r = create(
         &fx,
         json!({"first_name": "A", "numbers": [
@@ -467,7 +550,11 @@ async fn validation_errors_name_the_field() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text());
-    assert_eq!(r.json()["field"], "numbers");
+    assert_eq!(r.field(), "numbers");
+    // Un corpo con un tipo sbagliato: validazione sul campo.
+    let r = create(&fx, json!({"first_name": 3})).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text());
+    assert_eq!(r.field(), "first_name");
 }
 
 #[tokio::test]
@@ -486,16 +573,17 @@ async fn bulk_delete_limit_and_audit() {
     let r = send(
         &fx.router,
         "POST",
-        "/acme/contacts/delete",
+        "/api/v1/contacts/bulk-delete",
         &fx.admin,
         Some(json!({"ids": many})),
     )
     .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.field(), "ids");
     let r = send(
         &fx.router,
         "POST",
-        "/acme/contacts/delete",
+        "/api/v1/contacts/bulk-delete",
         &fx.admin,
         Some(json!({"ids": [ids[0], ids[1]]})),
     )
@@ -505,7 +593,7 @@ async fn bulk_delete_limit_and_audit() {
     let one = send(
         &fx.router,
         "DELETE",
-        &format!("/acme/contacts/{}", ids[2]),
+        &format!("/api/v1/contacts/{}", ids[2]),
         &fx.admin,
         None,
     )
@@ -514,7 +602,7 @@ async fn bulk_delete_limit_and_audit() {
     let again = send(
         &fx.router,
         "DELETE",
-        &format!("/acme/contacts/{}", ids[2]),
+        &format!("/api/v1/contacts/{}", ids[2]),
         &fx.admin,
         None,
     )
@@ -534,14 +622,14 @@ async fn bulk_delete_limit_and_audit() {
 }
 
 #[tokio::test]
-async fn lookup_reports_keys_and_match() {
+async fn lookup_reports_match_and_name() {
     let fx = fixture().await;
     let elenco = add_user(&fx.state, "acme", "elenco", Some(Level::Elenco)).await;
     let id = create(&fx, mario()).await.json()["id"].clone();
     let r = send(
         &fx.router,
         "GET",
-        "/acme/contacts/lookup?number=%2B39%2002%201234%205678",
+        "/api/v1/contacts/lookup?number=%2B39%2002%201234%205678",
         &elenco,
         None,
     )
@@ -551,11 +639,12 @@ async fn lookup_reports_keys_and_match() {
     assert_eq!(body["match"]["id"], id);
     assert_eq!(body["match"]["label"], "Mario Rossi");
     assert_eq!(body["name"], "Mario Rossi");
-    assert!(!body["keys"].as_array().unwrap().is_empty());
+    // Spec §11.1: solo `match` e `name`.
+    assert!(body.get("keys").is_none(), "{body}");
     let r = send(
         &fx.router,
         "GET",
-        "/acme/contacts/lookup?number=0299999999",
+        "/api/v1/contacts/lookup?number=0299999999",
         &elenco,
         None,
     )
@@ -573,18 +662,23 @@ async fn export_csv_headers_and_filter() {
     let fx = fixture().await;
     create(&fx, mario()).await;
     create(&fx, json!({"first_name": "Anna", "last_name": "Bianchi", "numbers": [{"type": "casa", "number": "0611111111"}]})).await;
-    let r = send(&fx.router, "GET", "/acme/contacts/export", &fx.admin, None).await;
+    let r = send(
+        &fx.router,
+        "GET",
+        "/api/v1/contacts/export",
+        &fx.admin,
+        None,
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK);
-    let disposition = r.headers[axum::http::header::CONTENT_DISPOSITION]
-        .to_str()
-        .unwrap();
+    let disposition = r.headers[header::CONTENT_DISPOSITION].to_str().unwrap();
     assert!(
         disposition.starts_with("attachment; filename=\"rubrica-acme-")
             && disposition.ends_with(".csv\""),
         "{disposition}"
     );
     assert!(
-        r.headers[axum::http::header::CONTENT_TYPE]
+        r.headers[header::CONTENT_TYPE]
             .to_str()
             .unwrap()
             .starts_with("text/csv")
@@ -598,7 +692,7 @@ async fn export_csv_headers_and_filter() {
     let r = send(
         &fx.router,
         "GET",
-        "/acme/contacts/export?q=bianchi",
+        "/api/v1/contacts/export?q=bianchi",
         &fx.admin,
         None,
     )
@@ -612,6 +706,12 @@ async fn export_csv_headers_and_filter() {
         .map(|e| e.subject.as_str())
         .collect();
     assert_eq!(subjects, ["2 righe, tutta", "1 righe, con filtro"]);
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e.action == "contacts.export")
+            .all(|e| e.user == "admin")
+    );
 }
 
 fn csv(rows: &[&str]) -> Vec<u8> {
@@ -627,7 +727,7 @@ async fn import(fx: &Fixture, query: &str, body: Vec<u8>) -> Reply {
     send_raw(
         &fx.router,
         "POST",
-        &format!("/acme/contacts/import?{query}"),
+        &format!("/api/v1/contacts/import?{query}"),
         &fx.admin,
         Some((CSV, body)),
     )
@@ -676,9 +776,10 @@ async fn import_is_all_or_nothing() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text());
-    let errors = r.json()["errors"].clone();
-    assert_eq!(errors[0]["row"], 3);
-    assert!(errors[0]["column"].is_string() && errors[0]["message"].is_string());
+    assert_eq!(r.code(), "import_rejected");
+    let rows = r.json()["error"]["rows"].clone();
+    assert_eq!(rows[0]["row"], 3);
+    assert!(rows[0]["column"].is_string() && rows[0]["message"].is_string());
     assert_eq!(count(&fx).await, 0);
     assert!(
         audit::list(&tenant(&fx.state, "acme").db)
@@ -688,6 +789,15 @@ async fn import_is_all_or_nothing() {
     );
     let r = import(&fx, "mode=aggiungi", b"Nome;Cognome\r\n".to_vec()).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Corpo vuoto: 422 su `file`.
+    let r = import(&fx, "mode=aggiungi", Vec::new()).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.text());
+    assert_eq!(r.code(), "validation");
+    assert_eq!(r.field(), "file");
+    // Senza `mode`: errore di validazione della query.
+    let r = import(&fx, "dry_run=true", csv(&["Anna;Bianchi;0611111111"])).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+    assert_eq!(r.code(), "validation");
 }
 
 #[tokio::test]
@@ -705,9 +815,15 @@ async fn import_aggiungi_and_sostituisci_counts_and_audit() {
         (json!(2), json!(0))
     );
     assert!(reloaded(&fx.state).await, "da vuota a piena rigenera");
-    let export = send(&fx.router, "GET", "/acme/contacts/export", &fx.admin, None)
-        .await
-        .text();
+    let export = send(
+        &fx.router,
+        "GET",
+        "/api/v1/contacts/export",
+        &fx.admin,
+        None,
+    )
+    .await
+    .text();
     let anna_id = export
         .lines()
         .find(|l| l.contains("Anna"))
@@ -759,12 +875,20 @@ async fn import_aggiungi_and_sostituisci_counts_and_audit() {
 }
 
 #[tokio::test]
-async fn import_body_over_5_mib_is_413() {
+async fn import_too_large_413_json() {
     let fx = fixture().await;
     let mut body = b"Nome;Cognome\r\n".to_vec();
     body.resize(6 * 1024 * 1024, b'a');
     let r = import(&fx, "mode=aggiungi", body).await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(r.code(), "validation", "{}", r.text());
+    assert_eq!(r.field(), "file");
+    assert!(
+        r.headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json")
+    );
     assert_eq!(count(&fx).await, 0);
 }
 
@@ -783,8 +907,8 @@ async fn regeneration_only_on_zero_crossing_and_mode() {
     assert!(!reloaded(&fx.state).await, "secondo contatto");
     send(
         &fx.router,
-        "PUT",
-        &format!("/acme/contacts/{b}"),
+        "PATCH",
+        &format!("/api/v1/contacts/{b}"),
         &fx.admin,
         Some(json!({"notes": "x"})),
     )
@@ -793,7 +917,7 @@ async fn regeneration_only_on_zero_crossing_and_mode() {
     send(
         &fx.router,
         "DELETE",
-        &format!("/acme/contacts/{a}"),
+        &format!("/api/v1/contacts/{a}"),
         &fx.admin,
         None,
     )
@@ -802,7 +926,7 @@ async fn regeneration_only_on_zero_crossing_and_mode() {
     send(
         &fx.router,
         "POST",
-        "/acme/contacts/delete",
+        "/api/v1/contacts/bulk-delete",
         &fx.admin,
         Some(json!({"ids": [b]})),
     )
@@ -817,7 +941,7 @@ async fn regeneration_only_on_zero_crossing_and_mode() {
             send(
                 &fx.router,
                 "PUT",
-                "/acme/contacts/settings",
+                "/api/v1/contacts/settings",
                 &fx.admin,
                 Some(json!({"caller_name": mode})),
             )
@@ -840,7 +964,7 @@ async fn regeneration_only_on_zero_crossing_and_mode() {
     send(
         &fx.router,
         "DELETE",
-        &format!("/acme/contacts/{id}"),
+        &format!("/api/v1/contacts/{id}"),
         &fx.admin,
         None,
     )
@@ -854,7 +978,7 @@ async fn settings_get_and_put() {
     let r = send(
         &fx.router,
         "GET",
-        "/acme/contacts/settings",
+        "/api/v1/contacts/settings",
         &fx.admin,
         None,
     )
@@ -868,7 +992,7 @@ async fn settings_get_and_put() {
     let r = send(
         &fx.router,
         "PUT",
-        "/acme/contacts/settings",
+        "/api/v1/contacts/settings",
         &fx.admin,
         Some(json!({"caller_name": "se_manca"})),
     )
@@ -877,7 +1001,7 @@ async fn settings_get_and_put() {
     let r = send(
         &fx.router,
         "GET",
-        "/acme/contacts/settings",
+        "/api/v1/contacts/settings",
         &fx.admin,
         None,
     )
@@ -889,12 +1013,14 @@ async fn settings_get_and_put() {
     let r = send(
         &fx.router,
         "PUT",
-        "/acme/contacts/settings",
+        "/api/v1/contacts/settings",
         &fx.admin,
         Some(json!({"caller_name": "boh"})),
     )
     .await;
     assert!(r.status.is_client_error());
+    assert_eq!(r.code(), "validation");
+    assert_eq!(r.field(), "caller_name");
 }
 
 #[tokio::test]
@@ -977,8 +1103,8 @@ async fn logs_and_audit_carry_no_contact_data() {
     create(&fx, json!({"first_name": "Zorbaqwx", "email": "zorba@qwx-mail.it", "numbers": [{"type": "ufficio", "number": "xx0287654321"}]})).await;
     send(
         &fx.router,
-        "PUT",
-        &format!("/acme/contacts/{id}"),
+        "PATCH",
+        &format!("/api/v1/contacts/{id}"),
         &fx.admin,
         Some(json!({"last_name": "Quuxmarker2"})),
     )
@@ -986,7 +1112,7 @@ async fn logs_and_audit_carry_no_contact_data() {
     send(
         &fx.router,
         "GET",
-        "/acme/contacts?q=zorbaqwx",
+        "/api/v1/contacts?q=zorbaqwx",
         &fx.admin,
         None,
     )
@@ -994,17 +1120,24 @@ async fn logs_and_audit_carry_no_contact_data() {
     send(
         &fx.router,
         "GET",
-        "/acme/contacts/lookup?number=0287654321",
+        "/api/v1/contacts/lookup?number=0287654321",
         &fx.admin,
         None,
     )
     .await;
-    send(&fx.router, "GET", "/acme/contacts/export", &fx.admin, None).await;
+    send(
+        &fx.router,
+        "GET",
+        "/api/v1/contacts/export",
+        &fx.admin,
+        None,
+    )
+    .await;
     import(&fx, "mode=aggiungi", b"Nome;Cognome;Ufficio\r\nZorbaqwx;Quuxmarker;0287654321x\r\nZorbaqwx;Quuxmarker;0287654321\r\n".to_vec()).await;
     send(
         &fx.router,
         "DELETE",
-        &format!("/acme/contacts/{id}"),
+        &format!("/api/v1/contacts/{id}"),
         &fx.admin,
         None,
     )
@@ -1026,29 +1159,76 @@ async fn logs_and_audit_carry_no_contact_data() {
     }
 }
 
+/// Era `page_and_query_limits_are_422`: `page` non c'è più, al suo posto
+/// `limit` e `cursor`; una ricerca troppo lunga resta 422 su `q`.
 #[tokio::test]
-async fn page_and_query_limits_are_422() {
+async fn list_limits_cursor_and_query() {
     let fx = fixture().await;
     for uri in [
-        "/acme/contacts?page=99999999999999999".to_string(),
-        "/acme/contacts?page=400".to_string(),
-        format!("/acme/contacts?q={}", "a".repeat(101)),
-        format!("/acme/contacts/export?q={}", "a".repeat(101)),
+        format!("/api/v1/contacts?q={}", "a".repeat(101)),
+        format!("/api/v1/contacts/export?q={}", "a".repeat(101)),
     ] {
         let r = send(&fx.router, "GET", &uri, &fx.admin, None).await;
         assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
-        assert!(r.json()["field"] == "page" || r.json()["field"] == "q");
+        assert_eq!(r.field(), "q", "{uri}");
+    }
+    for (uri, field) in [
+        ("/api/v1/contacts?limit=0", "limit"),
+        ("/api/v1/contacts?limit=201", "limit"),
+        ("/api/v1/contacts?limit=abc", "limit"),
+        ("/api/v1/contacts?cursor=%21%21", "cursor"),
+        // base64url valido, chiave senza separatore.
+        ("/api/v1/contacts?cursor=YWJj", "cursor"),
+    ] {
+        let r = send(&fx.router, "GET", uri, &fx.admin, None).await;
+        assert!(r.status.is_client_error(), "{uri}: {}", r.status);
+        assert_eq!(r.code(), "validation", "{uri}");
+        assert_eq!(r.field(), field, "{uri}");
     }
     let r = send(
         &fx.router,
         "GET",
-        &format!("/acme/contacts?page=399&q={}", "a".repeat(100)),
+        &format!("/api/v1/contacts?q={}", "a".repeat(100)),
         &fx.admin,
         None,
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json()["items"], json!([]));
+    // Tre contatti a pagine da due: nessuna ripetizione, poi la fine.
+    for name in ["Alfa", "Beta", "Gamma"] {
+        create(&fx, json!({"first_name": name})).await;
+    }
+    let first = send(
+        &fx.router,
+        "GET",
+        "/api/v1/contacts?limit=2",
+        &fx.admin,
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second = send(
+        &fx.router,
+        "GET",
+        &format!("/api/v1/contacts?limit=2&cursor={cursor}"),
+        &fx.admin,
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert!(second["next_cursor"].is_null());
+    let names: Vec<&str> = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["items"].as_array().unwrap())
+        .map(|item| item["first_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Alfa", "Beta", "Gamma"]);
 }
 
 #[tokio::test]
@@ -1060,12 +1240,12 @@ async fn tenant_isolation() {
         .as_str()
         .unwrap()
         .to_string();
-    let list = send(&fx.router, "GET", "/beta/contacts", &beta, None).await;
-    assert_eq!(list.json()["total"], 0);
+    let list = send(&fx.router, "GET", "/api/v1/contacts", &beta, None).await;
+    assert_eq!(list.json()["items"], json!([]));
     let get = send(
         &fx.router,
         "GET",
-        &format!("/beta/contacts/{id}"),
+        &format!("/api/v1/contacts/{id}"),
         &beta,
         None,
     )
@@ -1074,7 +1254,7 @@ async fn tenant_isolation() {
     let del = send(
         &fx.router,
         "DELETE",
-        &format!("/beta/contacts/{id}"),
+        &format!("/api/v1/contacts/{id}"),
         &beta,
         None,
     )
@@ -1083,19 +1263,34 @@ async fn tenant_isolation() {
     let look = send(
         &fx.router,
         "GET",
-        "/beta/contacts/lookup?number=0212345678",
+        "/api/v1/contacts/lookup?number=0212345678",
         &beta,
         None,
     )
     .await;
     assert!(look.json()["match"].is_null());
-    // Il cookie di un tenant non vale sull'altro.
-    let cross = send(&fx.router, "GET", "/acme/contacts", &beta, None).await;
-    assert!(cross.status.is_client_error());
+    // Il cookie di un tenant non vale sull'altro: il tenant atteso diverso è
+    // 403 `tenant_mismatch`.
+    let cross = send_with(
+        &fx.router,
+        "GET",
+        "/api/v1/contacts",
+        &[
+            (header::COOKIE, beta.clone()),
+            (
+                header::HeaderName::from_static("yggdrasil-tenant"),
+                "acme".into(),
+            ),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(cross.status, StatusCode::FORBIDDEN);
+    assert_eq!(cross.code(), "tenant_mismatch");
     let own = send(
         &fx.router,
         "GET",
-        &format!("/acme/contacts/{id}"),
+        &format!("/api/v1/contacts/{id}"),
         &fx.admin,
         None,
     )
@@ -1127,13 +1322,103 @@ async fn service_strips_email_and_notes_below_lettura() {
     }
 }
 
+/// Era `import_reports_errors_beyond_the_listed_ones`: le righe elencate
+/// stanno in `error.rows`, quelle oltre le prime cento nel messaggio.
 #[tokio::test]
-async fn import_reports_errors_beyond_the_listed_ones() {
+async fn import_errors_422_rows() {
     let fx = fixture().await;
     let rows: Vec<String> = (0..130).map(|_| "Mario;Rossi;abc".to_string()).collect();
     let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
     let r = import(&fx, "mode=aggiungi", csv(&refs)).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(r.json()["errors"].as_array().unwrap().len(), 100);
-    assert_eq!(r.json()["more"], 30);
+    assert_eq!(r.code(), "import_rejected");
+    let body = r.json();
+    assert_eq!(body["error"]["rows"].as_array().unwrap().len(), 100);
+    assert_eq!(body["error"]["rows"][0]["row"], 2);
+    assert_eq!(body["error"]["rows"][0]["column"], "Ufficio");
+    assert!(
+        body["error"]["message"].as_str().unwrap().contains("30"),
+        "{body}"
+    );
+    assert_eq!(count(&fx).await, 0);
+}
+
+/// Un'applicazione con `Contacts: Scrittura` crea, modifica e importa; le
+/// voci d'audit hanno l'attore `applicazione:<id>`.
+#[tokio::test]
+async fn app_writes_contacts_with_app_actor() {
+    let fx = users_service::fixture().await;
+    let (app_id, _, token) =
+        app_with_token(&fx, "Crm", &[(Module::Contacts, Level::Scrittura)]).await;
+    let router = yggdrasil_server::api_v1::router(fx.state.clone());
+    let auth = [(header::AUTHORIZATION, format!("Bearer {token}"))];
+    let created = send_with(
+        &router,
+        "POST",
+        "/api/v1/contacts",
+        &auth,
+        Some((JSON, mario().to_string().into_bytes())),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let patched = send_with(
+        &router,
+        "PATCH",
+        &format!("/api/v1/contacts/{id}"),
+        &auth,
+        Some((JSON, br#"{"company":"Nuova"}"#.to_vec())),
+    )
+    .await;
+    assert_eq!(patched.status, StatusCode::OK, "{}", patched.text());
+    assert_eq!(patched.json()["company"], "Nuova");
+    let detail = send_with(
+        &router,
+        "GET",
+        &format!("/api/v1/contacts/{id}"),
+        &auth,
+        None,
+    )
+    .await;
+    assert_eq!(detail.json()["email"], "mario@acme.it");
+    let imported = send_with(
+        &router,
+        "POST",
+        "/api/v1/contacts/import?mode=aggiungi",
+        &auth,
+        Some((CSV, csv(&["Anna;Bianchi;0611111111"]))),
+    )
+    .await;
+    assert_eq!(imported.status, StatusCode::OK, "{}", imported.text());
+    assert_eq!(imported.json()["created"], 1);
+
+    let actor = format!("applicazione:{app_id}");
+    let entries = audit::list(&fx.tenant.db).await.unwrap();
+    for action in ["contact.create", "contact.update", "contacts.import"] {
+        let entry = entries
+            .iter()
+            .find(|e| e.action == action)
+            .unwrap_or_else(|| panic!("audit {action}"));
+        assert_eq!(entry.user, actor, "{action}");
+    }
+    // Il contatto porta l'applicazione come autore della modifica.
+    let stored = ContactStore::shared(&fx.tenant.db)
+        .get(mongodb::bson::oid::ObjectId::parse_str(&id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.updated_by, actor);
+
+    // Senza `Contacts` il token riceve 403 sulle stesse rotte.
+    let (_, _, reader) = app_with_token(&fx, "Altro", &[(Module::Cdr, Level::Lettura)]).await;
+    let refused = send_with(
+        &router,
+        "GET",
+        "/api/v1/contacts",
+        &[(header::AUTHORIZATION, format!("Bearer {reader}"))],
+        None,
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.code(), "forbidden");
 }

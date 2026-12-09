@@ -341,3 +341,96 @@ async fn api_v1_root_is_json_404() {
         assert_eq!(body["error"]["code"], "not_found", "{path}");
     }
 }
+
+/// Ogni rotta interna del pannello (`PanelRoute`, spec §12) esiste nel
+/// router dell'applicazione: con il cookie risponde come oggi (200), con il
+/// solo Bearer valido di un'applicazione con i permessi del modulo 401.
+#[tokio::test]
+async fn every_panel_route_exists_and_refuses_bearer() {
+    use crate::api_v1_bearer::app_with_token;
+    use crate::api_v1_users::cookie_of;
+    use crate::users_service::{add_user, fixture};
+    use axum::http::header;
+    use yggdrasil_acl::{Level, Module, PanelRoute};
+
+    let _ = yggdrasil_server::panel_files::router;
+    let routes: Vec<&str> = inventory::iter::<PanelRoute>()
+        .map(|route| {
+            assert!(
+                !route.reason.trim().is_empty(),
+                "{} senza motivo",
+                route.route
+            );
+            route.route
+        })
+        .collect();
+    for wanted in [
+        "GET /{tenant}/contacts/export",
+        "POST /{tenant}/contacts/import",
+        "GET /{tenant}/me/contacts/export",
+        "POST /{tenant}/me/contacts/import",
+    ] {
+        assert!(routes.contains(&wanted), "{wanted} non dichiarata");
+    }
+
+    let fx = fixture().await;
+    let admin = add_user(&fx, "admin", &["tenant-admin", "privacy-admin"]).await;
+    let cookie = cookie_of(&fx, &admin).await;
+    let (_, _, token) = app_with_token(
+        &fx,
+        "Pannello",
+        &[
+            (Module::Contacts, Level::Scrittura),
+            (Module::Cdr, Level::Scrittura),
+            (Module::PersonalData, Level::Scrittura),
+        ],
+    )
+    .await;
+    let app = || {
+        yggdrasil_server::app_router(fx.state.clone()).layer(axum::middleware::from_fn(
+            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                request
+                    .extensions_mut()
+                    .insert(yggdrasil_server::ClientAddr(std::net::IpAddr::from([
+                        127, 0, 0, 1,
+                    ])));
+                next.run(request).await
+            },
+        ))
+    };
+    let request = |route: &str, credential: (header::HeaderName, String)| {
+        let (method, path) = route.split_once(' ').unwrap();
+        let path = path.replace("{tenant}", "acme");
+        let builder = Request::builder()
+            .method(method)
+            .header(credential.0, credential.1);
+        if method == "POST" {
+            builder
+                .uri(format!("{path}?mode=aggiungi&dry_run=true"))
+                .header(header::CONTENT_TYPE, "text/csv")
+                .body(axum::body::Body::from("Nome\r\nAnna\r\n"))
+                .unwrap()
+        } else {
+            builder.uri(path).body(axum::body::Body::empty()).unwrap()
+        }
+    };
+    for route in routes {
+        let response = app()
+            .oneshot(request(route, (header::COOKIE, cookie.clone())))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{route} con il cookie");
+        let response = app()
+            .oneshot(request(
+                route,
+                (header::AUTHORIZATION, format!("Bearer {token}")),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{route} con il solo Bearer"
+        );
+    }
+}
