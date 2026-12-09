@@ -181,11 +181,15 @@ fn dial_step(slug: &str, destinations: &str, timeout: &str, options: &str) -> St
 /// porta all'estensione `T` (il `Dial()` classico) se il server non la
 /// annulla; un canale `Local` (gamba del server, membro di un ring group,
 /// cellulare…) fa sempre il `Dial()` classico, così un solo bridge per
-/// chiamata; `YGG_SC_HANDLED` si azzera a ogni ingresso, per i `Dial` in
-/// fila dello stesso canale.
+/// chiamata; `YGG_SC_HANDLED` e `SHARED(YGG_SC_RESULT)` si azzerano a ogni
+/// ingresso, per i `Dial` in fila dello stesso canale.
 fn dial_subroutine_text(slug: &str) -> String {
     let steps = [
         format!("Set({SC_HANDLED_VAR}=)"),
+        // Seconda difesa contro l'esito di un `Dial` precedente: lo azzera
+        // anche il server dopo la guardia, ma un server ripartito potrebbe
+        // non averlo fatto.
+        format!("Set(SHARED({SC_RESULT_VAR})=)"),
         "GotoIf($[\"${CHANNEL(channeltype)}\"=\"Local\"]?plain)".to_string(),
         format!("Set({SC_DIAL_VAR}=${{ARG1}})"),
         format!("Set({SC_TIMEOUT_VAR}=${{ARG2}})"),

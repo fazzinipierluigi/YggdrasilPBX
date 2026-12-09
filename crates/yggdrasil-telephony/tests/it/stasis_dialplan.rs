@@ -332,6 +332,7 @@ fn dial_gosubs(text: &str) -> Vec<Vec<String>> {
 fn expected_subroutine(slug: &str) -> String {
     format!(
         "exten => s,1,Set(YGG_SC_HANDLED=)\n\
+         same => n,Set(SHARED(YGG_SC_RESULT)=)\n\
          same => n,GotoIf($[\"${{CHANNEL(channeltype)}}\"=\"Local\"]?plain)\n\
          same => n,Set(YGG_SC_DIAL=${{ARG1}})\n\
          same => n,Set(YGG_SC_TIMEOUT=${{ARG2}})\n\
@@ -448,6 +449,12 @@ async fn handled_reset_each_entry() {
     assert_eq!(
         body.lines().next(),
         Some("exten => s,1,Set(YGG_SC_HANDLED=)"),
+        "{body}"
+    );
+    // Anche l'esito di un `Dial` precedente, prima di ogni altro passo.
+    assert_eq!(
+        body.lines().nth(1),
+        Some("same => n,Set(SHARED(YGG_SC_RESULT)=)"),
         "{body}"
     );
     // `YGG_SC_HANDLED` rimasta da un `Dial` precedente non salta il
