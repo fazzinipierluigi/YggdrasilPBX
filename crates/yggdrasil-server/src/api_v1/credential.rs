@@ -70,13 +70,23 @@ pub async fn get_credential(
     State(state): State<AppState>,
     caller: V1Tenant,
 ) -> Result<Json<CredentialBody>, ApiError> {
+    credential_body(&state, &caller).await.map(Json)
+}
+
+/// La credenziale di `caller` senza segreti: corpo di `GET
+/// /api/v1/credential` e del messaggio `authenticated` del WebSocket degli
+/// eventi.
+pub(crate) async fn credential_body(
+    state: &AppState,
+    caller: &V1Tenant,
+) -> Result<CredentialBody, ApiError> {
     let permissions = Module::ALL
         .into_iter()
         .map(|module| (name_of(&module), name_of(&caller.caller.level(module))))
         .collect();
     let body = match &caller.caller {
         V1Caller::Session { principal, .. } => {
-            let user = users::get_user(&state, &caller.ctx, &principal.user_id).await?;
+            let user = users::get_user(state, &caller.ctx, &principal.user_id).await?;
             CredentialBody {
                 kind: "session".to_string(),
                 user_id: Some(user.id),
@@ -102,7 +112,7 @@ pub async fn get_credential(
             permissions,
         },
     };
-    Ok(Json(body))
+    Ok(body)
 }
 
 inventory::submit! {

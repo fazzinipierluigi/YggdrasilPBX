@@ -13,6 +13,7 @@ pub mod cdr;
 pub mod contacts;
 pub mod credential;
 mod error;
+pub mod events;
 mod extract;
 pub mod me;
 mod page;
@@ -25,6 +26,7 @@ pub use error::{ApiError, ErrorBody, ErrorDetail};
 pub use extract::{
     TENANT_HEADER, V1Caller, V1Json, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
 };
+pub(crate) use extract::{authenticate_bearer_value, authenticate_ws_upgrade};
 pub use page::{Cursor, DEFAULT_LIMIT, ListQuery, ListResponse, MAX_LIMIT};
 
 use crate::tenant::AppState;
@@ -292,6 +294,16 @@ pub const V1_ROUTES: &[V1Route] = &[
         method: "GET",
         path: "/api/v1/credential",
         handler: || get(credential::get_credential),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/events",
+        handler: || get(events::open),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/events/types",
+        handler: || get(events::types),
     },
     V1Route {
         method: "GET",
@@ -608,7 +620,16 @@ inventory::submit! {
         title = "Yggdrasil PBX API v1",
         description = "API REST del tenant e della piattaforma. Sessione: cookie `ygg_session`; applicazioni: `Authorization: Bearer <token>`."
     ),
-    components(schemas(ErrorBody, ErrorDetail)),
+    components(schemas(
+        ErrorBody,
+        ErrorDetail,
+        crate::events::model::EventEnvelope,
+        crate::events::model::CallEventData,
+        crate::events::model::CallEventView,
+        crate::events::model::ExtensionStateData,
+        crate::events::ws::ClientMessage,
+        crate::events::ws::ServerMessage,
+    )),
     paths(
         users::list,
         users::create,
@@ -646,6 +667,8 @@ inventory::submit! {
         cdr::export,
         calls::tenant_active,
         credential::get_credential,
+        events::open,
+        events::types,
         me::get_me,
         me::change_password,
         personal::list,

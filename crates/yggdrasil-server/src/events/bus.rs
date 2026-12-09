@@ -16,6 +16,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use super::model::{EventEnvelope, ExtensionStateData};
+use super::ws::ProtocolTimings;
 
 /// Eventi tenuti per tenant per la ripresa.
 pub const REPLAY_MAX_EVENTS: usize = 1000;
@@ -60,6 +61,9 @@ pub struct PublishedEvent {
 /// Istantanea di un tenant.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    /// `seq` dell'ultimo evento pubblicato quando l'istantanea è stata letta:
+    /// gli eventi fino a questo sono già nell'istantanea.
+    pub seq: u64,
     /// ARI raggiungibile: senza, chiamate e stati possono essere vecchi.
     pub available: bool,
     /// Chiamate aperte, nell'ordine di apertura: (`full`, `masked`).
@@ -106,6 +110,8 @@ struct Inner {
     state: Mutex<State>,
     events: broadcast::Sender<Arc<PublishedEvent>>,
     notices: broadcast::Sender<String>,
+    /// Tempi del protocollo del WebSocket (più brevi nei test).
+    timings: Mutex<ProtocolTimings>,
 }
 
 impl Default for Inner {
@@ -118,6 +124,7 @@ impl Default for Inner {
             state: Mutex::new(State::default()),
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             notices: broadcast::channel(NOTICE_CAPACITY).0,
+            timings: Mutex::new(ProtocolTimings::default()),
         }
     }
 }
@@ -257,13 +264,16 @@ impl EventBus {
     pub fn snapshot(&self, tenant: &str) -> Snapshot {
         let state = self.state();
         let available = state.available;
+        let seq = state.seq;
         let Some(tenant) = state.tenants.get(tenant) else {
             return Snapshot {
+                seq,
                 available,
                 ..Snapshot::default()
             };
         };
         Snapshot {
+            seq,
             available,
             calls: tenant
                 .calls
@@ -284,6 +294,24 @@ impl EventBus {
     /// Ricevitore degli avvisi sulle credenziali (slug del tenant).
     pub fn credential_notices(&self) -> broadcast::Receiver<String> {
         self.inner.notices.subscribe()
+    }
+
+    /// Tempi del protocollo per le connessioni che si aprono da ora.
+    pub fn protocol_timings(&self) -> ProtocolTimings {
+        *self
+            .inner
+            .timings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Cambia i tempi del protocollo (i test li accorciano).
+    pub fn set_protocol_timings(&self, timings: ProtocolTimings) {
+        *self
+            .inner
+            .timings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = timings;
     }
 }
 
@@ -389,6 +417,28 @@ mod tests {
         assert!(bus.replay_after("beta", &a.id).is_none());
         assert!(bus.replay_after("acme", "nessuno-1").is_none());
         assert!(bus.replay_after("acme", "").is_none());
+    }
+
+    #[test]
+    fn snapshot_seq_covers_published_events() {
+        let bus = EventBus::default();
+        assert_eq!(bus.snapshot("acme").seq, 0);
+        bus.publish(event("altro", 1));
+        let last = bus.publish(event("acme", 2));
+        assert_eq!(bus.snapshot("acme").seq, last.seq);
+        assert_eq!(bus.snapshot("nessuno").seq, last.seq);
+    }
+
+    #[test]
+    fn protocol_timings_are_replaceable() {
+        let bus = EventBus::default();
+        assert_eq!(bus.protocol_timings(), ProtocolTimings::default());
+        let short = ProtocolTimings {
+            auth: Duration::from_millis(5),
+            ..ProtocolTimings::default()
+        };
+        bus.clone().set_protocol_timings(short);
+        assert_eq!(bus.protocol_timings(), short);
     }
 
     #[test]

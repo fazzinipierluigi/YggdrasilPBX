@@ -9,5 +9,6 @@
 pub mod bus;
 pub mod catalog;
 pub mod model;
+pub mod ws;
 
 pub use bus::EventBus;

@@ -22,6 +22,7 @@ use axum::routing::Route;
 use axum_extra::extract::cookie::SignedCookieJar;
 use serde::de::DeserializeOwned;
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::time::Instant;
 use tower::{Layer, Service};
 use yggdrasil_acl::{Level, Module, effective_level, grantable_to_applications};
@@ -125,13 +126,19 @@ fn is_write(method: &Method) -> bool {
     )
 }
 
+/// 403 `forbidden` per una richiesta con il cookie partita da un'altra
+/// origine.
+fn cross_origin() -> ApiError {
+    ApiError::new(
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "Richiesta da un'altra origine.",
+    )
+}
+
 fn check_origin(method: &Method, headers: &HeaderMap, uri: &Uri) -> Result<(), ApiError> {
     if is_write(method) && crate::ui_auth::cross_site_headers(headers, uri) {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "Richiesta da un'altra origine.",
-        ));
+        return Err(cross_origin());
     }
     Ok(())
 }
@@ -157,25 +164,24 @@ fn ceil_secs(wait: std::time::Duration) -> u64 {
 
 /// Applicazione di un Bearer (spec §9.1-§9.5): token valido, limite di
 /// frequenza, tenant atteso, ultimo uso. Solo i rifiuti `unauthenticated`
-/// dovuti al token vanno al rilevatore. Il limite vale per ogni token
-/// riconosciuto dal segreto, anche se poi rifiutato (scaduto, revocato,
-/// applicazione sospesa, tenant diverso): a secchiello vuoto la risposta è
-/// 429. I token inventati restano fuori, così non riempiono la tabella dei
-/// limiti.
-async fn authenticate_bearer(
+/// dovuti al token vanno al rilevatore (con l'IP del client, se c'è). Il
+/// limite vale per ogni token riconosciuto dal segreto, anche se poi
+/// rifiutato (scaduto, revocato, applicazione sospesa, tenant diverso): a
+/// secchiello vuoto la risposta è 429. I token inventati restano fuori, così
+/// non riempiono la tabella dei limiti. `tenant_header` è il valore di
+/// `Yggdrasil-Tenant`, se c'è. Usata dall'estrattore e dal messaggio `auth`
+/// del WebSocket degli eventi.
+pub(crate) async fn authenticate_bearer_value(
     state: &AppState,
-    parts: &Parts,
     raw: &str,
+    ip: Option<IpAddr>,
+    tenant_header: Option<&str>,
 ) -> Result<V1Tenant, ApiError> {
     let (ctx, app) = match applications::authenticate_token(state, raw).await {
         Ok(found) => found,
         Err(rejection) => {
             return Err(match rejection {
                 TokenRejection::Unknown => {
-                    let ip = parts
-                        .extensions
-                        .get::<crate::ClientAddr>()
-                        .map(|client| client.0);
                     crate::security::runner::spawn_api_token_failure(state, ip);
                     ApiError::unauthenticated()
                 }
@@ -196,8 +202,8 @@ async fn authenticate_bearer(
         }
     };
     check_limits(state, &app.token_id)?;
-    if let Some(wanted) = parts.headers.get(TENANT_HEADER)
-        && wanted.to_str().ok() != Some(ctx.slug.as_str())
+    if let Some(wanted) = tenant_header
+        && wanted != ctx.slug.as_str()
     {
         return Err(ApiError::tenant_mismatch());
     }
@@ -206,6 +212,22 @@ async fn authenticate_bearer(
         ctx,
         caller: V1Caller::Application(app),
     })
+}
+
+/// Valore di `Yggdrasil-Tenant`: un valore con byte non validi diventa la
+/// stringa vuota, che non è mai uno slug (quindi `tenant_mismatch`).
+fn tenant_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(TENANT_HEADER)
+        .map(|value| value.to_str().unwrap_or(""))
+}
+
+/// IP del client della richiesta, se lo strato di `ClientAddr` l'ha messo.
+fn client_ip(parts: &Parts) -> Option<IpAddr> {
+    parts
+        .extensions
+        .get::<crate::ClientAddr>()
+        .map(|client| client.0)
 }
 
 /// Una richiesta dal secchiello del token: `rate_limited` se è vuoto.
@@ -221,7 +243,15 @@ fn check_limits(state: &AppState, token_id: &str) -> Result<(), ApiError> {
 /// `Authorization`, altrimenti la sessione del cookie.
 async fn authenticate_tenant(state: &AppState, parts: &Parts) -> Result<V1Tenant, ApiError> {
     match bearer_of(&parts.headers) {
-        Some(Ok(raw)) => return authenticate_bearer(state, parts, raw).await,
+        Some(Ok(raw)) => {
+            return authenticate_bearer_value(
+                state,
+                raw,
+                client_ip(parts),
+                tenant_header(&parts.headers),
+            )
+            .await;
+        }
         Some(Err(())) => return Err(ApiError::unauthenticated()),
         None => {}
     }
@@ -235,14 +265,33 @@ async fn authenticate_session(state: &AppState, parts: &Parts) -> Result<V1Tenan
     let cookie = jar
         .get(SESSION_COOKIE_NAME)
         .ok_or_else(ApiError::unauthenticated)?;
+    session_of_cookie(state, &parts.headers, cookie.value(), || {
+        parts
+            .extensions
+            .get::<MatchedPath>()
+            .is_some_and(|path| password_change_route(parts.method.as_str(), path.as_str()))
+    })
+    .await
+}
+
+/// Tenant e utente del valore del cookie di sessione (`<slug>.<token>`):
+/// tenant atteso (`Yggdrasil-Tenant` in `headers`), tenant attivo, sessione
+/// valida. Una sessione limitata (password da cambiare) passa solo se
+/// `password_change_allowed` dice che la rotta lo ammette.
+async fn session_of_cookie(
+    state: &AppState,
+    headers: &HeaderMap,
+    value: &str,
+    password_change_allowed: impl FnOnce() -> bool,
+) -> Result<V1Tenant, ApiError> {
     // Il tenant sta nel cookie: un cookie senza slug (formato di prima) non
     // vale sulla v1.
-    let (slug, token) = split_session_cookie(cookie.value());
+    let (slug, token) = split_session_cookie(value);
     let slug = slug
         .and_then(|slug| TenantSlug::parse(slug).ok())
         .ok_or_else(ApiError::unauthenticated)?;
-    if let Some(wanted) = parts.headers.get(TENANT_HEADER)
-        && wanted.to_str().ok() != Some(slug.as_str())
+    if let Some(wanted) = tenant_header(headers)
+        && wanted != slug.as_str()
     {
         return Err(ApiError::tenant_mismatch());
     }
@@ -251,21 +300,15 @@ async fn authenticate_session(state: &AppState, parts: &Parts) -> Result<V1Tenan
         return Err(ApiError::unauthenticated());
     }
     let db = state.mongo.tenant(&slug);
-    let principal = crate::auth::tenant_principal(state, &slug, &db, cookie.value())
+    let principal = crate::auth::tenant_principal(state, &slug, &db, value)
         .await
         .map_err(|rejection| match rejection {
             AuthRejection::Internal => ApiError::internal(),
             _ => ApiError::unauthenticated(),
         })?
         .ok_or_else(ApiError::unauthenticated)?;
-    if principal.must_change_password {
-        let allowed = parts
-            .extensions
-            .get::<MatchedPath>()
-            .is_some_and(|path| password_change_route(parts.method.as_str(), path.as_str()));
-        if !allowed {
-            return Err(ApiError::password_change_required());
-        }
+    if principal.must_change_password && !password_change_allowed() {
+        return Err(ApiError::password_change_required());
     }
     Ok(V1Tenant {
         ctx: TenantContext { slug, db },
@@ -274,6 +317,40 @@ async fn authenticate_session(state: &AppState, parts: &Parts) -> Result<V1Tenan
             token: token.to_string(),
         },
     })
+}
+
+/// Credenziale dell'apertura del WebSocket degli eventi (spec §10.1): il
+/// Bearer se c'è `Authorization` (vale solo lui), altrimenti la sessione del
+/// cookie con il controllo d'origine anche sul `GET` (una pagina di un altro
+/// sito non apre il WebSocket con il cookie dell'utente); `Ok(None)` se non
+/// c'è né l'una né l'altra (credenziale nel primo messaggio). La query
+/// string non si legge mai.
+pub(crate) async fn authenticate_ws_upgrade(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    ip: Option<IpAddr>,
+) -> Result<Option<V1Tenant>, ApiError> {
+    match bearer_of(headers) {
+        Some(Ok(raw)) => {
+            return authenticate_bearer_value(state, raw, ip, tenant_header(headers))
+                .await
+                .map(Some);
+        }
+        Some(Err(())) => return Err(ApiError::unauthenticated()),
+        None => {}
+    }
+    let jar = SignedCookieJar::from_headers(headers, state.key.clone());
+    let Some(cookie) = jar.get(SESSION_COOKIE_NAME) else {
+        return Ok(None);
+    };
+    if crate::ui_auth::cross_site_headers(headers, uri) {
+        return Err(cross_origin());
+    }
+    // Nessuna rotta del WebSocket serve a cambiare la password.
+    session_of_cookie(state, headers, cookie.value(), || false)
+        .await
+        .map(Some)
 }
 
 impl FromRequestParts<AppState> for V1Tenant {

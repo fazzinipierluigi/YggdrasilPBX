@@ -16,9 +16,11 @@ use yggdrasil_acl::SelfRoute;
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 
-const EXPECTED: [&str; 17] = [
+const EXPECTED: [&str; 19] = [
     "DELETE /api/v1/me/contacts/{id}",
     "GET /api/v1/credential",
+    "GET /api/v1/events",
+    "GET /api/v1/events/types",
     "GET /api/v1/me",
     "GET /api/v1/me/contacts",
     "GET /api/v1/me/contacts/export",

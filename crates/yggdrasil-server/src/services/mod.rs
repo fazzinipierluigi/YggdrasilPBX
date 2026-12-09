@@ -23,6 +23,7 @@ pub mod classes;
 pub mod conferences;
 pub mod contacts;
 mod error;
+pub mod events;
 pub mod extensions;
 pub mod firmware;
 pub mod follow_me;
