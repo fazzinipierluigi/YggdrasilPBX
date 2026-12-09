@@ -42,7 +42,7 @@ pub struct UserBody {
     pub last_login_at: Option<String>,
 }
 
-fn rfc3339(date: DateTime) -> String {
+pub(super) fn rfc3339(date: DateTime) -> String {
     date.try_to_rfc3339_string().unwrap_or_default()
 }
 

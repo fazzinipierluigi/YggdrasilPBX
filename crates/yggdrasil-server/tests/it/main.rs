@@ -5,6 +5,8 @@
 //! stato globale restano isolati come prima).
 
 mod active_calls;
+mod api_v1_applications;
+mod api_v1_bearer;
 mod api_v1_core;
 mod api_v1_inventory;
 mod api_v1_platform;

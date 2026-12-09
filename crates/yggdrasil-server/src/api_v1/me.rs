@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 /// Nome JSON di un modulo o di un livello (come nei corpi dei ruoli).
-fn name_of<T: Serialize + std::fmt::Debug>(value: &T) -> String {
+pub(super) fn name_of<T: Serialize + std::fmt::Debug>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         _ => format!("{value:?}"),

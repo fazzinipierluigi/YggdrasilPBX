@@ -4,23 +4,25 @@
 //!
 //! Il chiamante del tenant è un [`V1Caller`]: la sessione del pannello
 //! (cookie `ygg_session`, valore `<slug>.<token>`) o un'applicazione con il
-//! suo token. Per ora l'unica credenziale letta è il cookie: il Bearer si
-//! aggiungerà in [`authenticate_tenant`].
+//! suo token (`Authorization: Bearer`, spec §9.1). Se la richiesta porta
+//! `Authorization` vale solo quella: un Bearer sbagliato è 401 anche con un
+//! cookie valido, e il token non si legge mai dalla query string.
 
 use super::error::ApiError;
 use crate::auth::{AuthRejection, SESSION_COOKIE_NAME, TenantPrincipal, password_change_route};
 use crate::platform_auth::PlatformAdminId;
-use crate::services::applications::AppPrincipal;
+use crate::services::applications::{self, AppPrincipal, TokenRejection};
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{FromRequestParts, MatchedPath, Request};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::Route;
 use axum_extra::extract::cookie::SignedCookieJar;
 use serde::de::DeserializeOwned;
 use std::convert::Infallible;
+use std::time::Instant;
 use tower::{Layer, Service};
 use yggdrasil_acl::{Level, Module, effective_level, grantable_to_applications};
 use yggdrasil_auth::session::split_session_cookie;
@@ -134,8 +136,85 @@ fn check_origin(method: &Method, headers: &HeaderMap, uri: &Uri) -> Result<(), A
     Ok(())
 }
 
-/// Tenant e utente della sessione di una richiesta v1.
+/// Valore di un `Authorization: Bearer <token>`: `Some(Err(()))` se
+/// l'intestazione c'è ma non è un Bearer leggibile (altro schema, byte non
+/// validi), `None` se manca.
+fn bearer_of(headers: &HeaderMap) -> Option<Result<&str, ()>> {
+    let value = headers.get(header::AUTHORIZATION)?;
+    let Ok(value) = value.to_str() else {
+        return Some(Err(()));
+    };
+    match value.split_once(' ') {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => Some(Ok(token.trim())),
+        _ => Some(Err(())),
+    }
+}
+
+/// Secondi interi da aspettare, arrotondati per eccesso.
+fn ceil_secs(wait: std::time::Duration) -> u64 {
+    wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
+}
+
+/// Applicazione di un Bearer (spec §9.1-§9.5): token valido, tenant atteso,
+/// limite di frequenza, ultimo uso. Solo i rifiuti `unauthenticated` dovuti
+/// al token vanno al rilevatore; limiti e ultimo uso solo per un token
+/// riconosciuto, così i token inventati non riempiono la tabella dei limiti.
+async fn authenticate_bearer(
+    state: &AppState,
+    parts: &Parts,
+    raw: &str,
+) -> Result<V1Tenant, ApiError> {
+    let (ctx, app) = match applications::authenticate_token(state, raw).await {
+        Ok(found) => found,
+        Err(rejection) => {
+            return Err(match rejection {
+                TokenRejection::Unknown => {
+                    let ip = parts
+                        .extensions
+                        .get::<crate::ClientAddr>()
+                        .map(|client| client.0);
+                    crate::security::runner::spawn_api_token_failure(state, ip);
+                    ApiError::unauthenticated()
+                }
+                TokenRejection::Expired => ApiError::token_expired(),
+                TokenRejection::Revoked => ApiError::token_revoked(),
+                TokenRejection::Disabled => ApiError::application_disabled(),
+                TokenRejection::Internal => ApiError::internal(),
+            });
+        }
+    };
+    if let Some(wanted) = parts.headers.get(TENANT_HEADER)
+        && wanted.to_str().ok() != Some(ctx.slug.as_str())
+    {
+        return Err(ApiError::tenant_mismatch());
+    }
+    let allowed = match state.security.api_limits.lock() {
+        Ok(mut limits) => limits.check(&app.token_id, Instant::now()),
+        Err(poisoned) => poisoned.into_inner().check(&app.token_id, Instant::now()),
+    };
+    if let Err(wait) = allowed {
+        return Err(ApiError::rate_limited(ceil_secs(wait)));
+    }
+    applications::touch_last_used(state, &ctx, &app.token_id).await;
+    Ok(V1Tenant {
+        ctx,
+        caller: V1Caller::Application(app),
+    })
+}
+
+/// Chiamante del tenant di una richiesta v1: il Bearer se c'è
+/// `Authorization`, altrimenti la sessione del cookie.
 async fn authenticate_tenant(state: &AppState, parts: &Parts) -> Result<V1Tenant, ApiError> {
+    match bearer_of(&parts.headers) {
+        Some(Ok(raw)) => return authenticate_bearer(state, parts, raw).await,
+        Some(Err(())) => return Err(ApiError::unauthenticated()),
+        None => {}
+    }
+    authenticate_session(state, parts).await
+}
+
+/// Tenant e utente della sessione di una richiesta v1.
+async fn authenticate_session(state: &AppState, parts: &Parts) -> Result<V1Tenant, ApiError> {
     check_origin(&parts.method, &parts.headers, &parts.uri)?;
     let jar = SignedCookieJar::from_headers(&parts.headers, state.key.clone());
     let cookie = jar
@@ -223,6 +302,10 @@ impl FromRequestParts<AppState> for V1Platform {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        // Solo la sessione della piattaforma: un Bearer qui non vale mai.
+        if parts.headers.contains_key(header::AUTHORIZATION) {
+            return Err(ApiError::unauthenticated());
+        }
         check_origin(&parts.method, &parts.headers, &parts.uri)?;
         let jar = SignedCookieJar::from_headers(&parts.headers, state.key.clone());
         match crate::ui_auth::authorize_platform(state, &jar).await {

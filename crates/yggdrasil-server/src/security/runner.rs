@@ -65,10 +65,6 @@ pub async fn report_api_token_failure(state: &AppState, ip: IpAddr) {
 
 /// Lancia [`report_api_token_failure`] senza attendere. Senza IP (richiesta
 /// senza `ClientAddr`) non fa niente.
-#[expect(
-    dead_code,
-    reason = "contratto per l'ingresso Bearer della v1, che la userà (Task 4)"
-)]
 pub(crate) fn spawn_api_token_failure(state: &AppState, ip: Option<IpAddr>) {
     let Some(ip) = ip else {
         return;

@@ -7,6 +7,8 @@
 //! suo `#[utoipa::path]` in [`ApiDoc`] e la sua `PermissionDeclaration` (o
 //! `SelfRoute`).
 
+pub mod applications;
+pub mod credential;
 mod error;
 mod extract;
 pub mod me;
@@ -29,7 +31,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use utoipa::OpenApi;
-use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use yggdrasil_acl::{Level, Module};
 
 /// Una rotta della v1: metodo, percorso completo e costruttore del suo
@@ -42,8 +44,9 @@ pub struct V1Route {
 
 /// Tutte le rotte della v1. Le rotte del tenant hanno la guardia
 /// [`v1_permission`] (e la loro `PermissionDeclaration` più sotto); quelle di
-/// `me` chiedono solo la sessione dell'utente ([`V1User`]); quelle della piattaforma estraggono
-/// [`V1Platform`].
+/// `me` chiedono solo la sessione dell'utente ([`V1User`]), `credential`
+/// qualunque credenziale del tenant ([`V1Tenant`]); quelle della piattaforma
+/// estraggono [`V1Platform`].
 pub const V1_ROUTES: &[V1Route] = &[
     V1Route {
         method: "GET",
@@ -125,6 +128,66 @@ pub const V1_ROUTES: &[V1Route] = &[
     },
     V1Route {
         method: "GET",
+        path: "/api/v1/applications",
+        handler: || {
+            get(applications::list).route_layer(v1_permission(Module::Applications, Level::Elenco))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/applications",
+        handler: || {
+            post(applications::create)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/applications/{id}",
+        handler: || {
+            get(applications::get_one)
+                .route_layer(v1_permission(Module::Applications, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/applications/{id}",
+        handler: || {
+            patch(applications::patch)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/applications/{id}",
+        handler: || {
+            delete(applications::delete_one)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/applications/{id}/tokens",
+        handler: || {
+            post(applications::create_token)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/applications/{id}/tokens/{token_id}",
+        handler: || {
+            delete(applications::revoke_token)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/credential",
+        handler: || get(credential::get_credential),
+    },
+    V1Route {
+        method: "GET",
         path: "/api/v1/me",
         handler: || get(me::get_me),
     },
@@ -182,12 +245,16 @@ platform!("PUT /api/v1/platform/tenants/{slug}/users/{id}/roles");
 platform!("POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset");
 platform!("GET /api/v1/platform/tenants/{slug}/roles");
 
-/// Dichiara un permesso di modulo per una rotta del tenant.
+/// Dichiara un permesso di modulo per una rotta del tenant (modulo
+/// `Users` se non indicato).
 macro_rules! declare {
     ($level:ident, $operation:literal, $route:literal) => {
+        declare!(Users, $level, $operation, $route);
+    };
+    ($module:ident, $level:ident, $operation:literal, $route:literal) => {
         inventory::submit! {
             yggdrasil_acl::PermissionDeclaration {
-                module: Module::Users,
+                module: Module::$module,
                 level: Level::$level,
                 operation: $operation,
                 route: $route,
@@ -234,6 +301,49 @@ declare!(
     "GET /api/v1/permissions/modules"
 );
 
+declare!(
+    Applications,
+    Elenco,
+    "api_v1.applications.list",
+    "GET /api/v1/applications"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.create",
+    "POST /api/v1/applications"
+);
+declare!(
+    Applications,
+    Lettura,
+    "api_v1.applications.read",
+    "GET /api/v1/applications/{id}"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.update",
+    "PATCH /api/v1/applications/{id}"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.delete",
+    "DELETE /api/v1/applications/{id}"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.token_create",
+    "POST /api/v1/applications/{id}/tokens"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.token_revoke",
+    "DELETE /api/v1/applications/{id}/tokens/{token_id}"
+);
+
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
         route: "GET /api/v1/openapi.json",
@@ -246,7 +356,7 @@ inventory::submit! {
 #[openapi(
     info(
         title = "Yggdrasil PBX API v1",
-        description = "API REST del tenant e della piattaforma. Sessione: cookie `ygg_session`."
+        description = "API REST del tenant e della piattaforma. Sessione: cookie `ygg_session`; applicazioni: `Authorization: Bearer <token>`."
     ),
     components(schemas(ErrorBody, ErrorDetail)),
     paths(
@@ -263,6 +373,14 @@ inventory::submit! {
         roles::patch,
         roles::delete_one,
         roles::modules,
+        applications::list,
+        applications::create,
+        applications::get_one,
+        applications::patch,
+        applications::delete_one,
+        applications::create_token,
+        applications::revoke_token,
+        credential::get_credential,
         me::get_me,
         me::change_password,
         platform::list_users,
@@ -284,6 +402,10 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
                 crate::auth::SESSION_COOKIE_NAME,
             ))),
+        );
+        components.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
         );
         components.add_security_scheme(
             "platform_session",

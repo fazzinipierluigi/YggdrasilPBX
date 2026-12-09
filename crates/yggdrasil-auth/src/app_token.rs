@@ -111,7 +111,7 @@ impl std::fmt::Debug for NewTokenValue {
 }
 
 /// Token letto da una richiesta: slug e id in chiaro, segreto privato.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct ParsedToken<'a> {
     pub slug: &'a str,
     pub id: &'a str,
