@@ -187,7 +187,7 @@ fn fail(error: ServiceError, subject: Subject) -> ManageError {
 
 // --------------------------------------------------------------- viste ----
 
-fn access_level(level: Level) -> AccessLevel {
+pub(crate) fn access_level(level: Level) -> AccessLevel {
     match level {
         Level::Nessuno => AccessLevel::Nessuno,
         Level::Elenco => AccessLevel::Elenco,
@@ -196,7 +196,7 @@ fn access_level(level: Level) -> AccessLevel {
     }
 }
 
-fn level_of(level: AccessLevel) -> Level {
+pub(crate) fn level_of(level: AccessLevel) -> Level {
     match level {
         AccessLevel::Nessuno => Level::Nessuno,
         AccessLevel::Elenco => Level::Elenco,
@@ -206,14 +206,14 @@ fn level_of(level: AccessLevel) -> Level {
 }
 
 /// Nome del modulo come nell'API (`Users`).
-fn module_key(module: Module) -> String {
+pub(crate) fn module_key(module: Module) -> String {
     format!("{module:?}")
 }
 
 /// Voci dei permessi dal modulo: un modulo sconosciuto è un errore del
 /// campo; le voci `Nessuno` si tolgono (i moduli assenti valgono
 /// `Nessuno`).
-fn grant_entries(grants: &[GrantView]) -> Result<Vec<GrantEntry>, ManageError> {
+pub(crate) fn grant_entries(grants: &[GrantView]) -> Result<Vec<GrantEntry>, ManageError> {
     grants
         .iter()
         .filter(|grant| grant.level != AccessLevel::Nessuno)
@@ -235,7 +235,7 @@ fn grant_entries(grants: &[GrantView]) -> Result<Vec<GrantEntry>, ManageError> {
         .collect()
 }
 
-fn row(user: UserView, actions: users::UserActions) -> UserRow {
+pub(crate) fn row(user: UserView, actions: users::UserActions) -> UserRow {
     UserRow {
         local: matches!(user.auth_source, AuthSource::Local),
         last_login_unix: user
@@ -331,7 +331,7 @@ async fn role_choices(
         .collect())
 }
 
-fn role_row(actor: &Actor, role: RoleView) -> RoleRow {
+pub(crate) fn role_row(actor: &Actor, role: RoleView) -> RoleRow {
     let (editable, deletable) = roles::role_actions(actor, &role);
     RoleRow {
         grants: role
@@ -354,7 +354,7 @@ fn role_row(actor: &Actor, role: RoleView) -> RoleRow {
 }
 
 /// Catalogo dei moduli con il livello più alto che `actor` può concedere.
-fn modules(actor: &Actor) -> Vec<ModuleView> {
+pub(crate) fn modules(actor: &Actor) -> Vec<ModuleView> {
     let (caps, _) = roles::grant_caps(actor);
     roles::module_catalog()
         .into_iter()
@@ -377,7 +377,7 @@ fn chosen_password(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-fn new_user(input: UserInput) -> NewUser {
+pub(crate) fn new_user(input: UserInput) -> NewUser {
     NewUser {
         username: input.username.trim().to_string(),
         display_name: input.display_name,

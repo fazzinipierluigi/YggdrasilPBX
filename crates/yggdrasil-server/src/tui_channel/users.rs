@@ -12,20 +12,19 @@ use crate::services::ServiceError;
 use crate::services::actor::Actor;
 use crate::services::roles::{self, NewRole, RolePatch, RoleView};
 use crate::services::users::{
-    self, CreatedUser, NewUser, Page, PageRequest, UserActions, UserFilter, UserPatch, UserView,
+    self, CreatedUser, Page, PageRequest, UserFilter, UserPatch, UserView,
 };
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{app_state, require_platform, require_tenant};
+use crate::ui_users;
 use serde::Serialize;
 use serde_json::Value;
-use yggdrasil_acl::{GrantEntry, Level, Module, RequiredPermission};
-use yggdrasil_auth::user::AuthSource;
+use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_db::{TenantSlug, get_tenant};
 use yggdrasil_tui::{ManageError, Op};
 use yggdrasil_ui::server::{
-    AccessLevel, CreatedUserView, GrantView, ModuleView, PasswordResetView,
-    PlatformTenantUsersView, RoleChoice, RoleInput, RoleRow, RolesView, SERVICE_UNAVAILABLE,
-    UserActionsView, UserInput, UserRow, UsersView,
+    CreatedUserView, PasswordResetView, PlatformTenantUsersView, RoleChoice, RoleInput, RolesView,
+    SERVICE_UNAVAILABLE, UserInput, UserRow, UsersView,
 };
 use yggdrasil_ui::users as text;
 
@@ -104,74 +103,6 @@ fn role_error(error: ServiceError) -> ManageError {
     service_error(error, text::ROLE_NOT_FOUND)
 }
 
-fn access(level: Level) -> AccessLevel {
-    match level {
-        Level::Nessuno => AccessLevel::Nessuno,
-        Level::Elenco => AccessLevel::Elenco,
-        Level::Lettura => AccessLevel::Lettura,
-        Level::Scrittura => AccessLevel::Scrittura,
-    }
-}
-
-fn level(access: AccessLevel) -> Level {
-    match access {
-        AccessLevel::Nessuno => Level::Nessuno,
-        AccessLevel::Elenco => Level::Elenco,
-        AccessLevel::Lettura => Level::Lettura,
-        AccessLevel::Scrittura => Level::Scrittura,
-    }
-}
-
-fn module_name(module: Module) -> String {
-    serde_json::to_value(module)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
-fn grants_of(grants: &[GrantView]) -> Result<Vec<GrantEntry>, ManageError> {
-    grants
-        .iter()
-        .map(|grant| {
-            serde_json::from_value::<Module>(Value::String(grant.module.clone()))
-                .map(|module| GrantEntry {
-                    module,
-                    level: level(grant.level),
-                })
-                .map_err(|_| ManageError::at("grants", text::INVALID_GRANTS))
-        })
-        .collect()
-}
-
-fn unix(date: mongodb::bson::DateTime) -> i64 {
-    date.timestamp_millis().div_euclid(1000)
-}
-
-fn user_row(view: UserView, actions: UserActions) -> UserRow {
-    let local = match view.auth_source {
-        AuthSource::Local => true,
-    };
-    UserRow {
-        id: view.id,
-        username: view.username,
-        display_name: view.display_name,
-        email: view.email,
-        active: view.active,
-        must_change_password: view.must_change_password,
-        local,
-        roles: view.roles,
-        extension: view.extension,
-        last_login_unix: view.last_login_at.map(unix),
-        actions: UserActionsView {
-            edit: actions.edit,
-            toggle_active: actions.toggle_active,
-            delete: actions.delete,
-            reset_password: actions.reset_password,
-            set_roles: actions.set_roles,
-        },
-    }
-}
-
 async fn user_rows(
     tenant: &TenantContext,
     actor: &Actor,
@@ -183,7 +114,7 @@ async fn user_rows(
     Ok(views
         .into_iter()
         .zip(actions)
-        .map(|(view, a)| user_row(view, a))
+        .map(|(view, a)| ui_users::row(view, a))
         .collect())
 }
 
@@ -220,53 +151,9 @@ fn role_choices(actor: &Actor, views: &[RoleView]) -> Vec<RoleChoice> {
             slug: role.slug.clone(),
             name: role.name.clone(),
             is_system: role.is_system,
-            assignable: users::can_grant(actor, &role.grants),
+            assignable: roles::assignable(actor, &role.grants),
         })
         .collect()
-}
-
-fn role_row(actor: &Actor, role: RoleView) -> RoleRow {
-    let actions = roles::role_actions(actor, &role);
-    RoleRow {
-        grants: role
-            .grants
-            .iter()
-            .map(|grant| GrantView {
-                module: module_name(grant.module),
-                level: access(grant.level),
-            })
-            .collect(),
-        slug: role.slug,
-        name: role.name,
-        description: role.description,
-        priority: role.priority,
-        is_system: role.is_system,
-        users: role.users,
-        editable: actions.editable,
-        deletable: actions.deletable,
-    }
-}
-
-fn module_views(actor: &Actor) -> Vec<ModuleView> {
-    roles::module_catalog()
-        .into_iter()
-        .map(|info| ModuleView {
-            module: module_name(info.module),
-            label: info.label.to_string(),
-            description: info.description.to_string(),
-            max_level: access(roles::max_level(actor, info.module)),
-        })
-        .collect()
-}
-
-fn new_user(input: UserInput) -> NewUser {
-    NewUser {
-        username: input.username,
-        display_name: input.display_name,
-        email: Some(input.email),
-        password: Some(input.password).filter(|password| !password.is_empty()),
-        roles: input.roles,
-    }
 }
 
 fn created_view(row: UserRow, created: &CreatedUser) -> CreatedUserView {
@@ -363,7 +250,7 @@ async fn created_of(caller: &Caller, input: UserInput) -> Result<Value, ManageEr
         &caller.state,
         &caller.tenant,
         &caller.actor,
-        new_user(input),
+        ui_users::new_user(input),
     )
     .await
     .map_err(user_error)?;
@@ -396,7 +283,7 @@ fn role_input_new(input: RoleInput) -> Result<NewRole, ManageError> {
         name: input.name,
         description: Some(input.description),
         priority: Some(input.priority),
-        grants: grants_of(&input.grants)?,
+        grants: ui_users::grant_entries(&input.grants)?,
     })
 }
 
@@ -461,10 +348,10 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             json_of(RolesView {
                 roles: views
                     .into_iter()
-                    .map(|role| role_row(&caller.actor, role))
+                    .map(|role| ui_users::role_row(&caller.actor, role))
                     .collect(),
-                modules: module_views(&caller.actor),
-                max_priority: roles::max_priority(&caller.actor),
+                modules: ui_users::modules(&caller.actor),
+                max_priority: roles::grant_caps(&caller.actor).1,
                 can_write: users::can_write(&caller.actor),
             })
         }
@@ -473,7 +360,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             let view = roles::get_role(&caller.state, &caller.tenant, &slug)
                 .await
                 .map_err(role_error)?;
-            json_of(role_row(&caller.actor, view))
+            json_of(ui_users::role_row(&caller.actor, view))
         }
         Op::RoleCreate { input } => {
             let caller = tenant_caller(&t, SCRITTURA).await?;
@@ -485,7 +372,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             )
             .await
             .map_err(role_error)?;
-            json_of(role_row(&caller.actor, view))
+            json_of(ui_users::role_row(&caller.actor, view))
         }
         Op::RoleUpdate { input } => {
             let caller = tenant_caller(&t, SCRITTURA).await?;
@@ -493,7 +380,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
                 name: Some(input.name),
                 description: Some(Some(input.description)),
                 priority: Some(input.priority),
-                grants: Some(grants_of(&input.grants)?),
+                grants: Some(ui_users::grant_entries(&input.grants)?),
             };
             let view = roles::update_role(
                 &caller.state,
@@ -504,7 +391,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             )
             .await
             .map_err(role_error)?;
-            json_of(role_row(&caller.actor, view))
+            json_of(ui_users::role_row(&caller.actor, view))
         }
         Op::RoleDelete { slug } => {
             let caller = tenant_caller(&t, SCRITTURA).await?;
@@ -515,7 +402,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         }
         Op::ModuleCatalog => {
             let caller = tenant_caller(&t, ELENCO).await?;
-            json_of(module_views(&caller.actor))
+            json_of(ui_users::modules(&caller.actor))
         }
         Op::PasswordChange {
             current_password,
