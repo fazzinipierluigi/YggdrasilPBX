@@ -1,6 +1,6 @@
 # Roadmap
 
-Aggiornato: 2026-12-08
+Aggiornato: 2026-12-09
 
 Fonte: `docs/kickoff.md` §15 (dodici fasi), con il catalogo funzionale in
 `docs/feature-catalog.md` come dettaglio delle fasi 2-8. Stato reale verificato sul codice
@@ -28,6 +28,23 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 - Docker usato solo come strumento di test (container MongoDB della suite, test di
   installazione su matrice di distribuzioni); il prodotto non usa container.
 
+## Fase 4, pezzo 1: utenti e ruoli, scheletro della v1 (branch `feat/phase4-users-roles`, merge dopo la revisione finale)
+
+Utenti del tenant (creazione con password temporanea scelta o generata e cambio obbligatorio,
+modifica, disattivazione, cancellazione con ruoli, sessioni, contatti personali e legame
+all'interno) e ruoli personalizzati, con le regole di concessione nei servizi
+(`services::users`, `services::roles`): nessuna scalata dei livelli, nessuna azione su chi ha
+permessi più alti, niente su se stessi, ultimo gestore protetto, breakglass fuori dal conto.
+Modulo nuovo `Users` (seed 9), migrazione 3 degli utenti, cookie `<slug>.<token>`, sessione
+limitata uguale su REST, v1, pannello e TUI (`PASSWORD_CHANGE_ROUTES`). API v1: errore unico,
+cursore, `Yggdrasil-Tenant`, OpenAPI 3.1 pubblica, rotte di utenti, ruoli, catalogo dei moduli,
+`me` e piattaforma da una sola tabella `V1_ROUTES`. Pannello (`/{t}/admin/users`,
+`/{t}/admin/roles`, `/{t}/password`, pagina «Tenant» della piattaforma) e TUI con le stesse
+regole. Prova end-to-end f4a (135 verifiche) verde su debian-12 e alpine-3.22, da sola e nei
+giri completi (4584 e 4585 verifiche); suite della workspace 3600 test verdi. Chiude
+l'eccezione «utenti oltre al primo in MongoDB» della Fase 3. Il Bearer per le applicazioni e
+le altre risorse della v1 arrivano nei pezzi successivi.
+
 ## Fase 3 chiusa (2026-12-08)
 
 Con il pezzo 8 la Fase 3 (provisioning e rubriche, scomposizione in
@@ -50,7 +67,9 @@ Criteri d'uscita della scomposizione (spec del pezzo 8, §23):
 Eccezioni e limiti dichiarati della fase:
 - **contatti personali non nella TUI** (la TUI è la console dell'amministratore, che non legge i
   contatti altrui);
-- **utenti oltre al primo in MongoDB**: la gestione degli utenti del tenant non esiste ancora;
+- **utenti oltre al primo in MongoDB**: la gestione degli utenti del tenant non esiste ancora
+  (**chiusa** il 2026-12-09 dal pezzo 1 della Fase 4: utenti e ruoli da pannello, TUI, API v1 e
+  piattaforma, prova end-to-end f4a);
 - **contatti personali non sulle postazioni**: il telefono tiene la rubrica fino al caricamento
   successivo e l'occupante seguente vedrebbe i contatti del precedente (backlog: elenco
   personale solo con la ricerca remota, senza copia locale);
@@ -259,7 +278,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) chiuso (merge in `develop` il 2026-11-30). Pezzo 6 (registrazioni ed esportazione del registro, §5, spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) chiuso (merge in `develop` il 2026-12-01), con la prova end-to-end (sezione 16l) verde su debian-12 e alpine-3.22. Pezzo 7 (sicurezza, §9: firewall applicativo, rilevamento delle intrusioni, controllo dell'hardening, spec `docs/superpowers/specs/2026-12-01-phase2-security-design.md`) chiuso (merge in `develop` il 2026-12-02), con la prova end-to-end (sezione 16m) verde su debian-12 e alpine-3.22. Pezzo 8 (backup e ripristino, §11, spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`) chiuso (merge in `develop` il 2026-12-04): backup interni opzionali e spenti di default, ripristino di un tenant a caldo e ripristino completo a freddo, prova end-to-end nella sezione 16n verde su debian-12 e alpine-3.22. La Fase 2 è chiusa |
 | 3 | Provisioning e rubriche | **Chiusa** il 2026-12-08, in otto pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`): telefoni e provisioning HTTPS (16o), catalogo dei modelli e tasti (16p), file personalizzati e firmware (16q), SIP su TLS e SRTP (16r), TFTP integrato e guida DHCP (16s; Plug-and-Play rinviato alla Fase 11), rubrica condivisa e nome del chiamante (16t), contatti personali e legame utente-interno (16u), directory per i telefoni (16v). Pezzi 1-7 in `develop`, pezzo 8 sul branch `feat/phase3-phone-directory` in attesa del merge. Giro completo verde su debian-12 (4448 verifiche) e alpine-3.22 (4450). Criteri d'uscita, eccezioni dichiarate e prove a mano su hardware nella voce «Fase 3 chiusa» |
-| 4 | API/WebSocket/Web CTI | Da fare |
+| 4 | API/WebSocket/Web CTI | In corso, in pezzi (scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 1 (utenti e ruoli, scheletro della v1 con errore unico, cursore e OpenAPI, recupero dalla piattaforma; spec `docs/superpowers/specs/2026-12-08-phase4-users-roles-design.md`) completato sul branch `feat/phase4-users-roles`, merge dopo la revisione finale: prova end-to-end f4a verde su debian-12 e alpine-3.22 nei giri completi (4584 e 4585 verifiche), suite della workspace 3600 test verdi. Prossimo: pezzo 2 |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
 | 6 | AI Agents v1: vault, tre tipi di tool, tool di sistema, tre fasi, Agent Studio | Da fare; `yggdrasil-bifrost`, `yggdrasil-vault`, `yggdrasil-sandbox`, `muspell` vuoti |
 | 7 | Contact center | Da fare |

@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -36,6 +36,10 @@
 #   16v: 16c, come la 16t; rifà da sé direct_tls e il provisioning di
 #        piattaforma (la 16o (fine) li toglie) e usa gli aiuti delle 16m,
 #        16n, 16o, 16p, 16q, 16s, 16t e 16u, che skip_section lascia definiti
+#   f4a: 16c (tenant acme e beta, amministratore della piattaforma); gira
+#        dopo la 16v con login propri e usa gli aiuti delle 16b, 16c, 16e e
+#        16h (ui_request, reload_ok_since, tui_*, api_json…), che
+#        skip_section lascia definiti
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -442,8 +446,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -7298,6 +7302,10 @@ check "l'uscita dice «Ripristino completo riuscito.» e che Asterisk si rigener
 check "l'uscita non contiene l'identità della chiave né la password SIP" \
     not grep -qF -e "$bk_identity" -e "$bk_pass" /root/bk-restore-completo.out /root/bk-restore-completo.err
 check "il servizio ($init_system) riparte: sano, con Asterisk e ARI" bk_up
+# Fotografia di beta prima dei login: dalla Fase 4 il login scrive
+# last_login_at nel documento dell'utente (spec utenti e ruoli, §7.1).
+check "fotografia di tenant_beta subito dopo il ripristino, prima dei login" \
+    bk_mongo impronta tenant_beta "$bk_tmp/ripristinato-beta.txt"
 check "sessioni nuove: piattaforma, amministratore di acme, amministratore di beta" bk_login_all
 check "l'amministratore di acme legge l'interno 180 entro 60 s" wait_for 60 bk_admin_ok
 check "interno 180 a posto: nome «Prova backup 180»" test "$(bk_ext_field display_name)" = "Prova backup 180"
@@ -7309,7 +7317,7 @@ check "fotografie dopo il ripristino completo lette" bk_snapshot_ok completo
 check "gli indici di tenant_acme (unici compresi) sono tornati quelli di prima" bk_same prima completo indici
 # Il ripristino completo svuota gli hash dei PIN scritti di ogni tenant
 # ripristinato (spec §7.4): voicemail_written_pins non si confronta.
-check "tenant_beta com'era (impronta uguale a prima, hash dei PIN a parte)" bk_same_but_pins pre-ripristino completo beta
+check "tenant_beta com'era (impronta uguale a prima, hash dei PIN a parte)" bk_same_but_pins pre-ripristino ripristinato beta
 check "tenant_beta: hash dei PIN scritti svuotati dal ripristino completo" \
     grep -qx 'voicemail_written_pins 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' "$bk_tmp/completo-beta.txt"
 ui_status=$(api bk-int-dup2 POST "/$tenant_slug/extensions" "$acme_cookie" 'number=180&display_name=Doppione')
@@ -11036,12 +11044,12 @@ grep -v '^; yggdrasil: generato il ' "$ct_conf" > "$ct_tmp/extensions-prima.conf
 check "extensions.conf letto prima del primo contatto (senza la riga della data: ${ct_sha_before:0:12})" test -n "$ct_sha_before"
 check "prima del primo contatto extensions.conf non ha né il context tenant-$tenant_slug-cnam né un Gosub" ct_conf_lacks_cnam
 
-echo "-- 1. seed: tenant-admin Contacts Scrittura, privacy-admin Nessuno, versione 8 del seed, migrazione 18 e indici"
+echo "-- 1. seed: tenant-admin Contacts Scrittura, privacy-admin Nessuno, versioni 8 e 9 del seed, migrazione 18 e indici"
 check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubrica-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi solo la 9, modulo Users della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -11920,11 +11928,11 @@ pc_sha0=$(ct_conf_sha)
 grep -v '^; yggdrasil: generato il ' "$ct_conf" > /root/extensions-prima-16u.conf
 check "SHA-256 di extensions.conf prima del primo legame (senza la riga della data: ${pc_sha0:0:12})" test -n "$pc_sha0"
 
-echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8"
+echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8 (più la 9 della Fase 4)"
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9 (modulo Users della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -12794,10 +12802,10 @@ check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y0 "$dv_mac_y.cfg")" = "200"
 check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
     test "$(grep -c '^remote_phonebook\.\|^features\.remote_phonebook' /root/dv-y0.body || true)" = "0"
 
-echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8; GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
+echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9 della Fase 4); GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8" grep -qE '^migrazioni yggdrasil-acl (.*,)?8$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9 (modulo Users della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9$' "$rec_relay_file"
 ui_status=$(api dv-predefiniti GET "/$tenant_slug/provisioning/directory" "$acme_cookie")
 check "GET /$tenant_slug/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -13468,6 +13476,573 @@ pid_before=$(asterisk_pid)
 
 else
     skip_section 16v
+fi
+if want f4a; then
+echo "== f4a. utenti e ruoli: OpenAPI, errore unico e tenant, ruoli e scalata, sessione limitata e cambio della password, paginazione, disattivazione, se stessi e ultimo gestore, piattaforma e privacy, cancellazione con interno e contatti personali, TUI, audit e riservatezza"
+# Spec di utenti e ruoli (Fase 4, pezzo 1), §17 (sezione scritta dal Task 7
+# del piano): gira dopo la 16v e prima dei controlli finali; chiede solo la
+# 16c (tenant acme e beta, amministratore della piattaforma). Tutto passa
+# dalla v1 (/api/v1, cookie ygg_session = <slug>.<token> dal login) salvo
+# gli interni e i contatti personali (REST di oggi), la TUI (caso 11) e due
+# letture in MongoDB con mongo_rec (f4a-stato per la cancellazione del caso
+# 9, f4a-audit per il caso 10). Login nuovi per l'amministratore di acme
+# (mrossi) e per la piattaforma: le sezioni precedenti possono aver chiuso
+# le sessioni (ripristino della 16n).
+#
+# Utenti operatore (ruolo centralinista: Extensions Lettura, Contacts
+# Scrittura), legato-f4a (legato all'interno 147, un contatto personale
+# «Studio F4a» e la scelta del nome personale) e riserbo-f4a (creato dalla
+# piattaforma, poi privacy-admin). Verificati liberi nell'intero script:
+# nessun'altra sezione usa l'interno 147, gli utenti operatore, legato-f4a,
+# riserbo-f4a, i ruoli centralinista e privacy-f4a né il prefisso f4a_ delle
+# variabili e dei file.
+# Nessuna password né cookie nel log del test: f4a_show oscura
+# generated_password nei corpi stampati, le password passano a curl e alla
+# TUI senza essere stampate.
+#
+# Scostamenti dalla spec (§17) e dall'ordine:
+# - caso 7: chi agisce con Users: Scrittura propria è lui stesso un gestore
+#   attivo e su di sé riceve 403 (§6.4), quindi dal tenant non si arriva a
+#   last_user_manager; il 409 si prova con la piattaforma (§6.5 vale anche
+#   per lei) che toglie i ruoli all'unico gestore del tenant beta (mrossi:
+#   l'altro utente di beta, privacy, non ha Users);
+# - caso 8: la piattaforma reimposta la password di mrossi di acme con una
+#   password scelta; mrossi rientra con la sessione limitata e la cambia di
+#   nuovo in password123, che le sezioni successive e la TUI usano;
+# - caso 9: «extensions.conf coerente» è lo SHA-256 (senza la riga della
+#   data) uguale a quello di prima del legame;
+# - ordine: 1-9, 11, pulizia (ruolo in uso 409 in_use, poi utenti e ruolo
+#   cancellati) e per ultimo il 10, che cerca nell'audit e nei log tutto
+#   quello che la sezione ha fatto.
+f4a_ext=147
+f4a_admin_password=password123
+f4a_op_password2=Operatore-f4a-2
+f4a_reset_password=Reimpostata-f4a-9
+f4a_link_password1=Legato-f4a-1
+f4a_link_password2=Legato-f4a-2
+f4a_conf=/etc/yggdrasil/asterisk/extensions.conf
+f4a_routes_expected='DELETE /api/v1/roles/{slug}|DELETE /api/v1/users/{id}|GET /api/v1/me|GET /api/v1/permissions/modules|GET /api/v1/platform/tenants/{slug}/roles|GET /api/v1/platform/tenants/{slug}/users|GET /api/v1/roles|GET /api/v1/roles/{slug}|GET /api/v1/users|GET /api/v1/users/{id}|PATCH /api/v1/roles/{slug}|PATCH /api/v1/users/{id}|POST /api/v1/me/password|POST /api/v1/platform/tenants/{slug}/users|POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset|POST /api/v1/roles|POST /api/v1/users|POST /api/v1/users/{id}/password-reset|PUT /api/v1/platform/tenants/{slug}/users/{id}/roles|PUT /api/v1/users/{id}/roles'
+
+# f4a_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: una richiesta alla v1
+# (o alla REST di oggi) con il cookie e il corpo JSON facoltativo; stampa il
+# codice HTTP, corpo in /root/ui-f4a-<nome>.body.
+f4a_v1() {
+    local name=$1 method=$2 path=$3 cookie=$4
+    local -a args=(-X "$method")
+    [ "$cookie" = - ] || args+=(-H "Cookie: $cookie")
+    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
+    ui_request "f4a-$name" "${args[@]}" "$ui_base$path"
+}
+# f4a_show <nome> <stato>: diagnostica prima di un controllo, il codice e
+# l'inizio del corpo (generated_password e password oscurate).
+f4a_show() {
+    printf '   | f4a-%s: %s ' "$1" "$2"
+    python3 -c '
+import json, sys
+raw = open(sys.argv[1], "rb").read()
+def hide(x):
+    if isinstance(x, dict):
+        return {k: ("***" if k in ("generated_password", "password") else hide(v)) for k, v in x.items()}
+    if isinstance(x, list):
+        return [hide(v) for v in x]
+    return x
+try:
+    text = json.dumps(hide(json.loads(raw)), ensure_ascii=False)
+except Exception:
+    text = raw.decode("utf-8", "replace")
+print(text[:500].replace("\n", " "))
+' "/root/ui-f4a-$1.body" 2>/dev/null || echo
+}
+# f4a_get <nome> <espressione Python su d>: valore dal corpo JSON.
+f4a_get() {
+    json_get "/root/ui-f4a-$1.body" "$2"
+}
+# f4a_code <nome>: il codice dell'errore unico, o nulla.
+f4a_code() {
+    f4a_get "$1" 'd["error"]["code"]'
+}
+# f4a_login <nome> <utente> <password>: login nel tenant acme (POST
+# /api/tenant_login, come il form del pannello); stampa il cookie, o nulla
+# se il login non riesce. Il codice va su stderr (nel log del test).
+f4a_login() {
+    local status
+    status=$(ui_request "f4a-$1" "${login_form[@]}" --data-urlencode "tenant=$tenant_slug" \
+        --data-urlencode "username=$2" --data-urlencode "password=$3" "$ui_base/api/tenant_login")
+    echo "   | f4a-$1: login di $2 -> $status ($(header_values "f4a-$1" location))" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4a-$1"
+    fi
+    return 0
+}
+# f4a_platform_login: login della piattaforma; stampa il cookie.
+f4a_platform_login() {
+    ui_request f4a-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    header_values f4a-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
+}
+# f4a_json <chiave=valore JSON…>: un oggetto JSON (valori già in JSON).
+f4a_json() {
+    python3 -c '
+import json, sys
+print(json.dumps({k: json.loads(v) for k, v in (a.split("=", 1) for a in sys.argv[1:])}))
+' "$@"
+}
+# f4a_str <testo>: il testo come stringa JSON.
+f4a_str() {
+    python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
+}
+# f4a_tui <nome> <utente> <password> <JSON dell'operazione> <espressione
+# Python su r>: login nel canale locale (password sullo stdin) e una
+# chiamata; r è il result ({"Ok": …} oppure {"Err": …}).
+f4a_tui() {
+    tui_input "f4a-$1" "{\"Login\":{\"tenant\":\"$tenant_slug\",\"username\":\"$2\",\"password\":$(f4a_str "$3")}}" \
+        "{\"Call\":{\"id\":1,\"op\":$4}}"
+    [ "$(tui_raw "f4a-$1" "$tui_bin" tui --raw)" = "0" ] || { echo "canale non riuscito: $(head -c 300 "/root/tui-f4a-$1.err")"; return 0; }
+    tui_reply "f4a-$1" 1 "$5"
+}
+# f4a_conf_sha: SHA-256 di extensions.conf senza la riga della data.
+f4a_conf_sha() {
+    grep -v '^; yggdrasil: generato il ' "$f4a_conf" | sha256sum | cut -d' ' -f1
+}
+f4a_conf_sha_is() {
+    [ "$(f4a_conf_sha)" = "$1" ]
+}
+# f4a_state <id>: utente, ruoli, sessioni, contatti personali, scelte e
+# interni legati dell'utente in MongoDB (una riga).
+f4a_state() {
+    mongo_rec f4a-stato "$1" && cat "$rec_relay_file"
+}
+# f4a_walk: tutte le pagine di GET /api/v1/users con limit=1 seguendo il
+# cursore; gli username, uno per riga, in /root/f4a-pagine.txt.
+f4a_walk() {
+    local cursor="" page=0 path
+    : >/root/f4a-pagine.txt
+    while [ "$page" -lt 500 ]; do
+        page=$((page + 1))
+        path="/api/v1/users?limit=1"
+        [ -z "$cursor" ] || path="$path&cursor=$cursor"
+        if [ "$(f4a_v1 pagina GET "$path" "$f4a_admin")" != "200" ]; then
+            echo "   pagina $page: $(head -c 300 /root/ui-f4a-pagina.body)"
+            return 1
+        fi
+        if [ "$(f4a_get pagina 'len(d["items"])')" -gt 1 ]; then
+            echo "   pagina $page: più di una voce"
+            return 1
+        fi
+        f4a_get pagina '"\n".join(u["username"] for u in d["items"])' | sed '/^$/d' >>/root/f4a-pagine.txt
+        cursor=$(f4a_get pagina 'd["next_cursor"] or ""')
+        [ -n "$cursor" ] || return 0
+    done
+    echo "   più di 500 pagine"
+    return 1
+}
+
+echo "-- 0. preparazione: login di mrossi e della piattaforma, id di mrossi"
+f4a_admin=$(f4a_login login-admin mrossi "$f4a_admin_password")
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4a_admin"
+check "il valore del cookie (firmato) porta <slug>.<token> ($tenant_slug.)" \
+    test "${f4a_admin#ygg_session=}" != "${f4a_admin#ygg_session=*"$tenant_slug".}"
+f4a_platform=$(f4a_platform_login)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$f4a_platform"
+platform_cookie="$f4a_platform"
+ui_status=$(f4a_v1 me-admin GET /api/v1/me "$f4a_admin")
+f4a_show me-admin "$ui_status"
+f4a_admin_id=$(f4a_get me-admin 'd["id"]')
+check "GET /api/v1/me di mrossi -> 200, Users: Scrittura, nessun cambio obbligatorio (stato $ui_status)" \
+    test "$ui_status $(f4a_get me-admin '(d["username"], d["permissions"]["Users"], d["must_change_password"])')" \
+    = "200 ('mrossi', 'Scrittura', False)"
+
+echo "-- 1. OpenAPI: GET /api/v1/openapi.json senza sessione, 3.1, versione del pacchetto, tutte le rotte di §10"
+ui_status=$(f4a_v1 openapi GET /api/v1/openapi.json -)
+printf '   | f4a-openapi: %s openapi=%s version=%s\n' "$ui_status" "$(f4a_get openapi 'd["openapi"]')" "$(f4a_get openapi 'd["info"]["version"]')"
+check "GET /api/v1/openapi.json senza cookie -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
+    test "$(f4a_get openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete")))')
+echo "   | rotte: $f4a_routes"
+check "le rotte dell'OpenAPI sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
+
+echo "-- 2. errore unico: 401 senza sessione, 403 tenant_mismatch con Yggdrasil-Tenant sbagliato, 404 e 405 in JSON"
+ui_status=$(f4a_v1 anonimo GET /api/v1/users -)
+f4a_show anonimo "$ui_status"
+check "GET /api/v1/users senza sessione -> 401 unauthenticated con messaggio (stato $ui_status)" \
+    test "$ui_status $(f4a_code anonimo) $(f4a_get anonimo 'len(d["error"]["message"]) > 0')" = "401 unauthenticated True"
+ui_status=$(ui_request f4a-mismatch -H "Cookie: $f4a_admin" -H 'Yggdrasil-Tenant: beta' "$ui_base/api/v1/users")
+f4a_show mismatch "$ui_status"
+check "GET /api/v1/users con Yggdrasil-Tenant: beta e la sessione di acme -> 403 tenant_mismatch (stato $ui_status)" \
+    test "$ui_status $(f4a_code mismatch)" = "403 tenant_mismatch"
+ui_status=$(ui_request f4a-match -H "Cookie: $f4a_admin" -H "Yggdrasil-Tenant: $tenant_slug" "$ui_base/api/v1/users")
+f4a_show match "$ui_status"
+check "con Yggdrasil-Tenant: $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4a_v1 ignota GET /api/v1/inesistente "$f4a_admin")
+f4a_show ignota "$ui_status"
+check "GET /api/v1/inesistente -> 404 not_found in JSON (stato $ui_status)" test "$ui_status $(f4a_code ignota)" = "404 not_found"
+ui_status=$(f4a_v1 metodo DELETE /api/v1/me "$f4a_admin")
+f4a_show metodo "$ui_status"
+check "DELETE /api/v1/me -> 405 in JSON con Allow (stato $ui_status, Allow: $(header_values f4a-metodo allow))" \
+    test "$ui_status $(f4a_get metodo '"error" in d') $(header_values f4a-metodo allow | grep -c GET)" = "405 True 1"
+
+echo "-- 3. ruoli: «Centralinista» (Extensions Lettura, Contacts Scrittura) creato e modificato; PersonalData: Lettura -> 403; catalogo dei moduli"
+ui_status=$(f4a_v1 ruolo POST /api/v1/roles "$f4a_admin" \
+    '{"slug":"centralinista","name":"Centralinista","grants":[{"module":"Extensions","level":"Lettura"},{"module":"Contacts","level":"Scrittura"}]}')
+f4a_show ruolo "$ui_status"
+check "POST /api/v1/roles centralinista -> 201, priorità 10, non di sistema, due voci (stato $ui_status)" \
+    test "$ui_status $(f4a_get ruolo '(d["slug"], d["priority"], d["is_system"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"))')" \
+    = "201 ('centralinista', 10, False, [('Contacts', 'Scrittura'), ('Extensions', 'Lettura')])"
+ui_status=$(f4a_v1 ruolo-doppio POST /api/v1/roles "$f4a_admin" '{"slug":"centralinista-due","name":"Centralinista"}')
+f4a_show ruolo-doppio "$ui_status"
+check "un secondo ruolo con lo stesso nome -> 409 duplicate su name (stato $ui_status)" \
+    test "$ui_status $(f4a_code ruolo-doppio) $(f4a_get ruolo-doppio 'd["error"]["field"]')" = "409 duplicate name"
+ui_status=$(f4a_v1 ruolo-modifica PATCH /api/v1/roles/centralinista "$f4a_admin" '{"description":"Risponde e legge gli interni"}')
+f4a_show ruolo-modifica "$ui_status"
+check "PATCH /api/v1/roles/centralinista con la descrizione -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4a_get ruolo-modifica 'd["description"]')" = "200 Risponde e legge gli interni"
+ui_status=$(f4a_v1 scalata POST /api/v1/roles "$f4a_admin" \
+    '{"slug":"privacy-f4a","name":"Privacy f4a","grants":[{"module":"PersonalData","level":"Lettura"}]}')
+f4a_show scalata "$ui_status"
+check "un ruolo con PersonalData: Lettura (sopra i livelli di mrossi) -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4a_code scalata)" = "403 forbidden"
+ui_status=$(f4a_v1 scalata-assente GET /api/v1/roles/privacy-f4a "$f4a_admin")
+f4a_show scalata-assente "$ui_status"
+check "il ruolo privacy-f4a non esiste (404 not_found, stato $ui_status)" test "$ui_status $(f4a_code scalata-assente)" = "404 not_found"
+ui_status=$(f4a_v1 sistema PATCH /api/v1/roles/tenant-admin "$f4a_admin" '{"description":"no"}')
+f4a_show sistema "$ui_status"
+check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
+ui_status=$(f4a_v1 moduli GET /api/v1/permissions/modules "$f4a_admin")
+f4a_show moduli "$ui_status"
+check "GET /api/v1/permissions/modules -> 200, 19 moduli, Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+    test "$ui_status $(f4a_get moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
+    = "200 (19, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+
+echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
+ui_status=$(f4a_v1 operatore POST /api/v1/users "$f4a_admin" \
+    '{"username":"operatore","display_name":"Operatore f4a","email":"operatore@acme.example","roles":["centralinista"]}')
+f4a_show operatore "$ui_status"
+f4a_op_id=$(f4a_get operatore 'd["user"]["id"]')
+f4a_op_password1=$(f4a_get operatore 'd["generated_password"]')
+check "POST /api/v1/users operatore -> 201, attivo, locale, cambio obbligatorio, ruolo centralinista (stato $ui_status)" \
+    test "$ui_status $(f4a_get operatore '(d["user"]["active"], d["user"]["auth_source"]["kind"], d["user"]["must_change_password"], d["user"]["roles"])')" \
+    = "201 (True, 'local', True, ['centralinista'])"
+check "password generata di 20 caratteri dell'alfabeto leggibile (non stampata)" \
+    grep -qxE '[abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789]{20}' <<<"$f4a_op_password1"
+ui_status=$(f4a_v1 operatore-doppio POST /api/v1/users "$f4a_admin" '{"username":"operatore","display_name":"Altro"}')
+f4a_show operatore-doppio "$ui_status"
+check "lo stesso username di nuovo -> 409 duplicate su username (stato $ui_status)" \
+    test "$ui_status $(f4a_code operatore-doppio) $(f4a_get operatore-doppio 'd["error"]["field"]')" = "409 duplicate username"
+f4a_op=$(f4a_login login-operatore operatore "$f4a_op_password1")
+check "login di operatore con la password generata: cookie (sessione limitata)" test -n "$f4a_op"
+f4a_landing=$(header_values f4a-login-operatore location)
+ui_status=$(ui_request f4a-op-arrivo -H "Cookie: $f4a_op" -H 'Accept: text/html' "$ui_base$f4a_landing")
+echo "   | f4a-op-arrivo: $f4a_landing -> $ui_status $(header_values f4a-op-arrivo location)"
+check "la pagina d'arrivo del login limitato ($f4a_landing) porta a /$tenant_slug/password (stato $ui_status)" \
+    test "$ui_status $(header_values f4a-op-arrivo location)" = "303 /$tenant_slug/password"
+ui_status=$(f4a_v1 op-limitato-me GET /api/v1/me "$f4a_op")
+f4a_show op-limitato-me "$ui_status"
+check "sessione limitata: GET /api/v1/me -> 200 con must_change_password (stato $ui_status)" \
+    test "$ui_status $(f4a_get op-limitato-me 'd["must_change_password"]')" = "200 True"
+ui_status=$(f4a_v1 op-limitato-utenti GET /api/v1/users "$f4a_op")
+f4a_show op-limitato-utenti "$ui_status"
+check "sessione limitata: GET /api/v1/users -> 403 password_change_required (stato $ui_status)" \
+    test "$ui_status $(f4a_code op-limitato-utenti)" = "403 password_change_required"
+ui_status=$(f4a_v1 op-limitato-rest GET "/$tenant_slug/extensions" "$f4a_op")
+f4a_show op-limitato-rest "$ui_status"
+check "sessione limitata: GET /$tenant_slug/extensions (REST di oggi) -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(ui_request f4a-op-limitato-pagina -H "Cookie: $f4a_op" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/extensions")
+echo "   | f4a-op-limitato-pagina: $ui_status $(header_values f4a-op-limitato-pagina location)"
+check "sessione limitata: la pagina degli interni porta a /$tenant_slug/password (stato $ui_status)" \
+    test "$ui_status $(header_values f4a-op-limitato-pagina location)" = "303 /$tenant_slug/password"
+f4a_out=$(f4a_tui tui-limitato operatore "$f4a_op_password1" '{"op":"users_list","q":"","after":""}' '"Err" in r and r["Err"]["message"]')
+echo "   | f4a-tui-limitato: $f4a_out"
+check "sessione limitata nella TUI: users_list rifiutata con «Devi prima cambiare la password»" \
+    test "$f4a_out" = "Devi prima cambiare la password"
+ui_status=$(f4a_v1 op-uguale POST /api/v1/me/password "$f4a_op" \
+    "$(f4a_json current_password="$(f4a_str "$f4a_op_password1")" new_password="$(f4a_str "$f4a_op_password1")")")
+f4a_show op-uguale "$ui_status"
+check "cambio con la nuova uguale alla vecchia -> 422 validation su new_password (stato $ui_status)" \
+    test "$(f4a_code op-uguale) $(f4a_get op-uguale 'd["error"]["field"]')" = "validation new_password"
+ui_status=$(f4a_v1 op-cambio POST /api/v1/me/password "$f4a_op" \
+    "$(f4a_json current_password="$(f4a_str "$f4a_op_password1")" new_password="$(f4a_str "$f4a_op_password2")")")
+f4a_show op-cambio "$ui_status"
+check "POST /api/v1/me/password con la vecchia e la nuova -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4a_v1 op-me GET /api/v1/me "$f4a_op")
+f4a_show op-me "$ui_status"
+check "la stessa sessione resta e non è più limitata (Extensions Lettura, Contacts Scrittura, Users Nessuno; stato $ui_status)" \
+    test "$ui_status $(f4a_get op-me '(d["must_change_password"], d["permissions"].get("Extensions"), d["permissions"].get("Contacts"), d["permissions"].get("Users", "Nessuno"))')" \
+    = "200 (False, 'Lettura', 'Scrittura', 'Nessuno')"
+ui_status=$(f4a_v1 op-interni GET "/$tenant_slug/extensions" "$f4a_op")
+f4a_show op-interni "$ui_status"
+check "operatore legge gli interni: GET /$tenant_slug/extensions -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api f4a-op-scrive POST "/$tenant_slug/extensions" "$f4a_op" "number=$f4a_ext&display_name=Intruso")
+echo "   | f4a-op-scrive: $ui_status $(head -c 200 /root/ui-f4a-op-scrive.body)"
+check "operatore non scrive gli interni: POST /$tenant_slug/extensions -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f4a_v1 op-utenti GET /api/v1/users "$f4a_op")
+f4a_show op-utenti "$ui_status"
+check "operatore senza Users: GET /api/v1/users -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code op-utenti)" = "403 forbidden"
+
+echo "-- 5. paginazione: con limit=1 il cursore porta a tutti gli utenti senza ripetizioni; limite e cursore sbagliati -> 400"
+ui_status=$(f4a_v1 tutti GET "/api/v1/users?limit=200" "$f4a_admin")
+f4a_get tutti '"\n".join(sorted(u["username"] for u in d["items"]))' | LC_ALL=C sort >/root/f4a-tutti.txt
+echo "   | f4a-tutti: $ui_status, $(wc -l </root/f4a-tutti.txt) utenti, next_cursor $(f4a_get tutti 'd["next_cursor"]')"
+check "GET /api/v1/users?limit=200 -> 200, una pagina sola con operatore e mrossi (stato $ui_status)" \
+    test "$ui_status $(f4a_get tutti 'd["next_cursor"] is None and {"operatore", "mrossi"} <= {u["username"] for u in d["items"]}')" = "200 True"
+check "le pagine da una voce seguendo next_cursor finiscono" f4a_walk
+echo "   | pagine: $(wc -l </root/f4a-pagine.txt), diverse: $(sort -u /root/f4a-pagine.txt | wc -l), tutti: $(wc -l </root/f4a-tutti.txt)"
+check "le pagine hanno tutti gli utenti, ciascuno una volta sola" \
+    test "$(LC_ALL=C sort /root/f4a-pagine.txt | uniq -d | wc -l) $(LC_ALL=C sort /root/f4a-pagine.txt | sha256sum)" = "0 $(sha256sum </root/f4a-tutti.txt)"
+ui_status=$(f4a_v1 limite GET "/api/v1/users?limit=201" "$f4a_admin")
+f4a_show limite "$ui_status"
+check "limit=201 -> 400 validation su limit (stato $ui_status)" \
+    test "$ui_status $(f4a_code limite) $(f4a_get limite 'd["error"]["field"]')" = "400 validation limit"
+ui_status=$(f4a_v1 cursore GET "/api/v1/users?cursor=%21%21non-valido" "$f4a_admin")
+f4a_show cursore "$ui_status"
+check "cursore illeggibile -> 400 validation su cursor (stato $ui_status)" \
+    test "$ui_status $(f4a_code cursore) $(f4a_get cursore 'd["error"]["field"]')" = "400 validation cursor"
+
+echo "-- 6. disattivazione di operatore: la sua sessione aperta riceve 401 subito, il login fallisce come con la password sbagliata; riattivazione e login di nuovo"
+ui_status=$(f4a_v1 modifica PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"display_name":"Operatore centralino","email":null}')
+f4a_show modifica "$ui_status"
+check "PATCH del nome e dell'email di operatore -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4a_get modifica '(d["display_name"], d["email"], d["active"])')" = "200 ('Operatore centralino', None, True)"
+ui_status=$(f4a_v1 disattiva PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"active":false}')
+f4a_show disattiva "$ui_status"
+check "PATCH active=false -> 200 con active false (stato $ui_status)" test "$ui_status $(f4a_get disattiva 'd["active"]')" = "200 False"
+ui_status=$(f4a_v1 op-chiusa GET /api/v1/me "$f4a_op")
+f4a_show op-chiusa "$ui_status"
+check "la sessione aperta di operatore -> 401 unauthenticated subito (stato $ui_status)" \
+    test "$ui_status $(f4a_code op-chiusa)" = "401 unauthenticated"
+ui_status=$(f4a_v1 op-chiusa-rest GET "/$tenant_slug/extensions" "$f4a_op")
+f4a_show op-chiusa-rest "$ui_status"
+check "anche sulla REST di oggi -> 401 (stato $ui_status)" test "$ui_status" = "401"
+f4a_out=$(f4a_login login-disattivato operatore "$f4a_op_password2")
+check "login di operatore disattivato con la password giusta: nessun cookie" test -z "$f4a_out"
+f4a_out=$(f4a_login login-sbagliato operatore Sbagliata-f4a-0)
+check "login con la password sbagliata: nessun cookie" test -z "$f4a_out"
+check "disattivato e password sbagliata: stessa risposta (codice e corpo)" \
+    test "$(cat /root/ui-f4a-login-disattivato.body | sha256sum) $(sed -n 1p /root/ui-f4a-login-disattivato.headers | tr -d '\r')" \
+    = "$(cat /root/ui-f4a-login-sbagliato.body | sha256sum) $(sed -n 1p /root/ui-f4a-login-sbagliato.headers | tr -d '\r')"
+ui_status=$(f4a_v1 riattiva PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"active":true}')
+f4a_show riattiva "$ui_status"
+check "PATCH active=true -> 200 con active true (stato $ui_status)" test "$ui_status $(f4a_get riattiva 'd["active"]')" = "200 True"
+f4a_op=$(f4a_login login-riattivato operatore "$f4a_op_password2")
+check "login di operatore riattivato: cookie" test -n "$f4a_op"
+ui_status=$(f4a_v1 op-riattivato GET /api/v1/me "$f4a_op")
+f4a_show op-riattivato "$ui_status"
+check "GET /api/v1/me di operatore riattivato -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 7. mrossi non disattiva, non cancella e non cambia i ruoli di se stesso (403); nessuno lascia il tenant senza gestori (409 last_user_manager)"
+ui_status=$(f4a_v1 se-disattiva PATCH "/api/v1/users/$f4a_admin_id" "$f4a_admin" '{"active":false}')
+f4a_show se-disattiva "$ui_status"
+check "mrossi disattiva se stesso -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code se-disattiva)" = "403 forbidden"
+ui_status=$(f4a_v1 se-cancella DELETE "/api/v1/users/$f4a_admin_id" "$f4a_admin")
+f4a_show se-cancella "$ui_status"
+check "mrossi cancella se stesso -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code se-cancella)" = "403 forbidden"
+ui_status=$(f4a_v1 se-ruoli PUT "/api/v1/users/$f4a_admin_id/roles" "$f4a_admin" '{"roles":[]}')
+f4a_show se-ruoli "$ui_status"
+check "mrossi si toglie i ruoli -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code se-ruoli)" = "403 forbidden"
+ui_status=$(f4a_v1 se-attivo GET "/api/v1/users/$f4a_admin_id" "$f4a_admin")
+f4a_show se-attivo "$ui_status"
+check "mrossi resta attivo con tenant-admin (stato $ui_status)" \
+    test "$ui_status $(f4a_get se-attivo '(d["active"], d["roles"])')" = "200 (True, ['tenant-admin'])"
+ui_status=$(f4a_v1 beta-utenti GET /api/v1/platform/tenants/beta/users "$f4a_platform")
+f4a_show beta-utenti "$ui_status"
+f4a_beta_admin_id=$(f4a_get beta-utenti '[u["id"] for u in d["items"] if u["username"] == "mrossi"][0]')
+check "utenti di beta letti dalla piattaforma: mrossi è l'unico con tenant-admin (stato $ui_status)" \
+    test "$ui_status $(f4a_get beta-utenti '[u["username"] for u in d["items"] if "tenant-admin" in u["roles"] and u["active"]]')" = "200 ['mrossi']"
+ui_status=$(f4a_v1 ultimo PUT "/api/v1/platform/tenants/beta/users/$f4a_beta_admin_id/roles" "$f4a_platform" '{"roles":[]}')
+f4a_show ultimo "$ui_status"
+check "la piattaforma toglie i ruoli all'unico gestore di beta -> 409 last_user_manager (stato $ui_status)" \
+    test "$ui_status $(f4a_code ultimo)" = "409 last_user_manager"
+ui_status=$(f4a_v1 beta-dopo GET "/api/v1/platform/tenants/beta/users?q=mrossi" "$f4a_platform")
+f4a_show beta-dopo "$ui_status"
+check "mrossi di beta tiene tenant-admin" \
+    test "$(f4a_get beta-dopo '[u["roles"] for u in d["items"] if u["username"] == "mrossi"]')" = "[['tenant-admin']]"
+
+echo "-- 8. piattaforma: crea riserbo-f4a e gli assegna privacy-admin; mrossi non lo modifica né ne reimposta la password (403); la piattaforma reimposta la password di mrossi, la sua sessione cade"
+ui_status=$(f4a_v1 riserbo POST "/api/v1/platform/tenants/$tenant_slug/users" "$f4a_platform" '{"username":"riserbo-f4a","display_name":"Riserbo f4a"}')
+f4a_show riserbo "$ui_status"
+f4a_riserbo_id=$(f4a_get riserbo 'd["user"]["id"]')
+f4a_riserbo_password=$(f4a_get riserbo 'd["generated_password"]')
+check "POST /api/v1/platform/tenants/$tenant_slug/users riserbo-f4a -> 201 con la password generata (stato $ui_status)" \
+    test "$ui_status $(f4a_get riserbo 'len(d["generated_password"])')" = "201 20"
+ui_status=$(f4a_v1 riserbo-ruoli-piattaforma GET "/api/v1/platform/tenants/$tenant_slug/roles" "$f4a_platform")
+f4a_show riserbo-ruoli-piattaforma "$ui_status"
+check "la piattaforma legge i ruoli di acme (privacy-admin fra questi; stato $ui_status)" \
+    test "$ui_status $(f4a_get riserbo-ruoli-piattaforma '"privacy-admin" in [r["slug"] for r in d["items"]]')" = "200 True"
+ui_status=$(f4a_v1 riserbo-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4a_riserbo_id/roles" "$f4a_platform" '{"roles":["privacy-admin"]}')
+f4a_show riserbo-privacy "$ui_status"
+check "la piattaforma assegna privacy-admin a riserbo-f4a -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4a_get riserbo-privacy 'd["roles"]')" = "200 ['privacy-admin']"
+ui_status=$(f4a_v1 riserbo-modifica PATCH "/api/v1/users/$f4a_riserbo_id" "$f4a_admin" '{"display_name":"Cambiato da mrossi"}')
+f4a_show riserbo-modifica "$ui_status"
+check "mrossi modifica riserbo-f4a -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code riserbo-modifica)" = "403 forbidden"
+ui_status=$(f4a_v1 riserbo-reset POST "/api/v1/users/$f4a_riserbo_id/password-reset" "$f4a_admin")
+f4a_show riserbo-reset "$ui_status"
+check "mrossi reimposta la password di riserbo-f4a -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code riserbo-reset)" = "403 forbidden"
+ui_status=$(f4a_v1 riserbo-toglie PUT "/api/v1/users/$f4a_riserbo_id/roles" "$f4a_admin" '{"roles":[]}')
+f4a_show riserbo-toglie "$ui_status"
+check "mrossi toglie privacy-admin a riserbo-f4a -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code riserbo-toglie)" = "403 forbidden"
+ui_status=$(f4a_v1 riserbo-dopo GET "/api/v1/users/$f4a_riserbo_id" "$f4a_admin")
+f4a_show riserbo-dopo "$ui_status"
+check "riserbo-f4a invariato (nome e privacy-admin)" \
+    test "$(f4a_get riserbo-dopo '(d["display_name"], d["roles"])')" = "('Riserbo f4a', ['privacy-admin'])"
+ui_status=$(f4a_v1 reset-admin POST "/api/v1/platform/tenants/$tenant_slug/users/$f4a_admin_id/password-reset" "$f4a_platform" \
+    "$(f4a_json password="$(f4a_str "$f4a_reset_password")")")
+f4a_show reset-admin "$ui_status"
+check "la piattaforma reimposta la password di mrossi con una password scelta -> 200, cambio obbligatorio, nessuna password generata (stato $ui_status)" \
+    test "$ui_status $(f4a_get reset-admin '(d["user"]["must_change_password"], "generated_password" in d)')" = "200 (True, False)"
+ui_status=$(f4a_v1 admin-caduta GET /api/v1/me "$f4a_admin")
+f4a_show admin-caduta "$ui_status"
+check "la vecchia sessione di mrossi -> 401 (stato $ui_status)" test "$ui_status $(f4a_code admin-caduta)" = "401 unauthenticated"
+f4a_out=$(f4a_login login-admin-vecchia mrossi "$f4a_admin_password")
+check "la vecchia password di mrossi non entra più" test -z "$f4a_out"
+f4a_admin=$(f4a_login login-admin-reimpostata mrossi "$f4a_reset_password")
+check "mrossi entra con la password reimpostata (sessione limitata)" test -n "$f4a_admin"
+ui_status=$(f4a_v1 admin-limitato GET /api/v1/users "$f4a_admin")
+f4a_show admin-limitato "$ui_status"
+check "mrossi limitato: GET /api/v1/users -> 403 password_change_required (stato $ui_status)" \
+    test "$ui_status $(f4a_code admin-limitato)" = "403 password_change_required"
+ui_status=$(f4a_v1 admin-cambio POST /api/v1/me/password "$f4a_admin" \
+    "$(f4a_json current_password="$(f4a_str "$f4a_reset_password")" new_password="$(f4a_str "$f4a_admin_password")")")
+f4a_show admin-cambio "$ui_status"
+check "mrossi rimette la sua password -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4a_v1 admin-libero GET /api/v1/users "$f4a_admin")
+f4a_show admin-libero "$ui_status"
+check "la stessa sessione di mrossi legge di nuovo gli utenti (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 9. cancellazione di legato-f4a, legato all'interno $f4a_ext con un contatto personale: legame tolto, extensions.conf come prima del legame, contatti, scelte e sessioni spariti"
+ui_status=$(f4a_v1 legato POST /api/v1/users "$f4a_admin" \
+    "$(f4a_json username='"legato-f4a"' display_name='"Legato f4a"' password="$(f4a_str "$f4a_link_password1")")")
+f4a_show legato "$ui_status"
+f4a_link_id=$(f4a_get legato 'd["user"]["id"]')
+check "POST /api/v1/users legato-f4a con la password scelta -> 201, senza password generata (stato $ui_status)" \
+    test "$ui_status $(f4a_get legato '"generated_password" in d')" = "201 False"
+f4a_link=$(f4a_login login-legato legato-f4a "$f4a_link_password1")
+check "login di legato-f4a: cookie (sessione limitata)" test -n "$f4a_link"
+ui_status=$(f4a_v1 legato-cambio POST /api/v1/me/password "$f4a_link" \
+    "$(f4a_json current_password="$(f4a_str "$f4a_link_password1")" new_password="$(f4a_str "$f4a_link_password2")")")
+f4a_show legato-cambio "$ui_status"
+check "legato-f4a cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f4a_t=$(date +%s)
+ui_status=$(api f4a-interno POST "/$tenant_slug/extensions" "$f4a_admin" "number=$f4a_ext&display_name=Legato f4a")
+echo "   | f4a-interno: $ui_status"
+check "POST /$tenant_slug/extensions $f4a_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo la creazione di $f4a_ext, entro 30 s" wait_for 30 reload_ok_since "$f4a_t"
+f4a_sha1=$(f4a_conf_sha)
+f4a_t=$(date +%s)
+ui_status=$(api_json f4a-lega PUT "/$tenant_slug/extensions/$f4a_ext/user" "$f4a_admin" "{\"user_id\":\"$f4a_link_id\"}")
+f4a_show lega "$ui_status"
+check "PUT /$tenant_slug/extensions/$f4a_ext/user legato-f4a -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4a_get lega 'd["user"]["username"]')" = "200 legato-f4a"
+check "reload riuscito dopo il legame, entro 30 s" wait_for 30 reload_ok_since "$f4a_t"
+echo "   | SHA-256 di extensions.conf: prima del legame ${f4a_sha1:0:12}, dopo $(f4a_conf_sha | cut -c1-12)"
+ui_status=$(f4a_v1 legato-contatto POST "/$tenant_slug/me/contacts" "$f4a_link" \
+    '{"first_name":"Studio","last_name":"F4a","company":"","email":"","notes":"","numbers":[{"type":"ufficio","number":"+39 02 4444147"}]}')
+f4a_show legato-contatto "$ui_status"
+check "legato-f4a crea un contatto personale -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4a_v1 legato-scelta PUT "/$tenant_slug/me/settings" "$f4a_link" '{"caller_name":true}')
+f4a_show legato-scelta "$ui_status"
+check "legato-f4a salva la scelta del nome personale -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f4a_out=$(f4a_state "$f4a_link_id")
+echo "   | prima: $f4a_out"
+check "in MongoDB prima: utente, un contatto, la scelta, l'interno $f4a_ext e una sessione" \
+    grep -qE "^utenti=1 ruoli=[01] sessioni=1 contatti=1 impostazioni=1 interni=$f4a_ext\$" <<<"$f4a_out"
+f4a_t=$(date +%s)
+ui_status=$(f4a_v1 legato-cancella DELETE "/api/v1/users/$f4a_link_id" "$f4a_admin")
+f4a_show legato-cancella "$ui_status"
+check "DELETE /api/v1/users/<legato-f4a> -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4a_v1 legato-assente GET "/api/v1/users/$f4a_link_id" "$f4a_admin")
+f4a_show legato-assente "$ui_status"
+check "GET dell'utente cancellato -> 404 not_found (stato $ui_status)" test "$ui_status $(f4a_code legato-assente)" = "404 not_found"
+ui_status=$(f4a_v1 legato-sessione GET /api/v1/me "$f4a_link")
+f4a_show legato-sessione "$ui_status"
+check "la sessione di legato-f4a -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(f4a_v1 interno-dopo GET "/$tenant_slug/extensions/$f4a_ext" "$f4a_admin")
+f4a_show interno-dopo "$ui_status"
+check "l'interno $f4a_ext resta, senza utente legato (stato $ui_status)" \
+    test "$ui_status $(f4a_get interno-dopo 'd.get("user")')" = "200 None"
+check "extensions.conf torna allo SHA-256 di prima del legame entro 30 s" wait_for 30 f4a_conf_sha_is "$f4a_sha1"
+f4a_out=$(f4a_state "$f4a_link_id")
+echo "   | dopo: $f4a_out"
+check "in MongoDB dopo: nessun utente, ruolo, sessione, contatto personale, scelta né legame" \
+    test "$f4a_out" = "utenti=0 ruoli=0 sessioni=0 contatti=0 impostazioni=0 interni=-"
+f4a_t=$(date +%s)
+ui_status=$(api f4a-interno-via DELETE "/$tenant_slug/extensions/$f4a_ext" "$f4a_admin")
+echo "   | f4a-interno-via: $ui_status"
+check "DELETE /$tenant_slug/extensions/$f4a_ext (pulizia) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la pulizia dell'interno, entro 30 s" wait_for 30 reload_ok_since "$f4a_t"
+
+echo "-- 11. TUI: elenco di utenti e ruoli con lo stesso esito di permessi della v1"
+f4a_out=$(f4a_tui tui-utenti mrossi "$f4a_admin_password" '{"op":"users_list","q":"operatore","after":""}' \
+    '[(u["username"], u["roles"], u["actions"]["edit"], u["actions"]["reset_password"]) for u in r["Ok"]["users"]] if "Ok" in r else r')
+echo "   | f4a-tui-utenti: $f4a_out"
+check "TUI di mrossi: users_list mostra operatore con centralinista, modificabile" \
+    test "$f4a_out" = "[('operatore', ['centralinista'], True, True)]"
+f4a_out=$(f4a_tui tui-riserbo mrossi "$f4a_admin_password" '{"op":"users_list","q":"riserbo","after":""}' \
+    '[(u["username"], u["roles"], u["actions"]["edit"], u["actions"]["reset_password"], u["actions"]["set_roles"]) for u in r["Ok"]["users"]] if "Ok" in r else r')
+echo "   | f4a-tui-riserbo: $f4a_out"
+check "TUI di mrossi: riserbo-f4a (privacy-admin) senza modifica, reimpostazione né ruoli, come i 403 della v1" \
+    test "$f4a_out" = "[('riserbo-f4a', ['privacy-admin'], False, False, False)]"
+f4a_out=$(f4a_tui tui-ruoli mrossi "$f4a_admin_password" '{"op":"roles_list"}' \
+    'sorted((x["slug"], x["editable"]) + ((x["users"],) if x["slug"] == "centralinista" else ()) for x in r["Ok"]["roles"] if x["slug"] in ("centralinista", "tenant-admin")) if "Ok" in r else r')
+echo "   | f4a-tui-ruoli: $f4a_out"
+check "TUI di mrossi: roles_list con centralinista (modificabile, 1 utente) e tenant-admin (non modificabile)" \
+    test "$f4a_out" = "[('centralinista', True, 1), ('tenant-admin', False)]"
+f4a_out=$(f4a_tui tui-operatore operatore "$f4a_op_password2" '{"op":"users_list","q":"","after":""}' '"Err" in r')
+echo "   | f4a-tui-operatore: $f4a_out $(tui_reply f4a-tui-operatore 1 'r.get("Err")')"
+check "TUI di operatore (senza Users): users_list rifiutata, come il 403 della v1" test "$f4a_out" = "True"
+f4a_out=$(f4a_tui tui-operatore-ruoli operatore "$f4a_op_password2" '{"op":"roles_list"}' '"Err" in r')
+echo "   | f4a-tui-operatore-ruoli: $f4a_out"
+check "TUI di operatore: roles_list rifiutata" test "$f4a_out" = "True"
+
+echo "-- pulizia della f4a: centralinista in uso (409 in_use), poi operatore, il ruolo e riserbo-f4a cancellati"
+ui_status=$(f4a_v1 ruolo-in-uso DELETE /api/v1/roles/centralinista "$f4a_admin")
+f4a_show ruolo-in-uso "$ui_status"
+check "DELETE del ruolo centralinista assegnato a operatore -> 409 in_use con l'elenco degli utenti (stato $ui_status)" \
+    test "$ui_status $(f4a_code ruolo-in-uso) $(f4a_get ruolo-in-uso 'd["error"]["users"]')" = "409 in_use ['operatore']"
+ui_status=$(f4a_v1 operatore-via DELETE "/api/v1/users/$f4a_op_id" "$f4a_admin")
+f4a_show operatore-via "$ui_status"
+check "DELETE di operatore -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4a_v1 ruolo-via DELETE /api/v1/roles/centralinista "$f4a_admin")
+f4a_show ruolo-via "$ui_status"
+check "DELETE del ruolo centralinista -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4a_v1 riserbo-libero PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4a_riserbo_id/roles" "$f4a_platform" '{"roles":[]}')
+f4a_show riserbo-libero "$ui_status"
+check "la piattaforma toglie privacy-admin a riserbo-f4a -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4a_v1 riserbo-via DELETE "/api/v1/users/$f4a_riserbo_id" "$f4a_admin")
+f4a_show riserbo-via "$ui_status"
+check "ora mrossi cancella riserbo-f4a -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 10. audit: tutte le azioni nell'audit del tenant e della piattaforma; nessuna password nel log del servizio né nell'audit"
+check "audit letto da MongoDB" mongo_rec f4a-audit
+cp "$rec_relay_file" /root/f4a-audit.txt
+grep -v '^voce ' /root/f4a-audit.txt | sed 's/^/   | /'
+for f4a_entry in "user.create operatore" "user.update operatore" "user.disable operatore" "user.enable operatore" \
+    "user.roles riserbo-f4a" "user.password_change operatore" "user.password_change mrossi" \
+    "user.password_reset mrossi" "user.create legato-f4a" "user.delete legato-f4a" "user.delete operatore" \
+    "user.create riserbo-f4a" "user.delete riserbo-f4a" \
+    "role.create centralinista" "role.update centralinista" "role.delete centralinista"; do
+    check "audit di acme: $f4a_entry" grep -q "^acme ${f4a_entry%% *} ${f4a_entry#* }" /root/f4a-audit.txt
+done
+check "audit di acme: la reimpostazione di mrossi ha l'attore della piattaforma (piattaforma:<id>)" \
+    grep -qE '^acme user\.password_reset mrossi.* piattaforma:[^ ]+$' /root/f4a-audit.txt
+for f4a_entry in "tenant_user.create $tenant_slug/riserbo-f4a" "tenant_user.roles $tenant_slug/riserbo-f4a" \
+    "tenant_user.password_reset $tenant_slug/mrossi"; do
+    check "audit della piattaforma: $f4a_entry" grep -q "^piattaforma $f4a_entry" /root/f4a-audit.txt
+done
+check "la modifica rifiutata del ruolo di sistema e il ruolo privacy-f4a non sono nell'audit" \
+    not grep -qE '^acme role\.[a-z]+ (tenant-admin|privacy-f4a)' /root/f4a-audit.txt
+check "nessun hash di password nell'audit" not grep -qE 'password_hash|\$argon2' /root/f4a-audit.txt
+for f4a_secret in "$f4a_op_password1" "$f4a_op_password2" "$f4a_reset_password" "$f4a_link_password1" \
+    "$f4a_link_password2" "$f4a_riserbo_password"; do
+    check "una password della sezione (${#f4a_secret} caratteri) assente dall'audit" \
+        not grep -qF -- "$f4a_secret" /root/f4a-audit.txt
+    check "la stessa password assente dal log del servizio e da quelli dell'init" absent_from_logs "$f4a_secret"
+done
+check "il token della sessione di mrossi assente dal log del servizio" absent_from_logs "${f4a_admin##*"$tenant_slug".}"
+rm -f /root/ui-f4a-* /root/tui-f4a-* /root/f4a-*
+
+else
+    skip_section f4a
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

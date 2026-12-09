@@ -11,7 +11,8 @@
 ---
 
 > **Stato: in sviluppo.** Le Fasi 0 (fondamenta), 1 (MVP telefonico), 2 (applicazioni core) e 3
-> (provisioning e rubriche) sono chiuse; il primo rilascio stabile arriva dopo la Fase 11
+> (provisioning e rubriche) sono chiuse; la Fase 4 (API e CTI) è in corso, con il pezzo 1
+> (utenti e ruoli, scheletro della v1) completato. Il primo rilascio stabile arriva dopo la Fase 11
 > (`docs/roadmap.md`). Esistono prerelease canary (`X.Y.Z-canary.N`) costruite da `develop`, non
 > adatte alla produzione.
 
@@ -63,9 +64,33 @@
   all'avvio e ogni notte; contatti e legame sono nel backup del tenant. Prova end-to-end 16u.
   Limiti: il nome personale si cerca solo quando la destinazione della rotta è un interno (ring
   group, code e IVR usano la rubrica condivisa); il nome segue la chiamata (cellulare, follow-me,
-  trasferimenti, segreteria); chi gestisce server, database o backup legge tutto; gli utenti
-  oltre al primo si creano ancora in MongoDB. Dettagli: `packaging/README.md`, «Contatti
-  personali».
+  trasferimenti, segreteria); chi gestisce server, database o backup legge tutto. Dettagli:
+  `packaging/README.md`, «Contatti personali».
+- **Utenti e ruoli** (Fase 4, pezzo 1): l'amministratore crea, modifica, disattiva e cancella gli
+  utenti del tenant e i ruoli personalizzati dal pannello (`/{t}/admin/users`,
+  `/{t}/admin/roles`), dalla TUI e dall'API v1, con il modulo nuovo «Utenti e ruoli» (`Users`).
+  Nome utente immutabile, email facoltativa, password temporanea scelta o generata (20
+  caratteri, mostrata una volta) con il cambio obbligatorio al primo accesso: fino al cambio la
+  sessione apre solo la pagina `/{t}/password` (e `POST /api/v1/me/password`), su ogni
+  superficie. Regole di concessione: nessuno crea, modifica, assegna o cancella un ruolo con
+  livelli sopra i propri, né agisce su un utente con permessi più alti (così il responsabile
+  della privacy resta fuori dalla portata dell'amministratore); nessuno disattiva, cancella o
+  cambia i ruoli di se stesso; il tenant non resta mai senza un utente attivo con `Users:
+  Scrittura` (409 `last_user_manager`); il breakglass non conta per concedere. Disattivazione e
+  reimpostazione chiudono le sessioni; la cancellazione toglie anche ruoli, contatti personali e
+  legame all'interno. Recupero dalla piattaforma (pagina «Tenant», `/platform/admin/tenants`, e
+  `/api/v1/platform/tenants/{slug}/…`): l'amministratore della piattaforma crea utenti, assegna
+  qualunque ruolo (anche `privacy-admin`) e reimposta le password, sempre con l'ultimo gestore
+  protetto; non legge né modifica i ruoli del tenant e non cancella utenti. Tutto finisce
+  nell'audit del tenant (e della piattaforma), mai le password. Prova end-to-end f4a.
+- **API v1** (Fase 4, pezzo 1, scheletro): `/api/v1` con la sessione del pannello (cookie
+  `ygg_session`, oggi `<slug>.<token>`: il tenant viene dalla credenziale, `Yggdrasil-Tenant`
+  facoltativa e verificata), errore unico `{"error": {"code", "message", "field"}}` con codici
+  stabili, collezioni con `limit` (50, massimo 200) e `cursor` opaco, 404 e 405 in JSON. Rotte
+  di utenti, ruoli, catalogo dei moduli (`/api/v1/permissions/modules`), `me` e piattaforma;
+  descrizione OpenAPI 3.1 pubblica in `/api/v1/openapi.json`. Il Bearer per le applicazioni
+  arriva nel pezzo 2. Esempio:
+  `curl -b 'ygg_session=…' https://pbx.example/api/v1/users?limit=50`.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
