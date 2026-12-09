@@ -55,6 +55,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     phones: crate::ui_phones::BACKEND,
     contacts: crate::ui_contacts::BACKEND,
     personal: crate::ui_personal_contacts::BACKEND,
+    users: crate::ui_users::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
@@ -237,6 +238,19 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         },
         // Solo il caricamento degli audio, che il pannello limita prima di
         // inviare (Task 9). `TooMany` è solo dell'esportazione REST.
+        // Utenti e ruoli (Fase 4): i testi condivisi con la TUI
+        // (`yggdrasil_ui::users`); le loro pagine passano da
+        // `crate::ui_users`, che distingue anche il blocco occupato.
+        ServiceError::Forbidden => ManageError::general(yggdrasil_ui::users::FORBIDDEN),
+        ServiceError::PasswordChangeRequired => {
+            ManageError::general(yggdrasil_ui::users::PASSWORD_CHANGE_REQUIRED)
+        }
+        ServiceError::LastUserManager => {
+            ManageError::general(yggdrasil_ui::users::LAST_USER_MANAGER)
+        }
+        ServiceError::UnsupportedAuthSource => {
+            ManageError::general(yggdrasil_ui::users::UNSUPPORTED_AUTH_SOURCE)
+        }
         ServiceError::TooLarge { .. }
         | ServiceError::NoSpace { .. }
         | ServiceError::TooMany { .. }

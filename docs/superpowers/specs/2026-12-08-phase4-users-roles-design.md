@@ -129,8 +129,8 @@ ruolo che toglie `Users: Scrittura`.
 
 L'amministratore della piattaforma non è soggetto a §6.2-§6.4 (§6.5 sì) per l'assegnazione dei ruoli e la
 reimpostazione della password: è la strada per i permessi privacy (obiettivo 5) e per il
-recupero (obiettivo 6). Può anche creare un utente nel tenant. Non può leggere né modificare i
-ruoli del tenant né cancellare utenti: resta un intervento d'emergenza **[scelta mia]**.
+recupero (obiettivo 6). Può anche creare un utente nel tenant. Può leggere i ruoli del tenant
+(§10.3, per scegliere cosa assegnare), ma non modificarli né cancellare utenti: resta un intervento d'emergenza **[scelta mia]**.
 
 ## 7. Utenti
 
@@ -305,12 +305,14 @@ superficie.
 
 ## 14. Audit
 
-Azioni del tenant: `utente_creato`, `utente_modificato`, `utente_disattivato`,
-`utente_riattivato`, `utente_cancellato`, `utente_ruoli`, `utente_password_reimpostata`,
-`password_cambiata`, `ruolo_creato`, `ruolo_modificato`, `ruolo_cancellato` (soggetto: username
-o slug; per i ruoli e le voci anche il prima e dopo dei livelli). Le stesse azioni della
-piattaforma nell'audit della piattaforma. Mai password né hash. Seguire lo stile dei nomi delle
-costanti d'audit esistenti.
+Azioni del tenant, con i nomi effettivamente usati: `user.create`, `user.update`,
+`user.disable`, `user.enable`, `user.delete`, `user.roles`, `user.password_reset`,
+`user.password_change`, `role.create`, `role.update`, `role.delete`. Soggetto: username o slug;
+per `user.create` e `user.roles` anche i ruoli (`<utente>: <prima> → <dopo>`, con `nessuno` se
+vuoto; alla creazione il prima è `nessuno`), per i ruoli le voci anche il prima e dopo dei
+livelli. Le stesse azioni nell'audit della piattaforma come `tenant_user.create`,
+`tenant_user.roles` e `tenant_user.password_reset`, con soggetto `<slug>/<soggetto>`. Mai
+password né hash.
 
 ## 15. Modello dati e migrazioni
 
@@ -352,6 +354,11 @@ Su debian-12 e alpine-3.22, con la sessione dell'amministratore del tenant e `cu
    contatti personali spariti.
 10. Audit: tutte le azioni presenti, nessuna password nel log del servizio né nell'audit.
 11. TUI: elenco utenti e ruoli con lo stesso esito di permessi.
+
+Adattamenti fatti nella prova: nel caso 7 chi agisce con `Users: Scrittura` propria è lui stesso
+un gestore e su di sé riceve 403, quindi il 409 `last_user_manager` si prova con la piattaforma
+(§6.5 vale anche per lei) sul tenant beta; nel caso 8 la password reimpostata dell'utente è
+scelta e poi rimessa a quella delle sezioni successive.
 
 ## 18. Documenti
 

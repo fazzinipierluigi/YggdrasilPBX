@@ -182,6 +182,7 @@ fn tenant_settings(tftp_url: Value, dhcp: Value, masked: bool) -> Value {
 
 fn tenant_view() -> App {
     let mut app = login(Identity::Tenant {
+        must_change_password: false,
         tenant: "acme".into(),
         username: "mario".into(),
         permissions: Permissions {

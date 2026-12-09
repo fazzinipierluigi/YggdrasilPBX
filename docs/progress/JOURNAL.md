@@ -3601,3 +3601,54 @@ in `docs/roadmap.md`, «Fase 3 chiusa»), con le eccezioni dichiarate: contatti 
 nella TUI, utenti oltre al primo in MongoDB, personali non sulle postazioni, Plug-and-Play nella
 Fase 11, nessun telefono fisico. La lista delle prove a mano su hardware per il report del
 mattino è nella stessa voce della roadmap.
+
+## 2026-12-09 — Fase 4, pezzo 1: utenti e ruoli, scheletro della v1; prova end-to-end f4a (Task 7)
+
+Pezzo 1 della Fase 4 (spec `docs/superpowers/specs/2026-12-08-phase4-users-roles-design.md`,
+piano `docs/superpowers/plans/2026-12-08-phase4-users-roles.md`) completato sul branch
+`feat/phase4-users-roles`. Task 1: modello di utenti e ruoli, modulo `Users` con il seed 9,
+migrazione 3 degli utenti, cookie `<slug>.<token>` e controlli comuni di sessione (utente
+attivo, sessione limitata con `PASSWORD_CHANGE_ROUTES`). Task 2: regole di concessione in
+`services::users` e `services::roles`, con l'ultimo gestore protetto da un blocco per tenant
+(`user_admin_lock`, il pool di test non ha replica set e quindi niente transazioni). Task 3:
+scheletro della v1 (errore unico, cursore, estrattore con `Yggdrasil-Tenant`, OpenAPI 3.1).
+Task 4: rotte v1 di utenti, ruoli, catalogo dei moduli, `me` e piattaforma da `V1_ROUTES`.
+Task 5: pannello (`/{t}/admin/users`, `/{t}/admin/roles`, `/{t}/password`, pagina «Tenant»
+della piattaforma). Task 6: TUI con le stesse operazioni.
+
+Task 7: sezione `f4a` dopo la 16v e prima dei controlli finali, con la sola 16c come dipendenza
+(`[f4a]=16c` in `e2e_select`). Login propri di `mrossi` e della piattaforma; tutto dalla v1 con
+`curl` salvo interni e contatti personali (REST di oggi), la TUI e due operazioni nuove di
+`install-test.sh` per MongoDB (`f4a-stato`, `f4a-audit`). Interno 147, utenti `operatore`,
+`legato-f4a`, `riserbo-f4a`, ruolo `centralinista`. I casi 1-11 della spec §17 in 135 verifiche,
+nell'ordine 1-9, 11, pulizia (409 `in_use` sul ruolo assegnato) e 10 per ultimo. Diagnostica
+stampata prima di ogni controllo, con `generated_password` oscurata; nessuna password né cookie
+nel log del test.
+
+Scostamenti dalla spec, annotati in testa alla sezione:
+- caso 7: chi agisce con `Users: Scrittura` propria è lui stesso un gestore attivo e su di sé
+  riceve 403 (§6.4), quindi dal tenant `last_user_manager` non si raggiunge; il 409 si prova con
+  la piattaforma (§6.5 vale anche per lei) che toglie i ruoli all'unico gestore di beta;
+- caso 8: la piattaforma reimposta la password di `mrossi` di acme con una password scelta;
+  `mrossi` rientra con la sessione limitata e rimette `password123`, che le sezioni successive e
+  la TUI usano;
+- caso 9: «extensions.conf coerente» è lo SHA-256 (senza la data) uguale a quello di prima del
+  legame (il legame lo cambia, la cancellazione lo riporta).
+
+Difetti trovati dalla prova: solo negli script, nessuno nel codice. Nella f4a il corpo di
+`GET /api/v1/me` ha i campi dell'utente in cima (`#[serde(flatten)]`) e
+`DELETE /{t}/extensions/{n}` risponde 200. Nella 16n il giro completo falliva sul confronto di
+`tenant_beta` dopo il ripristino completo a freddo: dal pezzo 1 il login scrive `last_login_at`
+(spec §7.1) e la 16n rifaceva il login dell'amministratore di beta prima della fotografia; ora
+la fotografia di beta si prende subito dopo la ripartenza, prima dei login (comportamento
+voluto, non una regressione del ripristino). La 16t, la 16u e la 16v controllavano che il seed delle ACL
+finisse alla versione 8: ora finisce alla 9 (modulo `Users`, cambio voluto del pezzo), e i tre
+controlli chiedono la 8 seguita dalla 9.
+
+Esito: f4a da sola verde su debian-12 (547 verifiche) e alpine-3.22 (549), 135 della f4a su
+entrambi; giro completo verde su debian-12 con 4584 verifiche e su alpine-3.22 con 4585, le 16x
+invariate; suite della workspace (`packaging/dev/test.sh --all`) 3600 test verdi.
+
+Limiti: il Bearer per le applicazioni arriva nel pezzo 2; le altre risorse restano sulla REST di
+oggi finché i pezzi di migrazione non le portano nella v1; minori rinviati alla Fase 11 nel
+ledger del piano (`.superpowers/sdd/2026-12-08-phase4-users-roles/progress.md`).

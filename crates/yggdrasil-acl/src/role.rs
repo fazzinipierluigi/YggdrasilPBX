@@ -12,6 +12,10 @@ pub struct Role {
     #[serde(rename = "_id")]
     pub slug: String,
     pub name: String,
+    /// Descrizione facoltativa (≤ 200 caratteri): assente nei ruoli scritti
+    /// prima della Fase 4 e nei ruoli di sistema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub priority: u8,
     pub grants: Vec<GrantEntry>,
     pub is_system: bool,

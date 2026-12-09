@@ -157,6 +157,7 @@ async fn user_of(
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: grants

@@ -66,6 +66,9 @@ pub struct Permissions {
     /// Rubrica condivisa.
     #[serde(default)]
     pub contacts: AccessLevel,
+    /// Utenti e ruoli del tenant (Fase 4).
+    #[serde(default)]
+    pub users: AccessLevel,
 }
 
 impl Permissions {
@@ -89,6 +92,7 @@ impl Permissions {
             call_recordings: level,
             phones: level,
             contacts: level,
+            users: level,
         }
     }
 }
@@ -660,6 +664,33 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::extensions::LINK_EXTENSION_TAKEN,
     crate::extensions::LINK_HOT_DESK,
     crate::extensions::LINK_UNKNOWN_USER,
+    // Utenti, ruoli e cambio password (Fase 4, pezzo 1): testi condivisi
+    // con la TUI.
+    crate::users::FORBIDDEN,
+    crate::users::LAST_USER_MANAGER,
+    crate::users::PASSWORD_CHANGE_REQUIRED,
+    crate::users::UNSUPPORTED_AUTH_SOURCE,
+    crate::users::BUSY,
+    crate::users::USER_NOT_FOUND,
+    crate::users::ROLE_NOT_FOUND,
+    crate::users::TENANT_NOT_FOUND,
+    crate::users::INVALID_USERNAME,
+    crate::users::INVALID_DISPLAY_NAME,
+    crate::users::INVALID_USER_EMAIL,
+    crate::users::WEAK_PASSWORD,
+    crate::users::SAME_PASSWORD,
+    crate::users::WRONG_CURRENT_PASSWORD,
+    crate::users::UNKNOWN_ROLE,
+    crate::users::DUPLICATE_USERNAME,
+    crate::users::INVALID_ROLE_SLUG,
+    crate::users::INVALID_ROLE_NAME,
+    crate::users::INVALID_ROLE_DESCRIPTION,
+    crate::users::INVALID_ROLE_PRIORITY,
+    crate::users::INVALID_GRANTS,
+    crate::users::DUPLICATE_ROLE_SLUG,
+    crate::users::DUPLICATE_ROLE_NAME,
+    crate::users::ROLE_IN_USE,
+    crate::users::PASSWORD_MISMATCH,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -930,6 +961,12 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "max_entries",
     "refresh_min",
     "outside_prefix",
+    // Utenti e ruoli (Fase 4, pezzo 1).
+    "roles",
+    "current_password",
+    "new_password",
+    "slug",
+    "grants",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -990,6 +1027,8 @@ mod backend {
         pub sip_tls: crate::server::sip_tls::SipTlsBackend,
         /// Rubrica condivisa del tenant (Fase 3, pezzo 6).
         pub contacts: crate::server::contacts::ContactsBackend,
+        /// Utenti, ruoli e cambio password (Fase 4, pezzo 1).
+        pub users: crate::server::users::UsersBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,

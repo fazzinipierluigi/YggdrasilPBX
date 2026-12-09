@@ -1,0 +1,276 @@
+//! Ingresso della v1: estrattori della sessione (tenant e piattaforma), query
+//! con l'errore unico e guardia di rotta [`v1_permission`].
+//!
+//! In questo pezzo l'unica credenziale è il cookie di sessione del pannello
+//! (`ygg_session`, valore `<slug>.<token>`); il Bearer del pezzo 2 si
+//! aggiungerà in [`authenticate_tenant`].
+
+use super::error::ApiError;
+use crate::auth::{AuthRejection, SESSION_COOKIE_NAME, TenantPrincipal, password_change_route};
+use crate::platform_auth::PlatformAdminId;
+use crate::tenant::{AppState, TenantContext};
+use axum::extract::{FromRequestParts, MatchedPath, Request};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::middleware::{Next, from_fn};
+use axum::response::Response;
+use axum::routing::Route;
+use axum_extra::extract::cookie::SignedCookieJar;
+use serde::de::DeserializeOwned;
+use std::convert::Infallible;
+use tower::{Layer, Service};
+use yggdrasil_acl::{Level, Module, RequiredPermission, check_permission};
+use yggdrasil_auth::session::split_session_cookie;
+use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+
+/// Intestazione facoltativa con il tenant atteso.
+pub const TENANT_HEADER: &str = "Yggdrasil-Tenant";
+
+/// Sessione del tenant: contesto del tenant, utente con ruoli e token della
+/// sessione. Funziona da estrattore e da risultato della guardia di rotta.
+/// Niente `Debug`: il token di sessione non deve finire in un log.
+#[derive(Clone)]
+pub struct V1Tenant {
+    pub ctx: TenantContext,
+    pub principal: TenantPrincipal,
+    pub token: String,
+}
+
+/// Sessione dell'amministratore della piattaforma.
+#[derive(Debug, Clone)]
+pub struct V1Platform {
+    pub admin_id: String,
+}
+
+fn internal(error: impl std::fmt::Display) -> ApiError {
+    tracing::error!("errore interno: {error}");
+    ApiError::internal()
+}
+
+/// Metodi che scrivono: su questi vale il controllo d'origine.
+fn is_write(method: &Method) -> bool {
+    !matches!(
+        *method,
+        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
+    )
+}
+
+fn check_origin(method: &Method, headers: &HeaderMap, uri: &Uri) -> Result<(), ApiError> {
+    if is_write(method) && crate::ui_auth::cross_site_headers(headers, uri) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Richiesta da un'altra origine.",
+        ));
+    }
+    Ok(())
+}
+
+/// Tenant e utente della sessione di una richiesta v1.
+async fn authenticate_tenant(state: &AppState, parts: &Parts) -> Result<V1Tenant, ApiError> {
+    check_origin(&parts.method, &parts.headers, &parts.uri)?;
+    let jar = SignedCookieJar::from_headers(&parts.headers, state.key.clone());
+    let cookie = jar
+        .get(SESSION_COOKIE_NAME)
+        .ok_or_else(ApiError::unauthenticated)?;
+    // Il tenant sta nel cookie: un cookie senza slug (formato di prima) non
+    // vale sulla v1.
+    let (slug, token) = split_session_cookie(cookie.value());
+    let slug = slug
+        .and_then(|slug| TenantSlug::parse(slug).ok())
+        .ok_or_else(ApiError::unauthenticated)?;
+    if let Some(wanted) = parts.headers.get(TENANT_HEADER)
+        && wanted.to_str().ok() != Some(slug.as_str())
+    {
+        return Err(ApiError::tenant_mismatch());
+    }
+    let tenant = get_tenant(&state.mongo, &slug).await.map_err(internal)?;
+    if tenant.is_none_or(|tenant| tenant.status != TenantStatus::Active) {
+        return Err(ApiError::unauthenticated());
+    }
+    let db = state.mongo.tenant(&slug);
+    let principal = crate::auth::tenant_principal(state, &slug, &db, cookie.value())
+        .await
+        .map_err(|rejection| match rejection {
+            AuthRejection::Internal => ApiError::internal(),
+            _ => ApiError::unauthenticated(),
+        })?
+        .ok_or_else(ApiError::unauthenticated)?;
+    if principal.must_change_password {
+        let allowed = parts
+            .extensions
+            .get::<MatchedPath>()
+            .is_some_and(|path| password_change_route(parts.method.as_str(), path.as_str()));
+        if !allowed {
+            return Err(ApiError::password_change_required());
+        }
+    }
+    Ok(V1Tenant {
+        ctx: TenantContext { slug, db },
+        principal,
+        token: token.to_string(),
+    })
+}
+
+impl FromRequestParts<AppState> for V1Tenant {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        // Già autenticata dalla guardia di rotta.
+        if let Some(session) = parts.extensions.get::<V1Tenant>() {
+            return Ok(session.clone());
+        }
+        authenticate_tenant(state, parts).await
+    }
+}
+
+impl FromRequestParts<AppState> for V1Platform {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        check_origin(&parts.method, &parts.headers, &parts.uri)?;
+        let jar = SignedCookieJar::from_headers(&parts.headers, state.key.clone());
+        match crate::ui_auth::authorize_platform(state, &jar).await {
+            Ok(PlatformAdminId(admin_id)) => Ok(V1Platform { admin_id }),
+            Err(crate::ui_auth::UiAuthError::Internal) => Err(ApiError::internal()),
+            Err(crate::ui_auth::UiAuthError::Forbidden) => Err(ApiError::forbidden()),
+            Err(crate::ui_auth::UiAuthError::PasswordChangeRequired) => {
+                Err(ApiError::password_change_required())
+            }
+            Err(crate::ui_auth::UiAuthError::Unauthenticated) => Err(ApiError::unauthenticated()),
+        }
+    }
+}
+
+/// Query string con l'errore unico: un valore illeggibile è `validation`
+/// sul campo che l'ha causato.
+pub struct V1Query<T>(pub T);
+
+/// Nomi dei parametri di query della v1, per attribuire l'errore al campo.
+const QUERY_FIELDS: [&str; 5] = ["limit", "cursor", "q", "active", "role"];
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        match axum::extract::Query::<T>::try_from_uri(&parts.uri) {
+            Ok(axum::extract::Query(value)) => Ok(V1Query(value)),
+            Err(rejection) => {
+                let text = rejection.body_text();
+                let field = QUERY_FIELDS
+                    .iter()
+                    .find(|field| text.contains(&format!("{field}: ")))
+                    .copied()
+                    .unwrap_or("query");
+                Err(ApiError::validation(
+                    field,
+                    format!("Il parametro «{field}» non è valido."),
+                ))
+            }
+        }
+    }
+}
+
+/// Corpo JSON con l'errore unico: un corpo illeggibile o con un campo
+/// sbagliato è `validation` sul campo che l'ha causato.
+pub struct V1Json<T>(pub T);
+
+/// Nomi dei campi dei corpi della v1, per attribuire l'errore al campo.
+const BODY_FIELDS: [&str; 15] = [
+    "username",
+    "display_name",
+    "email",
+    "password",
+    "roles",
+    "active",
+    "slug",
+    "name",
+    "description",
+    "priority",
+    "grants",
+    "current_password",
+    "new_password",
+    "level",
+    "module",
+];
+
+impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Json<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match axum::Json::<T>::from_request(request, state).await {
+            Ok(axum::Json(value)) => Ok(V1Json(value)),
+            Err(rejection) => {
+                let text = rejection.body_text();
+                let field = BODY_FIELDS
+                    .iter()
+                    .copied()
+                    .find(|field| text.contains(&format!("`{field}`")))
+                    .unwrap_or("body");
+                let status = if matches!(
+                    rejection,
+                    axum::extract::rejection::JsonRejection::JsonDataError(_)
+                ) {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                Err(ApiError::new(
+                    status,
+                    "validation",
+                    format!("Il corpo della richiesta non è valido ({field})."),
+                )
+                .with_field(field))
+            }
+        }
+    }
+}
+
+async fn permission_middleware(
+    module: Module,
+    level: Level,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let state = request
+        .extensions()
+        .get::<AppState>()
+        .cloned()
+        .ok_or_else(|| internal("stato dell'applicazione assente dalla rotta v1"))?;
+    let (mut parts, body) = request.into_parts();
+    let session = authenticate_tenant(&state, &parts).await?;
+    check_permission(
+        &session.principal.roles,
+        session.principal.elevated,
+        RequiredPermission { module, level },
+    )
+    .map_err(|_| ApiError::forbidden())?;
+    parts.extensions.insert(session);
+    Ok(next.run(Request::from_parts(parts, body)).await)
+}
+
+/// Guardia di rotta: sessione del tenant e permesso `module: level`, con il
+/// corpo d'errore unico (401, 403). Da applicare con `route_layer`; il
+/// router v1 mette lo stato dell'applicazione nelle richieste.
+pub fn v1_permission(
+    module: Module,
+    level: Level,
+) -> impl Layer<
+    Route,
+    Service: Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
+                 + Clone
+                 + Send
+                 + Sync
+                 + 'static,
+> + Clone
++ Send
++ Sync
++ 'static {
+    from_fn(move |request: Request, next: Next| permission_middleware(module, level, request, next))
+}

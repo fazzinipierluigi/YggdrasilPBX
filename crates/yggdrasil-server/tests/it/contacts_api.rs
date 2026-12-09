@@ -78,6 +78,7 @@ async fn add_user(state: &AppState, tenant: &str, user_id: &str, level: Option<L
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: level
@@ -94,6 +95,7 @@ async fn add_user(state: &AppState, tenant: &str, user_id: &str, level: Option<L
     assign_roles(&state.mongo, &slug, user_id, vec![role])
         .await
         .unwrap();
+    common::ensure_user(&db, user_id).await;
     let session = yggdrasil_auth::session::create_session(
         &db,
         yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,

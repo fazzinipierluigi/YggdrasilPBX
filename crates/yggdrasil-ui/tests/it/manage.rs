@@ -102,7 +102,8 @@ fn owned(links: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Voci nell'ordine dei gruppi: Panoramica, Telefonia, Sistema, Personale.
+/// Voci nell'ordine dei gruppi: Panoramica, Telefonia, Sistema, Utenti e
+/// ruoli, Personale.
 const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/", "Dashboard"),
     ("/acme/admin/calls", "Chiamate attive"),
@@ -125,6 +126,8 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/schedules", "Orari"),
     ("/acme/admin/classes", "Classi di servizio"),
     ("/acme/admin/settings", "Impostazioni"),
+    ("/acme/admin/users", "Utenti"),
+    ("/acme/admin/roles", "Ruoli"),
     ("/acme/admin/me/contacts", "I miei contatti"),
 ];
 
@@ -290,6 +293,7 @@ fn tenant_entries_are_grouped() {
                 ]
             ),
             ("Sistema", vec!["Impostazioni"]),
+            ("Utenti e ruoli", vec!["Utenti", "Ruoli"]),
             ("Personale", vec!["I miei contatti"]),
         ]
     );
@@ -330,6 +334,8 @@ fn tenant_entries_are_grouped() {
             NavIcon::Schedules,
             NavIcon::Classes,
             NavIcon::Settings,
+            NavIcon::Users,
+            NavIcon::Roles,
             NavIcon::PersonalContacts,
         ]
     );
@@ -415,6 +421,7 @@ async fn mobile_sheet_marks_the_current_page() {
 async fn platform_shell_has_the_platform_entries() {
     let expected = owned(&[
         ("/platform/", "Dashboard"),
+        ("/platform/admin/tenants", "Tenant"),
         ("/platform/admin/trunks", "Trunk IP"),
         ("/platform/admin/calls", "Chiamate attive"),
         ("/platform/admin/security", "Sicurezza"),
@@ -441,6 +448,7 @@ async fn platform_shell_has_the_platform_entries() {
         labels(&nav),
         vec![
             "Dashboard",
+            "Tenant",
             "Trunk IP",
             "Chiamate attive",
             "Sicurezza",

@@ -74,6 +74,7 @@ fn tenant(permissions: Permissions) -> App {
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
+        must_change_password: false,
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
@@ -341,14 +342,18 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Rubrica",
             "CDR",
             "Registrazioni",
-            "Impostazioni"
+            "Impostazioni",
+            // Utenti e ruoli con `Users: Elenco`; il cambio password è di tutti.
+            "Utenti",
+            "Ruoli",
+            "Cambia password"
         ]
     );
     let app = tenant(Permissions {
         queues: AccessLevel::Elenco,
         ..Permissions::default()
     });
-    assert_eq!(app.menu_labels(), vec!["Code"]);
+    assert_eq!(app.menu_labels(), vec!["Code", "Cambia password"]);
 }
 
 #[test]
@@ -1940,17 +1945,20 @@ mod cdr {
             cdr: AccessLevel::Lettura,
             ..Permissions::default()
         });
-        assert_eq!(app.menu_labels(), vec!["CDR"]);
+        assert_eq!(app.menu_labels(), vec!["CDR", "Cambia password"]);
         let app = tenant(Permissions {
             cdr: AccessLevel::Scrittura,
             ..Permissions::default()
         });
-        assert_eq!(app.menu_labels(), vec!["CDR", "Impostazioni"]);
+        assert_eq!(
+            app.menu_labels(),
+            vec!["CDR", "Impostazioni", "Cambia password"]
+        );
         let app = tenant(Permissions {
             cdr: AccessLevel::Elenco,
             ..Permissions::default()
         });
-        assert!(app.menu_labels().is_empty());
+        assert_eq!(app.menu_labels(), vec!["Cambia password"]);
     }
 
     fn settings(retention: u8, mask: bool) -> Value {
@@ -2164,7 +2172,13 @@ mod classes_devices {
         });
         assert_eq!(
             app.menu_labels(),
-            vec!["Rotte uscita", "Rotte entrata", "Orari", "Classi"]
+            vec![
+                "Rotte uscita",
+                "Rotte entrata",
+                "Orari",
+                "Classi",
+                "Cambia password"
+            ]
         );
         let app = tenant(Permissions {
             extensions: AccessLevel::Scrittura,
@@ -3347,7 +3361,13 @@ mod routing {
         });
         assert_eq!(
             app.menu_labels(),
-            vec!["Rotte uscita", "Rotte entrata", "Orari", "Classi"]
+            vec![
+                "Rotte uscita",
+                "Rotte entrata",
+                "Orari",
+                "Classi",
+                "Cambia password"
+            ]
         );
         let app = tenant(Permissions {
             trunks: AccessLevel::Scrittura,

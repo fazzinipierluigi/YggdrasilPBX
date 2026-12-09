@@ -117,6 +117,7 @@ async fn cookie_for(
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: grants
@@ -132,6 +133,7 @@ async fn cookie_for(
     assign_roles(&state.mongo, &tenant, user, vec![role])
         .await
         .unwrap();
+    common::ensure_user(&db, user).await;
     let session = yggdrasil_auth::session::create_session(
         &db,
         yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,

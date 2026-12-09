@@ -79,6 +79,15 @@ pub const SIP_TLS_RELOAD: &str = "sip_tls.reload";
 /// vengono qui: stanno nel log e in `last_error`.
 pub const SIP_TLS_CERT_CHANGED: &str = "sip_tls.cert_changed";
 
+/// Azioni dell'amministratore della piattaforma sugli utenti di un tenant
+/// (Fase 4: creazione, ruoli, reimpostazione della password): le costanti del tenant con il prefisso `tenant_`, soggetto
+/// `<slug>/<username>` (per i ruoli anche prima e dopo), mai password. La
+/// stessa azione va anche nell'audit del tenant con attore
+/// `piattaforma:<id>`.
+pub const TENANT_USER_CREATE: &str = "tenant_user.create";
+pub const TENANT_USER_ROLES: &str = "tenant_user.roles";
+pub const TENANT_USER_PASSWORD_RESET: &str = "tenant_user.password_reset";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformAuditEntry {

@@ -1888,10 +1888,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v` vuole la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v` e la `f4a` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2481,7 +2481,9 @@ differenze dell'init isolate nelle funzioni `svc_*`):
       minuti;
     - ripristino completo a freddo: con il servizio acceso rifiutato; poi servizio fermo e
       collezioni del tenant cancellate (indici compresi), da root rifiutato, come `yggdrasil`
-      riesce; riparte il servizio e interni, indici, registrazione SIP e PIN sono a posto;
+      riesce; riparte il servizio e interni, indici, registrazione SIP e PIN sono a posto
+      (la fotografia di `tenant_beta` si prende prima dei login, perché dalla Fase 4 il login
+      scrive `last_login_at`);
     - file con un byte cambiato: rifiutato senza toccare nulla (il DB resta vuoto);
     - backup con una migrazione inventata nel manifesto (decifrato con `age`, cambiato in
       Python e ricifrato con l'identità della macchina, tutto nello script del test): rifiutato
@@ -2803,6 +2805,48 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     confronta con gli esempi del Task 1; le parti **[ASSUNZIONE]** dei formati (prove
     preliminari) restano da confermare su hardware; nessun telefono manda `If-None-Match` secondo
     la documentazione, il 304 si prova con `curl`. La 16m non cambia (17 controlli).
+f4a. Utenti e ruoli (Fase 4, pezzo 1). Gira dopo la 16v e prima dei controlli finali e vuole
+    solo la 16c (tenant acme e beta, amministratore della piattaforma); fa login propri di
+    `mrossi` e della piattaforma, perché le sezioni precedenti possono averne chiuso le sessioni.
+    Tutto passa dall'API v1 (`/api/v1`, cookie `ygg_session` = `<slug>.<token>` del login) salvo
+    interni e contatti personali (REST di oggi), la TUI (`yggdrasil tui --raw`) e due letture in
+    MongoDB dalle operazioni `f4a-stato` e `f4a-audit` di `install-test.sh`. Risorse: interno
+    147, utenti `operatore` (ruolo `centralinista`: Extensions Lettura, Contacts Scrittura),
+    `legato-f4a` (legato al 147, con un contatto personale e la scelta del nome personale) e
+    `riserbo-f4a` (creato dalla piattaforma, poi `privacy-admin`), verificati liberi nell'intero
+    script; nessuna password né cookie nel log del test (le password generate sono oscurate nei
+    corpi stampati). Casi provati (spec §17): OpenAPI 3.1 pubblica con la versione del pacchetto
+    e esattamente le 20 rotte; 401 `unauthenticated` senza sessione, 403 `tenant_mismatch` con
+    `Yggdrasil-Tenant: beta`, 404 e 405 in JSON; ruolo «Centralinista» creato e modificato, nome
+    doppio 409 `duplicate`, ruolo con `PersonalData: Lettura` 403 e non creato, ruolo di sistema
+    non modificabile, catalogo dei 19 moduli; `operatore` con la password generata (20
+    caratteri dell'alfabeto leggibile) e il cambio obbligatorio: la sessione limitata legge solo
+    `GET /api/v1/me`, riceve 403 `password_change_required` dalla v1, 403 dalla REST, il
+    reindirizzamento a `/acme/password` dal pannello e il rifiuto dalla TUI; dopo il cambio la
+    stessa sessione legge gli interni e non li scrive (403); paginazione con `limit=1` che
+    attraversa tutti gli utenti senza ripetizioni, `limit=201` e cursore illeggibile 400;
+    disattivazione con la sessione aperta a 401 subito (v1 e REST), login rifiutato con la
+    stessa risposta della password sbagliata, riattivazione; `mrossi` non disattiva, non
+    cancella e non cambia i ruoli di se stesso (403); 409 `last_user_manager` quando la
+    piattaforma toglie i ruoli all'unico gestore di beta; la piattaforma crea `riserbo-f4a` e gli
+    assegna `privacy-admin`, `mrossi` non lo modifica, non ne reimposta la password e non gli
+    toglie il ruolo (403); la piattaforma reimposta la password di `mrossi`, la sua sessione cade
+    (401), la vecchia password non entra e la nuova apre la sessione limitata, che `mrossi`
+    libera rimettendo `password123`; cancellazione di `legato-f4a`: 204, 404, sessione a 401,
+    interno senza utente, `extensions.conf` di nuovo allo SHA-256 di prima del legame, in MongoDB
+    nessun utente, ruolo, sessione, contatto, scelta né legame; TUI di `mrossi` con le azioni
+    permesse uguali alla v1 (`riserbo-f4a` senza modifica, reimpostazione né ruoli), TUI di
+    `operatore` rifiutata; pulizia con 409 `in_use` sul ruolo assegnato; audit del tenant e della
+    piattaforma con tutte le azioni (`user.*`, `role.*`, `tenant_user.*`, attore
+    `piattaforma:<id>`), nessun hash e nessuna password della sezione nell'audit né nel log del
+    servizio. Scostamenti dalla spec (§17), annotati in testa alla sezione: nel caso 7 chi agisce
+    con `Users: Scrittura` propria è lui stesso un gestore e su di sé riceve 403, quindi il 409 si
+    prova con la piattaforma (§6.5 vale anche per lei) sul tenant beta; nel caso 8 la password
+    reimpostata di `mrossi` è scelta e poi rimessa a `password123`, che usano la TUI e le sezioni
+    successive; ordine 1-9, 11, pulizia e per ultimo il 10.
+    Sintomo se due ruoli scritti a mano nel tenant hanno lo stesso nome: la migrazione 9 non crea
+    l'indice unico `name_1` sui ruoli (errore `E11000 duplicate key` con `index: name_1` nel log
+    all'avvio o alla migrazione del tenant); si rinominano i ruoli doppi e si riavvia.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

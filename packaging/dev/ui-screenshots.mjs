@@ -46,6 +46,17 @@ const securityTab = (label) => `(async () => {
   tab.click();
   await new Promise((ok) => setTimeout(ok, 400));
 })()`;
+// Apre il primo dialogo il cui pulsante visibile ha il titolo (o il testo) `label`. Attende
+// l'idratazione: i pulsanti delle righe aprono il dialogo da un gestore client.
+const openDialogBody = (label) => `await new Promise((ok) => setTimeout(ok, 1500));
+    const buttons = [...document.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
+    const open = buttons.find((b) => b.getAttribute('title') === ${JSON.stringify(label)})
+      ?? buttons.find((b) => b.textContent.trim() === ${JSON.stringify(label)});
+    open.click();
+    await new Promise((ok) => setTimeout(ok, 500));`;
+const openDialog = (label) => `(async () => {
+    ${openDialogBody(label)}
+  })()`;
 // Pagine del tenant: i percorsi di `tenant_nav` (crates/yggdrasil-ui/src/layout.rs)
 // più i moduli di creazione. [nome del file, percorso].
 const tenantPages = [
@@ -152,6 +163,30 @@ const tenantPages = [
   })()`],
   ['telefono-nuovo', `/${tenant}/admin/phones/new`],
   ['telefono', `/${tenant}/admin/phones/80:5e:c0:aa:16:01`],
+  // Utenti e ruoli (Fase 4, pezzo 1): elenco, creazione con la password
+  // temporanea mostrata una volta (nome utente nuovo a ogni giro), ruoli con
+  // l'editor aperto, cambio della propria password.
+  ['utenti', `/${tenant}/admin/users`],
+  ['utenti-nuovo', `/${tenant}/admin/users`, openDialog('Nuovo utente')],
+  ['utenti-password', `/${tenant}/admin/users`, `(async () => {
+    ${openDialogBody('Nuovo utente')}
+    const box = document.querySelector('[data-name="NewUserDialog"]');
+    const set = (id, value) => {
+      const input = box.querySelector('[id$="' + id + '"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('-username', 'prova' + Date.now().toString(36));
+    set('-display-name', 'Utente di prova');
+    [...box.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Crea utente').click();
+    await new Promise((ok) => setTimeout(ok, 1200));
+  })()`],
+  ['utenti-reimposta', `/${tenant}/admin/users`, openDialog('Reimposta password')],
+  ['utenti-ruoli', `/${tenant}/admin/users`, openDialog('Ruoli')],
+  ['ruoli', `/${tenant}/admin/roles`],
+  ['ruoli-nuovo', `/${tenant}/admin/roles`, openDialog('Nuovo ruolo')],
+  ['ruoli-dettagli', `/${tenant}/admin/roles`, openDialog('Dettagli')],
+  ['password', `/${tenant}/password`],
 ];
 // Dati d'esempio della sicurezza (Fase 2, pezzo 7), ripetibili: reti, un
 // blocco manuale e qualche accesso fallito (eventi). Si chiamano dalla pagina
@@ -176,6 +211,8 @@ const securitySeed = `(async () => {
 const platformPages = [
   ['piattaforma-dashboard', '/platform/'],
   ['piattaforma-trunk-ip', '/platform/admin/trunks'],
+  ['piattaforma-tenant', '/platform/admin/tenants'],
+  ['piattaforma-tenant-utenti', '/platform/admin/tenants?tenant=demo'],
   ['piattaforma-chiamate', '/platform/admin/calls'],
   // Sicurezza: ogni scheda, il dialogo di «solo fidate» e lo sblocco.
   ['sicurezza-seed', '/platform/admin/security', securitySeed],

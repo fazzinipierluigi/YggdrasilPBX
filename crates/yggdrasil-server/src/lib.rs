@@ -33,6 +33,7 @@
 //! sezione "Fuori scope" della spec).
 
 pub mod active_calls;
+pub mod api_v1;
 mod app;
 pub mod auth;
 pub mod backup;
@@ -101,6 +102,7 @@ pub mod ui_security;
 pub mod ui_sip_tls;
 pub mod ui_status;
 pub mod ui_trunks;
+pub mod ui_users;
 pub mod ui_voicemail;
 pub mod voicemail;
 pub mod voicemail_watch;

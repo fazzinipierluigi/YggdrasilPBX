@@ -104,6 +104,7 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
         .insert_one(Role {
             slug: "test-role".to_string(),
             name: "Test Role".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {
@@ -116,6 +117,7 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
     assign_roles(&state.mongo, &slug, "user-1", vec!["test-role".to_string()])
         .await
         .unwrap();
+    common::ensure_user(&tenant_db, "user-1").await;
     let session = create_session(
         &tenant_db,
         TENANT_SESSIONS_COLLECTION,
@@ -234,6 +236,7 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
         .insert_one(Role {
             slug: "test-role".to_string(),
             name: "Test Role".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

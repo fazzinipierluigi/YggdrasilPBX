@@ -1,12 +1,28 @@
 # STATE
 
-Aggiornato: 2026-12-08 (Fase 3 chiusa: pezzo 8 — directory per i telefoni — Task 1-8 sul branch
+Aggiornato: 2026-12-09 (Fase 4 in corso: pezzo 1 — utenti e ruoli, scheletro della v1 —
+Task 1-7 sul branch `feat/phase4-users-roles`, prova f4a verde su debian-12 e alpine-3.22 nei
+giri completi (4584 e 4585 verifiche), suite della workspace 3600 test verdi; prossimo:
+revisione finale del branch e merge in `develop`, poi il pezzo 2. Prima: Fase 3 chiusa: pezzo 8 — directory per i telefoni — Task 1-8 sul branch
 `feat/phase3-phone-directory`, giro completo verde su debian-12 (4448 verifiche) e alpine-3.22
 (4450 verifiche, 397 della 16v su entrambi), suite della workspace 3477 test verdi; prossimo:
 revisione finale e merge in `develop`, poi la Fase 4 — API/WebSocket/Web CTI. I pezzi 1-7 della
 Fase 3 sono in `develop`, la Fase 2 è chiusa dal 2026-12-04)
 
 ## Fase corrente
+Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 1 (utenti e ruoli del
+tenant con le regole di concessione nei servizi, ultimo gestore, sessione limitata con il cambio
+obbligatorio della password su ogni superficie, cookie `<slug>.<token>`, modulo `Users` con il
+seed 9, migrazione 3; scheletro della v1 con errore unico, cursore, OpenAPI 3.1 e rotte di
+utenti, ruoli, `me` e piattaforma; pannello, TUI e pagina «Tenant» della piattaforma; spec
+`docs/superpowers/specs/2026-12-08-phase4-users-roles-design.md`, piano
+`docs/superpowers/plans/2026-12-08-phase4-users-roles.md`) completato sul branch
+`feat/phase4-users-roles`, merge dopo la revisione finale (dettaglio nel JOURNAL del
+2026-12-09, «Fase 4, pezzo 1»). Prova end-to-end f4a (135 verifiche) verde su debian-12 e
+alpine-3.22, da sola e nei giri completi (4584 e 4585 verifiche); suite della workspace 3600
+test verdi. Chiude l'eccezione «utenti oltre al primo in MongoDB» della Fase 3.
+
 Fase 3 — Provisioning e rubriche: **chiusa** il 2026-12-08 con il pezzo 8 (criteri d'uscita,
 eccezioni dichiarate e prove a mano su hardware in `docs/roadmap.md`, «Fase 3 chiusa»). Pezzo 8
 (directory per i telefoni: interni, rubrica condivisa e contatti personali serviti dal
@@ -709,6 +725,13 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 4, pezzo 1 (utenti e ruoli, scheletro della v1): Task 1-7 completati sul branch
+`feat/phase4-users-roles` (prova f4a verde nei giri completi su debian-12 e alpine-3.22, suite
+3600 test verdi). Prossima: revisione finale dell'intero branch e merge locale in `develop`,
+poi il **pezzo 2** della Fase 4 (scomposizione in
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`): brainstorming, spec e piano.
+
+Prima del pezzo 1:
 La Fase 3 (provisioning e rubriche) è chiusa: il pezzo 8 (directory per i telefoni; spec
 `docs/superpowers/specs/2026-12-07-phase3-phone-directory-design.md`, piano
 `docs/superpowers/plans/2026-12-07-phase3-phone-directory.md`) ha tutti i task completati sul

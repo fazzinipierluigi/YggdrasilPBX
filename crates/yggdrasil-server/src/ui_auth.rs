@@ -499,6 +499,30 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::TenantSelf,
         operation: "ui.personal_contact_detail",
     },
+    // Utenti e ruoli (Fase 4, pezzo 1): elenchi con `Users: Elenco` (le
+    // scritture le controllano le server function), il cambio della propria
+    // password per ogni utente (anche con la sessione limitata), gli utenti
+    // dei tenant per la piattaforma.
+    UiPage {
+        path: "/{tenant}/admin/users",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.users",
+    },
+    UiPage {
+        path: "/{tenant}/admin/roles",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.roles",
+    },
+    UiPage {
+        path: "/{tenant}/password",
+        access: UiAccess::TenantSelf,
+        operation: "ui.password",
+    },
+    UiPage {
+        path: "/platform/admin/tenants",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_tenants",
+    },
     // SIP cifrato (Fase 3, pezzo 4): solo la piattaforma.
     UiPage {
         path: "/platform/admin/sip-tls",
@@ -2011,6 +2035,123 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform.firmware_default",
         probe_body: "vendor=yealink&model=T54W&version=",
     },
+    // Utenti, ruoli e cambio password (Fase 4, pezzo 1): `Users` del
+    // tenant, `TenantSelf` per il cambio della propria password (ammesso
+    // con la sessione limitata), la piattaforma per gli utenti dei tenant.
+    UiServerFn {
+        path: "/api/ui_users_list",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.manage.users_list",
+        probe_body: "tenant=acme&q=&after=",
+    },
+    UiServerFn {
+        path: "/api/ui_users_get",
+        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
+        operation: "ui.manage.users_get",
+        probe_body: "tenant=acme&id=u1",
+    },
+    UiServerFn {
+        path: "/api/ui_users_create",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_create",
+        probe_body: "tenant=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_users_update",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_update",
+        probe_body: "tenant=acme&id=u1&display_name=Sonda&email=&active=true",
+    },
+    UiServerFn {
+        path: "/api/ui_users_delete",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_delete",
+        probe_body: "tenant=acme&id=u1",
+    },
+    UiServerFn {
+        path: "/api/ui_users_set_roles",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_set_roles",
+        probe_body: "tenant=acme&id=u1&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_users_reset_password",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.users_reset_password",
+        probe_body: "tenant=acme&id=u1&password=",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_list",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.manage.roles_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_get",
+        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
+        operation: "ui.manage.roles_get",
+        probe_body: "tenant=acme&slug=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_create",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.roles_create",
+        probe_body: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_update",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.roles_update",
+        probe_body: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_delete",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.roles_delete",
+        probe_body: "tenant=acme&slug=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_roles_modules",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.manage.roles_modules",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_change_password",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.change_password",
+        probe_body: "tenant=acme&current_password=sonda123&new_password=sonda456",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenants_list",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenants_list",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_list",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_list",
+        probe_body: "slug=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_create",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_create",
+        probe_body: "slug=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_set_roles",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_set_roles",
+        probe_body: "slug=acme&id=u1&roles=",
+    },
+    UiServerFn {
+        path: "/api/ui_platform_tenant_users_reset_password",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.tenant_users_reset_password",
+        probe_body: "slug=acme&id=u1&password=",
+    },
 ];
 
 inventory::submit! {
@@ -2596,6 +2737,10 @@ pub enum UiAuthError {
     Unauthenticated,
     /// Sessione valida senza il permesso richiesto: 403.
     Forbidden,
+    /// Sessione limitata (password da cambiare) fuori dalle
+    /// [`crate::auth::PASSWORD_CHANGE_ROUTES`]: le pagine portano alla
+    /// pagina del cambio, le server function rispondono 403.
+    PasswordChangeRequired,
     /// Errore interno (MongoDB): 500, dettagli solo nel log.
     Internal,
 }
@@ -2614,13 +2759,17 @@ pub struct TenantUser {
 /// La sessione è cercata nel database del tenant indicato: il cookie di un
 /// altro tenant non vi esiste e dà `Unauthenticated`, come un tenant
 /// inesistente o non attivo e un utente cancellato.
+///
+/// Si chiama dentro una server function: la sessione limitata vale solo per
+/// la server function della richiesta ([`server_fn_route`]).
 pub async fn authorize_tenant(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
     required: RequiredPermission,
 ) -> Result<TenantUser, UiAuthError> {
-    let (user, principal) = authenticate_tenant(state, tenant, jar).await?;
+    let route = server_fn_route();
+    let (user, principal) = authenticate_tenant(state, tenant, jar, Some(route.pair())).await?;
     check_permission(&principal.roles, principal.elevated, required)
         .map_err(|_| UiAuthError::Forbidden)?;
     Ok(user)
@@ -2629,18 +2778,48 @@ pub async fn authorize_tenant(
 /// Come [`authorize_tenant`] (senza controllo se `required` è `None`), con
 /// i livelli dei moduli dell'utente per la navigazione della pagina
 /// ([`ui_permissions`]).
+/// `route` è la rotta della richiesta per la sessione limitata (`None`:
+/// solo l'identità, per la TUI dopo il login).
 async fn authorize_tenant_page(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
     required: Option<RequiredPermission>,
+    route: Option<(&str, &str)>,
 ) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), UiAuthError> {
-    let (user, principal) = authenticate_tenant(state, tenant, jar).await?;
+    authorize_tenant_page_with_password(state, tenant, jar, required, route)
+        .await
+        .map(|(user, permissions, _)| (user, permissions))
+}
+
+/// Come [`authorize_tenant_page`], con lo stato della password della
+/// sessione (limitata: da cambiare), per la pagina del cambio.
+async fn authorize_tenant_page_with_password(
+    state: &AppState,
+    tenant: &str,
+    jar: &SignedCookieJar,
+    required: Option<RequiredPermission>,
+    route: Option<(&str, &str)>,
+) -> Result<
+    (
+        TenantUser,
+        yggdrasil_ui::server::Permissions,
+        yggdrasil_ui::server::PasswordChange,
+    ),
+    UiAuthError,
+> {
+    let (user, principal) = authenticate_tenant(state, tenant, jar, route).await?;
     if let Some(required) = required {
         check_permission(&principal.roles, principal.elevated, required)
             .map_err(|_| UiAuthError::Forbidden)?;
     }
-    Ok((user, ui_permissions(&principal.roles, principal.elevated)))
+    Ok((
+        user,
+        ui_permissions(&principal.roles, principal.elevated),
+        yggdrasil_ui::server::PasswordChange {
+            required: principal.must_change_password,
+        },
+    ))
 }
 
 /// Livelli dei moduli della UI con la stessa valutazione di
@@ -2678,25 +2857,61 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         call_recordings: level(Module::CallRecordings),
         phones: level(Module::Phones),
         contacts: level(Module::Contacts),
+        users: level(Module::Users),
     }
 }
 
 /// Come [`authorize_tenant`] senza il controllo del permesso: utente
-/// autenticato di quel tenant (accesso `TenantSession`).
+/// autenticato di quel tenant (accesso `TenantSession`). Anche questa si
+/// chiama dentro una server function.
 pub async fn authenticate_tenant_session(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
 ) -> Result<TenantUser, UiAuthError> {
-    authenticate_tenant(state, tenant, jar)
+    let route = server_fn_route();
+    authenticate_tenant(state, tenant, jar, Some(route.pair()))
         .await
         .map(|(user, _)| user)
 }
 
+/// Metodo e percorso della server function della richiesta corrente (dal
+/// contesto di Leptos), per la sessione limitata. Senza contesto un
+/// percorso vuoto, che nessuna rotta ammessa contiene (rifiuto).
+fn server_fn_route() -> ServerFnRoute {
+    match use_context::<axum::http::request::Parts>() {
+        Some(parts) => ServerFnRoute {
+            method: parts.method.as_str().to_string(),
+            path: parts.uri.path().to_string(),
+        },
+        None => ServerFnRoute {
+            method: String::new(),
+            path: String::new(),
+        },
+    }
+}
+
+/// Rotta di una server function: metodo e percorso.
+struct ServerFnRoute {
+    method: String,
+    path: String,
+}
+
+impl ServerFnRoute {
+    fn pair(&self) -> (&str, &str) {
+        (&self.method, &self.path)
+    }
+}
+
+/// Sessione del cookie per il tenant `tenant` → utente e principale. Con
+/// `route` (metodo e percorso della rotta) una sessione limitata vale solo
+/// sulle [`crate::auth::PASSWORD_CHANGE_ROUTES`] (`PasswordChangeRequired`
+/// altrove); senza, si cerca solo l'identità.
 async fn authenticate_tenant(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
+    route: Option<(&str, &str)>,
 ) -> Result<(TenantUser, crate::auth::TenantPrincipal), UiAuthError> {
     let Ok(slug) = TenantSlug::parse(tenant) else {
         return Err(UiAuthError::Unauthenticated);
@@ -2716,6 +2931,12 @@ async fn authenticate_tenant(
     else {
         return Err(UiAuthError::Unauthenticated);
     };
+    if let Some((method, path)) = route
+        && principal.must_change_password
+        && !crate::auth::password_change_route(method, path)
+    {
+        return Err(UiAuthError::PasswordChangeRequired);
+    }
     let Some(user) = db
         .collection::<User>(USERS_COLLECTION)
         .find_one(doc! { "_id": &principal.user_id })
@@ -2742,7 +2963,7 @@ pub async fn tenant_identity(
     tenant: &str,
     jar: &SignedCookieJar,
 ) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), UiAuthError> {
-    authorize_tenant_page(state, tenant, jar, None).await
+    authorize_tenant_page(state, tenant, jar, None, None).await
 }
 
 /// Amministratore e nome utente della sessione di piattaforma nel cookie di
@@ -2820,7 +3041,8 @@ pub async fn require_tenant_with_permissions(
 ) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), ServerFnError> {
     let login = LoginPage::Tenant(tenant);
     let (state, jar) = server_fn_request(login).await?;
-    authorize_tenant_page(&state, tenant, &jar, Some(required))
+    let route = server_fn_route();
+    authorize_tenant_page(&state, tenant, &jar, Some(required), Some(route.pair()))
         .await
         .map_err(|error| server_fn_rejection(error, login))
 }
@@ -2852,6 +3074,55 @@ pub async fn require_tenant_self(
         slug: user.tenant,
     };
     Ok((state, context, user.user_id))
+}
+
+/// Come [`require_tenant`], con il contesto del tenant e il principale
+/// della sessione (ruoli assegnati e breakglass): per i servizi che
+/// costruiscono chi agisce (`services::actor::Actor::tenant`, senza il
+/// breakglass).
+pub async fn require_tenant_principal(
+    tenant: &str,
+    required: RequiredPermission,
+) -> Result<(AppState, TenantContext, crate::auth::TenantPrincipal), ServerFnError> {
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
+    let route = server_fn_route();
+    let (user, principal) = authenticate_tenant(&state, tenant, &jar, Some(route.pair()))
+        .await
+        .map_err(|error| server_fn_rejection(error, login))?;
+    check_permission(&principal.roles, principal.elevated, required)
+        .map_err(|_| server_fn_rejection(UiAuthError::Forbidden, login))?;
+    let context = TenantContext {
+        db: state.mongo.tenant(&user.tenant),
+        slug: user.tenant,
+    };
+    Ok((state, context, principal))
+}
+
+/// Come [`require_tenant_self`], con il token della sessione della
+/// richiesta: il cambio della propria password chiude le altre sessioni e
+/// tiene questa.
+pub async fn require_tenant_self_session(
+    tenant: &str,
+) -> Result<(AppState, TenantContext, String, String), ServerFnError> {
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
+    let user = authenticate_tenant_session(&state, tenant, &jar)
+        .await
+        .map_err(|error| server_fn_rejection(error, login))?;
+    let token = jar
+        .get(SESSION_COOKIE_NAME)
+        .map(|cookie| {
+            yggdrasil_auth::session::split_session_cookie(cookie.value())
+                .1
+                .to_string()
+        })
+        .ok_or_else(|| server_fn_rejection(UiAuthError::Unauthenticated, login))?;
+    let context = TenantContext {
+        db: state.mongo.tenant(&user.tenant),
+        slug: user.tenant,
+    };
+    Ok((state, context, user.user_id, token))
 }
 
 /// Come [`require_tenant`], per le server function di piattaforma.
@@ -2919,7 +3190,9 @@ pub(crate) async fn server_fn_request(
 fn server_fn_rejection(error: UiAuthError, login: LoginPage<'_>) -> ServerFnError {
     let (status, message) = match error {
         UiAuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, SESSION_MISSING),
-        UiAuthError::Forbidden => (StatusCode::FORBIDDEN, ACCESS_DENIED),
+        UiAuthError::Forbidden | UiAuthError::PasswordChangeRequired => {
+            (StatusCode::FORBIDDEN, ACCESS_DENIED)
+        }
         UiAuthError::Internal => (StatusCode::SERVICE_UNAVAILABLE, SERVICE_UNAVAILABLE),
     };
     server_fn_failure(status, message, login)
@@ -3107,9 +3380,11 @@ pub async fn server_fn_access(
         UiAccess::PlatformSession => match authorize_platform(state, jar).await {
             Ok(admin) => Ok(Some(admin)),
             Err(UiAuthError::Internal) => Err(StatusCode::SERVICE_UNAVAILABLE),
-            Err(UiAuthError::Unauthenticated | UiAuthError::Forbidden) => {
-                Err(StatusCode::UNAUTHORIZED)
-            }
+            Err(
+                UiAuthError::Unauthenticated
+                | UiAuthError::Forbidden
+                | UiAuthError::PasswordChangeRequired,
+            ) => Err(StatusCode::UNAUTHORIZED),
         },
         // Il router di questa guardia è quello della modalità normale: il
         // wizard di setup non esiste più.
@@ -3237,9 +3512,18 @@ pub async fn ui_guard(
                 UiAccess::Tenant(required) => Some(required),
                 _ => None,
             };
-            let outcome = authorize_tenant_page(&state, slug.as_str(), &jar, required).await;
+            let outcome = authorize_tenant_page_with_password(
+                &state,
+                slug.as_str(),
+                &jar,
+                required,
+                // HEAD vale come GET (la guardia serve entrambi).
+                Some(("GET", &path)),
+            )
+            .await;
             match outcome {
-                Ok((user, permissions)) => {
+                Ok((user, permissions, password)) => {
+                    request.extensions_mut().insert(password);
                     request
                         .extensions_mut()
                         .insert(yggdrasil_ui::server::CurrentUser {
@@ -3248,6 +3532,10 @@ pub async fn ui_guard(
                     request.extensions_mut().insert(permissions);
                     request.extensions_mut().insert(user);
                     next.run(request).await
+                }
+                // Sessione limitata: alla pagina del cambio della password.
+                Err(UiAuthError::PasswordChangeRequired) => {
+                    Redirect::to(&format!("/{}/password", slug.as_str())).into_response()
                 }
                 Err(error) => rejection(error, &format!("/{}/login", slug.as_str())),
             }
@@ -3309,7 +3597,7 @@ pub async fn root_redirect(State(state): State<AppState>) -> Response {
 fn rejection(error: UiAuthError, login: &str) -> Response {
     match error {
         UiAuthError::Unauthenticated => Redirect::to(login).into_response(),
-        UiAuthError::Forbidden => forbidden_response(),
+        UiAuthError::Forbidden | UiAuthError::PasswordChangeRequired => forbidden_response(),
         UiAuthError::Internal => unavailable_response(),
     }
 }
@@ -3353,6 +3641,7 @@ mod tests {
         Role {
             slug: "ruolo".to_string(),
             name: "ruolo".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: grants
@@ -3415,6 +3704,7 @@ mod tests {
                 call_recordings: AccessLevel::Nessuno,
                 phones: AccessLevel::Nessuno,
                 contacts: AccessLevel::Nessuno,
+                users: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

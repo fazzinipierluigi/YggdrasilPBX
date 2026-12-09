@@ -80,6 +80,7 @@ async fn fixture() -> (common::TestMongo, AppState, String) {
         .insert_one(Role {
             slug: "lettore".to_string(),
             name: "lettore".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

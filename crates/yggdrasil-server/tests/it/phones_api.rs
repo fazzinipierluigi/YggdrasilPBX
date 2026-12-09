@@ -137,6 +137,7 @@ async fn user(fx: &Fx, user: &str, grants: Vec<GrantEntry>) -> String {
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants,
@@ -147,6 +148,7 @@ async fn user(fx: &Fx, user: &str, grants: Vec<GrantEntry>) -> String {
     assign_roles(&fx.state.mongo, &slug, user, vec![role])
         .await
         .unwrap();
+    common::ensure_user(&fx.acme, user).await;
     let session = yggdrasil_auth::session::create_session(
         &fx.acme,
         yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,

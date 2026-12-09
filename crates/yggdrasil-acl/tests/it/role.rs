@@ -4,6 +4,7 @@ fn role(slug: &str, priority: u8, grants: Vec<(Module, Level)>) -> Role {
     Role {
         slug: slug.to_string(),
         name: slug.to_string(),
+        description: None,
         priority,
         grants: grants
             .into_iter()

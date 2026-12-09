@@ -167,6 +167,7 @@ async fn tenant_cookie(state: &AppState) -> String {
         .insert_one(Role {
             slug: "telefoni".to_string(),
             name: "telefoni".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![

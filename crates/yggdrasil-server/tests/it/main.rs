@@ -5,6 +5,10 @@
 //! stato globale restano isolati come prima).
 
 mod active_calls;
+mod api_v1_core;
+mod api_v1_inventory;
+mod api_v1_platform;
+mod api_v1_users;
 mod app_router;
 mod auth;
 mod backup_api;
@@ -51,6 +55,7 @@ mod recordings_api;
 mod recordings_purge;
 mod redirect;
 mod registration;
+mod roles_service;
 mod routing_rules;
 mod schedules;
 mod security_api;
@@ -103,7 +108,9 @@ mod ui_sip_tls;
 mod ui_split_manifest;
 mod ui_tftp;
 mod ui_trunks_routes;
+mod ui_users;
 mod ui_voicemail;
+mod users_service;
 mod voicemail_api;
 mod voicemail_notify;
 mod voicemail_spool;

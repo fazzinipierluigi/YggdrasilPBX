@@ -22,6 +22,7 @@ fn tenant_admin() -> Role {
     Role {
         slug: "tenant-admin".to_string(),
         name: "Tenant Admin".to_string(),
+        description: None,
         priority: 90,
         is_system: true,
         grants: vec![
@@ -59,6 +60,7 @@ fn privacy_admin() -> Role {
     Role {
         slug: "privacy-admin".to_string(),
         name: "Privacy Admin".to_string(),
+        description: None,
         priority: 90,
         is_system: true,
         grants: vec![
@@ -443,6 +445,68 @@ fn revoke_contacts_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbE
     })
 }
 
+/// Grant del modulo Users (utenti e ruoli) per ciascun ruolo built-in,
+/// aggiunte dalla versione 9 del seed (come `CONTACTS_GRANTS`).
+const USERS_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::Users, Level::Scrittura),
+    ("privacy-admin", Module::Users, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 9, come sono salvati su MongoDB.
+const USERS_MODULES: [&str; 1] = ["Users"];
+
+/// Nome dell'indice unico sul nome dei ruoli (versione 9).
+const ROLE_NAME_INDEX: &str = "name_1";
+
+/// Aggiunge la grant di Users ai ruoli built-in che non ne hanno una
+/// (idempotente) e crea l'indice unico sul nome dei ruoli: dalla Fase 4 i
+/// ruoli personalizzati si creano dal pannello e dall'API, e il nome li
+/// distingue nelle interfacce.
+fn grant_users_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in USERS_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        coll.create_index(
+            mongodb::IndexModel::builder()
+                .keys(mongodb::bson::doc! { "name": 1 })
+                .options(
+                    mongodb::options::IndexOptions::builder()
+                        .name(ROLE_NAME_INDEX.to_string())
+                        .unique(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
+        Ok(())
+    })
+}
+
+/// Toglie la grant di Users da TUTTI i ruoli del tenant e l'indice sul
+/// nome.
+fn revoke_users_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        coll.update_many(
+            mongodb::bson::doc! { "grants.module": { "$in": USERS_MODULES.to_vec() } },
+            mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": USERS_MODULES.to_vec() } } } },
+        )
+        .await?;
+        coll.drop_index(ROLE_NAME_INDEX).await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -493,6 +557,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Contacts: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_contacts_to_builtin_roles,
             down: revoke_contacts_from_all_roles,
+        },
+        MigrationStep {
+            version: 9,
+            description: "modulo Users: Scrittura a tenant-admin, Nessuno a privacy-admin; nome dei ruoli unico",
+            up: grant_users_to_builtin_roles,
+            down: revoke_users_from_all_roles,
         },
     ],
 };

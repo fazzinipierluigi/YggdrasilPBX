@@ -5,6 +5,7 @@
 
 use crate::common;
 
+use serde_json::Value;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,11 +19,16 @@ use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::tui_channel::serve_local_channel;
 use yggdrasil_server::{AppState, TenantContext};
+use yggdrasil_tui::Secret;
 use yggdrasil_tui::{
     ClientMsg, Identity, LogKind, LogPaths, ManageError, Op, PROTOCOL_VERSION, RecordOptions,
     RecordTarget, ServerMsg, ServiceMode, read_frame, write_frame,
 };
-use yggdrasil_ui::server::{self as ui, AccessLevel, CdrQuery, ExtensionInput};
+use yggdrasil_ui::server::{
+    self as ui, AccessLevel, CdrQuery, ExtensionInput, GrantView, RoleInput, UserInput,
+    UserUpdateInput,
+};
+use yggdrasil_ui::users as text;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -276,6 +282,7 @@ async fn add_user(
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: grants
@@ -6459,5 +6466,808 @@ async fn directory_settings_ops_use_the_shared_service() {
         .unwrap();
     assert!(matches!(gestore.recv().await, ServerMsg::Bye { .. }));
     gestore.expect_closed().await;
+    service.shutdown().await;
+}
+
+// --- Utenti, ruoli e cambio password (Fase 4, pezzo 1) ----------------------
+
+async fn login_as(service: &Service, tenant: &str, username: &str) -> Client {
+    let (mut client, _) = Client::connect(&service.socket).await;
+    let login = client.login(Some(tenant), username, "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    client
+}
+
+fn user_input(username: &str, password: &str, roles: &[&str]) -> UserInput {
+    UserInput {
+        username: username.to_string(),
+        display_name: format!("Utente {username}"),
+        email: String::new(),
+        password: password.to_string(),
+        roles: roles.iter().map(|role| role.to_string()).collect(),
+    }
+}
+
+fn role_input(slug: &str, name: &str, grants: &[(&str, AccessLevel)]) -> RoleInput {
+    RoleInput {
+        slug: slug.to_string(),
+        name: name.to_string(),
+        description: String::new(),
+        priority: 10,
+        grants: grants
+            .iter()
+            .map(|(module, level)| GrantView {
+                module: module.to_string(),
+                level: *level,
+            })
+            .collect(),
+    }
+}
+
+fn secret(value: &str) -> Secret {
+    Secret(value.to_string())
+}
+
+fn usernames(view: &Value) -> Vec<String> {
+    view["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|user| user["username"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn row<'a>(view: &'a Value, username: &str) -> &'a Value {
+    view["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["username"] == username)
+        .unwrap_or_else(|| panic!("utente {username} assente: {view}"))
+}
+
+/// `Elenco` vede, `Scrittura` scrive; le regole del servizio tornano come
+/// errori leggibili con i testi condivisi e, dove serve, il campo.
+#[tokio::test]
+async fn users_ops_follow_permissions() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_user(
+        state,
+        "acme",
+        "viewer",
+        vec![(Module::Users, Level::Elenco)],
+    )
+    .await;
+    let manager_id = add_user(
+        state,
+        "acme",
+        "manager",
+        vec![(Module::Users, Level::Scrittura)],
+    )
+    .await;
+
+    // Senza il modulo: niente.
+    let mut lister = login_as(&service, "acme", "lister").await;
+    for op in [
+        Op::UsersList {
+            q: String::new(),
+            after: String::new(),
+        },
+        Op::RolesList,
+        Op::ModuleCatalog,
+    ] {
+        assert_eq!(lister.call(op).await, denied());
+    }
+
+    // `Elenco`: vede elenco, ruoli e catalogo, nient'altro.
+    let mut viewer = login_as(&service, "acme", "viewer").await;
+    let list = viewer
+        .call(Op::UsersList {
+            q: String::new(),
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["can_write"], false, "{list}");
+    assert!(usernames(&list).contains(&"manager".to_string()), "{list}");
+    assert_eq!(
+        row(&list, "manager")["actions"],
+        serde_json::json!({
+            "edit": false, "toggle_active": false, "delete": false,
+            "reset_password": false, "set_roles": false
+        })
+    );
+    let filtered = viewer
+        .call(Op::UsersList {
+            q: "manag".to_string(),
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(usernames(&filtered), vec!["manager".to_string()]);
+    let roles = viewer.call(Op::RolesList).await.unwrap();
+    assert_eq!(roles["can_write"], false);
+    let catalog = viewer.call(Op::ModuleCatalog).await.unwrap();
+    assert_eq!(
+        catalog.as_array().unwrap().len(),
+        Module::ALL.len(),
+        "{catalog}"
+    );
+    assert_eq!(
+        viewer
+            .call(Op::UserGet {
+                id: manager_id.clone()
+            })
+            .await,
+        denied()
+    );
+    assert_eq!(
+        viewer
+            .call(Op::UserCreate {
+                input: user_input("nuovo", "", &[])
+            })
+            .await,
+        denied()
+    );
+    assert_eq!(
+        viewer
+            .call(Op::RoleCreate {
+                input: role_input("supporto", "Supporto", &[])
+            })
+            .await,
+        denied()
+    );
+
+    // `Scrittura`: crea con la password generata, una sola volta.
+    let mut manager = login_as(&service, "acme", "manager").await;
+    let created = manager
+        .call(Op::UserCreate {
+            input: user_input("nuovo", "", &[]),
+        })
+        .await
+        .unwrap();
+    let generated = created["generated_password"].as_str().unwrap();
+    assert_eq!(generated.chars().count(), 20, "{created}");
+    assert_eq!(created["user"]["must_change_password"], true);
+    let new_id = created["user"]["id"].as_str().unwrap().to_string();
+    let again = manager
+        .call(Op::UserGet { id: new_id.clone() })
+        .await
+        .unwrap();
+    assert!(!again.to_string().contains(generated), "{again}");
+
+    // Con la password scelta niente password generata.
+    let chosen = manager
+        .call(Op::UserCreate {
+            input: user_input("scelta", "segreta-123", &[]),
+        })
+        .await
+        .unwrap();
+    assert!(chosen["generated_password"].is_null(), "{chosen}");
+    let chosen_id = chosen["user"]["id"].as_str().unwrap().to_string();
+
+    // Errori leggibili, sul campo.
+    assert_eq!(
+        manager
+            .call(Op::UserCreate {
+                input: user_input("nuovo", "", &[])
+            })
+            .await,
+        Err(ManageError::at("username", text::DUPLICATE_USERNAME))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserCreate {
+                input: user_input("A", "", &[])
+            })
+            .await,
+        Err(ManageError::at("username", text::INVALID_USERNAME))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserCreate {
+                input: user_input("debole", "corta", &[])
+            })
+            .await,
+        Err(ManageError::at("password", text::WEAK_PASSWORD))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserCreate {
+                input: UserInput {
+                    display_name: String::new(),
+                    ..user_input("senzanome", "", &[])
+                }
+            })
+            .await,
+        Err(ManageError::at("display_name", text::INVALID_DISPLAY_NAME))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserCreate {
+                input: UserInput {
+                    email: "non-una-email".to_string(),
+                    ..user_input("conemail", "", &[])
+                }
+            })
+            .await,
+        Err(ManageError::at("email", text::INVALID_USER_EMAIL))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserCreate {
+                input: user_input("conruolo", "", &["inesistente"])
+            })
+            .await,
+        Err(ManageError::at("roles", text::UNKNOWN_ROLE))
+    );
+
+    // Un ruolo sopra i propri livelli non si concede; se stessi, mai.
+    assert_eq!(
+        manager
+            .call(Op::UserSetRoles {
+                id: new_id.clone(),
+                roles: vec!["ruolo-admin".to_string()]
+            })
+            .await,
+        Err(ManageError::general(text::FORBIDDEN))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserUpdate {
+                id: manager_id.clone(),
+                input: UserUpdateInput {
+                    display_name: "Manager".to_string(),
+                    email: String::new(),
+                    active: false,
+                }
+            })
+            .await,
+        Err(ManageError::general(text::FORBIDDEN))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserDelete {
+                id: manager_id.clone()
+            })
+            .await,
+        Err(ManageError::general(text::FORBIDDEN))
+    );
+    assert_eq!(
+        manager
+            .call(Op::UserResetPassword {
+                id: manager_id.clone(),
+                password: secret("")
+            })
+            .await,
+        Err(ManageError::general(text::FORBIDDEN))
+    );
+
+    // Le azioni mostrate sono quelle che il servizio accetta.
+    let list = manager
+        .call(Op::UsersList {
+            q: String::new(),
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["can_write"], true);
+    assert_eq!(list["self_id"], manager_id.as_str());
+    let all_on = serde_json::json!({
+        "edit": true, "toggle_active": true, "delete": true,
+        "reset_password": true, "set_roles": true
+    });
+    let all_off = serde_json::json!({
+        "edit": false, "toggle_active": false, "delete": false,
+        "reset_password": false, "set_roles": false
+    });
+    assert_eq!(row(&list, "nuovo")["actions"], all_on);
+    assert_eq!(row(&list, "admin")["actions"], all_off, "{list}");
+    assert_eq!(row(&list, "manager")["actions"]["delete"], false);
+    let choice = |slug: &str| -> Value {
+        list["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["slug"] == slug)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(choice("ruolo-admin")["assignable"], false);
+    assert_eq!(choice("ruolo-viewer")["assignable"], true);
+
+    // Modifica, disattivazione, password, ruoli, cancellazione.
+    let updated = manager
+        .call(Op::UserUpdate {
+            id: new_id.clone(),
+            input: UserUpdateInput {
+                display_name: "Nuovo Nome".to_string(),
+                email: "nuovo@example.com".to_string(),
+                active: false,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated["display_name"], "Nuovo Nome");
+    assert_eq!(updated["active"], false);
+    let reset = manager
+        .call(Op::UserResetPassword {
+            id: new_id.clone(),
+            password: secret(""),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reset["generated_password"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        20
+    );
+    let reset_chosen = manager
+        .call(Op::UserResetPassword {
+            id: new_id.clone(),
+            password: secret("un-altra-pass"),
+        })
+        .await
+        .unwrap();
+    assert!(reset_chosen["generated_password"].is_null());
+    assert_eq!(
+        manager
+            .call(Op::UserResetPassword {
+                id: new_id.clone(),
+                password: secret("corta")
+            })
+            .await,
+        Err(ManageError::at("password", text::WEAK_PASSWORD))
+    );
+    let with_role = manager
+        .call(Op::UserSetRoles {
+            id: chosen_id.clone(),
+            roles: vec!["ruolo-viewer".to_string()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(with_role["roles"], serde_json::json!(["ruolo-viewer"]));
+
+    // Ruoli: creazione, doppioni, livelli sopra i propri, uso, eliminazione.
+    let role = manager
+        .call(Op::RoleCreate {
+            input: role_input("supporto", "Supporto", &[("Users", AccessLevel::Elenco)]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(role["slug"], "supporto");
+    assert_eq!(role["editable"], true);
+    assert_eq!(
+        manager
+            .call(Op::RoleCreate {
+                input: role_input("supporto", "Altro", &[])
+            })
+            .await,
+        Err(ManageError::at("slug", text::DUPLICATE_ROLE_SLUG))
+    );
+    assert_eq!(
+        manager
+            .call(Op::RoleCreate {
+                input: role_input("altro-ruolo", "Supporto", &[])
+            })
+            .await,
+        Err(ManageError::at("name", text::DUPLICATE_ROLE_NAME))
+    );
+    assert_eq!(
+        manager
+            .call(Op::RoleCreate {
+                input: role_input(
+                    "troppo",
+                    "Troppo",
+                    &[("Extensions", AccessLevel::Scrittura)]
+                )
+            })
+            .await,
+        Err(ManageError::general(text::FORBIDDEN))
+    );
+    assert_eq!(
+        manager
+            .call(Op::RoleCreate {
+                input: role_input("Sbagliato!", "Sbagliato", &[])
+            })
+            .await,
+        Err(ManageError::at("slug", text::INVALID_ROLE_SLUG))
+    );
+    let updated_role = manager
+        .call(Op::RoleUpdate {
+            input: RoleInput {
+                description: "Assistenza".to_string(),
+                ..role_input(
+                    "supporto",
+                    "Supporto clienti",
+                    &[("Users", AccessLevel::Lettura)],
+                )
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated_role["name"], "Supporto clienti");
+    manager
+        .call(Op::UserSetRoles {
+            id: chosen_id.clone(),
+            roles: vec!["supporto".to_string()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        manager
+            .call(Op::RoleDelete {
+                slug: "supporto".to_string()
+            })
+            .await,
+        Err(ManageError::with_params(
+            None,
+            text::ROLE_IN_USE,
+            &["scelta"]
+        ))
+    );
+    manager
+        .call(Op::UserSetRoles {
+            id: chosen_id.clone(),
+            roles: Vec::new(),
+        })
+        .await
+        .unwrap();
+    manager
+        .call(Op::RoleDelete {
+            slug: "supporto".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        manager
+            .call(Op::RoleGet {
+                slug: "supporto".to_string()
+            })
+            .await,
+        Err(ManageError::general(text::ROLE_NOT_FOUND))
+    );
+    manager
+        .call(Op::UserDelete { id: new_id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        manager.call(Op::UserGet { id: new_id }).await,
+        Err(ManageError::general(text::USER_NOT_FOUND))
+    );
+    service.shutdown().await;
+}
+
+/// Con la password temporanea (sessione limitata) l'unica operazione ammessa
+/// è il cambio della password; dopo, la stessa connessione lavora.
+#[tokio::test]
+async fn must_change_password_only_allows_change() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    let user_id = add_user(
+        state,
+        "acme",
+        "temporanea",
+        vec![
+            (Module::Users, Level::Scrittura),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    db.collection::<mongodb::bson::Document>("users")
+        .update_one(
+            mongodb::bson::doc! { "_id": &user_id },
+            mongodb::bson::doc! { "$set": { "must_change_password": true } },
+        )
+        .await
+        .unwrap();
+
+    let (mut client, _) = Client::connect(&service.socket).await;
+    match client
+        .login(Some("acme"), "temporanea", "password123")
+        .await
+    {
+        ServerMsg::LoginOk {
+            identity:
+                Identity::Tenant {
+                    must_change_password,
+                    ..
+                },
+        } => assert!(must_change_password),
+        other => panic!("{other:?}"),
+    }
+    let required = || Err(ManageError::general(text::PASSWORD_CHANGE_REQUIRED));
+    for op in [
+        Op::ExtensionsList,
+        Op::UsersList {
+            q: String::new(),
+            after: String::new(),
+        },
+        Op::RolesList,
+        Op::ModuleCatalog,
+        Op::UserCreate {
+            input: user_input("nuovo", "", &[]),
+        },
+        Op::TenantSystemStatus,
+    ] {
+        assert_eq!(client.call(op).await, required());
+    }
+
+    // Il cambio: errori leggibili, sempre limitata.
+    assert_eq!(
+        client
+            .call(Op::PasswordChange {
+                current_password: secret("sbagliata"),
+                new_password: secret("nuova-password"),
+            })
+            .await,
+        Err(ManageError::at(
+            "current_password",
+            text::WRONG_CURRENT_PASSWORD
+        ))
+    );
+    assert_eq!(
+        client
+            .call(Op::PasswordChange {
+                current_password: secret("password123"),
+                new_password: secret("password123"),
+            })
+            .await,
+        Err(ManageError::at("new_password", text::SAME_PASSWORD))
+    );
+    assert_eq!(
+        client
+            .call(Op::PasswordChange {
+                current_password: secret("password123"),
+                new_password: secret("corta"),
+            })
+            .await,
+        Err(ManageError::at("new_password", text::WEAK_PASSWORD))
+    );
+    assert_eq!(client.call(Op::RolesList).await, required());
+
+    client
+        .call(Op::PasswordChange {
+            current_password: secret("password123"),
+            new_password: secret("nuova-password"),
+        })
+        .await
+        .unwrap();
+    client.call(Op::RolesList).await.unwrap();
+    client.call(Op::ExtensionsList).await.unwrap();
+
+    // Il nuovo accesso: password nuova, nessun obbligo.
+    let (mut other, _) = Client::connect(&service.socket).await;
+    assert!(matches!(
+        other.login(Some("acme"), "temporanea", "password123").await,
+        ServerMsg::LoginFailed { .. }
+    ));
+    match other
+        .login(Some("acme"), "temporanea", "nuova-password")
+        .await
+    {
+        ServerMsg::LoginOk {
+            identity:
+                Identity::Tenant {
+                    must_change_password,
+                    ..
+                },
+        } => assert!(!must_change_password),
+        other => panic!("{other:?}"),
+    }
+    service.shutdown().await;
+}
+
+/// Le operazioni sugli utenti dei tenant sono della piattaforma e quelle del
+/// tenant non valgono per la piattaforma; la piattaforma crea, assegna
+/// qualunque ruolo e reimposta, e lascia il segno nei due registri.
+#[tokio::test]
+async fn platform_user_ops_need_platform_session() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_user(
+        state,
+        "acme",
+        "capo",
+        vec![(Module::Users, Level::Scrittura)],
+    )
+    .await;
+
+    let list_acme = || Op::PlatformTenantUsersList {
+        slug: "acme".to_string(),
+    };
+    let mut tenant = login_as(&service, "acme", "capo").await;
+    assert_eq!(tenant.call(list_acme()).await, denied());
+    assert_eq!(
+        tenant
+            .call(Op::PlatformTenantUserCreate {
+                slug: "acme".to_string(),
+                input: user_input("dalcentro", "", &[]),
+            })
+            .await,
+        denied()
+    );
+
+    let (mut platform, _) = Client::connect(&service.socket).await;
+    let login = platform.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    for op in [
+        Op::UsersList {
+            q: String::new(),
+            after: String::new(),
+        },
+        Op::RolesList,
+        Op::ModuleCatalog,
+        Op::UserCreate {
+            input: user_input("dalcentro", "", &[]),
+        },
+        Op::PasswordChange {
+            current_password: secret("password123"),
+            new_password: secret("nuova-password"),
+        },
+    ] {
+        assert_eq!(platform.call(op).await, denied());
+    }
+
+    let view = platform.call(list_acme()).await.unwrap();
+    assert_eq!(view["tenant"], "acme");
+    assert!(usernames(&view).contains(&"capo".to_string()), "{view}");
+    let capo_row = row(&view, "capo");
+    assert_eq!(capo_row["actions"]["reset_password"], true);
+    assert_eq!(capo_row["actions"]["set_roles"], true);
+    assert_eq!(capo_row["actions"]["delete"], false);
+    assert_eq!(capo_row["actions"]["toggle_active"], false);
+    assert_eq!(capo_row["actions"]["edit"], false);
+    assert!(
+        view["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|role| role["assignable"] == true),
+        "{view}"
+    );
+    assert_eq!(
+        platform
+            .call(Op::PlatformTenantUsersList {
+                slug: "inesistente".to_string()
+            })
+            .await,
+        Err(ManageError::general(text::TENANT_NOT_FOUND))
+    );
+
+    // Qualunque ruolo, anche sopra quelli di chi gestisce il tenant.
+    let created = platform
+        .call(Op::PlatformTenantUserCreate {
+            slug: "acme".to_string(),
+            input: user_input("dalcentro", "", &["ruolo-admin"]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        created["generated_password"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        20
+    );
+    assert_eq!(created["user"]["roles"], serde_json::json!(["ruolo-admin"]));
+    let id = created["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        platform
+            .call(Op::PlatformTenantUserCreate {
+                slug: "acme".to_string(),
+                input: user_input("dalcentro", "", &[]),
+            })
+            .await,
+        Err(ManageError::at("username", text::DUPLICATE_USERNAME))
+    );
+    let roles = platform
+        .call(Op::PlatformTenantUserSetRoles {
+            slug: "acme".to_string(),
+            id: id.clone(),
+            roles: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(roles["roles"], serde_json::json!([]));
+    let reset = platform
+        .call(Op::PlatformTenantUserResetPassword {
+            slug: "acme".to_string(),
+            id: id.clone(),
+            password: secret("scelta-dal-centro"),
+        })
+        .await
+        .unwrap();
+    assert!(reset["generated_password"].is_null(), "{reset}");
+    assert_eq!(
+        platform
+            .call(Op::PlatformTenantUserSetRoles {
+                slug: "acme".to_string(),
+                id: "inesistente".to_string(),
+                roles: Vec::new(),
+            })
+            .await,
+        Err(ManageError::general(text::USER_NOT_FOUND))
+    );
+
+    // L'utente creato entra con la password scelta, da cambiare.
+    let (mut created_client, _) = Client::connect(&service.socket).await;
+    match created_client
+        .login(Some("acme"), "dalcentro", "scelta-dal-centro")
+        .await
+    {
+        ServerMsg::LoginOk {
+            identity:
+                Identity::Tenant {
+                    must_change_password,
+                    ..
+                },
+        } => assert!(must_change_password),
+        other => panic!("{other:?}"),
+    }
+
+    // Registro della piattaforma: soggetto `<slug>/<utente>`, senza password.
+    let entries = yggdrasil_server::services::platform_audit::list(&state.mongo.control())
+        .await
+        .unwrap();
+    let actions: Vec<&str> = entries.iter().map(|entry| entry.action.as_str()).collect();
+    assert!(actions.contains(&"tenant_user.create"), "{actions:?}");
+    assert!(actions.contains(&"tenant_user.roles"), "{actions:?}");
+    assert!(
+        actions.contains(&"tenant_user.password_reset"),
+        "{actions:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.subject == "acme/dalcentro"),
+        "{entries:?}"
+    );
+    assert!(
+        !format!("{entries:?}").contains("scelta-dal-centro"),
+        "{entries:?}"
+    );
+    service.shutdown().await;
+}
+
+/// Un utente disattivato non apre una sessione della TUI (stessa risposta
+/// delle credenziali errate) e non tiene quella già aperta.
+#[tokio::test]
+async fn disabled_user_cannot_open_or_keep_a_tui_session() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    let user_id = add_user(state, "acme", "sospeso", all_write()).await;
+
+    let mut open = login_as(&service, "acme", "sospeso").await;
+    open.call(Op::ExtensionsList).await.unwrap();
+    // Disattivato senza passare dal servizio: la sessione resta nel database.
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    db.collection::<mongodb::bson::Document>("users")
+        .update_one(
+            mongodb::bson::doc! { "_id": &user_id },
+            mongodb::bson::doc! { "$set": { "active": false } },
+        )
+        .await
+        .unwrap();
+    assert_eq!(open.call(Op::ExtensionsList).await, missing());
+
+    let invalid = ServerMsg::LoginFailed {
+        message: ui::INVALID_CREDENTIALS.to_string(),
+    };
+    let (mut fresh, _) = Client::connect(&service.socket).await;
+    assert_eq!(
+        fresh.login(Some("acme"), "sospeso", "password123").await,
+        invalid
+    );
+    assert_eq!(
+        fresh.login(Some("acme"), "sospeso", "sbagliata").await,
+        invalid
+    );
     service.shutdown().await;
 }

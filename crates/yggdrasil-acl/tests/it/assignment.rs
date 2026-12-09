@@ -16,6 +16,7 @@ async fn insert_role(
     coll.insert_one(Role {
         slug: slug.to_string(),
         name: slug.to_string(),
+        description: None,
         priority: 10,
         is_system: false,
         grants: vec![GrantEntry { module, level }],

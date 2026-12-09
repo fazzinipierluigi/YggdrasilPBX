@@ -104,6 +104,7 @@ mod tests {
         Role {
             slug: "r".to_string(),
             name: "R".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry { module, level }],

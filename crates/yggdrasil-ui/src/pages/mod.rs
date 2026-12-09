@@ -25,11 +25,13 @@ pub mod outbound_routes;
 pub mod outbound_rules;
 pub mod paging;
 pub mod parking;
+pub mod password;
 pub mod personal_contacts;
 pub mod phone_directory;
 pub mod phone_files;
 pub mod phone_keys;
 pub mod phones;
+pub mod platform_tenants;
 pub mod platform_trunks;
 pub mod provisioning;
 pub mod queue_apps;
@@ -37,6 +39,7 @@ pub mod queues;
 pub mod record_option;
 pub mod recordings;
 pub mod ring_groups;
+pub mod roles;
 pub mod route_rules;
 pub mod schedule_rules;
 pub mod schedules;
@@ -48,6 +51,7 @@ pub mod sip_tls;
 pub mod sounds;
 pub mod trunk_pricing;
 pub mod trunks;
+pub mod users;
 pub mod voicemail;
 pub mod voicemail_box;
 
@@ -85,9 +89,10 @@ pub fn TenantShell(children: Children) -> impl IntoView {
     if let Some(state) = path_view {
         provide_context(state);
     }
+    let password_href = Some(format!("/{tenant}/password"));
     let logout = move || view! { <TenantLogoutForm tenant=tenant.clone() /> };
     view! {
-        <AppShell nav=nav scope=scope logout=logout path_view=path_view>
+        <AppShell nav=nav scope=scope logout=logout path_view=path_view password_href=password_href>
             {children()}
         </AppShell>
     }
@@ -160,7 +165,7 @@ const LOGOUT_BUTTON_CLASS: &str =
 
 /// Voce "Esci" del tenant: form verso `tenant_logout`.
 #[component]
-fn TenantLogoutForm(tenant: String) -> impl IntoView {
+pub(crate) fn TenantLogoutForm(tenant: String) -> impl IntoView {
     let action = ServerAction::<TenantLogout>::new();
     view! {
         <ActionForm action=action attr:class="w-full">

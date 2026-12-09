@@ -11,6 +11,7 @@
 //! [`ServiceError`]: il chiamante REST li traduce con
 //! [`ServiceError::into_response`], la UI con i propri messaggi.
 
+pub mod actor;
 pub mod astdb;
 pub mod audit;
 pub mod backup;
@@ -35,6 +36,7 @@ pub mod queues;
 pub mod recordings;
 pub mod registration;
 pub mod ring_groups;
+pub mod roles;
 pub mod routes;
 pub mod schedules;
 pub mod secretary;
@@ -44,6 +46,7 @@ pub mod sip_tls;
 pub mod sounds;
 pub mod tftp;
 pub mod trunks;
+pub mod users;
 pub mod voicemail;
 
 pub use error::ServiceError;

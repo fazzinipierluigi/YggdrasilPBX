@@ -40,10 +40,12 @@ use crate::ui::parking::Parking;
 use crate::ui::queues::Queues;
 use crate::ui::recordings::Recordings;
 use crate::ui::ring_groups::RingGroups;
+use crate::ui::roles::Roles;
 use crate::ui::schedules::Schedules;
 use crate::ui::shell::Section;
 use crate::ui::sounds::Sounds;
 use crate::ui::trunks::Trunks;
+use crate::ui::users::Users;
 use crate::ui::voicemail::Voicemail;
 
 /// Cadenza degli elenchi e dei dettagli che si aggiornano da soli (come le
@@ -1270,6 +1272,8 @@ pub enum ManageView {
     InboundRoutes(Manage<InboundRoutes>),
     Schedules(Manage<Schedules>),
     Classes(Manage<Classes>),
+    Users(Manage<Users>),
+    Roles(Manage<Roles>),
 }
 
 /// Lo stesso codice per ogni sezione.
@@ -1291,6 +1295,8 @@ macro_rules! each {
             ManageView::InboundRoutes($inner) => $body,
             ManageView::Schedules($inner) => $body,
             ManageView::Classes($inner) => $body,
+            ManageView::Users($inner) => $body,
+            ManageView::Roles($inner) => $body,
         }
     };
 }
@@ -1314,6 +1320,8 @@ impl ManageView {
             Section::InboundRoutes => Self::InboundRoutes(Manage::new()),
             Section::Schedules => Self::Schedules(Manage::new()),
             Section::Classes => Self::Classes(Manage::new()),
+            Section::Users => Self::Users(Manage::new()),
+            Section::Roles => Self::Roles(Manage::new()),
             _ => return None,
         })
     }
@@ -1335,6 +1343,8 @@ impl ManageView {
             Self::InboundRoutes(_) => InboundRoutes::SECTION,
             Self::Schedules(_) => Schedules::SECTION,
             Self::Classes(_) => Classes::SECTION,
+            Self::Users(_) => Users::SECTION,
+            Self::Roles(_) => Roles::SECTION,
         }
     }
 

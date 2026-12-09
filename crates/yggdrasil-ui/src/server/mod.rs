@@ -28,12 +28,14 @@ pub mod recordings;
 pub mod routes;
 pub mod rules;
 pub mod schedules;
+pub mod secret;
 pub mod security;
 pub mod session;
 pub mod setup;
 pub mod sip_tls;
 pub mod status;
 pub mod trunks;
+pub mod users;
 pub mod voicemail;
 
 pub use backup::*;
@@ -55,6 +57,7 @@ pub use recordings::*;
 pub use routes::*;
 pub use rules::*;
 pub use schedules::*;
+pub use secret::SecretString;
 pub use security::*;
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
 pub use setup::{
@@ -67,6 +70,7 @@ pub use status::{
     tenant_system_status,
 };
 pub use trunks::*;
+pub use users::*;
 pub use voicemail::*;
 
 /// Utente della pagina corrente (nome utente del tenant o

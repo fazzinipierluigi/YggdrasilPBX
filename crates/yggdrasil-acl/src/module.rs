@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Modulo del RBAC. L'ordine delle varianti è quello di [`Module::ALL`] e
+/// dell'ordinamento (`Ord`), usato dalle mappe dei livelli per modulo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Module {
     Extensions,
     Trunks,
@@ -32,6 +34,87 @@ pub enum Module {
     Phones,
     /// Rubrica aziendale condivisa e nome del chiamante.
     Contacts,
+    /// Utenti del tenant e ruoli personalizzati.
+    Users,
+}
+
+impl Module {
+    /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
+    /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
+    /// compare da solo.
+    pub const ALL: [Module; 19] = [
+        Module::Extensions,
+        Module::Trunks,
+        Module::Queues,
+        Module::Cdr,
+        Module::CallRecordings,
+        Module::PersonalData,
+        Module::Stato,
+        Module::Routes,
+        Module::ActiveCalls,
+        Module::Sounds,
+        Module::Ivr,
+        Module::RingGroups,
+        Module::Parking,
+        Module::Paging,
+        Module::Voicemail,
+        Module::Conferences,
+        Module::Phones,
+        Module::Contacts,
+        Module::Users,
+    ];
+
+    /// Nome italiano del modulo, per le interfacce dei ruoli.
+    pub fn label_it(self) -> &'static str {
+        match self {
+            Module::Extensions => "Interni",
+            Module::Trunks => "Trunk",
+            Module::Queues => "Code",
+            Module::Cdr => "Registro chiamate",
+            Module::CallRecordings => "Registrazioni delle chiamate",
+            Module::PersonalData => "Dati personali",
+            Module::Stato => "Stato del sistema",
+            Module::Routes => "Rotte",
+            Module::ActiveCalls => "Chiamate attive",
+            Module::Sounds => "Audio",
+            Module::Ivr => "Menu vocali",
+            Module::RingGroups => "Gruppi di squillo",
+            Module::Parking => "Parcheggio",
+            Module::Paging => "Paging",
+            Module::Voicemail => "Segreteria",
+            Module::Conferences => "Conferenze",
+            Module::Phones => "Telefoni",
+            Module::Contacts => "Rubrica",
+            Module::Users => "Utenti e ruoli",
+        }
+    }
+
+    /// Descrizione italiana di cosa governa il modulo.
+    pub fn description_it(self) -> &'static str {
+        match self {
+            Module::Extensions => "Interni, postazioni e collegamento agli utenti.",
+            Module::Trunks => "Trunk SIP verso i fornitori.",
+            Module::Queues => "Code di chiamata e operatori.",
+            Module::Cdr => "Registro delle chiamate, esportazioni e impostazioni del tenant.",
+            Module::CallRecordings => "Ascolto e gestione delle registrazioni delle chiamate.",
+            Module::PersonalData => {
+                "Dati personali degli utenti, per il responsabile della privacy."
+            }
+            Module::Stato => "Dashboard con lo stato di Asterisk e del database.",
+            Module::Routes => "Rotte in uscita e in entrata, orari e classi di servizio.",
+            Module::ActiveCalls => "Chiamate in corso nel tenant.",
+            Module::Sounds => "Libreria degli audio del tenant.",
+            Module::Ivr => "Menu vocali interattivi (IVR).",
+            Module::RingGroups => "Gruppi di squillo.",
+            Module::Parking => "Lotti di parcheggio e vista degli slot.",
+            Module::Paging => "Gruppi di paging.",
+            Module::Voicemail => "Caselle vocali e messaggi.",
+            Module::Conferences => "Sale di conferenza e vista dal vivo.",
+            Module::Phones => "Telefoni e provisioning.",
+            Module::Contacts => "Rubrica aziendale condivisa e nome del chiamante.",
+            Module::Users => "Utenti del tenant, ruoli personalizzati e assegnazione dei ruoli.",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -116,11 +199,25 @@ mod tests {
             (Module::Conferences, "Conferences"),
             (Module::Phones, "Phones"),
             (Module::Contacts, "Contacts"),
+            (Module::Users, "Users"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));
             let back: Module = mongodb::bson::from_bson(value).unwrap();
             assert_eq!(back, module);
+        }
+    }
+
+    /// `ALL` elenca ogni variante una volta, nell'ordine di `Ord`, e ogni
+    /// modulo ha nome e descrizione.
+    #[test]
+    fn all_lists_every_module_once_in_order() {
+        assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(Module::ALL.last(), Some(&Module::Users));
+        assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
+        for module in Module::ALL {
+            assert!(!module.label_it().is_empty());
+            assert!(!module.description_it().is_empty());
         }
     }
 

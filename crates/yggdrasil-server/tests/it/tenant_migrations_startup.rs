@@ -267,3 +267,192 @@ async fn startup_restores_a_missing_cdr_ttl_index() {
         assert_eq!(ttl_seconds(&db).await, Some(6 * 30 * 86_400));
     }
 }
+
+/// Migrazione 3 degli utenti: un utente scritto da un binario precedente
+/// (senza i campi nuovi) diventa attivo, locale, senza obbligo di cambio,
+/// con `updated_at` uguale a `created_at`. Un valore già presente (utente
+/// disattivato) resta com'è; il secondo giro non cambia nulla.
+#[tokio::test]
+async fn user_migration_3_backfills_fields() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let users_v2 = MigrationSet {
+        owner: yggdrasil_auth::user::USER_MIGRATIONS.owner,
+        steps: &yggdrasil_auth::user::USER_MIGRATIONS.steps[..2],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&users_v2])
+        .await
+        .unwrap();
+    let db = ctx.tenant(&slug);
+    let users = db.collection::<mongodb::bson::Document>("users");
+    let created_at = mongodb::bson::DateTime::from_millis(1_700_000_000_000);
+    users
+        .insert_one(doc! {
+            "_id": "vecchio",
+            "display_name": "Vecchio",
+            "username": "vecchio",
+            "password_hash": "hash",
+            "created_at": created_at,
+        })
+        .await
+        .unwrap();
+    users
+        .insert_one(doc! {
+            "_id": "fermo",
+            "display_name": "Fermo",
+            "username": "fermo",
+            "password_hash": "hash",
+            "created_at": created_at,
+            "active": false,
+        })
+        .await
+        .unwrap();
+
+    for _ in 0..2 {
+        yggdrasil_server::migrate_tenants(ctx).await.unwrap();
+
+        let raw = users
+            .find_one(doc! { "_id": "vecchio" })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(raw.get_bool("active").unwrap(), "{raw:?}");
+        assert_eq!(
+            raw.get_document("auth_source")
+                .unwrap()
+                .get_str("kind")
+                .unwrap(),
+            "local"
+        );
+        assert!(!raw.get_bool("must_change_password").unwrap(), "{raw:?}");
+        assert_eq!(raw.get_datetime("updated_at").unwrap(), &created_at);
+
+        let user = yggdrasil_auth::user::find_user_by_id(&db, "vecchio")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(user.active);
+        assert_eq!(user.auth_source, yggdrasil_auth::user::AuthSource::Local);
+        assert!(!user.must_change_password);
+        assert_eq!(user.updated_at, Some(created_at));
+        assert_eq!(user.last_login_at, None);
+
+        let fermo = yggdrasil_auth::user::find_user_by_id(&db, "fermo")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!fermo.active);
+    }
+}
+
+/// Livelli del modulo `module` nelle grant del ruolo `slug`.
+async fn module_levels(db: &mongodb::Database, slug: &str, module: Module) -> Vec<Level> {
+    db.collection::<Role>("roles")
+        .find_one(doc! { "_id": slug })
+        .await
+        .unwrap()
+        .unwrap()
+        .grants
+        .iter()
+        .filter(|grant| grant.module == module)
+        .map(|grant| grant.level)
+        .collect()
+}
+
+/// Seed 9: `Users` Scrittura a `tenant-admin`, Nessuno a `privacy-admin`,
+/// anche su un tenant fermo alla versione 8; il down lo toglie da ogni
+/// ruolo e toglie l'indice sul nome.
+#[tokio::test]
+async fn seed_9_grants_users_to_tenant_admin_only() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let seed_v8 = MigrationSet {
+        owner: SEED_MIGRATIONS.owner,
+        steps: &SEED_MIGRATIONS.steps[..8],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&seed_v8])
+        .await
+        .unwrap();
+    let db = ctx.tenant(&slug);
+    assert!(
+        module_levels(&db, "tenant-admin", Module::Users)
+            .await
+            .is_empty()
+    );
+
+    for _ in 0..2 {
+        yggdrasil_server::migrate_tenants(ctx).await.unwrap();
+        assert_eq!(
+            module_levels(&db, "tenant-admin", Module::Users).await,
+            vec![Level::Scrittura]
+        );
+        assert_eq!(
+            module_levels(&db, "privacy-admin", Module::Users).await,
+            vec![Level::Nessuno]
+        );
+    }
+
+    db.collection::<mongodb::bson::Document>("roles")
+        .insert_one(doc! {
+            "_id": "custom", "name": "Custom", "priority": 10, "is_system": false,
+            "grants": [{ "module": "Users", "level": "Elenco" }, { "module": "Stato", "level": "Lettura" }],
+        })
+        .await
+        .unwrap();
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 8)
+        .await
+        .unwrap();
+    for slug in ["tenant-admin", "privacy-admin", "custom"] {
+        assert!(
+            module_levels(&db, slug, Module::Users).await.is_empty(),
+            "{slug}"
+        );
+    }
+    assert_eq!(
+        module_levels(&db, "custom", Module::Stato).await,
+        vec![Level::Lettura]
+    );
+    let indexes = db
+        .collection::<mongodb::bson::Document>("roles")
+        .list_index_names()
+        .await
+        .unwrap();
+    assert!(!indexes.iter().any(|name| name == "name_1"), "{indexes:?}");
+}
+
+/// Dopo il seed 9 il nome di un ruolo è unico nel tenant.
+#[tokio::test]
+async fn role_name_unique_index() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&SEED_MIGRATIONS])
+        .await
+        .unwrap();
+    let roles = ctx.tenant(&slug).collection::<Role>("roles");
+    let role = |slug: &str| Role {
+        slug: slug.to_string(),
+        name: "Operatori".to_string(),
+        description: Some("Centralino".to_string()),
+        priority: 10,
+        grants: vec![],
+        is_system: false,
+    };
+    roles.insert_one(role("operatori")).await.unwrap();
+    let error = roles.insert_one(role("operatori-bis")).await.unwrap_err();
+    assert!(yggdrasil_db::is_duplicate_key_error(&error), "{error}");
+}

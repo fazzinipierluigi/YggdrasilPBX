@@ -92,6 +92,23 @@ pub const PERSONAL_CONTACTS_PURGE: &str = "personal_contacts.purge";
 /// Attore delle voci scritte dal sistema.
 pub const SYSTEM_ACTOR: &str = "sistema";
 
+/// Utenti del tenant (Fase 4): l'oggetto è lo `username`, per
+/// [`USER_ROLES`] anche i ruoli di prima e di dopo; mai password né hash.
+pub const USER_CREATE: &str = "user.create";
+pub const USER_UPDATE: &str = "user.update";
+pub const USER_DISABLE: &str = "user.disable";
+pub const USER_ENABLE: &str = "user.enable";
+pub const USER_DELETE: &str = "user.delete";
+pub const USER_ROLES: &str = "user.roles";
+pub const USER_PASSWORD_RESET: &str = "user.password_reset";
+/// Cambio della propria password; l'attore è l'utente stesso.
+pub const USER_PASSWORD_CHANGE: &str = "user.password_change";
+/// Ruoli del tenant (Fase 4): l'oggetto è lo slug, per [`ROLE_UPDATE`]
+/// anche livelli e priorità di prima e di dopo.
+pub const ROLE_CREATE: &str = "role.create";
+pub const ROLE_UPDATE: &str = "role.update";
+pub const ROLE_DELETE: &str = "role.delete";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {

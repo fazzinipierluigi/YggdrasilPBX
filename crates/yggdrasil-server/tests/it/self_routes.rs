@@ -16,7 +16,9 @@ use yggdrasil_acl::SelfRoute;
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 
-const EXPECTED: [&str; 12] = [
+const EXPECTED: [&str; 14] = [
+    "GET /api/v1/me",
+    "POST /api/v1/me/password",
     "DELETE /{tenant}/me/contacts/{id}",
     "GET /{tenant}/me",
     "GET /{tenant}/me/contacts",
@@ -31,11 +33,20 @@ const EXPECTED: [&str; 12] = [
     "PUT /{tenant}/me/settings",
 ];
 
+/// Le rotte del pannello: quelle di `/api/v1` hanno i loro test in
+/// `api_v1_users` e sono servite dal router v1, non da quello personale.
+fn panel_routes() -> impl Iterator<Item = &'static str> {
+    EXPECTED
+        .into_iter()
+        .filter(|route| !route.contains("/api/v1/"))
+}
+
 #[test]
 fn self_routes_are_exactly_the_declared_ones() {
     // Riferimento al modulo che dichiara le rotte: il linker tiene il suo
     // oggetto e con lui le voci dell'inventario.
     let _ = yggdrasil_server::personal::rest::router;
+    let _ = yggdrasil_server::api_v1::router;
 
     let mut seen = BTreeSet::new();
     for route in inventory::iter::<SelfRoute>() {
@@ -114,7 +125,7 @@ async fn self_routes_need_a_session() {
     let app = || yggdrasil_server::personal::rest::router(state.clone());
 
     // Senza cookie: 401 su ogni rotta, anche con i gestori ancora stub.
-    for route in EXPECTED {
+    for route in panel_routes() {
         let response = app().oneshot(request_for(route, None)).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{route}");
     }
@@ -147,7 +158,7 @@ async fn self_routes_need_a_session() {
         .next()
         .unwrap()
         .to_string();
-    for route in EXPECTED {
+    for route in panel_routes() {
         let response = app()
             .oneshot(request_for(route, Some(&cookie)))
             .await

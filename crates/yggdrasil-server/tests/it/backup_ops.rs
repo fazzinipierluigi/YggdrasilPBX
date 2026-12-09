@@ -1369,3 +1369,83 @@ async fn restore_keeps_a_suspended_tenant_suspended() {
         Some(TenantStatus::Suspended)
     );
 }
+
+/// I campi nuovi di utenti e ruoli viaggiano nel backup del tenant: dopo il
+/// ripristino `active`, `must_change_password`, `auth_source` degli utenti
+/// e `description` dei ruoli sono quelli del momento del backup.
+#[tokio::test]
+async fn tenant_restore_keeps_user_fields() {
+    let env = env().await;
+    let db = tenant_db(&env.mongo, "acme");
+    let user = yggdrasil_auth::user::create_user(&db, "Mario Rossi", "mrossi", None, "password123")
+        .await
+        .unwrap();
+    let users = db.collection::<Document>("users");
+    users
+        .update_one(
+            doc! { "_id": &user.user_id },
+            doc! { "$set": { "active": false, "must_change_password": true } },
+        )
+        .await
+        .unwrap();
+    db.collection::<yggdrasil_acl::Role>("roles")
+        .insert_one(yggdrasil_acl::Role {
+            slug: "operatori".to_string(),
+            name: "Operatori".to_string(),
+            description: Some("Centralino del piano terra".to_string()),
+            priority: 10,
+            grants: vec![],
+            is_system: false,
+        })
+        .await
+        .unwrap();
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+
+    users
+        .update_one(
+            doc! { "_id": &user.user_id },
+            doc! {
+                "$set": { "active": true, "must_change_password": false },
+                "$unset": { "auth_source": "" },
+            },
+        )
+        .await
+        .unwrap();
+    db.collection::<Document>("roles")
+        .update_one(
+            doc! { "_id": "operatori" },
+            doc! { "$unset": { "description": "" } },
+        )
+        .await
+        .unwrap();
+
+    let regen = FakeRegen::new(&env.mongo, 0);
+    restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap();
+
+    let raw = users
+        .find_one(doc! { "_id": &user.user_id })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!raw.get_bool("active").unwrap(), "{raw:?}");
+    assert!(raw.get_bool("must_change_password").unwrap(), "{raw:?}");
+    assert_eq!(
+        raw.get_document("auth_source")
+            .unwrap()
+            .get_str("kind")
+            .unwrap(),
+        "local"
+    );
+    let role = db
+        .collection::<yggdrasil_acl::Role>("roles")
+        .find_one(doc! { "_id": "operatori" })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        role.description.as_deref(),
+        Some("Centralino del piano terra")
+    );
+}

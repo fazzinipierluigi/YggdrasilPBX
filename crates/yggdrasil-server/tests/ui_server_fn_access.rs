@@ -258,6 +258,7 @@ async fn cookie_with_grant_in(
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry { module, level }],
@@ -324,6 +325,7 @@ async fn fixture() -> Fixture {
         .insert_one(Role {
             slug: "centralino".to_string(),
             name: "Centralino".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

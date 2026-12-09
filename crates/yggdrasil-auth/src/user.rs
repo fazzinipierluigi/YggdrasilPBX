@@ -45,7 +45,22 @@ mod path_view_tests {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Da dove viene l'identità dell'utente. Oggi solo locale (password nel
+/// documento); l'enum resta aperto per LDAP e OIDC. Si salva come
+/// `{"kind": "local"}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AuthSource {
+    /// Password locale (argon2id in `password_hash`).
+    #[default]
+    Local,
+}
+
+fn default_active() -> bool {
+    true
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct User {
     #[serde(rename = "_id")]
     pub user_id: String,
@@ -59,6 +74,72 @@ pub struct User {
     /// scelta era obbligatoria hanno il campo: restano la scelta dell'utente.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cdr_path_view: Option<PathView>,
+    /// `false` per un utente disattivato: login rifiutato come con
+    /// credenziali sbagliate, sessioni rifiutate. Assente nei documenti di
+    /// prima della migrazione 3: attivo.
+    #[serde(default = "default_active")]
+    pub active: bool,
+    /// Fonte dell'identità; assente nei documenti di prima: locale.
+    #[serde(default)]
+    pub auth_source: AuthSource,
+    /// Password temporanea da cambiare: la sessione è limitata al cambio
+    /// della password e al logout. Assente nei documenti di prima: `false`.
+    #[serde(default)]
+    pub must_change_password: bool,
+    /// Ultima modifica del documento (assente prima della migrazione 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime>,
+    /// Ultimo login riuscito; `None` se l'utente non è mai entrato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_login_at: Option<DateTime>,
+}
+
+/// Senza `password_hash`: l'hash non deve finire nel log né nei messaggi di
+/// errore dei test.
+impl std::fmt::Debug for User {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("User")
+            .field("user_id", &self.user_id)
+            .field("display_name", &self.display_name)
+            .field("username", &self.username)
+            .field("email", &self.email)
+            .field("password_hash", &"<omesso>")
+            .field("created_at", &self.created_at)
+            .field("cdr_path_view", &self.cdr_path_view)
+            .field("active", &self.active)
+            .field("auth_source", &self.auth_source)
+            .field("must_change_password", &self.must_change_password)
+            .field("updated_at", &self.updated_at)
+            .field("last_login_at", &self.last_login_at)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn debug_omits_password_hash() {
+        let user = User {
+            user_id: "u1".into(),
+            display_name: "Mario".into(),
+            username: "mario".into(),
+            email: None,
+            password_hash: "$argon2id$segretissimo".into(),
+            created_at: DateTime::now(),
+            cdr_path_view: None,
+            active: true,
+            auth_source: AuthSource::Local,
+            must_change_password: false,
+            updated_at: None,
+            last_login_at: None,
+        };
+        let text = format!("{user:?}");
+        assert!(!text.contains("segretissimo"), "{text}");
+        assert!(!text.contains("argon2id"), "{text}");
+        assert!(text.contains("mario"));
+    }
 }
 
 fn create_username_index(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
@@ -105,6 +186,47 @@ fn keep_path_view_unset(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async { Ok(()) })
 }
 
+/// Migrazione 3: i campi nuovi sugli utenti esistenti, solo dove mancano
+/// (un valore già scritto resta com'è): attivo, locale, senza obbligo di
+/// cambio della password, `updated_at` uguale a `created_at`. Idempotente.
+fn backfill_user_fields(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let users = db.collection::<Document>(USERS_COLLECTION);
+        users
+            .update_many(
+                doc! { "active": { "$exists": false } },
+                doc! { "$set": { "active": true } },
+            )
+            .await?;
+        users
+            .update_many(
+                doc! { "auth_source": { "$exists": false } },
+                doc! { "$set": { "auth_source": { "kind": "local" } } },
+            )
+            .await?;
+        users
+            .update_many(
+                doc! { "must_change_password": { "$exists": false } },
+                doc! { "$set": { "must_change_password": false } },
+            )
+            .await?;
+        users
+            .update_many(
+                doc! { "updated_at": { "$exists": false } },
+                vec![doc! { "$set": { "updated_at": "$created_at" } }],
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Il binario precedente ignora i campi nuovi: restano, così riapplicare la
+/// migrazione non riattiva un utente disattivato né toglie un obbligo di
+/// cambio della password.
+fn keep_user_fields(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async { Ok(()) })
+}
+
 pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-auth-users",
     steps: &[
@@ -120,6 +242,12 @@ pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
             up: unset_legacy_timeline_path_view,
             down: keep_path_view_unset,
         },
+        MigrationStep {
+            version: 3,
+            description: "utenti attivi, locali, senza obbligo di cambio della password",
+            up: backfill_user_fields,
+            down: keep_user_fields,
+        },
     ],
 };
 
@@ -131,14 +259,20 @@ pub async fn create_user(
     plain_password: &str,
 ) -> Result<User, AuthError> {
     let password_hash = hash_password(plain_password)?;
+    let created_at = DateTime::now();
     let user = User {
         user_id: uuid::Uuid::new_v4().to_string(),
         display_name: display_name.to_string(),
         username: username.to_string(),
         email: email.map(str::to_string),
         password_hash,
-        created_at: DateTime::now(),
+        created_at,
         cdr_path_view: None,
+        active: true,
+        auth_source: AuthSource::Local,
+        must_change_password: false,
+        updated_at: Some(created_at),
+        last_login_at: None,
     };
     db.collection::<User>(USERS_COLLECTION)
         .insert_one(user.clone())
@@ -161,6 +295,24 @@ pub async fn find_user_by_username(
         .collection::<User>(USERS_COLLECTION)
         .find_one(doc! { "username": username })
         .await?)
+}
+
+pub async fn find_user_by_id(db: &Database, user_id: &str) -> Result<Option<User>, AuthError> {
+    Ok(db
+        .collection::<User>(USERS_COLLECTION)
+        .find_one(doc! { "_id": user_id })
+        .await?)
+}
+
+/// Scrive l'ora dell'ultimo login riuscito dell'utente.
+pub async fn set_last_login_at(db: &Database, user_id: &str) -> Result<(), AuthError> {
+    db.collection::<User>(USERS_COLLECTION)
+        .update_one(
+            doc! { "_id": user_id },
+            doc! { "$set": { "last_login_at": DateTime::now() } },
+        )
+        .await?;
+    Ok(())
 }
 
 /// Salva la vista del percorso preferita dall'utente. Restituisce `false`

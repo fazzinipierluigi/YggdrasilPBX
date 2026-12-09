@@ -246,6 +246,7 @@ async fn tenant_session_gets_401() {
         .insert_one(Role {
             slug: "test-role".to_string(),
             name: "Test Role".to_string(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: vec![GrantEntry {

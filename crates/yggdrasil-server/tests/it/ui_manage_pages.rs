@@ -74,6 +74,7 @@ async fn user_with(state: &AppState, username: &str, grants: Vec<(Module, Level)
         .insert_one(Role {
             slug: role.clone(),
             name: role.clone(),
+            description: None,
             priority: 10,
             is_system: false,
             grants: grants

@@ -1,0 +1,343 @@
+//! Inventario dell'API v1: l'OpenAPI è pubblico e valido, ogni rotta del
+//! router compare nell'OpenAPI e viceversa, ogni rotta dichiara il permesso
+//! e nessuna server function sta sotto `/api/v1`. Con MongoDB solo il primo
+//! test: sotto `flock`.
+
+use crate::common;
+
+use axum::http::{Request, StatusCode};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use tower::ServiceExt;
+use yggdrasil_acl::{PermissionDeclaration, PublicRoute, SelfRoute};
+use yggdrasil_server::AppState;
+use yggdrasil_server::api_v1::{V1_ROUTES, openapi};
+
+/// Rotte che non compaiono nell'OpenAPI per costruzione: il documento stesso.
+const NOT_IN_OPENAPI: &str = "/api/v1/openapi.json";
+
+#[tokio::test]
+async fn openapi_is_public_and_valid_3_1() {
+    let mongo = common::start().await;
+    let state = AppState {
+        contacts_lookup: Default::default(),
+        tftp: Default::default(),
+        mongo: Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        backup: Default::default(),
+        asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
+        provisioning: Default::default(),
+    };
+    // Dal router completo dell'applicazione, senza sessione.
+    let response = yggdrasil_server::app_router(state)
+        .layer(axum::middleware::from_fn(
+            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                request
+                    .extensions_mut()
+                    .insert(yggdrasil_server::ClientAddr(std::net::IpAddr::from([
+                        127, 0, 0, 1,
+                    ])));
+                next.run(request).await
+            },
+        ))
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/openapi.json")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
+        .await
+        .unwrap();
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        document["openapi"].as_str().unwrap().starts_with("3.1"),
+        "{}",
+        document["openapi"]
+    );
+    assert_eq!(document["info"]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(document["paths"].is_object());
+}
+
+#[test]
+fn every_v1_route_is_documented_and_vice_versa() {
+    let document = serde_json::to_value(openapi()).unwrap();
+    let documented: BTreeSet<String> = document["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .flat_map(|(path, item)| {
+            item.as_object()
+                .unwrap()
+                .keys()
+                .filter(|key| {
+                    matches!(
+                        key.as_str(),
+                        "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+                    )
+                })
+                .map(move |method| format!("{} {path}", method.to_uppercase()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let routed: BTreeSet<String> = V1_ROUTES
+        .iter()
+        .filter(|route| route.path != NOT_IN_OPENAPI)
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    assert_eq!(routed, documented);
+    // Il documento stesso è nell'elenco delle rotte, anche se non descritto.
+    assert!(V1_ROUTES.iter().any(|route| route.path == NOT_IN_OPENAPI));
+}
+
+#[test]
+fn every_v1_route_declares_permission() {
+    // Riferimento al modulo che dichiara le rotte: il linker tiene il suo
+    // oggetto e con lui le voci dell'inventario.
+    let _ = yggdrasil_server::api_v1::router;
+    let mut declared: BTreeSet<String> = BTreeSet::new();
+    declared.extend(
+        inventory::iter::<PermissionDeclaration>().map(|declaration| declaration.route.to_string()),
+    );
+    declared.extend(inventory::iter::<SelfRoute>().map(|route| route.route.to_string()));
+    declared.extend(inventory::iter::<PublicRoute>().map(|route| route.route.to_string()));
+    declared.extend(
+        inventory::iter::<yggdrasil_server::api_v1::PlatformRoute>()
+            .map(|route| route.route.to_string()),
+    );
+    for route in V1_ROUTES {
+        let key = format!("{} {}", route.method, route.path);
+        assert!(declared.contains(&key), "{key} senza dichiarazione");
+    }
+}
+
+#[test]
+fn server_fn_prefix_never_v1() {
+    let offending: Vec<&str> = leptos::server_fn::axum::server_fn_paths()
+        .map(|(path, _)| path)
+        .filter(|path| *path == "/api/v1" || path.starts_with("/api/v1/"))
+        .collect();
+    assert!(offending.is_empty(), "{offending:?}");
+}
+
+async fn state() -> (common::TestMongo, AppState) {
+    let mongo = common::start().await;
+    let state = AppState {
+        contacts_lookup: Default::default(),
+        tftp: Default::default(),
+        mongo: Arc::new(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        ),
+        key: common::test_cookie_key(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
+        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+        ari: None,
+        hotdesk: Default::default(),
+        services: Default::default(),
+        security: Default::default(),
+        backup: Default::default(),
+        asterisk_config_dir: std::env::temp_dir(),
+        asterisk_data_dir: std::env::temp_dir(),
+        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+        sip_tls: Default::default(),
+        provisioning: Default::default(),
+    };
+    (mongo, state)
+}
+
+async fn status_of(state: &AppState, method: &str, path: &str) -> (StatusCode, Value) {
+    let response = yggdrasil_server::api_v1::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Percorso della tabella con i parametri sostituiti da un valore qualunque.
+fn concrete(path: &str) -> String {
+    let mut out = String::new();
+    let mut in_param = false;
+    for c in path.chars() {
+        match c {
+            '{' => {
+                in_param = true;
+                out.push('x');
+            }
+            '}' => in_param = false,
+            c if !in_param => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn declared_method_is_the_mounted_one() {
+    let (_mongo, state) = state().await;
+    for route in V1_ROUTES {
+        let path = concrete(route.path);
+        let (status, _) = status_of(&state, route.method, &path).await;
+        assert_ne!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{} {} dichiarata ma non montata",
+            route.method,
+            route.path
+        );
+        assert_ne!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{} {}",
+            route.method,
+            route.path
+        );
+        // Un metodo che la tabella non dichiara per questo percorso: 405.
+        let declared: BTreeSet<&str> = V1_ROUTES
+            .iter()
+            .filter(|other| other.path == route.path)
+            .map(|other| other.method)
+            .collect();
+        let undeclared = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+            .into_iter()
+            .find(|method| !declared.contains(method))
+            .unwrap();
+        let (status, body) = status_of(&state, undeclared, &path).await;
+        assert_eq!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{undeclared} {}",
+            route.path
+        );
+        assert_eq!(
+            body["error"]["code"], "method_not_allowed",
+            "{}",
+            route.path
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_v1_path_is_json_404_outside_stays_the_panel() {
+    let (_mongo, state) = state().await;
+    let (status, body) = status_of(&state, "GET", "/api/v1/non-esiste").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+    let (status, body) = status_of(&state, "GET", "/api/v1/users/x/niente/altro").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+
+    // Dal router completo: fuori da /api/v1 resta il fallback del pannello.
+    let app = || {
+        yggdrasil_server::app_router(state.clone()).layer(axum::middleware::from_fn(
+            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                request
+                    .extensions_mut()
+                    .insert(yggdrasil_server::ClientAddr(std::net::IpAddr::from([
+                        127, 0, 0, 1,
+                    ])));
+                next.run(request).await
+            },
+        ))
+    };
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/non-esiste")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "not_found");
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .uri("/percorso/che/non/esiste")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|body| body.get("error").cloned())
+            .is_none(),
+        "il pannello non deve rispondere con l'errore v1"
+    );
+}
+
+#[test]
+fn platform_routes_are_declared_exactly() {
+    let _ = yggdrasil_server::api_v1::router;
+    let declared: BTreeSet<&str> = inventory::iter::<yggdrasil_server::api_v1::PlatformRoute>()
+        .map(|route| route.route)
+        .collect();
+    let routed: BTreeSet<String> = V1_ROUTES
+        .iter()
+        .filter(|route| route.path.starts_with("/api/v1/platform/"))
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    assert_eq!(
+        declared
+            .iter()
+            .map(|route| route.to_string())
+            .collect::<BTreeSet<_>>(),
+        routed
+    );
+}
+
+#[tokio::test]
+async fn api_v1_root_is_json_404() {
+    let (_mongo, state) = state().await;
+    for path in ["/api/v1", "/api/v1/"] {
+        let (status, body) = status_of(&state, "GET", path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(body["error"]["code"], "not_found", "{path}");
+    }
+}

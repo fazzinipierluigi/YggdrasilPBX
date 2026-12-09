@@ -94,6 +94,16 @@ pub enum ServiceError {
     /// permessi presi) o il processo figlio non parte; non è un errore del
     /// template (503 con `Retry-After: 5`).
     RenderBusy,
+    /// Chi agisce non può farlo: livelli o priorità sopra i propri, un
+    /// utente più forte, se stesso, un ruolo di sistema (403).
+    Forbidden,
+    /// L'operazione lascerebbe il tenant senza alcun utente attivo con
+    /// `Users: Scrittura` dai propri ruoli (409).
+    LastUserManager,
+    /// Sessione limitata: l'utente deve prima cambiare la password (403).
+    PasswordChangeRequired,
+    /// L'operazione vale solo per gli utenti locali (409).
+    UnsupportedAuthSource,
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -116,7 +126,10 @@ impl ServiceError {
             | ServiceError::HostHeld { .. }
             | ServiceError::LockOut { .. }
             | ServiceError::Busy { .. }
-            | ServiceError::Modified => StatusCode::CONFLICT,
+            | ServiceError::Modified
+            | ServiceError::LastUserManager
+            | ServiceError::UnsupportedAuthSource => StatusCode::CONFLICT,
+            ServiceError::Forbidden | ServiceError::PasswordChangeRequired => StatusCode::FORBIDDEN,
             ServiceError::Unavailable { .. } | ServiceError::RenderBusy => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -208,6 +221,10 @@ impl IntoResponse for ServiceError {
             | ServiceError::Duplicate { .. }
             | ServiceError::HostHeld { .. }
             | ServiceError::Modified
+            | ServiceError::Forbidden
+            | ServiceError::LastUserManager
+            | ServiceError::PasswordChangeRequired
+            | ServiceError::UnsupportedAuthSource
             | ServiceError::Internal => status.into_response(),
         }
     }

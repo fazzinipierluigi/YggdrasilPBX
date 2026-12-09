@@ -1,0 +1,155 @@
+//! Confronti fra livelli di permesso: i livelli propri di chi agisce (il
+//! massimo per modulo fra i suoi ruoli, senza breakglass) e le regole «non
+//! oltre i propri livelli» con cui si concedono ruoli e si agisce su altri
+//! utenti (spec della Fase 4, pezzo 1, §6).
+
+use crate::module::{Level, Module};
+use crate::role::{GrantEntry, Role};
+use std::collections::BTreeMap;
+
+/// Livelli propri: per ogni modulo nominato dai ruoli il livello più alto
+/// fra le loro voci. Il breakglass non c'entra: chi lo chiama passa solo i
+/// ruoli assegnati. Un modulo assente vale `Nessuno`.
+pub fn own_levels(roles: &[Role]) -> BTreeMap<Module, Level> {
+    let mut own = BTreeMap::new();
+    for grant in roles.iter().flat_map(|role| role.grants.iter()) {
+        let level = own.entry(grant.module).or_insert(grant.level);
+        if grant.level > *level {
+            *level = grant.level;
+        }
+    }
+    own
+}
+
+/// Livello di `module` in `levels` (`Nessuno` se assente).
+fn level_of(levels: &BTreeMap<Module, Level>, module: Module) -> Level {
+    levels.get(&module).copied().unwrap_or(Level::Nessuno)
+}
+
+/// Ogni voce di `grants` ha livello ≤ al livello proprio dello stesso
+/// modulo (le voci `Nessuno` passano sempre).
+pub fn grants_within(grants: &[GrantEntry], own: &BTreeMap<Module, Level>) -> bool {
+    grants
+        .iter()
+        .all(|grant| grant.level <= level_of(own, grant.module))
+}
+
+/// Ogni livello di `target` è ≤ al livello proprio dello stesso modulo:
+/// chi agisce può toccare pari e inferiori, non chi ha anche un solo modulo
+/// più alto.
+pub fn levels_within(target: &BTreeMap<Module, Level>, own: &BTreeMap<Module, Level>) -> bool {
+    target
+        .iter()
+        .all(|(module, level)| *level <= level_of(own, *module))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(module: Module, level: Level) -> GrantEntry {
+        GrantEntry { module, level }
+    }
+
+    fn role(grants: &[(Module, Level)]) -> Role {
+        Role {
+            slug: "ruolo".to_string(),
+            name: "Ruolo".to_string(),
+            description: None,
+            priority: 10,
+            is_system: false,
+            grants: grants
+                .iter()
+                .map(|(module, level)| grant(*module, *level))
+                .collect(),
+        }
+    }
+
+    fn levels(entries: &[(Module, Level)]) -> BTreeMap<Module, Level> {
+        entries.iter().copied().collect()
+    }
+
+    /// Per ogni modulo il livello più alto fra i ruoli; un modulo nominato
+    /// solo con `Nessuno` resta `Nessuno`.
+    #[test]
+    fn own_levels_takes_the_maximum_per_module() {
+        let roles = [
+            role(&[
+                (Module::Extensions, Level::Elenco),
+                (Module::Users, Level::Scrittura),
+                (Module::Cdr, Level::Nessuno),
+            ]),
+            role(&[
+                (Module::Extensions, Level::Lettura),
+                (Module::Users, Level::Elenco),
+            ]),
+        ];
+        let own = own_levels(&roles);
+        assert_eq!(own.get(&Module::Extensions), Some(&Level::Lettura));
+        assert_eq!(own.get(&Module::Users), Some(&Level::Scrittura));
+        assert_eq!(
+            own.get(&Module::Cdr).copied().unwrap_or(Level::Nessuno),
+            Level::Nessuno
+        );
+        assert!(!own.contains_key(&Module::Trunks));
+        assert!(own_levels(&[]).is_empty());
+    }
+
+    /// Una voce oltre il livello proprio basta a rifiutare; voci `Nessuno`
+    /// su moduli che chi agisce non ha sono ammesse.
+    #[test]
+    fn grants_within_rejects_any_entry_above_own() {
+        let own = levels(&[
+            (Module::Extensions, Level::Scrittura),
+            (Module::Users, Level::Lettura),
+        ]);
+        assert!(grants_within(
+            &[
+                grant(Module::Extensions, Level::Scrittura),
+                grant(Module::Users, Level::Elenco),
+                grant(Module::PersonalData, Level::Nessuno),
+                grant(Module::CallRecordings, Level::Nessuno),
+            ],
+            &own
+        ));
+        assert!(!grants_within(
+            &[
+                grant(Module::Extensions, Level::Elenco),
+                grant(Module::Users, Level::Scrittura),
+            ],
+            &own
+        ));
+        assert!(!grants_within(
+            &[grant(Module::PersonalData, Level::Elenco)],
+            &own
+        ));
+        assert!(grants_within(&[], &own));
+    }
+
+    /// Insiemi uguali (un pari) sono ammessi; un solo modulo oltre basta a
+    /// rifiutare.
+    #[test]
+    fn levels_within_accepts_peers_and_rejects_a_single_excess() {
+        let own = levels(&[
+            (Module::Extensions, Level::Scrittura),
+            (Module::Users, Level::Scrittura),
+        ]);
+        assert!(levels_within(&own.clone(), &own));
+        assert!(levels_within(
+            &levels(&[
+                (Module::Extensions, Level::Lettura),
+                (Module::Trunks, Level::Nessuno),
+            ]),
+            &own
+        ));
+        assert!(!levels_within(
+            &levels(&[
+                (Module::Extensions, Level::Scrittura),
+                (Module::Users, Level::Scrittura),
+                (Module::PersonalData, Level::Elenco),
+            ]),
+            &own
+        ));
+        assert!(levels_within(&BTreeMap::new(), &BTreeMap::new()));
+    }
+}

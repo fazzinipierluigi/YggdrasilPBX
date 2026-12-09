@@ -60,6 +60,7 @@ fn tenant(mut permissions: Permissions, recordings: AccessLevel) -> App {
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
+        must_change_password: false,
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,

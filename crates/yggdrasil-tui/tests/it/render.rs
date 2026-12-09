@@ -81,6 +81,7 @@ fn platform() -> App {
 fn tenant(permissions: Permissions) -> App {
     let mut app = connected(false);
     app.on_login(Ok(Identity::Tenant {
+        must_change_password: false,
         tenant: "acme".into(),
         username: "mario".into(),
         permissions,
@@ -194,7 +195,7 @@ fn tenant_shell_shows_only_the_permitted_sections() {
         stato: AccessLevel::Lettura,
         ..Permissions::default()
     });
-    assert_eq!(app.menu_labels(), vec!["Stato"]);
+    assert_eq!(app.menu_labels(), vec!["Stato", "Cambia password"]);
     let out = screen(&app);
     assert!(out.contains("acme (mario)"), "{out}");
     assert!(out.contains("Stato"));
@@ -206,7 +207,7 @@ fn tenant_shell_shows_only_the_permitted_sections() {
         active_calls: AccessLevel::Elenco,
         ..Permissions::default()
     });
-    assert_eq!(app.menu_labels(), vec!["Chiamate"]);
+    assert_eq!(app.menu_labels(), vec!["Chiamate", "Cambia password"]);
 }
 
 #[test]
