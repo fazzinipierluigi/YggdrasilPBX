@@ -456,6 +456,12 @@ impl Collector {
         self.channel_call.get(channel_id).map(String::as_str)
     }
 
+    /// La chiamata con chiave `key` è aperta. Dopo un'unione la chiave della
+    /// chiamata assorbita non lo è più.
+    pub fn is_open(&self, key: &str) -> bool {
+        self.calls.contains_key(key)
+    }
+
     /// Istantanea non distruttiva della chiamata aperta `key`: come sarebbe
     /// conclusa adesso (`finish` su una copia), con `ended_ms` all'ultimo
     /// istante visto della chiamata. Lo stato del collettore non cambia.
