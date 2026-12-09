@@ -30,6 +30,8 @@
 //!   uscite adesso; una gamba `Up` mentre la sessione squilla vale come
 //!   risposta.
 //! - `RemoveFromBridge` tollera 404 e 422, `DestroyBridge` 404.
+//! - `AddToBridge` riprova solo il 422 (canale appena creato non ancora in
+//!   Stasis), fino a 20 volte ogni 50 ms; poi `AriFailed` come ogni errore.
 
 use super::session::{Action, BRIDGE_TYPE, CallSession, Input, RESULT_VAR, State, parse_result};
 use super::{CallEvent, CallHandle, CallSessions, Sender, Shared};
@@ -42,6 +44,10 @@ use yggdrasil_ari::{AriError, StasisEvent, tenant_of};
 pub const GUARD_VAR: &str = "TIMEOUT(absolute)";
 /// Guardia riarmata quando `continue` non riesce: fra un secondo `T`.
 pub const LAST_RESORT_GUARD: &str = "1";
+/// Tentativi di `addChannel` quando Asterisk risponde 422 (canale non
+/// ancora in Stasis), e attesa fra l'uno e l'altro: al più un secondo.
+pub const ADD_ATTEMPTS: u32 = 20;
+pub const ADD_RETRY: std::time::Duration = std::time::Duration::from_millis(50);
 /// Funzione letta per il nome del canale di chi chiama.
 pub const NAME_VAR: &str = "CHANNEL(name)";
 /// Funzione letta per il `linkedid` della chiamata.
@@ -263,9 +269,7 @@ impl Runner {
                 self.bind(id);
                 ari.create_bridge(id, BRIDGE_TYPE).await
             }
-            Action::AddToBridge { channel } => {
-                ari.add_to_bridge(&bridge, channel, None, false).await
-            }
+            Action::AddToBridge { channel } => self.add_to_bridge(&bridge, channel).await,
             Action::CreateLeg(request) => {
                 // Legata prima di crearla: nessun evento della gamba va perso.
                 self.bind(&request.channel_id);
@@ -349,6 +353,32 @@ impl Runner {
                     describe(error)
                 );
                 Outcome::Failed
+            }
+        }
+    }
+
+    /// `addChannel` con i tentativi per il 422: `POST /channels/create`
+    /// risponde prima che la gamba sia entrata nell'applicazione, e per un
+    /// attimo Asterisk la rifiuta («Channel not in Stasis application», visto
+    /// dal vivo nella f4d, una chiamata su sei). Solo il 422 si riprova, al
+    /// più [`ADD_ATTEMPTS`] volte ogni [`ADD_RETRY`]; 404, 409 e gli altri
+    /// errori tornano subito. Lo spegnimento (il dispatcher scioglie la
+    /// sessione) interrompe l'attesa.
+    async fn add_to_bridge(&self, bridge: &str, channel: &str) -> Result<(), AriError> {
+        let mut attempt = 1;
+        loop {
+            match self.ari().add_to_bridge(bridge, channel, None, false).await {
+                Err(error) if status(&error) == Some(422) && attempt < ADD_ATTEMPTS => {
+                    if self.me.upgrade().is_none() {
+                        return Err(error);
+                    }
+                    tracing::debug!(
+                        "chiamate: {channel} non ancora in Stasis (tentativo {attempt}); riprovo"
+                    );
+                    tokio::time::sleep(ADD_RETRY).await;
+                    attempt += 1;
+                }
+                other => return other,
             }
         }
     }

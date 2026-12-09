@@ -692,6 +692,73 @@ async fn create_channel_error_falls_back() {
     assert!(!actions.contains(&handled(U)));
 }
 
+/// `POST /channels/create` risponde prima che la gamba sia in Stasis: un
+/// `addChannel` subito dopo può avere 422 («Channel not in Stasis
+/// application», visto nella f4d su Asterisk 22.11). Il server riprova e la
+/// chiamata resta sulla strada di Stasis, senza ripiego.
+#[tokio::test]
+async fn add_to_bridge_retries_not_yet_in_stasis() {
+    let h = harness().await;
+    h.ari.fail("add_to_bridge", 422, 2);
+    h.start("dial,acme");
+    h.wait_for(&format!("dial {LEG} {U}")).await;
+    let actions = h.ari.actions();
+    assert_eq!(
+        actions,
+        [
+            format!("setvar {U} TIMEOUT(absolute)=0"),
+            reset(U),
+            format!("bridge {BRIDGE} mixing"),
+            format!("add {BRIDGE} {U}"),
+            format!("add {BRIDGE} {U}"),
+            format!("add {BRIDGE} {U}"),
+            format!("create Local/{U}@tenant-acme-sys_dleg/n"),
+            format!("add {BRIDGE} {LEG}"),
+            format!("dial {LEG} {U}"),
+        ]
+    );
+    assert!(!actions.contains(&continued(U)));
+}
+
+/// La gamba non entra mai in Stasis: dopo 20 risposte 422 di fila (un
+/// secondo) si va al ripiego come per ogni altro errore prima dello squillo.
+#[tokio::test]
+async fn add_to_bridge_gives_up_after_twenty_unprocessable() {
+    let h = harness().await;
+    h.ari.fail("add_to_bridge", 422, 20);
+    h.start("dial,acme");
+    h.wait_for(&continued(U)).await;
+    let actions = h.ari.actions();
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| **a == format!("add {BRIDGE} {U}"))
+            .count(),
+        20
+    );
+    assert!(!actions.iter().any(|a| a.starts_with("create ")));
+    assert!(!actions.iter().any(|a| a.starts_with("dial ")));
+    assert!(!actions.contains(&handled(U)));
+    assert!(h.ari.has(&format!("destroy {BRIDGE}")));
+}
+
+/// Gli errori diversi da 422 non si riprovano.
+#[tokio::test]
+async fn add_to_bridge_other_errors_not_retried() {
+    let h = harness().await;
+    h.ari.fail("add_to_bridge", 500, 1);
+    h.start("dial,acme");
+    h.wait_for(&continued(U)).await;
+    assert_eq!(
+        h.ari
+            .actions()
+            .iter()
+            .filter(|a| a.starts_with("add "))
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn sequential_dials_one_bridge_each() {
     // Ring group in ordine: lo stesso canale fa due `Dial` uno dopo l'altro.
