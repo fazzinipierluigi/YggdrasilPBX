@@ -154,6 +154,34 @@ fn every_v1_route_declares_permission() {
     }
 }
 
+/// Le due rotte degli eventi (Fase 4, pezzo 3): `SelfRoute` con il motivo
+/// della spec, nessun permesso di modulo sulla rotta (i permessi valgono per
+/// tipo di evento).
+#[test]
+fn events_routes_are_self_routes() {
+    let _ = yggdrasil_server::api_v1::router;
+    for route in ["GET /api/v1/events", "GET /api/v1/events/types"] {
+        let declared = inventory::iter::<SelfRoute>()
+            .find(|declared| declared.route == route)
+            .unwrap_or_else(|| panic!("{route} senza SelfRoute"));
+        assert_eq!(
+            declared.reason,
+            "qualunque credenziale del tenant; i permessi valgono per tipo di evento"
+        );
+        assert!(
+            !inventory::iter::<PermissionDeclaration>().any(|d| d.route == route),
+            "{route} con un permesso di modulo"
+        );
+        let (method, path) = route.split_once(' ').unwrap();
+        assert!(
+            V1_ROUTES
+                .iter()
+                .any(|r| r.method == method && r.path == path),
+            "{route} non montata"
+        );
+    }
+}
+
 #[test]
 fn server_fn_prefix_never_v1() {
     let offending: Vec<&str> = leptos::server_fn::axum::server_fn_paths()

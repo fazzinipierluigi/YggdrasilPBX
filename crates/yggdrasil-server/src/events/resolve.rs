@@ -15,7 +15,7 @@ use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, PartyKind};
 use yggdrasil_telephony::extension::list_extensions;
 use yggdrasil_telephony::settings::get_settings;
 
-use super::bus::TenantEvent;
+use super::bus::{SnapshotChange, TenantEvent};
 use super::calls::{CallSignal, SignalKind};
 use super::model::{CallEventData, CallEventView};
 use crate::api_v1::cdr::{PartyView, StepView};
@@ -181,9 +181,21 @@ pub async fn resolve(
     let open_full = serde_json::to_value(&full.call).unwrap_or_default();
     let open_masked = serde_json::to_value(&masked.call).unwrap_or_default();
     let tenant = slug.as_str().to_string();
+    let call_id = full.call.id.clone();
+    let snapshot = if ended {
+        SnapshotChange::EndCall {
+            id: call_id.clone(),
+        }
+    } else {
+        SnapshotChange::OpenCall {
+            id: call_id.clone(),
+            full: open_full.clone(),
+            masked: open_masked.clone(),
+        }
+    };
     Some(ResolvedCall {
         tenant: tenant.clone(),
-        call_id: full.call.id.clone(),
+        call_id,
         ended,
         event: TenantEvent {
             tenant,
@@ -191,6 +203,7 @@ pub async fn resolve(
             at_ms,
             full: serde_json::to_value(&full).unwrap_or_default(),
             masked: serde_json::to_value(&masked).unwrap_or_default(),
+            snapshot,
         },
         open_full,
         open_masked,

@@ -328,7 +328,7 @@ Testo JSON, al più 4 KiB per messaggio (oltre: chiusura 1009), al più 20 messa
 | `{"type": "ping"}` | risposta `{"type": "pong"}` (il browser non manda i ping del protocollo) |
 
 Nomi dei tipi: un tipo esatto del catalogo, una famiglia `call.*` o `extension.*`, oppure `*`
-(tutti i tipi permessi). Un nome che non esiste: 4400 `invalid_message` con il campo nel motivo.
+(tutti i tipi permessi). Un nome che non esiste: 4400 `invalid_message` (il motivo è solo il codice, §10.7).
 
 ### 10.3 Messaggi del server
 

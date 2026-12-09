@@ -4,6 +4,12 @@
 //! e stati degli interni per tenant) e gli avvisi sulle credenziali di un
 //! tenant. Vive in `ServicesShared` (`state.services.events()`).
 //!
+//! Ogni evento porta anche la sua modifica dell'istantanea
+//! ([`SnapshotChange`]): il bus la applica e pubblica l'evento sotto lo stesso
+//! lucchetto, così un'istantanea con `seq` = N contiene esattamente gli
+//! effetti degli eventi fino a N (mai una chiamata aperta il cui
+//! `call.ended` è già passato).
+//!
 //! Ogni evento arriva con le due viste già risolte (`full` con i numeri,
 //! `masked` senza): il bus le chiude nella busta e le serializza una volta
 //! sola, chi consegna sceglie la vista per connessione.
@@ -27,6 +33,53 @@ pub const BROADCAST_CAPACITY: usize = 4096;
 /// Capacità del canale degli avvisi sulle credenziali.
 const NOTICE_CAPACITY: usize = 256;
 
+/// Tempi del protocollo del WebSocket degli eventi (spec §10.1, §10.4,
+/// §10.6). Stanno nel bus perché i test li accorciano da qui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtocolTimings {
+    /// Attesa del primo messaggio `auth`.
+    pub auth: Duration,
+    /// Intervallo dei ping del server.
+    pub ping: Duration,
+    /// Chiusura dopo questo tempo senza frame dal client.
+    pub idle: Duration,
+    /// Intervallo della rilettura della credenziale.
+    pub recheck: Duration,
+}
+
+impl Default for ProtocolTimings {
+    fn default() -> Self {
+        Self {
+            auth: Duration::from_secs(10),
+            ping: Duration::from_secs(30),
+            idle: Duration::from_secs(75),
+            recheck: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Modifica dell'istantanea del tenant che accompagna un evento.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum SnapshotChange {
+    /// Nessuna (per esempio un evento solo di passaggio).
+    #[default]
+    None,
+    /// Mette o aggiorna una chiamata aperta: `data.call` nelle due viste
+    /// (`call.*` diversi da `call.ended`).
+    OpenCall {
+        id: String,
+        full: Value,
+        masked: Value,
+    },
+    /// Toglie una chiamata (`call.ended`).
+    EndCall { id: String },
+    /// Mette o aggiorna lo stato di un interno (`extension.state`).
+    Extension(ExtensionStateData),
+    /// Toglie un interno (cancellato dal tenant): nessun evento, solo con
+    /// [`EventBus::update_snapshot`].
+    RemoveExtension(String),
+}
+
 /// Evento di un tenant con le due viste dei dati.
 #[derive(Debug, Clone)]
 pub struct TenantEvent {
@@ -40,6 +93,8 @@ pub struct TenantEvent {
     pub full: Value,
     /// `data` mascherato come nello storico.
     pub masked: Value,
+    /// Effetto sull'istantanea, applicato insieme alla pubblicazione.
+    pub snapshot: SnapshotChange,
 }
 
 /// Evento pubblicato: le due buste già serializzate.
@@ -60,6 +115,9 @@ pub struct PublishedEvent {
 /// Istantanea di un tenant.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    /// `seq` dell'ultimo evento pubblicato quando l'istantanea è stata letta:
+    /// gli eventi fino a questo sono già nell'istantanea.
+    pub seq: u64,
     /// ARI raggiungibile: senza, chiamate e stati possono essere vecchi.
     pub available: bool,
     /// Chiamate aperte, nell'ordine di apertura: (`full`, `masked`).
@@ -78,6 +136,25 @@ struct TenantState {
 }
 
 impl TenantState {
+    fn apply(&mut self, change: SnapshotChange) {
+        match change {
+            SnapshotChange::None => {}
+            SnapshotChange::OpenCall { id, full, masked } => {
+                match self.calls.iter_mut().find(|(open, _)| *open == id) {
+                    Some((_, views)) => *views = (full, masked),
+                    None => self.calls.push((id, (full, masked))),
+                }
+            }
+            SnapshotChange::EndCall { id } => self.calls.retain(|(open, _)| *open != id),
+            SnapshotChange::Extension(data) => {
+                self.extensions.insert(data.extension.clone(), data);
+            }
+            SnapshotChange::RemoveExtension(extension) => {
+                self.extensions.remove(&extension);
+            }
+        }
+    }
+
     fn prune(&mut self, now: Instant) {
         while self.window.len() > REPLAY_MAX_EVENTS {
             self.window.pop_front();
@@ -106,6 +183,8 @@ struct Inner {
     state: Mutex<State>,
     events: broadcast::Sender<Arc<PublishedEvent>>,
     notices: broadcast::Sender<String>,
+    /// Tempi del protocollo del WebSocket (più brevi nei test).
+    timings: Mutex<ProtocolTimings>,
 }
 
 impl Default for Inner {
@@ -118,6 +197,7 @@ impl Default for Inner {
             state: Mutex::new(State::default()),
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             notices: broadcast::channel(NOTICE_CAPACITY).0,
+            timings: Mutex::new(ProtocolTimings::default()),
         }
     }
 }
@@ -154,8 +234,9 @@ impl EventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Pubblica un evento: entra nella finestra del suo tenant e va a tutti
-    /// i ricevitori, nell'ordine di `seq`.
+    /// Pubblica un evento: sotto un solo lucchetto applica la sua modifica
+    /// dell'istantanea ([`TenantEvent::snapshot`]), lo mette nella finestra
+    /// del suo tenant e lo manda a tutti i ricevitori, nell'ordine di `seq`.
     pub fn publish(&self, event: TenantEvent) -> Arc<PublishedEvent> {
         self.publish_at(event, Instant::now())
     }
@@ -177,6 +258,7 @@ impl EventBus {
             masked,
         });
         let tenant = state.tenants.entry(event.tenant).or_default();
+        tenant.apply(event.snapshot);
         tenant.window.push_back((now, published.clone()));
         tenant.prune(now);
         // Sotto il lucchetto: i ricevitori vedono gli eventi in ordine di
@@ -218,40 +300,18 @@ impl EventBus {
         )
     }
 
-    /// Mette o aggiorna una chiamata aperta nell'istantanea del tenant.
-    pub fn set_open_call(&self, tenant: &str, call_id: &str, full: Value, masked: Value) {
-        let mut state = self.state();
-        let calls = &mut state.tenants.entry(tenant.to_string()).or_default().calls;
-        match calls.iter_mut().find(|(id, _)| id == call_id) {
-            Some((_, views)) => *views = (full, masked),
-            None => calls.push((call_id.to_string(), (full, masked))),
-        }
-    }
-
-    /// Toglie una chiamata dall'istantanea del tenant.
-    pub fn remove_open_call(&self, tenant: &str, call_id: &str) {
-        let mut state = self.state();
-        if let Some(tenant) = state.tenants.get_mut(tenant) {
-            tenant.calls.retain(|(id, _)| id != call_id);
-        }
-    }
-
-    /// Mette o aggiorna lo stato di un interno nell'istantanea del tenant.
-    pub fn set_extension_state(&self, tenant: &str, data: ExtensionStateData) {
-        let mut state = self.state();
-        state
+    /// Modifica dell'istantanea senza evento: solo per quello che non ha un
+    /// evento da annunciare (interno tolto, nome cambiato, interno nuovo
+    /// ancora `offline`; chiamata assorbita da un'altra o il cui
+    /// `call.ended` è andato perso). Non avanza `seq`: nessun evento da
+    /// coprire.
+    /// Ogni modifica che accompagna un evento passa da [`EventBus::publish`].
+    pub fn update_snapshot(&self, tenant: &str, change: SnapshotChange) {
+        self.state()
             .tenants
             .entry(tenant.to_string())
             .or_default()
-            .extensions
-            .insert(data.extension.clone(), data);
-    }
-
-    /// Toglie un interno dall'istantanea del tenant (interno cancellato).
-    pub fn remove_extension_state(&self, tenant: &str, extension: &str) {
-        if let Some(state) = self.state().tenants.get_mut(tenant) {
-            state.extensions.remove(extension);
-        }
+            .apply(change);
     }
 
     /// ARI raggiungibile o no (`snapshot.available`).
@@ -264,13 +324,16 @@ impl EventBus {
     pub fn snapshot(&self, tenant: &str) -> Snapshot {
         let state = self.state();
         let available = state.available;
+        let seq = state.seq;
         let Some(tenant) = state.tenants.get(tenant) else {
             return Snapshot {
+                seq,
                 available,
                 ..Snapshot::default()
             };
         };
         Snapshot {
+            seq,
             available,
             calls: tenant
                 .calls
@@ -292,6 +355,24 @@ impl EventBus {
     pub fn credential_notices(&self) -> broadcast::Receiver<String> {
         self.inner.notices.subscribe()
     }
+
+    /// Tempi del protocollo per le connessioni che si aprono da ora.
+    pub fn protocol_timings(&self) -> ProtocolTimings {
+        *self
+            .inner
+            .timings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Cambia i tempi del protocollo (i test li accorciano).
+    pub fn set_protocol_timings(&self, timings: ProtocolTimings) {
+        *self
+            .inner
+            .timings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = timings;
+    }
 }
 
 #[cfg(test)]
@@ -308,6 +389,23 @@ mod tests {
             at_ms: 1_794_214_800_000 + n,
             full: json!({"n": n, "number": "+39 02 1234567"}),
             masked: json!({"n": n, "number": "+39 02 •••••67"}),
+            snapshot: SnapshotChange::None,
+        }
+    }
+
+    /// Evento di `tenant` che porta solo la modifica `change`.
+    fn change(bus: &EventBus, tenant: &str, change: SnapshotChange) -> Arc<PublishedEvent> {
+        bus.publish(TenantEvent {
+            snapshot: change,
+            ..event(tenant, 0)
+        })
+    }
+
+    fn open(id: &str, full: Value, masked: Value) -> SnapshotChange {
+        SnapshotChange::OpenCall {
+            id: id.to_string(),
+            full,
+            masked,
         }
     }
 
@@ -399,30 +497,88 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_seq_covers_published_events() {
+        let bus = EventBus::default();
+        assert_eq!(bus.snapshot("acme").seq, 0);
+        bus.publish(event("altro", 1));
+        let last = bus.publish(event("acme", 2));
+        assert_eq!(bus.snapshot("acme").seq, last.seq);
+        assert_eq!(bus.snapshot("nessuno").seq, last.seq);
+    }
+
+    /// Un solo pubblicatore apre e chiude le chiamate una dopo l'altra
+    /// (`call.started` con `seq` dispari, `call.ended` con il pari
+    /// successivo) mentre un altro thread legge istantanee: ognuna contiene
+    /// esattamente gli effetti degli eventi fino al suo `seq`, quindi mai una
+    /// chiamata il cui `call.ended` è già pubblicato (e già scartato da chi
+    /// riceve dopo l'istantanea).
+    #[test]
+    fn snapshot_and_publish_are_atomic() {
+        const CALLS: u64 = 5000;
+        let bus = EventBus::default();
+        let publisher = {
+            let bus = bus.clone();
+            std::thread::spawn(move || {
+                for n in 0..CALLS {
+                    let id = format!("{n}");
+                    let started = change(&bus, "acme", open(&id, json!({}), json!({})));
+                    assert_eq!(started.seq, 2 * n + 1);
+                    change(&bus, "acme", SnapshotChange::EndCall { id });
+                }
+            })
+        };
+        let mut checked = 0u64;
+        loop {
+            let snap = bus.snapshot("acme");
+            let expected = usize::from(snap.seq % 2 == 1);
+            assert_eq!(snap.calls.len(), expected, "seq {}", snap.seq);
+            checked += 1;
+            if snap.seq == 2 * CALLS {
+                break;
+            }
+        }
+        publisher.join().unwrap();
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn protocol_timings_are_replaceable() {
+        let bus = EventBus::default();
+        assert_eq!(bus.protocol_timings(), ProtocolTimings::default());
+        let short = ProtocolTimings {
+            auth: Duration::from_millis(5),
+            ..ProtocolTimings::default()
+        };
+        bus.clone().set_protocol_timings(short);
+        assert_eq!(bus.protocol_timings(), short);
+    }
+
+    #[test]
     fn snapshot_tracks_open_calls_and_states() {
         let bus = EventBus::default();
         let empty = bus.snapshot("acme");
         assert!(!empty.available && empty.calls.is_empty() && empty.extensions.is_empty());
 
         bus.set_available(true);
-        bus.set_open_call(
+        change(
+            &bus,
             "acme",
-            "1.1",
-            json!({"id": "1.1"}),
-            json!({"id": "1.1", "m": true}),
+            open("1.1", json!({"id": "1.1"}), json!({"id": "1.1", "m": true})),
         );
-        bus.set_open_call("acme", "2.1", json!({"id": "2.1"}), json!({"id": "2.1"}));
-        bus.set_open_call(
+        change(
+            &bus,
+            "acme",
+            open("2.1", json!({"id": "2.1"}), json!({"id": "2.1"})),
+        );
+        change(
+            &bus,
             "acme-100",
-            "3.1",
-            json!({"id": "3.1"}),
-            json!({"id": "3.1"}),
+            open("3.1", json!({"id": "3.1"}), json!({"id": "3.1"})),
         );
-        bus.set_open_call(
+        change(
+            &bus,
             "acme",
-            "1.1",
-            json!({"id": "1.1", "v": 2}),
-            json!({"id": "1.1"}),
+            open("1.1", json!({"id": "1.1", "v": 2}), json!({"id": "1.1"})),
         );
         let state = |n: &str, status| ExtensionStateData {
             extension: n.to_string(),
@@ -431,9 +587,13 @@ mod tests {
             status,
             ringing: false,
         };
-        bus.set_extension_state("acme", state("101", ExtensionStatus::Idle));
-        bus.set_extension_state("acme", state("100", ExtensionStatus::Idle));
-        bus.set_extension_state("acme", state("101", ExtensionStatus::Busy));
+        for (n, status) in [
+            ("101", ExtensionStatus::Idle),
+            ("100", ExtensionStatus::Idle),
+            ("101", ExtensionStatus::Busy),
+        ] {
+            change(&bus, "acme", SnapshotChange::Extension(state(n, status)));
+        }
 
         let snap = bus.snapshot("acme");
         assert!(snap.available);
@@ -452,14 +612,39 @@ mod tests {
             ]
         );
 
-        bus.remove_open_call("acme", "1.1");
-        bus.remove_open_call("nessuno", "1.1");
+        let end = |id: &str| SnapshotChange::EndCall { id: id.to_string() };
+        change(&bus, "acme", end("1.1"));
+        change(&bus, "nessuno", end("1.1"));
         let snap = bus.snapshot("acme");
         assert_eq!(snap.calls, [(json!({"id": "2.1"}), json!({"id": "2.1"}))]);
         assert_eq!(bus.snapshot("acme-100").calls.len(), 1);
         assert!(bus.snapshot("acme-100").extensions.is_empty());
         bus.set_available(false);
         assert!(!bus.snapshot("acme").available);
+    }
+
+    #[test]
+    fn update_snapshot_without_event() {
+        let bus = EventBus::default();
+        let mut rx = bus.subscribe();
+        let state = ExtensionStateData {
+            extension: "100".to_string(),
+            name: "Mario".to_string(),
+            registered: false,
+            status: ExtensionStatus::Offline,
+            ringing: false,
+        };
+        bus.update_snapshot("acme", SnapshotChange::Extension(state.clone()));
+        let snap = bus.snapshot("acme");
+        assert_eq!(snap.extensions, [state]);
+        assert_eq!(snap.seq, 0);
+        bus.update_snapshot("acme", SnapshotChange::RemoveExtension("100".to_string()));
+        bus.update_snapshot(
+            "acme-100",
+            SnapshotChange::RemoveExtension("100".to_string()),
+        );
+        assert!(bus.snapshot("acme").extensions.is_empty());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

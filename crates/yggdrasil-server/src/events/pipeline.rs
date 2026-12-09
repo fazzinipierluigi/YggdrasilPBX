@@ -24,7 +24,7 @@ use yggdrasil_ari::{ActiveCalls, AriCallEvent, AriClient, AriEndpoint, AriError,
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
 use yggdrasil_telephony::extension::list_extensions;
 
-use super::bus::{EventBus, TenantEvent};
+use super::bus::{EventBus, SnapshotChange, TenantEvent};
 use super::calls::{CallSignal, CallTracker, SignalKind};
 use super::extensions::ExtensionTracker;
 use super::model::ExtensionStateData;
@@ -146,7 +146,7 @@ async fn handle<R, F>(
     // Consultazioni unite a un'altra chiamata: escono dall'istantanea.
     for key in tracker.take_merged() {
         if let Some(tenant) = open.remove(&key) {
-            bus.remove_open_call(&tenant, &key);
+            bus.update_snapshot(&tenant, SnapshotChange::EndCall { id: key });
         }
     }
     for signal in signals {
@@ -154,19 +154,14 @@ async fn handle<R, F>(
         let ended = signal.kind == SignalKind::Ended;
         match tokio::time::timeout(timeout, resolver(signal)).await {
             Ok(Some(resolved)) => {
-                bus.publish(resolved.event);
+                // L'evento porta la sua modifica dell'istantanea: il bus le
+                // applica insieme.
                 if resolved.ended {
                     open.remove(&resolved.call_id);
-                    bus.remove_open_call(&resolved.tenant, &resolved.call_id);
                 } else {
-                    open.insert(resolved.call_id.clone(), resolved.tenant.clone());
-                    bus.set_open_call(
-                        &resolved.tenant,
-                        &resolved.call_id,
-                        resolved.open_full,
-                        resolved.open_masked,
-                    );
+                    open.insert(resolved.call_id, resolved.tenant);
                 }
+                bus.publish(resolved.event);
                 continue;
             }
             Ok(None) => {}
@@ -177,7 +172,7 @@ async fn handle<R, F>(
         }
         // Evento perso: una chiamata conclusa esce comunque dall'istantanea.
         if ended && let Some(tenant) = open.remove(&linkedid) {
-            bus.remove_open_call(&tenant, &linkedid);
+            bus.update_snapshot(&tenant, SnapshotChange::EndCall { id: linkedid });
         }
     }
 }
@@ -371,24 +366,27 @@ impl ExtensionStates {
         let states = self.tracker.states(tenant);
         for old in before {
             if !states.iter().any(|s| s.extension == old.extension) {
-                self.bus.remove_extension_state(tenant, &old.extension);
+                self.bus
+                    .update_snapshot(tenant, SnapshotChange::RemoveExtension(old.extension));
             }
         }
+        // Nomi nuovi e interni nuovi ancora `offline`: nessun evento.
         for state in states {
-            self.bus.set_extension_state(tenant, state);
+            self.bus
+                .update_snapshot(tenant, SnapshotChange::Extension(state));
         }
     }
 
     fn publish(&self, changes: Vec<(String, ExtensionStateData)>) {
         for (tenant, data) in changes {
             let value = serde_json::to_value(&data).unwrap_or_default();
-            self.bus.set_extension_state(&tenant, data);
             self.bus.publish(TenantEvent {
                 tenant,
                 kind: EXTENSION_STATE,
                 at_ms: now_ms(),
                 full: value.clone(),
                 masked: value,
+                snapshot: SnapshotChange::Extension(data),
             });
         }
     }

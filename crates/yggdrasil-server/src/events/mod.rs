@@ -13,5 +13,6 @@ pub mod extensions;
 pub mod model;
 pub mod pipeline;
 pub mod resolve;
+pub mod ws;
 
 pub use bus::EventBus;

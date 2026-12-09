@@ -60,3 +60,153 @@ pub async fn ensure_user(tenant_db: &mongodb::Database, user_id: &str) {
         .await
         .expect("utente della sessione di test");
 }
+
+/// Server vero su `127.0.0.1:0` con il router dell'applicazione e il
+/// client `client_ip` come `ClientAddr`, per i test dei WebSocket. Il server
+/// vive finché vive il processo del test.
+#[allow(dead_code)]
+pub async fn ws_server_from(
+    state: yggdrasil_server::AppState,
+    client_ip: std::net::IpAddr,
+) -> std::net::SocketAddr {
+    let app = yggdrasil_server::app_router(state).layer(axum::middleware::from_fn(
+        move |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+            request
+                .extensions_mut()
+                .insert(yggdrasil_server::ClientAddr(client_ip));
+            next.run(request).await
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener dei test dei WebSocket");
+    let addr = listener.local_addr().expect("indirizzo del listener");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+/// [`ws_server_from`] con il client `203.0.113.7`.
+#[allow(dead_code)]
+pub async fn ws_server(state: yggdrasil_server::AppState) -> std::net::SocketAddr {
+    ws_server_from(state, std::net::IpAddr::from([203, 0, 113, 7])).await
+}
+
+/// Connessione WebSocket di un client di prova.
+#[allow(dead_code)]
+pub type WsClient =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Apertura rifiutata: stato, intestazioni e corpo JSON (`Null` se vuoto).
+#[allow(dead_code)]
+#[derive(Debug)]
+pub struct WsRejected {
+    pub status: axum::http::StatusCode,
+    pub headers: axum::http::HeaderMap,
+    pub body: serde_json::Value,
+}
+
+/// Tempo massimo di ogni attesa dei client di prova.
+#[allow(dead_code)]
+pub const WS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Apre `ws://addr<path>` con le intestazioni in più `headers`.
+#[allow(dead_code)]
+pub async fn ws_open(
+    addr: std::net::SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<WsClient, Box<WsRejected>> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{addr}{path}")
+        .into_client_request()
+        .expect("richiesta WebSocket");
+    for (name, value) in headers {
+        request.headers_mut().insert(
+            axum::http::HeaderName::from_bytes(name.as_bytes()).expect("nome"),
+            axum::http::HeaderValue::from_str(value).expect("valore"),
+        );
+    }
+    let opened = tokio::time::timeout(WS_WAIT, tokio_tungstenite::connect_async(request))
+        .await
+        .expect("apertura del WebSocket entro il tempo");
+    match opened {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            let (parts, body) = response.into_parts();
+            Err(Box::new(WsRejected {
+                status: parts.status,
+                headers: parts.headers,
+                body: body
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or(serde_json::Value::Null),
+            }))
+        }
+        Err(error) => panic!("apertura del WebSocket: {error}"),
+    }
+}
+
+/// Manda un messaggio JSON di testo.
+#[allow(dead_code)]
+pub async fn ws_send(ws: &mut WsClient, value: serde_json::Value) {
+    use futures::SinkExt;
+    tokio::time::timeout(
+        WS_WAIT,
+        ws.send(tokio_tungstenite::tungstenite::Message::text(
+            value.to_string(),
+        )),
+    )
+    .await
+    .expect("invio entro il tempo")
+    .expect("invio del messaggio");
+}
+
+/// Prossimo frame che non sia un ping o un pong del protocollo, entro
+/// `wait`: `None` se non ne arriva nessuno.
+#[allow(dead_code)]
+pub async fn ws_next(
+    ws: &mut WsClient,
+    wait: std::time::Duration,
+) -> Option<tokio_tungstenite::tungstenite::Message> {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let frame = tokio::time::timeout_at(deadline, ws.next()).await.ok()?;
+        match frame {
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(message)) => return Some(message),
+            Some(Err(error)) => panic!("lettura del WebSocket: {error}"),
+            None => return None,
+        }
+    }
+}
+
+/// Prossimo messaggio JSON del server (panico su chiusura o silenzio).
+#[allow(dead_code)]
+pub async fn ws_recv(ws: &mut WsClient) -> serde_json::Value {
+    use tokio_tungstenite::tungstenite::Message;
+    match ws_next(ws, WS_WAIT).await {
+        Some(Message::Text(text)) => serde_json::from_str(&text).expect("JSON del server"),
+        other => panic!("atteso un messaggio di testo, arrivato {other:?}"),
+    }
+}
+
+/// Chiusura del server: codice e motivo (panico su un altro messaggio).
+#[allow(dead_code)]
+pub async fn ws_close(ws: &mut WsClient) -> (u16, String) {
+    use tokio_tungstenite::tungstenite::Message;
+    match ws_next(ws, WS_WAIT).await {
+        Some(Message::Close(Some(frame))) => (u16::from(frame.code), frame.reason.to_string()),
+        other => panic!("attesa una chiusura con codice, arrivato {other:?}"),
+    }
+}
+
+/// Nessun messaggio del server per `wait`.
+#[allow(dead_code)]
+pub async fn ws_silent(ws: &mut WsClient, wait: std::time::Duration) {
+    if let Some(message) = ws_next(ws, wait).await {
+        panic!("nessun messaggio atteso, arrivato {message:?}");
+    }
+}
