@@ -1,19 +1,18 @@
 //! Backend delle server function delle chiamate attive
-//! (`yggdrasil_ui::server::calls`): i canali del `watch` delle chiamate
-//! attive (`AppState.active_calls`) con la stessa regola delle API REST
-//! ([`crate::active_calls::calls_of_tenant`] e
-//! [`crate::active_calls::calls_with_tenants`], cioè
-//! `yggdrasil_ari::tenant_of` sugli slug di TUTTI i tenant).
+//! (`yggdrasil_ui::server::calls`): l'istantanea del servizio
+//! [`crate::services::active_calls`] (stessa regola di API e TUI, cioè
+//! `yggdrasil_ari::tenant_of` sugli slug di TUTTI i tenant), con i numeri
+//! esterni mascherati a chi non ha `PersonalData: Lettura`.
 
-use crate::active_calls::{calls_of_tenant, calls_with_tenants};
-use crate::services::ServiceError;
+use crate::services::active_calls::{platform_calls, tenant_calls};
 use crate::services::extensions::list_extensions;
 use crate::services::trunks::list_trunks;
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{Entity, app_state, fail, require_platform, tenant_call};
+use crate::ui_cdr::PERSONAL_DATA_LETTURA;
+use crate::ui_manage::{Entity, also_allowed, app_state, fail, require_platform, tenant_call};
 use std::collections::HashSet;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_ari::{ActiveCall, ActiveCalls};
+use yggdrasil_ari::ActiveCall;
 use yggdrasil_ui::server::{CallRow, CallsSnapshot, EndpointKind, ManageFuture};
 
 pub const ACTIVE_CALLS_ELENCO: RequiredPermission = RequiredPermission {
@@ -28,22 +27,6 @@ pub fn now_unix() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         })
-}
-
-/// I canali noti, oppure `None` con ARI non raggiungibile. Copia: il
-/// riferimento del `watch` non attraversa gli `await`.
-pub fn known_calls(state: &AppState) -> Option<Vec<ActiveCall>> {
-    match state.active_calls.borrow().clone() {
-        ActiveCalls::Known(calls) => Some(calls),
-        ActiveCalls::Unavailable => None,
-    }
-}
-
-/// Slug di tutti i tenant registrati, qualunque stato.
-pub async fn all_slugs(state: &AppState) -> Result<Vec<String>, ServiceError> {
-    yggdrasil_db::list_tenant_slugs(&state.mongo)
-        .await
-        .map_err(ServiceError::internal)
 }
 
 fn unavailable() -> CallsSnapshot {
@@ -75,14 +58,14 @@ async fn known_endpoints(
 pub fn active_calls_list(tenant: String) -> ManageFuture<CallsSnapshot> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, ACTIVE_CALLS_ELENCO).await?;
-        let Some(calls) = known_calls(&state) else {
+        let numbers_visible = also_allowed(&state, &tenant, PERSONAL_DATA_LETTURA).await;
+        let Some(own) = tenant_calls(&state, &context, numbers_visible)
+            .await
+            .map_err(|error| fail(error, Entity::Extension))?
+        else {
             return Ok(unavailable());
         };
-        let slugs = all_slugs(&state)
-            .await
-            .map_err(|error| fail(error, Entity::Extension))?;
         let slug = context.slug.as_str().to_string();
-        let own = calls_of_tenant(calls, &slugs, &slug);
         let (extensions, trunks) = if own.is_empty() {
             (HashSet::new(), HashSet::new())
         } else {
@@ -117,13 +100,13 @@ pub fn platform_active_calls() -> ManageFuture<CallsSnapshot> {
     Box::pin(async move {
         require_platform().await?;
         let state = app_state()?;
-        let Some(calls) = known_calls(&state) else {
+        let Some(calls) = platform_calls(&state)
+            .await
+            .map_err(|error| fail(error, Entity::PlatformTrunk))?
+        else {
             return Ok(unavailable());
         };
-        let slugs = all_slugs(&state)
-            .await
-            .map_err(|error| fail(error, Entity::PlatformTrunk))?;
-        let calls = calls_with_tenants(calls, &slugs)
+        let calls = calls
             .into_iter()
             .map(|(call, tenant)| {
                 let endpoint = call.endpoint.clone();

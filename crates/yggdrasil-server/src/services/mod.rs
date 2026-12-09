@@ -11,6 +11,7 @@
 //! [`ServiceError`]: il chiamante REST li traduce con
 //! [`ServiceError::into_response`], la UI con i propri messaggi.
 
+pub mod active_calls;
 pub mod actor;
 pub mod applications;
 pub mod astdb;

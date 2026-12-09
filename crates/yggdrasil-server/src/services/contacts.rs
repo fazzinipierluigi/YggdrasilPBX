@@ -5,6 +5,7 @@
 //! Il chiamante ha già verificato il permesso del modulo `Contacts`; `user`
 //! è l'id dell'utente per l'audit e `updated_by`.
 
+use super::page::{Page, PageRequest, invalid_cursor, join_key, split_key};
 use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::oid::ObjectId;
@@ -183,6 +184,60 @@ pub async fn list(
         .map(|contact| strip_for(level, contact))
         .collect();
     Ok(found)
+}
+
+/// Chiave del cursore dei contatti: `sort_key` e `_id` esadecimale.
+pub(crate) fn contact_key(contact: &Contact) -> String {
+    join_key(&contact.sort_key, &contact.id.to_hex())
+}
+
+/// La chiave di [`contact_key`]; un cursore illeggibile è `Invalid` su
+/// `cursor`.
+pub(crate) fn parse_contact_key(key: &str) -> Result<(&str, ObjectId), ServiceError> {
+    let (sort_key, id) = split_key(key).ok_or_else(invalid_cursor)?;
+    let id = ObjectId::parse_str(id).map_err(|_| invalid_cursor())?;
+    Ok((sort_key, id))
+}
+
+/// Una pagina di contatti dall'archivio `store` dopo `page.after`, in
+/// ordine `sort_key` e `_id`.
+pub(crate) async fn contacts_page(
+    store: &ContactStore,
+    q: &str,
+    page: &PageRequest,
+) -> Result<Page<Contact>, ServiceError> {
+    check_query(q)?;
+    let after = page.after.as_deref().map(parse_contact_key).transpose()?;
+    let (items, more) = store
+        .list_after(q, after, page.limit)
+        .await
+        .map_err(ServiceError::internal)?;
+    let next_after = if more {
+        items.last().map(contact_key)
+    } else {
+        None
+    };
+    Ok(Page { items, next_after })
+}
+
+/// Pagina a cursore della rubrica (`sort_key`, `_id`), con la stessa vista
+/// di [`list`] per il livello `level`.
+pub async fn list_page(
+    _state: &AppState,
+    tenant: &TenantContext,
+    level: Level,
+    q: &str,
+    page: PageRequest,
+) -> Result<Page<Contact>, ServiceError> {
+    let found = contacts_page(&store(tenant), q, &page).await?;
+    Ok(Page {
+        items: found
+            .items
+            .into_iter()
+            .map(|contact| strip_for(level, contact))
+            .collect(),
+        next_after: found.next_after,
+    })
 }
 
 pub async fn get(

@@ -7,13 +7,12 @@
 //! ARI) è "non disponibile" nel suo riquadro, mai un errore della
 //! dashboard.
 
-use crate::active_calls::calls_of_tenant;
+use crate::services::active_calls::{known_calls, tenant_calls};
 use crate::services::platform_trunks::list_ip_trunks;
 use crate::services::registration::{self, Registration, RegistrationStates};
 use crate::services::{extensions, queues, routes, trunks};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_auth::STATO_LETTURA;
-use crate::ui_calls::{all_slugs, known_calls};
 use crate::ui_manage::{app_state, require_platform};
 use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode};
 use yggdrasil_ui::server::{
@@ -92,19 +91,21 @@ async fn route_counts(state: &AppState, context: &TenantContext) -> Counted<Rout
     })
 }
 
-async fn call_count(state: &AppState, tenant: Option<&str>) -> Counted<u32> {
-    let Some(calls) = known_calls(state) else {
-        return Counted::Unavailable;
-    };
-    let Some(tenant) = tenant else {
-        return Counted::Known(count(calls.len()));
-    };
-    counted(
-        all_slugs(state)
+/// Canali del tenant (`Some`) o di tutta la piattaforma (`None`); il
+/// conteggio non mostra numeri, quindi nessuna censura.
+async fn call_count(state: &AppState, tenant: Option<&TenantContext>) -> Counted<u32> {
+    let calls = match tenant {
+        Some(tenant) => tenant_calls(state, tenant, true)
             .await
-            .map(|slugs| count(calls_of_tenant(calls, &slugs, tenant).len()))
-            .map_err(|error| format!("{error:?}")),
-    )
+            .map(|calls| calls.map(|calls| count(calls.len()))),
+        // Tutti i canali: il tenant di ciascuno non serve.
+        None => Ok(known_calls(state).map(|calls| count(calls.len()))),
+    };
+    match calls {
+        Ok(Some(calls)) => Counted::Known(calls),
+        Ok(None) => Counted::Unavailable,
+        Err(error) => counted(Err(format!("{error:?}"))),
+    }
 }
 
 pub fn tenant_dashboard_counts(tenant: String) -> ManageFuture<TenantCounts> {
@@ -145,7 +146,7 @@ pub fn tenant_dashboard_counts(tenant: String) -> ManageFuture<TenantCounts> {
             None
         };
         let calls = if visible(permissions.active_calls) {
-            Some(call_count(&state, Some(context.slug.as_str())).await)
+            Some(call_count(&state, Some(&context)).await)
         } else {
             None
         };

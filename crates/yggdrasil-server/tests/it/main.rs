@@ -55,6 +55,7 @@ mod recordings_api;
 mod recordings_purge;
 mod redirect;
 mod registration;
+mod resource_pages;
 mod roles_service;
 mod routing_rules;
 mod schedules;

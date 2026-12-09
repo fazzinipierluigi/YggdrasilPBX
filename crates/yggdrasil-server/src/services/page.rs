@@ -32,6 +32,15 @@ pub fn split_key(key: &str) -> Option<(&str, &str)> {
     key.split_once(KEY_SEPARATOR)
 }
 
+/// Errore di un cursore che non si legge: la chiave non viene da una
+/// pagina di questo elenco.
+pub(crate) fn invalid_cursor() -> super::ServiceError {
+    super::ServiceError::Invalid {
+        field: "cursor",
+        message: "Il cursore non è valido.".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

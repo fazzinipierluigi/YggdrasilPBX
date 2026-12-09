@@ -937,3 +937,82 @@ async fn a_held_host_names_the_holders_only_to_the_platform() {
     assert!(!reply.body.contains("trunk_beta"), "{}", reply.body);
     assert!(!reply.body.contains("beta/"), "{}", reply.body);
 }
+
+/// Utente di `acme` con i ruoli del seed indicati; il cookie della sua
+/// sessione.
+async fn seed_user(state: &AppState, username: &str, roles: Vec<String>) -> String {
+    let slug = TenantSlug::parse("acme").unwrap();
+    let db = state.mongo.tenant(&slug);
+    yggdrasil_db::apply_pending(&db, &yggdrasil_acl::SEED_MIGRATIONS)
+        .await
+        .unwrap();
+    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
+        .await
+        .unwrap();
+    assign_roles(&state.mongo, &slug, &user.user_id, roles)
+        .await
+        .unwrap();
+    let session = create_session(
+        &db,
+        TENANT_SESSIONS_COLLECTION,
+        &user.user_id,
+        std::time::Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    signed_cookie(state, SESSION_COOKIE_NAME, session.token)
+}
+
+/// Censura della spec della Fase 4, pezzo 2, §11.4: senza `PersonalData:
+/// Lettura` i numeri esterni del canale escono mascherati come nello
+/// storico; gli interni restano.
+#[tokio::test]
+async fn active_calls_masked_without_personal_data() {
+    use yggdrasil_telephony::cdr::number::{mask_number, normalize};
+
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let mut external = active_call("PJSIP/acme-sede-00000002", "Up", now_unix() - 30);
+    external.caller = "+393331234567".to_string();
+    external.connected = "101".to_string();
+    let internal = active_call("PJSIP/acme-100-00000001", "Up", now_unix() - 60);
+    fixture
+        .calls
+        .send_replace(yggdrasil_ari::ActiveCalls::Known(vec![internal, external]));
+    let router = ui::router(state.clone());
+    let admin = seed_user(state, "amministratore", vec!["tenant-admin".to_string()]).await;
+    let reader = user_with(
+        state,
+        "garante",
+        vec![
+            (Module::ActiveCalls, Level::Elenco),
+            (Module::PersonalData, Level::Lettura),
+        ],
+    )
+    .await;
+    let masked = |raw: &str| mask_number(&normalize(raw, "IT"));
+
+    let reply = call(&router, "active_calls_list", "tenant=acme", &admin).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let calls = reply.json()["calls"].clone();
+    assert_eq!(calls[0]["caller"], "100");
+    assert_eq!(calls[0]["connected"], masked("0212345678"));
+    assert_eq!(calls[1]["caller"], masked("+393331234567"));
+    assert_eq!(calls[1]["connected"], "101");
+    for full in ["3331234567", "0212345678"] {
+        assert!(!reply.body.contains(full), "{full}: {}", reply.body);
+    }
+    let html = page(&router, "/acme/admin/calls", &admin).await.body;
+    assert!(!html.contains("3331234567"), "{html}");
+
+    let reply = call(&router, "active_calls_list", "tenant=acme", &reader).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let calls = reply.json()["calls"].clone();
+    assert_eq!(calls[0]["connected"], "0212345678");
+    assert_eq!(calls[1]["caller"], "+393331234567");
+
+    // La piattaforma vede i numeri completi.
+    let platform = platform_cookie(state).await;
+    let reply = call(&router, "platform_active_calls", "", &platform).await;
+    assert!(reply.body.contains("+393331234567"), "{}", reply.body);
+}
