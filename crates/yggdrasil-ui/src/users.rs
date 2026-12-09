@@ -75,7 +75,6 @@ pub const FIELD_ROLE_PRIORITY_HINT: &str = "Da 0 a 99, al massimo la tua.";
 pub const FIELD_GRANTS: &str = "Permessi per modulo";
 pub const FIELD_RESET_PASSWORD: &str = "Nuova password temporanea (facoltativa)";
 pub const SEARCH_USERS: &str = "Cerca per nome, utente o email";
-pub const SEARCH_TENANTS: &str = "Cerca per tenant";
 
 // ------------------------------------------------------------ azioni ----
 
@@ -94,6 +93,10 @@ pub const CREATE_ROLE: &str = "Crea ruolo";
 pub const EDIT_ROLE: &str = "Modifica";
 pub const SAVE_ROLE: &str = "Salva ruolo";
 pub const DELETE_ROLE: &str = "Elimina";
+/// Elenco dei tenant vuoto (piattaforma).
+pub const NO_TENANTS: &str = "Nessun tenant.";
+/// Elenco dei ruoli vuoto.
+pub const NO_ROLES: &str = "Nessun ruolo.";
 /// Apre un ruolo in sola lettura.
 pub const VIEW_ROLE: &str = "Dettagli";
 /// Pagina successiva dell'elenco degli utenti.

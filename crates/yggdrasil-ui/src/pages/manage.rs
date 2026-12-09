@@ -515,13 +515,21 @@ pub fn SearchBox(
     #[prop(optional)]
     sort: Option<RwSignal<Sort>>,
     placeholder: &'static str,
+    /// Invio (Enter) che ricarica la pagina con `?q=`: per gli elenchi che
+    /// cercano sul server (paginati). Il filtro mentre si scrive resta.
+    #[prop(optional)]
+    submit: bool,
 ) -> impl IntoView {
     view! {
         <form
             method="get"
             role="search"
             class="w-full max-w-sm"
-            on:submit=|event| event.prevent_default()
+            on:submit=move |event| {
+                if !submit {
+                    event.prevent_default();
+                }
+            }
         >
             <label for="search" class="sr-only">
                 "Cerca"

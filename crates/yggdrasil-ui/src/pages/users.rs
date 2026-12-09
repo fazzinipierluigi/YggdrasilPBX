@@ -120,12 +120,15 @@ pub fn UsersPage() -> impl IntoView {
     let query = use_query_map().read_untracked();
     let notice = users_notice(query.get("esito"));
     let after = query.get("dopo").unwrap_or_default();
-    let search = RwSignal::new(query.get("q").unwrap_or_default());
+    let q = query.get("q").unwrap_or_default();
+    let search = RwSignal::new(q.clone());
     let data = {
         let tenant = tenant.clone();
+        // La ricerca dell'URL va al server: con più di una pagina di
+        // utenti il filtro del client vedrebbe solo quella caricata.
         Resource::new(
             || (),
-            move |_| ui_users_list(tenant.clone(), String::new(), after.clone()),
+            move |_| ui_users_list(tenant.clone(), q.clone(), after.clone()),
         )
     };
     view! {
@@ -176,11 +179,7 @@ fn UsersBody(
         view! { <NewUserDialog target=target.clone() roles=view.roles.clone() /> }.into_any()
     });
     let next = view.next_cursor.clone().map(|cursor| {
-        let href = format!(
-            "/{}/admin/users?dopo={}",
-            target.slug(),
-            crate::pages::manage::encode_query(&cursor)
-        );
+        let href = next_page_href(&target, &search.get_untracked(), &cursor);
         view! {
             <div>
                 <a
@@ -197,11 +196,28 @@ fn UsersBody(
         <PageHeader title=texts::USERS_TITLE description=texts::USERS_DESCRIPTION actions=actions />
         {notice.map(|message| view! { <SuccessNotice message=message /> })}
         <NoScriptNotice />
-        <SearchBox search=search placeholder=texts::SEARCH_USERS />
+        <SearchBox search=search placeholder=texts::SEARCH_USERS submit=true />
         <UserGrid rows=view.users roles=view.roles target=target search=search />
         {next}
     }
     .into_any()
+}
+
+/// «Pagina successiva» dell'elenco degli utenti del tenant: conserva la
+/// ricerca `q` (vuota: assente).
+fn next_page_href(target: &UsersTarget, q: &str, cursor: &str) -> String {
+    let encode = crate::pages::manage::encode_query;
+    let q = q.trim();
+    let search = if q.is_empty() {
+        String::new()
+    } else {
+        format!("q={}&", encode(q))
+    };
+    format!(
+        "/{}/admin/users?{search}dopo={}",
+        target.slug(),
+        encode(cursor)
+    )
 }
 
 /// Nomi dei ruoli dagli slug (lo slug se il ruolo non c'è più).
@@ -235,13 +251,15 @@ pub fn UserGrid(
     let columns = vec![
         // L'utente per primo: sugli schermi stretti resta visibile accanto
         // alle azioni.
-        GridColumn::new("username", texts::COL_USERNAME, 130).class("font-mono font-medium"),
-        GridColumn::new("name", texts::COL_NAME, 150).grow(),
-        GridColumn::new("email", texts::COL_EMAIL, 170),
-        GridColumn::new("roles", texts::COL_ROLES, 170),
-        GridColumn::new("status", texts::COL_STATUS, 150),
-        GridColumn::new("extension", texts::COL_EXTENSION, 80).class("font-mono tabular-nums"),
-        GridColumn::new("last_login", texts::COL_LAST_LOGIN, 180).class("tabular-nums"),
+        // Con le azioni (210) la somma sta nei 1152 px del contenuto a 1440.
+        // Lo stato tiene «Attivo» e «Password da cambiare» per intero.
+        GridColumn::new("username", texts::COL_USERNAME, 115).class("font-mono font-medium"),
+        GridColumn::new("name", texts::COL_NAME, 140).grow(),
+        GridColumn::new("email", texts::COL_EMAIL, 120),
+        GridColumn::new("roles", texts::COL_ROLES, 110),
+        GridColumn::new("status", texts::COL_STATUS, 205),
+        GridColumn::new("extension", texts::COL_EXTENSION, 85).class("font-mono tabular-nums"),
+        GridColumn::new("last_login", texts::COL_LAST_LOGIN, 165).class("tabular-nums"),
     ];
     let names = Arc::new(roles.clone());
     let cell = Arc::new(move |row: &UserRow, column: &'static str| match column {
@@ -333,12 +351,46 @@ fn status_cell(row: &UserRow) -> AnyView {
     };
     let change = row.must_change_password.then(|| {
         view! {
-            <span class="truncate text-xs text-amber-700 dark:text-amber-400">
+            <span class="whitespace-nowrap text-xs text-amber-700 dark:text-amber-400">
                 {texts::STATUS_MUST_CHANGE}
             </span>
         }
     });
     view! { <span class="flex min-w-0 items-center gap-2">{state}{change}</span> }.into_any()
+}
+
+/// Dopo l'esito di un dialogo (`done`), ogni chiusura (X, Esc, sfondo,
+/// Annulla) fa come «Chiudi»: ricarica l'elenco da `href`. Senza, il valore
+/// dell'azione resterebbe e il dialogo riaperto mostrerebbe di nuovo
+/// l'esito, con l'elenco non aggiornato. La chiusura la fa lo script del
+/// dialogo (`data-state="closed"` sul contenuto, che contiene `anchor`),
+/// prima che il clic o il tasto arrivino alla finestra.
+fn reload_when_closed(anchor: NodeRef<leptos::html::Div>, done: Signal<bool>, href: String) {
+    let check = move || {
+        if !done.get_untracked() {
+            return;
+        }
+        let closed = anchor
+            .get_untracked()
+            .and_then(|node| {
+                node.closest("[data-target=\"target__dialog\"]")
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|dialog| dialog.get_attribute("data-state").as_deref() == Some("closed"));
+        if closed {
+            go(&href);
+        }
+    };
+    let on_click = window_event_listener(leptos::ev::click, {
+        let check = check.clone();
+        move |_| check()
+    });
+    let on_key = window_event_listener(leptos::ev::keydown, move |_| check());
+    on_cleanup(move || {
+        on_click.remove();
+        on_key.remove();
+    });
 }
 
 /// Chiave di un dialogo di riga usabile in un selettore CSS fra virgolette
@@ -647,8 +699,15 @@ pub fn NewUserDialog(target: UsersTarget, roles: Vec<RoleChoice>) -> impl IntoVi
             async move {
                 match target {
                     UsersTarget::Tenant(tenant) => {
-                        ui_users_create(tenant, username, display_name, email, password, roles)
-                            .await
+                        ui_users_create(
+                            tenant,
+                            username,
+                            display_name,
+                            email,
+                            password.into(),
+                            roles,
+                        )
+                        .await
                     }
                     UsersTarget::Platform(slug) => {
                         ui_platform_tenant_users_create(
@@ -656,7 +715,7 @@ pub fn NewUserDialog(target: UsersTarget, roles: Vec<RoleChoice>) -> impl IntoVi
                             username,
                             display_name,
                             email,
-                            password,
+                            password.into(),
                             roles,
                         )
                         .await
@@ -671,6 +730,12 @@ pub fn NewUserDialog(target: UsersTarget, roles: Vec<RoleChoice>) -> impl IntoVi
     let fields = ["username", "display_name", "email", "password", "roles"];
     let login = target.login();
     let close_href = target.list_href("creato");
+    let anchor = NodeRef::<leptos::html::Div>::new();
+    reload_when_closed(
+        anchor,
+        Signal::derive(move || matches!(create.value().get(), Some(Ok(_)))),
+        close_href.clone(),
+    );
     let prefix = format!("new-user-{}", target.slug());
     view! {
         <Dialog>
@@ -679,8 +744,8 @@ pub fn NewUserDialog(target: UsersTarget, roles: Vec<RoleChoice>) -> impl IntoVi
             </DialogTrigger>
             <DialogContent class="max-w-lg overflow-y-auto">
                 <DialogBody>
-                    <div class="flex flex-col gap-4" data-name="NewUserDialog">
-                        <DialogHeader>
+                    <div class="flex flex-col gap-4" data-name="NewUserDialog" node_ref=anchor>
+                        <DialogHeader class="pr-6">
                             <DialogTitle>{texts::NEW_USER}</DialogTitle>
                             <DialogDescription>{texts::FIELD_PASSWORD_HINT}</DialogDescription>
                         </DialogHeader>
@@ -781,10 +846,10 @@ fn ResetPasswordDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
             async move {
                 match target {
                     UsersTarget::Tenant(tenant) => {
-                        ui_users_reset_password(tenant, id, password).await
+                        ui_users_reset_password(tenant, id, password.into()).await
                     }
                     UsersTarget::Platform(slug) => {
-                        ui_platform_tenant_users_reset_password(slug, id, password).await
+                        ui_platform_tenant_users_reset_password(slug, id, password.into()).await
                     }
                 }
             }
@@ -795,6 +860,12 @@ fn ResetPasswordDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
     let done = move || reset.value().get().and_then(Result::ok);
     let login = target.login();
     let close_href = target.list_href("password");
+    let anchor = NodeRef::<leptos::html::Div>::new();
+    reload_when_closed(
+        anchor,
+        Signal::derive(move || matches!(reset.value().get(), Some(Ok(_)))),
+        close_href.clone(),
+    );
     let id = format!("reset-{}", row.id);
     let question = format!(
         "{} — {}",
@@ -806,8 +877,8 @@ fn ResetPasswordDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
             <RowDialogKey key=action_marker("reset", &row) />
             <DialogContent class="max-w-lg">
                 <DialogBody>
-                    <div class="flex flex-col gap-4">
-                        <DialogHeader>
+                    <div class="flex flex-col gap-4" node_ref=anchor>
+                        <DialogHeader class="pr-6">
                             <DialogTitle>{question}</DialogTitle>
                             <DialogDescription>{texts::RESET_PASSWORD_DESCRIPTION}</DialogDescription>
                         </DialogHeader>
@@ -900,7 +971,7 @@ fn RolesDialog(row: UserRow, roles: Vec<RoleChoice>, target: UsersTarget) -> imp
             <DialogContent class="max-w-lg overflow-y-auto">
                 <DialogBody>
                     <div class="flex flex-col gap-4">
-                        <DialogHeader>
+                        <DialogHeader class="pr-6">
                             <DialogTitle>{title}</DialogTitle>
                         </DialogHeader>
                         {move || {
@@ -975,7 +1046,7 @@ fn EditUserDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
             <DialogContent class="max-w-lg">
                 <DialogBody>
                     <div class="flex flex-col gap-4">
-                        <DialogHeader>
+                        <DialogHeader class="pr-6">
                             <DialogTitle>{title}</DialogTitle>
                         </DialogHeader>
                         {move || {
@@ -1149,4 +1220,22 @@ fn DeleteUserDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
         </AlertDialog>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_page_keeps_the_search() {
+        let tenant = UsersTarget::Tenant("acme".to_string());
+        assert_eq!(
+            next_page_href(&tenant, "mario rossi", "abc"),
+            "/acme/admin/users?q=mario%20rossi&dopo=abc"
+        );
+        assert_eq!(
+            next_page_href(&tenant, " ", "abc"),
+            "/acme/admin/users?dopo=abc"
+        );
+    }
 }

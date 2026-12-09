@@ -562,6 +562,13 @@ fn crumbs(
     })
 }
 
+/// Briciola delle pagine raggiunte fuori dalla navigazione (il cambio
+/// password `/{tenant}/password`, dal menu utente).
+fn outside_nav_crumb(path: &str) -> Option<&'static str> {
+    path.ends_with("/password")
+        .then_some(crate::users::PASSWORD_TITLE)
+}
+
 /// Breadcrumb della barra superiore: Sezione › Pagina (› Nuovo/Modifica).
 /// La pagina è un collegamento solo sulle pagine figlie.
 #[component]
@@ -593,9 +600,21 @@ fn ShellBreadcrumb(groups: Vec<NavGroup>, path: String) -> impl IntoView {
             {page}
         }
     });
+    // Pagine fuori dalla navigazione (cambio password, dal menu utente).
+    let outside = items
+        .is_none()
+        .then(|| outside_nav_crumb(&path))
+        .flatten()
+        .map(|label| {
+            view! {
+                <BreadcrumbItem>
+                    <BreadcrumbPage>{label}</BreadcrumbPage>
+                </BreadcrumbItem>
+            }
+        });
     view! {
         <Breadcrumb attr:aria-label="Percorso">
-            <BreadcrumbList>{items}</BreadcrumbList>
+            <BreadcrumbList>{items}{outside}</BreadcrumbList>
         </Breadcrumb>
     }
 }

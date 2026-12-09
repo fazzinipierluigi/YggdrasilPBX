@@ -14,6 +14,7 @@
 //! `Debug` dei tipi.
 
 use super::manage::{AccessLevel, ManageError};
+use super::secret::SecretString;
 use crate::users as texts;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -340,14 +341,14 @@ pub async fn ui_users_create(
     username: String,
     display_name: String,
     #[server(default)] email: String,
-    #[server(default)] password: String,
+    #[server(default)] password: SecretString,
     #[server(default)] roles: String,
 ) -> Result<CreatedUserView, ManageError> {
     let input = UserInput {
         username,
         display_name,
         email,
-        password,
+        password: password.into_inner(),
         roles: texts::parse_roles(&roles),
     };
     (backend()?.ui_users_create)(tenant, input).await
@@ -393,9 +394,9 @@ pub async fn ui_users_set_roles(
 pub async fn ui_users_reset_password(
     tenant: String,
     id: String,
-    #[server(default)] password: String,
+    #[server(default)] password: SecretString,
 ) -> Result<PasswordResetView, ManageError> {
-    (backend()?.ui_users_reset_password)(tenant, id, password).await
+    (backend()?.ui_users_reset_password)(tenant, id, password.into_inner()).await
 }
 
 // ------------------------------------------------- server function: ruoli ----
@@ -475,10 +476,15 @@ pub async fn ui_roles_modules(tenant: String) -> Result<Vec<ModuleView>, ManageE
 #[server(prefix = "/api", endpoint = "ui_change_password")]
 pub async fn ui_change_password(
     tenant: String,
-    current_password: String,
-    new_password: String,
+    current_password: SecretString,
+    new_password: SecretString,
 ) -> Result<(), ManageError> {
-    (backend()?.ui_change_password)(tenant, current_password, new_password).await
+    (backend()?.ui_change_password)(
+        tenant,
+        current_password.into_inner(),
+        new_password.into_inner(),
+    )
+    .await
 }
 
 // ------------------------------------------ server function: piattaforma ----
@@ -504,14 +510,14 @@ pub async fn ui_platform_tenant_users_create(
     username: String,
     display_name: String,
     #[server(default)] email: String,
-    #[server(default)] password: String,
+    #[server(default)] password: SecretString,
     #[server(default)] roles: String,
 ) -> Result<CreatedUserView, ManageError> {
     let input = UserInput {
         username,
         display_name,
         email,
-        password,
+        password: password.into_inner(),
         roles: texts::parse_roles(&roles),
     };
     (backend()?.ui_platform_tenant_users_create)(slug, input).await
@@ -534,9 +540,9 @@ pub async fn ui_platform_tenant_users_set_roles(
 pub async fn ui_platform_tenant_users_reset_password(
     slug: String,
     id: String,
-    #[server(default)] password: String,
+    #[server(default)] password: SecretString,
 ) -> Result<PasswordResetView, ManageError> {
-    (backend()?.ui_platform_tenant_users_reset_password)(slug, id, password).await
+    (backend()?.ui_platform_tenant_users_reset_password)(slug, id, password.into_inner()).await
 }
 
 #[cfg(test)]
@@ -557,6 +563,91 @@ mod tests {
             generated_password: Some("generata-456".to_string()),
         };
         assert!(!format!("{reset:?}").contains("generata-456"));
+    }
+
+    /// Gli argomenti delle server function hanno `Debug` derivato da
+    /// `#[server]`: le password devono restare nascoste anche lì.
+    #[test]
+    fn server_fn_args_debug_hides_passwords() {
+        use crate::server::{PlatformLogin, SecretString, TenantLogin};
+        let secret = || SecretString::from("segreta-789".to_string());
+        let debugs = [
+            format!(
+                "{:?}",
+                UiUsersCreate {
+                    tenant: "demo".into(),
+                    username: "mrossi".into(),
+                    display_name: "Mario".into(),
+                    email: String::new(),
+                    password: secret(),
+                    roles: String::new(),
+                }
+            ),
+            format!(
+                "{:?}",
+                UiPlatformTenantUsersCreate {
+                    slug: "demo".into(),
+                    username: "mrossi".into(),
+                    display_name: "Mario".into(),
+                    email: String::new(),
+                    password: secret(),
+                    roles: String::new(),
+                }
+            ),
+            format!(
+                "{:?}",
+                UiUsersResetPassword {
+                    tenant: "demo".into(),
+                    id: "u1".into(),
+                    password: secret()
+                }
+            ),
+            format!(
+                "{:?}",
+                UiPlatformTenantUsersResetPassword {
+                    slug: "demo".into(),
+                    id: "u1".into(),
+                    password: secret(),
+                }
+            ),
+            format!(
+                "{:?}",
+                UiChangePassword {
+                    tenant: "demo".into(),
+                    current_password: secret(),
+                    new_password: secret(),
+                }
+            ),
+            format!(
+                "{:?}",
+                TenantLogin {
+                    tenant: "demo".into(),
+                    username: "mrossi".into(),
+                    password: secret()
+                }
+            ),
+            format!(
+                "{:?}",
+                PlatformLogin {
+                    username: "root".into(),
+                    password: secret()
+                }
+            ),
+        ];
+        for debug in debugs {
+            assert!(
+                !debug.contains("segreta-789"),
+                "password nel Debug: {debug}"
+            );
+            assert!(debug.contains("<nascosta>"), "{debug}");
+        }
+    }
+
+    #[test]
+    fn secret_string_reads_back_and_deserializes_as_plain_string() {
+        let secret: SecretString = serde_json::from_str("\"abc\"").unwrap();
+        assert_eq!(secret.expose(), "abc");
+        assert_eq!(serde_json::to_string(&secret).unwrap(), "\"abc\"");
     }
 
     #[test]

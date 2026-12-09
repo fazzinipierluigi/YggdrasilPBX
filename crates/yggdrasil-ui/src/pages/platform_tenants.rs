@@ -135,7 +135,7 @@ fn TenantGrid(rows: Vec<PlatformTenantRow>, chosen: Option<String>) -> impl Into
             row_href=Arc::new(|_: &PlatformTenantRow| None)
             actions=actions
             actions_width=120
-            empty=|| "Nessun tenant."
+            empty=|| texts::NO_TENANTS
             unbounded=true
         />
     }

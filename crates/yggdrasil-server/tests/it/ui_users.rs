@@ -470,6 +470,14 @@ async fn password_page_changes_and_unlocks() {
     let reply = page(&fx, "/acme/password", &admin.cookie).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.body.contains(texts::PASSWORD_DESCRIPTION));
+    // Il breadcrumb ha la pagina, anche se non è una voce della navigazione.
+    let crumbs = reply
+        .body
+        .split_once("aria-label=\"Percorso\"")
+        .and_then(|(_, rest)| rest.split_once("</nav>"))
+        .map(|(crumbs, _)| crumbs.to_string())
+        .unwrap_or_default();
+    assert!(crumbs.contains(texts::PASSWORD_TITLE), "{crumbs}");
     // Un altro tenant: nessuna sessione.
     let other = call(
         &fx,
@@ -579,6 +587,26 @@ async fn generated_password_dialog_shown_once() {
     .await;
     assert_eq!(bad.message(), texts::INVALID_USERNAME);
     assert!(is_manage_message(&bad.message()));
+}
+
+/// La ricerca `?q=` va al server: le righe che non corrispondono non
+/// arrivano nella pagina (non solo nascoste dal filtro del client).
+#[tokio::test]
+async fn users_search_runs_on_server() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    person(&fx.state, "pari", &["tenant-admin"]).await;
+    person(&fx.state, "zeta", &[]).await;
+
+    let html = page(&fx, "/acme/admin/users?q=pari", &admin.cookie).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(
+        html.body.contains("data-user-action=\"reset:pari\""),
+        "{}",
+        html.body
+    );
+    assert!(!html.body.contains(":zeta\""), "{}", html.body);
+    assert!(!html.body.contains("Nome zeta"), "{}", html.body);
 }
 
 #[tokio::test]

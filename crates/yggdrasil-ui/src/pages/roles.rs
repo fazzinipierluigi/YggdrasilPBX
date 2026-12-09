@@ -216,7 +216,7 @@ fn RolesBody(view: RolesView, tenant: String, notice: Option<&'static str>) -> i
             row_href=Arc::new(|_: &RoleRow| None)
             actions=row_actions
             actions_width=96
-            empty=|| "Nessun ruolo."
+            empty=|| texts::NO_ROLES
             unbounded=true
         />
     }
@@ -576,7 +576,7 @@ fn DeleteRoleDialog(row: RoleRow, tenant: String) -> impl IntoView {
     let question = format!("{} {}?", texts::DELETE_ROLE, row.name);
     view! {
         <AlertDialog>
-<RowDialogKey key=format!("delete-role:{}", row.slug) />
+            <RowDialogKey key=format!("delete-role:{}", row.slug) />
             <AlertDialogContent class="max-w-lg">
                 <AlertDialogBody>
                     <AlertDialogHeader>

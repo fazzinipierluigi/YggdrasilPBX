@@ -28,6 +28,7 @@ pub mod recordings;
 pub mod routes;
 pub mod rules;
 pub mod schedules;
+pub mod secret;
 pub mod security;
 pub mod session;
 pub mod setup;
@@ -56,6 +57,7 @@ pub use recordings::*;
 pub use routes::*;
 pub use rules::*;
 pub use schedules::*;
+pub use secret::SecretString;
 pub use security::*;
 pub use session::{PlatformLogin, PlatformLogout, TenantLogin, TenantLogout};
 pub use setup::{
