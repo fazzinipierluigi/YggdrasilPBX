@@ -3,7 +3,7 @@
 //! forma JSON.
 
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1Query, V1Tenant};
+use super::extract::{V1Json, V1Query, V1User};
 use super::page::{ListQuery, ListResponse};
 use crate::api_v1::ApiError;
 use crate::services::actor::Actor;
@@ -202,7 +202,7 @@ impl std::fmt::Debug for PasswordResetBody {
 }
 
 /// Chi agisce: l'utente della sessione con i suoi ruoli (mai il breakglass).
-pub(super) fn tenant_actor(session: &V1Tenant) -> Actor {
+pub(super) fn tenant_actor(session: &V1User) -> Actor {
     Actor::tenant(&session.principal.user_id, &session.principal.roles)
 }
 
@@ -220,7 +220,7 @@ pub(super) fn tenant_actor(session: &V1Tenant) -> Actor {
 )]
 pub async fn list(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Query(query): V1Query<UserListQuery>,
 ) -> Result<Json<ListResponse<UserBody>>, ApiError> {
     let (page, filter) = query.into_parts();
@@ -246,7 +246,7 @@ pub async fn list(
 )]
 pub async fn create(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Json(body): V1Json<CreateUserBody>,
 ) -> Result<(StatusCode, Json<UserWithPassword>), ApiError> {
     let created =
@@ -274,7 +274,7 @@ pub async fn create(
 )]
 pub async fn get_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
     Ok(Json(
@@ -299,7 +299,7 @@ pub async fn get_one(
 )]
 pub async fn patch(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
     V1Json(body): V1Json<PatchUserBody>,
 ) -> Result<Json<UserBody>, ApiError> {
@@ -328,7 +328,7 @@ pub async fn patch(
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     users::delete_user(&state, &session.ctx, &tenant_actor(&session), &id).await?;
@@ -352,7 +352,7 @@ pub async fn delete_one(
 )]
 pub async fn set_roles(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
     V1Json(body): V1Json<SetRolesBody>,
 ) -> Result<Json<UserBody>, ApiError> {
@@ -383,7 +383,7 @@ pub async fn set_roles(
 )]
 pub async fn password_reset(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> Result<Json<UserWithPassword>, ApiError> {

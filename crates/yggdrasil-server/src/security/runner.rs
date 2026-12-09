@@ -1,5 +1,5 @@
-//! Collega rilevatore, blocchi e fonti: login web, `security.log`, avvio dei
-//! task.
+//! Collega rilevatore, blocchi e fonti: login web, token della v1,
+//! `security.log`, avvio dei task.
 
 use super::detector::ProvScanNote;
 use super::{Observation, Outcome, SecEvent, acl_refresh, bans, seclog, trunk_dns};
@@ -54,6 +54,27 @@ pub(crate) fn spawn_login_failure(state: &AppState, ip: Option<IpAddr>) {
     };
     let state = state.clone();
     tokio::spawn(async move { report_login_failure(&state, ip).await });
+}
+
+/// Segnala un Bearer della v1 rifiutato con `unauthenticated` dall'IP del
+/// client (regola `WebLogin`, sorgente `api`). Non fallisce mai la risposta:
+/// il chiamante la lancia in un task.
+pub async fn report_api_token_failure(state: &AppState, ip: IpAddr) {
+    handle_observation(state, Observation::ApiToken(ip)).await;
+}
+
+/// Lancia [`report_api_token_failure`] senza attendere. Senza IP (richiesta
+/// senza `ClientAddr`) non fa niente.
+#[expect(
+    dead_code,
+    reason = "contratto per l'ingresso Bearer della v1, che la userà (Task 4)"
+)]
+pub(crate) fn spawn_api_token_failure(state: &AppState, ip: Option<IpAddr>) {
+    let Some(ip) = ip else {
+        return;
+    };
+    let state = state.clone();
+    tokio::spawn(async move { report_api_token_failure(&state, ip).await });
 }
 
 /// Segnala una richiesta di provisioning respinta (404/403) dall'IP del

@@ -597,3 +597,97 @@ async fn service_error_mapping() {
     assert!(body["error"].get("field").is_none());
     assert!(body["error"].get("users").is_none());
 }
+
+/// Il cookie del pannello dà un chiamante `Session`, con l'utente come nome
+/// d'audit (rotta di prova).
+#[tokio::test]
+async fn cookie_session_is_session_caller() {
+    let mongo = common::start().await;
+    let state = state(&mongo).await;
+    add_tenant(&state, "acme", TenantStatus::Active).await;
+    let user = add_user(&state, "mrossi", true).await;
+    let cookie = session_cookie(&state, &user).await;
+    let (status, body) = send(&state, "GET", "/api/v1/_probe", Some(&cookie), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["caller"], "session");
+    assert_eq!(body["audit_name"], user.as_str());
+}
+
+/// Ogni 401 porta `WWW-Authenticate: Bearer`; un 403 no.
+#[tokio::test]
+async fn unauthenticated_has_www_authenticate() {
+    let (_mongo, state, _) = ready().await;
+    let response = app(&state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/_probe")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+        "Bearer"
+    );
+    for error in [
+        ApiError::unauthenticated(),
+        ApiError::token_expired(),
+        ApiError::token_revoked(),
+        ApiError::application_disabled(),
+    ] {
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+            "Bearer"
+        );
+    }
+    let response = ApiError::user_required().into_response();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+    let response = ApiError::forbidden().into_response();
+    assert!(response.headers().get(header::WWW_AUTHENTICATE).is_none());
+}
+
+/// Codici nuovi dell'errore unico: `rate_limited` con `Retry-After`,
+/// `import_rejected` con le righe dentro `error`, `limit_reached` dal
+/// servizio.
+#[tokio::test]
+async fn new_error_codes() {
+    let response = ApiError::rate_limited(3).into_response();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers().get(header::RETRY_AFTER).unwrap(), "3");
+    let response = ApiError::rate_limited(0).into_response();
+    assert_eq!(response.headers().get(header::RETRY_AFTER).unwrap(), "1");
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(code(&body), "rate_limited");
+
+    let rows = vec![serde_json::json!({ "row": 2, "message": "x" })];
+    let response = ApiError::import_rejected(rows.clone()).into_response();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(code(&body), "import_rejected");
+    assert_eq!(body["error"]["rows"], Value::Array(rows));
+
+    let api = ApiError::from(ServiceError::LimitReached {
+        message: "troppi".to_string(),
+    });
+    assert_eq!(api.status, StatusCode::CONFLICT);
+    assert_eq!(api.code, "limit_reached");
+    assert_eq!(api.message, "troppi");
+    assert_eq!(ApiError::user_required().code, "user_required");
+    assert_eq!(ApiError::token_expired().code, "token_expired");
+    assert_eq!(ApiError::token_revoked().code, "token_revoked");
+    assert_eq!(
+        ApiError::application_disabled().code,
+        "application_disabled"
+    );
+}

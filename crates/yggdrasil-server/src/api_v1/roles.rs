@@ -2,7 +2,7 @@
 //! sottili sopra `services::roles`.
 
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1Query, V1Tenant};
+use super::extract::{V1Json, V1Query, V1User};
 use super::page::{ListQuery, ListResponse};
 use super::users::{double_option, tenant_actor};
 use crate::api_v1::ApiError;
@@ -138,7 +138,7 @@ fn grants(list: Vec<GrantBody>) -> Vec<GrantEntry> {
 )]
 pub async fn list(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Query(query): V1Query<ListQuery>,
 ) -> Result<Json<ListResponse<RoleBody>>, ApiError> {
     let page = roles::list_roles(&state, &session.ctx, query.to_page_request()?).await?;
@@ -163,7 +163,7 @@ pub async fn list(
 )]
 pub async fn create(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Json(body): V1Json<CreateRoleBody>,
 ) -> Result<(StatusCode, Json<RoleBody>), ApiError> {
     let new = NewRole {
@@ -191,7 +191,7 @@ pub async fn create(
 )]
 pub async fn get_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(slug): Path<String>,
 ) -> Result<Json<RoleBody>, ApiError> {
     Ok(Json(
@@ -216,7 +216,7 @@ pub async fn get_one(
 )]
 pub async fn patch(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(slug): Path<String>,
     V1Json(body): V1Json<PatchRoleBody>,
 ) -> Result<Json<RoleBody>, ApiError> {
@@ -246,7 +246,7 @@ pub async fn patch(
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(slug): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     roles::delete_role(&state, &session.ctx, &tenant_actor(&session), &slug).await?;
@@ -263,7 +263,7 @@ pub async fn delete_one(
     ),
     security(("session" = []))
 )]
-pub async fn modules(_session: V1Tenant) -> Json<ListResponse<ModuleBody>> {
+pub async fn modules(_session: V1User) -> Json<ListResponse<ModuleBody>> {
     Json(ListResponse {
         items: roles::module_catalog()
             .into_iter()

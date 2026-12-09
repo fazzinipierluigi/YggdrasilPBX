@@ -53,6 +53,9 @@ phonenumber = "0.3.10"
 sha1 = "0.10.7"
 # SHA-256 della chiave dei messaggi vocali (e delle verifiche della UI): `cargo info sha2`.
 sha2 = "0.10.9"
+# Confronto a tempo costante dell'hash dei token delle applicazioni (già nel
+# Cargo.lock, indiretta): `cargo info subtle`.
+subtle = "2.6.1"
 # Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
 # `tzdb-bundle-always`: copia del database dei fusi nel binario, usata solo

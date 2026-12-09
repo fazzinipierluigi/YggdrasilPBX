@@ -251,10 +251,13 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ServiceError::UnsupportedAuthSource => {
             ManageError::general(yggdrasil_ui::users::UNSUPPORTED_AUTH_SOURCE)
         }
+        // `LimitReached` è solo delle applicazioni, che le loro pagine
+        // traducono con i propri testi condivisi.
         ServiceError::TooLarge { .. }
         | ServiceError::NoSpace { .. }
         | ServiceError::TooMany { .. }
         | ServiceError::FileMissing { .. }
+        | ServiceError::LimitReached { .. }
         | ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
     };
     (status, error)

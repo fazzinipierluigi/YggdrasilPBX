@@ -18,7 +18,9 @@ pub use bans::{apply_ban, lift_ban, run_ban_expiry};
 pub use client_ip::{client_ip, is_trusted_proxy};
 pub use detector::{Detector, EventRow, Observation, Outcome, ProvScanNote};
 pub use firewall::{http_firewall, service_of};
-pub use runner::{report_login_failure, report_prov_scan, spawn_security_tasks};
+pub use runner::{
+    report_api_token_failure, report_login_failure, report_prov_scan, spawn_security_tasks,
+};
 pub use seclog::{SecEvent, SecEventKind, parse_security_line, run_security_log_reader};
 pub use snapshot::{FirewallSnapshot, rebuild_snapshot};
 pub use trunk_dns::{prime_trunk_hosts, run_trunk_dns};

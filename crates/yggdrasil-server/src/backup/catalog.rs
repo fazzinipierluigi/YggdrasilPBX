@@ -69,6 +69,9 @@ pub const TENANT_INCLUDED: &[&str] = &[
     "contacts",
     "personal_contacts",
     "personal_settings",
+    // Applicazioni e token dell'API v1: dei token solo l'hash del segreto.
+    yggdrasil_auth::app_token::APPLICATIONS_COLLECTION,
+    yggdrasil_auth::app_token::APP_TOKENS_COLLECTION,
     "_schema_migrations",
 ];
 
@@ -111,6 +114,24 @@ pub fn classify(kind: DbKind, name: &str) -> Classification {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Applicazioni e token entrano nel backup del tenant (nei token c'è
+    /// solo l'hash del segreto).
+    #[test]
+    fn applications_and_tokens_are_backed_up() {
+        for name in [
+            yggdrasil_auth::app_token::APPLICATIONS_COLLECTION,
+            yggdrasil_auth::app_token::APP_TOKENS_COLLECTION,
+            "applications",
+            "app_tokens",
+        ] {
+            assert_eq!(
+                classify(DbKind::Tenant, name),
+                Classification::Included,
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn admin_lock_is_excluded_from_tenant_backups() {

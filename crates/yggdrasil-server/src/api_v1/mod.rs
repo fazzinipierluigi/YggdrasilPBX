@@ -16,7 +16,9 @@ pub mod roles;
 pub mod users;
 
 pub use error::{ApiError, ErrorBody, ErrorDetail};
-pub use extract::{TENANT_HEADER, V1Json, V1Platform, V1Query, V1Tenant, v1_permission};
+pub use extract::{
+    TENANT_HEADER, V1Caller, V1Json, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
+};
 pub use page::{Cursor, DEFAULT_LIMIT, ListQuery, ListResponse, MAX_LIMIT};
 
 use crate::tenant::AppState;
@@ -40,7 +42,7 @@ pub struct V1Route {
 
 /// Tutte le rotte della v1. Le rotte del tenant hanno la guardia
 /// [`v1_permission`] (e la loro `PermissionDeclaration` più sotto); quelle di
-/// `me` chiedono solo la sessione; quelle della piattaforma estraggono
+/// `me` chiedono solo la sessione dell'utente ([`V1User`]); quelle della piattaforma estraggono
 /// [`V1Platform`].
 pub const V1_ROUTES: &[V1Route] = &[
     V1Route {
@@ -352,10 +354,16 @@ pub fn probe_router(state: AppState) -> Router {
         V1Query(query): V1Query<ListQuery>,
     ) -> Result<Json<serde_json::Value>, ApiError> {
         let page = query.to_page_request()?;
+        let caller = match &session.caller {
+            V1Caller::Session { .. } => "session",
+            V1Caller::Application(_) => "application",
+        };
         Ok(Json(serde_json::json!({
             "tenant": session.ctx.slug.as_str(),
             "limit": page.limit,
             "after": page.after,
+            "caller": caller,
+            "audit_name": session.caller.audit_name(),
         })))
     }
     async fn probe_post(_session: V1Tenant) -> Json<serde_json::Value> {

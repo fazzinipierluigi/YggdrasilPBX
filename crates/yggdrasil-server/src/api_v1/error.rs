@@ -1,17 +1,18 @@
 //! Errore unico dell'API v1: `{"error": {"code", "message", "field"?,
-//! "users"?}}` (spec Fase 4 §10.1). Il solo punto in cui un [`ServiceError`]
+//! "users"?, "rows"?}}` (spec Fase 4 §10.1). Ogni 401 porta
+//! `WWW-Authenticate: Bearer`, un 429 `Retry-After`. Il solo punto in cui un [`ServiceError`]
 //! diventa una risposta v1 è `From<ServiceError> for ApiError`.
 
 use crate::services::ServiceError;
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use utoipa::ToSchema;
 
 /// Errore di una rotta v1: stato HTTP, codice stabile (in inglese), messaggio
 /// per l'utente (in italiano) e, dove serve, il campo e gli utenti coinvolti.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
@@ -20,6 +21,11 @@ pub struct ApiError {
     pub field: Option<&'static str>,
     /// Solo per `in_use`: chi usa l'elemento.
     pub users: Option<Vec<String>>,
+    /// Solo per `import_rejected`: le righe rifiutate (in una scatola: il
+    /// tipo resta sotto i 128 byte di `clippy::result_large_err`).
+    pub rows: Option<Box<[serde_json::Value]>>,
+    /// Solo per `rate_limited`: secondi da aspettare (`Retry-After`).
+    pub retry_after: Option<u64>,
 }
 
 /// Corpo di ogni risposta d'errore della v1.
@@ -33,7 +39,9 @@ pub struct ErrorDetail {
     /// Codice stabile: `unauthenticated`, `forbidden`, `tenant_mismatch`,
     /// `password_change_required`, `not_found`, `validation`, `conflict`,
     /// `duplicate`, `in_use`, `last_user_manager`, `unsupported_auth_source`,
-    /// `method_not_allowed`, `internal`.
+    /// `method_not_allowed`, `user_required`, `token_expired`,
+    /// `token_revoked`, `application_disabled`, `rate_limited`,
+    /// `limit_reached`, `import_rejected`, `internal`.
     pub code: String,
     /// Messaggio in italiano per chi legge.
     pub message: String,
@@ -43,6 +51,10 @@ pub struct ErrorDetail {
     /// Chi usa l'elemento (solo `in_use`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub users: Option<Vec<String>>,
+    /// Righe rifiutate (solo `import_rejected`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Vec<Object>>)]
+    pub rows: Option<Vec<serde_json::Value>>,
 }
 
 impl ApiError {
@@ -53,6 +65,8 @@ impl ApiError {
             message: message.into(),
             field: None,
             users: None,
+            rows: None,
+            retry_after: None,
         }
     }
 
@@ -98,6 +112,66 @@ impl ApiError {
         )
     }
 
+    /// 403: la rotta è solo per gli utenti, non per le applicazioni.
+    pub fn user_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "user_required",
+            "Questa operazione è riservata agli utenti: un'applicazione non può usarla.",
+        )
+    }
+
+    /// 401: token scaduto (segreto giusto).
+    pub fn token_expired() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "token_expired",
+            "Il token è scaduto.",
+        )
+    }
+
+    /// 401: token revocato (segreto giusto).
+    pub fn token_revoked() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "token_revoked",
+            "Il token è stato revocato.",
+        )
+    }
+
+    /// 401: applicazione sospesa (segreto giusto).
+    pub fn application_disabled() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "application_disabled",
+            "L'applicazione è sospesa.",
+        )
+    }
+
+    /// 429: troppe richieste con lo stesso token; `Retry-After` con i
+    /// secondi da aspettare (almeno 1).
+    pub fn rate_limited(secs: u64) -> Self {
+        let secs = secs.max(1);
+        let mut error = Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            format!("Troppe richieste: riprova fra {secs} secondi."),
+        );
+        error.retry_after = Some(secs);
+        error
+    }
+
+    /// 422: importazione rifiutata, con le righe sbagliate.
+    pub fn import_rejected(rows: Vec<serde_json::Value>) -> Self {
+        let mut error = Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "import_rejected",
+            "Importazione rifiutata: correggi le righe indicate.",
+        );
+        error.rows = Some(rows.into_boxed_slice());
+        error
+    }
+
     /// 404: percorso sconosciuto sotto `/api/v1`.
     pub fn route_not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "Percorso sconosciuto.")
@@ -135,9 +209,21 @@ impl IntoResponse for ApiError {
                 message: self.message,
                 field: self.field.map(str::to_string),
                 users: self.users,
+                rows: self.rows.map(<[serde_json::Value]>::into_vec),
             },
         };
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        if self.status == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(secs) = self.retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        response
     }
 }
 
@@ -198,6 +284,7 @@ impl From<ServiceError> for ApiError {
                 "Il tenant resterebbe senza utenti attivi che gestiscono utenti e ruoli.",
             ),
             ServiceError::PasswordChangeRequired => Self::password_change_required(),
+            ServiceError::LimitReached { message } => Self::new(status, "limit_reached", message),
             ServiceError::UnsupportedAuthSource => Self::new(
                 status,
                 "unsupported_auth_source",

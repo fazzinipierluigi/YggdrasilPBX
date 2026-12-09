@@ -227,6 +227,59 @@ fn keep_user_fields(_db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async { Ok(()) })
 }
 
+/// Nome dell'indice unico sul nome delle applicazioni (migrazione 4).
+const APPLICATION_NAME_INDEX: &str = "name_1";
+/// Nome dell'indice dei token per applicazione (migrazione 4).
+const APP_TOKEN_APP_INDEX: &str = "app_id_1";
+
+/// Migrazione 4: collezioni delle applicazioni del tenant (nome unico) e dei
+/// loro token (cercati per applicazione). Idempotente: creare un indice già
+/// presente con le stesse opzioni non fa nulla.
+fn create_application_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(crate::app_token::APPLICATIONS_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "name": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(APPLICATION_NAME_INDEX.to_string())
+                            .unique(true)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        db.collection::<Document>(crate::app_token::APP_TOKENS_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "app_id": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(APP_TOKEN_APP_INDEX.to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie i due indici; i documenti restano (il binario precedente non li
+/// legge).
+fn drop_application_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(crate::app_token::APPLICATIONS_COLLECTION)
+            .drop_index(APPLICATION_NAME_INDEX)
+            .await?;
+        db.collection::<Document>(crate::app_token::APP_TOKENS_COLLECTION)
+            .drop_index(APP_TOKEN_APP_INDEX)
+            .await?;
+        Ok(())
+    })
+}
+
 pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-auth-users",
     steps: &[
@@ -247,6 +300,12 @@ pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
             description: "utenti attivi, locali, senza obbligo di cambio della password",
             up: backfill_user_fields,
             down: keep_user_fields,
+        },
+        MigrationStep {
+            version: 4,
+            description: "applicazioni (nome unico) e token delle applicazioni (per applicazione)",
+            up: create_application_indexes,
+            down: drop_application_indexes,
         },
     ],
 };

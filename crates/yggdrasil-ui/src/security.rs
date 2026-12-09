@@ -93,6 +93,11 @@ pub const SERVICES: [(&str, &str); 4] = [
     ("provisioning", "Provisioning dei telefoni"),
 ];
 
+/// Sorgente degli eventi del rilevamento dovuti ai token sbagliati
+/// dell'API v1, e la sua etichetta nella pagina e nella TUI.
+pub const API_SOURCE: &str = "api";
+pub const API_SOURCE_LABEL: &str = "API";
+
 /// Chi può usare un servizio: valore e etichetta.
 pub const ACCESS: [(&str, &str); 2] = [("tutti", "Tutti"), ("solo_fidate", "Solo reti fidate")];
 

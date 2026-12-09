@@ -456,3 +456,124 @@ async fn role_name_unique_index() {
     let error = roles.insert_one(role("operatori-bis")).await.unwrap_err();
     assert!(yggdrasil_db::is_duplicate_key_error(&error), "{error}");
 }
+
+/// Migrazione 4 degli utenti: indice unico `name_1` sulle applicazioni e
+/// indice `app_id_1` sui token, anche su un tenant fermo alla versione 3;
+/// il secondo giro non cambia nulla.
+#[tokio::test]
+async fn user_migration_4_creates_app_indexes() {
+    use yggdrasil_auth::app_token::{APP_TOKENS_COLLECTION, APPLICATIONS_COLLECTION};
+
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let users_v3 = MigrationSet {
+        owner: yggdrasil_auth::user::USER_MIGRATIONS.owner,
+        steps: &yggdrasil_auth::user::USER_MIGRATIONS.steps[..3],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&users_v3])
+        .await
+        .unwrap();
+    let db = ctx.tenant(&slug);
+    assert_eq!(yggdrasil_auth::user::USER_MIGRATIONS.steps.len(), 4);
+
+    for _ in 0..2 {
+        yggdrasil_server::migrate_tenants(ctx).await.unwrap();
+        let apps = db.collection::<mongodb::bson::Document>(APPLICATIONS_COLLECTION);
+        let names = apps.list_index_names().await.unwrap();
+        assert!(names.iter().any(|name| name == "name_1"), "{names:?}");
+        let tokens = db
+            .collection::<mongodb::bson::Document>(APP_TOKENS_COLLECTION)
+            .list_index_names()
+            .await
+            .unwrap();
+        assert!(tokens.iter().any(|name| name == "app_id_1"), "{tokens:?}");
+    }
+
+    let apps = db.collection::<mongodb::bson::Document>(APPLICATIONS_COLLECTION);
+    apps.insert_one(doc! { "_id": "a", "name": "Gestionale" })
+        .await
+        .unwrap();
+    let error = apps
+        .insert_one(doc! { "_id": "b", "name": "Gestionale" })
+        .await
+        .unwrap_err();
+    assert!(yggdrasil_db::is_duplicate_key_error(&error), "{error}");
+
+    yggdrasil_db::rollback_to(&db, &yggdrasil_auth::user::USER_MIGRATIONS, 3)
+        .await
+        .unwrap();
+    let names = apps.list_index_names().await.unwrap();
+    assert!(!names.iter().any(|name| name == "name_1"), "{names:?}");
+}
+
+/// Seed 10: `Applications` Scrittura a `tenant-admin`, Nessuno a
+/// `privacy-admin`, anche su un tenant fermo alla versione 9; il down lo
+/// toglie da ogni ruolo.
+#[tokio::test]
+async fn seed_10_grants_applications_to_tenant_admin_only() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let seed_v9 = MigrationSet {
+        owner: SEED_MIGRATIONS.owner,
+        steps: &SEED_MIGRATIONS.steps[..9],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&seed_v9])
+        .await
+        .unwrap();
+    let db = ctx.tenant(&slug);
+    assert!(
+        module_levels(&db, "tenant-admin", Module::Applications)
+            .await
+            .is_empty()
+    );
+    assert_eq!(SEED_MIGRATIONS.steps.len(), 10);
+
+    for _ in 0..2 {
+        yggdrasil_server::migrate_tenants(ctx).await.unwrap();
+        assert_eq!(
+            module_levels(&db, "tenant-admin", Module::Applications).await,
+            vec![Level::Scrittura]
+        );
+        assert_eq!(
+            module_levels(&db, "privacy-admin", Module::Applications).await,
+            vec![Level::Nessuno]
+        );
+    }
+
+    db.collection::<mongodb::bson::Document>("roles")
+        .insert_one(doc! {
+            "_id": "custom", "name": "Custom", "priority": 10, "is_system": false,
+            "grants": [{ "module": "Applications", "level": "Elenco" }, { "module": "Users", "level": "Lettura" }],
+        })
+        .await
+        .unwrap();
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 9)
+        .await
+        .unwrap();
+    for slug in ["tenant-admin", "privacy-admin", "custom"] {
+        assert!(
+            module_levels(&db, slug, Module::Applications)
+                .await
+                .is_empty(),
+            "{slug}"
+        );
+    }
+    assert_eq!(
+        module_levels(&db, "custom", Module::Users).await,
+        vec![Level::Lettura]
+    );
+    assert_eq!(
+        module_levels(&db, "tenant-admin", Module::Users).await,
+        vec![Level::Scrittura]
+    );
+}

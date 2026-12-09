@@ -3,7 +3,7 @@
 //! sessione limitata dall'obbligo di cambio password.
 
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1Tenant};
+use super::extract::{V1Json, V1User};
 use super::users::UserBody;
 use crate::api_v1::ApiError;
 use crate::services::users;
@@ -57,7 +57,7 @@ impl std::fmt::Debug for ChangePasswordBody {
 )]
 pub async fn get_me(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
 ) -> Result<Json<MeBody>, ApiError> {
     let me = users::me(&state, &session.ctx, &session.principal.user_id).await?;
     Ok(Json(MeBody {
@@ -83,7 +83,7 @@ pub async fn get_me(
 )]
 pub async fn change_password(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Json(body): V1Json<ChangePasswordBody>,
 ) -> Result<StatusCode, ApiError> {
     users::change_own_password(

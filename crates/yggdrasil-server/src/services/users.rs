@@ -57,20 +57,9 @@ pub struct UserFilter {
     pub role: Option<String>,
 }
 
-/// Pagina richiesta: al più `limit` voci dopo la chiave `after`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageRequest {
-    pub limit: u32,
-    pub after: Option<String>,
-}
-
-/// Pagina di un elenco: `next_after` è la chiave dell'ultima voce se ce ne
-/// sono altre, `None` in fondo.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Page<T> {
-    pub items: Vec<T>,
-    pub next_after: Option<String>,
-}
+/// Pagine a cursore: stanno in [`super::page`], riesportate qui per chi le
+/// prendeva dagli utenti.
+pub use super::page::{Page, PageRequest};
 
 /// Utente nuovo. `password` assente: la genera il server.
 #[derive(Clone, PartialEq, Eq)]

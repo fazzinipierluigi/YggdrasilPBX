@@ -12,6 +12,7 @@
 //! [`ServiceError::into_response`], la UI con i propri messaggi.
 
 pub mod actor;
+pub mod applications;
 pub mod astdb;
 pub mod audit;
 pub mod backup;
@@ -25,6 +26,7 @@ pub mod firmware;
 pub mod follow_me;
 pub mod hotdesk;
 pub mod ivrs;
+pub mod page;
 pub mod paging;
 pub mod parking;
 pub mod personal_contacts;
