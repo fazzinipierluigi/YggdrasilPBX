@@ -2116,6 +2116,49 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.roles_modules",
         probe_body: "tenant=acme",
     },
+    // Applicazioni e token (Fase 4, pezzo 2): `Applications` del tenant.
+    UiServerFn {
+        path: "/api/ui_applications_list",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_ELENCO),
+        operation: "ui.manage.applications_list",
+        probe_body: "tenant=acme&q=&after=",
+    },
+    UiServerFn {
+        path: "/api/ui_applications_get",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+        operation: "ui.manage.applications_get",
+        probe_body: "tenant=acme&id=a1",
+    },
+    UiServerFn {
+        path: "/api/ui_applications_create",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.applications_create",
+        probe_body: "tenant=acme&name=Sonda&description=&grants=",
+    },
+    UiServerFn {
+        path: "/api/ui_applications_update",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.applications_update",
+        probe_body: "tenant=acme&id=a1&name=Sonda&description=&grants=&active=true",
+    },
+    UiServerFn {
+        path: "/api/ui_applications_delete",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.applications_delete",
+        probe_body: "tenant=acme&id=a1",
+    },
+    UiServerFn {
+        path: "/api/ui_applications_token_create",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.applications_token_create",
+        probe_body: "tenant=acme&id=a1&label=&expires_on=",
+    },
+    UiServerFn {
+        path: "/api/ui_applications_token_revoke",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.applications_token_revoke",
+        probe_body: "tenant=acme&id=a1&token_id=0123456789abcdef",
+    },
     UiServerFn {
         path: "/api/ui_change_password",
         access: UiAccess::TenantSelf,
@@ -2858,6 +2901,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         phones: level(Module::Phones),
         contacts: level(Module::Contacts),
         users: level(Module::Users),
+        applications: level(Module::Applications),
     }
 }
 
@@ -3705,6 +3749,7 @@ mod tests {
                 phones: AccessLevel::Nessuno,
                 contacts: AccessLevel::Nessuno,
                 users: AccessLevel::Nessuno,
+                applications: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

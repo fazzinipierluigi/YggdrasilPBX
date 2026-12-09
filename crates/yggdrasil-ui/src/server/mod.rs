@@ -9,6 +9,7 @@
 //! Ogni server function ha una voce in
 //! `yggdrasil_server::ui_auth::UI_SERVER_FNS` con il suo accesso dichiarato.
 
+pub mod applications;
 pub mod backup;
 pub mod call_apps;
 pub mod call_services;
@@ -38,6 +39,7 @@ pub mod trunks;
 pub mod users;
 pub mod voicemail;
 
+pub use applications::*;
 pub use backup::*;
 pub use call_apps::*;
 pub use call_services::*;
