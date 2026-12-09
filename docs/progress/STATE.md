@@ -1,9 +1,9 @@
 # STATE
 
 Aggiornato: 2026-12-09 (Fase 4 in corso: pezzo 2 — applicazioni, token e prime risorse della
-v1 — Task 1-10 sul branch `feat/phase4-apps-tokens`, prova f4b verde su debian-12 e alpine-3.22
-nei giri completi (4772 e 4773 verifiche), suite della workspace 3728 test verdi (1 saltato); prossimo: merge in
-`develop`, poi il pezzo 3, eventi WebSocket. Prima: pezzo 1 — utenti e ruoli, scheletro della
+v1 — unito in `develop`, prova f4b verde su debian-12 e alpine-3.22 nei giri completi (4772 e
+4773 verifiche), suite della workspace 3728 test verdi (1 saltato); prossimo: il pezzo 3, eventi
+WebSocket, spec e piano già in `develop`. Prima: pezzo 1 — utenti e ruoli, scheletro della
 v1 — in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
