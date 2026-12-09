@@ -1,0 +1,713 @@
+//! Inseguitore delle chiamate: dagli eventi ARI ai segnali del ciclo di vita
+//! (`call.started`, `call.ringing`, ...). È puro: nessun I/O.
+//!
+//! Tiene un [`Collector`] suo, uguale a quello del registro chiamate e
+//! alimentato dagli stessi eventi. Dopo ogni evento confronta l'istantanea
+//! ([`Collector::peek`]) delle sole chiamate toccate dai canali dell'evento
+//! con quella vista prima: chiave nuova → `Started`, passo `ring` o
+//! `transfer` nuovo (identità `(kind, at_ms, subject)`) → `Ringing` o
+//! `Transferred`, `answered_ms` che compare → `Answered`. `ChannelHold` e
+//! `ChannelUnhold` di un canale di una chiamata aperta danno `Held` e
+//! `Resumed` (solo ai cambi: nessun `Resumed` per un canale mai messo in
+//! attesa); ogni chiamata conclusa dal collettore dà `Ended`.
+//!
+//! Una chiamata assorbita da un'altra (consultazione di un trasferimento
+//! assistito) sparisce senza `Ended`: [`CallTracker::take_merged`] ne dà le
+//! chiavi a chi tiene l'istantanea.
+
+use std::collections::{HashMap, HashSet};
+
+use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent};
+
+use crate::cdr::collector::{Collector, CompletedCall};
+
+/// Tipo di segnale; `step` è l'indice del passo nel `steps` dell'istantanea.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalKind {
+    Started,
+    Ringing {
+        step: usize,
+    },
+    Answered,
+    /// `endpoint`: l'endpoint del canale in attesa (`acme-100`).
+    Held {
+        endpoint: String,
+    },
+    Resumed {
+        endpoint: String,
+    },
+    Transferred {
+        step: usize,
+        attended: bool,
+    },
+    Ended,
+}
+
+/// Un segnale con l'istante e l'istantanea della chiamata (la chiamata
+/// conclusa per `Ended`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallSignal {
+    pub kind: SignalKind,
+    pub at_ms: i64,
+    pub call: CompletedCall,
+}
+
+/// Quello che l'inseguitore ha già segnalato di una chiamata aperta.
+#[derive(Debug, Default)]
+struct Seen {
+    /// Passi `ring` e `transfer` già segnalati: `(kind, at_ms, subject)`.
+    steps: HashSet<(String, i64, String)>,
+    answered: bool,
+    /// Canali in attesa: `Resumed` solo per questi, `Held` una volta.
+    held: HashSet<String>,
+}
+
+/// Inseguitore delle chiamate aperte.
+#[derive(Debug, Default)]
+pub struct CallTracker {
+    collector: Collector,
+    seen: HashMap<String, Seen>,
+    merged: Vec<String>,
+}
+
+/// Segnali di un evento, per categoria: escono in quest'ordine.
+#[derive(Default)]
+struct Batch {
+    started: Vec<CallSignal>,
+    ringing: Vec<CallSignal>,
+    answered: Vec<CallSignal>,
+    transferred: Vec<CallSignal>,
+    hold: Vec<CallSignal>,
+    ended: Vec<CallSignal>,
+}
+
+impl Batch {
+    fn into_vec(self) -> Vec<CallSignal> {
+        [
+            self.started,
+            self.ringing,
+            self.answered,
+            self.transferred,
+            self.hold,
+            self.ended,
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+/// Endpoint di un canale: `PJSIP/acme-100-00000001` → `acme-100`.
+fn endpoint_of(channel_name: &str) -> String {
+    let rest = channel_name
+        .split_once('/')
+        .map_or(channel_name, |(_, rest)| rest);
+    rest.rsplit_once('-')
+        .map_or(rest, |(endpoint, _)| endpoint)
+        .to_string()
+}
+
+/// Id dei canali citati da un evento.
+fn channel_ids<'a>(event: &'a CallEvent) -> Vec<&'a str> {
+    let mut ids: Vec<&'a str> = Vec::new();
+    match event {
+        CallEvent::Connected { channels } => ids.extend(channels.iter().map(|c| c.id.as_str())),
+        CallEvent::Disconnected => {}
+        CallEvent::Event { event, .. } => {
+            let mut push = |c: &'a AriChannel| ids.push(c.id.as_str());
+            match event {
+                AriCallEvent::ChannelCreated(c)
+                | AriCallEvent::ChannelStateChange(c)
+                | AriCallEvent::ChannelHold(c)
+                | AriCallEvent::ChannelUnhold(c)
+                | AriCallEvent::ChannelHangupRequest { channel: c, .. }
+                | AriCallEvent::ChannelDestroyed { channel: c, .. }
+                | AriCallEvent::ChannelUserevent { channel: c, .. }
+                | AriCallEvent::ChannelEnteredBridge { channel: c, .. }
+                | AriCallEvent::ChannelLeftBridge { channel: c, .. }
+                | AriCallEvent::ChannelVarset {
+                    channel: Some(c), ..
+                } => push(c),
+                AriCallEvent::ChannelVarset { channel: None, .. }
+                | AriCallEvent::EndpointStateChange(_) => {}
+                AriCallEvent::Dial { caller, peer, .. } => {
+                    caller.iter().for_each(&mut push);
+                    push(peer);
+                }
+                AriCallEvent::BridgeBlindTransfer {
+                    channel,
+                    transferee,
+                    ..
+                } => {
+                    push(channel);
+                    transferee.iter().for_each(&mut push);
+                }
+                AriCallEvent::BridgeAttendedTransfer {
+                    transferer_first_leg,
+                    transferer_second_leg,
+                    transferee,
+                    transfer_target,
+                    ..
+                } => {
+                    push(transferer_first_leg);
+                    push(transferer_second_leg);
+                    transferee.iter().for_each(&mut push);
+                    transfer_target.iter().for_each(&mut push);
+                }
+            }
+        }
+    }
+    ids
+}
+
+impl CallTracker {
+    /// Applica un evento; restituisce i segnali che produce, nell'ordine
+    /// `Started`, `Ringing`, `Answered`, `Transferred`, `Held`/`Resumed`,
+    /// `Ended`.
+    pub fn apply(&mut self, event: CallEvent) -> Vec<CallSignal> {
+        let ids: Vec<String> = channel_ids(&event)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let before: HashSet<String> = ids
+            .iter()
+            .filter_map(|id| self.collector.call_of_channel(id))
+            .map(str::to_string)
+            .collect();
+        let attended = matches!(
+            event,
+            CallEvent::Event {
+                event: AriCallEvent::BridgeAttendedTransfer { .. },
+                ..
+            }
+        );
+        let hold = match &event {
+            CallEvent::Event {
+                at_ms,
+                event: AriCallEvent::ChannelHold(c),
+            } => Some((true, *at_ms, c.id.clone(), endpoint_of(&c.name))),
+            CallEvent::Event {
+                at_ms,
+                event: AriCallEvent::ChannelUnhold(c),
+            } => Some((false, *at_ms, c.id.clone(), endpoint_of(&c.name))),
+            _ => None,
+        };
+
+        let completed = self.collector.apply(event);
+        let mut batch = Batch::default();
+
+        // Chiamate toccate ancora aperte, nell'ordine dei canali
+        // dell'evento: una sola istantanea per chiamata.
+        let mut after: Vec<String> = Vec::new();
+        for id in &ids {
+            if let Some(key) = self.collector.call_of_channel(id)
+                && !after.iter().any(|k| k == key)
+            {
+                after.push(key.to_string());
+            }
+        }
+        for key in &after {
+            let Some(call) = self.collector.peek(key) else {
+                continue;
+            };
+            self.compare(key, &call, attended, &mut batch);
+        }
+
+        if let Some((held, at_ms, channel, endpoint)) = hold
+            && let Some(key) = self.collector.call_of_channel(&channel)
+            && let Some(call) = self.collector.peek(key)
+            && let Some(seen) = self.seen.get_mut(key)
+            // Solo i cambi veri: Asterisk manda anche ChannelUnhold a un
+            // canale mai messo in attesa (chi trasferisce alla cieca).
+            && (if held {
+                seen.held.insert(channel)
+            } else {
+                seen.held.remove(&channel)
+            })
+        {
+            let kind = if held {
+                SignalKind::Held { endpoint }
+            } else {
+                SignalKind::Resumed { endpoint }
+            };
+            batch.hold.push(CallSignal { kind, at_ms, call });
+        }
+
+        let closed: HashSet<&str> = completed.iter().map(|c| c.linkedid.as_str()).collect();
+        for key in &before {
+            if !closed.contains(key.as_str())
+                && !self.collector.is_open(key)
+                && self.seen.remove(key).is_some()
+            {
+                self.merged.push(key.clone());
+            }
+        }
+
+        for call in completed {
+            // Una chiamata nata e chiusa nello stesso evento (o mai
+            // confrontata) riceve prima i segnali che le mancano.
+            self.compare(&call.linkedid, &call, attended, &mut batch);
+            self.seen.remove(&call.linkedid);
+            batch.ended.push(CallSignal {
+                kind: SignalKind::Ended,
+                at_ms: call.ended_ms,
+                call,
+            });
+        }
+        batch.into_vec()
+    }
+
+    /// Chiavi delle chiamate assorbite da un'altra dall'ultima chiamata
+    /// (nessun `Ended` per loro: escono dall'istantanea e basta).
+    pub fn take_merged(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.merged)
+    }
+
+    fn compare(&mut self, key: &str, call: &CompletedCall, attended: bool, batch: &mut Batch) {
+        let seen = match self.seen.get_mut(key) {
+            Some(seen) => seen,
+            None => {
+                batch.started.push(CallSignal {
+                    kind: SignalKind::Started,
+                    at_ms: call.started_ms,
+                    call: call.clone(),
+                });
+                self.seen.entry(key.to_string()).or_default()
+            }
+        };
+        for (index, step) in call.steps.iter().enumerate() {
+            if step.kind != "ring" && step.kind != "transfer" {
+                continue;
+            }
+            let identity = (step.kind.clone(), step.at_ms, step.subject.clone());
+            if !seen.steps.insert(identity) {
+                continue;
+            }
+            let signal = |kind| CallSignal {
+                kind,
+                at_ms: step.at_ms,
+                call: call.clone(),
+            };
+            if step.kind == "ring" {
+                batch
+                    .ringing
+                    .push(signal(SignalKind::Ringing { step: index }));
+            } else {
+                batch.transferred.push(signal(SignalKind::Transferred {
+                    step: index,
+                    attended,
+                }));
+            }
+        }
+        if let Some(answered_ms) = call.answered_ms
+            && !seen.answered
+        {
+            seen.answered = true;
+            batch.answered.push(CallSignal {
+                kind: SignalKind::Answered,
+                at_ms: answered_ms,
+                call: call.clone(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use yggdrasil_ari::parse_call_event;
+    use yggdrasil_telephony::cdr::record::OutcomeKind;
+
+    use super::*;
+
+    const INTERNAL: &str = include_str!("../../tests/fixtures/cdr/internal_answered.jsonl");
+    const BLIND: &str = include_str!("../../tests/fixtures/cdr/blind_transfer.jsonl");
+    const ATTENDED: &str = include_str!("../../tests/fixtures/cdr/attended_transfer.jsonl");
+
+    fn events(fixture: &str) -> Vec<CallEvent> {
+        fixture
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| parse_call_event(l).unwrap())
+            .collect()
+    }
+
+    fn feed(tracker: &mut CallTracker, events: Vec<CallEvent>) -> Vec<CallSignal> {
+        events.into_iter().flat_map(|e| tracker.apply(e)).collect()
+    }
+
+    fn kinds(signals: &[CallSignal]) -> Vec<(&str, &str)> {
+        signals
+            .iter()
+            .map(|s| {
+                let kind = match &s.kind {
+                    SignalKind::Started => "started",
+                    SignalKind::Ringing { .. } => "ringing",
+                    SignalKind::Answered => "answered",
+                    SignalKind::Held { .. } => "held",
+                    SignalKind::Resumed { .. } => "resumed",
+                    SignalKind::Transferred { .. } => "transferred",
+                    SignalKind::Ended => "ended",
+                };
+                (kind, s.call.linkedid.as_str())
+            })
+            .collect()
+    }
+
+    /// Canale ARI sintetico.
+    fn channel(id: &str, endpoint: &str, linkedid: &str, number: &str, exten: &str) -> Value {
+        json!({
+            "id": id, "name": format!("PJSIP/{endpoint}-{id}"), "state": "Up",
+            "caller": {"name": "", "number": number},
+            "connected": {"name": "", "number": ""},
+            "dialplan": {"context": "tenant-acme", "exten": exten, "priority": 1},
+            "creationtime": "2026-10-30T09:10:00.000+0100",
+            "channelvars": {"CHANNEL(linkedid)": linkedid}
+        })
+    }
+
+    /// Evento ARI sintetico al secondo `second` dopo le 09:10.
+    fn event(kind: &str, second: u32, mut fields: Value) -> CallEvent {
+        fields["type"] = json!(kind);
+        fields["timestamp"] = json!(format!("2026-10-30T09:10:{second:02}.000+0100"));
+        parse_call_event(&fields.to_string()).unwrap()
+    }
+
+    fn caller() -> Value {
+        channel("c1", "acme-100", "L1", "100", "101")
+    }
+
+    fn callee() -> Value {
+        channel("c2", "acme-101", "L1", "101", "s")
+    }
+
+    fn dial(second: u32, status: &str) -> CallEvent {
+        event(
+            "Dial",
+            second,
+            json!({"caller": caller(), "peer": callee(),
+                "dialstring": "acme-101", "dialstatus": status}),
+        )
+    }
+
+    fn destroyed(second: u32, channel: Value) -> CallEvent {
+        event(
+            "ChannelDestroyed",
+            second,
+            json!({"channel": channel, "cause": 16, "cause_txt": "Normal Clearing"}),
+        )
+    }
+
+    /// 100 chiama 101 e la chiamata è risposta.
+    fn answered_call() -> Vec<CallEvent> {
+        vec![
+            event("ChannelCreated", 0, json!({"channel": caller()})),
+            event("ChannelCreated", 1, json!({"channel": callee()})),
+            dial(1, ""),
+            dial(2, "RINGING"),
+            dial(5, "ANSWER"),
+        ]
+    }
+
+    #[test]
+    fn internal_call_lifecycle() {
+        let mut tracker = CallTracker::default();
+        let signals = feed(&mut tracker, events(INTERNAL));
+        let l = "1793347200.1";
+        assert_eq!(
+            kinds(&signals),
+            [
+                ("started", l),
+                ("ringing", l),
+                ("answered", l),
+                ("ended", l)
+            ]
+        );
+        let SignalKind::Ringing { step } = signals[1].kind else {
+            panic!("{signals:?}")
+        };
+        let ring = &signals[1].call.steps[step];
+        assert_eq!((ring.kind.as_str(), ring.subject.as_str()), ("ring", "101"));
+        assert_eq!(signals[1].at_ms, ring.at_ms);
+        assert_eq!(signals[0].at_ms, signals[0].call.started_ms);
+        assert_eq!(Some(signals[2].at_ms), signals[2].call.answered_ms);
+        assert!(signals[2].call.answered_ms.is_some());
+        assert_eq!(signals[3].call.outcome, OutcomeKind::Answered);
+        assert_eq!(signals[3].at_ms, signals[3].call.ended_ms);
+        assert!(tracker.seen.is_empty());
+
+        // Anche con gli eventi sintetici.
+        let mut tracker = CallTracker::default();
+        let mut all = answered_call();
+        all.push(destroyed(9, callee()));
+        all.push(destroyed(9, caller()));
+        let signals = feed(&mut tracker, all);
+        assert_eq!(
+            kinds(&signals),
+            [
+                ("started", "L1"),
+                ("ringing", "L1"),
+                ("answered", "L1"),
+                ("ended", "L1")
+            ]
+        );
+    }
+
+    #[test]
+    fn born_and_closed_in_one_event_gets_missing_signals() {
+        let mut tracker = CallTracker::default();
+        // Il collettore vede la chiamata senza che l'inseguitore la
+        // confronti: per l'inseguitore nasce e si chiude con l'ultimo evento.
+        for event in answered_call() {
+            tracker.collector.apply(event);
+        }
+        tracker.collector.apply(destroyed(9, callee()));
+        let signals = tracker.apply(destroyed(9, caller()));
+        assert_eq!(
+            kinds(&signals),
+            [
+                ("started", "L1"),
+                ("ringing", "L1"),
+                ("answered", "L1"),
+                ("ended", "L1")
+            ]
+        );
+        assert!(tracker.seen.is_empty());
+    }
+
+    #[test]
+    fn no_answer_then_voicemail() {
+        let mut tracker = CallTracker::default();
+        let marker = |second, kind: &str, extra: Value| {
+            let mut userevent = json!({"kind": kind});
+            for (k, v) in extra.as_object().unwrap() {
+                userevent[k] = v.clone();
+            }
+            event(
+                "ChannelUserevent",
+                second,
+                json!({"channel": caller(), "eventname": "YggStep", "userevent": userevent}),
+            )
+        };
+        let all = vec![
+            event("ChannelCreated", 0, json!({"channel": caller()})),
+            event("ChannelCreated", 1, json!({"channel": callee()})),
+            dial(1, ""),
+            dial(2, "RINGING"),
+            dial(20, "NOANSWER"),
+            destroyed(20, callee()),
+            marker(21, "voicemail", json!({"mailbox": "101"})),
+            marker(40, "voicemail_end", json!({"status": "SUCCESS"})),
+            destroyed(41, caller()),
+        ];
+        let signals = feed(&mut tracker, all);
+        assert_eq!(
+            kinds(&signals),
+            [("started", "L1"), ("ringing", "L1"), ("ended", "L1")]
+        );
+        assert!(signals[2].call.answered_ms.is_none());
+        assert!(signals[2].call.steps.iter().any(|s| s.kind == "voicemail"));
+    }
+
+    #[test]
+    fn blind_transfer_signal() {
+        let mut tracker = CallTracker::default();
+        let signals = feed(&mut tracker, events(BLIND));
+        let transfers: Vec<&CallSignal> = signals
+            .iter()
+            .filter(|s| matches!(s.kind, SignalKind::Transferred { .. }))
+            .collect();
+        assert_eq!(transfers.len(), 1, "{:?}", kinds(&signals));
+        let SignalKind::Transferred { step, attended } = transfers[0].kind else {
+            unreachable!()
+        };
+        assert!(!attended);
+        let transfer = &transfers[0].call.steps[step];
+        assert_eq!(
+            (transfer.kind.as_str(), transfer.subject.as_str()),
+            ("transfer", "102")
+        );
+        // Lo squillo verso 102 dopo il trasferimento è un nuovo `Ringing`.
+        let rings = signals
+            .iter()
+            .filter(|s| matches!(s.kind, SignalKind::Ringing { .. }))
+            .count();
+        assert_eq!(rings, 2);
+        assert_eq!(
+            kinds(&signals).first().copied(),
+            Some(("started", "1793348800.70"))
+        );
+        assert_eq!(
+            kinds(&signals).last().copied(),
+            Some(("ended", "1793348800.70"))
+        );
+        assert_eq!(
+            signals
+                .iter()
+                .filter(|s| s.kind == SignalKind::Ended)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn attended_transfer_signal() {
+        let mut tracker = CallTracker::default();
+        let all = events(ATTENDED);
+        // L'unione avviene al `BridgeAttendedTransfer` (riga 17).
+        let (before, after) = all.split_at(16);
+        let first = feed(&mut tracker, before.to_vec());
+        let consult = "1793349410.82";
+        let main = "1793349400.80";
+        assert!(kinds(&first).contains(&("started", consult)));
+        assert!(tracker.take_merged().is_empty());
+
+        let mut rest = after.iter().cloned();
+        let merge = tracker.apply(rest.next().unwrap());
+        assert_eq!(kinds(&merge), [("transferred", main)]);
+        let SignalKind::Transferred { step, attended } = merge[0].kind else {
+            unreachable!()
+        };
+        assert!(attended);
+        assert_eq!(merge[0].call.steps[step].kind, "transfer");
+        assert_eq!(tracker.take_merged(), [consult.to_string()]);
+        assert!(tracker.take_merged().is_empty());
+
+        let later = feed(&mut tracker, rest.collect());
+        assert_eq!(kinds(&later), [("ended", main)]);
+        let all_signals: Vec<CallSignal> = first.into_iter().chain(merge).chain(later).collect();
+        assert_eq!(
+            all_signals
+                .iter()
+                .filter(|s| matches!(s.kind, SignalKind::Transferred { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            !all_signals
+                .iter()
+                .any(|s| s.kind == SignalKind::Ended && s.call.linkedid == consult)
+        );
+    }
+
+    #[test]
+    fn hold_resume_signals() {
+        let mut tracker = CallTracker::default();
+        feed(&mut tracker, answered_call());
+        let held = tracker.apply(event("ChannelHold", 6, json!({"channel": callee()})));
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            held[0].kind,
+            SignalKind::Held {
+                endpoint: "acme-101".to_string()
+            }
+        );
+        assert_eq!(held[0].call.linkedid, "L1");
+        assert_eq!(held[0].at_ms, held[0].call.started_ms + 6_000);
+        let resumed = tracker.apply(event("ChannelUnhold", 7, json!({"channel": callee()})));
+        assert_eq!(
+            resumed.iter().map(|s| s.kind.clone()).collect::<Vec<_>>(),
+            [SignalKind::Resumed {
+                endpoint: "acme-101".to_string()
+            }]
+        );
+
+        let stranger = channel("x9", "acme-102", "X9", "102", "s");
+        assert!(
+            tracker
+                .apply(event("ChannelHold", 8, json!({"channel": stranger})))
+                .is_empty()
+        );
+        let stranger = channel("x9", "acme-102", "X9", "102", "s");
+        assert!(
+            tracker
+                .apply(event("ChannelUnhold", 8, json!({"channel": stranger})))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unhold_without_hold_is_ignored() {
+        // Asterisk 22 manda ChannelUnhold al canale che trasferisce alla
+        // cieca (REFER) anche se non era in attesa (prova f4c, caso 7):
+        // nessun `Resumed` senza un `Held` prima, nessun `Held` doppio.
+        let mut tracker = CallTracker::default();
+        feed(&mut tracker, answered_call());
+        assert!(
+            tracker
+                .apply(event("ChannelUnhold", 6, json!({"channel": callee()})))
+                .is_empty()
+        );
+        let held = tracker.apply(event("ChannelHold", 7, json!({"channel": callee()})));
+        assert_eq!(held.len(), 1);
+        assert!(
+            tracker
+                .apply(event("ChannelHold", 8, json!({"channel": callee()})))
+                .is_empty()
+        );
+        let resumed = tracker.apply(event("ChannelUnhold", 9, json!({"channel": callee()})));
+        assert_eq!(resumed.len(), 1);
+        assert!(matches!(resumed[0].kind, SignalKind::Resumed { .. }));
+        assert!(
+            tracker
+                .apply(event("ChannelUnhold", 10, json!({"channel": callee()})))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn disconnect_then_vanished_call_ends_interrupted() {
+        let mut tracker = CallTracker::default();
+        feed(&mut tracker, answered_call());
+        assert!(tracker.apply(CallEvent::Disconnected).is_empty());
+        let signals = tracker.apply(CallEvent::Connected {
+            channels: Vec::new(),
+        });
+        assert_eq!(kinds(&signals), [("ended", "L1")]);
+        assert_eq!(signals[0].call.outcome, OutcomeKind::Interrupted);
+        assert!(signals[0].call.incomplete);
+        assert!(tracker.take_merged().is_empty());
+    }
+
+    #[test]
+    fn repeated_event_no_duplicate_signal() {
+        let mut tracker = CallTracker::default();
+        let signals = feed(&mut tracker, answered_call());
+        assert_eq!(
+            kinds(&signals),
+            [("started", "L1"), ("ringing", "L1"), ("answered", "L1")]
+        );
+        for repeated in answered_call() {
+            let again = tracker.apply(repeated);
+            assert!(again.is_empty(), "{:?}", kinds(&again));
+        }
+        // Una riconnessione con gli stessi canali non apre niente di nuovo.
+        let channels: Vec<AriChannel> = [caller(), callee()]
+            .into_iter()
+            .map(|c| serde_json::from_value(c).unwrap())
+            .collect();
+        assert!(tracker.apply(CallEvent::Connected { channels }).is_empty());
+    }
+
+    #[test]
+    fn astdb_channels_ignored() {
+        let mut tracker = CallTracker::default();
+        let astdb = json!({
+            "id": "db1", "name": "Local/get@ygg-astdb-00000001;1", "state": "Up",
+            "caller": {"name": "", "number": ""}, "connected": {"name": "", "number": ""},
+            "dialplan": {"context": "ygg-astdb", "exten": "get", "priority": 1},
+            "creationtime": "2026-10-30T09:10:00.000+0100",
+            "channelvars": {"CHANNEL(linkedid)": "db1"}
+        });
+        let all = vec![
+            event("ChannelCreated", 0, json!({"channel": astdb.clone()})),
+            event("ChannelStateChange", 1, json!({"channel": astdb.clone()})),
+            event("ChannelHold", 1, json!({"channel": astdb.clone()})),
+            destroyed(2, astdb.clone()),
+        ];
+        assert!(feed(&mut tracker, all).is_empty());
+        let channels = vec![serde_json::from_value(astdb).unwrap()];
+        assert!(tracker.apply(CallEvent::Connected { channels }).is_empty());
+        assert!(tracker.seen.is_empty());
+    }
+}

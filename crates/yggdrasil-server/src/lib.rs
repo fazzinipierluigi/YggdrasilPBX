@@ -43,6 +43,7 @@ pub mod classes;
 pub mod conferences;
 mod config;
 pub mod contacts;
+pub mod events;
 pub mod extensions;
 mod health;
 pub mod ivrs;

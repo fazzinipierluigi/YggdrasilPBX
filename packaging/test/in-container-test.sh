@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -44,6 +44,11 @@
 #        amministratore della piattaforma); gira dopo la f4a con login
 #        propri e usa gli aiuti delle 16b, 16c, 16e, 16m e 16n (v1,
 #        tui_*, sec_*, bk_*…), che skip_section lascia definiti
+#   f4c: 16c (tenant acme e beta, trunk prov approvato, telefoni SIPp,
+#        beta-100 con user_beta e password_beta, amministratore della
+#        piattaforma); gira dopo la f4b con login propri e usa gli aiuti
+#        delle 16b, 16c e 16m (v1, api, sec_events…), che skip_section
+#        lascia definiti
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -450,8 +455,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -13730,10 +13735,12 @@ check "GET /api/v1/openapi.json senza cookie -> 200 (stato $ui_status)" test "$u
 check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
     test "$(f4a_get openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
 # Le rotte del pezzo 2 (applicazioni, credenziale, rubrica, personali,
-# storico, chiamate attive) le prova la f4b: qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls"))))')
+# storico, chiamate attive) le prova la f4b, le due del pezzo 3
+# (GET /api/v1/events e /api/v1/events/types) la f4c: qui restano fuori dal
+# confronto.
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
-check "le rotte dell'OpenAPI, tolte quelle del pezzo 2, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
+check "le rotte dell'OpenAPI, tolte quelle del pezzo 2 e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
 echo "-- 2. errore unico: 401 senza sessione, 403 tenant_mismatch con Yggdrasil-Tenant sbagliato, 404 e 405 in JSON"
 ui_status=$(f4a_v1 anonimo GET /api/v1/users -)
@@ -14891,6 +14898,870 @@ rm -f /root/ui-f4b-* /root/tui-f4b-* /root/f4b-*
 
 else
     skip_section f4b
+fi
+
+if want f4c; then
+echo "== f4c. eventi in tempo reale: catalogo, primo messaggio, registrazione, chiamata dal provider, numeri completi e origine, trasferimento cieco, attesa, isolamento, ripresa, credenziale revocata o sospesa, ingresso, riservatezza"
+# Spec degli eventi in tempo reale (Fase 4, pezzo 3), §15 (sezione scritta
+# dal Task 6 del piano): gira dopo la f4b e prima dei controlli finali;
+# chiede solo la 16c (tenant acme e beta, trunk prov approvato, telefoni
+# SIPp, beta-100, amministratore della piattaforma). Login nuovi per mrossi
+# di acme e di beta e per la piattaforma.
+#
+# Client: /root/f4c-ws.py, scritto qui, con la sola libreria standard di
+# python3 (nessun pacchetto nuovo nelle immagini). Scrive ogni messaggio
+# ricevuto in /root/f4c-<nome>.jsonl ({"ping": true} per i ping del server)
+# e la chiusura (codice, motivo, istante; per un'apertura rifiutata il
+# codice HTTP e il corpo) in /root/f4c-<nome>.close.json. Il token si legge
+# da un file di intestazioni (modo 600, come nella f4b) e non passa mai
+# sulla riga di comando né nell'output: f4c_show oscura ogni token intero.
+#
+# Dati della sezione, verificati liberi nell'intero script: le applicazioni
+# f4c-eventi (ActiveCalls: Elenco, Extensions: Elenco), f4c-chiamate (solo
+# ActiveCalls: Elenco, caso 2) e f4c-interni (solo Extensions: Elenco, caso
+# 9); l'utente f4c-privacy; gli interni 149 e 151 (porte 5099 e 5100 dei
+# telefoni), il DID 0612000149 verso 149 e la rotta f4c; variabili e file
+# con il prefisso f4c_ (/root/f4c-*, /root/ui-f4c-*, $f4c_tmp).
+#
+# Scostamenti dalla spec (§15):
+# - caso 1: f4c-privacy ha tenant-admin e privacy-admin, entrambi dati
+#   dalla piattaforma: privacy-admin da solo ha ActiveCalls: Nessuno (seed,
+#   separazione dei compiti) e non vedrebbe nessun evento di chiamata;
+# - caso 3: l'elenco degli interni del modulo degli eventi si rilegge ogni
+#   60 s: prima del client del caso si aspetta (con client brevi) che
+#   l'istantanea abbia 149;
+# - caso 5: eventi di chiamata e stati degli interni vengono da due fonti
+#   (la risoluzione dei numeri sta solo sui primi): si controlla l'ordine
+#   di ciascuna delle due sequenze, la sequenza intera si stampa;
+# - casi 6, 9 e 10: i client dei numeri completi, di beta, del token senza
+#   ActiveCalls e della ripresa guardano la stessa chiamata del caso 5, e la
+#   chiamata di beta-100 parte insieme a quella: beta-100 chiama se stesso
+#   (risponde il suo UAS sulla 5073), perché una chiamata rifiutata dal
+#   dialplan (404 verso 101) non crea canali e non dà eventi;
+# - caso 8: 149 mette in attesa e riprende, poi è il provider a chiudere
+#   (uas-hold.xml aspetta il BYE);
+# - caso 12: «un evento api nel rilevamento» da 127.0.0.1 (fidato): l'evento
+#   c'è con esito ignorato_fidato, senza blocchi.
+f4c_ext=149
+f4c_port=5099
+f4c_ext2=151
+f4c_port2=5100
+f4c_did=0612000149
+f4c_caller=0699887766
+f4c_tmp=/var/tmp/f4c
+f4c_ws_url="ws://127.0.0.1:8080/api/v1/events"
+f4c_privacy_password=Privacy-f4c-1
+
+# f4c_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4c-; corpo in /root/ui-f4c-<nome>.body.
+f4c_v1() {
+    v1 "f4c-$1" "${@:2}"
+}
+# f4c_tok <nome> <file del token> <metodo> <percorso>: v1 col token letto dal
+# file di intestazioni; stampa il codice HTTP.
+f4c_tok() {
+    ui_request "f4c-$1" -X "$3" -H "@$2" "$ui_base$4"
+}
+# f4c_get <nome> <espressione Python su d>: valore dal corpo JSON.
+f4c_get() {
+    json_get "/root/ui-f4c-$1.body" "$2"
+}
+f4c_code() {
+    f4c_get "$1" 'd["error"]["code"]'
+}
+# f4c_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
+# nulla.
+f4c_login() {
+    local status
+    status=$(ui_request "f4c-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4c-$1: login di $3 in $2 -> $status ($(header_values "f4c-$1" location))" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4c-$1"
+    fi
+    return 0
+}
+# f4c_take_token <nome> <file>: dalla risposta di creazione scrive il file
+# di intestazioni (Authorization: Bearer, modo 600) e cancella la risposta.
+f4c_take_token() {
+    (umask 077 && json_get "/root/ui-f4c-$1.body" '"Authorization: Bearer " + d["value"]' >"$2")
+    rm -f "/root/ui-f4c-$1.body"
+}
+# f4c_value <file>: il token intero dal file di intestazioni (non stampato).
+f4c_value() {
+    sed -n 's/^Authorization: Bearer //p' "$1"
+}
+# f4c_show_body <nome> <stato>: codice e inizio del corpo, token oscurati.
+f4c_show_body() {
+    printf '   | f4c-%s: %s ' "$1" "$2"
+    python3 -c '
+import json, re, sys
+raw = open(sys.argv[1], "rb").read()
+token = re.compile(r"yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+def hide(x):
+    if isinstance(x, dict):
+        return {k: ("***" if k in ("value", "generated_password", "password") else hide(v)) for k, v in x.items()}
+    if isinstance(x, list):
+        return [hide(v) for v in x]
+    if isinstance(x, str):
+        return token.sub("***", x)
+    return x
+try:
+    text = json.dumps(hide(json.loads(raw)), ensure_ascii=False)
+except Exception:
+    text = token.sub("***", raw.decode("utf-8", "replace"))
+print(text[:500].replace("\n", " "))
+' "/root/ui-f4c-$1.body" 2>/dev/null || echo
+}
+# f4c_str <testo>: il testo come stringa JSON.
+f4c_str() {
+    python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
+}
+# f4c_app <nome> <nome dell'applicazione> <JSON dei grants> <file del token>:
+# crea l'applicazione (mrossi) e un token, scritto nel file; stampa l'id
+# dell'applicazione.
+f4c_app() {
+    local status id
+    status=$(f4c_v1 "$1" POST /api/v1/applications "$f4c_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    f4c_show_body "$1" "$status" >&2
+    id=$(f4c_get "$1" 'd["id"]')
+    status=$(f4c_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4c_admin" '{"label":"f4c"}')
+    echo "   | f4c-$1-token: $status" >&2
+    [ "$status" = 201 ] && f4c_take_token "$1-token" "$4"
+    echo "$id"
+}
+
+cat >/root/f4c-ws.py <<'PYEOF'
+# Client WebSocket della sezione f4c, sola libreria standard. Apre ws:// o
+# wss:// (certificato non verificato), manda intestazioni, cookie o il
+# messaggio auth, sottoscrive, risponde ai ping, scrive ogni messaggio in
+# --out (JSONL; {"ping": true} per un ping del server) e la chiusura in
+# --close-file (JSON: code, reason, by, at; per un'apertura rifiutata
+# http_status e body). Il token si legge solo da file e non si stampa mai.
+# Esce con 0 quando --until (espressione Python su msgs e close) è vera,
+# 1 allo scadere di --timeout, 2 se la connessione si chiude prima.
+import argparse, base64, hashlib, json, os, signal, socket, ssl, struct, sys, time, urllib.parse
+
+p = argparse.ArgumentParser()
+p.add_argument("--url", required=True)
+p.add_argument("--header-file")
+p.add_argument("--cookie-file")
+p.add_argument("--auth-file")
+p.add_argument("--query-token-file")
+p.add_argument("--header", action="append", default=[])
+p.add_argument("--origin")
+p.add_argument("--subscribe")
+p.add_argument("--resume-after")
+p.add_argument("--out", required=True)
+p.add_argument("--close-file", required=True)
+p.add_argument("--until", default="False")
+p.add_argument("--timeout", type=float, default=30)
+p.add_argument("--ping", action="store_true")
+a = p.parse_args()
+
+def token_of(path):
+    text = open(path).read().strip()
+    prefix = "Authorization: Bearer "
+    return text[len(prefix):] if text.startswith(prefix) else text
+
+msgs = []
+close = None
+out = open(a.out, "a")
+deadline = time.time() + a.timeout
+
+def finish(info, code):
+    global close
+    info.setdefault("at", time.time())
+    close = info
+    with open(a.close_file, "w") as f:
+        json.dump(info, f)
+    try:
+        ok = bool(eval(a.until, {}, {"msgs": msgs, "close": close}))
+    except Exception:
+        ok = False
+    sys.exit(0 if ok else code)
+
+def on_term(*_):
+    finish({"code": None, "reason": "stopped", "by": "client"}, 2)
+signal.signal(signal.SIGTERM, on_term)
+
+u = urllib.parse.urlsplit(a.url)
+port = u.port or (443 if u.scheme == "wss" else 80)
+path = u.path or "/"
+query = u.query
+if a.query_token_file:
+    query = (query + "&" if query else "") + "token=" + urllib.parse.quote(token_of(a.query_token_file))
+if query:
+    path += "?" + query
+sock = socket.create_connection((u.hostname, port), timeout=10)
+if u.scheme == "wss":
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    sock = ctx.wrap_socket(sock, server_hostname=u.hostname)
+key = base64.b64encode(os.urandom(16)).decode()
+host = u.hostname if port in (80, 443) else "%s:%d" % (u.hostname, port)
+lines = ["GET %s HTTP/1.1" % path, "Host: " + host, "Upgrade: websocket", "Connection: Upgrade",
+         "Sec-WebSocket-Key: " + key, "Sec-WebSocket-Version: 13"]
+if a.header_file:
+    lines += [l.strip() for l in open(a.header_file) if l.strip()]
+if a.cookie_file:
+    lines.append("Cookie: " + open(a.cookie_file).read().strip())
+if a.origin:
+    lines.append("Origin: " + a.origin)
+lines += a.header
+sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+
+buf = b""
+while b"\r\n\r\n" not in buf:
+    chunk = sock.recv(4096)
+    if not chunk:
+        finish({"code": None, "reason": "eof", "by": "server"}, 2)
+    buf += chunk
+head, buf = buf.split(b"\r\n\r\n", 1)
+head_lines = head.decode("latin-1").split("\r\n")
+status = int(head_lines[0].split()[1])
+headers = {}
+for l in head_lines[1:]:
+    k, _, v = l.partition(":")
+    headers[k.strip().lower()] = v.strip()
+if status != 101:
+    length = int(headers.get("content-length", "0"))
+    sock.settimeout(5)
+    try:
+        while len(buf) < length:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    except Exception:
+        pass
+    try:
+        body = json.loads(buf.decode())
+    except Exception:
+        body = buf.decode("utf-8", "replace")[:500]
+    finish({"http_status": status, "body": body, "www_authenticate": headers.get("www-authenticate"), "by": "server"}, 2)
+accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+if headers.get("sec-websocket-accept") != accept:
+    finish({"http_status": status, "reason": "bad_accept", "by": "client"}, 2)
+
+def send_frame(opcode, payload):
+    mask = os.urandom(4)
+    n = len(payload)
+    if n < 126:
+        hdr = struct.pack("!BB", 0x80 | opcode, 0x80 | n)
+    elif n < 65536:
+        hdr = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, n)
+    else:
+        hdr = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, n)
+    sock.sendall(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+def send_json(obj):
+    send_frame(1, json.dumps(obj).encode())
+
+def recv_exact(n):
+    global buf
+    while len(buf) < n:
+        left = deadline - time.time()
+        if left <= 0:
+            raise TimeoutError
+        sock.settimeout(min(left, 1.0))
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            continue
+        if not chunk:
+            raise EOFError
+        buf += chunk
+    data, buf = buf[:n], buf[n:]
+    return data
+
+def recv_message():
+    # Un messaggio intero (frammenti riuniti); i ping rispondono subito.
+    parts, first_op = [], None
+    while True:
+        b1, b2 = recv_exact(2)
+        fin, op, n = b1 & 0x80, b1 & 0x0F, b2 & 0x7F
+        if n == 126:
+            n = struct.unpack("!H", recv_exact(2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", recv_exact(8))[0]
+        if b2 & 0x80:
+            m = recv_exact(4)
+            payload = bytes(b ^ m[i % 4] for i, b in enumerate(recv_exact(n)))
+        else:
+            payload = recv_exact(n)
+        if op == 9:
+            send_frame(10, payload)
+            return 9, payload
+        if op == 10:
+            continue
+        if op == 8:
+            return 8, payload
+        if op != 0:
+            first_op = op
+        parts.append(payload)
+        if fin:
+            return first_op, b"".join(parts)
+
+def check():
+    try:
+        return bool(eval(a.until, {}, {"msgs": msgs, "close": close}))
+    except Exception:
+        return False
+
+def receive_one():
+    try:
+        op, payload = recv_message()
+    except TimeoutError:
+        try:
+            send_frame(8, struct.pack("!H", 1000))
+        except Exception:
+            pass
+        finish({"code": None, "reason": "timeout", "by": "client"}, 1)
+    except (EOFError, OSError):
+        finish({"code": None, "reason": "eof", "by": "server"}, 2)
+    if op == 8:
+        code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else None
+        reason = payload[2:].decode("utf-8", "replace")
+        try:
+            send_frame(8, payload[:2])
+        except Exception:
+            pass
+        finish({"code": code, "reason": reason, "by": "server"}, 2)
+    if op == 9:
+        msg = {"ping": True}
+    else:
+        try:
+            msg = json.loads(payload.decode())
+        except Exception:
+            msg = {"raw": payload.decode("utf-8", "replace")[:200]}
+    msg_t = dict(msg)
+    msgs.append(msg)
+    out.write(json.dumps(msg_t) + "\n")
+    out.flush()
+    if check():
+        try:
+            send_frame(8, struct.pack("!H", 1000))
+        except Exception:
+            pass
+        finish({"code": 1000, "reason": "", "by": "client"}, 0)
+    return msg
+
+if a.auth_file:
+    send_json({"type": "auth", "token": token_of(a.auth_file)})
+    receive_one()
+if a.subscribe is not None:
+    sub = {"type": "subscribe", "events": [s for s in a.subscribe.split(",") if s]}
+    if a.resume_after:
+        sub["resume_after"] = a.resume_after
+    send_json(sub)
+if a.ping:
+    send_json({"type": "ping"})
+while True:
+    receive_one()
+PYEOF
+
+# f4c_ws_start <nome> <argomenti di f4c-ws.py…>: il client in background
+# (output in /root/f4c-<nome>.log), PID in f4c_pids[<nome>].
+declare -A f4c_pids=()
+f4c_ws_start() {
+    local name=$1
+    shift
+    rm -f "/root/f4c-$name.jsonl" "/root/f4c-$name.close.json"
+    python3 /root/f4c-ws.py --url "$f4c_ws_url" --out "/root/f4c-$name.jsonl" \
+        --close-file "/root/f4c-$name.close.json" "$@" >"/root/f4c-$name.log" 2>&1 &
+    f4c_pids[$name]=$!
+}
+# f4c_ws_run <nome> <argomenti…>: il client in primo piano; codice d'uscita
+# del client.
+f4c_ws_run() {
+    local name=$1 rc=0
+    shift
+    rm -f "/root/f4c-$name.jsonl" "/root/f4c-$name.close.json"
+    python3 /root/f4c-ws.py --url "$f4c_ws_url" --out "/root/f4c-$name.jsonl" \
+        --close-file "/root/f4c-$name.close.json" "$@" >"/root/f4c-$name.log" 2>&1 || rc=$?
+    return "$rc"
+}
+# f4c_ws_stop <nome>: ferma il client per PID (se gira ancora).
+f4c_ws_stop() {
+    local pid=${f4c_pids[$1]:-}
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        unset "f4c_pids[$1]"
+    fi
+}
+# f4c_eval <nome> <espressione Python su msgs, close, ev (gli eventi) e
+# acme_calls>: valuta l'espressione sui file del client; stampa il valore.
+f4c_eval() {
+    python3 -c '
+import json, os, sys
+name, expr = sys.argv[1], sys.argv[2]
+msgs = []
+path = "/root/f4c-%s.jsonl" % name
+if os.path.exists(path):
+    msgs = [json.loads(l) for l in open(path) if l.strip()]
+cpath = "/root/f4c-%s.close.json" % name
+close = json.load(open(cpath)) if os.path.exists(cpath) else None
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+first = lambda t: next((m for m in msgs if m.get("type") == t), None)
+print(eval(expr))
+' "$1" "$2" 2>/dev/null || true
+}
+# f4c_ws_wait <nome> <espressione> <secondi>: aspetta che l'espressione sui
+# file del client sia vera.
+f4c_is_true() {
+    [ "$(f4c_eval "$1" "$2")" = "True" ]
+}
+f4c_ws_wait() {
+    wait_for "$3" f4c_is_true "$1" "bool($2)"
+}
+# f4c_show <nome>: diagnostica del client, i messaggi in breve (tipo, tipo
+# dell'evento, chiamata, stato) e la chiusura; ogni token intero oscurato.
+f4c_show() {
+    python3 -c '
+import json, os, re, sys
+name = sys.argv[1]
+token = re.compile(r"yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+path = "/root/f4c-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+def short(m):
+    if m.get("ping"):
+        return "ping"
+    t = m.get("type")
+    if t == "event":
+        e = m["event"]
+        d = e["data"]
+        if "call" in d:
+            extra = ""
+            if "step" in d:
+                extra += " passo %s %s->%s" % (d["step"].get("kind"), d["step"].get("from"), d["step"].get("subject"))
+            if "transfer" in d:
+                extra += " " + d["transfer"]
+            if "party" in d:
+                extra += " parte " + d["party"]["number"]
+            return "%s %s %s chiamante %s%s" % (e["id"], e["type"], d["call"]["id"], d["call"]["caller"]["number"], extra)
+        return "%s %s %s %s %s%s" % (e["id"], e["type"], d.get("extension"), d.get("status"),
+                                     "registrato" if d.get("registered") else "non-registrato", " squilla" if d.get("ringing") else "")
+    if t == "subscribed":
+        return "subscribed %s denied=%s resumed=%s" % (m["events"], [x["type"] for x in m["denied"]], m["resumed"])
+    if t == "snapshot":
+        return "snapshot available=%s chiamate=%d interni=%s" % (m["available"], len(m["calls"]),
+            [(x["extension"], x["status"]) for x in m["extensions"]])
+    return json.dumps(m)[:200]
+print("   | f4c-%s: %d messaggi" % (name, len(msgs)))
+for m in msgs[-40:]:
+    print("   |   " + token.sub("***", short(m)))
+cpath = "/root/f4c-%s.close.json" % name
+if os.path.exists(cpath):
+    print("   |   chiusura: " + token.sub("***", open(cpath).read()[:400]))
+' "$1" 2>/dev/null || true
+}
+# f4c_types <file del token>: GET /api/v1/events/types col token; stampa
+# le coppie (tipo, allowed) ordinate.
+f4c_types() {
+    f4c_tok tipi "$1" GET /api/v1/events/types >/dev/null
+    f4c_get tipi 'sorted((i["type"], i["allowed"]) for i in d["items"])'
+}
+# f4c_snapshot_has <file del token> <interno>: un client breve vede
+# l'interno nell'istantanea di extension.state.
+f4c_snapshot_has() {
+    f4c_ws_run istantanea --header-file "$1" --subscribe extension.state --timeout 10 \
+        --until 'any(m.get("type") == "snapshot" for m in msgs)' || true
+    f4c_is_true istantanea "any(x['extension'] == '$2' for x in first('snapshot')['extensions'])"
+}
+# f4c_cdr_ready <id>: lo storico ha il record <id> (mrossi).
+f4c_cdr_ready() {
+    [ "$(f4c_v1 cdr GET "/api/v1/cdr/$1" "$f4c_admin")" = "200" ]
+}
+# f4c_api_event_after <numero>: gli eventi api da 127.0.0.1 (regola
+# web_login, ignorati perché fidati) sono più di <numero>.
+f4c_api_event_after() {
+    local count
+    count=$(sec_events 127.0.0.1 ignorato_fidato web_login)
+    [ -n "$count" ] && [ "$count" -gt "$1" ] &&
+        [ "$(json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '127.0.0.1' and e['source'] == 'api'])")" -gt 0 ]
+}
+# f4c_restore: pulizia anche se un controllo fallisce: client fermati.
+f4c_restore() {
+    local n
+    for n in "${!f4c_pids[@]}"; do
+        f4c_ws_stop "$n"
+    done
+}
+
+echo "-- 1. preparazione: applicazioni f4c-eventi, f4c-chiamate e f4c-interni con i token, utente f4c-privacy (tenant-admin e privacy-admin dalla piattaforma), interni $f4c_ext e $f4c_ext2, rotta del DID $f4c_did"
+rm -rf "$f4c_tmp"
+mkdir -m 0700 -p "$f4c_tmp"
+restore_on_exit=f4c_restore
+f4c_auth1="$f4c_tmp/token-eventi.hdr"
+f4c_auth2="$f4c_tmp/token-eventi-2.hdr"
+f4c_auth_calls="$f4c_tmp/token-chiamate.hdr"
+f4c_auth_ext="$f4c_tmp/token-interni.hdr"
+f4c_admin=$(f4c_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4c_admin"
+f4c_beta=$(f4c_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4c_beta"
+ui_request f4c-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4c-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+f4c_app_id=$(f4c_app app f4c-eventi '[{"module":"ActiveCalls","level":"Elenco"},{"module":"Extensions","level":"Elenco"}]' "$f4c_auth1")
+check "applicazione f4c-eventi (ActiveCalls: Elenco, Extensions: Elenco) con un token" \
+    test -n "$f4c_app_id" -a -s "$f4c_auth1"
+check "file del token: root 600" test "$(stat -c '%U %a' "$f4c_auth1")" = "root 600"
+f4c_tid1=$(f4c_value "$f4c_auth1" | cut -d_ -f3)
+f4c_app_calls=$(f4c_app app-chiamate f4c-chiamate '[{"module":"ActiveCalls","level":"Elenco"}]' "$f4c_auth_calls")
+check "applicazione f4c-chiamate (solo ActiveCalls: Elenco) con un token" test -n "$f4c_app_calls" -a -s "$f4c_auth_calls"
+f4c_app_ext=$(f4c_app app-interni f4c-interni '[{"module":"Extensions","level":"Elenco"}]' "$f4c_auth_ext")
+check "applicazione f4c-interni (solo Extensions: Elenco) con un token" test -n "$f4c_app_ext" -a -s "$f4c_auth_ext"
+ui_status=$(f4c_v1 privacy POST "/api/v1/platform/tenants/$tenant_slug/users" "$platform_cookie" '{"username":"f4c-privacy","display_name":"Privacy f4c"}')
+f4c_show_body privacy "$ui_status"
+f4c_privacy_id=$(f4c_get privacy 'd["user"]["id"]')
+f4c_privacy_generated=$(f4c_get privacy 'd["generated_password"]')
+check "la piattaforma crea f4c-privacy in $tenant_slug -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4c_v1 privacy-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4c_privacy_id/roles" "$platform_cookie" \
+    '{"roles":["tenant-admin","privacy-admin"]}')
+f4c_show_body privacy-ruoli "$ui_status"
+check "la piattaforma assegna tenant-admin e privacy-admin a f4c-privacy -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4c_get privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
+f4c_privacy_cookie=$(f4c_login login-privacy "$tenant_slug" f4c-privacy "$f4c_privacy_generated")
+check "login di f4c-privacy (sessione limitata)" test -n "$f4c_privacy_cookie"
+ui_status=$(f4c_v1 privacy-cambio POST /api/v1/me/password "$f4c_privacy_cookie" \
+    "{\"current_password\":$(f4c_str "$f4c_privacy_generated"),\"new_password\":$(f4c_str "$f4c_privacy_password")}")
+check "f4c-privacy cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4c_v1 privacy-me GET /api/v1/me "$f4c_privacy_cookie")
+f4c_show_body privacy-me "$ui_status"
+check "f4c-privacy: PersonalData almeno Lettura, ActiveCalls e Extensions almeno Elenco (stato $ui_status)" \
+    test "$ui_status $(f4c_get privacy-me '(d["permissions"].get("PersonalData") in ("Lettura", "Scrittura"), d["permissions"].get("ActiveCalls") in ("Elenco", "Lettura", "Scrittura"), d["permissions"].get("Extensions") in ("Elenco", "Lettura", "Scrittura"))')" \
+    = "200 (True, True, True)"
+(umask 077 && printf '%s\n' "$f4c_privacy_cookie" >"$f4c_tmp/cookie-privacy.txt" && printf '%s\n' "$f4c_beta" >"$f4c_tmp/cookie-beta.txt")
+f4c_t=$(date +%s)
+for f4c_n in "$f4c_ext" "$f4c_ext2"; do
+    ui_status=$(api "f4c-interno-$f4c_n" POST "/$tenant_slug/extensions" "$f4c_admin" "number=$f4c_n&display_name=Eventi+F4c+$f4c_n")
+    echo "   | f4c-interno-$f4c_n: $ui_status"
+    check "POST /$tenant_slug/extensions $f4c_n -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+f4c_sip_user=$(json_get "/root/ui-f4c-interno-$f4c_ext.body" 'd["sip_username"]')
+f4c_sip_password=$(json_get "/root/ui-f4c-interno-$f4c_ext.body" 'd["sip_password"]')
+f4c_sip_user2=$(json_get "/root/ui-f4c-interno-$f4c_ext2.body" 'd["sip_username"]')
+f4c_sip_password2=$(json_get "/root/ui-f4c-interno-$f4c_ext2.body" 'd["sip_password"]')
+ui_status=$(api f4c-rotta POST "/$tenant_slug/inbound-routes" "$f4c_admin" \
+    "name=f4c&trunk=prov&did=$f4c_did&destination_kind=extension&destination_number=$f4c_ext")
+echo "   | f4c-rotta: $ui_status $(head -c 200 /root/ui-f4c-rotta.body)"
+check "POST /$tenant_slug/inbound-routes DID $f4c_did -> $f4c_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo interni e rotta, entro 30 s" wait_for 30 reload_ok_since "$f4c_t"
+check "gli endpoint $f4c_sip_user e $f4c_sip_user2 sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$f4c_sip_user" && ari_endpoint_exists "$f4c_sip_user2"'
+
+echo "-- 2. catalogo: GET /api/v1/events/types, otto tipi; col token di f4c-eventi tutti permessi, col token senza Extensions extension.state no; le due rotte nell'OpenAPI"
+ui_status=$(f4c_v1 openapi GET /api/v1/openapi.json -)
+f4c_out=$(f4c_get openapi '[m.upper() + " " + p for p in ("/api/v1/events", "/api/v1/events/types") for m in d["paths"].get(p, {}) if m in ("get", "post", "put", "patch", "delete")]')
+echo "   | f4c-openapi: $ui_status $f4c_out"
+check "GET /api/v1/openapi.json -> 200 con GET /api/v1/events e GET /api/v1/events/types (stato $ui_status)" \
+    test "$ui_status $f4c_out" = "200 ['GET /api/v1/events', 'GET /api/v1/events/types']"
+f4c_out=$(f4c_types "$f4c_auth1")
+echo "   | tipi (f4c-eventi): $f4c_out"
+check "otto tipi, allowed vero per tutti col token di f4c-eventi" \
+    test "$f4c_out" = "[('call.answered', True), ('call.ended', True), ('call.held', True), ('call.resumed', True), ('call.ringing', True), ('call.started', True), ('call.transferred', True), ('extension.state', True)]"
+f4c_out=$(f4c_types "$f4c_auth_calls")
+echo "   | tipi (f4c-chiamate): $f4c_out"
+check "col token di f4c-chiamate (senza Extensions): extension.state non permesso, i call.* sì" \
+    test "$f4c_out" = "[('call.answered', True), ('call.ended', True), ('call.held', True), ('call.resumed', True), ('call.ringing', True), ('call.started', True), ('call.transferred', True), ('extension.state', False)]"
+
+echo "-- 3. primo messaggio: client senza intestazioni, auth col token, subscribe [\"*\"] -> authenticated, subscribed con otto tipi, snapshot con $f4c_ext offline"
+check "l'istantanea di extension.state ha $f4c_ext entro 75 s (elenco degli interni riletto)" \
+    wait_for 75 f4c_snapshot_has "$f4c_auth1" "$f4c_ext"
+f4c_ws_start main --auth-file "$f4c_auth1" --subscribe '*' --timeout 900
+check "il client principale riceve l'istantanea entro 10 s" f4c_ws_wait main 'first("snapshot")' 10
+f4c_show main
+check "primo messaggio: authenticated con la credenziale dell'applicazione f4c-eventi (nessun token intero)" \
+    test "$(f4c_eval main '(msgs[0]["type"], msgs[0]["credential"]["kind"], msgs[0]["credential"]["application"]["name"], msgs[0]["credential"]["token"]["id"])')" \
+    = "('authenticated', 'application', 'f4c-eventi', '$f4c_tid1')"
+check "subscribed: otto tipi, nessun rifiuto, resumed falso" \
+    test "$(f4c_eval main '(msgs[1]["type"], sorted(msgs[1]["events"]), msgs[1]["denied"], msgs[1]["resumed"])')" \
+    = "('subscribed', ['call.answered', 'call.ended', 'call.held', 'call.resumed', 'call.ringing', 'call.started', 'call.transferred', 'extension.state'], [], False)"
+check "snapshot: available, $f4c_ext offline e non registrato" \
+    test "$(f4c_eval main '(msgs[2]["type"], msgs[2]["available"], [(x["status"], x["registered"], x["ringing"]) for x in msgs[2]["extensions"] if x["extension"] == "'"$f4c_ext"'"])')" \
+    = "('snapshot', True, [('offline', False, False)])"
+
+echo "-- 4. registrazione: il telefono di $f4c_ext si registra -> extension.state $f4c_ext registered, idle"
+check "REGISTER di $f4c_sip_user (Contact sulla porta $f4c_port) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$f4c_sip_user" -au "$f4c_sip_user" -ap "$f4c_sip_password" \
+    -key contact_port "$f4c_port" -p "$f4c_port" -m 1 "$pbx"
+f4c_ws_wait main "[e for e in ev if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext' and e['data']['registered'] and e['data']['status'] == 'idle']" 10 || true
+echo "   | stato ARI di $f4c_sip_user: $(ari_curl "$ari_url/endpoints/PJSIP/$f4c_sip_user" | head -c 300)"
+f4c_show main
+check "extension.state di $f4c_ext registered e idle entro 10 s" \
+    f4c_ws_wait main "[e for e in ev if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext' and e['data']['registered'] and e['data']['status'] == 'idle']" 1
+check "l'evento: busta con id, at e tenant $tenant_slug, nome dell'interno" \
+    test "$(f4c_eval main "[(e['tenant'], bool(e['id']), bool(e['at']), e['data']['name'], e['data']['ringing']) for e in ev if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext' and e['data']['registered']][:1]")" \
+    = "[('$tenant_slug', True, True, 'Eventi F4c $f4c_ext', False)]"
+check "REGISTER di $f4c_sip_user2 (Contact sulla porta $f4c_port2) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$f4c_sip_user2" -au "$f4c_sip_user2" -ap "$f4c_sip_password2" \
+    -key contact_port "$f4c_port2" -p "$f4c_port2" -m 1 "$pbx"
+
+echo "-- 5, 6, 9, 10. chiamata dal provider a $f4c_ext da $f4c_caller (con i client dei numeri completi, di beta, del token senza ActiveCalls e della ripresa) e chiamata di beta-100 nello stesso momento"
+f4c_mark=$(f4c_eval main 'len(ev)')
+f4c_ws_start privacy --cookie-file "$f4c_tmp/cookie-privacy.txt" --origin "$ui_base" --subscribe 'call.*' --timeout 300
+f4c_ws_start beta --cookie-file "$f4c_tmp/cookie-beta.txt" --subscribe 'call.*' --timeout 300
+f4c_ws_start noncalls --header-file "$f4c_auth_ext" --subscribe 'call.*,extension.state' --timeout 300
+f4c_ws_start resume1 --header-file "$f4c_auth1" --subscribe 'call.*' --timeout 120 \
+    --until 'any(m.get("type") == "event" and m["event"]["type"] == "call.started" for m in msgs)'
+check "i quattro client hanno l'istantanea entro 10 s" \
+    wait_for 10 eval 'f4c_is_true privacy "bool(first(\"snapshot\"))" && f4c_is_true beta "bool(first(\"snapshot\"))" && f4c_is_true noncalls "bool(first(\"snapshot\"))" && f4c_is_true resume1 "bool(first(\"snapshot\"))"'
+f4c_show noncalls
+check "token senza ActiveCalls che sottoscrive call.*: i sette call.* in denied (forbidden), solo extension.state sottoscritto" \
+    test "$(f4c_eval noncalls '(first("subscribed")["events"], sorted((x["type"], x["code"]) for x in first("subscribed")["denied"]) == sorted((t, "forbidden") for t in ["call.started", "call.ringing", "call.answered", "call.held", "call.resumed", "call.transferred", "call.ended"]))')" \
+    = "(['extension.state'], True)"
+check "REGISTER di $user_beta (Contact sulla porta 5073) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_beta" -au "$user_beta" -ap "$password_beta" \
+    -key contact_port 5073 -p 5073 -m 1 "$pbx"
+check "UAS di beta-100 in ascolto" sipp_relay tel start f4c-uas-beta -sf /sipp/uas.xml -p 5073 -m 1
+check "UAS di $f4c_ext in ascolto" sipp_relay tel start f4c-uas -sf /sipp/uas.xml -p "$f4c_port" -m 1
+check "il provider chiama $f4c_did da $f4c_caller (6 s)" \
+    sipp_relay prov start f4c-chiamata -sf /sipp/call-noauth.xml -s "$f4c_did" -d 6000 -m 1 "$pbx"
+check "beta-100 chiama se stesso (100 di beta) nello stesso momento e risponde (SIPp: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 100 \
+    -key caller "$user_beta" -au "$user_beta" -ap "$password_beta" -d 2000 -m 1 "$pbx"
+check "beta-100 ha risposto e ha ricevuto il BYE (SIPp di beta-100: codice 0)" sipp_relay tel wait f4c-uas-beta 15
+check "la chiamata finisce (SIPp del provider: codice 0)" sipp_relay prov wait f4c-chiamata 60
+check "$f4c_ext ha risposto e ha ricevuto il BYE (SIPp di $f4c_ext: codice 0)" sipp_relay tel wait f4c-uas 15
+check "call.ended della chiamata dal provider entro 10 s" \
+    f4c_ws_wait main "[e for e in ev[$f4c_mark:] if e['type'] == 'call.ended']" 10
+check "extension.state $f4c_ext idle dopo la chiamata entro 10 s" \
+    f4c_ws_wait main "[e for e in ev[$f4c_mark:] if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext' and e['data']['status'] == 'idle']" 10
+f4c_show main
+f4c_call=$(f4c_eval main "next(e['data']['call']['id'] for e in ev[$f4c_mark:] if e['type'] == 'call.started')")
+echo "   | chiamata: $f4c_call; sequenza: $(f4c_eval main "[e['type'] + ('/' + e['data']['status'] if e['type'] == 'extension.state' else '') for e in ev[$f4c_mark:] if e['data'].get('call', {}).get('id') == '$f4c_call' or e['data'].get('extension') == '$f4c_ext']")"
+check "eventi della chiamata in ordine: call.started, call.ringing, call.answered, call.ended (uno ciascuno)" \
+    test "$(f4c_eval main "[e['type'] for e in ev[$f4c_mark:] if e['data'].get('call', {}).get('id') == '$f4c_call']")" \
+    = "['call.started', 'call.ringing', 'call.answered', 'call.ended']"
+check "stati di $f4c_ext in ordine: ringing, busy, idle" \
+    test "$(f4c_eval main "[s for i, s in enumerate(l) if i == 0 or l[i - 1] != s] if (l := [e['data']['status'] for e in ev[$f4c_mark:] if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext']) else []")" \
+    = "['ringing', 'busy', 'idle']"
+check "call.ringing: passo ring verso $f4c_ext" \
+    test "$(f4c_eval main "[(e['data']['step']['kind'], e['data']['step']['subject'], e['data']['step']['subject_kind']) for e in ev[$f4c_mark:] if e['type'] == 'call.ringing' and e['data']['call']['id'] == '$f4c_call']")" \
+    = "[('ring', '$f4c_ext', 'extension')]"
+check "call.ended: outcome answered, answered_by $f4c_ext, durate e fine presenti" \
+    test "$(f4c_eval main "[(c['outcome'], c['answered_by'], c['ended_at'] is not None, c['total_ms'] >= c['talk_ms'] > 0, c['incomplete']) for c in [e['data']['call'] for e in ev[$f4c_mark:] if e['type'] == 'call.ended' and e['data']['call']['id'] == '$f4c_call']]")" \
+    = "[('answered', '$f4c_ext', True, True, False)]"
+check "prima di call.ended i campi di fine sono null" \
+    test "$(f4c_eval main "{(c['ended_at'], c['total_ms'], c['talk_ms'], c['outcome'], c['incomplete']) for c in [e['data']['call'] for e in ev[$f4c_mark:] if e['type'] != 'call.ended' and e['data'].get('call', {}).get('id') == '$f4c_call']}")" \
+    = "{(None, None, None, None, None)}"
+check "lo storico ha il record $f4c_call entro 30 s" wait_for 30 f4c_cdr_ready "$f4c_call"
+f4c_show_body cdr 200
+f4c_masked=$(f4c_get cdr 'd["caller"]["number"]')
+echo "   | numero del chiamante nello storico (mrossi, mascherato): $f4c_masked"
+check "lo storico (mrossi, senza PersonalData) ha il chiamante esterno mascherato" \
+    test "$(f4c_get cdr '(d["caller"]["kind"], "9887766" in d["caller"]["number"], "•" in d["caller"]["number"], d["caller"]["e164"])')" = "('external', False, True, None)"
+check "il chiamante esterno è mascherato in ogni evento, uguale allo storico, nessun 9887766" \
+    test "$(f4c_eval main "({e['data']['call']['caller']['number'] for e in ev[$f4c_mark:] if e['data'].get('call', {}).get('id') == '$f4c_call'}, any('9887766' in json.dumps(e) for e in ev))")" \
+    = "({'$f4c_masked'}, False)"
+check "call.ended e GET /api/v1/cdr/{id}: stesso id, caller, callee, outcome e talk_ms" \
+    test "$(python3 -c '
+import json, sys
+c = json.load(open(sys.argv[1]))
+msgs = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+e = next(m["event"]["data"]["call"] for m in msgs if m.get("type") == "event" and m["event"]["type"] == "call.ended" and m["event"]["data"]["call"]["id"] == sys.argv[3])
+print((e["id"] == c["id"], e["caller"] == c["caller"], e["callee"] == c["callee"], e["outcome"] == c["outcome"], e["talk_ms"] == c["talk_ms"]))
+' /root/ui-f4c-cdr.body /root/f4c-main.jsonl "$f4c_call" 2>&1)" = "(True, True, True, True, True)"
+
+echo "-- 6. numeri completi: la stessa chiamata vista col cookie di f4c-privacy (stessa origine); cookie con l'Origin di un altro sito -> 403"
+check "il client di f4c-privacy ha call.ended entro 10 s" \
+    f4c_ws_wait privacy "[e for e in ev if e['type'] == 'call.ended' and e['data']['call']['id'] == '$f4c_call']" 10
+f4c_show privacy
+check "f4c-privacy: gli stessi quattro eventi della chiamata con il numero completo ($f4c_caller) e l'e164" \
+    test "$(f4c_eval privacy "([e['type'] for e in ev if e['data']['call']['id'] == '$f4c_call'], {'9887766' in e['data']['call']['caller']['number'] and e['data']['call']['caller']['e164'] is not None for e in ev if e['data']['call']['id'] == '$f4c_call'})")" \
+    = "(['call.started', 'call.ringing', 'call.answered', 'call.ended'], {True})"
+f4c_ws_run privacy-evil --cookie-file "$f4c_tmp/cookie-privacy.txt" --origin https://evil.example --subscribe 'call.*' --timeout 10 || true
+f4c_show privacy-evil
+check "cookie di f4c-privacy con Origin: https://evil.example -> 403 forbidden, nessun upgrade" \
+    test "$(f4c_eval privacy-evil '(close["http_status"], close["body"]["error"]["code"], len(msgs))')" = "(403, 'forbidden', 0)"
+
+echo "-- 7. trasferimento cieco: $f4c_ext risponde e trasferisce a $f4c_ext2 -> call.transferred blind da $f4c_ext a $f4c_ext2, un solo call.answered, call.ended"
+f4c_mark=$(f4c_eval main 'len(ev)')
+check "UAS di $f4c_ext2 in ascolto" sipp_relay tel start f4c-uas2 -sf /sipp/uas.xml -p "$f4c_port2" -m 1
+check "UAS di $f4c_ext in ascolto (risponde, poi REFER verso $f4c_ext2)" \
+    sipp_relay tel start f4c-uas -sf /sipp/uas-refer.xml -s "$f4c_ext2" -p "$f4c_port" -m 1
+check "il provider chiama $f4c_did e resta in linea 12 s" \
+    sipp_relay prov start f4c-chiamata -sf /sipp/call-noauth.xml -s "$f4c_did" -d 12000 -m 1 "$pbx"
+check "$f4c_ext ha trasferito (SIPp di $f4c_ext: codice 0)" sipp_relay tel wait f4c-uas 30
+check "la chiamata finisce (SIPp del provider: codice 0)" sipp_relay prov wait f4c-chiamata 60
+check "$f4c_ext2 ha risposto e ha ricevuto il BYE (SIPp di $f4c_ext2: codice 0)" sipp_relay tel wait f4c-uas2 15
+check "call.ended della chiamata trasferita entro 10 s" \
+    f4c_ws_wait main "[e for e in ev[$f4c_mark:] if e['type'] == 'call.ended']" 10
+f4c_show main
+f4c_call2=$(f4c_eval main "next(e['data']['call']['id'] for e in ev[$f4c_mark:] if e['type'] == 'call.started')")
+echo "   | chiamata: $f4c_call2; eventi: $(f4c_eval main "[e['type'] for e in ev[$f4c_mark:] if e['data'].get('call', {}).get('id') == '$f4c_call2']")"
+check "call.transferred: transfer blind, step.from $f4c_ext, step.subject $f4c_ext2" \
+    test "$(f4c_eval main "[(e['data']['transfer'], e['data']['step']['from'], e['data']['step']['subject']) for e in ev[$f4c_mark:] if e['type'] == 'call.transferred' and e['data']['call']['id'] == '$f4c_call2']")" \
+    = "[('blind', '$f4c_ext', '$f4c_ext2')]"
+check "un solo call.answered, prima del trasferimento, e call.ended per ultimo" \
+    test "$(f4c_eval main "(lambda t: (t.count('call.answered'), t.index('call.answered') < t.index('call.transferred'), t[-1]))([e['type'] for e in ev[$f4c_mark:] if e['data'].get('call', {}).get('id') == '$f4c_call2'])")" \
+    = "(1, True, 'call.ended')"
+check "nessun call.held né call.resumed nel trasferimento (149 non è mai in attesa)" \
+    test "$(f4c_eval main "[e['type'] for e in ev[$f4c_mark:] if e['type'] in ('call.held', 'call.resumed') and e['data']['call']['id'] == '$f4c_call2']")" = "[]"
+
+echo "-- 8. attesa: $f4c_ext risponde, mette in attesa (re-INVITE sendonly) e riprende (sendrecv) -> call.held e call.resumed con party $f4c_ext"
+f4c_mark=$(f4c_eval main 'len(ev)')
+check "UAS di $f4c_ext in ascolto (risponde, attesa, ripresa)" \
+    sipp_relay tel start f4c-uas -sf /sipp/uas-hold.xml -p "$f4c_port" -m 1
+check "il provider chiama $f4c_did e resta in linea 9 s" \
+    sipp_relay prov start f4c-chiamata -sf /sipp/call-noauth.xml -s "$f4c_did" -d 9000 -m 1 "$pbx"
+check "la chiamata finisce (SIPp del provider: codice 0)" sipp_relay prov wait f4c-chiamata 60
+check "$f4c_ext ha messo in attesa, ripreso e ricevuto il BYE (SIPp di $f4c_ext: codice 0)" sipp_relay tel wait f4c-uas 15
+check "call.ended della chiamata in attesa entro 10 s" \
+    f4c_ws_wait main "[e for e in ev[$f4c_mark:] if e['type'] == 'call.ended']" 10
+f4c_show main
+f4c_call3=$(f4c_eval main "next(e['data']['call']['id'] for e in ev[$f4c_mark:] if e['type'] == 'call.started')")
+check "call.held e poi call.resumed, entrambi con party $f4c_ext (interno)" \
+    test "$(f4c_eval main "[(e['type'], e['data']['party']['number'], e['data']['party']['kind']) for e in ev[$f4c_mark:] if e['type'] in ('call.held', 'call.resumed') and e['data']['call']['id'] == '$f4c_call3']")" \
+    = "[('call.held', '$f4c_ext', 'extension'), ('call.resumed', '$f4c_ext', 'extension')]"
+
+echo "-- 9. isolamento: la chiamata di beta-100 non arriva ad acme; Yggdrasil-Tenant: beta col token di acme -> 403 tenant_mismatch; il token senza ActiveCalls non riceve eventi di chiamata"
+f4c_show beta
+check "il client di beta ha visto la chiamata di beta-100 (call.* del tenant beta)" \
+    test "$(f4c_eval beta "(len(ev) > 0, {e['tenant'] for e in ev})")" = "(True, {'beta'})"
+f4c_beta_calls=$(f4c_eval beta "json.dumps(sorted({e['data']['call']['id'] for e in ev}))")
+check "il client di acme non ha nessun evento di beta né le sue chiamate" \
+    test "$(f4c_eval main "({e['tenant'] for e in ev}, [e for e in ev if e['data'].get('call', {}).get('id') in $f4c_beta_calls])")" \
+    = "({'$tenant_slug'}, [])"
+f4c_ws_run mismatch --header-file "$f4c_auth1" --header 'Yggdrasil-Tenant: beta' --subscribe '*' --timeout 10 || true
+f4c_show mismatch
+check "apertura col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch" \
+    test "$(f4c_eval mismatch '(close["http_status"], close["body"]["error"]["code"])')" = "(403, 'tenant_mismatch')"
+f4c_show noncalls
+check "il token senza ActiveCalls: nessun evento di chiamata, gli stati di $f4c_ext sì" \
+    test "$(f4c_eval noncalls "(len([e for e in ev if e['type'].startswith('call.')]), len([e for e in ev if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext']) > 0)")" \
+    = "(0, True)"
+f4c_ws_stop privacy
+f4c_ws_stop beta
+f4c_ws_stop noncalls
+
+echo "-- 10. ripresa: il client fermato dopo call.started riprende con resume_after -> resumed true, gli eventi mancanti senza doppioni; con un id inventato -> resumed false e snapshot"
+check "il primo client della ripresa si è fermato dopo call.started" test "$(f4c_eval resume1 'close and close["by"] == "client" and ev[-1]["type"]')" = "call.started"
+f4c_ws_stop resume1
+f4c_show resume1
+f4c_last=$(f4c_eval resume1 'ev[-1]["id"]')
+check "la ripresa riceve call.ended di $f4c_call entro 10 s" \
+    f4c_ws_run resume2 --header-file "$f4c_auth1" --subscribe 'call.*' --resume-after "$f4c_last" --timeout 10 \
+    --until "any(m.get('type') == 'event' and m['event']['type'] == 'call.ended' and m['event']['data']['call']['id'] == '$f4c_call' for m in msgs)"
+f4c_show resume2
+check "subscribed con resumed: true, nessuna istantanea" \
+    test "$(f4c_eval resume2 '(first("subscribed")["resumed"], first("snapshot"))')" = "(True, None)"
+check "prima e dopo la ripresa: gli eventi di chiamata del client principale da call.started di $f4c_call in poi, senza buchi né doppioni" \
+    test "$(python3 -c '
+import json, sys
+def events(name):
+    return [m["event"] for m in (json.loads(l) for l in open("/root/f4c-%s.jsonl" % name) if l.strip()) if m.get("type") == "event"]
+first, second, main = events("resume1"), events("resume2"), events("main")
+start = next(i for i, e in enumerate(main) if e["type"] == "call.started" and e["data"]["call"]["id"] == sys.argv[1])
+got = [e["id"] for e in first if e["type"] == "call.started" and e["data"]["call"]["id"] == sys.argv[1]] + [e["id"] for e in second]
+want = [e["id"] for e in main[start:] if e["type"].startswith("call.")][:len(got)]
+print((got == want, len(got) == len(set(got)), second[-1]["type"]))
+' "$f4c_call" 2>&1)" = "(True, True, 'call.ended')"
+f4c_ws_run resume-falso --header-file "$f4c_auth1" --subscribe 'call.*' --resume-after 'abc-123456789' --timeout 10 \
+    --until 'any(m.get("type") == "snapshot" for m in msgs)' || true
+f4c_show resume-falso
+check "resume_after con un id inventato: resumed false e snapshot" \
+    test "$(f4c_eval resume-falso '(first("subscribed")["resumed"], first("snapshot") is not None)')" = "(False, True)"
+
+echo "-- 11. credenziale: revoca del token col client connesso -> 4401 token_revoked entro 2 s; applicazione sospesa -> 4401 application_disabled"
+f4c_ws_stop main
+f4c_show main
+f4c_ws_start revoca --header-file "$f4c_auth1" --subscribe '*' --timeout 60
+check "il client della revoca ha l'istantanea entro 10 s" f4c_ws_wait revoca 'first("snapshot")' 10
+f4c_t0=$(python3 -c 'import time; print(time.time())')
+ui_status=$(f4c_v1 revoca DELETE "/api/v1/applications/$f4c_app_id/tokens/$f4c_tid1" "$f4c_admin")
+check "DELETE del token di f4c-eventi -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "il client della revoca si chiude entro 5 s" f4c_ws_wait revoca 'close' 5
+f4c_show revoca
+check "chiusura 4401 token_revoked entro 2 s dalla revoca" \
+    test "$(f4c_eval revoca "(close['code'], close['reason'], close['at'] - $f4c_t0 <= 2)")" = "(4401, 'token_revoked', True)"
+f4c_ws_stop revoca
+ui_status=$(f4c_v1 token2 POST "/api/v1/applications/$f4c_app_id/tokens" "$f4c_admin" '{"label":"f4c-2"}')
+check "secondo token di f4c-eventi -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4c_take_token token2 "$f4c_auth2"
+f4c_ws_start sospesa --header-file "$f4c_auth2" --subscribe '*' --timeout 60
+check "il client della sospensione ha l'istantanea entro 10 s" f4c_ws_wait sospesa 'first("snapshot")' 10
+f4c_t0=$(python3 -c 'import time; print(time.time())')
+ui_status=$(f4c_v1 sospendi PATCH "/api/v1/applications/$f4c_app_id" "$f4c_admin" '{"active":false}')
+check "PATCH active=false di f4c-eventi -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il client della sospensione si chiude entro 5 s" f4c_ws_wait sospesa 'close' 5
+f4c_show sospesa
+check "chiusura 4401 application_disabled entro 2 s dalla sospensione" \
+    test "$(f4c_eval sospesa "(close['code'], close['reason'], close['at'] - $f4c_t0 <= 2)")" = "(4401, 'application_disabled', True)"
+f4c_ws_stop sospesa
+ui_status=$(f4c_v1 riattiva PATCH "/api/v1/applications/$f4c_app_id" "$f4c_admin" '{"active":true}')
+check "PATCH active=true di f4c-eventi -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 12. ingresso: token nella query -> 4401 al primo subscribe; nessun messaggio per 10 s -> 4408 auth_timeout; token sbagliato -> 4401 ed evento api; ping -> pong; un ping del server entro 35 s"
+f4c_t0=$(python3 -c 'import time; print(time.time())')
+f4c_ws_start ping-server --header-file "$f4c_auth2" --subscribe extension.state --timeout 40 \
+    --until 'any(m.get("ping") for m in msgs)'
+f4c_ws_run query --query-token-file "$f4c_auth2" --subscribe '*' --timeout 10 || true
+f4c_show query
+check "token nella query e subscribe senza auth: 4401 unauthenticated, nessun messaggio" \
+    test "$(f4c_eval query '(close["code"], close["reason"], len(msgs))')" = "(4401, 'unauthenticated', 0)"
+f4c_s=$SECONDS
+f4c_ws_run muto --timeout 20 || true
+f4c_show muto
+check "nessun messaggio dopo l'apertura: 4408 auth_timeout dopo circa 10 s ($((SECONDS - f4c_s)) s)" \
+    test "$(f4c_eval muto '(close["code"], close["reason"])') $((SECONDS - f4c_s >= 9 && SECONDS - f4c_s <= 13))" = "(4408, 'auth_timeout') 1"
+f4c_events_before=$(sec_events 127.0.0.1 ignorato_fidato web_login)
+(umask 077 && printf 'Authorization: Bearer yggt_%s_%016x_%s\n' "$tenant_slug" 12 "$(printf 'W%042d' 4)" >"$f4c_tmp/token-sbagliato.hdr")
+f4c_ws_run sbagliato --auth-file "$f4c_tmp/token-sbagliato.hdr" --subscribe '*' --timeout 10 || true
+f4c_show sbagliato
+check "token sbagliato nel messaggio auth: 4401 unauthenticated, nessun messaggio" \
+    test "$(f4c_eval sbagliato '(close["code"], close["reason"], len(msgs))')" = "(4401, 'unauthenticated', 0)"
+check "il rilevamento ha un evento api in più da 127.0.0.1 (ignorato_fidato, prima ${f4c_events_before:-?}) entro 5 s" \
+    wait_for 5 f4c_api_event_after "${f4c_events_before:-0}"
+f4c_ws_run pong --header-file "$f4c_auth2" --ping --timeout 10 --until 'any(m.get("type") == "pong" for m in msgs)' || true
+f4c_show pong
+check "ping applicativo -> pong" test "$(f4c_eval pong '[m["type"] for m in msgs]')" = "['pong']"
+check "il client vede un ping del server entro 35 s dall'apertura" wait_for 40 f4c_is_true ping-server 'close is not None'
+f4c_show ping-server
+check "ping del server ricevuto (e il client ha chiuso lui, con 1000)" \
+    test "$(f4c_eval ping-server '(any(m.get("ping") for m in msgs), close["by"], close["at"] - '"$f4c_t0"' <= 36)')" = "(True, 'client', True)"
+f4c_ws_stop ping-server
+
+echo "-- 13. riservatezza: i token assenti dal log del servizio, dai file dei client e dal log della prova; nessun numero esterno nelle righe del modulo degli eventi"
+for f4c_auth in "$f4c_auth1" "$f4c_auth2" "$f4c_auth_calls" "$f4c_auth_ext"; do
+    f4c_value_now=$(f4c_value "$f4c_auth")
+    check "un token (${#f4c_value_now} caratteri) assente dal log del servizio e da quelli dell'init" absent_from_logs "$f4c_value_now"
+    check "lo stesso token assente dai file dei client" not grep -qrF -- "$f4c_value_now" /root/f4c-*.jsonl /root/f4c-*.close.json /root/f4c-*.log
+    check "lo stesso token assente dal log di questa prova" not grep -qF -- "$f4c_value_now" "$test_log"
+done
+grep -F 'yggdrasil_server::events' /var/log/yggdrasil/yggdrasil.log | tail -n 5 | sed 's/^/   | /' || true
+check "nessun numero esterno ($f4c_caller) nelle righe del modulo degli eventi del log del servizio" \
+    test "$(grep -F 'yggdrasil_server::events' /var/log/yggdrasil/yggdrasil.log | grep -c 9887766)" = "0"
+
+echo "-- pulizia della f4c: applicazioni, f4c-privacy, rotta e interni"
+for f4c_id in "$f4c_app_id" "$f4c_app_calls" "$f4c_app_ext"; do
+    ui_status=$(f4c_v1 app-via DELETE "/api/v1/applications/$f4c_id" "$f4c_admin")
+    check "DELETE dell'applicazione $f4c_id -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f4c_v1 privacy-senza-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4c_privacy_id/roles" "$platform_cookie" '{"roles":[]}')
+check "la piattaforma toglie i ruoli a f4c-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4c_v1 privacy-via DELETE "/api/v1/users/$f4c_privacy_id" "$f4c_admin")
+check "f4c-privacy cancellato (mrossi) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f4c_t=$(date +%s)
+ui_status=$(api f4c-rotta-via DELETE "/$tenant_slug/inbound-routes/f4c" "$f4c_admin")
+check "DELETE della rotta f4c (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+for f4c_n in "$f4c_ext" "$f4c_ext2"; do
+    ui_status=$(api f4c-interno-via DELETE "/$tenant_slug/extensions/$f4c_n" "$f4c_admin")
+    check "DELETE /$tenant_slug/extensions/$f4c_n -> 200 (stato $ui_status)" test "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4c_t"
+f4c_restore
+restore_on_exit=""
+rm -rf "$f4c_tmp"
+rm -f /root/ui-f4c-* /root/f4c-*
+
+else
+    skip_section f4c
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

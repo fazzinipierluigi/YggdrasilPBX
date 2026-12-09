@@ -1403,3 +1403,52 @@ async fn audit_and_logs_have_no_secret() {
         assert!(!text.contains(&hash), "{text}");
     }
 }
+
+/// Revoca di un token, modifica e cancellazione di un'applicazione avvisano
+/// il bus degli eventi (spec Fase 4, pezzo 3, §10.6): le connessioni del
+/// tenant rileggono subito la credenziale. Un token già revocato non avvisa
+/// di nuovo.
+#[tokio::test]
+async fn events_notice_on_revoke_update_delete() {
+    let fx = fixture().await;
+    let admin = admin(&fx).await;
+    let app = applications::create_application(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        new_app("Gestionale", vec![grant(Module::Contacts, Level::Lettura)]),
+    )
+    .await
+    .unwrap();
+    let created = new_token(&fx, &admin, &app.id).await;
+    let mut notices = fx.state.services.events().credential_notices();
+
+    applications::revoke_token(&fx.state, &fx.tenant, &admin, &app.id, &created.token.id)
+        .await
+        .unwrap();
+    assert_eq!(notices.try_recv().unwrap(), "acme");
+    applications::revoke_token(&fx.state, &fx.tenant, &admin, &app.id, &created.token.id)
+        .await
+        .unwrap();
+    assert!(notices.try_recv().is_err());
+
+    applications::update_application(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        &app.id,
+        ApplicationPatch {
+            active: Some(false),
+            ..ApplicationPatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(notices.try_recv().unwrap(), "acme");
+
+    applications::delete_application(&fx.state, &fx.tenant, &admin, &app.id)
+        .await
+        .unwrap();
+    assert_eq!(notices.try_recv().unwrap(), "acme");
+    assert!(notices.try_recv().is_err());
+}

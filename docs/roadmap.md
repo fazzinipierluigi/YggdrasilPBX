@@ -28,6 +28,32 @@ Le ADR in `docs/progress/DECISIONS.md` prevalgono su `docs/kickoff.md`:
 - Docker usato solo come strumento di test (container MongoDB della suite, test di
   installazione su matrice di distribuzioni); il prodotto non usa container.
 
+## Fase 4, pezzo 3: eventi in tempo reale (branch `feat/phase4-events`, chiuso)
+
+`GET /api/v1/events` in WebSocket con il modello di eventi unico per WebSocket e webhook (busta
+`{id, type, at, tenant, data}`, catalogo `events::catalog::CATALOG` di otto tipi: `call.started`,
+`ringing`, `answered`, `held`, `resumed`, `transferred`, `ended` con `ActiveCalls: Elenco` ed
+`extension.state` con `Extensions: Elenco`; nessun modulo RBAC nuovo). I dati delle chiamate
+nascono da un secondo `Collector` uguale a quello del registro chiamate (`peek` non distruttivo)
+e dalla stessa `to_record` e `censor` dello storico: stessi campi e mascheramenti per
+costruzione, due viste per evento. Lo stato degli interni viene dai canali dell'endpoint e
+dalla registrazione (`EndpointStateChange`, `PeerStatusChange`, `ContactStatusChange` e una
+rilettura di `GET /ari/endpoints/PJSIP` ogni 60 s), senza hint. Il registro chiamate riceve gli
+eventi come prima, da una diramazione (`events::fan_out`). Credenziale in tre modi (Bearer,
+sessione con controllo dell'origine, primo messaggio `auth` entro 10 s), sottoscrizione per tipo
+con `*` e famiglie, istantanea, ripresa (1000 eventi, 120 s per tenant), heartbeat (30 e 75 s),
+rilettura della credenziale ogni 30 s e subito su revoca, sospensione o modifica
+dell'applicazione, limiti (10 connessioni per credenziale, 200 per tenant, 256 in attesa di
+`auth`, coda di 4096, scrittura a tempo di 10 s), codici di chiusura 1001-4429;
+`GET /api/v1/events/types`. Nessun dato nel database, nessuna vista nuova in pannello e TUI.
+L'attesa resta nel pezzo 3: Asterisk 22.11 pubblica `ChannelHold`/`ChannelUnhold` anche per i
+canali fuori da Stasis (provato dalla f4c). Prova end-to-end f4c verde su debian-12 e
+alpine-3.22 nei giri completi (4889 e 4890 verifiche); suite della workspace
+3842 test verdi (1 saltato). Backlog della Fase 11: un evento per le chiamate che escono dall'istantanea senza
+`call.ended` (consultazione assorbita da un trasferimento assistito, `call.ended` non risolto
+entro 2 s) e i minori della revisione (dettaglio nel JOURNAL del 2026-12-09, «Fase 4, pezzo
+3»). Prossimo: pezzo 4, chiamate degli interni in Stasis (ADR nuova).
+
 ## Fase 4, pezzo 2: applicazioni, token e prime risorse della v1 (branch `feat/phase4-apps-tokens`, chiuso)
 
 Applicazioni del tenant (nome, descrizione, permessi per modulo senza `Users` né
@@ -295,7 +321,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 1 | MVP telefonico: chiamate base end-to-end; comprende la verifica end-to-end di una chiamata (registrazione SIP su Asterisk reale) lasciata aperta dalla Fase 0 | In corso. Pezzo 1 (chiamate end-to-end: rotte, trunk per IP, reload via ARI, chiamate attive, test SIPp) chiuso (merge in `develop` il 2026-10-18); pezzo 2 (pagine UI, più trunk `ip` approvati dalla piattaforma) chiuso (merge in `develop` il 2026-10-29); pezzo 3 (TUI) chiuso (merge in `develop` il 2026-10-30); pezzo 4 (registro chiamate, CDR) chiuso (merge in `develop` il 2026-10-30): la Fase 1 è chiusa |
 | 2 | Applicazioni core (catalogo §1-§5 e parti di §9-§11) | In corso, in otto pezzi nell'ordine del catalogo. Pezzo 1 (interni avanzati: classi di servizio, più telefoni e cellulare, postazioni condivise; web e TUI) chiuso (merge in `develop` il 2026-11-09). Pezzo 2 (instradamento: orari, regole delle rotte, failover, costo, limite di canali; web e TUI) chiuso (merge in `develop` il 2026-11-16). Pezzo 3 (applicazioni di chiamata, §3: audio, IVR, ring group, code e follow-me, spec `docs/superpowers/specs/2026-11-16-phase2-call-apps-design.md`) chiuso (merge in `develop` il 2026-11-23). Pezzo 4 (parcheggio, paging e filtro segretaria via ARI, spec `docs/superpowers/specs/2026-11-24-phase2-call-services-design.md`) chiuso (merge in `develop` il 2026-11-25). Pezzo 5 (segreteria nativa e conferenze via ARI, §4, spec `docs/superpowers/specs/2026-11-25-phase2-voicemail-conferences-design.md`) chiuso (merge in `develop` il 2026-11-30). Pezzo 6 (registrazioni ed esportazione del registro, §5, spec `docs/superpowers/specs/2026-11-30-phase2-recordings-design.md`) chiuso (merge in `develop` il 2026-12-01), con la prova end-to-end (sezione 16l) verde su debian-12 e alpine-3.22. Pezzo 7 (sicurezza, §9: firewall applicativo, rilevamento delle intrusioni, controllo dell'hardening, spec `docs/superpowers/specs/2026-12-01-phase2-security-design.md`) chiuso (merge in `develop` il 2026-12-02), con la prova end-to-end (sezione 16m) verde su debian-12 e alpine-3.22. Pezzo 8 (backup e ripristino, §11, spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`) chiuso (merge in `develop` il 2026-12-04): backup interni opzionali e spenti di default, ripristino di un tenant a caldo e ripristino completo a freddo, prova end-to-end nella sezione 16n verde su debian-12 e alpine-3.22. La Fase 2 è chiusa |
 | 3 | Provisioning e rubriche | **Chiusa** il 2026-12-08, in otto pezzi (spec `docs/superpowers/specs/2026-12-04-phase3-decomposition.md`): telefoni e provisioning HTTPS (16o), catalogo dei modelli e tasti (16p), file personalizzati e firmware (16q), SIP su TLS e SRTP (16r), TFTP integrato e guida DHCP (16s; Plug-and-Play rinviato alla Fase 11), rubrica condivisa e nome del chiamante (16t), contatti personali e legame utente-interno (16u), directory per i telefoni (16v). Pezzi 1-7 in `develop`, pezzo 8 sul branch `feat/phase3-phone-directory` in attesa del merge. Giro completo verde su debian-12 (4448 verifiche) e alpine-3.22 (4450). Criteri d'uscita, eccezioni dichiarate e prove a mano su hardware nella voce «Fase 3 chiusa» |
-| 4 | API/WebSocket/Web CTI | In corso, in pezzi (scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 1 (utenti e ruoli, scheletro della v1 con errore unico, cursore e OpenAPI, recupero dalla piattaforma; spec `docs/superpowers/specs/2026-12-08-phase4-users-roles-design.md`) chiuso (merge in `develop`): prova end-to-end f4a verde su debian-12 e alpine-3.22 nei giri completi (4584 e 4585 verifiche), suite della workspace 3600 test verdi. Pezzo 2 (applicazioni, token e prime risorse della v1: Bearer, limiti, rubrica, personali, storico e chiamate attive; spec `docs/superpowers/specs/2026-12-09-phase4-apps-tokens-design.md`) chiuso (merge in `develop`): prova end-to-end f4b verde su debian-12 e alpine-3.22 nei giri completi (4772 e 4773 verifiche), suite della workspace 3728 test verdi (1 saltato). Prossimo: pezzo 3 (eventi WebSocket) |
+| 4 | API/WebSocket/Web CTI | In corso, in pezzi (scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 1 (utenti e ruoli, scheletro della v1 con errore unico, cursore e OpenAPI, recupero dalla piattaforma; spec `docs/superpowers/specs/2026-12-08-phase4-users-roles-design.md`) chiuso (merge in `develop`): prova end-to-end f4a verde su debian-12 e alpine-3.22 nei giri completi (4584 e 4585 verifiche), suite della workspace 3600 test verdi. Pezzo 2 (applicazioni, token e prime risorse della v1: Bearer, limiti, rubrica, personali, storico e chiamate attive; spec `docs/superpowers/specs/2026-12-09-phase4-apps-tokens-design.md`) chiuso (merge in `develop`): prova end-to-end f4b verde su debian-12 e alpine-3.22 nei giri completi (4772 e 4773 verifiche), suite della workspace 3728 test verdi (1 saltato). Pezzo 3 (eventi in tempo reale: `GET /api/v1/events` in WebSocket con catalogo, istantanea, ripresa e heartbeat; spec `docs/superpowers/specs/2026-12-10-phase4-events-design.md`) chiuso sul branch `feat/phase4-events`: prova end-to-end f4c verde su debian-12 e alpine-3.22 nei giri completi (4889 e 4890 verifiche), suite della workspace 3842 test verdi (1 saltato). Prossimo: pezzo 4 (chiamate degli interni in Stasis, ADR nuova) |
 | 5 | Instradamento dinamico e Attuatori (distinzione kickoff §0.1) | Da fare; `yggdrasil-heimdall` vuoto |
 | 6 | AI Agents v1: vault, tre tipi di tool, tool di sistema, tre fasi, Agent Studio | Da fare; `yggdrasil-bifrost`, `yggdrasil-vault`, `yggdrasil-sandbox`, `muspell` vuoti |
 | 7 | Contact center | Da fare |

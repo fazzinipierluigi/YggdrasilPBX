@@ -41,7 +41,8 @@ pub struct ErrorDetail {
     /// `duplicate`, `in_use`, `last_user_manager`, `unsupported_auth_source`,
     /// `method_not_allowed`, `user_required`, `token_expired`,
     /// `token_revoked`, `application_disabled`, `rate_limited`,
-    /// `limit_reached`, `import_rejected`, `internal`.
+    /// `limit_reached`, `import_rejected`, `too_many_connections`,
+    /// `unavailable`, `internal`.
     pub code: String,
     /// Messaggio in italiano per chi legge.
     pub message: String,
@@ -159,6 +160,26 @@ impl ApiError {
         );
         error.retry_after = Some(secs);
         error
+    }
+
+    /// 429: troppe connessioni aperte del WebSocket degli eventi con la
+    /// stessa credenziale o nello stesso tenant.
+    pub fn too_many_connections() -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_connections",
+            "Troppe connessioni aperte: chiudine una e riprova.",
+        )
+    }
+
+    /// 503: troppe connessioni del WebSocket degli eventi in attesa del
+    /// primo messaggio.
+    pub fn unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "Servizio momentaneamente non disponibile: riprova fra poco.",
+        )
     }
 
     /// 422: importazione rifiutata, con le righe sbagliate.

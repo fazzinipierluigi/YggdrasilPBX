@@ -11,8 +11,16 @@
 //! ([`crate::services::hotdesk::run_hotdesk_events`]): gli eventi
 //! `YggHotDesk` aggiornano lo specchio di AstDB in MongoDB, le risposte di
 //! `ygg-astdb` tornano al client di AstDB, e a ogni connessione ad ARI lo
-//! specchio si riallinea da AstDB. Con lo stesso token girano l'allineamento
-//! di follow-me e operatori fra AstDB e MongoDB
+//! specchio si riallinea da AstDB. Dopo le postazioni una diramazione
+//! ([`crate::events::pipeline::fan_out`]) manda ogni evento prima al registro
+//! chiamate e poi agli eventi in tempo reale delle chiamate
+//! ([`crate::events::pipeline::run_call_events`], in un task a sé: un loro
+//! guasto non tocca il registro) e allo stato degli interni
+//! ([`crate::events::pipeline::run_extension_states`], anch'esso in un task
+//! a sé, con gli endpoint letti da ARI e il `watch` delle chiamate attive).
+//! La diramazione non ascolta lo spegnimento: si ferma quando le postazioni
+//! escono, dopo aver inoltrato gli ultimi eventi. Con lo stesso token girano
+//! l'allineamento di follow-me e operatori fra AstDB e MongoDB
 //! ([`crate::services::queue_agents::run_state_sync`]) e l'applicazione ARI
 //! che registra gli audio dal telefono ([`crate::sound_recorder`]), con
 //! accanto quella dei servizi di chiamata ([`crate::call_services`]:
@@ -37,6 +45,22 @@ use axum::Router;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_asterisk_supervisor::SupervisorConfig;
+
+/// Task avviato con `tokio::spawn` e interrotto se chi lo aspetta viene
+/// lasciato (per esempio quando un altro ramo del `try_join!` fallisce).
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl AbortOnDrop {
+    async fn join(mut self) -> Result<(), tokio::task::JoinError> {
+        (&mut self.0).await
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// Nome dell'applicazione Stasis con cui il client degli eventi si iscrive.
 const ARI_APP: &str = "yggdrasil";
@@ -87,10 +111,20 @@ pub async fn run_with_asterisk(
     );
     let events_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
     // Gli eventi ARI passano prima dalle postazioni condivise (specchio di
-    // AstDB, riallineamento a ogni connessione) e poi, invariati, al
-    // registro chiamate.
+    // AstDB, riallineamento a ogni connessione) e poi, invariati, alla
+    // diramazione: prima al registro chiamate, poi agli eventi in tempo
+    // reale.
     let (call_events_tx, hotdesk_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (fan_tx, fan_rx) = tokio::sync::mpsc::unbounded_channel();
     let (cdr_tx, call_events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (live_calls_tx, live_calls_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (extensions_tx, extensions_rx) = tokio::sync::mpsc::unbounded_channel();
+    let extensions_calls = active_calls.subscribe();
+    let extensions_client = yggdrasil_ari::AriClient::new(
+        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
+        asterisk_config.ari_username.clone(),
+        asterisk_config.ari_password.clone(),
+    );
     let events_cancel = cancel.clone();
     let events_fut = async move {
         yggdrasil_ari::run_events(
@@ -170,10 +204,58 @@ pub async fn run_with_asterisk(
             hotdesk_mongo,
             hotdesk,
             hotdesk_rx,
-            cdr_tx,
+            fan_tx,
             async move { hotdesk_cancel.cancelled().await },
         )
         .await;
+        Ok::<(), String>(())
+    };
+
+    // Finisce quando le postazioni chiudono `fan_tx`, dopo gli ultimi
+    // eventi: il registro chiamate li riceve tutti.
+    let fan_fut = async move {
+        crate::events::pipeline::fan_out(fan_rx, vec![cdr_tx, live_calls_tx, extensions_tx]).await;
+        Ok::<(), String>(())
+    };
+
+    // Eventi delle chiamate in un task a sé: un loro panico non ferma il
+    // servizio né il registro chiamate.
+    let live_calls_cancel = cancel.clone();
+    let live_calls_task = crate::events::pipeline::run_call_events(
+        mongo.clone(),
+        services.events().clone(),
+        live_calls_rx,
+        async move { live_calls_cancel.cancelled().await },
+    );
+    let live_calls_fut = async move {
+        if AbortOnDrop(tokio::spawn(live_calls_task))
+            .join()
+            .await
+            .is_err()
+        {
+            tracing::error!("eventi delle chiamate: errore interno, eventi fermati");
+        }
+        Ok::<(), String>(())
+    };
+
+    // Stato degli interni, anch'esso in un task a sé.
+    let extensions_cancel = cancel.clone();
+    let extensions_task = crate::events::pipeline::run_extension_states(
+        mongo.clone(),
+        services.events().clone(),
+        std::sync::Arc::new(extensions_client),
+        extensions_calls,
+        extensions_rx,
+        async move { extensions_cancel.cancelled().await },
+    );
+    let extensions_fut = async move {
+        if AbortOnDrop(tokio::spawn(extensions_task))
+            .join()
+            .await
+            .is_err()
+        {
+            tracing::error!("stato degli interni: errore interno, eventi fermati");
+        }
         Ok::<(), String>(())
     };
 
@@ -250,7 +332,10 @@ pub async fn run_with_asterisk(
         asterisk_fut,
         events_fut,
         hotdesk_fut,
+        fan_fut,
         cdr_fut,
+        live_calls_fut,
+        extensions_fut,
         tui_fut,
         state_sync_fut,
         recorder_fut,

@@ -3706,3 +3706,105 @@ WebSocket nel pezzo 3; limiti di frequenza fissi (60 con 10 al secondo) e in mem
 al riavvio; la soglia dei token sbagliati è quella dei login del pannello (`web_login`); un token
 revocato dopo un backup torna valido dopo il ripristino e va revocato di nuovo; le altre risorse
 restano sulla REST di oggi finché i pezzi 7 e 8 non le portano nella v1.
+
+## 2026-12-09 — Fase 4, pezzo 3: eventi in tempo reale (WebSocket); prova end-to-end f4c (Task 7)
+
+Pezzo 3 della Fase 4 (spec `docs/superpowers/specs/2026-12-10-phase4-events-design.md`, piano
+`docs/superpowers/plans/2026-12-10-phase4-events.md`) completato sul branch
+`feat/phase4-events`. Task 1: varianti `ChannelHold`, `ChannelUnhold` ed `EndpointStateChange`
+di `AriCallEvent`, ignorate dal collettore del registro e dallo specchio delle postazioni;
+`Collector::peek` (istantanea non distruttiva di una chiamata aperta) e `call_of_channel`;
+modulo `events` con catalogo di otto tipi, busta e dati, `EventBus` in `ServicesShared` (canale
+`broadcast`, finestra di ripresa per tenant, istantanea). Task 2: `CallTracker` puro con un
+`Collector` suo, risoluzione con `to_record` e `censor` dello storico in due viste e tempo
+massimo di 2 s, diramazione `events::fan_out` fra registro chiamate e inseguitore in
+`lifecycle.rs`. Task 3: `ExtensionTracker` puro, stato degli interni dai canali dell'endpoint
+e dalla registrazione, rilettura degli interni a ogni connessione ad ARI, ogni 60 s e su un
+endpoint sconosciuto (al più ogni 10 s). Task 4: `GET /api/v1/events` con i tre modi della
+credenziale, sottoscrizione, istantanea e consegna; `GET /api/v1/events/types`; rotte e schemi
+nell'OpenAPI, due `SelfRoute`. Task 5: ripresa, heartbeat, limiti delle connessioni e dei
+messaggi, rilettura della credenziale ogni 30 s e subito su avviso
+(`EventBus::credentials_changed` da `services::applications`), chiusura alla scadenza del token.
+Task 6: sezione `f4c` dopo la f4b con la sola 16c come dipendenza (`[f4c]=16c`), client
+`/root/f4c-ws.py` con la sola libreria standard, scenario SIPp `uas-hold.xml`; casi 1-13 della
+spec §15; scostamenti annotati in testa alla sezione.
+
+Decisioni (ruling del registro del pezzo):
+- Ruling: `peek` e le varianti ARI nel Task 1 insieme al bus, così i tre task paralleli partono
+  dagli stessi tipi; il Task 1 tocca il registro chiamate solo con aggiunte, provate dai suoi
+  test invariati.
+- Ruling: Task 2 nel checkout principale e Task 4 in un worktree a parte, in parallelo; Task 3
+  dopo il Task 2. Al più due worktree che compilano insieme.
+- Ruling: `fan_out` non ascolta lo spegnimento e finisce quando il canale d'ingresso si chiude
+  (deroga alla firma del brief): il registro chiamate non deve cambiare comportamento allo
+  spegnimento.
+- Ruling: pubblicazione di un evento e modifica dell'istantanea atomiche nel bus
+  (`TenantEvent.snapshot`), dopo che la revisione del Task 4 ha visto un secondo `subscribe`
+  perdere eventi e `Snapshot.seq` non atomico con `publish`.
+- Ruling: la §10.7 della spec vince sulla §10.2: il motivo di chiusura è solo il codice.
+- Ruling: tempo massimo di 10 s per ogni scrittura sul socket (`ProtocolTimings.write`), e
+  abbandono senza chiusura: senza, un client fermo bloccava i timer e teneva il posto.
+- Ruling: la consultazione assorbita da un trasferimento assistito e una chiamata il cui
+  `call.ended` non si risolve entro 2 s escono dall'istantanea senza `call.ended`: chiuso con
+  la documentazione (spec §6.3, README); il client si riallinea con l'istantanea alla
+  riconnessione o al `subscribe`. Un evento vero va nel backlog della Fase 11 (per la
+  consultazione assorbita non c'è nemmeno un record dello storico).
+- L'attesa non è stata spostata al pezzo 4 (Ruling 9 della spec): Asterisk 22.11 pubblica
+  `ChannelHold`/`ChannelUnhold` anche per i canali fuori da Stasis, e la f4c lo prova con
+  `party` 149 su entrambi i sistemi.
+
+Due comportamenti di Asterisk 22.11 trovati dalla f4c, con un fix del server ciascuno:
+- alla REGISTER di un telefono (qualify spento) Asterisk manda solo `PeerStatusChange`
+  (`Reachable`) e `ContactStatusChange` (`NonQualified`), con lo stato nel campo `endpoint`, e
+  mai `EndpointStateChange`: la registrazione diventava `extension.state` solo alla rilettura
+  di 60 s. Ora `yggdrasil-ari` traduce i due eventi in `EndpointStateChange`. Il campo `peer` di
+  `PeerStatusChange` non è un canale: tipizzato come `AriChannel` faceva fallire la lettura
+  dell'intero evento, e ora si legge come canale solo per `Dial` (test
+  `peer_and_contact_status_carry_endpoint_state`);
+- nel trasferimento cieco con REFER Asterisk manda un `ChannelUnhold` spurio al canale di chi
+  trasferisce, che non era in attesa: il client vedeva `call.resumed` prima di
+  `call.transferred`. Ora l'inseguitore tiene i canali in attesa di ogni chiamata e manda
+  `call.resumed` solo per un canale in attesa (test `unhold_without_hold_is_ignored`); la f4c
+  controlla che nel trasferimento non ci siano `call.held` né `call.resumed`.
+
+Altri difetti trovati dalle prove e dalle revisioni: la f4a confrontava l'elenco esatto delle
+rotte dell'OpenAPI e falliva sulle due rotte nuove degli eventi, che ora esclude per percorso
+esatto (le prova la f4c); lo spegnimento non interrompeva una lettura lenta di MongoDB o di ARI
+nel ciclo dello stato degli interni (`lifecycle::clean_shutdown_stops_both_subsystems_successfully`
+andava oltre il tempo massimo).
+
+`tokio-tungstenite` (già nel `Cargo.lock` tramite axum e `yggdrasil-ari`, stessa versione) è
+diventato una dipendenza normale del server, non più solo di sviluppo: il lettore del WebSocket
+ricava la chiusura 1009 dall'errore `Capacity` di tungstenite.
+
+Corsa ereditata, non introdotta dal pezzo: allo spegnimento il registro chiamate svuota il suo
+canale con `try_recv` (`cdr/writer.rs`): prende solo gli eventi già in coda, e quelli ancora in
+viaggio a monte (postazioni, diramazione) possono andare persi. La diramazione non la peggiora (finisce solo quando il canale d'ingresso si chiude); la soluzione è
+che il registro esca a `recv() == None`. Va nel backlog della Fase 11.
+
+Backlog della Fase 11 dalla revisione finale: evento per le chiamate che escono dall'istantanea
+senza `call.ended`; `live_calls` senza limite; chiusura 1011 su un errore transitorio di MongoDB
+durante la rilettura della credenziale; un test con il boot vuoto in `bus.rs`; finestre di
+ripresa dei tenant fermi potate solo a `publish` e alla lettura; `at` vuoto su un istante fuori
+intervallo; `open_full`/`open_masked` ridondanti; doppia rilettura degli interni all'avvio;
+`unknown_reloads` mai ripulita; `now_ms` duplicato; commento lungo in `lifecycle.rs`; test
+`second_subscribe_keeps_queued_events` e `stalled_writer_frees_slot` legati ai tempi; circa 400
+query per avviso con 200 connessioni (accettato dalla §10.6); un client che scrive a gocce sotto
+i 10 s per scrittura tiene il task; caso 10 della f4c (ripresa) vicino al caso 5; caso 13 della
+f4c debole (il modulo scrive solo in caso di errore); limite di 256 connessioni in attesa di
+`auth` senza limite per IP; corsa del registro allo spegnimento (sopra).
+
+Esito: f4c 117 verifiche su debian-12 e su alpine-3.22; giro completo verde su
+debian-12 con 4889 verifiche e su alpine-3.22 con 4890; suite della workspace
+(`packaging/dev/test.sh --all`) 3842 test verdi (1 saltato). Il primo giro completo di alpine-3.22, in parallelo
+con quello di debian-12, è fallito nella 16i su un controllo a tempo che non tocca gli eventi
+(«operatore sparito da Asterisk e da AstDB: la copia lo rimette in coda entro 40 s»,
+allineamento `sync_tenant` delle code); il secondo giro è passato intero. Lo stesso controllo
+non era mai fallito prima: da tenere d'occhio con la 16l fra quelli sensibili al carico.
+
+Limiti: la coda `broadcast` da 4096 è una sola per tutti i tenant, e un tenant molto rumoroso
+può portare a 4410 `lagged` i client lenti degli altri; con `*` un tipo che diventa permesso
+dopo il `subscribe` non entra da solo; un tenant appena creato entra negli eventi di stato degli
+interni entro 60 s; finestra di ripresa, istantanee e contatori in memoria, azzerati al
+riavvio; l'attesa fatta dal server e i trasferimenti dall'API arrivano con i pezzi 4 e 5,
+webhook nel pezzo 9, Web CTI nel pezzo 11.

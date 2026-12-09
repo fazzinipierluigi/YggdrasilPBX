@@ -1888,10 +1888,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a` e la `f4b` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b` e la `f4c` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2898,6 +2898,46 @@ f4b. Applicazioni, token e prime risorse della v1 (Fase 4, pezzo 2). Gira dopo l
     interne del pannello restano provate dove già lo erano: export dello storico nella 16l e
     nella 16t, export e import della rubrica nella 16t, export e import dei personali nella
     16u. Il seed delle ACL finisce alla versione 10 (16t, 16u e 16v).
+f4c. Eventi in tempo reale (Fase 4, pezzo 3). Gira dopo la f4b e prima dei controlli finali e
+    vuole solo la 16c (`[f4c]=16c`); fa login propri di `mrossi` di acme e di beta e della
+    piattaforma. Client: `/root/f4c-ws.py`, scritto dalla sezione con la sola libreria standard
+    di python3 (nessun pacchetto nuovo nelle immagini: `curl` 7.88 di debian non ha
+    WebSocket, `websocat` non è in debian-12). Apre `ws://` o `wss://` (certificato non
+    verificato), manda l'intestazione, il cookie o il messaggio `auth`, sottoscrive, risponde ai
+    ping, scrive ogni messaggio ricevuto in `/root/f4c-<nome>.jsonl` (`{"ping": true}` per i
+    ping del server) e la chiusura in `/root/f4c-<nome>.close.json` (`code`, `reason`, `by`,
+    `at`; per un'apertura rifiutata `http_status`, `body` e `www_authenticate`). Il token si
+    legge da un file (modo 600) e non compare mai sulla riga di comando né nell'output
+    (`f4c_show` oscura ogni token intero). Scenario SIPp nuovo `sipp/uas-hold.xml`: il telefono
+    risponde, dopo 2 s manda un re-INVITE `sendonly` (attesa), dopo altri 2 s uno `sendrecv`
+    (ripresa), poi aspetta il BYE di chi ha chiamato. Risorse: applicazioni `f4c-eventi`
+    (`ActiveCalls: Elenco`, `Extensions: Elenco`), `f4c-chiamate` (solo `ActiveCalls`) e
+    `f4c-interni` (solo `Extensions`), utente `f4c-privacy` (`tenant-admin` e `privacy-admin`
+    dalla piattaforma: `privacy-admin` da solo non ha `ActiveCalls`), interni 149 e 151 (porte
+    5099 e 5100), DID `0612000149`, chiamante esterno `0699887766`, verificati liberi
+    nell'intero script. Casi (spec §15): catalogo di otto tipi con `allowed` per credenziale e
+    le due rotte degli eventi nell'OpenAPI; primo messaggio `auth`, `subscribe ["*"]`,
+    `authenticated`, `subscribed` e istantanea con 149 `offline` (la sezione aspetta, con
+    client brevi e al più 75 s, che l'istantanea abbia 149: l'elenco degli interni si rilegge
+    ogni 60 s); registrazione di 149 (`extension.state` `registered`, `idle`); chiamata dal
+    provider al DID con `call.started`, `call.ringing`, `call.answered`, `call.ended`
+    (`answered`) e `extension.state` `ringing`, `busy`, `idle`, controllando l'ordine di
+    ciascuna delle due sequenze (vengono da due fonti), il chiamante mascherato in ogni evento e
+    `call.ended` uguale a `GET /api/v1/cdr/{id}`; lo stesso flusso col cookie di `f4c-privacy`
+    con il numero completo, e 403 con l'`Origin` di un altro sito; trasferimento cieco
+    (`uas-refer.xml`) con `call.transferred` `blind`, un solo `call.answered` e nessun
+    `call.held` né `call.resumed`; attesa e ripresa con `party` 149; isolamento (una chiamata di
+    beta-100 verso se stesso non arriva ad acme, `Yggdrasil-Tenant: beta` 403
+    `tenant_mismatch`, `call.*` col token senza `ActiveCalls` in `denied`); ripresa con
+    `resume_after` senza buchi né doppioni e, con un id inventato, `resumed: false` e
+    istantanea; revoca del token (4401 `token_revoked` entro 2 s) e sospensione
+    dell'applicazione (4401 `application_disabled`); ingresso (token nella query ignorato, 4408
+    `auth_timeout`, token sbagliato nel primo messaggio con 4401 e un evento `api` nel
+    rilevamento, che da 127.0.0.1 ha esito `ignorato_fidato`, `ping`/`pong`, un ping del server
+    entro 35 s); nessun token nel log del servizio né nei file del client, nessun numero
+    esterno nelle righe del modulo degli eventi. La f4a esclude le due rotte degli eventi
+    (`GET /api/v1/events` e `/api/v1/events/types`) dal confronto dell'OpenAPI, come quelle del
+    pezzo 2. Esito: 117 verifiche su debian-12 e su alpine-3.22.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

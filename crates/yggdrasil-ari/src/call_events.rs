@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{calls::parse_ari_time_ms, client::AriChannel};
+use crate::{
+    calls::parse_ari_time_ms,
+    client::{AriChannel, AriEndpoint},
+};
 
 /// Messaggio inoltrato al collettore delle chiamate.
 // Vedi `AriCallEvent`: nessun boxing, il collettore consuma un messaggio per volta.
@@ -80,6 +83,16 @@ pub enum AriCallEvent {
         transfer_target: Option<AriChannel>,
         result: String,
     },
+    /// Un canale va in attesa (re-INVITE `sendonly`/`inactive` del
+    /// telefono, o attesa chiesta da Asterisk). Il registro chiamate lo
+    /// ignora.
+    ChannelHold(AriChannel),
+    /// Il canale torna dall'attesa. Il registro chiamate lo ignora.
+    ChannelUnhold(AriChannel),
+    /// Cambia lo stato di un endpoint (`online`, `offline`, ...): da
+    /// `EndpointStateChange`, `PeerStatusChange` o `ContactStatusChange`.
+    /// Il registro chiamate lo ignora.
+    EndpointStateChange(AriEndpoint),
 }
 
 #[derive(Deserialize)]
@@ -102,8 +115,10 @@ struct Raw {
     cause_txt: Option<String>,
     #[serde(default)]
     caller: Option<AriChannel>,
+    /// Canale in `Dial`; in `PeerStatusChange` è un altro oggetto (lo stato
+    /// del peer): si interpreta solo per `Dial`.
     #[serde(default)]
-    peer: Option<AriChannel>,
+    peer: Option<Value>,
     #[serde(default)]
     dialstring: Option<String>,
     #[serde(default)]
@@ -130,6 +145,8 @@ struct Raw {
     transferer_second_leg: Option<AriChannel>,
     #[serde(default)]
     transfer_target: Option<AriChannel>,
+    #[serde(default)]
+    endpoint: Option<AriEndpoint>,
 }
 
 fn now_ms() -> i64 {
@@ -169,7 +186,7 @@ pub fn parse_call_event(text: &str) -> Option<CallEvent> {
         },
         "Dial" => AriCallEvent::Dial {
             caller: raw.caller,
-            peer: raw.peer?,
+            peer: serde_json::from_value(raw.peer?).ok()?,
             dialstring: raw.dialstring.unwrap_or_default(),
             dialstatus: raw.dialstatus.unwrap_or_default(),
         },
@@ -209,6 +226,15 @@ pub fn parse_call_event(text: &str) -> Option<CallEvent> {
             transfer_target: raw.transfer_target,
             result: raw.result.unwrap_or_default(),
         },
+        "ChannelHold" => AriCallEvent::ChannelHold(raw.channel?),
+        "ChannelUnhold" => AriCallEvent::ChannelUnhold(raw.channel?),
+        // Asterisk 22 alla REGISTER (e alla scadenza) di un telefono
+        // pubblica solo PeerStatusChange e ContactStatusChange, con lo stato
+        // dell'endpoint nel campo `endpoint`: valgono come
+        // EndpointStateChange.
+        "EndpointStateChange" | "PeerStatusChange" | "ContactStatusChange" => {
+            AriCallEvent::EndpointStateChange(raw.endpoint?)
+        }
         _ => return None,
     };
     Some(CallEvent::Event { at_ms, event })
@@ -420,6 +446,83 @@ mod tests {
                 assert_eq!(result, "Success");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_hold_unhold_and_endpoint_state() {
+        // Forme di un Asterisk 22 reale (`rest-api/events.json`).
+        let (_, e) = parse(json!({
+            "type": "ChannelHold", "channel": chan("1.1"), "musicclass": "default",
+            "asterisk_id": "02:42:ac:11:00:02"
+        }));
+        assert!(matches!(e, AriCallEvent::ChannelHold(c) if c.id == "1.1"));
+        let (_, e) = parse(json!({
+            "type": "ChannelUnhold", "channel": chan("1.1"),
+            "asterisk_id": "02:42:ac:11:00:02"
+        }));
+        assert!(matches!(e, AriCallEvent::ChannelUnhold(c) if c.id == "1.1"));
+        let (at, e) = parse(json!({
+            "type": "EndpointStateChange",
+            "endpoint": {
+                "technology": "PJSIP", "resource": "acme-100", "state": "online",
+                "channel_ids": []
+            },
+            "asterisk_id": "02:42:ac:11:00:02"
+        }));
+        assert_eq!(at, 1_793_348_042_123);
+        match e {
+            AriCallEvent::EndpointStateChange(endpoint) => {
+                assert_eq!(endpoint.technology, "PJSIP");
+                assert_eq!(endpoint.resource, "acme-100");
+                assert_eq!(endpoint.state.as_deref(), Some("online"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Senza i campi necessari: nessun evento.
+        for kind in ["ChannelHold", "ChannelUnhold", "EndpointStateChange"] {
+            let v = json!({"type": kind});
+            assert!(parse_call_event(&v.to_string()).is_none(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn peer_and_contact_status_carry_endpoint_state() {
+        // Asterisk 22.11 alla REGISTER di un telefono (qualify spento): solo
+        // PeerStatusChange e ContactStatusChange, nessun EndpointStateChange
+        // (eventi grezzi della prova f4c). Lo stato dell'endpoint è nel
+        // campo `endpoint` di entrambi.
+        let endpoint = json!({
+            "technology": "PJSIP", "resource": "acme-149", "state": "online",
+            "channel_ids": []
+        });
+        let peer = json!({
+            "type": "PeerStatusChange", "endpoint": endpoint,
+            "peer": {"peer_status": "Reachable"},
+            "asterisk_id": "02:42:ac:11:00:02"
+        });
+        let contact = json!({
+            "type": "ContactStatusChange", "endpoint": endpoint,
+            "contact_info": {
+                "uri": "sip:acme-149@172.19.0.3:5099", "contact_status": "NonQualified",
+                "aor": "acme-149", "roundtrip_usec": "0"
+            },
+            "asterisk_id": "02:42:ac:11:00:02"
+        });
+        for event in [peer, contact] {
+            let (_, e) = parse(event);
+            match e {
+                AriCallEvent::EndpointStateChange(endpoint) => {
+                    assert_eq!(endpoint.technology, "PJSIP");
+                    assert_eq!(endpoint.resource, "acme-149");
+                    assert_eq!(endpoint.state.as_deref(), Some("online"));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for kind in ["PeerStatusChange", "ContactStatusChange"] {
+            let v = json!({"type": kind});
+            assert!(parse_call_event(&v.to_string()).is_none(), "{kind}");
         }
     }
 
