@@ -302,7 +302,7 @@ Stati: `Guarding` (timeout da annullare) → `Bridging` (bridge e gamba in creaz
 | `LegAnswered` | `Ringing` | `Answer(caller)` (idempotente), `Register` |
 | `LegDestroyed` | `Ringing` | `RemoveFromBridge(caller)`, `DestroyBridge`, `ReadResult(caller)` |
 | `Result(status, cause)` | `Resulting` | `SetVar DIALSTATUS`, `SetVar YGG_DIALCAUSE`, `SetVar YGG_SC_HANDLED=1`, `Continue(caller)` |
-| `Result` vuoto o illeggibile | `Resulting` | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=0`, `YGG_SC_HANDLED=1`, `Continue` **[scelta mia]** |
+| `Result` vuoto o illeggibile | `Resulting` | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE` vuota, `YGG_SC_HANDLED=1`, `Continue` **[scelta mia]** (nota 2026-12-09: vuota e non `0`, perché `Hangup(0)` scrive un avviso e chiude con 16 come `Hangup()` vuoto) |
 | `LegDestroyed` o `CallerDestroyed` | `Talking` | `Hangup` dell'altra parte, `DestroyBridge`, `Unregister` |
 | `CallerDestroyed` | `Ringing` o prima | `HangupLeg` se c'è, `DestroyBridge` se c'è |
 | `Transfer { channel, replaced }` | `Talking` | lega `channel` alla sessione al posto di `replaced`; nessuna chiusura |
@@ -446,7 +446,7 @@ Asterisk.
 | variabili della gamba | `YGG_SC_FROM` (`uniqueid` di chi chiama) e le `LEG_INHERITED_VARS` (11) |
 | `dial` della gamba | `POST /channels/{leg}/dial?caller={chi chiama}`, senza `timeout` |
 | fine dopo la risposta | `DELETE /channels/{id}?reason=normal` dell'altra parte |
-| esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=0` |
+| esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE` vuota (nota 2026-12-09: era `0`; `Hangup(0)` su Asterisk 22.11 scrive un avviso e chiude con 16) |
 | riconnessione | attesa da 1 s a 30 s come `yggdrasil_ari::stasis`; riconciliazione a ogni `Connected` |
 | e2e | sezione `f4d`, `[f4d]=16c` in `e2e_select`, dopo la `f4c` e prima della 17; interni 152, 153 e 154 (porte 5111, 5112 e 5113), DID `0612000152`, chiamante esterno `0699887755`, variabili e file con il prefisso `f4d_`, tutti verificati liberi nell'intero script |
 

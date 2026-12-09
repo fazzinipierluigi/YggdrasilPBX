@@ -32,6 +32,7 @@ mod call_services_conference;
 mod call_services_filter;
 mod call_services_paging;
 mod call_services_parking;
+mod calls_app;
 mod cdr_stasis;
 mod cdr_writer;
 mod classes;
