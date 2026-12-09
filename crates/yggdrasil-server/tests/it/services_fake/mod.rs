@@ -11,7 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use yggdrasil_ari::{
-    AppOriginate, AriBridge, AriChannel, AriError, MuteDirection, StasisEvent, StasisMessage,
+    AppCreate, AppOriginate, AriBridge, AriChannel, AriError, MuteDirection, StasisEvent,
+    StasisMessage,
 };
 use yggdrasil_server::call_services::ServicesAri;
 use yggdrasil_server::sound_recorder::AriFuture;
@@ -37,6 +38,9 @@ pub struct FakeAri {
     /// `channel_id` della richiesta o, senza, `orig-{n}` per la `n`-esima
     /// (da 1).
     originated: Mutex<Vec<AppOriginate>>,
+    /// Richieste di `POST /channels/create`, in ordine; il canale creato è
+    /// il `channel_id` della richiesta.
+    created: Mutex<Vec<AppCreate>>,
     /// Se c'è, ogni originate manda subito `Destroyed` del canale nuovo su
     /// questa coda e risponde solo dopo: un telefono che fallisce prima della
     /// risposta di `POST /channels`.
@@ -91,6 +95,10 @@ impl FakeAri {
 
     pub fn originated(&self) -> Vec<AppOriginate> {
         self.originated.lock().unwrap().clone()
+    }
+
+    pub fn created(&self) -> Vec<AppCreate> {
+        self.created.lock().unwrap().clone()
     }
 
     /// `method` fallisce le prossime `times` volte.
@@ -382,5 +390,35 @@ impl ServicesAri for FakeAri {
             }
             outcome.map(|()| id)
         })
+    }
+
+    fn create_channel<'a>(&'a self, request: &'a AppCreate) -> AriFuture<'a, String> {
+        self.log(format!("create {}", request.endpoint));
+        let outcome = self.outcome("create_channel");
+        self.created.lock().unwrap().push(request.clone());
+        let id = request.channel_id.clone();
+        Box::pin(async move { outcome.map(|()| id) })
+    }
+
+    fn dial<'a>(&'a self, channel: &'a str, caller: Option<&'a str>) -> AriFuture<'a, ()> {
+        self.log(format!("dial {channel} {}", caller.unwrap_or("-")));
+        self.result("dial")
+    }
+
+    fn remove_from_bridge<'a>(&'a self, bridge: &'a str, channel: &'a str) -> AriFuture<'a, ()> {
+        self.log(format!("remove {bridge} {channel}"));
+        if let Err(error) = self.outcome("remove_from_bridge") {
+            return Box::pin(async move { Err(error) });
+        }
+        if let Some(found) = self
+            .bridges
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|found| found.id == bridge)
+        {
+            found.channels.retain(|other| other != channel);
+        }
+        ok()
     }
 }

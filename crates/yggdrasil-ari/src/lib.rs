@@ -12,7 +12,8 @@
 //!   inoltrati da [`run_events`] al collettore del registro chiamate;
 //! - bridge, controllo dei canali (musica, squillo, variabili, continue) e
 //!   originate verso un'applicazione Stasis ([`AriBridge`], [`AppOriginate`]),
-//!   per i servizi di chiamata (parcheggio, paging, filtro segretaria).
+//!   per i servizi di chiamata (parcheggio, paging, filtro segretaria);
+//! - creazione e `dial` della gamba delle chiamate in Stasis ([`AppCreate`]).
 //!
 //! Vedi `docs/superpowers/specs/2026-09-26-asterisk-lifecycle-design.md`
 //! e `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
@@ -30,7 +31,7 @@ pub use astdb::{
     ASTDB_CONTEXT, ASTDB_EVENT, AstDbClient, AstDbError, FOLLOW_ME_CONTEXT, FOLLOW_ME_EVENT,
     QUEUE_CONTEXT, QUEUE_EVENT, QueueMemberState, QueueOp, QueueState, is_astdb_channel,
 };
-pub use bridges::{AppOriginate, AriBridge, MuteDirection};
+pub use bridges::{AppCreate, AppOriginate, AriBridge, MuteDirection};
 pub use call_events::{AriCallEvent, CallEvent, parse_call_event};
 pub use calls::{ActiveCall, ActiveCalls, endpoint_identifier, parse_ari_time_ms, tenant_of};
 pub use client::{

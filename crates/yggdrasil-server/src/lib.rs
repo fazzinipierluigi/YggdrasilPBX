@@ -38,6 +38,7 @@ pub mod auth;
 pub mod backup;
 pub mod call_routes;
 pub mod call_services;
+pub mod calls;
 pub mod cdr;
 pub mod classes;
 pub mod conferences;
