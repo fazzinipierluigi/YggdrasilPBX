@@ -48,7 +48,41 @@
     ]]>
   </send>
   <recv request="ACK" crlf="true"/>
-  <pause milliseconds="2000"/>
+  <!-- 2 s prima del DTMF. Se in questi 2 s arriva il re-INVITE che
+       aggiorna l'identità (con la chiamata nel bridge del server Asterisk
+       lo manda subito dopo la risposta), lo si accetta e l'attesa riparte.
+       Un solo recv con timeout: SIPp non guarda il timeout di un recv
+       preceduto da uno opzionale. -->
+  <label id="4"/>
+  <recv request="INVITE" timeout="2000" ontimeout="6" next="5"/>
+  <label id="5"/>
+  <send retrans="500">
+    <![CDATA[
+
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:[local_ip]:[local_port];transport=[transport]>
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=sipp 1 1 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 8 101
+      a=rtpmap:8 PCMA/8000
+      a=rtpmap:101 telephone-event/8000
+      a=fmtp:101 0-16
+
+    ]]>
+  </send>
+  <recv request="ACK" next="4"/>
+  <label id="6"/>
   <nop>
     <action>
       <exec play_pcap_audio="/usr/share/sip-tester/dtmf_2833_1.pcap"/>
