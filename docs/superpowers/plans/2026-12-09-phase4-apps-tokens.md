@@ -273,7 +273,7 @@
 - [x] **Step 4: Prova completa** — debian e alpine senza `E2E_SECTIONS`; atteso: tutte le sezioni OK.
 - [x] **Step 5: Suite completa** — `packaging/dev/test.sh --all`; atteso: tutto verde.
 - [x] **Step 6: Documenti** — README (applicazioni, token e rotazione, limiti e 429, blocco dei token sbagliati, risorse della v1 con esempi `curl`, rotte interne del pannello, ripristino e token), packaging/README (sezione `f4b`, sezioni convertite), JOURNAL, STATE (prossima azione: pezzo 3), roadmap (Fase 4: pezzo 2 chiuso).
-- [ ] **Step 7: Commit e merge** — `test: prova end-to-end f4b e documenti del pezzo 2`; merge locale in `develop`; worktree e branch rimossi.
+- [x] **Step 7: Commit e merge** — `test: prova end-to-end f4b e documenti del pezzo 2`; merge locale in `develop`; worktree e branch rimossi.
 
 ## Ruling del piano
 
