@@ -6,6 +6,7 @@
 
 mod astdb;
 mod bridges;
+mod channels;
 mod client;
 mod events;
 mod real_astdb;
