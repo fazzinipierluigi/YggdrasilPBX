@@ -34,8 +34,8 @@
 
 use super::runner::{LINKEDID_VAR, continue_caller, describe, status};
 use super::session::{
-    ANSWER_STATUS, CallSession, DIAL_ARG, DIALSTATUS_VAR, LEG_ARG, RESULT_VAR, bridge_id,
-    dial_cause, leg_id, parse_result,
+    ANSWER_STATUS, ANSWERED_RESULT, CallSession, DIAL_ARG, DIALSTATUS_VAR, LEG_ARG, RESULT_VAR,
+    bridge_id, dial_cause, leg_id, parse_result,
 };
 use super::{CallHandle, CallRegistry, CallSessions};
 use crate::call_services::ServicesAri;
@@ -313,6 +313,18 @@ async fn rebuild(
             &caller.id, uniqueid, &slug, &leg.id, false,
         ));
         return Some(Rebuilt::Ringing);
+    }
+    // Come alla risposta (`answered_result`): un esito `ANSWER` per la fine
+    // senza esito della gamba. Un errore non cambia nulla.
+    if let Err(error) = ari
+        .set_variable(&caller.id, RESULT_VAR, ANSWERED_RESULT)
+        .await
+    {
+        tracing::warn!(
+            "chiamate: esito ANSWER su {}: {}",
+            caller.id,
+            describe(error)
+        );
     }
     registry.register(CallHandle {
         tenant: slug.clone(),

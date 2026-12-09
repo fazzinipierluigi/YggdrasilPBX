@@ -516,6 +516,8 @@ impl Harness {
         self.answered(LEG);
         self.wait_until(|| self.registry.by_linkedid(LINKEDID).is_some(), "registro")
             .await;
+        self.wait_for(&format!("setvar {U} SHARED(YGG_SC_RESULT)=ANSWER,16"))
+            .await;
     }
 }
 
@@ -548,6 +550,7 @@ async fn answered_call_full_flow() {
             format!("add {BRIDGE} {LEG}"),
             format!("dial {LEG} {U}"),
             format!("answer {U}"),
+            format!("setvar {U} SHARED(YGG_SC_RESULT)=ANSWER,16"),
         ]
     );
     let created = h.ari.created();
@@ -1140,7 +1143,11 @@ async fn reconcile_rebuilds_talking_session() {
             answered: true,
         }]
     );
-    assert!(h.ari.actions().is_empty(), "{:?}", h.ari.actions());
+    // L'esito `ANSWER`, come alla risposta.
+    assert_eq!(
+        h.ari.actions(),
+        [format!("setvar {U} SHARED(YGG_SC_RESULT)=ANSWER,16")]
+    );
 
     // La sessione ricostruita chiude la chiamata come quella originale.
     h.destroyed(LEG);
@@ -1454,4 +1461,49 @@ async fn reconcile_idle_leg_closed_and_caller_falls_back() {
         ]
     );
     assert!(h.registry.calls_of("acme").is_empty());
+}
+
+/// Il chiamato trasferisce alla cieca e la chiamata trasferita finisce
+/// mentre il server è giù: il `;2` non scrive l'esito. Chi chiama, rimasto
+/// solo nel bridge, ha già parlato: la riconciliazione del server ripartito
+/// trova `ANSWER` (scritto alla risposta) e lo chiude, senza richiamare.
+#[tokio::test]
+async fn caller_alone_after_answer_without_leg_result_closed() {
+    let h = harness().await;
+    h.talking().await;
+    assert_eq!(
+        h.ari.var(U, "SHARED(YGG_SC_RESULT)").as_deref(),
+        Some("ANSWER,16")
+    );
+
+    // Server ripartito: un dispatcher nuovo, senza sessioni, sullo stesso
+    // Asterisk.
+    let mongo = Arc::new(MongoContext::connect(&h._mongo.uri).await.unwrap());
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let dyn_ari: Arc<dyn ServicesAri> = h.ari.clone();
+    tokio::spawn(run_calls(
+        mongo,
+        dyn_ari,
+        CallRegistry::default(),
+        receiver,
+        std::future::pending(),
+    ));
+    h.ari
+        .add_channel(live(U, NAME, "Up", "yggdrasil-calls,dial,acme"));
+    for bridge in h.ari.bridges.lock().unwrap().iter_mut() {
+        bridge.channels.retain(|c| c == U);
+    }
+    let before = h.ari.actions().len();
+    events
+        .send(StasisMessage {
+            channel: String::new(),
+            event: StasisEvent::Connected,
+        })
+        .unwrap();
+    h.wait_for(&format!("hangup {U}")).await;
+    h.settle().await;
+    assert_eq!(
+        h.ari.actions()[before..],
+        [format!("destroy {BRIDGE}"), format!("hangup {U}")]
+    );
 }

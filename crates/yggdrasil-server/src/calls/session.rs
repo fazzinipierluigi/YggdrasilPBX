@@ -61,6 +61,21 @@ pub const RESULT_VAR: &str = "SHARED(YGG_SC_RESULT)";
 /// con 16 senza avviso (ruling del coordinatore, Task 2).
 pub const UNREADABLE_CAUSE: &str = "";
 
+/// Esito scritto su chi chiama alla risposta della gamba.
+pub const ANSWERED_RESULT: &str = "ANSWER,16";
+
+/// Lotto che scrive [`ANSWERED_RESULT`] in `SHARED(YGG_SC_RESULT)` di chi
+/// chiama. Se la chiamata finisce senza che il `;2` scriva il suo esito (il
+/// chiamato trasferisce alla cieca e il trasferito finisce mentre il server
+/// è giù), la riconciliazione trova `ANSWER` e chiude chi chiama invece di
+/// richiamare la destinazione. In un lotto: se fallisce non c'è ripiego.
+pub fn answered_result() -> Action {
+    Action::Close(vec![Action::SetVar {
+        name: RESULT_VAR,
+        value: ANSWERED_RESULT.to_string(),
+    }])
+}
+
 /// Id del bridge della chiamata: `ygg-call-{uniqueid}`.
 pub fn bridge_id(uniqueid: &str) -> String {
     format!("ygg-call-{uniqueid}")
@@ -351,7 +366,7 @@ impl CallSession {
             }
             (State::Ringing, Input::LegAnswered) => {
                 self.state = State::Talking;
-                vec![Action::Answer, Action::Register]
+                vec![Action::Answer, Action::Register, answered_result()]
             }
             (State::Ringing, Input::LegDestroyed) => {
                 // Distruggere il bridge basta a toglierne chi chiama, che
@@ -743,7 +758,7 @@ mod tests {
         let mut session = ringing();
         assert_eq!(
             session.on(Input::LegAnswered),
-            [Action::Answer, Action::Register]
+            [Action::Answer, Action::Register, answered_result()]
         );
         assert_eq!(session.state(), State::Talking);
     }
@@ -1112,7 +1127,7 @@ mod tests {
         let mut session = CallSession::resumed(UID, UID, "acme", LEG, false);
         assert_eq!(
             session.on(Input::LegAnswered),
-            [Action::Answer, Action::Register]
+            [Action::Answer, Action::Register, answered_result()]
         );
     }
 
