@@ -23,7 +23,7 @@ use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot, watch},
 };
-use yggdrasil_ari::{ActiveCall, ActiveCalls, AriClient, run_events};
+use yggdrasil_ari::{ActiveCall, ActiveCalls, AriCallEvent, AriClient, CallEvent, run_events};
 
 enum Cmd {
     Event(serde_json::Value),
@@ -371,4 +371,74 @@ async fn wrong_credentials_keep_unavailable() {
         "deve riprovare dopo il rifiuto"
     );
     assert!(fake.ws_queries.lock().unwrap().is_empty());
+}
+
+/// Attesa, ripresa e stato degli endpoint arrivano al collettore delle
+/// chiamate e non cambiano le chiamate attive.
+#[tokio::test]
+async fn hold_and_endpoint_events_are_forwarded() {
+    let ch = channel("1.1", "PJSIP/acme-100-00000001", "Up", "100", "101");
+    let (addr, fake) = start_fake(vec![ch.clone()]).await;
+    let script = next_script(&fake);
+    let client = AriClient::new(format!("http://{addr}/ari"), "ari-user", "ari-pass");
+    let (tx, mut rx) = watch::channel(ActiveCalls::Unavailable);
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<CallEvent>();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(run_events(
+        client,
+        format!("ws://{addr}/ari/events"),
+        "yggdrasil".to_string(),
+        tx,
+        Some(events_tx),
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+    let before = wait_until(&mut rx, "istantanea con un canale", |s| {
+        known(s).is_some_and(|c| c.len() == 1)
+    })
+    .await;
+
+    script
+        .send(Cmd::Event(event("ChannelHold", ch.clone())))
+        .unwrap();
+    script.send(Cmd::Event(event("ChannelUnhold", ch))).unwrap();
+    script
+        .send(Cmd::Event(serde_json::json!({
+            "type": "EndpointStateChange",
+            "timestamp": "2026-10-17T10:00:01.000+0200",
+            "endpoint": {
+                "technology": "PJSIP", "resource": "acme-100", "state": "offline",
+                "channel_ids": []
+            },
+            "application": "yggdrasil",
+            "asterisk_id": "02:42:ac:11:00:02"
+        })))
+        .unwrap();
+
+    let mut got = Vec::new();
+    while got.len() < 3 {
+        let next = tokio::time::timeout(Duration::from_secs(5), events_rx.recv())
+            .await
+            .expect("timeout in attesa degli eventi inoltrati")
+            .expect("canale degli eventi chiuso");
+        if let CallEvent::Event { event, .. } = next {
+            got.push(event);
+        }
+    }
+    assert!(matches!(&got[0], AriCallEvent::ChannelHold(c) if c.id == "1.1"));
+    assert!(matches!(&got[1], AriCallEvent::ChannelUnhold(c) if c.id == "1.1"));
+    assert!(matches!(
+        &got[2],
+        AriCallEvent::EndpointStateChange(e)
+            if e.resource == "acme-100" && e.state.as_deref() == Some("offline")
+    ));
+    let after = rx.borrow().clone();
+    assert_eq!(known(&after), known(&before));
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("run_events deve terminare allo shutdown")
+        .unwrap();
 }

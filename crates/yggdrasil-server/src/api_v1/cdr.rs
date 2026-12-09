@@ -36,7 +36,7 @@ fn rfc3339(date: DateTime) -> String {
 }
 
 /// Una parte della chiamata.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PartyView {
     /// `extension`, `external` o `tenant_number`.
     #[schema(value_type = String)]
@@ -67,7 +67,7 @@ impl From<Party> for PartyView {
 }
 
 /// Un passo del percorso della chiamata.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct StepView {
     /// Millisecondi dall'inizio della chiamata.
     pub offset_ms: i64,

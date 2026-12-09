@@ -374,15 +374,23 @@ impl ServicesLink {
 
 /// Parte dei servizi di chiamata condivisa con lo stato HTTP
 /// (`AppState::services`): registro delle sale aperte e collegamento
-/// all'applicazione ARI. Lo stesso valore va a `run_with_asterisk`, che ne
-/// fa il [`ServicesContext`] del dispatcher ([`ServicesContext::with_shared`]).
+/// all'applicazione ARI, bus degli eventi. Lo stesso valore va a
+/// `run_with_asterisk`, che ne fa il [`ServicesContext`] del dispatcher
+/// ([`ServicesContext::with_shared`]).
 #[derive(Clone, Default)]
 pub struct ServicesShared {
     conferences: conference::Rooms,
     link: ServicesLink,
+    /// Bus degli eventi in tempo reale (`GET /api/v1/events`).
+    events: crate::events::EventBus,
 }
 
 impl ServicesShared {
+    /// Bus degli eventi in tempo reale.
+    pub fn events(&self) -> &crate::events::EventBus {
+        &self.events
+    }
+
     /// Registro delle sale aperte.
     pub fn conferences(&self) -> &conference::Rooms {
         &self.conferences

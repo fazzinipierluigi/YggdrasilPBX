@@ -216,7 +216,7 @@ pub struct CompletedCall {
 }
 
 /// Stato di un canale dentro una chiamata aperta.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ChannelState {
     info: ChannelInfo,
     /// Canale verso o da un trunk (entrata da `from-trunk-…` o squillo
@@ -255,7 +255,7 @@ enum RingState {
 /// Tentativo in corso su un trunk di una rotta in uscita: il canale del
 /// trunk e gli indici dei passaggi che produce (`outbound_trunk` con più
 /// trunk, e lo squillo).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct TrunkAttempt {
     trunk: String,
     peer: String,
@@ -265,7 +265,7 @@ struct TrunkAttempt {
 /// Tentativo su un trunk che non ha portato la chiamata (marcatore
 /// `trunk_try` non disponibile, congestionato o pieno): diventa un
 /// passaggio `trunk_try` se segue un tentativo su un altro trunk.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FailedAttempt {
     at_ms: i64,
     trunk: String,
@@ -277,7 +277,7 @@ struct FailedAttempt {
 }
 
 /// Coda in cui il chiamante sta aspettando.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct OpenQueue {
     number: String,
     /// Nome della coda, dal marcatore (assente nei dialplan precedenti).
@@ -292,7 +292,7 @@ struct OpenQueue {
     logged: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct OpenCall {
     linkedid: String,
     /// Chiamata aperta senza `linkedid` (vedi il ripiego nel modulo).
@@ -447,6 +447,24 @@ impl Collector {
             .collect();
         sort_calls(&mut done);
         done
+    }
+
+    /// Chiave della chiamata aperta del canale, se il canale ne fa parte.
+    /// Dopo un'unione (trasferimento con consultazione, ripiego senza
+    /// `linkedid`) è la chiave della chiamata che l'ha assorbita.
+    pub fn call_of_channel(&self, channel_id: &str) -> Option<&str> {
+        self.channel_call.get(channel_id).map(String::as_str)
+    }
+
+    /// Istantanea non distruttiva della chiamata aperta `key`: come sarebbe
+    /// conclusa adesso (`finish` su una copia), con `ended_ms` all'ultimo
+    /// istante visto della chiamata. Lo stato del collettore non cambia.
+    pub fn peek(&self, key: &str) -> Option<CompletedCall> {
+        let call = self.calls.get(key)?;
+        let last_ms = call.last_ms;
+        let mut completed = call.clone().finish(false);
+        completed.ended_ms = last_ms;
+        Some(completed)
     }
 
     fn connected(&mut self, channels: Vec<AriChannel>) -> Vec<CompletedCall> {
@@ -622,6 +640,11 @@ impl Collector {
                 transfer_target.as_ref(),
                 result,
             ),
+            // Attesa e stato degli endpoint servono agli eventi in tempo
+            // reale, non allo storico.
+            AriCallEvent::ChannelHold(_)
+            | AriCallEvent::ChannelUnhold(_)
+            | AriCallEvent::EndpointStateChange(_) => {}
         }
         Vec::new()
     }
@@ -2404,6 +2427,9 @@ fn touches_astdb(event: &AriCallEvent) -> bool {
             transferer_second_leg,
             ..
         } => astdb(transferer_first_leg) || astdb(transferer_second_leg),
+        AriCallEvent::ChannelHold(_)
+        | AriCallEvent::ChannelUnhold(_)
+        | AriCallEvent::EndpointStateChange(_) => false,
     }
 }
 
@@ -2425,6 +2451,9 @@ fn late_channel(event: &AriCallEvent) -> Option<&str> {
             transferer_first_leg,
             ..
         } => Some(&transferer_first_leg.id),
+        AriCallEvent::ChannelHold(_)
+        | AriCallEvent::ChannelUnhold(_)
+        | AriCallEvent::EndpointStateChange(_) => None,
     }
 }
 
@@ -3561,6 +3590,99 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// Dopo ogni ingresso in un bridge: attesa, ripresa e stato
+    /// dell'endpoint del canale, allo stesso istante.
+    fn with_hold_events(fixture: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for line in lines(fixture) {
+            out.push(line.to_string());
+            if !line.contains("\"ChannelEnteredBridge\"") {
+                continue;
+            }
+            let v: Value = serde_json::from_str(line).unwrap();
+            let at = v["timestamp"].clone();
+            let channel = v["channel"].clone();
+            let resource = endpoint_of(channel["name"].as_str().unwrap());
+            out.push(
+                json!({"type": "ChannelHold", "timestamp": at, "channel": channel,
+                    "musicclass": "default"})
+                .to_string(),
+            );
+            out.push(
+                json!({"type": "EndpointStateChange", "timestamp": at,
+                    "endpoint": {"technology": "PJSIP", "resource": resource,
+                        "state": "online", "channel_ids": []}})
+                .to_string(),
+            );
+            out.push(
+                json!({"type": "ChannelUnhold", "timestamp": at, "channel": channel}).to_string(),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn new_variants_change_nothing() {
+        for fixture in [INTERNAL, ATTENDED, BLIND] {
+            let with = with_hold_events(fixture);
+            let with: Vec<&str> = with.iter().map(String::as_str).collect();
+            assert!(with.len() > lines(fixture).len());
+            let mut collector = Collector::new();
+            let calls = feed(&mut collector, &with);
+            assert!(collector.shutdown().is_empty(), "chiamate rimaste aperte");
+            assert_eq!(calls, run(fixture));
+        }
+    }
+
+    #[test]
+    fn peek_is_non_destructive() {
+        let all = lines(INTERNAL);
+        let split = index_of(&all, "\"ChannelEnteredBridge\"") + 1;
+        let mut collector = Collector::new();
+        assert!(feed(&mut collector, &all[..split]).is_empty());
+        assert_eq!(collector.peek("nessuna"), None);
+        let snapshot = collector.peek("1793347200.1").expect("chiamata aperta");
+        assert_eq!(collector.peek("1793347200.1"), Some(snapshot.clone()));
+        assert_eq!(snapshot.linkedid, "1793347200.1");
+        assert_eq!(snapshot.answered_ms, Some(NINE + 605_030));
+        assert_eq!(snapshot.ended_ms, NINE + 605_050);
+        assert_eq!(snapshot.answered_by.as_deref(), Some("101"));
+        assert_eq!(snapshot.outcome, OutcomeKind::Answered);
+        let ring = snapshot.steps.iter().find(|s| s.kind == "ring").unwrap();
+        assert_eq!(ring.subject, "101");
+        assert_eq!(ring.outcome.as_deref(), Some("risposto"));
+        // Lo stesso flusso, dopo il `peek`, chiude la chiamata come senza.
+        let mut calls = feed(&mut collector, &all[split..]);
+        assert!(collector.shutdown().is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.remove(0), one(INTERNAL));
+        assert_eq!(collector.peek("1793347200.1"), None);
+    }
+
+    #[test]
+    fn call_of_channel_follows_merge() {
+        let all = lines(ATTENDED);
+        let transfer = index_of(&all, "\"BridgeAttendedTransfer\"");
+        let mut collector = Collector::new();
+        assert!(feed(&mut collector, &all[..transfer]).is_empty());
+        assert_eq!(collector.call_of_channel("nessuno"), None);
+        assert_eq!(
+            collector.call_of_channel("1793349400.81"),
+            Some("1793349400.80")
+        );
+        assert_eq!(
+            collector.call_of_channel("1793349410.83"),
+            Some("1793349410.82")
+        );
+        assert!(feed(&mut collector, &all[transfer..=transfer]).is_empty());
+        assert_eq!(
+            collector.call_of_channel("1793349410.83"),
+            Some("1793349400.80")
+        );
+        assert!(collector.peek("1793349410.82").is_none());
+        assert!(collector.peek("1793349400.80").is_some());
     }
 
     #[test]

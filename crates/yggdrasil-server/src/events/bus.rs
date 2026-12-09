@@ -1,0 +1,469 @@
+//! Bus degli eventi: un canale `broadcast` per tutte le connessioni, la
+//! finestra di ripresa per tenant (ultimi [`REPLAY_MAX_EVENTS`] eventi e al
+//! più quelli degli ultimi [`REPLAY_MAX_AGE`]), l'istantanea (chiamate aperte
+//! e stati degli interni per tenant) e gli avvisi sulle credenziali di un
+//! tenant. Vive in `ServicesShared` (`state.services.events()`).
+//!
+//! Ogni evento arriva con le due viste già risolte (`full` con i numeri,
+//! `masked` senza): il bus le chiude nella busta e le serializza una volta
+//! sola, chi consegna sceglie la vista per connessione.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tokio::sync::broadcast;
+
+use super::model::{EventEnvelope, ExtensionStateData};
+
+/// Eventi tenuti per tenant per la ripresa.
+pub const REPLAY_MAX_EVENTS: usize = 1000;
+/// Età massima di un evento nella finestra di ripresa.
+pub const REPLAY_MAX_AGE: Duration = Duration::from_secs(120);
+/// Capacità del canale `broadcast` degli eventi: un ricevitore più indietro
+/// di così perde eventi (`Lagged`).
+pub const BROADCAST_CAPACITY: usize = 4096;
+/// Capacità del canale degli avvisi sulle credenziali.
+const NOTICE_CAPACITY: usize = 256;
+
+/// Evento di un tenant con le due viste dei dati.
+#[derive(Debug, Clone)]
+pub struct TenantEvent {
+    /// Slug del tenant.
+    pub tenant: String,
+    /// Tipo del catalogo.
+    pub kind: &'static str,
+    /// Istante dell'evento in millisecondi Unix.
+    pub at_ms: i64,
+    /// `data` con i numeri in chiaro (`PersonalData: Lettura`).
+    pub full: Value,
+    /// `data` mascherato come nello storico.
+    pub masked: Value,
+}
+
+/// Evento pubblicato: le due buste già serializzate.
+#[derive(Debug)]
+pub struct PublishedEvent {
+    /// Numero progressivo nel processo.
+    pub seq: u64,
+    /// `id` della busta (`<boot in esadecimale>-<seq>`).
+    pub id: String,
+    pub tenant: String,
+    pub kind: &'static str,
+    /// Busta con `data` in chiaro.
+    pub full: Arc<str>,
+    /// Busta con `data` mascherato.
+    pub masked: Arc<str>,
+}
+
+/// Istantanea di un tenant.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    /// ARI raggiungibile: senza, chiamate e stati possono essere vecchi.
+    pub available: bool,
+    /// Chiamate aperte, nell'ordine di apertura: (`full`, `masked`).
+    pub calls: Vec<(Value, Value)>,
+    /// Stati degli interni, per numero.
+    pub extensions: Vec<ExtensionStateData>,
+}
+
+#[derive(Default)]
+struct TenantState {
+    /// Finestra di ripresa: istante di pubblicazione ed evento.
+    window: VecDeque<(Instant, Arc<PublishedEvent>)>,
+    /// Chiamate aperte nell'ordine di apertura: id → (`full`, `masked`).
+    calls: Vec<(String, (Value, Value))>,
+    extensions: BTreeMap<String, ExtensionStateData>,
+}
+
+impl TenantState {
+    fn prune(&mut self, now: Instant) {
+        while self.window.len() > REPLAY_MAX_EVENTS {
+            self.window.pop_front();
+        }
+        while self
+            .window
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > REPLAY_MAX_AGE)
+        {
+            self.window.pop_front();
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    seq: u64,
+    available: bool,
+    tenants: HashMap<String, TenantState>,
+}
+
+struct Inner {
+    /// Millisecondi Unix della nascita del bus: distingue gli id di un
+    /// processo da quelli del precedente.
+    boot: u64,
+    state: Mutex<State>,
+    events: broadcast::Sender<Arc<PublishedEvent>>,
+    notices: broadcast::Sender<String>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        let boot = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        Self {
+            boot,
+            state: Mutex::new(State::default()),
+            events: broadcast::channel(BROADCAST_CAPACITY).0,
+            notices: broadcast::channel(NOTICE_CAPACITY).0,
+        }
+    }
+}
+
+/// Bus degli eventi, condiviso fra le fonti e le connessioni.
+#[derive(Clone, Default)]
+pub struct EventBus {
+    inner: Arc<Inner>,
+}
+
+fn rfc3339(at_ms: i64) -> String {
+    mongodb::bson::DateTime::from_millis(at_ms)
+        .try_to_rfc3339_string()
+        .unwrap_or_default()
+}
+
+fn envelope(id: &str, event: &TenantEvent, at: &str, data: Value) -> Arc<str> {
+    let envelope = EventEnvelope {
+        id: id.to_string(),
+        kind: event.kind.to_string(),
+        at: at.to_string(),
+        tenant: event.tenant.clone(),
+        data,
+    };
+    // Stringhe e `Value`: la serializzazione non può fallire.
+    serde_json::to_string(&envelope).unwrap_or_default().into()
+}
+
+impl EventBus {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Pubblica un evento: entra nella finestra del suo tenant e va a tutti
+    /// i ricevitori, nell'ordine di `seq`.
+    pub fn publish(&self, event: TenantEvent) -> Arc<PublishedEvent> {
+        self.publish_at(event, Instant::now())
+    }
+
+    pub(crate) fn publish_at(&self, event: TenantEvent, now: Instant) -> Arc<PublishedEvent> {
+        let mut state = self.state();
+        state.seq += 1;
+        let seq = state.seq;
+        let id = format!("{:x}-{seq}", self.inner.boot);
+        let at = rfc3339(event.at_ms);
+        let full = envelope(&id, &event, &at, event.full.clone());
+        let masked = envelope(&id, &event, &at, event.masked.clone());
+        let published = Arc::new(PublishedEvent {
+            seq,
+            id,
+            tenant: event.tenant.clone(),
+            kind: event.kind,
+            full,
+            masked,
+        });
+        let tenant = state.tenants.entry(event.tenant).or_default();
+        tenant.window.push_back((now, published.clone()));
+        tenant.prune(now);
+        // Sotto il lucchetto: i ricevitori vedono gli eventi in ordine di
+        // `seq`. Nessun ricevitore non è un errore.
+        let _ = self.inner.events.send(published.clone());
+        published
+    }
+
+    /// Ricevitore di tutti gli eventi pubblicati da ora (di ogni tenant: il
+    /// filtro è di chi consegna).
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<PublishedEvent>> {
+        self.inner.events.subscribe()
+    }
+
+    /// Gli eventi del tenant pubblicati dopo quello con `id`, in ordine.
+    /// `None` se `id` non è nella finestra del tenant: troppo vecchio,
+    /// di un processo precedente, inventato o di un altro tenant.
+    pub fn replay_after(&self, tenant: &str, id: &str) -> Option<Vec<Arc<PublishedEvent>>> {
+        self.replay_after_at(tenant, id, Instant::now())
+    }
+
+    pub(crate) fn replay_after_at(
+        &self,
+        tenant: &str,
+        id: &str,
+        now: Instant,
+    ) -> Option<Vec<Arc<PublishedEvent>>> {
+        let mut state = self.state();
+        let window = state.tenants.get_mut(tenant)?;
+        window.prune(now);
+        let position = window.window.iter().position(|(_, e)| e.id == id)?;
+        Some(
+            window
+                .window
+                .iter()
+                .skip(position + 1)
+                .map(|(_, e)| e.clone())
+                .collect(),
+        )
+    }
+
+    /// Mette o aggiorna una chiamata aperta nell'istantanea del tenant.
+    pub fn set_open_call(&self, tenant: &str, call_id: &str, full: Value, masked: Value) {
+        let mut state = self.state();
+        let calls = &mut state.tenants.entry(tenant.to_string()).or_default().calls;
+        match calls.iter_mut().find(|(id, _)| id == call_id) {
+            Some((_, views)) => *views = (full, masked),
+            None => calls.push((call_id.to_string(), (full, masked))),
+        }
+    }
+
+    /// Toglie una chiamata dall'istantanea del tenant.
+    pub fn remove_open_call(&self, tenant: &str, call_id: &str) {
+        let mut state = self.state();
+        if let Some(tenant) = state.tenants.get_mut(tenant) {
+            tenant.calls.retain(|(id, _)| id != call_id);
+        }
+    }
+
+    /// Mette o aggiorna lo stato di un interno nell'istantanea del tenant.
+    pub fn set_extension_state(&self, tenant: &str, data: ExtensionStateData) {
+        let mut state = self.state();
+        state
+            .tenants
+            .entry(tenant.to_string())
+            .or_default()
+            .extensions
+            .insert(data.extension.clone(), data);
+    }
+
+    /// ARI raggiungibile o no (`snapshot.available`).
+    pub fn set_available(&self, available: bool) {
+        self.state().available = available;
+    }
+
+    /// Istantanea del tenant: chiamate aperte (le due viste) e stati degli
+    /// interni.
+    pub fn snapshot(&self, tenant: &str) -> Snapshot {
+        let state = self.state();
+        let available = state.available;
+        let Some(tenant) = state.tenants.get(tenant) else {
+            return Snapshot {
+                available,
+                ..Snapshot::default()
+            };
+        };
+        Snapshot {
+            available,
+            calls: tenant
+                .calls
+                .iter()
+                .map(|(_, views)| views.clone())
+                .collect(),
+            extensions: tenant.extensions.values().cloned().collect(),
+        }
+    }
+
+    /// Le credenziali del tenant sono cambiate (revoca, aggiornamento,
+    /// sospensione o cancellazione di un'applicazione): le connessioni del
+    /// tenant le rileggono subito.
+    pub fn credentials_changed(&self, tenant: &str) {
+        let _ = self.inner.notices.send(tenant.to_string());
+    }
+
+    /// Ricevitore degli avvisi sulle credenziali (slug del tenant).
+    pub fn credential_notices(&self) -> broadcast::Receiver<String> {
+        self.inner.notices.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::model::ExtensionStatus;
+    use super::*;
+
+    fn event(tenant: &str, n: i64) -> TenantEvent {
+        TenantEvent {
+            tenant: tenant.to_string(),
+            kind: "call.started",
+            at_ms: 1_794_214_800_000 + n,
+            full: json!({"n": n, "number": "+39 02 1234567"}),
+            masked: json!({"n": n, "number": "+39 02 •••••67"}),
+        }
+    }
+
+    fn ids(events: &[Arc<PublishedEvent>]) -> Vec<&str> {
+        events.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    #[test]
+    fn ids_increase_and_carry_boot() {
+        let bus = EventBus::default();
+        let mut rx = bus.subscribe();
+        let a = bus.publish(event("acme", 1));
+        let b = bus.publish(event("beta", 2));
+        assert_eq!(b.seq, a.seq + 1);
+        let boot = format!("{:x}", bus.inner.boot);
+        assert_eq!(a.id, format!("{boot}-{}", a.seq));
+        assert_eq!(b.id, format!("{boot}-{}", b.seq));
+        assert_eq!(rx.try_recv().unwrap().id, a.id);
+        assert_eq!(rx.try_recv().unwrap().id, b.id);
+
+        let full: Value = serde_json::from_str(&a.full).unwrap();
+        assert_eq!(
+            full,
+            json!({
+                "id": a.id, "type": "call.started", "at": "2026-11-09T09:00:00.001Z",
+                "tenant": "acme", "data": {"n": 1, "number": "+39 02 1234567"}
+            })
+        );
+        let masked: Value = serde_json::from_str(&a.masked).unwrap();
+        assert_eq!(masked["data"]["number"], "+39 02 •••••67");
+        assert_eq!(masked["id"], full["id"]);
+        assert_eq!((a.tenant.as_str(), a.kind), ("acme", "call.started"));
+
+        // Un bus nuovo (un altro processo) non riconosce gli id del primo.
+        let other = EventBus::default();
+        assert!(other.replay_after("acme", &a.id).is_none());
+    }
+
+    #[test]
+    fn replay_after_within_window() {
+        let bus = EventBus::default();
+        let a1 = bus.publish(event("acme", 1));
+        let _b1 = bus.publish(event("acme-100", 2));
+        let a2 = bus.publish(event("acme", 3));
+        let a3 = bus.publish(event("acme", 4));
+        let replay = bus.replay_after("acme", &a1.id).unwrap();
+        assert_eq!(ids(&replay), [a2.id.as_str(), a3.id.as_str()]);
+        assert!(bus.replay_after("acme", &a3.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn replay_none_when_pruned_by_count_or_age() {
+        let bus = EventBus::default();
+        let t0 = Instant::now();
+        let first = bus.publish_at(event("acme", 0), t0);
+        let mut second = None;
+        for n in 1..=REPLAY_MAX_EVENTS as i64 {
+            let e = bus.publish_at(event("acme", n), t0);
+            second.get_or_insert(e);
+        }
+        let second = second.unwrap();
+        assert!(bus.replay_after_at("acme", &first.id, t0).is_none());
+        assert_eq!(
+            bus.replay_after_at("acme", &second.id, t0).unwrap().len(),
+            REPLAY_MAX_EVENTS - 1
+        );
+
+        let bus = EventBus::default();
+        let old = bus.publish_at(event("acme", 1), t0);
+        let newer = bus.publish_at(event("acme", 2), t0 + Duration::from_secs(1));
+        let later = t0 + Duration::from_secs(121);
+        assert!(bus.replay_after_at("acme", &old.id, later).is_none());
+        assert!(
+            bus.replay_after_at("acme", &newer.id, later)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn replay_none_for_other_tenant_or_unknown_id() {
+        let bus = EventBus::default();
+        let a = bus.publish(event("acme", 1));
+        let _b = bus.publish(event("acme-100", 2));
+        assert!(bus.replay_after("acme-100", &a.id).is_none());
+        assert!(bus.replay_after("beta", &a.id).is_none());
+        assert!(bus.replay_after("acme", "nessuno-1").is_none());
+        assert!(bus.replay_after("acme", "").is_none());
+    }
+
+    #[test]
+    fn snapshot_tracks_open_calls_and_states() {
+        let bus = EventBus::default();
+        let empty = bus.snapshot("acme");
+        assert!(!empty.available && empty.calls.is_empty() && empty.extensions.is_empty());
+
+        bus.set_available(true);
+        bus.set_open_call(
+            "acme",
+            "1.1",
+            json!({"id": "1.1"}),
+            json!({"id": "1.1", "m": true}),
+        );
+        bus.set_open_call("acme", "2.1", json!({"id": "2.1"}), json!({"id": "2.1"}));
+        bus.set_open_call(
+            "acme-100",
+            "3.1",
+            json!({"id": "3.1"}),
+            json!({"id": "3.1"}),
+        );
+        bus.set_open_call(
+            "acme",
+            "1.1",
+            json!({"id": "1.1", "v": 2}),
+            json!({"id": "1.1"}),
+        );
+        let state = |n: &str, status| ExtensionStateData {
+            extension: n.to_string(),
+            name: format!("Interno {n}"),
+            registered: true,
+            status,
+            ringing: false,
+        };
+        bus.set_extension_state("acme", state("101", ExtensionStatus::Idle));
+        bus.set_extension_state("acme", state("100", ExtensionStatus::Idle));
+        bus.set_extension_state("acme", state("101", ExtensionStatus::Busy));
+
+        let snap = bus.snapshot("acme");
+        assert!(snap.available);
+        assert_eq!(
+            snap.calls,
+            [
+                (json!({"id": "1.1", "v": 2}), json!({"id": "1.1"})),
+                (json!({"id": "2.1"}), json!({"id": "2.1"})),
+            ]
+        );
+        assert_eq!(
+            snap.extensions,
+            [
+                state("100", ExtensionStatus::Idle),
+                state("101", ExtensionStatus::Busy)
+            ]
+        );
+
+        bus.remove_open_call("acme", "1.1");
+        bus.remove_open_call("nessuno", "1.1");
+        let snap = bus.snapshot("acme");
+        assert_eq!(snap.calls, [(json!({"id": "2.1"}), json!({"id": "2.1"}))]);
+        assert_eq!(bus.snapshot("acme-100").calls.len(), 1);
+        assert!(bus.snapshot("acme-100").extensions.is_empty());
+        bus.set_available(false);
+        assert!(!bus.snapshot("acme").available);
+    }
+
+    #[test]
+    fn credentials_notice_received() {
+        let bus = EventBus::default();
+        // Nessun ricevitore: nessun errore.
+        bus.credentials_changed("acme");
+        let mut rx = bus.credential_notices();
+        let clone = bus.clone();
+        clone.credentials_changed("acme-100");
+        assert_eq!(rx.try_recv().unwrap(), "acme-100");
+        assert!(rx.try_recv().is_err());
+    }
+}

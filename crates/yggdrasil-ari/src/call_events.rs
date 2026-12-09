@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{calls::parse_ari_time_ms, client::AriChannel};
+use crate::{
+    calls::parse_ari_time_ms,
+    client::{AriChannel, AriEndpoint},
+};
 
 /// Messaggio inoltrato al collettore delle chiamate.
 // Vedi `AriCallEvent`: nessun boxing, il collettore consuma un messaggio per volta.
@@ -80,6 +83,15 @@ pub enum AriCallEvent {
         transfer_target: Option<AriChannel>,
         result: String,
     },
+    /// Un canale va in attesa (re-INVITE `sendonly`/`inactive` del
+    /// telefono, o attesa chiesta da Asterisk). Il registro chiamate lo
+    /// ignora.
+    ChannelHold(AriChannel),
+    /// Il canale torna dall'attesa. Il registro chiamate lo ignora.
+    ChannelUnhold(AriChannel),
+    /// Cambia lo stato di un endpoint (`online`, `offline`, ...). Il
+    /// registro chiamate lo ignora.
+    EndpointStateChange(AriEndpoint),
 }
 
 #[derive(Deserialize)]
@@ -130,6 +142,8 @@ struct Raw {
     transferer_second_leg: Option<AriChannel>,
     #[serde(default)]
     transfer_target: Option<AriChannel>,
+    #[serde(default)]
+    endpoint: Option<AriEndpoint>,
 }
 
 fn now_ms() -> i64 {
@@ -209,6 +223,9 @@ pub fn parse_call_event(text: &str) -> Option<CallEvent> {
             transfer_target: raw.transfer_target,
             result: raw.result.unwrap_or_default(),
         },
+        "ChannelHold" => AriCallEvent::ChannelHold(raw.channel?),
+        "ChannelUnhold" => AriCallEvent::ChannelUnhold(raw.channel?),
+        "EndpointStateChange" => AriCallEvent::EndpointStateChange(raw.endpoint?),
         _ => return None,
     };
     Some(CallEvent::Event { at_ms, event })
@@ -420,6 +437,43 @@ mod tests {
                 assert_eq!(result, "Success");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_hold_unhold_and_endpoint_state() {
+        // Forme di un Asterisk 22 reale (`rest-api/events.json`).
+        let (_, e) = parse(json!({
+            "type": "ChannelHold", "channel": chan("1.1"), "musicclass": "default",
+            "asterisk_id": "02:42:ac:11:00:02"
+        }));
+        assert!(matches!(e, AriCallEvent::ChannelHold(c) if c.id == "1.1"));
+        let (_, e) = parse(json!({
+            "type": "ChannelUnhold", "channel": chan("1.1"),
+            "asterisk_id": "02:42:ac:11:00:02"
+        }));
+        assert!(matches!(e, AriCallEvent::ChannelUnhold(c) if c.id == "1.1"));
+        let (at, e) = parse(json!({
+            "type": "EndpointStateChange",
+            "endpoint": {
+                "technology": "PJSIP", "resource": "acme-100", "state": "online",
+                "channel_ids": []
+            },
+            "asterisk_id": "02:42:ac:11:00:02"
+        }));
+        assert_eq!(at, 1_793_348_042_123);
+        match e {
+            AriCallEvent::EndpointStateChange(endpoint) => {
+                assert_eq!(endpoint.technology, "PJSIP");
+                assert_eq!(endpoint.resource, "acme-100");
+                assert_eq!(endpoint.state.as_deref(), Some("online"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Senza i campi necessari: nessun evento.
+        for kind in ["ChannelHold", "ChannelUnhold", "EndpointStateChange"] {
+            let v = json!({"type": kind});
+            assert!(parse_call_event(&v.to_string()).is_none(), "{kind}");
         }
     }
 
