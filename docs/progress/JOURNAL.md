@@ -3652,3 +3652,57 @@ invariate; suite della workspace (`packaging/dev/test.sh --all`) 3600 test verdi
 Limiti: il Bearer per le applicazioni arriva nel pezzo 2; le altre risorse restano sulla REST di
 oggi finché i pezzi di migrazione non le portano nella v1; minori rinviati alla Fase 11 nel
 ledger del piano (`.superpowers/sdd/2026-12-08-phase4-users-roles/progress.md`).
+
+## 2026-12-09 — Fase 4, pezzo 2: applicazioni, token e prime risorse della v1; prova end-to-end f4b (Task 10)
+
+Pezzo 2 della Fase 4 (spec `docs/superpowers/specs/2026-12-09-phase4-apps-tokens-design.md`,
+piano `docs/superpowers/plans/2026-12-09-phase4-apps-tokens.md`) completato sul branch
+`feat/phase4-apps-tokens`. Task 1: modulo `Applications` con il seed 10 (`Module::ALL` a 20),
+migrazione 4 degli utenti (`applications`, `app_tokens`), forma del token
+`yggt_<slug>_<id>_<segreto>` con lo SHA-256 del segreto confrontato a tempo costante,
+`V1Caller` e `V1User`, inventario `PanelRoute`. Task 2: regole delle applicazioni in
+`services::applications` (nessuna scalata, `Users` e `Applications` mai concessi, 100
+applicazioni e 5 token attivi, limiti dentro il blocco del tenant di `services::users`) e
+secchielli per token in `services::api_limits`. Task 3: pagine a cursore di rubrica, personali e
+storico accanto a quelle a numero, servizio `services::active_calls` con i numeri esterni
+mascherati senza `PersonalData: Lettura`. Task 4: ingresso Bearer della v1 (401 con
+`WWW-Authenticate: Bearer`, codici `token_expired`, `token_revoked`, `application_disabled`
+solo con il segreto giusto, 429 `rate_limited` con `Retry-After`, token sbagliati contati dalla
+regola `web_login` con sorgente `api`) e API delle applicazioni con `GET /api/v1/credential`.
+Task 5: rubrica, contatti e scelte personali nella v1, REST vecchia tolta, cinque rotte interne
+del pannello in `panel_files.rs`. Task 6: storico (istanti RFC 3339, cursore, dettaglio, export)
+e chiamate attive del tenant e della piattaforma nella v1. Task 7: pagine «Applicazioni» e
+scheda con i token nel pannello. Task 8: applicazioni e token nella TUI. Task 9: sezioni 16c,
+16r, 16t, 16u, 16v e f4a convertite alla v1 con gli stessi controlli (la 16l resta sul link del
+pannello).
+
+Task 10: sezione `f4b` dopo la f4a con la sola 16c come dipendenza (`[f4b]=16c`), operazione
+`f4b-registri` di `install-test.sh` per audit e `app_tokens`. Casi 1-10 della spec §18 nell'ordine
+0-7, 9, 8, 10a, pulizia, 10; il token passa a `curl` da un file d'intestazioni e non compare mai
+nel log (`f4b_show` oscura `value`, password e token interi). Scostamenti annotati in testa alla
+sezione: la chiamata del caso 3 è dal provider al nuovo interno 148 (chiamante esterno da
+mascherare); il blocco del caso 8 parte da `$PBX_IP` con `behind_proxy` acceso per breve tempo,
+come la 16m; l'elenco del caso 9 si legge dalla server function della pagina.
+
+Difetti trovati dalla prova e dalle revisioni: nella f4b la raffica del caso 7 partiva con il
+secchiello non ancora pieno dopo la riattivazione del caso 6 (59 risposte 200 invece di 60): ora
+aspetta 7 s (difetto della prova); la 16t non controllava la seconda pagina seguendo
+`next_cursor`; la revisione finale ha portato a 400 `validation` su `cursor` ogni cursore
+illeggibile della v1 (prima alcune rotte davano 422) e ha provato che le server function
+ignorano il Bearer. Il seed delle ACL finisce alla versione 10: i controlli di 16t, 16u e 16v
+chiedono 8, 9 e 10.
+Nel giro completo la 16l (instabile sotto carico) e la sezione TLS della 16r, con i controlli
+`calls_count_is` cambiati nel Task 9, passano al primo colpo su entrambi i sistemi (317 e 311
+verifiche); nessun token intero nei log dell'host.
+
+Esito: f4b da sola verde su debian-12 (599 verifiche) e alpine-3.22 (601), 187 della f4b su
+entrambi; giro completo verde su debian-12 con 4772 verifiche e su alpine-3.22 con 4773;
+suite della workspace (`packaging/dev/test.sh --all`) 3728 test verdi, 1 saltato. Screenshot del pannello delle
+applicazioni (elenco, nuova, scheda, token creato) chiari e scuri a 1440 e 390 controllati sulla
+demo aggiornata alla release del branch, senza correzioni.
+
+Limiti: token personali degli utenti nel pezzo 10, comandi sulle chiamate nel pezzo 5, eventi
+WebSocket nel pezzo 3; limiti di frequenza fissi (60 con 10 al secondo) e in memoria, azzerati
+al riavvio; la soglia dei token sbagliati è quella dei login del pannello (`web_login`); un token
+revocato dopo un backup torna valido dopo il ripristino e va revocato di nuovo; le altre risorse
+restano sulla REST di oggi finché i pezzi 7 e 8 non le portano nella v1.

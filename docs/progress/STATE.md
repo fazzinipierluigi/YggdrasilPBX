@@ -1,24 +1,33 @@
 # STATE
 
-Aggiornato: 2026-12-09 (Fase 4 in corso: pezzo 1 — utenti e ruoli, scheletro della v1 —
-Task 1-7 sul branch `feat/phase4-users-roles`, prova f4a verde su debian-12 e alpine-3.22 nei
-giri completi (4584 e 4585 verifiche), suite della workspace 3600 test verdi; prossimo:
-revisione finale del branch e merge in `develop`, poi il pezzo 2. Prima: Fase 3 chiusa: pezzo 8 — directory per i telefoni — Task 1-8 sul branch
-`feat/phase3-phone-directory`, giro completo verde su debian-12 (4448 verifiche) e alpine-3.22
-(4450 verifiche, 397 della 16v su entrambi), suite della workspace 3477 test verdi; prossimo:
-revisione finale e merge in `develop`, poi la Fase 4 — API/WebSocket/Web CTI. I pezzi 1-7 della
-Fase 3 sono in `develop`, la Fase 2 è chiusa dal 2026-12-04)
+Aggiornato: 2026-12-09 (Fase 4 in corso: pezzo 2 — applicazioni, token e prime risorse della
+v1 — Task 1-10 sul branch `feat/phase4-apps-tokens`, prova f4b verde su debian-12 e alpine-3.22
+nei giri completi (4772 e 4773 verifiche), suite della workspace 3728 test verdi (1 saltato); prossimo: merge in
+`develop`, poi il pezzo 3, eventi WebSocket. Prima: pezzo 1 — utenti e ruoli, scheletro della
+v1 — in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 1 (utenti e ruoli del
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 2 (applicazioni del tenant
+con permessi propri e token mostrati una volta, nel DB solo lo SHA-256 del segreto; modulo
+`Applications` con il seed 10, migrazione 4; ingresso Bearer della v1 con limite di frequenza per
+token (429) e token sbagliati contati dalla regola `web_login` fino al blocco; rubrica, contatti e
+scelte personali, storico e chiamate attive nella v1 con la REST vecchia tolta, salvo cinque
+rotte interne del pannello; numeri esterni mascherati anche nelle chiamate attive; pannello e
+TUI; spec `docs/superpowers/specs/2026-12-09-phase4-apps-tokens-design.md`, piano
+`docs/superpowers/plans/2026-12-09-phase4-apps-tokens.md`) completato sul branch
+`feat/phase4-apps-tokens`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-09,
+«Fase 4, pezzo 2»). Prova end-to-end f4b (187 verifiche) verde su debian-12 e alpine-3.22, da
+sola e nei giri completi (4772 e 4773 verifiche); suite della workspace 3728 test verdi (1 saltato). Prossima
+azione: pezzo 3 della scomposizione, eventi WebSocket.
+Pezzo 1 (utenti e ruoli del
 tenant con le regole di concessione nei servizi, ultimo gestore, sessione limitata con il cambio
 obbligatorio della password su ogni superficie, cookie `<slug>.<token>`, modulo `Users` con il
 seed 9, migrazione 3; scheletro della v1 con errore unico, cursore, OpenAPI 3.1 e rotte di
 utenti, ruoli, `me` e piattaforma; pannello, TUI e pagina «Tenant» della piattaforma; spec
 `docs/superpowers/specs/2026-12-08-phase4-users-roles-design.md`, piano
 `docs/superpowers/plans/2026-12-08-phase4-users-roles.md`) completato sul branch
-`feat/phase4-users-roles`, merge dopo la revisione finale (dettaglio nel JOURNAL del
+`feat/phase4-users-roles`, unito in `develop` il 2026-12-09 (dettaglio nel JOURNAL del
 2026-12-09, «Fase 4, pezzo 1»). Prova end-to-end f4a (135 verifiche) verde su debian-12 e
 alpine-3.22, da sola e nei giri completi (4584 e 4585 verifiche); suite della workspace 3600
 test verdi. Chiude l'eccezione «utenti oltre al primo in MongoDB» della Fase 3.
@@ -725,11 +734,14 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 4, pezzo 1 (utenti e ruoli, scheletro della v1): Task 1-7 completati sul branch
-`feat/phase4-users-roles` (prova f4a verde nei giri completi su debian-12 e alpine-3.22, suite
-3600 test verdi). Prossima: revisione finale dell'intero branch e merge locale in `develop`,
-poi il **pezzo 2** della Fase 4 (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`): brainstorming, spec e piano.
+Fase 4, pezzo 2 (applicazioni, token e prime risorse della v1): Task 1-10 completati sul branch
+`feat/phase4-apps-tokens` (prova f4b verde nei giri completi su debian-12 e alpine-3.22, suite
+3728 test verdi, 1 saltato). Prossima: merge locale in `develop`, poi il **pezzo 3** della Fase 4, eventi
+WebSocket (scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`):
+brainstorming, spec e piano.
+
+Prima del pezzo 2: pezzo 1 (utenti e ruoli, scheletro della v1) unito in `develop` il
+2026-12-09.
 
 Prima del pezzo 1:
 La Fase 3 (provisioning e rubriche) è chiusa: il pezzo 8 (directory per i telefoni; spec
