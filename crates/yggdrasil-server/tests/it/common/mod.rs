@@ -210,3 +210,67 @@ pub async fn ws_silent(ws: &mut WsClient, wait: std::time::Duration) {
         panic!("nessun messaggio atteso, arrivato {message:?}");
     }
 }
+
+/// Record del registro chiamate da confrontare fra due strade della stessa
+/// scena (chiamate in Stasis, Fase 4 pezzo 4): senza `_id`, istanti
+/// (anche `offset_ms` dei passi) e durate. Al posto delle durate resta il
+/// loro segno (`"positivo"`, `0`, `"negativo"` o `null`) e al posto di
+/// `answered_at` la sua presenza: due record uguali hanno durate positive
+/// negli stessi punti. I passi `ring` consecutivi (squilli in parallelo) sono
+/// ordinati per `subject`: Asterisk non garantisce l'ordine fra canali
+/// paralleli, e a parità di millisecondo nemmeno quello fra i loro `Dial`.
+#[allow(dead_code)]
+pub fn normalized(record: &yggdrasil_telephony::cdr::record::CdrRecord) -> serde_json::Value {
+    use serde_json::Value;
+    fn sign(value: &Value) -> Value {
+        match value.as_i64() {
+            Some(n) if n > 0 => Value::from("positivo"),
+            Some(0) => Value::from(0),
+            Some(_) => Value::from("negativo"),
+            None => Value::Null,
+        }
+    }
+    let mut value = serde_json::to_value(record).expect("record in JSON");
+    let object = value.as_object_mut().expect("record come oggetto");
+    object.remove("_id");
+    object.remove("started_at");
+    object.remove("ended_at");
+    let answered = object.remove("answered_at").unwrap_or(Value::Null);
+    object.insert(
+        "answered_at".to_string(),
+        Value::from(if answered.is_null() {
+            "assente"
+        } else {
+            "presente"
+        }),
+    );
+    for key in ["total_ms", "talk_ms"] {
+        let signed = sign(&object[key]);
+        object.insert(key.to_string(), signed);
+    }
+    let steps = object
+        .get_mut("steps")
+        .and_then(Value::as_array_mut)
+        .expect("passi del record");
+    for step in steps.iter_mut() {
+        if let Some(step) = step.as_object_mut() {
+            step.remove("offset_ms");
+        }
+        let signed = sign(&step["duration_ms"]);
+        step["duration_ms"] = signed;
+    }
+    let mut start = 0;
+    while start < steps.len() {
+        let mut end = start;
+        while end < steps.len() && steps[end]["kind"] == "ring" {
+            end += 1;
+        }
+        if end > start {
+            steps[start..end].sort_by_key(|step| step["subject"].to_string());
+            start = end;
+        } else {
+            start += 1;
+        }
+    }
+    value
+}

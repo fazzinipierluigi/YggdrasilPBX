@@ -629,3 +629,58 @@ async fn hotdesk_last_events_reach_cdr_through_fan_out() {
     }
     assert_eq!(live, events(INTERNAL).len());
 }
+
+/// `data.call` senza `id` e istanti; delle durate resta il segno.
+fn normalized_call(call: &Value) -> Value {
+    let mut call = call.clone();
+    let object = call.as_object_mut().expect("data.call come oggetto");
+    object.remove("id");
+    object.remove("started_at");
+    for key in ["answered_at", "ended_at"] {
+        let present = object.get(key).is_some_and(|v| !v.is_null());
+        object.insert(key.to_string(), Value::from(present));
+    }
+    for key in ["total_ms", "talk_ms"] {
+        let sign = match object.get(key).and_then(Value::as_i64) {
+            Some(n) if n > 0 => Value::from("positivo"),
+            Some(n) => Value::from(n.signum()),
+            None => Value::Null,
+        };
+        object.insert(key.to_string(), sign);
+    }
+    call
+}
+
+/// Chiamate degli interni in Stasis (Fase 4, pezzo 4, spec §10): per ogni
+/// scena del Task 1 le due strade danno la stessa sequenza di `call.*` e gli
+/// stessi `data.call`; nessun `call.started` per le gambe del server.
+#[tokio::test]
+async fn stasis_path_same_events() {
+    use crate::cdr_stasis::{SCENES, events as scene_events};
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    for scene in SCENES {
+        let mut seen = Vec::new();
+        for way in ["dial", "stasis"] {
+            let bus = EventBus::default();
+            let mut rx = bus.subscribe();
+            run_events(&ctx, &bus, scene_events(scene, way)).await;
+            let all: Vec<(String, Value)> = published(&mut rx)
+                .into_iter()
+                .map(|(full, _)| {
+                    (
+                        full["type"].as_str().unwrap().to_string(),
+                        normalized_call(&full["data"]["call"]),
+                    )
+                })
+                .collect();
+            assert!(!all.is_empty(), "{scene}-{way}: nessun evento");
+            seen.push(all);
+        }
+        let types = |events: &[(String, Value)]| -> Vec<String> {
+            events.iter().map(|(kind, _)| kind.clone()).collect()
+        };
+        assert_eq!(types(&seen[1]), types(&seen[0]), "{scene}: tipi");
+        assert_eq!(seen[1], seen[0], "{scene}: data.call");
+    }
+}
