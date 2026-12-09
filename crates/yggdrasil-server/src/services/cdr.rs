@@ -12,6 +12,7 @@
 //! nazionale della parte). Numeri mostrati e censurati partono dall'E.164
 //! salvato alla scrittura.
 
+use super::page::{Page, PageRequest, invalid_cursor, join_key, split_key};
 use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
 use axum::body::Bytes;
@@ -63,6 +64,74 @@ pub async fn search(
         has_more,
         settings,
     })
+}
+
+/// Chiave del cursore dello storico: `started_at` in millisecondi e `_id`.
+fn record_key(record: &CdrRecord) -> String {
+    join_key(
+        &record.started_at.timestamp_millis().to_string(),
+        &record.id,
+    )
+}
+
+/// La chiave di [`record_key`]; un cursore illeggibile è `Invalid` su
+/// `cursor`.
+fn parse_record_key(key: &str) -> Result<(mongodb::bson::DateTime, &str), ServiceError> {
+    let (millis, id) = split_key(key).ok_or_else(invalid_cursor)?;
+    let millis: i64 = millis.parse().map_err(|_| invalid_cursor())?;
+    Ok((mongodb::bson::DateTime::from_millis(millis), id))
+}
+
+/// Pagina a cursore dei record del tenant, dal più recente (`started_at` e
+/// `_id` decrescenti, nessuno `skip`), censurati come in [`search`]: senza
+/// `numbers_visible` la ricerca per numero guarda solo gli interni.
+pub async fn search_page(
+    _state: &AppState,
+    tenant: &TenantContext,
+    mut filter: CdrFilter,
+    page: PageRequest,
+    numbers_visible: bool,
+) -> Result<Page<CdrRecord>, ServiceError> {
+    let after = page.after.as_deref().map(parse_record_key).transpose()?;
+    let settings = settings::get_settings(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    filter.default_country = settings.default_country.clone();
+    filter.numbers_allowed = numbers_visible;
+    let (records, more) = store::search_after(&tenant.db, &filter, after, page.limit)
+        .await
+        .map_err(ServiceError::internal)?;
+    // La chiave viene dal record salvato: la censura non tocca né
+    // `started_at` né `_id`.
+    let next_after = if more {
+        records.last().map(record_key)
+    } else {
+        None
+    };
+    Ok(Page {
+        items: records
+            .into_iter()
+            .map(|record| censor(record, &settings, numbers_visible))
+            .collect(),
+        next_after,
+    })
+}
+
+/// Un record del tenant, censurato come in [`search`]; `NotFound` se manca.
+pub async fn get_record(
+    _state: &AppState,
+    tenant: &TenantContext,
+    id: &str,
+    numbers_visible: bool,
+) -> Result<CdrRecord, ServiceError> {
+    let record = store::get(&tenant.db, id)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let settings = settings::get_settings(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(censor(record, &settings, numbers_visible))
 }
 
 /// Righe massime di un'esportazione; oltre, il filtro va ristretto.

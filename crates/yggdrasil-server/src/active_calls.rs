@@ -15,6 +15,7 @@
 //! `available` è `false` e `calls` vuoto (non disponibile, non "nessuna
 //! chiamata"). Vedi `docs/superpowers/specs/2026-10-17-phase1-calls-design.md`.
 
+use crate::services::active_calls::{calls_of_tenant, calls_with_tenants};
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
@@ -22,7 +23,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 use yggdrasil_acl::{Authorized, Level, Module, PermissionDeclaration, RequiredPermission};
-use yggdrasil_ari::{ActiveCall, ActiveCalls, tenant_of};
+use yggdrasil_ari::{ActiveCall, ActiveCalls};
 
 inventory::submit! {
     PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "active_calls.list", route: "GET /{tenant}/calls/active" }
@@ -71,31 +72,6 @@ async fn known_slugs(state: &AppState) -> Result<Vec<String>, StatusCode> {
             tracing::error!("errore interno: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })
-}
-
-/// Canali del tenant `tenant`: quelli il cui tenant, secondo
-/// [`tenant_of`] sugli slug di tutti i tenant `slugs`, è esattamente
-/// `tenant`. La stessa regola per le API REST e per la UI.
-pub fn calls_of_tenant(calls: Vec<ActiveCall>, slugs: &[String], tenant: &str) -> Vec<ActiveCall> {
-    calls
-        .into_iter()
-        .filter(|call| tenant_of(&call.name, slugs).as_deref() == Some(tenant))
-        .collect()
-}
-
-/// Ogni canale con il suo tenant ([`tenant_of`] sugli slug di tutti i
-/// tenant `slugs`; `None` se non riconoscibile), per la piattaforma.
-pub fn calls_with_tenants(
-    calls: Vec<ActiveCall>,
-    slugs: &[String],
-) -> Vec<(ActiveCall, Option<String>)> {
-    calls
-        .into_iter()
-        .map(|call| {
-            let tenant = tenant_of(&call.name, slugs);
-            (call, tenant)
-        })
-        .collect()
 }
 
 async fn tenant_calls(

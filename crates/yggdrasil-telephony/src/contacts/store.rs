@@ -229,6 +229,39 @@ impl ContactStore {
         })
     }
 
+    /// Al più `limit` contatti della ricerca dopo la chiave `after`
+    /// (`sort_key`, `_id`), in ordine `sort_key` e `_id`, senza `skip`: il
+    /// `bool` dice se ce ne sono altri dopo.
+    pub async fn list_after(
+        &self,
+        q: &str,
+        after: Option<(&str, ObjectId)>,
+        limit: u32,
+    ) -> Result<(Vec<Contact>, bool), TelephonyError> {
+        let mut filter = self.search_filter(q);
+        if let Some((key, id)) = after {
+            filter = doc! { "$and": [
+                filter,
+                { "$or": [
+                    { "sort_key": { "$gt": key } },
+                    { "sort_key": key, "_id": { "$gt": id } },
+                ] },
+            ] };
+        }
+        let limit = limit.max(1);
+        let mut items: Vec<Contact> = self
+            .contacts()
+            .find(filter)
+            .sort(doc! { "sort_key": 1, "_id": 1 })
+            .limit(i64::from(limit) + 1)
+            .await?
+            .try_collect()
+            .await?;
+        let more = items.len() > limit as usize;
+        items.truncate(limit as usize);
+        Ok((items, more))
+    }
+
     /// Tutti i contatti della ricerca, in ordine (esportazione).
     pub async fn search_all(&self, q: &str) -> Result<Vec<Contact>, TelephonyError> {
         Ok(self
