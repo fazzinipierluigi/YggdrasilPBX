@@ -182,7 +182,7 @@ async fn platform_routes_refuse_tenant_cookie() {
         .iter()
         .filter(|route| route.path.starts_with("/api/v1/platform/"))
         .collect();
-    assert_eq!(routes.len(), 5);
+    assert_eq!(routes.len(), 6);
     for cookie in [Some(boss_cookie.as_str()), None] {
         for route in &routes {
             let path = route.path.replace("{slug}", "acme").replace("{id}", "x");

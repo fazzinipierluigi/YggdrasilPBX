@@ -1,10 +1,11 @@
 //! Router completo dell'applicazione ([`yggdrasil_server::app_router`]),
 //! come lo serve `yggdrasil`: due router che dichiarano la stessa rotta
 //! mandano axum in panic al `merge`, e nessun test di un singolo router lo
-//! vede. Qui i contatti personali della v1 (`/api/v1/me/contacts`), le
-//! rotte interne del pannello (`/{t}/me/contacts/export`, `/import`) e le
-//! pagine (`/{t}/admin/me/contacts`) convivono, e la REST di prima non c'è
-//! più. Con MongoDB: sotto `flock`.
+//! vede. Qui i contatti personali, lo storico e le chiamate attive della v1
+//! (`/api/v1/me/contacts`, `/api/v1/cdr`, `/api/v1/calls/active`), le rotte
+//! interne del pannello (`/{t}/me/contacts/export`, `/import`,
+//! `/{t}/cdr/export`) e le pagine (`/{t}/admin/me/contacts`) convivono, e la
+//! REST di prima non c'è più. Con MongoDB: sotto `flock`.
 
 use crate::common;
 
@@ -88,8 +89,14 @@ async fn full_router_serves_personal_contacts_v1_panel_files_and_pages() {
         "/api/v1/me/contacts",
         "/api/v1/me/contacts/abc",
         "/api/v1/contacts",
+        "/api/v1/cdr",
+        "/api/v1/cdr/abc",
+        "/api/v1/cdr/export",
+        "/api/v1/calls/active",
+        "/api/v1/platform/calls/active",
         "/acme/me/contacts/export",
         "/acme/contacts/export",
+        "/acme/cdr/export",
     ] {
         let response = get(&app, uri, "application/json").await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
@@ -102,6 +109,8 @@ async fn full_router_serves_personal_contacts_v1_panel_files_and_pages() {
         "/acme/me/contacts/abc",
         "/acme/contacts",
         "/acme/contacts/settings",
+        "/acme/calls/active",
+        "/platform/calls/active",
     ] {
         let response = get(&app, uri, "application/json").await;
         assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");

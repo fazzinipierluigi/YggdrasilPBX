@@ -8,6 +8,8 @@
 //! `SelfRoute`).
 
 pub mod applications;
+pub mod calls;
+pub mod cdr;
 pub mod contacts;
 pub mod credential;
 mod error;
@@ -266,6 +268,28 @@ pub const V1_ROUTES: &[V1Route] = &[
     },
     V1Route {
         method: "GET",
+        path: "/api/v1/cdr",
+        handler: || get(cdr::search).route_layer(v1_permission(Module::Cdr, Level::Lettura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/cdr/export",
+        handler: || get(cdr::export).route_layer(v1_permission(Module::Cdr, Level::Lettura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/cdr/{id}",
+        handler: || get(cdr::get_one).route_layer(v1_permission(Module::Cdr, Level::Lettura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/calls/active",
+        handler: || {
+            get(calls::tenant_active).route_layer(v1_permission(Module::ActiveCalls, Level::Elenco))
+        },
+    },
+    V1Route {
+        method: "GET",
         path: "/api/v1/credential",
         handler: || get(credential::get_credential),
     },
@@ -364,6 +388,11 @@ pub const V1_ROUTES: &[V1Route] = &[
         path: "/api/v1/platform/tenants/{slug}/roles",
         handler: || get(platform::list_roles),
     },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/platform/calls/active",
+        handler: || get(calls::platform_active),
+    },
 ];
 
 /// Rotta della v1 riservata all'amministratore della piattaforma (sessione
@@ -387,6 +416,7 @@ platform!("POST /api/v1/platform/tenants/{slug}/users");
 platform!("PUT /api/v1/platform/tenants/{slug}/users/{id}/roles");
 platform!("POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset");
 platform!("GET /api/v1/platform/tenants/{slug}/roles");
+platform!("GET /api/v1/platform/calls/active");
 
 /// Dichiara un permesso di modulo per una rotta del tenant (modulo
 /// `Users` se non indicato).
@@ -554,6 +584,16 @@ declare!(
     "PUT /api/v1/contacts/settings"
 );
 
+declare!(Cdr, Lettura, "api_v1.cdr.search", "GET /api/v1/cdr");
+declare!(Cdr, Lettura, "api_v1.cdr.read", "GET /api/v1/cdr/{id}");
+declare!(Cdr, Lettura, "api_v1.cdr.export", "GET /api/v1/cdr/export");
+declare!(
+    ActiveCalls,
+    Elenco,
+    "api_v1.calls.active",
+    "GET /api/v1/calls/active"
+);
+
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
         route: "GET /api/v1/openapi.json",
@@ -601,6 +641,10 @@ inventory::submit! {
         contacts::import,
         contacts::settings_get,
         contacts::settings_put,
+        cdr::search,
+        cdr::get_one,
+        cdr::export,
+        calls::tenant_active,
         credential::get_credential,
         me::get_me,
         me::change_password,
@@ -621,6 +665,7 @@ inventory::submit! {
         platform::set_roles,
         platform::password_reset,
         platform::list_roles,
+        calls::platform_active,
     )
 )]
 struct ApiDoc;

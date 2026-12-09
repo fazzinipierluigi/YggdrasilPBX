@@ -27,9 +27,8 @@ pub fn app_router(state: AppState) -> Router {
             axum::routing::post(crate::platform_auth::platform_logout),
         );
 
-    // `extensions::router`/`trunks::router`/`queues::router`/`call_routes::router`/
-    // `active_calls::router` chiamano
-    // ciascuno `.with_state(state)` internamente e ritornano quindi
+    // `extensions::router`/`trunks::router`/`queues::router`/`call_routes::router`
+    // chiamano ciascuno `.with_state(state)` internamente e ritornano quindi
     // `Router<()>` già risolto. `tenant_routes`/`platform_routes` sono
     // invece ancora `Router<AppState>` a questo punto: per poterli
     // mergere con i router di dominio bisogna prima risolvere anche loro
@@ -59,14 +58,13 @@ pub fn app_router(state: AppState) -> Router {
         .merge(crate::paging::router(state.clone()))
         .merge(crate::voicemail::rest::router(state.clone()))
         .merge(crate::conferences::router(state.clone()))
-        .merge(crate::active_calls::router(state.clone()))
-        .merge(crate::cdr::rest::router(state.clone()))
         .merge(crate::recordings::rest::router(state.clone()))
         .merge(crate::security::rest::router(state.clone()))
         .merge(crate::backup::rest::router(state.clone()))
         .merge(crate::provisioning::rest::router(state.clone()))
         .merge(crate::sip_tls::rest::router(state.clone()))
-        // Rotte interne del pannello (export e import dei contatti): solo cookie.
+        // Rotte interne del pannello (export e import dei contatti, export
+        // dello storico): solo cookie.
         .merge(crate::panel_files::router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(crate::provisioning::router(state.clone()))

@@ -13,6 +13,7 @@
 //! vede i numeri completi.
 
 use super::ServiceError;
+use super::page::{Page, PageRequest};
 use crate::tenant::{AppState, TenantContext};
 use yggdrasil_ari::{ActiveCall, ActiveCalls, tenant_of};
 use yggdrasil_telephony::cdr::number::{mask_number, normalize};
@@ -117,6 +118,30 @@ pub async fn platform_calls(
     Ok(Some(calls_with_tenants(calls, &slugs)))
 }
 
+/// Pagina di un'istantanea ordinata per `channel_id` (la chiave di
+/// `channel`): al più `page.limit` voci dopo `page.after`. Le chiamate
+/// cambiano fra una pagina e l'altra: il cursore dice solo da dove
+/// riprendere nell'istantanea successiva.
+pub fn page_by_channel<T>(
+    mut items: Vec<T>,
+    channel: impl Fn(&T) -> &str,
+    page: &PageRequest,
+) -> Page<T> {
+    items.sort_by(|a, b| channel(a).cmp(channel(b)));
+    if let Some(after) = page.after.as_deref() {
+        items.retain(|item| channel(item) > after);
+    }
+    let limit = usize::try_from(page.limit.max(1)).unwrap_or(usize::MAX);
+    let more = items.len() > limit;
+    items.truncate(limit);
+    let next_after = if more {
+        items.last().map(|item| channel(item).to_string())
+    } else {
+        None
+    };
+    Page { items, next_after }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +194,46 @@ mod tests {
             call("Mario Rossi", "101")
         );
         assert_eq!(mask_call(call("", "123456"), "IT"), call("", "123456"));
+    }
+
+    #[test]
+    fn pages_follow_channel_id() {
+        let mut calls: Vec<ActiveCall> = ["1.3", "1.1", "1.2"]
+            .into_iter()
+            .map(|id| ActiveCall {
+                channel_id: id.to_string(),
+                ..call("101", "102")
+            })
+            .collect();
+        calls.push(ActiveCall {
+            channel_id: "1.4".to_string(),
+            ..call("101", "102")
+        });
+        fn id(call: &ActiveCall) -> &str {
+            &call.channel_id
+        }
+        let first = page_by_channel(
+            calls.clone(),
+            id,
+            &PageRequest {
+                limit: 2,
+                after: None,
+            },
+        );
+        let ids: Vec<&str> = first.items.iter().map(id).collect();
+        assert_eq!(ids, vec!["1.1", "1.2"]);
+        assert_eq!(first.next_after.as_deref(), Some("1.2"));
+        let last = page_by_channel(
+            calls,
+            id,
+            &PageRequest {
+                limit: 2,
+                after: first.next_after,
+            },
+        );
+        let ids: Vec<&str> = last.items.iter().map(id).collect();
+        assert_eq!(ids, vec!["1.3", "1.4"]);
+        assert_eq!(last.next_after, None);
     }
 
     #[test]

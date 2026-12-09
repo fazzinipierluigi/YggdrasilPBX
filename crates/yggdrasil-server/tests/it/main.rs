@@ -4,9 +4,10 @@
 //! (nextest: un processo per test, quindi segnali, variabili d'ambiente e
 //! stato globale restano isolati come prima).
 
-mod active_calls;
 mod api_v1_applications;
 mod api_v1_bearer;
+mod api_v1_calls;
+mod api_v1_cdr;
 mod api_v1_contacts;
 mod api_v1_core;
 mod api_v1_inventory;
@@ -29,7 +30,6 @@ mod call_services_conference;
 mod call_services_filter;
 mod call_services_paging;
 mod call_services_parking;
-mod cdr_export_api;
 mod cdr_writer;
 mod classes;
 mod common;

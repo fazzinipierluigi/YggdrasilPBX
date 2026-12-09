@@ -499,14 +499,7 @@ impl Content {
             Self::SipTls(view) => view.render(frame, area),
             Self::Manage(view) => view.render(frame, area, ctx),
             Self::Log(_, view) => view.render(frame, area),
-            Self::Cdr(view) => view.render(
-                frame,
-                area,
-                match ctx.identity {
-                    Identity::Tenant { tenant, .. } => tenant,
-                    Identity::Platform { .. } => "",
-                },
-            ),
+            Self::Cdr(view) => view.render(frame, area),
             Self::Settings(view) => view.render(frame, area, ctx),
             Self::Empty => frame.render_widget(
                 wrapped(Line::styled(

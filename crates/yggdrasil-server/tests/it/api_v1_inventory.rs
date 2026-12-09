@@ -369,6 +369,7 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         "POST /{tenant}/contacts/import",
         "GET /{tenant}/me/contacts/export",
         "POST /{tenant}/me/contacts/import",
+        "GET /{tenant}/cdr/export",
     ] {
         assert!(routes.contains(&wanted), "{wanted} non dichiarata");
     }

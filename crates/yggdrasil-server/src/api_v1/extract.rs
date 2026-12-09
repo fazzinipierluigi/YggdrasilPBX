@@ -325,9 +325,41 @@ impl FromRequestParts<AppState> for V1Platform {
 pub struct V1Query<T>(pub T);
 
 /// Nomi dei parametri di query della v1, per attribuire l'errore al campo.
-const QUERY_FIELDS: [&str; 8] = [
-    "limit", "cursor", "q", "active", "role", "number", "mode", "dry_run",
+const QUERY_FIELDS: [&str; 12] = [
+    "limit",
+    "cursor",
+    "q",
+    "active",
+    "role",
+    "number",
+    "mode",
+    "dry_run",
+    "from",
+    "to",
+    "direction",
+    "outcome",
 ];
+
+/// Campo a cui attribuire una query illeggibile: quello all'inizio del
+/// percorso dell'errore (`query string: from: ...`), altrimenti il primo
+/// citato nel testo, altrimenti `query`. Il percorso viene prima: il
+/// messaggio di un valore sbagliato può contenere il nome di un altro campo.
+fn query_field(text: &str) -> &'static str {
+    let from_path = text.split_once("query string: ").and_then(|(_, rest)| {
+        QUERY_FIELDS
+            .iter()
+            .copied()
+            .find(|field| rest.starts_with(&format!("{field}: ")))
+    });
+    from_path
+        .or_else(|| {
+            QUERY_FIELDS
+                .iter()
+                .copied()
+                .find(|field| text.contains(&format!("{field}: ")))
+        })
+        .unwrap_or("query")
+}
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
     type Rejection = ApiError;
@@ -336,12 +368,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
         match axum::extract::Query::<T>::try_from_uri(&parts.uri) {
             Ok(axum::extract::Query(value)) => Ok(V1Query(value)),
             Err(rejection) => {
-                let text = rejection.body_text();
-                let field = QUERY_FIELDS
-                    .iter()
-                    .find(|field| text.contains(&format!("{field}: ")))
-                    .copied()
-                    .unwrap_or("query");
+                let field = query_field(&rejection.body_text());
                 Err(ApiError::validation(
                     field,
                     format!("Il parametro «{field}» non è valido."),
