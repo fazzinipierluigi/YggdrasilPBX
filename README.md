@@ -12,8 +12,8 @@
 
 > **Stato: in sviluppo.** Le Fasi 0 (fondamenta), 1 (MVP telefonico), 2 (applicazioni core) e 3
 > (provisioning e rubriche) sono chiuse; la Fase 4 (API e CTI) è in corso, con i pezzi 1
-> (utenti e ruoli, scheletro della v1) e 2 (applicazioni, token e prime risorse della v1)
-> completati. Il primo rilascio stabile arriva dopo la Fase 11
+> (utenti e ruoli, scheletro della v1), 2 (applicazioni, token e prime risorse della v1) e 3
+> (eventi in tempo reale, WebSocket) completati. Il primo rilascio stabile arriva dopo la Fase 11
 > (`docs/roadmap.md`). Esistono prerelease canary (`X.Y.Z-canary.N`) costruite da `develop`, non
 > adatte alla produzione.
 
@@ -104,6 +104,16 @@
   contati dal rilevamento delle intrusioni fino al blocco dell'IP, audit di ogni scrittura con
   attore `applicazione:<id>`; nelle chiamate attive i numeri esterni sono mascherati senza
   `PersonalData: Lettura`, come nello storico. Prova end-to-end f4b (187 verifiche).
+- **Eventi in tempo reale** (Fase 4, pezzo 3): `GET /api/v1/events` in WebSocket manda in
+  diretta il ciclo di vita delle chiamate (`call.started`, `ringing`, `answered`, `held`,
+  `resumed`, `transferred`, `ended`, con gli stessi campi e mascheramenti dello storico) e lo
+  stato degli interni (`extension.state`: registrato, libero, squilla, occupato), solo del
+  tenant della credenziale e solo per i tipi permessi. Credenziale con il Bearer, con la
+  sessione del pannello (controllo dell'origine) o con un primo messaggio `auth` per il
+  browser; sottoscrizione per tipo, istantanea iniziale, ripresa dopo una disconnessione breve,
+  heartbeat, chiusura immediata alla revoca del token o alla sospensione dell'applicazione.
+  Catalogo leggibile in `GET /api/v1/events/types`. Prova end-to-end f4c (117 verifiche). Dettagli ed esempi in
+  Python e JavaScript: «Eventi in tempo reale (WebSocket)», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -244,6 +254,7 @@ fidate. L'IP si sblocca come ogni altro blocco, dalla pagina «Sicurezza» della
 | Chiamate attive | `GET /calls/active`; `GET /platform/calls/active` (tutti i tenant) | `ActiveCalls: Elenco`; sessione della piattaforma |
 | Applicazioni | `GET/POST /applications`, `GET/PATCH/DELETE /applications/{id}`, `POST /applications/{id}/tokens`, `DELETE /applications/{id}/tokens/{token_id}` | `Applications` (solo sessione) |
 | Credenziale | `GET /credential` | qualunque credenziale del tenant |
+| Eventi in tempo reale | `GET /events` (WebSocket), `GET /events/types` | qualunque credenziale del tenant; i permessi valgono per tipo di evento («Eventi in tempo reale», sotto) |
 
 Lo storico usa istanti RFC 3339 (`from` compreso, `to` escluso) e va dal più recente; un import
 con errori non applica nulla e risponde 422 `import_rejected` con le righe in `error.rows`.
@@ -269,6 +280,199 @@ curl -H @intestazioni -o storico.csv \
 # Chiamate attive: {"available": true, "items": [...], "next_cursor": null}
 curl -H @intestazioni https://pbx.example/api/v1/calls/active
 ```
+
+### Eventi in tempo reale (WebSocket)
+
+`GET /api/v1/events` con `Upgrade: websocket` (`wss://pbx.example/api/v1/events`) manda in
+diretta gli eventi delle chiamate e lo stato degli interni del tenant della credenziale. Nasce
+dagli eventi ARI che il server riceve già: gli eventi delle chiamate hanno gli stessi campi e
+mascheramenti dello storico. Non c'è niente da configurare: la sottoscrizione la fa il client.
+Lo stesso modello di eventi servirà ai webhook (pezzo 9) e alla Web CTI (pezzo 11).
+
+**La credenziale**, in uno di tre modi:
+
+1. **Bearer nell'intestazione** (`Authorization: Bearer yggt_…`), per i programmi. L'ingresso
+   è quello della v1: i 401, 403 `tenant_mismatch` e 429 della tabella sopra arrivano come
+   risposta HTTP all'apertura, e l'apertura consuma un gettone del secchiello del token.
+2. **Sessione del pannello** (cookie `ygg_session`), per una pagina servita dallo stesso
+   centralino. In più c'è il controllo dell'origine anche sul `GET`: un'apertura da un altro
+   sito riceve 403 `forbidden`, contro il *cross-site WebSocket hijacking*.
+3. **Primo messaggio**, per il browser senza sessione (non può mandare intestazioni):
+   l'apertura riesce senza credenziale, e il primo messaggio deve essere
+   `{"type": "auth", "token": "yggt_…"}` entro 10 secondi. Se il token è valido la risposta è
+   `{"type": "authenticated", "credential": {…}}`, con la forma di `GET /api/v1/credential`.
+   Altrimenti la connessione si chiude con 4401 e lo stesso codice del 401 HTTP; un token
+   sbagliato conta per il rilevamento delle intrusioni come un 401. Senza messaggi in tempo la
+   chiusura è 4408 `auth_timeout`; un altro messaggio prima di `auth` dà 4401.
+
+Se c'è un'intestazione `Authorization` vale solo lei. Un token nella query string (`?token=`,
+`?access_token=`) non si legge mai: la connessione resta senza credenziale. Le connessioni in
+attesa del primo messaggio sono al più 256 in tutto il server: oltre, l'apertura riceve 503
+`unavailable`. Ogni credenziale (token, o utente della sessione) apre al più 10 connessioni, e
+ogni tenant al più 200: oltre, l'apertura riceve 429 `too_many_connections` (nel modo 3, chiusura
+4429 dopo `auth`).
+
+**Catalogo e permessi.** `GET /api/v1/events/types` risponde a ogni credenziale del tenant con
+`{"items": [{"type", "description", "module", "level", "allowed"}]}`: `allowed` dice che cosa
+può sottoscrivere la credenziale che chiama. Nessun modulo RBAC nuovo: ogni tipo chiede il
+modulo che protegge già lo stesso dato.
+
+| Tipo | Quando | Permesso |
+|---|---|---|
+| `call.started` | prima apparizione di una chiamata, anche senza squilli (IVR, coda, voicemail) | `ActiveCalls: Elenco` |
+| `call.ringing` | inizia uno squillo; `data.step` dice chi squilla | `ActiveCalls: Elenco` |
+| `call.answered` | la chiamata è risposta per la prima volta | `ActiveCalls: Elenco` |
+| `call.held`, `call.resumed` | un canale va in attesa o ne torna; `data.party` dice chi | `ActiveCalls: Elenco` |
+| `call.transferred` | trasferimento dal telefono; `data.step`, e `data.transfer` = `blind` o `attended` | `ActiveCalls: Elenco` |
+| `call.ended` | la chiamata si chiude, anche interrotta: `data.call` è il record dello storico | `ActiveCalls: Elenco` |
+| `extension.state` | cambia registrazione o attività di un interno | `Extensions: Elenco` |
+
+Ogni evento è una busta `{"id", "type", "at", "tenant", "data"}`. `id` è opaco e crescente,
+`at` è un istante RFC 3339 in UTC, `tenant` è lo slug. Gli eventi `call.*` hanno in `data.call`
+la chiamata come la vede lo storico in quell'istante: `id` (è l'`id` di `GET /api/v1/cdr/{id}` a
+chiamata finita), `direction`, `started_at`, `answered_at`, `caller`, `callee`, `answered_by`.
+Gli altri campi del record (`ended_at`, `total_ms`, `talk_ms`, `outcome`, `incomplete`) si
+riempiono solo in `call.ended`. Il percorso completo (`steps`) si legge dallo storico a chiamata
+finita. Senza `PersonalData: Lettura` i numeri esterni escono mascherati, come nello storico.
+`extension.state` ha in `data` `extension`, `name`, `registered`, `status` (`offline`, `idle`,
+`ringing`, `busy`) e `ringing`; `ringing` vale anche con `busy` (una seconda chiamata che
+squilla). Dentro la v1 si aggiungono solo campi nuovi.
+
+**Messaggi del client** (testo JSON, al più 4 KiB l'uno e 20 in 10 secondi, ping del protocollo
+compresi):
+
+| Messaggio | Effetto |
+|---|---|
+| `{"type": "auth", "token": "…"}` | credenziale, modo 3 |
+| `{"type": "subscribe", "events": ["call.*", "extension.state"], "resume_after": "…"}` | aggiunge i tipi alla sottoscrizione; `resume_after` è facoltativo |
+| `{"type": "unsubscribe", "events": ["extension.state"]}` | toglie i tipi |
+| `{"type": "ping"}` | il server risponde `{"type": "pong"}`; serve ai browser, che non mandano i ping del protocollo |
+
+Un nome è un tipo esatto, una famiglia (`call.*`, `extension.*`) oppure `*`, cioè tutti i tipi
+che la credenziale ha il permesso di ricevere. Un nome che non esiste chiude con 4400
+`invalid_message`.
+
+**Messaggi del server:**
+
+| Messaggio | Quando |
+|---|---|
+| `{"type": "authenticated", "credential": {…}}` | dopo un `auth` riuscito |
+| `{"type": "subscribed", "events": [...], "denied": [{"type": "…", "code": "forbidden"}], "resumed": true\|false}` | dopo ogni `subscribe`; in `denied` i tipi senza permesso |
+| `{"type": "snapshot", "available": bool, "calls": [...], "extensions": [...]}` | dopo un `subscribe` senza ripresa: le chiamate aperte (`data.call`) e lo stato degli interni, solo per i tipi sottoscritti e con la vista dei numeri della connessione; `available` è `false` finché ARI non risponde |
+| `{"type": "event", "event": {busta}}` | ogni evento sottoscritto, in ordine di `id` |
+| `{"type": "pong"}` | risposta a `ping` |
+
+Un client non riceve mai un evento di un tipo che non ha sottoscritto, né prima di `subscribed`.
+
+**Ripresa.** Il server tiene per ogni tenant gli ultimi 1000 eventi, al più degli ultimi 120
+secondi. Un client che si riconnette manda nel primo `subscribe` `resume_after` con l'`id`
+dell'ultimo evento ricevuto. Se l'id è ancora nella finestra, arrivano gli eventi persi e poi
+quelli nuovi, senza buchi né doppioni, e `resumed` è `true`. Sottoscrizione, permessi e vista dei
+numeri sono quelli di adesso. Se l'id non c'è più (troppo vecchio, server riavviato, id di un
+altro tenant), `resumed` è `false` e arriva l'istantanea: il client riparte da lì. Su un
+`subscribe` dopo il primo della connessione `resume_after` non vale, e la risposta è come senza
+ripresa.
+
+**Heartbeat.** Il server manda un ping del protocollo ogni 30 secondi. Se dal client non arriva
+nessun frame per 75 secondi (pong compreso), chiude con 4408 `heartbeat_timeout`.
+
+**Credenziale che cambia.** Il server rilegge la credenziale ogni 30 secondi: permessi e vista
+dei numeri si aggiornano, e i tipi non più permessi smettono di arrivare senza messaggi. Su
+revoca del token, sospensione, cancellazione o modifica dei permessi dell'applicazione la
+rilettura è immediata. Una credenziale non più valida chiude con 4401 e il codice
+(`token_revoked`, `token_expired`, `application_disabled`, `unauthenticated`); un token che
+scade chiude all'istante di `expires_at`. Una sessione chiusa o scaduta chiude alla rilettura
+successiva, entro 30 secondi.
+
+**Client lento.** Ogni connessione legge da una coda di 4096 eventi. Un client rimasto indietro
+oltre la coda viene chiuso con 4410 `lagged` e può riprendere con `resume_after`. Se una
+scrittura verso il client non riesce entro 10 secondi, il server abbandona la connessione senza
+chiusura. Il server non accumula mai eventi per un client fermo.
+
+| Codice | Motivi |
+|---|---|
+| 1001 | `shutting_down` (spegnimento del server) |
+| 1009 | messaggio più grande di 4 KiB |
+| 1011 | `internal` |
+| 4400 | `invalid_message` |
+| 4401 | `unauthenticated`, `token_expired`, `token_revoked`, `application_disabled` |
+| 4408 | `auth_timeout`, `heartbeat_timeout` |
+| 4410 | `lagged` |
+| 4429 | `rate_limited`, `too_many_connections` |
+
+Il motivo della chiusura è sempre e solo il codice in inglese: mai token, numeri o nomi.
+
+**Limiti noti:**
+
+- Due chiamate escono dall'istantanea senza `call.ended`: la consultazione assorbita da un
+  trasferimento assistito, e una chiamata il cui `call.ended` non si risolve entro 2 secondi.
+  Il client si riallinea con l'istantanea alla riconnessione o al `subscribe` successivo.
+- La coda di 4096 eventi (`broadcast`) è una sola per tutti i tenant. Un tenant molto rumoroso
+  può quindi far chiudere con 4410 `lagged` i client lenti degli altri tenant.
+- `*` vale per i tipi permessi al momento del `subscribe`. Un tipo che diventa permesso dopo
+  non entra da solo: va sottoscritto di nuovo.
+- Il server rilegge l'elenco degli interni ogni 60 secondi. Un tenant appena creato diventa
+  visibile agli eventi `extension.state` entro 60 secondi. Un interno nuovo di un tenant già
+  noto entra al primo evento del suo endpoint, o alla rilettura: fino ad allora manca
+  dall'istantanea.
+- L'attesa arriva quando Asterisk pubblica `ChannelHold`/`ChannelUnhold`: un telefono che mette
+  in attesa con un re-INVITE `sendonly` o `inactive`. L'attesa fatta dal server arriva con i
+  pezzi 4 e 5.
+
+Esempio in Python, con il token nell'intestazione (pacchetto `websockets` 14 o successivo, che
+risponde da solo ai ping del server):
+
+```python
+import asyncio, json, os
+import websockets
+
+async def main():
+    headers = {"Authorization": f"Bearer {os.environ['YGG_TOKEN']}"}
+    last_id = None
+    # Ogni giro del ciclo è una riconnessione, che riprende da last_id.
+    async for ws in websockets.connect("wss://pbx.example/api/v1/events",
+                                       additional_headers=headers):
+        sub = {"type": "subscribe", "events": ["call.*", "extension.state"]}
+        if last_id:
+            sub["resume_after"] = last_id
+        try:
+            await ws.send(json.dumps(sub))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "event":
+                    last_id = msg["event"]["id"]
+                    print(msg["event"]["type"], msg["event"]["data"])
+                elif msg["type"] == "snapshot":
+                    print("chiamate aperte:", len(msg["calls"]))
+        except websockets.ConnectionClosed as e:
+            if e.rcvd and e.rcvd.code == 4401:
+                raise  # credenziale non più valida: inutile riprovare
+
+asyncio.run(main())
+```
+
+Esempio in JavaScript del browser, con il messaggio `auth` (mai il token nell'URL):
+
+```js
+const ws = new WebSocket("wss://pbx.example/api/v1/events");
+let lastId = null;
+ws.onopen = () => ws.send(JSON.stringify({ type: "auth", token: tokenDellApplicazione }));
+ws.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.type === "authenticated") {
+    ws.send(JSON.stringify({ type: "subscribe", events: ["*"],
+                             ...(lastId && { resume_after: lastId }) }));
+  } else if (msg.type === "event") {
+    lastId = msg.event.id;
+    console.log(msg.event.type, msg.event.data);
+  }
+};
+setInterval(() => ws.readyState === WebSocket.OPEN && ws.send('{"type":"ping"}'), 25000);
+ws.onclose = (e) => console.log("chiusa", e.code, e.reason);
+```
+
+Una pagina servita dallo stesso centralino, con la sessione del pannello, salta `auth` e manda
+subito `subscribe`.
 
 ### Rotte interne del pannello
 

@@ -1,14 +1,29 @@
 # STATE
 
-Aggiornato: 2026-12-09 (Fase 4 in corso: pezzo 2 — applicazioni, token e prime risorse della
-v1 — unito in `develop`, prova f4b verde su debian-12 e alpine-3.22 nei giri completi (4772 e
-4773 verifiche), suite della workspace 3728 test verdi (1 saltato); prossimo: il pezzo 3, eventi
-WebSocket, spec e piano già in `develop`. Prima: pezzo 1 — utenti e ruoli, scheletro della
-v1 — in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
+Aggiornato: 2026-12-09 (Fase 4 in corso: pezzo 3 — eventi in tempo reale, WebSocket — Task
+1-7 sul branch `feat/phase4-events`, prova f4c verde su debian-12 e alpine-3.22 nei giri
+completi (4889 e 4890 verifiche), suite della workspace 3842 test verdi (1 saltato); prossimo: merge
+in `develop`, poi il pezzo 4, chiamate degli interni in Stasis. Prima: pezzi 1 e 2 in `develop`;
+Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 2 (applicazioni del tenant
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 3 (eventi in tempo reale:
+`GET /api/v1/events` in WebSocket con credenziale Bearer, sessione con controllo dell'origine o
+primo messaggio `auth`; catalogo di otto tipi, `call.*` con gli stessi campi e mascheramenti
+dello storico ed `extension.state`, con i permessi dei moduli che già proteggono gli stessi dati;
+istantanea, ripresa, heartbeat, limiti e chiusura immediata alla revoca;
+`GET /api/v1/events/types`; nessun dato nel database e nessuna vista nuova; spec
+`docs/superpowers/specs/2026-12-10-phase4-events-design.md`, piano
+`docs/superpowers/plans/2026-12-10-phase4-events.md`) completato sul branch
+`feat/phase4-events`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-09,
+«Fase 4, pezzo 3»). Prova end-to-end f4c (117 verifiche) verde su
+debian-12 e alpine-3.22, nei giri completi (4889 e 4890 verifiche); suite
+della workspace 3842 test verdi (1 saltato). Due comportamenti di Asterisk 22.11 corretti nel server
+(`PeerStatusChange`/`ContactStatusChange` invece di `EndpointStateChange`, `ChannelUnhold`
+spurio dopo il REFER); l'attesa resta nel pezzo 3. Prossima azione: pezzo 4 della scomposizione,
+chiamate degli interni in Stasis (ADR nuova).
+Pezzo 2 (applicazioni del tenant
 con permessi propri e token mostrati una volta, nel DB solo lo SHA-256 del segreto; modulo
 `Applications` con il seed 10, migrazione 4; ingresso Bearer della v1 con limite di frequenza per
 token (429) e token sbagliati contati dalla regola `web_login` fino al blocco; rubrica, contatti e
@@ -16,10 +31,9 @@ scelte personali, storico e chiamate attive nella v1 con la REST vecchia tolta, 
 rotte interne del pannello; numeri esterni mascherati anche nelle chiamate attive; pannello e
 TUI; spec `docs/superpowers/specs/2026-12-09-phase4-apps-tokens-design.md`, piano
 `docs/superpowers/plans/2026-12-09-phase4-apps-tokens.md`) completato sul branch
-`feat/phase4-apps-tokens`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-09,
-«Fase 4, pezzo 2»). Prova end-to-end f4b (187 verifiche) verde su debian-12 e alpine-3.22, da
-sola e nei giri completi (4772 e 4773 verifiche); suite della workspace 3728 test verdi (1 saltato). Prossima
-azione: pezzo 3 della scomposizione, eventi WebSocket.
+`feat/phase4-apps-tokens`, unito in `develop` il 2026-12-09 (dettaglio nel JOURNAL del
+2026-12-09, «Fase 4, pezzo 2»). Prova end-to-end f4b (187 verifiche) verde su debian-12 e alpine-3.22, da
+sola e nei giri completi (4772 e 4773 verifiche); suite della workspace 3728 test verdi (1 saltato).
 Pezzo 1 (utenti e ruoli del
 tenant con le regole di concessione nei servizi, ultimo gestore, sessione limitata con il cambio
 obbligatorio della password su ogni superficie, cookie `<slug>.<token>`, modulo `Users` con il
@@ -734,11 +748,14 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 4, pezzo 2 (applicazioni, token e prime risorse della v1): Task 1-10 completati sul branch
-`feat/phase4-apps-tokens` (prova f4b verde nei giri completi su debian-12 e alpine-3.22, suite
-3728 test verdi, 1 saltato). Prossima: merge locale in `develop`, poi il **pezzo 3** della Fase 4, eventi
-WebSocket (scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`):
-brainstorming, spec e piano.
+Fase 4, pezzo 3 (eventi in tempo reale, WebSocket): Task 1-7 completati sul branch
+`feat/phase4-events` (prova f4c verde nei giri completi su debian-12 e alpine-3.22, suite
+3842 test verdi, 1 saltato). Prossima: merge locale in `develop`, poi il **pezzo 4** della Fase 4, chiamate degli
+interni in Stasis con una ADR nuova (scomposizione in
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`): brainstorming, spec e piano.
+
+Prima del pezzo 3: pezzo 2 (applicazioni, token e prime risorse della v1) unito in `develop` il
+2026-12-09.
 
 Prima del pezzo 2: pezzo 1 (utenti e ruoli, scheletro della v1) unito in `develop` il
 2026-12-09.
