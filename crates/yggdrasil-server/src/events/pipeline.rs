@@ -187,7 +187,9 @@ pub const EXTENSIONS_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Stato degli interni: a `Connected` e ogni [`EXTENSIONS_RELOAD`] rilegge
 /// endpoint ed elenchi degli interni; `EndpointStateChange` aggiorna la
-/// registrazione (un endpoint di un interno sconosciuto fa rileggere
+/// registrazione (`yggdrasil-ari` vi traduce anche `PeerStatusChange` e
+/// `ContactStatusChange`, gli unici che Asterisk 22.11 manda alla REGISTER;
+/// un endpoint di un interno sconosciuto fa rileggere
 /// l'elenco del suo tenant, al più ogni [`UNKNOWN_RELOAD_MIN`]); ogni cambio
 /// del `watch` delle chiamate attive aggiorna l'attività. Pubblica
 /// `extension.state` per ogni cambiamento e tiene aggiornata l'istantanea.

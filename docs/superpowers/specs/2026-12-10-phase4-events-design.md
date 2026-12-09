@@ -194,6 +194,11 @@ eventi: si leggono dallo storico a chiamata finita.
 `call.started` esce per ogni chiamata, anche quelle che non squillano mai un interno (IVR,
 coda, voicemail diretta): serve a chi vuole aprire una scheda all'arrivo **[scelta mia]**.
 
+Due chiamate escono dall'istantanea senza `call.ended`: la consultazione assorbita da un
+trasferimento assistito e una chiamata il cui `call.ended` non si risolve entro 2 secondi. Un
+client che le teneva aperte si riallinea con l'istantanea alla riconnessione o al `subscribe`
+successivo. Un evento vero per questi due casi è nel backlog della Fase 11.
+
 ### 6.4 Stato degli interni
 
 `extension.state`, in `data`:
@@ -228,7 +233,9 @@ ogni 10 secondi per tenant) **[scelta mia]**.
 - **Chiamate**: gli eventi ARI che il registro chiamate riceve già, più `ChannelHold` e
   `ChannelUnhold` (nuove varianti di `AriCallEvent`, che il collettore del registro ignora).
 - **Registrazione**: `EndpointStateChange` (nuova variante, ignorata dal collettore e dallo
-  specchio delle postazioni) e una lettura di `GET /ari/endpoints/PJSIP` a ogni connessione ad
+  specchio delle postazioni), in cui `yggdrasil-ari` traduce anche `PeerStatusChange` e
+  `ContactStatusChange` (alla REGISTER di un telefono Asterisk 22.11 manda solo questi due, con
+  lo stato nel campo `endpoint`: lo ha mostrato la prova f4c), e una lettura di `GET /ari/endpoints/PJSIP` a ogni connessione ad
   ARI e ogni 60 secondi (riallineamento: escono solo le differenze).
 - **Attività degli interni**: il `watch` delle chiamate attive (`AppState.active_calls`) che già
   esiste. Gli hint del dialplan **non** si leggono: lo stato si calcola dalle stesse fonti da cui

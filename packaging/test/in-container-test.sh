@@ -13735,11 +13735,12 @@ check "GET /api/v1/openapi.json senza cookie -> 200 (stato $ui_status)" test "$u
 check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
     test "$(f4a_get openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
 # Le rotte del pezzo 2 (applicazioni, credenziale, rubrica, personali,
-# storico, chiamate attive) le prova la f4b, quelle del pezzo 3 (eventi) la
-# f4c: qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/events"))))')
+# storico, chiamate attive) le prova la f4b, le due del pezzo 3
+# (GET /api/v1/events e /api/v1/events/types) la f4c: qui restano fuori dal
+# confronto.
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
-check "le rotte dell'OpenAPI, tolte quelle del pezzo 2, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
+check "le rotte dell'OpenAPI, tolte quelle del pezzo 2 e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
 echo "-- 2. errore unico: 401 senza sessione, 403 tenant_mismatch con Yggdrasil-Tenant sbagliato, 404 e 405 in JSON"
 ui_status=$(f4a_v1 anonimo GET /api/v1/users -)
@@ -15382,28 +15383,6 @@ f4c_api_event_after() {
     [ -n "$count" ] && [ "$count" -gt "$1" ] &&
         [ "$(json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '127.0.0.1' and e['source'] == 'api'])")" -gt 0 ]
 }
-# f4c_ari_start: client degli eventi ARI grezzi (applicazione f4c-diag con
-# subscribeAll), per la diagnostica dei casi 4 e 8; le credenziali di ARI
-# stanno in un file di intestazioni (modo 600), mai sulla riga di comando.
-f4c_ari_start() {
-    (umask 077 && printf 'Authorization: Basic %s\n' "$(printf '%s' "$ari_credentials" | base64 -w0)" >"$f4c_tmp/ari.hdr")
-    f4c_ws_start ari --url "ws://127.0.0.1:8088/ari/events?app=f4c-diag&subscribeAll=true" \
-        --header-file "$f4c_tmp/ari.hdr" --timeout 900
-}
-# f4c_ari_show <espressione Python su e>: gli eventi ARI grezzi che la
-# soddisfano, in breve (tipo, istante, endpoint o canale e stato).
-f4c_ari_show() {
-    python3 -c '
-import json, sys
-for l in open("/root/f4c-ari.jsonl"):
-    e = json.loads(l)
-    if e.get("ping") or not eval(sys.argv[1]):
-        continue
-    ep = e.get("endpoint") or {}
-    ch = e.get("channel") or {}
-    print("   | ari: %s %s %s %s %s" % (e.get("type"), e.get("timestamp"), ep.get("resource") or ch.get("name"), ep.get("state") or ch.get("state"), {k: e[k] for k in ("contact_info", "peer") if k in e}))
-' "$1" 2>/dev/null | tail -n 30 || true
-}
 # f4c_restore: pulizia anche se un controllo fallisce: client fermati.
 f4c_restore() {
     local n
@@ -15476,7 +15455,12 @@ check "reload riuscito dopo interni e rotta, entro 30 s" wait_for 30 reload_ok_s
 check "gli endpoint $f4c_sip_user e $f4c_sip_user2 sono caricati in Asterisk entro 30 s" \
     wait_for 30 eval 'ari_endpoint_exists "$f4c_sip_user" && ari_endpoint_exists "$f4c_sip_user2"'
 
-echo "-- 2. catalogo: GET /api/v1/events/types, otto tipi; col token di f4c-eventi tutti permessi, col token senza Extensions extension.state no"
+echo "-- 2. catalogo: GET /api/v1/events/types, otto tipi; col token di f4c-eventi tutti permessi, col token senza Extensions extension.state no; le due rotte nell'OpenAPI"
+ui_status=$(f4c_v1 openapi GET /api/v1/openapi.json -)
+f4c_out=$(f4c_get openapi '[m.upper() + " " + p for p in ("/api/v1/events", "/api/v1/events/types") for m in d["paths"].get(p, {}) if m in ("get", "post", "put", "patch", "delete")]')
+echo "   | f4c-openapi: $ui_status $f4c_out"
+check "GET /api/v1/openapi.json -> 200 con GET /api/v1/events e GET /api/v1/events/types (stato $ui_status)" \
+    test "$ui_status $f4c_out" = "200 ['GET /api/v1/events', 'GET /api/v1/events/types']"
 f4c_out=$(f4c_types "$f4c_auth1")
 echo "   | tipi (f4c-eventi): $f4c_out"
 check "otto tipi, allowed vero per tutti col token di f4c-eventi" \
@@ -15503,14 +15487,11 @@ check "snapshot: available, $f4c_ext offline e non registrato" \
     = "('snapshot', True, [('offline', False, False)])"
 
 echo "-- 4. registrazione: il telefono di $f4c_ext si registra -> extension.state $f4c_ext registered, idle"
-f4c_ari_start
-check "il client degli eventi ARI grezzi (diagnostica) è collegato" wait_for 10 test -e /root/f4c-ari.jsonl
 check "REGISTER di $f4c_sip_user (Contact sulla porta $f4c_port) -> 200" \
     sipp_relay tel run 30 -sf /sipp/register.xml -s "$f4c_sip_user" -au "$f4c_sip_user" -ap "$f4c_sip_password" \
     -key contact_port "$f4c_port" -p "$f4c_port" -m 1 "$pbx"
 f4c_ws_wait main "[e for e in ev if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext' and e['data']['registered'] and e['data']['status'] == 'idle']" 10 || true
 echo "   | stato ARI di $f4c_sip_user: $(ari_curl "$ari_url/endpoints/PJSIP/$f4c_sip_user" | head -c 300)"
-f4c_ari_show "'$f4c_sip_user' in json.dumps(e)"
 f4c_show main
 check "extension.state di $f4c_ext registered e idle entro 10 s" \
     f4c_ws_wait main "[e for e in ev if e['type'] == 'extension.state' and e['data']['extension'] == '$f4c_ext' and e['data']['registered'] and e['data']['status'] == 'idle']" 1

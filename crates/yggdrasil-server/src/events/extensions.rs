@@ -1,6 +1,7 @@
 //! Stato degli interni (spec §6.4), puro: registrazione dagli endpoint PJSIP
-//! (`GET /ari/endpoints/PJSIP` ed `EndpointStateChange`) e attività dai
-//! canali attivi dell'endpoint `{slug}-{n}` (`ActiveCall.endpoint`), con la
+//! (`GET /ari/endpoints/PJSIP` ed `EndpointStateChange`, che arriva anche da
+//! `PeerStatusChange` e `ContactStatusChange`: alla REGISTER Asterisk 22.11
+//! manda solo questi due) e attività dai canali attivi dell'endpoint `{slug}-{n}` (`ActiveCall.endpoint`), con la
 //! regola con cui Asterisk calcola il device dei suoi hint.
 //!
 //! Ogni metodo di [`ExtensionTracker`] restituisce solo i cambiamenti di
@@ -113,7 +114,8 @@ impl ExtensionTracker {
         self.refresh()
     }
 
-    /// Un endpoint ha cambiato stato (`EndpointStateChange`).
+    /// Un endpoint ha cambiato stato (`EndpointStateChange`, o
+    /// `PeerStatusChange` e `ContactStatusChange` tradotti da `yggdrasil-ari`).
     pub fn endpoint_changed(&mut self, endpoint: &AriEndpoint, slugs: &[String]) -> EndpointChange {
         if endpoint.technology != "PJSIP" {
             return EndpointChange::default();
