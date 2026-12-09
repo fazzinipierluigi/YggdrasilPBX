@@ -612,6 +612,51 @@ async fn unknown_tokens_not_tracked_by_limits() {
     assert_eq!(tracked(), 1);
 }
 
+/// I rifiuti con il segreto giusto passano dal secchiello: un token
+/// revocato o con il tenant sbagliato non aggira il limite, e a secchiello
+/// vuoto la risposta è 429 prima del rifiuto di stato o di tenant.
+#[tokio::test]
+async fn refused_known_tokens_rate_limited() {
+    let fx = fixture().await;
+    let drain = |token_id: &str| {
+        let mut limits = fx.state.security.api_limits.lock().unwrap();
+        while limits.check(token_id, std::time::Instant::now()).is_ok() {}
+    };
+
+    // Tenant diverso: prima 403, a secchiello vuoto 429.
+    let (_, token_id, value) = app_with_token(&fx, "App", &[]).await;
+    let mismatch = || {
+        Request::builder()
+            .uri("/api/v1/credential")
+            .header(header::AUTHORIZATION, format!("Bearer {value}"))
+            .header("Yggdrasil-Tenant", "altro")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let reply = send(&fx, mismatch()).await;
+    assert_eq!(reply.code(), "tenant_mismatch");
+    drain(&token_id);
+    let reply = send(&fx, mismatch()).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.code(), "rate_limited");
+
+    // Token revocato: la richiesta consuma un gettone e, a secchiello
+    // vuoto, dà 429.
+    let (app_id, token_id, value) = app_with_token(&fx, "Altra", &[]).await;
+    let admin = admin_actor(&fx).await;
+    applications::revoke_token(&fx.state, &fx.tenant, &admin, &app_id, &token_id)
+        .await
+        .unwrap();
+    let reply = bearer(&fx, "GET", "/api/v1/credential", &value, None).await;
+    assert_eq!(reply.code(), "token_revoked");
+    drain(&token_id);
+    let reply = bearer(&fx, "GET", "/api/v1/credential", &value, None).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.code(), "rate_limited");
+    settle().await;
+    assert_eq!(api_events(&fx), 0);
+}
+
 #[tokio::test]
 async fn last_used_updated_once() {
     let fx = fixture().await;

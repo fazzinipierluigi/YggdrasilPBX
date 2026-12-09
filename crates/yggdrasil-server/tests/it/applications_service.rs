@@ -846,7 +846,9 @@ async fn authenticate_token_cases() {
         applications::authenticate_token(&fx.state, &expired.value)
             .await
             .map(|_| ()),
-        Err(TokenRejection::Expired)
+        Err(TokenRejection::Expired {
+            token_id: expired.token.id.clone()
+        })
     );
     let expired_wrong = format!("{}_{}", expired.token.prefix, "B".repeat(43));
     assert_eq!(
@@ -865,7 +867,9 @@ async fn authenticate_token_cases() {
         applications::authenticate_token(&fx.state, &revoked.value)
             .await
             .map(|_| ()),
-        Err(TokenRejection::Revoked)
+        Err(TokenRejection::Revoked {
+            token_id: revoked.token.id.clone()
+        })
     );
     let revoked_wrong = format!("{}_{}", revoked.token.prefix, "C".repeat(43));
     assert_eq!(
@@ -892,7 +896,9 @@ async fn authenticate_token_cases() {
         applications::authenticate_token(&fx.state, &good.value)
             .await
             .map(|_| ()),
-        Err(TokenRejection::Disabled)
+        Err(TokenRejection::Disabled {
+            token_id: good.token.id.clone()
+        })
     );
     assert_eq!(
         applications::authenticate_token(&fx.state, &wrong_secret)

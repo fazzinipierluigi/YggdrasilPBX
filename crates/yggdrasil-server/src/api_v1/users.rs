@@ -215,6 +215,7 @@ pub(super) fn tenant_actor(session: &V1User) -> Actor {
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -241,6 +242,7 @@ pub async fn list(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -269,6 +271,7 @@ pub async fn create(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -294,6 +297,7 @@ pub async fn get_one(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -323,6 +327,7 @@ pub async fn patch(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -347,6 +352,7 @@ pub async fn delete_one(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -378,6 +384,7 @@ pub async fn set_roles(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]

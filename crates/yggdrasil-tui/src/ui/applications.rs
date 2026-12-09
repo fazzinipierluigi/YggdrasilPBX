@@ -374,7 +374,7 @@ impl Kind for Applications {
     fn summary(list: &ApplicationsView) -> Vec<Line<'static>> {
         if list.next_cursor.is_some() {
             return vec![Line::styled(
-                "Elenco parziale: cerca per nome per vedere le altre applicazioni.",
+                "Elenco parziale: le altre applicazioni non sono mostrate.",
                 muted_style(),
             )];
         }

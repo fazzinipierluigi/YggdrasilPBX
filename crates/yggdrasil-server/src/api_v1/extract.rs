@@ -155,10 +155,13 @@ fn ceil_secs(wait: std::time::Duration) -> u64 {
     wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
 }
 
-/// Applicazione di un Bearer (spec §9.1-§9.5): token valido, tenant atteso,
-/// limite di frequenza, ultimo uso. Solo i rifiuti `unauthenticated` dovuti
-/// al token vanno al rilevatore; limiti e ultimo uso solo per un token
-/// riconosciuto, così i token inventati non riempiono la tabella dei limiti.
+/// Applicazione di un Bearer (spec §9.1-§9.5): token valido, limite di
+/// frequenza, tenant atteso, ultimo uso. Solo i rifiuti `unauthenticated`
+/// dovuti al token vanno al rilevatore. Il limite vale per ogni token
+/// riconosciuto dal segreto, anche se poi rifiutato (scaduto, revocato,
+/// applicazione sospesa, tenant diverso): a secchiello vuoto la risposta è
+/// 429. I token inventati restano fuori, così non riempiono la tabella dei
+/// limiti.
 async fn authenticate_bearer(
     state: &AppState,
     parts: &Parts,
@@ -176,30 +179,42 @@ async fn authenticate_bearer(
                     crate::security::runner::spawn_api_token_failure(state, ip);
                     ApiError::unauthenticated()
                 }
-                TokenRejection::Expired => ApiError::token_expired(),
-                TokenRejection::Revoked => ApiError::token_revoked(),
-                TokenRejection::Disabled => ApiError::application_disabled(),
+                TokenRejection::Expired { token_id } => {
+                    check_limits(state, &token_id)?;
+                    ApiError::token_expired()
+                }
+                TokenRejection::Revoked { token_id } => {
+                    check_limits(state, &token_id)?;
+                    ApiError::token_revoked()
+                }
+                TokenRejection::Disabled { token_id } => {
+                    check_limits(state, &token_id)?;
+                    ApiError::application_disabled()
+                }
                 TokenRejection::Internal => ApiError::internal(),
             });
         }
     };
+    check_limits(state, &app.token_id)?;
     if let Some(wanted) = parts.headers.get(TENANT_HEADER)
         && wanted.to_str().ok() != Some(ctx.slug.as_str())
     {
         return Err(ApiError::tenant_mismatch());
-    }
-    let allowed = match state.security.api_limits.lock() {
-        Ok(mut limits) => limits.check(&app.token_id, Instant::now()),
-        Err(poisoned) => poisoned.into_inner().check(&app.token_id, Instant::now()),
-    };
-    if let Err(wait) = allowed {
-        return Err(ApiError::rate_limited(ceil_secs(wait)));
     }
     applications::touch_last_used(state, &ctx, &app.token_id).await;
     Ok(V1Tenant {
         ctx,
         caller: V1Caller::Application(app),
     })
+}
+
+/// Una richiesta dal secchiello del token: `rate_limited` se è vuoto.
+fn check_limits(state: &AppState, token_id: &str) -> Result<(), ApiError> {
+    let allowed = match state.security.api_limits.lock() {
+        Ok(mut limits) => limits.check(token_id, Instant::now()),
+        Err(poisoned) => poisoned.into_inner().check(token_id, Instant::now()),
+    };
+    allowed.map_err(|wait| ApiError::rate_limited(ceil_secs(wait)))
 }
 
 /// Chiamante del tenant di una richiesta v1: il Bearer se c'è

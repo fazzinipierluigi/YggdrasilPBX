@@ -171,7 +171,8 @@ fn grants(list: Vec<GrantBody>) -> Vec<GrantEntry> {
     list.into_iter().map(GrantEntry::from).collect()
 }
 
-/// Corpo della creazione di un token, che può mancare del tutto.
+/// Corpo della creazione di un token, che può mancare del tutto. Come
+/// `V1Json`: JSON sintatticamente rotto 400, dati del tipo sbagliato 422.
 fn token_body_of(body: &[u8]) -> Result<CreateTokenBody, ApiError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(CreateTokenBody::default());
@@ -182,8 +183,13 @@ fn token_body_of(body: &[u8]) -> Result<CreateTokenBody, ApiError> {
             .into_iter()
             .find(|field| text.contains(&format!("`{field}`")))
             .unwrap_or("body");
+        let status = if error.is_data() {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::BAD_REQUEST
+        };
         ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
+            status,
             "validation",
             format!("Il corpo della richiesta non è valido ({field})."),
         )
@@ -217,6 +223,7 @@ fn expires_at_of(value: Option<String>) -> Result<Option<DateTime>, ApiError> {
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -256,6 +263,7 @@ pub async fn list(
         (status = 403, body = ErrorBody),
         (status = 409, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -286,6 +294,7 @@ pub async fn create(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -311,6 +320,7 @@ pub async fn get_one(
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -341,6 +351,7 @@ pub async fn patch(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -366,6 +377,7 @@ pub async fn delete_one(
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -397,6 +409,7 @@ pub async fn create_token(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]

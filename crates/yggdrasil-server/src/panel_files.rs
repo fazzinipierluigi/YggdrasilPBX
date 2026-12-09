@@ -19,6 +19,7 @@
 //! 413. Ogni rotta è dichiarata come [`PanelRoute`] accanto alla sua
 //! `PermissionDeclaration` o `SelfRoute`.
 
+use crate::api_v1::contacts::{ExportQuery, ImportQuery, csv_download, import_rejected};
 use crate::auth::TenantUser;
 use crate::services::ServiceError;
 use crate::services::{cdr, contacts, personal_contacts};
@@ -37,7 +38,7 @@ use yggdrasil_acl::{
     RequiredPermission, SelfRoute, check_permission,
 };
 use yggdrasil_telephony::cdr::store::CdrFilter;
-use yggdrasil_telephony::contacts::{ImportMode, MAX_IMPORT_BYTES, MAX_PERSONAL_IMPORT_BYTES};
+use yggdrasil_telephony::contacts::{MAX_IMPORT_BYTES, MAX_PERSONAL_IMPORT_BYTES};
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Contacts, level: Level::Lettura, operation: "contacts.export", route: "GET /{tenant}/contacts/export" }
@@ -114,34 +115,6 @@ impl IntoResponse for PanelError {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct ExportQuery {
-    #[serde(default)]
-    q: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ImportQuery {
-    mode: ImportMode,
-    #[serde(default)]
-    dry_run: bool,
-}
-
-/// File CSV scaricato dal browser con il nome `filename`.
-fn csv_download(filename: String, bytes: Vec<u8>) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{filename}\""),
-            ),
-        ],
-        bytes,
-    )
-        .into_response()
-}
-
 /// Nome del file della rubrica: `rubrica-<slug>-<AAAAMMGG>.csv`.
 pub(crate) fn shared_export_filename(tenant: &TenantContext) -> String {
     let date = jiff::Zoned::now().strftime("%Y%m%d");
@@ -157,7 +130,7 @@ pub(crate) fn personal_export_filename() -> String {
 /// Esito di un'importazione per il pannello: 422 con il rapporto se ha
 /// errori e non è un'anteprima, altrimenti 200.
 fn import_response(report: contacts::ImportReport, dry_run: bool) -> Response {
-    let status = if !dry_run && !report.errors.is_empty() {
+    let status = if import_rejected(&report, dry_run) {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::OK

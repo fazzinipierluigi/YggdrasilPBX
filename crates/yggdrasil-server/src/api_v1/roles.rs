@@ -137,6 +137,7 @@ fn grants(list: Vec<GrantBody>) -> Vec<GrantEntry> {
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -162,6 +163,7 @@ pub async fn list(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -190,6 +192,7 @@ pub async fn create(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -215,6 +218,7 @@ pub async fn get_one(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -245,6 +249,7 @@ pub async fn patch(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -264,6 +269,7 @@ pub async fn delete_one(
         (status = 200, body = ListResponse<ModuleBody>),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]

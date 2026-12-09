@@ -263,7 +263,6 @@ async fn active_calls_200_401_403() {
     assert_eq!(ids(&body), vec!["1.1"]);
 
     // La rotta dichiara il suo permesso (nessuna rotta nuda).
-    let _ = yggdrasil_server::api_v1::router;
     let route = "GET /api/v1/calls/active";
     let declaration = inventory::iter::<PermissionDeclaration>()
         .find(|declaration| declaration.route == route)
@@ -391,7 +390,6 @@ async fn platform_calls_refuse_tenant_and_bearer() {
         assert!(reply.1.get("items").is_none(), "{who}");
     }
 
-    let _ = yggdrasil_server::api_v1::router;
     assert!(
         inventory::iter::<yggdrasil_server::api_v1::PlatformRoute>()
             .any(|route| route.route == "GET /api/v1/platform/calls/active")

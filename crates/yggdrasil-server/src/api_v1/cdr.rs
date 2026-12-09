@@ -197,7 +197,10 @@ impl CdrFilterQuery {
     }
 }
 
-/// Ricerca a cursore: i filtri più `limit` e `cursor`.
+/// Ricerca a cursore: i filtri più `limit` e `cursor`. I campi di
+/// [`CdrFilterQuery`] sono ripetuti e non annidati con `#[serde(flatten)]`:
+/// `serde_urlencoded` con `flatten` passa i valori come stringhe e rompe
+/// la lettura dei campi non testuali (date, scelte, numeri).
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 pub struct CdrListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
@@ -278,6 +281,7 @@ fn file_name(tenant: &str, query: &CdrFilterQuery) -> String {
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -316,6 +320,7 @@ pub async fn search(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -343,6 +348,7 @@ pub async fn get_one(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]

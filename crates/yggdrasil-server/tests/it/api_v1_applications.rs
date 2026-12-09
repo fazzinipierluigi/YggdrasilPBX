@@ -424,3 +424,36 @@ fn openapi_lists_applications_and_bearer() {
     assert_eq!(bearer["scheme"], "bearer", "{bearer}");
     assert!(document["components"]["securitySchemes"]["session"].is_object());
 }
+
+/// Corpo della creazione di un token come `V1Json`: JSON sintatticamente
+/// rotto 400, campo del tipo sbagliato 422.
+#[tokio::test]
+async fn token_body_syntax_400_data_422() {
+    let fx = fixture().await;
+    let cookie = admin(&fx).await;
+    let (_, app) = create(&fx, &cookie, json!({"name": "App", "grants": []})).await;
+    let uri = format!(
+        "/api/v1/applications/{}/tokens",
+        app["id"].as_str().unwrap()
+    );
+    let raw = |body: &'static str| {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(&uri)
+            .header(axum::http::header::COOKIE, &cookie)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap()
+    };
+    let reply = crate::api_v1_bearer::send(&fx, raw("{\"label\": ")).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    assert_eq!(reply.code(), "validation");
+    let reply = crate::api_v1_bearer::send(&fx, raw("{\"label\": 5}")).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.code(), "validation");
+}

@@ -109,6 +109,30 @@ fn every_v1_route_is_documented_and_vice_versa() {
     assert!(V1_ROUTES.iter().any(|route| route.path == NOT_IN_OPENAPI));
 }
 
+/// Ogni operazione del tenant passa dall'estrattore che accetta il Bearer e
+/// ne consuma il secchiello anche quando poi rifiuta (applicazione senza
+/// utente, permesso mancante): tutte elencano il 429. Le rotte di
+/// piattaforma non accettano Bearer.
+#[test]
+fn every_tenant_route_documents_429() {
+    let document = serde_json::to_value(openapi()).unwrap();
+    let mut missing = Vec::new();
+    for (path, item) in document["paths"].as_object().unwrap() {
+        if path.starts_with("/api/v1/platform/") {
+            continue;
+        }
+        for (method, operation) in item.as_object().unwrap() {
+            let Some(responses) = operation.get("responses") else {
+                continue;
+            };
+            if responses.get("429").is_none() {
+                missing.push(format!("{} {path}", method.to_uppercase()));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "senza 429: {missing:?}");
+}
+
 #[test]
 fn every_v1_route_declares_permission() {
     // Riferimento al modulo che dichiara le rotte: il linker tiene il suo

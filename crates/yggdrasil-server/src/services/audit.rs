@@ -130,7 +130,9 @@ pub fn application_actor(app_id: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub at: DateTime,
-    /// Id dell'utente della sessione.
+    /// Chi agisce: l'id dell'utente della sessione oppure, per una
+    /// richiesta con il token di un'applicazione,
+    /// `applicazione:<id dell'applicazione>` ([`application_actor`]).
     pub user: String,
     pub action: String,
     pub subject: String,

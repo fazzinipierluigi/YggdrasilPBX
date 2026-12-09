@@ -381,11 +381,17 @@ pub struct ImportReportBody {
 /// Il rapporto come risposta: con errori e senza anteprima nulla è stato
 /// scritto e la risposta è 422 `import_rejected` con le righe in
 /// `error.rows` (le altre oltre le elencate nel messaggio).
+/// Un'importazione non scritta perché ha errori: solo fuori dall'anteprima.
+/// La regola è la stessa per la v1 e per il pannello.
+pub(crate) fn import_rejected(report: &ImportReport, dry_run: bool) -> bool {
+    !dry_run && !report.errors.is_empty()
+}
+
 pub(super) fn import_result(
     report: ImportReport,
     dry_run: bool,
 ) -> Result<Json<ImportReportBody>, ApiError> {
-    if !dry_run && !report.errors.is_empty() {
+    if import_rejected(&report, dry_run) {
         let rows = report
             .errors
             .into_iter()
@@ -429,8 +435,8 @@ pub(super) fn csv_body(
     })
 }
 
-/// File CSV scaricato con il nome `filename`.
-pub(super) fn csv_download(filename: String, bytes: Vec<u8>) -> Response {
+/// File CSV scaricato con il nome `filename` (anche dal pannello).
+pub(crate) fn csv_download(filename: String, bytes: Vec<u8>) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
@@ -520,6 +526,7 @@ async fn saved_body(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -542,6 +549,7 @@ pub async fn list(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -572,6 +580,7 @@ pub async fn create(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -595,6 +604,7 @@ pub async fn get_one(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -624,6 +634,7 @@ pub async fn patch(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -645,6 +656,7 @@ pub async fn delete_one(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -671,6 +683,7 @@ pub async fn bulk_delete(
         (status = 200, body = LookupBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -692,6 +705,7 @@ pub async fn lookup(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -721,6 +735,7 @@ pub async fn export(
         (status = 403, body = ErrorBody),
         (status = 413, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -750,6 +765,7 @@ pub async fn import(
         (status = 200, body = ContactsSettingsBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -771,6 +787,7 @@ pub async fn settings_get(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 422, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]

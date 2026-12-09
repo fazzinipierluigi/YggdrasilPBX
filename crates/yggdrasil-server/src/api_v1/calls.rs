@@ -40,16 +40,17 @@ pub struct CallView {
     pub connected: String,
     /// Stato ARI del canale (`Down`, `Ring`, `Ringing`, `Up`, ...).
     pub state: String,
-    /// Creazione del canale, RFC 3339.
-    pub started_at: String,
+    /// Creazione del canale, RFC 3339; `null` se l'istante di Asterisk è
+    /// fuori dall'intervallo rappresentabile.
+    pub started_at: Option<String>,
 }
 
 impl From<ActiveCall> for CallView {
     fn from(call: ActiveCall) -> Self {
         Self {
             started_at: jiff::Timestamp::from_second(call.since_unix)
-                .map(|at| at.to_string())
-                .unwrap_or_default(),
+                .ok()
+                .map(|at| at.to_string()),
             channel_id: call.channel_id,
             endpoint: call.endpoint,
             caller: call.caller,
@@ -105,6 +106,7 @@ impl<T> CallsPage<T> {
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []), ("bearer" = []))
 )]
@@ -157,4 +159,29 @@ pub async fn platform_active(
             .collect(),
         next_after: found.next_after,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un istante fuori dall'intervallo di `jiff` diventa `null`, non una
+    /// stringa vuota.
+    #[test]
+    fn started_at_out_of_range_is_null() {
+        let call = |since_unix| ActiveCall {
+            channel_id: "1.1".to_string(),
+            name: "PJSIP/acme-100-00000001".to_string(),
+            endpoint: "acme-100".to_string(),
+            caller: "100".to_string(),
+            connected: String::new(),
+            state: "Up".to_string(),
+            since_unix,
+        };
+        assert_eq!(CallView::from(call(i64::MAX)).started_at, None);
+        assert_eq!(
+            CallView::from(call(1_760_000_000)).started_at.as_deref(),
+            Some("2025-10-09T08:53:20Z")
+        );
+    }
 }

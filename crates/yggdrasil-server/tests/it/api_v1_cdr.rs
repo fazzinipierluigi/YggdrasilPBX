@@ -276,7 +276,6 @@ async fn cdr_200_401_403_per_route() {
     assert_eq!(exports, 2);
 
     // Ogni rotta dichiara `Cdr: Lettura`.
-    let _ = yggdrasil_server::api_v1::router;
     for route in [
         "GET /api/v1/cdr",
         "GET /api/v1/cdr/{id}",
@@ -528,7 +527,13 @@ async fn app_without_personal_data_sees_masked_cdr() {
     );
     assert_eq!(list.json()["items"][0]["caller"]["e164"], Value::Null);
     assert_eq!(detail.json()["caller"]["number"], "+39 333 ••• •567");
+    assert!(csv.text.starts_with('\u{feff}'), "{}", csv.text);
     assert!(csv.text.contains("'+39 333 ••• •567"), "{}", csv.text);
+    assert!(
+        csv.text.contains("IVR Principale → interno 201"),
+        "{}",
+        csv.text
+    );
     assert_eq!(
         csv.headers.get(header::CONTENT_TYPE).unwrap(),
         "text/csv; charset=utf-8"

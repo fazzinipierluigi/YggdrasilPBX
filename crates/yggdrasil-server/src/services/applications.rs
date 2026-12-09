@@ -134,13 +134,14 @@ pub struct AppPrincipal {
 }
 
 /// Perché un Bearer non vale. `Expired`, `Revoked` e `Disabled` solo con il
-/// segreto giusto; ogni altro caso è `Unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// segreto giusto, e portano l'id del token: anche questi rifiuti passano
+/// dal limite di frequenza; ogni altro caso è `Unknown`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenRejection {
     Unknown,
-    Expired,
-    Revoked,
-    Disabled,
+    Expired { token_id: String },
+    Revoked { token_id: String },
+    Disabled { token_id: String },
     Internal,
 }
 
@@ -871,10 +872,10 @@ pub async fn authenticate_token(
         return Err(TokenRejection::Unknown);
     }
     if token.revoked_at.is_some() {
-        return Err(TokenRejection::Revoked);
+        return Err(TokenRejection::Revoked { token_id: token.id });
     }
     if token.expires_at.is_some_and(|at| at <= DateTime::now()) {
-        return Err(TokenRejection::Expired);
+        return Err(TokenRejection::Expired { token_id: token.id });
     }
     let app = applications(&db)
         .find_one(doc! { "_id": &token.app_id })
@@ -882,7 +883,7 @@ pub async fn authenticate_token(
         .map_err(internal_rejection)?
         .ok_or(TokenRejection::Unknown)?;
     if !app.active {
-        return Err(TokenRejection::Disabled);
+        return Err(TokenRejection::Disabled { token_id: token.id });
     }
     let principal = AppPrincipal {
         prefix: token_prefix(slug.as_str(), &token.id),

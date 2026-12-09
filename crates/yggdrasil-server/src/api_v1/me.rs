@@ -52,6 +52,7 @@ impl std::fmt::Debug for ChangePasswordBody {
     responses(
         (status = 200, body = MeBody),
         (status = 401, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
@@ -78,6 +79,7 @@ pub async fn get_me(
         (status = 204, description = "Password cambiata"),
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
