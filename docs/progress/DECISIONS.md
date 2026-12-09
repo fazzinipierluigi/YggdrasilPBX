@@ -128,3 +128,119 @@
   self-update, non realizzata. Decisione dell'utente del 2026-10-05: il servizio può scrivere
   in `/var/lib/yggdrasil` per il self-update diretto, e `install.sh` vi opera solo come
   utente di servizio.
+
+## ADR-0005 — Chiamate degli interni in Stasis
+
+- **Stato**: DECISA (2026-12-10, Fase 4, pezzo 4). Scelta dell'utente del 2026-12-08
+  (scomposizione della Fase 4, decisione 6 e approccio **b** per attesa e trasferimento); i
+  dettagli sono del progettista, con l'utente che ha chiesto di procedere senza domande. Spec:
+  `docs/superpowers/specs/2026-12-10-phase4-stasis-calls-design.md`.
+- **Contesto**: fino al pezzo 3 ogni chiamata fra interni, in entrata verso un interno e in
+  uscita passa per `Dial()` nel dialplan generato, e la conversazione sta in un bridge che crea
+  Asterisk. L'AMI è spento per scelta (controllo 13 di `check-security`) e ARI, fuori da Stasis,
+  sa solo riagganciare e originare: il server non può mettere in attesa né trasferire una
+  chiamata fatta dal telefono. I pezzi 5 (comandi sulle chiamate) e 11 (Web CTI) ne hanno
+  bisogno su ogni chiamata.
+- **Decisione**: ogni `Dial()` del dialplan di un tenant passa per l'applicazione Stasis
+  **`yggdrasil-calls`** del server, che **crea il bridge** della chiamata e **chiama i
+  destinatari**. Il collegamento cambia esecutore; la decisione su chi chiamare resta al
+  dialplan.
+  - **Quali chiamate**: ogni `Dial()` eseguito da un canale vero (non `Local`). Questo
+    comprende le chiamate fra interni, quelle in entrata verso un interno (da rotta, IVR, orario o
+    DID) e quelle in uscita verso un trunk. Ne fanno parte anche ring group, follow-me, filtro
+    segretaria e ritorno dal parcheggio, verso telefoni, cellulari o numeri esterni. Il
+    dialplan sostituisce ogni `Dial(D,T,O)` con
+    `Gosub(tenant-{slug}-sys_dial,s,1(D,T,O,${CONTEXT},${EXTEN}))`. Un canale `Local` (gamba
+    di ring group, cellulare, uscita esterna, gamba del server) esegue nella subroutine il
+    `Dial()` classico. Così ogni chiamata ha **un solo** bridge del server, sul canale vero di
+    chi chiama, e nessuna ricorsione.
+  - **Fuori**: le code (`Queue()` di `app_queue`, contact center della Fase 7), voicemail,
+    IVR, codici di servizio, e i servizi già in Stasis (`yggdrasil-services`: parcheggio,
+    paging, filtro, conferenze; `yggdrasil-record`). Una chiamata in coda si controlla dal
+    telefono come oggi, non dall'API.
+  - **Il dialplan resta** per instradamento (rotte in entrata e in uscita, trunk di riserva,
+    regole per orario, chi chiama e prefisso), classi di servizio, orari, servizi, postazioni,
+    cellulare, contatti multipli, registrazioni e casella vocale. Calcola destinazioni, timeout e
+    opzioni come oggi, e i rami dopo il `Dial()` (voicemail, occupato, trunk successivo) leggono
+    `DIALSTATUS` come oggi.
+  - **Chi crea i bridge**: il server. All'ingresso del canale crea un bridge `mixing`
+    (`ygg-call-{uniqueid del chiamante}`) e vi mette subito chi chiama. Poi crea la **gamba**
+    `Local/{uniqueid}@tenant-{slug}-sys_dleg/n` (`POST /channels/create` con `originator`, che
+    ne eredita il `linkedid`), la aggiunge al bridge prima della risposta e la chiama. Il `;2`
+    della gamba esegue lo **stesso** `Dial(D,T,O)`, con le opzioni del dialplan (`U()`, `b()`,
+    `A()`, `X`/`x`), il CallerID e le variabili ereditate di chi chiama. Il bridge del server
+    tiene le due parti che i pezzi 5 e 11 controllano: chi chiama e la gamba, dietro cui c'è il
+    destinatario.
+  - **Esito**: se la gamba risponde, la conversazione resta nel bridge del server e alla fine il
+    server chiude l'altra parte. Se non risponde, il `;2` scrive
+    `SHARED(YGG_SC_RESULT)=<DIALSTATUS>,<HANGUPCAUSE>` sul canale di chi chiama. Il server
+    copia i valori in `DIALSTATUS` e `YGG_DIALCAUSE`, scrive `YGG_SC_HANDLED=1` e fa
+    `continue`: il dialplan di chi chiama riprende dopo il `Gosub` come dopo un `Dial()`.
+- **Ripiego se il server non risponde**: il `Dial()` classico, cioè il comportamento di oggi.
+  Mai un rifiuto.
+  - Applicazione non connessa (`STASISSTATUS=FAILED`, immediato): `Dial()` classico.
+  - Server connesso ma fermo: il dialplan scrive `TIMEOUT(absolute)=3` prima di `Stasis()`, e
+    la prima azione del server è annullarlo. Se non lo annulla, dopo 3 secondi l'estensione `T`
+    della subroutine esegue il `Dial()` classico.
+  - Il server lascia il canale senza `YGG_SC_HANDLED=1` (argomenti non validi, tenant non attivo,
+    errore prima di creare la gamba): `Dial()` classico.
+  - Server che cade dopo aver creato la gamba: il bridge resta in piedi in Asterisk e la
+    conversazione continua. Alla riconnessione la riconciliazione chiude i bridge rimasti con
+    una parte sola, applica `YGG_SC_RESULT` ai chiamanti rimasti senza gamba, e manda al
+    `Dial()` classico quelli senza esito.
+  - Perché non il rifiuto: `yggdrasil` si aggiorna con un re-exec mentre Asterisk resta acceso
+    (ADR-0004) e il WebSocket di ARI si riconnette dopo un riavvio di Asterisk. Un rifiuto
+    farebbe fallire ogni chiamata in quelle finestre, e un centralino che smette di telefonare
+    quando il suo server è lento è peggio di una chiamata non controllabile dall'API.
+  - **Coerenza dello storico**: una chiamata servita dal ripiego ha gli eventi ARI di oggi e il
+    registro chiamate la ricostruisce come oggi. Una chiamata servita da Stasis dà lo **stesso
+    record**, provato con coppie di sequenze ARI reali (stessa chiamata per le due strade). Se
+    il server è fermo, il registro perde gli eventi come oggi con ARI non raggiungibile: chiude
+    la chiamata come `interrupted` alla riconnessione.
+  - Prezzo del ripiego: una chiamata servita dal `Dial()` classico non si controlla dall'API per
+    tutta la sua durata (attesa e trasferimento solo dal telefono).
+- **Storico chiamate ed eventi del pezzo 3**: il registro chiamate (`cdr::collector`) tratta le
+  due gambe `sys_dleg` come gambe interne, come quelle di ring group e follow-me. Il passo
+  di squillo è quello del `Dial()` del `;2`. Il chiamante e l'interno chiamato vengono dal
+  canale di chi chiama e da `YGG_SC_ORIGIN` (`<context>,<exten>` d'origine, gli argomenti 4 e 5
+  della subroutine). Il bridge del server non è un trasferimento, e un trasferimento fatto dal
+  telefono con una gamba `Local` al posto di un canale vero dà lo stesso passo `transfer` di
+  oggi.
+  - Gli eventi del pezzo 3 nascono dallo stesso collettore: `call.*` con lo stesso `data.call`,
+    nessun `call.started` per le gambe. `extension.state` non cambia, perché i canali dei
+    telefoni sono gli stessi. Nessun tipo nuovo nel catalogo.
+  - Le gambe `Local` non hanno tenant per `tenant_of`: non compaiono nelle chiamate attive del
+    tenant, ma solo in quelle della piattaforma, come le altre gambe `Local`.
+- **Invariato verso telefoni e chiamante**:
+  - squilli e tono di chiamata;
+  - BLF e hint (i canali `PJSIP/{slug}-{n}` dei telefoni sono gli stessi);
+  - CallerID verso il chiamato (lo stesso `CALLERID` di chi chiama, importato dal `;2`) e
+    nome dalla rubrica (scritto prima del `Dial()` sul canale di chi chiama);
+  - CallerID in uscita e regole delle rotte, valutati prima del `Gosub`;
+  - registrazioni (regole, avviso, tasto `*1`);
+  - musica d'attesa;
+  - codici di risposta (occupato, non raggiungibile, congestione, voicemail: li produce come
+    oggi il dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS`).
+  - Lo dimostrano le sezioni 16x della prova end-to-end, che restano verdi su debian-12 e
+    alpine-3.22, e la sezione nuova `f4d`.
+- **Conseguenze**:
+  - Due canali `Local` e un bridge in più per chiamata, e un WebSocket ARI in più
+    (`app=yggdrasil-calls`).
+  - Il `Dial()` scompare dal dialplan fuori da `sys_dial` e `sys_dleg` (un test lo garantisce).
+  - `${HANGUPCAUSE}` dopo il `Dial()` diventa `${YGG_DIALCAUSE}`: la causa è una proprietà del
+    canale che ARI non scrive.
+  - Il server tiene un registro delle chiamate in Stasis per i pezzi 5 e 11.
+  - Comportamenti di Asterisk 22.11 da provare prima del codice: bridge prima della risposta,
+    `T` dopo `Stasis()`, `SHARED` e `IMPORT` fra canali, trasferimenti con gamba `Local`, tasto
+    `*1` attraverso la gamba. La prova è il Task 1 del piano, e ogni comportamento ha un ripiego
+    dichiarato nella spec.
+- **Scartate**:
+  - il server che chiama direttamente i telefoni (`POST /channels/create` verso `PJSIP/…`) e
+    riproduce in ARI le opzioni del `Dial()`: `U()`, `b()`, `A()`, i tasti, cellulare,
+    postazioni e contatti multipli andrebbero riscritti, con il rischio di regressione più alto;
+  - il passaggio in Stasis dopo la risposta (`Dial(…,G())`): lo squillo resta ad Asterisk, il
+    bridge si rompe e si rifà a ogni risposta, e i tasti della conversazione vanno persi;
+  - Stasis all'ingresso di ogni chiamata, con un `Local` verso il context di oggi: i servizi
+    che riconoscono chi chiama dal canale (`CHANNEL(endpoint)`, codici, postazioni) vedrebbero un
+    `Local`, e `Busy()` dentro il `Local` non arriva al chiamante;
+  - il rifiuto quando il server non risponde (vedi il ripiego).
