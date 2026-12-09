@@ -1,8 +1,9 @@
 //! Bus degli eventi: un canale `broadcast` per tutte le connessioni, la
 //! finestra di ripresa per tenant (ultimi [`REPLAY_MAX_EVENTS`] eventi e al
 //! più quelli degli ultimi [`REPLAY_MAX_AGE`]), l'istantanea (chiamate aperte
-//! e stati degli interni per tenant) e gli avvisi sulle credenziali di un
-//! tenant. Vive in `ServicesShared` (`state.services.events()`).
+//! e stati degli interni per tenant), gli avvisi sulle credenziali di un
+//! tenant e i contatori delle connessioni del WebSocket. Vive in
+//! `ServicesShared` (`state.services.events()`).
 //!
 //! Ogni evento porta anche la sua modifica dell'istantanea
 //! ([`SnapshotChange`]): il bus la applica e pubblica l'evento sotto lo stesso
@@ -15,6 +16,7 @@
 //! sola, chi consegna sceglie la vista per connessione.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use super::model::{EventEnvelope, ExtensionStateData};
+use super::ws::Close;
 
 /// Eventi tenuti per tenant per la ripresa.
 pub const REPLAY_MAX_EVENTS: usize = 1000;
@@ -32,6 +35,13 @@ pub const REPLAY_MAX_AGE: Duration = Duration::from_secs(120);
 pub const BROADCAST_CAPACITY: usize = 4096;
 /// Capacità del canale degli avvisi sulle credenziali.
 const NOTICE_CAPACITY: usize = 256;
+/// Connessioni del WebSocket aperte al più con la stessa credenziale.
+pub const MAX_CONNECTIONS_PER_CREDENTIAL: usize = 10;
+/// Connessioni del WebSocket aperte al più nello stesso tenant.
+pub const MAX_CONNECTIONS_PER_TENANT: usize = 200;
+/// Connessioni senza credenziale in attesa del primo messaggio, in tutto il
+/// processo.
+pub const MAX_PENDING_CONNECTIONS: usize = 256;
 
 /// Tempi del protocollo del WebSocket degli eventi (spec §10.1, §10.4,
 /// §10.6). Stanno nel bus perché i test li accorciano da qui.
@@ -169,6 +179,52 @@ impl TenantState {
     }
 }
 
+/// Connessioni aperte con una credenziale, per chiave e per tenant.
+#[derive(Default)]
+struct Connections {
+    per_credential: HashMap<String, usize>,
+    per_tenant: HashMap<String, usize>,
+}
+
+/// Toglie un posto da `map[key]`, e la voce quando arriva a zero.
+fn release(map: &mut HashMap<String, usize>, key: &str) {
+    if let Some(count) = map.get_mut(key) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            map.remove(key);
+        }
+    }
+}
+
+/// Posto di una connessione con credenziale: lo libera il `Drop`.
+#[must_use]
+pub struct ConnectionGuard {
+    bus: EventBus,
+    tenant: String,
+    credential_key: String,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        let mut connections = self.bus.connections();
+        release(&mut connections.per_credential, &self.credential_key);
+        release(&mut connections.per_tenant, &self.tenant);
+    }
+}
+
+/// Posto di una connessione in attesa del primo messaggio: lo libera il
+/// `Drop`.
+#[must_use]
+pub struct PendingGuard {
+    bus: EventBus,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.bus.inner.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[derive(Default)]
 struct State {
     seq: u64,
@@ -185,6 +241,9 @@ struct Inner {
     notices: broadcast::Sender<String>,
     /// Tempi del protocollo del WebSocket (più brevi nei test).
     timings: Mutex<ProtocolTimings>,
+    connections: Mutex<Connections>,
+    /// Connessioni in attesa del primo messaggio.
+    pending: AtomicUsize,
 }
 
 impl Default for Inner {
@@ -196,6 +255,8 @@ impl Default for Inner {
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             notices: broadcast::channel(NOTICE_CAPACITY).0,
             timings: Mutex::new(ProtocolTimings::default()),
+            connections: Mutex::new(Connections::default()),
+            pending: AtomicUsize::new(0),
         }
     }
 }
@@ -359,6 +420,62 @@ impl EventBus {
     /// Ricevitore degli avvisi sulle credenziali (slug del tenant).
     pub fn credential_notices(&self) -> broadcast::Receiver<String> {
         self.inner.notices.subscribe()
+    }
+
+    fn connections(&self) -> MutexGuard<'_, Connections> {
+        self.inner
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Un posto per una connessione del WebSocket con la credenziale
+    /// `credential_key` (`token:<id>` o `user:<user_id>`) nel tenant
+    /// `tenant`: al più [`MAX_CONNECTIONS_PER_CREDENTIAL`] per credenziale e
+    /// [`MAX_CONNECTIONS_PER_TENANT`] per tenant, altrimenti
+    /// `too_many_connections`.
+    pub fn try_connect(
+        &self,
+        tenant: &str,
+        credential_key: &str,
+    ) -> Result<ConnectionGuard, Close> {
+        let mut connections = self.connections();
+        let by_credential = connections
+            .per_credential
+            .get(credential_key)
+            .copied()
+            .unwrap_or(0);
+        let by_tenant = connections.per_tenant.get(tenant).copied().unwrap_or(0);
+        if by_credential >= MAX_CONNECTIONS_PER_CREDENTIAL
+            || by_tenant >= MAX_CONNECTIONS_PER_TENANT
+        {
+            return Err(Close::TOO_MANY_CONNECTIONS);
+        }
+        *connections
+            .per_credential
+            .entry(credential_key.to_string())
+            .or_default() += 1;
+        *connections
+            .per_tenant
+            .entry(tenant.to_string())
+            .or_default() += 1;
+        Ok(ConnectionGuard {
+            bus: self.clone(),
+            tenant: tenant.to_string(),
+            credential_key: credential_key.to_string(),
+        })
+    }
+
+    /// Un posto per una connessione senza credenziale in attesa del primo
+    /// messaggio: `None` oltre [`MAX_PENDING_CONNECTIONS`].
+    pub fn try_pending(&self) -> Option<PendingGuard> {
+        self.inner
+            .pending
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_PENDING_CONNECTIONS).then_some(count + 1)
+            })
+            .ok()?;
+        Some(PendingGuard { bus: self.clone() })
     }
 
     /// Tempi del protocollo per le connessioni che si aprono da ora.
@@ -650,6 +767,51 @@ mod tests {
         );
         assert!(bus.snapshot("acme").extensions.is_empty());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn connection_limits_per_credential_and_tenant() {
+        let bus = EventBus::default();
+        let mut held: Vec<ConnectionGuard> = (0..MAX_CONNECTIONS_PER_CREDENTIAL)
+            .map(|_| bus.try_connect("acme", "token:a").unwrap())
+            .collect();
+        assert_eq!(
+            bus.try_connect("acme", "token:a").err(),
+            Some(Close::TOO_MANY_CONNECTIONS)
+        );
+        // Un'altra credenziale e un altro tenant hanno i loro posti.
+        held.push(bus.try_connect("acme", "user:u1").unwrap());
+        held.push(bus.try_connect("acme-100", "token:b").unwrap());
+        // Il `Drop` libera il posto.
+        drop(held.remove(0));
+        held.push(bus.try_connect("acme", "token:a").unwrap());
+        drop(held);
+        assert!(bus.connections().per_credential.is_empty());
+        assert!(bus.connections().per_tenant.is_empty());
+
+        let mut tenant = Vec::new();
+        for n in 0..MAX_CONNECTIONS_PER_TENANT {
+            tenant.push(bus.try_connect("acme", &format!("token:{n}")).unwrap());
+        }
+        assert_eq!(
+            bus.try_connect("acme", "token:nuovo").err(),
+            Some(Close::TOO_MANY_CONNECTIONS)
+        );
+        assert!(bus.try_connect("beta", "token:nuovo").is_ok());
+    }
+
+    #[test]
+    fn pending_limit() {
+        let bus = EventBus::default();
+        let mut held: Vec<PendingGuard> = (0..MAX_PENDING_CONNECTIONS)
+            .map(|_| bus.try_pending().unwrap())
+            .collect();
+        assert!(bus.try_pending().is_none());
+        held.pop();
+        held.push(bus.try_pending().unwrap());
+        assert!(bus.try_pending().is_none());
+        drop(held);
+        assert_eq!(bus.inner.pending.load(Ordering::Acquire), 0);
     }
 
     #[test]

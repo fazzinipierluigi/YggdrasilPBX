@@ -11,6 +11,7 @@ mod api_v1_cdr;
 mod api_v1_contacts;
 mod api_v1_core;
 mod api_v1_events;
+mod api_v1_events_conn;
 mod api_v1_inventory;
 mod api_v1_personal;
 mod api_v1_platform;

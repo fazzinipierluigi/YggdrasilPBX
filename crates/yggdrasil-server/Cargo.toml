@@ -63,6 +63,9 @@ libc = "0.2.189"
 lettre = { workspace = true }
 notify = { workspace = true }
 futures = { workspace = true }
+# Errori del lettore del WebSocket degli eventi (1009 per un messaggio troppo
+# grande) e client dei test: stessa versione di axum, già nel Cargo.lock.
+tokio-tungstenite = { workspace = true }
 # Password temporanee generate dal servizio degli utenti (`OsRng`).
 rand = { workspace = true }
 age = { workspace = true }
@@ -78,8 +81,6 @@ reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 yggdrasil-testkit = { workspace = true }
-# Client WebSocket dei test degli eventi (`GET /api/v1/events`).
-tokio-tungstenite = { workspace = true }
 tower = { version = "0.5.3", features = ["util"] }
 
 [[test]]

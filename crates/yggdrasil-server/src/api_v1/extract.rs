@@ -353,6 +353,65 @@ pub(crate) async fn authenticate_ws_upgrade(
         .map(Some)
 }
 
+/// Il valore del Bearer di `Authorization`, se c'è ed è leggibile: serve al
+/// WebSocket degli eventi per rileggere la credenziale dell'apertura.
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    bearer_of(headers).and_then(Result::ok)
+}
+
+/// Rilettura della credenziale di una connessione aperta del WebSocket degli
+/// eventi (spec §10.6): il token con [`applications::authenticate_token`]
+/// (`raw_token`, senza segnalazione al rilevamento né limite di frequenza:
+/// non è una richiesta del client), la sessione con il tenant ancora attivo
+/// e [`crate::auth::tenant_principal`]. Errori con i codici del pezzo 2.
+pub(crate) async fn recheck_credential(
+    state: &AppState,
+    current: &V1Tenant,
+    raw_token: Option<&str>,
+) -> Result<V1Tenant, ApiError> {
+    match &current.caller {
+        V1Caller::Application(_) => {
+            let raw = raw_token.ok_or_else(ApiError::unauthenticated)?;
+            let (ctx, app) =
+                applications::authenticate_token(state, raw)
+                    .await
+                    .map_err(|rejection| match rejection {
+                        TokenRejection::Unknown => ApiError::unauthenticated(),
+                        TokenRejection::Expired { .. } => ApiError::token_expired(),
+                        TokenRejection::Revoked { .. } => ApiError::token_revoked(),
+                        TokenRejection::Disabled { .. } => ApiError::application_disabled(),
+                        TokenRejection::Internal => ApiError::internal(),
+                    })?;
+            if ctx.slug != current.ctx.slug {
+                return Err(ApiError::unauthenticated());
+            }
+            Ok(V1Tenant {
+                ctx,
+                caller: V1Caller::Application(app),
+            })
+        }
+        V1Caller::Session { token, .. } => {
+            let slug = &current.ctx.slug;
+            let tenant = get_tenant(&state.mongo, slug).await.map_err(internal)?;
+            if tenant.is_none_or(|tenant| tenant.status != TenantStatus::Active) {
+                return Err(ApiError::unauthenticated());
+            }
+            let principal = crate::auth::tenant_principal(state, slug, &current.ctx.db, token)
+                .await
+                .map_err(|_| ApiError::internal())?
+                .filter(|principal| !principal.must_change_password)
+                .ok_or_else(ApiError::unauthenticated)?;
+            Ok(V1Tenant {
+                ctx: current.ctx.clone(),
+                caller: V1Caller::Session {
+                    principal,
+                    token: token.clone(),
+                },
+            })
+        }
+    }
+}
+
 impl FromRequestParts<AppState> for V1Tenant {
     type Rejection = ApiError;
 

@@ -693,6 +693,11 @@ pub async fn update_application(
         };
         record_audit(state, tenant, actor, action, &after.name).await;
     }
+    // Permessi o stato cambiati: le connessioni degli eventi rileggono.
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     detail(tenant, after).await
 }
 
@@ -721,6 +726,10 @@ pub async fn delete_application(
     })
     .await?;
     record_audit(state, tenant, actor, audit::APPLICATION_DELETE, &name).await;
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     Ok(())
 }
 
@@ -833,6 +842,10 @@ pub async fn revoke_token(
             &subject,
         )
         .await;
+        state
+            .services
+            .events()
+            .credentials_changed(tenant.slug.as_str());
     }
     Ok(())
 }

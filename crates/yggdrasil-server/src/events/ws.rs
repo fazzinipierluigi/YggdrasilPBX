@@ -1,17 +1,19 @@
 //! WebSocket degli eventi della v1 (`GET /api/v1/events`, spec §10): la
 //! credenziale si controlla prima dell'upgrade (Bearer o sessione, con le
 //! risposte HTTP dell'errore unico) oppure arriva nel primo messaggio `auth`;
-//! poi un task per connessione legge il socket, il ricevitore del bus e i
-//! timer in un solo `select!`.
+//! poi un task per connessione legge il socket, il ricevitore del bus, gli
+//! avvisi sulle credenziali e i timer (ping, heartbeat, rilettura,
+//! scadenza, spegnimento) in un solo `select!`.
 //!
 //! Le regole (quali tipi può ricevere il chiamante, quale vista dei numeri)
 //! stanno in `services::events`: qui si chiede e si consegna. Nessun log di
 //! questo modulo riporta token, numeri o nomi; il motivo di una chiusura è
 //! sempre e solo il codice in inglese.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Extension;
 use axum::extract::State;
@@ -22,19 +24,31 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
 pub use super::bus::ProtocolTimings;
-use super::bus::PublishedEvent;
+use super::bus::{ConnectionGuard, PendingGuard, PublishedEvent, now_ms};
 use super::catalog::{self, CATALOG};
 use super::model::{CallEventView, EventEnvelope, ExtensionStateData};
 use crate::ClientAddr;
 use crate::api_v1::credential::{CredentialBody, credential_body};
 use crate::api_v1::{
-    ApiError, V1Tenant, authenticate_bearer_value, authenticate_ws_upgrade, tenant_header,
+    ApiError, V1Caller, V1Tenant, authenticate_bearer_value, authenticate_ws_upgrade, bearer_token,
+    recheck_credential, tenant_header,
 };
 use crate::services::events as rules;
 use crate::tenant::AppState;
+
+/// Dimensione massima di un messaggio (e di un frame) del client: oltre,
+/// il lettore rifiuta e la connessione chiude con 1009.
+pub const MAX_MESSAGE_BYTES: usize = 4096;
+/// Messaggi del client al più in [`MESSAGE_WINDOW`]: oltre, 4429
+/// `rate_limited`.
+pub const MAX_MESSAGES: usize = 20;
+/// Finestra del limite di frequenza dei messaggi del client.
+pub const MESSAGE_WINDOW: Duration = Duration::from_secs(10);
 
 /// Messaggio del client: testo JSON con il campo `type`.
 #[derive(Deserialize, ToSchema)]
@@ -124,6 +138,9 @@ pub struct Close {
 
 impl Close {
     pub const SHUTTING_DOWN: Close = Close::new(1001, "shutting_down");
+    /// Messaggio oltre [`MAX_MESSAGE_BYTES`]: i Valori non danno un motivo
+    /// per 1009, quindi vuoto.
+    pub const MESSAGE_TOO_BIG: Close = Close::new(1009, "");
     pub const INTERNAL: Close = Close::new(1011, "internal");
     pub const INVALID_MESSAGE: Close = Close::new(4400, "invalid_message");
     pub const UNAUTHENTICATED: Close = Close::new(4401, "unauthenticated");
@@ -190,8 +207,44 @@ fn event_frame(envelope: &str) -> String {
     format!(r#"{{"type":"event","event":{envelope}}}"#)
 }
 
+/// Chiave della credenziale per i limiti delle connessioni: `token:<id>`
+/// per un'applicazione, `user:<user_id>` per la sessione.
+fn credential_key(caller: &V1Caller) -> String {
+    match caller {
+        V1Caller::Application(app) => format!("token:{}", app.token_id),
+        V1Caller::Session { principal, .. } => format!("user:{}", principal.user_id),
+    }
+}
+
+/// Istante della scadenza del token di un'applicazione, se ne ha una.
+fn expiry_of(caller: &V1Caller) -> Option<Instant> {
+    let V1Caller::Application(app) = caller else {
+        return None;
+    };
+    let left = app.expires_at?.timestamp_millis().saturating_sub(now_ms());
+    Some(Instant::now() + Duration::from_millis(u64::try_from(left).unwrap_or(0)))
+}
+
+/// `id` di un evento → il suo `seq` (`<boot in esadecimale>-<seq>`).
+fn seq_of(id: &str) -> Option<u64> {
+    id.rsplit_once('-')?.1.parse().ok()
+}
+
+/// La chiusura di un errore di lettura del socket: 1009 per un messaggio
+/// oltre il limite del lettore; ogni altro errore vuol dire client andato.
+fn read_error(error: axum::Error) -> End {
+    match error
+        .into_inner()
+        .downcast_ref::<tokio_tungstenite::tungstenite::Error>()
+    {
+        Some(tokio_tungstenite::tungstenite::Error::Capacity(_)) => Some(Close::MESSAGE_TOO_BIG),
+        _ => None,
+    }
+}
+
 /// Apertura del WebSocket: credenziale prima dell'upgrade (risposte HTTP
-/// con l'errore unico), poi la connessione nel suo task.
+/// con l'errore unico), posto fra le connessioni (429 o, senza credenziale,
+/// 503), poi la connessione nel suo task.
 pub async fn events_ws(
     State(state): State<AppState>,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -200,6 +253,10 @@ pub async fn events_ws(
     client: Option<Extension<ClientAddr>>,
 ) -> Response {
     let ip = client.map(|Extension(client)| client.0);
+    let bus = state.services.events();
+    // Prima della credenziale: un avviso che arriva mentre la si legge non
+    // va perso.
+    let notices = bus.credential_notices();
     let credential = match authenticate_ws_upgrade(&state, &headers, &uri, ip).await {
         Ok(credential) => credential,
         Err(error) => return error.into_response(),
@@ -217,47 +274,86 @@ pub async fn events_ws(
         }
         .into_response();
     };
-    let timings = state.services.events().protocol_timings();
+    let (slot, pending) = match &credential {
+        Some(tenant) => {
+            match bus.try_connect(tenant.ctx.slug.as_str(), &credential_key(&tenant.caller)) {
+                Ok(slot) => (Some(slot), None),
+                Err(_) => return ApiError::too_many_connections().into_response(),
+            }
+        }
+        None => match bus.try_pending() {
+            Some(pending) => (None, Some(pending)),
+            None => return ApiError::unavailable().into_response(),
+        },
+    };
+    // Il Bearer dell'apertura serve alla rilettura.
+    let token = credential
+        .as_ref()
+        .and_then(|_| bearer_token(&headers))
+        .map(str::to_string);
+    let timings = bus.protocol_timings();
     // Il tenant atteso vale anche per il token del messaggio `auth`.
     let expected_tenant = tenant_header(&headers).map(str::to_string);
-    ws.on_upgrade(move |socket| async move {
-        let mut connection = Connection {
-            state,
-            ip,
-            expected_tenant,
-            tenant: None,
-            token: None,
-            subscribed: BTreeMap::new(),
-            numbers_visible: false,
-            last_seq: 0,
-            events: None,
-            timings,
-        };
-        if let Some(tenant) = credential {
-            connection.set_credential(tenant);
-        }
-        connection.run(socket).await;
-    })
+    ws.max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            let mut connection = Connection {
+                state,
+                ip,
+                expected_tenant,
+                tenant: None,
+                token,
+                expires: None,
+                subscribed: BTreeMap::new(),
+                numbers_visible: false,
+                last_seq: 0,
+                events: None,
+                notices: Some(notices),
+                timings,
+                slot,
+                pending,
+                last_frame: Instant::now(),
+                recent: VecDeque::new(),
+            };
+            if let Some(tenant) = credential {
+                connection.set_credential(tenant);
+            }
+            connection.run(socket).await;
+        })
 }
 
-/// Una connessione. Niente `Debug`: tiene la credenziale (e il token del
-/// primo messaggio).
+/// Una connessione. Niente `Debug`: tiene la credenziale e il token.
 struct Connection {
     state: AppState,
     ip: Option<IpAddr>,
     /// `Yggdrasil-Tenant` dell'apertura, se c'era.
     expected_tenant: Option<String>,
     tenant: Option<V1Tenant>,
-    /// Token del primo messaggio, per rileggere la credenziale.
-    #[allow(dead_code)]
+    /// Token del Bearer dell'apertura o del primo messaggio, per rileggere
+    /// la credenziale.
     token: Option<String>,
-    /// Tipo sottoscritto → `seq` dell'istantanea mandata quando è entrato.
+    /// Scadenza del token: chiusura 4401 `token_expired` a quell'istante.
+    expires: Option<Instant>,
+    /// Tipo sottoscritto → `seq` dell'istantanea mandata quando è entrato
+    /// (o dell'evento da cui è ripresa).
     subscribed: BTreeMap<&'static str, u64>,
     numbers_visible: bool,
     last_seq: u64,
     /// Ricevitore del bus, aperto alla prima sottoscrizione.
     events: Option<broadcast::Receiver<Arc<PublishedEvent>>>,
+    /// Avvisi sulle credenziali (slug del tenant); `None` se il canale è
+    /// chiuso.
+    notices: Option<broadcast::Receiver<String>>,
     timings: ProtocolTimings,
+    /// Posto fra le connessioni con credenziale (dopo `auth` nel modo 3).
+    slot: Option<ConnectionGuard>,
+    /// Posto fra quelle in attesa del primo messaggio (solo nel modo 3,
+    /// fino ad `auth`).
+    pending: Option<PendingGuard>,
+    /// Ultimo frame ricevuto dal client (heartbeat).
+    last_frame: Instant,
+    /// Istanti degli ultimi messaggi del client (limite di frequenza).
+    recent: VecDeque<Instant>,
 }
 
 /// Fine del servizio di una connessione: `Some` con la chiusura da mandare,
@@ -274,9 +370,34 @@ async fn next_event(
     }
 }
 
+/// Prossimo avviso sulle credenziali; mai, a canale chiuso.
+async fn next_notice(notices: &mut Option<broadcast::Receiver<String>>) -> Option<String> {
+    let Some(receiver) = notices else {
+        return std::future::pending().await;
+    };
+    match receiver.recv().await {
+        Ok(tenant) => Some(tenant),
+        // Avvisi persi: si rilegge comunque.
+        Err(RecvError::Lagged(_)) => None,
+        Err(RecvError::Closed) => {
+            *notices = None;
+            std::future::pending().await
+        }
+    }
+}
+
+/// Fino a `at`; mai, senza scadenza.
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 impl Connection {
     fn set_credential(&mut self, tenant: V1Tenant) {
         self.numbers_visible = rules::numbers_visible(&tenant.caller);
+        self.expires = expiry_of(&tenant.caller);
         self.tenant = Some(tenant);
     }
 
@@ -292,14 +413,42 @@ impl Connection {
     }
 
     async fn serve(&mut self, socket: &mut WebSocket) -> Result<(), End> {
+        let shutdown = self.state.shutdown.clone();
         if self.tenant.is_none() {
-            self.await_auth(socket).await?;
+            self.await_auth(socket, &shutdown).await?;
         }
+        let start = Instant::now();
+        let mut ping = tokio::time::interval_at(start + self.timings.ping, self.timings.ping);
+        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut recheck =
+            tokio::time::interval_at(start + self.timings.recheck, self.timings.recheck);
+        recheck.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            let idle_at = self.last_frame + self.timings.idle;
+            // In ordine: spegnimento e credenziale prima di ogni altra cosa
+            // (un avviso già arrivato vale prima del messaggio successivo).
             tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return Err(Some(Close::SHUTTING_DOWN)),
+                () = until(self.expires) => return Err(Some(Close::TOKEN_EXPIRED)),
+                notice = next_notice(&mut self.notices) => {
+                    let ours = self.tenant.as_ref().map(|t| t.ctx.slug.as_str());
+                    if notice.is_none() || notice.as_deref() == ours {
+                        self.recheck().await?;
+                    }
+                }
+                _ = recheck.tick() => self.recheck().await?,
+                () = tokio::time::sleep_until(idle_at) => {
+                    return Err(Some(Close::HEARTBEAT_TIMEOUT));
+                }
+                _ = ping.tick() => {
+                    socket
+                        .send(Message::Ping(Default::default()))
+                        .await
+                        .map_err(|_| None)?;
+                }
                 frame = socket.recv() => {
-                    let text = Self::text_of(frame)?;
-                    if let Some(text) = text {
+                    if let Some(text) = self.frame(frame)? {
                         self.handle(socket, &text).await?;
                     }
                 }
@@ -312,31 +461,69 @@ impl Connection {
         }
     }
 
-    /// Il testo di un frame del client: `None` per i ping e i pong del
-    /// protocollo; un frame binario non è un messaggio valido; chiusura o
-    /// errore: il client se n'è andato.
-    fn text_of(
+    /// Un frame del client: il testo di un messaggio, `None` per i ping e i
+    /// pong del protocollo. Ogni frame vale per l'heartbeat; ogni messaggio
+    /// conta per il limite di frequenza. Un frame binario non è un
+    /// messaggio valido; chiusura o errore: il client se n'è andato (1009
+    /// se il messaggio supera il limite del lettore).
+    fn frame(
+        &mut self,
         frame: Option<Result<Message, axum::Error>>,
     ) -> Result<Option<axum::extract::ws::Utf8Bytes>, End> {
-        match frame {
-            Some(Ok(Message::Text(text))) => Ok(Some(text)),
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(None),
-            Some(Ok(Message::Binary(_))) => Err(Some(Close::INVALID_MESSAGE)),
-            Some(Ok(Message::Close(_)) | Err(_)) | None => Err(None),
+        let message = match frame {
+            Some(Ok(message)) => message,
+            Some(Err(error)) => return Err(read_error(error)),
+            None => return Err(None),
+        };
+        self.last_frame = Instant::now();
+        match message {
+            Message::Text(text) => {
+                self.count_message()?;
+                Ok(Some(text))
+            }
+            Message::Ping(_) | Message::Pong(_) => Ok(None),
+            Message::Binary(_) => Err(Some(Close::INVALID_MESSAGE)),
+            Message::Close(_) => Err(None),
         }
     }
 
+    /// Al più [`MAX_MESSAGES`] messaggi in [`MESSAGE_WINDOW`].
+    fn count_message(&mut self) -> Result<(), End> {
+        let now = Instant::now();
+        while self
+            .recent
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= MESSAGE_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= MAX_MESSAGES {
+            return Err(Some(Close::RATE_LIMITED));
+        }
+        self.recent.push_back(now);
+        Ok(())
+    }
+
     /// Modo 3: il primo messaggio deve essere `auth` entro il tempo.
-    async fn await_auth(&mut self, socket: &mut WebSocket) -> Result<(), End> {
+    async fn await_auth(
+        &mut self,
+        socket: &mut WebSocket,
+        shutdown: &CancellationToken,
+    ) -> Result<(), End> {
         let deadline = tokio::time::sleep(self.timings.auth);
         tokio::pin!(deadline);
         let text = loop {
             tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return Err(Some(Close::SHUTTING_DOWN)),
                 () = &mut deadline => return Err(Some(Close::AUTH_TIMEOUT)),
                 frame = socket.recv() => {
-                    match Self::text_of(frame) {
+                    match self.frame(frame) {
                         Ok(Some(text)) => break text,
                         Ok(None) => {}
+                        Err(Some(Close::MESSAGE_TOO_BIG)) => {
+                            return Err(Some(Close::MESSAGE_TOO_BIG));
+                        }
                         // Qualunque altro messaggio prima di `auth`.
                         Err(Some(_)) => return Err(Some(Close::UNAUTHENTICATED)),
                         Err(None) => return Err(None),
@@ -344,6 +531,8 @@ impl Connection {
                 }
             }
         };
+        // Il primo messaggio è arrivato: la connessione non è più in attesa.
+        self.pending = None;
         let Ok(ClientMessage::Auth { token }) = serde_json::from_str::<ClientMessage>(&text) else {
             return Err(Some(Close::UNAUTHENTICATED));
         };
@@ -355,12 +544,37 @@ impl Connection {
         )
         .await
         .map_err(|error| Some(Close::of_rejection(&error)))?;
+        let slot = self
+            .state
+            .services
+            .events()
+            .try_connect(tenant.ctx.slug.as_str(), &credential_key(&tenant.caller))
+            .map_err(Some)?;
         let credential = credential_body(&self.state, &tenant)
             .await
             .map_err(|_| Some(Close::INTERNAL))?;
+        self.slot = Some(slot);
         self.token = Some(token);
         self.set_credential(tenant);
         send(socket, &ServerMessage::Authenticated { credential }).await
+    }
+
+    /// Rilegge la credenziale (§10.6): permessi e vista dei numeri di
+    /// adesso; i tipi non più permessi escono dalla sottoscrizione senza
+    /// messaggi; una credenziale non più valida chiude con il suo codice.
+    async fn recheck(&mut self) -> Result<(), End> {
+        let Some(current) = &self.tenant else {
+            return Ok(());
+        };
+        let fresh = recheck_credential(&self.state, current, self.token.as_deref())
+            .await
+            .map_err(|error| Some(Close::of_rejection(&error)))?;
+        let names: Vec<String> = self.subscribed.keys().map(|n| n.to_string()).collect();
+        let (allowed, _) =
+            rules::subscription(&fresh.caller, &names).map_err(|_| Some(Close::INTERNAL))?;
+        self.subscribed.retain(|name, _| allowed.contains(name));
+        self.set_credential(fresh);
+        Ok(())
     }
 
     async fn handle(&mut self, socket: &mut WebSocket, text: &str) -> Result<(), End> {
@@ -369,7 +583,13 @@ impl Connection {
         match message {
             // Una sola volta e solo senza un'altra credenziale.
             ClientMessage::Auth { .. } => Err(Some(Close::INVALID_MESSAGE)),
-            ClientMessage::Subscribe { events, .. } => self.subscribe(socket, &events).await,
+            ClientMessage::Subscribe {
+                events,
+                resume_after,
+            } => {
+                self.subscribe(socket, &events, resume_after.as_deref())
+                    .await
+            }
             ClientMessage::Unsubscribe { events } => {
                 for pattern in &events {
                     let types = catalog::expand(pattern).ok_or(Some(Close::INVALID_MESSAGE))?;
@@ -383,7 +603,12 @@ impl Connection {
         }
     }
 
-    async fn subscribe(&mut self, socket: &mut WebSocket, patterns: &[String]) -> Result<(), End> {
+    async fn subscribe(
+        &mut self,
+        socket: &mut WebSocket,
+        patterns: &[String],
+        resume_after: Option<&str>,
+    ) -> Result<(), End> {
         let Some(tenant) = &self.tenant else {
             return Err(Some(Close::UNAUTHENTICATED));
         };
@@ -391,16 +616,25 @@ impl Connection {
             .map_err(|_| Some(Close::INVALID_MESSAGE))?;
         let slug = tenant.ctx.slug.as_str().to_string();
         let bus = self.state.services.events();
-        // Il ricevitore prima dell'istantanea: nessun evento resta fra le
-        // due. Per i tipi nuovi gli eventi già nell'istantanea si scartano
-        // col `seq`; i tipi già sottoscritti tengono il loro limite e non
-        // perdono gli eventi ancora in coda.
+        // Il ricevitore prima dell'istantanea e della finestra di ripresa:
+        // nessun evento resta fra le due. Gli eventi già nell'istantanea o
+        // già mandati con la ripresa si scartano col `seq`; i tipi già
+        // sottoscritti tengono il loro limite e non perdono gli eventi
+        // ancora in coda.
         if self.events.is_none() {
             self.events = Some(bus.subscribe());
         }
-        let snapshot = bus.snapshot(&slug);
+        // Ripresa (§10.5): `id` nella finestra del tenant della credenziale.
+        let replay = resume_after.and_then(|id| Some((seq_of(id)?, bus.replay_after(&slug, id)?)));
+        let (covered, snapshot) = match &replay {
+            Some((from, _)) => (*from, None),
+            None => {
+                let snapshot = bus.snapshot(&slug);
+                (snapshot.seq, Some(snapshot))
+            }
+        };
         for name in allowed {
-            self.subscribed.entry(name).or_insert(snapshot.seq);
+            self.subscribed.entry(name).or_insert(covered);
         }
         let subscribed = ServerMessage::Subscribed {
             events: CATALOG
@@ -415,9 +649,19 @@ impl Connection {
                     code: "forbidden".to_string(),
                 })
                 .collect(),
-            resumed: false,
+            resumed: replay.is_some(),
         };
         send(socket, &subscribed).await?;
+        if let Some((_, missed)) = replay {
+            // Con la sottoscrizione, i permessi e la vista di adesso.
+            for event in missed {
+                self.deliver(socket, &event).await?;
+            }
+            return Ok(());
+        }
+        let Some(snapshot) = snapshot else {
+            return Ok(());
+        };
         let calls = if self.subscribed.keys().any(|t| t.starts_with("call.")) {
             snapshot
                 .calls
@@ -558,9 +802,17 @@ mod tests {
     }
 
     #[test]
+    fn seq_of_event_ids() {
+        assert_eq!(seq_of("19a2b3c-42"), Some(42));
+        assert_eq!(seq_of("inventato"), None);
+        assert_eq!(seq_of("0-x"), None);
+    }
+
+    #[test]
     fn close_values() {
         let all = [
             (Close::SHUTTING_DOWN, 1001, "shutting_down"),
+            (Close::MESSAGE_TOO_BIG, 1009, ""),
             (Close::INTERNAL, 1011, "internal"),
             (Close::INVALID_MESSAGE, 4400, "invalid_message"),
             (Close::UNAUTHENTICATED, 4401, "unauthenticated"),
