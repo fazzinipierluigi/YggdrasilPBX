@@ -26,6 +26,7 @@ use yggdrasil_ui::server::{
 
 use crate::protocol::{Identity, ManageError, Op};
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Notice, Overlay, Poll, Purpose, decode};
+use crate::ui::applications::Applications;
 use crate::ui::classes::Classes;
 use crate::ui::conferences::Conferences;
 use crate::ui::confirm::{Confirm, Then};
@@ -1274,6 +1275,7 @@ pub enum ManageView {
     Classes(Manage<Classes>),
     Users(Manage<Users>),
     Roles(Manage<Roles>),
+    Applications(Manage<Applications>),
 }
 
 /// Lo stesso codice per ogni sezione.
@@ -1297,6 +1299,7 @@ macro_rules! each {
             ManageView::Classes($inner) => $body,
             ManageView::Users($inner) => $body,
             ManageView::Roles($inner) => $body,
+            ManageView::Applications($inner) => $body,
         }
     };
 }
@@ -1322,6 +1325,7 @@ impl ManageView {
             Section::Classes => Self::Classes(Manage::new()),
             Section::Users => Self::Users(Manage::new()),
             Section::Roles => Self::Roles(Manage::new()),
+            Section::Applications => Self::Applications(Manage::new()),
             _ => return None,
         })
     }
@@ -1345,6 +1349,7 @@ impl ManageView {
             Self::Classes(_) => Classes::SECTION,
             Self::Users(_) => Users::SECTION,
             Self::Roles(_) => Roles::SECTION,
+            Self::Applications(_) => Applications::SECTION,
         }
     }
 

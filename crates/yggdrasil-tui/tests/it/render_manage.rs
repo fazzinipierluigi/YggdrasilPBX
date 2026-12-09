@@ -346,6 +346,8 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             // Utenti e ruoli con `Users: Elenco`; il cambio password è di tutti.
             "Utenti",
             "Ruoli",
+            // Le applicazioni con `Applications: Elenco`.
+            "Applicazioni",
             "Cambia password"
         ]
     );

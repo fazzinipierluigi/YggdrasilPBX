@@ -70,6 +70,8 @@ pub enum Section {
     Contacts,
     Users,
     Roles,
+    /// Applicazioni del tenant e loro token.
+    Applications,
     Password,
     /// Utenti dei tenant, dalla piattaforma.
     PlatformUsers,
@@ -109,6 +111,7 @@ impl Section {
             Self::Contacts => yggdrasil_ui::contacts::PAGE_TITLE,
             Self::Users => yggdrasil_ui::users::USERS_TITLE,
             Self::Roles => yggdrasil_ui::users::ROLES_TITLE,
+            Self::Applications => yggdrasil_ui::applications::TITLE,
             Self::Password => yggdrasil_ui::users::PASSWORD_TITLE,
             Self::PlatformUsers => yggdrasil_ui::users::PLATFORM_TENANTS_TITLE,
             Self::Settings => "Impostazioni",
@@ -226,6 +229,10 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             if permissions.users >= AccessLevel::Elenco {
                 sections.extend([Section::Users, Section::Roles]);
             }
+            // Le applicazioni con `Applications: Elenco`, come nella web.
+            sections.extend(
+                (permissions.applications >= AccessLevel::Elenco).then_some(Section::Applications),
+            );
             sections.push(Section::Password);
             sections
         }
@@ -327,7 +334,8 @@ impl Content {
             | Section::Schedules
             | Section::Classes
             | Section::Users
-            | Section::Roles => (Self::Empty, Vec::new()),
+            | Section::Roles
+            | Section::Applications => (Self::Empty, Vec::new()),
         }
     }
 
