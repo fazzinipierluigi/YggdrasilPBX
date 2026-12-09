@@ -15,7 +15,9 @@
 //! `Debug`; nessun argomento delle server function porta segreti.
 
 use super::manage::ManageError;
-use super::users::{GrantView, ModuleView, grants_of};
+#[cfg(any(feature = "ssr", test))]
+use super::users::grants_of;
+use super::users::{GrantView, ModuleView};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
