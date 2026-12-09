@@ -51,6 +51,9 @@ pub enum Observation {
     Sip(SecEvent),
     /// Login web fallito dall'IP del client.
     WebLogin(IpAddr),
+    /// Bearer della v1 rifiutato con `unauthenticated` (malformato,
+    /// sconosciuto, segreto sbagliato): contato con la regola `WebLogin`.
+    ApiToken(IpAddr),
     /// Richiesta di provisioning respinta (404/403).
     ProvScan {
         ip: IpAddr,
@@ -63,7 +66,7 @@ impl Observation {
     pub fn ip(&self) -> IpAddr {
         match self {
             Observation::Sip(event) => event.ip,
-            Observation::WebLogin(ip) => *ip,
+            Observation::WebLogin(ip) | Observation::ApiToken(ip) => *ip,
             Observation::ProvScan { ip, .. } => *ip,
         }
     }
@@ -90,7 +93,7 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRow {
     pub at: jiff::Timestamp,
-    /// `"sip"`, `"web"` o `"provisioning"`.
+    /// `"sip"`, `"web"`, `"api"` o `"provisioning"`.
     pub source: &'static str,
     pub rule: Option<RuleId>,
     pub ip: IpAddr,
@@ -150,6 +153,7 @@ impl Detector {
                 ("sip", canonical_ip(event.ip), rule, event.account_hash)
             }
             Observation::WebLogin(ip) => ("web", canonical_ip(*ip), Some(RuleId::WebLogin), 0),
+            Observation::ApiToken(ip) => ("api", canonical_ip(*ip), Some(RuleId::WebLogin), 0),
             Observation::ProvScan { ip, note } => {
                 detail = Some(note.detail());
                 ("provisioning", canonical_ip(*ip), Some(RuleId::ProvScan), 0)
@@ -298,5 +302,59 @@ impl Detector {
     /// Gli ultimi eventi (al massimo [`MAX_EVENTS`]), dal più recente.
     pub fn recent_events(&self) -> Vec<EventRow> {
         self.events.iter().rev().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yggdrasil_telephony::security::{Cidr, NetworkEntry, Zone};
+
+    /// I token sbagliati della v1 contano con la regola `WebLogin`: alla
+    /// soglia, blocco del web; l'evento ha la sorgente `"api"`. Un IP fidato
+    /// non conta mai.
+    #[test]
+    fn api_token_counts_as_web_login() {
+        let settings = SecuritySettings::default();
+        let snap = FirewallSnapshot::default();
+        let mut detector = Detector::new();
+        let now = Instant::now();
+        let ip: IpAddr = "198.51.100.40".parse().unwrap();
+        let threshold = settings.rule(RuleId::WebLogin).threshold;
+        for _ in 1..threshold {
+            assert_eq!(
+                detector.observe(Observation::ApiToken(ip), now, &snap, &settings),
+                Outcome::Counted
+            );
+        }
+        assert_eq!(
+            detector.observe(Observation::ApiToken(ip), now, &snap, &settings),
+            Outcome::Ban {
+                rule: BanRule::WebLogin,
+                scope: BanScope::Web
+            }
+        );
+        let events = detector.recent_events();
+        assert!(!events.is_empty());
+        assert!(events.iter().all(|row| row.source == "api"), "{events:?}");
+        assert!(events.iter().all(|row| row.rule == Some(RuleId::WebLogin)));
+        assert_eq!(Observation::ApiToken(ip).ip(), ip);
+
+        let trusted = SecuritySettings {
+            networks: vec![NetworkEntry {
+                network: Cidr::parse("192.0.2.0/24").unwrap(),
+                zone: Zone::Trusted,
+                note: None,
+            }],
+            ..SecuritySettings::default()
+        };
+        let snap = FirewallSnapshot::build(&trusted, &[], &[]);
+        let ip: IpAddr = "192.0.2.9".parse().unwrap();
+        for _ in 0..threshold * 2 {
+            assert_eq!(
+                detector.observe(Observation::ApiToken(ip), now, &snap, &trusted),
+                Outcome::IgnoredTrusted
+            );
+        }
     }
 }

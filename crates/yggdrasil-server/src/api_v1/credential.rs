@@ -1,0 +1,113 @@
+//! Credenziale corrente (spec Fase 4, pezzo 2, §9.6): chi sta chiamando,
+//! sessione o applicazione, con il livello effettivo per ogni modulo. È la
+//! prima chiamata di un integratore per verificare il token.
+
+use super::error::ErrorBody;
+use super::extract::{V1Caller, V1Tenant};
+use super::me::name_of;
+use super::users::rfc3339;
+use crate::api_v1::ApiError;
+use crate::services::users;
+use crate::tenant::AppState;
+use axum::Json;
+use axum::extract::State;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use utoipa::ToSchema;
+use yggdrasil_acl::Module;
+
+/// Applicazione della credenziale.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CredentialApplication {
+    pub id: String,
+    pub name: String,
+}
+
+/// Token della credenziale: mai il segreto.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CredentialToken {
+    pub id: String,
+    /// `yggt_<slug>_<id>`.
+    pub prefix: String,
+    /// RFC 3339; `null` se il token non scade.
+    pub expires_at: Option<String>,
+}
+
+/// Chi chiama e con quali permessi.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CredentialBody {
+    /// `session` o `application`.
+    pub kind: String,
+    /// Solo per la sessione.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    /// Solo per la sessione.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Solo per un'applicazione.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application: Option<CredentialApplication>,
+    /// Solo per un'applicazione.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<CredentialToken>,
+    /// Livello effettivo per ogni modulo (per la sessione breakglass
+    /// compreso).
+    pub permissions: BTreeMap<String, String>,
+}
+
+/// Credenziale corrente: sessione o applicazione, con i permessi effettivi.
+#[utoipa::path(
+    get, path = "/api/v1/credential", tag = "credential",
+    responses(
+        (status = 200, body = CredentialBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
+    ),
+    security(("session" = []), ("bearer" = []))
+)]
+pub async fn get_credential(
+    State(state): State<AppState>,
+    caller: V1Tenant,
+) -> Result<Json<CredentialBody>, ApiError> {
+    let permissions = Module::ALL
+        .into_iter()
+        .map(|module| (name_of(&module), name_of(&caller.caller.level(module))))
+        .collect();
+    let body = match &caller.caller {
+        V1Caller::Session { principal, .. } => {
+            let user = users::get_user(&state, &caller.ctx, &principal.user_id).await?;
+            CredentialBody {
+                kind: "session".to_string(),
+                user_id: Some(user.id),
+                username: Some(user.username),
+                application: None,
+                token: None,
+                permissions,
+            }
+        }
+        V1Caller::Application(app) => CredentialBody {
+            kind: "application".to_string(),
+            user_id: None,
+            username: None,
+            application: Some(CredentialApplication {
+                id: app.app_id.clone(),
+                name: app.app_name.clone(),
+            }),
+            token: Some(CredentialToken {
+                id: app.token_id.clone(),
+                prefix: app.prefix.clone(),
+                expires_at: app.expires_at.map(rfc3339),
+            }),
+            permissions,
+        },
+    };
+    Ok(Json(body))
+}
+
+inventory::submit! {
+    yggdrasil_acl::SelfRoute {
+        route: "GET /api/v1/credential",
+        reason: "qualunque credenziale del tenant: descrive sé stessa",
+    }
+}

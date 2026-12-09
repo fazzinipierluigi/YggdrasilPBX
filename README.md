@@ -11,8 +11,9 @@
 ---
 
 > **Stato: in sviluppo.** Le Fasi 0 (fondamenta), 1 (MVP telefonico), 2 (applicazioni core) e 3
-> (provisioning e rubriche) sono chiuse; la Fase 4 (API e CTI) è in corso, con il pezzo 1
-> (utenti e ruoli, scheletro della v1) completato. Il primo rilascio stabile arriva dopo la Fase 11
+> (provisioning e rubriche) sono chiuse; la Fase 4 (API e CTI) è in corso, con i pezzi 1
+> (utenti e ruoli, scheletro della v1) e 2 (applicazioni, token e prime risorse della v1)
+> completati. Il primo rilascio stabile arriva dopo la Fase 11
 > (`docs/roadmap.md`). Esistono prerelease canary (`X.Y.Z-canary.N`) costruite da `develop`, non
 > adatte alla produzione.
 
@@ -43,7 +44,7 @@
   Dettagli e limiti: `packaging/README.md`, «TFTP e guida DHCP». Prova end-to-end 16s.
 - **Rubrica condivisa e nome del chiamante** (Fase 3, pezzo 6): una rubrica per tenant (nome,
   cognome, azienda, email, note e fino a 8 numeri) con ricerca, importazione ed esportazione CSV
-  (UTF-8 e Windows-1252, anteprima, «aggiungi» o «sostituisci»), pannello, REST e TUI. In entrata
+  (UTF-8 e Windows-1252, anteprima, «aggiungi» o «sostituisci»), pannello, API v1 e TUI. In entrata
   Asterisk chiede al servizio il nome di chi chiama (`CURL()` verso un listener su 127.0.0.1 con una
   chiave solo nell'intestazione, timeout di 1 s) e lo scrive nel `From`; il nome compare anche nel
   registro chiamate, in entrata e in uscita. Opzioni: sempre, se manca, mai. Prova end-to-end 16t
@@ -53,8 +54,8 @@
   `/var/lib/yggdrasil/exports/<tenant>/` (file `0600`, cancellato dopo 7 giorni); l'importazione
   legge da `/srv/yggdrasil-import/<tenant>/`. Dettagli: `packaging/README.md`, sezione 16t.
 - **Contatti personali e legame utente-interno** (Fase 3, pezzo 7): ogni utente del pannello,
-  anche senza alcun modulo, ha la pagina «I miei contatti» (`/{t}/admin/me/contacts`, REST
-  `/{t}/me/contacts…`) con gli stessi campi, ricerca e CSV della rubrica condivisa, fino a 2000
+  anche senza alcun modulo, ha la pagina «I miei contatti» (`/{t}/admin/me/contacts`, API v1
+  `/api/v1/me/contacts…`, solo con la sessione) con gli stessi campi, ricerca e CSV della rubrica condivisa, fino a 2000
   contatti, e «Cancella tutti i miei contatti». Li vede solo lui: nessun permesso, nemmeno di
   `tenant-admin`, apre i contatti altrui; audit e log non ne riportano mai i contenuti.
   L'amministratore con `Extensions: Scrittura` lega un utente a un interno (uno a uno, anche
@@ -83,14 +84,26 @@
   qualunque ruolo (anche `privacy-admin`) e reimposta le password, sempre con l'ultimo gestore
   protetto; non legge né modifica i ruoli del tenant e non cancella utenti. Tutto finisce
   nell'audit del tenant (e della piattaforma), mai le password. Prova end-to-end f4a.
-- **API v1** (Fase 4, pezzo 1, scheletro): `/api/v1` con la sessione del pannello (cookie
-  `ygg_session`, oggi `<slug>.<token>`: il tenant viene dalla credenziale, `Yggdrasil-Tenant`
-  facoltativa e verificata), errore unico `{"error": {"code", "message", "field"}}` con codici
-  stabili, collezioni con `limit` (50, massimo 200) e `cursor` opaco, 404 e 405 in JSON. Rotte
-  di utenti, ruoli, catalogo dei moduli (`/api/v1/permissions/modules`), `me` e piattaforma;
-  descrizione OpenAPI 3.1 pubblica in `/api/v1/openapi.json`. Il Bearer per le applicazioni
-  arriva nel pezzo 2. Esempio:
-  `curl -b 'ygg_session=…' https://pbx.example/api/v1/users?limit=50`.
+- **API v1** (Fase 4, pezzi 1 e 2): `/api/v1` con la sessione del pannello (cookie
+  `ygg_session`, `<slug>.<token>`) oppure con il token di un'applicazione
+  (`Authorization: Bearer yggt_…`); il tenant viene dalla credenziale, `Yggdrasil-Tenant` è
+  facoltativa e verificata. Errore unico `{"error": {"code", "message", "field"}}` con codici
+  stabili, collezioni con `limit` (50, massimo 200) e `cursor` opaco, 404 e 405 in JSON.
+  Risorse: utenti, ruoli, catalogo dei moduli, `me` e piattaforma (pezzo 1); applicazioni e
+  token, credenziale corrente, rubrica condivisa con import ed export CSV, contatti e scelte
+  personali (solo sessione), storico chiamate con esportazione, chiamate attive del tenant e
+  della piattaforma (pezzo 2). Le vecchie REST di rubrica, personali, storico e chiamate attive
+  non esistono più, salvo cinque rotte interne del pannello. Descrizione OpenAPI 3.1 pubblica in
+  `/api/v1/openapi.json`. Dettagli ed esempi `curl`: «API v1 e applicazioni», sotto.
+- **Applicazioni e token** (Fase 4, pezzo 2): ogni programma che parla con il centralino è
+  un'applicazione del tenant (pannello `/{t}/admin/applications`, TUI e API v1), con il modulo
+  nuovo «Applicazioni» (`Applications`), permessi propri per modulo, attiva o sospesa, e fino a
+  5 token attivi con etichetta e scadenza facoltativa, mostrati una volta sola (nel DB solo lo
+  SHA-256 del segreto). Nessuna scalata: un'applicazione non riceve mai più dei livelli di chi la
+  crea, e mai `Users` né `Applications`. Limite di frequenza per token (429), token sbagliati
+  contati dal rilevamento delle intrusioni fino al blocco dell'IP, audit di ogni scrittura con
+  attore `applicazione:<id>`; nelle chiamate attive i numeri esterni sono mascherati senza
+  `PersonalData: Lettura`, come nello storico. Prova end-to-end f4b (187 verifiche).
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -131,6 +144,158 @@
 
 Le fasi successive (API e CTI, instradamento dinamico, AI agents, contact center, …) sono
 descritte in `docs/roadmap.md` e `docs/feature-catalog.md`.
+
+## API v1 e applicazioni
+
+Base `https://pbx.example/api/v1`; descrizione completa in `/api/v1/openapi.json` (OpenAPI 3.1,
+pubblica). Due credenziali:
+
+- **sessione del pannello**: il cookie `ygg_session` del login (`<slug>.<token>`); è l'unica
+  accettata da `/api/v1/me…`, da utenti e ruoli e dalle rotte `/api/v1/platform/…` (sessione
+  della piattaforma);
+- **token di un'applicazione**: `Authorization: Bearer yggt_<slug>_<id>_<segreto>`. Il prefisso
+  `yggt_<slug>_<id>` è pubblico (compare negli elenchi), il segreto (43 caratteri) si vede solo
+  nella risposta di creazione. Un token non si legge mai dalla query string.
+
+### Applicazioni e token
+
+L'amministratore (`Applications: Scrittura` dai propri ruoli, non dal breakglass) crea
+l'applicazione dal pannello («Utenti e ruoli» → «Applicazioni»), dalla TUI o dalla v1, con una
+voce `{module, level}` per ogni modulo concesso; `Users` e `Applications` non si concedono mai
+(422 `validation` su `grants`), e nessun livello può superare quelli di chi crea (403
+`forbidden`). Chi non ha i livelli di un'applicazione non la modifica, non la sospende, non la
+cancella e non ne crea né revoca token. I permessi valgono da soli (non seguono chi l'ha creata)
+e si rileggono a ogni richiesta: modifiche, sospensioni e revoche valgono dalla richiesta dopo.
+Massimo 100 applicazioni per tenant e 5 token attivi per applicazione (409 `limit_reached`).
+
+```sh
+# Crea l'applicazione (con la sessione dell'amministratore)
+curl -b 'ygg_session=acme.…' -H 'Content-Type: application/json' \
+  -d '{"name":"Gestionale","grants":[{"module":"Contacts","level":"Scrittura"},
+       {"module":"Cdr","level":"Lettura"},{"module":"ActiveCalls","level":"Elenco"}]}' \
+  https://pbx.example/api/v1/applications
+# Crea un token: "value" compare solo in questa risposta
+curl -b 'ygg_session=acme.…' -H 'Content-Type: application/json' \
+  -d '{"label":"server di produzione","expires_at":"2027-12-31T00:00:00Z"}' \
+  https://pbx.example/api/v1/applications/<id>/tokens
+# Revoca un token: 204, il token resta nell'elenco come "revoked"
+curl -b 'ygg_session=acme.…' -X DELETE \
+  https://pbx.example/api/v1/applications/<id>/tokens/<token_id>
+```
+
+**Rotazione:** si crea il token nuovo, si aggiorna l'integrazione, si revoca il vecchio; i due
+funzionano insieme finché il vecchio non è revocato. Il dettaglio dell'applicazione mostra per
+ogni token prefisso, stato (`active`, `expired`, `revoked`), scadenza e ultimo uso (aggiornato al
+più una volta al minuto). La cancellazione dell'applicazione cancella tutti i suoi token.
+
+**Verificare un token:** `GET /api/v1/credential` risponde a ogni credenziale del tenant con
+`kind` (`session` o `application`), applicazione e token (id, prefisso, scadenza) e i permessi
+effettivi:
+
+```sh
+curl -H @intestazioni https://pbx.example/api/v1/credential
+# "intestazioni" contiene la riga: Authorization: Bearer yggt_acme_…
+```
+
+Meglio passare il token con `-H @file` (file `0600`) che sulla riga di comando, dove finisce
+nella cronologia e nell'elenco dei processi.
+
+### Errori dell'ingresso, limiti e blocco
+
+| Caso | Risposta |
+|---|---|
+| nessuna credenziale; Bearer malformato, sconosciuto, con segreto sbagliato o di un tenant inesistente o sospeso; applicazione cancellata | 401 `unauthenticated` |
+| token scaduto | 401 `token_expired` |
+| token revocato | 401 `token_revoked` |
+| applicazione sospesa | 401 `application_disabled` |
+| `Authorization` con uno schema diverso da `Bearer` | 401 `unauthenticated` |
+| Bearer su `/api/v1/me…` | 403 `user_required` |
+| Bearer su utenti, ruoli o applicazioni | 403 `forbidden` (moduli mai concessi) |
+| Bearer sulle rotte della piattaforma o sulle rotte interne del pannello | 401 |
+| `Yggdrasil-Tenant` diverso dal tenant del token | 403 `tenant_mismatch` |
+| oltre la frequenza | 429 `rate_limited` con `Retry-After` (secondi, ≥ 1) |
+| `cursor` illeggibile | 400 `validation` su `cursor` |
+
+Ogni 401 ha `WWW-Authenticate: Bearer`. I tre codici specifici (`token_expired`,
+`token_revoked`, `application_disabled`) escono solo se il segreto è giusto: chi indovina vede
+sempre `unauthenticated`. Se c'è un `Authorization` vale solo lui: un token sbagliato dà 401
+anche con un cookie valido.
+
+**Frequenza:** per ogni token un secchiello da 60 richieste che si riempie di 10 al secondo
+(600 al minuto a regime), in memoria (si azzera al riavvio). Vale per ogni token riconosciuto
+dal segreto, anche se poi rifiutato; un client che riceve 429 aspetta `Retry-After` secondi. La
+sessione del pannello non ha questo limite.
+
+**Token sbagliati:** ogni 401 `unauthenticated` dovuto a un Bearer (malformato, sconosciuto,
+segreto sbagliato, tenant inesistente) conta come un login web fallito per la regola `web_login`
+del rilevamento delle intrusioni: stessa soglia, stessa finestra, stesso blocco `web`
+dell'IP, con sorgente «API» fra gli eventi della pagina «Sicurezza» della piattaforma. Non
+contano un token scaduto, revocato o di un'applicazione sospesa (un'integrazione dimenticata non
+fa bloccare l'ufficio), un `Authorization` di schema diverso da `Bearer`, i 429 e le reti
+fidate. L'IP si sblocca come ogni altro blocco, dalla pagina «Sicurezza» della piattaforma.
+
+### Risorse
+
+| Risorsa | Rotte | Permesso |
+|---|---|---|
+| Rubrica condivisa | `GET/POST /contacts`, `GET/PATCH/DELETE /contacts/{id}`, `POST /contacts/bulk-delete`, `GET /contacts/lookup?number=`, `GET /contacts/export`, `POST /contacts/import?mode=&dry_run=` (corpo `text/csv`, ≤ 5 MiB), `GET/PUT /contacts/settings` | `Contacts` |
+| Contatti e scelte personali | `GET/POST /me/contacts`, `GET/PATCH/DELETE /me/contacts/{id}`, `POST /me/contacts/bulk-delete`, `POST /me/contacts/delete-all`, `GET /me/contacts/lookup`, `GET /me/contacts/export`, `POST /me/contacts/import` (≤ 1 MiB), `GET/PATCH /me/settings` | solo sessione |
+| Storico chiamate | `GET /cdr?number=&from=&to=&direction=&outcome=`, `GET /cdr/{id}` (con `steps`), `GET /cdr/export` (CSV, ≤ 100.000 righe) | `Cdr: Lettura` |
+| Chiamate attive | `GET /calls/active`; `GET /platform/calls/active` (tutti i tenant) | `ActiveCalls: Elenco`; sessione della piattaforma |
+| Applicazioni | `GET/POST /applications`, `GET/PATCH/DELETE /applications/{id}`, `POST /applications/{id}/tokens`, `DELETE /applications/{id}/tokens/{token_id}` | `Applications` (solo sessione) |
+| Credenziale | `GET /credential` | qualunque credenziale del tenant |
+
+Lo storico usa istanti RFC 3339 (`from` compreso, `to` escluso) e va dal più recente; un import
+con errori non applica nulla e risponde 422 `import_rejected` con le righe in `error.rows`.
+Senza `PersonalData: Lettura` i numeri esterni (7 o più cifre) escono mascherati nello storico,
+nel suo CSV e nelle chiamate attive. Esempi con un token (`-H @intestazioni` come sopra):
+
+```sh
+# Un contatto nuovo
+curl -H @intestazioni -H 'Content-Type: application/json' \
+  -d '{"first_name":"Mario","last_name":"Rossi","numbers":[{"type":"cellulare","number":"3331234567"}]}' \
+  https://pbx.example/api/v1/contacts
+# Ricerca nella rubrica, 50 per pagina; la pagina dopo con ?cursor=<next_cursor>
+curl -H @intestazioni 'https://pbx.example/api/v1/contacts?q=rossi&limit=50'
+# Import di prova di un CSV (nessuna scrittura), poi export
+curl -H @intestazioni -H 'Content-Type: text/csv' --data-binary @rubrica.csv \
+  'https://pbx.example/api/v1/contacts/import?mode=aggiungi&dry_run=true'
+curl -H @intestazioni -o rubrica.csv https://pbx.example/api/v1/contacts/export
+# Storico di un giorno (ora italiana d'inverno) e sua esportazione
+curl -H @intestazioni \
+  'https://pbx.example/api/v1/cdr?from=2026-12-08T23:00:00Z&to=2026-12-09T23:00:00Z&direction=inbound'
+curl -H @intestazioni -o storico.csv \
+  'https://pbx.example/api/v1/cdr/export?from=2026-12-08T23:00:00Z&to=2026-12-09T23:00:00Z'
+# Chiamate attive: {"available": true, "items": [...], "next_cursor": null}
+curl -H @intestazioni https://pbx.example/api/v1/calls/active
+```
+
+### Rotte interne del pannello
+
+Il pannello non passa per la v1 (usa le sue server function), salvo cinque rotte che il browser
+apre direttamente e che restano dove sono, con la sola sessione e i permessi di sempre; un
+Bearer lì è 401:
+
+| Rotta | Chi la usa |
+|---|---|
+| `GET /{tenant}/contacts/export` | link «Esporta» della rubrica |
+| `POST /{tenant}/contacts/import` | caricamento del file della rubrica |
+| `GET /{tenant}/me/contacts/export` | link «Esporta» dei contatti personali |
+| `POST /{tenant}/me/contacts/import` | caricamento del file dei personali |
+| `GET /{tenant}/cdr/export` | link «Esporta in CSV» dello storico (date `AAAA-MM-GG` nel fuso del tenant) |
+
+Non sono un'API: un'integrazione usa le rotte della v1.
+
+### Audit, backup e ripristino
+
+Ogni operazione sulle applicazioni finisce nell'audit del tenant (`application.create`,
+`update`, `disable`, `enable`, `delete`, `token_create`, `token_revoke`), con il nome
+dell'applicazione e l'id del token, mai il valore, il segreto né l'hash; le scritture fatte con
+un token (rubrica, import, export della rubrica e dello storico) hanno attore
+`applicazione:<id>`. Applicazioni e token (solo l'hash) sono nel backup del tenant: un
+ripristino rimette in funzione i token **attivi al momento del backup**, così le integrazioni
+ripartono senza riconfigurazione. Un token revocato dopo il backup torna valido dopo il
+ripristino e va **revocato di nuovo** (come una password cambiata dopo il backup).
 
 ## Rubrica sui telefoni: URL e JSON
 

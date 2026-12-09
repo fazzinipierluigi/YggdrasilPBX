@@ -1,36 +1,106 @@
-//! Ingresso della v1: estrattori della sessione (tenant e piattaforma), query
-//! con l'errore unico e guardia di rotta [`v1_permission`].
+//! Ingresso della v1: estrattori del chiamante del tenant ([`V1Tenant`],
+//! [`V1User`]) e della piattaforma, query con l'errore unico e guardia di
+//! rotta [`v1_permission`].
 //!
-//! In questo pezzo l'unica credenziale è il cookie di sessione del pannello
-//! (`ygg_session`, valore `<slug>.<token>`); il Bearer del pezzo 2 si
-//! aggiungerà in [`authenticate_tenant`].
+//! Il chiamante del tenant è un [`V1Caller`]: la sessione del pannello
+//! (cookie `ygg_session`, valore `<slug>.<token>`) o un'applicazione con il
+//! suo token (`Authorization: Bearer`, spec §9.1). Se la richiesta porta
+//! `Authorization` vale solo quella: un Bearer sbagliato è 401 anche con un
+//! cookie valido, e il token non si legge mai dalla query string.
 
 use super::error::ApiError;
 use crate::auth::{AuthRejection, SESSION_COOKIE_NAME, TenantPrincipal, password_change_route};
 use crate::platform_auth::PlatformAdminId;
+use crate::services::applications::{self, AppPrincipal, TokenRejection};
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{FromRequestParts, MatchedPath, Request};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::Route;
 use axum_extra::extract::cookie::SignedCookieJar;
 use serde::de::DeserializeOwned;
 use std::convert::Infallible;
+use std::time::Instant;
 use tower::{Layer, Service};
-use yggdrasil_acl::{Level, Module, RequiredPermission, check_permission};
+use yggdrasil_acl::{Level, Module, effective_level, grantable_to_applications};
 use yggdrasil_auth::session::split_session_cookie;
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
 
 /// Intestazione facoltativa con il tenant atteso.
 pub const TENANT_HEADER: &str = "Yggdrasil-Tenant";
 
-/// Sessione del tenant: contesto del tenant, utente con ruoli e token della
-/// sessione. Funziona da estrattore e da risultato della guardia di rotta.
-/// Niente `Debug`: il token di sessione non deve finire in un log.
+/// Chi fa una richiesta v1 del tenant. Niente `Debug`: il token di sessione
+/// non deve finire in un log.
+#[derive(Clone)]
+pub enum V1Caller {
+    /// Utente con la sessione del pannello (cookie).
+    Session {
+        principal: TenantPrincipal,
+        token: String,
+    },
+    /// Applicazione con un token.
+    Application(AppPrincipal),
+}
+
+impl V1Caller {
+    /// Nome d'attore nell'audit: lo `user_id` della sessione o
+    /// `applicazione:<id>`.
+    pub fn audit_name(&self) -> String {
+        match self {
+            V1Caller::Session { principal, .. } => principal.user_id.clone(),
+            V1Caller::Application(app) => crate::services::audit::application_actor(&app.app_id),
+        }
+    }
+
+    /// Livello del chiamante su `module`: per la sessione quello effettivo
+    /// (breakglass compreso, `Scrittura` ovunque), per un'applicazione quello
+    /// delle sue voci (`Nessuno` se assente, e sempre `Nessuno` sui moduli
+    /// che non si concedono alle applicazioni).
+    pub fn level(&self, module: Module) -> Level {
+        match self {
+            V1Caller::Session { principal, .. } => {
+                if principal.elevated {
+                    Level::Scrittura
+                } else {
+                    effective_level(&principal.roles, module)
+                }
+            }
+            V1Caller::Application(app) => {
+                if !grantable_to_applications(module) {
+                    return Level::Nessuno;
+                }
+                app.grants
+                    .iter()
+                    .filter(|grant| grant.module == module)
+                    .map(|grant| grant.level)
+                    .max()
+                    .unwrap_or(Level::Nessuno)
+            }
+        }
+    }
+
+    /// Il chiamante ha almeno `level` su `module`.
+    pub fn permits(&self, module: Module, level: Level) -> bool {
+        self.level(module) >= level
+    }
+}
+
+/// Chiamante del tenant: contesto del tenant e chi chiama (sessione o
+/// applicazione). Funziona da estrattore e da risultato della guardia di
+/// rotta.
 #[derive(Clone)]
 pub struct V1Tenant {
+    pub ctx: TenantContext,
+    pub caller: V1Caller,
+}
+
+/// Solo l'utente con la sessione del pannello: rotte `me` e quelle di utenti
+/// e ruoli. Un'applicazione riceve 403 `user_required`. Niente `Debug`: il
+/// token di sessione non deve finire in un log.
+#[derive(Clone)]
+pub struct V1User {
     pub ctx: TenantContext,
     pub principal: TenantPrincipal,
     pub token: String,
@@ -66,8 +136,100 @@ fn check_origin(method: &Method, headers: &HeaderMap, uri: &Uri) -> Result<(), A
     Ok(())
 }
 
-/// Tenant e utente della sessione di una richiesta v1.
+/// Valore di un `Authorization: Bearer <token>`: `Some(Err(()))` se
+/// l'intestazione c'è ma non è un Bearer leggibile (altro schema, byte non
+/// validi), `None` se manca.
+fn bearer_of(headers: &HeaderMap) -> Option<Result<&str, ()>> {
+    let value = headers.get(header::AUTHORIZATION)?;
+    let Ok(value) = value.to_str() else {
+        return Some(Err(()));
+    };
+    match value.split_once(' ') {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => Some(Ok(token.trim())),
+        _ => Some(Err(())),
+    }
+}
+
+/// Secondi interi da aspettare, arrotondati per eccesso.
+fn ceil_secs(wait: std::time::Duration) -> u64 {
+    wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
+}
+
+/// Applicazione di un Bearer (spec §9.1-§9.5): token valido, limite di
+/// frequenza, tenant atteso, ultimo uso. Solo i rifiuti `unauthenticated`
+/// dovuti al token vanno al rilevatore. Il limite vale per ogni token
+/// riconosciuto dal segreto, anche se poi rifiutato (scaduto, revocato,
+/// applicazione sospesa, tenant diverso): a secchiello vuoto la risposta è
+/// 429. I token inventati restano fuori, così non riempiono la tabella dei
+/// limiti.
+async fn authenticate_bearer(
+    state: &AppState,
+    parts: &Parts,
+    raw: &str,
+) -> Result<V1Tenant, ApiError> {
+    let (ctx, app) = match applications::authenticate_token(state, raw).await {
+        Ok(found) => found,
+        Err(rejection) => {
+            return Err(match rejection {
+                TokenRejection::Unknown => {
+                    let ip = parts
+                        .extensions
+                        .get::<crate::ClientAddr>()
+                        .map(|client| client.0);
+                    crate::security::runner::spawn_api_token_failure(state, ip);
+                    ApiError::unauthenticated()
+                }
+                TokenRejection::Expired { token_id } => {
+                    check_limits(state, &token_id)?;
+                    ApiError::token_expired()
+                }
+                TokenRejection::Revoked { token_id } => {
+                    check_limits(state, &token_id)?;
+                    ApiError::token_revoked()
+                }
+                TokenRejection::Disabled { token_id } => {
+                    check_limits(state, &token_id)?;
+                    ApiError::application_disabled()
+                }
+                TokenRejection::Internal => ApiError::internal(),
+            });
+        }
+    };
+    check_limits(state, &app.token_id)?;
+    if let Some(wanted) = parts.headers.get(TENANT_HEADER)
+        && wanted.to_str().ok() != Some(ctx.slug.as_str())
+    {
+        return Err(ApiError::tenant_mismatch());
+    }
+    applications::touch_last_used(state, &ctx, &app.token_id).await;
+    Ok(V1Tenant {
+        ctx,
+        caller: V1Caller::Application(app),
+    })
+}
+
+/// Una richiesta dal secchiello del token: `rate_limited` se è vuoto.
+fn check_limits(state: &AppState, token_id: &str) -> Result<(), ApiError> {
+    let allowed = match state.security.api_limits.lock() {
+        Ok(mut limits) => limits.check(token_id, Instant::now()),
+        Err(poisoned) => poisoned.into_inner().check(token_id, Instant::now()),
+    };
+    allowed.map_err(|wait| ApiError::rate_limited(ceil_secs(wait)))
+}
+
+/// Chiamante del tenant di una richiesta v1: il Bearer se c'è
+/// `Authorization`, altrimenti la sessione del cookie.
 async fn authenticate_tenant(state: &AppState, parts: &Parts) -> Result<V1Tenant, ApiError> {
+    match bearer_of(&parts.headers) {
+        Some(Ok(raw)) => return authenticate_bearer(state, parts, raw).await,
+        Some(Err(())) => return Err(ApiError::unauthenticated()),
+        None => {}
+    }
+    authenticate_session(state, parts).await
+}
+
+/// Tenant e utente della sessione di una richiesta v1.
+async fn authenticate_session(state: &AppState, parts: &Parts) -> Result<V1Tenant, ApiError> {
     check_origin(&parts.method, &parts.headers, &parts.uri)?;
     let jar = SignedCookieJar::from_headers(&parts.headers, state.key.clone());
     let cookie = jar
@@ -107,8 +269,10 @@ async fn authenticate_tenant(state: &AppState, parts: &Parts) -> Result<V1Tenant
     }
     Ok(V1Tenant {
         ctx: TenantContext { slug, db },
-        principal,
-        token: token.to_string(),
+        caller: V1Caller::Session {
+            principal,
+            token: token.to_string(),
+        },
     })
 }
 
@@ -127,6 +291,25 @@ impl FromRequestParts<AppState> for V1Tenant {
     }
 }
 
+impl FromRequestParts<AppState> for V1User {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let tenant = V1Tenant::from_request_parts(parts, state).await?;
+        match tenant.caller {
+            V1Caller::Session { principal, token } => Ok(V1User {
+                ctx: tenant.ctx,
+                principal,
+                token,
+            }),
+            V1Caller::Application(_) => Err(ApiError::user_required()),
+        }
+    }
+}
+
 impl FromRequestParts<AppState> for V1Platform {
     type Rejection = ApiError;
 
@@ -134,6 +317,10 @@ impl FromRequestParts<AppState> for V1Platform {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        // Solo la sessione della piattaforma: un Bearer qui non vale mai.
+        if parts.headers.contains_key(header::AUTHORIZATION) {
+            return Err(ApiError::unauthenticated());
+        }
         check_origin(&parts.method, &parts.headers, &parts.uri)?;
         let jar = SignedCookieJar::from_headers(&parts.headers, state.key.clone());
         match crate::ui_auth::authorize_platform(state, &jar).await {
@@ -153,7 +340,41 @@ impl FromRequestParts<AppState> for V1Platform {
 pub struct V1Query<T>(pub T);
 
 /// Nomi dei parametri di query della v1, per attribuire l'errore al campo.
-const QUERY_FIELDS: [&str; 5] = ["limit", "cursor", "q", "active", "role"];
+const QUERY_FIELDS: [&str; 12] = [
+    "limit",
+    "cursor",
+    "q",
+    "active",
+    "role",
+    "number",
+    "mode",
+    "dry_run",
+    "from",
+    "to",
+    "direction",
+    "outcome",
+];
+
+/// Campo a cui attribuire una query illeggibile: quello all'inizio del
+/// percorso dell'errore (`query string: from: ...`), altrimenti il primo
+/// citato nel testo, altrimenti `query`. Il percorso viene prima: il
+/// messaggio di un valore sbagliato può contenere il nome di un altro campo.
+fn query_field(text: &str) -> &'static str {
+    let from_path = text.split_once("query string: ").and_then(|(_, rest)| {
+        QUERY_FIELDS
+            .iter()
+            .copied()
+            .find(|field| rest.starts_with(&format!("{field}: ")))
+    });
+    from_path
+        .or_else(|| {
+            QUERY_FIELDS
+                .iter()
+                .copied()
+                .find(|field| text.contains(&format!("{field}: ")))
+        })
+        .unwrap_or("query")
+}
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
     type Rejection = ApiError;
@@ -162,12 +383,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
         match axum::extract::Query::<T>::try_from_uri(&parts.uri) {
             Ok(axum::extract::Query(value)) => Ok(V1Query(value)),
             Err(rejection) => {
-                let text = rejection.body_text();
-                let field = QUERY_FIELDS
-                    .iter()
-                    .find(|field| text.contains(&format!("{field}: ")))
-                    .copied()
-                    .unwrap_or("query");
+                let field = query_field(&rejection.body_text());
                 Err(ApiError::validation(
                     field,
                     format!("Il parametro «{field}» non è valido."),
@@ -182,7 +398,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
 pub struct V1Json<T>(pub T);
 
 /// Nomi dei campi dei corpi della v1, per attribuire l'errore al campo.
-const BODY_FIELDS: [&str; 15] = [
+const BODY_FIELDS: [&str; 24] = [
     "username",
     "display_name",
     "email",
@@ -198,7 +414,36 @@ const BODY_FIELDS: [&str; 15] = [
     "new_password",
     "level",
     "module",
+    "first_name",
+    "last_name",
+    "company",
+    "numbers",
+    "notes",
+    "ids",
+    "caller_name",
+    "phone_directory",
+    "confirm",
 ];
+
+/// Campo a cui attribuire un corpo illeggibile: il primo segmento del
+/// percorso dell'errore (`numbers[0].type: ...` → `numbers`), altrimenti il
+/// campo citato fra apici inversi (`missing field `name``), altrimenti
+/// `body`.
+fn body_field(text: &str) -> &'static str {
+    let from_path = text
+        .split_once("target type: ")
+        .and_then(|(_, rest)| rest.split_once(": "))
+        .and_then(|(path, _)| path.split(['.', '[']).next())
+        .and_then(|top| BODY_FIELDS.iter().copied().find(|field| *field == top));
+    from_path
+        .or_else(|| {
+            BODY_FIELDS
+                .iter()
+                .copied()
+                .find(|field| text.contains(&format!("`{field}`")))
+        })
+        .unwrap_or("body")
+}
 
 impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Json<T> {
     type Rejection = ApiError;
@@ -207,12 +452,7 @@ impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Js
         match axum::Json::<T>::from_request(request, state).await {
             Ok(axum::Json(value)) => Ok(V1Json(value)),
             Err(rejection) => {
-                let text = rejection.body_text();
-                let field = BODY_FIELDS
-                    .iter()
-                    .copied()
-                    .find(|field| text.contains(&format!("`{field}`")))
-                    .unwrap_or("body");
+                let field = body_field(&rejection.body_text());
                 let status = if matches!(
                     rejection,
                     axum::extract::rejection::JsonRejection::JsonDataError(_)
@@ -244,19 +484,16 @@ async fn permission_middleware(
         .cloned()
         .ok_or_else(|| internal("stato dell'applicazione assente dalla rotta v1"))?;
     let (mut parts, body) = request.into_parts();
-    let session = authenticate_tenant(&state, &parts).await?;
-    check_permission(
-        &session.principal.roles,
-        session.principal.elevated,
-        RequiredPermission { module, level },
-    )
-    .map_err(|_| ApiError::forbidden())?;
-    parts.extensions.insert(session);
+    let tenant = authenticate_tenant(&state, &parts).await?;
+    if !tenant.caller.permits(module, level) {
+        return Err(ApiError::forbidden());
+    }
+    parts.extensions.insert(tenant);
     Ok(next.run(Request::from_parts(parts, body)).await)
 }
 
-/// Guardia di rotta: sessione del tenant e permesso `module: level`, con il
-/// corpo d'errore unico (401, 403). Da applicare con `route_layer`; il
+/// Guardia di rotta: chiamante del tenant e permesso `module: level` chiesto
+/// a [`V1Caller::permits`], con il corpo d'errore unico (401, 403). Da applicare con `route_layer`; il
 /// router v1 mette lo stato dell'applicazione nelle richieste.
 pub fn v1_permission(
     module: Module,

@@ -1044,6 +1044,8 @@ fn EventsTab(rows: Vec<EventView>) -> impl IntoView {
         "at" => format_restart(row.at_unix).into_any(),
         "source" => if row.source == "sip" {
             "Telefoni"
+        } else if row.source == crate::security::API_SOURCE {
+            crate::security::API_SOURCE_LABEL
         } else {
             "Web"
         }

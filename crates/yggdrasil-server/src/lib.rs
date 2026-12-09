@@ -32,7 +32,6 @@
 //! contenuto opaco — altri pezzi di lavoro applicativi arrivano dopo (vedi la
 //! sezione "Fuori scope" della spec).
 
-pub mod active_calls;
 pub mod api_v1;
 mod app;
 pub mod auth;
@@ -52,6 +51,7 @@ pub mod logging;
 pub mod login;
 pub mod nightly;
 pub mod paging;
+pub mod panel_files;
 pub mod parking;
 pub mod personal;
 pub mod platform_auth;
@@ -78,6 +78,7 @@ pub mod tls;
 pub mod trunks;
 pub mod tui_channel;
 pub mod ui;
+pub mod ui_applications;
 pub mod ui_auth;
 pub mod ui_backup;
 pub mod ui_call_apps;

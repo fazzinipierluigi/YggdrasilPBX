@@ -41,6 +41,19 @@ pub struct SelfRoute {
 
 inventory::collect!(SelfRoute);
 
+/// Rotta interna del pannello (per esempio un export o un import di file
+/// aperto dal browser): solo cookie di sessione, mai il Bearer di
+/// un'applicazione. Dichiarata con il motivo accanto al codice che la monta
+/// (`"<METODO> <percorso>"`). L'inventario della v1 controlla che ogni rotta
+/// dichiarata esista e rifiuti il Bearer.
+#[derive(Debug, Clone, Copy)]
+pub struct PanelRoute {
+    pub route: &'static str,
+    pub reason: &'static str,
+}
+
+inventory::collect!(PanelRoute);
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PermissionRecord {
     #[serde(rename = "_id")]

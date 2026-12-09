@@ -1449,3 +1449,100 @@ async fn tenant_restore_keeps_user_fields() {
         Some("Centralino del piano terra")
     );
 }
+
+/// Applicazioni e token entrano nel backup del tenant, ma dei token solo
+/// l'hash del segreto: l'archivio non contiene né il valore né il segreto.
+/// Il ripristino rimette i due documenti uguali.
+#[tokio::test]
+async fn tenant_backup_has_token_hash_only() {
+    use yggdrasil_auth::app_token::{
+        APP_TOKENS_COLLECTION, APPLICATIONS_COLLECTION, AppTokenDoc, ApplicationDoc, generate_token,
+    };
+    use yggdrasil_server::backup::archive::for_each_member;
+
+    let env = env().await;
+    let slug = TenantSlug::parse("acme").unwrap();
+    let db = tenant_db(&env.mongo, "acme");
+    let now = DateTime::from_millis(1_800_000_000_000);
+    let app = ApplicationDoc {
+        id: "6f1c2a52-8b5e-4c1e-9a43-2f0d6c7e8a91".to_string(),
+        name: "Gestionale".to_string(),
+        description: Some("Sincronizza la rubrica".to_string()),
+        grants: vec![yggdrasil_acl::GrantEntry {
+            module: yggdrasil_acl::Module::Contacts,
+            level: yggdrasil_acl::Level::Scrittura,
+        }],
+        active: true,
+        created_at: now,
+        updated_at: now,
+        created_by: "u1".to_string(),
+    };
+    let token = generate_token(&slug);
+    let secret = token.value.rsplit('_').next().unwrap().to_string();
+    let token_doc = AppTokenDoc {
+        id: token.id.clone(),
+        app_id: app.id.clone(),
+        label: Some("server".to_string()),
+        secret_hash: token.secret_hash.clone(),
+        created_at: now,
+        created_by: "u1".to_string(),
+        expires_at: None,
+        last_used_at: None,
+        revoked_at: None,
+        revoked_by: None,
+    };
+    db.collection::<ApplicationDoc>(APPLICATIONS_COLLECTION)
+        .insert_one(&app)
+        .await
+        .unwrap();
+    db.collection::<AppTokenDoc>(APP_TOKENS_COLLECTION)
+        .insert_one(&token_doc)
+        .await
+        .unwrap();
+    let apps_before = docs(&db, APPLICATIONS_COLLECTION).await;
+    let tokens_before = docs(&db, APP_TOKENS_COLLECTION).await;
+    assert_eq!(apps_before.len(), 1);
+    assert_eq!(tokens_before.len(), 1);
+
+    let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
+    let path = env.ctx.dir.join(&done.name);
+    let keys = KeyRing::load_or_create(&env.ctx.dir).unwrap();
+    let manifest = verify(&path, &keys).unwrap();
+    let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for_each_member(&path, &keys, &manifest, |name, reader| {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(reader, &mut bytes).unwrap();
+        members.insert(name.to_string(), bytes);
+        Ok(())
+    })
+    .unwrap();
+    let tokens_member = members
+        .get("mongo/tenant_acme/app_tokens.bson")
+        .unwrap_or_else(|| panic!("token assenti: {:?}", members.keys()));
+    assert!(members.contains_key("mongo/tenant_acme/applications.bson"));
+    let contains = |haystack: &[u8], needle: &str| {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
+    assert!(contains(tokens_member, &token.secret_hash));
+    for (name, bytes) in &members {
+        assert!(!contains(bytes, &secret), "segreto in {name}");
+        assert!(!contains(bytes, &token.value), "valore in {name}");
+    }
+
+    db.collection::<Document>(APPLICATIONS_COLLECTION)
+        .delete_many(doc! {})
+        .await
+        .unwrap();
+    db.collection::<Document>(APP_TOKENS_COLLECTION)
+        .delete_many(doc! {})
+        .await
+        .unwrap();
+    let regen = FakeRegen::new(&env.mongo, 0);
+    restore_tenant(&env.ctx, &regen, &done.name, "acme")
+        .await
+        .unwrap();
+    assert_eq!(docs(&db, APPLICATIONS_COLLECTION).await, apps_before);
+    assert_eq!(docs(&db, APP_TOKENS_COLLECTION).await, tokens_before);
+}

@@ -1,8 +1,11 @@
 //! Router completo dell'applicazione ([`yggdrasil_server::app_router`]),
 //! come lo serve `yggdrasil`: due router che dichiarano la stessa rotta
 //! mandano axum in panic al `merge`, e nessun test di un singolo router lo
-//! vede. Qui la REST dei contatti personali (`/{t}/me/contacts`) e le loro
-//! pagine (`/{t}/admin/me/contacts`) convivono. Con MongoDB: sotto `flock`.
+//! vede. Qui i contatti personali, lo storico e le chiamate attive della v1
+//! (`/api/v1/me/contacts`, `/api/v1/cdr`, `/api/v1/calls/active`), le rotte
+//! interne del pannello (`/{t}/me/contacts/export`, `/import`,
+//! `/{t}/cdr/export`) e le pagine (`/{t}/admin/me/contacts`) convivono, e la
+//! REST di prima non c'è più. Con MongoDB: sotto `flock`.
 
 use crate::common;
 
@@ -63,7 +66,7 @@ async fn get(app: &Router, uri: &str, accept: &str) -> axum::response::Response 
 }
 
 #[tokio::test]
-async fn full_router_serves_personal_contacts_rest_and_pages() {
+async fn full_router_serves_personal_contacts_v1_panel_files_and_pages() {
     let mongo = common::start().await;
     let dir = tempfile::tempdir().unwrap();
     let state = state(&mongo, dir.path()).await;
@@ -81,10 +84,37 @@ async fn full_router_serves_personal_contacts_rest_and_pages() {
         .unwrap();
     let app = app(state);
 
-    // REST: senza sessione 401, non la pagina.
-    for uri in ["/acme/me/contacts", "/acme/me/contacts/abc"] {
+    // v1 e rotte interne del pannello: senza sessione 401, non la pagina.
+    for uri in [
+        "/api/v1/me/contacts",
+        "/api/v1/me/contacts/abc",
+        "/api/v1/contacts",
+        "/api/v1/cdr",
+        "/api/v1/cdr/abc",
+        "/api/v1/cdr/export",
+        "/api/v1/calls/active",
+        "/api/v1/platform/calls/active",
+        "/acme/me/contacts/export",
+        "/acme/contacts/export",
+        "/acme/cdr/export",
+    ] {
         let response = get(&app, uri, "application/json").await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+
+    // La REST di prima è tolta: nessuna risposta dei suoi gestori.
+    for uri in [
+        "/acme/me",
+        "/acme/me/contacts",
+        "/acme/me/contacts/abc",
+        "/acme/contacts",
+        "/acme/contacts/settings",
+        "/acme/calls/active",
+        "/platform/calls/active",
+    ] {
+        let response = get(&app, uri, "application/json").await;
+        assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        assert_ne!(response.status(), StatusCode::OK, "{uri}");
     }
 
     // Pagine: senza sessione al login del tenant.

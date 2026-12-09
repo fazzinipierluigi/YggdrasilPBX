@@ -66,7 +66,7 @@ fn encoded(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
                 char::from(byte).to_string()
             }
             other => format!("%{other:02X}"),
@@ -74,26 +74,74 @@ fn encoded(value: &str) -> String {
         .collect()
 }
 
-/// Richiesta REST che esporta in CSV la ricerca corrente: stessi filtri
-/// della pagina (numero, date, direzione, esito), senza la pagina.
-pub fn export_command(tenant: &str, query: &CdrQuery) -> String {
+/// Giorni del mese `month` dell'anno `year`.
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// `AAAA-MM-GG` più `days` (0 o 1) giorni, come mezzanotte UTC in RFC 3339;
+/// un valore che non è una data resta com'è (l'API lo rifiuta sul campo).
+fn day_instant(value: &str, days: u32) -> String {
+    let parts: Vec<&str> = value.split('-').collect();
+    let parsed = match parts.as_slice() {
+        [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 => {
+            match (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>()) {
+                (Ok(y), Ok(m), Ok(d))
+                    if (1..=12).contains(&m) && (1..=days_in_month(y, m)).contains(&d) =>
+                {
+                    Some((y, m, d))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let Some((mut year, mut month, mut day)) = parsed else {
+        return value.to_string();
+    };
+    day += days;
+    if day > days_in_month(year, month) {
+        day = 1;
+        month += 1;
+        if month > 12 {
+            month = 1;
+            year += 1;
+        }
+    }
+    format!("{year:04}-{month:02}-{day:02}T00:00:00Z")
+}
+
+/// Richiesta dell'API v1 che esporta in CSV la ricerca corrente: stessi
+/// filtri della pagina (numero, date, direzione, esito), senza la pagina.
+/// Le date diventano istanti RFC 3339 a mezzanotte UTC; `to` della v1 è
+/// escluso, quindi il giorno dopo quello scelto.
+pub fn export_command(query: &CdrQuery) -> String {
+    let from = (!query.from.is_empty()).then(|| day_instant(&query.from, 0));
+    let to = (!query.to.is_empty()).then(|| day_instant(&query.to, 1));
     let params: Vec<String> = [
-        ("number", &query.number),
-        ("from", &query.from),
-        ("to", &query.to),
-        ("direction", &query.direction),
-        ("outcome", &query.outcome),
+        ("number", Some(query.number.clone())),
+        ("from", from),
+        ("to", to),
+        ("direction", Some(query.direction.clone())),
+        ("outcome", Some(query.outcome.clone())),
     ]
     .into_iter()
-    .filter(|(_, value)| !value.is_empty())
-    .map(|(name, value)| format!("{name}={}", encoded(value)))
+    .filter_map(|(name, value)| value.filter(|value| !value.is_empty()).map(|v| (name, v)))
+    .map(|(name, value)| format!("{name}={}", encoded(&value)))
     .collect();
     let query = if params.is_empty() {
         String::new()
     } else {
         format!("?{}", params.join("&"))
     };
-    format!("Esporta in CSV (REST): GET /{tenant}/cdr/export{query}")
+    format!("Esporta in CSV (API v1): GET /api/v1/cdr/export{query}")
 }
 
 impl Default for CdrView {
@@ -325,7 +373,7 @@ impl CdrView {
         ]
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, tenant: &str) {
+    pub fn render(&self, frame: &mut Frame, area: Rect) {
         // Con un elenco già letto l'errore sta su una riga a parte e il
         // riepilogo della pagina resta.
         let stale = self.error.is_some() && self.page.is_some();
@@ -342,10 +390,10 @@ impl CdrView {
                 muted_style(),
             ));
         }
-        // La TUI non scarica file: dice il comando REST che esporta la
-        // ricerca corrente (spec §8).
+        // La TUI non scarica file: dice la richiesta dell'API v1 che esporta
+        // la ricerca corrente (spec §8; Fase 4, pezzo 2, §12).
         head.push(Line::styled(
-            clip(&export_command(tenant, &self.query), width),
+            clip(&export_command(&self.query), width),
             muted_style(),
         ));
         if let Some(error) = &self.error {

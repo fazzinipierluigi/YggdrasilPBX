@@ -16,25 +16,28 @@ use yggdrasil_acl::SelfRoute;
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 
-const EXPECTED: [&str; 14] = [
+const EXPECTED: [&str; 17] = [
+    "DELETE /api/v1/me/contacts/{id}",
+    "GET /api/v1/credential",
     "GET /api/v1/me",
+    "GET /api/v1/me/contacts",
+    "GET /api/v1/me/contacts/export",
+    "GET /api/v1/me/contacts/lookup",
+    "GET /api/v1/me/contacts/{id}",
+    "GET /api/v1/me/settings",
+    "PATCH /api/v1/me/contacts/{id}",
+    "PATCH /api/v1/me/settings",
+    "POST /api/v1/me/contacts",
+    "POST /api/v1/me/contacts/bulk-delete",
+    "POST /api/v1/me/contacts/delete-all",
+    "POST /api/v1/me/contacts/import",
     "POST /api/v1/me/password",
-    "DELETE /{tenant}/me/contacts/{id}",
-    "GET /{tenant}/me",
-    "GET /{tenant}/me/contacts",
     "GET /{tenant}/me/contacts/export",
-    "GET /{tenant}/me/contacts/lookup",
-    "GET /{tenant}/me/contacts/{id}",
-    "POST /{tenant}/me/contacts",
-    "POST /{tenant}/me/contacts/delete",
-    "POST /{tenant}/me/contacts/delete-all",
     "POST /{tenant}/me/contacts/import",
-    "PUT /{tenant}/me/contacts/{id}",
-    "PUT /{tenant}/me/settings",
 ];
 
-/// Le rotte del pannello: quelle di `/api/v1` hanno i loro test in
-/// `api_v1_users` e sono servite dal router v1, non da quello personale.
+/// Le rotte interne del pannello (`panel_files`): quelle di `/api/v1` sono
+/// servite dal router v1 e provate da `v1_self_routes_need_a_session`.
 fn panel_routes() -> impl Iterator<Item = &'static str> {
     EXPECTED
         .into_iter()
@@ -45,7 +48,7 @@ fn panel_routes() -> impl Iterator<Item = &'static str> {
 fn self_routes_are_exactly_the_declared_ones() {
     // Riferimento al modulo che dichiara le rotte: il linker tiene il suo
     // oggetto e con lui le voci dell'inventario.
-    let _ = yggdrasil_server::personal::rest::router;
+    let _ = yggdrasil_server::panel_files::router;
     let _ = yggdrasil_server::api_v1::router;
 
     let mut seen = BTreeSet::new();
@@ -122,7 +125,7 @@ async fn self_routes_need_a_session() {
         .await
         .unwrap();
     let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
-    let app = || yggdrasil_server::personal::rest::router(state.clone());
+    let app = || yggdrasil_server::panel_files::router(state.clone());
 
     // Senza cookie: 401 su ogni rotta, anche con i gestori ancora stub.
     for route in panel_routes() {
@@ -131,7 +134,7 @@ async fn self_routes_need_a_session() {
     }
 
     // Un utente senza alcun ruolo supera la sessione e non incontra nessun
-    // permesso di modulo: mai 401 né 403 (oggi i gestori rispondono 501).
+    // permesso di modulo: mai 401 né 403.
     let user = yggdrasil_auth::user::create_user(&db, "Senza", "senza-ruoli", None, "password123")
         .await
         .unwrap();
@@ -165,5 +168,23 @@ async fn self_routes_need_a_session() {
             .unwrap();
         assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{route}");
         assert_ne!(response.status(), StatusCode::FORBIDDEN, "{route}");
+    }
+}
+
+/// Le rotte personali della v1: senza credenziale 401 col corpo unico.
+#[tokio::test]
+async fn v1_self_routes_need_a_session() {
+    let mongo = common::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(&mongo, dir.path()).await;
+    for route in EXPECTED
+        .into_iter()
+        .filter(|route| route.contains("/api/v1/"))
+    {
+        let response = yggdrasil_server::api_v1::router(state.clone())
+            .oneshot(request_for(route, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{route}");
     }
 }

@@ -507,6 +507,49 @@ fn revoke_users_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErro
     })
 }
 
+/// Grant del modulo Applications per ciascun ruolo built-in, aggiunte dalla
+/// versione 10 del seed (come `USERS_GRANTS`).
+const APPLICATIONS_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::Applications, Level::Scrittura),
+    ("privacy-admin", Module::Applications, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 10, come sono salvati su MongoDB.
+const APPLICATIONS_MODULES: [&str; 1] = ["Applications"];
+
+/// Aggiunge la grant di Applications ai ruoli built-in che non ne hanno una
+/// (idempotente).
+fn grant_applications_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in APPLICATIONS_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie la grant di Applications da TUTTI i ruoli del tenant.
+fn revoke_applications_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": APPLICATIONS_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": APPLICATIONS_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -563,6 +606,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Users: Scrittura a tenant-admin, Nessuno a privacy-admin; nome dei ruoli unico",
             up: grant_users_to_builtin_roles,
             down: revoke_users_from_all_roles,
+        },
+        MigrationStep {
+            version: 10,
+            description: "modulo Applications: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_applications_to_builtin_roles,
+            down: revoke_applications_from_all_roles,
         },
     ],
 };

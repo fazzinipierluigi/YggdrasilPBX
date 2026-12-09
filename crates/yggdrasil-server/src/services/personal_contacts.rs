@@ -9,6 +9,7 @@
 //! contatti al momento della chiamata.
 
 use super::contacts::{ImportReport, LookupResult, Saved};
+use super::page::{Page, PageRequest};
 use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::oid::ObjectId;
@@ -218,6 +219,18 @@ pub async fn list(
         .list(q, page)
         .await
         .map_err(ServiceError::internal)
+}
+
+/// Pagina a cursore dei contatti personali di `user_id` (`sort_key`,
+/// `_id`); `user_id` viene dalla sessione, mai da un input.
+pub async fn list_page(
+    _state: &AppState,
+    tenant: &TenantContext,
+    user_id: &str,
+    q: &str,
+    page: PageRequest,
+) -> Result<Page<Contact>, ServiceError> {
+    super::contacts::contacts_page(&store(tenant, user_id), q, &page).await
 }
 
 pub async fn get(

@@ -3,7 +3,7 @@
 //! sessione limitata dall'obbligo di cambio password.
 
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1Tenant};
+use super::extract::{V1Json, V1User};
 use super::users::UserBody;
 use crate::api_v1::ApiError;
 use crate::services::users;
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 /// Nome JSON di un modulo o di un livello (come nei corpi dei ruoli).
-fn name_of<T: Serialize + std::fmt::Debug>(value: &T) -> String {
+pub(super) fn name_of<T: Serialize + std::fmt::Debug>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(name)) => name,
         _ => format!("{value:?}"),
@@ -52,12 +52,13 @@ impl std::fmt::Debug for ChangePasswordBody {
     responses(
         (status = 200, body = MeBody),
         (status = 401, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn get_me(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
 ) -> Result<Json<MeBody>, ApiError> {
     let me = users::me(&state, &session.ctx, &session.principal.user_id).await?;
     Ok(Json(MeBody {
@@ -78,12 +79,13 @@ pub async fn get_me(
         (status = 204, description = "Password cambiata"),
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn change_password(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Json(body): V1Json<ChangePasswordBody>,
 ) -> Result<StatusCode, ApiError> {
     users::change_own_password(

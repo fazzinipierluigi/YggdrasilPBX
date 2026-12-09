@@ -8,6 +8,7 @@
 //! uscita, anche d'errore o di panico.
 
 pub mod app;
+pub mod applications;
 pub mod backup;
 pub mod calls;
 pub mod cdr;

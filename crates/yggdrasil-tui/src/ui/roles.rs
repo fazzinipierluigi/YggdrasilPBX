@@ -26,7 +26,7 @@ pub struct Roles;
 
 /// Nomi dei campi dei livelli, uno per modulo del catalogo, nell'ordine del
 /// catalogo (i nomi dei campi sono statici).
-const GRANT_FIELDS: [&str; 32] = [
+pub(crate) const GRANT_FIELDS: [&str; 32] = [
     "g00", "g01", "g02", "g03", "g04", "g05", "g06", "g07", "g08", "g09", "g10", "g11", "g12",
     "g13", "g14", "g15", "g16", "g17", "g18", "g19", "g20", "g21", "g22", "g23", "g24", "g25",
     "g26", "g27", "g28", "g29", "g30", "g31",
@@ -48,7 +48,7 @@ pub fn level_options(max: AccessLevel) -> Vec<(String, String)> {
 
 /// Un campo a scelta per modulo, con il livello attuale (`current`) o
 /// `Nessuno`.
-fn grant_fields(modules: &[ModuleView], current: &[GrantView]) -> Vec<Field> {
+pub(crate) fn grant_fields(modules: &[ModuleView], current: &[GrantView]) -> Vec<Field> {
     modules
         .iter()
         .zip(GRANT_FIELDS)
@@ -69,7 +69,7 @@ fn grant_fields(modules: &[ModuleView], current: &[GrantView]) -> Vec<Field> {
 }
 
 /// Voci dai campi del modulo, nell'ordine dei moduli; `Nessuno` si omette.
-fn grants_of(form: &Form, modules: &[String]) -> Vec<GrantView> {
+pub(crate) fn grants_of(form: &Form, modules: &[String]) -> Vec<GrantView> {
     modules
         .iter()
         .zip(GRANT_FIELDS)

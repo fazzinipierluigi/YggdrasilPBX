@@ -33,11 +33,11 @@ pub use error::AclError;
 pub use extractor::{
     AclRejection, Authorized, EffectiveRoles, Elevated, RequiredPermission, check_permission,
 };
-pub use grants::{grants_within, levels_within, own_levels};
+pub use grants::{grantable_to_applications, grants_within, levels_within, own_levels};
 pub use lock::{Lock, can_override};
 pub use module::{Level, Module};
 pub use permission::{
-    ImportReport, PermissionDeclaration, PublicRoute, SelfRoute, import_permissions,
+    ImportReport, PanelRoute, PermissionDeclaration, PublicRoute, SelfRoute, import_permissions,
 };
 pub use role::{GrantEntry, Role, RoleAssignment, effective_level};
 pub use seed::SEED_MIGRATIONS;

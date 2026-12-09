@@ -109,11 +109,30 @@ pub const ROLE_CREATE: &str = "role.create";
 pub const ROLE_UPDATE: &str = "role.update";
 pub const ROLE_DELETE: &str = "role.delete";
 
+/// Applicazioni del tenant (Fase 4, pezzo 2): l'oggetto è il nome
+/// dell'applicazione, per [`APPLICATION_UPDATE`] anche i livelli di prima e
+/// di dopo quando cambiano; per i token `<nome>: <id del token>` con
+/// l'etichetta. Mai il valore del token, il segreto né l'hash.
+pub const APPLICATION_CREATE: &str = "application.create";
+pub const APPLICATION_UPDATE: &str = "application.update";
+pub const APPLICATION_DISABLE: &str = "application.disable";
+pub const APPLICATION_ENABLE: &str = "application.enable";
+pub const APPLICATION_DELETE: &str = "application.delete";
+pub const APPLICATION_TOKEN_CREATE: &str = "application.token_create";
+pub const APPLICATION_TOKEN_REVOKE: &str = "application.token_revoke";
+
+/// Nome d'attore di una richiesta fatta con un token: `applicazione:<id>`.
+pub fn application_actor(app_id: &str) -> String {
+    format!("applicazione:{app_id}")
+}
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
     pub at: DateTime,
-    /// Id dell'utente della sessione.
+    /// Chi agisce: l'id dell'utente della sessione oppure, per una
+    /// richiesta con il token di un'applicazione,
+    /// `applicazione:<id dell'applicazione>` ([`application_actor`]).
     pub user: String,
     pub action: String,
     pub subject: String,

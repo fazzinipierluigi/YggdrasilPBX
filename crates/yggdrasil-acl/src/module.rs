@@ -36,13 +36,15 @@ pub enum Module {
     Contacts,
     /// Utenti del tenant e ruoli personalizzati.
     Users,
+    /// Applicazioni del tenant e loro token per l'API.
+    Applications,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 19] = [
+    pub const ALL: [Module; 20] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -62,6 +64,7 @@ impl Module {
         Module::Phones,
         Module::Contacts,
         Module::Users,
+        Module::Applications,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -86,6 +89,7 @@ impl Module {
             Module::Phones => "Telefoni",
             Module::Contacts => "Rubrica",
             Module::Users => "Utenti e ruoli",
+            Module::Applications => "Applicazioni",
         }
     }
 
@@ -113,6 +117,7 @@ impl Module {
             Module::Phones => "Telefoni e provisioning.",
             Module::Contacts => "Rubrica aziendale condivisa e nome del chiamante.",
             Module::Users => "Utenti del tenant, ruoli personalizzati e assegnazione dei ruoli.",
+            Module::Applications => "Applicazioni del tenant e loro token per l'API.",
         }
     }
 }
@@ -200,6 +205,7 @@ mod tests {
             (Module::Phones, "Phones"),
             (Module::Contacts, "Contacts"),
             (Module::Users, "Users"),
+            (Module::Applications, "Applications"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));
@@ -213,8 +219,9 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::Users));
+        assert_eq!(Module::ALL.last(), Some(&Module::Applications));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
+        assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
             assert!(!module.label_it().is_empty());
             assert!(!module.description_it().is_empty());

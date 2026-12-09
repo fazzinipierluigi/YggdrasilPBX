@@ -60,6 +60,9 @@ pub struct ModuleInfo {
     pub label: &'static str,
     pub description: &'static str,
     pub levels: [Level; 4],
+    /// Si può concedere a un'applicazione (falso per `Users` e
+    /// `Applications`, spec Fase 4 pezzo 2 §6.2).
+    pub grantable_to_applications: bool,
 }
 
 /// Catalogo dei moduli e dei livelli, generato da [`Module::ALL`]: un
@@ -77,6 +80,7 @@ pub fn module_catalog() -> Vec<ModuleInfo> {
                 Level::Lettura,
                 Level::Scrittura,
             ],
+            grantable_to_applications: yggdrasil_acl::grantable_to_applications(module),
         })
         .collect()
 }

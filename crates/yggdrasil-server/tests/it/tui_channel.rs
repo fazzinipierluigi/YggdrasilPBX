@@ -7271,3 +7271,358 @@ async fn disabled_user_cannot_open_or_keep_a_tui_session() {
     );
     service.shutdown().await;
 }
+
+// --- Applicazioni e loro token (Fase 4, pezzo 2) ----------------------------
+
+fn app_input(name: &str, grants: &[(Module, AccessLevel)]) -> ui::ApplicationInput {
+    ui::ApplicationInput {
+        name: name.to_string(),
+        description: String::new(),
+        grants: grants
+            .iter()
+            .map(|(module, level)| GrantView {
+                module: format!("{module:?}"),
+                level: *level,
+            })
+            .collect(),
+    }
+}
+
+fn token_input(label: &str, expires_on: &str) -> ui::TokenInput {
+    ui::TokenInput {
+        label: label.to_string(),
+        expires_on: expires_on.to_string(),
+    }
+}
+
+fn app_names(view: &Value) -> Vec<String> {
+    view["applications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|app| app["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn list_all() -> Op {
+    Op::ApplicationsList {
+        q: String::new(),
+        after: String::new(),
+    }
+}
+
+/// Utenti di `acme` per le applicazioni: `appviewer` con `Applications:
+/// Elenco`, `appmanager` con `Applications: Scrittura`, `Extensions:
+/// Scrittura` e `Cdr: Lettura`.
+async fn add_application_users(state: &AppState) {
+    add_user(
+        state,
+        "acme",
+        "appviewer",
+        vec![(Module::Applications, Level::Elenco)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "appmanager",
+        vec![
+            (Module::Applications, Level::Scrittura),
+            (Module::Extensions, Level::Scrittura),
+            (Module::Cdr, Level::Lettura),
+        ],
+    )
+    .await;
+}
+
+/// `Elenco` vede, `Scrittura` scrive; le regole del servizio delle
+/// applicazioni tornano come errori leggibili con i testi condivisi e il
+/// campo, uguali a quelli del pannello.
+#[tokio::test]
+async fn applications_ops_follow_permissions() {
+    use yggdrasil_ui::applications as texts;
+    let (_mongo, service) = seeded().await;
+    add_application_users(&service.state).await;
+
+    // Senza il modulo: niente.
+    let mut lister = login_as(&service, "acme", "lister").await;
+    assert_eq!(lister.call(list_all()).await, denied());
+
+    // `Scrittura`: crea, con i permessi entro i propri.
+    let mut manager = login_as(&service, "acme", "appmanager").await;
+    let created = manager
+        .call(Op::ApplicationCreate {
+            input: app_input("crm", &[(Module::Extensions, AccessLevel::Scrittura)]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(created["name"], "crm", "{created}");
+    assert_eq!(created["active"], true, "{created}");
+    assert_eq!(created["can_act"], true, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    // Regole del servizio come errori leggibili.
+    let cases = [
+        (
+            app_input("crm", &[]),
+            ManageError::at("name", texts::DUPLICATE_NAME),
+        ),
+        (
+            app_input("  ", &[]),
+            ManageError::at("name", texts::INVALID_NAME),
+        ),
+        (
+            app_input(&"x".repeat(61), &[]),
+            ManageError::at("name", texts::INVALID_NAME),
+        ),
+        (
+            app_input("utenti", &[(Module::Users, AccessLevel::Elenco)]),
+            ManageError::at("grants", texts::INVALID_GRANTS),
+        ),
+        (
+            app_input("app", &[(Module::Applications, AccessLevel::Elenco)]),
+            ManageError::at("grants", texts::INVALID_GRANTS),
+        ),
+        (
+            app_input("sopra", &[(Module::Cdr, AccessLevel::Scrittura)]),
+            ManageError::general(texts::FORBIDDEN),
+        ),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            manager.call(Op::ApplicationCreate { input }).await,
+            Err(expected)
+        );
+    }
+
+    // `Elenco`: vede l'elenco senza poter scrivere, né aprire la scheda.
+    let mut viewer = login_as(&service, "acme", "appviewer").await;
+    let list = viewer.call(list_all()).await.unwrap();
+    assert_eq!(list["can_write"], false, "{list}");
+    assert_eq!(app_names(&list), vec!["crm".to_string()]);
+    assert_eq!(list["applications"][0]["can_act"], false, "{list}");
+    let modules: Vec<&str> = list["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|module| module["module"].as_str().unwrap())
+        .collect();
+    assert!(!modules.contains(&"Users"), "{list}");
+    assert!(!modules.contains(&"Applications"), "{list}");
+    assert_eq!(modules.len(), Module::ALL.len() - 2, "{list}");
+    for op in [
+        Op::ApplicationGet { id: id.clone() },
+        Op::ApplicationCreate {
+            input: app_input("altra", &[]),
+        },
+        Op::ApplicationUpdate {
+            id: id.clone(),
+            input: ui::ApplicationUpdateInput {
+                name: "crm".to_string(),
+                active: false,
+                ..ui::ApplicationUpdateInput::default()
+            },
+        },
+        Op::ApplicationDelete { id: id.clone() },
+        Op::ApplicationTokenCreate {
+            id: id.clone(),
+            input: token_input("", ""),
+        },
+        Op::ApplicationTokenRevoke {
+            id: id.clone(),
+            token_id: "0123456789abcdef".to_string(),
+        },
+    ] {
+        assert_eq!(viewer.call(op).await, denied());
+    }
+
+    // Ricerca, modifica e sospensione.
+    let list = manager
+        .call(Op::ApplicationsList {
+            q: "nessuna".to_string(),
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert!(app_names(&list).is_empty(), "{list}");
+    let list = manager.call(list_all()).await.unwrap();
+    assert_eq!(list["can_write"], true, "{list}");
+    let extensions = list["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|module| module["module"] == "Extensions")
+        .unwrap();
+    assert_eq!(extensions["max_level"], "Scrittura", "{list}");
+    let updated = manager
+        .call(Op::ApplicationUpdate {
+            id: id.clone(),
+            input: ui::ApplicationUpdateInput {
+                name: "crm esterno".to_string(),
+                description: "Il CRM".to_string(),
+                grants: vec![GrantView {
+                    module: "Cdr".to_string(),
+                    level: AccessLevel::Lettura,
+                }],
+                active: false,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated["application"]["name"], "crm esterno", "{updated}");
+    assert_eq!(updated["application"]["active"], false, "{updated}");
+    let detail = manager
+        .call(Op::ApplicationGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(detail["application"]["description"], "Il CRM", "{detail}");
+    assert_eq!(detail["tokens"], serde_json::json!([]), "{detail}");
+
+    // Token: al più 5 attivi; il sesto è il limite dei token.
+    for n in 0..5 {
+        manager
+            .call(Op::ApplicationTokenCreate {
+                id: id.clone(),
+                input: token_input(&format!("t{n}"), ""),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        manager
+            .call(Op::ApplicationTokenCreate {
+                id: id.clone(),
+                input: token_input("sesto", ""),
+            })
+            .await,
+        Err(ManageError::general(texts::LIMIT_TOKENS))
+    );
+    assert_eq!(
+        manager
+            .call(Op::ApplicationTokenCreate {
+                id: id.clone(),
+                input: token_input(&"e".repeat(61), ""),
+            })
+            .await,
+        Err(ManageError::at("label", texts::INVALID_LABEL))
+    );
+    assert_eq!(
+        manager
+            .call(Op::ApplicationTokenRevoke {
+                id: id.clone(),
+                token_id: "0123456789abcdef".to_string(),
+            })
+            .await,
+        Err(ManageError::general(texts::TOKEN_NOT_FOUND))
+    );
+
+    // Un altro tenant non la vede, nemmeno con il suo id.
+    add_user(
+        &service.state,
+        "beta",
+        "betamanager",
+        vec![(Module::Applications, Level::Scrittura)],
+    )
+    .await;
+    let mut other = login_as(&service, "beta", "betamanager").await;
+    assert!(app_names(&other.call(list_all()).await.unwrap()).is_empty());
+    assert_eq!(
+        other.call(Op::ApplicationGet { id: id.clone() }).await,
+        Err(ManageError::general(texts::APPLICATION_NOT_FOUND))
+    );
+
+    // Eliminazione: poi la scheda non c'è più.
+    assert_eq!(
+        manager.call(Op::ApplicationDelete { id: id.clone() }).await,
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        manager.call(Op::ApplicationGet { id }).await,
+        Err(ManageError::general(texts::APPLICATION_NOT_FOUND))
+    );
+    service.shutdown().await;
+}
+
+/// Il valore di un token esce solo nella risposta della creazione: mai
+/// nella scheda, nell'elenco o nella revoca; una scadenza passata è
+/// rifiutata sul suo campo.
+#[tokio::test]
+async fn token_value_only_on_create() {
+    use yggdrasil_ui::applications as texts;
+    let (_mongo, service) = seeded().await;
+    add_application_users(&service.state).await;
+    let mut manager = login_as(&service, "acme", "appmanager").await;
+    let created = manager
+        .call(Op::ApplicationCreate {
+            input: app_input("crm", &[(Module::Cdr, AccessLevel::Lettura)]),
+        })
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        manager
+            .call(Op::ApplicationTokenCreate {
+                id: id.clone(),
+                input: token_input("", "2000-01-01"),
+            })
+            .await,
+        Err(ManageError::at("expires_at", texts::INVALID_EXPIRES))
+    );
+
+    let token = manager
+        .call(Op::ApplicationTokenCreate {
+            id: id.clone(),
+            input: token_input("produzione", ""),
+        })
+        .await
+        .unwrap();
+    let value = token["value"].as_str().unwrap().to_string();
+    let prefix = token["token"]["prefix"].as_str().unwrap().to_string();
+    let token_id = token["token"]["id"].as_str().unwrap().to_string();
+    assert!(prefix.starts_with("yggt_acme_"), "{prefix}");
+    assert!(value.starts_with(&format!("{prefix}_")), "{prefix}");
+    let secret = value.rsplit('_').next().unwrap().to_string();
+    assert_eq!(secret.len(), 43);
+    assert_eq!(token["token"]["label"], "produzione");
+    assert_eq!(token["token"]["state"], "active");
+
+    let replies = [
+        manager
+            .call(Op::ApplicationGet { id: id.clone() })
+            .await
+            .unwrap(),
+        manager.call(list_all()).await.unwrap(),
+        manager
+            .call(Op::ApplicationTokenRevoke {
+                id: id.clone(),
+                token_id: token_id.clone(),
+            })
+            .await
+            .unwrap(),
+        manager
+            .call(Op::ApplicationGet { id: id.clone() })
+            .await
+            .unwrap(),
+    ];
+    for reply in &replies {
+        let text = reply.to_string();
+        assert!(!text.contains(&secret), "{text}");
+    }
+    // La scheda mostra il token dal prefisso, senza il segreto.
+    assert_eq!(replies[0]["tokens"][0]["prefix"], prefix.as_str());
+    assert_eq!(replies[2], Value::Null);
+    assert_eq!(
+        replies[3]["tokens"][0]["state"], "revoked",
+        "{}",
+        replies[3]
+    );
+    // La revoca di un token già revocato non è un errore.
+    assert_eq!(
+        manager
+            .call(Op::ApplicationTokenRevoke { id, token_id })
+            .await,
+        Ok(Value::Null)
+    );
+    service.shutdown().await;
+}

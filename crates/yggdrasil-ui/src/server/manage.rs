@@ -69,6 +69,9 @@ pub struct Permissions {
     /// Utenti e ruoli del tenant (Fase 4).
     #[serde(default)]
     pub users: AccessLevel,
+    /// Applicazioni del tenant e loro token (Fase 4, pezzo 2).
+    #[serde(default)]
+    pub applications: AccessLevel,
 }
 
 impl Permissions {
@@ -93,6 +96,7 @@ impl Permissions {
             phones: level,
             contacts: level,
             users: level,
+            applications: level,
         }
     }
 }
@@ -691,6 +695,18 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::users::DUPLICATE_ROLE_NAME,
     crate::users::ROLE_IN_USE,
     crate::users::PASSWORD_MISMATCH,
+    // Applicazioni e token (Fase 4, pezzo 2): testi condivisi con la TUI
+    // (nome e descrizione non validi sono quelli dei ruoli, già sopra).
+    crate::applications::FORBIDDEN,
+    crate::applications::LIMIT_APPLICATIONS,
+    crate::applications::LIMIT_TOKENS,
+    crate::applications::LIMIT_REACHED,
+    crate::applications::DUPLICATE_NAME,
+    crate::applications::INVALID_GRANTS,
+    crate::applications::INVALID_LABEL,
+    crate::applications::INVALID_EXPIRES,
+    crate::applications::APPLICATION_NOT_FOUND,
+    crate::applications::TOKEN_NOT_FOUND,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -967,6 +983,8 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "new_password",
     "slug",
     "grants",
+    // Token delle applicazioni (Fase 4, pezzo 2).
+    "expires_at",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -1029,6 +1047,8 @@ mod backend {
         pub contacts: crate::server::contacts::ContactsBackend,
         /// Utenti, ruoli e cambio password (Fase 4, pezzo 1).
         pub users: crate::server::users::UsersBackend,
+        /// Applicazioni del tenant e loro token (Fase 4, pezzo 2).
+        pub applications: crate::server::applications::ApplicationsBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,

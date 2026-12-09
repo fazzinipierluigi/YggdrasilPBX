@@ -3,7 +3,7 @@
 //! forma JSON.
 
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1Query, V1Tenant};
+use super::extract::{V1Json, V1Query, V1User};
 use super::page::{ListQuery, ListResponse};
 use crate::api_v1::ApiError;
 use crate::services::actor::Actor;
@@ -42,7 +42,7 @@ pub struct UserBody {
     pub last_login_at: Option<String>,
 }
 
-fn rfc3339(date: DateTime) -> String {
+pub(super) fn rfc3339(date: DateTime) -> String {
     date.try_to_rfc3339_string().unwrap_or_default()
 }
 
@@ -202,7 +202,7 @@ impl std::fmt::Debug for PasswordResetBody {
 }
 
 /// Chi agisce: l'utente della sessione con i suoi ruoli (mai il breakglass).
-pub(super) fn tenant_actor(session: &V1Tenant) -> Actor {
+pub(super) fn tenant_actor(session: &V1User) -> Actor {
     Actor::tenant(&session.principal.user_id, &session.principal.roles)
 }
 
@@ -215,12 +215,13 @@ pub(super) fn tenant_actor(session: &V1Tenant) -> Actor {
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Query(query): V1Query<UserListQuery>,
 ) -> Result<Json<ListResponse<UserBody>>, ApiError> {
     let (page, filter) = query.into_parts();
@@ -241,12 +242,13 @@ pub async fn list(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn create(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Json(body): V1Json<CreateUserBody>,
 ) -> Result<(StatusCode, Json<UserWithPassword>), ApiError> {
     let created =
@@ -269,12 +271,13 @@ pub async fn create(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
 ) -> Result<Json<UserBody>, ApiError> {
     Ok(Json(
@@ -294,12 +297,13 @@ pub async fn get_one(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn patch(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
     V1Json(body): V1Json<PatchUserBody>,
 ) -> Result<Json<UserBody>, ApiError> {
@@ -323,12 +327,13 @@ pub async fn patch(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     users::delete_user(&state, &session.ctx, &tenant_actor(&session), &id).await?;
@@ -347,12 +352,13 @@ pub async fn delete_one(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn set_roles(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
     V1Json(body): V1Json<SetRolesBody>,
 ) -> Result<Json<UserBody>, ApiError> {
@@ -378,12 +384,13 @@ pub async fn set_roles(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn password_reset(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> Result<Json<UserWithPassword>, ApiError> {

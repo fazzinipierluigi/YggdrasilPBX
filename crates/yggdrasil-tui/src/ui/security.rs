@@ -492,7 +492,13 @@ fn events_lines(
         if is_selected {
             *selected_line = lines.len();
         }
-        let source = if row.source == "sip" { "SIP" } else { "Web" };
+        let source = if row.source == "sip" {
+            "SIP"
+        } else if row.source == yggdrasil_ui::security::API_SOURCE {
+            yggdrasil_ui::security::API_SOURCE_LABEL
+        } else {
+            "Web"
+        };
         let rule = row
             .rule
             .as_deref()

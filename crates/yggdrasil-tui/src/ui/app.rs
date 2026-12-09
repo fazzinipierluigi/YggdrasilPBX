@@ -17,8 +17,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use yggdrasil_ui::server::{
-    AccessView, CallsSnapshot, MAX_REASON_CHARS, PlatformTrunkTarget, REASON_TOO_LONG,
-    SERVICE_UNAVAILABLE, SESSION_MISSING, SipCredentials,
+    AccessView, CallsSnapshot, CreatedTokenView, MAX_REASON_CHARS, PlatformTrunkTarget,
+    REASON_TOO_LONG, SERVICE_UNAVAILABLE, SESSION_MISSING, SipCredentials,
 };
 
 use crate::client::{ClientError, LoginFailure};
@@ -44,9 +44,10 @@ use crate::ui::sounds::SoundSave;
 use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
-    backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes, paging, parking,
-    password, phone_keys, phones, provisioning, queues, ring_groups, roles, route_rules, schedules,
-    secretary_filter, security, settings, sounds, trunk_pricing, trunks, users,
+    applications, backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes,
+    paging, parking, password, phone_keys, phones, provisioning, queues, ring_groups, roles,
+    route_rules, schedules, secretary_filter, security, settings, sounds, trunk_pricing, trunks,
+    users,
 };
 
 pub use crate::ui::poll::Poll;
@@ -265,6 +266,11 @@ pub enum Submit {
     UserPassword(String),
     /// Ruolo nuovo o modificato, con i moduli dei campi dei livelli.
     Role(Save, Vec<String>),
+    /// Applicazione nuova o modificata, con i moduli dei campi dei livelli.
+    Application(Save, Vec<String>),
+    /// Token nuovo di un'applicazione (l'id): il valore della risposta si
+    /// mostra una volta, in [`Overlay::Token`].
+    ApplicationToken(String),
     /// Cambio della propria password.
     PasswordChange,
     /// Utenti di un tenant dalla piattaforma.
@@ -347,6 +353,10 @@ impl Submit {
             Self::UserRoles(id) => Ok(users::roles_op(id, form)),
             Self::UserPassword(id) => users::password_op(id, form),
             Self::Role(save, modules) => roles::op(save, modules, form),
+            Self::Application(save, modules) => applications::op(save, modules, form),
+            Self::ApplicationToken(id) => {
+                applications::token_op(id, form, applications::today_days())
+            }
             Self::PasswordChange => password::op(form),
             Self::PlatformUser(save) => users::platform_op(save, form),
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
@@ -425,6 +435,8 @@ impl Submit {
             Self::UserRoles(_) => yggdrasil_ui::users::ROLES_SAVED.to_string(),
             Self::UserPassword(_) => yggdrasil_ui::users::PASSWORD_RESET_DONE.to_string(),
             Self::Role(save, _) => roles::done(save),
+            Self::Application(save, _) => applications::done(save),
+            Self::ApplicationToken(_) => yggdrasil_ui::applications::TOKEN_SHOWN_TITLE.to_string(),
             Self::PasswordChange => password::done(),
             Self::PlatformUser(save) => users::platform_done(save),
             Self::Pin(_) => "PIN impostato".to_string(),
@@ -559,6 +571,9 @@ pub enum Overlay {
     /// Credenziali SIP appena create o rigenerate: chiusa la finestra, la
     /// TUI non le ha più.
     Credentials(SipCredentials),
+    /// Token di un'applicazione appena creato: chiusa la finestra, la TUI
+    /// non lo ha più. Il `Debug` non mostra il valore.
+    Token(CreatedTokenView),
 }
 
 /// Effetti di un tasto o di una risposta in una sezione.
@@ -1018,6 +1033,7 @@ impl App {
                         let credentials = overlay.submit.returns_credentials();
                         let warnings = overlay.submit.warnings(&value);
                         let reveal = overlay.submit.reveal(&value);
+                        let token = applications::created_token(&overlay.submit, &value);
                         let unlocks = overlay.submit.unlocks();
                         self.overlays.remove(index);
                         if unlocks {
@@ -1033,6 +1049,9 @@ impl App {
                         }
                         if let Some(confirm) = reveal {
                             effects.overlay = Some(Overlay::Confirm(confirm));
+                        }
+                        if let Some(created) = token {
+                            effects.overlay = Some(Overlay::Token(created));
                         }
                         if credentials {
                             match decode::<SipCredentials>(value) {
@@ -1277,7 +1296,7 @@ impl App {
                     }
                 }
             },
-            Overlay::Credentials(_) => {
+            Overlay::Credentials(_) | Overlay::Token(_) => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                     self.overlays.pop();
                 }
@@ -1379,6 +1398,7 @@ impl App {
                 Overlay::Credentials(credentials) => {
                     extensions::render_credentials(frame, credentials);
                 }
+                Overlay::Token(created) => applications::render_token(frame, created),
             }
         }
     }

@@ -7,28 +7,37 @@
 //! suo `#[utoipa::path]` in [`ApiDoc`] e la sua `PermissionDeclaration` (o
 //! `SelfRoute`).
 
+pub mod applications;
+pub mod calls;
+pub mod cdr;
+pub mod contacts;
+pub mod credential;
 mod error;
 mod extract;
 pub mod me;
 mod page;
+pub mod personal;
 pub mod platform;
 pub mod roles;
 pub mod users;
 
 pub use error::{ApiError, ErrorBody, ErrorDetail};
-pub use extract::{TENANT_HEADER, V1Json, V1Platform, V1Query, V1Tenant, v1_permission};
+pub use extract::{
+    TENANT_HEADER, V1Caller, V1Json, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
+};
 pub use page::{Cursor, DEFAULT_LIMIT, ListQuery, ListResponse, MAX_LIMIT};
 
 use crate::tenant::AppState;
-use axum::extract::Request;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, any, delete, get, patch, post, put};
 use axum::{Extension, Json, Router};
 use utoipa::OpenApi;
-use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use yggdrasil_acl::{Level, Module};
+use yggdrasil_telephony::contacts::{MAX_IMPORT_BYTES, MAX_PERSONAL_IMPORT_BYTES};
 
 /// Una rotta della v1: metodo, percorso completo e costruttore del suo
 /// `MethodRouter` (con la guardia di rotta già applicata).
@@ -40,8 +49,9 @@ pub struct V1Route {
 
 /// Tutte le rotte della v1. Le rotte del tenant hanno la guardia
 /// [`v1_permission`] (e la loro `PermissionDeclaration` più sotto); quelle di
-/// `me` chiedono solo la sessione; quelle della piattaforma estraggono
-/// [`V1Platform`].
+/// `me` chiedono solo la sessione dell'utente ([`V1User`]), `credential`
+/// qualunque credenziale del tenant ([`V1Tenant`]); quelle della piattaforma
+/// estraggono [`V1Platform`].
 pub const V1_ROUTES: &[V1Route] = &[
     V1Route {
         method: "GET",
@@ -123,6 +133,168 @@ pub const V1_ROUTES: &[V1Route] = &[
     },
     V1Route {
         method: "GET",
+        path: "/api/v1/applications",
+        handler: || {
+            get(applications::list).route_layer(v1_permission(Module::Applications, Level::Elenco))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/applications",
+        handler: || {
+            post(applications::create)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/applications/{id}",
+        handler: || {
+            get(applications::get_one)
+                .route_layer(v1_permission(Module::Applications, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/applications/{id}",
+        handler: || {
+            patch(applications::patch)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/applications/{id}",
+        handler: || {
+            delete(applications::delete_one)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/applications/{id}/tokens",
+        handler: || {
+            post(applications::create_token)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/applications/{id}/tokens/{token_id}",
+        handler: || {
+            delete(applications::revoke_token)
+                .route_layer(v1_permission(Module::Applications, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts",
+        handler: || get(contacts::list).route_layer(v1_permission(Module::Contacts, Level::Elenco)),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/contacts",
+        handler: || {
+            post(contacts::create).route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/{id}",
+        handler: || {
+            get(contacts::get_one).route_layer(v1_permission(Module::Contacts, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/contacts/{id}",
+        handler: || {
+            patch(contacts::patch).route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/contacts/{id}",
+        handler: || {
+            delete(contacts::delete_one)
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/contacts/bulk-delete",
+        handler: || {
+            post(contacts::bulk_delete)
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/lookup",
+        handler: || {
+            get(contacts::lookup).route_layer(v1_permission(Module::Contacts, Level::Elenco))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/export",
+        handler: || {
+            get(contacts::export).route_layer(v1_permission(Module::Contacts, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/contacts/import",
+        handler: || {
+            post(contacts::import)
+                .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/contacts/settings",
+        handler: || {
+            get(contacts::settings_get).route_layer(v1_permission(Module::Contacts, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "PUT",
+        path: "/api/v1/contacts/settings",
+        handler: || {
+            put(contacts::settings_put)
+                .route_layer(v1_permission(Module::Contacts, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/cdr",
+        handler: || get(cdr::search).route_layer(v1_permission(Module::Cdr, Level::Lettura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/cdr/export",
+        handler: || get(cdr::export).route_layer(v1_permission(Module::Cdr, Level::Lettura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/cdr/{id}",
+        handler: || get(cdr::get_one).route_layer(v1_permission(Module::Cdr, Level::Lettura)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/calls/active",
+        handler: || {
+            get(calls::tenant_active).route_layer(v1_permission(Module::ActiveCalls, Level::Elenco))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/credential",
+        handler: || get(credential::get_credential),
+    },
+    V1Route {
+        method: "GET",
         path: "/api/v1/me",
         handler: || get(me::get_me),
     },
@@ -130,6 +302,66 @@ pub const V1_ROUTES: &[V1Route] = &[
         method: "POST",
         path: "/api/v1/me/password",
         handler: || post(me::change_password),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts",
+        handler: || get(personal::list),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts",
+        handler: || post(personal::create),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts/{id}",
+        handler: || get(personal::get_one),
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/me/contacts/{id}",
+        handler: || patch(personal::patch),
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/me/contacts/{id}",
+        handler: || delete(personal::delete_one),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts/bulk-delete",
+        handler: || post(personal::bulk_delete),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts/delete-all",
+        handler: || post(personal::delete_all),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts/lookup",
+        handler: || get(personal::lookup),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/contacts/export",
+        handler: || get(personal::export),
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/me/contacts/import",
+        handler: || post(personal::import).layer(DefaultBodyLimit::max(MAX_PERSONAL_IMPORT_BYTES)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/me/settings",
+        handler: || get(personal::settings_get),
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/me/settings",
+        handler: || patch(personal::settings_patch),
     },
     V1Route {
         method: "GET",
@@ -156,6 +388,11 @@ pub const V1_ROUTES: &[V1Route] = &[
         path: "/api/v1/platform/tenants/{slug}/roles",
         handler: || get(platform::list_roles),
     },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/platform/calls/active",
+        handler: || get(calls::platform_active),
+    },
 ];
 
 /// Rotta della v1 riservata all'amministratore della piattaforma (sessione
@@ -179,13 +416,18 @@ platform!("POST /api/v1/platform/tenants/{slug}/users");
 platform!("PUT /api/v1/platform/tenants/{slug}/users/{id}/roles");
 platform!("POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset");
 platform!("GET /api/v1/platform/tenants/{slug}/roles");
+platform!("GET /api/v1/platform/calls/active");
 
-/// Dichiara un permesso di modulo per una rotta del tenant.
+/// Dichiara un permesso di modulo per una rotta del tenant (modulo
+/// `Users` se non indicato).
 macro_rules! declare {
     ($level:ident, $operation:literal, $route:literal) => {
+        declare!(Users, $level, $operation, $route);
+    };
+    ($module:ident, $level:ident, $operation:literal, $route:literal) => {
         inventory::submit! {
             yggdrasil_acl::PermissionDeclaration {
-                module: Module::Users,
+                module: Module::$module,
                 level: Level::$level,
                 operation: $operation,
                 route: $route,
@@ -232,6 +474,126 @@ declare!(
     "GET /api/v1/permissions/modules"
 );
 
+declare!(
+    Applications,
+    Elenco,
+    "api_v1.applications.list",
+    "GET /api/v1/applications"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.create",
+    "POST /api/v1/applications"
+);
+declare!(
+    Applications,
+    Lettura,
+    "api_v1.applications.read",
+    "GET /api/v1/applications/{id}"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.update",
+    "PATCH /api/v1/applications/{id}"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.delete",
+    "DELETE /api/v1/applications/{id}"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.token_create",
+    "POST /api/v1/applications/{id}/tokens"
+);
+declare!(
+    Applications,
+    Scrittura,
+    "api_v1.applications.token_revoke",
+    "DELETE /api/v1/applications/{id}/tokens/{token_id}"
+);
+
+declare!(
+    Contacts,
+    Elenco,
+    "api_v1.contacts.list",
+    "GET /api/v1/contacts"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.create",
+    "POST /api/v1/contacts"
+);
+declare!(
+    Contacts,
+    Lettura,
+    "api_v1.contacts.read",
+    "GET /api/v1/contacts/{id}"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.update",
+    "PATCH /api/v1/contacts/{id}"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.delete",
+    "DELETE /api/v1/contacts/{id}"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.bulk_delete",
+    "POST /api/v1/contacts/bulk-delete"
+);
+declare!(
+    Contacts,
+    Elenco,
+    "api_v1.contacts.lookup",
+    "GET /api/v1/contacts/lookup"
+);
+declare!(
+    Contacts,
+    Lettura,
+    "api_v1.contacts.export",
+    "GET /api/v1/contacts/export"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.import",
+    "POST /api/v1/contacts/import"
+);
+declare!(
+    Contacts,
+    Lettura,
+    "api_v1.contacts.settings_read",
+    "GET /api/v1/contacts/settings"
+);
+declare!(
+    Contacts,
+    Scrittura,
+    "api_v1.contacts.settings_update",
+    "PUT /api/v1/contacts/settings"
+);
+
+declare!(Cdr, Lettura, "api_v1.cdr.search", "GET /api/v1/cdr");
+declare!(Cdr, Lettura, "api_v1.cdr.read", "GET /api/v1/cdr/{id}");
+declare!(Cdr, Lettura, "api_v1.cdr.export", "GET /api/v1/cdr/export");
+declare!(
+    ActiveCalls,
+    Elenco,
+    "api_v1.calls.active",
+    "GET /api/v1/calls/active"
+);
+
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
         route: "GET /api/v1/openapi.json",
@@ -244,7 +606,7 @@ inventory::submit! {
 #[openapi(
     info(
         title = "Yggdrasil PBX API v1",
-        description = "API REST del tenant e della piattaforma. Sessione: cookie `ygg_session`."
+        description = "API REST del tenant e della piattaforma. Sessione: cookie `ygg_session`; applicazioni: `Authorization: Bearer <token>`."
     ),
     components(schemas(ErrorBody, ErrorDetail)),
     paths(
@@ -261,13 +623,49 @@ inventory::submit! {
         roles::patch,
         roles::delete_one,
         roles::modules,
+        applications::list,
+        applications::create,
+        applications::get_one,
+        applications::patch,
+        applications::delete_one,
+        applications::create_token,
+        applications::revoke_token,
+        contacts::list,
+        contacts::create,
+        contacts::get_one,
+        contacts::patch,
+        contacts::delete_one,
+        contacts::bulk_delete,
+        contacts::lookup,
+        contacts::export,
+        contacts::import,
+        contacts::settings_get,
+        contacts::settings_put,
+        cdr::search,
+        cdr::get_one,
+        cdr::export,
+        calls::tenant_active,
+        credential::get_credential,
         me::get_me,
         me::change_password,
+        personal::list,
+        personal::create,
+        personal::get_one,
+        personal::patch,
+        personal::delete_one,
+        personal::bulk_delete,
+        personal::delete_all,
+        personal::lookup,
+        personal::export,
+        personal::import,
+        personal::settings_get,
+        personal::settings_patch,
         platform::list_users,
         platform::create_user,
         platform::set_roles,
         platform::password_reset,
         platform::list_roles,
+        calls::platform_active,
     )
 )]
 struct ApiDoc;
@@ -282,6 +680,10 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
             SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
                 crate::auth::SESSION_COOKIE_NAME,
             ))),
+        );
+        components.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
         );
         components.add_security_scheme(
             "platform_session",
@@ -352,10 +754,16 @@ pub fn probe_router(state: AppState) -> Router {
         V1Query(query): V1Query<ListQuery>,
     ) -> Result<Json<serde_json::Value>, ApiError> {
         let page = query.to_page_request()?;
+        let caller = match &session.caller {
+            V1Caller::Session { .. } => "session",
+            V1Caller::Application(_) => "application",
+        };
         Ok(Json(serde_json::json!({
             "tenant": session.ctx.slug.as_str(),
             "limit": page.limit,
             "after": page.after,
+            "caller": caller,
+            "audit_name": session.caller.audit_name(),
         })))
     }
     async fn probe_post(_session: V1Tenant) -> Json<serde_json::Value> {

@@ -354,6 +354,13 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::PlatformTenantUserCreate { .. }
         | Op::PlatformTenantUserSetRoles { .. }
         | Op::PlatformTenantUserResetPassword { .. }) => super::users::run(op, t).await,
+        op @ (Op::ApplicationsList { .. }
+        | Op::ApplicationGet { .. }
+        | Op::ApplicationCreate { .. }
+        | Op::ApplicationUpdate { .. }
+        | Op::ApplicationDelete { .. }
+        | Op::ApplicationTokenCreate { .. }
+        | Op::ApplicationTokenRevoke { .. }) => super::applications::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }

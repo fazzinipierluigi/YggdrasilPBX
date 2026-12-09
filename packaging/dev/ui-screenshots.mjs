@@ -187,6 +187,55 @@ const tenantPages = [
   ['ruoli-nuovo', `/${tenant}/admin/roles`, openDialog('Nuovo ruolo')],
   ['ruoli-dettagli', `/${tenant}/admin/roles`, openDialog('Dettagli')],
   ['password', `/${tenant}/password`],
+  // Applicazioni e token (Fase 4, pezzo 2): due applicazioni con un token la
+  // prima volta, elenco, «Nuova applicazione», scheda con i token e dialogo
+  // del token nuovo (i token di prova dei giri prima si revocano, così il
+  // limite di 5 attivi non scatta).
+  ['applicazioni-seed', `/${tenant}/admin/applications`, `(async () => {
+    const post = (fn, body) => fetch('/api/' + fn, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    // Un duplicato è ignorato: l'applicazione si ritrova dall'elenco.
+    await post('ui_applications_create', 'tenant=${tenant}&name=Gestionale+paghe&description=Esporta+lo+storico+delle+chiamate&grants=Cdr:Lettura,Contacts:Scrittura,ActiveCalls:Elenco');
+    await post('ui_applications_create', 'tenant=${tenant}&name=CRM+commerciale&description=&grants=Contacts:Lettura');
+    const list = await (await post('ui_applications_list', 'tenant=${tenant}')).json();
+    const app = list.applications.find((a) => a.name === 'Gestionale paghe');
+    if (app) {
+      // Il token «server-paghe» del giro prima si revoca prima di ricrearlo:
+      // senza, dopo 5 giri il limite dei token attivi scatta.
+      const detail = await (await post('ui_applications_get', 'tenant=${tenant}&id=' + app.id)).json();
+      for (const t of detail.tokens) {
+        if (t.state === 'active' && t.label === 'server-paghe') {
+          await post('ui_applications_token_revoke', 'tenant=${tenant}&id=' + app.id + '&token_id=' + t.id);
+        }
+      }
+      await post('ui_applications_token_create', 'tenant=${tenant}&id=' + app.id + '&label=server-paghe&expires_on=');
+    }
+  })()`],
+  ['applicazioni', `/${tenant}/admin/applications`],
+  ['applicazioni-nuova', `/${tenant}/admin/applications`, openDialog('Nuova applicazione')],
+  ['applicazione', `/${tenant}/admin/applications`, `(() => {
+    const link = [...document.querySelectorAll('a')].find((a) => a.textContent.includes('Gestionale paghe'));
+    location.href = link.href;
+  })()`],
+  ['applicazione-token', `/${tenant}/admin/applications`, `(async () => {
+    const post = (fn, body) => fetch('/api/' + fn, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    const list = await (await post('ui_applications_list', 'tenant=${tenant}')).json();
+    const app = list.applications.find((a) => a.name === 'Gestionale paghe');
+    const detail = await (await post('ui_applications_get', 'tenant=${tenant}&id=' + app.id)).json();
+    for (const t of detail.tokens) {
+      if (t.state === 'active' && (t.label || '').startsWith('prova')) {
+        await post('ui_applications_token_revoke', 'tenant=${tenant}&id=' + app.id + '&token_id=' + t.id);
+      }
+    }
+    location.href = '/${tenant}/admin/applications/' + app.id;
+  })()`],
 ];
 // Dati d'esempio della sicurezza (Fase 2, pezzo 7), ripetibili: reti, un
 // blocco manuale e qualche accesso fallito (eventi). Si chiamano dalla pagina
@@ -273,6 +322,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const failures = [];
 let seeded = false;
 let backupSeeded = false;
+let applicationsSeeded = false;
+// Scheda di un'applicazione: apre «Nuovo token», scrive l'etichetta e crea il
+// token (mostrato una volta nel dialogo).
+const newTokenDialog = `(async () => {
+  ${openDialogBody('Nuovo token')}
+  const box = document.querySelector('[data-name="NewTokenDialog"]');
+  const input = box.querySelector('#token-new-label');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'prova-' + Date.now().toString(36));
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  [...box.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Crea token').click();
+  await new Promise((ok) => setTimeout(ok, 1200));
+})()`;
 let phonesSeeded = false;
 
 function freePort() {
@@ -469,6 +530,10 @@ for (const theme of themes) {
           if (phonesSeeded) continue;
           phonesSeeded = true;
         }
+        if (name === 'applicazioni-seed') {
+          if (applicationsSeeded) continue;
+          applicationsSeeded = true;
+        }
         if (name === 'backup-seed') {
           if (backupSeeded) continue;
           backupSeeded = true;
@@ -477,6 +542,11 @@ for (const theme of themes) {
         if (before) {
           await evaluate(before);
           await sleep(2000);
+        }
+        if (name === 'applicazione-token') {
+          // Dopo la navigazione alla scheda: dialogo, etichetta, «Crea token».
+          await evaluate(newTokenDialog);
+          await sleep(1500);
         }
         await shot(name, theme);
       }

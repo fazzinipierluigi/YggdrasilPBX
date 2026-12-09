@@ -94,6 +94,47 @@ pub async fn search(
     Ok((records, has_more))
 }
 
+/// Al più `limit` record del filtro dopo la chiave `after` (`started_at`,
+/// `_id`), dal più recente: ordine `started_at` e `_id` decrescenti, senza
+/// `skip`. Il `bool` dice se ce ne sono altri dopo.
+pub async fn search_after(
+    db: &Database,
+    filter: &CdrFilter,
+    after: Option<(DateTime, &str)>,
+    limit: u32,
+) -> Result<(Vec<CdrRecord>, bool), TelephonyError> {
+    let mut query = build_query(filter);
+    if let Some((started_at, id)) = after {
+        query = doc! { "$and": [
+            query,
+            { "$or": [
+                { "started_at": { "$lt": started_at } },
+                { "started_at": started_at, "_id": { "$lt": id } },
+            ] },
+        ] };
+    }
+    let limit = limit.max(1);
+    let mut records: Vec<CdrRecord> = db
+        .collection::<CdrRecord>(CDR_COLLECTION)
+        .find(query)
+        .sort(doc! { "started_at": -1, "_id": -1 })
+        .limit(i64::from(limit) + 1)
+        .await?
+        .try_collect()
+        .await?;
+    let more = records.len() > limit as usize;
+    records.truncate(limit as usize);
+    Ok((records, more))
+}
+
+/// Il record con questo `_id`, se c'è.
+pub async fn get(db: &Database, id: &str) -> Result<Option<CdrRecord>, TelephonyError> {
+    Ok(db
+        .collection::<CdrRecord>(CDR_COLLECTION)
+        .find_one(doc! { "_id": id })
+        .await?)
+}
+
 /// Quanti record soddisfano il filtro.
 pub async fn count(db: &Database, filter: &CdrFilter) -> Result<u64, TelephonyError> {
     Ok(db

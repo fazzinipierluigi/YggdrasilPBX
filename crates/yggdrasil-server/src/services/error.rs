@@ -104,6 +104,9 @@ pub enum ServiceError {
     PasswordChangeRequired,
     /// L'operazione vale solo per gli utenti locali (409).
     UnsupportedAuthSource,
+    /// Limite raggiunto (applicazioni del tenant, token attivi di
+    /// un'applicazione): 409, `limit_reached` nella v1.
+    LimitReached { message: String },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -128,7 +131,8 @@ impl ServiceError {
             | ServiceError::Busy { .. }
             | ServiceError::Modified
             | ServiceError::LastUserManager
-            | ServiceError::UnsupportedAuthSource => StatusCode::CONFLICT,
+            | ServiceError::UnsupportedAuthSource
+            | ServiceError::LimitReached { .. } => StatusCode::CONFLICT,
             ServiceError::Forbidden | ServiceError::PasswordChangeRequired => StatusCode::FORBIDDEN,
             ServiceError::Unavailable { .. } | ServiceError::RenderBusy => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -194,6 +198,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::Conflict { message, .. }
             | ServiceError::Failed { message }
             | ServiceError::NoSpace { message }
+            | ServiceError::LimitReached { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::LockOut { ip } => {
                 (status, super::security::lockout_message(&ip)).into_response()

@@ -1507,8 +1507,8 @@ seed delle ACL resta alla versione 8 e `check-security` non cambia (17 controlli
 
 - **Chi li vede.** Ogni utente autenticato del tenant, anche senza ruoli, ha i propri contatti
   (stessi campi, ricerca e CSV della rubrica condivisa) nella pagina «I miei contatti»
-  (`/{t}/admin/me/contacts`, gruppo «Personale» della barra) e nella REST `/{t}/me` e
-  `/{t}/me/contacts…`. Un utente senza `Stato: Lettura` atterra lì dopo il login. Il
+  (`/{t}/admin/me/contacts`, gruppo «Personale» della barra) e nella v1 (`/api/v1/me/contacts…`
+  e `/api/v1/me/settings`, solo con la sessione, dal pezzo 2 della Fase 4). Un utente senza `Stato: Lettura` atterra lì dopo il login. Il
   proprietario viene solo dalla sessione: nessun parametro, campo o colonna del CSV ne indica un
   altro, e un id altrui dà lo stesso 404 di un id inesistente. Nessun permesso apre i contatti
   altrui, nemmeno per `tenant-admin`, `privacy-admin` o il breakglass.
@@ -1673,7 +1673,7 @@ davanti ai soli numeri esterni. Il motivo: i pattern delle rotte in uscita non a
 L'elenco «personali» di un telefono contiene i contatti dell'utente U solo se valgono tutte le
 condizioni: il tenant li ammette (`personal: true`); la linea 1 del telefono è un interno che
 non è una postazione condivisa; l'interno è legato a U (pezzo 7); U ha acceso «Mostra i miei
-contatti sul telefono» nella pagina «I miei contatti» (`PUT /{t}/me/settings` con
+contatti sul telefono» nella pagina «I miei contatti» (`PATCH /api/v1/me/settings` con
 `phone_directory`, spenta di predefinito; audit `personal_settings.update` senza contenuti); la
 richiesta arriva in HTTPS. Senza la prima l'elenco non esiste (404 e nessuna riga nei file);
 senza un'altra è vuoto, senza dire quale manca.
@@ -1686,10 +1686,10 @@ senza un'altra è vuoto, senza dire quale manca.
   contatti del precedente. Le linee 2…N di un telefono non portano mai contatti personali.
 - **Solo HTTPS**: in HTTP in chiaro l'elenco è vuoto; con un `public_url` `http://` la card
   avvisa «I contatti personali arrivano solo in HTTPS».
-- **Ultimo scaricamento visibile all'utente**: `GET /{t}/me` ha `settings.phone_directory` e
+- **Ultimo scaricamento visibile all'utente**: `GET /api/v1/me/settings` ha `phone_directory` e
   `phone_directory_last` (`{at, ip}` o `null`), che la pagina «I miei contatti» mostra sotto la
   scelta: l'utente vede se i suoi contatti sono stati scaricati da un IP che non conosce. Il
-  dato (`last_personal`) non esce dalla REST e dalle pagine dei telefoni: chi amministra i
+  dato (`last_personal`) non esce dalla v1, dalla REST e dalle pagine dei telefoni: chi amministra i
   telefoni vede che un telefono scarica la directory, non se porta contatti personali.
 - **Limite dichiarato**: chi ha il token del tenant e il MAC di un telefono può chiedere quello
   che chiede il telefono, configurazione con la password SIP e directory con i personali
@@ -1888,10 +1888,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v` e la `f4a` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a` e la `f4b` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2137,9 +2137,10 @@ differenze dell'init isolate nelle funzioni `svc_*`):
        usano `prov` (uscita, entrata dal DID, negativi di frode, `&` nel numero composto)
        passano con il trunk approvato come nel pezzo 1. Mutazione eseguita a mano: con il trunk
        approvato prima della prova "non riconosciuto" il test fallisce su quella prova;
-    2. 100 chiama 101: durante la chiamata `GET /acme/calls/active` ha 2 canali
-       (`available: true`), `GET /platform/calls/active` 2 canali del tenant `acme`,
-       `GET /beta/calls/active` nessuno; dopo il BYE 0;
+    2. 100 chiama 101: durante la chiamata `GET /api/v1/calls/active` con la sessione di acme
+       ha 2 canali (`available: true`, voci in `items`), `GET /api/v1/platform/calls/active` 2
+       canali del tenant `acme`, `GET /api/v1/calls/active` con la sessione di beta nessuno;
+       dopo il BYE 0;
     3. durante una chiamata di 20 s `PUT /acme/extensions/101`: reload via ARI riuscito, la
        chiamata finisce con il BYE dello scenario, PID di Asterisk e `restarts` invariati;
     4. 100 chiama `0123456`: il provider riceve `INVITE sip:39123456@…` con il From
@@ -2800,7 +2801,7 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     cerca nel log tutto quello che la sezione ha fatto. `last_directory` si scrive al più una
     volta al minuto con IP e formato uguali: dove un caso lo legge, una richiesta dal container
     alt precede quella dal container dei telefoni (così anche lo scaricamento del Fanvil dopo
-    l'accensione); `phone_directory` assente in `GET /me` vale spenta (il servizio non scrive la
+    l'accensione); `phone_directory` assente in `GET /api/v1/me/settings` vale spenta (il servizio non scrive la
     scelta spenta). Limiti: nessun telefono fisico, la prova legge i file come il telefono e li
     confronta con gli esempi del Task 1; le parti **[ASSUNZIONE]** dei formati (prove
     preliminari) restano da confermare su hardware; nessun telefono manda `If-None-Match` secondo
@@ -2847,6 +2848,56 @@ f4a. Utenti e ruoli (Fase 4, pezzo 1). Gira dopo la 16v e prima dei controlli fi
     Sintomo se due ruoli scritti a mano nel tenant hanno lo stesso nome: la migrazione 9 non crea
     l'indice unico `name_1` sui ruoli (errore `E11000 duplicate key` con `index: name_1` nel log
     all'avvio o alla migrazione del tenant); si rinominano i ruoli doppi e si riavvia.
+f4b. Applicazioni, token e prime risorse della v1 (Fase 4, pezzo 2). Gira dopo la f4a e prima
+    dei controlli finali e vuole solo la 16c (`[f4b]=16c`); fa login propri di `mrossi` di acme
+    e di beta e della piattaforma. Tutto con `curl` sulla v1, salvo le pagine e le server
+    function del pannello, la TUI (`yggdrasil tui --raw`) e l'operazione `f4b-registri` di
+    `install-test.sh`, che legge da MongoDB le voci d'audit `application.*` e quelle con attore
+    `applicazione:<id>` e i documenti di `app_tokens`. Risorse: applicazioni `f4b-gestionale`,
+    `f4b-privata` e `f4b-utenti` (le ultime due rifiutate), utente `f4b-utente` con il ruolo
+    `f4b-ruolo` (solo `Contacts: Elenco`), interno 148 (porta 5098) e DID `0612000148`,
+    verificati liberi nell'intero script. Un token non passa mai sulla riga di comando: va a
+    `curl` da un file d'intestazioni (`-H @file`, modo 600); `f4b_show` oscura `value`, le
+    password e ogni token intero nei corpi stampati, e la risposta di creazione si cancella
+    appena letto il valore; su un 429 inatteso la richiesta riprova dopo `Retry-After` e lo
+    scrive nel log. Casi (spec §18): applicazione con `Contacts: Scrittura`, `Cdr: Lettura`,
+    `ActiveCalls: Elenco` creata e modificata, `PersonalData` oltre i propri livelli 403,
+    `Users` 422 su `grants`; token con `value` nella sola risposta di creazione (forma
+    `yggt_acme_<16 esadecimali>_<43 alfanumerici>`) e dettaglio con prefisso e stato `active`,
+    senza valore né hash; col token `GET /api/v1/credential`, un contatto scritto, letto,
+    cercato e cancellato, import CSV in prova e vero, export, bulk-delete; chiamata SIPp dal
+    provider all'interno 148 con 2 canali durante e 0 dopo, numero esterno mascherato per il
+    token e completo per la piattaforma; storico col cursore (`limit=1`), dettaglio con il
+    record mascherato ed export CSV mascherato; 403 `forbidden` su utenti e applicazioni, 403
+    `user_required` su `/me` e `/me/contacts`, 401 sulle rotte della piattaforma e sulle cinque
+    rotte interne del pannello; `Yggdrasil-Tenant: beta` 403 `tenant_mismatch` e nessun dato di
+    beta; rotazione (il token revocato dà subito 401 `token_revoked` con
+    `WWW-Authenticate: Bearer`, la seconda revoca 204 senza audit), scadenza a 8 s (`token_expired`),
+    scadenza nel passato 422, sospensione (`application_disabled`) e riattivazione; raffica di 150
+    richieste su 30 thread con solo 200 e 429, almeno 60 di 200 e `Retry-After` ≥ 1; v1, server
+    function della pagina e TUI con lo stesso elenco e gli stessi esiti di permessi, `f4b-utente`
+    rifiutato su tutte e tre; blocco dei token sbagliati da `$PBX_IP` (non fidato, con
+    `behind_proxy` acceso per breve tempo come nella 16m): 12 token scaduti non bloccano e non
+    fanno eventi, 10 token sbagliati (malformato, segreto sbagliato, sconosciuto, tenant
+    inesistente) danno 401 e il blocco `web_login`, dopo il quale anche il token giusto ha 403;
+    gli eventi con sorgente `api` si leggono dalla server function della pagina «Sicurezza»;
+    sblocco e ripristino della configurazione; in `app_tokens` solo lo SHA-256 del segreto, nel
+    backup manuale `applications.bson` e `app_tokens.bson` con id e hash e nessun segreto;
+    cancellazione dell'applicazione (token 401, applicazione 404); audit con tutte le azioni
+    `application.*` (una sola `token_revoke`) e le scritture del token con attore
+    `applicazione:<id>`; nessun segreto né token in audit, log del servizio e dell'init e log
+    della prova. Ordine: 0-7, 9, 8, 10a, pulizia, 10 (il backup prima della cancellazione,
+    audit e log per ultimi); il caso 7 aspetta 7 s perché il secchiello sia pieno. Due riavvii
+    del servizio in più (caso 8). Esito: 187 verifiche su debian-12 e alpine-3.22.
+    Sezioni convertite alla v1 nel pezzo 2, con gli stessi controlli di prima: 16c, 16r e 16u
+    (chiamate attive, `items` invece di `calls`), 16t (rubrica: `PATCH`, `bulk-delete`, errori
+    in `error.field` e `error.rows`, pagine col cursore; il confronto byte per byte dell'export
+    usa la v1 contro la rotta interna), 16u e 16v (contatti personali e scelte su
+    `/api/v1/me/contacts` e `/api/v1/me/settings`), f4a (contatto personale e scelta personale;
+    il confronto dell'OpenAPI esclude le rotte del pezzo 2; catalogo di 20 moduli). Le rotte
+    interne del pannello restano provate dove già lo erano: export dello storico nella 16l e
+    nella 16t, export e import della rubrica nella 16t, export e import dei personali nella
+    16u. Il seed delle ACL finisce alla versione 10 (16t, 16u e 16v).
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

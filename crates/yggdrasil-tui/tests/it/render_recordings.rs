@@ -219,22 +219,38 @@ fn cdr_page_shows_the_export_command() {
     let mut app = tenant(Permissions::all(AccessLevel::Lettura), AccessLevel::Nessuno);
     open(&mut app, "CDR");
     let out = screen(&app);
-    assert!(out.contains("GET /acme/cdr/export"), "{out}");
-    // Con i filtri attivi il comando li porta (il «+» del numero codificato).
+    assert!(out.contains("GET /api/v1/cdr/export"), "{out}");
+    // Con i filtri attivi il comando li porta (il «+» del numero codificato)
+    // e le date diventano istanti RFC 3339: `to` è escluso, quindi il giorno
+    // dopo.
     assert_eq!(
-        yggdrasil_tui::ui::cdr::export_command(
-            "acme",
-            &yggdrasil_ui::server::CdrQuery {
-                number: "+39 06".into(),
-                from: "2025-11-01".into(),
-                to: String::new(),
-                direction: "inbound".into(),
-                outcome: String::new(),
-                page: 3,
-            }
-        ),
-        "Esporta in CSV (REST): GET /acme/cdr/export?number=%2B39%2006&from=2025-11-01&direction=inbound"
+        yggdrasil_tui::ui::cdr::export_command(&yggdrasil_ui::server::CdrQuery {
+            number: "+39 06".into(),
+            from: "2025-11-01".into(),
+            to: String::new(),
+            direction: "inbound".into(),
+            outcome: String::new(),
+            page: 3,
+        }),
+        "Esporta in CSV (API v1): GET /api/v1/cdr/export?number=%2B39%2006&from=2025-11-01T00:00:00Z&direction=inbound"
     );
+    // Il giorno dopo `to`, anche a fine mese e a fine anno bisestile.
+    for (to, next) in [
+        ("2025-11-30", "2025-12-01"),
+        ("2024-02-28", "2024-02-29"),
+        ("2024-02-29", "2024-03-01"),
+        ("2025-02-28", "2025-03-01"),
+        ("2025-12-31", "2026-01-01"),
+    ] {
+        assert_eq!(
+            yggdrasil_tui::ui::cdr::export_command(&yggdrasil_ui::server::CdrQuery {
+                to: to.into(),
+                ..Default::default()
+            }),
+            format!("Esporta in CSV (API v1): GET /api/v1/cdr/export?to={next}T00:00:00Z"),
+            "{to}"
+        );
+    }
 }
 
 #[test]

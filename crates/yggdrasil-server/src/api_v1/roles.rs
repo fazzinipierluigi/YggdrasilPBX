@@ -2,7 +2,7 @@
 //! sottili sopra `services::roles`.
 
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1Query, V1Tenant};
+use super::extract::{V1Json, V1Query, V1User};
 use super::page::{ListQuery, ListResponse};
 use super::users::{double_option, tenant_actor};
 use crate::api_v1::ApiError;
@@ -83,6 +83,9 @@ pub struct ModuleBody {
     pub description: String,
     #[schema(value_type = Vec<String>)]
     pub levels: Vec<Level>,
+    /// Si può concedere a un'applicazione (falso per `Users` e
+    /// `Applications`).
+    pub grantable_to_applications: bool,
 }
 
 impl From<ModuleInfo> for ModuleBody {
@@ -92,6 +95,7 @@ impl From<ModuleInfo> for ModuleBody {
             label: info.label.to_string(),
             description: info.description.to_string(),
             levels: info.levels.to_vec(),
+            grantable_to_applications: info.grantable_to_applications,
         }
     }
 }
@@ -133,12 +137,13 @@ fn grants(list: Vec<GrantBody>) -> Vec<GrantEntry> {
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Query(query): V1Query<ListQuery>,
 ) -> Result<Json<ListResponse<RoleBody>>, ApiError> {
     let page = roles::list_roles(&state, &session.ctx, query.to_page_request()?).await?;
@@ -158,12 +163,13 @@ pub async fn list(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn create(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     V1Json(body): V1Json<CreateRoleBody>,
 ) -> Result<(StatusCode, Json<RoleBody>), ApiError> {
     let new = NewRole {
@@ -186,12 +192,13 @@ pub async fn create(
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(slug): Path<String>,
 ) -> Result<Json<RoleBody>, ApiError> {
     Ok(Json(
@@ -211,12 +218,13 @@ pub async fn get_one(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn patch(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(slug): Path<String>,
     V1Json(body): V1Json<PatchRoleBody>,
 ) -> Result<Json<RoleBody>, ApiError> {
@@ -241,12 +249,13 @@ pub async fn patch(
         (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
-    session: V1Tenant,
+    session: V1User,
     Path(slug): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     roles::delete_role(&state, &session.ctx, &tenant_actor(&session), &slug).await?;
@@ -260,10 +269,11 @@ pub async fn delete_one(
         (status = 200, body = ListResponse<ModuleBody>),
         (status = 401, body = ErrorBody),
         (status = 403, body = ErrorBody),
+        (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
 )]
-pub async fn modules(_session: V1Tenant) -> Json<ListResponse<ModuleBody>> {
+pub async fn modules(_session: V1User) -> Json<ListResponse<ModuleBody>> {
     Json(ListResponse {
         items: roles::module_catalog()
             .into_iter()

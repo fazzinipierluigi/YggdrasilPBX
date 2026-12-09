@@ -43,6 +43,13 @@ pub fn levels_within(target: &BTreeMap<Module, Level>, own: &BTreeMap<Module, Le
         .all(|(module, level)| *level <= level_of(own, *module))
 }
 
+/// Il modulo si può concedere a un'applicazione del tenant: mai `Users` né
+/// `Applications`, perché un'applicazione non crea identità né allarga il
+/// proprio perimetro (spec Fase 4, pezzo 2, §6.2).
+pub fn grantable_to_applications(module: Module) -> bool {
+    !matches!(module, Module::Users | Module::Applications)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +131,22 @@ mod tests {
             &own
         ));
         assert!(grants_within(&[], &own));
+    }
+
+    /// Solo `Users` e `Applications` non si concedono a un'applicazione.
+    #[test]
+    fn applications_and_users_not_grantable() {
+        for module in Module::ALL {
+            let expected = !matches!(module, Module::Users | Module::Applications);
+            assert_eq!(grantable_to_applications(module), expected, "{module:?}");
+        }
+    }
+
+    /// Venti moduli, l'ultimo è `Applications`.
+    #[test]
+    fn module_all_has_twenty() {
+        assert_eq!(Module::ALL.len(), 20);
+        assert_eq!(Module::ALL.last(), Some(&Module::Applications));
     }
 
     /// Insiemi uguali (un pari) sono ammessi; un solo modulo oltre basta a

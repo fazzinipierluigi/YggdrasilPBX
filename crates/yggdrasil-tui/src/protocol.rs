@@ -10,11 +10,11 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use yggdrasil_ui::contacts::{CallerNameMode, ImportMode};
 use yggdrasil_ui::server::{
-    AccessView, BackupSettingsView, CdrQuery, ClassInput, DetectionSettings, DirectoryForm,
-    ExtensionInput, ExtensionSettingsInput, InboundRouteInput, KeyRow, KeysForm, NetworkInput,
-    OutboundRouteInput, PathViewChoice, PhoneForm, Pin, PlatformProvisioningForm,
-    PlatformTrunkTarget, ProvisioningForm, QueueInput, RoleInput, ScheduleInput,
-    TenantSettingsForm, TrunkInput, UserInput, UserUpdateInput,
+    AccessView, ApplicationInput, ApplicationUpdateInput, BackupSettingsView, CdrQuery, ClassInput,
+    DetectionSettings, DirectoryForm, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
+    KeyRow, KeysForm, NetworkInput, OutboundRouteInput, PathViewChoice, PhoneForm, Pin,
+    PlatformProvisioningForm, PlatformTrunkTarget, ProvisioningForm, QueueInput, RoleInput,
+    ScheduleInput, TenantSettingsForm, TokenInput, TrunkInput, UserInput, UserUpdateInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -899,6 +899,40 @@ pub enum Op {
         id: String,
         password: Secret,
     },
+    // Applicazioni del tenant e loro token (Fase 4, pezzo 2): le stesse
+    // funzioni del pannello (`ApplicationsBackend`). Il valore di un token
+    // esce solo nella risposta di `ApplicationTokenCreate`.
+    /// Ricerca `q` (vuota: tutte) e pagina dopo il cursore `after`.
+    /// `Applications: Elenco`.
+    ApplicationsList {
+        q: String,
+        after: String,
+    },
+    /// Scheda con i token (mai i valori). `Applications: Lettura`.
+    ApplicationGet {
+        id: String,
+    },
+    /// `Applications: Scrittura`, come le seguenti.
+    ApplicationCreate {
+        input: ApplicationInput,
+    },
+    ApplicationUpdate {
+        id: String,
+        input: ApplicationUpdateInput,
+    },
+    ApplicationDelete {
+        id: String,
+    },
+    /// Token nuovo dell'applicazione `id`: la risposta
+    /// (`CreatedTokenView`) è l'unica con il valore.
+    ApplicationTokenCreate {
+        id: String,
+        input: TokenInput,
+    },
+    ApplicationTokenRevoke {
+        id: String,
+        token_id: String,
+    },
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1360,6 +1394,13 @@ impl Op {
             Self::PlatformTenantUserCreate { .. } => "platform_tenant_user_create",
             Self::PlatformTenantUserSetRoles { .. } => "platform_tenant_user_set_roles",
             Self::PlatformTenantUserResetPassword { .. } => "platform_tenant_user_reset_password",
+            Self::ApplicationsList { .. } => "applications_list",
+            Self::ApplicationGet { .. } => "application_get",
+            Self::ApplicationCreate { .. } => "application_create",
+            Self::ApplicationUpdate { .. } => "application_update",
+            Self::ApplicationDelete { .. } => "application_delete",
+            Self::ApplicationTokenCreate { .. } => "application_token_create",
+            Self::ApplicationTokenRevoke { .. } => "application_token_revoke",
         }
     }
 
@@ -1587,7 +1628,14 @@ impl Op {
             | Self::RoleUpdate { .. }
             | Self::RoleDelete { .. }
             | Self::ModuleCatalog
-            | Self::PasswordChange { .. } => false,
+            | Self::PasswordChange { .. }
+            | Self::ApplicationsList { .. }
+            | Self::ApplicationGet { .. }
+            | Self::ApplicationCreate { .. }
+            | Self::ApplicationUpdate { .. }
+            | Self::ApplicationDelete { .. }
+            | Self::ApplicationTokenCreate { .. }
+            | Self::ApplicationTokenRevoke { .. } => false,
         }
     }
 }
@@ -2511,13 +2559,31 @@ mod tests {
                 id: s(),
                 password: Secret(s()),
             },
+            Op::ApplicationsList { q: s(), after: s() },
+            Op::ApplicationGet { id: s() },
+            Op::ApplicationCreate {
+                input: ApplicationInput::default(),
+            },
+            Op::ApplicationUpdate {
+                id: s(),
+                input: ApplicationUpdateInput::default(),
+            },
+            Op::ApplicationDelete { id: s() },
+            Op::ApplicationTokenCreate {
+                id: s(),
+                input: TokenInput::default(),
+            },
+            Op::ApplicationTokenRevoke {
+                id: s(),
+                token_id: s(),
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 221);
+        assert_eq!(ops.len(), 228);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
