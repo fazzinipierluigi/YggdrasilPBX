@@ -266,3 +266,47 @@ async fn reconnect_emits_only_differences() {
     );
     h.none().await;
 }
+
+/// Le gambe `Local` delle chiamate in Stasis (Fase 4, pezzo 4) fra i canali
+/// attivi non cambiano lo stato degli interni: solo i canali dei telefoni.
+#[tokio::test]
+async fn local_legs_ignored() {
+    let mut h = Harness::start(&[("acme-100", "online"), ("acme-101", "online")]).await;
+    h.calls.send_replace(calls(&[]));
+    h.connect();
+    let mut first = vec![h.next().await, h.next().await];
+    first.sort_by_key(|v| v["extension"].as_str().unwrap().to_string());
+    assert_eq!(
+        first,
+        [
+            state("100", "Mario", true, "idle", false),
+            state("101", "Luisa", true, "idle", false)
+        ]
+    );
+    let leg = |n: u8, state: &str| ActiveCall {
+        channel_id: format!("ygg-leg-1796835110.0{}", if n == 2 { "-2" } else { "" }),
+        name: format!("Local/1796835110.0@tenant-acme-sys_dleg-00000000;{n}"),
+        endpoint: "1796835110.0@tenant-acme-sys_dleg".to_string(),
+        caller: "100".to_string(),
+        connected: "101".to_string(),
+        state: state.to_string(),
+        since_unix: 0,
+    };
+    h.calls
+        .send_replace(ActiveCalls::Known(vec![leg(1, "Ringing"), leg(2, "Up")]));
+    h.none().await;
+    h.calls
+        .send_replace(ActiveCalls::Known(vec![leg(1, "Up"), leg(2, "Up")]));
+    h.none().await;
+    // Il telefono chiamato cambia lo stato come sempre.
+    let mut with_phone = match calls(&[("acme-101", "Up")]) {
+        ActiveCalls::Known(list) => list,
+        ActiveCalls::Unavailable => unreachable!(),
+    };
+    with_phone.extend([leg(1, "Up"), leg(2, "Up")]);
+    h.calls.send_replace(ActiveCalls::Known(with_phone));
+    assert_eq!(h.next().await, state("101", "Luisa", true, "busy", false));
+    h.calls.send_replace(calls(&[]));
+    assert_eq!(h.next().await, state("101", "Luisa", true, "idle", false));
+    h.none().await;
+}

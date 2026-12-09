@@ -234,6 +234,12 @@
     senza la causa del `Dial` Asterisk risponderebbe 603 invece di 404 o 486. Ripiego e
     perimetro non cambiano.
   - Il server tiene un registro delle chiamate in Stasis per i pezzi 5 e 11.
+  - Il registro chiamate è lo stesso per le due strade, con due eccezioni che vengono da Asterisk.
+    Nota del 2026-12-09, Task 3 del pezzo 4, spec §9.
+    - Dopo un `Dial()` senza risposta verso la voicemail, la causa di chiusura di chi chiama è
+      `16 Normal Clearing` in Stasis e `0 Unknown` con il `Dial()` classico. 16 è la causa vera
+      del BYE, quindi il collettore non la riscrive.
+    - Un rifiuto per occupato dura 0 ms in Stasis contro 2 ms.
   - Comportamenti di Asterisk 22.11 da provare prima del codice: bridge prima della risposta,
     `T` dopo `Stasis()`, `SHARED` e `IMPORT` fra canali, trasferimenti con gamba `Local`, tasto
     `*1` attraverso la gamba. La prova è il Task 1 del piano, e ogni comportamento ha un ripiego

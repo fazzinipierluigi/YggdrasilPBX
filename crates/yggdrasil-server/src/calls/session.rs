@@ -49,8 +49,11 @@ pub const BRIDGE_TYPE: &str = "mixing";
 pub const DIALSTATUS_VAR: &str = "DIALSTATUS";
 /// `DIALSTATUS` scritto quando l'esito della gamba manca o è illeggibile.
 pub const UNREADABLE_STATUS: &str = "CHANUNAVAIL";
-/// `YGG_DIALCAUSE` scritto quando l'esito della gamba manca o è illeggibile.
-pub const UNREADABLE_CAUSE: &str = "0";
+/// `YGG_DIALCAUSE` scritto quando l'esito della gamba manca o è illeggibile:
+/// vuota, perché su Asterisk 22.11 `Hangup(0)` scrive un avviso nel log e
+/// chiude comunque con 16, mentre `Hangup()` con la variabile vuota chiude
+/// con 16 senza avviso (ruling del coordinatore, Task 2).
+pub const UNREADABLE_CAUSE: &str = "";
 
 /// Id del bridge della chiamata: `ygg-call-{uniqueid}`.
 pub fn bridge_id(uniqueid: &str) -> String {
@@ -216,6 +219,19 @@ impl CallSession {
             channel_name: String::new(),
             slug: String::new(),
             leg: None,
+        }
+    }
+
+    /// Sessione `Talking` ricostruita dalla riconciliazione (spec §8.4): un
+    /// bridge `ygg-call-{uniqueid}` con due canali vivi e nessuna sessione.
+    pub fn resumed(caller: &str, uniqueid: &str, slug: &str, leg: &str) -> Self {
+        Self {
+            state: State::Talking,
+            caller: caller.to_string(),
+            uniqueid: uniqueid.to_string(),
+            channel_name: String::new(),
+            slug: slug.to_string(),
+            leg: Some(leg.to_string()),
         }
     }
 
@@ -760,7 +776,7 @@ mod tests {
     fn result_unreadable_is_chanunavail() {
         let expected = close(vec![
             set("DIALSTATUS", "CHANUNAVAIL"),
-            set("YGG_DIALCAUSE", "0"),
+            set("YGG_DIALCAUSE", ""),
             set("YGG_SC_HANDLED", "1"),
             Action::Continue,
         ]);
@@ -1060,5 +1076,18 @@ mod tests {
         );
         assert_eq!(bridge_id("1.2"), "ygg-call-1.2");
         assert_eq!(leg_id("1.2"), "ygg-leg-1.2");
+    }
+
+    #[test]
+    fn resumed_session_closes_like_talking() {
+        let mut session = CallSession::resumed(UID, UID, "acme", LEG);
+        assert_eq!(session.state(), State::Talking);
+        assert_eq!(session.bridge(), "ygg-call-1795506737.1");
+        assert_eq!(session.end_of(LEG), Some(Input::LegDestroyed));
+        assert_eq!(
+            session.on(Input::LegDestroyed),
+            close(vec![hangup(UID), Action::DestroyBridge, Action::Unregister])
+        );
+        assert!(session.is_finished());
     }
 }

@@ -411,12 +411,19 @@ pub struct ServicesShared {
     link: ServicesLink,
     /// Bus degli eventi in tempo reale (`GET /api/v1/events`).
     events: crate::events::EventBus,
+    /// Chiamate risposte nei bridge di `yggdrasil-calls` ([`crate::calls`]).
+    calls: crate::calls::CallRegistry,
 }
 
 impl ServicesShared {
     /// Bus degli eventi in tempo reale.
     pub fn events(&self) -> &crate::events::EventBus {
         &self.events
+    }
+
+    /// Registro delle chiamate in Stasis (`yggdrasil-calls`).
+    pub fn calls(&self) -> &crate::calls::CallRegistry {
+        &self.calls
     }
 
     /// Registro delle sale aperte.

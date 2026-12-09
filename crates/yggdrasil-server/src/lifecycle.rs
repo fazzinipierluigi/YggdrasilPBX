@@ -24,7 +24,8 @@
 //! ([`crate::services::queue_agents::run_state_sync`]) e l'applicazione ARI
 //! che registra gli audio dal telefono ([`crate::sound_recorder`]), con
 //! accanto quella dei servizi di chiamata ([`crate::call_services`]:
-//! parcheggio e riconciliazione dopo ogni riconnessione).
+//! parcheggio e riconciliazione dopo ogni riconnessione) e quella delle
+//! chiamate degli interni in Stasis ([`crate::calls`], `yggdrasil-calls`).
 //! Con lo stesso token girano gli avvisi email dei messaggi vocali
 //! ([`crate::voicemail::notify::run_voicemail_notifier`]): osservano lo spool
 //! sotto la cartella dati di Asterisk e non fermano mai il servizio (MongoDB
@@ -197,6 +198,29 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
+    // Chiamate degli interni in Stasis (ADR-0005), accanto ai servizi: stesso
+    // modello di riconnessione e registro delle chiamate di `services`.
+    let calls_cancel = cancel.clone();
+    let calls_client = yggdrasil_ari::AriClient::new(
+        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
+        asterisk_config.ari_username.clone(),
+        asterisk_config.ari_password.clone(),
+    );
+    let calls_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let calls_mongo = mongo.clone();
+    let calls_registry = services.calls().clone();
+    let calls_fut = async move {
+        crate::calls::run_calls_app(
+            calls_client,
+            calls_url,
+            calls_mongo,
+            calls_registry,
+            async move { calls_cancel.cancelled().await },
+        )
+        .await;
+        Ok::<(), String>(())
+    };
+
     let hotdesk_cancel = cancel.clone();
     let hotdesk_mongo = mongo.clone();
     let hotdesk_fut = async move {
@@ -340,6 +364,7 @@ pub async fn run_with_asterisk(
         state_sync_fut,
         recorder_fut,
         services_fut,
+        calls_fut,
         notifier_fut,
         purge_fut
     )?;

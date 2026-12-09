@@ -302,7 +302,7 @@ Stati: `Guarding` (timeout da annullare) → `Bridging` (bridge e gamba in creaz
 | `LegAnswered` | `Ringing` | `Answer(caller)` (idempotente), `Register` |
 | `LegDestroyed` | `Ringing` | `RemoveFromBridge(caller)`, `DestroyBridge`, `ReadResult(caller)` |
 | `Result(status, cause)` | `Resulting` | `SetVar DIALSTATUS`, `SetVar YGG_DIALCAUSE`, `SetVar YGG_SC_HANDLED=1`, `Continue(caller)` |
-| `Result` vuoto o illeggibile | `Resulting` | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=0`, `YGG_SC_HANDLED=1`, `Continue` **[scelta mia]** |
+| `Result` vuoto o illeggibile | `Resulting` | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE` vuota, `YGG_SC_HANDLED=1`, `Continue` **[scelta mia]** (nota 2026-12-09: vuota e non `0`, perché `Hangup(0)` scrive un avviso e chiude con 16 come `Hangup()` vuoto) |
 | `LegDestroyed` o `CallerDestroyed` | `Talking` | `Hangup` dell'altra parte, `DestroyBridge`, `Unregister` |
 | `CallerDestroyed` | `Ringing` o prima | `HangupLeg` se c'è, `DestroyBridge` se c'è |
 | `Transfer { channel, replaced }` | `Talking` | lega `channel` alla sessione al posto di `replaced`; nessuna chiusura |
@@ -365,6 +365,21 @@ collettore (`cdr::collector`), tutte in aggiunta:
 Prova: coppie di fixture registrate nel Task 1 (§17) per la stessa scena con le due strade; il
 test confronta i due record dopo aver tolto id, istanti e durate (che devono essere positivi in
 entrambi). I test esistenti del collettore e di `cdr_writer` restano invariati.
+
+Nota del 2026-12-09 (Task 3, prova sulle fixture del Task 1): due differenze vengono da
+Asterisk, non dal collettore, e il collettore non le corregge.
+- Dopo un `Dial()` senza risposta verso la voicemail, la causa di chiusura di chi chiama
+  (`detail` del passo `hangup`) vale `16 Normal Clearing` in Stasis e `0 Unknown` con il `Dial()`
+  classico. Il `Dial()` classico copia su chi chiama la causa 0 del telefono che non ha risposto;
+  in Stasis il `Dial()` è del `;2`. 16 è la causa vera del BYE, quindi il collettore non la
+  riscrive.
+- Con il telefono occupato lo squillo dura 0 ms in Stasis (`Dial` e `BUSY` nello stesso istante)
+  e 2 ms con il `Dial()` classico: è lo stesso rifiuto immediato, e non si vede.
+
+Il test (`cdr_stasis::stasis_path_same_record`) controlla i valori esatti delle due strade e
+confronta il resto.
+- Gli `offset_ms` dei passi si confrontano con una tolleranza di 600 ms.
+- Gli squilli paralleli entro 50 ms si confrontano a meno dell'ordine.
 
 ## 10. Eventi del pezzo 3
 
@@ -431,7 +446,7 @@ Asterisk.
 | variabili della gamba | `YGG_SC_FROM` (`uniqueid` di chi chiama) e le `LEG_INHERITED_VARS` (11) |
 | `dial` della gamba | `POST /channels/{leg}/dial?caller={chi chiama}`, senza `timeout` |
 | fine dopo la risposta | `DELETE /channels/{id}?reason=normal` dell'altra parte |
-| esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=0` |
+| esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE` vuota (nota 2026-12-09: era `0`; `Hangup(0)` su Asterisk 22.11 scrive un avviso e chiude con 16) |
 | riconnessione | attesa da 1 s a 30 s come `yggdrasil_ari::stasis`; riconciliazione a ogni `Connected` |
 | e2e | sezione `f4d`, `[f4d]=16c` in `e2e_select`, dopo la `f4c` e prima della 17; interni 152, 153 e 154 (porte 5111, 5112 e 5113), DID `0612000152`, chiamante esterno `0699887755`, variabili e file con il prefisso `f4d_`, tutti verificati liberi nell'intero script |
 

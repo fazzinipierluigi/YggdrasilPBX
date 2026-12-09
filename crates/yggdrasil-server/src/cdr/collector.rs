@@ -84,13 +84,26 @@
 //! `passed_by_secretary` del filtro vengono dai marcatori `YggStep` del
 //! dialplan.
 //!
+//! **Chiamate in Stasis** (Fase 4, pezzo 4). Il `Dial()` di un interno passa
+//! dall'applicazione `yggdrasil-calls`: chi chiama entra nel bridge
+//! `ygg-call-{uniqueid}` del server, e la gamba
+//! `Local/{uniqueid}@tenant-{slug}-sys_dleg` fa il `Dial()` vero dal suo
+//! `;2`. Le due gambe sono canali di servizio come i telefoni del paging; il
+//! `Dial` senza `caller` verso il `;1` (l'operazione `dial` di ARI) non è uno
+//! squillo; il `Dial` del `;2` vale come quello di chi chiama, con l'interno
+//! composto preso da `YGG_SC_ORIGIN` di chi chiama (`<context>,<exten>`, sul
+//! canale con l'`uniqueid` dell'exten della gamba). Il bridge del server non
+//! è un passaggio. Il record è lo stesso del `Dial()` classico.
+//!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_ari_time_ms};
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
-use yggdrasil_telephony::config_gen::{PARK_STEP_VAR, REFUSED_NUMBER_CAUSES, SERVICES_APP};
+use yggdrasil_telephony::config_gen::{
+    PARK_STEP_VAR, REFUSED_NUMBER_CAUSES, SC_ORIGIN_VAR, SERVICES_APP,
+};
 
 use crate::call_services::paging::{PAGE_BRIDGE_PREFIX, PAGE_MEMBER_PREFIX};
 use crate::call_services::parking::PARK_BRIDGE_PREFIX;
@@ -364,6 +377,9 @@ struct OpenCall {
     /// Passaggio `voicemail` aperto (indice nel percorso e ingresso nella
     /// casella), in attesa dell'esito `voicemail_end`.
     voicemail: Option<(usize, i64)>,
+    /// `YGG_SC_ORIGIN` (`<context>,<exten>`) di chi chiama, per id del suo
+    /// canale: dà l'interno composto ai `Dial` della sua gamba del server.
+    origins: HashMap<String, String>,
 }
 
 /// Canale entrato in un bridge di ripresa: chiave della sua chiamata, id e
@@ -598,6 +614,18 @@ impl Collector {
                     if let Some(call) = self.calls.get_mut(&key) {
                         call.caller_left_queue(&channel.id, at_ms);
                     }
+                } else if variable == SC_ORIGIN_VAR {
+                    // Solo per un canale già in una chiamata: nessuna
+                    // chiamata nuova per l'origine.
+                    if let Some(key) = self.channel_call.get(&channel.id).cloned()
+                        && let Some(call) = self.calls.get_mut(&key)
+                    {
+                        if value.is_empty() {
+                            call.origins.remove(&channel.id);
+                        } else {
+                            call.origins.insert(channel.id.clone(), value);
+                        }
+                    }
                 } else if variable == PARK_STEP_VAR {
                     let key = self.call_key(&channel, at_ms, false, None);
                     self.touch(&key, at_ms);
@@ -718,6 +746,13 @@ impl Collector {
         dialstring: &str,
         dialstatus: &str,
     ) {
+        // L'operazione `dial` di ARI verso il `;1` della gamba del server
+        // (senza `caller`): lo squillo è il `Dial` del `;2`.
+        if caller.is_none() && is_server_leg(&peer.name) {
+            let key = self.call_key(peer, at_ms, false, None);
+            self.touch(&key, at_ms);
+            return;
+        }
         let caller_key = caller.map(|c| self.call_key(c, at_ms, false, None));
         let mut key = self.call_key(peer, at_ms, false, caller_key.clone());
         // Ripiego senza `linkedid`: il peer, nato come chiamata a sé, passa
@@ -899,7 +934,15 @@ impl Collector {
                                 })
                         })
                     };
-                    Some(match dialed_extension(caller) {
+                    // Dal `;2` della gamba del server l'interno composto è
+                    // quello di chi chiama (`YGG_SC_ORIGIN`).
+                    let dialed = match caller {
+                        Some(leg) if is_server_leg(&leg.name) => server_leg_caller(&leg.name)
+                            .and_then(|uniqueid| call.origins.get(uniqueid))
+                            .and_then(|origin| origin_extension(origin, &leg.name)),
+                        _ => dialed_extension(caller),
+                    };
+                    Some(match dialed {
                         Some(dialed) if dialed != answered && rang_dialed(&dialed) => dialed,
                         _ => answered,
                     })
@@ -947,15 +990,29 @@ impl Collector {
         let first_key = self.call_key(first_leg, at_ms, false, None);
         let other = self.call_key(second_leg, at_ms, false, None);
         let target_key = target.map(|t| self.call_key(t, at_ms, false, None));
+        // Destinatario dietro la gamba del server (consultazione in Stasis):
+        // il telefono che ha risposto al `Dial` del suo `;2`.
+        let target_id = target.map(|t| {
+            if is_server_leg(&t.name) {
+                [&other, &main]
+                    .into_iter()
+                    .chain(target_key.as_ref())
+                    .filter_map(|k| self.calls.get(k))
+                    .find_map(|c| c.server_leg_answer(&t.name))
+                    .unwrap_or_else(|| t.id.clone())
+            } else {
+                t.id.clone()
+            }
+        });
 
         // Oggetto del passaggio: lo squillo verso il destinatario (nella
         // consultazione), altrimenti il numero composto per consultare.
-        let ring = target.and_then(|t| {
+        let ring = target_id.as_ref().and_then(|id| {
             [&other, &main]
                 .into_iter()
                 .chain(target_key.as_ref())
                 .filter_map(|k| self.calls.get(k))
-                .find_map(|c| c.ring_subjects.get(&t.id).cloned())
+                .find_map(|c| c.ring_subjects.get(id).cloned())
         });
         let consulted = self
             .calls
@@ -978,8 +1035,8 @@ impl Collector {
         call.transferers.insert(first_leg.id.clone());
         call.transferred = true;
         call.transferers.insert(second_leg.id.clone());
-        if let Some(target) = target {
-            call.answered_peers.push(target.id.clone());
+        if let Some(id) = target_id {
+            call.answered_peers.push(id);
         }
         let (subject, external) = match (ring, target) {
             (Some(ring), _) => ring,
@@ -1153,6 +1210,8 @@ impl Collector {
         call.last_ms = call.last_ms.max(other.last_ms);
         call.ring_subjects.extend(other.ring_subjects);
         call.ring_callers.extend(other.ring_callers);
+        // I canali passano di chiamata con l'origine di chi chiama.
+        call.origins.extend(other.origins);
         if keep_steps {
             // Il peer di un `Dial` non è un'entrata: un canale verso il
             // trunk nasce nel context `from-trunk-…` dell'endpoint, e da
@@ -1256,11 +1315,25 @@ impl OpenCall {
             parked: None,
             paging: false,
             voicemail: None,
+            origins: HashMap::new(),
         }
     }
 
     fn channel_mut(&mut self, id: &str) -> Option<&mut ChannelState> {
         self.channels.iter_mut().find(|c| c.info.id == id)
+    }
+
+    /// Canale che ha risposto al `Dial` fatto dall'altra gamba della gamba
+    /// del server `leg`.
+    fn server_leg_answer(&self, leg: &str) -> Option<String> {
+        self.ring_callers.iter().find_map(|(peer, caller)| {
+            let from_leg = self
+                .channels
+                .iter()
+                .any(|c| c.info.id == *caller && local_siblings(&c.info.name, leg));
+            (from_leg && self.ring_status.get(peer).is_some_and(|s| s == "ANSWER"))
+                .then(|| peer.clone())
+        })
     }
 
     fn attach(&mut self, channel: &AriChannel) {
@@ -1308,7 +1381,7 @@ impl OpenCall {
             hangup_request: None,
             hangup_seq: 0,
             destroyed: None,
-            service: channel.id.starts_with(PAGE_MEMBER_PREFIX),
+            service: channel.id.starts_with(PAGE_MEMBER_PREFIX) || is_server_leg(&channel.name),
         });
     }
 
@@ -2625,14 +2698,75 @@ fn local_app_context(name: &str) -> Option<&str> {
 }
 
 /// Gamba interna di ring group, follow-me, uscita esterna, operatore di coda,
-/// ritorno a chi ha parcheggiato o segretaria del filtro: non è uno squillo.
+/// ritorno a chi ha parcheggiato, segretaria del filtro o gamba del server
+/// delle chiamate in Stasis: non è uno squillo.
 fn is_app_leg(name: &str) -> bool {
     local_app_context(name).is_some_and(|app| {
         app.starts_with("rg_")
             || app.starts_with("fm_")
             || app.starts_with("sf_")
-            || matches!(app, "ext_out" | "sys_agent" | "sys_svcring")
+            || matches!(app, "ext_out" | "sys_agent" | "sys_svcring" | "sys_dleg")
     })
+}
+
+/// Una delle due gambe `Local/{uniqueid}@tenant-{slug}-sys_dleg` con cui il
+/// server (`yggdrasil-calls`) chiama i destinatari di un `Dial()`.
+fn is_server_leg(name: &str) -> bool {
+    local_app_context(name) == Some("sys_dleg")
+}
+
+/// Id del canale di chi chiama di una gamba del server: l'exten della gamba
+/// è il suo `uniqueid`.
+fn server_leg_caller(name: &str) -> Option<&str> {
+    local_leg(name)
+        .filter(|_| is_server_leg(name))
+        .and_then(|(base, _)| base.strip_prefix("Local/"))
+        .and_then(|rest| rest.split_once('@'))
+        .map(|(exten, _)| exten)
+        .filter(|exten| !exten.is_empty())
+}
+
+/// Slug del tenant della gamba del server: `Local/…@tenant-{slug}-sys_dleg-…`
+/// (anche con il context accorciato da `context_name`, se `-sys_dleg` è
+/// rimasto intero).
+fn server_leg_slug(name: &str) -> Option<&str> {
+    let context = local_leg(name)
+        .and_then(|(base, _)| base.split_once('@'))
+        .and_then(|(_, context)| context.rsplit_once('-'))
+        .and_then(|(context, _)| context.strip_prefix("tenant-"))?;
+    let context = match context.rsplit_once('-') {
+        Some((head, last))
+            if last.len() == 20 && last.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            head
+        }
+        _ => context,
+    };
+    context
+        .strip_suffix("-sys_dleg")
+        .filter(|slug| !slug.is_empty())
+}
+
+/// Interno composto da `YGG_SC_ORIGIN` (`<context>,<exten>`) per la gamba
+/// del server `leg`: l'exten, di sole cifre, di un context dello stesso
+/// tenant della gamba, come [`dialed_extension`]. Il context è
+/// `tenant-{slug}` o `tenant-{slug}-{tipo}…`, con il tipo che contiene `_`
+/// (gli slug non ne hanno): `tenant-acme-due` non è un context di `acme`.
+fn origin_extension(value: &str, leg: &str) -> Option<String> {
+    let (context, exten) = value.rsplit_once(',')?;
+    let slug = server_leg_slug(leg)?;
+    let same_tenant = context
+        .strip_prefix("tenant-")
+        .and_then(|rest| rest.strip_prefix(slug))
+        .is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('-')
+                    .and_then(|kind| kind.split('-').next())
+                    .is_some_and(|kind| kind.contains('_'))
+        });
+    (same_tenant && !exten.is_empty() && exten.chars().all(|c| c.is_ascii_digit()))
+        .then(|| exten.to_string())
 }
 
 /// Gamba del context delle uscite esterne.
@@ -6207,5 +6341,302 @@ mod call_service_tests {
         assert_eq!(done.len(), 1);
         assert!(!kinds(&done[0]).contains(&"parked"));
         assert!(!kinds(&done[0]).contains(&"park_timeout"));
+    }
+}
+
+/// Chiamate degli interni in Stasis (Fase 4, pezzo 4, spec §9): le gambe
+/// `sys_dleg` del server, il bridge `ygg-call-*` e `YGG_SC_ORIGIN`.
+#[cfg(test)]
+mod stasis_tests {
+    use serde_json::json;
+    use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_call_event};
+    use yggdrasil_telephony::config_gen::SC_ORIGIN_VAR;
+
+    use super::*;
+
+    /// Context accorciato da `context_name`: prefisso, `-`, 20 cifre di SHA-1.
+    const HASH: &str = "0123456789abcdef0123";
+
+    /// 2026-11-09T10:00:00+0100 in millisecondi Unix.
+    const TEN: i64 = 1_794_214_800_000;
+
+    const INTERNAL_STASIS: &str =
+        include_str!("../../tests/fixtures/cdr/stasis/internal_answered-stasis.jsonl");
+
+    fn channel(id: &str, name: &str, context: &str, exten: &str, app: &str) -> AriChannel {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": name,
+            "state": "Up",
+            "caller": {"name": "", "number": ""},
+            "connected": {"name": "", "number": ""},
+            "dialplan": {
+                "context": context,
+                "exten": exten,
+                "priority": 1,
+                "app_name": app,
+                "app_data": ""
+            },
+            "creationtime": "2026-11-09T10:00:00.000+0100",
+            "channelvars": {"CHANNEL(linkedid)": "10.1"}
+        }))
+        .expect("canale di prova")
+    }
+
+    fn at(offset_ms: i64, event: AriCallEvent) -> CallEvent {
+        CallEvent::Event {
+            at_ms: TEN + offset_ms,
+            event,
+        }
+    }
+
+    fn dial(
+        offset_ms: i64,
+        caller: Option<&AriChannel>,
+        peer: &AriChannel,
+        dialstring: &str,
+        status: &str,
+    ) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::Dial {
+                caller: caller.cloned(),
+                peer: peer.clone(),
+                dialstring: dialstring.to_string(),
+                dialstatus: status.to_string(),
+            },
+        )
+    }
+
+    fn destroyed(offset_ms: i64, channel: &AriChannel) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelDestroyed {
+                channel: channel.clone(),
+                cause: 16,
+                cause_txt: "Normal Clearing".to_string(),
+            },
+        )
+    }
+
+    fn feed(events: Vec<CallEvent>) -> Vec<CompletedCall> {
+        let mut collector = Collector::new();
+        let mut done: Vec<CompletedCall> = events
+            .into_iter()
+            .flat_map(|event| collector.apply(event))
+            .collect();
+        done.extend(collector.shutdown());
+        done
+    }
+
+    /// Il 200 compone il 153 (context `sys_internal`): la gamba del server
+    /// chiama il telefono del 153 e la postazione 160 da lui occupata, e
+    /// risponde la postazione. `origin_on`: il canale con `YGG_SC_ORIGIN`.
+    fn desk_answers(origin_on: &str) -> CompletedCall {
+        let caller = channel(
+            "10.1",
+            "PJSIP/acme-200-00000001",
+            "tenant-acme-sys_dial",
+            "s",
+            "Stasis",
+        );
+        let leg1 = channel(
+            "ygg-leg-10.1",
+            "Local/10.1@tenant-acme-sys_dleg-00000001;1",
+            "tenant-acme-sys_dleg",
+            "10.1",
+            "Stasis",
+        );
+        let leg2 = channel(
+            "ygg-leg-10.1-2",
+            "Local/10.1@tenant-acme-sys_dleg-00000001;2",
+            "tenant-acme-sys_dleg",
+            "10.1",
+            "Dial",
+        );
+        let phone = channel(
+            "10.4",
+            "PJSIP/acme-153-00000002",
+            "tenant-acme",
+            "10.1",
+            "AppDial",
+        );
+        let desk = channel(
+            "10.5",
+            "PJSIP/acme-160-00000003",
+            "tenant-acme",
+            "10.1",
+            "AppDial",
+        );
+        let origin = [&caller, &phone]
+            .into_iter()
+            .find(|c| c.id == origin_on)
+            .expect("canale dell'origine");
+        // L'origine arriva quando tutti i canali sono già nella chiamata: se
+        // non conta, non è perché il canale è ancora sconosciuto.
+        let events = vec![
+            at(0, AriCallEvent::ChannelCreated(caller.clone())),
+            at(2, AriCallEvent::ChannelCreated(leg1.clone())),
+            at(2, AriCallEvent::ChannelCreated(leg2.clone())),
+            dial(3, None, &leg1, "10.1@tenant-acme-sys_dleg/n", ""),
+            at(4, AriCallEvent::ChannelCreated(phone.clone())),
+            at(4, AriCallEvent::ChannelCreated(desk.clone())),
+            at(
+                4,
+                AriCallEvent::ChannelVarset {
+                    channel: Some(origin.clone()),
+                    variable: SC_ORIGIN_VAR.to_string(),
+                    value: "tenant-acme-sys_internal,153".to_string(),
+                },
+            ),
+            dial(5, Some(&leg2), &phone, "acme-153", ""),
+            dial(5, Some(&leg2), &desk, "acme-160", ""),
+            dial(2000, Some(&leg2), &desk, "", "ANSWER"),
+            dial(2000, Some(&leg2), &phone, "", "CANCEL"),
+            dial(2000, None, &leg1, "", "ANSWER"),
+            destroyed(2001, &phone),
+            destroyed(9000, &caller),
+            destroyed(9001, &leg1),
+            destroyed(9001, &leg2),
+            destroyed(9002, &desk),
+        ];
+        let mut done = feed(events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        done.remove(0)
+    }
+
+    #[test]
+    fn dleg_is_app_leg() {
+        let hashed = |n: u8| format!("Local/1796835110.0@tenant-acme-sys_dleg-{HASH}-00000001;{n}");
+        let (hashed1, hashed2) = (hashed(1), hashed(2));
+        for leg in [
+            "Local/1796835110.0@tenant-acme-sys_dleg-00000000;1",
+            "Local/1796835110.0@tenant-acme-sys_dleg-00000000;2",
+            "Local/1796835110.0@tenant-acme-due-sys_dleg-00000000;2",
+            hashed1.as_str(),
+            hashed2.as_str(),
+        ] {
+            assert!(is_app_leg(leg), "{leg}");
+            assert!(!is_external_leg(leg), "{leg}");
+            assert!(!is_mobile_leg(leg), "{leg}");
+        }
+    }
+
+    /// Il bridge `ygg-call-*` del server non è un trasferimento né un
+    /// parcheggio, e le gambe non sono squilli né parti della chiamata.
+    #[test]
+    fn server_bridge_not_a_step() {
+        let done = feed(
+            INTERNAL_STASIS
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter_map(parse_call_event)
+                .collect(),
+        );
+        assert_eq!(done.len(), 1, "{done:#?}");
+        let call = &done[0];
+        let kinds: Vec<(&str, &str)> = call
+            .steps
+            .iter()
+            .map(|s| (s.kind.as_str(), s.subject.as_str()))
+            .collect();
+        assert_eq!(kinds, [("ring", "101"), ("hangup", "chiamante")]);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert!(
+            call.channels.iter().all(|c| !c.name.contains("sys_dleg")),
+            "{:?}",
+            call.channels
+        );
+    }
+
+    #[test]
+    fn origin_slug_must_match_leg() {
+        let leg = "Local/10.1@tenant-acme-sys_dleg-00000001;2";
+        let hashed = format!("Local/10.1@tenant-acme-sys_dleg-{HASH}-00000001;2");
+        let leg_due = "Local/10.1@tenant-acme-due-sys_dleg-00000001;2";
+        let hashed_origin = format!("tenant-acme-rg_vendite-{HASH},153");
+        for (value, leg, expected) in [
+            ("tenant-acme-sys_internal,153", leg, Some("153")),
+            ("tenant-acme,101", leg, Some("101")),
+            ("tenant-acme-sys_internal,153", hashed.as_str(), Some("153")),
+            (hashed_origin.as_str(), leg, Some("153")),
+            ("tenant-acme-due-sys_internal,153", leg, None),
+            ("tenant-acme-due,153", leg, None),
+            ("tenant-acme2,153", leg, None),
+            ("tenant-altro,153", leg, None),
+            ("tenant-acme-due-sys_internal,153", leg_due, Some("153")),
+            ("tenant-acme-sys_internal,153", leg_due, None),
+            ("tenant-acme-sys_internal,s", leg, None),
+            ("tenant-acme-sys_internal", leg, None),
+            ("tenant-acme,153", "PJSIP/acme-100-00000001", None),
+        ] {
+            assert_eq!(
+                origin_extension(value, leg).as_deref(),
+                expected,
+                "{value} {leg}"
+            );
+        }
+    }
+
+    /// Le origini passano con i canali quando due chiamate si uniscono.
+    #[test]
+    fn merge_keeps_origins() {
+        let phone = |id: &str, name: &str| -> AriChannel {
+            serde_json::from_value(json!({
+                "id": id,
+                "name": name,
+                "state": "Up",
+                "caller": {"name": "", "number": ""},
+                "connected": {"name": "", "number": ""},
+                "dialplan": {
+                    "context": "tenant-acme-sys_dial",
+                    "exten": "s",
+                    "priority": 1,
+                    "app_name": "Stasis",
+                    "app_data": ""
+                },
+                "creationtime": "2026-11-09T10:00:00.000+0100",
+                "channelvars": {"CHANNEL(linkedid)": id}
+            }))
+            .expect("canale di prova")
+        };
+        let caller = phone("20.1", "PJSIP/acme-200-00000001");
+        let other = phone("30.1", "PJSIP/acme-201-00000002");
+        let mut collector = Collector::new();
+        for event in [
+            at(0, AriCallEvent::ChannelCreated(other.clone())),
+            at(1, AriCallEvent::ChannelCreated(caller.clone())),
+            at(
+                2,
+                AriCallEvent::ChannelVarset {
+                    channel: Some(caller.clone()),
+                    variable: SC_ORIGIN_VAR.to_string(),
+                    value: "tenant-acme-sys_internal,153".to_string(),
+                },
+            ),
+        ] {
+            assert!(collector.apply(event).is_empty());
+        }
+        collector.merge("30.1", "20.1", false);
+        assert_eq!(collector.call_of_channel("20.1"), Some("30.1"));
+        assert_eq!(
+            collector.calls["30.1"]
+                .origins
+                .get("20.1")
+                .map(String::as_str),
+            Some("tenant-acme-sys_internal,153")
+        );
+    }
+
+    #[test]
+    fn dialed_extension_from_origin() {
+        assert_eq!(desk_answers("10.1").answered_by.as_deref(), Some("153"));
+    }
+
+    /// `YGG_SC_ORIGIN` di un canale che non è chi chiama della gamba (l'exten
+    /// della gamba è l'`uniqueid` di chi chiama) non conta.
+    #[test]
+    fn origin_of_other_channel_ignored() {
+        assert_eq!(desk_answers("10.4").answered_by.as_deref(), Some("160"));
     }
 }
