@@ -233,6 +233,9 @@ impl CallTracker {
         }
 
         for call in completed {
+            // Una chiamata nata e chiusa nello stesso evento (o mai
+            // confrontata) riceve prima i segnali che le mancano.
+            self.compare(&call.linkedid, &call, attended, &mut batch);
             self.seen.remove(&call.linkedid);
             batch.ended.push(CallSignal {
                 kind: SignalKind::Ended,
@@ -437,6 +440,28 @@ mod tests {
                 ("ended", "L1")
             ]
         );
+    }
+
+    #[test]
+    fn born_and_closed_in_one_event_gets_missing_signals() {
+        let mut tracker = CallTracker::default();
+        // Il collettore vede la chiamata senza che l'inseguitore la
+        // confronti: per l'inseguitore nasce e si chiude con l'ultimo evento.
+        for event in answered_call() {
+            tracker.collector.apply(event);
+        }
+        tracker.collector.apply(destroyed(9, callee()));
+        let signals = tracker.apply(destroyed(9, caller()));
+        assert_eq!(
+            kinds(&signals),
+            [
+                ("started", "L1"),
+                ("ringing", "L1"),
+                ("answered", "L1"),
+                ("ended", "L1")
+            ]
+        );
+        assert!(tracker.seen.is_empty());
     }
 
     #[test]

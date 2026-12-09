@@ -118,6 +118,22 @@ fn data(
     }
 }
 
+/// Dati in JSON. Con stringhe, numeri e `Option` non fallisce; se
+/// succedesse l'evento si perde con un `error!` (solo slug e `linkedid`)
+/// invece di uscire con dati vuoti.
+fn json_value(value: &impl serde::Serialize, tenant: &str, linkedid: &str) -> Option<Value> {
+    match serde_json::to_value(value) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            error!(
+                tenant,
+                linkedid, "eventi delle chiamate: dati non serializzati, evento perso"
+            );
+            None
+        }
+    }
+}
+
 /// Risolve un segnale nell'evento del suo tenant. `None` se la chiamata non
 /// è di un tenant noto o se il database del tenant non si legge (errore nel
 /// log con slug e `linkedid`).
@@ -177,10 +193,11 @@ pub async fn resolve(
         ended,
         extension.as_ref(),
     );
-    // Stringhe, numeri e `Option`: la serializzazione non può fallire.
-    let open_full = serde_json::to_value(&full.call).unwrap_or_default();
-    let open_masked = serde_json::to_value(&masked.call).unwrap_or_default();
     let tenant = slug.as_str().to_string();
+    let open_full = json_value(&full.call, &tenant, &linkedid)?;
+    let open_masked = json_value(&masked.call, &tenant, &linkedid)?;
+    let event_full = json_value(&full, &tenant, &linkedid)?;
+    let event_masked = json_value(&masked, &tenant, &linkedid)?;
     let call_id = full.call.id.clone();
     let snapshot = if ended {
         SnapshotChange::EndCall {
@@ -201,8 +218,8 @@ pub async fn resolve(
             tenant,
             kind: type_name(&kind),
             at_ms,
-            full: serde_json::to_value(&full).unwrap_or_default(),
-            masked: serde_json::to_value(&masked).unwrap_or_default(),
+            full: event_full,
+            masked: event_masked,
             snapshot,
         },
         open_full,

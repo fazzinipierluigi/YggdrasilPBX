@@ -189,9 +189,7 @@ struct Inner {
 
 impl Default for Inner {
     fn default() -> Self {
-        let boot = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let boot = u64::try_from(now_ms()).unwrap_or(0);
         Self {
             boot,
             state: Mutex::new(State::default()),
@@ -206,6 +204,13 @@ impl Default for Inner {
 #[derive(Clone, Default)]
 pub struct EventBus {
     inner: Arc<Inner>,
+}
+
+/// Istante attuale in millisecondi Unix.
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn rfc3339(at_ms: i64) -> String {

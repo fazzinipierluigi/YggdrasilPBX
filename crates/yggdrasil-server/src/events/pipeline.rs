@@ -24,7 +24,7 @@ use yggdrasil_ari::{ActiveCalls, AriCallEvent, AriClient, AriEndpoint, AriError,
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
 use yggdrasil_telephony::extension::list_extensions;
 
-use super::bus::{EventBus, SnapshotChange, TenantEvent};
+use super::bus::{EventBus, SnapshotChange, TenantEvent, now_ms};
 use super::calls::{CallSignal, CallTracker, SignalKind};
 use super::extensions::ExtensionTracker;
 use super::model::ExtensionStateData;
@@ -34,34 +34,20 @@ use super::resolve::{ResolvedCall, resolve};
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Manda ogni evento a tutte le uscite, nell'ordine, finché l'ingresso non
-/// si chiude o `shutdown` non si completa; allo spegnimento inoltra anche
-/// gli eventi già in coda. Un'uscita chiusa non ferma le altre.
+/// si chiude. Non ascolta lo spegnimento: si ferma quando esce chi la
+/// alimenta (le postazioni, che allo spegnimento inoltrano anche gli eventi
+/// rimasti in coda), così nessun evento inoltrato all'ultimo momento manca
+/// al registro chiamate. Un'uscita chiusa non ferma le altre.
 pub async fn fan_out(
     mut events: UnboundedReceiver<CallEvent>,
     outputs: Vec<UnboundedSender<CallEvent>>,
-    shutdown: impl Future<Output = ()>,
 ) {
-    let send = |event: CallEvent| {
+    while let Some(event) = events.recv().await {
         if let Some((last, rest)) = outputs.split_last() {
             for output in rest {
                 let _ = output.send(event.clone());
             }
             let _ = last.send(event);
-        }
-    };
-    tokio::pin!(shutdown);
-    loop {
-        tokio::select! {
-            () = &mut shutdown => {
-                while let Ok(event) = events.try_recv() {
-                    send(event);
-                }
-                break;
-            }
-            received = events.recv() => {
-                let Some(event) = received else { break };
-                send(event);
-            }
         }
     }
 }
@@ -196,6 +182,8 @@ pub const EXTENSIONS_RELOAD: Duration = Duration::from_secs(60);
 /// Intervallo minimo fra due riletture dell'elenco degli interni di un
 /// tenant chieste da un endpoint sconosciuto.
 pub const UNKNOWN_RELOAD_MIN: Duration = Duration::from_secs(10);
+/// Tempo massimo per leggere l'elenco degli interni di un tenant.
+pub const EXTENSIONS_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Stato degli interni: a `Connected` e ogni [`EXTENSIONS_RELOAD`] rilegge
 /// endpoint ed elenchi degli interni; `EndpointStateChange` aggiorna la
@@ -341,17 +329,26 @@ impl ExtensionStates {
         let Ok(slug) = TenantSlug::parse(tenant) else {
             return;
         };
-        match list_extensions(&self.mongo.tenant(&slug)).await {
-            Ok(extensions) => self.set_extensions(
+        let read = tokio::time::timeout(
+            EXTENSIONS_READ_TIMEOUT,
+            list_extensions(&self.mongo.tenant(&slug)),
+        )
+        .await;
+        match read {
+            Ok(Ok(extensions)) => self.set_extensions(
                 tenant,
                 extensions
                     .into_iter()
                     .map(|e| (e.number, e.display_name))
                     .collect(),
             ),
-            Err(_) => error!(
+            Ok(Err(_)) => error!(
                 tenant,
                 "stato degli interni: elenco degli interni non letto"
+            ),
+            Err(_) => error!(
+                tenant,
+                "stato degli interni: elenco degli interni non letto in tempo"
             ),
         }
     }
@@ -390,10 +387,4 @@ impl ExtensionStates {
             });
         }
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }

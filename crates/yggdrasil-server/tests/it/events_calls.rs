@@ -331,6 +331,7 @@ async fn prefix_slug_tenant_isolation() {
     add_tenant(&ctx, "acme-100").await;
     let slugs = slugs(&ctx).await;
     let prefixed = INTERNAL.replace("PJSIP/acme-", "PJSIP/acme-100-");
+    held_in_prefix_tenant(&ctx, &slugs).await;
 
     for signal in signals(events(&prefixed)) {
         let resolved = resolve(&ctx, &slugs, signal).await.unwrap();
@@ -362,6 +363,45 @@ async fn prefix_slug_tenant_isolation() {
         assert_eq!(full["tenant"], "acme-100");
         assert_eq!(masked["tenant"], "acme-100");
     }
+}
+
+/// Attesa sul canale dell'interno 300 di `acme-100` (endpoint
+/// `acme-100-300`): la parte è l'interno di `acme-100`, l'evento è di
+/// `acme-100`.
+async fn held_in_prefix_tenant(ctx: &MongoContext, slugs: &[String]) {
+    let db = ctx.tenant(&TenantSlug::parse("acme-100").unwrap());
+    create_extension(&db, "300", "Zeta", "acme-100")
+        .await
+        .unwrap();
+    let fixture = INTERNAL
+        .replace("PJSIP/acme-100-", "PJSIP/caller-")
+        .replace("PJSIP/acme-101-", "PJSIP/acme-100-300-")
+        .replace("PJSIP/caller-", "PJSIP/acme-100-100-");
+    let fixture = lines(&fixture);
+    let mut all: Vec<CallEvent> = fixture[..8]
+        .iter()
+        .map(|l| parse_call_event(l).unwrap())
+        .collect();
+    let mut hold: Value = serde_json::from_str(&fixture[2]).unwrap();
+    hold["type"] = Value::from("ChannelHold");
+    all.push(parse_call_event(&hold.to_string()).unwrap());
+    let held = signals(all)
+        .into_iter()
+        .find(|s| matches!(s.kind, SignalKind::Held { .. }))
+        .unwrap();
+    assert_eq!(
+        held.kind,
+        SignalKind::Held {
+            endpoint: "acme-100-300".to_string()
+        }
+    );
+    let resolved = resolve(ctx, slugs, held).await.unwrap();
+    assert_eq!(resolved.tenant, "acme-100");
+    assert_eq!(resolved.event.kind, "call.held");
+    let party = &resolved.event.masked["party"];
+    assert_eq!(party["kind"], "extension");
+    assert_eq!(party["number"], "300");
+    assert_eq!(party["name"], "Zeta");
 }
 
 #[tokio::test]
@@ -456,11 +496,7 @@ async fn slow_resolution_does_not_block_cdr() {
     let (in_tx, in_rx) = mpsc::unbounded_channel();
     let (cdr_tx, cdr_rx) = mpsc::unbounded_channel();
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-    let fan = tokio::spawn(fan_out(
-        in_rx,
-        vec![cdr_tx, events_tx],
-        std::future::pending::<()>(),
-    ));
+    let fan = tokio::spawn(fan_out(in_rx, vec![cdr_tx, events_tx]));
     let cdr = tokio::spawn(run_cdr(ctx.clone(), cdr_rx, std::future::pending::<()>()));
     // Risoluzione bloccata: ogni segnale aspetta il tempo massimo vero.
     let slow = tokio::spawn(run_call_events_with(
@@ -531,11 +567,7 @@ async fn fan_out_preserves_order() {
     drop(in_tx);
     tokio::time::timeout(
         Duration::from_secs(10),
-        fan_out(
-            in_rx,
-            vec![a_tx, closed_tx, b_tx],
-            std::future::pending::<()>(),
-        ),
+        fan_out(in_rx, vec![a_tx, closed_tx, b_tx]),
     )
     .await
     .unwrap();
@@ -550,14 +582,50 @@ async fn fan_out_preserves_order() {
     assert_eq!(drain(&mut b_rx), expected);
     // Uscite chiuse quando l'ingresso si chiude.
     assert!(a_rx.recv().await.is_none());
+}
 
-    // Allo spegnimento gli eventi già in coda passano comunque.
-    let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let (a_tx, mut a_rx) = mpsc::unbounded_channel();
-    for event in input {
-        in_tx.send(event).unwrap();
+/// Allo spegnimento le postazioni inoltrano gli eventi rimasti in coda e poi
+/// escono: la diramazione, che si ferma solo quando il suo ingresso si
+/// chiude, li porta tutti al registro chiamate.
+#[tokio::test]
+async fn hotdesk_last_events_reach_cdr_through_fan_out() {
+    use yggdrasil_server::services::astdb::HotDesk;
+    use yggdrasil_server::services::hotdesk::run_hotdesk_events;
+
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let (ari_tx, ari_rx) = mpsc::unbounded_channel();
+    let (fan_tx, fan_rx) = mpsc::unbounded_channel();
+    let (cdr_tx, cdr_rx) = mpsc::unbounded_channel();
+    let (live_tx, mut live_rx) = mpsc::unbounded_channel();
+    // Tutta la chiamata è ancora in coda alle postazioni quando arriva lo
+    // spegnimento (già chiesto: `async {}`).
+    for event in events(INTERNAL) {
+        ari_tx.send(event).unwrap();
     }
-    fan_out(in_rx, vec![a_tx], std::future::ready(())).await;
-    assert_eq!(drain(&mut a_rx), expected);
-    drop(in_tx);
+    let hotdesk = run_hotdesk_events(ctx.clone(), HotDesk::default(), ari_rx, fan_tx, async {});
+    let fan = fan_out(fan_rx, vec![cdr_tx, live_tx]);
+    let cdr = run_cdr(ctx.clone(), cdr_rx, std::future::pending::<()>());
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(hotdesk, fan, cdr);
+    })
+    .await
+    .expect("catena non terminata");
+    drop(ari_tx);
+
+    let records: Vec<CdrRecord> = acme(&ctx)
+        .collection::<CdrRecord>(CDR_COLLECTION)
+        .find(doc! {})
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, "1793347200.1");
+    let mut live = 0;
+    while live_rx.try_recv().is_ok() {
+        live += 1;
+    }
+    assert_eq!(live, events(INTERNAL).len());
 }

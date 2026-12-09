@@ -17,8 +17,10 @@
 //! ([`crate::events::pipeline::run_call_events`], in un task a sé: un loro
 //! guasto non tocca il registro) e allo stato degli interni
 //! ([`crate::events::pipeline::run_extension_states`], anch'esso in un task
-//! a sé, con gli endpoint letti da ARI e il `watch` delle chiamate attive). Con lo stesso token girano l'allineamento
-//! di follow-me e operatori fra AstDB e MongoDB
+//! a sé, con gli endpoint letti da ARI e il `watch` delle chiamate attive).
+//! La diramazione non ascolta lo spegnimento: si ferma quando le postazioni
+//! escono, dopo aver inoltrato gli ultimi eventi. Con lo stesso token girano
+//! l'allineamento di follow-me e operatori fra AstDB e MongoDB
 //! ([`crate::services::queue_agents::run_state_sync`]) e l'applicazione ARI
 //! che registra gli audio dal telefono ([`crate::sound_recorder`]), con
 //! accanto quella dei servizi di chiamata ([`crate::call_services`]:
@@ -43,6 +45,22 @@ use axum::Router;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_asterisk_supervisor::SupervisorConfig;
+
+/// Task avviato con `tokio::spawn` e interrotto se chi lo aspetta viene
+/// lasciato (per esempio quando un altro ramo del `try_join!` fallisce).
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl AbortOnDrop {
+    async fn join(mut self) -> Result<(), tokio::task::JoinError> {
+        (&mut self.0).await
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// Nome dell'applicazione Stasis con cui il client degli eventi si iscrive.
 const ARI_APP: &str = "yggdrasil";
@@ -193,14 +211,10 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
-    let fan_cancel = cancel.clone();
+    // Finisce quando le postazioni chiudono `fan_tx`, dopo gli ultimi
+    // eventi: il registro chiamate li riceve tutti.
     let fan_fut = async move {
-        crate::events::pipeline::fan_out(
-            fan_rx,
-            vec![cdr_tx, live_calls_tx, extensions_tx],
-            async move { fan_cancel.cancelled().await },
-        )
-        .await;
+        crate::events::pipeline::fan_out(fan_rx, vec![cdr_tx, live_calls_tx, extensions_tx]).await;
         Ok::<(), String>(())
     };
 
@@ -214,7 +228,11 @@ pub async fn run_with_asterisk(
         async move { live_calls_cancel.cancelled().await },
     );
     let live_calls_fut = async move {
-        if tokio::spawn(live_calls_task).await.is_err() {
+        if AbortOnDrop(tokio::spawn(live_calls_task))
+            .join()
+            .await
+            .is_err()
+        {
             tracing::error!("eventi delle chiamate: errore interno, eventi fermati");
         }
         Ok::<(), String>(())
@@ -231,7 +249,11 @@ pub async fn run_with_asterisk(
         async move { extensions_cancel.cancelled().await },
     );
     let extensions_fut = async move {
-        if tokio::spawn(extensions_task).await.is_err() {
+        if AbortOnDrop(tokio::spawn(extensions_task))
+            .join()
+            .await
+            .is_err()
+        {
             tracing::error!("stato degli interni: errore interno, eventi fermati");
         }
         Ok::<(), String>(())
