@@ -209,18 +209,24 @@ async fn set_if_changed(
     }
     // Il campo assente vale il predefinito, quindi `$ne` lo prende. Se il
     // documento c'è già con lo stesso valore il filtro non lo trova e
-    // l'upsert prova a crearne uno con lo stesso `_id`: chiave duplicata,
-    // cioè nessun cambio.
+    // l'upsert prova a crearne uno con lo stesso `_id`: chiave duplicata.
+    // La stessa chiave duplicata viene da due upsert concorrenti sul primo
+    // documento (per esempio `dnd` e `status`): l'altro l'ha appena creato.
+    // Si ripete allora una volta senza upsert, che distingue i due casi.
+    let filter = doc! { "_id": extension, field: { "$ne": value } };
     let result = presence
         .update_one(
-            doc! { "_id": extension, field: { "$ne": value } },
-            doc! { "$set": set, "$setOnInsert": on_insert },
+            filter.clone(),
+            doc! { "$set": set.clone(), "$setOnInsert": on_insert },
         )
         .upsert(true)
         .await;
     match result {
         Ok(result) => Ok(result.modified_count > 0 || result.upserted_id.is_some()),
-        Err(error) if yggdrasil_db::is_duplicate_key_error(&error) => Ok(false),
+        Err(error) if yggdrasil_db::is_duplicate_key_error(&error) => {
+            let retried = presence.update_one(filter, doc! { "$set": set }).await?;
+            Ok(retried.modified_count > 0)
+        }
         Err(error) => Err(error.into()),
     }
 }

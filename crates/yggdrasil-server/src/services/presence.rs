@@ -645,21 +645,47 @@ pub(crate) async fn forget(state: &AppState, tenant: &TenantContext, number: &st
             "presenza dell'interno cancellato non tolta: {error}"
         );
     }
+    if let Err(error) = clear_key(state, tenant, number).await {
+        tracing::warn!(
+            tenant = tenant.slug.as_str(),
+            "non disturbare dell'interno cancellato non tolto: {error}"
+        );
+    }
+}
+
+/// Un interno nuovo non eredita una chiave `dnd` rimasta in AstDB con il
+/// suo numero (per esempio da un `clear` fallito alla cancellazione): la
+/// toglie con `clear`. Un errore resta nel log: la creazione non fallisce,
+/// e la chiave orfana la pulisce il riallineamento.
+pub(crate) async fn forget_number(state: &AppState, tenant: &TenantContext, number: &str) {
+    if let Err(error) = clear_key(state, tenant, number).await {
+        tracing::warn!(
+            tenant = tenant.slug.as_str(),
+            "non disturbare rimasto dell'interno nuovo non tolto: {error}"
+        );
+    }
+}
+
+/// `clear` di `ygg-dnd` per `number`, sotto il lucchetto del tenant; niente
+/// senza Asterisk o con un numero non valido.
+async fn clear_key(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+) -> Result<(), AstDbError> {
     let Some(astdb) = state.hotdesk.backend.as_deref() else {
-        return;
+        return Ok(());
     };
     if validate_identifier(number).is_err() {
-        return;
+        return Ok(());
     }
     let slug = tenant.slug.as_str();
     let lock = state.hotdesk.presence.tenant_lock(slug);
     let _guard = lock.lock().await;
-    if let Err(error) = astdb.dnd(slug, number, DndOp::Clear, "sync").await {
-        tracing::warn!(
-            tenant = slug,
-            "non disturbare dell'interno cancellato non tolto: {error}"
-        );
-    }
+    astdb
+        .dnd(slug, number, DndOp::Clear, "sync")
+        .await
+        .map(drop)
 }
 
 /// Riallinea le spie del non disturbare delle postazioni `desks` dopo un

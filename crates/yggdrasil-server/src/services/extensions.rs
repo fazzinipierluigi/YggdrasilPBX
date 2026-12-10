@@ -331,6 +331,7 @@ pub async fn create_extension_with_encryption(
     // (TLS spento nel frattempo), così Asterisk e l'archivio restano uguali.
     let written = apply_encryption(state, tenant, &extension.number, encryption).await;
     super::hotdesk::forget_number(state, tenant, &extension.number).await;
+    super::presence::forget_number(state, tenant, &extension.number).await;
     let reloaded = regenerate_and_reload(state).await;
     written?;
     reloaded?;
@@ -694,8 +695,9 @@ pub(crate) async fn apply_options(
         return Err(ServiceError::NotFound);
     }
     // Un interno che diventa postazione perde la presenza (spec della
-    // presenza, §11.1).
-    if !current.hot_desk && options.hot_desk {
+    // presenza, §11.1); una postazione che torna interno perde la spia del
+    // non disturbare di chi la occupava, che `clear` rimette a libera.
+    if current.hot_desk != options.hot_desk {
         super::presence::forget(state, tenant, number).await;
     }
     if let Some(allowed) = options.can_record_sounds

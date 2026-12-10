@@ -7760,10 +7760,20 @@ impl yggdrasil_server::services::astdb::AstDb for DndMemory {
         yggdrasil_server::services::astdb::DndReply,
     > {
         Box::pin(async move {
-            let mut sources = self.sources.lock().unwrap();
-            sources.push(source.to_string());
             let key = format!("ygg/{slug}/dnd/{extension}");
             let mut keys = self.keys.lock().unwrap();
+            // `clear` (creazione e cancellazione di un interno) toglie la
+            // chiave e non conta fra le origini dei cambi.
+            if matches!(op, yggdrasil_server::services::astdb::DndOp::Clear) {
+                let prev = keys.remove(&key).as_deref() == Some("1");
+                return Ok(yggdrasil_server::services::astdb::DndReply {
+                    req: "tui-clear".to_string(),
+                    dnd: false,
+                    prev,
+                });
+            }
+            let mut sources = self.sources.lock().unwrap();
+            sources.push(source.to_string());
             let prev = keys.get(&key).map(String::as_str) == Some("1");
             let dnd = matches!(op, yggdrasil_server::services::astdb::DndOp::On);
             keys.insert(key, if dnd { "1" } else { "0" }.to_string());

@@ -212,6 +212,27 @@ async fn set_status_roundtrip() {
     }
 }
 
+/// Due upsert concorrenti sul primo documento (`dnd` e `status`): uno lo
+/// crea, l'altro trova la chiave duplicata e ripete senza upsert. Tutti e
+/// due i valori restano scritti e tutti e due i cambi si annunciano.
+#[tokio::test]
+async fn concurrent_first_upserts_both_written() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    for round in 0..40 {
+        let extension = format!("{}", 300 + round);
+        let (dnd, status) = tokio::join!(
+            presence::set_dnd_copy(&db, &extension, true, PresenceSource::Phone, at(1)),
+            presence::set_status(&db, &extension, PresenceStatus::Away, at(2)),
+        );
+        assert!(dnd.unwrap(), "interno {extension}: dnd non scritto");
+        assert!(status.unwrap(), "interno {extension}: stato non scritto");
+        let presence = presence::get(&db, &extension).await.unwrap();
+        assert!(presence.dnd);
+        assert_eq!(presence.status, PresenceStatus::Away);
+    }
+}
+
 #[tokio::test]
 async fn list_cursor_by_number() {
     let mongo = common::start().await;

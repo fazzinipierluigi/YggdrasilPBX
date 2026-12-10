@@ -88,8 +88,9 @@ pub fn lines(view: Option<&PresenceView>, can_write: bool) -> Vec<Line<'static>>
     lines.push(item(STATUS_LABEL, status));
     lines.push(Line::styled(PRESENCE_CODES, muted_style()));
     if can_write {
+        // Qui `d` non elimina l'interno: lo si elimina dall'elenco.
         lines.push(Line::styled(
-            "d inverte il non disturbare, p sceglie lo stato.",
+            "d inverte il non disturbare, p sceglie lo stato; l'interno si elimina con d dall'elenco.",
             muted_style(),
         ));
     }

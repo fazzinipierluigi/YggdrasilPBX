@@ -100,8 +100,8 @@ pub enum AstDbError {
 
 /// `true` per i canali creati da [`AstDbClient`]
 /// (`Local/answer@ygg-astdb-0000000a;1`, e così per `ygg-queue`,
-/// `ygg-followme` e `ygg-dnd`): non sono chiamate, e registro chiamate e chiamate attive
-/// li ignorano.
+/// `ygg-followme` e `ygg-dnd`): non sono chiamate, e registro chiamate e
+/// chiamate attive li ignorano.
 pub fn is_astdb_channel(name: &str) -> bool {
     name.strip_prefix("Local/")
         .and_then(|rest| rest.split_once('@'))

@@ -540,6 +540,11 @@ Nota del 2026-12-10 (Task 7, fix round 1), 503 per timeout: il dialplan può ave
 la chiave anche se la risposta è arrivata oltre il tempo massimo. In quel caso la copia segue
 dall'evento `YggDnd` (o dal riallineamento), senza audit: la richiesta ha già risposto 503.
 
+Nota del 2026-12-10 (review finale), i 5 s valgono senza contesa: le richieste dello stesso
+tenant passano una alla volta dal lucchetto del tenant (§11.3). Con N richieste sullo stesso
+tenant e Asterisk lento, una richiesta può attendere il lucchetto prima dei suoi 5 s, quindi
+più di 5 s in tutto.
+
 ### 9.6 Audit
 
 `presence.dnd` (dettagli: `extension`, `dnd`) e `presence.status` (`extension`, `status`), con
@@ -572,6 +577,11 @@ per lo stesso cambio (un `YggDnd` con `req` di una richiesta già applicata non 
 Nota del 2026-12-10 (Task 7, fix round 1): un `PATCH` con `dnd` e `status` produce due
 eventi separati, prima `changed: ["dnd"]` e poi `changed: ["status"]`, ognuno solo se cambia.
 Il servizio non emette mai `changed: ["dnd","status"]`.
+
+Nota del 2026-12-10 (review finale), origine `sync`: se il riallineamento legge la chiave prima
+che arrivi un evento `YggDnd` ancora in coda, scrive la copia per primo e l'evento non trova più
+nulla da cambiare. Il cambio esce allora con `source: sync` anche se veniva dal telefono o
+dalla v1.
 
 ### 10.2 `extension.state` (campi nuovi)
 
@@ -649,6 +659,12 @@ Collezione **`presence`** nel database del tenant, `_id` = numero dell'interno:
   l'ordine degli eventi `YggDnd`.
 - La v1 risponde dopo il `YggDnd` con il suo `req` (il valore scritto) e dopo l'aggiornamento
   della copia: una `GET` subito dopo vede il valore nuovo.
+
+Nota del 2026-12-10 (review finale): se il task degli eventi resta indietro più di 1 s, la
+richiesta non aspetta oltre e il ripiego scrive la copia da sé con il valore della risposta.
+Gli eventi del telefono arrivati prima e ancora in coda si applicano dopo e possono riportare
+la copia a un valore vecchio: la copia può restare indietro rispetto ad AstDB fino al
+riallineamento.
 
 ## 12. Storico
 

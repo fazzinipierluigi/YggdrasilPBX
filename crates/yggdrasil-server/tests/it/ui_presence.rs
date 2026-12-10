@@ -123,9 +123,20 @@ impl AstDb for Fake {
             if self.down.load(Ordering::SeqCst) {
                 return Err(AstDbError::Timeout);
             }
-            self.sources.lock().unwrap().push(source.to_string());
             let key = format!("ygg/{slug}/dnd/{extension}");
             let mut db = self.db.lock().unwrap();
+            // `clear` (creazione e cancellazione di un interno) toglie la
+            // chiave e non conta fra le origini dei cambi.
+            if matches!(op, DndOp::Clear) {
+                let prev = db.remove(&key).as_deref() == Some("1");
+                let req = format!("r{}", self.next.fetch_add(1, Ordering::SeqCst));
+                return Ok(DndReply {
+                    req,
+                    dnd: false,
+                    prev,
+                });
+            }
+            self.sources.lock().unwrap().push(source.to_string());
             let prev = db.get(&key).map(String::as_str) == Some("1");
             let dnd = matches!(op, DndOp::On);
             db.insert(key, if dnd { "1" } else { "0" }.to_string());

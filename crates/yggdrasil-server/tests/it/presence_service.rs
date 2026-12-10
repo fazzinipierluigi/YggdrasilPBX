@@ -1428,6 +1428,134 @@ async fn delete_extension_clears() {
     assert_eq!(fake.key_of("102"), None);
 }
 
+/// Opzioni di un interno con il solo ruolo di postazione deciso.
+fn desk_options(hot_desk: bool) -> yggdrasil_server::services::extensions::ExtensionOptions {
+    yggdrasil_server::services::extensions::ExtensionOptions {
+        class_of_service: None,
+        max_devices: 1,
+        mobile: None,
+        hot_desk,
+        can_record_sounds: None,
+        record_mode: None,
+        record_on_demand: None,
+        allowed_networks: None,
+    }
+}
+
+fn desk_requests(fake: &Fake) -> Vec<String> {
+    fake.requests()
+        .into_iter()
+        .filter(|request| request.op == "desk")
+        .map(|request| request.extension)
+        .collect()
+}
+
+/// Una postazione occupata da chi è in non disturbare che torna interno:
+/// `clear` rimette la sua spia a libera.
+#[tokio::test]
+async fn desk_back_to_extension_clears_light() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let fake = Fake::new();
+    let state = state(&mongo, tmp.path(), Some(fake.clone())).await;
+    let ctx = setup(&state).await;
+    fake.set_key("101", "1");
+    yggdrasil_server::services::hotdesk::login(&state, &ctx, "190", "101")
+        .await
+        .unwrap();
+
+    yggdrasil_server::services::extensions::set_options(&state, &ctx, "190", desk_options(false))
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.dnd_requests(),
+        [Request {
+            op: "clear",
+            slug: "acme".to_string(),
+            extension: "190".to_string(),
+            source: "sync".to_string(),
+        }]
+    );
+    // Il non disturbare dell'occupante resta suo.
+    assert_eq!(fake.key_of("101").as_deref(), Some("1"));
+}
+
+/// Un interno seduto a una postazione e poi cancellato: la postazione si
+/// libera e la sua spia si riallinea (`desk`).
+#[tokio::test]
+async fn delete_seated_extension_refreshes_desk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let fake = Fake::new();
+    let state = state(&mongo, tmp.path(), Some(fake.clone())).await;
+    let ctx = setup(&state).await;
+    add_desk(&ctx, "191").await;
+    fake.set_key("101", "1");
+    yggdrasil_server::services::hotdesk::login(&state, &ctx, "190", "101")
+        .await
+        .unwrap();
+    assert_eq!(desk_requests(&fake), ["190"]);
+
+    yggdrasil_server::services::extensions::delete_extension(&state, &ctx, "101")
+        .await
+        .unwrap();
+    // Solo la postazione occupata, non 191.
+    assert_eq!(desk_requests(&fake), ["190", "190"]);
+}
+
+/// Un interno creato toglie una chiave `dnd` rimasta con il suo numero; con
+/// Asterisk giù la creazione riesce lo stesso.
+#[tokio::test]
+async fn create_extension_clears_leftover_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let fake = Fake::new();
+    let state = state(&mongo, tmp.path(), Some(fake.clone())).await;
+    let ctx = setup(&state).await;
+    fake.set_key("103", "1");
+
+    yggdrasil_server::services::extensions::create_extension(
+        &state,
+        &ctx,
+        yggdrasil_server::services::extensions::NewExtension {
+            number: "103".to_string(),
+            display_name: "Luca".to_string(),
+            outbound_caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fake.dnd_requests(),
+        [Request {
+            op: "clear",
+            slug: "acme".to_string(),
+            extension: "103".to_string(),
+            source: "sync".to_string(),
+        }]
+    );
+    assert_eq!(fake.key_of("103"), None);
+
+    fake.down.store(true, Ordering::SeqCst);
+    yggdrasil_server::services::extensions::create_extension(
+        &state,
+        &ctx,
+        yggdrasil_server::services::extensions::NewExtension {
+            number: "104".to_string(),
+            display_name: "Sara".to_string(),
+            outbound_caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        domain::find_extension(&ctx.db, "104")
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
 // --- Audit e backup ---
 
 #[tokio::test]

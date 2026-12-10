@@ -465,6 +465,15 @@ pub(crate) async fn release_extension(
     if !extension.hot_desk && !tenant_has_desks(tenant).await? {
         return Ok(());
     }
+    // Le postazioni occupate dall'interno: liberate senza `desk`, la loro
+    // spia del non disturbare va riallineata dopo.
+    let lights: Vec<String> = domain::list_extensions(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?
+        .into_iter()
+        .filter(|desk| desk.hot_desk && desk.occupant.as_deref() == Some(extension.number.as_str()))
+        .map(|desk| desk.number)
+        .collect();
     run_operation(
         state,
         tenant,
@@ -483,6 +492,7 @@ pub(crate) async fn release_extension(
         .await
         .map_err(ServiceError::internal)?;
     state.services.events().desks_changed(tenant.slug.as_str());
+    super::presence::refresh_desks(state, tenant, &lights).await;
     Ok(())
 }
 
