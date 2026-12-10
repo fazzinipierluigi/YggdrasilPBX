@@ -13781,9 +13781,9 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
     test "$(f4a_get openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
 # Le rotte del pezzo 2 (applicazioni, credenziale, rubrica, personali,
 # storico, chiamate attive) le prova la f4b, le due del pezzo 3
-# (GET /api/v1/events e /api/v1/events/types) la f4c: qui restano fuori dal
-# confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+# (GET /api/v1/events e /api/v1/events/types) la f4c, le tre della presenza
+# (pezzo 6, /api/v1/presence…) la f4f: qui restano fuori dal confronto.
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle del pezzo 2 e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -14402,8 +14402,8 @@ f4b_app_id=$(f4b_get app 'd["id"]')
 check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
     test "$ui_status $(f4b_get app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
-check "i grants escono per tutti i moduli concedibili, senza Users né Applications" \
-    test "$(f4b_get app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(19, set())"
+check "i grants escono per tutti i moduli concedibili (20 dal pezzo 6, con Presence), senza Users né Applications" \
+    test "$(f4b_get app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(20, set())"
 ui_status=$(f4b_v1 app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \
