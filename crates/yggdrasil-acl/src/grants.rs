@@ -142,11 +142,20 @@ mod tests {
         }
     }
 
-    /// Venti moduli, l'ultimo è `Applications`.
+    /// Ventuno moduli, l'ultimo è `CallControl`.
     #[test]
-    fn module_all_has_twenty() {
-        assert_eq!(Module::ALL.len(), 20);
-        assert_eq!(Module::ALL.last(), Some(&Module::Applications));
+    fn module_all_has_twenty_one() {
+        assert_eq!(Module::ALL.len(), 21);
+        assert_eq!(Module::ALL.last(), Some(&Module::CallControl));
+    }
+
+    /// Un'applicazione può ricevere `CallControl`, a differenza di `Users`
+    /// e `Applications`.
+    #[test]
+    fn call_control_grantable_to_applications() {
+        assert!(grantable_to_applications(Module::CallControl));
+        assert!(!grantable_to_applications(Module::Users));
+        assert!(!grantable_to_applications(Module::Applications));
     }
 
     /// Insiemi uguali (un pari) sono ammessi; un solo modulo oltre basta a

@@ -96,7 +96,7 @@ async fn fresh_seed_grants_stato_lettura_to_tenant_admin_only() {
     let db = mongo.ctx.tenant(&TenantSlug::parse("gamma").unwrap());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
@@ -409,7 +409,7 @@ async fn acl_seed_includes_voicemail_and_conferences() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Voicemail).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![6, 7, 8, 9, 10]);
+    assert_eq!(applied, vec![6, 7, 8, 9, 10, 11]);
     let tenant_admin = role(&db, "tenant-admin").await;
     let privacy_admin = role(&db, "privacy-admin").await;
     for module in [Module::Voicemail, Module::Conferences] {
@@ -436,7 +436,7 @@ async fn seed_v7_grants_phones_to_tenant_admin_only() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Phones).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![7, 8, 9, 10]);
+    assert_eq!(applied, vec![7, 8, 9, 10, 11]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::Phones),
         vec![Level::Scrittura]
@@ -464,7 +464,7 @@ async fn seed_8_grants_contacts_to_builtin_roles_idempotently() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Contacts).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![8, 9, 10]);
+    assert_eq!(applied, vec![8, 9, 10, 11]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::Contacts),
         vec![Level::Scrittura]
@@ -508,6 +508,55 @@ async fn seed_8_down_revokes_contacts() {
         .unwrap();
     for slug in ["tenant-admin", "privacy-admin", "custom"] {
         assert!(level_entries(&role(&db, slug).await, Module::Contacts).is_empty());
+    }
+    assert!(!level_entries(&role(&db, "custom").await, Module::Stato).is_empty());
+}
+
+/// Versione 11: `CallControl` a tenant-admin (Scrittura) e privacy-admin
+/// (Nessuno); un secondo giro non cambia nulla e la rimozione toglie le
+/// grant da tutti i ruoli, anche dai personalizzati.
+#[tokio::test]
+async fn seed_11_grants_call_control() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("sigma").unwrap());
+
+    apply_pending(&db, &seed_up_to(10)).await.unwrap();
+    assert!(level_entries(&role(&db, "tenant-admin").await, Module::CallControl).is_empty());
+
+    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(applied, vec![11]);
+    assert_eq!(
+        level_entries(&role(&db, "tenant-admin").await, Module::CallControl),
+        vec![Level::Scrittura]
+    );
+    assert_eq!(
+        level_entries(&role(&db, "privacy-admin").await, Module::CallControl),
+        vec![Level::Nessuno]
+    );
+
+    // Secondo giro dopo il rollback: una sola grant per ruolo.
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 10)
+        .await
+        .unwrap();
+    apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(
+        level_entries(&role(&db, "tenant-admin").await, Module::CallControl),
+        vec![Level::Scrittura]
+    );
+
+    // Un ruolo personalizzato con la grant la perde con il rollback.
+    db.collection::<mongodb::bson::Document>("roles")
+        .insert_one(mongodb::bson::doc! {
+            "_id": "custom", "name": "Custom", "priority": 10, "is_system": false,
+            "grants": [{ "module": "CallControl", "level": "Lettura" }, { "module": "Stato", "level": "Lettura" }],
+        })
+        .await
+        .unwrap();
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 10)
+        .await
+        .unwrap();
+    for slug in ["tenant-admin", "privacy-admin", "custom"] {
+        assert!(level_entries(&role(&db, slug).await, Module::CallControl).is_empty());
     }
     assert!(!level_entries(&role(&db, "custom").await, Module::Stato).is_empty());
 }

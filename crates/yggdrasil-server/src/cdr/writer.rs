@@ -259,6 +259,11 @@ pub async fn to_record(
         .channels
         .iter()
         .find_map(|channel| tenant_of(&channel.name, slugs))
+        .or_else(|| {
+            call.channels
+                .iter()
+                .find_map(|channel| c2c_tenant_of(&channel.name, slugs))
+        })
     else {
         debug!(linkedid = call.linkedid, "chiamata senza tenant: scartata");
         return None;
@@ -455,6 +460,18 @@ pub async fn to_record(
     Some((slug, record))
 }
 
+/// Tenant di un click-to-call senza canali PJSIP (numero senza strada: la
+/// gamba d'anello chiude prima di chiamare l'interno), dal context della
+/// gamba `Local/{A}@tenant-{slug}-sys_c2cring-…;n`; lo slug fra quelli noti.
+fn c2c_tenant_of(name: &str, slugs: &[String]) -> Option<String> {
+    let (_, rest) = name.strip_prefix("Local/")?.split_once('@')?;
+    let (context, _) = rest.rsplit_once('-')?;
+    let slug = context
+        .strip_prefix("tenant-")?
+        .strip_suffix("-sys_c2cring")?;
+    slugs.iter().find(|known| known.as_str() == slug).cloned()
+}
+
 /// Nome e id del contatto della rubrica condivisa per una parte esterna:
 /// la regola dei duplicati di `caller_label`, l'id del contatto più vecchio
 /// fra quelli trovati. Senza contatto, o con la rubrica illeggibile (errore
@@ -597,6 +614,26 @@ mod tests {
             detail: Some(detail.to_string()),
             from: None,
             name: None,
+        }
+    }
+
+    /// Il click-to-call senza telefoni ha il tenant dalla gamba d'anello,
+    /// solo con lo slug intero fra quelli noti.
+    #[test]
+    fn c2c_ring_leg_gives_the_tenant() {
+        let slugs = vec!["acme".to_string(), "acme-due".to_string()];
+        for (name, expected) in [
+            ("Local/100@tenant-acme-sys_c2cring-0000002e;1", Some("acme")),
+            (
+                "Local/100@tenant-acme-due-sys_c2cring-0000002e;2",
+                Some("acme-due"),
+            ),
+            ("Local/100@tenant-altro-sys_c2cring-0000002e;1", None),
+            ("Local/100@tenant-acme-sys_dleg-0000002e;1", None),
+            ("Local/100@tenant-acme-sys_cmdas_100-0000002e;1", None),
+            ("PJSIP/acme-100-0000002e", None),
+        ] {
+            assert_eq!(c2c_tenant_of(name, &slugs).as_deref(), expected, "{name}");
         }
     }
 

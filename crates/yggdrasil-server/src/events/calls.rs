@@ -14,10 +14,19 @@
 //! Una chiamata assorbita da un'altra (consultazione di un trasferimento
 //! assistito) sparisce senza `Ended`: [`CallTracker::take_merged`] ne dà le
 //! chiavi a chi tiene l'istantanea.
+//!
+//! Comandi sulle chiamate (Fase 4, pezzo 5, spec §10.2): i marcatori
+//! `api_hold` e `api_resume` del server danno `Held` e `Resumed` con la
+//! parte `party` (chi mette in attesa, come dal telefono); il passo
+//! `transfer` del marcatore `api_transfer` dà `Transferred`, con consultazione
+//! se `mode` è `attended`.
 
 use std::collections::{HashMap, HashSet};
 
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent};
+use yggdrasil_telephony::config_gen::{
+    MARKER_API_HOLD, MARKER_API_RESUME, MARKER_API_TRANSFER, STEP_EVENT,
+};
 
 use crate::cdr::collector::{Collector, CompletedCall};
 
@@ -29,7 +38,10 @@ pub enum SignalKind {
         step: usize,
     },
     Answered,
-    /// `endpoint`: l'endpoint del canale in attesa (`acme-100`).
+    /// `endpoint`: la parte che mette in attesa: l'endpoint del canale in
+    /// attesa (`acme-100`) o, per un marcatore `api_hold`, il numero
+    /// dell'interno `party` (`100`, senza `-`), a cui `resolve` dà lo slug
+    /// del record.
     Held {
         endpoint: String,
     },
@@ -58,7 +70,8 @@ struct Seen {
     /// Passi `ring` e `transfer` già segnalati: `(kind, at_ms, subject)`.
     steps: HashSet<(String, i64, String)>,
     answered: bool,
-    /// Canali in attesa: `Resumed` solo per questi, `Held` una volta.
+    /// Parti in attesa (identificatore dell'endpoint o `party` del
+    /// marcatore): `Resumed` solo per queste, `Held` una volta.
     held: HashSet<String>,
 }
 
@@ -105,6 +118,85 @@ fn endpoint_of(channel_name: &str) -> String {
     rest.rsplit_once('-')
         .map_or(rest, |(endpoint, _)| endpoint)
         .to_string()
+}
+
+/// Attesa o ripresa di un evento: dal canale (`ChannelHold`,
+/// `ChannelUnhold`) o dal marcatore `api_hold`/`api_resume` del server.
+struct Hold {
+    held: bool,
+    at_ms: i64,
+    /// Canale dell'evento: dà la chiamata.
+    channel: String,
+    /// Valore del segnale: l'endpoint del canale o il numero `party` del
+    /// marcatore.
+    endpoint: String,
+    /// Chiave dei cambi: l'identificatore della parte (`101` per il canale
+    /// `PJSIP/acme-101-…` e per il marcatore con `party` 101), così
+    /// un'attesa dal telefono si riprende anche dall'API e viceversa.
+    party: String,
+}
+
+/// Attesa o ripresa portata dall'evento, se c'è.
+fn hold_of(event: &CallEvent) -> Option<Hold> {
+    let CallEvent::Event { at_ms, event } = event else {
+        return None;
+    };
+    let at_ms = *at_ms;
+    match event {
+        AriCallEvent::ChannelHold(c) | AriCallEvent::ChannelUnhold(c) => {
+            let endpoint = endpoint_of(&c.name);
+            let party = endpoint
+                .rsplit_once('-')
+                .map_or(endpoint.as_str(), |(_, id)| id)
+                .to_string();
+            Some(Hold {
+                held: matches!(event, AriCallEvent::ChannelHold(_)),
+                at_ms,
+                channel: c.id.clone(),
+                endpoint,
+                party,
+            })
+        }
+        AriCallEvent::ChannelUserevent {
+            channel,
+            eventname,
+            userevent,
+        } if eventname == STEP_EVENT => {
+            let held = match userevent.get("kind").map(String::as_str) {
+                Some(MARKER_API_HOLD) => true,
+                Some(MARKER_API_RESUME) => false,
+                _ => return None,
+            };
+            let party = userevent.get("party")?;
+            is_party_number(party).then(|| Hold {
+                held,
+                at_ms,
+                channel: channel.id.clone(),
+                endpoint: party.clone(),
+                party: party.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Numero di un interno come lo scrive il marcatore del server: solo cifre,
+/// al più 32. Un endpoint `{slug}-{id}` non lo è mai (ha il `-`).
+pub fn is_party_number(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 32 && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `true` per il marcatore `api_transfer` con `mode` `attended`.
+fn api_attended(event: &CallEvent) -> bool {
+    matches!(
+        event,
+        CallEvent::Event {
+            event: AriCallEvent::ChannelUserevent { eventname, userevent, .. },
+            ..
+        } if eventname == STEP_EVENT
+            && userevent.get("kind").map(String::as_str) == Some(MARKER_API_TRANSFER)
+            && userevent.get("mode").map(String::as_str) == Some("attended")
+    )
 }
 
 /// Id dei canali citati da un evento.
@@ -180,18 +272,8 @@ impl CallTracker {
                 event: AriCallEvent::BridgeAttendedTransfer { .. },
                 ..
             }
-        );
-        let hold = match &event {
-            CallEvent::Event {
-                at_ms,
-                event: AriCallEvent::ChannelHold(c),
-            } => Some((true, *at_ms, c.id.clone(), endpoint_of(&c.name))),
-            CallEvent::Event {
-                at_ms,
-                event: AriCallEvent::ChannelUnhold(c),
-            } => Some((false, *at_ms, c.id.clone(), endpoint_of(&c.name))),
-            _ => None,
-        };
+        ) || api_attended(&event);
+        let hold = hold_of(&event);
 
         let completed = self.collector.apply(event);
         let mut batch = Batch::default();
@@ -213,16 +295,24 @@ impl CallTracker {
             self.compare(key, &call, attended, &mut batch);
         }
 
-        if let Some((held, at_ms, channel, endpoint)) = hold
+        // Il marcatore vale per la parte che ha scritto, non per il canale
+        // che lo porta: la chiave dei cambi è la parte.
+        if let Some(Hold {
+            held,
+            at_ms,
+            channel,
+            endpoint,
+            party,
+        }) = hold
             && let Some(key) = self.collector.call_of_channel(&channel)
             && let Some(call) = self.collector.peek(key)
             && let Some(seen) = self.seen.get_mut(key)
             // Solo i cambi veri: Asterisk manda anche ChannelUnhold a un
             // canale mai messo in attesa (chi trasferisce alla cieca).
             && (if held {
-                seen.held.insert(channel)
+                seen.held.insert(party)
             } else {
-                seen.held.remove(&channel)
+                seen.held.remove(&party)
             })
         {
             let kind = if held {
@@ -653,6 +743,57 @@ mod tests {
                 .apply(event("ChannelUnhold", 10, json!({"channel": callee()})))
                 .is_empty()
         );
+    }
+
+    /// I marcatori `api_hold`/`api_resume` portano il numero della parte, e
+    /// la chiave dei cambi è la stessa dell'attesa dal telefono: un'attesa
+    /// dal telefono si riprende dall'API e viceversa, senza `Held` doppi.
+    #[test]
+    fn api_markers_share_the_hold_of_the_phone() {
+        let marker = |second, kind: &str| {
+            event(
+                "ChannelUserevent",
+                second,
+                json!({"channel": caller(), "eventname": "YggStep",
+                    "userevent": {"kind": kind, "party": "101", "eventname": "YggStep"}}),
+            )
+        };
+        let kinds = |signals: Vec<CallSignal>| -> Vec<SignalKind> {
+            signals.into_iter().map(|s| s.kind).collect()
+        };
+        let mut tracker = CallTracker::default();
+        feed(&mut tracker, answered_call());
+        let held = tracker.apply(event("ChannelHold", 6, json!({"channel": callee()})));
+        assert_eq!(
+            kinds(held),
+            [SignalKind::Held {
+                endpoint: "acme-101".to_string()
+            }]
+        );
+        assert!(tracker.apply(marker(7, "api_hold")).is_empty());
+        assert_eq!(
+            kinds(tracker.apply(marker(8, "api_resume"))),
+            [SignalKind::Resumed {
+                endpoint: "101".to_string()
+            }]
+        );
+        assert_eq!(
+            kinds(tracker.apply(marker(9, "api_hold"))),
+            [SignalKind::Held {
+                endpoint: "101".to_string()
+            }]
+        );
+        let resumed = tracker.apply(event("ChannelUnhold", 10, json!({"channel": callee()})));
+        assert_eq!(resumed.len(), 1);
+        assert!(tracker.apply(marker(11, "api_resume")).is_empty());
+        // Un `party` che non è un numero non dà segnali.
+        let odd = event(
+            "ChannelUserevent",
+            12,
+            json!({"channel": caller(), "eventname": "YggStep",
+                "userevent": {"kind": "api_hold", "party": "acme-101"}}),
+        );
+        assert!(tracker.apply(odd).is_empty());
     }
 
     #[test]
