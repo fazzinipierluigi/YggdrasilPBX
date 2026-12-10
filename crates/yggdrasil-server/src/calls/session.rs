@@ -99,6 +99,7 @@ pub fn leg_request(slug: &str, caller_id: &str, uniqueid: &str) -> AppCreate {
         other_channel_id: format!("{leg}-2"),
         channel_id: leg,
         originator: Some(caller_id.to_string()),
+        formats: None,
     }
 }
 
@@ -1094,6 +1095,7 @@ mod tests {
                 channel_id: "ygg-leg-1795506737.1".to_string(),
                 other_channel_id: "ygg-leg-1795506737.1-2".to_string(),
                 originator: Some("1795506737.1".to_string()),
+                formats: None,
             }
         );
         assert_eq!(bridge_id("1.2"), "ygg-call-1.2");

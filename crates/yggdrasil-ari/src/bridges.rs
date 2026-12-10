@@ -90,6 +90,8 @@ pub struct AppCreate {
     pub other_channel_id: String,
     /// Canale di cui il nuovo è figlio (eredita il `linkedid`).
     pub originator: Option<String>,
+    /// Formati ammessi (`formats`, per esempio `alaw,ulaw`).
+    pub formats: Option<String>,
 }
 
 /// Corpo di `POST /channels`: l'unico campo letto è l'id.
@@ -479,6 +481,9 @@ impl AriClient {
         ];
         if let Some(originator) = &request.originator {
             query.push(("originator", originator.as_str()));
+        }
+        if let Some(formats) = &request.formats {
+            query.push(("formats", formats.as_str()));
         }
         let response = self
             .request(Method::POST, &url)
