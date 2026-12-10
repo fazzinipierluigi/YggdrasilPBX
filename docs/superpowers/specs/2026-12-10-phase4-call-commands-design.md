@@ -420,6 +420,30 @@ Nel servizio `services::call_control`, `CallScope`:
   (403 `extension_not_allowed`); `DELETE` e `GET` vedono solo le chiamate di cui l'interno è
   parte.
 
+Nota del 2026-12-10 (Task 8): come il servizio fissa l'interno per conto di cui si agisce
+(`extension` della richiesta alla sessione):
+- `All`: l'interno del corpo. È obbligatorio per click-to-call, `hold`, `resume` e `transfer`
+  (422 `validation` su `extension` se manca); per un comando deve esistere nel tenant, per il
+  click-to-call deve avere i context del §6.2. `DELETE`, `transfer/complete` e
+  `transfer/cancel` non hanno corpo e passano `None`: il riaggancio passa sempre, completamento
+  e annullamento agiscono per chi ha aperto la consultazione (`held_by`), che è anche l'interno
+  scritto nell'audit.
+- `Only(n)`: sempre `n`, su ogni rotta, anche `DELETE`, `complete` e `cancel`, così la sessione
+  rifiuta con `not_a_party` se `n` non è una parte. Per `DELETE` il rifiuto diventa 404
+  `not_found` (la chiamata non è fra quelle di `n`). `GET` ed elenco filtrano con l'istantanea
+  degli eventi (chi chiama, chi è chiamato, chi ha risposto) e con `held_by`: con `Only` una
+  chiamata che l'istantanea non conosce ancora non è visibile.
+- La v1 usa sempre `All`: `Only` vive solo nel servizio e nei suoi test (pezzi 10 e 11).
+- Ordine dei controlli di un comando: corpo e campi (422), coda dei comandi (503 senza
+  Asterisk), registro (404 o 409 `call_not_controllable`), poi la sessione.
+- Un campo sconosciuto o un `mode` sconosciuto è `validation` con lo stato dell'estrattore
+  comune della v1 (`V1Json`: 422 per i dati del tipo sbagliato, 400 per il JSON rotto), come
+  nelle altre rotte della v1.
+- I limiti del click-to-call li tiene il servizio: una voce prenotata prima dell'invio (due
+  richieste insieme non passano entrambe), confermata con l'`id` e tolta quando la
+  destinazione risponde (`answered`), quando la chiamata lascia il registro o subito se l'avvio
+  fallisce.
+
 ### 9.3 Rotte
 
 | Metodo e percorso | Permesso | Corpo | Risposta |

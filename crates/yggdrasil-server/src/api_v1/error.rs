@@ -42,7 +42,11 @@ pub struct ErrorDetail {
     /// `method_not_allowed`, `user_required`, `token_expired`,
     /// `token_revoked`, `application_disabled`, `rate_limited`,
     /// `limit_reached`, `import_rejected`, `too_many_connections`,
-    /// `unavailable`, `internal`.
+    /// `unavailable`, `internal`; dei comandi sulle chiamate
+    /// `extension_not_allowed`, `call_not_controllable`,
+    /// `call_not_answered`, `not_a_party`, `already_held`, `not_held`,
+    /// `transfer_in_progress`, `no_transfer`, `click_to_call_pending`,
+    /// `too_many_pending`, `call_control_unavailable`.
     pub code: String,
     /// Messaggio in italiano per chi legge.
     pub message: String,
@@ -313,6 +317,7 @@ impl From<ServiceError> for ApiError {
             ),
             ServiceError::PasswordChangeRequired => Self::password_change_required(),
             ServiceError::LimitReached { message } => Self::new(status, "limit_reached", message),
+            ServiceError::CallRefused { code, message, .. } => Self::new(status, code, message),
             ServiceError::UnsupportedAuthSource => Self::new(
                 status,
                 "unsupported_auth_source",

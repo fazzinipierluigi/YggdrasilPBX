@@ -18,6 +18,7 @@ pub mod applications;
 pub mod astdb;
 pub mod audit;
 pub mod backup;
+pub mod call_control;
 pub mod cdr;
 pub mod classes;
 pub mod conferences;

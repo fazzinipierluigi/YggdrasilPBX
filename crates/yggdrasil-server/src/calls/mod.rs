@@ -152,11 +152,14 @@ impl CallRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(crate) fn register(&self, call: CallHandle) {
+    /// Registra (o riscrive) la chiamata: lo fa la sessione; pubblica per i
+    /// test d'integrazione del servizio dei comandi.
+    pub fn register(&self, call: CallHandle) {
         self.write().insert(call.bridge_id.clone(), call);
     }
 
-    pub(crate) fn unregister(&self, bridge_id: &str) {
+    /// Toglie la chiamata del bridge `bridge_id`.
+    pub fn unregister(&self, bridge_id: &str) {
         self.write().remove(bridge_id);
     }
 }

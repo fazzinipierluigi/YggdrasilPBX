@@ -440,6 +440,9 @@ pub struct ServicesShared {
     /// Coda dei comandi verso `yggdrasil-calls`, collegata da
     /// `run_with_asterisk`; vuota senza Asterisk.
     call_control: Arc<std::sync::RwLock<Option<crate::calls::CallControlLink>>>,
+    /// Click-to-call in corso di avvio, per i limiti del servizio
+    /// [`crate::services::call_control`].
+    click_to_calls: crate::services::call_control::PendingClickToCalls,
 }
 
 impl ServicesShared {
@@ -460,6 +463,12 @@ impl ServicesShared {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Click-to-call in corso di avvio (limiti del §7.2 dei comandi sulle
+    /// chiamate).
+    pub fn click_to_calls(&self) -> &crate::services::call_control::PendingClickToCalls {
+        &self.click_to_calls
     }
 
     /// Collega (o scollega, con `None`) la coda dei comandi sulle chiamate.
