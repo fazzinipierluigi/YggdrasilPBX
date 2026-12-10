@@ -899,6 +899,23 @@ che registra le coppie di fixture del registro chiamate (stessa scena con le due
 `packaging/test/sipp/spike-stasis-calls/out/` (ignorata da git). Le fixture usate dai test sono
 in `crates/yggdrasil-server/tests/fixtures/cdr/stasis/<scena>-{stasis,dial}.jsonl`.
 
+Prova su Asterisk reale dei comandi sulle chiamate (Fase 4, pezzo 5, Task 1 del piano,
+resoconto in `docs/progress/tasks/2026-12-10-prova-comandi-chiamate.md`):
+
+```bash
+packaging/test/sipp/spike-call-commands/run.sh            # tutte le prove
+packaging/test/sipp/spike-call-commands/run.sh v3 fx      # solo alcune
+```
+
+Stesso schema della prova precedente (container senza rete, stesso `Dockerfile`, telefoni e
+trunk in Python, `spike.py` fa la parte di `yggdrasil-calls` con i context `sys_c2cring`,
+`sys_cmd_`, `sys_cmdtr_` e `sys_cmdas_` scritti a mano). Prove `v1` … `v8` (originate della gamba
+d'anello, tono verso un canale già risposto, spostamento fra il bridge principale e quello
+d'attesa con la musica, evento utente `YggStep` da ARI, `BRIDGEPEER` del `;2`, consultazione con
+completamento e annullamento, chiusura del `;1` della gamba, `DIALPLAN_EXISTS`) e `fx`, che
+registra le dieci fixture in `out/fixtures/`. Le fixture usate dai test sono in
+`crates/yggdrasil-server/tests/fixtures/cdr/commands/<scena>.jsonl`. Ultimo giro: 156 PASS.
+
 ## Backup e ripristino (Fase 2, pezzo 8)
 
 Spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`, piano
@@ -1931,10 +1948,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c` e la `f4d` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d` e la `f4e` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -3023,6 +3040,33 @@ f4d. Chiamate degli interni in Stasis (Fase 4, pezzo 4). Gira dopo la f4c e prim
     `calls` del log. Scostamenti in testa alla sezione: «non registrato» è 154, che si registra
     solo al caso 7; i codici della strada classica si misurano nella stessa prova con il server
     fermo. Esito: 169 verifiche su debian-12 e su alpine-3.22.
+f4e. Comandi sulle chiamate (Fase 4, pezzo 5). Gira dopo la f4d e prima dei controlli finali e
+    vuole solo la 16c (`[f4e]=16c`); fa un login proprio di `mrossi` e riscrive il client degli
+    eventi della f4c (`/root/f4e-ws.py`). I comandi partono dalla v1 col token
+    dell'applicazione `f4e-crm` (`CallControl: Scrittura`, `ActiveCalls: Elenco`, `Cdr:
+    Lettura`), letto da un file d'intestazioni; `f4e-lettore` (solo `ActiveCalls: Elenco`) serve
+    al 403. Telefoni: 156 (porta 5115), 157 (5116) e 158 (5117) sono `vmphone.py`, con il comando
+    nuovo `answer` per rispondere a una chiamata che squilla nel modo `ring`; il trunk `prov`
+    risponde con un `vmphone.py` del provider. Il tono del server (ripiego di V2) e la musica
+    d'attesa si contano dai pacchetti RTP che arrivano al telefono o al provider. Risorse,
+    verificate libere nell'intero script: interni 156, 157 e 158, numero esterno `0699887756`,
+    CallerID in uscita di 156 `0612000156`, numero senza strada `5999156`, interno inesistente
+    `1569`. Casi (spec §18): (1) preparazione; (2) `CallControl` nei moduli, le nove rotte
+    nell'OpenAPI, 401, 403, 422 su `to` e su `extension`, 404 per un `id` inventato; (3)
+    click-to-call di 156 verso `0699887756`: squillo col CallerID del numero, tono dopo la
+    risposta, INVITE al provider col CallerID in uscita di 156, bridge `ygg-call-ygg-c2c-…`,
+    `talking` e `click_to_call`, `call.started`/`ringing`/`answered` con lo stesso `id`; (4)
+    attesa con `ygg-hold-…` e musica verso il provider, `call.held`, ripresa, 409 `not_held`;
+    (5) cieco a 157 con BYE a 156 e `call.transferred` `blind`; (6) riaggancio, BYE, storico con
+    i passi `click_to_call` e `transfer`, nessun `ygg-` rimasto; (7) assistito di 158 verso 156
+    su una chiamata 157 → 158 dal telefono, `complete`, `call.resumed` e `call.transferred`
+    `attended`; (8) annullamento automatico con 156 che rifiuta (486); (9) click-to-call senza
+    strada (156 non squilla, `failed`) e senza risposta (`no_answer` dopo 30 s); (10) chiamata
+    servita dal ripiego con il server fermo (`kill -STOP`, `kill -CONT` in `restore_on_exit`):
+    409 `call_not_controllable`; (11) nessun numero esterno né CallerID nelle righe dei moduli
+    `calls` e `call_control` né nell'intero log del servizio, voci `calls.*` dell'audit senza
+    `0699887756`. Le attese sui bridge usano `wait_for` invece di pause fisse. Esito: 166
+    verifiche della sezione su debian-12 e su alpine-3.22 nei giri completi.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
