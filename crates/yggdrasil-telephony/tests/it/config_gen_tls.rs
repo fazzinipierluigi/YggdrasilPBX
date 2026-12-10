@@ -492,8 +492,15 @@ async fn guard_keeps_class_and_desk_contexts() {
             .count(),
         1
     );
+    // (Fuori dai context dei comandi sulle chiamate, che hanno lo stesso
+    // pattern.)
     assert_eq!(
-        generated.dialplan.matches("exten => _[*#+0-9]!,").count(),
+        generated
+            .dialplan
+            .split("\n[")
+            .filter(|section| !section.starts_with("tenant-acme-sys_cmd"))
+            .map(|section| section.matches("exten => _[*#+0-9]!,").count())
+            .sum::<usize>(),
         1
     );
     // Senza `YGG_SECURE_CTX` la guardia chiude invece di ripetersi.

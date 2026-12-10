@@ -2029,11 +2029,7 @@ fn dialplan_name(name: &str) -> &str {
 /// `YGG_CALLER`, l'interno per le regole delle rotte in uscita che guardano
 /// chi chiama (il canale non è il suo endpoint).
 fn caller_profile(extension: &Extension) -> Vec<String> {
-    let outbound = extension
-        .outbound_caller_id
-        .as_deref()
-        .filter(|caller_id| validate_caller_id(caller_id).is_ok())
-        .unwrap_or_default();
+    let outbound = outbound_caller_id(extension);
     vec![
         format!("Set(CALLERID(num)={})", extension.number),
         format!(
@@ -2043,6 +2039,77 @@ fn caller_profile(extension: &Extension) -> Vec<String> {
         format!("Set(YGG_OUT_CID={outbound})"),
         format!("Set(YGG_CALLER={})", extension.number),
     ]
+}
+
+/// CallerID in uscita dell'interno se valido, altrimenti vuoto.
+fn outbound_caller_id(extension: &Extension) -> &str {
+    extension
+        .outbound_caller_id
+        .as_deref()
+        .filter(|caller_id| validate_caller_id(caller_id).is_ok())
+        .unwrap_or_default()
+}
+
+/// Context dei comandi sulle chiamate (spec §6.2 dei comandi sulle
+/// chiamate, provati su Asterisk 22.11 nel Task 1): lo squillo del
+/// click-to-call [`c2c_ring_context`], sempre presente, e per ogni interno
+/// che può essere una parte (numero che è un identificatore, non una
+/// postazione, endpoint non chiuso) [`cmd_context`], [`cmdtr_context`] e
+/// [`cmdas_context`]. Nessun `UserEvent`: i marcatori li scrive il server.
+fn command_contexts(
+    slug: &str,
+    plans: &[ExtensionPlan<'_>],
+    apps: &apps::AppTargets<'_>,
+    recording: &rec::TenantRecording<'_>,
+) -> String {
+    const ANY_NUMBER: &str = "_[*#+0-9]!";
+    let mut ring = format!("[{}]\n", c2c_ring_context(slug));
+    let mut contexts = String::new();
+    for plan in plans.iter().filter(|plan| {
+        validate_identifier(&plan.extension.number).is_ok()
+            && !plan.desk
+            && plan.security != EndpointSecurity::Closed
+    }) {
+        let number = plan.extension.number.as_str();
+        let route = cmd_context(slug, number);
+        // `!` vincola solo il primo carattere: l'exten si filtra di nuovo.
+        let goto = format!("Goto({route},${{FILTER(0-9*#+,${{EXTEN}})}},1)");
+
+        // Squillo dei telefoni dell'interno, dopo il controllo che il numero
+        // richiesto abbia una strada fra le sue rotte (V8 del Task 1): senza
+        // strada la causa 1 e nessuno squillo.
+        let mut steps = vec![
+            format!("Set({C2C_TO_VAR}=${{FILTER(0-9*#+,${{{C2C_TO_VAR}}})}})"),
+            format!("GotoIf($[${{LEN(${{{C2C_TO_VAR}}})}} = 0]?refuse)"),
+            format!("GotoIf($[! ${{DIALPLAN_EXISTS({route},${{{C2C_TO_VAR}}},1)}}]?refuse)"),
+        ];
+        steps.extend(apps.unrecorded_phone_steps(number, "", "", ""));
+        steps.push(DIAL_HANGUP.to_string());
+        steps.push("(refuse)Hangup(1)".to_string());
+        ring.push_str(&exten_block(number, &steps));
+
+        // Trasferimento cieco: il CallerID resta quello del trasferito.
+        let blind = [
+            format!("Set(YGG_CALLER={number})"),
+            format!("Set(YGG_OUT_CID={})", outbound_caller_id(plan.extension)),
+            goto.clone(),
+        ];
+        // Chiamata come l'interno: sua identità e sue registrazioni in uscita.
+        let mut as_extension = caller_profile(plan.extension);
+        as_extension.extend(recording.occupant_steps(plan.extension));
+        as_extension.push(goto);
+        contexts.push_str(&format!(
+            "[{route}]\ninclude => {outgoing}\n\n[{blind_context}]\n{blind}\n[{as_context}]\n{as_extension}\n",
+            outgoing = plan.outgoing,
+            blind_context = cmdtr_context(slug, number),
+            blind = exten_block(ANY_NUMBER, &blind),
+            as_context = cmdas_context(slug, number),
+            as_extension = exten_block(ANY_NUMBER, &as_extension),
+        ));
+    }
+    ring.push('\n');
+    ring.push_str(&contexts);
+    ring
 }
 
 /// `true` se `hash` ha la forma di `pin_hash`: 40 cifre esadecimali
@@ -4250,6 +4317,7 @@ pub async fn generate_config_with_ca_root(
         // (spec §7.3).
         dialplan.push_str(&dial_subroutine_text(slug_str));
         dialplan.push_str(&dial_leg_text(slug_str));
+        dialplan.push_str(&command_contexts(slug_str, &plans, &apps, &recording));
         dialplan.push_str(&tenant_contexts);
         dialplan.push_str(&extension_contexts);
         dialplan.push_str(&recording.dialplan());
