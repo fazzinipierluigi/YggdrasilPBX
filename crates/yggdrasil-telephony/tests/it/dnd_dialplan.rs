@@ -496,14 +496,18 @@ async fn cmd_contexts_reach_dnd_check() {
 async fn sys_agent_hint_has_dnd_state() {
     let text = acme_dialplan().await;
     let agent = section(&text, "tenant-acme-sys_agent");
+    // Fix round 1: il device delle code (`INUSE`/`UNAVAILABLE`), non la
+    // spia (`NOT_INUSE` da spenta, che batterebbe l'`UNAVAILABLE` di un
+    // telefono non registrato).
     for number in ["101", "104"] {
         assert!(
             agent.contains(&format!(
-                "exten => {number},hint,PJSIP/acme-{number}&Custom:yggat-acme-{number}&Custom:ygg-dnd-acme-{number}\n"
+                "exten => {number},hint,PJSIP/acme-{number}&Custom:yggat-acme-{number}&Custom:ygg-dndq-acme-{number}\n"
             )),
             "{agent}"
         );
     }
+    assert!(!agent.contains("Custom:ygg-dnd-"), "{agent}");
     // La postazione non ha il non disturbare.
     assert!(
         agent.contains("exten => 190,hint,PJSIP/acme-190\n"),
@@ -599,6 +603,7 @@ async fn dnd_codes_and_hints() {
             "exten => 101,1,Set(YGG_PREV=${IF($[\"${DB(ygg/acme/dnd/101)}\"=\"1\"]?1:0)})".to_string(),
             "same => n,Set(DB(ygg/acme/dnd/101)=${ARG1})".to_string(),
             "same => n,Set(DEVICE_STATE(Custom:ygg-dnd-acme-101)=${IF($[${ARG1}=1]?INUSE:NOT_INUSE)})".to_string(),
+            "same => n,Set(DEVICE_STATE(Custom:ygg-dndq-acme-101)=${IF($[${ARG1}=1]?INUSE:UNAVAILABLE)})".to_string(),
             "same => n,Set(YGG_AT=${FILTER(0-9a-zA-Z_,${DB(ygg/acme/at/101)})})".to_string(),
             "same => n,GotoIf($[\"${YGG_AT}\"=\"\"]?done)".to_string(),
             "same => n,GotoIf($[\"${FILTER(0-9a-zA-Z_,${DB(ygg/acme/hotdesk/${YGG_AT})})}\"!=\"101\"]?done)".to_string(),
@@ -640,6 +645,49 @@ async fn dnd_toggle_key_only_owner() {
     call.db
         .insert("ygg/acme/at/101".to_string(), "190".to_string());
     assert_refused(&contexts, "*76190", &call);
+}
+
+/// Fix round 1 (M2): l'occupante compone `*76190` dal telefono della
+/// postazione occupata: passa da `desk_190` e da `as_101` e arriva a
+/// `sys_dnd` del 101 con l'operazione `toggle`. L'interprete non esegue i
+/// `Gosub` verso un context calcolato o con argomenti: il `Gosub` verso
+/// `as_101` diventa il suo effetto qui (`YGG_CALLER`, da `caller_profile`)
+/// e la subroutine `sys_dndset` un evento che registra l'arrivo.
+#[tokio::test]
+async fn dnd_desk_key_from_the_occupied_desk_reaches_sys_dnd() {
+    let text = acme_dialplan().await;
+    let gosub = "Gosub(tenant-acme-sys_dndset,101,1(${YGG_DND},phone,))";
+    assert_eq!(text.matches(gosub).count(), 1, "{text}");
+    let profile = "Gosub(tenant-acme-as_${YGG_USER},s,1)";
+    assert_eq!(text.matches(profile).count(), 1, "{text}");
+    let text = text
+        .replace(
+            gosub,
+            "UserEvent(SysDnd,extension: 101,op: ${YGG_DND_OP},dnd: ${YGG_DND})",
+        )
+        .replace(profile, "Set(YGG_CALLER=${YGG_USER})");
+    let contexts = parse_dialplan(&text);
+    let mut call = Call {
+        number: "*76190".to_string(),
+        endpoint: Some("acme-190".to_string()),
+        ..Call::default()
+    };
+    call.db
+        .insert("ygg/acme/hotdesk/190".to_string(), "101".to_string());
+    call.db
+        .insert("ygg/acme/at/101".to_string(), "190".to_string());
+    let outcome = run(&contexts, "tenant-acme-desk_190", "*76190", &call);
+    assert!(
+        outcome
+            .events
+            .contains(&"SysDnd,extension: 101,op: toggle,dnd: 1".to_string()),
+        "{outcome:?}"
+    );
+    assert!(
+        !outcome.played.contains(&"ss-noservice".to_string()),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.played, ["do-not-disturb&activated"], "{outcome:?}");
 }
 
 #[tokio::test]
@@ -743,6 +791,16 @@ async fn ygg_dnd_control_context() {
     ] {
         position(&run_lines, line);
     }
+    // Fix round 1: `clear` rimette anche il device delle code a
+    // `UNAVAILABLE`, subito dopo la spia.
+    let blf = position(
+        &run_lines,
+        "same => n,Set(DEVICE_STATE(Custom:ygg-dnd-${YGG_S}-${YGG_X})=NOT_INUSE)",
+    );
+    assert_eq!(
+        run_lines[blf + 1],
+        "same => n,Set(DEVICE_STATE(Custom:ygg-dndq-${YGG_S}-${YGG_X})=UNAVAILABLE)"
+    );
     assert!(
         !control.contains("light,"),
         "nessuna operazione light: {control}"

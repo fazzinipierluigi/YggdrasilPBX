@@ -1657,8 +1657,10 @@ impl<'a> AppTargets<'a> {
             };
             if guarded {
                 // In non disturbare lo stato combinato è `INUSE`: con
-                // `ringinuse = no` la coda salta l'operatore.
-                device.push_str(&format!("&{}", super::dnd_device(self.slug, number)));
+                // `ringinuse = no` la coda salta l'operatore. Spento vale
+                // `UNAVAILABLE` e non copre un telefono non registrato:
+                // il device della coda, non la spia (`NOT_INUSE` da spenta).
+                device.push_str(&format!("&{}", super::dnd_queue_device(self.slug, number)));
             }
             text.push_str(&format!(
                 "exten => {number},hint,PJSIP/{}-{number}{device}\n",

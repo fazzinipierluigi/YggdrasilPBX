@@ -13,8 +13,9 @@
 //! - `tenant-{slug}-sys_dnd`: un exten per interno, raggiunto dai codici
 //!   `*76`, `*78`, `*79` e `*76{n}` con `YGG_DND_OP` = `toggle`, `on`,
 //!   `off`; scrive con la subroutine `tenant-{slug}-sys_dndset`, che scrive
-//!   chiave e spia (anche quella della postazione occupata dall'interno) e
-//!   manda `UserEvent(YggDnd,…)`.
+//!   chiave, spia (anche quella della postazione occupata dall'interno),
+//!   device delle code ([`super::dnd_queue_device`], `INUSE`/`UNAVAILABLE`)
+//!   e manda `UserEvent(YggDnd,…)`.
 //! - `ygg-dnd`: control context per `yggdrasil` via ARI, come
 //!   `ygg-followme`, con le operazioni `on`, `off`, `seed`, `desk`, `clear`.
 //!
@@ -25,8 +26,8 @@
 use super::apps::{AppTargets, DENIED_SOUND, caller_steps, follow_me_on_test};
 use super::{
     DIAL_HANGUP, DND_CONTROL_CONTEXT, DND_DESK_EVENT, DND_EVENT, DND_OFF_CODE, DND_ON_CODE,
-    DND_TOGGLE_CODE, MARKER_DND, STEP_EVENT, dnd_context, dnd_device, dnd_key, dnd_set_context,
-    exten_block,
+    DND_TOGGLE_CODE, MARKER_DND, STEP_EVENT, dnd_context, dnd_device, dnd_key, dnd_queue_device,
+    dnd_set_context, exten_block,
 };
 use crate::extension::Extension;
 use crate::follow_me::FollowMe;
@@ -227,6 +228,13 @@ pub(super) fn dnd_dialplan(
                     "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:NOT_INUSE)}})",
                     dnd_device(slug, number)
                 ),
+                // Device delle code: spento `UNAVAILABLE`, così l'hint di
+                // `sys_agent` resta irraggiungibile con il telefono non
+                // registrato (fix round 1).
+                format!(
+                    "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:UNAVAILABLE)}})",
+                    dnd_queue_device(slug, number)
+                ),
                 format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{number})}})}})"),
                 "GotoIf($[\"${YGG_AT}\"=\"\"]?done)".to_string(),
                 format!(
@@ -276,9 +284,10 @@ pub(super) fn hotdesk_free_step(slug: &str, desk_var: &str) -> String {
 ///   se la chiave manca, altrimenti un `YggDnd` con lo stato che resta e
 ///   `source: sync`);
 /// - `desk` (una postazione) ricopia sulla sua spia lo stato
-///   dell'occupante, `NOT_INUSE` se libera; `clear` cancella la chiave e
-///   spegne la spia senza controllare che l'interno esista (un interno
-///   cancellato deve potersi pulire): rispondono
+///   dell'occupante, `NOT_INUSE` se libera; `clear` cancella la chiave,
+///   spegne la spia e mette il device delle code a `UNAVAILABLE` senza
+///   controllare che l'interno esista (un interno cancellato deve potersi
+///   pulire): rispondono
 ///   `UserEvent(YggDndDesk,req: …,status: ok)`;
 /// - errori: `UserEvent(YggDnd,req: …,status: error)`.
 pub(super) fn dnd_control_context() -> String {
@@ -322,6 +331,7 @@ pub(super) fn dnd_control_context() -> String {
          same => n,Hangup()\n\
          same => n(clear),Set(YGG_N=${{DB_DELETE(ygg/${{YGG_S}}/dnd/${{YGG_X}})}})\n\
          same => n,Set(DEVICE_STATE(Custom:ygg-dnd-${{YGG_S}}-${{YGG_X}})=NOT_INUSE)\n\
+         same => n,Set(DEVICE_STATE(Custom:ygg-dndq-${{YGG_S}}-${{YGG_X}})=UNAVAILABLE)\n\
          same => n,UserEvent({DND_DESK_EVENT},req: ${{YGG_R}},status: ok)\n\
          same => n,Hangup()\n\n"
     )

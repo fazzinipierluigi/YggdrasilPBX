@@ -227,6 +227,18 @@ pub fn dnd_device(slug: &str, number: &str) -> String {
     format!("Custom:ygg-dnd-{slug}-{number}")
 }
 
+/// Stato di device del non disturbare di un interno per le code, nell'hint
+/// di `sys_agent` (fix round 1 del Task 2 del pezzo 6): `INUSE` con il non
+/// disturbare acceso, `UNAVAILABLE` spento, come `Custom:yggat-…` delle
+/// postazioni. La spia [`dnd_device`] spenta vale `NOT_INUSE`, che
+/// nell'unione degli stati batte l'`UNAVAILABLE` di un telefono non
+/// registrato: la coda non vedrebbe più l'operatore irraggiungibile
+/// (`joinempty`/`leavewhenempty` con `unavailable`). Provato su Asterisk
+/// 22.11 (resoconto della prova, «Fix round 1»).
+pub fn dnd_queue_device(slug: &str, number: &str) -> String {
+    format!("Custom:ygg-dndq-{slug}-{number}")
+}
+
 /// Context `tenant-{slug}-sys_dnd` dei codici dal telefono (exten = interno,
 /// variabile `YGG_DND_OP`, spec §6.3).
 pub fn dnd_context(slug: &str) -> String {
@@ -4608,11 +4620,13 @@ mod tests {
     fn dnd_contract_values() {
         use super::{
             DND_CONTROL_CONTEXT, DND_DESK_EVENT, DND_EVENT, DND_OFF_CODE, DND_ON_CODE,
-            DND_TOGGLE_CODE, MARKER_DND, dnd_context, dnd_device, dnd_key, dnd_set_context,
+            DND_TOGGLE_CODE, MARKER_DND, dnd_context, dnd_device, dnd_key, dnd_queue_device,
+            dnd_set_context,
         };
         assert_eq!(dnd_key("acme", "101"), "ygg/acme/dnd/101");
         assert_eq!(dnd_device("acme", "101"), "Custom:ygg-dnd-acme-101");
         assert_eq!(dnd_device("acme", "190"), "Custom:ygg-dnd-acme-190");
+        assert_eq!(dnd_queue_device("acme", "101"), "Custom:ygg-dndq-acme-101");
         assert_eq!(dnd_context("acme"), "tenant-acme-sys_dnd");
         assert_eq!(dnd_set_context("acme"), "tenant-acme-sys_dndset");
         assert_eq!(dnd_context("acme-100"), "tenant-acme-100-sys_dnd");

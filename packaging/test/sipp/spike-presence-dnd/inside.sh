@@ -54,6 +54,36 @@ joinempty = paused,unavailable,invalid
 leavewhenempty = paused,unavailable,invalid
 member => Local/102@tenant-acme-sys_agent/n,0,102,hint:102@tenant-acme-sys_agent
 member => Local/104@tenant-acme-sys_agent/n,0,104,hint:104@tenant-acme-sys_agent
+
+; Fix round 1 del Task 2: 501 con il solo operatore non registrato 106, 502
+; con il solo 102 (registrato).
+[acme-501]
+strategy = ringall
+timeout = 15
+retry = 1
+wrapuptime = 0
+ringinuse = no
+musicclass = default
+announce-frequency = 0
+announce-position = no
+announce-holdtime = no
+joinempty = paused,unavailable,invalid
+leavewhenempty = paused,unavailable,invalid
+member => Local/106@tenant-acme-sys_agent/n,0,106,hint:106@tenant-acme-sys_agent
+
+[acme-502]
+strategy = ringall
+timeout = 15
+retry = 1
+wrapuptime = 0
+ringinuse = no
+musicclass = default
+announce-frequency = 0
+announce-position = no
+announce-holdtime = no
+joinempty = paused,unavailable,invalid
+leavewhenempty = paused,unavailable,invalid
+member => Local/102@tenant-acme-sys_agent/n,0,102,hint:102@tenant-acme-sys_agent
 CONF
 cp /spike/pjsip.conf /spike/extensions.conf "$etc/"
 

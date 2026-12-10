@@ -224,6 +224,25 @@ come quando sono tutti occupati, fino all'uscita a tempo della coda (`max_wait_s
 prende l'uscita «nessun operatore» **[scelta mia]**. Scritto nel README; chi vuole uscire dalla
 coda usa `*45`.
 
+Nota del 2026-12-10 (Task 2, fix round 1), device delle code: l'hint di `sys_agent` **non** usa
+la spia `Custom:ygg-dnd-{slug}-{n}`. Spenta, la spia vale `NOT_INUSE`, e nell'unione degli stati
+dell'hint `NOT_INUSE` batte `UNAVAILABLE`: dopo il primo spegnimento (o un `clear`) un operatore
+con il telefono non registrato varrebbe `Idle` e `joinempty`/`leavewhenempty` con `unavailable`
+non scatterebbero più. L'hint unisce invece un device a parte, solo per le code,
+`Custom:ygg-dndq-{slug}-{n}`: `INUSE` con il non disturbare acceso, `UNAVAILABLE` spento (come
+`Custom:yggat-…` delle postazioni). Lo scrivono `sys_dndset` (accanto alla spia) e `clear` di
+`ygg-dnd` (`UNAVAILABLE`); mai scritto vale `UNKNOWN`, che non cambia l'unione. Le postazioni non
+hanno non disturbare né device delle code: i passi di `sys_hotdesk` e `desk` di `ygg-dnd`
+scrivono solo la spia `*76{p}`. Provato su Asterisk 22.11 (resoconto, «Fix round 1»): telefono
+non registrato e non disturbare spento dopo `*76` acceso e spento → la coda rifiuta subito
+(`JOINEMPTY`); registrato e spento → squilla; registrato e acceso → non provato (V5).
+
+Nota del 2026-12-10 (Task 2, fix round 1), limite: una **postazione** membro di un ring group
+squilla anche se il suo occupante è in non disturbare. Il controllo sta nella gamba del membro
+e usa il numero del membro (la postazione, che non ha non disturbare), non quello
+dell'occupante; chi occupa la postazione è protetto solo sulle chiamate al proprio interno
+**[scelta mia]**. Da scrivere nel README (Task 12).
+
 Il filtro segretaria resta prima: la chiamata filtrata va alla segretaria come oggi; quando la
 segretaria la passa con `*48{n}`, la chiamata arriva all'exten dell'interno senza filtro e
 incontra il non disturbare **[scelta mia]**.
@@ -281,6 +300,12 @@ Nel context interno, solo se il tenant ha almeno un interno che non è una posta
 - Hint: per ogni interno con il suo exten in `sys_dnd`,
   `exten => *76{n},hint,Custom:ygg-dnd-{slug}-{n}` nel context interno (quello che i telefoni
   usano come `subscribe_context`).
+
+Nota del 2026-12-10 (Task 2, fix round 1): un trasferimento cieco verso `*76`, `*78` o `*79` (dal
+telefono o con il comando del pezzo 5) cambia il non disturbare di **chi trasferisce**, non del
+trasferito: il context del trasferimento imposta `YGG_CALLER` all'interno che trasferisce, e
+`YGG_AGENT` viene da lì. È lo stesso comportamento di `*21` e degli altri codici di servizio
+**[scelta mia]**.
 
 ### 6.4 Control context `ygg-dnd` (dal server)
 
@@ -663,9 +688,9 @@ Collezione **`presence`** nel database del tenant, `_id` = numero dell'interno:
 |---|---|
 | modulo | `Presence`, «Presenza», «Non disturbare e stato manuale degli interni.»; seed 12: `tenant-admin` Scrittura, `privacy-admin` Nessuno; `Module::ALL` = 22 (ultimo) |
 | chiave AstDB | `ygg/{slug}/dnd/{n}`, `1` attivo, `0` spento, assente = spento |
-| stato di device | `Custom:ygg-dnd-{slug}-{n}` (interno) e `Custom:ygg-dnd-{slug}-{p}` (postazione); `INUSE` / `NOT_INUSE` |
+| stato di device | `Custom:ygg-dnd-{slug}-{n}` (interno) e `Custom:ygg-dnd-{slug}-{p}` (postazione); `INUSE` / `NOT_INUSE`. Per le code (fix round 1): `Custom:ygg-dndq-{slug}-{n}`, `INUSE` / `UNAVAILABLE` |
 | codici | `*76` inverte, `*78` attiva, `*79` disattiva, `*76{n}` inverte (tasto); in `SERVICE_CODES` (`*76`, `*78`, `*79`) |
-| hint | `exten => *76{n},hint,Custom:ygg-dnd-{slug}-{n}` nel context interno, per interni e postazioni; `sys_agent`: `PJSIP/…&Custom:ygg-dnd-{slug}-{n}` (con la postazione se c'è) |
+| hint | `exten => *76{n},hint,Custom:ygg-dnd-{slug}-{n}` nel context interno, per interni e postazioni; `sys_agent`: `PJSIP/…&Custom:ygg-dndq-{slug}-{n}` (con la postazione se c'è; fix round 1) |
 | context | `tenant-{slug}-sys_dnd` (exten = interno, `YGG_DND_OP`), `tenant-{slug}-sys_dndset` (subroutine, exten = interno, `ARG1` valore, `ARG2` origine, `ARG3` `req`); `ygg-dnd` (control context) |
 | eventi del dialplan | `UserEvent(YggDnd,slug: …,extension: …,dnd: 0\|1,prev: 0\|1,source: phone\|api\|panel\|tui\|sync,req: …)`, `UserEvent(YggDndDesk,req: …,status: ok\|error)` |
 | marcatore dello storico | `UserEvent(YggStep,kind: dnd,extension: {n})`; passo `dnd` |

@@ -40,7 +40,7 @@ CALLS_APP = "yggdrasil-calls"
 # Byte della voce di ogni telefono (payload A-law tutto uguale): chi riceve
 # conta i pacchetti per byte e sa chi sente.
 TAGS = {"acme-100": 0x9A, "acme-101": 0x9B, "acme-102": 0x9C, "acme-103": 0x9E,
-        "acme-104": 0x9F, "acme-190": 0xA0, "acme-prov": 0x9D}
+        "acme-104": 0x9F, "acme-190": 0xA0, "acme-prov": 0x9D, "acme-106": 0xA1}
 AST = ["/opt/asterisk/asterisk", "-C", "/etc/ast/asterisk.conf", "-rx"]
 
 
@@ -666,7 +666,9 @@ D = Phone("acme-103", 5074)
 E = Phone("acme-104", 5075)
 P = Phone("acme-190", 5076)
 T = Phone("acme-prov", 5080, host="127.0.0.2", number="0699887755")
-PHONES = (A, B, C, D, E, P, T)
+# Fix round 1 del Task 2: 106 non ha contatto (non registrato) ma chiama.
+G = Phone("acme-106", 5091)
+PHONES = (A, B, C, D, E, P, T, G)
 
 
 # --------------------------------------------------- app yggdrasil-calls (driver)
@@ -974,7 +976,7 @@ def steps_since(mark):
 
 
 def reset_state():
-    for n in ("100", "101", "102", "103", "104", "190", "999"):
+    for n in ("100", "101", "102", "103", "104", "106", "190", "999"):
         ygg_dnd("clear", n, src="sync")
     cli("database deltree ygg/acme/hotdesk")
     cli("database deltree ygg/acme/at")
@@ -1397,6 +1399,134 @@ def v5_queue():
     reset_state()
 
 
+def hint_state(exten, context="tenant-acme-sys_agent"):
+    """Stato dell'hint `exten@context` (CLI `core show hint`)."""
+    out = cli(f"core show hint {exten}@{context}")
+    m = re.search(r"State:(\S+)", out)
+    return m.group(1) if m else out.strip()
+
+
+def queue_try(q, caller=A, wait_status=12):
+    """Chiama la coda `q` e restituisce (QUEUESTATUS, secondi, canali sys_agent)."""
+    mark = REC.mark()
+    t0 = time.time()
+    a = caller.call(q, wait=False)
+    ev = REC.wait(lambda e: e["type"] == "ChannelUserevent" and e.get("eventname") == "YggStep"
+                  and fields(e).get("kind") == "queue_status" and fields(e).get("queue") == q,
+                  timeout=wait_status, mark=mark)
+    elapsed = time.time() - t0
+    created = [e["channel"]["name"] for e in REC.since(mark) if e["type"] == "ChannelCreated"]
+    agents = [n for n in created if "sys_agent" in n]
+    status = fields(ev).get("status") if ev else None
+    return a, status, elapsed, agents
+
+
+def end_call(phone, dlg):
+    wait_until(lambda: dlg.final is not None or dlg.ended, 5)
+    if not dlg.ended:
+        try:
+            phone.finish_call(dlg, 5)
+        except RuntimeError:
+            pass
+        if not dlg.ended:
+            phone.bye(dlg)
+
+
+def r1_queue_unavailable():
+    """Fix round 1 del Task 2: l'hint di sys_agent unisce Custom:ygg-dndq-…
+    (INUSE con il DND acceso, UNAVAILABLE spento), non la spia BLF."""
+    log("=== r1: coda e operatori non registrati dopo il non disturbare")
+    cleanup()
+    reset_state()
+    # (a00) device della coda mai scritto (nessun clear né DND): UNKNOWN.
+    never = dev_state("Custom:ygg-dndq-acme-mai")
+    never_hint = hint_state("9107", "spike-oldhint")
+    note("device della coda mai scritto: stato / hint con PJSIP non registrato", f"{never} / {never_hint}")
+    check("device mai scritto: l'hint resta Unavailable", never_hint.lower() == "unavailable", never_hint)
+    # (a0) prima di ogni scrittura: device della coda mai impostato.
+    note("106 prima di ogni DND: dndq / hint / queue show",
+         f"{dev_state('Custom:ygg-dndq-acme-106')} / {hint_state('106')} / "
+         + cli("queue show acme-501").strip().replace("\n", " | "))
+    a, status, elapsed, agents = queue_try("501")
+    end_call(A, a)
+    note("106 mai toccato: QUEUESTATUS e tempo", f"{status}, {elapsed:.1f} s, {agents}")
+    cleanup()
+    # (a) 106 non registrato: *76 acceso e spento dal suo telefono.
+    st_on = code_call(G, "*76")
+    on_db = db_get("ygg/acme/dnd", "106")
+    on_q = dev_state("Custom:ygg-dndq-acme-106")
+    on_hint = hint_state("106")
+    st_off = code_call(G, "*76")
+    check("(a) 106: *76 due volte risposto, DND spento",
+          st_on == 200 and st_off == 200 and on_db == "1" and db_get("ygg/acme/dnd", "106") == "0",
+          f"{st_on} {st_off} acceso={on_db} ora={db_get('ygg/acme/dnd', '106')}")
+    note("(a) 106 acceso: dndq / hint", f"{on_q} / {on_hint}")
+    blf = dev_state("Custom:ygg-dnd-acme-106")
+    dndq = dev_state("Custom:ygg-dndq-acme-106")
+    hint = hint_state("106")
+    pjsip = dev_state("PJSIP/acme-106")
+    note("(a) 106 spento: PJSIP / spia BLF / dndq / hint di sys_agent",
+         f"{pjsip} / {blf} / {dndq} / {hint}")
+    check("(a) spia BLF *76106 spenta NOT_INUSE", blf == "NOT_INUSE", blf)
+    check("(a) device della coda UNAVAILABLE", dndq == "UNAVAILABLE", dndq)
+    check("(a) hint 106@sys_agent Unavailable", hint.lower() == "unavailable", hint)
+    old = hint_state("9106", "spike-oldhint")
+    note("(a) per confronto, hint con la spia BLF (vecchio Task 2)", old)
+    qs = cli("queue show acme-501").strip().replace("\n", " | ")
+    note("(a) queue show acme-501", qs)
+    a, status, elapsed, agents = queue_try("501")
+    end_call(A, a)
+    check("(a) la coda 501 rifiuta subito (JOINUNAVAIL/JOINEMPTY)",
+          status in ("JOINUNAVAIL", "JOINEMPTY") and elapsed < 3.0,
+          f"{status}, {elapsed:.1f} s")
+    check("(a) nessun operatore provato", not agents, str(agents))
+    cleanup()
+    # (b) 102 registrato, DND acceso e spento: la coda lo fa squillare.
+    code_call(C, "*76")
+    code_call(C, "*76")
+    hint = hint_state("102")
+    note("(b) 102 spento: PJSIP / dndq / hint",
+         f"{dev_state('PJSIP/acme-102')} / {dev_state('Custom:ygg-dndq-acme-102')} / {hint}")
+    check("(b) DND di 102 spento", db_get("ygg/acme/dnd", "102") == "0", db_get("ygg/acme/dnd", "102"))
+    check("(b) hint 102@sys_agent Idle", hint.lower() == "idle", hint)
+    C.answer_after = 1.0
+    mark = REC.mark()
+    a = A.call("502", wait=False)
+    inc = C.wait_incoming(timeout=8)
+    A.finish_call(a, 12)
+    created = [e["channel"]["name"] for e in REC.since(mark) if e["type"] == "ChannelCreated"]
+    check("(b) la coda 502 prova Local/102@sys_agent",
+          any(n.startswith("Local/102@tenant-acme-sys_agent") for n in created),
+          str([n for n in created if "sys_agent" in n]))
+    check("(b) 102 squilla e risponde", inc is not None and a.final and a.final[0] == 200, str(a.final))
+    time.sleep(1)
+    A.bye(a)
+    time.sleep(1)
+    cleanup()
+    # (c) 102 registrato, DND acceso: la coda non lo prova (V5).
+    code_call(C, "*76")
+    hint = hint_state("102")
+    note("(c) 102 acceso: PJSIP / dndq / hint",
+         f"{dev_state('PJSIP/acme-102')} / {dev_state('Custom:ygg-dndq-acme-102')} / {hint}")
+    check("(c) DND di 102 acceso", db_get("ygg/acme/dnd", "102") == "1", db_get("ygg/acme/dnd", "102"))
+    check("(c) hint 102@sys_agent InUse", hint.lower() == "inuse", hint)
+    a, status, elapsed, agents = queue_try("502", wait_status=15)
+    check("(c) nessun operatore provato", not agents, str(agents))
+    check("(c) 102: nessun INVITE", not no_invite(C, seconds=0.5))
+    note("(c) QUEUESTATUS e tempo", f"{status}, {elapsed:.1f} s")
+    end_call(A, a)
+    st = cli("queue show acme-502")
+    check("(c) 102 non in pausa", "paused" not in st.lower(), st.strip().replace("\n", " | "))
+    cleanup()
+    # clear: il device della coda torna UNAVAILABLE.
+    ygg_dnd("clear", "102", src="sync")
+    check("clear: dndq-102 UNAVAILABLE e spia BLF NOT_INUSE",
+          dev_state("Custom:ygg-dndq-acme-102") == "UNAVAILABLE"
+          and dev_state("Custom:ygg-dnd-acme-102") == "NOT_INUSE",
+          f"{dev_state('Custom:ygg-dndq-acme-102')} {dev_state('Custom:ygg-dnd-acme-102')}")
+    reset_state()
+
+
 def v7_desk():
     log("=== v7: postazione, *11 *12 *76 e le due spie")
     ygg_dnd("on", "101")
@@ -1570,7 +1700,7 @@ def fixtures():
 TESTS = {
     "v1": v1_feature_event, "v3": v3_control, "v4": v4_direct, "v6": v6_ring_group,
     "v5": v5_queue, "v7": v7_desk, "v8": v8_sounds, "fx": fixtures,
-    "v2": v2_custom_hint,
+    "v2": v2_custom_hint, "r1": r1_queue_unavailable,
 }
 
 

@@ -184,6 +184,10 @@ Con tutti gli operatori in DND:
 È il comportamento della nota del builder check (§6.2). Il `GotoIf` di difesa in `sys_agent`
 non entra mai in gioco: la coda non prova l'operatore.
 
+Nota del 2026-12-10 (Task 2, fix round 1): l'hint sopra con la spia era sbagliato per gli
+operatori non registrati; ora l'hint usa `Custom:ygg-dndq-acme-102` (sezione «Fix round 1»).
+La V5 ripassa identica con il nuovo hint.
+
 ## V6 — membro di ring group — REALIZZABILE CON AVVERTENZA
 
 Con 102 in DND ed E che non risponde:
@@ -316,3 +320,43 @@ Le stesse note, datate 2026-12-10, sono nella spec e nei task del piano.
 - **Task 12 (documenti)**: nel README, Fanvil va fra gli «allineati solo con il tasto». La
   nota sulle code resta quella del builder check: tutti in DND vuol dire attesa fino
   all'uscita a tempo.
+
+## Fix round 1 (Task 2) — device delle code — REALIZZABILE
+
+Problema: l'hint di `sys_agent` univa la spia `Custom:ygg-dnd-acme-{n}`, che spenta vale
+`NOT_INUSE`. Nell'unione degli stati `NOT_INUSE` batte `UNAVAILABLE`: dopo il primo spegnimento
+del DND (o un `clear`) un operatore con il telefono non registrato valeva `Idle` per la coda.
+
+Correzione provata: un device solo per le code, `Custom:ygg-dndq-acme-{n}`, `INUSE` con il DND
+acceso e `UNAVAILABLE` spento (come `Custom:yggat-…`). Lo scrivono `sys_dndset` (subito dopo la
+spia) e `clear` di `ygg-dnd`. L'hint di `sys_agent` è
+`PJSIP/acme-{n}&Custom:ygg-dndq-acme-{n}`; la spia `*76{n}` resta `INUSE`/`NOT_INUSE`.
+
+Ambiente in più: il telefono G = `acme-106` (5091) con un AOR senza contatto (non registrato,
+ma chiama: `identify_by = username`); le code `acme-501` (solo 106) e `acme-502` (solo 102),
+come la 500 (`ringinuse = no`, `joinempty`/`leavewhenempty = paused,unavailable,invalid`,
+attesa massima 8 s); per confronto, l'hint di prima in `spike-oldhint` (`9106`). Prova `r1`
+di `spike.py`; giro completo `run.sh`: 149 PASS, 0 FAIL.
+
+Esiti:
+- **(a) non registrato, DND spento dopo `*76` acceso e spento** (dal telefono di 106):
+  - acceso: `dndq` `INUSE`, hint `InUse`;
+  - spento: spia BLF `NOT_INUSE`, `dndq` `UNAVAILABLE`, hint `106@sys_agent` `Unavailable`,
+    `queue show acme-501` dà 106 `(Unavailable)`;
+  - l'hint di prima (`PJSIP/acme-106&Custom:ygg-dnd-acme-106`) nello stesso momento vale
+    `Idle`: è il difetto;
+  - A chiama 501: `QUEUESTATUS` `JOINEMPTY` in 0,0 s, nessun canale `Local/106@…sys_agent`.
+- **(b) registrato, DND spento** (102, `*76` acceso e spento): `dndq` `UNAVAILABLE`, hint
+  `Idle`; A chiama 502: la coda crea `Local/102@tenant-acme-sys_agent`, C squilla e risponde.
+- **(c) registrato, DND acceso** (102): `dndq` `INUSE`, hint `InUse`; A chiama 502: nessun
+  canale verso `sys_agent`, nessun INVITE a C, uscita a tempo (`TIMEOUT`) dopo 8,0 s; 102 non
+  va in pausa (V5 invariata).
+- `clear`: `dndq` torna `UNAVAILABLE`, la spia `NOT_INUSE`.
+- Device della coda mai scritto (interno nuovo, nessun DND né `clear`): stato `UNKNOWN`; l'hint
+  con un PJSIP non registrato resta `Unavailable`. Non serve seminare il device alla
+  generazione.
+- Prima di ogni DND (dopo il `clear` iniziale) 106 è `Unavailable` e la 501 rifiuta con
+  `JOINEMPTY`.
+
+`JOINEMPTY` e non `JOINUNAVAIL`: con un solo operatore irraggiungibile Asterisk 22.11 dà
+`JOINEMPTY`; il dialplan della coda tratta i due allo stesso modo (uscita «nessun operatore»).

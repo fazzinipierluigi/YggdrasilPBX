@@ -1050,7 +1050,7 @@ async fn desk_agents_use_a_stable_hint_as_state_interface() {
     let agents = section(&generated.text, "tenant-acme-sys_agent");
     assert!(
         agents.contains(
-            "exten => 100,hint,PJSIP/acme-100&Custom:yggat-acme-100&Custom:ygg-dnd-acme-100\n"
+            "exten => 100,hint,PJSIP/acme-100&Custom:yggat-acme-100&Custom:ygg-dndq-acme-100\n"
         ),
         "{agents}"
     );
