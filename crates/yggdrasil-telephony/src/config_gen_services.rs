@@ -992,8 +992,8 @@ fn filters_dialplan(
         steps.push(goto(FILTER_EXIT_EXTEN));
         text.push_str(&exten_block(FILTER_SCREEN_EXTEN, &steps));
         for (index, secretary) in secretaries.iter().enumerate() {
-            let mut steps = apps.phone_steps(secretary, "", "", "");
-            steps.push(DIAL_HANGUP.to_string());
+            // Una segretaria in non disturbare non squilla.
+            let steps = apps.guarded_phone_steps(secretary, "", "", "");
             text.push_str(&exten_block(&format!("m{}", index + 1), &steps));
         }
 

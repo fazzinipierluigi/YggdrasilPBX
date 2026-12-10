@@ -188,13 +188,14 @@ async fn cnam_only_with_contacts_and_mode() {
     insta::assert_snapshot!("cnam_route_any", section(&text, "from-trunk-acme-alt"));
 
     // Il `Gosub` viene dopo il controllo del limite e il marcatore, prima
-    // del `Dial`.
+    // del salto all'exten dell'interno (che fa il `Dial` dopo il controllo
+    // del non disturbare, pezzo 6).
     let route = exten(section(&text, TRUNK_CONTEXT), "0612345");
     let gosub = route.iter().position(|l| l.contains("Gosub(")).unwrap();
     let limit = route.iter().position(|l| l.contains("GROUP(")).unwrap();
     let dial = route
         .iter()
-        .position(|l| l.contains("-sys_dial,s,1("))
+        .position(|l| l.contains("Goto(tenant-acme-sys_internal,100,1)"))
         .unwrap();
     assert!(limit < gosub && gosub + 1 == dial, "{route:#?}");
     assert!(route[gosub].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
@@ -246,8 +247,7 @@ async fn gosub_per_destination_branch() {
     assert!(last_rule < gosub, "{route:#?}");
     assert!(route[gosub].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
     assert!(
-        route[gosub + 1]
-            .ends_with("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"),
+        route[gosub + 1].ends_with("Goto(tenant-acme-sys_internal,100,1)"),
         "{route:#?}"
     );
 
@@ -259,7 +259,7 @@ async fn gosub_per_destination_branch() {
         "exten => 1,1,Gosub(tenant-acme-cnam,s,1(extension:101))"
     );
     assert!(
-        first[1].ends_with("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"),
+        first[1].ends_with("Goto(tenant-acme-sys_internal,101,1)"),
         "{first:#?}"
     );
     let second = exten(rules, "2");
@@ -467,8 +467,7 @@ async fn gosub_in_every_destination_branch() {
     assert!(rules.iter().all(|rule| *rule < gosubs[0]), "{route:#?}");
     assert!(route[gosubs[0]].ends_with("Gosub(tenant-acme-cnam,s,1(extension:100))"));
     assert!(
-        route[gosubs[0] + 1]
-            .ends_with("Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"),
+        route[gosubs[0] + 1].ends_with("Goto(tenant-acme-sys_internal,100,1)"),
         "{route:#?}"
     );
 

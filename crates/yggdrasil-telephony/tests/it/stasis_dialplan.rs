@@ -294,6 +294,17 @@ fn gosub(slug: &str, destinations: &str, timeout: &str, options: &str) -> String
     )
 }
 
+/// Primo passo dell'exten dell'interno `number` di acme: il controllo del
+/// non disturbare (Fase 4, pezzo 6).
+fn dnd_guard(number: &str) -> String {
+    format!("exten => {number},1,{}\n", dnd_check("acme", number))
+}
+
+/// Il controllo del non disturbare dell'interno `number` di `slug`.
+fn dnd_check(slug: &str, number: &str) -> String {
+    format!("GotoIf($[\"${{DB(ygg/{slug}/dnd/{number})}}\"=\"1\"]?dnd)")
+}
+
 /// Gli argomenti di ogni `Gosub` verso una subroutine `sys_dial` del testo,
 /// divisi alle virgole fuori dalle parentesi e dalle variabili.
 fn dial_gosubs(text: &str) -> Vec<Vec<String>> {
@@ -478,17 +489,19 @@ async fn every_dial_goes_through_gosub() {
         let body = section(&text, context);
         assert!(body.contains(step), "{step} assente in {context}:\n{body}");
     };
-    // Interno semplice, dal context interno e da una rotta in entrata.
+    // Interno semplice, dopo il controllo del non disturbare (pezzo 6);
+    // la rotta in entrata passa dal suo exten.
     has(
         "tenant-acme-sys_internal",
         &format!(
-            "exten => 100,1,{}\n",
+            "{}same => n,{}\n",
+            dnd_guard("100"),
             gosub("acme", "PJSIP/acme-100", "", "")
         ),
     );
     has(
         "from-trunk-acme-prov",
-        &format!("same => n,{}\n", gosub("acme", "PJSIP/acme-100", "", "")),
+        "same => n,Goto(tenant-acme-sys_internal,100,1)\n",
     );
     // Contatti multipli.
     has(
@@ -504,7 +517,8 @@ async fn every_dial_goes_through_gosub() {
     has(
         "tenant-acme-sys_internal",
         &format!(
-            "exten => 102,1,{}\n",
+            "{}same => n,{}\n",
+            dnd_guard("102"),
             gosub(
                 "acme",
                 &format!("PJSIP/acme-102&Local/{CELL}@tenant-acme-mob_102"),
@@ -517,7 +531,8 @@ async fn every_dial_goes_through_gosub() {
     has(
         "tenant-acme-sys_internal",
         &format!(
-            "exten => 103,1,{}\n",
+            "{}same => n,{}\n",
+            dnd_guard("103"),
             gosub("acme", "PJSIP/acme-103", &VOICEMAIL_RING_S.to_string(), "")
         ),
     );
@@ -538,7 +553,8 @@ async fn every_dial_goes_through_gosub() {
     has(
         "tenant-delta-rg_vendite",
         &format!(
-            "exten => m1,1,{}\n",
+            "exten => m1,1,{}\nsame => n,{}\n",
+            dnd_check("delta", "100"),
             gosub(
                 "delta",
                 "PJSIP/delta-100",
@@ -560,7 +576,8 @@ async fn every_dial_goes_through_gosub() {
     has(
         "tenant-acme-rg_tutti",
         &format!(
-            "exten => m1,1,{}\n",
+            "exten => m1,1,{}\nsame => n,{}\n",
+            dnd_check("acme", "100"),
             gosub(
                 "acme",
                 "PJSIP/acme-100",
@@ -642,7 +659,8 @@ async fn every_dial_goes_through_gosub() {
     has(
         "tenant-acme-sys_agent",
         &format!(
-            "exten => 100,1,{}\n",
+            "{}same => n,{}\n",
+            dnd_guard("100"),
             gosub("acme", "PJSIP/acme-100", "", "")
         ),
     );
@@ -691,7 +709,8 @@ async fn every_dial_goes_through_gosub() {
     has(
         "tenant-acme-sf_107",
         &format!(
-            "exten => m1,1,{}\n",
+            "exten => m1,1,{}\nsame => n,{}\n",
+            dnd_check("acme", "100"),
             gosub("acme", "PJSIP/acme-100", "", "")
         ),
     );
