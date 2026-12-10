@@ -17022,7 +17022,7 @@ echo "   | From ricevuto dal provider: $f4e_pv_from; INVITE sip:39${f4e_dest#0}@
 check "il provider riceve INVITE sip:39${f4e_dest#0}@… (strip 1, prepend 39) con il CallerID in uscita di $f4e_ext ($f4e_out_cid)" \
     eval 'test "$f4e_n" -gt 0 && grep -qF "<sip:$f4e_out_cid@" <<<"$f4e_pv_from"'
 check "il provider risponde" f4e_ctl prov f4e-pv answer
-sleep 1
+wait_for 10 f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_c2cring" "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" || true
 f4e_bridges
 check "bridge show all ha il bridge ygg-call-$f4e_id" eval 'ast_cli "bridge show all" | grep -qF "ygg-call-$f4e_id"'
 check "ygg-call-$f4e_id mixing con due canali: la gamba d'anello di $f4e_ext (sys_c2cring) e quella verso il provider (sys_cmdas_$f4e_ext)" \
@@ -17046,7 +17046,7 @@ ui_status=$(f4e_api attesa POST "/api/v1/calls/$f4e_id/hold" "{\"extension\":\"$
 f4e_body attesa "$ui_status"
 check "POST …/hold {extension $f4e_ext} -> 200, held_by $f4e_ext (stato $ui_status)" \
     test "$ui_status $(f4e_view attesa)" = "200 ('$f4e_id', 'click_to_call', 'talking', '$f4e_ext', None)"
-sleep 1
+wait_for 10 f4e_bridge_has "ygg-hold-$f4e_id" holding 1 "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" || true
 f4e_bridges
 check "bridge show all ha il bridge ygg-hold-$f4e_id" eval 'ast_cli "bridge show all" | grep -qF "ygg-hold-$f4e_id"'
 check "ygg-hold-$f4e_id holding con la gamba verso il provider; nel bridge principale resta $f4e_ext" \
@@ -17059,7 +17059,7 @@ ui_status=$(f4e_api ripresa POST "/api/v1/calls/$f4e_id/resume" "{\"extension\":
 f4e_body ripresa "$ui_status"
 check "POST …/resume {extension $f4e_ext} -> 200, nessuna attesa (stato $ui_status)" \
     test "$ui_status $(f4e_view ripresa)" = "200 ('$f4e_id', 'click_to_call', 'talking', None, None)"
-sleep 1
+wait_for 10 f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_c2cring" "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" || true
 f4e_bridges
 check "il provider è di nuovo nel bridge principale con $f4e_ext" \
     f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_c2cring" "@tenant-$tenant_slug-sys_cmdas_$f4e_ext"
@@ -17087,7 +17087,7 @@ f4e_body cieco-stato "$ui_status"
 check "GET /api/v1/calls/{id} mentre $f4e_ext2 squilla -> 200 transferring (stato $ui_status)" \
     test "$ui_status $(f4e_get cieco-stato 'd["state"]')" = "200 transferring"
 check "$f4e_ext2 risponde" f4e_ctl tel f4e-157 answer
-sleep 1
+wait_for 10 f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" "Local/$f4e_ext2@tenant-$tenant_slug-sys_cmdtr_$f4e_ext" || true
 f4e_bridges
 check "ygg-call-$f4e_id ha il provider e la gamba verso $f4e_ext2 (sys_cmdtr_$f4e_ext)" \
     f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" "Local/$f4e_ext2@tenant-$tenant_slug-sys_cmdtr_$f4e_ext"
@@ -17153,14 +17153,13 @@ check "$f4e_ext2 nel bridge ygg-hold-$f4e_id2; nel principale la gamba di $f4e_e
         f4e_bridge_has "ygg-call-$f4e_id2" mixing 2 "@tenant-$tenant_slug-sys_dleg" "Local/$f4e_ext@tenant-$tenant_slug-sys_cmdas_$f4e_ext3"'
 check "$f4e_ext2 in attesa riceve la musica (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-157 rtpin 2 50
 check "$f4e_ext risponde" f4e_ctl tel f4e-156 answer
-sleep 1
-check "$f4e_ext sente $f4e_ext3 (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-156 rtpin 2 50
+check "$f4e_ext sente $f4e_ext3 (almeno 50 pacchetti RTP in 2 s)" wait_for 10 f4e_ctl tel f4e-156 rtpin 2 50
 ui_status=$(f4e_api completa POST "/api/v1/calls/$f4e_id2/transfer/complete")
 f4e_body completa "$ui_status"
 check "POST …/transfer/complete -> 200 talking, nessuna attesa né consultazione (stato $ui_status)" \
     test "$ui_status $(f4e_view completa)" = "200 ('$f4e_id2', 'phone', 'talking', None, None)"
 check "$f4e_ext3 riceve il BYE entro 10 s" f4e_ctl tel f4e-158 waitbye 10
-sleep 1
+wait_for 10 f4e_bridge_has "ygg-call-$f4e_id2" mixing 2 "PJSIP/$f4e_user2-" "Local/$f4e_ext@tenant-$tenant_slug-sys_cmdas_$f4e_ext3" || true
 f4e_bridges
 check "ygg-call-$f4e_id2 ha $f4e_ext2 e la gamba verso $f4e_ext" \
     f4e_bridge_has "ygg-call-$f4e_id2" mixing 2 "PJSIP/$f4e_user2-" "Local/$f4e_ext@tenant-$tenant_slug-sys_cmdas_$f4e_ext3"
@@ -17190,7 +17189,7 @@ check "POST …/transfer {$f4e_ext3 -> $f4e_ext, attended} -> 202 (stato $ui_sta
 check "$f4e_ext rifiuta con 486 entro 10 s" f4e_ctl tel f4e-156 incoming 10
 check "annullamento automatico: call.resumed con party $f4e_ext3 entro 10 s" \
     f4e_wait_event "$f4e_mark" "$f4e_id3" call.resumed "e['data']['party']['number'] == '$f4e_ext3'" 10
-sleep 1
+wait_for 10 f4e_bridge_has "ygg-call-$f4e_id3" mixing 2 "PJSIP/$f4e_user2-" "@tenant-$tenant_slug-sys_dleg" || true
 f4e_bridges
 ui_status=$(f4e_api annulla-stato GET "/api/v1/calls/$f4e_id3")
 f4e_body annulla-stato "$ui_status"
@@ -17289,7 +17288,8 @@ check "nessun numero esterno ($f4e_dest), CallerID ($f4e_out_cid), numero compos
     test "$f4e_n" = "0"
 f4e_n=$(grep -cE "${f4e_dest#0}|${f4e_out_cid#0}" /var/log/yggdrasil/yggdrasil.log || true)
 echo "   | righe dell'intero log del servizio con $f4e_dest o $f4e_out_cid: $f4e_n"
-check "nessuna riga dell'intero log del servizio con $f4e_dest o $f4e_out_cid" test "$f4e_n" = "0"
+check "nessuna riga dell'intero log del servizio con $f4e_dest o $f4e_out_cid (log presente e non vuoto)" \
+    eval '[ -s /var/log/yggdrasil/yggdrasil.log ] && test "$f4e_n" = "0"'
 check "audit e app_tokens letti da MongoDB" mongo_rec f4b-registri
 cp "$rec_relay_file" /root/f4e-registri.txt
 grep "^acme calls\." /root/f4e-registri.txt | sed 's/^/   | /' || true

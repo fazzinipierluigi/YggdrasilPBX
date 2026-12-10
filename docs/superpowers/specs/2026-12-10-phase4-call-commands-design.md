@@ -289,6 +289,10 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
 
 - `A`: interno del tenant con i context del §6.2 (non postazione, non chiuso); altrimenti 422
   `validation` su `extension`.
+  Nota del 2026-12-10 (revisione finale): anche un interno con un numero non di sole cifre
+  (per esempio `mario`) dà 422 su `extension`, con lo stesso messaggio («L'interno non esiste
+  o non può avviare un click-to-call.»). La regola delle sole cifre per le parti (§6.1) è
+  voluta: un interno così non sarebbe mai una parte della chiamata.
 - `D`: `^\+?[0-9*#]{1,32}$` **[scelta mia]** (quello che un telefono compone); altrimenti 422
   `validation` su `to`. Se la classe di `A` non ha una strada, lo dice il dialplan (passo 4): la
   v1 risponde comunque 202 e la chiamata finisce con l'esito `failed` negli eventi e nello
@@ -391,6 +395,18 @@ il tono passa a `T`, che rientra nel bridge principale accanto a una gamba che s
   `call_not_answered`.
 - Un comando per conto di un interno che non è una parte della chiamata: 409 `not_a_party`.
   Se l'interno è su entrambi i lati, vale il lato di chi chiama **[scelta mia]**.
+  Nota del 2026-12-10 (revisione finale): un trasferimento (cieco o assistito) apre una
+  consultazione nei context `sys_cmdtr_{A}`/`sys_cmdas_{A}`, che esistono solo per gli
+  interni con i context del §6.2. L'interno per conto di cui si trasferisce segue quindi le
+  regole di `A` del §7.2 (sole cifre, non postazione, non chiuso): altrimenti 422
+  `validation` su `extension` («L'interno non esiste o non può trasferire una chiamata.»),
+  prima di ogni invio alla sessione. Gli altri comandi chiedono solo un interno esistente.
+- Nota del 2026-12-10 (revisione finale): se un passo di un comando fallisce dopo che
+  l'`api_hold` è partito (assistito che non riesce a creare o chiamare la consultazione,
+  ripresa o annullamento che non riescono a riportare il lato in attesa), il ritorno del lato
+  in attesa manda anche `api_resume`, in un lotto: eventi e storico non restano con
+  un'attesa aperta. Se il passo fallito precede l'`api_hold` (attesa che non sposta il lato),
+  nessun marcatore.
 - Il lato in attesa, la consultazione e il lato di `A` in uscita sono canali che la sessione
   aspetta di veder sparire o spostarsi: la loro fine non chiude l'altra parte (diversamente da
   `Talking` del pezzo 4).
@@ -486,7 +502,11 @@ Nota del 2026-12-10 (Task 8): come il servizio fissa l'interno per conto di cui 
   Se uno dei due esce prima, si chiude anche l'altro, come nel cieco.
 - `held_by`: interno che ha messo in attesa, `null` senza attesa.
 - `consultation`: solo in `consulting`; `to` con lo stesso mascheramento dei numeri dello
-  storico (numero esterno mascherato senza `PersonalData: Lettura`).
+  storico: senza `PersonalData: Lettura` tutto ciò che non è un interno del tenant è
+  mascherato.
+  Nota del 2026-12-10 (revisione finale): la frase precedente diceva «numero esterno
+  mascherato». Era imprecisa: anche un numero corto che non è un interno (per esempio `112`) è
+  mascherato, come già diceva la nota del §9.5.
 - `call`: la chiamata come la vede l'istantanea degli eventi del pezzo 3 (stessi campi e
   mascheramenti di `data.call`), `null` se l'istantanea non la conosce ancora.
 - L'elenco è a cursore sull'`id`, solo chiamate del tenant presenti nel `CallRegistry`.
@@ -693,6 +713,11 @@ Azioni nuove: `Originate(AppOriginate)`, `MoveToHold { channel }`, `MoveToMain {
 - `;1` d'anello `ygg-c2c-*` in Stasis senza bridge e senza sessione (`A` ha risposto mentre il
   server era giù): si chiude (la chiamata verso `D` non è mai partita) **[scelta mia]**.
 - `ygg-cns-*` si tratta come `ygg-leg-*` (il `;2`, `-2`, non si chiude mai).
+  Nota del 2026-12-10 (revisione finale): una consultazione che fa da chi chiama (il
+  trasferito è uscito) non è in un `Dial`: la ricostruzione non le scrive l'esito `ANSWER`.
+- Nota del 2026-12-10 (revisione finale): un click-to-call rimasto nel suo bridge con il solo
+  `;1` d'anello (`D` uscita mentre il server era giù) non aspetta esiti: il `;1` si chiude con
+  il bridge, come ogni canale rimasto solo, senza esito né `continue`.
 - Le sessioni ricostruite sono `Talking` senza attesa e senza consultazione; i comandi valgono
   da subito.
 - Uno `StasisStart` `c2c,{slug}` senza sessione (risposta dopo un riavvio del server): il `;1`
@@ -762,7 +787,14 @@ del backup invariato. Sessioni, registro e consultazioni in memoria.
 | limiti click-to-call | 1 in squillo per interno, 10 per tenant |
 | attesa della risposta di una sessione | 5 s, poi 503 `call_control_unavailable`; scadenza della richiesta 5 s, comando scaduto scartato |
 | risoluzione delle parti | `BRIDGEPEER` del `;2` gemello, al più 4 passi (§6.1) |
+| storico | passo `click_to_call` (subject `A`): esito del `Dial` dello squillo di `A`, `non riuscito` se `A` non ha mai squillato (numero senza strada); passo `transfer` dall'API: `detail` = `cieco` o `con consultazione`, esito `Success`; nel registro chiamate (web e TUI) «Click-to-call dall'interno {A}» e, nella tabella, `Click-to-call` / `interno {A}` / esito |
 | e2e | sezione `f4e`, `[f4e]=16c` in `e2e_select`, dopo la `f4d` e prima della 17; interni 156, 157 e 158 (porte 5115, 5116 e 5117), numero esterno `0699887756` risposto dal provider, applicazioni `f4e-crm` e `f4e-lettore`, variabili e file con il prefisso `f4e_`; tutti da verificare liberi nell'intero script (il Task 9 li cambia se non lo sono) |
+
+Nota del 2026-12-10 (revisione finale): la riga «storico» riporta le etichette reali del
+collettore (`cdr/collector.rs`). Il §10.3 parla di `detail` = `blind` o `attended`, ma lo
+storico scrive `cieco` e `con consultazione`, come per i trasferimenti dal telefono. Il passo
+`click_to_call` senza squillo ha esito `non riuscito`. Il registro chiamate aveva un ramo
+generico per il passo (`click_to_call: 156`): ora ha frase, colonne e icona dello squillo.
 
 ## 16. Test (Rust)
 
