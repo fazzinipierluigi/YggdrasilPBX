@@ -477,6 +477,7 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
                 (None, _) => format!("Squilla {target}"),
             }
         }
+        "dnd" => format!("L'interno {subject} era in non disturbare"),
         "click_to_call" => {
             let start = format!("Click-to-call dall'interno {subject}");
             match (step.outcome.as_deref(), step.duration_ms) {
@@ -650,6 +651,12 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             outcome,
         ),
         "click_to_call" => ("Click-to-call", format!("interno {subject}"), outcome),
+        // L'esito è sempre `Success`: la frase dice già tutto.
+        "dnd" => (
+            "Non disturbare",
+            format!("interno {subject}"),
+            String::new(),
+        ),
         "transfer" => {
             let mut result = step.detail.clone().unwrap_or_default();
             if transfer_failed(step) {
