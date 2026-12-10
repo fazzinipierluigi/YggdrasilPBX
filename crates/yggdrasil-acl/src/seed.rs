@@ -550,6 +550,49 @@ fn revoke_applications_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(),
     })
 }
 
+/// Grant del modulo CallControl per ciascun ruolo built-in, aggiunte dalla
+/// versione 11 del seed (come `APPLICATIONS_GRANTS`).
+const CALL_CONTROL_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::CallControl, Level::Scrittura),
+    ("privacy-admin", Module::CallControl, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 11, come sono salvati su MongoDB.
+const CALL_CONTROL_MODULES: [&str; 1] = ["CallControl"];
+
+/// Aggiunge la grant di CallControl ai ruoli built-in che non ne hanno una
+/// (idempotente).
+fn grant_call_control_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in CALL_CONTROL_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie la grant di CallControl da TUTTI i ruoli del tenant.
+fn revoke_call_control_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": CALL_CONTROL_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALL_CONTROL_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -612,6 +655,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Applications: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_applications_to_builtin_roles,
             down: revoke_applications_from_all_roles,
+        },
+        MigrationStep {
+            version: 11,
+            description: "modulo CallControl: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_call_control_to_builtin_roles,
+            down: revoke_call_control_from_all_roles,
         },
     ],
 };
