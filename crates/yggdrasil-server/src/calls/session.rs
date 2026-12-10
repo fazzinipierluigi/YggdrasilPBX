@@ -319,6 +319,9 @@ pub enum CommandError {
     TransferInProgress,
     NoTransfer,
     Unavailable,
+    /// Nessuna chiamata con quell'`id` nel tenant (la sessione non lo
+    /// emette: lo dà il dispatcher).
+    NotFound,
 }
 
 impl CommandError {
@@ -332,6 +335,7 @@ impl CommandError {
             CommandError::TransferInProgress => "transfer_in_progress",
             CommandError::NoTransfer => "no_transfer",
             CommandError::Unavailable => "call_control_unavailable",
+            CommandError::NotFound => "not_found",
         }
     }
 }
@@ -748,6 +752,16 @@ impl CallSession {
             .as_ref()
             .map(|c| c.channel.as_str())
             .unwrap_or_default()
+    }
+
+    /// La consultazione in corso ha risposto.
+    pub fn consultation_answered(&self) -> bool {
+        self.consult.as_ref().is_some_and(|c| c.answered)
+    }
+
+    /// Canale del lato `side`; vuoto per la gamba prima della richiesta.
+    pub fn channel_of(&self, side: Side) -> String {
+        self.side_channel(side)
     }
 
     /// Interno del click-to-call; `None` per una chiamata del pezzo 4.

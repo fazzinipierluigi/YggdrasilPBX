@@ -209,12 +209,20 @@ pub async fn run_with_asterisk(
     let calls_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
     let calls_mongo = mongo.clone();
     let calls_registry = services.calls().clone();
+    let calls_astdb = hotdesk.backend.clone();
+    // Coda dei comandi sulle chiamate (click-to-call, attesa,
+    // trasferimenti): la v1 la trova in `ServicesShared::call_control`.
+    let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
+    services.attach_call_control(Some(crate::calls::CallControlLink::new(control_tx)));
     let calls_fut = async move {
         crate::calls::run_calls_app(
             calls_client,
             calls_url,
             calls_mongo,
             calls_registry,
+            calls_astdb,
+            control_rx,
+            ARI_APP.to_string(),
             async move { calls_cancel.cancelled().await },
         )
         .await;

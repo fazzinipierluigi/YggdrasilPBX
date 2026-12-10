@@ -435,8 +435,11 @@ pub struct ServicesShared {
     link: ServicesLink,
     /// Bus degli eventi in tempo reale (`GET /api/v1/events`).
     events: crate::events::EventBus,
-    /// Chiamate risposte nei bridge di `yggdrasil-calls` ([`crate::calls`]).
+    /// Chiamate nei bridge di `yggdrasil-calls` ([`crate::calls`]).
     calls: crate::calls::CallRegistry,
+    /// Coda dei comandi verso `yggdrasil-calls`, collegata da
+    /// `run_with_asterisk`; vuota senza Asterisk.
+    call_control: Arc<std::sync::RwLock<Option<crate::calls::CallControlLink>>>,
 }
 
 impl ServicesShared {
@@ -448,6 +451,23 @@ impl ServicesShared {
     /// Registro delle chiamate in Stasis (`yggdrasil-calls`).
     pub fn calls(&self) -> &crate::calls::CallRegistry {
         &self.calls
+    }
+
+    /// Coda dei comandi sulle chiamate (`yggdrasil-calls`); `None` se
+    /// Asterisk non è configurato.
+    pub fn call_control(&self) -> Option<crate::calls::CallControlLink> {
+        self.call_control
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Collega (o scollega, con `None`) la coda dei comandi sulle chiamate.
+    pub fn attach_call_control(&self, link: Option<crate::calls::CallControlLink>) {
+        *self
+            .call_control
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = link;
     }
 
     /// Registro delle sale aperte.
