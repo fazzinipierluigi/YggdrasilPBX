@@ -106,16 +106,16 @@
 - Produces: fixture JSONL nel formato di `tests/fixtures/cdr/commands/*.jsonl`, scene `dnd_voicemail`, `dnd_busy`, `dnd_follow_me_final`, `dnd_ring_group_member`, `dnd_queue_agent`, `dnd_toggle_code`.
 - Produces: il resoconto con una riga per V1-V9 (verdetto **REALIZZABILE**, **REALIZZABILE CON AVVERTENZA** o **IRREALIZZABILE**), la tabella dei produttori (parametro del DND locale, fonte ufficiale con URL e versione del firmware, oppure «non confermato»), e i vincoli per i task.
 
-- [ ] **Step 1: Codici liberi.** Con grep sul generatore e sulla validazione: `*76`, `*78`, `*79` non sono codici né pattern esistenti; nessun interno può cominciare con `*` (`validate_identifier`). Annotare nel resoconto.
-- [ ] **Step 2: Prova V1 e V2** (`as-feature-event` → 489; hint su `Custom:` con NOTIFY `confirmed`/`terminated`, persistenza dopo `core restart now`). Se V1 mostra che Asterisk accetta il pacchetto, fermarsi e chiedere al coordinatore con l'evidenza (log SIPp e di Asterisk).
-- [ ] **Step 3: Prova V3, V4 e V6** (`ygg-dnd` via ARI; chiamata diretta in DND con casella, senza casella, con follow-me attivo e passo finale, con `yggdrasil-calls` connessa e un finto server ARI che registra gli `StasisStart`; membro di ring group). Se uno fallisce, fermarsi e chiedere.
-- [ ] **Step 4: Prova V5, V7 e V8** (operatore di coda con l'hint combinato, anche con tutti gli operatori in DND e `max_wait_s`: chi chiama esce a tempo; postazione `*11`/`*12`/`*76`; suoni installati per `it` ed `en`). Se una fallisce, applicare il ripiego del §17.
-- [ ] **Step 5: Fixture (V9).** Registrare le sei scene; togliere gli indirizzi IP della rete di prova.
-- [ ] **Step 6: Produttori.** Per Yealink, Poly, Snom, Grandstream e Fanvil cercare il parametro che spegne il DND locale nella guida dell'amministratore o nel riferimento dei parametri del produttore (non forum, non fornitori terzi); per Yealink e Poly anche il parametro della feature key sync e il suo valore predefinito. Scrivere fonte e parametro nel resoconto; «non confermato» dove manca una fonte ufficiale.
-- [ ] **Step 7: Resoconto e ripieghi.** Scrivere il resoconto (ambiente, tabella degli esiti, tabella dei produttori, vincoli). Per ogni voce non **REALIZZABILE** applicare il ripiego del §17 con una nota datata nella spec (§17 e i § toccati, §8.3 per i produttori) e nei passi dei Task 2, 5, 6, 7 e 11 di questo piano.
-- [ ] **Step 8: Contratti.** Aggiungere a `config_gen.rs` funzioni e costanti dei Produces, con il test unitario `dnd_contract_values` che le confronta con i Valori. Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony dnd_contract`. Atteso: PASS.
-- [ ] **Step 9: fmt e clippy puliti**
-- [ ] **Step 10: Commit.** `test: prova su Asterisk del non disturbare, produttori, fixture e contratti`
+- [x] **Step 1: Codici liberi.** Con grep sul generatore e sulla validazione: `*76`, `*78`, `*79` non sono codici né pattern esistenti; nessun interno può cominciare con `*` (`validate_identifier`). Annotare nel resoconto.
+- [x] **Step 2: Prova V1 e V2** (`as-feature-event` → 489; hint su `Custom:` con NOTIFY `confirmed`/`terminated`, persistenza dopo `core restart now`). Se V1 mostra che Asterisk accetta il pacchetto, fermarsi e chiedere al coordinatore con l'evidenza (log SIPp e di Asterisk).
+- [x] **Step 3: Prova V3, V4 e V6** (`ygg-dnd` via ARI; chiamata diretta in DND con casella, senza casella, con follow-me attivo e passo finale, con `yggdrasil-calls` connessa e un finto server ARI che registra gli `StasisStart`; membro di ring group). Se uno fallisce, fermarsi e chiedere.
+- [x] **Step 4: Prova V5, V7 e V8** (operatore di coda con l'hint combinato, anche con tutti gli operatori in DND e `max_wait_s`: chi chiama esce a tempo; postazione `*11`/`*12`/`*76`; suoni installati per `it` ed `en`). Se una fallisce, applicare il ripiego del §17.
+- [x] **Step 5: Fixture (V9).** Registrare le sei scene; togliere gli indirizzi IP della rete di prova.
+- [x] **Step 6: Produttori.** Per Yealink, Poly, Snom, Grandstream e Fanvil cercare il parametro che spegne il DND locale nella guida dell'amministratore o nel riferimento dei parametri del produttore (non forum, non fornitori terzi); per Yealink e Poly anche il parametro della feature key sync e il suo valore predefinito. Scrivere fonte e parametro nel resoconto; «non confermato» dove manca una fonte ufficiale.
+- [x] **Step 7: Resoconto e ripieghi.** Scrivere il resoconto (ambiente, tabella degli esiti, tabella dei produttori, vincoli). Per ogni voce non **REALIZZABILE** applicare il ripiego del §17 con una nota datata nella spec (§17 e i § toccati, §8.3 per i produttori) e nei passi dei Task 2, 5, 6, 7 e 11 di questo piano.
+- [x] **Step 8: Contratti.** Aggiungere a `config_gen.rs` funzioni e costanti dei Produces, con il test unitario `dnd_contract_values` che le confronta con i Valori. Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony dnd_contract`. Atteso: PASS.
+- [x] **Step 9: fmt e clippy puliti**
+- [x] **Step 10: Commit.** `test: prova su Asterisk del non disturbare, produttori, fixture e contratti`
 
 ### Task 2: Dialplan del non disturbare (parallelo ai Task 3, 4, 5 e 6)
 
@@ -127,7 +127,7 @@
 - Consumes: i contratti del Task 1; `follow_me_on_test`, `vm::box_goto`, `caller_steps`, `DENIED_SOUND`, `exten_block`.
 - Produces: nel dialplan di ogni tenant con almeno un interno che non è una postazione: i controlli del §6.2, `sys_dnd`, `sys_dndset`, gli exten `*76`, `*78`, `*79`, `*76{n}` e i loro hint, i passi di `sys_hotdesk` del §7; una volta sola nel file, `[ygg-dnd]`.
 
-- [ ] **Step 1: Test** in `dnd_dialplan.rs` (tenant `acme`, interno `101` con casella e `vm_on_no_answer`, `102` senza casella, `103` con follow-me attivo e passo finale coda `500`, postazione `190`):
+- [x] **Step 1: Test** in `dnd_dialplan.rs` (tenant `acme`, interno `101` con casella e `vm_on_no_answer`, `102` senza casella, `103` con follow-me attivo e passo finale coda `500`, postazione `190`):
   - `dnd_check_after_filter_before_follow_me`: nell'exten di `101` con filtro e follow-me, l'ordine è `filter_check`, `GotoIf($["${DB(ygg/acme/dnd/101)}"="1"]?dnd)`, `follow_me_check`, …, `(dnd)UserEvent(YggStep,kind: dnd,extension: 101)`;
   - `dnd_exit_voicemail` (`101`: dopo il marcatore il `Goto` della casella con il saluto «non disponibile»), `dnd_exit_busy` (`102`: `Hangup(17)`), `dnd_exit_follow_me_final_step` (`103`: `GotoIf` sul follow-me attivo verso i passi della coda `500`, altrimenti l'uscita come senza follow-me);
   - `dnd_check_before_desk_and_mobile`: il controllo precede `desk_steps`, `contacts_steps` e il `Dial` con `mob_`;
@@ -140,12 +140,24 @@
   - `dnd_codes_are_service_codes`: `*76`, `*78`, `*79` in `SERVICE_CODES`; `*76101` è un numero interno per `is_internal_number`;
   - `hotdesk_login_logout_copy_dnd`; `ygg_dnd_control_context` (operazioni, `FILTER`, `DIALPLAN_EXISTS` su `sys_dndset`, `clear` senza controllo d'esistenza); `no_dnd_for_desks` (nessun controllo nell'exten di `190`, nessun exten di `190` in `sys_dnd`);
   - i test del pezzo 4 `no_bare_dial`, `hangup_keeps_dial_cause`, `inherited_vars_complete`, `no_g_or_f_options` sul tenant completo.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony dnd_dialplan::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** controlli, context, codici, hint e control context secondo §6.2-§6.4 e §7, con i ripieghi del Task 1.
-- [ ] **Step 4: Snapshot e test esistenti.** `cargo insta review` deve mostrare solo le aggiunte. Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony config_gen stasis_dialplan commands_dialplan dnd_dialplan queue_followme_dialplan secretary_filter recording`. Atteso: PASS.
-- [ ] **Step 5: Il server compila e i suoi test sul dialplan passano.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server config:: telephony_end_to_end`. Atteso: PASS.
-- [ ] **Step 6: fmt e clippy puliti**
-- [ ] **Step 7: Commit.** `feat: non disturbare nel dialplan, codici *76 *78 *79 e spia del telefono`
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony dnd_dialplan::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** controlli, context, codici, hint e control context secondo §6.2-§6.4 e §7, con i ripieghi del Task 1.
+- [x] **Step 4: Snapshot e test esistenti.** `cargo insta review` deve mostrare solo le aggiunte. Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony config_gen stasis_dialplan commands_dialplan dnd_dialplan queue_followme_dialplan secretary_filter recording`. Atteso: PASS.
+- [x] **Step 5: Il server compila e i suoi test sul dialplan passano.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server config:: telephony_end_to_end`. Atteso: PASS.
+- [x] **Step 6: fmt e clippy puliti**
+- [x] **Step 7: Commit.** `feat: non disturbare nel dialplan, codici *76 *78 *79 e spia del telefono`
+
+Nota del 2026-12-10 (Task 1). Tutte le voci sono riuscite e nessun ripiego si applica. Resoconto: `docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`.
+- `ygg-dnd` non ha `light`.
+- Gli errori sono sempre `UserEvent(YggDnd,req: …,status: error)`, anche per `desk` con un
+  numero che non è una postazione.
+- `clear` non controlla che l'interno esista.
+- `seed` a chiave presente risponde `YggDnd` con `dnd` = `prev` = valore e `source: sync`.
+- `YGG_SRC` si filtra con `FILTER(a-z,…)`.
+- I due `DEVICE_STATE` in `sys_hotdesk` funzionano (V7). Per i codici da una postazione basta il
+  `YGG_CALLER` del context `as_`.
+- Con tutti i membri in DND, il `Dial` del ring group finisce subito con `BUSY`: chi chiama
+  riceve 486 (V6).
 
 ### Task 3: Modulo `Presence` e seed 12 (parallelo ai Task 2, 4, 5 e 6)
 
@@ -155,12 +167,12 @@
 **Interfaces:**
 - Produces: `Module::Presence` (serializzato `"Presence"`), ultimo di `Module::ALL: [Module; 22]`; seed 12 con `PRESENCE_GRANTS = [("tenant-admin", Module::Presence, Level::Scrittura), ("privacy-admin", Module::Presence, Level::Nessuno)]`, aggiunta idempotente e rimozione come la 11.
 
-- [ ] **Step 1: Test.** `presence_module` (etichetta e descrizione dei Valori, ultimo, `ALL.len() == 22`); `seed_12_grants_presence` (grant dopo il seed, secondo giro invariato, rimozione); `presence_grantable_to_applications`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl presence seed_12`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** variante, etichette e seed 12.
-- [ ] **Step 4: Aggiornare i conteggi** (21 → 22 e gli elenchi attesi). Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_applications:: api_v1_users:: users_service:: roles_service:: tui_channel:: seed`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: modulo Presence per la presenza e il non disturbare, seed 12`
+- [x] **Step 1: Test.** `presence_module` (etichetta e descrizione dei Valori, ultimo, `ALL.len() == 22`); `seed_12_grants_presence` (grant dopo il seed, secondo giro invariato, rimozione); `presence_grantable_to_applications`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl presence seed_12`. Atteso: FAIL.
+- [x] **Step 3: Implementare** variante, etichette e seed 12.
+- [x] **Step 4: Aggiornare i conteggi** (21 → 22 e gli elenchi attesi). Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_applications:: api_v1_users:: users_service:: roles_service:: tui_channel:: seed`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: modulo Presence per la presenza e il non disturbare, seed 12`
 
 ### Task 4: Dominio della presenza e richiesta a `ygg-dnd` (parallelo ai Task 2, 3, 5 e 6)
 
@@ -174,12 +186,21 @@
 - Produces (`yggdrasil_ari::AstDbClient`): `pub async fn dnd(&self, slug: &str, extension: &str, op: DndOp, source: &str) -> Result<DndReply, AstDbError>` con `pub enum DndOp { On, Off, Seed, Clear }` e `pub struct DndReply { pub req: String, pub dnd: bool, pub prev: bool }`; `pub async fn dnd_desk(&self, slug: &str, desk: &str) -> Result<(), AstDbError>`. Stessi controlli e tempo massimo di `follow_me_op`.
 - Produces (server): metodi `dnd` e `dnd_desk` nel trait `AstDb` di `services/astdb.rs` e nel suo finto, che registra le richieste e risponde con un valore configurabile.
 
-- [ ] **Step 1: Test.** `presence_store.rs`: `defaults_when_missing`, `set_dnd_copy_reports_change` (stesso valore → `false`), `set_status_roundtrip`, `list_cursor_by_number`, `delete_removes`; serde `status_wire_names` (i cinque valori), `source_wire_names`. ARI: `dnd_control_request` (variabili `YGG_OP`, `YGG_SRC`, `YGG_SLUG`, `YGG_EXT` sul canale `Local/answer@ygg-dnd`; risposta `YggDnd` con lo stesso `req` → `DndReply`; `status: error` → `AstDbError::Failed`; nessuna risposta → `Timeout`; slug o interno non validi rifiutati senza richiesta).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony presence_store::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-ari dnd_control`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** modulo, client e trait con il finto.
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server hotdesk follow_me secretary`. Atteso: PASS, test esistenti invariati salvo il finto.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: documento della presenza e richieste al context ygg-dnd`
+- [x] **Step 1: Test.** `presence_store.rs`: `defaults_when_missing`, `set_dnd_copy_reports_change` (stesso valore → `false`), `set_status_roundtrip`, `list_cursor_by_number`, `delete_removes`; serde `status_wire_names` (i cinque valori), `source_wire_names`. ARI: `dnd_control_request` (variabili `YGG_OP`, `YGG_SRC`, `YGG_SLUG`, `YGG_EXT` sul canale `Local/answer@ygg-dnd`; risposta `YggDnd` con lo stesso `req` → `DndReply`; `status: error` → `AstDbError::Failed`; nessuna risposta → `Timeout`; slug o interno non validi rifiutati senza richiesta).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony presence_store::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-ari dnd_control`. Atteso: FAIL.
+- [x] **Step 3: Implementare** modulo, client e trait con il finto.
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server hotdesk follow_me secretary`. Atteso: PASS, test esistenti invariati salvo il finto.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: documento della presenza e richieste al context ygg-dnd`
+
+Nota del 2026-12-10 (Task 1, V3). Resoconto: `docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`.
+- La risposta arriva dal `;1` di `Local/answer@ygg-dnd-XXXXXXXX`.
+- `ygg-dnd` va in `CONTROL_CONTEXTS`, e `YggDnd` e `YggDndDesk` vanno in `deliver` (ruling del
+  preflight, confermato dal vivo).
+- Per ogni operazione il client accetta tutti e due i nomi d'evento con il proprio `req`:
+  `status: error` arriva sempre come `YggDnd`.
+- Un `YggDnd` di successo non ha `status`: si riconosce da `dnd` e `prev`.
+- Nessun `DndOp::Light`: V2 è riuscita.
 
 ### Task 5: Provisioning — tasto «Non disturbare» e DND locale spento (parallelo ai Task 2, 3, 4 e 6)
 
@@ -191,12 +212,24 @@
 - Consumes: la tabella dei produttori del resoconto del Task 1; `DND_TOGGLE_CODE`.
 - Produces: `ServiceCode::Dnd` (`code()` = `*76`, `default_label()` = «Non disturbare»); in `resolve_keys`, `KeyKind::Service { code: Dnd }` → `KeyAction::Blf { number: format!("*76{n}") }` con `n` il numero della linea 1 del profilo, o `KeyWarning::Orphan { reason: "nessun interno sulla linea 1" }`.
 
-- [ ] **Step 1: Test.** `dnd_key_resolves_to_blf_on_line_one` (linea 1 `101` → `Blf { number: "*76101" }`, etichetta «Non disturbare»; postazione `190` → `*76190`); `dnd_key_orphan_without_line`; `dnd_key_not_on_dect` (base Gigaset: nessun tasto, comportamento di oggi per `keys = 0`); `dnd_key_label_fits`; per ogni produttore confermato `local_dnd_disabled_<produttore>` (la riga esatta del resoconto nel file generato, prima delle righe aggiuntive dei template); `local_dnd_only_confirmed_vendors` (nessuna riga per un produttore «non confermato»); `feature_key_sync_never_enabled` (Yealink: nessun `account.X.feature_key_sync = 1`; Poly: nessun `voIpProt.SIP.serverFeatureControl.dnd="1"`, o i parametri del resoconto); il tasto BLF `*76101` nel formato di ogni generatore (Yealink tipo 16, Snom `blf sip:*76101@…`, Fanvil `*76101@1/bc`, Grandstream BLF, Poly `attendant.resourceList`).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony keys:: provisioning`. Atteso: FAIL sui test nuovi.
-- [ ] **Step 3: Implementare** variante, risoluzione e righe del DND locale.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server phones provisioning phone_keys`. Atteso: PASS; gli snapshot dei file generati cambiano solo per la riga del DND locale.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: tasto Non disturbare e DND locale spento nel provisioning dei telefoni`
+- [x] **Step 1: Test.** `dnd_key_resolves_to_blf_on_line_one` (linea 1 `101` → `Blf { number: "*76101" }`, etichetta «Non disturbare»; postazione `190` → `*76190`); `dnd_key_orphan_without_line`; `dnd_key_not_on_dect` (base Gigaset: nessun tasto, comportamento di oggi per `keys = 0`); `dnd_key_label_fits`; per ogni produttore confermato `local_dnd_disabled_<produttore>` (la riga esatta del resoconto nel file generato, prima delle righe aggiuntive dei template); `local_dnd_only_confirmed_vendors` (nessuna riga per un produttore «non confermato»); `feature_key_sync_never_enabled` (Yealink: nessun `account.X.feature_key_sync = 1`; Poly: nessun `voIpProt.SIP.serverFeatureControl.dnd="1"`, o i parametri del resoconto); il tasto BLF `*76101` nel formato di ogni generatore (Yealink tipo 16, Snom `blf sip:*76101@…`, Fanvil `*76101@1/bc`, Grandstream BLF, Poly `attendant.resourceList`).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony keys:: provisioning`. Atteso: FAIL sui test nuovi.
+- [x] **Step 3: Implementare** variante, risoluzione e righe del DND locale.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server phones provisioning phone_keys`. Atteso: PASS; gli snapshot dei file generati cambiano solo per la riga del DND locale.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: tasto Non disturbare e DND locale spento nel provisioning dei telefoni`
+
+Nota del 2026-12-10 (Task 1, produttori). Resoconto: `docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`.
+- Righe del DND locale confermate:
+  - Yealink: `features.dnd.allow = 0`;
+  - Poly: `feature.doNotDisturb.enable = 0`;
+  - Snom: `no_dnd` = `on` (`<no_dnd perm="…">on</no_dnd>`);
+  - Grandstream: `P8446 = 0`, nei modelli GRP261x, GRP26xx e GXP21xx.
+- **Fanvil non confermato**: nessuna riga, e `local_dnd_only_confirmed_vendors` lo controlla.
+- `feature_key_sync_never_enabled` usa i nomi ufficiali, assenti o `0`:
+  - Yealink: `features.feature_key_sync.enable` e `account.X.feature_key_sync.enable`, non
+    `account.X.feature_key_sync`;
+  - Poly: `voIpProt.SIP.serverFeatureControl.dnd`.
 
 ### Task 6: Storico — passo `dnd` (parallelo ai Task 2, 3, 4 e 5)
 
@@ -208,12 +241,22 @@
 - Consumes: le fixture `cdr/dnd/` e `MARKER_DND` del Task 1.
 - Produces: passo `dnd` (subject l'interno, esito `Success`) nei record; nessuna API nuova.
 
-- [ ] **Step 1: Test.** Unitario `dnd_marker_opens_step`; `cdr_dnd.rs` un test per fixture: `dnd_voicemail` (passi `dnd` poi casella, `outcome` della casella), `dnd_busy` (`dnd`, `outcome` `busy`), `dnd_follow_me_final` (`dnd` poi i passi della coda), `dnd_ring_group_member` (nessun passo `dnd` né `ring` per il membro in DND), `dnd_queue_agent` (nessun passo per l'operatore in DND), `dnd_toggle_code` (nessun record di chiamata o un record di servizio come per `*21`, secondo la fixture: il test fissa quello che l'esistente fa per `*21`). Pannello e TUI: `dnd_step_phrase` («L'interno 101 era in non disturbare», colonne `Non disturbare` / `interno 101`).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server cdr::collector cdr_dnd::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** il passo e le frasi.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `cdr_stasis:: cdr_commands:: cdr_writer:: events_calls::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-ui cdr` e `-p yggdrasil-tui cdr`. Atteso: PASS, test esistenti invariati.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: lo storico mostra le chiamate arrivate a un interno in non disturbare`
+- [x] **Step 1: Test.** Unitario `dnd_marker_opens_step`; `cdr_dnd.rs` un test per fixture: `dnd_voicemail` (passi `dnd` poi casella, `outcome` della casella), `dnd_busy` (`dnd`, `outcome` `busy`), `dnd_follow_me_final` (`dnd` poi i passi della coda), `dnd_ring_group_member` (nessun passo `dnd` né `ring` per il membro in DND), `dnd_queue_agent` (nessun passo per l'operatore in DND), `dnd_toggle_code` (nessun record di chiamata o un record di servizio come per `*21`, secondo la fixture: il test fissa quello che l'esistente fa per `*21`). Pannello e TUI: `dnd_step_phrase` («L'interno 101 era in non disturbare», colonne `Non disturbare` / `interno 101`).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server cdr::collector cdr_dnd::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** il passo e le frasi.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `cdr_stasis:: cdr_commands:: cdr_writer:: events_calls::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-ui cdr` e `-p yggdrasil-tui cdr`. Atteso: PASS, test esistenti invariati.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: lo storico mostra le chiamate arrivate a un interno in non disturbare`
+
+Nota del 2026-12-10 (Task 1, fixture). Resoconto: `docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`.
+- In `dnd_follow_me_final` il passo finale è il **ring group 600**, non una coda. Il test
+  aspetta `dnd` e poi i passi del ring group.
+- `dnd_ring_group_member` non ha alcun marcatore `dnd`: il membro 102 si vede solo dalla gamba
+  `Local/m1@…` chiusa con `cause: 17`.
+- In `dnd_queue_agent` l'operatore in DND non compare affatto.
+- In `dnd_busy` il canale di chi chiama chiude con `cause: 17`.
+- In `dnd_toggle_code` c'è solo un `YggDnd` dal canale `PJSIP/acme-100-…`, nessun `YggStep`.
+- Con tutti i membri di un ring group in DND, il `no_answer` arriva subito.
 
 ### Task 7: Servizio della presenza, eventi del dialplan e riallineamento (dopo i Task 2 e 4)
 
@@ -231,7 +274,7 @@
   - `pub async fn run_presence_events(…)` (task sequenziale sugli `YggDnd`, come `run_hotdesk_events`), `pub async fn reconcile_presence(state)` (§6.5), chiamato dove gira `reconcile_hotdesk`;
   - errore `ServiceError::Unavailable` con `code` `presence_unavailable` per i 503.
 
-- [ ] **Step 1: Test** in `presence_service.rs` (finto `AstDb`, MongoDB del pool):
+- [x] **Step 1: Test** in `presence_service.rs` (finto `AstDb`, MongoDB del pool):
   - `scope_all_and_only` (con `Only("101")`: `102` → `NotFound`; l'elenco ha solo `101`); `desk_or_unknown_not_found`;
   - `set_dnd_waits_for_reply` (la copia cambia solo dopo la risposta con il `req`), `set_dnd_same_value_still_written` (richiesta inviata; con `prev` uguale nessun audit e nessun `announce`), `stale_copy_patch_realigns` (copia `false`, chiave `1`, `PATCH {"dnd": true}` → richiesta, `prev` `1`, nessun audit, copia `true`, `announce` con `source: Sync`), `set_dnd_unavailable_changes_nothing` (timeout → 503 `presence_unavailable`, copia invariata), `status_without_asterisk`, `patch_both_dnd_first` (503 sul `dnd` → `status` invariato);
   - `phone_event_updates_copy_and_publishes` (`YggDnd` con `source: phone` → copia, un `announce` con `source: Phone`, nessun audit), `duplicate_req_not_republished`, `concurrent_api_and_phone_ordered`, `foreign_slug_ignored` (slug `acme-1` con tenant `acme`: ignorato), `invalid_values_ignored`;
@@ -239,11 +282,18 @@
   - `desk_login_from_panel_refreshes_light`, `delete_extension_clears` (documento cancellato, richiesta `Clear`);
   - `audit_only_real_changes` (voci `presence.dnd` e `presence.status` con attore e dettagli dei Valori, nessuna per i noop e per il telefono);
   - `backup_catalog_has_presence`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server presence_service::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** servizio, task, riallineamento, aggancio a postazioni, cancellazione e backup; lucchetto per tenant sulle scritture del DND (§11.3).
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `hotdesk follow_me secretary backup extensions_service`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: servizio della presenza con copia in MongoDB e riallineamento da AstDB`
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server presence_service::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** servizio, task, riallineamento, aggancio a postazioni, cancellazione e backup; lucchetto per tenant sulle scritture del DND (§11.3).
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `hotdesk follow_me secretary backup extensions_service`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: servizio della presenza con copia in MongoDB e riallineamento da AstDB`
+
+Nota del 2026-12-10 (Task 1). Resoconto: `docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`.
+- Un `YggDnd` del telefono arriva dal canale `PJSIP/…` di chi chiama, con `source: phone` e
+  `req` presente ma **vuoto**: è un cambio dal telefono, mai una risposta.
+- Le risposte hanno `req` pieno e vengono dai canali `Local/answer@ygg-dnd-…`.
+- La spia `Custom:` sopravvive al riavvio di Asterisk (V2): la riconciliazione non riscrive le
+  spie degli interni, e il `desk` delle postazioni resta come da spec.
 
 ### Task 8: Eventi — `presence.changed`, `extension.state` con `dnd` e `desk` (dopo il Task 7)
 
@@ -255,14 +305,14 @@
 - Consumes: `PresenceChange` e l'aggancio `announce` del Task 7; lo specchio `Extension::occupant`.
 - Produces: `presence.changed` nel catalogo (`Module::Presence`, `Level::Elenco`, descrizione del §10.1); `ExtensionTracker::set_dnd(tenant, extension, dnd)` e `ExtensionTracker::set_desks(tenant, occupancy: BTreeMap<String /* postazione */, String /* occupante */>)`; `pub fn state_of(&self, tenant, extension) -> Option<ExtensionStateData>` per la risorsa v1 (Task 9).
 
-- [ ] **Step 1: Test.**
+- [x] **Step 1: Test.**
   - `events_presence.rs`: `presence_changed_catalog` (nome, permesso, descrizione; `presence.*` ora si sottoscrive, un tipo sconosciuto `presence.x` resta rifiutato); `presence_changed_shape` (campi del §10.1); `presence_snapshot_only_with_permission`; `other_tenant_never_receives`; `no_event_without_change`.
   - `events_extensions.rs`: `extension_state_dnd_and_desk` (campi nuovi, evento al cambio di `dnd`); `desk_activity_counts_for_occupant` (canale `Ringing` sull'endpoint `acme-190` con `102` seduto → `102` `ringing`); `desk_registered_counts_for_occupant`; `desk_release_restores` (dopo l'uscita `desk: null` e solo l'endpoint di `102`); i test del pezzo 3 aggiornati solo per i due campi nuovi nella forma.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server events_presence:: events_extensions::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** catalogo, modello, tracciatore, istantanea e `announce`.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `events_calls:: events_ws:: api_v1_events presence_service:: api_v1_openapi`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: evento presence.changed e stato degli interni con non disturbare e postazione`
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server events_presence:: events_extensions::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** catalogo, modello, tracciatore, istantanea e `announce`.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `events_calls:: events_ws:: api_v1_events presence_service:: api_v1_openapi`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: evento presence.changed e stato degli interni con non disturbare e postazione`
 
 ### Task 9: Rotte v1 della presenza (dopo i Task 3 e 8, parallelo al Task 10)
 
@@ -274,12 +324,12 @@
 - Consumes: `services::presence` (Task 7), `ExtensionTracker::state_of` (Task 8), `Module::Presence` (Task 3).
 - Produces: `Presence` della v1 come nel §9.4 della spec, con `ToSchema`; tre rotte dei Valori; `PresencePatch { dnd: Option<bool>, status: Option<PresenceStatus> }` con `deny_unknown_fields`.
 
-- [ ] **Step 1: Test** in `api_v1_presence.rs`: per ogni rotta 200 con la sessione dell'amministratore e con un'applicazione `Presence: Scrittura`, 401 senza credenziale, 403 senza `Presence` (e con `Presence: Elenco` su `PATCH` e su `GET /{extension}`); `not_found_cases` (inesistente, postazione, interno di `beta`); `validation_cases` (`status` sconosciuto con `field` `status`, `dnd` stringa, corpo `{}`, campo sconosciuto, filtro `dnd=forse`); `unavailable_without_ari` (503 `presence_unavailable` per `dnd`, 200 per il solo `status`); `list_cursor_and_filters`; `state_field` (`null` senza tracciatore, presente con); audit visibile dopo un `PATCH`; inventario OpenAPI verde.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_presence::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** handler sottili, `#[utoipa::path]`, `PermissionDeclaration`.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `api_v1_openapi ui_routes_declared permissions api_v1_calls::`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: presenza e non disturbare nella v1 con il permesso Presence`
+- [x] **Step 1: Test** in `api_v1_presence.rs`: per ogni rotta 200 con la sessione dell'amministratore e con un'applicazione `Presence: Scrittura`, 401 senza credenziale, 403 senza `Presence` (e con `Presence: Elenco` su `PATCH` e su `GET /{extension}`); `not_found_cases` (inesistente, postazione, interno di `beta`); `validation_cases` (`status` sconosciuto con `field` `status`, `dnd` stringa, corpo `{}`, campo sconosciuto, filtro `dnd=forse`); `unavailable_without_ari` (503 `presence_unavailable` per `dnd`, 200 per il solo `status`); `list_cursor_and_filters`; `state_field` (`null` senza tracciatore, presente con); audit visibile dopo un `PATCH`; inventario OpenAPI verde.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_presence::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** handler sottili, `#[utoipa::path]`, `PermissionDeclaration`.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `api_v1_openapi ui_routes_declared permissions api_v1_calls::`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: presenza e non disturbare nella v1 con il permesso Presence`
 
 ### Task 10: Pannello e TUI (dopo i Task 3, 5 e 7, parallelo al Task 9)
 
@@ -292,13 +342,13 @@
 - Consumes: `services::presence` (con `PresenceScope::All`, `source` `Panel` o `Tui`), `PresenceStatus::label_it`, `PresenceSource::label_it`, `ServiceCode::Dnd`.
 - Produces: server function `PresenceRead`, `PresenceSetDnd`, `PresenceSetStatus` (nomi a scelta del costruttore, dichiarate nell'inventario delle rotte del pannello); messaggi del canale TUI per leggere e scrivere.
 
-- [ ] **Step 1: Test.** `ui_presence.rs`: scheda visibile con `Presence: Lettura` in sola lettura, nascosta senza, con interruttore e scelta con `Scrittura`; `set_dnd_from_panel` (`source` `panel`, audit); `unavailable_message` (testo di `ASTERISK_UNAVAILABLE` delle postazioni o uno equivalente della presenza); distintivo «Non disturbare» nell'elenco con `Presence: Elenco`; il tipo di tasto «Non disturbare» nella pagina dei tasti; inventario delle server function verde. TUI: righe «Non disturbare» e «Stato», `d` e `p` con `Scrittura`, ignorati senza; colonna «DND»; canale con i permessi.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_presence:: tui_channel::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui extensions`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con i soli componenti rust-ui già usati nelle schede dell'interno (`SectionCard`, `ToggleField`, `Badge`, la scelta usata dal follow-me o dalle destinazioni).
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `ui_routes_declared ui_call_apps:: phone_keys`. Atteso: PASS.
-- [ ] **Step 5: Controllo visivo** sulla demo locale (`run-demo.sh`, 127.0.0.1:8090): scheda «Presenza» e distintivo nei temi chiaro e scuro; nessun controllo nativo.
-- [ ] **Step 6: fmt e clippy puliti**
-- [ ] **Step 7: Commit.** `feat: presenza e non disturbare nel pannello e nella TUI`
+- [x] **Step 1: Test.** `ui_presence.rs`: scheda visibile con `Presence: Lettura` in sola lettura, nascosta senza, con interruttore e scelta con `Scrittura`; `set_dnd_from_panel` (`source` `panel`, audit); `unavailable_message` (testo di `ASTERISK_UNAVAILABLE` delle postazioni o uno equivalente della presenza); distintivo «Non disturbare» nell'elenco con `Presence: Elenco`; il tipo di tasto «Non disturbare» nella pagina dei tasti; inventario delle server function verde. TUI: righe «Non disturbare» e «Stato», `d` e `p` con `Scrittura`, ignorati senza; colonna «DND»; canale con i permessi.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_presence:: tui_channel::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui extensions`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con i soli componenti rust-ui già usati nelle schede dell'interno (`SectionCard`, `ToggleField`, `Badge`, la scelta usata dal follow-me o dalle destinazioni).
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `ui_routes_declared ui_call_apps:: phone_keys`. Atteso: PASS.
+- [x] Saltato (2026-12-10): controllo visivo non fatto, servirebbe ricostruire i container yggdrasil-demo* dell'utente; da vedere sulla demo dopo il merge
+- [x] **Step 6: fmt e clippy puliti**
+- [x] **Step 7: Commit.** `feat: presenza e non disturbare nel pannello e nella TUI`
 
 ### Task 11: Prova end-to-end f4f (dopo i Task 1-10)
 
@@ -310,11 +360,19 @@
 - Consumes: il prodotto completo; gli aiuti `sipp_relay`, `v1`, `ari_curl`, `check`, `/root/f4c-ws.py` (riscritto dalla sezione se la `f4c` è saltata).
 - Aiuti della sezione: `f4f_api` (`v1` con il token di `f4f-crm` da un file d'intestazioni), `f4f_show` (diagnostica con i token oscurati), `f4f_sub` (SUBSCRIBE su `*76{n}` e stato dell'ultimo NOTIFY), `f4f_db` (`database show ygg/acme/dnd`).
 
-- [ ] **Step 1: Sezione f4f.** I casi 1-13 della spec §18, in quest'ordine, con la diagnostica stampata **prima** di ogni `check`. Interni, postazione, porte e applicazioni dei Valori, verificati liberi con grep sull'intero script (se non lo sono, si cambiano qui e nella spec con una nota datata). I ripieghi del Task 1 cambiano i casi che toccano (per esempio il caso 12 con il ripiego di V2).
-- [ ] **Step 2: Prova debian.** `E2E_SECTIONS=f4f`, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati (riferimento `memory/reference_install-test-env.md`). Atteso: tutte le verifiche OK.
-- [ ] **Step 3: Prova alpine.** La stessa sezione, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
-- [ ] **Step 4: Sezioni vicine.** `E2E_SECTIONS=16d,16f,16h,16i,16j,16l,16p,16q,f4c,f4d,f4e` su debian-12 e alpine-3.22 (chiamate, postazioni, BLF, code, eventi, comandi). Atteso: tutte le verifiche OK.
-- [ ] **Step 5: Commit.** `test: prova end-to-end f4f della presenza e del non disturbare`
+- [x] **Step 1: Sezione f4f.** I casi 1-13 della spec §18, in quest'ordine, con la diagnostica stampata **prima** di ogni `check`. Interni, postazione, porte e applicazioni dei Valori, verificati liberi con grep sull'intero script (se non lo sono, si cambiano qui e nella spec con una nota datata). I ripieghi del Task 1 cambiano i casi che toccano (per esempio il caso 12 con il ripiego di V2).
+- [x] **Step 2: Prova debian.** `E2E_SECTIONS=f4f`, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati (riferimento `memory/reference_install-test-env.md`). Atteso: tutte le verifiche OK.
+- [x] **Step 3: Prova alpine.** La stessa sezione, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
+- [x] **Step 4: Sezioni vicine.** `E2E_SECTIONS=16d,16f,16h,16i,16j,16l,16p,16q,f4c,f4d,f4e` su debian-12 e alpine-3.22 (chiamate, postazioni, BLF, code, eventi, comandi). Atteso: tutte le verifiche OK.
+
+Nota del 2026-12-10 (Task 1). Nessun ripiego cambia i casi della §18: V2 è riuscita, e il caso 12
+resta com'è. Resoconto: `docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`.
+- Un SUBSCRIBE `as-feature-event` riceve 489 e lascia nel log di Asterisk l'avviso
+  `No registered subscribe handler for event as-feature-event from {endpoint}`.
+- `f4f` non conta questo avviso come errore.
+- [x] **Step 5: Commit.** `test: prova end-to-end f4f della presenza e del non disturbare`
+- [x] Step 6: Ondata finale della review: M1-M5, M7, T10-M1, note della spec, nit astdb; test verdi
+- [x] Step 7: Commit. fix: ondata finale del pezzo 6 (spie, upsert, note)
 
 ### Task 12: Suite completa, prove complete, documenti, merge
 
@@ -322,15 +380,15 @@
 - Modify: `README.md`, `packaging/README.md`, `docs/progress/JOURNAL.md`, `docs/progress/STATE.md`, `docs/roadmap.md`
 - Modify: `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`, solo se la prova o l'esecuzione hanno cambiato il perimetro di un pezzo successivo
 
-- [ ] **Step 1: Prova completa.** Debian-12 e alpine-3.22 senza `E2E_SECTIONS`. Atteso: tutte le sezioni OK, in particolare le 16x, la f4c, la f4d, la f4e e la f4f.
-- [ ] **Step 2: Suite completa.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all`. Atteso: tutto verde.
-- [ ] **Step 3: Documenti.**
+- [x] **Step 1: Prova completa.** Debian-12 e alpine-3.22 senza `E2E_SECTIONS`. Atteso: tutte le sezioni OK, in particolare le 16x, la f4c, la f4d, la f4e e la f4f.
+- [x] **Step 2: Suite completa.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all`. Atteso: tutto verde.
+- [x] **Step 3: Documenti.**
   - README: presenza e non disturbare (modello a una sola fonte, codici, tasto e spia, uscita di «nessuna risposta», ring group, code, follow-me, filtro, postazioni, paging e click-to-call; tabella dei produttori con chi resta fuori o è allineato solo col tasto; stato manuale; permesso `Presence`; eventi).
   - packaging/README: sezione `f4f`, prova `spike-presence-dnd`.
   - JOURNAL: decisioni, comportamenti di Asterisk trovati, esiti, backlog della Fase 11 (sincronizzazione nativa, presenza sui BLF degli interni, messaggio e scadenza dello stato, eccezioni al DND).
   - STATE, con la prossima azione: pezzo 7 (migrazione della configurazione del tenant).
   - roadmap: Fase 4, pezzo 6 chiuso.
-- [ ] **Step 4: Commit e merge.** Commit `docs: presenza e non disturbare nei documenti del pezzo 6`; merge locale in `develop`; worktree e branch rimossi.
+- [x] **Step 4: Commit e merge.** Commit `docs: presenza e non disturbare nei documenti del pezzo 6`; merge locale in `develop`; worktree e branch rimossi.
 
 ## Ruling del piano
 
