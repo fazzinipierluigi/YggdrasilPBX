@@ -64,7 +64,7 @@ pub fn calls_with_tenants(
 
 /// Il valore mascherato se ha almeno [`EXTERNAL_DIGITS`] cifre (numero
 /// esterno); interni e nomi restano come sono.
-pub(crate) fn masked(value: String, country: &str) -> String {
+fn masked(value: String, country: &str) -> String {
     if value.chars().filter(char::is_ascii_digit).count() >= EXTERNAL_DIGITS {
         mask_number(&normalize(&value, country))
     } else {

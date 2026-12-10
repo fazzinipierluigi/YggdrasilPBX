@@ -436,9 +436,6 @@ Nota del 2026-12-10 (Task 8): come il servizio fissa l'interno per conto di cui 
 - La v1 usa sempre `All`: `Only` vive solo nel servizio e nei suoi test (pezzi 10 e 11).
 - Ordine dei controlli di un comando: corpo e campi (422), coda dei comandi (503 senza
   Asterisk), registro (404 o 409 `call_not_controllable`), poi la sessione.
-- Un campo sconosciuto o un `mode` sconosciuto è `validation` con lo stato dell'estrattore
-  comune della v1 (`V1Json`: 422 per i dati del tipo sbagliato, 400 per il JSON rotto), come
-  nelle altre rotte della v1.
 - I limiti del click-to-call li tiene il servizio: una voce prenotata prima dell'invio (due
   richieste insieme non passano entrambe), confermata con l'`id` e tolta quando la
   destinazione risponde (`answered`), quando la chiamata lascia il registro o subito se l'avvio
@@ -495,7 +492,8 @@ Nota del 2026-12-10 (Task 8): come il servizio fissa l'interno per conto di cui 
 
 | Stato | `code` | Quando |
 |---|---|---|
-| 400 | `validation` | corpo non JSON o campo sconosciuto |
+| 400 | `validation` | corpo non JSON |
+| 422 | `validation` | campo sconosciuto, `mode` sconosciuto o valore del tipo sbagliato (`field` indica quale) |
 | 401 | come la v1 | credenziale assente o non valida |
 | 403 | `forbidden` | manca `CallControl` al livello della rotta |
 | 403 | `extension_not_allowed` | ambito `Only` e interno diverso |
@@ -505,6 +503,14 @@ Nota del 2026-12-10 (Task 8): come il servizio fissa l'interno per conto di cui 
 | 422 | `validation` | `extension` o `to` non validi (`field` indica quale) |
 | 429 | come la v1 | limite di frequenza |
 | 503 | `call_control_unavailable` | `yggdrasil-calls` non connessa, o la sessione non risponde entro 5 s |
+
+Nota del 2026-12-10 (Task 8, revisione): un campo sconosciuto (`deny_unknown_fields`) o un
+`mode` sconosciuto danno **422** `validation`, non 400: è la regola dell'estrattore comune della
+v1 (`V1Json`), uguale in tutte le rotte. Il 400 resta per il JSON rotto (sintassi). Con l'ambito
+`Only(n)`, una chiamata dell'istantanea non registrata dà 409 `call_not_controllable` solo se `n`
+ne è parte; altrimenti 404, perché la sua esistenza non trapeli. Il mascheramento di
+`consultation.to` segue lo storico: in chiaro un interno del tenant, mascherato ogni altro
+numero (anche corto, per esempio `112`) senza `PersonalData: Lettura`.
 
 Nota del 2026-12-10 (builder check): ogni richiesta porta una **scadenza** (5 s dalla
 ricezione). La sessione scarta un comando scaduto senza eseguirlo, così un 503 vuol dire

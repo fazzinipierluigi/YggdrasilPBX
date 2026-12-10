@@ -49,6 +49,7 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use yggdrasil_acl::{Level, Module};
+use yggdrasil_telephony::cdr::number::{mask_number, normalize};
 use yggdrasil_telephony::extension::{find_extension, is_numeric_number};
 use yggdrasil_telephony::sip_tls::Encryption;
 use yggdrasil_telephony::validation::validate_identifier;
@@ -354,12 +355,23 @@ fn snapshot_call<'a>(calls: &'a [(Value, Value)], id: &str) -> Option<&'a (Value
 
 /// La chiamata registrata del tenant, o il rifiuto: 409
 /// `call_not_controllable` se l'istantanea degli eventi la conosce, 404
-/// altrimenti.
-fn registered(state: &AppState, tenant: &str, id: &str) -> Result<CallHandle, ServiceError> {
+/// altrimenti. Con `Only(n)` il 409 vale solo per le chiamate di cui `n` è
+/// parte nell'istantanea: le altre sono 404, la loro esistenza non trapela.
+fn registered(
+    state: &AppState,
+    tenant: &str,
+    scope: &CallScope,
+    id: &str,
+) -> Result<CallHandle, ServiceError> {
     if let Some(call) = state.services.calls().find(tenant, id) {
         return Ok(call);
     }
-    if snapshot_call(&snapshot_calls(state, tenant), id).is_some() {
+    let snapshot = snapshot_calls(state, tenant);
+    let visible = snapshot_call(&snapshot, id).is_some_and(|(full, _)| match scope {
+        CallScope::All => true,
+        CallScope::Only(own) => in_snapshot(full, own),
+    });
+    if visible {
         Err(refused(CommandRefusal::NotControllable))
     } else {
         Err(ServiceError::NotFound)
@@ -369,12 +381,13 @@ fn registered(state: &AppState, tenant: &str, id: &str) -> Result<CallHandle, Se
 /// `extension` è una parte della chiamata secondo l'istantanea degli eventi
 /// (chi chiama, chi è chiamato, chi ha risposto) o ha messo in attesa.
 fn is_party(handle: &CallHandle, full: Option<&Value>, extension: &str) -> bool {
-    if handle.held_by.as_deref() == Some(extension) {
-        return true;
-    }
-    let Some(call) = full else {
-        return false;
-    };
+    handle.held_by.as_deref() == Some(extension)
+        || full.is_some_and(|call| in_snapshot(call, extension))
+}
+
+/// `extension` è chi chiama, chi è chiamato o chi ha risposto nella vista
+/// `call` dell'istantanea degli eventi.
+fn in_snapshot(call: &Value, extension: &str) -> bool {
     let is_extension = |party: &Value| {
         party.get("kind").and_then(Value::as_str) == Some("extension")
             && party.get("number").and_then(Value::as_str) == Some(extension)
@@ -384,16 +397,64 @@ fn is_party(handle: &CallHandle, full: Option<&Value>, extension: &str) -> bool 
         || call.get("answered_by").and_then(Value::as_str) == Some(extension)
 }
 
+/// Censura dei numeri delle viste, come nello storico (spec §9.4): senza
+/// `PersonalData: Lettura` un numero che non è un interno del tenant è
+/// mascherato. Il Paese predefinito si legge una volta sola.
+struct Censor {
+    /// `None`: i numeri sono visibili.
+    country: Option<String>,
+}
+
+impl Censor {
+    async fn new(
+        state: &AppState,
+        tenant: &TenantContext,
+        numbers_visible: bool,
+    ) -> Result<Self, ServiceError> {
+        let country = if numbers_visible {
+            None
+        } else {
+            Some(
+                super::cdr::settings_get(state, tenant)
+                    .await?
+                    .default_country,
+            )
+        };
+        Ok(Self { country })
+    }
+
+    fn numbers_visible(&self) -> bool {
+        self.country.is_none()
+    }
+
+    /// `to` in chiaro se i numeri sono visibili o se è un interno del
+    /// tenant; altrimenti mascherato come nello storico.
+    async fn shown(&self, tenant: &TenantContext, to: String) -> Result<String, ServiceError> {
+        let Some(country) = &self.country else {
+            return Ok(to);
+        };
+        let extension = validate_identifier(&to).is_ok()
+            && find_extension(&tenant.db, &to)
+                .await
+                .map_err(ServiceError::internal)?
+                .is_some();
+        if extension {
+            Ok(to)
+        } else {
+            Ok(mask_number(&normalize(&to, country)))
+        }
+    }
+}
+
 /// La chiamata come la vede chi chiama.
 async fn view(
-    state: &AppState,
     tenant: &TenantContext,
     handle: CallHandle,
     snapshot: &[(Value, Value)],
-    numbers_visible: bool,
+    censor: &Censor,
 ) -> Result<ControlledCallView, ServiceError> {
     let call = snapshot_call(snapshot, &handle.linkedid).map(|(full, masked)| {
-        if numbers_visible {
+        if censor.numbers_visible() {
             full.clone()
         } else {
             masked.clone()
@@ -401,14 +462,7 @@ async fn view(
     });
     let consultation = match handle.consultation {
         Some((to, answered)) if handle.state == ControlState::Consulting => {
-            let to = if numbers_visible {
-                to
-            } else {
-                let country = super::cdr::settings_get(state, tenant)
-                    .await?
-                    .default_country;
-                super::active_calls::masked(to, &country)
-            };
+            let to = censor.shown(tenant, to).await?;
             Some(ConsultationView { to, answered })
         }
         _ => None,
@@ -555,7 +609,8 @@ pub async fn click_to_call(
             consultation: None,
         });
     let snapshot = snapshot_calls(state, slug);
-    view(state, tenant, handle, &snapshot, numbers_visible).await
+    let censor = Censor::new(state, tenant, numbers_visible).await?;
+    view(tenant, handle, &snapshot, &censor).await
 }
 
 /// Un comando su una chiamata registrata.
@@ -600,7 +655,7 @@ async fn run_command(
     }
     let link = link(state)?;
     let slug = tenant.slug.as_str();
-    let before = registered(state, slug, id)?;
+    let before = registered(state, slug, scope, id)?;
     let hangup = command == Command::Hangup;
     // Completamento e annullamento agiscono per chi ha aperto la
     // consultazione: è l'interno che va nell'audit.
@@ -641,9 +696,8 @@ async fn run_command(
     }
     let handle = state.services.calls().find(slug, id).unwrap_or(before);
     let snapshot = snapshot_calls(state, slug);
-    view(state, tenant, handle, &snapshot, numbers_visible)
-        .await
-        .map(Some)
+    let censor = Censor::new(state, tenant, numbers_visible).await?;
+    view(tenant, handle, &snapshot, &censor).await.map(Some)
 }
 
 /// Riaggancio (spec §8.1): chiude la chiamata intera.
@@ -831,9 +885,10 @@ pub async fn list(
         })
         .collect();
     let found = super::active_calls::page_by_channel(calls, |call| call.linkedid.as_str(), page);
+    let censor = Censor::new(state, tenant, numbers_visible).await?;
     let mut items = Vec::with_capacity(found.items.len());
     for call in found.items {
-        items.push(view(state, tenant, call, &snapshot, numbers_visible).await?);
+        items.push(view(tenant, call, &snapshot, &censor).await?);
     }
     Ok(Page {
         items,
@@ -850,7 +905,7 @@ pub async fn get(
     numbers_visible: bool,
 ) -> Result<ControlledCallView, ServiceError> {
     let slug = tenant.slug.as_str();
-    let call = registered(state, slug, id)?;
+    let call = registered(state, slug, scope, id)?;
     let snapshot = snapshot_calls(state, slug);
     if let CallScope::Only(own) = scope
         && !is_party(
@@ -861,7 +916,8 @@ pub async fn get(
     {
         return Err(ServiceError::NotFound);
     }
-    view(state, tenant, call, &snapshot, numbers_visible).await
+    let censor = Censor::new(state, tenant, numbers_visible).await?;
+    view(tenant, call, &snapshot, &censor).await
 }
 
 #[cfg(test)]

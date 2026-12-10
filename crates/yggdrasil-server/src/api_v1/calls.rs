@@ -350,6 +350,7 @@ pub async fn list(
     let found = control::list(
         &state,
         &session.ctx,
+        // pezzo 10: usare scope_of quando Only sarà attivo
         &CallScope::All,
         numbers_visible(&session),
         &page,
@@ -383,6 +384,7 @@ pub async fn get_one(
     let view = control::get(
         &state,
         &session.ctx,
+        // pezzo 10: usare scope_of quando Only sarà attivo
         &CallScope::All,
         &id,
         numbers_visible(&session),

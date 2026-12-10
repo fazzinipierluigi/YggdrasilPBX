@@ -480,7 +480,7 @@ async fn validation_errors() {
         Some(json!({"extension": "100", "party": "x"})),
     )
     .await;
-    assert!(reply.status.is_client_error(), "{}", reply.status);
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.code(), "validation");
     let reply = send(
         &router,
@@ -490,8 +490,11 @@ async fn validation_errors() {
         Some(json!({"extension": "100", "to": "101", "mode": "parcheggio"})),
     )
     .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.code(), "validation");
+    assert_eq!(reply.field(), "mode");
     let reply = send(&router, "POST", &hold, &caller, Some(json!("{"))).await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.code(), "validation");
     assert!(fake.received().is_empty());
     assert!(fake.originated.lock().unwrap().is_empty());

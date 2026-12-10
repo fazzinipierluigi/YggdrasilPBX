@@ -605,3 +605,119 @@ async fn audit_without_numbers() {
     assert!(!all.contains(EXTERNAL), "{all}");
     assert!(!all.contains("0699"), "{all}");
 }
+
+/// Con `Only(n)` una chiamata dell'istantanea non registrata è 409 solo se
+/// `n` ne è parte; altrimenti 404, così la sua esistenza non trapela.
+#[tokio::test]
+async fn only_scope_hides_foreign_unregistered_calls() {
+    let fx = fixture().await;
+    extensions(&fx, &["100", "101"]).await;
+    let fake = attach(&fx);
+    let only = CallScope::Only("101".to_string());
+    snapshot(
+        &fx,
+        "1795506737.5",
+        ("extension", "100"),
+        ("external", EXTERNAL),
+    );
+    snapshot(
+        &fx,
+        "1795506737.6",
+        ("external", EXTERNAL),
+        ("extension", "101"),
+    );
+    for id in ["1795506737.5", "1795506737.6"] {
+        let all = service::get(&fx.state, &fx.tenant, &CallScope::All, id, true)
+            .await
+            .unwrap_err();
+        assert_eq!(code(&all), "call_not_controllable", "{id}");
+    }
+    let foreign = service::get(&fx.state, &fx.tenant, &only, "1795506737.5", true)
+        .await
+        .unwrap_err();
+    assert_eq!(foreign, ServiceError::NotFound);
+    let foreign = service::hold(
+        &fx.state,
+        &fx.tenant,
+        ACTOR,
+        &only,
+        None,
+        "1795506737.5",
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(foreign, ServiceError::NotFound);
+    let foreign = service::hangup(&fx.state, &fx.tenant, ACTOR, &only, "1795506737.5")
+        .await
+        .unwrap_err();
+    assert_eq!(foreign, ServiceError::NotFound);
+    let own = service::hold(
+        &fx.state,
+        &fx.tenant,
+        ACTOR,
+        &only,
+        None,
+        "1795506737.6",
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(code(&own), "call_not_controllable");
+    assert!(fake.received().is_empty());
+}
+
+/// `consultation.to` come nello storico: un interno del tenant in chiaro,
+/// ogni altro numero (anche corto, come `112`) mascherato senza
+/// `PersonalData: Lettura`.
+#[tokio::test]
+async fn consultation_to_masked_like_history() {
+    let fx = fixture().await;
+    extensions(&fx, &["100", "101"]).await;
+    let _fake = attach(&fx);
+    for (id, to) in [
+        ("1795506737.2", "101"),
+        ("1795506737.3", "112"),
+        ("1795506737.4", EXTERNAL),
+    ] {
+        let mut call = handle("acme", id, CallOrigin::Phone);
+        call.state = ControlState::Consulting;
+        call.held_by = Some("100".to_string());
+        call.consultation = Some((to.to_string(), false));
+        register(&fx, call);
+    }
+    let page = PageRequest {
+        limit: 50,
+        after: None,
+    };
+    let shown = |visible: bool| {
+        let fx = &fx;
+        let page = &page;
+        async move {
+            service::list(&fx.state, &fx.tenant, &CallScope::All, visible, page)
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|c| c.consultation.unwrap().to)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(shown(true).await, ["101", "112", EXTERNAL]);
+    let masked = shown(false).await;
+    assert_eq!(masked[0], "101");
+    assert_ne!(masked[1], "112");
+    assert!(!masked[1].contains("112"), "{}", masked[1]);
+    assert_ne!(masked[2], EXTERNAL);
+    assert!(!masked[2].contains("0699887"), "{}", masked[2]);
+    let one = service::get(
+        &fx.state,
+        &fx.tenant,
+        &CallScope::All,
+        "1795506737.3",
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(one.consultation.unwrap().to, masked[1]);
+}
