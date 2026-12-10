@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -54,6 +54,11 @@
 #        proprio, usa gli aiuti delle 16b, 16c, 16i e 16k (v1, api_json,
 #        ast_cli, sipp_relay…) e riscrive da questo script il client degli
 #        eventi della f4c e il taglio di ARI della 16j
+#   f4e: 16c (tenant acme, trunk prov approvato e rotta in uscita _0X.,
+#        telefoni SIPp, amministratore); gira dopo la f4d con un login
+#        proprio, usa gli aiuti delle 16b, 16c, 16i e 16k (v1, api,
+#        ast_cli, sipp_relay…) e del pezzo 3 (mongo_rec f4b-registri), e
+#        riscrive da questo script il client degli eventi della f4c
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -460,8 +465,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -13825,9 +13830,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(f4a_v1 moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 20 moduli (con Applications del pezzo 2), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 21 moduli (con Applications del pezzo 2 e CallControl del pezzo 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(f4a_get moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (20, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (21, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(f4a_v1 operatore POST /api/v1/users "$f4a_admin" \
@@ -14393,7 +14398,7 @@ check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun
     test "$ui_status $(f4b_get app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
 check "i grants escono per tutti i moduli concedibili, senza Users né Applications" \
-    test "$(f4b_get app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(18, set())"
+    test "$(f4b_get app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(19, set())"
 ui_status=$(f4b_v1 app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \
@@ -16563,6 +16568,765 @@ rm -f /root/ui-f4d-* /root/f4d-*
 
 else
     skip_section f4d
+fi
+if want f4e; then
+echo "== f4e. comandi sulle chiamate: permessi e contratto, click-to-call verso l'esterno, attesa, cieco, riaggancio, assistito su una chiamata del telefono, annullamento, click-to-call senza strada e senza risposta, non controllabile, riservatezza"
+# Spec dei comandi sulle chiamate (Fase 4, pezzo 5), §18 (sezione scritta
+# dal Task 9 del piano): gira dopo la f4d e prima dei controlli finali;
+# chiede solo la 16c (tenant acme, trunk prov approvato, rotta in uscita
+# _0X. con strip 1 e prepend 39, telefoni SIPp, amministratore). Login
+# nuovo per mrossi.
+#
+# I comandi arrivano dalla v1 col token dell'applicazione f4e-crm
+# (CallControl: Scrittura, ActiveCalls: Elenco, Cdr: Lettura), letto da un
+# file d'intestazioni (f4e_api); f4e-lettore (solo ActiveCalls: Elenco) serve
+# al 403. Lo stesso token apre il client degli eventi (/root/f4e-ws.py, il
+# client della f4c preso da questo script, come fa la f4d).
+#
+# Telefoni: 156 (porta 5115), 157 (5116) e 158 (5117) sono vmphone.py nel
+# container dei telefoni; il trunk prov risponde con un vmphone.py sulla
+# 5060 del provider (f4e-pv). Nel modo ring un vmphone.py squilla finché
+# non riceve il comando answer: così il server suona il tono (ripiego di V2
+# del Task 1) a chi ha già risposto mentre l'altra parte squilla, e la
+# sezione conta i pacchetti RTP che arrivano a quel telefono (rtpin).
+#
+# Dati della sezione, verificati liberi nell'intero script: interni 156,
+# 157 e 158, numero esterno 0699887756 (risposto dal provider), CallerID in
+# uscita di 156 0612000156, numero senza strada 5999156, interno inesistente
+# 1569, applicazioni f4e-crm e f4e-lettore; variabili e file con il prefisso
+# f4e_ (/root/f4e-*, /root/ui-f4e-*, $f4e_tmp, telefoni f4e-*).
+#
+# Scostamenti dalla spec (§18):
+# - caso 3: il CallerID in uscita di 156 è esplicito (0612000156), per
+#   riconoscerlo nel From dell'INVITE ricevuto dal provider;
+# - casi 3 e 5: il tono si controlla con i pacchetti RTP verso il telefono
+#   che ha già risposto (nota del Task 1 nel brief);
+# - caso 4: la musica si riconosce dai pacchetti RTP che il provider riceve
+#   mentre è nel bridge d'attesa (prima riceveva solo quelli di 156);
+# - caso 9: nessuna risposta con 156 in squillo, come la spec (30 s);
+# - caso 10: l'id della chiamata servita dal ripiego è l'id ARI del canale
+#   di 157 (il linkedid di una chiamata del telefono).
+f4e_ext=156
+f4e_port=5115
+f4e_ext2=157
+f4e_port2=5116
+f4e_ext3=158
+f4e_port3=5117
+f4e_dest=0699887756
+f4e_out_cid=0612000156
+f4e_noroute=5999156
+f4e_missing=1569
+f4e_tmp=/var/tmp/f4e
+f4e_ws_url="ws://127.0.0.1:8080/api/v1/events"
+f4e_seq_file=/root/f4e-seq
+f4e_stopped=""
+
+# f4e_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4e-; corpo in /root/ui-f4e-<nome>.body.
+f4e_v1() {
+    v1 "f4e-$1" "${@:2}"
+}
+# f4e_api <nome> <metodo> <percorso> [JSON]: v1 col token di f4e-crm, letto
+# dal file d'intestazioni $f4e_auth; stampa il codice HTTP.
+f4e_api() {
+    local -a args=(-X "$2" -H "@$f4e_auth")
+    [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
+    ui_request "f4e-$1" "${args[@]}" "$ui_base$3"
+}
+f4e_get() {
+    json_get "/root/ui-f4e-$1.body" "$2"
+}
+# f4e_err <nome>: codice e campo dell'errore della v1.
+f4e_err() {
+    f4e_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4e_body <nome> <stato>: codice e inizio del corpo, token oscurati.
+f4e_body() {
+    printf '   | f4e-%s: %s %s\n' "$1" "$2" \
+        "$(head -c 600 "/root/ui-f4e-$1.body" 2>/dev/null | tr '\n' ' ' | sed -E 's/yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}/***/g')"
+}
+# f4e_view <nome>: la ControlledCall in breve (id, origin, state, held_by,
+# consultation).
+f4e_view() {
+    f4e_get "$1" '(d["id"], d["origin"], d["state"], d["held_by"], d["consultation"])'
+}
+# f4e_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
+# nulla.
+f4e_login() {
+    local status
+    status=$(ui_request "f4e-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4e-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4e-$1"
+    fi
+    return 0
+}
+# f4e_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
+# l'applicazione (mrossi) e un token, scritto nel file d'intestazioni (root
+# 600, mai stampato); stampa l'id dell'applicazione.
+f4e_app() {
+    local status id
+    status=$(f4e_v1 "$1" POST /api/v1/applications "$f4e_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    f4e_body "$1" "$status" >&2
+    id=$(f4e_get "$1" 'd["id"]')
+    status=$(f4e_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4e_admin" '{"label":"f4e"}')
+    echo "   | f4e-$1-token: $status" >&2
+    if [ "$status" = 201 ]; then
+        (umask 077 && json_get "/root/ui-f4e-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
+    fi
+    rm -f "/root/ui-f4e-$1-token.body"
+    echo "$id"
+}
+# f4e_pid: PID del servizio yggdrasil (systemd o OpenRC).
+f4e_pid() {
+    svc_pid
+}
+# f4e_ari_bridges: i bridge del server (ygg-*) letti da ARI, una riga per
+# bridge: id, tipo, numero di canali, nomi dei canali.
+f4e_ari_bridges() {
+    ari_curl "$ari_url/bridges" >/root/f4e-ari-bridges.json 2>/dev/null || true
+    ari_curl "$ari_url/channels" >/root/f4e-ari-channels.json 2>/dev/null || true
+    python3 -c '
+import json, sys
+try:
+    bridges = json.load(open(sys.argv[1]))
+    names = {c["id"]: c["name"] for c in json.load(open(sys.argv[2]))}
+except Exception:
+    sys.exit(0)
+for b in bridges:
+    if b["id"].startswith("ygg-"):
+        print("%s %s %d %s" % (b["id"], b.get("bridge_type"), len(b["channels"]), " ".join(names.get(c, c) for c in b["channels"])))
+' /root/f4e-ari-bridges.json /root/f4e-ari-channels.json 2>/dev/null || true
+}
+# f4e_bridges: diagnostica, le righe ygg- di «bridge show all» e i bridge
+# del server con i canali.
+f4e_bridges() {
+    local out
+    out=$(ast_cli "bridge show all" 2>/dev/null | grep -F 'ygg-' || true)
+    echo "   | bridge show all (ygg-): ${out:-nessuno}" | sed '2,$s/^/   | /'
+    out=$(f4e_ari_bridges)
+    echo "   | bridge del server: ${out:-nessuno}" | sed '2,$s/^/   |   /'
+}
+# f4e_bridge_has <id> <tipo> <canali|-> <testo>…: il bridge <id> ha quel
+# tipo, quel numero di canali (- per qualunque) e i nomi contengono tutti i
+# testi.
+f4e_bridge_has() {
+    local id=$1 type=$2 want=$3 line text bid btype count
+    shift 3
+    line=$(f4e_ari_bridges | awk -v id="$id" '$1 == id')
+    [ -n "$line" ] || return 1
+    read -r bid btype count _ <<<"$line"
+    [ "$btype" = "$type" ] || return 1
+    [ "$want" = - ] || [ "$count" = "$want" ] || return 1
+    for text in "$@"; do
+        grep -qF -- "$text" <<<"$line" || return 1
+    done
+}
+# f4e_ygg_left: righe con ygg- in «bridge show all» e in «core show channels
+# concise» (id dei canali e dei bridge del server).
+f4e_ygg_left() {
+    { ast_cli "bridge show all" 2>/dev/null; ast_cli "core show channels concise" 2>/dev/null; } | grep -cF 'ygg-' || true
+}
+# f4e_contexts_ok: i context dei comandi di $f4e_ext sono in Asterisk.
+f4e_contexts_ok() {
+    local c
+    ast_cli "dialplan show $f4e_ext@tenant-$tenant_slug-sys_c2cring" | grep -qF DIALPLAN_EXISTS || return 1
+    for c in sys_cmd_ sys_cmdtr_ sys_cmdas_; do
+        ast_cli "dialplan show tenant-$tenant_slug-$c$f4e_ext" | grep -qF "tenant-$tenant_slug-$c$f4e_ext" || return 1
+    done
+}
+# f4e_ctl <tel|prov> <telefono> <comando…>: un comando a un vmphone.py (id
+# dal file $f4e_seq_file, come f4d_ctl).
+f4e_ctl() {
+    local box=$1 name=$2 seq
+    shift 2
+    seq=$(($(cat "$f4e_seq_file" 2>/dev/null || echo 0) + 1))
+    echo "$seq" >"$f4e_seq_file"
+    sipp_relay "$box" ctl "$name" "$seq" "$@"
+}
+# f4e_call <tel|prov> <telefono> <numero> [secondi]: il telefono chiama;
+# stampa il codice finale (200 se ha risposto); output del telefono su
+# stderr.
+f4e_call() {
+    local out
+    out=$(f4e_ctl "$1" "$2" call "$3" "${4:-40}" 2>&1 || true)
+    printf '%s\n' "$out" >&2
+    if grep -q 'ok chiamata a .* risposta' <<<"$out"; then
+        echo 200
+    else
+        out=$(sed -n 's/.*errore chiamata a [^:]*: \([0-9][0-9]*\).*/\1/p' <<<"$out" | tail -n 1)
+        echo "${out:-?}"
+    fi
+}
+# f4e_from <tel|prov> <telefono>: la riga From del primo INVITE nei messaggi
+# di quel telefono.
+f4e_from() {
+    sipp_relay "$1" invite-from "$2" | sed -n 's/^   | //p' | grep -i '^From:' | tail -n 1
+}
+# f4e_stop: ferma il servizio con SIGSTOP (Asterisk resta acceso);
+# f4e_cont lo riprende. f4e_restore (restore_on_exit, nella trap EXIT dello
+# script) fa kill -CONT anche se un controllo fallisce.
+f4e_stop() {
+    f4e_stopped=$(f4e_pid)
+    [ -n "$f4e_stopped" ] && kill -STOP "$f4e_stopped"
+}
+f4e_cont() {
+    if [ -n "$f4e_stopped" ]; then
+        kill -CONT "$f4e_stopped" 2>/dev/null || true
+        f4e_stopped=""
+    fi
+}
+# Client degli eventi: /root/f4e-ws.py è il client della f4c (stesso testo,
+# preso da questo script).
+sed -n "/^cat >\/root\/f4c-ws.py <<'PYEOF'\$/,/^PYEOF\$/p" "$0" | sed '1d;$d' >/root/f4e-ws.py
+declare -A f4e_pids=()
+f4e_ws_start() {
+    local name=$1
+    shift
+    rm -f "/root/f4e-$name.jsonl" "/root/f4e-$name.close.json"
+    python3 /root/f4e-ws.py --url "$f4e_ws_url" --out "/root/f4e-$name.jsonl" \
+        --close-file "/root/f4e-$name.close.json" "$@" >"/root/f4e-$name.log" 2>&1 &
+    f4e_pids[$name]=$!
+}
+f4e_ws_stop() {
+    local pid=${f4e_pids[$1]:-}
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        unset "f4e_pids[$1]"
+    fi
+}
+# f4e_eval <nome> <espressione Python su msgs, close ed ev (gli eventi)>.
+f4e_eval() {
+    python3 -c '
+import json, os, sys
+name, expr = sys.argv[1], sys.argv[2]
+path = "/root/f4e-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+cpath = "/root/f4e-%s.close.json" % name
+close = json.load(open(cpath)) if os.path.exists(cpath) else None
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+first = lambda t: next((m for m in msgs if m.get("type") == t), None)
+print(eval(expr))
+' "$1" "$2" 2>/dev/null || true
+}
+f4e_is_true() {
+    [ "$(f4e_eval "$1" "$2")" = "True" ]
+}
+f4e_ws_wait() {
+    wait_for "$3" f4e_is_true "$1" "bool($2)"
+}
+# f4e_show <nome> [da]: diagnostica del client (eventi dall'indice <da>), in
+# breve; ogni token intero oscurato.
+f4e_show() {
+    python3 -c '
+import json, os, re, sys
+name, start = sys.argv[1], int(sys.argv[2])
+token = re.compile(r"yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+path = "/root/f4e-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+print("   | f4e-%s: %d messaggi, %d eventi (da %d)" % (name, len(msgs), len(ev), start))
+for e in ev[start:][-40:]:
+    d = e["data"]
+    if "call" in d:
+        extra = ""
+        if "step" in d:
+            extra += " passo %s %s->%s" % (d["step"].get("kind"), d["step"].get("from"), d["step"].get("subject"))
+        if "transfer" in d:
+            extra += " " + d["transfer"]
+        if "party" in d:
+            extra += " parte " + d["party"]["number"]
+        c = d["call"]
+        if c.get("outcome"):
+            extra += " esito " + c["outcome"]
+        line = "%s %s chiamante %s chiamato %s%s" % (e["type"], c["id"], c["caller"]["number"], (c.get("callee") or {}).get("number"), extra)
+    else:
+        line = "%s %s %s" % (e["type"], d.get("extension"), d.get("status"))
+    print("   |   " + token.sub("***", line))
+' "$1" "${2:-0}" 2>/dev/null || true
+}
+# f4e_types <id>: i tipi degli eventi della chiamata, in ordine.
+f4e_types() {
+    f4e_eval main "[e['type'] for e in ev if e['data'].get('call', {}).get('id') == '$1']"
+}
+# f4e_call_id <da> <chiamante>: id della prima chiamata iniziata
+# dall'evento <da> con quel chiamante.
+f4e_call_id() {
+    f4e_eval main "next((e['data']['call']['id'] for e in ev[$1:] if e['type'] == 'call.started' and e['data']['call']['caller']['number'] == '$2'), '')"
+}
+# f4e_has <da> <id> <tipo> [espressione Python su e]: un evento di quel
+# tipo per la chiamata dall'indice <da>.
+f4e_has() {
+    f4e_is_true main "any(e['type'] == '$3' and e['data'].get('call', {}).get('id') == '$2' and (${4:-True}) for e in ev[$1:])"
+}
+f4e_wait_event() {
+    wait_for "$5" f4e_has "$1" "$2" "$3" "$4"
+}
+# f4e_cdr_ready <id>: lo storico ha il record <id> (token di f4e-crm).
+f4e_cdr_ready() {
+    [ "$(f4e_api cdr GET "/api/v1/cdr/$1")" = "200" ]
+}
+f4e_cdr_show() {
+    echo "   | storico: $(f4e_get cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"], d.get("incomplete"), [(s.get("kind"), s.get("from"), s.get("subject"), s.get("detail"), s.get("outcome")) for s in d.get("steps", [])])')"
+}
+# f4e_gone <id>: la chiamata non è più fra quelle controllabili (404).
+f4e_gone() {
+    [ "$(f4e_api sparita GET "/api/v1/calls/$1")" = "404" ]
+}
+# f4e_not_controllable <id>: GET della chiamata -> 409 call_not_controllable.
+f4e_not_controllable() {
+    [ "$(f4e_api ripiego-stato GET "/api/v1/calls/$1") $(f4e_err ripiego-stato)" = "409 ('call_not_controllable', None)" ]
+}
+# f4e_log_mark / f4e_log_show: righe nuove del log del servizio dei moduli
+# calls e call_control.
+f4e_log_mark() {
+    f4e_log_start=$(($(wc -l </var/log/yggdrasil/yggdrasil.log) + 1))
+}
+f4e_log_show() {
+    tail -n "+$f4e_log_start" /var/log/yggdrasil/yggdrasil.log | grep -E 'yggdrasil_server::(calls|services::call_control)' | tail -n 20 | sed 's/^/   | log: /' || true
+}
+# f4e_restore: pulizia anche se un controllo fallisce: il server ripreso
+# (kill -CONT), i client fermati, i telefoni comandati chiusi.
+f4e_restore() {
+    local n
+    f4e_cont
+    for n in "${!f4e_pids[@]}"; do
+        f4e_ws_stop "$n"
+    done
+    for n in f4e-156 f4e-157 f4e-158; do
+        sipp_relay tel stop "$n" >/dev/null 2>&1 || true
+    done
+    sipp_relay prov stop f4e-pv >/dev/null 2>&1 || true
+}
+
+echo "-- 1. preparazione: interni $f4e_ext, $f4e_ext2 e $f4e_ext3 con i telefoni (porte $f4e_port, $f4e_port2 e $f4e_port3), provider $f4e_dest, applicazioni f4e-crm e f4e-lettore, client degli eventi con f4e-crm"
+rm -rf "$f4e_tmp"
+mkdir -m 0700 -p "$f4e_tmp"
+echo 0 >"$f4e_seq_file"
+restore_on_exit=f4e_restore
+check "client degli eventi /root/f4e-ws.py preso dalla f4c" python3 -m py_compile /root/f4e-ws.py
+f4e_auth="$f4e_tmp/token-crm.hdr"
+f4e_auth_reader="$f4e_tmp/token-lettore.hdr"
+f4e_admin=$(f4e_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4e_admin"
+# La piattaforma serve a reload_ok_since (stato di Asterisk della dashboard).
+ui_request f4e-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4e-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+f4e_crm_id=$(f4e_app app-crm f4e-crm \
+    '[{"module":"CallControl","level":"Scrittura"},{"module":"ActiveCalls","level":"Elenco"},{"module":"Cdr","level":"Lettura"}]' "$f4e_auth")
+check "applicazione f4e-crm (CallControl: Scrittura, ActiveCalls: Elenco, Cdr: Lettura) con un token (root 600)" \
+    test -n "$f4e_crm_id" -a "$(stat -c '%U %a' "$f4e_auth" 2>/dev/null)" = "root 600" -a -s "$f4e_auth"
+f4e_reader_id=$(f4e_app app-lettore f4e-lettore '[{"module":"ActiveCalls","level":"Elenco"}]' "$f4e_auth_reader")
+check "applicazione f4e-lettore (solo ActiveCalls: Elenco) con un token" test -n "$f4e_reader_id" -a -s "$f4e_auth_reader"
+f4e_t=$(date +%s)
+for f4e_n in "$f4e_ext" "$f4e_ext2" "$f4e_ext3"; do
+    f4e_form="number=$f4e_n&display_name=Comandi+F4e+$f4e_n"
+    [ "$f4e_n" = "$f4e_ext" ] && f4e_form+="&outbound_caller_id=$f4e_out_cid"
+    ui_status=$(api "f4e-interno-$f4e_n" POST "/$tenant_slug/extensions" "$f4e_admin" "$f4e_form")
+    echo "   | f4e-interno-$f4e_n: $ui_status"
+    check "POST /$tenant_slug/extensions $f4e_n -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+f4e_user=$(json_get "/root/ui-f4e-interno-$f4e_ext.body" 'd["sip_username"]')
+f4e_password=$(json_get "/root/ui-f4e-interno-$f4e_ext.body" 'd["sip_password"]')
+f4e_user2=$(json_get "/root/ui-f4e-interno-$f4e_ext2.body" 'd["sip_username"]')
+f4e_password2=$(json_get "/root/ui-f4e-interno-$f4e_ext2.body" 'd["sip_password"]')
+f4e_user3=$(json_get "/root/ui-f4e-interno-$f4e_ext3.body" 'd["sip_username"]')
+f4e_password3=$(json_get "/root/ui-f4e-interno-$f4e_ext3.body" 'd["sip_password"]')
+rm -f /root/ui-f4e-interno-*.body
+check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$f4e_t"
+check "gli endpoint $f4e_user, $f4e_user2 e $f4e_user3 sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$f4e_user" && ari_endpoint_exists "$f4e_user2" && ari_endpoint_exists "$f4e_user3"'
+ast_cli "dialplan show tenant-$tenant_slug-sys_c2cring" 2>&1 | head -n 20 | sed 's/^/   | /' || true
+check "il dialplan ha sys_c2cring con $f4e_ext (DIALPLAN_EXISTS) e i context sys_cmd_, sys_cmdtr_ e sys_cmdas_ di $f4e_ext" \
+    f4e_contexts_ok
+f4e_n=1
+for f4e_ph in "f4e-156 $f4e_user $f4e_password $f4e_port" "f4e-157 $f4e_user2 $f4e_password2 $f4e_port2" \
+    "f4e-158 $f4e_user3 $f4e_password3 $f4e_port3"; do
+    read -r f4e_name f4e_u f4e_p f4e_po <<<"$f4e_ph"
+    check "telefono $f4e_name (vmphone.py, porta $f4e_po) avviato" \
+        sipp_relay tel pystart "$f4e_name" vmphone.py --pbx "$pbx" "--user=$f4e_u" "--password=$f4e_p" \
+        --port "$f4e_po" --name "$f4e_name"
+    check "REGISTER di $f4e_u dal telefono $f4e_name -> 200" f4e_ctl tel "$f4e_name" reg
+done
+check "provider $f4e_dest (vmphone.py sulla 5060 del container prov) avviato" \
+    sipp_relay prov pystart f4e-pv vmphone.py --pbx "$pbx" --user=provider --password=nessuna --port 5060 --name f4e-pv
+f4e_ws_start main --header-file "$f4e_auth" --subscribe '*' --timeout 1800
+check "il client degli eventi (f4e-crm) riceve l'istantanea entro 10 s" f4e_ws_wait main 'first("snapshot")' 10
+
+echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'OpenAPI, 401 senza token, 403 con f4e-lettore, 422 su to e su extension, 404 per un id inventato"
+ui_status=$(f4e_v1 moduli GET /api/v1/permissions/modules "$f4e_admin")
+f4e_out=$(f4e_get moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
+echo "   | f4e-moduli: $ui_status $f4e_out"
+check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 21 moduli (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 21)"
+ui_status=$(f4e_v1 openapi GET /api/v1/openapi.json -)
+f4e_out=$(f4e_get openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
+echo "   | f4e-openapi: $ui_status $f4e_out"
+check "GET /api/v1/openapi.json -> 200 con le nove rotte dei comandi (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 DELETE:/api/v1/calls/{id} GET:/api/v1/calls GET:/api/v1/calls/{id} POST:/api/v1/calls POST:/api/v1/calls/{id}/hold POST:/api/v1/calls/{id}/resume POST:/api/v1/calls/{id}/transfer POST:/api/v1/calls/{id}/transfer/cancel POST:/api/v1/calls/{id}/transfer/complete"
+ui_status=$(ui_request f4e-senza-token -X POST -H 'Content-Type: application/json' \
+    --data "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext2\"}" "$ui_base/api/v1/calls")
+f4e_body senza-token "$ui_status"
+check "POST /api/v1/calls senza token -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(ui_request f4e-lettore -X POST -H "@$f4e_auth_reader" -H 'Content-Type: application/json' \
+    --data "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext2\"}" "$ui_base/api/v1/calls")
+f4e_body lettore "$ui_status"
+check "POST /api/v1/calls col token di f4e-lettore -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4e_err lettore)" = "403 ('forbidden', None)"
+ui_status=$(f4e_api to-errato POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"06abc\"}")
+f4e_body to-errato "$ui_status"
+check "to non valido (06abc) -> 422 validation su to (stato $ui_status)" \
+    test "$ui_status $(f4e_err to-errato)" = "422 ('validation', 'to')"
+ui_status=$(f4e_api interno-errato POST /api/v1/calls "{\"extension\":\"$f4e_missing\",\"to\":\"$f4e_ext2\"}")
+f4e_body interno-errato "$ui_status"
+check "interno inesistente ($f4e_missing) -> 422 validation su extension (stato $ui_status)" \
+    test "$ui_status $(f4e_err interno-errato)" = "422 ('validation', 'extension')"
+ui_status=$(f4e_api inventato GET /api/v1/calls/f4e-inventato)
+f4e_body inventato "$ui_status"
+check "GET /api/v1/calls/f4e-inventato -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4e_err inventato)" = "404 ('not_found', None)"
+ui_status=$(f4e_api attesa-inventata POST /api/v1/calls/f4e-inventato/hold "{\"extension\":\"$f4e_ext\"}")
+f4e_body attesa-inventata "$ui_status"
+check "POST /api/v1/calls/f4e-inventato/hold -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4e_err attesa-inventata)" = "404 ('not_found', None)"
+
+echo "-- 3. click-to-call verso l'esterno: $f4e_ext squilla con il CallerID $f4e_dest e risponde, tono mentre il provider squilla, INVITE al provider con il CallerID $f4e_out_cid, bridge ygg-call-ygg-c2c-…, talking, eventi"
+check "$f4e_ext squilla senza rispondere (modo ring)" f4e_ctl tel f4e-156 mode ring
+check "il provider squilla senza rispondere (modo ring)" f4e_ctl prov f4e-pv mode ring
+f4e_mark=$(f4e_eval main 'len(ev)')
+f4e_log_mark
+ui_status=$(f4e_api c2c POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_dest\"}")
+f4e_body c2c "$ui_status"
+f4e_id=$(f4e_get c2c 'd["id"]')
+f4e_out=$(header_values f4e-c2c location)
+echo "   | Location: $f4e_out"
+check "POST /api/v1/calls {$f4e_ext -> $f4e_dest} -> 202, id ygg-c2c- e 16 cifre esadecimali, origin click_to_call, Location /api/v1/calls/{id} (stato $ui_status)" \
+    test "$ui_status $(f4e_get c2c '(__import__("re").fullmatch("ygg-c2c-[0-9a-f]{16}", d["id"]) is not None, d["origin"])') $f4e_out" \
+    = "202 (True, 'click_to_call') /api/v1/calls/$f4e_id"
+check "il telefono di $f4e_ext squilla entro 10 s" f4e_ctl tel f4e-156 incoming 10
+f4e_from_line=$(f4e_from tel f4e-156)
+echo "   | From ricevuto da $f4e_ext: $f4e_from_line"
+check "$f4e_ext vede il numero che sta per chiamare: From <sip:$f4e_dest@…>" \
+    eval 'grep -qF "<sip:$f4e_dest@" <<<"$f4e_from_line"'
+check "$f4e_ext risponde" f4e_ctl tel f4e-156 answer
+check "il provider riceve la chiamata entro 10 s" f4e_ctl prov f4e-pv incoming 10
+check "mentre il provider squilla $f4e_ext riceve il tono suonato dal server (almeno 50 pacchetti RTP in 2 s)" \
+    f4e_ctl tel f4e-156 rtpin 2 50
+f4e_pv_from=$(f4e_from prov f4e-pv)
+f4e_n=$(sipp_count prov f4e-pv "INVITE sip:39${f4e_dest#0}@")
+echo "   | From ricevuto dal provider: $f4e_pv_from; INVITE sip:39${f4e_dest#0}@…: $f4e_n"
+check "il provider riceve INVITE sip:39${f4e_dest#0}@… (strip 1, prepend 39) con il CallerID in uscita di $f4e_ext ($f4e_out_cid)" \
+    eval 'test "$f4e_n" -gt 0 && grep -qF "<sip:$f4e_out_cid@" <<<"$f4e_pv_from"'
+check "il provider risponde" f4e_ctl prov f4e-pv answer
+sleep 1
+f4e_bridges
+check "bridge show all ha il bridge ygg-call-$f4e_id" eval 'ast_cli "bridge show all" | grep -qF "ygg-call-$f4e_id"'
+check "ygg-call-$f4e_id mixing con due canali: la gamba d'anello di $f4e_ext (sys_c2cring) e quella verso il provider (sys_cmdas_$f4e_ext)" \
+    f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_c2cring" "@tenant-$tenant_slug-sys_cmdas_$f4e_ext"
+check "il provider sente $f4e_ext (almeno 50 pacchetti RTP in 2 s)" f4e_ctl prov f4e-pv rtpin 2 50
+check "$f4e_ext sente il provider (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-156 rtpin 2 50
+ui_status=$(f4e_api c2c-stato GET "/api/v1/calls/$f4e_id")
+f4e_body c2c-stato "$ui_status"
+check "GET /api/v1/calls/{id} -> 200 talking, click_to_call, nessuna attesa (stato $ui_status)" \
+    test "$ui_status $(f4e_view c2c-stato)" = "200 ('$f4e_id', 'click_to_call', 'talking', None, None)"
+check "call.answered della chiamata $f4e_id entro 10 s" f4e_wait_event "$f4e_mark" "$f4e_id" call.answered True 10
+f4e_show main "$f4e_mark"
+check "eventi di $f4e_id: call.started (caller $f4e_ext), call.ringing, call.answered" \
+    test "$(f4e_types "$f4e_id") $(f4e_eval main "[e['data']['call']['caller']['number'] for e in ev if e['type'] == 'call.started' and e['data']['call']['id'] == '$f4e_id']")" \
+    = "['call.started', 'call.ringing', 'call.answered'] ['$f4e_ext']"
+f4e_log_show
+
+echo "-- 4. attesa: hold per $f4e_ext -> il provider nel bridge ygg-hold- con la musica, call.held; resume -> call.resumed; un secondo resume -> 409 not_held"
+f4e_mark=$(f4e_eval main 'len(ev)')
+ui_status=$(f4e_api attesa POST "/api/v1/calls/$f4e_id/hold" "{\"extension\":\"$f4e_ext\"}")
+f4e_body attesa "$ui_status"
+check "POST …/hold {extension $f4e_ext} -> 200, held_by $f4e_ext (stato $ui_status)" \
+    test "$ui_status $(f4e_view attesa)" = "200 ('$f4e_id', 'click_to_call', 'talking', '$f4e_ext', None)"
+sleep 1
+f4e_bridges
+check "bridge show all ha il bridge ygg-hold-$f4e_id" eval 'ast_cli "bridge show all" | grep -qF "ygg-hold-$f4e_id"'
+check "ygg-hold-$f4e_id holding con la gamba verso il provider; nel bridge principale resta $f4e_ext" \
+    eval 'f4e_bridge_has "ygg-hold-$f4e_id" holding 1 "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" &&
+        f4e_bridge_has "ygg-call-$f4e_id" mixing 1 "@tenant-$tenant_slug-sys_c2cring"'
+check "il provider riceve la musica d'attesa (almeno 50 pacchetti RTP in 2 s)" f4e_ctl prov f4e-pv rtpin 2 50
+check "call.held con party $f4e_ext entro 10 s" \
+    f4e_wait_event "$f4e_mark" "$f4e_id" call.held "e['data']['party']['number'] == '$f4e_ext'" 10
+ui_status=$(f4e_api ripresa POST "/api/v1/calls/$f4e_id/resume" "{\"extension\":\"$f4e_ext\"}")
+f4e_body ripresa "$ui_status"
+check "POST …/resume {extension $f4e_ext} -> 200, nessuna attesa (stato $ui_status)" \
+    test "$ui_status $(f4e_view ripresa)" = "200 ('$f4e_id', 'click_to_call', 'talking', None, None)"
+sleep 1
+f4e_bridges
+check "il provider è di nuovo nel bridge principale con $f4e_ext" \
+    f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_c2cring" "@tenant-$tenant_slug-sys_cmdas_$f4e_ext"
+check "$f4e_ext sente di nuovo il provider (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-156 rtpin 2 50
+check "call.resumed con party $f4e_ext entro 10 s" \
+    f4e_wait_event "$f4e_mark" "$f4e_id" call.resumed "e['data']['party']['number'] == '$f4e_ext'" 10
+f4e_show main "$f4e_mark"
+ui_status=$(f4e_api ripresa2 POST "/api/v1/calls/$f4e_id/resume" "{\"extension\":\"$f4e_ext\"}")
+f4e_body ripresa2 "$ui_status"
+check "un secondo resume -> 409 not_held (stato $ui_status)" test "$ui_status $(f4e_err ripresa2)" = "409 ('not_held', None)"
+
+echo "-- 5. cieco: transfer per $f4e_ext verso $f4e_ext2 -> 202; $f4e_ext riceve il BYE, il provider sente il tono, $f4e_ext2 risponde e parla col provider; call.transferred blind"
+check "$f4e_ext2 squilla senza rispondere (modo ring)" f4e_ctl tel f4e-157 mode ring
+f4e_mark=$(f4e_eval main 'len(ev)')
+ui_status=$(f4e_api cieco POST "/api/v1/calls/$f4e_id/transfer" "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext2\",\"mode\":\"blind\"}")
+f4e_body cieco "$ui_status"
+check "POST …/transfer {$f4e_ext -> $f4e_ext2, blind} -> 202 (stato $ui_status)" \
+    test "$ui_status $(f4e_get cieco 'd["id"]')" = "202 $f4e_id"
+check "$f4e_ext riceve il BYE entro 10 s" f4e_ctl tel f4e-156 waitbye 10
+check "$f4e_ext2 squilla entro 10 s" f4e_ctl tel f4e-157 incoming 10
+check "mentre $f4e_ext2 squilla il provider riceve il tono suonato dal server (almeno 50 pacchetti RTP in 2 s)" \
+    f4e_ctl prov f4e-pv rtpin 2 50
+ui_status=$(f4e_api cieco-stato GET "/api/v1/calls/$f4e_id")
+f4e_body cieco-stato "$ui_status"
+check "GET /api/v1/calls/{id} mentre $f4e_ext2 squilla -> 200 transferring (stato $ui_status)" \
+    test "$ui_status $(f4e_get cieco-stato 'd["state"]')" = "200 transferring"
+check "$f4e_ext2 risponde" f4e_ctl tel f4e-157 answer
+sleep 1
+f4e_bridges
+check "ygg-call-$f4e_id ha il provider e la gamba verso $f4e_ext2 (sys_cmdtr_$f4e_ext)" \
+    f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" "Local/$f4e_ext2@tenant-$tenant_slug-sys_cmdtr_$f4e_ext"
+check "$f4e_ext2 sente il provider (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-157 rtpin 2 50
+check "il provider sente $f4e_ext2 (almeno 50 pacchetti RTP in 2 s)" f4e_ctl prov f4e-pv rtpin 2 50
+check "call.transferred della chiamata $f4e_id entro 10 s" f4e_wait_event "$f4e_mark" "$f4e_id" call.transferred True 10
+f4e_show main "$f4e_mark"
+check "call.transferred: transfer blind, step.from $f4e_ext, step.subject $f4e_ext2" \
+    test "$(f4e_eval main "[(e['data']['transfer'], e['data']['step']['from'], e['data']['step']['subject']) for e in ev[$f4e_mark:] if e['type'] == 'call.transferred' and e['data']['call']['id'] == '$f4e_id']")" \
+    = "[('blind', '$f4e_ext', '$f4e_ext2')]"
+ui_status=$(f4e_api cieco-fine GET "/api/v1/calls/$f4e_id")
+f4e_body cieco-fine "$ui_status"
+check "GET /api/v1/calls/{id} dopo la risposta -> 200 talking (stato $ui_status)" \
+    test "$ui_status $(f4e_get cieco-fine 'd["state"]')" = "200 talking"
+
+echo "-- 6. riaggancio: DELETE /api/v1/calls/{id} -> 204; $f4e_ext2 e il provider ricevono il BYE; call.ended; storico con caller $f4e_ext, click_to_call e transfer; nessun ygg- rimasto"
+f4e_mark=$(f4e_eval main 'len(ev)')
+ui_status=$(f4e_api riaggancio DELETE "/api/v1/calls/$f4e_id")
+f4e_body riaggancio "$ui_status"
+check "DELETE /api/v1/calls/$f4e_id -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "$f4e_ext2 riceve il BYE entro 10 s" f4e_ctl tel f4e-157 waitbye 10
+check "il provider riceve il BYE entro 10 s" f4e_ctl prov f4e-pv waitbye 10
+check "call.ended della chiamata $f4e_id entro 10 s" f4e_wait_event "$f4e_mark" "$f4e_id" call.ended True 10
+f4e_show main "$f4e_mark"
+check "lo storico ha il record $f4e_id entro 30 s" wait_for 30 f4e_cdr_ready "$f4e_id"
+f4e_cdr_show
+check "storico: caller $f4e_ext, outcome answered, passi click_to_call ($f4e_ext) e transfer (cieco, da $f4e_ext a $f4e_ext2)" \
+    test "$(f4e_get cdr '(d["caller"]["number"], d["outcome"], [(s["kind"], s.get("subject")) for s in d["steps"] if s["kind"] == "click_to_call"], [(s.get("from"), s.get("subject"), s.get("detail")) for s in d["steps"] if s["kind"] == "transfer"])')" \
+    = "('$f4e_ext', 'answered', [('click_to_call', '$f4e_ext')], [('$f4e_ext', '$f4e_ext2', 'cieco')])"
+check "nessun ygg- rimasto in bridge show all né in core show channels entro 10 s" \
+    wait_for 10 eval 'test "$(f4e_ygg_left)" = 0'
+check "la chiamata non è più fra quelle controllabili (404)" f4e_gone "$f4e_id"
+
+echo "-- 7. assistito su una chiamata del telefono: $f4e_ext2 chiama $f4e_ext3; transfer per $f4e_ext3 verso $f4e_ext attended; $f4e_ext squilla col CallerID di $f4e_ext3 e risponde; complete; $f4e_ext3 riceve il BYE, $f4e_ext2 parla con $f4e_ext"
+check "$f4e_ext3 risponde alle chiamate (modo answer)" f4e_ctl tel f4e-158 mode answer
+check "$f4e_ext squilla senza rispondere (modo ring)" f4e_ctl tel f4e-156 mode ring
+check "da qui contano solo le chiamate nuove di $f4e_ext" f4e_ctl tel f4e-156 mark
+f4e_mark=$(f4e_eval main 'len(ev)')
+f4e_code=$(f4e_call tel f4e-157 "$f4e_ext3")
+check "$f4e_ext2 chiama $f4e_ext3, che risponde (codice ${f4e_code:-?})" test "$f4e_code" = "200"
+check "call.answered della chiamata di $f4e_ext2 entro 10 s" \
+    f4e_ws_wait main "[e for e in ev[$f4e_mark:] if e['type'] == 'call.answered' and e['data']['call']['caller']['number'] == '$f4e_ext2']" 10
+f4e_id2=$(f4e_call_id "$f4e_mark" "$f4e_ext2")
+echo "   | id della chiamata: ${f4e_id2:-nessuno}"
+ui_status=$(f4e_api tel-stato GET "/api/v1/calls/$f4e_id2")
+f4e_body tel-stato "$ui_status"
+check "GET /api/v1/calls/{id} -> 200 talking, origin phone (stato $ui_status)" \
+    test "$ui_status $(f4e_view tel-stato)" = "200 ('$f4e_id2', 'phone', 'talking', None, None)"
+f4e_n156=$(sipp_count tel f4e-156 "<sip:$f4e_ext3@")
+ui_status=$(f4e_api assistito POST "/api/v1/calls/$f4e_id2/transfer" "{\"extension\":\"$f4e_ext3\",\"to\":\"$f4e_ext\",\"mode\":\"attended\"}")
+f4e_body assistito "$ui_status"
+check "POST …/transfer {$f4e_ext3 -> $f4e_ext, attended} -> 202 consulting, held_by $f4e_ext3, consultazione verso $f4e_ext non risposta (stato $ui_status)" \
+    test "$ui_status $(f4e_view assistito)" = "202 ('$f4e_id2', 'phone', 'consulting', '$f4e_ext3', {'to': '$f4e_ext', 'answered': False})"
+check "call.held con party $f4e_ext3 entro 10 s" \
+    f4e_wait_event "$f4e_mark" "$f4e_id2" call.held "e['data']['party']['number'] == '$f4e_ext3'" 10
+check "$f4e_ext squilla entro 10 s" f4e_ctl tel f4e-156 incoming 10
+f4e_n=$(sipp_count tel f4e-156 "<sip:$f4e_ext3@")
+echo "   | righe con <sip:$f4e_ext3@ nei messaggi di $f4e_ext: prima $f4e_n156, ora $f4e_n"
+check "$f4e_ext riceve l'INVITE col CallerID di $f4e_ext3 (sys_cmdas_$f4e_ext3)" test "$f4e_n" -gt "$f4e_n156"
+f4e_bridges
+check "$f4e_ext2 nel bridge ygg-hold-$f4e_id2; nel principale la gamba di $f4e_ext3 e la consultazione verso $f4e_ext" \
+    eval 'f4e_bridge_has "ygg-hold-$f4e_id2" holding 1 "PJSIP/$f4e_user2-" &&
+        f4e_bridge_has "ygg-call-$f4e_id2" mixing 2 "@tenant-$tenant_slug-sys_dleg" "Local/$f4e_ext@tenant-$tenant_slug-sys_cmdas_$f4e_ext3"'
+check "$f4e_ext2 in attesa riceve la musica (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-157 rtpin 2 50
+check "$f4e_ext risponde" f4e_ctl tel f4e-156 answer
+sleep 1
+check "$f4e_ext sente $f4e_ext3 (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-156 rtpin 2 50
+ui_status=$(f4e_api completa POST "/api/v1/calls/$f4e_id2/transfer/complete")
+f4e_body completa "$ui_status"
+check "POST …/transfer/complete -> 200 talking, nessuna attesa né consultazione (stato $ui_status)" \
+    test "$ui_status $(f4e_view completa)" = "200 ('$f4e_id2', 'phone', 'talking', None, None)"
+check "$f4e_ext3 riceve il BYE entro 10 s" f4e_ctl tel f4e-158 waitbye 10
+sleep 1
+f4e_bridges
+check "ygg-call-$f4e_id2 ha $f4e_ext2 e la gamba verso $f4e_ext" \
+    f4e_bridge_has "ygg-call-$f4e_id2" mixing 2 "PJSIP/$f4e_user2-" "Local/$f4e_ext@tenant-$tenant_slug-sys_cmdas_$f4e_ext3"
+check "$f4e_ext2 sente $f4e_ext (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-157 rtpin 2 50
+check "$f4e_ext sente $f4e_ext2 (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-156 rtpin 2 50
+check "call.transferred della chiamata $f4e_id2 entro 10 s" f4e_wait_event "$f4e_mark" "$f4e_id2" call.transferred True 10
+f4e_show main "$f4e_mark"
+check "call.held e call.resumed con party $f4e_ext3, call.transferred attended da $f4e_ext3 a $f4e_ext" \
+    test "$(f4e_eval main "[(e['type'], e['data'].get('party', {}).get('number'), e['data'].get('transfer'), e['data'].get('step', {}).get('from'), e['data'].get('step', {}).get('subject')) for e in ev[$f4e_mark:] if e['type'] in ('call.held', 'call.resumed', 'call.transferred') and e['data']['call']['id'] == '$f4e_id2']")" \
+    = "[('call.held', '$f4e_ext3', None, None, None), ('call.resumed', '$f4e_ext3', None, None, None), ('call.transferred', None, 'attended', '$f4e_ext3', '$f4e_ext')]"
+check "$f4e_ext2 riaggancia" f4e_ctl tel f4e-157 bye
+check "$f4e_ext riceve il BYE entro 10 s" f4e_ctl tel f4e-156 waitbye 10
+check "call.ended della chiamata $f4e_id2 entro 10 s" f4e_wait_event "$f4e_mark" "$f4e_id2" call.ended True 10
+
+echo "-- 8. annullamento: $f4e_ext2 chiama $f4e_ext3; transfer per $f4e_ext3 verso $f4e_ext attended; $f4e_ext occupato (486) -> annullamento automatico, call.resumed, $f4e_ext2 e $f4e_ext3 di nuovo in linea"
+check "$f4e_ext risponde occupato (486)" f4e_ctl tel f4e-156 mode busy
+f4e_mark=$(f4e_eval main 'len(ev)')
+f4e_code=$(f4e_call tel f4e-157 "$f4e_ext3")
+check "$f4e_ext2 chiama $f4e_ext3, che risponde (codice ${f4e_code:-?})" test "$f4e_code" = "200"
+check "call.answered della chiamata di $f4e_ext2 entro 10 s" \
+    f4e_ws_wait main "[e for e in ev[$f4e_mark:] if e['type'] == 'call.answered' and e['data']['call']['caller']['number'] == '$f4e_ext2']" 10
+f4e_id3=$(f4e_call_id "$f4e_mark" "$f4e_ext2")
+echo "   | id della chiamata: ${f4e_id3:-nessuno}"
+ui_status=$(f4e_api annulla-trasf POST "/api/v1/calls/$f4e_id3/transfer" "{\"extension\":\"$f4e_ext3\",\"to\":\"$f4e_ext\",\"mode\":\"attended\"}")
+f4e_body annulla-trasf "$ui_status"
+check "POST …/transfer {$f4e_ext3 -> $f4e_ext, attended} -> 202 (stato $ui_status)" test "$ui_status" = "202"
+check "$f4e_ext rifiuta con 486 entro 10 s" f4e_ctl tel f4e-156 incoming 10
+check "annullamento automatico: call.resumed con party $f4e_ext3 entro 10 s" \
+    f4e_wait_event "$f4e_mark" "$f4e_id3" call.resumed "e['data']['party']['number'] == '$f4e_ext3'" 10
+sleep 1
+f4e_bridges
+ui_status=$(f4e_api annulla-stato GET "/api/v1/calls/$f4e_id3")
+f4e_body annulla-stato "$ui_status"
+check "GET /api/v1/calls/{id} -> 200 talking, held_by null, nessuna consultazione (stato $ui_status)" \
+    test "$ui_status $(f4e_view annulla-stato)" = "200 ('$f4e_id3', 'phone', 'talking', None, None)"
+check "ygg-call-$f4e_id3 ha di nuovo $f4e_ext2 e la gamba di $f4e_ext3" \
+    f4e_bridge_has "ygg-call-$f4e_id3" mixing 2 "PJSIP/$f4e_user2-" "@tenant-$tenant_slug-sys_dleg"
+check "$f4e_ext2 sente $f4e_ext3 (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-157 rtpin 2 50
+check "$f4e_ext3 sente $f4e_ext2 (almeno 50 pacchetti RTP in 2 s)" f4e_ctl tel f4e-158 rtpin 2 50
+f4e_show main "$f4e_mark"
+check "nessun call.transferred per la chiamata $f4e_id3" not f4e_has "$f4e_mark" "$f4e_id3" call.transferred
+check "$f4e_ext2 riaggancia" f4e_ctl tel f4e-157 bye
+check "$f4e_ext3 riceve il BYE entro 10 s" f4e_ctl tel f4e-158 waitbye 10
+check "call.ended della chiamata $f4e_id3 entro 10 s" f4e_wait_event "$f4e_mark" "$f4e_id3" call.ended True 10
+
+echo "-- 9. click-to-call senza strada ($f4e_noroute: $f4e_ext non squilla, failed) e senza risposta ($f4e_ext non risponde in 30 s, no_answer)"
+ast_cli "dialplan show $f4e_noroute@tenant-$tenant_slug-sys_cmd_$f4e_ext" 2>&1 | head -n 5 | sed 's/^/   | /' || true
+check "$f4e_noroute non ha strada nella classe di $f4e_ext (dialplan show $f4e_noroute@tenant-$tenant_slug-sys_cmd_$f4e_ext)" \
+    eval 'ast_cli "dialplan show $f4e_noroute@tenant-$tenant_slug-sys_cmd_$f4e_ext" 2>&1 | grep -qi "no existence"'
+check "$f4e_ext squilla senza rispondere (modo ring)" f4e_ctl tel f4e-156 mode ring
+check "da qui contano solo le chiamate nuove di $f4e_ext" f4e_ctl tel f4e-156 mark
+f4e_mark=$(f4e_eval main 'len(ev)')
+ui_status=$(f4e_api senza-strada POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_noroute\"}")
+f4e_body senza-strada "$ui_status"
+f4e_id4=$(f4e_get senza-strada 'd["id"]')
+check "POST /api/v1/calls {$f4e_ext -> $f4e_noroute} -> 202 (stato $ui_status)" test "$ui_status" = "202" -a -n "$f4e_id4"
+check "$f4e_ext non squilla (nessuna chiamata in arrivo in 5 s)" not f4e_ctl tel f4e-156 incoming 5
+check "call.ended della chiamata $f4e_id4 entro 15 s" f4e_wait_event "$f4e_mark" "$f4e_id4" call.ended True 15
+f4e_show main "$f4e_mark"
+check "call.ended con outcome failed" \
+    f4e_has "$f4e_mark" "$f4e_id4" call.ended "e['data']['call']['outcome'] == 'failed'"
+check "lo storico ha il record $f4e_id4 entro 30 s" wait_for 30 f4e_cdr_ready "$f4e_id4"
+f4e_cdr_show
+check "storico: caller $f4e_ext, outcome failed, passo click_to_call ($f4e_ext, non riuscito)" \
+    test "$(f4e_get cdr '(d["caller"]["number"], d["outcome"], [(s["kind"], s.get("subject"), s.get("outcome")) for s in d["steps"] if s["kind"] == "click_to_call"])')" \
+    = "('$f4e_ext', 'failed', [('click_to_call', '$f4e_ext', 'non riuscito')])"
+check "la chiamata $f4e_id4 lascia il registro entro 10 s (404)" wait_for 10 f4e_gone "$f4e_id4"
+check "$f4e_ext2 risponderebbe (modo answer)" f4e_ctl tel f4e-157 mode answer
+check "da qui contano solo le chiamate nuove di $f4e_ext2" f4e_ctl tel f4e-157 mark
+f4e_mark=$(f4e_eval main 'len(ev)')
+ui_status=$(f4e_api senza-risposta POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext2\"}")
+f4e_body senza-risposta "$ui_status"
+f4e_id5=$(f4e_get senza-risposta 'd["id"]')
+check "POST /api/v1/calls {$f4e_ext -> $f4e_ext2} -> 202 (stato $ui_status)" test "$ui_status" = "202" -a -n "$f4e_id5"
+check "$f4e_ext squilla entro 10 s" f4e_ctl tel f4e-156 incoming 10
+ui_status=$(f4e_api senza-risposta-stato GET "/api/v1/calls/$f4e_id5")
+f4e_body senza-risposta-stato "$ui_status"
+check "GET /api/v1/calls/{id} mentre $f4e_ext squilla -> 200 ringing (stato $ui_status)" \
+    test "$ui_status $(f4e_get senza-risposta-stato 'd["state"]')" = "200 ringing"
+ui_status=$(f4e_api c2c-doppio POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext3\"}")
+f4e_body c2c-doppio "$ui_status"
+check "un secondo click-to-call di $f4e_ext mentre squilla -> 409 click_to_call_pending (stato $ui_status)" \
+    test "$ui_status $(f4e_err c2c-doppio)" = "409 ('click_to_call_pending', None)"
+check "nessuna risposta: dopo 30 s la chiamata a $f4e_ext è annullata (CANCEL entro 40 s)" f4e_ctl tel f4e-156 waitcancel 40
+check "call.ended della chiamata $f4e_id5 entro 10 s" f4e_wait_event "$f4e_mark" "$f4e_id5" call.ended True 10
+f4e_show main "$f4e_mark"
+check "call.ended con outcome no_answer" \
+    f4e_has "$f4e_mark" "$f4e_id5" call.ended "e['data']['call']['outcome'] == 'no_answer'"
+check "$f4e_ext2 non ha mai squillato" not f4e_ctl tel f4e-157 incoming 1
+check "la chiamata $f4e_id5 lascia il registro entro 10 s (404)" wait_for 10 f4e_gone "$f4e_id5"
+
+echo "-- 10. non controllabile: con il server fermo (SIGSTOP) $f4e_ext2 chiama $f4e_ext3 (Dial classico dopo la guardia); ripreso il server, hold -> 409 call_not_controllable"
+check "$f4e_ext3 risponde alle chiamate (modo answer)" f4e_ctl tel f4e-158 mode answer
+f4e_stop
+check "yggdrasil fermato con SIGSTOP (PID ${f4e_stopped:-nessuno})" test -n "$f4e_stopped"
+f4e_code=$(f4e_call tel f4e-157 "$f4e_ext3")
+f4e_n=$(f4e_ari_bridges | grep -c . || true)
+f4e_cont
+echo "   | chiamata col server fermo: codice $f4e_code, bridge del server: $f4e_n"
+check "$f4e_ext2 chiama $f4e_ext3 col server fermo: risponde (codice ${f4e_code:-?}), nessun bridge del server" \
+    test "$f4e_code $f4e_n" = "200 0"
+check "kill -CONT: il servizio risponde di nuovo (/healthz) entro 30 s" wait_for 30 health_is_200
+ari_curl "$ari_url/channels" >/root/f4e-ari-channels.json 2>/dev/null || true
+f4e_id6=$(python3 -c '
+import json, sys
+print(next((c["id"] for c in json.load(open(sys.argv[1])) if c["name"].startswith("PJSIP/" + sys.argv[2] + "-")), ""))
+' /root/f4e-ari-channels.json "$f4e_user2" 2>/dev/null || true)
+echo "   | id della chiamata servita dal ripiego (canale di $f4e_ext2): ${f4e_id6:-nessuno}"
+check "GET /api/v1/calls/{id} -> 409 call_not_controllable entro 15 s (l'istantanea la conosce, il registro no)" \
+    wait_for 15 f4e_not_controllable "$f4e_id6"
+f4e_body ripiego-stato "$(f4e_api ripiego-stato GET "/api/v1/calls/$f4e_id6")"
+ui_status=$(f4e_api ripiego POST "/api/v1/calls/$f4e_id6/hold" "{\"extension\":\"$f4e_ext3\"}")
+f4e_body ripiego "$ui_status"
+check "POST …/hold {extension $f4e_ext3} sulla chiamata del ripiego -> 409 call_not_controllable (stato $ui_status)" \
+    test "$ui_status $(f4e_err ripiego)" = "409 ('call_not_controllable', None)"
+check "$f4e_ext2 riaggancia" f4e_ctl tel f4e-157 bye
+check "$f4e_ext3 riceve il BYE entro 10 s" f4e_ctl tel f4e-158 waitbye 10
+
+echo "-- 11. riservatezza: nessun numero esterno né CallerID nei log del servizio (moduli calls e call_control); audit calls.* senza $f4e_dest"
+grep -E 'yggdrasil_server::(calls|services::call_control)' /var/log/yggdrasil/yggdrasil.log | tail -n 8 | sed 's/^/   | /' || true
+check "righe dei moduli calls e call_control nel log del servizio" \
+    grep -qE 'yggdrasil_server::(calls|services::call_control)' /var/log/yggdrasil/yggdrasil.log
+f4e_n=$(grep -E 'yggdrasil_server::(calls|services::call_control)' /var/log/yggdrasil/yggdrasil.log | grep -cE "${f4e_dest#0}|${f4e_out_cid#0}|$f4e_noroute|Comandi F4e" || true)
+echo "   | righe di calls e call_control con $f4e_dest, $f4e_out_cid, $f4e_noroute o il nome: $f4e_n"
+check "nessun numero esterno ($f4e_dest), CallerID ($f4e_out_cid), numero composto ($f4e_noroute) né nome nelle righe di calls e call_control" \
+    test "$f4e_n" = "0"
+f4e_n=$(grep -cE "${f4e_dest#0}|${f4e_out_cid#0}" /var/log/yggdrasil/yggdrasil.log || true)
+echo "   | righe dell'intero log del servizio con $f4e_dest o $f4e_out_cid: $f4e_n"
+check "nessuna riga dell'intero log del servizio con $f4e_dest o $f4e_out_cid" test "$f4e_n" = "0"
+check "audit e app_tokens letti da MongoDB" mongo_rec f4b-registri
+cp "$rec_relay_file" /root/f4e-registri.txt
+grep "^acme calls\." /root/f4e-registri.txt | sed 's/^/   | /' || true
+for f4e_entry in calls.click_to_call calls.hold calls.resume calls.transfer calls.hangup calls.transfer_complete; do
+    check "audit di acme: $f4e_entry fatta col token, attore applicazione:$f4e_crm_id" \
+        grep -qE "^acme $f4e_entry .* applicazione:$f4e_crm_id\$" /root/f4e-registri.txt
+done
+check "le voci d'audit calls.* non contengono $f4e_dest né $f4e_noroute" \
+    test "$(grep -E '^voce .*"calls\.' /root/f4e-registri.txt | grep -cE "${f4e_dest#0}|$f4e_noroute" || true)" = "0"
+check "il token di f4e-crm assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4e_auth")"
+
+echo "-- pulizia della f4e: telefoni, client, applicazioni e interni"
+f4e_ws_stop main
+for f4e_name in f4e-156 f4e-157 f4e-158; do
+    check "telefono $f4e_name chiuso" f4e_ctl tel "$f4e_name" quit
+done
+check "provider chiuso" f4e_ctl prov f4e-pv quit
+for f4e_n in "$f4e_crm_id" "$f4e_reader_id"; do
+    ui_status=$(f4e_v1 app-via DELETE "/api/v1/applications/$f4e_n" "$f4e_admin")
+    check "DELETE dell'applicazione $f4e_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+f4e_t=$(date +%s)
+for f4e_n in "$f4e_ext" "$f4e_ext2" "$f4e_ext3"; do
+    ui_status=$(api f4e-interno-via DELETE "/$tenant_slug/extensions/$f4e_n" "$f4e_admin")
+    check "DELETE /$tenant_slug/extensions/$f4e_n -> 200 (stato $ui_status)" test "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4e_t"
+check "nessun ygg- rimasto in bridge show all né in core show channels" test "$(f4e_ygg_left)" = "0"
+check "nessun canale rimasto in Asterisk entro 10 s (GET /ari/channels)" wait_for 10 eval 'test "$(ari_channel_count)" = 0'
+f4e_restore
+restore_on_exit=""
+rm -rf "$f4e_tmp"
+rm -f /root/ui-f4e-* /root/f4e-*
+
+else
+    skip_section f4e
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
