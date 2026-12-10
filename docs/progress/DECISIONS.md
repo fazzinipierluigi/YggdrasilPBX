@@ -337,8 +337,9 @@
     consultazione, chiusura del `;1`, originate, eventi utente, spostamenti fra bridge e
     `DIALPLAN_EXISTS` funzionano come previsto. Due cambi al meccanismo: il **tono di
     chiamata** verso un lato già risposto (click-to-call, cieco, consultazione) lo suona il
-    server (`play` di `tone:425/1000,0/4000` sul canale del lato risposto, fermato al
-    `PROGRESS` o all'`ANSWER` della gamba), perché Asterisk non lo genera: il prodotto non ha
+    server (`play` di `tone:425/1000,0/4000` sul canale del lato risposto, avviato prima del
+    `dial` della gamba e fermato al primo `PROGRESS`/`ANSWER` della gamba: avviato dopo, un 183
+    immediato lo lascerebbe acceso sopra l'audio del provider), perché Asterisk non lo genera: il prodotto non ha
     `indications.conf`; l'originate della gamba d'anello porta `formats=alaw,ulaw`, perché senza
     `formats` il `Local` nasce in `slin192` e la voce del click-to-call passa attenuata di 6 dB.
     Avvertenze: `BRIDGEPEER` del `;2` mentre squilla riporta il lato opposto del bridge del

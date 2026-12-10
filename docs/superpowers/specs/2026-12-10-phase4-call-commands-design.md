@@ -260,10 +260,12 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
    (`dial` con `caller=ygg-c2c-{k}`). `A` sente il tono di chiamata (V2).
    Nota del 2026-12-10 (Task 1, V2, ripiego): Asterisk non manda alcun tono a un canale già
    risposto (il prodotto non ha `indications.conf`, e `tone:ring` senza zona non suona). Il
-   server, subito dopo il `dial` della gamba, suona sul `;1` d'anello
-   `tone:425/1000,0/4000` (lo squillo italiano scritto per esteso, che non dipende da
-   `indications.conf`) con `play` e un id di playback suo, e lo ferma (`stop_playback`) al
-   primo evento `Dial` della gamba con `dialstatus` `PROGRESS` o `ANSWER`, o alla sua fine.
+   server suona sul `;1` d'anello `tone:425/1000,0/4000` (lo squillo italiano scritto per
+   esteso, che non dipende da `indications.conf`) con `play` e un id di playback suo,
+   **prima del `dial`** della gamba, e lo ferma (`stop_playback`) al primo `PROGRESS`/`ANSWER`
+   della gamba (evento `Dial` con quel `dialstatus`, `LegProgress`) o alla sua fine. Il tono
+   avviato dopo il `dial` non va: con un 183 immediato il `PROGRESS` arriva prima che il tono
+   esista, il tono non si ferma più e copre l'audio del provider (provato nel Task 1).
    Così l'audio di un 183 del provider arriva ad `A` dopo il tono: il limite del ripiego
    («l'audio prima della risposta si perde») non c'è.
 6. Risposta di `D`: `Talking`, registro aggiornato (`answered: true`). Da qui la chiamata è come
@@ -337,9 +339,9 @@ Per conto di `A`, verso `to` (stesso formato di `D`, §7.2):
 4. marcatore `api_transfer` (`mode: blind`); risposta **202**.
 
 `T` sente il tono di chiamata (V2; nota del 2026-12-10, Task 1, ripiego: il tono lo suona il
-server su `T` dopo il `dial` della consultazione e lo ferma al `PROGRESS` o all'`ANSWER` della
-consultazione o alla sua fine, come nel §7.1 passo 5; se `T` era in attesa, il tono parte dopo il
-ritorno nel bridge principale). La gamba nuova diventa il lato di `T` opposto; se esce senza
+server su `T` prima del `dial` della consultazione, fermato al primo `PROGRESS`/`ANSWER` della
+gamba (`LegProgress`) o alla sua fine, come nel §7.1 passo 5; se `T` era in attesa, torna nel
+bridge principale e il tono parte prima del `dial`). La gamba nuova diventa il lato di `T` opposto; se esce senza
 risposta, la sessione chiude `T` (come un trasferimento cieco fallito dal telefono). Se `T`
 riaggancia mentre squilla, la sessione chiude la gamba. Stato `transferring` fino alla risposta,
 poi `talking`.
@@ -366,8 +368,8 @@ poi `talking`.
    `complete`/`cancel` senza consultazione: 409 `no_transfer`.
 
 Nota del 2026-12-10 (Task 1, V2, ripiego): mentre la consultazione squilla, il tono lo suona il
-server sul canale del lato di `A` (punto 1), fermato al `PROGRESS` o all'`ANSWER` della
-consultazione o alla sua fine; con `transfer/complete` mentre la consultazione squilla ancora
+server sul canale del lato di `A` (punto 1), avviato prima del `dial` della consultazione,
+fermato al primo `PROGRESS`/`ANSWER` della gamba (`LegProgress`) o alla sua fine; con `transfer/complete` mentre la consultazione squilla ancora
 il tono passa a `T`, che rientra nel bridge principale accanto a una gamba che squilla.
 
 ### 8.5 Regole comuni
