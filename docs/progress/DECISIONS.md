@@ -272,3 +272,75 @@
     che riconoscono chi chiama dal canale (`CHANNEL(endpoint)`, codici, postazioni) vedrebbero un
     `Local`, e `Busy()` dentro il `Local` non arriva al chiamante;
   - il rifiuto quando il server non risponde (vedi il ripiego).
+
+## ADR-0006 — Comandi sulle chiamate dal bridge del server
+
+- **Stato**: DECISA (2026-12-10, Fase 4, pezzo 5). Si costruisce su ADR-0005; i dettagli sono
+  del progettista, con l'utente che ha chiesto di procedere senza domande. Spec:
+  `docs/superpowers/specs/2026-12-10-phase4-call-commands-design.md`.
+- **Contesto**: con ADR-0005 ogni chiamata di un interno servita da Stasis sta in un bridge
+  `mixing` del server con due canali del server: il canale vero di chi chiama e il `;1` di una
+  gamba `Local` il cui `;2` esegue il `Dial()` del dialplan. I telefoni chiamati stanno dietro il
+  `;2`, in un bridge di Asterisk che il server non controlla. L'AMI resta spento. La v1 deve
+  offrire click-to-call, riaggancio, attesa e trasferimenti su ogni chiamata controllabile, e i
+  pezzi 10 (token personali), 11 (Web CTI) e la console della Fase 7 useranno lo stesso
+  meccanismo.
+- **Decisione**: i comandi agiscono **solo sui canali e sui bridge del server**, mai sui canali
+  dei telefoni dietro un `;2`.
+  - **Due lati**: una chiamata controllabile ha due lati nel bridge principale; un lato è il
+    canale di chi chiama o il `;1` di una gamba del server. La parte di un lato (l'interno per
+    cui si agisce) si ricava al momento del comando dal nome del canale o, per un `;1`, da
+    `BRIDGEPEER` del `;2` gemello.
+  - **Attesa**: il lato opposto a chi agisce passa in un bridge `holding` del server
+    (`ygg-hold-{uniqueid}`) con la musica d'attesa sul bridge; la ripresa lo riporta indietro.
+  - **Trasferimenti, cieco e assistito**: il server aggiunge al bridge principale una **gamba di
+    consultazione** `Local` (`ygg-cns-…`) verso un context che instrada come l'interno che
+    trasferisce, tutti con l'instradamento di `tenant-{slug}-sys_cmd_{n}` (`include` del
+    context delle sue rotte): `tenant-{slug}-sys_cmdtr_{n}` per il cieco (`YGG_CALLER` e
+    `YGG_OUT_CID` dell'interno, CallerID del trasferito: un interno chiamato vede il trasferito,
+    un numero esterno il CallerID in uscita dell'interno) o `tenant-{slug}-sys_cmdas_{n}` per
+    l'assistito (identità e registrazioni in uscita dell'interno: la destinazione vede chi
+    trasferisce). Il cieco chiude subito il lato di chi trasferisce; l'assistito tiene il
+    trasferito in attesa fino al completamento o all'annullamento. La chiamata resta nel bridge
+    del server, con lo stesso `linkedid`, e resta controllabile.
+  - **Click-to-call**: il server origina una gamba d'anello `Local` verso
+    `tenant-{slug}-sys_c2cring`, che controlla con `DIALPLAN_EXISTS` che il numero abbia una
+    strada nella classe dell'interno e poi fa squillare i suoi telefoni e la postazione occupata
+    (`phone_steps`); alla risposta il server crea il bridge e una gamba verso
+    `sys_cmdas_{n}`, che esce come se l'interno avesse composto il numero.
+  - **Eventi e storico**: il server scrive i marcatori dei comandi (`click_to_call`, `api_hold`,
+    `api_resume`, `api_transfer`) come evento utente ARI `YggStep` verso l'applicazione degli
+    eventi, che il registro chiamate e gli eventi del pezzo 3 leggono come i marcatori del
+    dialplan. Nessun tipo di evento nuovo.
+  - **Permesso**: modulo RBAC `CallControl` (Elenco, Lettura, Scrittura; seed 11). La classe di
+    servizio dell'interno decide le destinazioni: l'API non apre strade che il telefono
+    dell'interno non ha.
+- **Conseguenze**:
+  - Le registrazioni avviate sul `;2` di una gamba (click-to-call, consultazione) continuano
+    dopo un trasferimento anche senza l'interno che le ha avviate, come quelle di rotta e trunk.
+  - Tre context per interno e uno per tenant in più nel dialplan; due `Local` in più per un
+    click-to-call e uno per trasferimento.
+  - Le chiamate servite dal ripiego di ADR-0005, le code e i servizi non si controllano
+    dall'API (409 `call_not_controllable`).
+  - I trasferimenti fatti dal telefono (REFER) restano di Asterisk. Il tratto a richiesta aperto
+    dopo un trasferimento cieco di chi chiama (nota del 2026-12-10 in ADR-0005, 16l caso 11)
+    resta aperto anche con il cieco dall'API: il tratto gira sul telefono del chiamato, dietro il
+    `;2`, e né ARI né il dialplan lo fermano su un altro canale con l'AMI spento.
+  - Dopo un riavvio del server la riconciliazione riprende chi era in attesa e annulla le
+    consultazioni interrotte: lo stato dei comandi è in memoria.
+  - Comportamenti di Asterisk 22.11 da provare prima del codice (originate di un `Local` verso
+    l'app, tono di chiamata verso un canale già risposto, spostamenti fra bridge `mixing` e
+    `holding`, eventi utente ARI, `BRIDGEPEER`, consultazione, `DIALPLAN_EXISTS` con `include`):
+    Task 1 del piano, con un ripiego deciso nella spec per ogni voce salvo consultazione e
+    chiusura del `;1`.
+- **Scartate**:
+  - click-to-call con l'originate del solo endpoint `PJSIP` dell'interno: squilla un solo
+    contatto e non la postazione occupata;
+  - click-to-call con un `Local` che esegue direttamente le rotte: il chiamante sarebbe un
+    `Local`, che `sys_dial` manda al `Dial()` classico, quindi non controllabile senza
+    un'eccezione alla regola di ADR-0005;
+  - trasferimento con il `continue` del trasferito nel dialplan: vale solo per chi chiama e la
+    chiamata esce dal controllo del server;
+  - un REFER chiesto al telefono: ARI non lo offre per un canale in un bridge del server;
+  - attesa con la musica sul canale e `mute` nel bridge principale (resta il ripiego);
+  - tipi di evento nuovi per i comandi.
