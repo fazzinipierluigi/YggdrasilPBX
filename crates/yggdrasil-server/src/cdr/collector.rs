@@ -95,6 +95,17 @@
 //! canale con l'`uniqueid` dell'exten della gamba). Il bridge del server non
 //! è un passaggio. Il record è lo stesso del `Dial()` classico.
 //!
+//! **Comandi sulle chiamate** (Fase 4, pezzo 5, spec §10.3). Le gambe
+//! `Local` del server verso `sys_c2cring`, `sys_cmd_`, `sys_cmdtr_` e
+//! `sys_cmdas_` sono gambe interne come `sys_dleg`; il `Dial` del `;2` di una
+//! gamba dei comandi vale come un `Dial` della chiamata. Nel click-to-call il
+//! primo canale è il `;1` della gamba d'anello: chiama l'interno `A` (exten
+//! della gamba o marcatore `click_to_call`) verso `D` (`YGG_C2C_TO`), e lo
+//! squillo di `A` (il `Dial` del `;2` d'anello) è il passo `click_to_call`,
+//! mai un `ring` né una risposta. Il marcatore `api_transfer` del server apre
+//! il passo `transfer` di oggi verso la destinazione della consultazione;
+//! `api_hold`, `api_resume` e il bridge d'attesa `ygg-hold-*` non sono passi.
+//!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -102,7 +113,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_ari_time_ms};
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
 use yggdrasil_telephony::config_gen::{
-    PARK_STEP_VAR, REFUSED_NUMBER_CAUSES, SC_ORIGIN_VAR, SERVICES_APP,
+    C2C_TO_VAR, MARKER_API_TRANSFER, MARKER_CLICK_TO_CALL, PARK_STEP_VAR, REFUSED_NUMBER_CAUSES,
+    SC_ORIGIN_VAR, SERVICES_APP,
 };
 
 use crate::call_services::paging::{PAGE_BRIDGE_PREFIX, PAGE_MEMBER_PREFIX};
@@ -144,6 +156,16 @@ const MAX_CALL_CHANNELS: usize = 128;
 const KEPT_RINGS: usize = 16;
 /// Squillo oltre il tetto dei passaggi: non ha un passaggio da aggiornare.
 const NO_STEP: usize = usize::MAX;
+/// Context della gamba d'anello del click-to-call.
+const C2C_RING_APP: &str = "sys_c2cring";
+/// Prefissi dei context delle gambe dei comandi (`{prefisso}{interno}`).
+const COMMAND_APPS: [&str; 3] = ["sys_cmd_", "sys_cmdtr_", "sys_cmdas_"];
+/// Esito del passo `transfer` di un trasferimento dall'API: quello che
+/// Asterisk dà a un trasferimento riuscito dal telefono.
+const API_TRANSFER_RESULT: &str = "Success";
+/// Esito del passo `click_to_call` quando l'interno non ha mai squillato
+/// (numero senza strada: la gamba d'anello chiude prima del `Dial`).
+const C2C_NOT_STARTED: &str = "non riuscito";
 
 /// Dati grezzi di un canale della chiamata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,6 +406,16 @@ struct OpenCall {
     /// `sys_dial` (`LOCAL(ARG4)` e `LOCAL(ARG5)` del `Gosub`), per id del
     /// canale: il punto del `Dial()` prima del pezzo 4.
     gosub_origins: HashMap<String, (String, String)>,
+    /// Click-to-call (Fase 4, pezzo 5): l'interno `A` che chiama, dalla gamba
+    /// d'anello `sys_c2cring` (primo canale) o dal marcatore `click_to_call`.
+    click_to_call: Option<String>,
+    /// Numero `D` richiesto dal click-to-call (`YGG_C2C_TO` della gamba
+    /// d'anello).
+    c2c_to: Option<String>,
+    /// Telefoni di `A` chiamati dalla gamba d'anello: il loro squillo è il
+    /// passo `click_to_call`, non un `ring`, e non conta per l'esito salvo
+    /// che `D` non sia mai stato chiamato.
+    c2c_peers: HashSet<String>,
 }
 
 /// Canale entrato in un bridge di ripresa: chiave della sua chiamata, id e
@@ -655,6 +687,22 @@ impl Collector {
                     if let Some(call) = self.calls.get_mut(&key) {
                         call.park_step(at_ms, &value);
                     }
+                } else if variable.trim_start_matches('_') == C2C_TO_VAR
+                    && is_c2c_ring_leg(&channel.name)
+                {
+                    // Il numero richiesto dal click-to-call, dalla gamba
+                    // d'anello già nella chiamata, filtrato come nel dialplan.
+                    if let Some(key) = self.channel_call.get(&channel.id).cloned()
+                        && let Some(call) = self.calls.get_mut(&key)
+                    {
+                        let to: String = bounded(&value)
+                            .chars()
+                            .filter(|c| c.is_ascii_digit() || matches!(c, '*' | '#' | '+'))
+                            .collect();
+                        if !to.is_empty() {
+                            call.c2c_to = Some(to);
+                        }
+                    }
                 }
             }
             AriCallEvent::ChannelVarset { channel: None, .. } => {}
@@ -809,6 +857,11 @@ impl Collector {
             } else if dialstatus == "ANSWER" && !call.answered_peers.contains(&peer.id) {
                 call.answered_peers.push(peer.id.clone());
             }
+            return;
+        }
+        // Squillo dell'interno del click-to-call: il passo `click_to_call`.
+        if let Some(leg) = caller.filter(|c| is_c2c_ring_leg(&c.name)) {
+            call.click_to_call_dial(at_ms, leg, peer, dialstatus);
             return;
         }
         // Gamba interna di un'applicazione: lo squillo è il suo `Dial` verso
@@ -1341,6 +1394,9 @@ impl OpenCall {
             voicemail: None,
             origins: HashMap::new(),
             gosub_origins: HashMap::new(),
+            click_to_call: None,
+            c2c_to: None,
+            c2c_peers: HashSet::new(),
         }
     }
 
@@ -1397,6 +1453,12 @@ impl OpenCall {
                 .to_string()
         });
         if self.channels.is_empty()
+            && is_c2c_ring_leg(&channel.name)
+            && let Some(extension) = c2c_extension(&channel.name)
+        {
+            self.click_to_call = Some(extension.to_string());
+        }
+        if self.channels.is_empty()
             && let Some(trunk) = &trunk_entry
         {
             // Entrata dal trunk: il DID è l'exten iniziale, poi quello del
@@ -1430,7 +1492,9 @@ impl OpenCall {
             hangup_request: None,
             hangup_seq: 0,
             destroyed: None,
-            service: channel.id.starts_with(PAGE_MEMBER_PREFIX) || is_server_leg(&channel.name),
+            service: channel.id.starts_with(PAGE_MEMBER_PREFIX)
+                || is_server_leg(&channel.name)
+                || is_command_leg(&channel.name),
         });
     }
 
@@ -1576,6 +1640,17 @@ impl OpenCall {
                 }
             }
             "recording" => self.recording_marker(at_ms, &get),
+            MARKER_CLICK_TO_CALL => {
+                // Solo dalla gamba d'anello: fissa chi chiama.
+                let extension = bounded(&get("extension"));
+                if is_c2c_ring_leg(&name)
+                    && !extension.is_empty()
+                    && extension.chars().all(|c| c.is_ascii_digit())
+                {
+                    self.click_to_call = Some(extension);
+                }
+            }
+            MARKER_API_TRANSFER => self.api_transfer_marker(at_ms, &get),
             "screened" => {
                 let extension = bounded(&get("extension"));
                 if !extension.is_empty() {
@@ -1690,6 +1765,114 @@ impl OpenCall {
             }
             _ => {}
         }
+    }
+
+    /// `Dial` del `;2` della gamba d'anello `leg` verso un telefono `peer`
+    /// dell'interno del click-to-call: il passo `click_to_call` (uno per
+    /// tutti i telefoni chiamati insieme), con l'esito dello squillo. Non è
+    /// un `ring`, non risponde la chiamata e non dà `answered_by`.
+    fn click_to_call_dial(
+        &mut self,
+        at_ms: i64,
+        leg: &AriChannel,
+        peer: &AriChannel,
+        dialstatus: &str,
+    ) {
+        if dialstatus.is_empty() {
+            if self.rings.contains_key(&peer.id) {
+                return;
+            }
+            let subject = self
+                .click_to_call
+                .clone()
+                .or_else(|| c2c_extension(&leg.name).map(str::to_string))
+                .unwrap_or_default();
+            let shared = self.c2c_peers.iter().find_map(|other| {
+                self.rings
+                    .get(other)
+                    .filter(|ring| ring.state == RingState::Open)
+                    .map(|ring| ring.step)
+            });
+            self.c2c_peers.insert(peer.id.clone());
+            self.rings.insert(
+                peer.id.clone(),
+                Ring {
+                    step: shared.unwrap_or_else(|| self.next_step_index()),
+                    state: RingState::Open,
+                },
+            );
+            if shared.is_none() {
+                self.push_step(app_step(at_ms, "click_to_call", subject));
+            }
+            return;
+        }
+        if DIAL_PROGRESS.contains(&dialstatus) {
+            return;
+        }
+        let closing = self
+            .rings
+            .get_mut(&peer.id)
+            .filter(|ring| ring.state != RingState::Closed)
+            .map(|ring| {
+                ring.state = RingState::Closed;
+                ring.step
+            });
+        self.ring_status
+            .insert(peer.id.clone(), dialstatus.to_string());
+        if let Some(step) = closing {
+            self.settle_ring(step, at_ms);
+        }
+    }
+
+    /// Marcatore `api_transfer` del server (spec §10.3): il passo `transfer`
+    /// di un trasferimento dal telefono, verso la destinazione dell'ultima
+    /// gamba di consultazione dell'interno `from` (`sys_cmdtr_{from}` per il
+    /// cieco, `sys_cmdas_{from}` con consultazione). I canali di chi
+    /// trasferisce non chiudono la chiamata.
+    fn api_transfer_marker(&mut self, at_ms: i64, get: &impl Fn(&str) -> String) {
+        let from = bounded(&get("from"));
+        let (detail, prefix) = match get("mode").as_str() {
+            "blind" => ("cieco", "sys_cmdtr_"),
+            "attended" => ("con consultazione", "sys_cmdas_"),
+            _ => return,
+        };
+        if from.is_empty() || !from.chars().all(|c| c.is_ascii_digit()) {
+            return;
+        }
+        let context = format!("{prefix}{from}");
+        let Some(subject) = self
+            .channels
+            .iter()
+            .rev()
+            .filter(|c| local_app_context(&c.info.name) == Some(context.as_str()))
+            .find_map(|c| local_exten(&c.info.name))
+            .map(bounded)
+        else {
+            tracing::debug!("marcatore api_transfer senza consultazione: ignorato");
+            return;
+        };
+        let c2c_actor = self.click_to_call.as_deref() == Some(from.as_str());
+        let actors: Vec<String> = self
+            .channels
+            .iter()
+            .filter(|c| {
+                let phone = c.info.name.starts_with("PJSIP/")
+                    && !c.trunk
+                    && identifier(&c.info.endpoint) == from;
+                phone || (c2c_actor && is_c2c_ring_leg(&c.info.name))
+            })
+            .map(|c| c.info.id.clone())
+            .collect();
+        self.transferers.extend(actors);
+        self.transferred = true;
+        let external = !self.is_extension_like(&subject);
+        self.push_step(RawStep {
+            subject_external: external,
+            outcome: Some(API_TRANSFER_RESULT.to_string()),
+            detail: Some(detail.to_string()),
+            from: Some(from),
+            ..app_step(at_ms, "transfer", subject)
+        });
     }
 
     /// Marcatore `recording` dell'hangup handler: un passo del percorso e il
@@ -1865,7 +2048,7 @@ impl OpenCall {
         for id in &gone {
             let rang = self.rings.remove(id).is_some();
             let status = self.ring_status.remove(id);
-            if rang && !self.superseded.contains(id) {
+            if rang && !self.superseded.contains(id) && !self.c2c_peers.contains(id) {
                 self.past_statuses
                     .insert(status.unwrap_or_else(|| "NOANSWER".to_string()));
             }
@@ -2365,6 +2548,24 @@ impl OpenCall {
         {
             self.push_step(failed_step(failed, None));
         }
+        // Click-to-call senza squillo dell'interno (numero senza strada: la
+        // gamba d'anello chiude prima del `Dial`, a volte prima del
+        // marcatore): il passo c'è lo stesso, senza riuscita.
+        if !interrupted
+            && self.c2c_peers.is_empty()
+            && let Some(extension) = self.click_to_call.clone()
+            && self
+                .channels
+                .iter()
+                .filter(|c| is_c2c_ring_leg(&c.info.name))
+                .all(|c| !c.live)
+        {
+            let started_ms = self.started_ms;
+            self.push_step(RawStep {
+                outcome: Some(C2C_NOT_STARTED.to_string()),
+                ..app_step(started_ms, "click_to_call", extension)
+            });
+        }
         if !self.dropped_steps.is_empty() {
             let mut index = 0;
             self.steps.retain(|_| {
@@ -2431,7 +2632,7 @@ impl OpenCall {
         // Esito di tutti gli squilli (telefoni, postazione, cellulare): il
         // cellulare occupato non fa "occupata" una chiamata in cui il
         // telefono ha squillato senza risposta.
-        let statuses: Vec<&str> = self
+        let mut statuses: Vec<&str> = self
             .ring_order
             .iter()
             .filter(|peer| !self.superseded.contains(*peer))
@@ -2439,6 +2640,16 @@ impl OpenCall {
             .chain(&self.past_statuses)
             .map(String::as_str)
             .collect();
+        // Click-to-call in cui `D` non ha mai squillato: l'esito è quello
+        // dello squillo di `A`.
+        if statuses.is_empty() {
+            statuses.extend(
+                self.c2c_peers
+                    .iter()
+                    .filter_map(|peer| self.ring_status.get(peer))
+                    .map(String::as_str),
+            );
+        }
         let outcome = if interrupted {
             OutcomeKind::Interrupted
         } else if self.answered_ms.is_some() {
@@ -2470,15 +2681,40 @@ impl OpenCall {
         // Senza marcatore (chiamata vista solo dall'istantanea) un primo
         // canale fermo nel context di una rotta in uscita è in uscita.
         let in_outbound_route = first.is_some_and(|c| is_outbound_route_context(&c.context));
+        // Click-to-call: la direzione dal destinatario, come una chiamata
+        // fatta da `A`: verso un trunk se `D` vi ha squillato; se `D` non ha
+        // mai squillato, se il numero non ha la forma di un interno (le cifre
+        // di `A`).
+        let click_to_call = self.click_to_call.take();
+        let c2c_external = click_to_call.as_ref().is_some_and(|extension| {
+            let rings = || self.steps.iter().filter(|s| s.kind == "ring");
+            let to = self.c2c_to.as_deref().unwrap_or_default();
+            let extension_like =
+                to.len() == extension.len() && to.chars().all(|c| c.is_ascii_digit());
+            rings().any(|s| s.subject_external)
+                || (rings().next().is_none() && !to.is_empty() && !extension_like)
+        });
         let direction = if inbound {
             Direction::Inbound
-        } else if self.outbound || in_outbound_route {
+        } else if self.outbound || in_outbound_route || c2c_external {
             Direction::Outbound
         } else {
             Direction::Internal
         };
         let first_exten = first.map(|c| c.exten.clone()).unwrap_or_default();
-        let (callee_number, callee_name) = if inbound {
+        let c2c_to = self.c2c_to.take().unwrap_or_default();
+        let (callee_number, callee_name) = if click_to_call.is_some() {
+            // Il numero richiesto; verso un trunk quello mandato, come oggi.
+            let sent = (direction == Direction::Outbound)
+                .then(|| {
+                    self.steps
+                        .iter()
+                        .find(|s| s.kind == "ring" && s.subject_external)
+                        .map(|s| s.subject.clone())
+                })
+                .flatten();
+            (sent.unwrap_or(c2c_to), String::new())
+        } else if inbound {
             (
                 // Senza marcatore il DID è l'exten iniziale filtrato come nel
                 // dialplan: `s` (Request-URI senza numero) non è un numero.
@@ -2501,7 +2737,7 @@ impl OpenCall {
 
         // Da una postazione occupata il chiamante è l'occupante: il nome lo
         // risolve chi conosce gli interni del tenant.
-        let (caller_number, caller_name) = match self.desk_user.take() {
+        let (caller_number, caller_name) = match click_to_call.or(self.desk_user.take()) {
             Some(user) => (user, String::new()),
             None => (
                 first.map(|c| c.caller_number.clone()).unwrap_or_default(),
@@ -2747,15 +2983,16 @@ fn local_app_context(name: &str) -> Option<&str> {
 }
 
 /// Gamba interna di ring group, follow-me, uscita esterna, operatore di coda,
-/// ritorno a chi ha parcheggiato, segretaria del filtro o gamba del server
-/// delle chiamate in Stasis: non è uno squillo.
+/// ritorno a chi ha parcheggiato, segretaria del filtro, gamba del server
+/// delle chiamate in Stasis o dei comandi sulle chiamate: non è uno squillo.
 fn is_app_leg(name: &str) -> bool {
     local_app_context(name).is_some_and(|app| {
         app.starts_with("rg_")
             || app.starts_with("fm_")
             || app.starts_with("sf_")
             || matches!(app, "ext_out" | "sys_agent" | "sys_svcring" | "sys_dleg")
-    })
+    }) || is_c2c_ring_leg(name)
+        || is_command_leg(name)
 }
 
 /// Una delle due gambe `Local/{uniqueid}@tenant-{slug}-sys_dleg` con cui il
@@ -2816,6 +3053,40 @@ fn origin_extension(value: &str, leg: &str) -> Option<String> {
         });
     (same_tenant && !exten.is_empty() && exten.chars().all(|c| c.is_ascii_digit()))
         .then(|| exten.to_string())
+}
+
+/// Exten di un canale `Local`: `Local/{exten}@…;n` → `exten`.
+fn local_exten(name: &str) -> Option<&str> {
+    local_leg(name)
+        .and_then(|(base, _)| base.strip_prefix("Local/"))
+        .and_then(|rest| rest.split_once('@'))
+        .map(|(exten, _)| exten)
+        .filter(|exten| !exten.is_empty())
+}
+
+/// Una delle due gambe d'anello del click-to-call
+/// `Local/{A}@tenant-{slug}-sys_c2cring-…;n`.
+fn is_c2c_ring_leg(name: &str) -> bool {
+    local_app_context(name) == Some(C2C_RING_APP)
+}
+
+/// Interno `A` della gamba d'anello del click-to-call (l'exten, di sole
+/// cifre).
+fn c2c_extension(name: &str) -> Option<&str> {
+    local_exten(name)
+        .filter(|_| is_c2c_ring_leg(name))
+        .filter(|exten| exten.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Una delle due gambe dei comandi del server verso `sys_cmd_{n}`,
+/// `sys_cmdtr_{n}` o `sys_cmdas_{n}` (consultazione, gamba verso `D` del
+/// click-to-call).
+fn is_command_leg(name: &str) -> bool {
+    local_app_context(name).is_some_and(|app| {
+        COMMAND_APPS
+            .iter()
+            .any(|prefix| app.strip_prefix(prefix).is_some_and(|n| !n.is_empty()))
+    })
 }
 
 /// Gamba del context delle uscite esterne.
@@ -6880,5 +7151,268 @@ mod stasis_tests {
     #[test]
     fn origin_of_other_channel_ignored() {
         assert_eq!(desk_answers("10.4").answered_by.as_deref(), Some("160"));
+    }
+}
+
+/// Comandi sulle chiamate (Fase 4, pezzo 5, spec §10.3): gambe del
+/// click-to-call e dei comandi, squillo dell'interno del click-to-call e
+/// bridge d'attesa.
+#[cfg(test)]
+mod command_tests {
+    use serde_json::json;
+    use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_call_event};
+
+    use super::*;
+
+    /// Context accorciato da `context_name`: prefisso, `-`, 20 cifre di SHA-1.
+    const HASH: &str = "0123456789abcdef0123";
+
+    /// 2026-12-10T10:00:00+0100 in millisecondi Unix.
+    const TEN: i64 = 1_796_893_200_000;
+
+    const C2C_INTERNAL: &str =
+        include_str!("../../tests/fixtures/cdr/commands/c2c_internal_answered.jsonl");
+    const HOLD_RESUME: &str =
+        include_str!("../../tests/fixtures/cdr/commands/api_hold_resume.jsonl");
+
+    fn channel(id: &str, name: &str, context: &str, exten: &str, app: &str) -> AriChannel {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": name,
+            "state": "Up",
+            "caller": {"name": "", "number": ""},
+            "connected": {"name": "", "number": ""},
+            "dialplan": {
+                "context": context,
+                "exten": exten,
+                "priority": 1,
+                "app_name": app,
+                "app_data": ""
+            },
+            "creationtime": "2026-12-10T10:00:00.000+0100",
+            "channelvars": {"CHANNEL(linkedid)": "20.1"}
+        }))
+        .expect("canale di prova")
+    }
+
+    fn at(offset_ms: i64, event: AriCallEvent) -> CallEvent {
+        CallEvent::Event {
+            at_ms: TEN + offset_ms,
+            event,
+        }
+    }
+
+    fn dial(
+        offset_ms: i64,
+        caller: Option<&AriChannel>,
+        peer: &AriChannel,
+        status: &str,
+    ) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::Dial {
+                caller: caller.cloned(),
+                peer: peer.clone(),
+                dialstring: String::new(),
+                dialstatus: status.to_string(),
+            },
+        )
+    }
+
+    fn varset(offset_ms: i64, channel: &AriChannel, variable: &str, value: &str) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelVarset {
+                channel: Some(channel.clone()),
+                variable: variable.to_string(),
+                value: value.to_string(),
+            },
+        )
+    }
+
+    fn destroyed(offset_ms: i64, channel: &AriChannel) -> CallEvent {
+        at(
+            offset_ms,
+            AriCallEvent::ChannelDestroyed {
+                channel: channel.clone(),
+                cause: 16,
+                cause_txt: "Normal Clearing".to_string(),
+            },
+        )
+    }
+
+    fn feed(events: Vec<CallEvent>) -> CompletedCall {
+        let mut collector = Collector::new();
+        let mut done: Vec<CompletedCall> = events
+            .into_iter()
+            .flat_map(|event| collector.apply(event))
+            .collect();
+        done.extend(collector.shutdown());
+        assert_eq!(done.len(), 1, "{done:#?}");
+        done.remove(0)
+    }
+
+    fn fixture(text: &str) -> CompletedCall {
+        feed(
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .filter_map(parse_call_event)
+                .collect(),
+        )
+    }
+
+    fn path(call: &CompletedCall) -> Vec<(&str, &str)> {
+        call.steps
+            .iter()
+            .map(|s| (s.kind.as_str(), s.subject.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn c2c_legs_are_app_legs() {
+        let mut legs = Vec::new();
+        for app in [
+            "sys_c2cring",
+            "sys_cmd_101",
+            "sys_cmdtr_101",
+            "sys_cmdas_101",
+        ] {
+            for n in [1, 2] {
+                legs.push(format!("Local/102@tenant-acme-{app}-00000001;{n}"));
+                legs.push(format!("Local/102@tenant-acme-due-{app}-00000001;{n}"));
+                legs.push(format!("Local/102@tenant-acme-{app}-{HASH}-00000001;{n}"));
+            }
+        }
+        for leg in &legs {
+            assert!(is_app_leg(leg), "{leg}");
+            assert!(!is_external_leg(leg), "{leg}");
+            assert!(!is_mobile_leg(leg), "{leg}");
+            assert!(!is_server_leg(leg), "{leg}");
+        }
+        // Le gambe dei comandi sono canali di servizio; quella d'anello no:
+        // il suo `;1` è il primo canale, al posto del telefono di `A`.
+        assert!(is_command_leg(
+            "Local/102@tenant-acme-sys_cmdas_101-00000001;1"
+        ));
+        assert!(!is_command_leg(
+            "Local/100@tenant-acme-sys_c2cring-00000001;1"
+        ));
+        assert!(is_c2c_ring_leg(&format!(
+            "Local/100@tenant-acme-sys_c2cring-{HASH}-00000001;2"
+        )));
+        // Senza interno nel context non è una gamba dei comandi.
+        for name in [
+            "Local/102@tenant-acme-sys_cmd_-00000001;1",
+            "Local/102@tenant-acme-sys_cmdtr_-00000001;1",
+            "PJSIP/acme-sys_cmd_101-00000001",
+        ] {
+            assert!(!is_command_leg(name), "{name}");
+        }
+        assert_eq!(
+            c2c_extension("Local/100@tenant-acme-sys_c2cring-00000001;1"),
+            Some("100")
+        );
+        assert_eq!(
+            c2c_extension("Local/100@tenant-acme-sys_cmdas_100-00000001;1"),
+            None
+        );
+    }
+
+    /// Il `Dial` del `;2` di una gamba dei comandi è uno squillo della
+    /// chiamata, con chi risponde; la gamba non è un canale del record.
+    #[test]
+    fn cmd_leg_dial_is_call_dial() {
+        let caller = channel(
+            "20.1",
+            "PJSIP/acme-100-00000001",
+            "tenant-acme-sys_dial",
+            "s",
+            "Stasis",
+        );
+        let leg1 = channel(
+            "ygg-cns-20.1-1",
+            "Local/102@tenant-acme-sys_cmdtr_101-00000001;1",
+            "tenant-acme-sys_cmdtr_101",
+            "102",
+            "Stasis",
+        );
+        let leg2 = channel(
+            "ygg-cns-20.1-1-2",
+            "Local/102@tenant-acme-sys_cmdtr_101-00000001;2",
+            "tenant-acme-sys_dial",
+            "s",
+            "Dial",
+        );
+        let phone = channel(
+            "20.4",
+            "PJSIP/acme-102-00000002",
+            "tenant-acme",
+            "s",
+            "AppDial",
+        );
+        let call = feed(vec![
+            at(0, AriCallEvent::ChannelCreated(caller.clone())),
+            at(2, AriCallEvent::ChannelCreated(leg1.clone())),
+            at(2, AriCallEvent::ChannelCreated(leg2.clone())),
+            dial(3, None, &leg1, ""),
+            varset(3, &leg2, "LOCAL(ARG4)", "tenant-acme-sys_cmd_101"),
+            varset(3, &leg2, "LOCAL(ARG5)", "102"),
+            at(4, AriCallEvent::ChannelCreated(phone.clone())),
+            dial(4, Some(&leg2), &phone, ""),
+            dial(1000, Some(&leg2), &phone, "ANSWER"),
+            dial(1000, None, &leg1, "ANSWER"),
+            destroyed(5000, &caller),
+            destroyed(5001, &leg1),
+            destroyed(5001, &leg2),
+            destroyed(5002, &phone),
+        ]);
+        assert_eq!(path(&call), [("ring", "102"), ("hangup", "chiamante")]);
+        assert_eq!(call.steps[0].outcome.as_deref(), Some("risposto"));
+        assert_eq!(call.answered_by.as_deref(), Some("102"));
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert!(
+            call.channels.iter().all(|c| !c.name.contains("sys_cmd")),
+            "{:?}",
+            call.channels
+        );
+    }
+
+    /// Lo squillo di `A` dalla gamba d'anello è il passo `click_to_call`:
+    /// né un `ring` né una risposta; `A` chiama `D`.
+    #[test]
+    fn c2c_ring_is_not_a_ring_step() {
+        let call = fixture(C2C_INTERNAL);
+        assert_eq!(
+            path(&call),
+            [
+                ("click_to_call", "100"),
+                ("ring", "101"),
+                ("hangup", "chiamante")
+            ]
+        );
+        assert_eq!(call.steps[0].outcome.as_deref(), Some("risposto"));
+        assert!(!call.steps[0].subject_external);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert_eq!(call.caller_number, "100");
+        assert_eq!(call.callee_number, "101");
+        assert_eq!(call.direction, Direction::Internal);
+        // Risposta della chiamata alla risposta di `D`, non di `A`.
+        let ring = &call.steps[1];
+        assert_eq!(
+            call.answered_ms,
+            Some(ring.at_ms + ring.duration_ms.unwrap_or(0))
+        );
+    }
+
+    /// Il bridge d'attesa `ygg-hold-*` e i marcatori `api_hold`/`api_resume`
+    /// non sono passi: il record è quello della chiamata senza attesa.
+    #[test]
+    fn hold_bridge_not_a_step() {
+        let call = fixture(HOLD_RESUME);
+        assert_eq!(path(&call), [("ring", "101"), ("hangup", "chiamante")]);
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert_eq!(call.outcome, OutcomeKind::Answered);
+        assert!(HOLD_RESUME.contains("ygg-hold-"));
+        assert!(HOLD_RESUME.contains("api_hold"));
     }
 }

@@ -684,3 +684,127 @@ async fn stasis_path_same_events() {
         assert_eq!(seen[1], seen[0], "{scene}: data.call");
     }
 }
+
+/// Tipi e dati (`full`) degli eventi risolti di una scena dei comandi
+/// sulle chiamate.
+async fn command_events(
+    ctx: &MongoContext,
+    slugs: &[String],
+    scene: &str,
+) -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    for signal in signals(crate::cdr_commands::events(scene)) {
+        let resolved = resolve(ctx, slugs, signal)
+            .await
+            .unwrap_or_else(|| panic!("{scene}: segnale non risolto"));
+        assert_eq!(resolved.tenant, "acme");
+        out.push((resolved.event.kind, resolved.event.full));
+    }
+    out
+}
+
+/// Comandi sulle chiamate (Fase 4, pezzo 5, spec §10.2): i marcatori del
+/// server danno `call.held`, `call.resumed` e `call.transferred` con la parte
+/// e il passo giusti; le gambe nuove non aprono chiamate; il click-to-call
+/// comincia con `A` come chiamante e squilla solo per `D`.
+#[tokio::test]
+async fn api_markers() {
+    use crate::cdr_commands::{EXTERNAL, SCENES};
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let slugs = slugs(&ctx).await;
+    let of_type = |events: &[(&str, Value)], kind: &str| -> Vec<Value> {
+        events
+            .iter()
+            .filter(|(event, _)| *event == kind)
+            .map(|(_, full)| full.clone())
+            .collect()
+    };
+    for scene in SCENES {
+        let events = command_events(&ctx, &slugs, scene).await;
+        assert_eq!(of_type(&events, "call.started").len(), 1, "{scene}");
+        assert_eq!(of_type(&events, "call.ended").len(), 1, "{scene}");
+    }
+
+    let events = command_events(&ctx, &slugs, "api_hold_resume").await;
+    for kind in ["call.held", "call.resumed"] {
+        let data = of_type(&events, kind);
+        assert_eq!(data.len(), 1, "{kind}");
+        assert_eq!(data[0]["party"]["number"], "101", "{kind}");
+        assert_eq!(data[0]["party"]["kind"], "extension", "{kind}");
+        assert_eq!(data[0]["party"]["name"], "Luisa", "{kind}");
+    }
+    let order: Vec<&str> = events
+        .iter()
+        .map(|(kind, _)| *kind)
+        .filter(|kind| matches!(*kind, "call.held" | "call.resumed"))
+        .collect();
+    assert_eq!(order, ["call.held", "call.resumed"]);
+    assert!(of_type(&events, "call.transferred").is_empty());
+
+    for (scene, mode, from, held) in [
+        ("api_blind_by_callee", "blind", "101", false),
+        ("api_blind_by_caller", "blind", "100", false),
+        ("api_attended_complete", "attended", "101", true),
+    ] {
+        let events = command_events(&ctx, &slugs, scene).await;
+        let transferred = of_type(&events, "call.transferred");
+        assert_eq!(transferred.len(), 1, "{scene}");
+        assert_eq!(transferred[0]["transfer"], mode, "{scene}");
+        assert_eq!(transferred[0]["step"]["from"], from, "{scene}");
+        assert_eq!(transferred[0]["step"]["subject"], "102", "{scene}");
+        let holds = of_type(&events, "call.held").len() + of_type(&events, "call.resumed").len();
+        assert_eq!(holds, if held { 2 } else { 0 }, "{scene}");
+    }
+    let cancel = command_events(&ctx, &slugs, "api_attended_cancel").await;
+    assert!(of_type(&cancel, "call.transferred").is_empty());
+    assert_eq!(of_type(&cancel, "call.held")[0]["party"]["number"], "101");
+
+    let c2c = command_events(&ctx, &slugs, "c2c_external_answered").await;
+    let started = of_type(&c2c, "call.started");
+    assert_eq!(started[0]["call"]["caller"]["number"], "100");
+    assert_eq!(started[0]["call"]["caller"]["kind"], "extension");
+    let ringing = of_type(&c2c, "call.ringing");
+    assert_eq!(ringing.len(), 1, "{ringing:#?}");
+    assert_eq!(ringing[0]["step"]["kind"], "ring");
+    assert_eq!(ringing[0]["step"]["subject_kind"], "external");
+    assert_eq!(
+        ringing[0]["step"]["subject"],
+        display_number(&normalize(EXTERNAL, "IT"))
+    );
+    assert_eq!(of_type(&c2c, "call.answered").len(), 1);
+    assert_eq!(
+        of_type(&c2c, "call.ended")[0]["call"]["caller"]["number"],
+        "100"
+    );
+}
+
+/// Le variabili dei marcatori del server nelle fixture non portano mai il
+/// numero esterno (spec §10.1).
+#[test]
+fn markers_carry_no_numbers() {
+    use crate::cdr_commands::{EXTERNAL, SCENES, lines};
+    let mut seen = 0;
+    for scene in SCENES {
+        for line in lines(scene) {
+            let event: Value = serde_json::from_str(&line).unwrap();
+            let kind = event["userevent"]["kind"].as_str().unwrap_or_default();
+            if event["type"] != "ChannelUserevent"
+                || !matches!(
+                    kind,
+                    "click_to_call" | "api_hold" | "api_resume" | "api_transfer"
+                )
+            {
+                continue;
+            }
+            seen += 1;
+            let variables = event["userevent"].as_object().unwrap();
+            for (key, value) in variables {
+                let value = value.as_str().unwrap_or_default();
+                assert!(!value.contains(EXTERNAL), "{scene}: {key}={value}");
+                assert!(value.len() <= 16, "{scene}: {key}={value}");
+            }
+        }
+    }
+    assert!(seen >= 10, "{seen}");
+}
