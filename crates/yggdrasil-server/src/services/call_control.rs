@@ -18,9 +18,10 @@
 //!     la sessione rifiuta con `not_a_party` se `n` non è una parte (per il
 //!     riaggancio diventa 404: la chiamata non è fra quelle di `n`).
 //! - **Validazione** prima di ogni invio: `to` con [`valid_target`]
-//!   (`^\+?[0-9*#]{1,32}$`), l'interno del click-to-call con i context del
-//!   §6.2 (numero identificatore, non postazione, endpoint non chiuso),
-//!   l'interno di un comando esistente nel tenant.
+//!   (`^\+?[0-9*#]{1,32}$`), l'interno del click-to-call e di chi
+//!   trasferisce con i context del §6.2 (numero identificatore di sole
+//!   cifre, non postazione, endpoint non chiuso), l'interno degli altri
+//!   comandi esistente nel tenant.
 //! - **Esito**: coda assente o risposta oltre [`REPLY_TIMEOUT`] → 503
 //!   `call_control_unavailable`; `id` non registrato → 409
 //!   `call_not_controllable` se l'istantanea degli eventi del tenant lo
@@ -296,30 +297,37 @@ pub fn effective_extension(
     }
 }
 
-/// L'interno del click-to-call ha i context del §6.2: numero
-/// identificatore, non postazione, endpoint non chiuso.
+/// Messaggio del 422 su `extension` di un click-to-call.
+const NOT_USABLE_C2C: &str = "L'interno non esiste o non può avviare un click-to-call.";
+/// Messaggio del 422 su `extension` di un trasferimento.
+const NOT_USABLE_TRANSFER: &str = "L'interno non esiste o non può trasferire una chiamata.";
+
+/// L'interno del click-to-call, o di chi trasferisce, ha i context dei
+/// comandi (§6.2): numero identificatore di sole cifre (le parti di una
+/// chiamata lo sono sempre), non postazione, endpoint non chiuso.
+/// Altrimenti 422 su `extension` con `message`.
 async fn check_caller_extension(
     state: &AppState,
     tenant: &TenantContext,
     number: &str,
+    message: &str,
 ) -> Result<(), ServiceError> {
-    const NOT_USABLE: &str = "L'interno non esiste o non può avviare un click-to-call.";
-    if validate_identifier(number).is_err() {
-        return Err(invalid("extension", NOT_USABLE));
+    if validate_identifier(number).is_err() || !is_numeric_number(number) {
+        return Err(invalid("extension", message));
     }
     let Some(extension) = find_extension(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)?
     else {
-        return Err(invalid("extension", NOT_USABLE));
+        return Err(invalid("extension", message));
     };
-    if extension.hot_desk && is_numeric_number(&extension.number) {
-        return Err(invalid("extension", NOT_USABLE));
+    if extension.hot_desk || !is_numeric_number(&extension.number) {
+        return Err(invalid("extension", message));
     }
     if extension.encryption == Encryption::Obbligatoria
         && !super::extensions::tls_available(state).await?
     {
-        return Err(invalid("extension", NOT_USABLE));
+        return Err(invalid("extension", message));
     }
     Ok(())
 }
@@ -532,7 +540,7 @@ pub async fn click_to_call(
             "Il numero può avere solo cifre, «*» e «#» (al più 32), con un «+» iniziale.",
         ));
     }
-    check_caller_extension(state, tenant, &extension).await?;
+    check_caller_extension(state, tenant, &extension, NOT_USABLE_C2C).await?;
     let link = link(state)?;
     let slug = tenant.slug.as_str();
     let pending = state.services.click_to_calls();
@@ -650,8 +658,14 @@ async fn run_command(
         }
         _ => None,
     };
-    if let Some(number) = extension.as_deref() {
-        check_command_extension(tenant, number).await?;
+    // Chi trasferisce apre una consultazione nel context dei comandi del
+    // suo interno: le stesse regole del click-to-call.
+    match (extension.as_deref(), mode) {
+        (Some(number), Some(_)) => {
+            check_caller_extension(state, tenant, number, NOT_USABLE_TRANSFER).await?;
+        }
+        (Some(number), None) => check_command_extension(tenant, number).await?,
+        (None, _) => {}
     }
     let link = link(state)?;
     let slug = tenant.slug.as_str();

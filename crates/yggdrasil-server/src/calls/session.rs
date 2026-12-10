@@ -608,8 +608,13 @@ struct RingTone {
 #[derive(Debug, Clone, Copy)]
 enum Recovery {
     /// Riportare il lato `held` nel bridge principale, chiudere la
-    /// consultazione; `reply`: rispondere `Unavailable`.
-    Restore { held: Side, reply: bool },
+    /// consultazione; `reply`: rispondere `Unavailable`; `announced`:
+    /// l'`api_hold` è già stato mandato, il ritorno manda `api_resume`.
+    Restore {
+        held: Side,
+        reply: bool,
+        announced: bool,
+    },
     /// Chiudere la chiamata.
     CloseAll { reply: bool },
     /// Chiudere la consultazione e lasciare l'attesa com'era (assistito
@@ -1210,7 +1215,11 @@ impl CallSession {
     /// Un passo dell'ultimo comando è fallito.
     fn recover(&mut self, recovery: Recovery) -> Vec<Action> {
         match recovery {
-            Recovery::Restore { held, reply } => {
+            Recovery::Restore {
+                held,
+                reply,
+                announced,
+            } => {
                 let channel = self.side_channel(held);
                 let mut lot = Vec::new();
                 if self.tone.take().is_some() {
@@ -1233,8 +1242,13 @@ impl CallSession {
                 actions.extend([
                     Action::Close(vec![Action::StopHoldMusic]),
                     Action::MoveToMain { channel },
-                    Action::UpdateRegistry,
                 ]);
+                // Storico ed eventi hanno visto l'attesa: vedono anche il
+                // ritorno.
+                if announced {
+                    actions.push(marker(MARKER_API_RESUME, &[(PARTY_VAR, "")]));
+                }
+                actions.push(Action::UpdateRegistry);
                 if reply {
                     actions.push(Action::Reply(Err(CommandError::Unavailable)));
                 }
@@ -1300,7 +1314,12 @@ impl CallSession {
                 let held = actor.other();
                 self.holder = Some(actor);
                 self.hold_created = true;
-                self.recovery = Some(Recovery::Restore { held, reply: true });
+                // L'`api_hold` segue i passi che possono fallire.
+                self.recovery = Some(Recovery::Restore {
+                    held,
+                    reply: true,
+                    announced: false,
+                });
                 vec![
                     Action::MoveToHold {
                         channel: self.side_channel(held),
@@ -1324,7 +1343,12 @@ impl CallSession {
             return reply(CommandError::NotHeld);
         };
         let held = holder.other();
-        self.recovery = Some(Recovery::Restore { held, reply: true });
+        // L'attesa è stata annunciata dal comando che l'ha chiesta.
+        self.recovery = Some(Recovery::Restore {
+            held,
+            reply: true,
+            announced: true,
+        });
         vec![
             Action::Close(vec![Action::StopHoldMusic]),
             Action::MoveToMain {
@@ -1473,7 +1497,14 @@ impl CallSession {
         self.recovery = Some(if was_held {
             Recovery::DropConsult
         } else {
-            Recovery::Restore { held, reply: true }
+            // Un fallimento dopo i primi due passi segue l'`api_hold`;
+            // prima, un `api_resume` senza attesa non conta (gli eventi lo
+            // ignorano, lo storico non ne fa un passo).
+            Recovery::Restore {
+                held,
+                reply: true,
+                announced: true,
+            }
         });
         actions
     }
@@ -1565,6 +1596,7 @@ impl CallSession {
         self.recovery = Some(Recovery::Restore {
             held,
             reply: command,
+            announced: true,
         });
         let mut actions = vec![
             Action::Close(lot),

@@ -1676,8 +1676,6 @@ async fn reconcile_cns_like_leg() {
     // Dopo un trasferimento fatto da chi chiama restano gamba e
     // consultazione, nessun canale fuori dal server: la consultazione fa da
     // chi chiama.
-    let moved = h.registry.calls_of("acme");
-    assert!(moved.iter().all(|c| c.bridge_id != "ygg-call-1795506737.8"));
     h.ari.add_channel(live(
         "ygg-leg-1795506737.8",
         "Local/1795506737.8@tenant-acme-sys_dleg-00000009;1",
@@ -1716,6 +1714,40 @@ async fn reconcile_cns_like_leg() {
     assert_eq!(call.leg_channel, "ygg-leg-1795506737.8");
     assert!(!h.ari.has("hangup ygg-leg-1795506737.8"));
     assert!(!h.ari.has("hangup ygg-cns-1795506737.8-1"));
+    // La consultazione non è in un `Dial`: nessun esito `ANSWER` su di lei
+    // (scritto prima della registrazione, che è già avvenuta).
+    let actions = h.ari.actions();
+    assert!(
+        !actions
+            .iter()
+            .any(|a| a.starts_with("setvar ygg-cns-1795506737.8-1 ")),
+        "{actions:?}"
+    );
+}
+
+#[tokio::test]
+async fn reconcile_c2c_ring_alone_in_bridge() {
+    // Il `;1` d'anello rimasto solo nel bridge (destinazione uscita mentre
+    // il server era giù) non aspetta esiti: si chiude con il bridge, senza
+    // `continue` né esito (il ramo dei canali rimasti soli, `lonely_closed`:
+    // chiusura prima della distruzione; l'esito distruggerebbe prima il
+    // bridge e leggerebbe `SHARED(YGG_SC_RESULT)`).
+    let h = harness().await;
+    let id = "ygg-c2c-0123456789abcdef";
+    h.ari.add_channel(live(
+        id,
+        "Local/100@tenant-acme-sys_c2cring-00000001;1",
+        "Up",
+        "yggdrasil-calls,c2c,acme",
+    ));
+    h.ari.add_bridge(&format!("ygg-call-{id}"), &[id]);
+    h.connected();
+    h.wait_for(&format!("destroy ygg-call-{id}")).await;
+    h.settle().await;
+    assert_eq!(
+        h.ari.actions(),
+        [format!("hangup {id}"), format!("destroy ygg-call-{id}")]
+    );
 }
 
 /// Buffer in cui un subscriber di `tracing` scrive i log del test.

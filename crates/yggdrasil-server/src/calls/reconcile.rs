@@ -182,7 +182,9 @@ pub async fn reconcile(
                 destroy(ari, &bridge.id).await;
                 report.empty_destroyed += 1;
             }
-            [only] if only.id == uniqueid => {
+            // Il `;1` d'anello di un click-to-call non aspetta esiti: si
+            // chiude come ogni canale rimasto solo.
+            [only] if only.id == uniqueid && !uniqueid.starts_with(C2C_PREFIX) => {
                 tracing::info!(
                     "chiamate: {} solo nel bridge {}; esito della gamba",
                     only.id,
@@ -560,8 +562,10 @@ async fn rebuild(
     }
     // Come alla risposta (`answered_result`): un esito `ANSWER` per la fine
     // senza esito della gamba. Un errore non cambia nulla. Il `;1` d'anello
-    // non ha un dialplan da riprendere.
+    // non ha un dialplan da riprendere, né una consultazione che fa da chi
+    // chiama (il trasferito è uscito): non è in un `Dial`.
     if !click_to_call
+        && !is_consult(&caller.id, uniqueid)
         && let Err(error) = ari
             .set_variable(&caller.id, RESULT_VAR, ANSWERED_RESULT)
             .await

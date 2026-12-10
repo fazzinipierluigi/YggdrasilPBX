@@ -48,6 +48,17 @@ fn router(fx: &Fx) -> Router {
 }
 
 async fn send(router: &Router, method: &str, uri: &str, auth: &Auth, body: Option<Value>) -> Reply {
+    send_raw(router, method, uri, auth, body.map(|body| body.to_string())).await
+}
+
+/// Come [`send`], con il corpo JSON così com'è (anche rotto).
+async fn send_raw(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    auth: &Auth,
+    body: Option<String>,
+) -> Reply {
     let mut request = Request::builder().method(method).uri(uri);
     match auth {
         Auth::None => {}
@@ -59,7 +70,7 @@ async fn send(router: &Router, method: &str, uri: &str, auth: &Auth, body: Optio
     let body = match body {
         Some(body) => {
             request = request.header(header::CONTENT_TYPE, "application/json");
-            axum::body::Body::from(body.to_string())
+            axum::body::Body::from(body)
         }
         None => axum::body::Body::empty(),
     };
@@ -493,9 +504,19 @@ async fn validation_errors() {
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.code(), "validation");
     assert_eq!(reply.field(), "mode");
+    // Una stringa JSON valida al posto dell'oggetto: 422.
     let reply = send(&router, "POST", &hold, &caller, Some(json!("{"))).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.code(), "validation");
+    // JSON rotto, il corpo grezzo `{`: 400.
+    for uri in [
+        hold.clone(),
+        "/api/v1/calls".to_string(),
+        format!("/api/v1/calls/{CALL}/transfer"),
+    ] {
+        let reply = send_raw(&router, "POST", &uri, &caller, Some("{".to_string())).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
+    }
     assert!(fake.received().is_empty());
     assert!(fake.originated.lock().unwrap().is_empty());
 }

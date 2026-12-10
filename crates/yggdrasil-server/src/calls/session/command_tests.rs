@@ -1500,7 +1500,9 @@ fn failed_consult_dial_restores() {
         command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
         |a| matches!(a, Action::CreateConsult(_)),
     );
-    // V3: la musica si ferma prima di riportare `T`.
+    // V3: la musica si ferma prima di riportare `T`. L'`api_hold` era già
+    // partito: il ritorno manda `api_resume`, nel suo lotto.
+    assert!(attempted[..4].contains(&marker("api_hold", &[("party", "")])));
     assert_eq!(
         attempted[4..],
         [
@@ -1508,6 +1510,7 @@ fn failed_consult_dial_restores() {
             hangup(CNS),
             Action::StopHoldMusic,
             to_main(LEG),
+            marker("api_resume", &[("party", "")]),
             Action::UpdateRegistry,
             err(CommandError::Unavailable),
         ]
@@ -1521,6 +1524,39 @@ fn failed_consult_dial_restores() {
         command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
     );
     assert!(flat(&actions).contains(&add(CNS2)), "{actions:?}");
+}
+
+/// Il ritorno da un'attesa annunciata manda `api_resume` in un lotto;
+/// da un'attesa mai annunciata (`failed_move_rolls_back`) no.
+#[test]
+fn failed_resume_restores_and_announces() {
+    let tries = std::cell::Cell::new(0);
+    // Il primo `MoveToMain` della ripresa fallisce, il ritorno riesce.
+    let mut session = held();
+    let attempted = drive(
+        &mut session,
+        command(Command::Resume, Some(Side::Caller)),
+        |a| {
+            matches!(a, Action::MoveToMain { .. }) && {
+                tries.set(tries.get() + 1);
+                tries.get() == 1
+            }
+        },
+    );
+    assert_eq!(
+        attempted,
+        [
+            Action::StopHoldMusic,
+            to_main(LEG),
+            Action::StopHoldMusic,
+            to_main(LEG),
+            marker("api_resume", &[("party", "")]),
+            Action::UpdateRegistry,
+            err(CommandError::Unavailable),
+        ]
+    );
+    assert_eq!(session.held_by(), None);
+    assert_eq!(session.state(), State::Talking);
 }
 
 #[test]

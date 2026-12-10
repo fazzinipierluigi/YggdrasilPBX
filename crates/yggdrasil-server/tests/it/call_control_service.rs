@@ -380,12 +380,13 @@ async fn to_validation() {
     assert!(fake.originated.lock().unwrap().is_empty());
 }
 
-/// L'interno del click-to-call: inesistente, postazione, chiuso o di un
-/// altro tenant è 422 su `extension`, senza alcun invio.
+/// L'interno del click-to-call: inesistente, postazione, chiuso, di un
+/// altro tenant o con un numero non di sole cifre (`mario`: non sarebbe una
+/// parte della chiamata) è 422 su `extension`, senza alcun invio.
 #[tokio::test]
 async fn extension_validation() {
     let fx = fixture().await;
-    extensions(&fx, &["100", "120", "130"]).await;
+    extensions(&fx, &["100", "120", "130", "mario"]).await;
     set_extension(&fx, "120", doc! {"hot_desk": true}).await;
     set_extension(&fx, "130", doc! {"encryption": "obbligatoria"}).await;
     // 200 esiste solo in un altro tenant.
@@ -397,7 +398,7 @@ async fn extension_validation() {
         .await
         .unwrap();
     let fake = attach(&fx);
-    for extension in ["999", "120", "130", "200", "1 0", ""] {
+    for extension in ["999", "120", "130", "200", "1 0", "", "mario"] {
         let error = service::click_to_call(
             &fx.state,
             &fx.tenant,
@@ -411,6 +412,13 @@ async fn extension_validation() {
         .unwrap_err();
         assert_eq!(code(&error), "extension", "{extension:?}");
         assert_eq!(error.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        let ServiceError::Invalid { message, .. } = &error else {
+            unreachable!()
+        };
+        assert_eq!(
+            message, "L'interno non esiste o non può avviare un click-to-call.",
+            "{extension:?}"
+        );
     }
     assert!(fake.originated.lock().unwrap().is_empty());
     service::click_to_call(
@@ -424,6 +432,75 @@ async fn extension_validation() {
     )
     .await
     .unwrap();
+}
+
+/// Cieco o assistito per conto di un interno senza il context dei comandi
+/// (postazione, chiuso, numero non di sole cifre): 422 su `extension`
+/// prima di ogni invio. Gli altri comandi vogliono solo un interno
+/// esistente.
+#[tokio::test]
+async fn transfer_extension_validation() {
+    use yggdrasil_server::calls::TransferMode;
+    let fx = fixture().await;
+    extensions(&fx, &["100", "120", "130", "mario"]).await;
+    set_extension(&fx, "120", doc! {"hot_desk": true}).await;
+    set_extension(&fx, "130", doc! {"encryption": "obbligatoria"}).await;
+    let fake = attach(&fx);
+    register(&fx, handle("acme", CALL, CallOrigin::Phone));
+    for extension in ["120", "130", "mario", "999"] {
+        for mode in [TransferMode::Blind, TransferMode::Attended] {
+            let error = service::transfer(
+                &fx.state,
+                &fx.tenant,
+                ACTOR,
+                &CallScope::All,
+                Some(extension),
+                CALL,
+                EXTERNAL,
+                mode,
+                true,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code(&error), "extension", "{extension:?} {mode:?}");
+            assert_eq!(error.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+            let ServiceError::Invalid { message, .. } = &error else {
+                unreachable!()
+            };
+            assert_eq!(
+                message,
+                "L'interno non esiste o non può trasferire una chiamata."
+            );
+        }
+    }
+    assert!(fake.received().is_empty());
+    // L'attesa per conto della postazione passa alla sessione: decide lei
+    // se è una parte.
+    service::hold(
+        &fx.state,
+        &fx.tenant,
+        ACTOR,
+        &CallScope::All,
+        Some("120"),
+        CALL,
+        true,
+    )
+    .await
+    .unwrap();
+    service::transfer(
+        &fx.state,
+        &fx.tenant,
+        ACTOR,
+        &CallScope::All,
+        Some("100"),
+        CALL,
+        EXTERNAL,
+        TransferMode::Blind,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fake.received().len(), 2);
 }
 
 /// Uno in corso di avvio per interno, dieci per tenant; quando la
