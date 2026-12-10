@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -58,6 +58,11 @@
 #        telefoni SIPp, amministratore); gira dopo la f4d con un login
 #        proprio, usa gli aiuti delle 16b, 16c, 16i e 16k (v1, api,
 #        ast_cli, sipp_relay…) e del pezzo 3 (mongo_rec f4b-registri), e
+#        riscrive da questo script il client degli eventi della f4c
+#   f4f: 16c (tenant acme e beta, mrossi in tutti e due, telefoni SIPp,
+#        amministratore della piattaforma); gira dopo la f4e con login
+#        propri, usa gli aiuti delle 16b, 16c, 16i e 16k (v1, api, api_json,
+#        ast_cli, sipp_relay, tui_*…) e l'operazione f4f-audit di mongo_rec, e
 #        riscrive da questo script il client degli eventi della f4c
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
@@ -465,8 +470,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -17327,6 +17332,982 @@ rm -f /root/ui-f4e-* /root/f4e-*
 
 else
     skip_section f4e
+fi
+if want f4f; then
+echo "== f4f. presenza e non disturbare: permessi e contratto, codice dal telefono, spia, chiamata in non disturbare, occupato, ring group, tutti in non disturbare e code, allineamento dall'API, codice di un altro, postazione, stato manuale, telefono e API insieme, riavvii, riservatezza e tenant"
+# Spec della presenza e del non disturbare (Fase 4, pezzo 6), §18 (sezione
+# scritta dal Task 11 del piano): gira dopo la f4e e prima dei controlli
+# finali; chiede solo la 16c (tenant acme e beta, mrossi in tutti e due,
+# telefoni SIPp, amministratore della piattaforma). Login nuovi per mrossi in
+# acme e in beta e per la piattaforma (reload_ok_since).
+#
+# Le richieste arrivano dalla v1 col token dell'applicazione f4f-crm
+# (Presence: Scrittura, Extensions: Elenco, Cdr: Lettura), letto da un file
+# d'intestazioni (f4f_api); f4f-lettore (solo Extensions: Elenco) serve al
+# 403. Lo stesso token apre il client degli eventi (/root/f4f-ws.py, il
+# client della f4c preso da questo script) sottoscritto a presence.* ed
+# extension.state. f4f-crm non vede call.*: gli id delle chiamate li legge un
+# secondo client con la sessione di mrossi (call.*).
+#
+# Telefoni (vmphone.py nel container dei telefoni): 166 (porta 5118, con la
+# casella e vm_on_no_answer), 167 (5119, con il PIN della postazione) e la
+# postazione 169 (5121) registrati; 168 (5120) chiama ma non si registra mai:
+# è l'operatore non registrato delle code. Le spie si leggono con una
+# sottoscrizione breve (subscribe.xml, f4f_sub): lo stato del primo NOTIFY
+# è lo stato del device in quel momento. Per vedere che cosa esegue il
+# dialplan, un canale di log verboso della sezione ($f4f_alog): suoni,
+# marcatori YggStep, Dial verso i telefoni e ingressi in Stasis.
+#
+# Dati della sezione, verificati liberi nell'intero script: interni 166,
+# 167, 168 e postazione 169, porte 5118-5121, interno inesistente 999, ring
+# group f4fgruppo (1660), code 1661 (solo 168) e 1662 (solo 167), PIN della
+# postazione 73916716, applicazioni f4f-crm e f4f-lettore; variabili e file
+# con il prefisso f4f_ (/root/f4f-*, /root/ui-f4f-*, $f4f_tmp, telefoni f4f-*).
+#
+# Oltre alla spec (§18), dalle revisioni dei Task 1 e 2:
+# - Stasis: ogni chiamata conta gli ingressi in Stasis (sys_dial) e i Dial
+#   verso i telefoni nel log verboso, sia dove non devono esserci (non
+#   disturbare) sia dove devono (stessa chiamata senza non disturbare);
+# - caso 5: il saluto della casella è «non disponibile» (vm-isunavail);
+# - caso 7b: tutti i membri del ring group in non disturbare -> 486 subito;
+#   code: operatore registrato in non disturbare -> uscita a tempo
+#   (QUEUESTATUS TIMEOUT, marcatore queue_exit reason: timeout) dopo più di
+#   6 s, mai subito; operatore non registrato in non disturbare -> device
+#   Custom:ygg-dndq-acme-168 INUSE; spento -> JOINEMPTY subito;
+# - caso 11b: *78 dal telefono e subito un PATCH off: alla fine copia,
+#   chiave e spia dicono spento.
+# Un SUBSCRIBE as-feature-event riceverebbe 489 e un avviso nel log di
+# Asterisk (resoconto del Task 1): la sezione non ne manda e non conta gli
+# avvisi del log come errori.
+f4f_ext=166
+f4f_port=5118
+f4f_ext2=167
+f4f_port2=5119
+f4f_ext3=168
+f4f_port3=5120
+f4f_desk=169
+f4f_desk_port=5121
+f4f_missing=999
+f4f_rg=1660
+f4f_q3=1661
+f4f_q2=1662
+f4f_pin=73916716
+f4f_tmp=/var/tmp/f4f
+f4f_ws_url="ws://127.0.0.1:8080/api/v1/events"
+f4f_seq_file=/root/f4f-seq
+f4f_alog=/var/log/yggdrasil/asterisk-f4f.log
+
+# f4f_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4f-; corpo in /root/ui-f4f-<nome>.body.
+f4f_v1() {
+    v1 "f4f-$1" "${@:2}"
+}
+# f4f_api <nome> <metodo> <percorso> [JSON]: v1 col token di f4f-crm, letto
+# dal file d'intestazioni $f4f_auth; stampa il codice HTTP.
+f4f_api() {
+    local -a args=(-X "$2" -H "@$f4f_auth")
+    [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
+    ui_request "f4f-$1" "${args[@]}" "$ui_base$3"
+}
+f4f_get() {
+    json_get "/root/ui-f4f-$1.body" "$2"
+}
+# f4f_err <nome>: codice e campo dell'errore della v1.
+f4f_err() {
+    f4f_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4f_body <nome> <stato>: codice e inizio del corpo, token oscurati.
+f4f_body() {
+    printf '   | f4f-%s: %s %s\n' "$1" "$2" \
+        "$(head -c 600 "/root/ui-f4f-$1.body" 2>/dev/null | tr '\n' ' ' | sed -E 's/yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}/***/g')"
+}
+# f4f_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
+# nulla.
+f4f_login() {
+    local status
+    status=$(ui_request "f4f-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4f-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4f-$1"
+    fi
+    return 0
+}
+# f4f_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
+# l'applicazione (mrossi) e un token, scritto nel file d'intestazioni (root
+# 600, mai stampato); stampa l'id dell'applicazione.
+f4f_app() {
+    local status id
+    status=$(f4f_v1 "$1" POST /api/v1/applications "$f4f_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    f4f_body "$1" "$status" >&2
+    id=$(f4f_get "$1" 'd["id"]')
+    status=$(f4f_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4f_admin" '{"label":"f4f"}')
+    echo "   | f4f-$1-token: $status" >&2
+    if [ "$status" = 201 ]; then
+        (umask 077 && json_get "/root/ui-f4f-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
+    fi
+    rm -f "/root/ui-f4f-$1-token.body"
+    echo "$id"
+}
+# f4f_presence <nome> <interno>: GET /api/v1/presence/<interno> col token di
+# f4f-crm; stampa codice, dnd e status.
+f4f_presence() {
+    local status
+    status=$(f4f_api "$1" GET "/api/v1/presence/$2")
+    echo "$status $(f4f_get "$1" '(d["dnd"], d["status"])')"
+}
+f4f_presence_is() {
+    [ "$(f4f_presence "presenza-$1" "$1")" = "$2" ]
+}
+# f4f_ctl <tel> <telefono> <comando…>: un comando a un vmphone.py (id dal
+# file $f4f_seq_file, come f4e_ctl).
+f4f_ctl() {
+    local box=$1 name=$2 seq
+    shift 2
+    seq=$(($(cat "$f4f_seq_file" 2>/dev/null || echo 0) + 1))
+    echo "$seq" >"$f4f_seq_file"
+    sipp_relay "$box" ctl "$name" "$seq" "$@"
+}
+# f4f_call <tel> <telefono> <numero> [secondi]: il telefono chiama; stampa il
+# codice finale (200 se ha risposto); output del telefono su stderr.
+f4f_call() {
+    local out
+    out=$(f4f_ctl "$1" "$2" call "$3" "${4:-40}" 2>&1 || true)
+    printf '%s\n' "$out" >&2
+    if grep -q 'ok chiamata a .* risposta' <<<"$out"; then
+        echo 200
+    else
+        out=$(sed -n 's/.*errore chiamata a [^:]*: \([0-9][0-9]*\).*/\1/p' <<<"$out" | tail -n 1)
+        echo "${out:-?}"
+    fi
+}
+# f4f_code <tel> <telefono> <codice>: il telefono compone un codice di
+# servizio; con la risposta aspetta il BYE del centralino (o riaggancia
+# dopo 15 s); stampa il codice finale.
+f4f_code() {
+    local code
+    code=$(f4f_call "$1" "$2" "$3" 20)
+    if [ "$code" = 200 ]; then
+        f4f_ctl "$1" "$2" waitbye 15 >&2 || f4f_ctl "$1" "$2" bye >&2 || true
+    fi
+    echo "$code"
+}
+# f4f_timed_call <tel> <telefono> <numero>: come f4f_call, ma stampa anche i
+# millisecondi fino alla fine della chiamata (con la risposta, fino al BYE
+# del centralino, al massimo 30 s).
+f4f_timed_call() {
+    # EPOCHREALTIME in microsecondi: il date di busybox non ha %N.
+    local start code end
+    start=${EPOCHREALTIME/[.,]/}
+    code=$(f4f_call "$1" "$2" "$3" 40)
+    if [ "$code" = 200 ]; then
+        f4f_ctl "$1" "$2" waitbye 30 >&2 || f4f_ctl "$1" "$2" bye >&2 || true
+    fi
+    end=${EPOCHREALTIME/[.,]/}
+    echo "$code $(((10#$end - 10#$start) / 1000))"
+}
+# f4f_ring_mark <telefono…>: da qui in poi contano solo le chiamate in arrivo
+# nuove; f4f_rang <telefono>: il telefono ha ricevuto una chiamata dopo il
+# mark (entro 2 s).
+f4f_ring_mark() {
+    local name
+    for name in "$@"; do
+        f4f_ctl tel "$name" mark >/dev/null
+    done
+}
+f4f_rang() {
+    f4f_ctl tel "$1" incoming 2 >/dev/null
+}
+# Log verboso di Asterisk della sezione: f4f_alog_mark, poi f4f_alog_has
+# <testo> (righe nuove che lo contengono) e f4f_alog_count <espressione
+# regolare> (quante).
+f4f_alog_mark() {
+    f4f_alog_start=$(($(wc -l <"$f4f_alog") + 1))
+}
+f4f_alog_has() {
+    tail -n "+$f4f_alog_start" "$f4f_alog" | grep -F -- "$1" >/dev/null
+}
+f4f_alog_count() {
+    tail -n "+$f4f_alog_start" "$f4f_alog" | grep -cE -- "$1" || true
+}
+# f4f_dials <interno>: Dial verso un telefono dell'interno (PJSIP/acme-<n>,
+# anche dentro i contatti) dopo il mark; f4f_stasis: ingressi in Stasis
+# dell'applicazione yggdrasil-calls (sys_dial) dopo il mark.
+f4f_dials() {
+    f4f_alog_count "Dial\\(.*PJSIP/$tenant_slug-$1([/&\",)]|\$)"
+}
+f4f_stasis() {
+    f4f_alog_count "Stasis\\(.*yggdrasil-calls,dial"
+}
+# f4f_played <prompt>: Asterisk ha riprodotto il prompt dopo il mark.
+f4f_played() {
+    f4f_alog_has "Playing '$1."
+}
+# f4f_prompts: i prompt riprodotti dopo il mark, in ordine (diagnostica).
+f4f_prompts() {
+    tail -n "+$f4f_alog_start" "$f4f_alog" | sed -n "s/.*Playing '\([^'.]*\)\..*/\1/p" | tr '\n' ' '
+}
+# f4f_trace: diagnostica del log verboso dopo il mark (marcatori, Dial,
+# Stasis, non disturbare, code).
+f4f_trace() {
+    tail -n "+$f4f_alog_start" "$f4f_alog" |
+        grep -E 'YggStep|YggDnd|Dial\(|Stasis\(|sys_dndset|Queue\(|Hangup\(' | tail -n 25 | sed 's/^/   | ast: /' || true
+}
+# f4f_db: diagnostica, «database show ygg/acme/dnd»; f4f_db_value <interno>:
+# il valore della chiave, o nulla.
+f4f_db() {
+    ast_cli "database show ygg/$tenant_slug/dnd" 2>/dev/null | sed 's/^/   | astdb: /' || true
+}
+f4f_db_value() {
+    ast_cli "database get ygg/$tenant_slug/dnd $1" 2>/dev/null | sed -n 's/^Value: //p'
+}
+f4f_db_is() {
+    [ "$(f4f_db_value "$1")" = "$2" ]
+}
+# f4f_devstate <device senza Custom:>: lo stato di «devstate list».
+f4f_devstate() {
+    ast_cli 'devstate list' 2>/dev/null | grep -F "Custom:$1'" | sed -n "s/.*State: '\([A-Z_]*\)'.*/\1/p"
+}
+f4f_devstate_is() {
+    [ "$(f4f_devstate "$1")" = "$2" ]
+}
+# f4f_state_is <interno> <0|1> <stato manuale>: copia (GET), chiave,
+# spia e device delle code dicono tutti la stessa cosa.
+f4f_state_is() {
+    local ext=$1 on=$2 status=$3 dnd=False spia=NOT_INUSE queue=UNAVAILABLE
+    if [ "$on" = 1 ]; then
+        dnd=True spia=INUSE queue=INUSE
+    fi
+    f4f_presence_is "$ext" "200 ($dnd, '$status')" && f4f_db_is "$ext" "$on" &&
+        f4f_devstate_is "ygg-dnd-$tenant_slug-$ext" "$spia" && f4f_devstate_is "ygg-dndq-$tenant_slug-$ext" "$queue"
+}
+# f4f_state_show <interno>: diagnostica di copia, chiave, spia e device.
+f4f_state_show() {
+    echo "   | $1: GET $(f4f_presence "presenza-$1" "$1"), chiave $(f4f_db_value "$1"), spia $(f4f_devstate "ygg-dnd-$tenant_slug-$1"), code $(f4f_devstate "ygg-dndq-$tenant_slug-$1")"
+}
+# f4f_hint_has <exten> <context> <testo>: l'hint dell'exten nel context
+# (dialplan show, non troncato come core show hints) contiene il testo.
+f4f_hint_has() {
+    ast_cli "dialplan show $1@tenant-$tenant_slug-$2" 2>/dev/null | grep -F 'hint:' | grep -qF -- "$3"
+}
+# f4f_hints_ok: hint *76{n} sulla spia per interni e postazione nel context
+# interno, hint di sys_agent con il device delle code per gli operatori.
+f4f_hints_ok() {
+    local n
+    for n in "$f4f_ext" "$f4f_ext2" "$f4f_ext3" "$f4f_desk"; do
+        f4f_hint_has "*76$n" sys_internal "Custom:ygg-dnd-$tenant_slug-$n" || return 1
+    done
+    for n in "$f4f_ext2" "$f4f_ext3"; do
+        f4f_hint_has "$n" sys_agent "Custom:ygg-dndq-$tenant_slug-$n" || return 1
+    done
+}
+# f4f_dnd_contexts_ok: sys_dnd e sys_dndset per i tre interni, nessuno per
+# la postazione.
+f4f_dnd_contexts_ok() {
+    local n
+    for n in "$f4f_ext" "$f4f_ext2" "$f4f_ext3"; do
+        ast_cli "dialplan show $n@tenant-$tenant_slug-sys_dnd" | grep -qF "sys_dndset" || return 1
+        ast_cli "dialplan show $n@tenant-$tenant_slug-sys_dndset" | grep -qF "YggDnd" || return 1
+    done
+    ! ast_cli "dialplan show $f4f_desk@tenant-$tenant_slug-sys_dnd" | grep -qF "sys_dndset"
+}
+# f4f_hangup <chi riaggancia> <l'altro>: BYE dal primo, il secondo aspetta
+# il BYE del centralino (così può chiamare subito dopo).
+f4f_hangup() {
+    f4f_ctl tel "$1" bye || true
+    f4f_ctl tel "$2" waitbye 10 || true
+}
+# f4f_pc_list <nome> <da> <interno>: (dnd, source) dei presence.changed
+# dell'interno dall'evento <da>.
+f4f_pc_list() {
+    f4f_eval "$1" "[(e['data']['dnd'], e['data']['source']) for e in ev[$2:] if e['type'] == 'presence.changed' and e['data']['extension'] == '$3']"
+}
+# f4f_pc_count <nome> <da>: quanti presence.changed dall'evento <da>.
+f4f_pc_count() {
+    f4f_eval "$1" "len([e for e in ev[$2:] if e['type'] == 'presence.changed'])"
+}
+# f4f_tenants <nome>: i tenant degli eventi ricevuti dal client.
+f4f_tenants() {
+    f4f_eval "$1" "sorted({e['tenant'] for e in ev})"
+}
+# f4f_away_seen: acme vede l'«assente» di 166, beta quello di 100.
+f4f_away_seen() {
+    f4f_pc main 0 "$f4f_ext" "d['status'] == 'away'" && f4f_pc beta 0 100 "d['status'] == 'away'"
+}
+# f4f_sub <nome> <utente> <password> <numero>: SUBSCRIBE (Event: dialog) di
+# breve durata dal container dei telefoni; stampa lo stato (<state>) del
+# primo NOTIFY, «nessuno» se manca; corpo in /root/f4f-sub-<nome>.notify.
+f4f_sub() {
+    local out status=0 state
+    out=$(sipp_relay tel sipp-subscribe "f4f-sub-$1" "$2" "$3" "$4" "$pbx") || status=$?
+    sed -n '/^   | notify$/,$p' <<<"$out" | sed '1d; s/^   | //' >"/root/f4f-sub-$1.notify"
+    state=$(sed -n 's:.*<state>\([a-z]*\)</state>.*:\1:p' "/root/f4f-sub-$1.notify" | head -n 1)
+    echo "   | SUBSCRIBE di $2 su $4: sipp $status, NOTIFY $(tr -d '\r\n' <"/root/f4f-sub-$1.notify" | head -c 300)" >&2
+    if [ "$status" = 0 ]; then
+        echo "${state:-nessuno}"
+    else
+        echo nessuno
+    fi
+}
+f4f_sub_is() {
+    [ "$(f4f_sub "$1" "$2" "$3" "$4")" = "$5" ]
+}
+# f4f_desk_occupant: occupante della postazione 169 (GET /hot-desks),
+# «libera» se nessuno.
+f4f_desk_occupant() {
+    api f4f-postazioni GET "/$tenant_slug/hot-desks" "$f4f_admin" >/dev/null
+    json_get /root/ui-f4f-postazioni.body \
+        '[x["occupant"] or "libera" for x in d if x["desk"] == "'"$f4f_desk"'"][0]'
+}
+f4f_desk_occupant_is() {
+    [ "$(f4f_desk_occupant)" = "$1" ]
+}
+# f4f_endpoint_state <utente SIP>: stato dell'endpoint in ARI (online,
+# offline…).
+f4f_endpoint_state() {
+    ari_curl "$ari_url/endpoints/PJSIP/$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])' 2>/dev/null || true
+}
+# Client degli eventi: /root/f4f-ws.py è il client della f4c (stesso testo,
+# preso da questo script).
+sed -n "/^cat >\/root\/f4c-ws.py <<'PYEOF'\$/,/^PYEOF\$/p" "$0" | sed '1d;$d' >/root/f4f-ws.py
+declare -A f4f_pids=()
+f4f_ws_start() {
+    local name=$1
+    shift
+    rm -f "/root/f4f-$name.jsonl" "/root/f4f-$name.close.json"
+    python3 /root/f4f-ws.py --url "$f4f_ws_url" --out "/root/f4f-$name.jsonl" \
+        --close-file "/root/f4f-$name.close.json" "$@" >"/root/f4f-$name.log" 2>&1 &
+    f4f_pids[$name]=$!
+}
+f4f_ws_stop() {
+    local pid=${f4f_pids[$1]:-}
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        unset "f4f_pids[$1]"
+    fi
+}
+# f4f_eval <nome> <espressione Python su msgs, close ed ev (gli eventi)>.
+f4f_eval() {
+    python3 -c '
+import json, os, sys
+name, expr = sys.argv[1], sys.argv[2]
+path = "/root/f4f-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+cpath = "/root/f4f-%s.close.json" % name
+close = json.load(open(cpath)) if os.path.exists(cpath) else None
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+first = lambda t: next((m for m in msgs if m.get("type") == t), None)
+print(eval(expr))
+' "$1" "$2" 2>/dev/null || true
+}
+f4f_is_true() {
+    [ "$(f4f_eval "$1" "$2")" = "True" ]
+}
+f4f_ws_wait() {
+    wait_for "$3" f4f_is_true "$1" "bool($2)"
+}
+# f4f_mark <nome>: quanti eventi ha ricevuto finora il client.
+f4f_mark() {
+    f4f_eval "$1" 'len(ev)'
+}
+# f4f_show <nome> [da]: diagnostica del client (eventi dall'indice <da>), in
+# breve; ogni token intero oscurato.
+f4f_show() {
+    python3 -c '
+import json, os, re, sys
+name, start = sys.argv[1], int(sys.argv[2])
+token = re.compile(r"yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+path = "/root/f4f-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+print("   | f4f-%s: %d messaggi, %d eventi (da %d)" % (name, len(msgs), len(ev), start))
+for e in ev[start:][-30:]:
+    d = e["data"]
+    if e["type"] == "presence.changed":
+        line = "%s %s %s dnd=%s status=%s changed=%s source=%s" % (e["type"], e.get("tenant"), d.get("extension"), d.get("dnd"), d.get("status"), d.get("changed"), d.get("source"))
+    elif e["type"] == "extension.state":
+        line = "%s %s %s registered=%s status=%s dnd=%s desk=%s" % (e["type"], e.get("tenant"), d.get("extension"), d.get("registered"), d.get("status"), d.get("dnd"), d.get("desk"))
+    elif "call" in d:
+        c = d["call"]
+        line = "%s %s chiamante %s chiamato %s esito %s" % (e["type"], c["id"], c["caller"]["number"], (c.get("callee") or {}).get("number"), c.get("outcome"))
+    else:
+        line = e["type"]
+    print("   |   " + token.sub("***", line))
+' "$1" "${2:-0}" 2>/dev/null || true
+}
+# f4f_pc <nome> <da> <interno> <espressione Python su d>: un presence.changed
+# dell'interno dall'evento <da> per cui l'espressione è vera.
+f4f_pc() {
+    f4f_is_true "$1" "any(e['type'] == 'presence.changed' and e['data']['extension'] == '$3' and (lambda d: $4)(e['data']) for e in ev[$2:])"
+}
+f4f_pc_wait() {
+    wait_for "$5" f4f_pc "$1" "$2" "$3" "$4"
+}
+# f4f_es <nome> <da> <interno> <espressione Python su d>: come f4f_pc, per
+# extension.state.
+f4f_es() {
+    f4f_is_true "$1" "any(e['type'] == 'extension.state' and e['data']['extension'] == '$3' and (lambda d: $4)(e['data']) for e in ev[$2:])"
+}
+f4f_es_wait() {
+    wait_for "$5" f4f_es "$1" "$2" "$3" "$4"
+}
+# f4f_call_id <da> <chiamante> <chiamato>: id della prima chiamata iniziata
+# dall'evento <da> (client calls) con quel chiamante e quel chiamato.
+f4f_call_id() {
+    f4f_eval calls "next((e['data']['call']['id'] for e in ev[$1:] if e['type'] == 'call.started' and e['data']['call']['caller']['number'] == '$2' and (e['data']['call'].get('callee') or {}).get('number') == '$3'), '')"
+}
+# f4f_cdr_ready <id>: lo storico ha il record <id> (token di f4f-crm).
+f4f_cdr_ready() {
+    [ "$(f4f_api cdr GET "/api/v1/cdr/$1")" = "200" ]
+}
+# f4f_restore: pulizia anche se un controllo fallisce: client fermati,
+# telefoni chiusi, canale di log tolto.
+f4f_restore() {
+    local n
+    for n in "${!f4f_pids[@]}"; do
+        f4f_ws_stop "$n"
+    done
+    for n in f4f-166 f4f-167 f4f-168 f4f-169; do
+        sipp_relay tel stop "$n" >/dev/null 2>&1 || true
+    done
+    ast_cli "logger remove channel $f4f_alog" >/dev/null 2>&1 || true
+}
+
+echo "-- 1. preparazione: interni $f4f_ext (casella), $f4f_ext2 e $f4f_ext3, postazione $f4f_desk, telefoni sulle porte $f4f_port-$f4f_desk_port ($f4f_ext3 non registrato), ring group $f4f_rg, code $f4f_q3 e $f4f_q2, applicazioni f4f-crm e f4f-lettore, client degli eventi"
+rm -rf "$f4f_tmp"
+mkdir -m 0700 -p "$f4f_tmp"
+echo 0 >"$f4f_seq_file"
+restore_on_exit=f4f_restore
+ast_cli "logger add channel $f4f_alog notice,warning,error,verbose(3)" >/dev/null || true
+check "canale di log verboso $f4f_alog attivo" wait_for 5 test -f "$f4f_alog"
+check "client degli eventi /root/f4f-ws.py preso dalla f4c" python3 -m py_compile /root/f4f-ws.py
+f4f_auth="$f4f_tmp/token-crm.hdr"
+f4f_auth_reader="$f4f_tmp/token-lettore.hdr"
+f4f_admin=$(f4f_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4f_admin"
+f4f_beta=$(f4f_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4f_beta"
+(umask 077 && printf '%s\n' "$f4f_admin" >"$f4f_tmp/cookie-admin.txt" && printf '%s\n' "$f4f_beta" >"$f4f_tmp/cookie-beta.txt")
+# La piattaforma serve a reload_ok_since (stato di Asterisk della dashboard)
+# e alla TUI (riavvio di Asterisk, caso 12).
+ui_request f4f-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4f-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+f4f_crm_id=$(f4f_app app-crm f4f-crm \
+    '[{"module":"Presence","level":"Scrittura"},{"module":"Extensions","level":"Elenco"},{"module":"Cdr","level":"Lettura"}]' "$f4f_auth")
+check "applicazione f4f-crm (Presence: Scrittura, Extensions: Elenco, Cdr: Lettura) con un token (root 600)" \
+    test -n "$f4f_crm_id" -a "$(stat -c '%U %a' "$f4f_auth" 2>/dev/null)" = "root 600" -a -s "$f4f_auth"
+f4f_reader_id=$(f4f_app app-lettore f4f-lettore '[{"module":"Extensions","level":"Elenco"}]' "$f4f_auth_reader")
+check "applicazione f4f-lettore (solo Extensions: Elenco) con un token" test -n "$f4f_reader_id" -a -s "$f4f_auth_reader"
+f4f_t=$(date +%s)
+for f4f_n in "$f4f_ext" "$f4f_ext2" "$f4f_ext3" "$f4f_desk"; do
+    ui_status=$(api "f4f-interno-$f4f_n" POST "/$tenant_slug/extensions" "$f4f_admin" "number=$f4f_n&display_name=Presenza+F4f+$f4f_n")
+    echo "   | f4f-interno-$f4f_n: $ui_status"
+    check "POST /$tenant_slug/extensions $f4f_n -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+f4f_user=$(json_get "/root/ui-f4f-interno-$f4f_ext.body" 'd["sip_username"]')
+f4f_password=$(json_get "/root/ui-f4f-interno-$f4f_ext.body" 'd["sip_password"]')
+f4f_user2=$(json_get "/root/ui-f4f-interno-$f4f_ext2.body" 'd["sip_username"]')
+f4f_password2=$(json_get "/root/ui-f4f-interno-$f4f_ext2.body" 'd["sip_password"]')
+f4f_user3=$(json_get "/root/ui-f4f-interno-$f4f_ext3.body" 'd["sip_username"]')
+f4f_password3=$(json_get "/root/ui-f4f-interno-$f4f_ext3.body" 'd["sip_password"]')
+f4f_user_desk=$(json_get "/root/ui-f4f-interno-$f4f_desk.body" 'd["sip_username"]')
+f4f_password_desk=$(json_get "/root/ui-f4f-interno-$f4f_desk.body" 'd["sip_password"]')
+rm -f /root/ui-f4f-interno-*.body
+ui_status=$(api f4f-postazione PUT "/$tenant_slug/extensions/$f4f_desk/options" "$f4f_admin" 'hot_desk=true')
+check "PUT /$tenant_slug/extensions/$f4f_desk/options hot_desk=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api f4f-pin PUT "/$tenant_slug/extensions/$f4f_ext2/pin" "$f4f_admin" "pin=$f4f_pin")
+check "PUT /$tenant_slug/extensions/$f4f_ext2/pin -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json f4f-casella PUT "/$tenant_slug/extensions/$f4f_ext/voicemail" "$f4f_admin" \
+    '{"enabled":true,"pin":{"set":"506166"},"on_no_answer":true,"on_busy":false,"on_unavailable":false,"ring_seconds":10}')
+echo "   | f4f-casella: $ui_status $(head -c 300 /root/ui-f4f-casella.body)"
+check "casella vocale di $f4f_ext (nessuna risposta) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(api_json f4f-rg POST "/$tenant_slug/ring-groups" "$f4f_admin" \
+    "{\"name\":\"f4fgruppo\",\"number\":\"$f4f_rg\",\"strategy\":\"all\",\"members\":[{\"extension\":\"$f4f_ext\"},{\"extension\":\"$f4f_ext2\"}],\"ring_s\":15,\"no_answer\":{\"kind\":\"hangup\",\"number\":\"\"}}")
+check "POST /$tenant_slug/ring-groups f4fgruppo ($f4f_rg, tutti: $f4f_ext e $f4f_ext2) -> 201 (stato $ui_status: $(head -c 200 /root/ui-f4f-rg.body))" \
+    test "$ui_status" = "201"
+for f4f_q in "$f4f_q3:$f4f_ext3" "$f4f_q2:$f4f_ext2"; do
+    f4f_qn=${f4f_q%%:*}
+    f4f_qm=${f4f_q#*:}
+    ui_status=$(api "f4f-coda-$f4f_qn" POST "/$tenant_slug/queues" "$f4f_admin" \
+        "number=$f4f_qn&display_name=Coda+F4f+$f4f_qm&strategy=ring_all&members=$f4f_qm")
+    check "POST /$tenant_slug/queues $f4f_qn (operatore $f4f_qm) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+    ui_status=$(api_json "f4f-coda-imp-$f4f_qn" PUT "/$tenant_slug/queues/$f4f_qn/settings" "$f4f_admin" \
+        "{\"display_name\":\"Coda F4f $f4f_qm\",\"strategy\":\"ring_all\",\"members\":[\"$f4f_qm\"],\"announce_every_s\":0,\"agent_ring_s\":5,\"retry_s\":1,\"wrapup_s\":0,\"dynamic_agents\":[],\"max_wait_s\":10,\"on_timeout\":{\"kind\":\"hangup\",\"number\":\"\"},\"on_no_agents\":{\"kind\":\"hangup\",\"number\":\"\"}}")
+    check "PUT /$tenant_slug/queues/$f4f_qn/settings (attesa massima 10 s, uscite a tempo e «nessun operatore») -> 200 (stato $ui_status: $(head -c 200 "/root/ui-f4f-coda-imp-$f4f_qn.body"))" \
+        test "$ui_status" = "200"
+done
+check "reload riuscito dopo interni, postazione, casella, ring group e code, entro 30 s" wait_for 30 reload_ok_since "$f4f_t"
+check "gli endpoint $f4f_user, $f4f_user2, $f4f_user3 e $f4f_user_desk sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$f4f_user" && ari_endpoint_exists "$f4f_user2" && ari_endpoint_exists "$f4f_user3" && ari_endpoint_exists "$f4f_user_desk"'
+ast_cli "dialplan show tenant-$tenant_slug-sys_dnd" 2>&1 | head -n 12 | sed 's/^/   | /' || true
+check "il dialplan ha sys_dnd e sys_dndset per $f4f_ext, $f4f_ext2 e $f4f_ext3 e nessuno per la postazione $f4f_desk" \
+    f4f_dnd_contexts_ok
+{ ast_cli "dialplan show *76$f4f_ext@tenant-$tenant_slug-sys_internal"; ast_cli "dialplan show $f4f_ext2@tenant-$tenant_slug-sys_agent"; } 2>/dev/null |
+    grep -F 'hint:' | sed 's/^/   | /' || true
+check "hint *76{n} su Custom:ygg-dnd-$tenant_slug-{n} per $f4f_ext, $f4f_ext2, $f4f_ext3 e la postazione $f4f_desk; hint di $f4f_ext2 e $f4f_ext3 in sys_agent con Custom:ygg-dndq-$tenant_slug-{n}" \
+    f4f_hints_ok
+for f4f_ph in "f4f-166 $f4f_user $f4f_password $f4f_port" "f4f-167 $f4f_user2 $f4f_password2 $f4f_port2" \
+    "f4f-168 $f4f_user3 $f4f_password3 $f4f_port3" "f4f-169 $f4f_user_desk $f4f_password_desk $f4f_desk_port"; do
+    read -r f4f_name f4f_u f4f_p f4f_po <<<"$f4f_ph"
+    check "telefono $f4f_name (vmphone.py, porta $f4f_po) avviato" \
+        sipp_relay tel pystart "$f4f_name" vmphone.py --pbx "$pbx" "--user=$f4f_u" "--password=$f4f_p" \
+        --port "$f4f_po" --name "$f4f_name"
+    check "il telefono $f4f_name risponde alle chiamate (modo answer)" f4f_ctl tel "$f4f_name" mode answer
+    if [ "$f4f_name" != f4f-168 ]; then
+        check "REGISTER di $f4f_u dal telefono $f4f_name -> 200" f4f_ctl tel "$f4f_name" reg
+    fi
+done
+f4f_out=$(f4f_endpoint_state "$f4f_user3")
+echo "   | endpoint $f4f_user3: ${f4f_out:-?}"
+check "$f4f_ext3 non è registrato (endpoint offline in ARI)" test "$f4f_out" = "offline"
+f4f_ws_start main --header-file "$f4f_auth" --subscribe 'presence.*,extension.state' --timeout 3600
+f4f_ws_start calls --cookie-file "$f4f_tmp/cookie-admin.txt" --subscribe 'call.*' --timeout 3600
+check "i client degli eventi (f4f-crm e mrossi) ricevono l'istantanea entro 10 s" \
+    wait_for 10 eval 'f4f_is_true main "bool(first(\"snapshot\"))" && f4f_is_true calls "bool(first(\"snapshot\"))"'
+f4f_out=$(f4f_eval main '(first("subscribed")["events"], first("subscribed")["denied"], sorted((p["extension"], p["dnd"], p["status"]) for p in first("snapshot").get("presence", []) if p["extension"] in ("166", "167", "168", "169")))')
+echo "   | f4f-main: $f4f_out"
+check "f4f-crm: subscribed a extension.state e presence.changed, nessun rifiuto; istantanea con la presenza di $f4f_ext, $f4f_ext2 e $f4f_ext3 (spenti, disponibili) e senza la postazione" \
+    test "$f4f_out" = "(['extension.state', 'presence.changed'], [], [('166', False, 'available'), ('167', False, 'available'), ('168', False, 'available')])"
+
+echo "-- 2. permessi e contratto: Presence fra i moduli, tre rotte nell'OpenAPI, 401 senza token, 403 con f4f-lettore, 422 su status e corpo vuoto, 404 per un interno inesistente e per la postazione"
+ui_status=$(f4f_v1 moduli GET /api/v1/permissions/modules "$f4f_admin")
+f4f_out=$(f4f_get moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
+echo "   | f4f-moduli: $ui_status $f4f_out"
+check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 22 moduli (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 22)"
+ui_status=$(f4f_v1 openapi GET /api/v1/openapi.json -)
+f4f_out=$(f4f_get openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
+echo "   | f4f-openapi: $ui_status $f4f_out"
+check "GET /api/v1/openapi.json -> 200 con le tre rotte della presenza (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 GET:/api/v1/presence GET:/api/v1/presence/{extension} PATCH:/api/v1/presence/{extension}"
+ui_status=$(ui_request f4f-senza-token -X GET "$ui_base/api/v1/presence")
+f4f_body senza-token "$ui_status"
+check "GET /api/v1/presence senza token -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(ui_request f4f-lettore -X GET -H "@$f4f_auth_reader" "$ui_base/api/v1/presence")
+f4f_body lettore "$ui_status"
+check "GET /api/v1/presence col token di f4f-lettore -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4f_err lettore)" = "403 ('forbidden', None)"
+ui_status=$(f4f_api elenco GET '/api/v1/presence?limit=100')
+f4f_out=$(f4f_get elenco '[(p["extension"], p["dnd"], p["status"]) for p in d["items"] if p["extension"] in ("166", "167", "168", "169")]')
+echo "   | f4f-elenco: $ui_status $f4f_out"
+check "GET /api/v1/presence (f4f-crm) -> 200 con $f4f_ext, $f4f_ext2 e $f4f_ext3 spenti e disponibili, senza la postazione $f4f_desk (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 [('166', False, 'available'), ('167', False, 'available'), ('168', False, 'available')]"
+ui_status=$(f4f_api stato-errato PATCH "/api/v1/presence/$f4f_ext" '{"status":"sleeping"}')
+f4f_body stato-errato "$ui_status"
+check "PATCH /api/v1/presence/$f4f_ext {\"status\":\"sleeping\"} -> 422 validation su status (stato $ui_status)" \
+    test "$ui_status $(f4f_err stato-errato)" = "422 ('validation', 'status')"
+ui_status=$(f4f_api vuoto PATCH "/api/v1/presence/$f4f_ext" '{}')
+f4f_body vuoto "$ui_status"
+check "PATCH /api/v1/presence/$f4f_ext {} -> 422 validation senza campo (stato $ui_status)" \
+    test "$ui_status $(f4f_err vuoto)" = "422 ('validation', None)"
+ui_status=$(f4f_api inesistente PATCH "/api/v1/presence/$f4f_missing" '{"status":"away"}')
+f4f_body inesistente "$ui_status"
+check "PATCH /api/v1/presence/$f4f_missing -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4f_err inesistente)" = "404 ('not_found', None)"
+ui_status=$(f4f_api postazione-get GET "/api/v1/presence/$f4f_desk")
+f4f_body postazione-get "$ui_status"
+check "GET /api/v1/presence/$f4f_desk (postazione) -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4f_err postazione-get)" = "404 ('not_found', None)"
+ui_status=$(f4f_api postazione-patch PATCH "/api/v1/presence/$f4f_desk" '{"dnd":true}')
+f4f_body postazione-patch "$ui_status"
+check "PATCH /api/v1/presence/$f4f_desk {\"dnd\":true} (postazione) -> 404 not_found, nessuna chiave (stato $ui_status)" \
+    test "$ui_status $(f4f_err postazione-patch) $(f4f_db_value "$f4f_desk")" = "404 ('not_found', None) "
+
+echo "-- 3. codice dal telefono: $f4f_ext compone *78 -> 200 e il suono; presence.changed (dnd, phone), extension.state con dnd, GET e chiave in AstDB"
+f4f_m=$(f4f_mark main)
+f4f_alog_mark
+f4f_code_out=$(f4f_code tel f4f-166 '*78')
+echo "   | prompt: $(f4f_prompts)"
+check "$f4f_ext compone *78 -> 200 (codice $f4f_code_out)" test "$f4f_code_out" = "200"
+check "suoni do-not-disturb e activated (lingua del tenant), nessun de-activated" \
+    eval 'f4f_played do-not-disturb && f4f_played activated && ! f4f_played de-activated'
+check "presence.changed di $f4f_ext con dnd true, source phone, changed [dnd] entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is True and d['source'] == 'phone' and d['changed'] == ['dnd'] and d['status'] == 'available'" 10
+check "extension.state di $f4f_ext con dnd true (registrato, senza postazione) entro 10 s" \
+    f4f_es_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is True and d['registered'] is True and d['desk'] is None" 10
+f4f_show main "$f4f_m"
+check "GET /api/v1/presence/$f4f_ext -> 200 dnd true" f4f_presence_is "$f4f_ext" "200 (True, 'available')"
+f4f_db
+check "database show ygg/$tenant_slug/dnd: $f4f_ext : 1" f4f_db_is "$f4f_ext" 1
+f4f_state_show "$f4f_ext"
+check "copia, chiave, spia Custom:ygg-dnd-$tenant_slug-$f4f_ext e device delle code Custom:ygg-dndq-$tenant_slug-$f4f_ext: acceso (INUSE)" \
+    f4f_state_is "$f4f_ext" 1 available
+
+echo "-- 4. spia: SUBSCRIBE di $f4f_ext su *76$f4f_ext -> confirmed; *79 -> de-activated, terminated"
+check "SUBSCRIBE di $f4f_ext su *76$f4f_ext: NOTIFY con lo stato confirmed" \
+    f4f_sub_is spia-166-on "$f4f_user" "$f4f_password" "*76$f4f_ext" confirmed
+f4f_m=$(f4f_mark main)
+f4f_alog_mark
+f4f_code_out=$(f4f_code tel f4f-166 '*79')
+echo "   | prompt: $(f4f_prompts)"
+check "$f4f_ext compone *79 -> 200, suoni do-not-disturb e de-activated (codice $f4f_code_out)" \
+    test "$f4f_code_out $(f4f_played do-not-disturb && f4f_played de-activated && echo suoni)" = "200 suoni"
+check "presence.changed di $f4f_ext con dnd false, source phone entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is False and d['source'] == 'phone'" 10
+check "SUBSCRIBE di $f4f_ext su *76$f4f_ext: NOTIFY con lo stato terminated" \
+    f4f_sub_is spia-166-off "$f4f_user" "$f4f_password" "*76$f4f_ext" terminated
+f4f_state_show "$f4f_ext"
+check "copia, chiave $f4f_ext : 0, spia NOT_INUSE, device delle code UNAVAILABLE" f4f_state_is "$f4f_ext" 0 available
+
+echo "-- 5. chiamata in non disturbare: $f4f_ext di nuovo in non disturbare (*78), $f4f_ext2 chiama $f4f_ext -> nessun INVITE né Stasis, la casella risponde con il saluto «non disponibile»; storico con il passo dnd, stesso id di call.*"
+f4f_m=$(f4f_mark main)
+check "$f4f_ext compone *78 -> 200" test "$(f4f_code tel f4f-166 '*78')" = "200"
+check "presence.changed di $f4f_ext con dnd true entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is True and d['source'] == 'phone'" 10
+f4f_ring_mark f4f-166
+f4f_cm=$(f4f_mark calls)
+f4f_alog_mark
+f4f_code_out=$(f4f_call tel f4f-167 "$f4f_ext" 20)
+check "la casella di $f4f_ext riproduce il saluto entro 15 s" wait_for 15 f4f_played vm-isunavail
+f4f_ctl tel f4f-167 bye || true
+echo "   | prompt: $(f4f_prompts)"
+f4f_trace
+check "$f4f_ext2 chiama $f4f_ext: risponde la casella (codice $f4f_code_out)" test "$f4f_code_out" = "200"
+check "saluto «non disponibile» (vm-isunavail), non quello «occupato» (vm-isonphone)" \
+    eval 'f4f_played vm-isunavail && ! f4f_played vm-isonphone'
+check "marcatore YggStep kind: dnd, extension: $f4f_ext nel dialplan" f4f_alog_has "YggStep,kind: dnd,extension: $f4f_ext"
+check "il telefono di $f4f_ext non riceve nessun INVITE" not f4f_rang f4f-166
+f4f_n=$(f4f_stasis)
+f4f_n2=$(f4f_dials "$f4f_ext")
+echo "   | ingressi in Stasis: $f4f_n, Dial verso $f4f_user: $f4f_n2"
+check "nessun ingresso in Stasis ($f4f_n) e nessun Dial verso $f4f_user ($f4f_n2): il controllo viene prima" \
+    test "$f4f_n $f4f_n2" = "0 0"
+check "call.started di $f4f_ext2 verso $f4f_ext entro 10 s" wait_for 10 eval 'test -n "$(f4f_call_id "$f4f_cm" "$f4f_ext2" "$f4f_ext")"'
+f4f_id=$(f4f_call_id "$f4f_cm" "$f4f_ext2" "$f4f_ext")
+check "call.ended della chiamata $f4f_id entro 15 s" \
+    f4f_ws_wait calls "any(e['type'] == 'call.ended' and e['data']['call']['id'] == '$f4f_id' for e in ev[$f4f_cm:])" 15
+f4f_show calls "$f4f_cm"
+check "lo storico ha il record $f4f_id (stesso id di call.*) entro 20 s" wait_for 20 f4f_cdr_ready "$f4f_id"
+echo "   | storico: $(f4f_get cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], [(s.get("kind"), s.get("subject"), s.get("detail")) for s in d.get("steps", [])])')"
+check "storico di $f4f_id: primo passo dnd con subject $f4f_ext, poi la casella" \
+    test "$(f4f_get cdr '[(s["kind"], s.get("subject")) for s in d["steps"]][:2]')" = "[('dnd', '$f4f_ext'), ('voicemail', '$f4f_ext')]"
+
+echo "-- 6. occupato: $f4f_ext3 (senza casella) in non disturbare dall'API -> 200, presence.changed (api), GET coerente; $f4f_ext2 chiama $f4f_ext3 -> 486"
+f4f_m=$(f4f_mark main)
+ui_status=$(f4f_api dnd-168-on PATCH "/api/v1/presence/$f4f_ext3" '{"dnd":true}')
+f4f_body dnd-168-on "$ui_status"
+check "PATCH /api/v1/presence/$f4f_ext3 {\"dnd\":true} -> 200 con dnd true (stato $ui_status)" \
+    test "$ui_status $(f4f_get dnd-168-on '(d["extension"], d["dnd"], d["dnd_changed_at"] is not None)')" = "200 ('$f4f_ext3', True, True)"
+check "presence.changed di $f4f_ext3 con dnd true, source api, changed [dnd] entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext3" "d['dnd'] is True and d['source'] == 'api' and d['changed'] == ['dnd']" 10
+f4f_show main "$f4f_m"
+check "GET /api/v1/presence/$f4f_ext3 dopo l'evento -> 200 dnd true" f4f_presence_is "$f4f_ext3" "200 (True, 'available')"
+check "chiave $f4f_ext3 : 1 in AstDB" f4f_db_is "$f4f_ext3" 1
+f4f_alog_mark
+f4f_code_out=$(f4f_call tel f4f-167 "$f4f_ext3" 20)
+f4f_trace
+check "$f4f_ext2 chiama $f4f_ext3 -> 486 (codice $f4f_code_out)" test "$f4f_code_out" = "486"
+check "marcatore YggStep kind: dnd, extension: $f4f_ext3; nessun Dial verso $f4f_user3" \
+    eval 'f4f_alog_has "YggStep,kind: dnd,extension: $f4f_ext3" && test "$(f4f_dials "$f4f_ext3")" = 0'
+
+echo "-- 7. ring group: $f4f_ext in non disturbare, $f4f_ext3 chiama $f4f_rg -> squilla solo $f4f_ext2, che risponde"
+f4f_ring_mark f4f-166 f4f-167
+f4f_alog_mark
+f4f_code_out=$(f4f_call tel f4f-168 "$f4f_rg" 30)
+f4f_hangup f4f-168 f4f-167
+f4f_trace
+check "$f4f_ext3 chiama $f4f_rg: risponde $f4f_ext2 (codice $f4f_code_out)" test "$f4f_code_out" = "200"
+check "il telefono di $f4f_ext2 ha squillato" f4f_rang f4f-167
+check "il telefono di $f4f_ext non ha ricevuto nessun INVITE" not f4f_rang f4f-166
+f4f_n=$(f4f_stasis)
+f4f_n2=$(f4f_dials "$f4f_ext")
+f4f_n3=$(f4f_dials "$f4f_ext2")
+echo "   | ingressi in Stasis: $f4f_n, Dial verso $f4f_user: $f4f_n2, verso $f4f_user2: $f4f_n3"
+check "il ring group entra in Stasis ($f4f_n) e fa il Dial verso $f4f_user2 ($f4f_n3), mai verso $f4f_user ($f4f_n2)" \
+    test "$f4f_n" -ge 1 -a "$f4f_n3" -ge 1 -a "$f4f_n2" = 0
+
+echo "-- 7b. tutti in non disturbare e code: ring group con $f4f_ext e $f4f_ext2 in non disturbare -> 486 subito; coda con $f4f_ext2 registrato in non disturbare -> TIMEOUT dopo più di 6 s; $f4f_ext3 non registrato: Custom:ygg-dndq INUSE, spento -> JOINEMPTY subito"
+f4f_m=$(f4f_mark main)
+check "$f4f_ext2 compone *78 -> 200" test "$(f4f_code tel f4f-167 '*78')" = "200"
+check "presence.changed di $f4f_ext2 con dnd true, source phone entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['dnd'] is True and d['source'] == 'phone'" 10
+f4f_ring_mark f4f-166 f4f-167
+f4f_alog_mark
+f4f_res=$(f4f_timed_call tel f4f-168 "$f4f_rg")
+f4f_trace
+echo "   | ring group con tutti in non disturbare: codice e millisecondi $f4f_res"
+check "tutti i membri in non disturbare: il ring group chiude subito con 486 (entro 5 s, squillo di 15 s: $f4f_res)" \
+    test "${f4f_res% *}" = "486" -a "${f4f_res#* }" -lt 5000
+check "nessun INVITE ai telefoni di $f4f_ext e $f4f_ext2, nessun Dial verso di loro" \
+    eval '! f4f_rang f4f-166 && ! f4f_rang f4f-167 && test "$(f4f_dials "$f4f_ext") $(f4f_dials "$f4f_ext2")" = "0 0"'
+ast_cli "core show hints" 2>/dev/null | grep -E "^ *16[78]@tenant-$tenant_slug-sys_agent" | sed 's/^/   | /' || true
+ast_cli "queue show $tenant_slug-$f4f_q2" 2>/dev/null | sed 's/^/   | /' || true
+check "$f4f_ext2 registrato in non disturbare: Custom:ygg-dndq-$tenant_slug-$f4f_ext2 INUSE" \
+    f4f_devstate_is "ygg-dndq-$tenant_slug-$f4f_ext2" INUSE
+f4f_ring_mark f4f-167
+f4f_alog_mark
+f4f_res=$(f4f_timed_call tel f4f-166 "$f4f_q2")
+f4f_trace
+echo "   | coda $f4f_q2: codice e millisecondi $f4f_res"
+check "coda $f4f_q2 con il solo $f4f_ext2 in non disturbare: QUEUESTATUS TIMEOUT (queue_exit reason: timeout), mai «nessun operatore»" \
+    eval 'test "$(f4f_alog_count "kind: queue_exit,queue: $f4f_q2,.*reason: timeout")" -ge 1 -a "$(f4f_alog_count "kind: queue_exit,queue: $f4f_q2,.*reason: no_agents")" = 0'
+check "l'uscita arriva dopo più di 6 s, non subito ($f4f_res)" test "${f4f_res#* }" -gt 6000
+check "$f4f_ext2 non squilla e la coda non lo prova (nessun Dial)" \
+    eval '! f4f_rang f4f-167 && test "$(f4f_dials "$f4f_ext2")" = 0'
+f4f_out=$(f4f_endpoint_state "$f4f_user3")
+echo "   | endpoint $f4f_user3: ${f4f_out:-?}, Custom:ygg-dndq-$tenant_slug-$f4f_ext3: $(f4f_devstate "ygg-dndq-$tenant_slug-$f4f_ext3")"
+check "$f4f_ext3 non registrato ($f4f_out) con il non disturbare acceso: Custom:ygg-dndq-$tenant_slug-$f4f_ext3 INUSE" \
+    eval 'test "$f4f_out" = offline && f4f_devstate_is "ygg-dndq-$tenant_slug-$f4f_ext3" INUSE'
+f4f_alog_mark
+f4f_res=$(f4f_timed_call tel f4f-166 "$f4f_q3")
+f4f_trace
+echo "   | coda $f4f_q3 (operatore non registrato in non disturbare): codice e millisecondi $f4f_res"
+check "coda $f4f_q3 con $f4f_ext3 non registrato in non disturbare: attesa fino al TIMEOUT dopo più di 6 s ($f4f_res)" \
+    eval 'test "$(f4f_alog_count "kind: queue_exit,queue: $f4f_q3,.*reason: timeout")" -ge 1 -a "${f4f_res#* }" -gt 6000'
+f4f_m=$(f4f_mark main)
+ui_status=$(f4f_api dnd-168-off PATCH "/api/v1/presence/$f4f_ext3" '{"dnd":false}')
+f4f_body dnd-168-off "$ui_status"
+check "PATCH /api/v1/presence/$f4f_ext3 {\"dnd\":false} -> 200 dnd false (stato $ui_status)" \
+    test "$ui_status $(f4f_get dnd-168-off 'd["dnd"]')" = "200 False"
+check "presence.changed di $f4f_ext3 con dnd false, source api entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext3" "d['dnd'] is False and d['source'] == 'api'" 10
+check "$f4f_ext3 non registrato, non disturbare spento: Custom:ygg-dndq-$tenant_slug-$f4f_ext3 UNAVAILABLE" \
+    wait_for 5 f4f_devstate_is "ygg-dndq-$tenant_slug-$f4f_ext3" UNAVAILABLE
+f4f_alog_mark
+f4f_res=$(f4f_timed_call tel f4f-166 "$f4f_q3")
+f4f_trace
+echo "   | coda $f4f_q3 (operatore non registrato, spento): codice e millisecondi $f4f_res"
+check "coda $f4f_q3: JOINEMPTY subito (queue_exit reason: no_agents, nessun timeout, entro 4 s: $f4f_res)" \
+    eval 'test "$(f4f_alog_count "kind: queue_exit,queue: $f4f_q3,.*reason: no_agents")" -ge 1 -a "$(f4f_alog_count "kind: queue_exit,queue: $f4f_q3,.*reason: timeout")" = 0 -a "${f4f_res#* }" -lt 4000'
+f4f_m=$(f4f_mark main)
+check "$f4f_ext2 compone *79 -> 200" test "$(f4f_code tel f4f-167 '*79')" = "200"
+check "presence.changed di $f4f_ext2 con dnd false, source phone entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['dnd'] is False and d['source'] == 'phone'" 10
+f4f_ring_mark f4f-167
+f4f_alog_mark
+f4f_code_out=$(f4f_call tel f4f-166 "$f4f_q2" 30)
+f4f_hangup f4f-166 f4f-167
+check "coda $f4f_q2 con $f4f_ext2 spento: la coda lo prova e $f4f_ext2 risponde (codice $f4f_code_out)" \
+    eval 'test "$f4f_code_out" = 200 && f4f_rang f4f-167 && test "$(f4f_dials "$f4f_ext2")" -ge 1'
+
+echo "-- 8. dall'API il telefono si allinea: PATCH $f4f_ext {\"dnd\":false} -> 200, spia terminated, $f4f_ext2 chiama $f4f_ext -> squilla (Stasis e Dial)"
+f4f_m=$(f4f_mark main)
+ui_status=$(f4f_api dnd-166-off PATCH "/api/v1/presence/$f4f_ext" '{"dnd":false}')
+f4f_body dnd-166-off "$ui_status"
+check "PATCH /api/v1/presence/$f4f_ext {\"dnd\":false} -> 200 dnd false (stato $ui_status)" \
+    test "$ui_status $(f4f_get dnd-166-off 'd["dnd"]')" = "200 False"
+check "presence.changed di $f4f_ext con dnd false, source api entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is False and d['source'] == 'api'" 10
+check "extension.state di $f4f_ext con dnd false entro 10 s" \
+    f4f_es_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is False" 10
+check "SUBSCRIBE di $f4f_ext su *76$f4f_ext: NOTIFY con lo stato terminated" \
+    f4f_sub_is spia-166-api "$f4f_user" "$f4f_password" "*76$f4f_ext" terminated
+f4f_ring_mark f4f-166
+f4f_alog_mark
+f4f_code_out=$(f4f_call tel f4f-167 "$f4f_ext" 20)
+f4f_hangup f4f-167 f4f-166
+f4f_trace
+f4f_n=$(f4f_stasis)
+f4f_n2=$(f4f_dials "$f4f_ext")
+echo "   | ingressi in Stasis: $f4f_n, Dial verso $f4f_user: $f4f_n2"
+check "$f4f_ext2 chiama $f4f_ext: il telefono di $f4f_ext squilla e risponde (codice $f4f_code_out)" \
+    eval 'test "$f4f_code_out" = 200 && f4f_rang f4f-166'
+check "senza non disturbare la chiamata entra in Stasis ($f4f_n) e fa il Dial verso $f4f_user ($f4f_n2), nessun marcatore dnd" \
+    eval 'test "$f4f_n" -ge 1 -a "$f4f_n2" -ge 1 && ! f4f_alog_has "YggStep,kind: dnd,extension: $f4f_ext"'
+
+echo "-- 9. *76$f4f_ext composto da $f4f_ext2: rifiuto (ss-noservice), nessuna scrittura, nessun evento"
+f4f_m=$(f4f_mark main)
+f4f_alog_mark
+f4f_code_out=$(f4f_code tel f4f-167 "*76$f4f_ext")
+sleep 2
+echo "   | codice $f4f_code_out, prompt: $(f4f_prompts)"
+f4f_trace
+check "$f4f_ext2 compone *76$f4f_ext: rifiuto con ss-noservice, sys_dndset mai eseguito, nessun YggDnd" \
+    eval 'f4f_played ss-noservice && test "$(f4f_alog_count "sys_dndset|YggDnd")" = 0'
+check "nessun presence.changed di $f4f_ext dopo il rifiuto" not f4f_pc main "$f4f_m" "$f4f_ext" True
+f4f_state_show "$f4f_ext"
+check "copia, chiave, spia e device delle code di $f4f_ext ancora spenti" f4f_state_is "$f4f_ext" 0 available
+
+echo "-- 10. postazione: $f4f_ext2 entra in $f4f_desk (*11 e PIN), extension.state con desk; *76 dalla postazione agisce su $f4f_ext2 e accende le due spie; chiamata a $f4f_ext2 senza squilli; *12 spegne solo la spia della postazione"
+f4f_m=$(f4f_mark main)
+check "la postazione $f4f_desk compone *11, poi $f4f_ext2# e il PIN# (SIPp: codice 0, chiude Asterisk)" \
+    sipp_relay tel run 40 -sf /sipp/call-desk-login.xml -s '*11' -key user "$f4f_ext2" -key pin "$f4f_pin" \
+    -key caller "$f4f_user_desk" -au "$f4f_user_desk" -ap "$f4f_password_desk" -m 1 "$pbx"
+check "GET /$tenant_slug/hot-desks: la postazione $f4f_desk è occupata da $f4f_ext2 entro 10 s" \
+    wait_for 10 f4f_desk_occupant_is "$f4f_ext2"
+check "extension.state di $f4f_ext2 con desk \"$f4f_desk\" entro 15 s" \
+    f4f_es_wait main "$f4f_m" "$f4f_ext2" "d['desk'] == '$f4f_desk'" 15
+check "SUBSCRIBE della postazione su *76$f4f_desk: terminated ($f4f_ext2 spento)" \
+    f4f_sub_is spia-169-pre "$f4f_user_desk" "$f4f_password_desk" "*76$f4f_desk" terminated
+f4f_m=$(f4f_mark main)
+check "la postazione compone *76 -> 200" test "$(f4f_code tel f4f-169 '*76')" = "200"
+check "presence.changed di $f4f_ext2 (non della postazione) con dnd true, source phone entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['dnd'] is True and d['source'] == 'phone'" 10
+f4f_show main "$f4f_m"
+check "nessun presence.changed per la postazione $f4f_desk" not f4f_pc main "$f4f_m" "$f4f_desk" True
+check "SUBSCRIBE della postazione su *76$f4f_desk: confirmed" \
+    f4f_sub_is spia-169-on "$f4f_user_desk" "$f4f_password_desk" "*76$f4f_desk" confirmed
+check "SUBSCRIBE di $f4f_ext2 su *76$f4f_ext2: confirmed" \
+    f4f_sub_is spia-167-on "$f4f_user2" "$f4f_password2" "*76$f4f_ext2" confirmed
+f4f_ring_mark f4f-167 f4f-169
+f4f_alog_mark
+f4f_code_out=$(f4f_call tel f4f-168 "$f4f_ext2" 20)
+f4f_trace
+check "$f4f_ext3 chiama $f4f_ext2 (senza casella) -> 486 (codice $f4f_code_out)" test "$f4f_code_out" = "486"
+check "non squillano né il telefono di $f4f_ext2 né la postazione; nessun Dial verso i due" \
+    eval '! f4f_rang f4f-167 && ! f4f_rang f4f-169 && test "$(f4f_dials "$f4f_ext2") $(f4f_dials "$f4f_desk")" = "0 0"'
+f4f_code_out=$(f4f_code tel f4f-169 '*12')
+echo "   | *12 dalla postazione: codice $f4f_code_out"
+check "GET /$tenant_slug/hot-desks: la postazione $f4f_desk è libera entro 10 s" wait_for 10 f4f_desk_occupant_is libera
+check "SUBSCRIBE della postazione su *76$f4f_desk: terminated (spia della postazione spenta)" \
+    f4f_sub_is spia-169-off "$f4f_user_desk" "$f4f_password_desk" "*76$f4f_desk" terminated
+check "SUBSCRIBE di $f4f_ext2 su *76$f4f_ext2: ancora confirmed" \
+    f4f_sub_is spia-167-still "$f4f_user2" "$f4f_password2" "*76$f4f_ext2" confirmed
+
+echo "-- 11. stato manuale: PATCH $f4f_ext2 {\"status\":\"meeting\"} -> 200, presence.changed [status]; dopo *79 la chiamata a $f4f_ext2 squilla"
+f4f_m=$(f4f_mark main)
+ui_status=$(f4f_api riunione PATCH "/api/v1/presence/$f4f_ext2" '{"status":"meeting"}')
+f4f_body riunione "$ui_status"
+check "PATCH /api/v1/presence/$f4f_ext2 {\"status\":\"meeting\"} -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4f_get riunione '(d["dnd"], d["status"], d["status_changed_at"] is not None)')" = "200 (True, 'meeting', True)"
+check "presence.changed di $f4f_ext2 con changed [status], status meeting, source api entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['changed'] == ['status'] and d['status'] == 'meeting' and d['source'] == 'api' and d['dnd'] is True" 10
+check "la chiave di $f4f_ext2 resta 1: lo stato manuale non cambia il non disturbare" f4f_db_is "$f4f_ext2" 1
+check "$f4f_ext2 compone *79 -> 200" test "$(f4f_code tel f4f-167 '*79')" = "200"
+check "presence.changed di $f4f_ext2 con dnd false e status meeting entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['dnd'] is False and d['status'] == 'meeting' and d['source'] == 'phone'" 10
+f4f_ring_mark f4f-167
+f4f_code_out=$(f4f_call tel f4f-168 "$f4f_ext2" 20)
+f4f_hangup f4f-168 f4f-167
+check "$f4f_ext3 chiama $f4f_ext2 in riunione: squilla e risponde (codice $f4f_code_out)" \
+    eval 'test "$f4f_code_out" = 200 && f4f_rang f4f-167'
+check "GET /api/v1/presence/$f4f_ext2 -> 200 dnd false, status meeting" f4f_presence_is "$f4f_ext2" "200 (False, 'meeting')"
+
+echo "-- 11b. telefono e API insieme: $f4f_ext2 compone *78 e subito PATCH {\"dnd\":false}; alla fine copia, chiave e spia dicono spento e la copia non torna indietro"
+f4f_m=$(f4f_mark main)
+f4f_code_out=$(f4f_call tel f4f-167 '*78' 20)
+ui_status=$(f4f_api corsa PATCH "/api/v1/presence/$f4f_ext2" '{"dnd":false}')
+f4f_ctl tel f4f-167 waitbye 15 || f4f_ctl tel f4f-167 bye || true
+f4f_body corsa "$ui_status"
+check "*78 -> 200 e il PATCH subito dopo -> 200 dnd false (codice $f4f_code_out, stato $ui_status)" \
+    test "$f4f_code_out $ui_status $(f4f_get corsa 'd["dnd"]')" = "200 200 False"
+sleep 3
+f4f_show main "$f4f_m"
+check "eventi di $f4f_ext2 in ordine: dnd true (phone), poi dnd false (api)" \
+    test "$(f4f_pc_list main "$f4f_m" "$f4f_ext2")" = "[(True, 'phone'), (False, 'api')]"
+f4f_state_show "$f4f_ext2"
+check "copia = chiave: GET dnd false, chiave 0, spia NOT_INUSE, device delle code UNAVAILABLE" \
+    f4f_state_is "$f4f_ext2" 0 meeting
+sleep 3
+f4f_state_show "$f4f_ext2"
+check "dopo altri 3 s la copia non è tornata indietro (tutto spento, nessun presence.changed nuovo)" \
+    eval 'f4f_state_is "$f4f_ext2" 0 meeting && test "$(f4f_pc_count main "$f4f_m")" = 2'
+
+echo "-- 12. riavvii: $f4f_ext in non disturbare (*78); riavvio del servizio -> copia, chiave e spia invariate; riavvio di Asterisk -> lo stato resta"
+f4f_m=$(f4f_mark main)
+check "$f4f_ext compone *78 -> 200" test "$(f4f_code tel f4f-166 '*78')" = "200"
+check "presence.changed di $f4f_ext con dnd true entro 10 s" \
+    f4f_pc_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is True and d['source'] == 'phone'" 10
+f4f_ws_stop main
+f4f_ws_stop calls
+f4f_old=$(svc_pid)
+svc_restart
+check "il servizio riparte con un PID nuovo e /healthz risponde entro 60 s" \
+    wait_for 60 eval 'test -n "$(svc_pid)" -a "$(svc_pid)" != "$f4f_old" && health_is_200'
+check "yggdrasil-calls di nuovo connessa ad ARI entro 30 s" wait_for 30 eval 'ast_cli "ari show apps" | grep -qw yggdrasil-calls'
+sleep 3
+f4f_db
+f4f_state_show "$f4f_ext"
+check "dopo il riavvio del servizio copia, chiave, spia e device delle code invariati (acceso)" f4f_state_is "$f4f_ext" 1 available
+f4f_old=$(asterisk_pid)
+tui_input f4f-ferma "$platform_login" '{"Call":{"id":1,"op":{"op":"asterisk_stop"}}}'
+check "Asterisk fermato dalla TUI" test "$(tui_raw f4f-ferma "$tui_bin" tui --raw)" = "0"
+check "nessun processo Asterisk entro 35 s" wait_for 35 no_asterisk_process
+tui_input f4f-avvia "$platform_login" '{"Call":{"id":1,"op":{"op":"asterisk_start"}}}'
+check "Asterisk riavviato dalla TUI" test "$(tui_raw f4f-avvia "$tui_bin" tui --raw)" = "0"
+check "nuovo Asterisk in esecuzione" wait_for 120 new_asterisk_running "$f4f_old"
+check "ARI risponde dopo il riavvio" wait_for 60 ari_info_is_200
+# Il canale di log aggiunto dalla CLI non sopravvive al riavvio.
+ast_cli "logger add channel $f4f_alog notice,warning,error,verbose(3)" >/dev/null || true
+check "yggdrasil-calls di nuovo connessa ad ARI entro 60 s" wait_for 60 eval 'ast_cli "ari show apps" | grep -qw yggdrasil-calls'
+sleep 5
+f4f_db
+f4f_state_show "$f4f_ext"
+check "dopo il riavvio di Asterisk (e il riallineamento) copia, chiave, spia e device delle code invariati (acceso)" \
+    f4f_state_is "$f4f_ext" 1 available
+check "SUBSCRIBE di $f4f_ext su *76$f4f_ext dopo il riavvio: confirmed (entro 30 s)" \
+    wait_for 30 f4f_sub_is spia-166-riavvio "$f4f_user" "$f4f_password" "*76$f4f_ext" confirmed
+
+echo "-- 13. riservatezza e tenant: un client di beta non riceve presence.changed di acme (e il contrario); audit presence.* solo per i cambi dell'API"
+f4f_ws_start main --header-file "$f4f_auth" --subscribe 'presence.*' --timeout 600
+f4f_ws_start beta --cookie-file "$f4f_tmp/cookie-beta.txt" --subscribe 'presence.*' --timeout 600
+check "i client di acme (f4f-crm) e di beta (mrossi) ricevono l'istantanea entro 10 s" \
+    wait_for 10 eval 'f4f_is_true main "bool(first(\"snapshot\"))" && f4f_is_true beta "bool(first(\"snapshot\"))"'
+f4f_out=$(f4f_eval beta '(first("subscribed")["events"], first("subscribed")["denied"], sorted({p["extension"] for p in first("snapshot").get("presence", [])} & {"166", "167", "168"}))')
+echo "   | f4f-beta: $f4f_out"
+check "beta: presence.changed sottoscritto senza rifiuti, nessun interno di acme nell'istantanea" \
+    test "$f4f_out" = "(['presence.changed'], [], [])"
+ui_status=$(f4f_api assente PATCH "/api/v1/presence/$f4f_ext" '{"status":"away"}')
+check "PATCH /api/v1/presence/$f4f_ext {\"status\":\"away\"} in acme -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4f_v1 beta-assente PATCH /api/v1/presence/100 "$f4f_beta" '{"status":"away"}')
+f4f_body beta-assente "$ui_status"
+check "PATCH /api/v1/presence/100 {\"status\":\"away\"} in beta (mrossi) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "acme riceve il presence.changed di $f4f_ext, beta quello di 100, entro 10 s" wait_for 10 f4f_away_seen
+sleep 2
+f4f_show main
+f4f_show beta
+check "il client di beta ha solo eventi di beta, quello di acme solo eventi di acme" \
+    test "$(f4f_tenants beta) $(f4f_tenants main)" = "['beta'] ['acme']"
+ui_status=$(f4f_api disponibile PATCH "/api/v1/presence/$f4f_ext" '{"status":"available"}')
+check "$f4f_ext torna disponibile -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4f_v1 beta-disponibile PATCH /api/v1/presence/100 "$f4f_beta" '{"status":"available"}')
+check "100 di beta torna disponibile -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "audit presence.* di acme letto da MongoDB" mongo_rec f4f-audit
+cp "$rec_relay_file" /root/f4f-audit.txt
+sed 's/^/   | /' /root/f4f-audit.txt
+for f4f_entry in "presence.dnd extension $f4f_ext3 dnd true" "presence.dnd extension $f4f_ext3 dnd false" \
+    "presence.dnd extension $f4f_ext dnd false" "presence.status extension $f4f_ext2 status meeting" \
+    "presence.dnd extension $f4f_ext2 dnd false" "presence.status extension $f4f_ext status away"; do
+    check "audit di acme: $f4f_entry, attore applicazione:$f4f_crm_id" \
+        grep -qxF "acme $f4f_entry applicazione:$f4f_crm_id" /root/f4f-audit.txt
+done
+check "ogni voce presence.* di acme viene dall'API (attore applicazione:$f4f_crm_id)" \
+    test "$(grep '^acme presence\.' /root/f4f-audit.txt | grep -vc " applicazione:$f4f_crm_id\$" || true)" = "0"
+check "nessuna voce per i cambi dal telefono (accensioni di $f4f_ext e $f4f_ext2 solo con *78, *76)" \
+    not grep -qE "extension ($f4f_ext|$f4f_ext2) dnd true" /root/f4f-audit.txt
+check "il token di f4f-crm assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4f_auth")"
+# Solo i log del servizio, come la 16k: il canale verboso della sezione alza
+# la verbosità di Asterisk e il suo log riporta il dialplan.
+check "il PIN della postazione assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$f4f_pin"
+
+echo "-- pulizia della f4f: telefoni, client, applicazioni, code, ring group e interni (le chiavi del non disturbare spariscono)"
+f4f_ws_stop main
+f4f_ws_stop beta
+for f4f_name in f4f-166 f4f-167 f4f-168 f4f-169; do
+    check "telefono $f4f_name chiuso" f4f_ctl tel "$f4f_name" quit
+done
+for f4f_n in "$f4f_crm_id" "$f4f_reader_id"; do
+    ui_status=$(f4f_v1 app-via DELETE "/api/v1/applications/$f4f_n" "$f4f_admin")
+    check "DELETE dell'applicazione $f4f_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+f4f_t=$(date +%s)
+for f4f_n in "$f4f_q3" "$f4f_q2"; do
+    ui_status=$(api f4f-coda-via DELETE "/$tenant_slug/queues/$f4f_n" "$f4f_admin")
+    check "DELETE /$tenant_slug/queues/$f4f_n -> 200 o 204 (stato $ui_status)" test "$ui_status" = "200" -o "$ui_status" = "204"
+done
+ui_status=$(api f4f-rg-via DELETE "/$tenant_slug/ring-groups/f4fgruppo" "$f4f_admin")
+check "DELETE /$tenant_slug/ring-groups/f4fgruppo -> 200 o 204 (stato $ui_status)" test "$ui_status" = "200" -o "$ui_status" = "204"
+for f4f_n in "$f4f_ext" "$f4f_ext2" "$f4f_ext3" "$f4f_desk"; do
+    ui_status=$(api f4f-interno-via DELETE "/$tenant_slug/extensions/$f4f_n" "$f4f_admin")
+    check "DELETE /$tenant_slug/extensions/$f4f_n -> 200 (stato $ui_status)" test "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4f_t"
+check "nessuna chiave ygg/$tenant_slug/dnd di $f4f_ext, $f4f_ext2 e $f4f_ext3 dopo la cancellazione, entro 15 s" \
+    wait_for 15 eval 'test -z "$(f4f_db_value "$f4f_ext")$(f4f_db_value "$f4f_ext2")$(f4f_db_value "$f4f_ext3")"'
+f4f_db
+check "nessun canale rimasto in Asterisk entro 10 s (GET /ari/channels)" wait_for 10 eval 'test "$(ari_channel_count)" = 0'
+f4f_restore
+restore_on_exit=""
+rm -rf "$f4f_tmp"
+rm -f /root/ui-f4f-* /root/f4f-* /root/tui-f4f-*
+
+else
+    skip_section f4f
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

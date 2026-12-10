@@ -35,7 +35,7 @@
 #   "all": gira tutto. Con un elenco girano sempre l'installazione e le
 #   sezioni 1-16b, poi solo le sezioni scelte e quelle da cui dipendono (la
 #   16r e la 16s vogliono la 16o, la 16q la 16p e la 16o, ogni 16d..16s la 16c, la f4a,
-#   la f4b, la f4c, la f4d e la f4e la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
+#   la f4b, la f4c, la f4d, la f4e e la f4f la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
 #   girano solo se scelte ("post" = tutte). Mappa delle dipendenze in testa a
 #   packaging/test/in-container-test.sh.
 # Chiamate end-to-end (sezione 16c del test nel container): tre container
@@ -632,6 +632,9 @@ print("tenant-beta-creato");
 #   (azione, oggetto, attore), una per riga e precedute da "acme ", poi le
 #   stesse voci intere in EJSON precedute da "voce ", poi i documenti di
 #   app_tokens di acme in EJSON preceduti da "token ".
+# - f4f-audit (sezione f4f, presenza e non disturbare): le voci di audit_log
+#   di acme con un'azione presence.* (azione, oggetto, attore), una per riga
+#   e precedute da "acme ".
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
 recordings_js='
 const conn = new Mongo(process.env.MONGODB_URI);
@@ -852,6 +855,9 @@ if (op === "utenti") {
     entries.forEach(e => print("acme " + e.action + " " + e.subject + " " + e.user));
     entries.forEach(e => print("voce " + EJSON.stringify(e)));
     acme.app_tokens.find().sort({_id: 1}).forEach(d => print("token " + EJSON.stringify(d)));
+} else if (op === "f4f-audit") {
+    acme.audit_log.find({action: /^presence\./}).sort({at: 1, _id: 1})
+        .forEach(e => print("acme " + e.action + " " + e.subject + " " + e.user));
 } else if (op === "impronta") {
     // Backup (sezione 16n). Argomento: "db" oppure "db:coll1,coll2". Una riga
     // per collezione con numero di documenti e SHA-256 dei documenti in
