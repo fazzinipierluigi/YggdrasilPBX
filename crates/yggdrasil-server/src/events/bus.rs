@@ -97,10 +97,16 @@ pub enum SnapshotChange {
     /// Mette o aggiorna la presenza di un interno (`presence.changed`).
     Presence(PresenceStateData),
     /// Presenza letta da MongoDB dal tracciatore degli interni, senza
-    /// evento: entra solo se l'interno non ne ha già una (quella di un
-    /// `presence.changed` è più recente di qualunque lettura); altrimenti
-    /// cambia solo il nome.
-    SeedPresence(PresenceStateData),
+    /// evento. `read_seq` è il `seq` del bus ([`EventBus::seq`]) preso prima
+    /// della lettura: la presenza entra se l'interno non ne ha una o se
+    /// l'ultimo evento applicato alla sua voce ha `seq` <= `read_seq` (la
+    /// lettura lo contiene già); un `presence.changed` arrivato durante la
+    /// lettura vince. Così una scrittura in MongoDB senza evento (restore
+    /// del backup, interno ricreato) si riallinea alla rilettura seguente.
+    SeedPresence {
+        data: PresenceStateData,
+        read_seq: u64,
+    },
 }
 
 /// Evento di un tenant con le due viste dei dati.
@@ -158,11 +164,15 @@ struct TenantState {
     /// Chiamate aperte nell'ordine di apertura: id → (`full`, `masked`).
     calls: Vec<(String, (Value, Value))>,
     extensions: BTreeMap<String, ExtensionStateData>,
-    presence: BTreeMap<String, PresenceStateData>,
+    /// Presenza per interno, con il `seq` dell'ultimo evento (o della
+    /// lettura) che l'ha scritta.
+    presence: BTreeMap<String, (u64, PresenceStateData)>,
 }
 
 impl TenantState {
-    fn apply(&mut self, change: SnapshotChange) {
+    /// Applica `change`; `seq` è quello dell'evento che la porta (0 senza
+    /// evento).
+    fn apply(&mut self, change: SnapshotChange, seq: u64) {
         match change {
             SnapshotChange::None => {}
             SnapshotChange::OpenCall { id, full, masked } => {
@@ -180,14 +190,18 @@ impl TenantState {
                 self.presence.remove(&extension);
             }
             SnapshotChange::Presence(data) => {
-                self.presence.insert(data.extension.clone(), data);
+                self.presence.insert(data.extension.clone(), (seq, data));
             }
-            SnapshotChange::SeedPresence(data) => match self.presence.get_mut(&data.extension) {
-                Some(current) => current.name = data.name,
-                None => {
-                    self.presence.insert(data.extension.clone(), data);
+            SnapshotChange::SeedPresence { data, read_seq } => {
+                match self.presence.get_mut(&data.extension) {
+                    // Un evento arrivato durante la lettura vince.
+                    Some((last, _)) if *last > read_seq => {}
+                    _ => {
+                        self.presence
+                            .insert(data.extension.clone(), (read_seq, data));
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -354,7 +368,7 @@ impl EventBus {
             masked,
         });
         let tenant = state.tenants.entry(event.tenant).or_default();
-        tenant.apply(event.snapshot);
+        tenant.apply(event.snapshot, seq);
         tenant.window.push_back((now, published.clone()));
         tenant.prune(now);
         // Sotto il lucchetto: i ricevitori vedono gli eventi in ordine di
@@ -407,7 +421,14 @@ impl EventBus {
             .tenants
             .entry(tenant.to_string())
             .or_default()
-            .apply(change);
+            .apply(change, 0);
+    }
+
+    /// `seq` dell'ultimo evento pubblicato: preso prima di una lettura da
+    /// MongoDB, lega la sua semina dell'istantanea
+    /// ([`SnapshotChange::SeedPresence`]).
+    pub fn seq(&self) -> u64 {
+        self.state().seq
     }
 
     /// ARI raggiungibile o no (`snapshot.available`).
@@ -437,7 +458,11 @@ impl EventBus {
                 .map(|(_, views)| views.clone())
                 .collect(),
             extensions: tenant.extensions.values().cloned().collect(),
-            presence: tenant.presence.values().cloned().collect(),
+            presence: tenant
+                .presence
+                .values()
+                .map(|(_, data)| data.clone())
+                .collect(),
         }
     }
 
@@ -833,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn presence_snapshot_seed_never_overrides_events() {
+    fn presence_snapshot_seed_bound_to_seq() {
         use yggdrasil_telephony::presence::PresenceStatus;
         let bus = EventBus::default();
         let item = |name: &str, dnd: bool| PresenceStateData {
@@ -842,12 +867,29 @@ mod tests {
             dnd,
             status: PresenceStatus::Available,
         };
-        // Un `presence.changed` vale più di una lettura arrivata dopo.
+        let seed = |data, read_seq| SnapshotChange::SeedPresence { data, read_seq };
         change(&bus, "acme", SnapshotChange::Presence(item("Anna", true)));
-        bus.update_snapshot("acme", SnapshotChange::SeedPresence(item("Anna B.", false)));
+        // Una lettura cominciata prima dell'evento non lo sovrascrive.
+        let before = bus.seq() - 1;
+        bus.update_snapshot("acme", seed(item("Anna", false), before));
+        assert_eq!(bus.snapshot("acme").presence, [item("Anna", true)]);
+        // Una lettura cominciata dopo lo contiene: vince, anche se MongoDB è
+        // cambiato senza evento (restore del backup).
+        let after = bus.seq();
+        bus.update_snapshot("acme", seed(item("Anna B.", false), after));
+        assert_eq!(bus.snapshot("acme").presence, [item("Anna B.", false)]);
+        // Un evento sulla voce seminata vale di nuovo più di una lettura
+        // vecchia.
+        let stale = bus.seq();
+        change(
+            &bus,
+            "acme",
+            SnapshotChange::Presence(item("Anna B.", true)),
+        );
+        bus.update_snapshot("acme", seed(item("Anna B.", false), stale));
         assert_eq!(bus.snapshot("acme").presence, [item("Anna B.", true)]);
         // Senza presenza la lettura entra.
-        bus.update_snapshot("beta", SnapshotChange::SeedPresence(item("Anna", false)));
+        bus.update_snapshot("beta", seed(item("Anna", false), 0));
         assert_eq!(bus.snapshot("beta").presence, [item("Anna", false)]);
         // L'interno tolto perde anche la presenza.
         bus.update_snapshot("acme", SnapshotChange::RemoveExtension("101".to_string()));

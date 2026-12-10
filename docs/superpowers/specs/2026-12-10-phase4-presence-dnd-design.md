@@ -380,6 +380,13 @@ Ogni cambio della copia passa dalla stessa funzione che pubblica gli eventi (§1
   - campo nuovo `desk` = `P`, `null` senza postazione.
   Una postazione resta fuori da `extension.state` come oggi.
 
+  Nota del 2026-12-10 (Task 8, fix 1), da dove il tracciatore sa chi occupa una postazione:
+  - gli `UserEvent(YggHotDesk,…)` del telefono li applica subito;
+  - le operazioni del pannello (accesso, uscita, cancellazione o cambio di ruolo di un interno)
+    lo avvisano dal bus dopo il riallineamento dello specchio, anche dopo un errore a metà;
+  - il riallineamento periodico delle postazioni (`reconcile_hotdesk`) non ha il bus: le sue
+    correzioni arrivano con la rilettura dell'elenco degli interni, entro 60 s.
+
 ## 8. Telefoni: allineamento per produttore
 
 ### 8.1 Perché non la sincronizzazione nativa

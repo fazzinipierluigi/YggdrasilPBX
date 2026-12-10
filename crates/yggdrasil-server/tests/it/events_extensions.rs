@@ -96,14 +96,37 @@ struct Harness {
 
 impl Harness {
     async fn start(endpoints: &[(&str, &str)]) -> Self {
+        Self::start_with(endpoints, ActiveCalls::Unavailable, false, &[]).await
+    }
+
+    /// Come [`Harness::start`], con i canali attivi iniziali, la postazione
+    /// 190 con 102 seduto (se `desk`) e la copia del non disturbare accesa
+    /// per gli interni `dnd`. Tutto è già in MongoDB quando il tracciatore
+    /// parte: la sua prima rilettura è immediata, e una preparazione fatta
+    /// dopo la leggerebbe a metà.
+    async fn start_with(
+        endpoints: &[(&str, &str)],
+        active: ActiveCalls,
+        desk: bool,
+        dnd: &[&str],
+    ) -> Self {
         let mongo = common::start().await;
         let ctx = Arc::new(MongoContext::connect(&mongo.uri).await.unwrap());
         add_tenant(&ctx, "acme", &[("100", "Mario"), ("101", "Luisa")]).await;
+        let db = ctx.tenant(&TenantSlug::parse("acme").unwrap());
+        if desk {
+            add_desk_with_102(&db).await;
+        }
+        for extension in dnd {
+            store::set_dnd_copy(&db, extension, true, PresenceSource::Phone, DateTime::now())
+                .await
+                .unwrap();
+        }
         let bus = EventBus::default();
         let rx = bus.subscribe();
         let fake = Arc::new(FakeEndpoints::default());
         fake.set(endpoints);
-        let (calls, calls_rx) = watch::channel(ActiveCalls::Unavailable);
+        let (calls, calls_rx) = watch::channel(active);
         let (events, events_rx) = mpsc::unbounded_channel();
         tokio::spawn(run_extension_states(
             ctx.clone(),
@@ -207,27 +230,26 @@ fn state_full(
     value
 }
 
+/// Interno 102 (Carla) e postazione 190 (Sala) con 102 seduto, nello
+/// specchio in MongoDB.
+async fn add_desk_with_102(db: &mongodb::Database) {
+    create_extension(db, "102", "Carla", "acme").await.unwrap();
+    create_extension(db, "190", "Sala", "acme").await.unwrap();
+    set_extension_options(db, "190", None, 1, None, true)
+        .await
+        .unwrap();
+    db.collection::<mongodb::bson::Document>(EXTENSIONS_COLLECTION)
+        .update_one(
+            mongodb::bson::doc! { "_id": "190" },
+            mongodb::bson::doc! { "$set": { "occupant": "102" } },
+        )
+        .await
+        .unwrap();
+}
+
 impl Harness {
     fn db(&self) -> mongodb::Database {
         self.ctx.tenant(&TenantSlug::parse("acme").unwrap())
-    }
-
-    /// Interno 102 (Carla) e postazione 190 (Sala) con 102 seduto, nello
-    /// specchio in MongoDB.
-    async fn add_desk_with_102(&self) {
-        let db = self.db();
-        create_extension(&db, "102", "Carla", "acme").await.unwrap();
-        create_extension(&db, "190", "Sala", "acme").await.unwrap();
-        set_extension_options(&db, "190", None, 1, None, true)
-            .await
-            .unwrap();
-        db.collection::<mongodb::bson::Document>(EXTENSIONS_COLLECTION)
-            .update_one(
-                mongodb::bson::doc! { "_id": "190" },
-                mongodb::bson::doc! { "$set": { "occupant": "102" } },
-            )
-            .await
-            .unwrap();
     }
 
     /// `UserEvent(YggHotDesk,…)` dal telefono della postazione.
@@ -475,12 +497,7 @@ async fn c2c_and_cmd_legs_ignored() {
 /// caricamento e aggiornato da `presence.changed`: un evento al cambio.
 #[tokio::test]
 async fn extension_state_dnd_and_desk() {
-    let mut h = Harness::start(&[("acme-100", "online")]).await;
-    h.add_desk_with_102().await;
-    store::set_dnd_copy(&h.db(), "101", true, PresenceSource::Phone, DateTime::now())
-        .await
-        .unwrap();
-    h.calls.send_replace(calls(&[]));
+    let mut h = Harness::start_with(&[("acme-100", "online")], calls(&[]), true, &["101"]).await;
     h.connect();
     // 100 registrato; 101 in non disturbare; 102 seduto alla 190. La
     // postazione non ha uno stato suo.
@@ -547,9 +564,7 @@ async fn extension_state_dnd_and_desk() {
 /// I canali della postazione contano per chi ci siede.
 #[tokio::test]
 async fn desk_activity_counts_for_occupant() {
-    let mut h = Harness::start(&[]).await;
-    h.add_desk_with_102().await;
-    h.calls.send_replace(calls(&[]));
+    let mut h = Harness::start_with(&[], calls(&[]), true, &[]).await;
     h.connect();
     assert_eq!(
         h.next().await,
@@ -585,9 +600,7 @@ async fn desk_activity_counts_for_occupant() {
 /// La registrazione della postazione conta per chi ci siede.
 #[tokio::test]
 async fn desk_registered_counts_for_occupant() {
-    let mut h = Harness::start(&[("acme-190", "online")]).await;
-    h.add_desk_with_102().await;
-    h.calls.send_replace(calls(&[]));
+    let mut h = Harness::start_with(&[("acme-190", "online")], calls(&[]), true, &[]).await;
     h.connect();
     assert_eq!(
         h.next().await,
@@ -620,9 +633,13 @@ async fn desk_registered_counts_for_occupant() {
 /// `null` e conta solo l'endpoint di 102; un nuovo accesso la riporta.
 #[tokio::test]
 async fn desk_release_restores() {
-    let mut h = Harness::start(&[("acme-190", "online")]).await;
-    h.add_desk_with_102().await;
-    h.calls.send_replace(calls(&[("acme-190", "Ringing")]));
+    let mut h = Harness::start_with(
+        &[("acme-190", "online")],
+        calls(&[("acme-190", "Ringing")]),
+        true,
+        &[],
+    )
+    .await;
     h.connect();
     assert_eq!(
         h.next().await,
@@ -651,6 +668,88 @@ async fn desk_release_restores() {
     assert_eq!(
         h.next().await,
         state_full("101", "Luisa", (true, "ringing", true), false, Some("190"))
+    );
+    h.none().await;
+}
+
+/// Una scrittura in MongoDB senza evento (restore del backup, interno
+/// ricreato) si riallinea nell'istantanea della presenza alla rilettura
+/// seguente; un `presence.changed` arrivato prima della rilettura resta
+/// finché MongoDB non dice altro.
+#[tokio::test]
+async fn presence_snapshot_realigned_after_silent_write() {
+    let mut h = Harness::start_with(&[], calls(&[]), false, &["101"]).await;
+    let presence_of = |h: &Harness, extension: &str| {
+        h.bus
+            .snapshot("acme")
+            .presence
+            .into_iter()
+            .find(|p| p.extension == extension)
+            .map(|p| (p.dnd, p.status))
+    };
+    h.connect();
+    assert_eq!(
+        h.next().await,
+        state_full("101", "Luisa", (false, "offline", false), true, None)
+    );
+    h.wait_snapshot(2).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while presence_of(&h, "100").is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("presenza seminata in tempo");
+    assert_eq!(
+        presence_of(&h, "101"),
+        Some((true, PresenceStatus::Available))
+    );
+
+    // Il servizio scrive e annuncia: l'evento entra nell'istantanea.
+    let db = h.db();
+    store::set_status(&db, "100", PresenceStatus::Meeting, DateTime::now())
+        .await
+        .unwrap();
+    announce(
+        &h.bus,
+        &PresenceShared::default(),
+        "acme",
+        &PresenceChange {
+            tenant: "acme".to_string(),
+            extension: "100".to_string(),
+            name: "Mario".to_string(),
+            dnd: false,
+            status: PresenceStatus::Meeting,
+            changed: vec!["status"],
+            source: PresenceSource::Api,
+        },
+    );
+    assert_eq!(
+        presence_of(&h, "100"),
+        Some((false, PresenceStatus::Meeting))
+    );
+
+    // MongoDB cambia senza evento: la rilettura seguente riallinea.
+    store::set_status(&db, "100", PresenceStatus::Away, DateTime::now())
+        .await
+        .unwrap();
+    store::set_dnd_copy(&db, "101", false, PresenceSource::Sync, DateTime::now())
+        .await
+        .unwrap();
+    h.connect();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while presence_of(&h, "100") != Some((false, PresenceStatus::Away))
+            || presence_of(&h, "101") != Some((false, PresenceStatus::Available))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("istantanea della presenza riallineata in tempo");
+    // Anche il `dnd` di `extension.state` segue la copia.
+    assert_eq!(
+        h.next().await,
+        state("101", "Luisa", false, "offline", false)
     );
     h.none().await;
 }

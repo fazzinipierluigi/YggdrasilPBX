@@ -15495,7 +15495,7 @@ check "reload riuscito dopo interni e rotta, entro 30 s" wait_for 30 reload_ok_s
 check "gli endpoint $f4c_sip_user e $f4c_sip_user2 sono caricati in Asterisk entro 30 s" \
     wait_for 30 eval 'ari_endpoint_exists "$f4c_sip_user" && ari_endpoint_exists "$f4c_sip_user2"'
 
-echo "-- 2. catalogo: GET /api/v1/events/types, otto tipi; col token di f4c-eventi tutti permessi, col token senza Extensions extension.state no; le due rotte nell'OpenAPI"
+echo "-- 2. catalogo: GET /api/v1/events/types, nove tipi; col token di f4c-eventi tutti permessi tranne presence.changed (senza Presence), col token senza Extensions extension.state no; le due rotte nell'OpenAPI"
 ui_status=$(f4c_v1 openapi GET /api/v1/openapi.json -)
 f4c_out=$(f4c_get openapi '[m.upper() + " " + p for p in ("/api/v1/events", "/api/v1/events/types") for m in d["paths"].get(p, {}) if m in ("get", "post", "put", "patch", "delete")]')
 echo "   | f4c-openapi: $ui_status $f4c_out"
@@ -15503,14 +15503,14 @@ check "GET /api/v1/openapi.json -> 200 con GET /api/v1/events e GET /api/v1/even
     test "$ui_status $f4c_out" = "200 ['GET /api/v1/events', 'GET /api/v1/events/types']"
 f4c_out=$(f4c_types "$f4c_auth1")
 echo "   | tipi (f4c-eventi): $f4c_out"
-check "otto tipi, allowed vero per tutti col token di f4c-eventi" \
-    test "$f4c_out" = "[('call.answered', True), ('call.ended', True), ('call.held', True), ('call.resumed', True), ('call.ringing', True), ('call.started', True), ('call.transferred', True), ('extension.state', True)]"
+check "nove tipi, allowed vero per tutti col token di f4c-eventi tranne presence.changed (senza Presence)" \
+    test "$f4c_out" = "[('call.answered', True), ('call.ended', True), ('call.held', True), ('call.resumed', True), ('call.ringing', True), ('call.started', True), ('call.transferred', True), ('extension.state', True), ('presence.changed', False)]"
 f4c_out=$(f4c_types "$f4c_auth_calls")
 echo "   | tipi (f4c-chiamate): $f4c_out"
 check "col token di f4c-chiamate (senza Extensions): extension.state non permesso, i call.* sì" \
-    test "$f4c_out" = "[('call.answered', True), ('call.ended', True), ('call.held', True), ('call.resumed', True), ('call.ringing', True), ('call.started', True), ('call.transferred', True), ('extension.state', False)]"
+    test "$f4c_out" = "[('call.answered', True), ('call.ended', True), ('call.held', True), ('call.resumed', True), ('call.ringing', True), ('call.started', True), ('call.transferred', True), ('extension.state', False), ('presence.changed', False)]"
 
-echo "-- 3. primo messaggio: client senza intestazioni, auth col token, subscribe [\"*\"] -> authenticated, subscribed con otto tipi, snapshot con $f4c_ext offline"
+echo "-- 3. primo messaggio: client senza intestazioni, auth col token, subscribe [\"*\"] -> authenticated, subscribed con gli otto tipi permessi e presence.changed rifiutato, snapshot con $f4c_ext offline"
 check "l'istantanea di extension.state ha $f4c_ext entro 75 s (elenco degli interni riletto)" \
     wait_for 75 f4c_snapshot_has "$f4c_auth1" "$f4c_ext"
 f4c_ws_start main --auth-file "$f4c_auth1" --subscribe '*' --timeout 900
@@ -15519,9 +15519,9 @@ f4c_show main
 check "primo messaggio: authenticated con la credenziale dell'applicazione f4c-eventi (nessun token intero)" \
     test "$(f4c_eval main '(msgs[0]["type"], msgs[0]["credential"]["kind"], msgs[0]["credential"]["application"]["name"], msgs[0]["credential"]["token"]["id"])')" \
     = "('authenticated', 'application', 'f4c-eventi', '$f4c_tid1')"
-check "subscribed: otto tipi, nessun rifiuto, resumed falso" \
+check "subscribed: otto tipi, solo presence.changed rifiutato (senza Presence), resumed falso" \
     test "$(f4c_eval main '(msgs[1]["type"], sorted(msgs[1]["events"]), msgs[1]["denied"], msgs[1]["resumed"])')" \
-    = "('subscribed', ['call.answered', 'call.ended', 'call.held', 'call.resumed', 'call.ringing', 'call.started', 'call.transferred', 'extension.state'], [], False)"
+    = "('subscribed', ['call.answered', 'call.ended', 'call.held', 'call.resumed', 'call.ringing', 'call.started', 'call.transferred', 'extension.state'], [{'type': 'presence.changed', 'code': 'forbidden'}], False)"
 check "snapshot: available, $f4c_ext offline e non registrato" \
     test "$(f4c_eval main '(msgs[2]["type"], msgs[2]["available"], [(x["status"], x["registered"], x["ringing"]) for x in msgs[2]["extensions"] if x["extension"] == "'"$f4c_ext"'"])')" \
     = "('snapshot', True, [('offline', False, False)])"

@@ -201,6 +201,13 @@ pub const EXTENSIONS_RELOAD: Duration = Duration::from_secs(60);
 pub const UNKNOWN_RELOAD_MIN: Duration = Duration::from_secs(10);
 /// Tempo massimo per leggere l'elenco degli interni di un tenant.
 pub const EXTENSIONS_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Intervallo minimo fra due riletture da MongoDB (interni, postazioni e
+/// presenza di tutti i tenant) chieste da un ricevitore del bus rimasto
+/// indietro. Si resta indietro solo sotto una raffica di eventi: rileggere a
+/// ogni `Lagged` la allungherebbe, e la rilettura completa di
+/// [`EXTENSIONS_RELOAD`] resta comunque. 10 s come [`UNKNOWN_RELOAD_MIN`]:
+/// un cambio del non disturbare perso si vede al più dopo 10 s, non 60.
+pub const RESYNC_MIN: Duration = Duration::from_secs(10);
 
 /// Stato degli interni: a `Connected` e ogni [`EXTENSIONS_RELOAD`] rilegge
 /// endpoint ed elenchi degli interni; `EndpointStateChange` aggiorna la
@@ -218,10 +225,13 @@ pub const EXTENSIONS_READ_TIMEOUT: Duration = Duration::from_secs(10);
 ///   degli interni, poi dagli `UserEvent(YggHotDesk,…)` del dialplan e,
 ///   per gli accessi e le uscite dal pannello, dagli avvisi del bus
 ///   ([`EventBus::desks_changed`], che fanno rileggere lo specchio);
-/// - l'istantanea della presenza (§10.3) si semina dalla copia in MongoDB
-///   per gli interni che non ne hanno ancora una.
+/// - l'istantanea della presenza (§10.3) si semina dalla copia in MongoDB,
+///   legata al `seq` del bus preso prima della lettura (un evento arrivato
+///   durante la lettura vince).
 ///
-/// Un ricevitore del bus rimasto indietro rilegge tutto.
+/// Un ricevitore del bus rimasto indietro rilegge da MongoDB interni,
+/// postazioni e presenza (non ARI), al più ogni [`RESYNC_MIN`]: una
+/// rilettura chiesta prima si fa allo scadere.
 pub async fn run_extension_states(
     mongo: Arc<MongoContext>,
     bus: EventBus,
@@ -245,8 +255,10 @@ pub async fn run_extension_states(
     let mut reload = tokio::time::interval(EXTENSIONS_RELOAD);
     reload.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut calls_open = true;
+    let mut resync = Throttle::default();
     tokio::pin!(shutdown);
     loop {
+        let resync_wait = resync.wait();
         let step = tokio::select! {
             () = &mut shutdown => break,
             _ = reload.tick() => Step::Reload,
@@ -283,15 +295,25 @@ pub async fn run_extension_states(
                     Some((tenant, extension, dnd)) => Step::Dnd(tenant, extension, dnd),
                     None => continue,
                 },
-                Err(RecvError::Lagged(_)) => Step::Reload,
+                Err(RecvError::Lagged(_)) => match resync.request() {
+                    true => Step::Resync,
+                    false => continue,
+                },
                 // Il bus è di chi chiama: non si chiude mentre gira.
                 Err(RecvError::Closed) => break,
             },
             received = desk_notices.recv() => match received {
                 Ok(tenant) => Step::Desks(tenant),
-                Err(RecvError::Lagged(_)) => Step::Reload,
+                Err(RecvError::Lagged(_)) => match resync.request() {
+                    true => Step::Resync,
+                    false => continue,
+                },
                 Err(RecvError::Closed) => break,
             },
+            () = resync_wait => {
+                resync.fired();
+                Step::Resync
+            }
         };
         // Lo spegnimento interrompe anche una lettura in corso.
         let work = states.step(step, &calls);
@@ -313,15 +335,67 @@ enum Step {
     HotDesk(String, HotDeskEvent),
     /// Postazioni del tenant cambiate dal pannello.
     Desks(String),
+    /// Rilettura da MongoDB di tutti i tenant (ricevitore del bus rimasto
+    /// indietro).
+    Resync,
 }
 
-/// Tenant, interno e non disturbare di un `presence.changed` pubblicato.
+/// Limite di frequenza delle riletture chieste da un `Lagged`.
+#[derive(Default)]
+struct Throttle {
+    /// Ultima rilettura fatta.
+    last: Option<tokio::time::Instant>,
+    /// Rilettura chiesta troppo presto: si fa a quest'istante.
+    due: Option<tokio::time::Instant>,
+}
+
+impl Throttle {
+    /// Una rilettura chiesta: `true` se si fa subito, altrimenti resta in
+    /// attesa per lo scadere di [`RESYNC_MIN`].
+    fn request(&mut self) -> bool {
+        let now = tokio::time::Instant::now();
+        match self.last {
+            Some(last) if now < last + RESYNC_MIN => {
+                self.due.get_or_insert(last + RESYNC_MIN);
+                false
+            }
+            _ => {
+                self.fired();
+                true
+            }
+        }
+    }
+
+    /// La rilettura parte ora.
+    fn fired(&mut self) {
+        self.last = Some(tokio::time::Instant::now());
+        self.due = None;
+    }
+
+    /// Finisce allo scadere di una rilettura in attesa; mai senza.
+    fn wait(&self) -> impl Future<Output = ()> + use<> {
+        let due = self.due;
+        async move {
+            match due {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+}
+
+/// Tenant, interno e non disturbare di un `presence.changed` pubblicato
+/// con `dnd` fra i cambi.
 fn dnd_of(event: &PublishedEvent) -> Option<(String, String, bool)> {
     if event.kind != PRESENCE_CHANGED {
         return None;
     }
     let envelope: serde_json::Value = serde_json::from_str(&event.full).ok()?;
     let data = envelope.get("data")?;
+    let changed = data.get("changed")?.as_array()?;
+    if !changed.iter().any(|c| c.as_str() == Some("dnd")) {
+        return None;
+    }
     Some((
         event.tenant.clone(),
         data.get("extension")?.as_str()?.to_string(),
@@ -366,6 +440,11 @@ impl ExtensionStates {
                     self.load_extensions(&tenant).await;
                 }
             }
+            Step::Resync => {
+                for tenant in self.slugs.clone() {
+                    self.load_extensions(&tenant).await;
+                }
+            }
         }
     }
 
@@ -396,6 +475,12 @@ impl ExtensionStates {
             self.publish(changes);
             self.loaded.remove(&tenant);
         }
+        // I canali attivi prima degli elenchi: un interno nuovo (o appena
+        // seduto a una postazione) esce già con la sua attività, senza un
+        // `idle` di passaggio.
+        let current = calls.borrow().clone();
+        let changes = self.tracker.set_calls(&current, &self.slugs);
+        self.publish(changes);
         for tenant in self.slugs.clone() {
             self.load_extensions(&tenant).await;
         }
@@ -429,6 +514,8 @@ impl ExtensionStates {
             return;
         };
         let db = self.mongo.tenant(&slug);
+        // Prima della lettura: lega la semina della presenza.
+        let read_seq = self.bus.seq();
         let read = tokio::time::timeout(EXTENSIONS_READ_TIMEOUT, async {
             let extensions = list_extensions(&db).await?;
             let presence = presence_store::list(&db, None, u32::MAX).await?;
@@ -504,8 +591,13 @@ impl ExtensionStates {
                 .collect(),
         );
         for seed in seeds {
-            self.bus
-                .update_snapshot(tenant, SnapshotChange::SeedPresence(seed));
+            self.bus.update_snapshot(
+                tenant,
+                SnapshotChange::SeedPresence {
+                    data: seed,
+                    read_seq,
+                },
+            );
         }
     }
 
