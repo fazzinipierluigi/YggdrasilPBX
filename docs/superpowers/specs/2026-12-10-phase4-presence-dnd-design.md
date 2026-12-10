@@ -305,6 +305,16 @@ Come `ygg-followme`: canale `Local/answer@ygg-dnd` creato via ARI con le variabi
 - Errori: `UserEvent(YggDnd,req: …,status: error)`; il client ARI risponde
   `AstDbError::Failed` come per il follow-me.
 
+Nota del 2026-12-10 (Task 1, V3): provato su Asterisk 22.11.
+- La risposta arriva dal `;1` di `Local/answer@ygg-dnd-XXXXXXXX`, sul WebSocket dell'app degli
+  eventi.
+- Gli errori sono sempre `YggDnd` `status: error`, anche per `desk` (con un numero che non è
+  una postazione) e per `clear`. Quindi il client accetta `YggDnd` e `YggDndDesk` per ogni
+  operazione.
+- `light` non esiste: V2 è riuscita.
+- `YGG_SRC` si filtra con `FILTER(a-z,…)`.
+- Un `YggDnd` partito dal telefono ha `req` presente ma vuoto.
+
 ### 6.5 Riallineamento
 
 A ogni connessione ad ARI (con i tentativi di `reconcile_hotdesk`) e ogni 300 s, per tenant:
@@ -402,6 +412,19 @@ locale senza che il centralino lo sappia). Nessun parametro inventato nei file.
 - Il tasto si risolve in `KeyAction::Blf { number: "*76{n}" }`: i generatori non cambiano. Senza
   un interno o una postazione sulla linea 1 il tasto è orfano (`KeyWarning::Orphan`, «nessun
   interno sulla linea 1»). Etichetta predefinita «Non disturbare» (al più 20 caratteri: entra).
+
+Nota del 2026-12-10 (Task 1, verifica sulle fonti ufficiali; fonti e versioni nel resoconto
+`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`):
+- **Yealink**: confermato `features.dnd.allow = 0`. La sincronizzazione si chiama
+  `features.feature_key_sync.enable` (globale) e `account.X.feature_key_sync.enable`, con
+  predefinito `0`; il test la cerca con questi nomi.
+- **Poly**: confermato `feature.doNotDisturb.enable = 0`, in UC Software 6.4.0 e in PVOS 8.2.1
+  (il telefono si riavvia). `voIpProt.SIP.serverFeatureControl.dnd` ha predefinito `0`.
+- **Snom**: il parametro è `no_dnd` = `on` («Block DND»).
+- **Grandstream**: il parametro è `P8446 = 0` («Enable DND Feature»), nei modelli di
+  configurazione GRP261x 1.0.13.127, GRP26xx 1.0.15.23 e GXP21xx 1.0.11.106.
+- **Fanvil**: **non confermato**. Si applica il ripiego qui sopra: nessuna riga, solo il tasto e
+  i codici, e nel README Fanvil sta fra gli «allineati solo con il tasto».
 
 ## 9. API v1
 
@@ -711,6 +734,25 @@ esito senza ripiego ferma l'esecutore, che chiede al coordinatore.
 Fixture in `crates/yggdrasil-server/tests/fixtures/cdr/dnd/<scena>.jsonl`: `dnd_voicemail`,
 `dnd_busy`, `dnd_follow_me_final`, `dnd_ring_group_member`, `dnd_queue_agent`,
 `dnd_toggle_code`.
+
+Nota del 2026-12-10 (Task 1, esiti): resoconto in
+`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`, script in
+`packaging/test/sipp/spike-presence-dnd/`.
+- **REALIZZABILE**: V1 (489 Bad Event e l'avviso «No registered subscribe handler for event
+  as-feature-event», nessuna sottoscrizione), V2 (lo stato `Custom:` resta dopo
+  `core restart now`: niente `light`), V4, V5 (operatore `In use`, mai provato né in pausa;
+  tutti in DND: uscita a tempo), V7, V8 (`it` ed `en`, wav e g722) e V9.
+- **REALIZZABILE CON AVVERTENZA**:
+  - V3: i nomi degli eventi di risposta, come nella nota del §6.4;
+  - V6: con tutti i membri in DND il `Dial` del ring group finisce subito con `BUSY`, e chi
+    chiama riceve 486 senza squillo; con un membro in DND e gli altri senza risposta, il
+    ring group squilla per tutto il tempo e chi chiama riceve 486 (causa 17), come con un
+    membro occupato.
+- Nessun ripiego applicato.
+
+Nelle fixture `dnd_ring_group_member` e `dnd_queue_agent` non c'è il marcatore `dnd`. Il
+membro in DND si vede solo dalla gamba `Local/m{i}` chiusa con la causa 17; l'operatore non
+compare. In `dnd_follow_me_final` il passo finale è il ring group 600, non una coda.
 
 In più, il Task 1 verifica **sulla documentazione ufficiale** di ogni produttore (guide
 dell'amministratore e riferimenti dei parametri di provisioning) il parametro del non

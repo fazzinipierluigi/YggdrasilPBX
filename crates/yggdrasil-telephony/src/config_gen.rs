@@ -208,6 +208,54 @@ pub const MARKER_API_RESUME: &str = "api_resume";
 /// `mode`).
 pub const MARKER_API_TRANSFER: &str = "api_transfer";
 
+// Contratti del non disturbare (Fase 4, pezzo 6): chiave AstDB, stato di
+// device della spia, context, control context, eventi del dialplan, codici
+// e marcatore dello storico; valori provati su Asterisk 22.11
+// (`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`).
+
+/// Chiave AstDB del non disturbare dell'interno `number` (`1` attivo, `0`
+/// spento, assente = spento): la scrive solo il dialplan (spec §6.1).
+pub fn dnd_key(slug: &str, number: &str) -> String {
+    format!("ygg/{slug}/dnd/{number}")
+}
+
+/// Stato di device della spia del non disturbare di un interno o di una
+/// postazione (`INUSE` / `NOT_INUSE`), sotto l'hint di `*76{number}`.
+pub fn dnd_device(slug: &str, number: &str) -> String {
+    format!("Custom:ygg-dnd-{slug}-{number}")
+}
+
+/// Context `tenant-{slug}-sys_dnd` dei codici dal telefono (exten = interno,
+/// variabile `YGG_DND_OP`, spec §6.3).
+pub fn dnd_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_dnd")
+}
+
+/// Subroutine `tenant-{slug}-sys_dndset` che scrive chiave e spie e manda
+/// [`DND_EVENT`] (exten = interno; `ARG1` valore, `ARG2` origine, `ARG3`
+/// `req`, spec §6.3).
+pub fn dnd_set_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_dndset")
+}
+
+/// Control context del non disturbare usato dal server (spec §6.4).
+pub const DND_CONTROL_CONTEXT: &str = "ygg-dnd";
+/// Evento utente di un cambio del non disturbare (e degli errori di
+/// [`DND_CONTROL_CONTEXT`]).
+pub const DND_EVENT: &str = "YggDnd";
+/// Evento utente della risposta a `desk` e `clear` di [`DND_CONTROL_CONTEXT`].
+pub const DND_DESK_EVENT: &str = "YggDndDesk";
+/// Codice che inverte il non disturbare; con il numero dopo (`*76{n}`) è
+/// anche l'exten dell'hint della spia.
+pub const DND_TOGGLE_CODE: &str = "*76";
+/// Codice che attiva il non disturbare.
+pub const DND_ON_CODE: &str = "*78";
+/// Codice che disattiva il non disturbare.
+pub const DND_OFF_CODE: &str = "*79";
+/// `kind` del marcatore di una chiamata arrivata a un interno in non
+/// disturbare (variabile `extension`).
+pub const MARKER_DND: &str = "dnd";
+
 /// Chiusura dopo un `Dial` (Ruling V10 del Task 1, spec §7.3): con la causa
 /// del `Dial` in [`DIAL_CAUSE_VAR`], perché sulla strada di Stasis il canale
 /// di chi chiama non la ha (ARI non scrive la causa) e `Hangup()`
@@ -4480,6 +4528,29 @@ mod tests {
             ],
             ["click_to_call", "api_hold", "api_resume", "api_transfer"]
         );
+    }
+
+    /// Contratti del non disturbare: i valori della tabella del piano del
+    /// pezzo 6 (Valori) e della spec §15.
+    #[test]
+    fn dnd_contract_values() {
+        use super::{
+            DND_CONTROL_CONTEXT, DND_DESK_EVENT, DND_EVENT, DND_OFF_CODE, DND_ON_CODE,
+            DND_TOGGLE_CODE, MARKER_DND, dnd_context, dnd_device, dnd_key, dnd_set_context,
+        };
+        assert_eq!(dnd_key("acme", "101"), "ygg/acme/dnd/101");
+        assert_eq!(dnd_device("acme", "101"), "Custom:ygg-dnd-acme-101");
+        assert_eq!(dnd_device("acme", "190"), "Custom:ygg-dnd-acme-190");
+        assert_eq!(dnd_context("acme"), "tenant-acme-sys_dnd");
+        assert_eq!(dnd_set_context("acme"), "tenant-acme-sys_dndset");
+        assert_eq!(dnd_context("acme-100"), "tenant-acme-100-sys_dnd");
+        assert_eq!(DND_CONTROL_CONTEXT, "ygg-dnd");
+        assert_eq!([DND_EVENT, DND_DESK_EVENT], ["YggDnd", "YggDndDesk"]);
+        assert_eq!(
+            [DND_TOGGLE_CODE, DND_ON_CODE, DND_OFF_CODE],
+            ["*76", "*78", "*79"]
+        );
+        assert_eq!(MARKER_DND, "dnd");
     }
 
     /// Contratti delle chiamate in Stasis: i valori della tabella del piano

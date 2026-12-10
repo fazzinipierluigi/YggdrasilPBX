@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- V1 (spec §17): la «feature key synchronization» dei telefoni. Come
+     l'utente SIP [user] (-key user, identificato dallo user del From), un
+     SUBSCRIBE con Event: as-feature-event verso il proprio AOR (come Yealink,
+     Poly e gli altri), poi un secondo SUBSCRIBE che porta SetDoNotDisturb
+     (il telefono che accende il DND). L'atteso è 489 Bad Event a entrambi;
+     qualunque altra risposta fa fallire lo scenario, e il messaggio resta
+     nella traccia (-trace_msg). -->
+<scenario name="sottoscrizione as-feature-event">
+  <send retrans="500">
+    <![CDATA[
+
+      SUBSCRIBE sip:[user]@[remote_ip]:[remote_port] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[user]@[remote_ip]>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[user]@[remote_ip]>
+      Call-ID: [call_id]
+      CSeq: 1 SUBSCRIBE
+      Contact: <sip:[user]@[local_ip]:[local_port]>
+      Event: as-feature-event
+      Accept: application/x-as-feature-event+xml
+      Expires: 3600
+      Max-Forwards: 70
+      Content-Length: 0
+
+    ]]>
+  </send>
+  <recv response="489"/>
+  <send retrans="500">
+    <![CDATA[
+
+      SUBSCRIBE sip:[user]@[remote_ip]:[remote_port] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:[user]@[remote_ip]>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[user]@[remote_ip]>
+      Call-ID: [call_id]
+      CSeq: 2 SUBSCRIBE
+      Contact: <sip:[user]@[local_ip]:[local_port]>
+      Event: as-feature-event
+      Accept: application/x-as-feature-event+xml
+      Content-Type: application/x-as-feature-event+xml
+      Expires: 3600
+      Max-Forwards: 70
+      Content-Length: [len]
+
+      <?xml version="1.0" encoding="ISO-8859-1"?>
+      <SetDoNotDisturb xmlns="http://www.ecma-international.org/standards/ecma-323/csta/ed3"><device>[user]</device><doNotDisturbOn>true</doNotDisturbOn></SetDoNotDisturb>
+    ]]>
+  </send>
+  <recv response="489"/>
+</scenario>
