@@ -699,6 +699,11 @@ pub(crate) async fn apply_options(
     // non disturbare di chi la occupava, che `clear` rimette a libera.
     if current.hot_desk != options.hot_desk {
         super::presence::forget(state, tenant, number).await;
+        // Il ruolo nuovo è scritto: il tracciatore degli interni rilegge
+        // ora (stato e presenza nell'istantanea). L'avviso di
+        // `release_extension` arriva prima della scrittura e legge ancora il
+        // ruolo vecchio.
+        state.services.events().desks_changed(tenant.slug.as_str());
     }
     if let Some(allowed) = options.can_record_sounds
         && allowed != current.can_record_sounds

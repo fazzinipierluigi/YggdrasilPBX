@@ -1639,3 +1639,86 @@ fn backup_catalog_has_presence() {
         Classification::Included
     );
 }
+
+/// Endpoint ARI finti per il tracciatore degli interni: nessuno.
+struct NoEndpoints;
+
+impl yggdrasil_server::events::pipeline::EndpointSource for NoEndpoints {
+    fn endpoints(
+        &self,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<Vec<yggdrasil_ari::AriEndpoint>, yggdrasil_ari::AriError>,
+    > {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// Interni nell'istantanea della presenza di `acme`.
+fn presence_numbers(state: &AppState) -> Vec<String> {
+    state
+        .services
+        .events()
+        .snapshot("acme")
+        .presence
+        .into_iter()
+        .map(|p| p.extension)
+        .collect()
+}
+
+/// Aspetta (al più 5 s, meno della rilettura periodica di 60 s) che
+/// l'istantanea della presenza abbia esattamente `numbers`.
+async fn wait_presence_numbers(state: &AppState, numbers: &[&str]) {
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        while presence_numbers(state) != numbers {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "istantanea della presenza {:?}, attesa {numbers:?}",
+        presence_numbers(state)
+    );
+}
+
+/// Il cambio di ruolo dal pannello (interno che diventa postazione e
+/// viceversa) arriva subito al tracciatore degli interni: l'istantanea della
+/// presenza perde la postazione nuova e prende l'interno nuovo senza
+/// aspettare la rilettura periodica. Trovato dalla f4f nel giro completo: la
+/// rilettura chiesta da `release_extension` partiva prima della scrittura del
+/// ruolo e leggeva ancora il ruolo vecchio.
+#[tokio::test]
+async fn role_change_reaches_presence_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let fake = Fake::new();
+    let state = state(&mongo, tmp.path(), Some(fake.clone())).await;
+    let ctx = setup(&state).await;
+    let (_calls, calls_rx) = tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
+    let (events, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(yggdrasil_server::events::pipeline::run_extension_states(
+        state.mongo.clone(),
+        state.services.events().clone(),
+        Arc::new(NoEndpoints),
+        calls_rx,
+        events_rx,
+        std::future::pending::<()>(),
+    ));
+    events
+        .send(CallEvent::Connected {
+            channels: Vec::new(),
+        })
+        .unwrap();
+    wait_presence_numbers(&state, &["101", "102"]).await;
+
+    yggdrasil_server::services::extensions::set_options(&state, &ctx, "102", desk_options(true))
+        .await
+        .unwrap();
+    wait_presence_numbers(&state, &["101"]).await;
+
+    yggdrasil_server::services::extensions::set_options(&state, &ctx, "190", desk_options(false))
+        .await
+        .unwrap();
+    wait_presence_numbers(&state, &["101", "190"]).await;
+}
