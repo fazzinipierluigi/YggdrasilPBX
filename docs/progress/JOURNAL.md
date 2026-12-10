@@ -3898,8 +3898,17 @@ intero, con la 16i caso 8c (M-5) verde. Nessun 422 su `addChannel` nei log dei d
 Da tenere d'occhio con la 16l e la 16i caso 8c fra i controlli sensibili al carico.
 
 Backlog della Fase 11 dalla revisione finale e dai registri dei task:
-- M-3 della revisione finale, rimandato senza correzione (nessun rischio di sicurezza: verificati
+- Collettore (`cdr/collector.rs`, ramo `is_server_leg`): il `;2` di una gamba che dopo un
+  trasferimento fa un nuovo `Dial` da `sys_dial` usa `YGG_SC_ORIGIN` di chi chiama all'inizio
+  invece di `gosub_origins`; oggi senza effetto perché `answered_by` è già fissato. `gosub_origins`
+  non è ripulita al `ChannelDestroyed` (vive quanto la chiamata).
+- Dialplan (`dial_step`): `${EXTEN}` entra senza filtro come `ARG5` del `Gosub`; con le rotte
+  `_0.` può contenere virgole o parentesi, ma l'effetto si ferma all'origine nello storico, che il
+  collettore filtra a sole cifre (nessun rischio per `ARG1`-`ARG3`; verificati anche
   `YGG_DIALER`, `YGG_SC_ORIGIN` e `parse_result`).
+- Da indagare con la traccia SIP, con priorità perché il controllo riguarda il consenso: la 16i
+  caso 8b fallita una volta (una riga col numero del chiamante verso il trunk senza conferma) e la
+  16i caso 8c instabile; verificare se succede anche su `develop`.
 - Runner: nessun test d'integrazione per gli eventi tardivi e per un hangup fallito; un hangup
   con 404 o 409 andrebbe trattato come riuscito (oggi un `warn` di rumore); il `Transfer` di chi
   chiama mentre la gamba squilla cade nel ramo vuoto della macchina a stati.
