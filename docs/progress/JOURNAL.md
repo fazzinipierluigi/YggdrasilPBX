@@ -3932,3 +3932,106 @@ Limiti: una chiamata servita dal ripiego non si controlla dall'API; con il serve
 connesso la chiamata parte 3 s dopo; due canali `Local` e un bridge in più per chiamata; le code
 restano fuori; i comandi (attesa, trasferimento, riaggancio, click-to-call) arrivano con il pezzo
 5, la Web CTI con il pezzo 11.
+
+## 2026-12-10 — Fase 4, pezzo 5: comandi sulle chiamate; prova end-to-end f4e (Task 10)
+
+Pezzo 5 della Fase 4 (ADR-0006, spec `docs/superpowers/specs/2026-12-10-phase4-call-commands-design.md`,
+piano `docs/superpowers/plans/2026-12-10-phase4-call-commands.md`) completato sul branch
+`feat/phase4-call-commands`. Task 1: prova su Asterisk 22.11 (`packaging/test/sipp/spike-call-commands/`,
+resoconto `docs/progress/tasks/2026-12-10-prova-comandi-chiamate.md`, 156 PASS), dieci fixture
+reali in `crates/yggdrasil-server/tests/fixtures/cdr/commands/` e contratti. Task 2: context
+`tenant-{slug}-sys_c2cring`, `sys_cmd_{n}`, `sys_cmdtr_{n}` e `sys_cmdas_{n}` per ogni interno
+con numero di sole cifre. Task 3: modulo `CallControl` («Controllo delle chiamate») e seed 11
+delle ACL, `Module::ALL` a 21. Task 4: `AppOriginate` con `other_channel_id` e `formats`,
+`AriClient::user_event`. Task 5: il collettore dello storico e l'inseguitore degli eventi leggono
+le gambe nuove e i marcatori `YggStep` (passi `click_to_call` e `transfer`, `call.held`,
+`call.resumed`, `call.transferred`). Task 6: macchina a stati pura dei comandi (attesa,
+consultazione, cieco, assistito, tono del server, ritorni sugli errori). Task 7: runner,
+dispatcher, risoluzione delle parti con `BRIDGEPEER` e riconciliazione delle sessioni con
+attesa e consultazione. Task 8: servizio `call_control` con `CallScope` (`All` per la v1, `Only`
+per i pezzi 10 e 11), le nove rotte v1, OpenAPI e audit. Task 9: sezione `f4e` (`[f4e]=16c`) e
+comando `answer` di `vmphone.py`.
+
+Decisioni (ruling della spec §23 e del registro del pezzo):
+- Ruling: due lati nel bridge del server e comandi che spostano solo canali del server; la parte
+  di un lato si risolve a ogni comando seguendo `BRIDGEPEER` del `;2` gemello (al più 4 passi).
+- Ruling: click-to-call con una gamba d'anello `Local` verso i telefoni dell'interno e una gamba
+  verso il numero da `sys_cmdas_{A}`, con la strada controllata da `DIALPLAN_EXISTS` prima dello
+  squillo (202 anche senza strada, esito `failed` negli eventi e nello storico).
+- Ruling: attesa in un bridge `holding` del server, trasferimenti (anche il cieco) come gambe di
+  consultazione del server, marcatori dei comandi come eventi utente ARI `YggStep`.
+- Ruling: un'applicazione con `CallControl: Scrittura` agisce su tutti gli interni; `extension`
+  obbligatorio nei comandi; attore di `complete`/`cancel` sempre chi ha aperto la consultazione
+  (`held_by`).
+- Ruling (builder check): chiamate del pezzo 4 registrate già allo squillo (riaggancio anche
+  mentre squilla, che interrompe ring group e trunk di riserva); scadenza di 5 s delle richieste,
+  comando scaduto scartato, così un 503 vuol dire «non fatto»; REFER durante un comando che
+  sostituisce il canale nel suo ruolo.
+- Ruling: un errore a metà di un comando riporta allo stato di prima (con `api_resume` in un lotto
+  se l'`api_hold` era già partito) o chiude la chiamata.
+- Ruling: riconciliazione che riprende chi è in attesa e annulla le consultazioni interrotte; un
+  `;1` d'anello rimasto solo si chiude come ogni canale rimasto solo.
+- Ruling (revisione finale): interni con numero non di sole cifre senza click-to-call né
+  trasferimenti per loro conto (422 su `extension`), coerente con la regola delle parti.
+- Ruling: 16l caso 11 resta una differenza accettata, e le registrazioni avviate sul `;2` di una
+  gamba seguono la gamba dopo un trasferimento (spec §11.4).
+
+Comportamenti di Asterisk 22.11 trovati (oltre al resoconto del Task 1):
+- `POST /channels/create` con `originator` **e** `formats` risponde 400 («Originator and formats
+  can't both be specified», `resource_channels.c`). Trovato dalla f4e: la gamba del click-to-call
+  non nasceva. Ora `formats` va solo sull'originate della gamba d'anello; gambe e consultazioni
+  ereditano il formato con `originator` (commit `0c5355a`).
+- Un `Local` creato senza `formats` né `originator` nasce in `slin192`: la voce passa ricampionata
+  e attenuata di 6 dB nei due sensi per tutta la chiamata; con `formats=alaw,ulaw` passa intatta.
+- Nei pattern del dialplan `!` vale «zero o più caratteri qualsiasi»: `_[*#+0-9]!` vincola solo il
+  primo carattere, e `${EXTEN}` può contenere virgole o lettere. Il `Goto` di `sys_cmdtr_{n}` e
+  `sys_cmdas_{n}` filtra di nuovo con `${FILTER(0-9*#+,${EXTEN})}`.
+- Asterisk non manda un tono di chiamata a un canale già risposto e `tone:ring` senza
+  `indications.conf` è muto: il server suona `tone:425/1000,0/4000` prima del `dial` e lo ferma
+  al primo `PROGRESS`/`ANSWER` (ripiego di V2).
+- `DELETE /bridges/{id}/moh` su un bridge d'attesa già vuoto risponde 409: la musica si ferma
+  prima di togliere il canale.
+- `POST /events/user` risponde 422 se la sorgente non esiste più: nel click-to-call senza strada
+  il marcatore manca e il collettore riconosce la chiamata dalla gamba d'anello.
+- Mentre la gamba squilla il `;2` riporta come `BRIDGEPEER` il canale del lato opposto (copiato
+  dal `;1`); dopo un REFER la variabile manca (404).
+
+Esito: f4e 166 verifiche su debian-12 e su alpine-3.22 nei giri completi; giro completo verde
+su debian-12 con 5221 verifiche e su alpine-3.22 con 5222, nessuna sezione saltata, al secondo
+giro; suite della workspace (`packaging/dev/test.sh --all`) 4108 test verdi (1 saltato). Il primo
+giro completo, sulle due distribuzioni, si è fermato nella 16t («seed ACL con la versione 8, poi
+la 9 e la 10»): le 16t, 16u e 16v cercavano la lista delle versioni del seed delle ACL finita in
+`8,9,10`, e il seed 11 di `CallControl` la allunga. Difetto dello script, corretto (`de11a51`);
+nel Task 9 queste sezioni non erano nelle prove ridotte. Le attese `wait_for` della f4e, nuove
+dopo la revisione finale, sono passate al primo giro vivo; 16i (casi 8b e 8c) e 16l verdi senza
+ripetizioni.
+
+Backlog della Fase 11 dalla revisione finale e dai registri dei task:
+- Tipo `Media` (o simile) nella richiesta di creazione di un canale al posto dei due campi
+  `originator` e `formats`, che Asterisk rifiuta insieme: oggi la regola è difesa solo da un
+  `debug_assert`, e i finti di ARI dei test non modellano il 400 di Asterisk.
+- `validate_identifier` ammette un numero d'interno che inizia con `_`: l'exten diventerebbe un
+  pattern in `sys_internal` e ora anche in `sys_c2cring` (pre-esistente, sicurezza bassa).
+- Un trunk con un nome di sole cifre risulta un «interno» nella risoluzione delle parti
+  (`PJSIP/{slug}-{n}-…`), come in `extension_of` degli eventi: collisione pre-esistente dei nomi
+  PJSIP.
+- Helper duplicato fra `command_tests` (unitari del collettore) e `tests/it`.
+- Tre nit nei test del Task 4 (`crates/yggdrasil-ari/tests/it/bridges.rs`), parcheggiati dalla
+  revisione.
+- Fermare un `MixMonitor` da ARI quando Asterisk lo permetterà, o un `*1` mandato dal server alla
+  gamba quando il tratto a richiesta è aperto (16l caso 11, registrazioni che seguono la gamba).
+- Conferenza a tre durante una consultazione, parcheggio dall'API, risposta automatica del
+  telefono nel click-to-call, tono d'occupato prima della chiusura, restrizione di
+  un'applicazione a una parte degli interni, classe di musica d'attesa per tenant.
+
+Rimandati ai pezzi 10 e 11 (ambito `Only`, oggi solo nel servizio e nei suoi test):
+- l'interno del click-to-call nel `CallHandle`, per riconoscere la chiamata con `Only` prima che
+  l'istantanea degli eventi la conosca;
+- `side_of` del titolare durante una consultazione con `Only`;
+- `list`/`get` filtrati con `scope_of` invece che con l'istantanea degli eventi e `held_by`.
+
+Limiti (README, «Comandi sulle chiamate»): interni con numero non numerico senza click-to-call
+né comandi per loro conto; dopo un riavvio del server la ripresa fatta dalla riconciliazione non
+arriva agli eventi (§11.3); 16l caso 11; registrazioni che seguono la gamba; niente `*1` nel
+click-to-call; tono del server italiano per ogni tenant; chiamate del ripiego, code e servizi non
+controllabili.

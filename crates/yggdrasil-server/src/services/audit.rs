@@ -121,6 +121,18 @@ pub const APPLICATION_DELETE: &str = "application.delete";
 pub const APPLICATION_TOKEN_CREATE: &str = "application.token_create";
 pub const APPLICATION_TOKEN_REVOKE: &str = "application.token_revoke";
 
+/// Comandi sulle chiamate (Fase 4, pezzo 5, spec §9.6): l'oggetto è
+/// `<id della chiamata> interno <interno>` (`-` senza interno), per
+/// [`CALLS_TRANSFER`] anche `modo blind|attended`. Mai il numero di
+/// destinazione.
+pub const CALLS_CLICK_TO_CALL: &str = "calls.click_to_call";
+pub const CALLS_HANGUP: &str = "calls.hangup";
+pub const CALLS_HOLD: &str = "calls.hold";
+pub const CALLS_RESUME: &str = "calls.resume";
+pub const CALLS_TRANSFER: &str = "calls.transfer";
+pub const CALLS_TRANSFER_COMPLETE: &str = "calls.transfer_complete";
+pub const CALLS_TRANSFER_CANCEL: &str = "calls.transfer_cancel";
+
 /// Nome d'attore di una richiesta fatta con un token: `applicazione:<id>`.
 pub fn application_actor(app_id: &str) -> String {
     format!("applicazione:{app_id}")

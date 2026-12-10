@@ -6,6 +6,7 @@
 
 mod api_v1_applications;
 mod api_v1_bearer;
+mod api_v1_call_commands;
 mod api_v1_calls;
 mod api_v1_cdr;
 mod api_v1_contacts;
@@ -26,6 +27,7 @@ mod backup_mongo;
 mod backup_ops;
 mod build_site_check;
 mod call_apps_api;
+mod call_control_service;
 mod call_routes;
 mod call_services_api;
 mod call_services_conference;
@@ -33,6 +35,8 @@ mod call_services_filter;
 mod call_services_paging;
 mod call_services_parking;
 mod calls_app;
+mod calls_commands;
+mod cdr_commands;
 mod cdr_stasis;
 mod cdr_writer;
 mod classes;

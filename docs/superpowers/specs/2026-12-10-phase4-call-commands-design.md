@@ -152,6 +152,13 @@ cambiato le parti **[scelta mia]**. Regole, in ordine, sul canale `c` di un lato
    di ring group): si legge `BRIDGEPEER` dal `;2` gemello (stesso nome con `;2`, cercato in
    `GET /channels`) e si applicano queste regole al canale trovato, al più 4 passi. `BRIDGEPEER`
    vuoto: il lato squilla ancora, nessun interno.
+   Nota del 2026-12-10 (Task 1, V5): mentre la gamba squilla il `;2` **non** ha `BRIDGEPEER`
+   vuoto: il `Local` copia al `;2`, alla chiamata, le variabili del `;1`, e il `;1` è già nel
+   bridge del server, quindi il `;2` riporta il canale del lato opposto (per esempio
+   `PJSIP/acme-100-…`, chi chiama). Regola in più: un `BRIDGEPEER` che nomina un canale del
+   server della stessa sessione (lato, consultazione, lato in attesa) o un canale che non esiste
+   più vale come vuoto. Una variabile mai scritta dà **404** a `GET …/variable` (dopo un REFER,
+   mentre il `;2` richiama, `BRIDGEPEER` non c'è): anche il 404 vale come vuoto.
 
 Il risultato serve solo a scegliere il lato su cui agisce un interno e a dire chi ha messo in
 attesa; non entra nello storico. Prova: V5 del §17.
@@ -215,6 +222,11 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
 - Le regole del pezzo 4 restano: nessun `Dial(` fuori da `sys_dial` e `sys_dleg` (i passi
   usano `dial_step`); nessun `Hangup()` senza argomento; nessun `Set(__X=` nuovo.
 - Testo esatto lasciato a chi costruisce, purché nomi, passi e ordine restino.
+- Nota del 2026-12-10 (Task 2, revisione): in Asterisk `!` vale «zero o più caratteri
+  qualsiasi», quindi `_[*#+0-9]!` vincola solo il primo carattere e `${EXTEN}` può contenere
+  `,` o lettere. Il `Goto` di `sys_cmdtr_{n}` e `sys_cmdas_{n}` è quindi
+  `Goto(tenant-{slug}-sys_cmd_{n},${FILTER(0-9*#+,${EXTEN})},1)`: la difesa non dipende solo
+  dalla validazione di `to` nel server.
 
 ## 7. Click-to-call
 
@@ -230,9 +242,22 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
    variabile `_YGG_C2C_TO=D` (ereditata dal solo `;2`). `{k}`: 16 cifre esadecimali casuali.
    Il `linkedid` della chiamata è `ygg-c2c-{k}`: è l'`id` della chiamata nella v1, negli
    eventi e nello storico.
+   Nota del 2026-12-10 (Task 1, V1): l'originate porta anche `formats=alaw,ulaw` (i codec degli
+   endpoint generati). Senza `formats` e senza `originator` Asterisk crea il `Local` in
+   `slin192`: la voce passa ricampionata e attenuata di 6 dB nei due sensi per tutta la
+   chiamata; con `formats=alaw,ulaw` passa intatta. La gamba verso `D` eredita il formato con
+   `originator`.
+   Nota del 2026-12-10 (prova dal vivo): `formats` va solo sull'originate d'anello. Le gambe e le
+   consultazioni (`POST /channels/create`) portano solo `originator`: Asterisk 22 rifiuta
+   entrambi insieme con 400 «Originator and formats can't both be specified».
 3. Il server scrive il marcatore `click_to_call` (§10.1) e registra la chiamata nel
    `CallRegistry` (`origin: click_to_call`, `answered: false`). La v1 risponde **202** con la
    chiamata (§9.4).
+   Nota del 2026-12-10 (Task 1, V4 e V8): se il numero non ha strada il `;2` chiude in pochi
+   millisecondi e il marcatore trova il `;1` già sparito: `POST /events/user` risponde **422**
+   («Event source was not found»). Non è un errore del comando: la chiamata resta avviata
+   (202), finisce con `failed` e lo storico la riconosce dalla gamba d'anello senza marcatore
+   (§10.3).
 4. Il `;2` esegue `sys_c2cring`: controlla la strada di `D`, poi fa squillare i telefoni di `A`.
    Con il numero senza strada chiude con la causa 1 e la chiamata finisce senza squilli.
 5. `A` risponde: il `;1` entra in Stasis (`StasisStart` con `c2c,{slug}`, legato alla sessione).
@@ -241,6 +266,16 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
    `appArgs=leg,{slug}`, `channelId=ygg-leg-ygg-c2c-{k}`,
    `otherChannelId=ygg-leg-ygg-c2c-{k}-2`, `originator=ygg-c2c-{k}`), la aggiunge e la chiama
    (`dial` con `caller=ygg-c2c-{k}`). `A` sente il tono di chiamata (V2).
+   Nota del 2026-12-10 (Task 1, V2, ripiego): Asterisk non manda alcun tono a un canale già
+   risposto (il prodotto non ha `indications.conf`, e `tone:ring` senza zona non suona). Il
+   server suona sul `;1` d'anello `tone:425/1000,0/4000` (lo squillo italiano scritto per
+   esteso, che non dipende da `indications.conf`) con `play` e un id di playback suo,
+   **prima del `dial`** della gamba, e lo ferma (`stop_playback`) al primo `PROGRESS`/`ANSWER`
+   della gamba (evento `Dial` con quel `dialstatus`, `LegProgress`) o alla sua fine. Il tono
+   avviato dopo il `dial` non va: con un 183 immediato il `PROGRESS` arriva prima che il tono
+   esista, il tono non si ferma più e copre l'audio del provider (provato nel Task 1).
+   Così l'audio di un 183 del provider arriva ad `A` dopo il tono: il limite del ripiego
+   («l'audio prima della risposta si perde») non c'è.
 6. Risposta di `D`: `Talking`, registro aggiornato (`answered: true`). Da qui la chiamata è come
    ogni altra (§8).
 7. Nessuna risposta di `A` entro 30 s, `A` occupato o non registrato: l'originate fallisce, il
@@ -254,6 +289,10 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
 
 - `A`: interno del tenant con i context del §6.2 (non postazione, non chiuso); altrimenti 422
   `validation` su `extension`.
+  Nota del 2026-12-10 (revisione finale): anche un interno con un numero non di sole cifre
+  (per esempio `mario`) dà 422 su `extension`, con lo stesso messaggio («L'interno non esiste
+  o non può avviare un click-to-call.»). La regola delle sole cifre per le parti (§6.1) è
+  voluta: un interno così non sarebbe mai una parte della chiamata.
 - `D`: `^\+?[0-9*#]{1,32}$` **[scelta mia]** (quello che un telefono compone); altrimenti 422
   `validation` su `to`. Se la classe di `A` non ha una strada, lo dice il dialplan (passo 4): la
   v1 risponde comunque 202 e la chiamata finisce con l'esito `failed` negli eventi e nello
@@ -272,6 +311,10 @@ pezzo 4 si registra già quando la gamba squilla (`Ringing`, `answered: false`),
 risposta, così si può riagganciare anche mentre squilla; un click-to-call si registra
 all'originate. Lo stato della sessione per i comandi (`CallRegistry.state`, §9.4): `ringing`,
 `talking`, `consulting`, `transferring`.
+Nota del 2026-12-10 (Task 7): la riconciliazione registra anche le chiamate ricostruite mentre
+la gamba squilla (`answered: false`). Fa eccezione un click-to-call ricostruito mentre la
+destinazione squilla ancora: `;1` d'anello, gamba e bridge si chiudono, perché il `;1` d'anello
+non ha un esito da ricevere né un dialplan da riprendere.
 
 ### 8.1 Riaggancio
 
@@ -291,6 +334,9 @@ riaggancia). Risposta 204.
   `A` resta solo nel bridge principale e non sente nulla; `T` sente la musica. Se `T` è un `;1`,
   la musica passa dal `;2` al telefono o al trunk.
 - `resume`: `T` torna nel bridge principale; la musica si ferma.
+  Nota del 2026-12-10 (Task 1, V3): `stop_bridge_moh` va **prima** di togliere `T` dal bridge
+  d'attesa: con il bridge vuoto Asterisk ha già fermato la musica e `DELETE /bridges/{id}/moh`
+  risponde 409 («Bridge isn't playing music»), che il runner tratta comunque come riuscito.
 - Una sola attesa per chiamata: attesa già fatta dallo stesso interno → 200 senza cambiamenti;
   dall'altro lato → 409 `already_held`; `resume` senza attesa → 409 `not_held`.
 - L'attesa fatta dal telefono (re-INVITE) resta indipendente, come nel pezzo 4.
@@ -308,7 +354,10 @@ Per conto di `A`, verso `to` (stesso formato di `D`, §7.2):
 3. se `T` era in attesa, torna nel bridge principale;
 4. marcatore `api_transfer` (`mode: blind`); risposta **202**.
 
-`T` sente il tono di chiamata (V2). La gamba nuova diventa il lato di `T` opposto; se esce senza
+`T` sente il tono di chiamata (V2; nota del 2026-12-10, Task 1, ripiego: il tono lo suona il
+server su `T` prima del `dial` della consultazione, fermato al primo `PROGRESS`/`ANSWER` della
+gamba (`LegProgress`) o alla sua fine, come nel §7.1 passo 5; se `T` era in attesa, torna nel
+bridge principale e il tono parte prima del `dial`). La gamba nuova diventa il lato di `T` opposto; se esce senza
 risposta, la sessione chiude `T` (come un trasferimento cieco fallito dal telefono). Se `T`
 riaggancia mentre squilla, la sessione chiude la gamba. Stato `transferring` fino alla risposta,
 poi `talking`.
@@ -334,6 +383,11 @@ poi `talking`.
 7. Un secondo `transfer` durante una consultazione: 409 `transfer_in_progress`;
    `complete`/`cancel` senza consultazione: 409 `no_transfer`.
 
+Nota del 2026-12-10 (Task 1, V2, ripiego): mentre la consultazione squilla, il tono lo suona il
+server sul canale del lato di `A` (punto 1), avviato prima del `dial` della consultazione,
+fermato al primo `PROGRESS`/`ANSWER` della gamba (`LegProgress`) o alla sua fine; con `transfer/complete` mentre la consultazione squilla ancora
+il tono passa a `T`, che rientra nel bridge principale accanto a una gamba che squilla.
+
 ### 8.5 Regole comuni
 
 - Un comando alla volta per sessione: la sessione li esegue in ordine.
@@ -341,6 +395,18 @@ poi `talking`.
   `call_not_answered`.
 - Un comando per conto di un interno che non è una parte della chiamata: 409 `not_a_party`.
   Se l'interno è su entrambi i lati, vale il lato di chi chiama **[scelta mia]**.
+  Nota del 2026-12-10 (revisione finale): un trasferimento (cieco o assistito) apre una
+  consultazione nei context `sys_cmdtr_{A}`/`sys_cmdas_{A}`, che esistono solo per gli
+  interni con i context del §6.2. L'interno per conto di cui si trasferisce segue quindi le
+  regole di `A` del §7.2 (sole cifre, non postazione, non chiuso): altrimenti 422
+  `validation` su `extension` («L'interno non esiste o non può trasferire una chiamata.»),
+  prima di ogni invio alla sessione. Gli altri comandi chiedono solo un interno esistente.
+- Nota del 2026-12-10 (revisione finale): se un passo di un comando fallisce dopo che
+  l'`api_hold` è partito (assistito che non riesce a creare o chiamare la consultazione,
+  ripresa o annullamento che non riescono a riportare il lato in attesa), il ritorno del lato
+  in attesa manda anche `api_resume`, in un lotto: eventi e storico non restano con
+  un'attesa aperta. Se il passo fallito precede l'`api_hold` (attesa che non sposta il lato),
+  nessun marcatore.
 - Il lato in attesa, la consultazione e il lato di `A` in uscita sono canali che la sessione
   aspetta di veder sparire o spostarsi: la loro fine non chiude l'altra parte (diversamente da
   `Talking` del pezzo 4).
@@ -372,6 +438,27 @@ Nel servizio `services::call_control`, `CallScope`:
   servizio e nei suoi test. Con `Only`, `extension` è facoltativo e, se c'è, deve coincidere
   (403 `extension_not_allowed`); `DELETE` e `GET` vedono solo le chiamate di cui l'interno è
   parte.
+
+Nota del 2026-12-10 (Task 8): come il servizio fissa l'interno per conto di cui si agisce
+(`extension` della richiesta alla sessione):
+- `All`: l'interno del corpo. È obbligatorio per click-to-call, `hold`, `resume` e `transfer`
+  (422 `validation` su `extension` se manca); per un comando deve esistere nel tenant, per il
+  click-to-call deve avere i context del §6.2. `DELETE`, `transfer/complete` e
+  `transfer/cancel` non hanno corpo e passano `None`: il riaggancio passa sempre, completamento
+  e annullamento agiscono per chi ha aperto la consultazione (`held_by`), che è anche l'interno
+  scritto nell'audit.
+- `Only(n)`: sempre `n`, su ogni rotta, anche `DELETE`, `complete` e `cancel`, così la sessione
+  rifiuta con `not_a_party` se `n` non è una parte. Per `DELETE` il rifiuto diventa 404
+  `not_found` (la chiamata non è fra quelle di `n`). `GET` ed elenco filtrano con l'istantanea
+  degli eventi (chi chiama, chi è chiamato, chi ha risposto) e con `held_by`: con `Only` una
+  chiamata che l'istantanea non conosce ancora non è visibile.
+- La v1 usa sempre `All`: `Only` vive solo nel servizio e nei suoi test (pezzi 10 e 11).
+- Ordine dei controlli di un comando: corpo e campi (422), coda dei comandi (503 senza
+  Asterisk), registro (404 o 409 `call_not_controllable`), poi la sessione.
+- I limiti del click-to-call li tiene il servizio: una voce prenotata prima dell'invio (due
+  richieste insieme non passano entrambe), confermata con l'`id` e tolta quando la
+  destinazione risponde (`answered`), quando la chiamata lascia il registro o subito se l'avvio
+  fallisce.
 
 ### 9.3 Rotte
 
@@ -409,9 +496,17 @@ Nel servizio `services::call_control`, `CallScope`:
 
 - `origin`: `phone` (chiamata del pezzo 4) o `click_to_call`.
 - `state`: `ringing`, `talking`, `consulting`, `transferring`.
+  Nota del 2026-12-10 (Task 6, revisione): se il trasferito riaggancia durante una
+  consultazione che squilla ancora (§8.4 punto 6), la chiamata passa a `transferring`. Chi
+  trasferisce sente il tono e aspetta la risposta della consultazione, poi si va in `talking`.
+  Se uno dei due esce prima, si chiude anche l'altro, come nel cieco.
 - `held_by`: interno che ha messo in attesa, `null` senza attesa.
 - `consultation`: solo in `consulting`; `to` con lo stesso mascheramento dei numeri dello
-  storico (numero esterno mascherato senza `PersonalData: Lettura`).
+  storico: senza `PersonalData: Lettura` tutto ciò che non è un interno del tenant è
+  mascherato.
+  Nota del 2026-12-10 (revisione finale): la frase precedente diceva «numero esterno
+  mascherato». Era imprecisa: anche un numero corto che non è un interno (per esempio `112`) è
+  mascherato, come già diceva la nota del §9.5.
 - `call`: la chiamata come la vede l'istantanea degli eventi del pezzo 3 (stessi campi e
   mascheramenti di `data.call`), `null` se l'istantanea non la conosce ancora.
 - L'elenco è a cursore sull'`id`, solo chiamate del tenant presenti nel `CallRegistry`.
@@ -420,7 +515,8 @@ Nel servizio `services::call_control`, `CallScope`:
 
 | Stato | `code` | Quando |
 |---|---|---|
-| 400 | `validation` | corpo non JSON o campo sconosciuto |
+| 400 | `validation` | corpo non JSON |
+| 422 | `validation` | campo sconosciuto, `mode` sconosciuto o valore del tipo sbagliato (`field` indica quale) |
 | 401 | come la v1 | credenziale assente o non valida |
 | 403 | `forbidden` | manca `CallControl` al livello della rotta |
 | 403 | `extension_not_allowed` | ambito `Only` e interno diverso |
@@ -430,6 +526,14 @@ Nel servizio `services::call_control`, `CallScope`:
 | 422 | `validation` | `extension` o `to` non validi (`field` indica quale) |
 | 429 | come la v1 | limite di frequenza |
 | 503 | `call_control_unavailable` | `yggdrasil-calls` non connessa, o la sessione non risponde entro 5 s |
+
+Nota del 2026-12-10 (Task 8, revisione): un campo sconosciuto (`deny_unknown_fields`) o un
+`mode` sconosciuto danno **422** `validation`, non 400: è la regola dell'estrattore comune della
+v1 (`V1Json`), uguale in tutte le rotte. Il 400 resta per il JSON rotto (sintassi). Con l'ambito
+`Only(n)`, una chiamata dell'istantanea non registrata dà 409 `call_not_controllable` solo se `n`
+ne è parte; altrimenti 404, perché la sua esistenza non trapeli. Il mascheramento di
+`consultation.to` segue lo storico: in chiaro un interno del tenant, mascherato ogni altro
+numero (anche corto, per esempio `112`) senza `PersonalData: Lettura`.
 
 Nota del 2026-12-10 (builder check): ogni richiesta porta una **scadenza** (5 s dalla
 ricezione). La sessione scarta un comando scaduto senza eseguirlo, così un 503 vuol dire
@@ -476,6 +580,13 @@ Nessun numero nelle variabili: la destinazione la vede il collettore dal `Dial` 
   `call.answered` alla risposta di `D`; `call.ended`.
 - Le gambe nuove (`sys_c2cring`, `sys_cmd_`, `sys_cmdtr_`, `sys_cmdas_`) non danno `call.started`.
 
+Nota del 2026-12-10 (Task 5): `call.held` e `call.resumed` dal telefono e dall'API condividono
+la stessa chiave dei cambi, cioè l'identificatore della parte: `101` per il canale
+`PJSIP/acme-101-…` e per `party: 101`. Un'attesa dal telefono si può quindi riprendere
+dall'API, e viceversa, senza `Held` doppi. Limite: una postazione occupata mette in attesa con
+il numero della postazione, mentre l'API usa quello dell'occupante. Fra le due strade, per una
+postazione, un `call.resumed` può mancare o un `call.held` può ripetersi.
+
 ### 10.3 Storico
 
 Il collettore impara, in aggiunta:
@@ -487,8 +598,18 @@ Il collettore impara, in aggiunta:
    `answered_by`;
 4. il marcatore `click_to_call` fissa `caller` = `A` e la direzione dal destinatario
    (`outbound` verso un trunk, `internal` verso un interno);
+   nota del 2026-12-10 (Task 5): se `D` non ha mai squillato (`A` non risponde, numero senza
+   strada), la rotta non è mai stata provata. La direzione viene allora da un'euristica:
+   `outbound` se `D` non ha la forma di un interno, cioè non ha solo cifre quante quelle di
+   `A`. Un numero esterno corto come un interno risulta `internal`; un interno con più cifre
+   di `A` risulta `outbound`;
 5. il marcatore `api_transfer` apre il passo `transfer` di oggi (`from` = `A`, `subject` = la
    destinazione della gamba di consultazione, `detail` = `blind` o `attended`);
+   nota del 2026-12-10 (Task 5): il server scrive il marcatore dopo la creazione della
+   consultazione e prima del suo `dial`. Così `transfer` precede lo squillo della
+   destinazione, come dal telefono. Limite: un marcatore arrivato prima che la gamba di
+   consultazione sia nella chiamata non ha destinazione e si ignora (solo un `debug!`), e il
+   passo `transfer` manca;
 6. `api_hold`/`api_resume` non aprono passi (come l'attesa dal telefono);
 7. i bridge `ygg-hold-*` non sono un trasferimento né un parcheggio.
 
@@ -506,6 +627,13 @@ Record attesi (prova con le fixture del Task 1):
 | cieco dall'API (chi agisce è chi chiama) | come prima | come oggi | `answered` | `transfer` (blind, da A) |
 | assistito dall'API, completato | come prima | come oggi | `answered` | `ring` della consultazione, `transfer` (attended) |
 | assistito dall'API, annullato | come prima | invariato | `answered` | `ring` della consultazione, nessun `transfer` |
+
+Nota del 2026-12-10 (Task 1, V4 e V9): nella scena «numero senza strada» non c'è il marcatore
+`click_to_call` (il `;1` sparisce prima che il server lo scriva) né un `Dial`: il collettore
+riconosce il click-to-call dal `;2` in `sys_c2cring` (exten = `A`, `ChannelVarset` di
+`YGG_C2C_TO` = `D`, fine con causa 1) e dà lo stesso record della tabella. Nelle fixture ci
+sono anche i playback del tono del server (`PlaybackStarted`, `PlaybackContinuing`,
+`PlaybackFinished`) e il bridge `holding` `ygg-hold-*`: nessun passo.
 
 Il valore esatto di ogni campo lo fissa il Task 1 con le fixture reali e il test del collettore;
 «come oggi» vuol dire lo stesso valore del trasferimento fatto dal telefono nella stessa scena.
@@ -585,6 +713,11 @@ Azioni nuove: `Originate(AppOriginate)`, `MoveToHold { channel }`, `MoveToMain {
 - `;1` d'anello `ygg-c2c-*` in Stasis senza bridge e senza sessione (`A` ha risposto mentre il
   server era giù): si chiude (la chiamata verso `D` non è mai partita) **[scelta mia]**.
 - `ygg-cns-*` si tratta come `ygg-leg-*` (il `;2`, `-2`, non si chiude mai).
+  Nota del 2026-12-10 (revisione finale): una consultazione che fa da chi chiama (il
+  trasferito è uscito) non è in un `Dial`: la ricostruzione non le scrive l'esito `ANSWER`.
+- Nota del 2026-12-10 (revisione finale): un click-to-call rimasto nel suo bridge con il solo
+  `;1` d'anello (`D` uscita mentre il server era giù) non aspetta esiti: il `;1` si chiude con
+  il bridge, come ogni canale rimasto solo, senza esito né `continue`.
 - Le sessioni ricostruite sono `Talking` senza attesa e senza consultazione; i comandi valgono
   da subito.
 - Uno `StasisStart` `c2c,{slug}` senza sessione (risposta dopo un riavvio del server): il `;1`
@@ -654,7 +787,14 @@ del backup invariato. Sessioni, registro e consultazioni in memoria.
 | limiti click-to-call | 1 in squillo per interno, 10 per tenant |
 | attesa della risposta di una sessione | 5 s, poi 503 `call_control_unavailable`; scadenza della richiesta 5 s, comando scaduto scartato |
 | risoluzione delle parti | `BRIDGEPEER` del `;2` gemello, al più 4 passi (§6.1) |
+| storico | passo `click_to_call` (subject `A`): esito del `Dial` dello squillo di `A`, `non riuscito` se `A` non ha mai squillato (numero senza strada); passo `transfer` dall'API: `detail` = `cieco` o `con consultazione`, esito `Success`; nel registro chiamate (web e TUI) «Click-to-call dall'interno {A}» e, nella tabella, `Click-to-call` / `interno {A}` / esito |
 | e2e | sezione `f4e`, `[f4e]=16c` in `e2e_select`, dopo la `f4d` e prima della 17; interni 156, 157 e 158 (porte 5115, 5116 e 5117), numero esterno `0699887756` risposto dal provider, applicazioni `f4e-crm` e `f4e-lettore`, variabili e file con il prefisso `f4e_`; tutti da verificare liberi nell'intero script (il Task 9 li cambia se non lo sono) |
+
+Nota del 2026-12-10 (revisione finale): la riga «storico» riporta le etichette reali del
+collettore (`cdr/collector.rs`). Il §10.3 parla di `detail` = `blind` o `attended`, ma lo
+storico scrive `cieco` e `con consultazione`, come per i trasferimenti dal telefono. Il passo
+`click_to_call` senza squillo ha esito `non riuscito`. Il registro chiamate aveva un ramo
+generico per il passo (`click_to_call: 156`): ora ha frase, colonne e icona dello squillo.
 
 ## 16. Test (Rust)
 
@@ -715,6 +855,21 @@ Fixture in `crates/yggdrasil-server/tests/fixtures/cdr/commands/<scena>.jsonl`: 
 `api_hold_resume`, `api_blind_by_callee`, `api_blind_by_caller`, `api_attended_complete`,
 `api_attended_cancel`. Le fixture si registrano con lo script della prova, che fa da server
 (come lo spike del pezzo 4), con i context del §6.2 scritti a mano.
+
+Nota del 2026-12-10 (Task 1, esiti; resoconto
+`docs/progress/tasks/2026-12-10-prova-comandi-chiamate.md`):
+
+| | Verdetto | Conseguenza |
+|---|---|---|
+| V1 | REALIZZABILE CON AVVERTENZA | tutto come atteso (`callerId` visto, `StasisStart` solo alla risposta, `ChannelDestroyed` con causa 19 dopo 30 s consegnato all'app, `linkedid` = `channelId`, il `;2` legge `YGG_C2C_TO`); in più `formats=alaw,ulaw` nell'originate (§7.1 passo 2) |
+| V2 | IRREALIZZABILE | ripiego: tono suonato dal server, con `tone:425/1000,0/4000` (non `tone:ring`) e fermato al `PROGRESS` o all'`ANSWER` della gamba, quindi l'audio del 183 passa (§7.1 passo 5, §8.3, §8.4) |
+| V3 | REALIZZABILE CON AVVERTENZA | musica, isolamento e ritorno nei due sensi con `T` = chi chiama e `T` = `;1`; `stop_bridge_moh` prima di togliere `T` (§8.2) |
+| V4 | REALIZZABILE CON AVVERTENZA | `ChannelUserevent` identico a quello di `UserEvent()` (anche `eventname` in `userevent`), solo all'app degli eventi; 422 se `source` non esiste più: nel click-to-call senza strada il marcatore manca (§7.1 passo 3) |
+| V5 | REALIZZABILE CON AVVERTENZA | interno, catena del ring group (3 passi), cellulare (`mob_`) e click-to-call risolti; mentre squilla il `;2` riporta il lato opposto, dopo un REFER la variabile manca (404): regola in più nel §6.1 |
+| V6 | REALIZZABILE | consultazione, completamento e annullamento con audio nei due sensi |
+| V7 | REALIZZABILE | BYE al chiamato, chi chiama resta nel bridge e in Stasis |
+| V8 | REALIZZABILE | `DIALPLAN_EXISTS` segue `include` e pattern; `Hangup(1)` senza squillo |
+| V9 | REALIZZABILE | dieci fixture registrate |
 
 ## 18. Prova end-to-end: sezione f4e
 

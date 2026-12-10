@@ -402,6 +402,34 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
             };
             (icon, tone, sentence("Squilla ", target, ""), bar)
         }
+        "click_to_call" => {
+            // Lo squillo dell'interno che ha chiesto la chiamata: come un
+            // `ring`, con la frase condivisa con la tabella e la TUI.
+            let (icon, tone, kind) = match outcome {
+                Some("risposto") => (Icon::Answered, Tone::Ok, Segment::Ring),
+                Some(_) => (Icon::Failed, Tone::Ko, Segment::RingFailed),
+                None => (Icon::Ring, Tone::Neutral, Segment::Ring),
+            };
+            details.extend(outcome_detail(outcome, &["risposto"]));
+            let bar = match step.duration_ms {
+                Some(duration) => {
+                    details.push(Detail::Text(format!("dopo {}", short(duration))));
+                    Bar::Segment {
+                        start: at,
+                        stop: at + duration,
+                        kind,
+                        label: short(duration),
+                    }
+                }
+                None => mark,
+            };
+            (
+                icon,
+                tone,
+                sentence("Click-to-call dall'interno ", subject, ""),
+                bar,
+            )
+        }
         "transfer" => {
             let failed = outcome.is_some_and(|outcome| outcome != "Success");
             details.extend(step.detail.clone().map(Detail::Text));

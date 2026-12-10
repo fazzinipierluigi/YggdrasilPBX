@@ -118,12 +118,21 @@
   di un tenant eseguito da un canale vero passa dall'applicazione Stasis `yggdrasil-calls` del
   server, che crea il bridge della chiamata (`ygg-call-…`) e chiama i destinatari con una gamba
   `Local`; il dialplan decide ancora chi chiamare, con quali opzioni e cosa fare dopo. È la base
-  dei comandi sulle chiamate (pezzo 5) e della Web CTI (pezzo 11): oggi non dà comandi nuovi.
+  dei comandi sulle chiamate (pezzo 5) e della Web CTI (pezzo 11).
   Telefoni e chiamanti non vedono differenze (squilli, 183 e audio prima della risposta, BLF,
   CallerID, registrazioni, codici di risposta), e storico ed eventi `call.*` sono gli stessi.
   Con il server fermo o non connesso le chiamate passano dal `Dial()` classico di prima, entro
   3 s. Code fuori. Nessuna impostazione, pagina o rotta nuova. Prova end-to-end f4d. Dettagli e
   limiti: «Flusso di una chiamata», sotto.
+- **Comandi sulle chiamate** (Fase 4, pezzo 5, ADR-0006): dalla v1 un'applicazione con il
+  permesso nuovo `CallControl` («Controllo delle chiamate») fa click-to-call (squilla prima
+  l'interno, poi parte la chiamata al numero con la classe, il CallerID in uscita e le regole
+  delle rotte dell'interno), riaggancia (anche mentre squilla), mette in attesa e riprende,
+  trasferisce alla cieca o con consultazione (completamento e annullamento), su ogni chiamata
+  nel bridge del server, fatta dal telefono o dal click-to-call. I comandi agiscono solo sui
+  canali del bridge del server, mai sui telefoni; compaiono negli eventi `call.*` del pezzo 3
+  (nessun tipo nuovo) e nello storico (passi `click_to_call` e `transfer`), con audit senza
+  numeri. Prova end-to-end f4e. Dettagli e limiti: «Comandi sulle chiamate», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -262,6 +271,7 @@ fidate. L'IP si sblocca come ogni altro blocco, dalla pagina «Sicurezza» della
 | Contatti e scelte personali | `GET/POST /me/contacts`, `GET/PATCH/DELETE /me/contacts/{id}`, `POST /me/contacts/bulk-delete`, `POST /me/contacts/delete-all`, `GET /me/contacts/lookup`, `GET /me/contacts/export`, `POST /me/contacts/import` (≤ 1 MiB), `GET/PATCH /me/settings` | solo sessione |
 | Storico chiamate | `GET /cdr?number=&from=&to=&direction=&outcome=`, `GET /cdr/{id}` (con `steps`), `GET /cdr/export` (CSV, ≤ 100.000 righe) | `Cdr: Lettura` |
 | Chiamate attive | `GET /calls/active`; `GET /platform/calls/active` (tutti i tenant) | `ActiveCalls: Elenco`; sessione della piattaforma |
+| Comandi sulle chiamate | `POST /calls`, `GET /calls`, `GET/DELETE /calls/{id}`, `POST /calls/{id}/hold`, `POST /calls/{id}/resume`, `POST /calls/{id}/transfer`, `POST /calls/{id}/transfer/complete`, `POST /calls/{id}/transfer/cancel` | `CallControl` («Comandi sulle chiamate», sotto) |
 | Applicazioni | `GET/POST /applications`, `GET/PATCH/DELETE /applications/{id}`, `POST /applications/{id}/tokens`, `DELETE /applications/{id}/tokens/{token_id}` | `Applications` (solo sessione) |
 | Credenziale | `GET /credential` | qualunque credenziale del tenant |
 | Eventi in tempo reale | `GET /events` (WebSocket), `GET /events/types` | qualunque credenziale del tenant; i permessi valgono per tipo di evento («Eventi in tempo reale», sotto) |
@@ -586,7 +596,132 @@ dell'applicazione; nei log scrive solo id di canali, `linkedid`, slug, stati e c
   fine della chiamata, accanto alla registrazione della regola, e dopo il trasferimento il `*1`
   del chiamato non dà il bip d'errore. Con il `Dial()` classico il tratto si chiudeva al
   trasferimento. Nessuno strumento lo ferma oggi su un altro canale (AMI spento, ARI senza
-  comando); si riapre con il pezzo 5.
+  comando). Il pezzo 5 l'ha riesaminata e la differenza resta accettata: i trasferimenti dal
+  telefono restano di Asterisk («Comandi sulle chiamate», limiti, sotto).
+
+## Comandi sulle chiamate (API v1, `CallControl`)
+
+Dalla Fase 4, pezzo 5 (ADR-0006 in `docs/progress/DECISIONS.md`, spec
+`docs/superpowers/specs/2026-12-10-phase4-call-commands-design.md`) un'applicazione comanda le
+chiamate degli interni dal bridge del server del pezzo 4. Le stesse funzioni serviranno ai token
+personali (pezzo 10) e alla Web CTI (pezzo 11).
+
+**Modello a due lati.** Ogni chiamata controllabile ha un bridge `mixing` del server
+(`ygg-call-…`) con due lati. Un lato è il canale vero di chi chiama (fermo in `sys_dial`) oppure
+il `;1` di una gamba `Local` del server: la gamba del pezzo 4 (`ygg-leg-…`), la gamba d'anello
+del click-to-call (`ygg-c2c-…`) o una gamba di consultazione (`ygg-cns-…`). Dietro il `;1` il
+`;2` esegue un `Dial()` del dialplan, e chi risponde è la **parte** di quel lato. I comandi
+spostano, chiudono o aggiungono solo canali del bridge del server, mai i canali dei telefoni:
+così il controllo è lo stesso per una chiamata fatta dal telefono, arrivata dal provider o nata
+da un click-to-call. Ogni comando arriva **per conto di un interno** (`extension`): il server
+trova il suo lato al momento del comando, anche dopo un trasferimento fatto dal telefono
+(postazioni con l'occupante, cellulare con l'interno, ring group seguendo `BRIDGEPEER`).
+
+**Permesso.** Modulo nuovo `CallControl` (seed 11 delle ACL: `Scrittura` a `tenant-admin`,
+`Nessuno` a `privacy-admin`): `Elenco` per l'elenco delle chiamate controllabili, `Lettura` per
+il dettaglio, `Scrittura` per i comandi. Si concede alle applicazioni come gli altri moduli; con
+`CallControl: Scrittura` un'applicazione agisce su tutti gli interni del tenant.
+
+| Rotta | Corpo | Risposta |
+|---|---|---|
+| `POST /api/v1/calls` | `{"extension", "to"}` | 202 `ControlledCall` e `Location` |
+| `GET /api/v1/calls` | cursore (`limit`, `cursor`) | 200 pagina di `ControlledCall` |
+| `GET /api/v1/calls/{id}` | — | 200 `ControlledCall` |
+| `DELETE /api/v1/calls/{id}` | — | 204 |
+| `POST /api/v1/calls/{id}/hold` e `/resume` | `{"extension"}` | 200 `ControlledCall` |
+| `POST /api/v1/calls/{id}/transfer` | `{"extension", "to", "mode": "blind" \| "attended"}` | 202 `ControlledCall` |
+| `POST /api/v1/calls/{id}/transfer/complete` e `/cancel` | — | 200 `ControlledCall` |
+
+`{id}` è il `linkedid`, cioè l'`id` degli eventi e dello storico; `GET /api/v1/calls/active`
+resta com'era. `ControlledCall` ha `id`, `origin` (`phone` o `click_to_call`), `state`
+(`ringing`, `talking`, `consulting`, `transferring`), `held_by` (interno che ha messo in attesa),
+`consultation` (`to` e `answered`, solo in `consulting`) e `call` (la chiamata come la vede
+l'istantanea degli eventi, con gli stessi mascheramenti). `to` è quello che compone un telefono
+(`^\+?[0-9*#]{1,32}$`). Errori: 404 `not_found` anche per un `id` di un altro tenant; 409
+`call_not_controllable`, `call_not_answered`, `not_a_party`, `already_held`, `not_held`,
+`transfer_in_progress`, `no_transfer`, `click_to_call_pending`, `too_many_pending`; 422
+`validation` con `field`; 503 `call_control_unavailable` se `yggdrasil-calls` non è connessa o
+la sessione non risponde entro 5 s. Ogni richiesta scade dopo 5 s e un comando scaduto si scarta
+senza eseguirlo: un 503 vuol dire sempre «non fatto», e chi riprova non trasferisce due volte.
+
+- **Click-to-call**: squillano i telefoni dell'interno (e la postazione che occupa) con il
+  numero da chiamare come CallerID; alla risposta parte la chiamata come se la componesse
+  l'interno, nel context `sys_cmdas_{interno}` con la sua classe di servizio, il suo CallerID in
+  uscita e le sue regole di registrazione. Mentre la destinazione squilla l'interno sente il
+  tono di chiamata del server, poi l'audio del 183 del provider. Un numero che la classe non
+  permette non fa squillare l'interno: la v1 risponde 202 e la chiamata finisce con `failed`.
+  Al più un click-to-call in avvio per interno e 10 per tenant.
+- **Riaggancio**: chiude tutti i canali del server della chiamata e i suoi bridge, anche mentre
+  squilla; interrompe anche un ring group in ordine o un trunk di riserva.
+- **Attesa e ripresa**: il lato opposto a chi agisce passa in un bridge `holding`
+  (`ygg-hold-…`) con la musica d'attesa predefinita; le due parti non si sentono. Una sola
+  attesa per chiamata (dallo stesso interno 200 senza cambiamenti, dall'altro 409
+  `already_held`). L'attesa fatta dal telefono resta indipendente.
+- **Trasferimento cieco**: il lato di chi agisce si chiude e una gamba di consultazione nel
+  context `sys_cmdtr_{interno}` chiama la destinazione; l'altra parte sente il tono e poi parla
+  con la destinazione. Se la destinazione non risponde, si chiude anche l'altra parte, come un
+  trasferimento cieco fallito dal telefono.
+- **Trasferimento assistito**: l'altra parte va in attesa; chi agisce parla con la destinazione
+  (che vede il suo numero); `complete` (anche mentre squilla) lo toglie e collega l'altra parte
+  alla destinazione; `cancel`, oppure la destinazione che rifiuta o riaggancia, riporta l'altra
+  parte. Se chi agisce riaggancia durante la consultazione il trasferimento si completa da solo.
+
+Eventi e storico: `call.held`, `call.resumed` (`party` = l'interno che agisce),
+`call.transferred` (`blind` o `attended`, `step.from` e `step.subject`) e `call.ended`, con lo
+stesso `id`; un click-to-call ha `call.started` con `caller` = l'interno, `call.ringing` per la
+destinazione e `call.answered`. Nello storico il passo `click_to_call` («Click-to-call
+dall'interno …», con l'esito dello squillo dell'interno) e il passo `transfer` (`cieco` o `con
+consultazione`). Audit `calls.click_to_call`, `calls.hangup`, `calls.hold`, `calls.resume`,
+`calls.transfer`, `calls.transfer_complete`, `calls.transfer_cancel`, senza numeri di
+destinazione. Pannello e TUI mostrano solo il modulo nuovo nei ruoli e nelle applicazioni; i
+comandi per l'utente arrivano con la Web CTI (pezzo 11).
+
+```sh
+# Click-to-call: squilla 156, poi chiama 0699887756
+curl -H @intestazioni -H 'Content-Type: application/json' \
+  -d '{"extension":"156","to":"0699887756"}' https://pbx.example/api/v1/calls
+# Attesa e ripresa per conto di 156
+curl -H @intestazioni -H 'Content-Type: application/json' -d '{"extension":"156"}' \
+  https://pbx.example/api/v1/calls/ygg-c2c-0123456789abcdef/hold
+# Trasferimento cieco a 157, poi riaggancio
+curl -H @intestazioni -H 'Content-Type: application/json' \
+  -d '{"extension":"156","to":"157","mode":"blind"}' \
+  https://pbx.example/api/v1/calls/ygg-c2c-0123456789abcdef/transfer
+curl -H @intestazioni -X DELETE https://pbx.example/api/v1/calls/ygg-c2c-0123456789abcdef
+```
+
+**Chiamate non controllabili** (409 `call_not_controllable`): quelle servite dal ripiego del
+pezzo 4 (`Dial()` classico, con il server fermo o non connesso), le code (`Queue()`) e i servizi
+(`yggdrasil-services`, `yggdrasil-record`). Fuori da questo pezzo anche conferenza a tre,
+parcheggio dall'API, risposta automatica del telefono e restrizione di un'applicazione a una
+parte degli interni.
+
+**Limiti.**
+- Un interno con un numero non di sole cifre (per esempio `mario`) non fa click-to-call e non
+  si nomina in un trasferimento (422 su `extension`); non risulta mai una parte della chiamata.
+- Dopo un riavvio del server la riconciliazione riporta in linea chi era in attesa e annulla
+  una consultazione in corso, ma il client degli eventi non riceve `call.resumed` per quella
+  ripresa.
+- 16l caso 11 resta com'è: se chi chiama ha acceso il tasto `*1` e trasferisce verso una
+  destinazione che registra, il tratto a richiesta resta aperto fino alla fine; vale anche per
+  un trasferimento cieco dall'API fatto da chi chiama (il `MixMonitor` è sul telefono del
+  chiamato, fuori dalla portata del server; ARI non lo ferma e l'AMI è spento).
+- Le registrazioni seguono la gamba: le regole di registrazione in uscita dell'interno nel
+  click-to-call e nella consultazione girano sul `;2` della gamba e, dopo un trasferimento,
+  continuano sulla conversazione fra il trasferito e la destinazione, senza l'interno che le ha
+  avviate (come oggi la registrazione della rotta dopo un trasferimento dal telefono). Restano
+  legate alla chiamata (stesso `linkedid`, visibili nello storico).
+- Il tasto `*1` non c'è nel click-to-call: lo squillo dell'interno non ha opzioni del `Dial`.
+- Ripieghi della prova su Asterisk (Task 1): Asterisk non manda il tono di chiamata a un canale
+  già risposto, quindi lo suona il server (`425/1000,0/4000`, lo squillo italiano, per ogni
+  tenant) fino al primo 183 o alla risposta; nel click-to-call verso un numero senza strada il
+  marcatore `click_to_call` non arriva ad Asterisk (il canale è già chiuso) e lo storico lo
+  riconosce dalla gamba d'anello; dopo un trasferimento fatto dal telefono, finché la nuova
+  destinazione squilla, quel lato non ha un interno e un comando per suo conto dà
+  `not_a_party`.
+- Una postazione occupata mette in attesa dal telefono con il numero della postazione, l'API
+  con quello dell'occupante: fra le due strade un `call.resumed` può mancare o un `call.held`
+  ripetersi.
 
 ## Rubrica sui telefoni: URL e JSON
 

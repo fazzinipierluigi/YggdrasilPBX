@@ -477,6 +477,17 @@ pub fn step_sentence(step: &CdrStepRow) -> String {
                 (None, _) => format!("Squilla {target}"),
             }
         }
+        "click_to_call" => {
+            let start = format!("Click-to-call dall'interno {subject}");
+            match (step.outcome.as_deref(), step.duration_ms) {
+                (Some("risposto"), _) => format!("{start} → risposto"),
+                (Some(outcome), Some(after)) => {
+                    format!("{start} → {outcome} dopo {}", short(after))
+                }
+                (Some(outcome), None) => format!("{start} → {outcome}"),
+                (None, _) => start,
+            }
+        }
         "transfer" => {
             let mut sentence = match &step.from {
                 Some(from) => format!("Trasferita da {from} a {subject}"),
@@ -638,6 +649,7 @@ pub fn step_columns(step: &CdrStepRow) -> [String; 5] {
             },
             outcome,
         ),
+        "click_to_call" => ("Click-to-call", format!("interno {subject}"), outcome),
         "transfer" => {
             let mut result = step.detail.clone().unwrap_or_default();
             if transfer_failed(step) {

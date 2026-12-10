@@ -25,6 +25,8 @@ inviato o ricevuto e ogni evento (righe «EVENTO …») finiscono in
   mode ring|answer|busy  come rispondere alle chiamate in arrivo: squilla
                          senza rispondere (180 fino al CANCEL), risponde
                          (200 e RTP), occupato (486)
+  answer                 risponde (200 e RTP) all'ultima chiamata in arrivo
+                         che squilla nel modo ring
   call NUMERO [S]        INVITE autenticato; ok alla risposta 2xx entro S
                          secondi (predefinito 40), poi RTP in uscita
   tone on|off            tono a 440 Hz o silenzio nell'RTP in uscita
@@ -350,6 +352,7 @@ class Phone:
         dlg.remote_tag = tag_of(hget(headers, "from"))
         dlg.remote_target = uri_of(hget(headers, "contact"))
         dlg.invite_headers = headers
+        dlg.offer = body
         self.dialogs[call_id] = dlg
         mode = self.mode
         self.event(f"chiamata in arrivo (modo {mode})")
@@ -359,6 +362,8 @@ class Phone:
             dlg.ended.set()
             return
         self.reply(headers, 180, "Ringing", dlg=dlg, addr=addr)
+        dlg.addr = addr
+        self.ringing = dlg
         if mode == "answer":
             self.reply(headers, 200, "OK", sdp=True, dlg=dlg, addr=addr)
             dlg.invite_headers = None
@@ -486,6 +491,19 @@ class Phone:
         self.current = dlg
         self.event(f"chiamata a {number} risposta")
         return f"ok chiamata a {number} risposta"
+
+    def cmd_answer(self):
+        dlg = getattr(self, "ringing", None)
+        if dlg is None or dlg.ended.is_set() or dlg.invite_headers is None:
+            return "errore nessuna chiamata in arrivo che squilla"
+        self.reply(dlg.invite_headers, 200, "OK", sdp=True, dlg=dlg, addr=dlg.addr)
+        dlg.invite_headers = None
+        remote, te_pt = sdp_media(dlg.offer)
+        if remote:
+            dlg.rtp = Rtp(self.rtp, remote, te_pt, self)
+        self.current = dlg
+        self.event("chiamata in arrivo risposta (answer)")
+        return "ok chiamata in arrivo risposta"
 
     def cmd_tone(self, value):
         self.tone = value == "on"

@@ -7,7 +7,7 @@
 use crate::common;
 
 use mongodb::bson::DateTime;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -17,7 +17,7 @@ use yggdrasil_ari::{
 };
 use yggdrasil_db::{MongoContext, TenantDocument, TenantStatus};
 use yggdrasil_server::call_services::{ServicesAri, ServicesShared};
-use yggdrasil_server::calls::{CallHandle, CallRegistry, run_calls};
+use yggdrasil_server::calls::{CallHandle, CallOrigin, CallRegistry, ControlState, run_calls};
 use yggdrasil_server::sound_recorder::AriFuture;
 
 /// `uniqueid` (e id) del canale di chi chiama.
@@ -30,6 +30,8 @@ const LINKEDID: &str = "1795506737.0";
 const CALLER_NUMBER: &str = "0699887755";
 const CALLER_NAME: &str = "Mario Rossi";
 
+type UserEventCall = (String, String, String, BTreeMap<String, String>);
+
 /// Asterisk finto: registra le azioni, tiene variabili, canali e bridge.
 #[derive(Default)]
 struct CallsFake {
@@ -38,6 +40,8 @@ struct CallsFake {
     channels: Mutex<Vec<AriChannel>>,
     bridges: Mutex<Vec<AriBridge>>,
     created: Mutex<Vec<AppCreate>>,
+    /// Eventi utente mandati: nome, applicazione, canale sorgente, variabili.
+    user_events: Mutex<Vec<UserEventCall>>,
     /// Metodi che falliscono: stato HTTP e quante volte ancora.
     failing: Mutex<HashMap<&'static str, (u16, usize)>>,
 }
@@ -340,6 +344,23 @@ impl ServicesAri for CallsFake {
         drop(bridges);
         Box::pin(async move { status.map_or(Ok(()), |s| Err(AriError::UnexpectedStatus(s))) })
     }
+
+    fn user_event<'a>(
+        &'a self,
+        name: &'a str,
+        application: &'a str,
+        source_channel: &'a str,
+        variables: &'a BTreeMap<String, String>,
+    ) -> AriFuture<'a, ()> {
+        self.log(format!("user_event {name} {source_channel}"));
+        self.user_events.lock().unwrap().push((
+            name.to_string(),
+            application.to_string(),
+            source_channel.to_string(),
+            variables.clone(),
+        ));
+        self.result("user_event")
+    }
 }
 
 /// Canale vivo per `GET /channels`, con il CallerID del finto.
@@ -401,11 +422,15 @@ async fn harness() -> Harness {
     let registry = shared.calls().clone();
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
     let dyn_ari: Arc<dyn ServicesAri> = ari.clone();
+    let (_control, control) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(run_calls(
         mongo,
         dyn_ari,
+        None,
         registry.clone(),
         receiver,
+        control,
+        "yggdrasil".to_string(),
         std::future::pending(),
     ));
     Harness {
@@ -514,8 +539,15 @@ impl Harness {
     async fn talking(&self) {
         self.ringing().await;
         self.answered(LEG);
-        self.wait_until(|| self.registry.by_linkedid(LINKEDID).is_some(), "registro")
-            .await;
+        self.wait_until(
+            || {
+                self.registry
+                    .by_linkedid(LINKEDID)
+                    .is_some_and(|c| c.answered)
+            },
+            "registro",
+        )
+        .await;
         self.wait_for(&format!("setvar {U} SHARED(YGG_SC_RESULT)=ANSWER,16"))
             .await;
     }
@@ -568,6 +600,10 @@ async fn answered_call_full_flow() {
         caller_channel: U.to_string(),
         leg_channel: LEG.to_string(),
         answered: true,
+        origin: CallOrigin::Phone,
+        state: ControlState::Talking,
+        held_by: None,
+        consultation: None,
     };
     assert_eq!(h.registry.by_linkedid(LINKEDID), Some(expected.clone()));
     assert_eq!(h.registry.calls_of("acme"), [expected]);
@@ -1141,6 +1177,10 @@ async fn reconcile_rebuilds_talking_session() {
             caller_channel: U.to_string(),
             leg_channel: LEG.to_string(),
             answered: true,
+            origin: CallOrigin::Phone,
+            state: ControlState::Talking,
+            held_by: None,
+            consultation: None,
         }]
     );
     // L'esito `ANSWER`, come alla risposta.
@@ -1288,7 +1328,14 @@ async fn reconcile_rebuilds_ringing_session() {
     h.connected();
     h.settle().await;
     assert!(h.ari.actions().is_empty(), "{:?}", h.ari.actions());
-    assert!(h.registry.calls_of("acme").is_empty());
+    // Registrata già in squillo (pezzo 5), non ancora risposta.
+    let answered: Vec<bool> = h
+        .registry
+        .calls_of("acme")
+        .iter()
+        .map(|c| c.answered)
+        .collect();
+    assert_eq!(answered, [false]);
 
     h.ari.set_var(U, "SHARED(YGG_SC_RESULT)", "BUSY,17");
     h.destroyed(LEG);
@@ -1322,8 +1369,11 @@ async fn reconcile_rebuilt_ringing_session_registers_on_answer() {
     h.connected();
     h.settle().await;
     h.answered(LEG);
-    h.wait_until(|| h.registry.by_linkedid(LINKEDID).is_some(), "registro")
-        .await;
+    h.wait_until(
+        || h.registry.by_linkedid(LINKEDID).is_some_and(|c| c.answered),
+        "registro",
+    )
+    .await;
     assert!(h.ari.has(&format!("answer {U}")));
 }
 
@@ -1357,8 +1407,11 @@ async fn reconnect_registers_leg_answered_meanwhile() {
         "yggdrasil-calls,leg,acme",
     ));
     h.connected();
-    h.wait_until(|| h.registry.by_linkedid(LINKEDID).is_some(), "registro")
-        .await;
+    h.wait_until(
+        || h.registry.by_linkedid(LINKEDID).is_some_and(|c| c.answered),
+        "registro",
+    )
+    .await;
     assert!(h.ari.has(&format!("answer {U}")));
     assert!(!h.ari.has(&continued(U)));
 }
@@ -1481,11 +1534,15 @@ async fn caller_alone_after_answer_without_leg_result_closed() {
     let mongo = Arc::new(MongoContext::connect(&h._mongo.uri).await.unwrap());
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
     let dyn_ari: Arc<dyn ServicesAri> = h.ari.clone();
+    let (_control, control) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(run_calls(
         mongo,
         dyn_ari,
+        None,
         CallRegistry::default(),
         receiver,
+        control,
+        "yggdrasil".to_string(),
         std::future::pending(),
     ));
     h.ari

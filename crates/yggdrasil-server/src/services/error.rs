@@ -107,6 +107,13 @@ pub enum ServiceError {
     /// Limite raggiunto (applicazioni del tenant, token attivi di
     /// un'applicazione): 409, `limit_reached` nella v1.
     LimitReached { message: String },
+    /// Comando sulle chiamate rifiutato (spec §9.5 dei comandi sulle
+    /// chiamate): stato, `code` stabile della v1 e messaggio.
+    CallRefused {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+    },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -142,6 +149,7 @@ impl ServiceError {
             ServiceError::Failed { .. } | ServiceError::Internal => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
+            ServiceError::CallRefused { status, .. } => *status,
         }
     }
 
@@ -199,6 +207,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::Failed { message }
             | ServiceError::NoSpace { message }
             | ServiceError::LimitReached { message }
+            | ServiceError::CallRefused { message, .. }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::LockOut { ip } => {
                 (status, super::security::lockout_message(&ip)).into_response()

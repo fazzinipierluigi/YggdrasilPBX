@@ -54,7 +54,7 @@ use crate::recordings::RecordingPaths;
 use crate::services::ServiceError;
 use crate::sound_recorder::AriFuture;
 use mongodb::Database;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,6 +153,14 @@ pub trait ServicesAri: Send + Sync {
     fn dial<'a>(&'a self, channel: &'a str, caller: Option<&'a str>) -> AriFuture<'a, ()>;
     /// Toglie il canale dal bridge.
     fn remove_from_bridge<'a>(&'a self, bridge: &'a str, channel: &'a str) -> AriFuture<'a, ()>;
+    /// Evento utente `name` per l'applicazione, con il canale come sorgente.
+    fn user_event<'a>(
+        &'a self,
+        name: &'a str,
+        application: &'a str,
+        source_channel: &'a str,
+        variables: &'a BTreeMap<String, String>,
+    ) -> AriFuture<'a, ()>;
 }
 
 impl ServicesAri for AriClient {
@@ -323,6 +331,22 @@ impl ServicesAri for AriClient {
     fn remove_from_bridge<'a>(&'a self, bridge: &'a str, channel: &'a str) -> AriFuture<'a, ()> {
         Box::pin(AriClient::remove_from_bridge(self, bridge, channel))
     }
+
+    fn user_event<'a>(
+        &'a self,
+        name: &'a str,
+        application: &'a str,
+        source_channel: &'a str,
+        variables: &'a BTreeMap<String, String>,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::user_event(
+            self,
+            name,
+            application,
+            source_channel,
+            variables,
+        ))
+    }
 }
 
 /// Quello che serve alle sessioni oltre ad ARI.
@@ -411,8 +435,14 @@ pub struct ServicesShared {
     link: ServicesLink,
     /// Bus degli eventi in tempo reale (`GET /api/v1/events`).
     events: crate::events::EventBus,
-    /// Chiamate risposte nei bridge di `yggdrasil-calls` ([`crate::calls`]).
+    /// Chiamate nei bridge di `yggdrasil-calls` ([`crate::calls`]).
     calls: crate::calls::CallRegistry,
+    /// Coda dei comandi verso `yggdrasil-calls`, collegata da
+    /// `run_with_asterisk`; vuota senza Asterisk.
+    call_control: Arc<std::sync::RwLock<Option<crate::calls::CallControlLink>>>,
+    /// Click-to-call in corso di avvio, per i limiti del servizio
+    /// [`crate::services::call_control`].
+    click_to_calls: crate::services::call_control::PendingClickToCalls,
 }
 
 impl ServicesShared {
@@ -424,6 +454,29 @@ impl ServicesShared {
     /// Registro delle chiamate in Stasis (`yggdrasil-calls`).
     pub fn calls(&self) -> &crate::calls::CallRegistry {
         &self.calls
+    }
+
+    /// Coda dei comandi sulle chiamate (`yggdrasil-calls`); `None` se
+    /// Asterisk non è configurato.
+    pub fn call_control(&self) -> Option<crate::calls::CallControlLink> {
+        self.call_control
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Click-to-call in corso di avvio (limiti del §7.2 dei comandi sulle
+    /// chiamate).
+    pub fn click_to_calls(&self) -> &crate::services::call_control::PendingClickToCalls {
+        &self.click_to_calls
+    }
+
+    /// Collega (o scollega, con `None`) la coda dei comandi sulle chiamate.
+    pub fn attach_call_control(&self, link: Option<crate::calls::CallControlLink>) {
+        *self
+            .call_control
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = link;
     }
 
     /// Registro delle sale aperte.

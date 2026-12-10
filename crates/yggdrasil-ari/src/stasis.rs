@@ -39,6 +39,10 @@ pub enum StasisEvent {
     RecordingFailed { name: String },
     /// Il canale ha risposto (`ChannelStateChange` verso `Up`).
     Answered { channel: String },
+    /// Evento `Dial` con `dialstatus` `PROGRESS` o `ANSWER`: il canale
+    /// chiamato (`peer`) dà audio o ha risposto. Gli altri stati del `Dial`
+    /// (`RINGING`, esiti) non arrivano.
+    Progress { channel: String },
     /// Il canale è stato distrutto (`ChannelDestroyed`); `cause` è il codice
     /// di causa Q.850 di Asterisk, 0 se assente.
     Destroyed { channel: String, cause: i32 },
@@ -118,6 +122,11 @@ struct RawEvent {
     playback: Option<Operation>,
     #[serde(default)]
     recording: Option<Operation>,
+    /// Canale chiamato di un evento `Dial`.
+    #[serde(default)]
+    peer: Option<ChannelRef>,
+    #[serde(default)]
+    dialstatus: Option<String>,
 }
 
 /// Interpreta un messaggio del WebSocket; `None` per gli altri eventi.
@@ -151,6 +160,13 @@ pub fn parse_stasis_event(text: &str) -> Option<StasisMessage> {
             }
             let channel = on_channel?;
             (channel.clone(), StasisEvent::Answered { channel })
+        }
+        "Dial" => {
+            if !matches!(raw.dialstatus.as_deref(), Some("PROGRESS" | "ANSWER")) {
+                return None;
+            }
+            let channel = raw.peer?.id;
+            (channel.clone(), StasisEvent::Progress { channel })
         }
         "ChannelDestroyed" => {
             let channel = on_channel?;

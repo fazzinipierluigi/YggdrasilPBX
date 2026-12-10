@@ -46,7 +46,7 @@ impl MuteDirection {
 
 /// Richiesta di un canale in uscita che entra subito nell'applicazione
 /// Stasis `app` (`POST /ari/channels`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppOriginate {
     /// Endpoint da chiamare, per esempio `PJSIP/acme-101`.
     pub endpoint: String,
@@ -58,9 +58,14 @@ pub struct AppOriginate {
     /// conosce prima della risposta di `POST /channels` può legarlo e non
     /// perde gli eventi che Asterisk manda mentre la richiesta è in corso.
     pub channel_id: Option<String>,
+    /// Id della seconda metà di un `Local` (`otherChannelId`).
+    pub other_channel_id: Option<String>,
     /// Canale di cui il nuovo è figlio (eredita il `linkedid`).
     pub originator: Option<String>,
     pub caller_id: Option<String>,
+    /// Formati ammessi (`formats`, per esempio `alaw,ulaw`): senza, un
+    /// `Local` nasce in `slin192` e la voce passa attenuata.
+    pub formats: Option<String>,
     /// Secondi di squillo prima di rinunciare.
     pub timeout_s: u32,
     /// Variabili di canale; gli header SIP passano come
@@ -85,6 +90,8 @@ pub struct AppCreate {
     pub other_channel_id: String,
     /// Canale di cui il nuovo è figlio (eredita il `linkedid`).
     pub originator: Option<String>,
+    /// Formati ammessi (`formats`, per esempio `alaw,ulaw`).
+    pub formats: Option<String>,
 }
 
 /// Corpo di `POST /channels`: l'unico campo letto è l'id.
@@ -400,6 +407,12 @@ impl AriClient {
     /// (`POST /channels`); restituisce l'id del canale.
     pub async fn originate_to_app(&self, request: &AppOriginate) -> Result<String, AriError> {
         let url = self.url(&["channels"]);
+        // Asterisk risponde 400 «Originator and formats can't both be
+        // specified» se arrivano insieme: l'originator trasmette già il formato.
+        debug_assert!(
+            request.originator.is_none() || request.formats.is_none(),
+            "originator e formats non possono andare insieme (Asterisk: 400)"
+        );
         let timeout = request.timeout_s.to_string();
         let mut query = vec![
             ("endpoint", request.endpoint.as_str()),
@@ -412,11 +425,17 @@ impl AriClient {
         if let Some(channel_id) = &request.channel_id {
             query.push(("channelId", channel_id.as_str()));
         }
+        if let Some(other_channel_id) = &request.other_channel_id {
+            query.push(("otherChannelId", other_channel_id.as_str()));
+        }
         if let Some(originator) = &request.originator {
             query.push(("originator", originator.as_str()));
         }
         if let Some(caller_id) = &request.caller_id {
             query.push(("callerId", caller_id.as_str()));
+        }
+        if let Some(formats) = &request.formats {
+            query.push(("formats", formats.as_str()));
         }
         query.push(("timeout", timeout.as_str()));
         let response = self
@@ -432,11 +451,38 @@ impl AriClient {
         }
     }
 
+    /// Manda l'evento utente `name` all'applicazione `application`, con
+    /// `source_channel` come sorgente (`POST /events/user/{name}`). Asterisk
+    /// risponde 204, e 422 se il canale non esiste più.
+    pub async fn user_event(
+        &self,
+        name: &str,
+        application: &str,
+        source_channel: &str,
+        variables: &BTreeMap<String, String>,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["events", "user", name]);
+        let source = format!("channel:{source_channel}");
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("application", application), ("source", source.as_str())])
+            .json(&serde_json::json!({ "variables": variables }))
+            .send()
+            .await;
+        Self::expect_success(response).await
+    }
+
     /// Crea un canale senza chiamarlo e lo passa all'applicazione Stasis
     /// (`POST /channels/create`); restituisce l'id del canale. Con un
     /// `Local` il `;2` parte solo con [`Self::dial`].
     pub async fn create_channel(&self, request: &AppCreate) -> Result<String, AriError> {
         let url = self.url(&["channels", "create"]);
+        // Asterisk risponde 400 «Originator and formats can't both be
+        // specified» se arrivano insieme: l'originator trasmette già il formato.
+        debug_assert!(
+            request.originator.is_none() || request.formats.is_none(),
+            "originator e formats non possono andare insieme (Asterisk: 400)"
+        );
         let app_args = request.app_args.join(",");
         let mut query = vec![
             ("endpoint", request.endpoint.as_str()),
@@ -447,6 +493,9 @@ impl AriClient {
         ];
         if let Some(originator) = &request.originator {
             query.push(("originator", originator.as_str()));
+        }
+        if let Some(formats) = &request.formats {
+            query.push(("formats", formats.as_str()));
         }
         let response = self
             .request(Method::POST, &url)

@@ -68,6 +68,7 @@ fn leg_request() -> AppCreate {
         channel_id: "ygg-leg-1795506737.1".to_string(),
         other_channel_id: "ygg-leg-1795506737.1-2".to_string(),
         originator: Some("1795506737.1".to_string()),
+        formats: None,
     }
 }
 
@@ -100,6 +101,23 @@ async fn create_channel_without_originator_omits_it() {
 
     let request = seen(&fake)[0].clone();
     assert!(!request.contains("originator"), "{request}");
+}
+
+#[tokio::test]
+async fn create_channel_formats() {
+    let (client, fake) = start().await;
+    let request = AppCreate {
+        originator: None,
+        formats: Some("alaw,ulaw".to_string()),
+        ..leg_request()
+    };
+
+    client.create_channel(&request).await.unwrap();
+    client.create_channel(&leg_request()).await.unwrap();
+
+    let seen = seen(&fake);
+    assert!(seen[0].contains("&formats=alaw%2Culaw"), "{}", seen[0]);
+    assert!(!seen[1].contains("formats"), "{}", seen[1]);
 }
 
 #[tokio::test]

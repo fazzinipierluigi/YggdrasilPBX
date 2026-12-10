@@ -1,14 +1,30 @@
 # STATE
 
-Aggiornato: 2026-12-10 (Fase 4 in corso: pezzo 4 — chiamate degli interni in Stasis, ADR-0005 —
-Task 1-7 sul branch `feat/phase4-stasis`, prova f4d verde su debian-12 e alpine-3.22, giri
-completi verdi (5055 e 5056 verifiche), suite della workspace 3951 test verdi (1 saltato); prossimo:
-merge in `develop`, poi il pezzo 5, comandi sulle chiamate. Prima: pezzi 1-3 in `develop`; Fase 3
-chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
+Aggiornato: 2026-12-10 (Fase 4 in corso: pezzo 5 — comandi sulle chiamate, ADR-0006 — Task
+1-9 sul branch `feat/phase4-call-commands`, prova f4e verde su debian-12 e alpine-3.22, giri completi verdi (5221 e 5222 verifiche),
+suite della workspace 4108 test verdi (1 saltato); prossimo: merge in `develop`, poi il pezzo 6, presenza e non
+disturbare. Prima: pezzi 1-4 in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal
+2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 4 (chiamate degli interni
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 5 (comandi sulle chiamate,
+ADR-0006: click-to-call, riaggancio, attesa e ripresa, trasferimento cieco e assistito con
+completamento e annullamento dalla v1, sulle chiamate nel bridge del server del pezzo 4 con il
+modello a due lati; permesso nuovo `CallControl` con il seed 11, `Module::ALL` a 21; nove rotte
+`/api/v1/calls…`; context `sys_c2cring`, `sys_cmd_`, `sys_cmdtr_`, `sys_cmdas_`; marcatori
+`YggStep` da ARI negli eventi `call.*` e nello storico (passi `click_to_call` e `transfer`);
+audit senza numeri; `CallScope::Only` per i pezzi 10 e 11 solo nel servizio; nessuna migrazione,
+collezione o vista nuova; spec `docs/superpowers/specs/2026-12-10-phase4-call-commands-design.md`,
+piano `docs/superpowers/plans/2026-12-10-phase4-call-commands.md`) completato sul branch
+`feat/phase4-call-commands`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-10,
+«Fase 4, pezzo 5»). Prova end-to-end f4e verde su debian-12 e alpine-3.22, giri completi verdi (5221 e 5222 verifiche); suite della
+workspace 4108 test verdi (1 saltato). Comportamenti di Asterisk 22.11 trovati: 400 con `originator` e `formats`
+insieme, `Local` in `slin192` (−6 dB) senza `formats`, `!` nei pattern che vale qualunque
+carattere, nessun tono verso un canale già risposto (lo suona il server). Differenze accettate:
+16l caso 11 e registrazioni che seguono la gamba dopo un trasferimento. Prossima azione: pezzo 6
+della scomposizione, presenza e non disturbare.
+Pezzo 4 (chiamate degli interni
 in Stasis, ADR-0005: ogni `Dial()` del dialplan di un tenant eseguito da un canale vero diventa
 un `Gosub` della subroutine `tenant-{slug}-sys_dial`, che entra nell'applicazione Stasis
 `yggdrasil-calls` del server; il server crea il bridge `ygg-call-{uniqueid}` e una gamba `Local`
@@ -18,14 +34,13 @@ alla riconnessione; `CallRegistry` per i pezzi 5 e 11; code fuori; storico ed ev
 uguali per le due strade; nessuna impostazione, migrazione, rotta o vista nuova; spec
 `docs/superpowers/specs/2026-12-10-phase4-stasis-calls-design.md`, piano
 `docs/superpowers/plans/2026-12-10-phase4-stasis-calls.md`) completato sul branch
-`feat/phase4-stasis`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-10, «Fase
+`feat/phase4-stasis`, unito in `develop` il 2026-12-10 (dettaglio nel JOURNAL del 2026-12-10, «Fase
 4, pezzo 4»). Prova end-to-end f4d (169 verifiche su ciascuno) verde su debian-12 e
 alpine-3.22, con le 16x invariate nei giri completi (5055 e 5056 verifiche); suite
 della workspace 3951 test verdi (1 saltato). Due comportamenti di Asterisk 22.11 corretti nel server (422 su
 `addChannel` della gamba appena creata, chi trasferisce resta in Stasis senza `StasisEnd`); una
 differenza accettata sulle registrazioni (tratto a richiesta aperto dopo il trasferimento cieco di
-chi chiama verso una destinazione che registra, 16l caso 11). Prossima azione: pezzo 5 della
-scomposizione, comandi sulle chiamate.
+chi chiama verso una destinazione che registra, 16l caso 11).
 Pezzo 3 (eventi in tempo reale:
 `GET /api/v1/events` in WebSocket con credenziale Bearer, sessione con controllo dell'origine o
 primo messaggio `auth`; catalogo di otto tipi, `call.*` con gli stessi campi e mascheramenti
@@ -765,12 +780,16 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 4, pezzo 4 (chiamate degli interni in Stasis, ADR-0005): Task 1-7 completati sul branch
-`feat/phase4-stasis` (prova f4d e giri completi verdi su debian-12 e alpine-3.22, suite
-3951 test verdi, 1 saltato). Prossima: merge locale in `develop`, poi il **pezzo 5** della Fase 4, comandi sulle
-chiamate (click-to-call, riaggancio, attesa e ripresa, trasferimento cieco e assistito, permesso
-nuovo; scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`, con la nota
-del 2026-12-10 sul tratto a richiesta): brainstorming, spec e piano.
+Fase 4, pezzo 5 (comandi sulle chiamate, ADR-0006): Task 1-9 completati sul branch
+`feat/phase4-call-commands` (prova f4e e giri completi verdi su debian-12 e alpine-3.22, suite
+4108 test verdi (1 saltato)). Prossima: merge locale in `develop`, poi il **pezzo 6** della Fase 4, presenza e non
+disturbare (non disturbare lato centralino per interno, stato manuale informativo,
+sincronizzazione con il non disturbare dei telefoni per produttore, postazioni condivise, stato
+negli eventi del pezzo 3, da API, pannello e TUI; scomposizione in
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`): brainstorming, spec e piano.
+
+Prima del pezzo 5: pezzo 4 (chiamate degli interni in Stasis, ADR-0005) unito in `develop` il
+2026-12-10.
 
 Prima del pezzo 4: pezzo 3 (eventi in tempo reale, WebSocket) unito in `develop` il 2026-12-09.
 

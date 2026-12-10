@@ -514,6 +514,67 @@ fn transfer_shows_who_transferred() {
     assert_eq!(marks[1].1, "left:66.67%", "{html}");
 }
 
+/// Passo `click_to_call`: frase, colonne della tabella (condivise con la
+/// TUI) e linea del tempo con l'icona dello squillo, mai il ramo generico
+/// `click_to_call: 156`.
+#[test]
+fn click_to_call_step_has_its_label() {
+    let answered = CdrStepRow {
+        outcome: Some("risposto".to_string()),
+        duration_ms: Some(4_000),
+        ..step(0, "click_to_call", "156")
+    };
+    let busy = CdrStepRow {
+        outcome: Some("occupato".to_string()),
+        duration_ms: Some(3_000),
+        ..step(0, "click_to_call", "156")
+    };
+    let not_started = CdrStepRow {
+        outcome: Some("non riuscito".to_string()),
+        ..step(0, "click_to_call", "156")
+    };
+    let open = step(0, "click_to_call", "156");
+    assert_eq!(
+        step_sentence(&answered),
+        "Click-to-call dall'interno 156 → risposto"
+    );
+    assert_eq!(
+        step_sentence(&busy),
+        "Click-to-call dall'interno 156 → occupato dopo 3s"
+    );
+    assert_eq!(
+        step_sentence(&not_started),
+        "Click-to-call dall'interno 156 → non riuscito"
+    );
+    assert_eq!(step_sentence(&open), "Click-to-call dall'interno 156");
+    let [_, kind, object, result, _] = step_columns(&not_started);
+    assert_eq!(
+        [kind.as_str(), object.as_str(), result.as_str()],
+        ["Click-to-call", "interno 156", "non riuscito"]
+    );
+
+    let mut call = row(false);
+    call.steps = vec![answered];
+    let html = render_path(call, PathViewChoice::Timeline);
+    let text = visible_text(&html);
+    assert!(text.contains("Click-to-call dall'interno 156"), "{text}");
+    assert!(!text.contains("click_to_call:"), "{text}");
+    assert!(
+        html.contains("<strong class=\"font-semibold\">156</strong>"),
+        "{html}"
+    );
+    // Icona dello squillo con il tono dell'esito: verde se risposto, rossa
+    // se no, con il segmento dello squillo.
+    let icons = elements(&html, "PathIcon");
+    assert!(icons[0].0.contains("border-primary"), "{icons:?}");
+    let mut call = row(false);
+    call.steps = vec![busy];
+    let html = render_path(call, PathViewChoice::Timeline);
+    assert!(visible_text(&html).contains("occupato"), "{html}");
+    let icons = elements(&html, "PathIcon");
+    assert!(icons[0].0.contains("border-destructive"), "{icons:?}");
+}
+
 /// Passaggi oltre la fine della chiamata e chiamata lunga 0: stili sempre
 /// finiti e dentro il pannello.
 #[test]

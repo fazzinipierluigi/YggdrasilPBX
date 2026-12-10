@@ -294,6 +294,70 @@ pub const V1_ROUTES: &[V1Route] = &[
         },
     },
     V1Route {
+        method: "POST",
+        path: "/api/v1/calls",
+        handler: || {
+            post(calls::click_to_call)
+                .route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/calls",
+        handler: || get(calls::list).route_layer(v1_permission(Module::CallControl, Level::Elenco)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/calls/{id}",
+        handler: || {
+            get(calls::get_one).route_layer(v1_permission(Module::CallControl, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "DELETE",
+        path: "/api/v1/calls/{id}",
+        handler: || {
+            delete(calls::hangup).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/calls/{id}/hold",
+        handler: || {
+            post(calls::hold).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/calls/{id}/resume",
+        handler: || {
+            post(calls::resume).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/calls/{id}/transfer",
+        handler: || {
+            post(calls::transfer).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/calls/{id}/transfer/complete",
+        handler: || {
+            post(calls::transfer_complete)
+                .route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "POST",
+        path: "/api/v1/calls/{id}/transfer/cancel",
+        handler: || {
+            post(calls::transfer_cancel)
+                .route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
         method: "GET",
         path: "/api/v1/credential",
         handler: || get(credential::get_credential),
@@ -609,6 +673,61 @@ declare!(
     "GET /api/v1/calls/active"
 );
 
+declare!(
+    CallControl,
+    Scrittura,
+    "api_v1.calls.click_to_call",
+    "POST /api/v1/calls"
+);
+declare!(
+    CallControl,
+    Elenco,
+    "api_v1.calls.list",
+    "GET /api/v1/calls"
+);
+declare!(
+    CallControl,
+    Lettura,
+    "api_v1.calls.read",
+    "GET /api/v1/calls/{id}"
+);
+declare!(
+    CallControl,
+    Scrittura,
+    "api_v1.calls.hangup",
+    "DELETE /api/v1/calls/{id}"
+);
+declare!(
+    CallControl,
+    Scrittura,
+    "api_v1.calls.hold",
+    "POST /api/v1/calls/{id}/hold"
+);
+declare!(
+    CallControl,
+    Scrittura,
+    "api_v1.calls.resume",
+    "POST /api/v1/calls/{id}/resume"
+);
+declare!(
+    CallControl,
+    Scrittura,
+    "api_v1.calls.transfer",
+    "POST /api/v1/calls/{id}/transfer"
+);
+declare!(
+    CallControl,
+    Scrittura,
+    "api_v1.calls.transfer_complete",
+    "POST /api/v1/calls/{id}/transfer/complete"
+);
+declare!(
+    CallControl,
+    Scrittura,
+    "api_v1.calls.transfer_cancel",
+    "POST /api/v1/calls/{id}/transfer/cancel"
+);
+
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
         route: "GET /api/v1/openapi.json",
@@ -669,6 +788,15 @@ inventory::submit! {
         cdr::get_one,
         cdr::export,
         calls::tenant_active,
+        calls::click_to_call,
+        calls::list,
+        calls::get_one,
+        calls::hangup,
+        calls::hold,
+        calls::resume,
+        calls::transfer,
+        calls::transfer_complete,
+        calls::transfer_cancel,
         credential::get_credential,
         events::open,
         events::types,
