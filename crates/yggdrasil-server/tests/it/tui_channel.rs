@@ -7626,3 +7626,271 @@ async fn token_value_only_on_create() {
     );
     service.shutdown().await;
 }
+
+// --- Presenza (Fase 4, pezzo 6) ---------------------------------------------
+
+/// Una `Op` per ogni server function della presenza, con il suo modulo e
+/// livello.
+fn presence_cases() -> Vec<(Op, Module, Level)> {
+    vec![
+        (Op::PresenceList, Module::Presence, Level::Elenco),
+        (
+            Op::PresenceGet {
+                number: "101".into(),
+            },
+            Module::Presence,
+            Level::Lettura,
+        ),
+        (
+            Op::PresenceSetDnd {
+                number: "101".into(),
+                dnd: true,
+            },
+            Module::Presence,
+            Level::Scrittura,
+        ),
+        (
+            Op::PresenceSetStatus {
+                number: "101".into(),
+                status: "away".into(),
+            },
+            Module::Presence,
+            Level::Scrittura,
+        ),
+    ]
+}
+
+#[test]
+fn presence_ops_are_the_web_functions_with_their_permissions() {
+    use yggdrasil_server::ui_auth::{UI_SERVER_FNS, UiAccess};
+    for (op, module, level) in presence_cases() {
+        let path = format!("/api/{}", op.name());
+        let function = UI_SERVER_FNS
+            .iter()
+            .find(|function| function.path == path)
+            .unwrap_or_else(|| panic!("nessuna server function {path}"));
+        match function.access {
+            UiAccess::Tenant(required) => {
+                assert_eq!((required.module, required.level), (module, level), "{path}");
+            }
+            other => panic!("{path}: accesso {other:?}"),
+        }
+        assert!(!op.is_platform(), "{path}");
+    }
+}
+
+/// Non disturbare di Asterisk in memoria: la chiave e l'origine di ogni
+/// richiesta a `ygg-dnd`.
+#[derive(Default)]
+struct DndMemory {
+    keys: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    sources: std::sync::Mutex<Vec<String>>,
+}
+
+impl yggdrasil_server::services::astdb::AstDb for DndMemory {
+    fn get<'a>(
+        &'a self,
+        family: &'a str,
+        key: &'a str,
+    ) -> yggdrasil_server::services::astdb::AstDbFuture<'a, Option<String>> {
+        Box::pin(async move {
+            Ok(self
+                .keys
+                .lock()
+                .unwrap()
+                .get(&format!("{family}/{key}"))
+                .cloned())
+        })
+    }
+
+    fn put<'a>(
+        &'a self,
+        family: &'a str,
+        key: &'a str,
+        value: &'a str,
+    ) -> yggdrasil_server::services::astdb::AstDbFuture<'a, ()> {
+        Box::pin(async move {
+            self.keys
+                .lock()
+                .unwrap()
+                .insert(format!("{family}/{key}"), value.to_string());
+            Ok(())
+        })
+    }
+
+    fn del<'a>(
+        &'a self,
+        family: &'a str,
+        key: &'a str,
+    ) -> yggdrasil_server::services::astdb::AstDbFuture<'a, bool> {
+        Box::pin(async move {
+            Ok(self
+                .keys
+                .lock()
+                .unwrap()
+                .remove(&format!("{family}/{key}"))
+                .is_some())
+        })
+    }
+
+    fn del_if<'a>(
+        &'a self,
+        family: &'a str,
+        key: &'a str,
+        _expected: &'a str,
+    ) -> yggdrasil_server::services::astdb::AstDbFuture<'a, bool> {
+        self.del(family, key)
+    }
+
+    fn tree<'a>(
+        &'a self,
+        _family: &'a str,
+    ) -> yggdrasil_server::services::astdb::AstDbFuture<'a, Vec<(String, String)>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn dnd<'a>(
+        &'a self,
+        slug: &'a str,
+        extension: &'a str,
+        op: yggdrasil_server::services::astdb::DndOp,
+        source: &'a str,
+    ) -> yggdrasil_server::services::astdb::AstDbFuture<
+        'a,
+        yggdrasil_server::services::astdb::DndReply,
+    > {
+        Box::pin(async move {
+            let mut sources = self.sources.lock().unwrap();
+            sources.push(source.to_string());
+            let key = format!("ygg/{slug}/dnd/{extension}");
+            let mut keys = self.keys.lock().unwrap();
+            let prev = keys.get(&key).map(String::as_str) == Some("1");
+            let dnd = matches!(op, yggdrasil_server::services::astdb::DndOp::On);
+            keys.insert(key, if dnd { "1" } else { "0" }.to_string());
+            Ok(yggdrasil_server::services::astdb::DndReply {
+                req: format!("tui-{}", sources.len()),
+                dnd,
+                prev,
+            })
+        })
+    }
+}
+
+/// Dalla TUI la presenza passa dalle stesse funzioni della web, con i
+/// permessi `Presence` e l'origine `tui`.
+#[tokio::test]
+async fn presence_ops_keep_permissions_and_source() {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (mut state, control) = state_with(ctx, config_dir);
+    let astdb = std::sync::Arc::new(DndMemory::default());
+    let backend: std::sync::Arc<dyn yggdrasil_server::services::astdb::AstDb> = astdb.clone();
+    state.hotdesk = yggdrasil_server::services::astdb::HotDesk::new(Some(backend));
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    add_extension(state, "acme", "101").await;
+    let user_id = add_user(
+        state,
+        "acme",
+        "capo",
+        vec![
+            (Module::Extensions, Level::Lettura),
+            (Module::Presence, Level::Scrittura),
+        ],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![
+            (Module::Extensions, Level::Lettura),
+            (Module::Presence, Level::Lettura),
+        ],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "senza",
+        vec![(Module::Extensions, Level::Scrittura)],
+    )
+    .await;
+    let (mut writer, _) = Client::connect(&service.socket).await;
+    writer.login(Some("acme"), "capo", "password123").await;
+    let (mut reader, _) = Client::connect(&service.socket).await;
+    reader.login(Some("acme"), "lettore", "password123").await;
+    let (mut none, _) = Client::connect(&service.socket).await;
+    none.login(Some("acme"), "senza", "password123").await;
+
+    // Scrittura: il non disturbare con origine `tui`, poi lo stato.
+    let view = writer
+        .call(Op::PresenceSetDnd {
+            number: "101".into(),
+            dnd: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["dnd"], true);
+    assert_eq!(view["dnd_source"], "tui");
+    assert_eq!(*astdb.sources.lock().unwrap(), vec!["tui"]);
+    let view = writer
+        .call(Op::PresenceSetStatus {
+            number: "101".into(),
+            status: "break".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["status"], "break");
+    let slug = TenantSlug::parse("acme").unwrap();
+    let entries: Vec<(String, String)> =
+        yggdrasil_server::services::audit::list(&state.mongo.tenant(&slug))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.action.starts_with("presence."))
+            .map(|entry| (entry.user, entry.action))
+            .collect();
+    assert_eq!(
+        entries.len(),
+        2,
+        "un audit per cambio, con l'utente: {entries:?}"
+    );
+    assert!(entries.iter().all(|(user, _)| *user == user_id));
+
+    // Lettura: elenco e dettaglio, nessuna scrittura.
+    let rows = reader.call(Op::PresenceList).await.unwrap();
+    assert_eq!(rows[0]["extension"], "101");
+    assert_eq!(rows[0]["dnd"], true);
+    let view = reader
+        .call(Op::PresenceGet {
+            number: "101".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["status"], "break");
+    for op in [
+        Op::PresenceSetDnd {
+            number: "101".into(),
+            dnd: false,
+        },
+        Op::PresenceSetStatus {
+            number: "101".into(),
+            status: "away".into(),
+        },
+    ] {
+        assert_eq!(reader.call(op).await, denied());
+    }
+    // Senza `Presence` nulla, nemmeno l'elenco.
+    for (op, _, _) in presence_cases() {
+        assert_eq!(none.call(op).await, denied());
+    }
+    assert_eq!(astdb.sources.lock().unwrap().len(), 1);
+    service.shutdown().await;
+}

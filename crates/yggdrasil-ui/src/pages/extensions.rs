@@ -28,6 +28,7 @@ use crate::pages::manage::{
     grid_sort, link_button_class, matches_search, notice_identifier, polled, shown_label,
     use_hydrated,
 };
+use crate::pages::presence::{DndBadge, PresenceCard};
 use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::secretary_filter::{SecretaryFilterCard, SecretaryFilterData};
 use crate::pages::voicemail_box::{VoicemailBoxCard, VoicemailBoxData};
@@ -40,7 +41,9 @@ use crate::server::{
     MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions, extension_blockers,
     extension_form_options, extension_get, extensions_list,
 };
-use crate::server::{follow_me_get, follow_me_options, secretary_filter_get, voicemail_box_get};
+use crate::server::{
+    follow_me_get, follow_me_options, presence_list, secretary_filter_get, voicemail_box_get,
+};
 use icons::Phone;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -120,6 +123,27 @@ pub fn ExtensionsPage() -> impl IntoView {
         let tenant = tenant.clone();
         polled(move || extensions_list(tenant.clone()))
     };
+    // Gli interni in non disturbare, solo con `Presence: Elenco`.
+    let presence = (current_permissions().presence >= AccessLevel::Elenco).then(|| {
+        let tenant = tenant.clone();
+        polled(move || presence_list(tenant.clone()))
+    });
+    let dnd = Signal::derive(move || {
+        let Some(presence) = presence else {
+            return Vec::new();
+        };
+        match presence.resource.get() {
+            Some(Ok(rows)) => Some(rows),
+            _ => presence.last_valid.get(),
+        }
+        .map(|rows| {
+            rows.into_iter()
+                .filter(|row| row.dnd)
+                .map(|row| row.extension)
+                .collect()
+        })
+        .unwrap_or_default()
+    });
     // L'ultimo elenco letto: quello appena arrivato o, se l'aggiornamento è
     // fallito, l'ultimo valido.
     let list = Signal::derive(move || match data.resource.get() {
@@ -157,7 +181,7 @@ pub fn ExtensionsPage() -> impl IntoView {
                             }
                         }
                     >
-                        <ExtensionGrid list=list search=search sort=sort tenant=grid_tenant.clone() />
+                        <ExtensionGrid list=list search=search sort=sort tenant=grid_tenant.clone() dnd=dnd />
                     </Show>
                 </Transition>
             </div>
@@ -194,6 +218,8 @@ fn ExtensionGrid(
     search: RwSignal<String>,
     sort: RwSignal<Sort>,
     tenant: String,
+    /// Interni in non disturbare (vuoto senza `Presence: Elenco`).
+    dnd: Signal<Vec<String>>,
 ) -> impl IntoView {
     let initial = list.get_untracked();
     let show_calls = initial
@@ -251,7 +277,20 @@ fn ExtensionGrid(
     }
     let cell = Arc::new(
         move |row: &ExtensionRow, column: &'static str| match column {
-            "number" => row.number.clone().into_any(),
+            "number" => {
+                let number = row.number.clone();
+                let badge = {
+                    let number = number.clone();
+                    move || {
+                        dnd.with(|dnd| dnd.contains(&number))
+                            .then(|| view! { <DndBadge /> })
+                    }
+                };
+                view! {
+                    <span class="inline-flex flex-wrap items-center gap-2">{number}{badge}</span>
+                }
+                .into_any()
+            }
             "name" => row.display_name.clone().into_any(),
             "caller_id" => row
                 .outbound_caller_id
@@ -749,6 +788,21 @@ pub fn ExtensionEditor(
             }
         }
     };
+    // Scheda «Presenza» sotto il follow-me, con `Presence: Lettura` e mai per
+    // una postazione (che non ha un non disturbare suo).
+    let presence_card = {
+        let (number, tenant) = (number.clone(), tenant.clone());
+        let visible = current_permissions().presence >= AccessLevel::Lettura;
+        move || {
+            (visible && !is_desk.get()).then(|| {
+                view! {
+                    <div class="xl:col-start-1">
+                        <PresenceCard tenant=tenant.clone() number=number.clone() />
+                    </div>
+                }
+            })
+        }
+    };
     let side = view! {
         <div class="flex flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
             <StatusCard status=status initial=detail.clone() />
@@ -777,6 +831,7 @@ pub fn ExtensionEditor(
                     />
                     <DevicesReadCard devices=detail.devices.clone() current=current />
                     {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                    {presence_card.clone()}
                     {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     {mailbox.clone().map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     <RecordOptionCard kind=RecordKind::Extension tenant=tenant.clone() name=number.clone() can_write=false />
@@ -823,6 +878,7 @@ pub fn ExtensionEditor(
             <div class="xl:col-start-1">
                 {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
+            {presence_card}
             <div class="xl:col-start-1">
                 {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>

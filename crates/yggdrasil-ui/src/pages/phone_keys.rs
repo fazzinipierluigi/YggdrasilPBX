@@ -1002,7 +1002,7 @@ mod tests {
         assert_eq!(options[0], ("999".to_string(), "999".to_string()));
         let options = value_options("service", "", &m, &choices);
         assert_eq!(options[0].1, CHOOSE);
-        assert_eq!(options.len(), 6);
+        assert_eq!(options.len(), 7);
     }
 
     /// I1: la copia dal modello rifiutata mostra ogni posizione con il suo

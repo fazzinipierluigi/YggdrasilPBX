@@ -117,6 +117,7 @@ mod ui_login;
 mod ui_manage_pages;
 mod ui_personal_contacts;
 mod ui_phones;
+mod ui_presence;
 mod ui_recordings;
 mod ui_route_list_concurrency;
 mod ui_routes_declared;
