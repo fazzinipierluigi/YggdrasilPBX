@@ -18230,6 +18230,10 @@ check "dopo il riavvio di Asterisk (e il riallineamento) copia, chiave, spia e d
     f4f_state_is "$f4f_ext" 1 available
 check "SUBSCRIBE di $f4f_ext su *76$f4f_ext dopo il riavvio: confirmed (entro 30 s)" \
     wait_for 30 f4f_sub_is spia-166-riavvio "$f4f_user" "$f4f_password" "*76$f4f_ext" confirmed
+# Servizio e Asterisk riavviati: i PID di riferimento della 17 sono quelli
+# di adesso (come nelle altre sezioni che riavviano).
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
 
 echo "-- 13. riservatezza e tenant: un client di beta non riceve presence.changed di acme (e il contrario); audit presence.* solo per i cambi dell'API"
 f4f_ws_start main --header-file "$f4f_auth" --subscribe 'presence.*' --timeout 600
