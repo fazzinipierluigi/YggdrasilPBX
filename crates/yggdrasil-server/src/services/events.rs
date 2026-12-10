@@ -107,7 +107,7 @@ mod tests {
             subscription(&caller, &["*".to_string(), "call.ended".to_string()]).unwrap();
         assert_eq!(allowed.len(), 7);
         assert!(allowed.iter().all(|name| name.starts_with("call.")));
-        assert_eq!(denied, ["extension.state"]);
+        assert_eq!(denied, ["extension.state", "presence.changed"]);
         assert_eq!(
             subscription(&caller, &["call.*".to_string(), "call.nope".to_string()]),
             Err("call.nope".to_string())

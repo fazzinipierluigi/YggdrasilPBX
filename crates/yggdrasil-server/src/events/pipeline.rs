@@ -11,24 +11,28 @@
 //! l'istantanea delle chiamate aperte. `Connected`/`Disconnected` dicono al
 //! bus se ARI è raggiungibile.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 use tracing::{debug, error};
 use yggdrasil_ari::{ActiveCalls, AriCallEvent, AriClient, AriEndpoint, AriError, CallEvent};
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
-use yggdrasil_telephony::extension::list_extensions;
+use yggdrasil_telephony::extension::{is_numeric_number, list_extensions};
+use yggdrasil_telephony::presence::{self as presence_store, PresenceDoc};
 
-use super::bus::{EventBus, SnapshotChange, TenantEvent, now_ms};
+use super::bus::{EventBus, PublishedEvent, SnapshotChange, TenantEvent, now_ms};
 use super::calls::{CallSignal, CallTracker, SignalKind};
 use super::extensions::ExtensionTracker;
-use super::model::ExtensionStateData;
+use super::model::{ExtensionStateData, PresenceStateData};
+use super::presence::PRESENCE_CHANGED;
 use super::resolve::{ResolvedCall, resolve};
+use crate::services::hotdesk::HotDeskEvent;
 
 /// Tempo massimo per risolvere un evento.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -174,6 +178,19 @@ impl EndpointSource for AriClient {
     }
 }
 
+/// Solo l'ultimo cambio di ogni interno, nell'ordine dell'ultimo: più
+/// cambi nella stessa rilettura escono come un evento solo.
+fn last_per_extension(
+    changes: Vec<(String, ExtensionStateData)>,
+) -> Vec<(String, ExtensionStateData)> {
+    let mut out: Vec<(String, ExtensionStateData)> = Vec::with_capacity(changes.len());
+    for (tenant, data) in changes {
+        out.retain(|(t, d)| !(*t == tenant && d.extension == data.extension));
+        out.push((tenant, data));
+    }
+    out
+}
+
 /// Tipo del catalogo degli eventi degli interni.
 const EXTENSION_STATE: &str = "extension.state";
 
@@ -193,6 +210,18 @@ pub const EXTENSIONS_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// l'elenco del suo tenant, al più ogni [`UNKNOWN_RELOAD_MIN`]); ogni cambio
 /// del `watch` delle chiamate attive aggiorna l'attività. Pubblica
 /// `extension.state` per ogni cambiamento e tiene aggiornata l'istantanea.
+///
+/// Dal pezzo 6 della Fase 4 (spec §7, §10):
+/// - non disturbare: letto dalla copia in MongoDB con l'elenco degli
+///   interni, poi dai `presence.changed` del bus;
+/// - postazioni: lette dallo specchio `Extension::occupant` con l'elenco
+///   degli interni, poi dagli `UserEvent(YggHotDesk,…)` del dialplan e,
+///   per gli accessi e le uscite dal pannello, dagli avvisi del bus
+///   ([`EventBus::desks_changed`], che fanno rileggere lo specchio);
+/// - l'istantanea della presenza (§10.3) si semina dalla copia in MongoDB
+///   per gli interni che non ne hanno ancora una.
+///
+/// Un ricevitore del bus rimasto indietro rilegge tutto.
 pub async fn run_extension_states(
     mongo: Arc<MongoContext>,
     bus: EventBus,
@@ -201,6 +230,9 @@ pub async fn run_extension_states(
     mut events: UnboundedReceiver<CallEvent>,
     shutdown: impl Future<Output = ()>,
 ) {
+    // Prima di ogni lettura: nessun cambio resta fra lettura e ascolto.
+    let mut published = bus.subscribe();
+    let mut desk_notices = bus.desk_notices();
     let mut states = ExtensionStates {
         mongo,
         bus,
@@ -232,7 +264,33 @@ pub async fn run_extension_states(
                     event: AriCallEvent::EndpointStateChange(endpoint),
                     ..
                 }) => Step::Endpoint(endpoint),
+                Some(CallEvent::Event {
+                    event:
+                        AriCallEvent::ChannelUserevent {
+                            channel,
+                            eventname,
+                            userevent,
+                        },
+                    ..
+                }) => match HotDeskEvent::from_userevent(&eventname, &userevent) {
+                    Some(event) => Step::HotDesk(channel.name, event),
+                    None => continue,
+                },
                 Some(_) => continue,
+            },
+            received = published.recv() => match received {
+                Ok(event) => match dnd_of(&event) {
+                    Some((tenant, extension, dnd)) => Step::Dnd(tenant, extension, dnd),
+                    None => continue,
+                },
+                Err(RecvError::Lagged(_)) => Step::Reload,
+                // Il bus è di chi chiama: non si chiude mentre gira.
+                Err(RecvError::Closed) => break,
+            },
+            received = desk_notices.recv() => match received {
+                Ok(tenant) => Step::Desks(tenant),
+                Err(RecvError::Lagged(_)) => Step::Reload,
+                Err(RecvError::Closed) => break,
             },
         };
         // Lo spegnimento interrompe anche una lettura in corso.
@@ -248,6 +306,27 @@ enum Step {
     Reload,
     Calls(ActiveCalls),
     Endpoint(AriEndpoint),
+    /// Non disturbare di un interno da un `presence.changed`: tenant,
+    /// interno, valore.
+    Dnd(String, String, bool),
+    /// `YggHotDesk` dal canale (nome) del telefono della postazione.
+    HotDesk(String, HotDeskEvent),
+    /// Postazioni del tenant cambiate dal pannello.
+    Desks(String),
+}
+
+/// Tenant, interno e non disturbare di un `presence.changed` pubblicato.
+fn dnd_of(event: &PublishedEvent) -> Option<(String, String, bool)> {
+    if event.kind != PRESENCE_CHANGED {
+        return None;
+    }
+    let envelope: serde_json::Value = serde_json::from_str(&event.full).ok()?;
+    let data = envelope.get("data")?;
+    Some((
+        event.tenant.clone(),
+        data.get("extension")?.as_str()?.to_string(),
+        data.get("dnd")?.as_bool()?,
+    ))
 }
 
 struct ExtensionStates {
@@ -272,6 +351,21 @@ impl ExtensionStates {
                 self.publish(changes);
             }
             Step::Endpoint(endpoint) => self.endpoint_changed(&endpoint).await,
+            Step::Dnd(tenant, extension, dnd) => {
+                let changes = self.tracker.set_dnd(&tenant, &extension, dnd);
+                self.publish(changes);
+            }
+            Step::HotDesk(channel, event) => {
+                if let Some(tenant) = yggdrasil_ari::tenant_of(&channel, &self.slugs) {
+                    let changes = self.tracker.hotdesk_event(&tenant, &event);
+                    self.publish(changes);
+                }
+            }
+            Step::Desks(tenant) => {
+                if self.slugs.contains(&tenant) {
+                    self.load_extensions(&tenant).await;
+                }
+            }
         }
     }
 
@@ -298,6 +392,8 @@ impl ExtensionStates {
             .collect();
         for tenant in gone {
             self.set_extensions(&tenant, Vec::new());
+            let changes = self.tracker.forget_tenant(&tenant);
+            self.publish(changes);
             self.loaded.remove(&tenant);
         }
         for tenant in self.slugs.clone() {
@@ -326,32 +422,90 @@ impl ExtensionStates {
         self.load_extensions(&tenant).await;
     }
 
-    /// Rilegge l'elenco degli interni (numero e nome) di un tenant.
+    /// Rilegge di un tenant l'elenco degli interni (numero e nome; le
+    /// postazioni a parte, con il loro occupante) e la copia della presenza.
     async fn load_extensions(&mut self, tenant: &str) {
         let Ok(slug) = TenantSlug::parse(tenant) else {
             return;
         };
-        let read = tokio::time::timeout(
-            EXTENSIONS_READ_TIMEOUT,
-            list_extensions(&self.mongo.tenant(&slug)),
-        )
+        let db = self.mongo.tenant(&slug);
+        let read = tokio::time::timeout(EXTENSIONS_READ_TIMEOUT, async {
+            let extensions = list_extensions(&db).await?;
+            let presence = presence_store::list(&db, None, u32::MAX).await?;
+            Ok::<_, yggdrasil_telephony::TelephonyError>((extensions, presence))
+        })
         .await;
-        match read {
-            Ok(Ok(extensions)) => self.set_extensions(
-                tenant,
-                extensions
-                    .into_iter()
-                    .map(|e| (e.number, e.display_name))
-                    .collect(),
-            ),
-            Ok(Err(_)) => error!(
-                tenant,
-                "stato degli interni: elenco degli interni non letto"
-            ),
-            Err(_) => error!(
-                tenant,
-                "stato degli interni: elenco degli interni non letto in tempo"
-            ),
+        let (extensions, presence) = match read {
+            Ok(Ok(read)) => read,
+            Ok(Err(_)) => {
+                error!(
+                    tenant,
+                    "stato degli interni: elenco degli interni non letto"
+                );
+                return;
+            }
+            Err(_) => {
+                error!(
+                    tenant,
+                    "stato degli interni: elenco degli interni non letto in tempo"
+                );
+                return;
+            }
+        };
+        let (desks, users): (Vec<_>, Vec<_>) = extensions.into_iter().partition(|e| e.hot_desk);
+        let numbers: HashSet<&str> = users.iter().map(|e| e.number.as_str()).collect();
+        // Occupante valido: un interno di sole cifre che non è una
+        // postazione (come lo specchio).
+        let occupancy: BTreeMap<String, String> = desks
+            .iter()
+            .filter_map(|desk| {
+                let occupant = desk.occupant.as_ref()?;
+                (is_numeric_number(occupant) && numbers.contains(occupant.as_str()))
+                    .then(|| (desk.number.clone(), occupant.clone()))
+            })
+            .collect();
+        let presence: HashMap<String, PresenceDoc> = presence
+            .into_iter()
+            .map(|doc| (doc.extension.clone(), doc))
+            .collect();
+        let in_dnd: BTreeSet<String> = users
+            .iter()
+            .filter(|e| presence.get(&e.number).is_some_and(|doc| doc.dnd))
+            .map(|e| e.number.clone())
+            .collect();
+        let seeds: Vec<PresenceStateData> = users
+            .iter()
+            .map(|e| {
+                let doc = presence
+                    .get(&e.number)
+                    .cloned()
+                    .unwrap_or_else(|| PresenceDoc::new(&e.number));
+                PresenceStateData {
+                    extension: e.number.clone(),
+                    name: e.display_name.clone(),
+                    dnd: doc.dnd,
+                    status: doc.status,
+                }
+            })
+            .collect();
+        let mut changes = Vec::new();
+        changes.extend(self.tracker.set_desk_numbers(
+            tenant,
+            desks.iter().map(|desk| desk.number.clone()).collect(),
+        ));
+        changes.extend(self.tracker.set_desks(tenant, occupancy));
+        changes.extend(self.tracker.set_dnd_all(tenant, in_dnd));
+        self.publish(changes);
+        self.set_extensions(
+            tenant,
+            users
+                .into_iter()
+                .map(|e| (e.number, e.display_name))
+                .collect(),
+        );
+        for seed in seeds {
+            self.bus
+                .update_snapshot(tenant, SnapshotChange::SeedPresence(seed));
         }
     }
 
@@ -377,6 +531,7 @@ impl ExtensionStates {
     }
 
     fn publish(&self, changes: Vec<(String, ExtensionStateData)>) {
+        let changes = last_per_extension(changes);
         for (tenant, data) in changes {
             let value = serde_json::to_value(&data).unwrap_or_default();
             self.bus.publish(TenantEvent {

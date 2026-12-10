@@ -1,8 +1,8 @@
 //! Catalogo dei tipi di evento: nome, permesso (modulo e livello del RBAC)
 //! e descrizione. Da qui nascono `GET /api/v1/events/types`, il controllo
 //! della sottoscrizione e gli schemi dell'OpenAPI. Un pezzo che aggiunge un
-//! tipo lo aggiunge qui con il suo permesso; `presence.*` è riservato al
-//! pezzo 6.
+//! tipo lo aggiunge qui con il suo permesso. `presence.changed` è del
+//! pezzo 6 della Fase 4.
 
 use yggdrasil_acl::{Level, Module};
 
@@ -29,7 +29,7 @@ const fn call(name: &'static str, description: &'static str) -> EventType {
 }
 
 /// I tipi di evento, nell'ordine della spec.
-pub const CATALOG: [EventType; 8] = [
+pub const CATALOG: [EventType; 9] = [
     call(
         "call.started",
         "Prima apparizione di una chiamata (nuovo linkedid).",
@@ -58,6 +58,12 @@ pub const CATALOG: [EventType; 8] = [
         level: Level::Elenco,
         description: "Cambia la registrazione o l'attività di un interno.",
     },
+    EventType {
+        name: "presence.changed",
+        module: Module::Presence,
+        level: Level::Elenco,
+        description: "Cambia il non disturbare o lo stato manuale di un interno.",
+    },
 ];
 
 /// Il tipo con questo nome esatto.
@@ -67,7 +73,7 @@ pub fn find(name: &str) -> Option<&'static EventType> {
 
 /// I tipi indicati da un nome della sottoscrizione: un tipo esatto,
 /// `<gruppo>.*` o `*`. `None` se il nome non indica alcun tipo del catalogo
-/// (sconosciuto, vuoto o riservato come `presence.*`).
+/// (sconosciuto o vuoto).
 pub fn expand(pattern: &str) -> Option<Vec<&'static EventType>> {
     if pattern == "*" {
         return Some(CATALOG.iter().collect());
@@ -104,7 +110,7 @@ mod tests {
             "call.transferred",
             "call.ended",
         ];
-        assert_eq!(CATALOG.len(), 8);
+        assert_eq!(CATALOG.len(), 9);
         for (t, name) in CATALOG.iter().zip(calls) {
             assert_eq!(t.name, name);
             assert_eq!(t.module, Module::ActiveCalls);
@@ -114,20 +120,24 @@ mod tests {
         assert_eq!(CATALOG[7].name, "extension.state");
         assert_eq!(CATALOG[7].module, Module::Extensions);
         assert_eq!(CATALOG[7].level, Level::Elenco);
+        assert_eq!(CATALOG[8].name, "presence.changed");
+        assert_eq!(CATALOG[8].module, Module::Presence);
+        assert_eq!(CATALOG[8].level, Level::Elenco);
         assert_eq!(find("call.held").map(|t| t.name), Some("call.held"));
         assert!(find("call.*").is_none());
     }
 
     #[test]
     fn expand_patterns() {
-        assert_eq!(expand("*").unwrap().len(), 8);
+        assert_eq!(expand("*").unwrap().len(), 9);
         let calls = expand("call.*").unwrap();
         assert_eq!(calls.len(), 7);
         assert!(calls.iter().all(|t| t.name.starts_with("call.")));
         assert_eq!(names(&expand("extension.*").unwrap()), ["extension.state"]);
         assert_eq!(names(&expand("call.ended").unwrap()), ["call.ended"]);
+        assert_eq!(names(&expand("presence.*").unwrap()), ["presence.changed"]);
         for bad in [
-            "presence.*",
+            "presence.x",
             "call.nope",
             "",
             "call",

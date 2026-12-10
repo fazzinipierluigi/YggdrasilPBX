@@ -50,6 +50,7 @@ mod directory_http;
 mod end_to_end_auth;
 mod events_calls;
 mod events_extensions;
+mod events_presence;
 mod extensions;
 mod firmware_api;
 mod health;

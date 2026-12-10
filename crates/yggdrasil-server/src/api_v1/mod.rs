@@ -749,6 +749,8 @@ inventory::submit! {
         crate::events::model::CallEventData,
         crate::events::model::CallEventView,
         crate::events::model::ExtensionStateData,
+        crate::events::model::PresenceChangedData,
+        crate::events::model::PresenceStateData,
         crate::events::ws::ClientMessage,
         crate::events::ws::ServerMessage,
     )),

@@ -420,6 +420,8 @@ pub async fn login(
         .map(|extension| extension.number)
         .collect();
     run_operation(state, tenant, Operation::Login { desk, user }).await?;
+    // Lo stato degli interni (`extension.state`) rilegge lo specchio.
+    state.services.events().desks_changed(tenant.slug.as_str());
     lights.insert(0, desk.to_string());
     super::presence::refresh_desks(state, tenant, &lights).await;
     Ok(())
@@ -434,6 +436,7 @@ pub async fn logout(
 ) -> Result<(), ServiceError> {
     find_desk(tenant, desk).await?;
     run_operation(state, tenant, Operation::FreeDesk { desk }).await?;
+    state.services.events().desks_changed(tenant.slug.as_str());
     super::presence::refresh_desks(state, tenant, &[desk.to_string()]).await;
     Ok(())
 }

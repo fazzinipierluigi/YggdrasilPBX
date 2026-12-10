@@ -6,6 +6,7 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
+use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
 
 use crate::api_v1::cdr::{PartyView, StepView};
 
@@ -22,7 +23,8 @@ pub struct EventEnvelope {
     /// Slug del tenant.
     pub tenant: String,
     /// Dati del tipo: [`CallEventData`] per `call.*`,
-    /// [`ExtensionStateData`] per `extension.state`.
+    /// [`ExtensionStateData`] per `extension.state`,
+    /// [`PresenceChangedData`] per `presence.changed`.
     #[schema(value_type = Object)]
     pub data: serde_json::Value,
 }
@@ -95,6 +97,60 @@ pub struct ExtensionStateData {
     pub status: ExtensionStatus,
     /// Un canale dell'interno squilla (anche mentre è occupato).
     pub ringing: bool,
+    /// Non disturbare attivo (la copia in MongoDB). Non cambia `status`:
+    /// un interno libero in non disturbare è `idle`.
+    pub dnd: bool,
+    /// Postazione condivisa occupata dall'interno, `null` senza: i suoi
+    /// canali e la sua registrazione contano per l'interno.
+    pub desk: Option<String>,
+}
+
+/// Presenza di un interno nell'istantanea della sottoscrizione a
+/// `presence.changed`: la forma di [`PresenceChangedData`] senza `changed`
+/// e `source`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PresenceStateData {
+    /// Numero dell'interno.
+    pub extension: String,
+    /// Nome visualizzato dell'interno.
+    pub name: String,
+    /// Non disturbare attivo.
+    pub dnd: bool,
+    /// Stato manuale: `available`, `away`, `meeting`, `break`,
+    /// `out_of_office`.
+    #[schema(value_type = String)]
+    pub status: PresenceStatus,
+}
+
+/// `data` di `presence.changed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PresenceChangedData {
+    /// Numero dell'interno.
+    pub extension: String,
+    /// Nome visualizzato dell'interno.
+    pub name: String,
+    /// Non disturbare attuale.
+    pub dnd: bool,
+    /// Stato manuale attuale.
+    #[schema(value_type = String)]
+    pub status: PresenceStatus,
+    /// Cosa è cambiato: `dnd`, `status` o tutti e due.
+    pub changed: Vec<String>,
+    /// Origine del cambio: `phone`, `api`, `panel`, `tui`, `sync`.
+    #[schema(value_type = String)]
+    pub source: PresenceSource,
+}
+
+impl PresenceChangedData {
+    /// La presenza attuale, senza `changed` e `source`.
+    pub fn state(&self) -> PresenceStateData {
+        PresenceStateData {
+            extension: self.extension.clone(),
+            name: self.name.clone(),
+            dnd: self.dnd,
+            status: self.status,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -161,6 +217,8 @@ mod tests {
             registered: true,
             status: ExtensionStatus::Busy,
             ringing: true,
+            dnd: true,
+            desk: Some("190".to_string()),
         };
         let envelope = EventEnvelope {
             id: "18c-1".to_string(),
@@ -175,7 +233,7 @@ mod tests {
                 "id": "18c-1", "type": "extension.state", "at": "2026-12-10T09:15:00Z",
                 "tenant": "acme",
                 "data": {"extension": "101", "name": "Anna", "registered": true,
-                    "status": "busy", "ringing": true}
+                    "status": "busy", "ringing": true, "dnd": true, "desk": "190"}
             })
         );
     }
