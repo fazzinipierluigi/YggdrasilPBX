@@ -1284,6 +1284,110 @@ async fn attended_transfer_complete_with_fake() {
     h.assert_markers_clean();
 }
 
+/// Assistito aperto da 100 verso 102, con la consultazione risposta.
+async fn consulting(h: &Harness) {
+    h.talking().await;
+    let attended = Command::Transfer {
+        to: "102".to_string(),
+        mode: TransferMode::Attended,
+    };
+    assert_eq!(h.command("100", attended).await, Ok(()));
+    h.answered(CNS);
+    h.wait_until(
+        || {
+            h.registry
+                .by_linkedid(LINKEDID)
+                .and_then(|c| c.consultation)
+                == Some(("102".to_string(), true))
+        },
+        "consultazione risposta",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn complete_acts_for_holder_whoever_asks() {
+    // Il trasferito chiede il completamento: agisce comunque chi ha aperto.
+    let h = harness().await;
+    consulting(&h).await;
+    assert_eq!(h.command("101", Command::Complete).await, Ok(()));
+    assert!(h.ari.has(&format!("hangup {U}")));
+    assert_eq!(
+        h.marker("api_transfer").1,
+        vars(&[
+            ("kind", "api_transfer"),
+            ("from", "100"),
+            ("mode", "attended")
+        ])
+    );
+    assert_eq!(
+        h.marker("api_resume").1,
+        vars(&[("kind", "api_resume"), ("party", "100")])
+    );
+    h.assert_markers_clean();
+}
+
+#[tokio::test]
+async fn complete_without_extension_acts_for_holder() {
+    let h = harness().await;
+    consulting(&h).await;
+    let mut receiver = h.request(
+        "acme",
+        None,
+        Command::Complete,
+        Instant::now() + REQUEST_TTL,
+    );
+    assert_eq!(wait_reply(&mut receiver).await, Ok(()));
+    assert_eq!(
+        h.marker("api_transfer").1,
+        vars(&[
+            ("kind", "api_transfer"),
+            ("from", "100"),
+            ("mode", "attended")
+        ])
+    );
+    assert_eq!(
+        h.marker("api_resume").1,
+        vars(&[("kind", "api_resume"), ("party", "100")])
+    );
+}
+
+#[tokio::test]
+async fn cancel_acts_for_holder_whoever_asks() {
+    for extension in [None, Some("101")] {
+        let h = harness().await;
+        consulting(&h).await;
+        let mut receiver = h.request(
+            "acme",
+            extension,
+            Command::Cancel,
+            Instant::now() + REQUEST_TTL,
+        );
+        assert_eq!(wait_reply(&mut receiver).await, Ok(()), "{extension:?}");
+        assert!(h.ari.has(&format!("hangup {CNS}")));
+        assert_eq!(
+            h.marker("api_resume").1,
+            vars(&[("kind", "api_resume"), ("party", "100")]),
+            "{extension:?}"
+        );
+        assert_eq!(h.registry.by_linkedid(LINKEDID).unwrap().held_by, None);
+    }
+}
+
+#[tokio::test]
+async fn resume_tolerates_side_already_in_main() {
+    let h = harness().await;
+    h.talking().await;
+    assert_eq!(h.command("100", Command::Hold).await, Ok(()));
+    // 409: il lato è già nel bridge principale.
+    h.ari.fail("add_to_bridge", 409, 1);
+    assert_eq!(h.command("100", Command::Resume).await, Ok(()));
+    let call = h.registry.by_linkedid(LINKEDID).unwrap();
+    assert_eq!(call.held_by, None);
+    assert_eq!(call.state, ControlState::Talking);
+    assert!(!h.ari.has(&format!("hangup {U}")));
+}
+
 #[tokio::test]
 async fn automatic_cancel_marker_has_holder() {
     let h = harness().await;
@@ -1472,6 +1576,21 @@ async fn reconcile_cancels_interrupted_consultation() {
 }
 
 #[tokio::test]
+async fn reconcile_held_party_not_back_is_closed() {
+    // Il canale non rientra nel principale: chiuso, mai isolato.
+    let h = harness().await;
+    h.phone_channels();
+    h.ari.add_bridge(BRIDGE, &[U]);
+    h.ari.add_bridge(HOLD, &[LEG]);
+    h.ari.fail("add_to_bridge", 500, 1);
+    h.connected();
+    h.wait_for(&format!("destroy {HOLD}")).await;
+    h.settle().await;
+    assert!(h.ari.last(&format!("hangup {LEG}")) < h.ari.last(&format!("destroy {HOLD}")));
+    assert!(h.ari.user_events().is_empty());
+}
+
+#[tokio::test]
 async fn reconcile_hold_bridge_without_main() {
     let h = harness().await;
     h.phone_channels();
@@ -1554,6 +1673,49 @@ async fn reconcile_cns_like_leg() {
     assert!(!call.answered);
     assert_eq!(call.state, ControlState::Ringing);
     assert_eq!(call.leg_channel, cns);
+    // Dopo un trasferimento fatto da chi chiama restano gamba e
+    // consultazione, nessun canale fuori dal server: la consultazione fa da
+    // chi chiama.
+    let moved = h.registry.calls_of("acme");
+    assert!(moved.iter().all(|c| c.bridge_id != "ygg-call-1795506737.8"));
+    h.ari.add_channel(live(
+        "ygg-leg-1795506737.8",
+        "Local/1795506737.8@tenant-acme-sys_dleg-00000009;1",
+        "Up",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.ari.add_channel(live(
+        "ygg-cns-1795506737.8-1",
+        "Local/102@tenant-acme-sys_cmdas_100-00000010;1",
+        "Up",
+        "yggdrasil-calls,leg,acme",
+    ));
+    h.ari.add_bridge(
+        "ygg-call-1795506737.8",
+        &["ygg-leg-1795506737.8", "ygg-cns-1795506737.8-1"],
+    );
+    h.connected();
+    h.wait_until(
+        || {
+            h.registry
+                .calls_of("acme")
+                .iter()
+                .any(|c| c.bridge_id == "ygg-call-1795506737.8")
+        },
+        "sessione ricostruita",
+    )
+    .await;
+    let call = h
+        .registry
+        .calls_of("acme")
+        .into_iter()
+        .find(|c| c.bridge_id == "ygg-call-1795506737.8")
+        .unwrap();
+    assert!(call.answered);
+    assert_eq!(call.caller_channel, "ygg-cns-1795506737.8-1");
+    assert_eq!(call.leg_channel, "ygg-leg-1795506737.8");
+    assert!(!h.ari.has("hangup ygg-leg-1795506737.8"));
+    assert!(!h.ari.has("hangup ygg-cns-1795506737.8-1"));
 }
 
 /// Buffer in cui un subscriber di `tracing` scrive i log del test.

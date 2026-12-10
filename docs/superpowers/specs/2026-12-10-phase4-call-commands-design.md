@@ -304,6 +304,10 @@ pezzo 4 si registra già quando la gamba squilla (`Ringing`, `answered: false`),
 risposta, così si può riagganciare anche mentre squilla; un click-to-call si registra
 all'originate. Lo stato della sessione per i comandi (`CallRegistry.state`, §9.4): `ringing`,
 `talking`, `consulting`, `transferring`.
+Nota del 2026-12-10 (Task 7): la riconciliazione registra anche le chiamate ricostruite mentre
+la gamba squilla (`answered: false`). Fa eccezione un click-to-call ricostruito mentre la
+destinazione squilla ancora: `;1` d'anello, gamba e bridge si chiudono, perché il `;1` d'anello
+non ha un esito da ricevere né un dialplan da riprendere.
 
 ### 8.1 Riaggancio
 

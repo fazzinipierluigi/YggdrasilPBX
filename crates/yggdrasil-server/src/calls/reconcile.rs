@@ -38,7 +38,7 @@
 //!   `party` vuoto: dopo un riavvio nessuno ricorda chi aveva messo in
 //!   attesa) e il bridge d'attesa si distrugge;
 //! - bridge d'attesa senza il principale: se ne chiudono i canali e lo si
-//!   distrugge;
+//!   distrugge; lo stesso per un canale che non rientra nel principale;
 //! - poi un `ygg-call-*` con più di due canali (consultazione interrotta):
 //!   si chiudono le consultazioni `ygg-cns-*` e restano i due lati;
 //! - `ygg-cns-*` vale come `ygg-leg-*` (risposta se `Up`; il `;2`, `-2`, non
@@ -409,10 +409,16 @@ async fn settle_holds(
                     );
                 }
                 if let Err(error) = ari.add_to_bridge(&main, &channel, None, false).await {
+                    // Il bridge d'attesa sta per sparire: meglio chiuso che
+                    // isolato fuori da ogni bridge.
                     tracing::warn!(
-                        "chiamate: ritorno di {channel} in {main}: {}",
+                        "chiamate: ritorno di {channel} in {main}: {}; chiuso",
                         describe(error)
                     );
+                    if let Err(error) = ari.hangup(&channel).await {
+                        tracing::warn!("chiamate: chiusura di {channel}: {}", describe(error));
+                    }
+                    report.hold_orphans_closed += 1;
                     continue;
                 }
                 let variables = marker_vars(MARKER_API_RESUME, &[(PARTY_VAR, String::new())], &[]);
@@ -456,10 +462,14 @@ async fn rebuild(
     // Un `;1` del server al posto della gamba: la gamba stessa o una
     // consultazione (che si tratta come la gamba).
     let server_leg = |id: &str| id == leg_name || is_consult(id, uniqueid);
+    // Chi chiama: il canale originale, o un canale fuori dal server; dopo
+    // un trasferimento fatto da chi chiama (gamba e consultazione, nessun
+    // canale fuori dal server) la consultazione, con la gamba di fronte.
     let caller = alive
         .iter()
         .find(|c| c.id == uniqueid)
-        .or_else(|| alive.iter().find(|c| !server_leg(&c.id)))?;
+        .or_else(|| alive.iter().find(|c| !server_leg(&c.id)))
+        .or_else(|| alive.iter().find(|c| c.id != leg_name))?;
     let leg = alive
         .iter()
         .find(|c| c.id == leg_name)

@@ -49,7 +49,10 @@
 //! - `MoveToHold`: fuori dal principale (422 tollerato), bridge d'attesa
 //!   creato la prima volta, dentro l'attesa. `MoveToMain`: fuori
 //!   dall'attesa (404 e 422 tollerati: il lato può non esserci già più),
-//!   dentro il principale con i tentativi del 422;
+//!   dentro il principale con i tentativi del 422 (409: già dentro, riuscito);
+//! - `Complete` e `Cancel` agiscono per conto di chi ha aperto la
+//!   consultazione, qualunque sia l'`extension` (che vale solo per
+//!   `not_a_party`);
 //! - `StopHoldMusic` tratta 404 e 409 come riusciti (V3: il bridge d'attesa
 //!   vuoto ha già fermato la musica); `StopRingTone` tollera il 404 (tono
 //!   già finito); il marcatore prova i canali vivi della chiamata e passa
@@ -505,6 +508,13 @@ impl Runner {
             },
             None => (None, String::new()),
         };
+        // Completamento e annullamento agiscono sempre per conto di chi ha
+        // aperto la consultazione (spec §9.3): `extension` vale solo per
+        // `not_a_party`.
+        let (actor, actor_side) = match (&command, self.state().held_by.clone()) {
+            (Command::Complete | Command::Cancel, Some(holder)) => (holder, session.held_by()),
+            _ => (actor, side),
+        };
         if let Command::Transfer {
             to,
             mode: TransferMode::Attended,
@@ -522,7 +532,7 @@ impl Runner {
         {
             let mut state = self.state();
             state.reply = None;
-            state.actor_side = side;
+            state.actor_side = actor_side;
         }
         self.drive(session, Input::Command { command, side }, &actor)
             .await;
@@ -737,9 +747,12 @@ impl Runner {
                     .await
                 {
                     Err(error) if !matches!(status(&error), Some(404 | 422)) => Err(error),
-                    _ => self.add_to_bridge(&bridge, channel).await,
+                    // 409: il canale è già nel principale.
+                    _ => tolerate(self.add_to_bridge(&bridge, channel).await, &[409]),
                 }
             }
+            // Classe predefinita di Asterisk, come l'attesa dal telefono: la
+            // classe del tenant (spec §8.2) quando esisterà.
             Action::StartHoldMusic => ari.start_bridge_moh(&session.hold_bridge(), None).await,
             Action::StopHoldMusic => tolerate(
                 ari.stop_bridge_moh(&session.hold_bridge()).await,
