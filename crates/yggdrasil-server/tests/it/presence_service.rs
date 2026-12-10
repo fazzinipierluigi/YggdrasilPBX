@@ -1016,6 +1016,70 @@ async fn concurrent_api_and_phone_ordered() {
     task.stop().await;
 }
 
+/// Un solo scrittore: un `*78` del telefono (E1) è già in coda quando
+/// arriva la risposta di un `PATCH` che spegne (R2). La risposta sveglia la
+/// richiesta prima che il task abbia applicato E1, ma la copia segue l'ordine
+/// della coda: prima E1, poi R2. Chiave e copia finiscono spente, l'ultimo
+/// annuncio è `dnd: false` e una `GET` dopo il 200 dice lo stesso.
+#[tokio::test]
+async fn reply_waits_for_earlier_phone_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mongo = common::start().await;
+    let fake = Fake::new();
+    let state = state(&mongo, tmp.path(), Some(fake.clone())).await;
+    let ctx = setup(&state).await;
+    let mut observer = state.hotdesk.presence.observe();
+
+    // Il task degli eventi parte dopo: E1 e R2 restano in coda.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    *fake.events.lock().unwrap() = Some(tx.clone());
+    fake.set_key("101", "1");
+    tx.send(phone_event("101", true, false)).unwrap();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let cancelled = stop.clone();
+    let task_state = state.clone();
+    let start_later = async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // In un `Option`: il blocco non restituisce direttamente un futuro.
+        Some(tokio::spawn(presence::run_presence_events(
+            task_state.mongo.clone(),
+            task_state.hotdesk.clone(),
+            task_state.services.events().clone(),
+            rx,
+            async move { cancelled.cancelled().await },
+        )))
+    };
+    let write = presence::patch(
+        &state,
+        &ctx,
+        ACTOR,
+        &PresenceScope::All,
+        "101",
+        Some(false),
+        None,
+        PresenceSource::Api,
+    );
+    let (view, task) = tokio::join!(write, start_later);
+    let view = view.unwrap();
+    assert!(!view.dnd);
+    assert_eq!(fake.key_of("101").as_deref(), Some("0"));
+    let changes = wait_changes(&mut observer, 2).await;
+    assert!(changes[0].dnd);
+    assert_eq!(changes[0].source, PresenceSource::Phone);
+    assert!(!changes[1].dnd);
+    assert_eq!(changes[1].source, PresenceSource::Api);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(drain(&mut observer).is_empty());
+    assert!(!copy(&ctx, "101").await.dnd);
+    let read = presence::get(&state, &ctx, &PresenceScope::All, "101")
+        .await
+        .unwrap();
+    assert_eq!(read.dnd, view.dnd);
+
+    stop.cancel();
+    task.unwrap().await.unwrap();
+}
+
 #[tokio::test]
 async fn foreign_slug_ignored() {
     let tmp = tempfile::tempdir().unwrap();

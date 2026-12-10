@@ -11,12 +11,15 @@
 //!   cambia solo dopo la risposta con il suo `req`. Le scritture di un
 //!   tenant passano da un lucchetto (§11.3); i codici dal telefono no (li
 //!   serializza Asterisk sulla chiave).
-//! - **Copia**: ogni `YggDnd` (risposta a una richiesta o cambio dal
-//!   telefono) passa da [`apply_dnd`], sotto un lucchetto unico: un `req`
-//!   già applicato non si riapplica (la risposta arriva sia al client che
-//!   l'aspetta sia, come evento, a [`run_presence_events`]), e la copia
-//!   segue l'ordine degli eventi. Con `prev` uguale a `dnd` la chiave non è
-//!   cambiata: se cambia la copia, era lei indietro (origine `sync`).
+//! - **Copia**: un solo scrittore, [`run_presence_events`], che applica
+//!   ogni `YggDnd` (risposta a una richiesta o cambio dal telefono)
+//!   nell'ordine della coda con [`apply_dnd`], sotto un lucchetto unico. La
+//!   risposta a una richiesta sveglia anche il client che l'aspetta (via
+//!   `deliver`, prima della coda): la richiesta aspetta che il task l'abbia
+//!   applicata ([`apply_reply`]) e la scrive da sé solo se il task non lo fa
+//!   entro [`EVENT_WAIT`]. Un `req` già applicato non si riapplica. Con
+//!   `prev` uguale a `dnd` la chiave non è cambiata: se cambia la copia, era
+//!   lei indietro (origine `sync`).
 //! - **Annunci**: ogni cambio vero della copia o dello stato passa da
 //!   [`crate::events::presence::announce`].
 //! - **Riallineamento** ([`reconcile_presence`], §6.5): a ogni connessione
@@ -70,6 +73,13 @@ const RECONCILE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `req` delle risposte già applicate alla copia che si ricordano.
 const APPLIED_MEMORY: usize = 1024;
+
+/// Attesa massima perché il task degli eventi applichi la risposta di una
+/// richiesta. Fra `deliver` e il task ci sono solo due canali in memoria e
+/// le scritture in coda prima: di solito millisecondi. Con il timeout di
+/// `ygg-dnd` (`yggdrasil_ari::ASTDB_TIMEOUT`, 3 s) resta dentro i 5 s della
+/// spec §9.5.
+const EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Nome dell'evento del dialplan.
 const DND_EVENT: &str = yggdrasil_ari::DND_EVENT;
@@ -146,19 +156,28 @@ struct CopyState {
     /// Eventi applicati per (`slug`, interno): il riallineamento non
     /// sovrascrive un evento arrivato dopo la sua lettura di AstDB.
     versions: HashMap<(String, String), u64>,
+    /// Richieste del servizio che aspettano che il task degli eventi abbia
+    /// applicato la loro risposta, per `req`.
+    waiting: HashMap<String, tokio::sync::oneshot::Sender<()>>,
 }
 
 impl CopyState {
-    /// `false` se `req` era già stato applicato; altrimenti lo ricorda.
-    fn first_time(&mut self, req: &str) -> bool {
-        if self.applied.iter().any(|seen| seen == req) {
-            return false;
+    /// `true` se `req` è già stato applicato.
+    fn seen(&self, req: &str) -> bool {
+        self.applied.iter().any(|seen| seen == req)
+    }
+
+    /// Ricorda `req` come applicato e sveglia chi lo aspetta.
+    fn remember(&mut self, req: &str) {
+        if !self.seen(req) {
+            if self.applied.len() == APPLIED_MEMORY {
+                self.applied.pop_front();
+            }
+            self.applied.push_back(req.to_string());
         }
-        if self.applied.len() == APPLIED_MEMORY {
-            self.applied.pop_front();
+        if let Some(waiter) = self.waiting.remove(req) {
+            let _ = waiter.send(());
         }
-        self.applied.push_back(req.to_string());
-        true
     }
 
     fn bump(&mut self, slug: &str, extension: &str) {
@@ -385,7 +404,7 @@ pub async fn set_dnd(
             tracing::warn!(tenant = slug, "non disturbare non scritto: {error}");
             unavailable()
         })?;
-    apply_dnd(
+    apply_reply(
         &ctx.db,
         state.services.events(),
         presence,
@@ -422,25 +441,30 @@ pub async fn set_status(
     let changed = store::set_status(&ctx.db, &found.number, status, DateTime::now())
         .await
         .map_err(ServiceError::internal)?;
-    let current = read_view(ctx, &found).await?;
-    if changed {
-        let subject = format!("extension {} status {}", found.number, status.as_str());
-        record_audit(ctx, actor, audit::PRESENCE_STATUS, &subject).await;
-        announce(
-            state.services.events(),
-            &state.hotdesk.presence,
-            ctx.slug.as_str(),
-            &PresenceChange {
-                tenant: ctx.slug.as_str().to_string(),
-                extension: current.extension.clone(),
-                name: current.name.clone(),
-                dnd: current.dnd,
-                status: current.status,
-                changed: vec!["status"],
-                source,
-            },
-        );
+    if !changed {
+        return read_view(ctx, &found).await;
     }
+    let subject = format!("extension {} status {}", found.number, status.as_str());
+    record_audit(ctx, actor, audit::PRESENCE_STATUS, &subject).await;
+    // Sotto il lucchetto della copia: il `dnd` annunciato è quello attuale,
+    // non uno sorpassato da un `YggDnd` applicato nel frattempo.
+    let copy = state.hotdesk.presence.copy.lock().await;
+    let current = read_view(ctx, &found).await?;
+    announce(
+        state.services.events(),
+        &state.hotdesk.presence,
+        ctx.slug.as_str(),
+        &PresenceChange {
+            tenant: ctx.slug.as_str().to_string(),
+            extension: current.extension.clone(),
+            name: current.name.clone(),
+            dnd: current.dnd,
+            status: current.status,
+            changed: vec!["status"],
+            source,
+        },
+    );
+    drop(copy);
     Ok(current)
 }
 
@@ -484,7 +508,9 @@ struct DndUpdate<'a> {
 
 /// Copia un `YggDnd` sotto il lucchetto della copia, una volta sola per
 /// `req`, e annuncia se la copia cambia. Un interno che non esiste (o è una
-/// postazione) non ha copia. `true` se la copia è cambiata.
+/// postazione) non ha copia. Il `req` si ricorda (e chi lo aspetta si
+/// sveglia) solo dopo una scrittura riuscita; se fallisce, chi lo aspetta
+/// lo sa subito e lo scrive da sé. `true` se la copia è cambiata.
 async fn apply_dnd(
     db: &Database,
     bus: &EventBus,
@@ -492,8 +518,9 @@ async fn apply_dnd(
     update: DndUpdate<'_>,
 ) -> Result<bool, ServiceError> {
     let mut copy = presence.copy.lock().await;
-    if let Some(req) = update.req.filter(|req| !req.is_empty())
-        && !copy.first_time(req)
+    let req = update.req.filter(|req| !req.is_empty());
+    if let Some(req) = req
+        && copy.seen(req)
     {
         return Ok(false);
     }
@@ -504,7 +531,7 @@ async fn apply_dnd(
     } else {
         update.source
     };
-    write_copy(
+    let written = write_copy(
         db,
         bus,
         presence,
@@ -513,7 +540,55 @@ async fn apply_dnd(
         update.dnd,
         source,
     )
-    .await
+    .await;
+    if let Some(req) = req {
+        match &written {
+            Ok(_) => copy.remember(req),
+            // Chi aspetta riceve la chiusura del canale e riprova da sé.
+            Err(_) => drop(copy.waiting.remove(req)),
+        }
+    }
+    written
+}
+
+/// Copia la risposta di una richiesta del servizio (`set_dnd`, semina).
+/// Un solo scrittore: la risposta arriva anche come evento a
+/// [`run_presence_events`], che la applica nell'ordine della coda, dopo gli
+/// `YggDnd` del telefono arrivati prima. Qui si aspetta che lo faccia, al
+/// più [`EVENT_WAIT`]; solo se non succede (task fermo o coda lunga) la
+/// copia si scrive da qui.
+async fn apply_reply(
+    db: &Database,
+    bus: &EventBus,
+    presence: &PresenceShared,
+    update: DndUpdate<'_>,
+) -> Result<(), ServiceError> {
+    let Some(req) = update.req.filter(|req| !req.is_empty()) else {
+        apply_dnd(db, bus, presence, update).await?;
+        return Ok(());
+    };
+    let applied = {
+        let mut copy = presence.copy.lock().await;
+        if copy.seen(req) {
+            None
+        } else {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            copy.waiting.insert(req.to_string(), tx);
+            Some(rx)
+        }
+    };
+    let Some(applied) = applied else {
+        return Ok(());
+    };
+    if let Ok(Ok(())) = tokio::time::timeout(EVENT_WAIT, applied).await {
+        return Ok(());
+    }
+    presence.copy.lock().await.waiting.remove(req);
+    tracing::warn!(
+        "presenza: risposta non applicata dal task degli eventi, copia scritta dalla richiesta"
+    );
+    apply_dnd(db, bus, presence, update).await?;
+    Ok(())
 }
 
 /// Scrive la copia (già sotto il lucchetto della copia) e annuncia il
@@ -636,8 +711,9 @@ async fn reconcile_tenant(
     bus: &EventBus,
 ) -> Result<(), ReconcileError> {
     let presence = &hotdesk.presence;
+    // Il lucchetto del tenant solo attorno a `seed` e `clear`: le letture e
+    // le spie delle postazioni non fanno aspettare le richieste (§9.5).
     let lock = presence.tenant_lock(slug);
-    let _guard = lock.lock().await;
     let extensions = domain::list_extensions(db).await.map_err(mongo_failed)?;
     let users: BTreeSet<&str> = extensions
         .iter()
@@ -658,10 +734,23 @@ async fn reconcile_tenant(
             .collect()
     };
     let numbers: Vec<&str> = users.iter().copied().collect();
-    let keys: BTreeMap<String, String> =
-        super::follow_me::stored_states(astdb, &dnd_family(slug), &numbers)
-            .await
-            .map_err(ReconcileError::AstDb)?;
+    let family = dnd_family(slug);
+    let keys: BTreeMap<String, String> = match astdb.tree(&family).await {
+        Ok(items) => items.into_iter().collect(),
+        Err(AstDbError::TooLarge { .. }) => {
+            // Oltre il limite di `tree` si leggono gli interni uno a uno:
+            // le chiavi orfane non si vedono e restano.
+            tracing::warn!(
+                tenant = slug,
+                interni = numbers.len(),
+                "presenza: troppe chiavi del non disturbare per leggerle insieme, chiavi orfane non controllate"
+            );
+            super::follow_me::stored_states(astdb, &family, &numbers)
+                .await
+                .map_err(ReconcileError::AstDb)?
+        }
+        Err(error) => return Err(ReconcileError::AstDb(error)),
+    };
     let docs: HashMap<String, PresenceDoc> = store::list(db, None, u32::MAX)
         .await
         .map_err(mongo_failed)?
@@ -695,11 +784,12 @@ async fn reconcile_tenant(
             // Chiave assente e copia accesa (backup ripristinato su un
             // Asterisk vuoto): si semina dalla copia.
             None if copy_on => {
+                let _guard = lock.lock().await;
                 let DndReply { req, dnd, prev } = astdb
                     .dnd(slug, number, DndOp::Seed, "sync")
                     .await
                     .map_err(ReconcileError::AstDb)?;
-                apply_dnd(
+                apply_reply(
                     db,
                     bus,
                     presence,
@@ -751,6 +841,7 @@ async fn reconcile_tenant(
         }
         match previous.get(number) {
             Some(first) if now.duration_since(*first) >= hotdesk.orphan_min_age => {
+                let _guard = lock.lock().await;
                 astdb
                     .dnd(slug, number, DndOp::Clear, "sync")
                     .await
@@ -1069,11 +1160,12 @@ mod tests {
     fn applied_memory_is_bounded() {
         let mut copy = CopyState::default();
         for n in 0..=APPLIED_MEMORY {
-            assert!(copy.first_time(&format!("r{n}")));
+            assert!(!copy.seen(&format!("r{n}")));
+            copy.remember(&format!("r{n}"));
         }
         assert_eq!(copy.applied.len(), APPLIED_MEMORY);
-        assert!(!copy.first_time(&format!("r{APPLIED_MEMORY}")));
+        assert!(copy.seen(&format!("r{APPLIED_MEMORY}")));
         // Il più vecchio è stato dimenticato.
-        assert!(copy.first_time("r0"));
+        assert!(!copy.seen("r0"));
     }
 }

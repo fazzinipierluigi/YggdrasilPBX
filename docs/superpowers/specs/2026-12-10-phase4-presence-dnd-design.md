@@ -529,6 +529,10 @@ La v1 usa sempre `All`.
 | 429 | come la v1 | limite di frequenza |
 | 503 | `presence_unavailable` | il cambio di `dnd` chiede Asterisk e il control context non risponde entro 5 s, o ARI non è connesso |
 
+Nota del 2026-12-10 (Task 7, fix round 1), 503 per timeout: il dialplan può aver scritto
+la chiave anche se la risposta è arrivata oltre il tempo massimo. In quel caso la copia segue
+dall'evento `YggDnd` (o dal riallineamento), senza audit: la richiesta ha già risposto 503.
+
 ### 9.6 Audit
 
 `presence.dnd` (dettagli: `extension`, `dnd`) e `presence.status` (`extension`, `status`), con
@@ -557,6 +561,10 @@ sottoscrive come gli altri gruppi.
 
 Una vista sola (nessun numero esterno). Esce quando cambia la copia in MongoDB, mai due volte
 per lo stesso cambio (un `YggDnd` con `req` di una richiesta già applicata non ripubblica).
+
+Nota del 2026-12-10 (Task 7, fix round 1): un `PATCH` con `dnd` e `status` produce due
+eventi separati, prima `changed: ["dnd"]` e poi `changed: ["status"]`, ognuno solo se cambia.
+Il servizio non emette mai `changed: ["dnd","status"]`.
 
 ### 10.2 `extension.state` (campi nuovi)
 
