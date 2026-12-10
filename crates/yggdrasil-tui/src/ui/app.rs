@@ -279,6 +279,8 @@ pub enum Submit {
     Pin(String),
     /// Chi far entrare nella postazione (il numero della postazione).
     DeskLogin(String),
+    /// Stato manuale dell'interno (il numero).
+    PresenceStatus(String),
     /// Impostazioni del tenant.
     Settings,
     /// Fuso orario del tenant.
@@ -361,6 +363,7 @@ impl Submit {
             Self::PlatformUser(save) => users::platform_op(save, form),
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
             Self::DeskLogin(desk) => Ok(extensions::desk_login_op(desk, form)),
+            Self::PresenceStatus(number) => Ok(crate::ui::presence::status_op(number, form)),
             Self::Settings => settings::op(form),
             Self::Timezone => Ok(settings::timezone_op(form)),
             Self::Schedule(save) => schedules::op(save, form),
@@ -441,6 +444,7 @@ impl Submit {
             Self::PlatformUser(save) => users::platform_done(save),
             Self::Pin(_) => "PIN impostato".to_string(),
             Self::DeskLogin(desk) => extensions::desk_login_done(desk, form),
+            Self::PresenceStatus(number) => crate::ui::presence::status_done(number, form),
             Self::Settings => settings::done(),
             Self::Timezone => settings::timezone_done(),
             Self::Schedule(save) => schedules::done(save, form),

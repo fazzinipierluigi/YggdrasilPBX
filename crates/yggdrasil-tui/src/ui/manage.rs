@@ -78,6 +78,8 @@ pub enum Fetch {
     /// Una delle letture in più del dettaglio ([`Kind::more_ops`]), con il
     /// numero dell'apertura e la posizione.
     More(u32, usize),
+    /// Lettura in più dell'elenco ([`Kind::list_more_op`]).
+    ListMore,
 }
 
 /// Creazione o modifica (con la chiave dell'elemento) di un modulo.
@@ -343,6 +345,25 @@ pub trait Kind: Clone + fmt::Debug {
     fn more_ops(_key: &str) -> Vec<Op> {
         Vec::new()
     }
+    /// [`Kind::more_ops`] secondo i permessi della sessione: una lettura
+    /// che l'utente non può fare non si chiede (darebbe un errore nel
+    /// dettaglio).
+    fn more_ops_for(key: &str, _permissions: &Permissions) -> Vec<Op> {
+        Self::more_ops(key)
+    }
+    /// Lettura in più dell'elenco, chiesta con l'elenco (la presenza degli
+    /// interni), secondo i permessi della sessione.
+    fn list_more_op(_permissions: &Permissions) -> Option<Op> {
+        None
+    }
+    /// [`Kind::header`] con la lettura in più dell'elenco.
+    fn header_more(list: &Self::List, _more: Option<&Value>) -> String {
+        Self::header(list)
+    }
+    /// [`Kind::row_line`] con la lettura in più dell'elenco.
+    fn row_line_more(row: &Self::Row, list: &Self::List, _more: Option<&Value>) -> Line<'static> {
+        Self::row_line(row, list)
+    }
     /// Righe dopo [`Kind::detail_lines`], prima degli elementi.
     fn extra_lines(_opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
         Vec::new()
@@ -363,6 +384,20 @@ pub trait Kind: Clone + fmt::Debug {
         None
     }
     fn detail_hints(_opened: &Opened<Self>) -> Vec<KeyHint> {
+        Vec::new()
+    }
+    /// Tasti del dettaglio letto con un permesso diverso da quello della
+    /// sezione (il non disturbare con `Presence: Scrittura`): la sezione
+    /// controlla da sé `permissions`. Vengono prima di
+    /// [`Kind::detail_key`] e del tasto `d` dell'elenco.
+    fn own_detail_key(
+        _key: KeyEvent,
+        _opened: &Opened<Self>,
+        _permissions: &Permissions,
+    ) -> Option<DetailKey> {
+        None
+    }
+    fn own_detail_hints(_opened: &Opened<Self>, _permissions: &Permissions) -> Vec<KeyHint> {
         Vec::new()
     }
     /// Risposte della richiesta di un [`DetailKey::Fetch`] del tasto `code`,
@@ -499,6 +534,9 @@ struct Detail<K: Kind> {
 #[derive(Debug, Clone)]
 pub struct Manage<K: Kind> {
     list: Option<K::List>,
+    /// Risposta di [`Kind::list_more_op`] (`None`: non chiesta, non ancora
+    /// arrivata o fallita).
+    list_more: Option<Value>,
     error: Option<String>,
     poll: Poll,
     query: String,
@@ -552,6 +590,7 @@ impl<K: Kind> Manage<K> {
     pub fn new() -> Self {
         Self {
             list: None,
+            list_more: None,
             error: None,
             poll: poll_for(K::LIST_PERIOD),
             query: String::new(),
@@ -595,8 +634,12 @@ impl<K: Kind> Manage<K> {
 
     pub fn tick(&mut self, ctx: &Ctx) -> Vec<Action> {
         let mut actions = Vec::new();
+        let permissions = permissions(ctx);
         if self.poll.due(ctx.now) {
             actions.push(Self::call(Fetch::List, K::list_op()));
+            if let Some(op) = K::list_more_op(&permissions) {
+                actions.push(Self::call(Fetch::ListMore, op));
+            }
         }
         if let Some(detail) = &mut self.detail
             && detail.poll.due(ctx.now)
@@ -608,7 +651,10 @@ impl<K: Kind> Manage<K> {
             if let Some(op) = K::extra_op(&detail.key) {
                 actions.push(Self::call(Fetch::Extra(detail.id), op));
             }
-            for (index, op) in K::more_ops(&detail.key).into_iter().enumerate() {
+            for (index, op) in K::more_ops_for(&detail.key, &permissions)
+                .into_iter()
+                .enumerate()
+            {
                 actions.push(Self::call(Fetch::More(detail.id, index), op));
             }
         }
@@ -674,9 +720,14 @@ impl<K: Kind> Manage<K> {
             // Tutti i tasti del dettaglio scrivono (o aprono un modulo che
             // scrive): mai con una scrittura in attesa o dati da rileggere.
             let busy = detail.saving.is_some() || detail.stale;
-            let outcome = opened
-                .filter(|_| can_write)
-                .and_then(|opened| K::detail_key(key, &opened));
+            let own = opened
+                .as_ref()
+                .and_then(|opened| K::own_detail_key(key, opened, &permissions(ctx)));
+            let outcome = own.or_else(|| {
+                opened
+                    .filter(|_| can_write)
+                    .and_then(|opened| K::detail_key(key, &opened))
+            });
             if busy && outcome.is_some() {
                 return Effects::default();
             }
@@ -779,8 +830,11 @@ impl<K: Kind> Manage<K> {
                         error: None,
                         extra: None,
                         extra_error: None,
-                        more: vec![None; K::more_ops(K::key(&row)).len()],
-                        more_errors: vec![None; K::more_ops(K::key(&row)).len()],
+                        more: vec![None; K::more_ops_for(K::key(&row), &permissions(ctx)).len()],
+                        more_errors: vec![
+                            None;
+                            K::more_ops_for(K::key(&row), &permissions(ctx)).len()
+                        ],
                         cursor: 0,
                         saving: None,
                         stale: false,
@@ -890,6 +944,10 @@ impl<K: Kind> Manage<K> {
                         self.error = Some(error.message);
                     }
                 }
+                Effects::default()
+            }
+            Fetch::ListMore => {
+                self.list_more = result.ok();
                 Effects::default()
             }
             Fetch::Detail(id) => {
@@ -1071,6 +1129,9 @@ impl<K: Kind> Manage<K> {
                 .is_some_and(|opened| opened.cursor.is_some());
             keys.push(("↑↓", if choosing { "scegli" } else { "scorri" }));
             // Prima di quelli della riga: la barra in basso si taglia.
+            if let Some(opened) = &opened {
+                keys.extend(K::own_detail_hints(opened, &permissions(ctx)));
+            }
             if can_write && let Some(opened) = &opened {
                 keys.extend(K::detail_hints(opened));
             }
@@ -1087,7 +1148,10 @@ impl<K: Kind> Manage<K> {
         if can_write && let Some(row) = &current {
             if K::EDITABLE {
                 keys.push(("e", "modifica"));
-                keys.push(("d", "elimina"));
+                // Nel dettaglio `d` può essere già di un tasto proprio.
+                if !keys.iter().any(|(key, _)| *key == "d") {
+                    keys.push(("d", "elimina"));
+                }
             }
             if let Some(list) = &self.list {
                 keys.extend(K::extra_hints(row, list, !self.query.is_empty()));
@@ -1220,14 +1284,14 @@ impl<K: Kind> Manage<K> {
             return;
         }
         lines.push(Line::styled(
-            format!("  {}", K::header(list)),
+            format!("  {}", K::header_more(list, self.list_more.as_ref())),
             Style::new().add_modifier(Modifier::BOLD),
         ));
         let top = lines.len();
         for (index, row) in visible.iter().enumerate() {
             let selected = index == self.selected;
             let mut spans = vec![Span::raw(if selected { "› " } else { "  " })];
-            spans.extend(K::row_line(row, list).spans);
+            spans.extend(K::row_line_more(row, list, self.list_more.as_ref()).spans);
             let mut line = Line::from(spans);
             if selected {
                 line = line.style(Style::new().add_modifier(Modifier::REVERSED));

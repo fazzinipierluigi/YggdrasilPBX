@@ -10,7 +10,8 @@
 //! postazioni (mai mostrato, il campo si svuota) oppure, per una
 //! postazione, chi far entrare e "libera". Le regole le applica il
 //! servizio: la TUI manda solo i valori del modulo. In fondo al dettaglio
-//! il follow-me (`ui/follow_me.rs`).
+//! il follow-me (`ui/follow_me.rs`), poi la presenza (`ui/presence.rs`,
+//! con i suoi permessi) e il filtro segretaria.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
@@ -37,7 +38,7 @@ use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices,
     ExtensionInput, ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage,
     LinkableUserView, LinkedUserView, MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin,
-    SipCredentials,
+    PresenceView, SipCredentials,
 };
 
 use crate::protocol::{Op, RecordTarget};
@@ -48,8 +49,9 @@ use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, centered, error_style, hint_spans, muted_style, popup, wrapped};
 use crate::ui::manage::{
     DeleteInfo, DetailKey, Kind, Opened, PERIOD, Save, delete_confirm, fit, form_overlay, heading,
-    item, registration_spans,
+    item, permissions, registration_spans,
 };
+use crate::ui::presence;
 use crate::ui::recordings;
 use crate::ui::secretary_filter;
 use crate::ui::shell::Section;
@@ -133,6 +135,28 @@ impl Kind for Extensions {
             ));
         }
         lines
+    }
+
+    fn list_more_op(permissions: &Permissions) -> Option<Op> {
+        presence::list_op(permissions)
+    }
+
+    fn header_more(list: &ExtensionList, more: Option<&Value>) -> String {
+        let mut header = Self::header(list);
+        header.extend(presence::header(more));
+        header
+    }
+
+    fn row_line_more(
+        row: &ExtensionRow,
+        list: &ExtensionList,
+        more: Option<&Value>,
+    ) -> Line<'static> {
+        let mut line = Self::row_line(row, list);
+        if let Some(cell) = presence::cell(&row.number, more) {
+            line.spans.push(Span::raw(cell));
+        }
+        line
     }
 
     fn header(list: &ExtensionList) -> String {
@@ -375,12 +399,46 @@ impl Kind for Extensions {
         follow_me::lines(follow_me::view(opened.more).as_ref())
     }
 
-    /// Il filtro segretaria viene dopo i passi del follow-me, come nella web.
-    fn after_items(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
-        secretary_filter::lines(
+    /// La presenza, poi il filtro segretaria, dopo i passi del follow-me,
+    /// come nella web.
+    fn after_items(opened: &Opened<Self>, ctx: &Ctx) -> Vec<Line<'static>> {
+        let permissions = permissions(ctx);
+        let presence = presence_of(opened);
+        let mut lines = presence::lines(
+            presence.as_ref(),
+            presence::writable(presence.as_ref(), &permissions),
+        );
+        lines.extend(secretary_filter::lines(
             secretary_filter::view(opened.more).as_ref(),
             opened.more_errors.get(1).is_some_and(Option::is_some),
+        ));
+        lines
+    }
+
+    fn more_ops_for(key: &str, permissions: &Permissions) -> Vec<Op> {
+        let mut ops = Self::more_ops(key);
+        ops.extend(presence::op(key, permissions));
+        ops
+    }
+
+    /// `d` e `p` della presenza, con `Presence: Scrittura` anche senza
+    /// `Extensions: Scrittura`.
+    fn own_detail_key(
+        event: KeyEvent,
+        opened: &Opened<Self>,
+        permissions: &Permissions,
+    ) -> Option<DetailKey> {
+        presence::key(
+            event,
+            opened.key,
+            presence_of(opened).as_ref(),
+            permissions,
+            opened.cursor,
         )
+    }
+
+    fn own_detail_hints(opened: &Opened<Self>, permissions: &Permissions) -> Vec<KeyHint> {
+        presence::hints(presence_of(opened).as_ref(), permissions)
     }
 
     fn items(opened: &Opened<Self>) -> Vec<Line<'static>> {
@@ -394,7 +452,8 @@ impl Kind for Extensions {
         let devices = &detail.devices;
         let number = key.to_string();
         match event.code {
-            KeyCode::Char('p') if !devices.hot_desk => Some(DetailKey::Effects(Box::new(
+            // Con la presenza a video `p` è suo: il PIN anche con `i`.
+            KeyCode::Char('p' | 'i') if !devices.hot_desk => Some(DetailKey::Effects(Box::new(
                 Effects::overlay(Overlay::Form(pin_form(key))),
             ))),
             KeyCode::Char('x') if !devices.hot_desk && devices.has_pin => {
@@ -429,11 +488,18 @@ impl Kind for Extensions {
             if devices.occupant.is_some() {
                 hints.push(("l", "libera"));
             }
-        } else if devices.has_pin {
-            hints.push(("p", "cambia PIN"));
-            hints.push(("x", "togli PIN"));
         } else {
-            hints.push(("p", "imposta PIN"));
+            let pin = if presence_of(opened).is_some() {
+                "i"
+            } else {
+                "p"
+            };
+            if devices.has_pin {
+                hints.push((pin, "cambia PIN"));
+                hints.push(("x", "togli PIN"));
+            } else {
+                hints.push((pin, "imposta PIN"));
+            }
         }
         if let Some(view) = follow_me::view(opened.more) {
             hints.extend(follow_me::hints(&view, opened.cursor));
@@ -479,6 +545,14 @@ impl Kind for Extensions {
             Submit::DeskLogin(key.to_string()),
         )))
     }
+}
+
+/// La presenza letta nel dettaglio (mai per una postazione).
+fn presence_of(opened: &Opened<Extensions>) -> Option<PresenceView> {
+    if opened.detail.devices.hot_desk {
+        return None;
+    }
+    presence::view(opened.more)
 }
 
 const DESK_LOGIN_INTRO: &str =

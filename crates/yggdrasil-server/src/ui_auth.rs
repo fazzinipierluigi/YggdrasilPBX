@@ -843,6 +843,30 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&number=100&active=true",
     },
     UiServerFn {
+        path: "/api/presence_list",
+        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_ELENCO),
+        operation: "ui.manage.presence_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/presence_get",
+        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_LETTURA),
+        operation: "ui.manage.presence_get",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
+        path: "/api/presence_set_dnd",
+        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_SCRITTURA),
+        operation: "ui.manage.presence_set_dnd",
+        probe_body: "tenant=acme&number=100&dnd=true",
+    },
+    UiServerFn {
+        path: "/api/presence_set_status",
+        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_SCRITTURA),
+        operation: "ui.manage.presence_set_status",
+        probe_body: "tenant=acme&number=100&status=away",
+    },
+    UiServerFn {
         path: "/api/voicemail_box_get",
         access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
         operation: "ui.manage.voicemail_box_get",
@@ -2921,6 +2945,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         contacts: level(Module::Contacts),
         users: level(Module::Users),
         applications: level(Module::Applications),
+        presence: level(Module::Presence),
     }
 }
 
@@ -3769,6 +3794,7 @@ mod tests {
                 contacts: AccessLevel::Nessuno,
                 users: AccessLevel::Nessuno,
                 applications: AccessLevel::Nessuno,
+                presence: AccessLevel::Nessuno,
             }
         );
         assert_eq!(
