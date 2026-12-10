@@ -407,6 +407,12 @@ impl AriClient {
     /// (`POST /channels`); restituisce l'id del canale.
     pub async fn originate_to_app(&self, request: &AppOriginate) -> Result<String, AriError> {
         let url = self.url(&["channels"]);
+        // Asterisk risponde 400 «Originator and formats can't both be
+        // specified» se arrivano insieme: l'originator trasmette già il formato.
+        debug_assert!(
+            request.originator.is_none() || request.formats.is_none(),
+            "originator e formats non possono andare insieme (Asterisk: 400)"
+        );
         let timeout = request.timeout_s.to_string();
         let mut query = vec![
             ("endpoint", request.endpoint.as_str()),
@@ -471,6 +477,12 @@ impl AriClient {
     /// `Local` il `;2` parte solo con [`Self::dial`].
     pub async fn create_channel(&self, request: &AppCreate) -> Result<String, AriError> {
         let url = self.url(&["channels", "create"]);
+        // Asterisk risponde 400 «Originator and formats can't both be
+        // specified» se arrivano insieme: l'originator trasmette già il formato.
+        debug_assert!(
+            request.originator.is_none() || request.formats.is_none(),
+            "originator e formats non possono andare insieme (Asterisk: 400)"
+        );
         let app_args = request.app_args.join(",");
         let mut query = vec![
             ("endpoint", request.endpoint.as_str()),

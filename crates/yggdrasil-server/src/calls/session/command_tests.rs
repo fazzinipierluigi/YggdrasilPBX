@@ -266,6 +266,25 @@ fn c2c_request_values() {
 }
 
 #[test]
+fn no_request_has_originator_and_formats() {
+    // Asterisk 22: 400 «Originator and formats can't both be specified».
+    let creates = [
+        leg_request("acme", LEG, UID),
+        c2c_leg_request("acme", "101", TO, C2C),
+        consult_request("acme", "101", TO, UID, 1, TransferMode::Blind, LEG),
+        consult_request("acme", "101", TO, UID, 2, TransferMode::Attended, UID),
+    ];
+    for create in creates {
+        assert!(
+            create.originator.is_none() || create.formats.is_none(),
+            "{create:?}"
+        );
+    }
+    let ring = c2c_request("acme", "101", TO, "0123456789abcdef");
+    assert!(ring.originator.is_none() || ring.formats.is_none());
+}
+
+#[test]
 fn c2c_leg_request_values() {
     assert_eq!(
         c2c_leg_request("acme", "101", TO, C2C),
@@ -276,7 +295,7 @@ fn c2c_leg_request_values() {
             channel_id: C2C_LEG.to_string(),
             other_channel_id: format!("{C2C_LEG}-2"),
             originator: Some(C2C.to_string()),
-            formats: Some("alaw,ulaw".to_string()),
+            formats: None,
         }
     );
 }
@@ -292,7 +311,7 @@ fn consult_request_values() {
             channel_id: CNS.to_string(),
             other_channel_id: format!("{CNS}-2"),
             originator: Some(LEG.to_string()),
-            formats: Some("alaw,ulaw".to_string()),
+            formats: None,
         }
     );
     let attended = consult_request("acme", "101", TO, UID, 2, TransferMode::Attended, UID);

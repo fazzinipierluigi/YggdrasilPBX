@@ -205,7 +205,9 @@ pub fn c2c_leg_request(slug: &str, extension: &str, to: &str, id: &str) -> AppCr
         other_channel_id: format!("{leg}-2"),
         channel_id: leg,
         originator: Some(id.to_string()),
-        formats: Some(COMMAND_FORMATS.to_string()),
+        // Con `originator` il formato è già ereditato: Asterisk rifiuta con
+        // 400 `originator` e `formats` insieme.
+        formats: None,
     }
 }
 
@@ -235,7 +237,8 @@ pub fn consult_request(
         other_channel_id: format!("{id}-2"),
         channel_id: id,
         originator: Some(originator.to_string()),
-        formats: Some(COMMAND_FORMATS.to_string()),
+        // Vedi `c2c_leg_request`: con `originator` niente `formats`.
+        formats: None,
     }
 }
 

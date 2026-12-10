@@ -247,6 +247,9 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
    `slin192`: la voce passa ricampionata e attenuata di 6 dB nei due sensi per tutta la
    chiamata; con `formats=alaw,ulaw` passa intatta. La gamba verso `D` eredita il formato con
    `originator`.
+   Nota del 2026-12-10 (prova dal vivo): `formats` va solo sull'originate d'anello. Le gambe e le
+   consultazioni (`POST /channels/create`) portano solo `originator`: Asterisk 22 rifiuta
+   entrambi insieme con 400 «Originator and formats can't both be specified».
 3. Il server scrive il marcatore `click_to_call` (§10.1) e registra la chiamata nel
    `CallRegistry` (`origin: click_to_call`, `answered: false`). La v1 risponde **202** con la
    chiamata (§9.4).

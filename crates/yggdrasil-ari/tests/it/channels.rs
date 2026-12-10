@@ -107,6 +107,7 @@ async fn create_channel_without_originator_omits_it() {
 async fn create_channel_formats() {
     let (client, fake) = start().await;
     let request = AppCreate {
+        originator: None,
         formats: Some("alaw,ulaw".to_string()),
         ..leg_request()
     };
