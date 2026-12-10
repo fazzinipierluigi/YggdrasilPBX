@@ -2072,7 +2072,8 @@ fn command_contexts(
     }) {
         let number = plan.extension.number.as_str();
         let route = cmd_context(slug, number);
-        let goto = format!("Goto({route},${{EXTEN}},1)");
+        // `!` vincola solo il primo carattere: l'exten si filtra di nuovo.
+        let goto = format!("Goto({route},${{FILTER(0-9*#+,${{EXTEN}})}},1)");
 
         // Squillo dei telefoni dell'interno, dopo il controllo che il numero
         // richiesto abbia una strada fra le sue rotte (V8 del Task 1): senza

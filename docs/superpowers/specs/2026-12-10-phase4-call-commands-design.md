@@ -222,6 +222,11 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
 - Le regole del pezzo 4 restano: nessun `Dial(` fuori da `sys_dial` e `sys_dleg` (i passi
   usano `dial_step`); nessun `Hangup()` senza argomento; nessun `Set(__X=` nuovo.
 - Testo esatto lasciato a chi costruisce, purché nomi, passi e ordine restino.
+- Nota del 2026-12-10 (Task 2, revisione): in Asterisk `!` vale «zero o più caratteri
+  qualsiasi», quindi `_[*#+0-9]!` vincola solo il primo carattere e `${EXTEN}` può contenere
+  `,` o lettere. Il `Goto` di `sys_cmdtr_{n}` e `sys_cmdas_{n}` è quindi
+  `Goto(tenant-{slug}-sys_cmd_{n},${FILTER(0-9*#+,${EXTEN})},1)`: la difesa non dipende solo
+  dalla validazione di `to` nel server.
 
 ## 7. Click-to-call
 

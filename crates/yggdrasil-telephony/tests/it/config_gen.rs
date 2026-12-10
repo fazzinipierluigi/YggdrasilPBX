@@ -1758,10 +1758,10 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
     // `CALLERID(num)=` come destinazione di `Set` non è un dato letto.
     rest = rest.replace("Set(CALLERID(num)=", "Set(");
     // Nemmeno `CALLERID(name)=` (identità dell'interno nei context dei
-    // comandi sulle chiamate); il `Goto` verso `sys_cmd_` porta l'exten di
-    // `_[*#+0-9]!`, che ha solo quei caratteri.
+    // comandi sulle chiamate). Il `Goto` verso `sys_cmd_` filtra l'exten:
+    // `_[*#+0-9]!` vincola solo il primo carattere.
     rest = rest.replace("Set(CALLERID(name)=", "Set(");
-    rest = rest.replace("Goto(tenant-acme-sys_cmd_100,${EXTEN},1)", "");
+    rest = rest.replace("${FILTER(0-9*#+,${EXTEN})}", "");
     assert!(!rest.contains("${EXTEN"), "{rest}");
     assert!(!rest.contains("CALLERID("), "{rest}");
 }

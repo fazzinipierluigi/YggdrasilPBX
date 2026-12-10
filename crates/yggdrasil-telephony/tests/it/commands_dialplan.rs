@@ -357,7 +357,7 @@ async fn cmdtr_sets_caller_and_out_cid_only() {
         format!(
             "exten => _[*#+0-9]!,1,Set(YGG_CALLER=101)\n\
              same => n,Set(YGG_OUT_CID={OUT_CID})\n\
-             same => n,Goto(tenant-acme-sys_cmd_101,${{EXTEN}},1)\n"
+             same => n,Goto(tenant-acme-sys_cmd_101,${{FILTER(0-9*#+,${{EXTEN}})}},1)\n"
         )
     );
     let body = section(&text, &cmdtr_context("acme", "100"));
@@ -365,7 +365,7 @@ async fn cmdtr_sets_caller_and_out_cid_only() {
         body,
         "exten => _[*#+0-9]!,1,Set(YGG_CALLER=100)\n\
          same => n,Set(YGG_OUT_CID=)\n\
-         same => n,Goto(tenant-acme-sys_cmd_100,${EXTEN},1)\n"
+         same => n,Goto(tenant-acme-sys_cmd_100,${FILTER(0-9*#+,${EXTEN})},1)\n"
     );
     assert!(!body.contains("Set(CALLERID("), "{body}");
 }
@@ -380,7 +380,7 @@ async fn cmdas_sets_profile_then_goto() {
              same => n,Set(CALLERID(name)=Luigi)\n\
              same => n,Set(YGG_OUT_CID={OUT_CID})\n\
              same => n,Set(YGG_CALLER=101)\n\
-             same => n,Goto(tenant-acme-sys_cmd_101,${{EXTEN}},1)\n"
+             same => n,Goto(tenant-acme-sys_cmd_101,${{FILTER(0-9*#+,${{EXTEN}})}},1)\n"
         )
     );
 
@@ -403,7 +403,7 @@ async fn cmdas_sets_profile_then_goto() {
              same => n,Set(YGG_CALLER=101)\n\
              same => n,Set(YGG_REC_OUT=101)\n\
              same => n,Set(YGG_OD=101)\n\
-             same => n,Goto(tenant-acme-sys_cmd_101,${{EXTEN}},1)\n"
+             same => n,Goto(tenant-acme-sys_cmd_101,${{FILTER(0-9*#+,${{EXTEN}})}},1)\n"
         )
     );
     assert_eq!(
@@ -414,7 +414,7 @@ async fn cmdas_sets_profile_then_goto() {
          same => n,Set(YGG_CALLER=100)\n\
          same => n,Set(YGG_REC_OUT=)\n\
          same => n,Set(YGG_OD=)\n\
-         same => n,Goto(tenant-acme-sys_cmd_100,${EXTEN},1)\n"
+         same => n,Goto(tenant-acme-sys_cmd_100,${FILTER(0-9*#+,${EXTEN})},1)\n"
     );
 }
 
