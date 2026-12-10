@@ -48,6 +48,16 @@ async fn handler(
         ("GET", "/ari/channels/set/variable") => {
             axum::Json(serde_json::json!({"value": "42"})).into_response()
         }
+        ("POST", "/ari/events/user/YggStep") => {
+            if uri
+                .query()
+                .is_some_and(|q| q.contains("source=channel%3Agone"))
+            {
+                StatusCode::UNPROCESSABLE_ENTITY.into_response()
+            } else {
+                StatusCode::NO_CONTENT.into_response()
+            }
+        }
         ("GET", "/ari/channels/missing/variable") => StatusCode::NOT_FOUND.into_response(),
         ("DELETE", "/ari/bridges/gone") => StatusCode::NOT_FOUND.into_response(),
         ("DELETE", "/ari/channels/gone/mute") => StatusCode::NOT_FOUND.into_response(),
@@ -214,8 +224,10 @@ async fn originate_to_app_sends_app_args_and_variables() {
             app: "yggdrasil-services".to_string(),
             app_args: vec!["page".to_string(), "acme".to_string(), "g1".to_string()],
             channel_id: Some("ygg-pm-c1-1".to_string()),
+            other_channel_id: None,
             originator: Some("c1".to_string()),
             caller_id: Some("Ufficio".to_string()),
+            formats: None,
             timeout_s: 30,
             variables,
         })
@@ -262,8 +274,10 @@ async fn originate_to_app_without_optionals_omits_them() {
             app: "app".to_string(),
             app_args: vec![],
             channel_id: None,
+            other_channel_id: None,
             originator: None,
             caller_id: None,
+            formats: None,
             timeout_s: 20,
             variables: BTreeMap::new(),
         })
@@ -273,6 +287,115 @@ async fn originate_to_app_without_optionals_omits_them() {
         seen(&fake)[0],
         "POST /ari/channels?endpoint=PJSIP%2Facme-101&app=app&timeout=20"
     );
+}
+
+fn local_ring_request() -> AppOriginate {
+    AppOriginate {
+        endpoint: "Local/101@tenant-acme-sys_c2cring/n".to_string(),
+        app: "yggdrasil".to_string(),
+        app_args: vec!["c2c".to_string(), "acme".to_string()],
+        channel_id: Some("ygg-c2c-0123456789abcdef".to_string()),
+        other_channel_id: Some("ygg-c2c-0123456789abcdef-2".to_string()),
+        originator: None,
+        caller_id: Some("0212345678".to_string()),
+        formats: Some("alaw,ulaw".to_string()),
+        timeout_s: 30,
+        variables: BTreeMap::new(),
+    }
+}
+
+fn query_of(request: &str) -> Vec<(String, String)> {
+    let (_, query) = request.split_once('?').unwrap();
+    reqwest::Url::parse(&format!("http://x/?{query}"))
+        .unwrap()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn originate_other_channel_id() {
+    let (client, fake) = start().await;
+    client
+        .originate_to_app(&local_ring_request())
+        .await
+        .unwrap();
+    let query = query_of(&seen(&fake)[0]);
+    let get = |name: &str| {
+        query
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(get("otherChannelId"), Some("ygg-c2c-0123456789abcdef-2"));
+
+    let mut request = local_ring_request();
+    request.other_channel_id = None;
+    client.originate_to_app(&request).await.unwrap();
+    let query = query_of(&seen(&fake)[1]);
+    assert!(query.iter().all(|(k, _)| k != "otherChannelId"));
+}
+
+#[tokio::test]
+async fn originate_formats() {
+    let (client, fake) = start().await;
+    client
+        .originate_to_app(&local_ring_request())
+        .await
+        .unwrap();
+    let query = query_of(&seen(&fake)[0]);
+    let get = |name: &str| {
+        query
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(get("formats"), Some("alaw,ulaw"));
+
+    let mut request = local_ring_request();
+    request.formats = None;
+    client.originate_to_app(&request).await.unwrap();
+    let query = query_of(&seen(&fake)[1]);
+    assert!(query.iter().all(|(k, _)| k != "formats"));
+}
+
+#[tokio::test]
+async fn user_event_request() {
+    let (client, fake) = start().await;
+    let mut variables = BTreeMap::new();
+    variables.insert("kind".to_string(), "api_hold".to_string());
+    variables.insert("party".to_string(), "101".to_string());
+    client
+        .user_event("YggStep", "yggdrasil", "1795506737.1", &variables)
+        .await
+        .unwrap();
+    let request = seen(&fake)[0].clone();
+    let (head, _) = request.split_once('?').unwrap();
+    assert_eq!(head, "POST /ari/events/user/YggStep");
+    let query = query_of(&request);
+    let get = |name: &str| {
+        query
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(get("application"), Some("yggdrasil"));
+    assert_eq!(get("source"), Some("channel:1795506737.1"));
+    let body: serde_json::Value = serde_json::from_str(&fake.bodies.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"variables": {"kind": "api_hold", "party": "101"}})
+    );
+}
+
+#[tokio::test]
+async fn user_event_missing_source_is_an_error() {
+    let (client, _fake) = start().await;
+    let error = client
+        .user_event("YggStep", "yggdrasil", "gone", &BTreeMap::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AriError::UnexpectedStatus(422)));
 }
 
 #[tokio::test]

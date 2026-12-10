@@ -6,7 +6,7 @@
 //! modulo: ciò che usa un binario e non l'altro darebbe un falso `dead_code`.
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -16,6 +16,9 @@ use yggdrasil_ari::{
 };
 use yggdrasil_server::call_services::ServicesAri;
 use yggdrasil_server::sound_recorder::AriFuture;
+
+/// Un evento utente mandato: nome, applicazione, canale sorgente, variabili.
+pub type UserEventCall = (String, String, String, BTreeMap<String, String>);
 
 /// Asterisk finto: registra le azioni, tiene variabili, canali e bridge.
 #[derive(Default)]
@@ -41,6 +44,9 @@ pub struct FakeAri {
     /// Richieste di `POST /channels/create`, in ordine; il canale creato è
     /// il `channel_id` della richiesta.
     created: Mutex<Vec<AppCreate>>,
+    /// Eventi utente mandati: nome, applicazione, canale sorgente e
+    /// variabili, in ordine. `fail("user_event", n)` li fa fallire.
+    user_events: Mutex<Vec<UserEventCall>>,
     /// Se c'è, ogni originate manda subito `Destroyed` del canale nuovo su
     /// questa coda e risponde solo dopo: un telefono che fallisce prima della
     /// risposta di `POST /channels`.
@@ -95,6 +101,10 @@ impl FakeAri {
 
     pub fn originated(&self) -> Vec<AppOriginate> {
         self.originated.lock().unwrap().clone()
+    }
+
+    pub fn user_events(&self) -> Vec<UserEventCall> {
+        self.user_events.lock().unwrap().clone()
     }
 
     pub fn created(&self) -> Vec<AppCreate> {
@@ -422,5 +432,22 @@ impl ServicesAri for FakeAri {
         };
         drop(bridges);
         Box::pin(async move { status.map_or(Ok(()), |s| Err(AriError::UnexpectedStatus(s))) })
+    }
+
+    fn user_event<'a>(
+        &'a self,
+        name: &'a str,
+        application: &'a str,
+        source_channel: &'a str,
+        variables: &'a BTreeMap<String, String>,
+    ) -> AriFuture<'a, ()> {
+        self.log(format!("user_event {name} {source_channel}"));
+        self.user_events.lock().unwrap().push((
+            name.to_string(),
+            application.to_string(),
+            source_channel.to_string(),
+            variables.clone(),
+        ));
+        self.result("user_event")
     }
 }

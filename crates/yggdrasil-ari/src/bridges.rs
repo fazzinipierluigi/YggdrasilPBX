@@ -58,9 +58,14 @@ pub struct AppOriginate {
     /// conosce prima della risposta di `POST /channels` può legarlo e non
     /// perde gli eventi che Asterisk manda mentre la richiesta è in corso.
     pub channel_id: Option<String>,
+    /// Id della seconda metà di un `Local` (`otherChannelId`).
+    pub other_channel_id: Option<String>,
     /// Canale di cui il nuovo è figlio (eredita il `linkedid`).
     pub originator: Option<String>,
     pub caller_id: Option<String>,
+    /// Formati ammessi (`formats`, per esempio `alaw,ulaw`): senza, un
+    /// `Local` nasce in `slin192` e la voce passa attenuata.
+    pub formats: Option<String>,
     /// Secondi di squillo prima di rinunciare.
     pub timeout_s: u32,
     /// Variabili di canale; gli header SIP passano come
@@ -412,11 +417,17 @@ impl AriClient {
         if let Some(channel_id) = &request.channel_id {
             query.push(("channelId", channel_id.as_str()));
         }
+        if let Some(other_channel_id) = &request.other_channel_id {
+            query.push(("otherChannelId", other_channel_id.as_str()));
+        }
         if let Some(originator) = &request.originator {
             query.push(("originator", originator.as_str()));
         }
         if let Some(caller_id) = &request.caller_id {
             query.push(("callerId", caller_id.as_str()));
+        }
+        if let Some(formats) = &request.formats {
+            query.push(("formats", formats.as_str()));
         }
         query.push(("timeout", timeout.as_str()));
         let response = self
@@ -430,6 +441,27 @@ impl AriClient {
             StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
+    }
+
+    /// Manda l'evento utente `name` all'applicazione `application`, con
+    /// `source_channel` come sorgente (`POST /events/user/{name}`). Asterisk
+    /// risponde 204, e 422 se il canale non esiste più.
+    pub async fn user_event(
+        &self,
+        name: &str,
+        application: &str,
+        source_channel: &str,
+        variables: &BTreeMap<String, String>,
+    ) -> Result<(), AriError> {
+        let url = self.url(&["events", "user", name]);
+        let source = format!("channel:{source_channel}");
+        let response = self
+            .request(Method::POST, &url)
+            .query(&[("application", application), ("source", source.as_str())])
+            .json(&serde_json::json!({ "variables": variables }))
+            .send()
+            .await;
+        Self::expect_success(response).await
     }
 
     /// Crea un canale senza chiamarlo e lo passa all'applicazione Stasis

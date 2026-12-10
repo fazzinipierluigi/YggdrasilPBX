@@ -7,7 +7,7 @@
 use crate::common;
 
 use mongodb::bson::DateTime;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -30,6 +30,8 @@ const LINKEDID: &str = "1795506737.0";
 const CALLER_NUMBER: &str = "0699887755";
 const CALLER_NAME: &str = "Mario Rossi";
 
+type UserEventCall = (String, String, String, BTreeMap<String, String>);
+
 /// Asterisk finto: registra le azioni, tiene variabili, canali e bridge.
 #[derive(Default)]
 struct CallsFake {
@@ -38,6 +40,8 @@ struct CallsFake {
     channels: Mutex<Vec<AriChannel>>,
     bridges: Mutex<Vec<AriBridge>>,
     created: Mutex<Vec<AppCreate>>,
+    /// Eventi utente mandati: nome, applicazione, canale sorgente, variabili.
+    user_events: Mutex<Vec<UserEventCall>>,
     /// Metodi che falliscono: stato HTTP e quante volte ancora.
     failing: Mutex<HashMap<&'static str, (u16, usize)>>,
 }
@@ -339,6 +343,23 @@ impl ServicesAri for CallsFake {
         };
         drop(bridges);
         Box::pin(async move { status.map_or(Ok(()), |s| Err(AriError::UnexpectedStatus(s))) })
+    }
+
+    fn user_event<'a>(
+        &'a self,
+        name: &'a str,
+        application: &'a str,
+        source_channel: &'a str,
+        variables: &'a BTreeMap<String, String>,
+    ) -> AriFuture<'a, ()> {
+        self.log(format!("user_event {name} {source_channel}"));
+        self.user_events.lock().unwrap().push((
+            name.to_string(),
+            application.to_string(),
+            source_channel.to_string(),
+            variables.clone(),
+        ));
+        self.result("user_event")
     }
 }
 

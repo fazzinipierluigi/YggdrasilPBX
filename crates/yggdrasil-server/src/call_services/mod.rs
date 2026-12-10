@@ -54,7 +54,7 @@ use crate::recordings::RecordingPaths;
 use crate::services::ServiceError;
 use crate::sound_recorder::AriFuture;
 use mongodb::Database;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,6 +153,14 @@ pub trait ServicesAri: Send + Sync {
     fn dial<'a>(&'a self, channel: &'a str, caller: Option<&'a str>) -> AriFuture<'a, ()>;
     /// Toglie il canale dal bridge.
     fn remove_from_bridge<'a>(&'a self, bridge: &'a str, channel: &'a str) -> AriFuture<'a, ()>;
+    /// Evento utente `name` per l'applicazione, con il canale come sorgente.
+    fn user_event<'a>(
+        &'a self,
+        name: &'a str,
+        application: &'a str,
+        source_channel: &'a str,
+        variables: &'a BTreeMap<String, String>,
+    ) -> AriFuture<'a, ()>;
 }
 
 impl ServicesAri for AriClient {
@@ -322,6 +330,22 @@ impl ServicesAri for AriClient {
 
     fn remove_from_bridge<'a>(&'a self, bridge: &'a str, channel: &'a str) -> AriFuture<'a, ()> {
         Box::pin(AriClient::remove_from_bridge(self, bridge, channel))
+    }
+
+    fn user_event<'a>(
+        &'a self,
+        name: &'a str,
+        application: &'a str,
+        source_channel: &'a str,
+        variables: &'a BTreeMap<String, String>,
+    ) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::user_event(
+            self,
+            name,
+            application,
+            source_channel,
+            variables,
+        ))
     }
 }
 

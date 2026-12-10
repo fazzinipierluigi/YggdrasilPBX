@@ -242,8 +242,10 @@ impl Page {
                 app: SERVICES_APP.to_string(),
                 app_args: vec![PAGE_MEMBER_ARG.to_string(), self.caller().to_string()],
                 channel_id: Some(channel.clone()),
+                other_channel_id: None,
                 originator: Some(self.caller().to_string()),
                 caller_id: None,
+                formats: None,
                 timeout_s: group.max_seconds,
                 variables: variables.clone(),
             };
