@@ -222,11 +222,7 @@ async fn inbound_route_with_record_starts_mixmonitor() {
     );
     assert!(gosub > at(&route, "kind: inbound_route,route: ingresso"));
     assert!(
-        gosub
-            < at(
-                &route,
-                "Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
-            ),
+        gosub < at(&route, "Goto(tenant-acme-sys_internal,100,1)"),
         "{route}"
     );
 

@@ -56,6 +56,8 @@
 
 #[path = "config_gen_apps.rs"]
 mod apps;
+#[path = "config_gen_dnd.rs"]
+mod dnd;
 #[path = "config_gen_recording.rs"]
 mod rec;
 #[path = "config_gen_security.rs"]
@@ -207,6 +209,66 @@ pub const MARKER_API_RESUME: &str = "api_resume";
 /// `kind` del marcatore del trasferimento dall'API (variabili `from` e
 /// `mode`).
 pub const MARKER_API_TRANSFER: &str = "api_transfer";
+
+// Contratti del non disturbare (Fase 4, pezzo 6): chiave AstDB, stato di
+// device della spia, context, control context, eventi del dialplan, codici
+// e marcatore dello storico; valori provati su Asterisk 22.11
+// (`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`).
+
+/// Chiave AstDB del non disturbare dell'interno `number` (`1` attivo, `0`
+/// spento, assente = spento): la scrive solo il dialplan (spec §6.1).
+pub fn dnd_key(slug: &str, number: &str) -> String {
+    format!("ygg/{slug}/dnd/{number}")
+}
+
+/// Stato di device della spia del non disturbare di un interno o di una
+/// postazione (`INUSE` / `NOT_INUSE`), sotto l'hint di `*76{number}`.
+pub fn dnd_device(slug: &str, number: &str) -> String {
+    format!("Custom:ygg-dnd-{slug}-{number}")
+}
+
+/// Stato di device del non disturbare di un interno per le code, nell'hint
+/// di `sys_agent` (fix round 1 del Task 2 del pezzo 6): `INUSE` con il non
+/// disturbare acceso, `UNAVAILABLE` spento, come `Custom:yggat-…` delle
+/// postazioni. La spia [`dnd_device`] spenta vale `NOT_INUSE`, che
+/// nell'unione degli stati batte l'`UNAVAILABLE` di un telefono non
+/// registrato: la coda non vedrebbe più l'operatore irraggiungibile
+/// (`joinempty`/`leavewhenempty` con `unavailable`). Provato su Asterisk
+/// 22.11 (resoconto della prova, «Fix round 1»).
+pub fn dnd_queue_device(slug: &str, number: &str) -> String {
+    format!("Custom:ygg-dndq-{slug}-{number}")
+}
+
+/// Context `tenant-{slug}-sys_dnd` dei codici dal telefono (exten = interno,
+/// variabile `YGG_DND_OP`, spec §6.3).
+pub fn dnd_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_dnd")
+}
+
+/// Subroutine `tenant-{slug}-sys_dndset` che scrive chiave e spie e manda
+/// [`DND_EVENT`] (exten = interno; `ARG1` valore, `ARG2` origine, `ARG3`
+/// `req`, spec §6.3).
+pub fn dnd_set_context(slug: &str) -> String {
+    format!("tenant-{slug}-sys_dndset")
+}
+
+/// Control context del non disturbare usato dal server (spec §6.4).
+pub const DND_CONTROL_CONTEXT: &str = "ygg-dnd";
+/// Evento utente di un cambio del non disturbare (e degli errori di
+/// [`DND_CONTROL_CONTEXT`]).
+pub const DND_EVENT: &str = "YggDnd";
+/// Evento utente della risposta a `desk` e `clear` di [`DND_CONTROL_CONTEXT`].
+pub const DND_DESK_EVENT: &str = "YggDndDesk";
+/// Codice che inverte il non disturbare; con il numero dopo (`*76{n}`) è
+/// anche l'exten dell'hint della spia.
+pub const DND_TOGGLE_CODE: &str = "*76";
+/// Codice che attiva il non disturbare.
+pub const DND_ON_CODE: &str = "*78";
+/// Codice che disattiva il non disturbare.
+pub const DND_OFF_CODE: &str = "*79";
+/// `kind` del marcatore di una chiamata arrivata a un interno in non
+/// disturbare (variabile `extension`).
+pub const MARKER_DND: &str = "dnd";
 
 /// Chiusura dopo un `Dial` (Ruling V10 del Task 1, spec §7.3): con la causa
 /// del `Dial` in [`DIAL_CAUSE_VAR`], perché sulla strada di Stasis il canale
@@ -2353,10 +2415,24 @@ pub fn mobile_reach(extension: &Extension, tenant: &MobileContext<'_>) -> Option
 
 /// Codici di servizio esatti del context interno: accesso e uscita dalle
 /// postazioni, follow-me, operatori delle code, filtro segretaria, caselle
-/// vocali. Un numero
+/// vocali, non disturbare (`*76` inverte, `*78` attiva, `*79` disattiva).
+/// Un numero
 /// esterno può contenere `*`: anche [`SOUND_RECORD_PATTERN`] e
-/// [`FILTER_PASS_PATTERN`] vanno controllati, con [`is_internal_number`].
-const SERVICE_CODES: [&str; 8] = ["*11", "*12", "*21", "*45", "*46", "*47", "*97", "*98"];
+/// [`FILTER_PASS_PATTERN`] e `*76{interno}` vanno controllati, con
+/// [`is_internal_number`].
+const SERVICE_CODES: [&str; 11] = [
+    "*11",
+    "*12",
+    "*21",
+    "*45",
+    "*46",
+    "*47",
+    DND_TOGGLE_CODE,
+    DND_ON_CODE,
+    DND_OFF_CODE,
+    "*97",
+    "*98",
+];
 
 /// Exten della registrazione dal telefono (`*77` e il codice dell'audio).
 pub(crate) const SOUND_RECORD_PATTERN: &str = "_*77X!";
@@ -2366,11 +2442,15 @@ pub(crate) const SOUND_RECORD_PATTERN: &str = "_*77X!";
 pub(crate) const FILTER_PASS_PATTERN: &str = "_*48X!";
 
 /// `true` se `number` finisce nel context interno e non in una rotta in
-/// uscita: un numero fra `internal`, un codice di registrazione o un `*48`.
+/// uscita: un numero fra `internal`, un codice di registrazione, un `*48`
+/// o il tasto del non disturbare di un numero interno (`*76{interno}`).
 fn is_internal_number(internal: &HashSet<&str>, number: &str) -> bool {
     internal.contains(number)
         || pattern_matches(SOUND_RECORD_PATTERN, number)
         || pattern_matches(FILTER_PASS_PATTERN, number)
+        || number
+            .strip_prefix(DND_TOGGLE_CODE)
+            .is_some_and(|rest| internal.contains(rest))
 }
 
 /// Rotte permesse dalla classe `class`, fra le rotte generate `usable` e
@@ -2465,6 +2545,11 @@ fn extension_hint(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Stri
 /// `recording`: i passi delle registrazioni prima del `Dial` (regole
 /// dell'interno e di chi chiama, tasto), con le loro opzioni del `Dial` in
 /// `options` (vedi `config_gen_recording.rs`); vuoti senza registrazioni.
+///
+/// Con il non disturbare (`dnd`, i passi della sua uscita, vedi
+/// `config_gen_dnd.rs`) il controllo della chiave sta dopo il filtro e
+/// prima del follow-me, quindi prima di contatti, postazione e cellulare;
+/// dopo il `Dial` (e la casella) l'exten chiude, poi l'etichetta `dnd`.
 #[allow(clippy::too_many_arguments)]
 fn extension_exten(
     slug: &str,
@@ -2472,6 +2557,7 @@ fn extension_exten(
     has_desks: bool,
     follow_me: Option<bool>,
     filter: Option<bool>,
+    dnd: Option<&[String]>,
     voicemail: &[String],
     timeout: Option<u32>,
     recording: &[String],
@@ -2491,17 +2577,26 @@ fn extension_exten(
     let check: Vec<String> = filter
         .map(|active_copy| services::filter_check(slug, number, active_copy))
         .into_iter()
+        .chain(dnd.map(|_| dnd::dnd_check(slug, number)))
         .chain(follow_me.map(|active_copy| apps::follow_me_check(slug, number, active_copy)))
         .collect();
+    // Dopo il `Dial`: la chiusura e l'uscita del non disturbare.
+    let block = |mut steps: Vec<String>| {
+        if let Some(exit) = dnd {
+            steps.push(DIAL_HANGUP.to_string());
+            steps.extend_from_slice(exit);
+        }
+        exten_block(number, &steps)
+    };
     if !desk && !contacts {
         if !check.is_empty() || !voicemail.is_empty() || !recording.is_empty() {
             let mut steps = check;
             steps.extend_from_slice(recording);
             steps.push(dial(&format!("PJSIP/{slug}-{number}{mobile}")));
             steps.extend_from_slice(voicemail);
-            return exten_block(number, &steps);
+            return block(steps);
         }
-        return exten_block(number, &[dial(&format!("PJSIP/{slug}-{number}{mobile}"))]);
+        return block(vec![dial(&format!("PJSIP/{slug}-{number}{mobile}"))]);
     }
     let mut steps = check;
     if contacts {
@@ -2513,12 +2608,12 @@ fn extension_exten(
     if !desk {
         steps.push(dial(&format!("${{YGG_DIAL}}{mobile}")));
         steps.extend_from_slice(voicemail);
-        return exten_block(number, &steps);
+        return block(steps);
     }
     steps.extend(desk_steps(slug, number));
     steps.push(format!("(dial){}", dial(&format!("${{YGG_DIAL}}{mobile}"))));
     steps.extend_from_slice(voicemail);
-    exten_block(number, &steps)
+    block(steps)
 }
 
 /// Passi che aggiungono a `YGG_DIAL` la postazione occupata dall'interno
@@ -2779,6 +2874,8 @@ fn hotdesk_context(slug: &str) -> String {
             db("hotdesk", "YGG_PREV")
         ),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("hotdesk", "YGG_PREV")),
+        // La postazione lasciata dall'utente non ha più la sua spia.
+        dnd::hotdesk_free_step(slug, "YGG_PREV"),
         "UserEvent(YggHotDesk,action: logout,desk: ${YGG_PREV},user: ${YGG_USER})".to_string(),
         format!("(store)Set(DB({})=${{YGG_USER}})", db("hotdesk", "YGG_DESK")),
         format!("Set(DB({})=${{YGG_DESK}})", db("at", "YGG_USER")),
@@ -2786,6 +2883,9 @@ fn hotdesk_context(slug: &str) -> String {
             "Set(DEVICE_STATE({})=NOT_INUSE)",
             apps::desk_device(slug, "${YGG_USER}")
         ),
+        // La spia del non disturbare della postazione copia quella
+        // dell'occupante (spec §7 della presenza).
+        dnd::hotdesk_login_step(slug),
         "UserEvent(YggHotDesk,action: login,desk: ${YGG_DESK},user: ${YGG_USER})".to_string(),
         "Playtones(!523/150,!659/150,!784/300)".to_string(),
         "Wait(1)".to_string(),
@@ -2839,6 +2939,8 @@ fn hotdesk_context(slug: &str) -> String {
         ),
         "GotoIf($[\"${YGG_OLD}\"=\"\"]?done)".to_string(),
         format!("Set(YGG_N=${{DB_DELETE({})}})", db("hotdesk", "YGG_DESK")),
+        // La postazione libera spegne la spia del non disturbare (§7).
+        dnd::hotdesk_free_step(slug, "YGG_DESK"),
         format!(
             "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB({})}})}}\"!=\"${{YGG_DESK}}\"]?event)",
             db("at", "YGG_OLD")
@@ -4042,6 +4144,47 @@ pub async fn generate_config_with_ca_root(
             .collect();
         // Filtri segretaria utilizzabili, per interno.
         let filters = services::usable_filters(slug_str, &tenant.filters, &tenant.extensions);
+        // Interni con il non disturbare (spec §6 della presenza): non
+        // postazioni, con un numero identificatore. Le postazioni (stesso
+        // requisito sul numero) hanno solo la spia `*76{p}`.
+        let dnd_numbers: HashSet<&str> = plans
+            .iter()
+            .filter(|plan| !plan.desk && validate_identifier(&plan.extension.number).is_ok())
+            .map(|plan| plan.extension.number.as_str())
+            .collect();
+        // Applicazioni di chiamata (vedi `config_gen_apps.rs`).
+        let multi_contact: HashSet<&str> = plans
+            .iter()
+            .filter(|plan| plan.max_contacts > 1)
+            .map(|plan| plan.extension.number.as_str())
+            .collect();
+        // Interni la cui postazione occupata squilla con loro (Ruling 8).
+        let desk_occupants: HashSet<&str> = plans
+            .iter()
+            .filter(|plan| has_desks && plan.can_occupy)
+            .map(|plan| plan.extension.number.as_str())
+            .collect();
+        let apps = apps::AppTargets::new(
+            slug_str,
+            tenant.language,
+            &extension_numbers,
+            &multi_contact,
+            &desk_occupants,
+            &dnd_numbers,
+            &queue_numbers,
+            &tenant.queues,
+            &tenant.ivrs,
+            &tenant.ring_groups,
+            sounds.clone(),
+            tenant
+                .classes
+                .iter()
+                .map(|class| class.name.as_str())
+                .collect(),
+            boxes,
+            rooms,
+            &recording,
+        );
         let extended: HashSet<&str> = plans
             .iter()
             .filter(|plan| {
@@ -4051,6 +4194,7 @@ pub async fn generate_config_with_ca_root(
                     || (has_desks && plan.can_occupy)
                     || follow_me.contains_key(number)
                     || filters.contains_key(number)
+                    || dnd_numbers.contains(number)
                     || voicemail_steps
                         .get(number)
                         .is_some_and(|steps| !steps.is_empty())
@@ -4068,11 +4212,15 @@ pub async fn generate_config_with_ca_root(
                 plan.extension,
                 &plan.endpoint_context(slug_str),
                 plan.max_contacts,
-                boxes.contains_key(plan.extension.number.as_str()),
+                apps.boxes.contains_key(plan.extension.number.as_str()),
                 &recording.endpoint_vars(plan.extension),
                 plan.security,
             ));
             let recording_steps = recording.extension_steps(plan.extension);
+            let number = plan.extension.number.as_str();
+            let dnd_exit = dnd_numbers
+                .contains(number)
+                .then(|| dnd::dnd_exit(&apps, plan.extension, follow_me.get(number).copied()));
             internal_context.push_str(&extension_exten(
                 slug_str,
                 plan,
@@ -4083,13 +4231,14 @@ pub async fn generate_config_with_ca_root(
                 filters
                     .get(plan.extension.number.as_str())
                     .map(|filter| filter.active_copy),
+                dnd_exit.as_deref(),
                 voicemail_steps
                     .get(plan.extension.number.as_str())
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 vm::dial_timeout(
                     plan.extension,
-                    boxes.contains_key(plan.extension.number.as_str()),
+                    apps.boxes.contains_key(plan.extension.number.as_str()),
                 ),
                 &recording_steps,
                 &recording.dial_options(&recording_steps),
@@ -4110,38 +4259,6 @@ pub async fn generate_config_with_ca_root(
         tenant_contexts.push_str(&class_contexts);
         tenant_contexts.push_str(&route_contexts);
 
-        // Applicazioni di chiamata (vedi `config_gen_apps.rs`).
-        let multi_contact: HashSet<&str> = plans
-            .iter()
-            .filter(|plan| plan.max_contacts > 1)
-            .map(|plan| plan.extension.number.as_str())
-            .collect();
-        // Interni la cui postazione occupata squilla con loro (Ruling 8).
-        let desk_occupants: HashSet<&str> = plans
-            .iter()
-            .filter(|plan| has_desks && plan.can_occupy)
-            .map(|plan| plan.extension.number.as_str())
-            .collect();
-        let apps = apps::AppTargets::new(
-            slug_str,
-            tenant.language,
-            &extension_numbers,
-            &multi_contact,
-            &desk_occupants,
-            &queue_numbers,
-            &tenant.queues,
-            &tenant.ivrs,
-            &tenant.ring_groups,
-            sounds.clone(),
-            tenant
-                .classes
-                .iter()
-                .map(|class| class.name.as_str())
-                .collect(),
-            boxes,
-            rooms,
-            &recording,
-        );
         apps.warn_loops();
         let mut app_contexts = String::new();
         for ivr in &tenant.ivrs {
@@ -4176,6 +4293,20 @@ pub async fn generate_config_with_ca_root(
         let (code_extens, code_contexts) = apps.service_codes(&tenant.extensions, &follow_me);
         internal_context.push_str(&code_extens);
         app_contexts.push_str(&code_contexts);
+        // Non disturbare: codici, spie e `sys_dnd`/`sys_dndset` (vedi
+        // `config_gen_dnd.rs`).
+        let mut dnd_list: Vec<&str> = dnd_numbers.iter().copied().collect();
+        dnd_list.sort_unstable();
+        let mut desk_list: Vec<&str> = plans
+            .iter()
+            .filter(|plan| plan.desk && validate_identifier(&plan.extension.number).is_ok())
+            .map(|plan| plan.extension.number.as_str())
+            .collect();
+        desk_list.sort_unstable();
+        let (dnd_extens, dnd_contexts) =
+            dnd::dnd_dialplan(slug_str, apps.language, &dnd_list, &desk_list);
+        internal_context.push_str(&dnd_extens);
+        app_contexts.push_str(&dnd_contexts);
 
         let targets = InboundTargets {
             extension_numbers: &extension_numbers,
@@ -4334,6 +4465,7 @@ pub async fn generate_config_with_ca_root(
     dialplan.push_str(&astdb_context());
     dialplan.push_str(&apps::queue_control_context());
     dialplan.push_str(&apps::follow_me_control_context());
+    dialplan.push_str(&dnd::dnd_control_context());
 
     *LAST_TLS_STATS
         .lock()
@@ -4480,6 +4612,31 @@ mod tests {
             ],
             ["click_to_call", "api_hold", "api_resume", "api_transfer"]
         );
+    }
+
+    /// Contratti del non disturbare: i valori della tabella del piano del
+    /// pezzo 6 (Valori) e della spec §15.
+    #[test]
+    fn dnd_contract_values() {
+        use super::{
+            DND_CONTROL_CONTEXT, DND_DESK_EVENT, DND_EVENT, DND_OFF_CODE, DND_ON_CODE,
+            DND_TOGGLE_CODE, MARKER_DND, dnd_context, dnd_device, dnd_key, dnd_queue_device,
+            dnd_set_context,
+        };
+        assert_eq!(dnd_key("acme", "101"), "ygg/acme/dnd/101");
+        assert_eq!(dnd_device("acme", "101"), "Custom:ygg-dnd-acme-101");
+        assert_eq!(dnd_device("acme", "190"), "Custom:ygg-dnd-acme-190");
+        assert_eq!(dnd_queue_device("acme", "101"), "Custom:ygg-dndq-acme-101");
+        assert_eq!(dnd_context("acme"), "tenant-acme-sys_dnd");
+        assert_eq!(dnd_set_context("acme"), "tenant-acme-sys_dndset");
+        assert_eq!(dnd_context("acme-100"), "tenant-acme-100-sys_dnd");
+        assert_eq!(DND_CONTROL_CONTEXT, "ygg-dnd");
+        assert_eq!([DND_EVENT, DND_DESK_EVENT], ["YggDnd", "YggDndDesk"]);
+        assert_eq!(
+            [DND_TOGGLE_CODE, DND_ON_CODE, DND_OFF_CODE],
+            ["*76", "*78", "*79"]
+        );
+        assert_eq!(MARKER_DND, "dnd");
     }
 
     /// Contratti delle chiamate in Stasis: i valori della tabella del piano

@@ -96,6 +96,7 @@ pub mod ui_manage;
 pub mod ui_personal_contacts;
 pub mod ui_phones;
 pub mod ui_platform;
+pub mod ui_presence;
 pub mod ui_queues;
 pub mod ui_recordings;
 pub mod ui_routes;

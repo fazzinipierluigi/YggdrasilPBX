@@ -309,6 +309,9 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             setting(&mut out, "user_ringer", Some(line.line), ringer);
         }
     }
+    // Non disturbare solo del centralino (spec §8.2-§8.3, Task 1 del pezzo
+    // 6): «Block DND», il telefono non può accenderlo in locale.
+    setting(&mut out, "no_dnd", None, "on");
     // Directory (spec §7.4, vincolo 9 del Task 1): il tasto «Rubrica» del
     // telefono apre il menu, il tbook si carica con i file delle impostazioni.
     let directory = profile.directory.as_ref();

@@ -15,6 +15,7 @@ account.1.sip_server.1.transport_type = 2
 account.1.srtp_encryption = 2
 static.security.trust_certificates = 1
 static.security.cn_validation = 1
+features.dnd.allow = 0
 static.auto_provision.server.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/
 static.auto_provision.power_on = 1
 static.auto_provision.repeat.enable = 1

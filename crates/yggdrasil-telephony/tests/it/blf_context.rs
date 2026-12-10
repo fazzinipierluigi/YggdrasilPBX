@@ -315,6 +315,8 @@ async fn blf_hints_stay_inside_the_tenant() {
             format!("PJSIP/{slug}-"),
             format!("Custom:yggat-{slug}-"),
             format!("Custom:ygg-{slug}-park-"),
+            // Spia del non disturbare (pezzo 6), dietro `*76{n}`.
+            format!("Custom:ygg-dnd-{slug}-"),
         ];
         for (number, device) in &devices {
             let suffix = allowed

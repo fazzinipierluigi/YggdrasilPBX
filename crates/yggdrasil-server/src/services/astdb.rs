@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-pub use yggdrasil_ari::{AstDbError, QueueMemberState, QueueOp, QueueState};
+pub use yggdrasil_ari::{AstDbError, DndOp, DndReply, QueueMemberState, QueueOp, QueueState};
 
 /// Futuro di un'operazione su AstDB.
 pub type AstDbFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AstDbError>> + Send + 'a>>;
@@ -58,6 +58,23 @@ pub trait AstDb: Send + Sync {
     /// Scrive `1` solo se la chiave del follow-me manca, nella stessa
     /// esecuzione del dialplan; restituisce lo stato che resta in AstDB.
     fn follow_me_seed<'a>(&'a self, _slug: &'a str, _extension: &'a str) -> AstDbFuture<'a, bool> {
+        Box::pin(async { Err(AstDbError::Failed) })
+    }
+    /// Operazione sul non disturbare dell'interno via `ygg-dnd`, con
+    /// l'origine del cambio (`api`, `panel`, `tui`, `sync`). Un backend
+    /// senza non disturbare risponde `Failed`.
+    fn dnd<'a>(
+        &'a self,
+        _slug: &'a str,
+        _extension: &'a str,
+        _op: DndOp,
+        _source: &'a str,
+    ) -> AstDbFuture<'a, DndReply> {
+        Box::pin(async { Err(AstDbError::Failed) })
+    }
+    /// Riallinea la spia della postazione al non disturbare di chi la
+    /// occupa, via `ygg-dnd`.
+    fn dnd_desk<'a>(&'a self, _slug: &'a str, _desk: &'a str) -> AstDbFuture<'a, ()> {
         Box::pin(async { Err(AstDbError::Failed) })
     }
     /// Consegna un `UserEvent` del canale `channel` (flusso ARI) al backend
@@ -134,6 +151,22 @@ impl AstDb for yggdrasil_ari::AstDbClient {
         ))
     }
 
+    fn dnd<'a>(
+        &'a self,
+        slug: &'a str,
+        extension: &'a str,
+        op: DndOp,
+        source: &'a str,
+    ) -> AstDbFuture<'a, DndReply> {
+        Box::pin(yggdrasil_ari::AstDbClient::dnd(
+            self, slug, extension, op, source,
+        ))
+    }
+
+    fn dnd_desk<'a>(&'a self, slug: &'a str, desk: &'a str) -> AstDbFuture<'a, ()> {
+        Box::pin(yggdrasil_ari::AstDbClient::dnd_desk(self, slug, desk))
+    }
+
     fn deliver(&self, channel: &str, eventname: &str, fields: &BTreeMap<String, String>) -> bool {
         yggdrasil_ari::AstDbClient::deliver(self, channel, eventname, fields)
     }
@@ -168,6 +201,9 @@ pub struct HotDesk {
     /// (vedi `queue_agents::run_state_sync`): a ogni generazione e a ogni
     /// connessione ad ARI.
     pub state_sync: Arc<tokio::sync::Notify>,
+    /// Presenza: lucchetti per tenant delle scritture del non disturbare,
+    /// copia e chiavi orfane (vedi `services::presence`).
+    pub presence: super::presence::PresenceShared,
 }
 
 impl Default for HotDesk {
@@ -178,6 +214,7 @@ impl Default for HotDesk {
             orphans: Arc::default(),
             orphan_min_age: ORPHAN_MIN_AGE,
             state_sync: Arc::default(),
+            presence: Default::default(),
         }
     }
 }

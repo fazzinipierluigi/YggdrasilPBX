@@ -142,11 +142,20 @@ mod tests {
         }
     }
 
-    /// Ventuno moduli, l'ultimo è `CallControl`.
+    /// Ventidue moduli, l'ultimo è `Presence`.
     #[test]
-    fn module_all_has_twenty_one() {
-        assert_eq!(Module::ALL.len(), 21);
-        assert_eq!(Module::ALL.last(), Some(&Module::CallControl));
+    fn module_all_has_twenty_two() {
+        assert_eq!(Module::ALL.len(), 22);
+        assert_eq!(Module::ALL.last(), Some(&Module::Presence));
+    }
+
+    /// Un'applicazione può ricevere `Presence`, a differenza di `Users` e
+    /// `Applications`.
+    #[test]
+    fn presence_grantable_to_applications() {
+        assert!(grantable_to_applications(Module::Presence));
+        assert!(!grantable_to_applications(Module::Users));
+        assert!(!grantable_to_applications(Module::Applications));
     }
 
     /// Un'applicazione può ricevere `CallControl`, a differenza di `Users`

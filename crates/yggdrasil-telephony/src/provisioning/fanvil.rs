@@ -203,6 +203,9 @@ fn end(mut out: String) -> GeneratedFile {
 
 /// File `<mac>.cfg`: linee 1…N con le password SIP, impostazioni, tasti DSS
 /// (tutte le posizioni, se gestiti) e provisioning.
+///
+/// Nessuna riga del non disturbare locale: il Task 1 del pezzo 6 non ha
+/// trovato un parametro documentato da Fanvil (ripiego della spec §8.3).
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = start();
     push_lines(&mut out, profile);

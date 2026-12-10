@@ -92,6 +92,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     let s = STATUS_BACKEND;
     let a = m.call_apps;
     let c = m.call_services;
+    let p = m.presence;
     match op {
         Op::TenantSystemStatus => json((s.tenant_system_status)(t).await.map_err(Into::into)),
         Op::PlatformSystemStatus => json((s.platform_system_status)().await.map_err(Into::into)),
@@ -256,6 +257,12 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         Op::FollowMeClear { number } => json((a.follow_me_clear)(t, number).await),
         Op::FollowMeSetActive { number, active } => {
             json((a.follow_me_set_active)(t, number, active).await)
+        }
+        Op::PresenceList => json((p.presence_list)(t).await),
+        Op::PresenceGet { number } => json((p.presence_get)(t, number).await),
+        Op::PresenceSetDnd { number, dnd } => json((p.presence_set_dnd)(t, number, dnd).await),
+        Op::PresenceSetStatus { number, status } => {
+            json((p.presence_set_status)(t, number, status).await)
         }
         Op::ParkingLotsList => json((c.parking_lots_list)(t).await),
         Op::ParkingLotGet { name } => json((c.parking_lot_get)(t, name).await),

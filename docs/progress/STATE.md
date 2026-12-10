@@ -1,14 +1,35 @@
 # STATE
 
-Aggiornato: 2026-12-10 (Fase 4 in corso: pezzo 5 — comandi sulle chiamate, ADR-0006 — Task
-1-9 sul branch `feat/phase4-call-commands`, prova f4e verde su debian-12 e alpine-3.22, giri completi verdi (5221 e 5222 verifiche),
-suite della workspace 4108 test verdi (1 saltato); prossimo: merge in `develop`, poi il pezzo 6, presenza e non
-disturbare. Prima: pezzi 1-4 in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal
-2026-12-04)
+Aggiornato: 2026-12-10 (Fase 4 in corso: pezzo 6 — presenza e non disturbare — Task 1-11 sul
+branch `feat/phase4-presence-dnd`, prova f4f verde su debian-12 e alpine-3.22, giri completi
+verdi (5401 e 5402 verifiche), suite della workspace 4238 test verdi (1 saltato); prossimo: merge in `develop`, poi il pezzo 7,
+migrazione della configurazione del tenant. Prima: pezzi 1-5 in `develop`; Fase 3 chiusa il
+2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 5 (comandi sulle chiamate,
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 6 (presenza e non
+disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
+`ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo
+del dialplan e la copia nella collezione `presence`; codici `*76`, `*78`, `*79` e `*76{n}`, tasto
+«Non disturbare» come BLF su `*76{linea 1}`, non disturbare locale dei telefoni spento dove il
+produttore lo documenta; uscita di «nessuna risposta» per la chiamata diretta, ring group,
+follow-me di altri, segretarie e code che saltano l'interno, device delle code
+`Custom:ygg-dndq-…`; postazioni che portano il non disturbare dell'occupante; stato manuale
+informativo; permesso nuovo `Presence` con il seed 12, `Module::ALL` a 22; tre rotte
+`/api/v1/presence…`; evento `presence.changed`, `extension.state` con `dnd` e `desk`; scheda del
+pannello e TUI; passo `dnd` nello storico; `PresenceScope::Only` per i pezzi 10 e 11 solo nel
+servizio; nessuna ADR né migrazione; spec
+`docs/superpowers/specs/2026-12-10-phase4-presence-dnd-design.md`, piano
+`docs/superpowers/plans/2026-12-10-phase4-presence-dnd.md`) completato sul branch
+`feat/phase4-presence-dnd`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-10,
+«Fase 4, pezzo 6»). Prova end-to-end f4f verde su debian-12 e alpine-3.22, giri completi
+verdi (5401 e 5402 verifiche); suite della workspace 4238 test verdi (1 saltato). Comportamenti di Asterisk 22.11 trovati: 489 su
+`as-feature-event`, `NOT_INUSE` che batte `UNAVAILABLE` nell'unione di un hint (da cui il device
+delle code), device `Custom:` mai scritto che vale `UNKNOWN`, stato `Custom:` che resta dopo il
+riavvio. Controllo visivo della scheda del pannello rimasto all'utente. Prossima azione: pezzo 7
+della scomposizione, migrazione della configurazione del tenant.
+Pezzo 5 (comandi sulle chiamate,
 ADR-0006: click-to-call, riaggancio, attesa e ripresa, trasferimento cieco e assistito con
 completamento e annullamento dalla v1, sulle chiamate nel bridge del server del pezzo 4 con il
 modello a due lati; permesso nuovo `CallControl` con il seed 11, `Module::ALL` a 21; nove rotte
@@ -780,14 +801,16 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 4, pezzo 5 (comandi sulle chiamate, ADR-0006): Task 1-9 completati sul branch
-`feat/phase4-call-commands` (prova f4e e giri completi verdi su debian-12 e alpine-3.22, suite
-4108 test verdi (1 saltato)). Prossima: merge locale in `develop`, poi il **pezzo 6** della Fase 4, presenza e non
-disturbare (non disturbare lato centralino per interno, stato manuale informativo,
-sincronizzazione con il non disturbare dei telefoni per produttore, postazioni condivise, stato
-negli eventi del pezzo 3, da API, pannello e TUI; scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`): brainstorming, spec e piano.
+Fase 4, pezzo 6 (presenza e non disturbare): Task 1-11 completati sul branch
+`feat/phase4-presence-dnd` (prova f4f e giri completi verdi su debian-12 e alpine-3.22, suite
+4238 test verdi (1 saltato)). Prossima: merge locale in `develop`, poi il **pezzo 7** della Fase 4, migrazione
+della configurazione del tenant (interni, trunk, rotte, classi di servizio, orari, impostazioni,
+audio e applicazioni di chiamata nella v1, rotte vecchie tolte; probabilmente in due spec, 7a e
+7b; scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`):
+brainstorming, spec e piano. Resta all'utente il controllo visivo della scheda «Presenza» del
+pannello (Task 10, Step 5 del piano).
 
+Prima del pezzo 6: pezzo 5 (comandi sulle chiamate, ADR-0006) unito in `develop` il 2026-12-10.
 Prima del pezzo 5: pezzo 4 (chiamate degli interni in Stasis, ADR-0005) unito in `develop` il
 2026-12-10.
 

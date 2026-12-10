@@ -534,6 +534,21 @@ pub enum Op {
         number: String,
         active: bool,
     },
+    /// Interni del tenant con non disturbare e stato (Fase 4, pezzo 6).
+    PresenceList,
+    /// Presenza dell'interno; `null` per una postazione.
+    PresenceGet {
+        number: String,
+    },
+    PresenceSetDnd {
+        number: String,
+        dnd: bool,
+    },
+    /// `status`: `available`, `away`, `meeting`, `break`, `out_of_office`.
+    PresenceSetStatus {
+        number: String,
+        status: String,
+    },
     ParkingLotsList,
     ParkingLotGet {
         name: String,
@@ -1301,6 +1316,10 @@ impl Op {
             Self::FollowMeSave { .. } => "follow_me_save",
             Self::FollowMeClear { .. } => "follow_me_clear",
             Self::FollowMeSetActive { .. } => "follow_me_set_active",
+            Self::PresenceList => "presence_list",
+            Self::PresenceGet { .. } => "presence_get",
+            Self::PresenceSetDnd { .. } => "presence_set_dnd",
+            Self::PresenceSetStatus { .. } => "presence_set_status",
             Self::ParkingLotsList => "parking_lots_list",
             Self::ParkingLotGet { .. } => "parking_lot_get",
             Self::ParkingLotOptions => "parking_lot_options",
@@ -1547,6 +1566,10 @@ impl Op {
             | Self::FollowMeSave { .. }
             | Self::FollowMeClear { .. }
             | Self::FollowMeSetActive { .. }
+            | Self::PresenceList
+            | Self::PresenceGet { .. }
+            | Self::PresenceSetDnd { .. }
+            | Self::PresenceSetStatus { .. }
             | Self::ParkingLotsList
             | Self::ParkingLotGet { .. }
             | Self::ParkingLotOptions
@@ -2331,6 +2354,16 @@ mod tests {
                 payload: s(),
             },
             Op::FollowMeClear { number: s() },
+            Op::PresenceList,
+            Op::PresenceGet { number: s() },
+            Op::PresenceSetDnd {
+                number: s(),
+                dnd: true,
+            },
+            Op::PresenceSetStatus {
+                number: s(),
+                status: s(),
+            },
             Op::FollowMeSetActive {
                 number: s(),
                 active: true,
@@ -2583,7 +2616,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 228);
+        assert_eq!(ops.len(), 232);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();

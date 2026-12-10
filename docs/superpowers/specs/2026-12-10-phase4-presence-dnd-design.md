@@ -224,6 +224,25 @@ come quando sono tutti occupati, fino all'uscita a tempo della coda (`max_wait_s
 prende l'uscita «nessun operatore» **[scelta mia]**. Scritto nel README; chi vuole uscire dalla
 coda usa `*45`.
 
+Nota del 2026-12-10 (Task 2, fix round 1), device delle code: l'hint di `sys_agent` **non** usa
+la spia `Custom:ygg-dnd-{slug}-{n}`. Spenta, la spia vale `NOT_INUSE`, e nell'unione degli stati
+dell'hint `NOT_INUSE` batte `UNAVAILABLE`: dopo il primo spegnimento (o un `clear`) un operatore
+con il telefono non registrato varrebbe `Idle` e `joinempty`/`leavewhenempty` con `unavailable`
+non scatterebbero più. L'hint unisce invece un device a parte, solo per le code,
+`Custom:ygg-dndq-{slug}-{n}`: `INUSE` con il non disturbare acceso, `UNAVAILABLE` spento (come
+`Custom:yggat-…` delle postazioni). Lo scrivono `sys_dndset` (accanto alla spia) e `clear` di
+`ygg-dnd` (`UNAVAILABLE`); mai scritto vale `UNKNOWN`, che non cambia l'unione. Le postazioni non
+hanno non disturbare né device delle code: i passi di `sys_hotdesk` e `desk` di `ygg-dnd`
+scrivono solo la spia `*76{p}`. Provato su Asterisk 22.11 (resoconto, «Fix round 1»): telefono
+non registrato e non disturbare spento dopo `*76` acceso e spento → la coda rifiuta subito
+(`JOINEMPTY`); registrato e spento → squilla; registrato e acceso → non provato (V5).
+
+Nota del 2026-12-10 (Task 2, fix round 1), limite: una **postazione** membro di un ring group
+squilla anche se il suo occupante è in non disturbare. Il controllo sta nella gamba del membro
+e usa il numero del membro (la postazione, che non ha non disturbare), non quello
+dell'occupante; chi occupa la postazione è protetto solo sulle chiamate al proprio interno
+**[scelta mia]**. Da scrivere nel README (Task 12).
+
 Il filtro segretaria resta prima: la chiamata filtrata va alla segretaria come oggi; quando la
 segretaria la passa con `*48{n}`, la chiamata arriva all'exten dell'interno senza filtro e
 incontra il non disturbare **[scelta mia]**.
@@ -282,6 +301,12 @@ Nel context interno, solo se il tenant ha almeno un interno che non è una posta
   `exten => *76{n},hint,Custom:ygg-dnd-{slug}-{n}` nel context interno (quello che i telefoni
   usano come `subscribe_context`).
 
+Nota del 2026-12-10 (Task 2, fix round 1): un trasferimento cieco verso `*76`, `*78` o `*79` (dal
+telefono o con il comando del pezzo 5) cambia il non disturbare di **chi trasferisce**, non del
+trasferito: il context del trasferimento imposta `YGG_CALLER` all'interno che trasferisce, e
+`YGG_AGENT` viene da lì. È lo stesso comportamento di `*21` e degli altri codici di servizio
+**[scelta mia]**.
+
 ### 6.4 Control context `ygg-dnd` (dal server)
 
 Come `ygg-followme`: canale `Local/answer@ygg-dnd` creato via ARI con le variabili
@@ -304,6 +329,16 @@ Come `ygg-followme`: canale `Local/answer@ygg-dnd` creato via ARI con le variabi
   orfane.
 - Errori: `UserEvent(YggDnd,req: …,status: error)`; il client ARI risponde
   `AstDbError::Failed` come per il follow-me.
+
+Nota del 2026-12-10 (Task 1, V3): provato su Asterisk 22.11.
+- La risposta arriva dal `;1` di `Local/answer@ygg-dnd-XXXXXXXX`, sul WebSocket dell'app degli
+  eventi.
+- Gli errori sono sempre `YggDnd` `status: error`, anche per `desk` (con un numero che non è
+  una postazione) e per `clear`. Quindi il client accetta `YggDnd` e `YggDndDesk` per ogni
+  operazione.
+- `light` non esiste: V2 è riuscita.
+- `YGG_SRC` si filtra con `FILTER(a-z,…)`.
+- Un `YggDnd` partito dal telefono ha `req` presente ma vuoto.
 
 ### 6.5 Riallineamento
 
@@ -344,6 +379,13 @@ Ogni cambio della copia passa dalla stessa funzione che pubblica gli eventi (§1
     pezzo 3;
   - campo nuovo `desk` = `P`, `null` senza postazione.
   Una postazione resta fuori da `extension.state` come oggi.
+
+  Nota del 2026-12-10 (Task 8, fix 1), da dove il tracciatore sa chi occupa una postazione:
+  - gli `UserEvent(YggHotDesk,…)` del telefono li applica subito;
+  - le operazioni del pannello (accesso, uscita, cancellazione o cambio di ruolo di un interno)
+    lo avvisano dal bus dopo il riallineamento dello specchio, anche dopo un errore a metà;
+  - il riallineamento periodico delle postazioni (`reconcile_hotdesk`) non ha il bus: le sue
+    correzioni arrivano con la rilettura dell'elenco degli interni, entro 60 s.
 
 ## 8. Telefoni: allineamento per produttore
 
@@ -402,6 +444,19 @@ locale senza che il centralino lo sappia). Nessun parametro inventato nei file.
 - Il tasto si risolve in `KeyAction::Blf { number: "*76{n}" }`: i generatori non cambiano. Senza
   un interno o una postazione sulla linea 1 il tasto è orfano (`KeyWarning::Orphan`, «nessun
   interno sulla linea 1»). Etichetta predefinita «Non disturbare» (al più 20 caratteri: entra).
+
+Nota del 2026-12-10 (Task 1, verifica sulle fonti ufficiali; fonti e versioni nel resoconto
+`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`):
+- **Yealink**: confermato `features.dnd.allow = 0`. La sincronizzazione si chiama
+  `features.feature_key_sync.enable` (globale) e `account.X.feature_key_sync.enable`, con
+  predefinito `0`; il test la cerca con questi nomi.
+- **Poly**: confermato `feature.doNotDisturb.enable = 0`, in UC Software 6.4.0 e in PVOS 8.2.1
+  (il telefono si riavvia). `voIpProt.SIP.serverFeatureControl.dnd` ha predefinito `0`.
+- **Snom**: il parametro è `no_dnd` = `on` («Block DND»).
+- **Grandstream**: il parametro è `P8446 = 0` («Enable DND Feature»), nei modelli di
+  configurazione GRP261x 1.0.13.127, GRP26xx 1.0.15.23 e GXP21xx 1.0.11.106.
+- **Fanvil**: **non confermato**. Si applica il ripiego qui sopra: nessuna riga, solo il tasto e
+  i codici, e nel README Fanvil sta fra gli «allineati solo con il tasto».
 
 ## 9. API v1
 
@@ -481,6 +536,15 @@ La v1 usa sempre `All`.
 | 429 | come la v1 | limite di frequenza |
 | 503 | `presence_unavailable` | il cambio di `dnd` chiede Asterisk e il control context non risponde entro 5 s, o ARI non è connesso |
 
+Nota del 2026-12-10 (Task 7, fix round 1), 503 per timeout: il dialplan può aver scritto
+la chiave anche se la risposta è arrivata oltre il tempo massimo. In quel caso la copia segue
+dall'evento `YggDnd` (o dal riallineamento), senza audit: la richiesta ha già risposto 503.
+
+Nota del 2026-12-10 (review finale), i 5 s valgono senza contesa: le richieste dello stesso
+tenant passano una alla volta dal lucchetto del tenant (§11.3). Con N richieste sullo stesso
+tenant e Asterisk lento, una richiesta può attendere il lucchetto prima dei suoi 5 s, quindi
+più di 5 s in tutto.
+
 ### 9.6 Audit
 
 `presence.dnd` (dettagli: `extension`, `dnd`) e `presence.status` (`extension`, `status`), con
@@ -509,6 +573,15 @@ sottoscrive come gli altri gruppi.
 
 Una vista sola (nessun numero esterno). Esce quando cambia la copia in MongoDB, mai due volte
 per lo stesso cambio (un `YggDnd` con `req` di una richiesta già applicata non ripubblica).
+
+Nota del 2026-12-10 (Task 7, fix round 1): un `PATCH` con `dnd` e `status` produce due
+eventi separati, prima `changed: ["dnd"]` e poi `changed: ["status"]`, ognuno solo se cambia.
+Il servizio non emette mai `changed: ["dnd","status"]`.
+
+Nota del 2026-12-10 (review finale), origine `sync`: se il riallineamento legge la chiave prima
+che arrivi un evento `YggDnd` ancora in coda, scrive la copia per primo e l'evento non trova più
+nulla da cambiare. Il cambio esce allora con `source: sync` anche se veniva dal telefono o
+dalla v1.
 
 ### 10.2 `extension.state` (campi nuovi)
 
@@ -587,6 +660,12 @@ Collezione **`presence`** nel database del tenant, `_id` = numero dell'interno:
 - La v1 risponde dopo il `YggDnd` con il suo `req` (il valore scritto) e dopo l'aggiornamento
   della copia: una `GET` subito dopo vede il valore nuovo.
 
+Nota del 2026-12-10 (review finale): se il task degli eventi resta indietro più di 1 s, la
+richiesta non aspetta oltre e il ripiego scrive la copia da sé con il valore della risposta.
+Gli eventi del telefono arrivati prima e ancora in coda si applicano dopo e possono riportare
+la copia a un valore vecchio: la copia può restare indietro rispetto ad AstDB fino al
+riallineamento.
+
 ## 12. Storico
 
 - Marcatore `UserEvent(YggStep,kind: dnd,extension: {n})` all'etichetta `dnd` dell'exten
@@ -640,9 +719,9 @@ Collezione **`presence`** nel database del tenant, `_id` = numero dell'interno:
 |---|---|
 | modulo | `Presence`, «Presenza», «Non disturbare e stato manuale degli interni.»; seed 12: `tenant-admin` Scrittura, `privacy-admin` Nessuno; `Module::ALL` = 22 (ultimo) |
 | chiave AstDB | `ygg/{slug}/dnd/{n}`, `1` attivo, `0` spento, assente = spento |
-| stato di device | `Custom:ygg-dnd-{slug}-{n}` (interno) e `Custom:ygg-dnd-{slug}-{p}` (postazione); `INUSE` / `NOT_INUSE` |
+| stato di device | `Custom:ygg-dnd-{slug}-{n}` (interno) e `Custom:ygg-dnd-{slug}-{p}` (postazione); `INUSE` / `NOT_INUSE`. Per le code (fix round 1): `Custom:ygg-dndq-{slug}-{n}`, `INUSE` / `UNAVAILABLE` |
 | codici | `*76` inverte, `*78` attiva, `*79` disattiva, `*76{n}` inverte (tasto); in `SERVICE_CODES` (`*76`, `*78`, `*79`) |
-| hint | `exten => *76{n},hint,Custom:ygg-dnd-{slug}-{n}` nel context interno, per interni e postazioni; `sys_agent`: `PJSIP/…&Custom:ygg-dnd-{slug}-{n}` (con la postazione se c'è) |
+| hint | `exten => *76{n},hint,Custom:ygg-dnd-{slug}-{n}` nel context interno, per interni e postazioni; `sys_agent`: `PJSIP/…&Custom:ygg-dndq-{slug}-{n}` (con la postazione se c'è; fix round 1) |
 | context | `tenant-{slug}-sys_dnd` (exten = interno, `YGG_DND_OP`), `tenant-{slug}-sys_dndset` (subroutine, exten = interno, `ARG1` valore, `ARG2` origine, `ARG3` `req`); `ygg-dnd` (control context) |
 | eventi del dialplan | `UserEvent(YggDnd,slug: …,extension: …,dnd: 0\|1,prev: 0\|1,source: phone\|api\|panel\|tui\|sync,req: …)`, `UserEvent(YggDndDesk,req: …,status: ok\|error)` |
 | marcatore dello storico | `UserEvent(YggStep,kind: dnd,extension: {n})`; passo `dnd` |
@@ -711,6 +790,25 @@ esito senza ripiego ferma l'esecutore, che chiede al coordinatore.
 Fixture in `crates/yggdrasil-server/tests/fixtures/cdr/dnd/<scena>.jsonl`: `dnd_voicemail`,
 `dnd_busy`, `dnd_follow_me_final`, `dnd_ring_group_member`, `dnd_queue_agent`,
 `dnd_toggle_code`.
+
+Nota del 2026-12-10 (Task 1, esiti): resoconto in
+`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`, script in
+`packaging/test/sipp/spike-presence-dnd/`.
+- **REALIZZABILE**: V1 (489 Bad Event e l'avviso «No registered subscribe handler for event
+  as-feature-event», nessuna sottoscrizione), V2 (lo stato `Custom:` resta dopo
+  `core restart now`: niente `light`), V4, V5 (operatore `In use`, mai provato né in pausa;
+  tutti in DND: uscita a tempo), V7, V8 (`it` ed `en`, wav e g722) e V9.
+- **REALIZZABILE CON AVVERTENZA**:
+  - V3: i nomi degli eventi di risposta, come nella nota del §6.4;
+  - V6: con tutti i membri in DND il `Dial` del ring group finisce subito con `BUSY`, e chi
+    chiama riceve 486 senza squillo; con un membro in DND e gli altri senza risposta, il
+    ring group squilla per tutto il tempo e chi chiama riceve 486 (causa 17), come con un
+    membro occupato.
+- Nessun ripiego applicato.
+
+Nelle fixture `dnd_ring_group_member` e `dnd_queue_agent` non c'è il marcatore `dnd`. Il
+membro in DND si vede solo dalla gamba `Local/m{i}` chiusa con la causa 17; l'operatore non
+compare. In `dnd_follow_me_final` il passo finale è il ring group 600, non una coda.
 
 In più, il Task 1 verifica **sulla documentazione ufficiale** di ogni produttore (guide
 dell'amministratore e riferimenti dei parametri di provisioning) il parametro del non

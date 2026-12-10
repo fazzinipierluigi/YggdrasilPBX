@@ -40,13 +40,15 @@ pub enum Module {
     Applications,
     /// Click-to-call, riaggancio, attesa e trasferimento delle chiamate.
     CallControl,
+    /// Non disturbare e stato manuale degli interni.
+    Presence,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 21] = [
+    pub const ALL: [Module; 22] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -68,6 +70,7 @@ impl Module {
         Module::Users,
         Module::Applications,
         Module::CallControl,
+        Module::Presence,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -94,6 +97,7 @@ impl Module {
             Module::Users => "Utenti e ruoli",
             Module::Applications => "Applicazioni",
             Module::CallControl => "Controllo delle chiamate",
+            Module::Presence => "Presenza",
         }
     }
 
@@ -125,6 +129,7 @@ impl Module {
             Module::CallControl => {
                 "Click-to-call, riaggancio, attesa e trasferimento delle chiamate degli interni."
             }
+            Module::Presence => "Non disturbare e stato manuale degli interni.",
         }
     }
 }
@@ -214,6 +219,7 @@ mod tests {
             (Module::Users, "Users"),
             (Module::Applications, "Applications"),
             (Module::CallControl, "CallControl"),
+            (Module::Presence, "Presence"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));
@@ -227,7 +233,7 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::CallControl));
+        assert_eq!(Module::ALL.last(), Some(&Module::Presence));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
         assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
@@ -239,12 +245,22 @@ mod tests {
     /// `CallControl`: ultimo in `ALL`, con etichetta e descrizione dei Valori.
     #[test]
     fn call_control_module() {
-        assert_eq!(Module::ALL.len(), 21);
-        assert_eq!(Module::ALL.last(), Some(&Module::CallControl));
         assert_eq!(Module::CallControl.label_it(), "Controllo delle chiamate");
         assert_eq!(
             Module::CallControl.description_it(),
             "Click-to-call, riaggancio, attesa e trasferimento delle chiamate degli interni."
+        );
+    }
+
+    /// `Presence`: ultimo in `ALL`, con etichetta e descrizione dei Valori.
+    #[test]
+    fn presence_module() {
+        assert_eq!(Module::ALL.len(), 22);
+        assert_eq!(Module::ALL.last(), Some(&Module::Presence));
+        assert_eq!(Module::Presence.label_it(), "Presenza");
+        assert_eq!(
+            Module::Presence.description_it(),
+            "Non disturbare e stato manuale degli interni."
         );
     }
 

@@ -27,5 +27,6 @@ expression: text(&file)
     <P332>60</P332>
     <P8462>0</P8462>
     <P333>1</P333>
+    <P8446>0</P8446>
   </config>
 </gs_provision>

@@ -183,10 +183,10 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains(
-        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+        "exten => 100,1,GotoIf($[\"${DB(ygg/acme/dnd/100)}\"=\"1\"]?dnd)\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
     ));
     assert!(dialplan.contains(
-        "exten => 101,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"
+        "exten => 101,1,GotoIf($[\"${DB(ygg/acme/dnd/101)}\"=\"1\"]?dnd)\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"
     ));
 }
 
@@ -338,10 +338,10 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains(
-        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+        "exten => 100,1,GotoIf($[\"${DB(ygg/acme/dnd/100)}\"=\"1\"]?dnd)\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
     ));
     assert!(dialplan.contains(
-        "exten => 101,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"
+        "exten => 101,1,GotoIf($[\"${DB(ygg/acme/dnd/101)}\"=\"1\"]?dnd)\nsame => n,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))"
     ));
 
     // 5. Le rotte di piattaforma coesistono nello stesso router: credenziali

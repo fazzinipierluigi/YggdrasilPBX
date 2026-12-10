@@ -1074,6 +1074,7 @@ fn service_code_name(code: ServiceCode) -> &'static str {
         ServiceCode::QueueToggle => "queue_toggle",
         ServiceCode::QueuePause => "queue_pause",
         ServiceCode::Voicemail => "voicemail",
+        ServiceCode::Dnd => "dnd",
     }
 }
 
@@ -1084,6 +1085,7 @@ fn service_code(value: &str) -> Option<ServiceCode> {
         ServiceCode::QueueToggle,
         ServiceCode::QueuePause,
         ServiceCode::Voicemail,
+        ServiceCode::Dnd,
     ]
     .into_iter()
     .find(|code| service_code_name(*code) == value)

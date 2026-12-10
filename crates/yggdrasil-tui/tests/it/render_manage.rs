@@ -1847,6 +1847,51 @@ mod cdr {
         assert!(screen(&app).contains("Passaggio"));
     }
 
+    /// Passo `dnd`: la frase e le colonne condivise con la web, nella linea
+    /// del tempo e nella tabella, mai l'esito grezzo `Success`.
+    #[test]
+    fn dnd_step_phrase() {
+        let mut app = writer();
+        let actions = open(&mut app, "CDR");
+        let (purpose, _) = search(&actions);
+        let mut call = row("1", "2026-12-10 09:15:02", "100");
+        call.steps = vec![
+            CdrStepRow {
+                outcome: Some("Success".into()),
+                ..step(0, "dnd", "101")
+            },
+            CdrStepRow {
+                detail: Some("17 User busy".into()),
+                ..step(10, "hangup", "chiamante")
+            },
+        ];
+        app.on_reply(
+            purpose,
+            Ok(page(vec![call], false, PathViewChoice::Timeline)),
+        );
+        press(&mut app, KeyCode::Enter);
+        let out = screen(&app);
+        assert!(
+            out.contains("+0s  L'interno 101 era in non disturbare"),
+            "{out}"
+        );
+        assert!(!out.contains("Success"), "{out}");
+
+        // Chiusa la riga, la vista a tabella.
+        press(&mut app, KeyCode::Enter);
+        let actions = press(&mut app, KeyCode::Char('v'));
+        let [Action::Call { purpose, .. }] = actions.as_slice() else {
+            panic!("{actions:?}");
+        };
+        app.on_reply(*purpose, Ok(Value::Null));
+        press(&mut app, KeyCode::Enter);
+        let out = screen(&app);
+        for text in ["Non disturbare", "interno 101"] {
+            assert!(out.contains(text), "manca {text}:\n{out}");
+        }
+        assert!(!out.contains("Success"), "{out}");
+    }
+
     #[test]
     fn cdr_filters_pages_and_reload() {
         let mut app = opened(PathViewChoice::Timeline);

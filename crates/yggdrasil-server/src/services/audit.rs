@@ -133,6 +133,12 @@ pub const CALLS_TRANSFER: &str = "calls.transfer";
 pub const CALLS_TRANSFER_COMPLETE: &str = "calls.transfer_complete";
 pub const CALLS_TRANSFER_CANCEL: &str = "calls.transfer_cancel";
 
+/// Presenza (Fase 4, pezzo 6, spec §9.6): solo i cambi veri chiesti da v1,
+/// pannello e TUI, mai dal telefono. L'oggetto è `extension <interno> dnd
+/// true|false` o `extension <interno> status <stato>`.
+pub const PRESENCE_DND: &str = "presence.dnd";
+pub const PRESENCE_STATUS: &str = "presence.status";
+
 /// Nome d'attore di una richiesta fatta con un token: `applicazione:<id>`.
 pub fn application_actor(app_id: &str) -> String {
     format!("applicazione:{app_id}")

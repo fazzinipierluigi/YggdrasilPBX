@@ -72,6 +72,9 @@ pub struct Permissions {
     /// Applicazioni del tenant e loro token (Fase 4, pezzo 2).
     #[serde(default)]
     pub applications: AccessLevel,
+    /// Non disturbare e stato manuale degli interni (Fase 4, pezzo 6).
+    #[serde(default)]
+    pub presence: AccessLevel,
 }
 
 impl Permissions {
@@ -97,6 +100,7 @@ impl Permissions {
             contacts: level,
             users: level,
             applications: level,
+            presence: level,
         }
     }
 }
@@ -470,6 +474,10 @@ pub const SLOTS_IN_USE: &str = "Ci sono chiamate sugli slot: {}. Riprova quando 
 /// Asterisk non risponde a un'operazione sul filtro segretaria (AstDB).
 pub const FILTER_ASTERISK_DOWN: &str =
     "Asterisk non raggiungibile: il filtro segretaria non è cambiato. Riprova tra poco";
+/// Asterisk non risponde a un cambio del non disturbare (Fase 4, pezzo 6):
+/// il testo di [`ASTERISK_DOWN`] delle postazioni, per la presenza.
+pub const PRESENCE_ASTERISK_DOWN: &str =
+    "Asterisk non raggiungibile: il non disturbare non è cambiato. Riprova tra poco";
 
 /// Caselle vocali, conferenze ed email (Fase 2, pezzo 5).
 pub const INVALID_VM_PIN: &str = "PIN non valido: da 4 a 10 cifre";
@@ -740,6 +748,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_FILTER_RING,
     SLOTS_IN_USE,
     FILTER_ASTERISK_DOWN,
+    PRESENCE_ASTERISK_DOWN,
     INVALID_CALL_APP,
     EXTERNAL_CLASS_REQUIRED,
     DESTINATION_CYCLE,
@@ -832,6 +841,8 @@ pub const MANAGE_MESSAGES: &[&str] = &[
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
 /// `ServiceError` di `yggdrasil-server`).
 pub const MANAGE_FIELDS: &[&str] = &[
+    // Stato manuale della presenza (Fase 4, pezzo 6).
+    "status",
     // File personalizzati e firmware (Fase 3, pezzo 3).
     "source",
     "choice",
@@ -1051,6 +1062,8 @@ mod backend {
         pub applications: crate::server::applications::ApplicationsBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
+        /// Non disturbare e stato manuale (Fase 4, pezzo 6).
+        pub presence: crate::server::presence::PresenceBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,

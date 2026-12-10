@@ -331,6 +331,7 @@ pub async fn create_extension_with_encryption(
     // (TLS spento nel frattempo), così Asterisk e l'archivio restano uguali.
     let written = apply_encryption(state, tenant, &extension.number, encryption).await;
     super::hotdesk::forget_number(state, tenant, &extension.number).await;
+    super::presence::forget_number(state, tenant, &extension.number).await;
     let reloaded = regenerate_and_reload(state).await;
     written?;
     reloaded?;
@@ -508,6 +509,7 @@ pub async fn delete_extension(
     }
     super::queue_agents::remove_deleted(state, tenant, number, &agent_of).await;
     super::follow_me::forget(state, tenant, number).await;
+    super::presence::forget(state, tenant, number).await;
     let reloaded = regenerate_and_reload(state).await;
     // Dopo il reload: la casella non esiste più per Asterisk e si stringe la
     // finestra in cui un messaggio nuovo ricreerebbe `{interno}/INBOX`.
@@ -691,6 +693,17 @@ pub(crate) async fn apply_options(
     })?;
     if !updated {
         return Err(ServiceError::NotFound);
+    }
+    // Un interno che diventa postazione perde la presenza (spec della
+    // presenza, §11.1); una postazione che torna interno perde la spia del
+    // non disturbare di chi la occupava, che `clear` rimette a libera.
+    if current.hot_desk != options.hot_desk {
+        super::presence::forget(state, tenant, number).await;
+        // Il ruolo nuovo è scritto: il tracciatore degli interni rilegge
+        // ora (stato e presenza nell'istantanea). L'avviso di
+        // `release_extension` arriva prima della scrittura e legge ancora il
+        // ruolo vecchio.
+        state.services.events().desks_changed(tenant.slug.as_str());
     }
     if let Some(allowed) = options.can_record_sounds
         && allowed != current.can_record_sounds

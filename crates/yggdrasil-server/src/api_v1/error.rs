@@ -46,7 +46,8 @@ pub struct ErrorDetail {
     /// `extension_not_allowed`, `call_not_controllable`,
     /// `call_not_answered`, `not_a_party`, `already_held`, `not_held`,
     /// `transfer_in_progress`, `no_transfer`, `click_to_call_pending`,
-    /// `too_many_pending`, `call_control_unavailable`.
+    /// `too_many_pending`, `call_control_unavailable`; della presenza
+    /// `presence_unavailable`.
     pub code: String,
     /// Messaggio in italiano per chi legge.
     pub message: String,

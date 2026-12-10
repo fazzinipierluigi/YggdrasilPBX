@@ -226,7 +226,7 @@ pub(super) fn in_range<T: PartialOrd + Copy + std::fmt::Display>(
 /// l'occupante se chiama da una postazione occupata (`YGG_CALLER`), altrimenti
 /// l'endpoint del canale senza il prefisso del tenant. Un endpoint che non è
 /// un interno (un trunk) non trova il suo exten nei context dei codici.
-fn caller_steps(slug: &str) -> Vec<String> {
+pub(super) fn caller_steps(slug: &str) -> Vec<String> {
     let prefix = slug.len() + 1;
     vec![
         "Set(YGG_EP=${CHANNEL(endpoint)})".to_string(),
@@ -299,6 +299,11 @@ pub(super) struct AppTargets<'a> {
     /// Interni che possono occupare una postazione (il tenant ne ha): nei
     /// ring group squilla anche la postazione occupata (Ruling 8).
     pub desk_occupants: &'a HashSet<&'a str>,
+    /// Interni con il non disturbare (non postazioni, numero
+    /// identificatore): le loro gambe nei ring group, nei passi del
+    /// follow-me di un altro interno, fra le segretarie e in `sys_agent`
+    /// controllano la chiave (vedi `config_gen_dnd.rs`).
+    pub dnd_numbers: &'a HashSet<&'a str>,
     pub queue_numbers: &'a HashSet<&'a str>,
     pub queues: &'a [Queue],
     pub ivrs: BTreeMap<&'a str, &'a Ivr>,
@@ -389,6 +394,7 @@ impl<'a> AppTargets<'a> {
         extension_numbers: &'a HashSet<&'a str>,
         multi_contact: &'a HashSet<&'a str>,
         desk_occupants: &'a HashSet<&'a str>,
+        dnd_numbers: &'a HashSet<&'a str>,
         queue_numbers: &'a HashSet<&'a str>,
         queues: &'a [Queue],
         ivrs: &'a [Ivr],
@@ -405,6 +411,7 @@ impl<'a> AppTargets<'a> {
             extension_numbers,
             multi_contact,
             desk_occupants,
+            dnd_numbers,
             queue_numbers,
             queues,
             ivrs: ivrs.iter().map(|ivr| (ivr.name.as_str(), ivr)).collect(),
@@ -827,9 +834,7 @@ impl<'a> AppTargets<'a> {
                         && self.extension_numbers.contains(extension.as_str()) =>
                 {
                     let gosub = format!("U({answer}^{extension}^{index}^0)");
-                    let mut steps = self.phone_steps(extension, "", "", &gosub);
-                    steps.push(DIAL_HANGUP.to_string());
-                    members.push(steps);
+                    members.push(self.guarded_phone_steps(extension, "", "", &gosub));
                 }
                 RingMember::External(external) if validate_external_number(external).is_ok() => {
                     let class = self.exit_class(&owner, group.external_class.as_deref());
@@ -970,6 +975,33 @@ impl<'a> AppTargets<'a> {
     ) -> Vec<String> {
         let options = self.recording.member_options(extension, options);
         self.unrecorded_phone_steps(extension, extra, timeout, &options)
+    }
+
+    /// Variante di [`Self::phone_steps`] con il controllo del non
+    /// disturbare (spec §6.2 della presenza): se l'interno lo ha, la gamba
+    /// chiude con `Hangup(17)` senza squillare; poi la chiusura dopo il
+    /// `Dial`. Solo per i membri dei ring group, i passi «interno» del
+    /// follow-me di un altro interno e le segretarie: il ritorno dal
+    /// parcheggio, i telefoni del follow-me dell'interno stesso e lo squillo
+    /// del click-to-call restano senza.
+    pub(super) fn guarded_phone_steps(
+        &self,
+        extension: &str,
+        extra: &str,
+        timeout: &str,
+        options: &str,
+    ) -> Vec<String> {
+        let guarded = self.dnd_numbers.contains(extension);
+        let mut steps = Vec::new();
+        if guarded {
+            steps.push(super::dnd::dnd_check(self.slug, extension));
+        }
+        steps.extend(self.phone_steps(extension, extra, timeout, options));
+        steps.push(DIAL_HANGUP.to_string());
+        if guarded {
+            steps.push(super::dnd::dnd_busy_step());
+        }
+        steps
     }
 
     /// Come [`Self::phone_steps`], ma con le opzioni `options` così come
@@ -1591,7 +1623,14 @@ impl<'a> AppTargets<'a> {
         numbers.sort_unstable();
         let mut text = format!("[tenant-{}-sys_agent]\n", self.slug);
         for number in numbers {
-            let mut steps = self.phone_steps(number, "", "", "");
+            let guarded = self.dnd_numbers.contains(number);
+            let mut steps = Vec::new();
+            if guarded {
+                // Difesa oltre all'hint: un operatore in non disturbare non
+                // squilla (spec §6.2 della presenza).
+                steps.push(super::dnd::dnd_check(self.slug, number));
+            }
+            steps.extend(self.phone_steps(number, "", "", ""));
             let desk = self.desk_occupants.contains(number);
             if desk && let Some(dial) = steps.pop() {
                 // Si arriva qui solo con una postazione confermata: gli
@@ -1607,12 +1646,22 @@ impl<'a> AppTargets<'a> {
             if desk {
                 steps.push("(busy)Busy()".to_string());
             }
+            if guarded {
+                steps.push(super::dnd::dnd_busy_step());
+            }
             text.push_str(&exten_block(number, &steps));
-            let device = if desk {
+            let mut device = if desk {
                 format!("&{}", desk_device(self.slug, number))
             } else {
                 String::new()
             };
+            if guarded {
+                // In non disturbare lo stato combinato è `INUSE`: con
+                // `ringinuse = no` la coda salta l'operatore. Spento vale
+                // `UNAVAILABLE` e non copre un telefono non registrato:
+                // il device della coda, non la spia (`NOT_INUSE` da spenta).
+                device.push_str(&format!("&{}", super::dnd_queue_device(self.slug, number)));
+            }
             text.push_str(&format!(
                 "exten => {number},hint,PJSIP/{}-{number}{device}\n",
                 self.slug
@@ -1729,16 +1778,18 @@ impl<'a> AppTargets<'a> {
                         &ring.to_string(),
                         &format!("U({answer}^{position}^{confirm})"),
                     ),
+                    DIAL_HANGUP.to_string(),
                 ]);
             } else {
-                steps.extend(self.phone_steps(
+                // Il passo «interno» di un altro interno: in non disturbare
+                // la sua gamba chiude senza squillare.
+                steps.extend(self.guarded_phone_steps(
                     target,
                     "",
                     &ring.to_string(),
                     &format!("U({answer}^{position}^0)"),
                 ));
             }
-            steps.push(DIAL_HANGUP.to_string());
             legs.push((format!("x{position}"), steps));
             delay += u32::from(ring);
         }

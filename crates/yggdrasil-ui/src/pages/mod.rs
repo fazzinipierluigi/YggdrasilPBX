@@ -34,6 +34,7 @@ pub mod phone_keys;
 pub mod phones;
 pub mod platform_tenants;
 pub mod platform_trunks;
+pub mod presence;
 pub mod provisioning;
 pub mod queue_apps;
 pub mod queues;

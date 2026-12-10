@@ -31,7 +31,8 @@ use utoipa::ToSchema;
 pub use super::bus::ProtocolTimings;
 use super::bus::{ConnectionGuard, PendingGuard, PublishedEvent, now_ms};
 use super::catalog::{self, CATALOG};
-use super::model::{CallEventView, EventEnvelope, ExtensionStateData};
+use super::model::{CallEventView, EventEnvelope, ExtensionStateData, PresenceStateData};
+use super::presence::PRESENCE_CHANGED;
 use crate::ClientAddr;
 use crate::api_v1::credential::{CredentialBody, credential_body};
 use crate::api_v1::{
@@ -116,12 +117,15 @@ pub enum ServerMessage {
     },
     /// Dopo un `subscribe` senza ripresa: chiamate aperte e stati degli
     /// interni, solo per i tipi sottoscritti e con la vista dei numeri della
-    /// connessione.
+    /// connessione. `presence` (la presenza di tutti gli interni) c'è solo
+    /// con `presence.changed` sottoscritto, quindi con `Presence: Elenco`.
     Snapshot {
         available: bool,
         #[schema(value_type = Vec<CallEventView>)]
         calls: Vec<serde_json::Value>,
         extensions: Vec<ExtensionStateData>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        presence: Option<Vec<PresenceStateData>>,
     },
     /// Un evento sottoscritto, in ordine di `id`.
     Event { event: EventEnvelope },
@@ -692,12 +696,17 @@ impl Connection {
         } else {
             Vec::new()
         };
+        let presence = self
+            .subscribed
+            .contains_key(PRESENCE_CHANGED)
+            .then_some(snapshot.presence);
         send(
             socket,
             &ServerMessage::Snapshot {
                 available: snapshot.available,
                 calls,
                 extensions,
+                presence,
             },
             self.timings.write,
         )

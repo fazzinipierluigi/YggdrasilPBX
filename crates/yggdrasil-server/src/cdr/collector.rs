@@ -106,6 +106,11 @@
 //! il passo `transfer` di oggi verso la destinazione della consultazione;
 //! `api_hold`, `api_resume` e il bridge d'attesa `ygg-hold-*` non sono passi.
 //!
+//! Il marcatore `dnd` dell'exten di un interno chiamato direttamente apre il
+//! passo `dnd` (subject l'interno, esito `Success`); seguono i passi
+//! dell'uscita (casella, follow-me) o la chiusura per occupato. I membri dei
+//! ring group e gli operatori delle code in non disturbare non hanno passi.
+//!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -113,8 +118,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_ari_time_ms};
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
 use yggdrasil_telephony::config_gen::{
-    C2C_TO_VAR, MARKER_API_TRANSFER, MARKER_CLICK_TO_CALL, PARK_STEP_VAR, REFUSED_NUMBER_CAUSES,
-    SC_ORIGIN_VAR, SERVICES_APP,
+    C2C_TO_VAR, MARKER_API_TRANSFER, MARKER_CLICK_TO_CALL, MARKER_DND, PARK_STEP_VAR,
+    REFUSED_NUMBER_CAUSES, SC_ORIGIN_VAR, SERVICES_APP,
 };
 
 use crate::call_services::paging::{PAGE_BRIDGE_PREFIX, PAGE_MEMBER_PREFIX};
@@ -163,6 +168,9 @@ const COMMAND_APPS: [&str; 3] = ["sys_cmd_", "sys_cmdtr_", "sys_cmdas_"];
 /// Esito del passo `transfer` di un trasferimento dall'API: quello che
 /// Asterisk dà a un trasferimento riuscito dal telefono.
 const API_TRANSFER_RESULT: &str = "Success";
+/// Esito del passo `dnd` (interno chiamato in non disturbare): il controllo
+/// del dialplan è riuscito, la chiamata prosegue verso l'uscita.
+const DND_RESULT: &str = "Success";
 /// Esito del passo `click_to_call` quando l'interno non ha mai squillato
 /// (numero senza strada: la gamba d'anello chiude prima del `Dial`).
 const C2C_NOT_STARTED: &str = "non riuscito";
@@ -384,6 +392,8 @@ struct OpenCall {
     superseded: HashSet<String>,
     /// Trunk pieno in entrata: la chiamata è rifiutata come occupato.
     refused_busy: bool,
+    /// Marcatore `dnd`: l'interno chiamato era in non disturbare.
+    dnd: bool,
     /// Trunk che ha risposto a un'uscita esterna in attesa di conferma:
     /// gamba `Local` → peer.
     pending_external: HashMap<String, String>,
@@ -1386,6 +1396,7 @@ impl OpenCall {
             dropped_steps: HashSet::new(),
             superseded: HashSet::new(),
             refused_busy: false,
+            dnd: false,
             pending_external: HashMap::new(),
             confirmed_external: HashSet::new(),
             past_statuses: HashSet::new(),
@@ -1651,6 +1662,19 @@ impl OpenCall {
                 }
             }
             MARKER_API_TRANSFER => self.api_transfer_marker(at_ms, &get),
+            MARKER_DND => {
+                // L'interno chiamato direttamente era in non disturbare: il
+                // passo spiega perché non ha squillato. La destinazione
+                // d'uscita (casella, follow-me) apre i suoi passi.
+                let extension = bounded(&get("extension"));
+                if !extension.is_empty() {
+                    self.dnd = true;
+                    self.push_step(RawStep {
+                        outcome: Some(DND_RESULT.to_string()),
+                        ..step(MARKER_DND, extension)
+                    });
+                }
+            }
             "screened" => {
                 let extension = bounded(&get("extension"));
                 if !extension.is_empty() {
@@ -2658,6 +2682,15 @@ impl OpenCall {
             OutcomeKind::Busy
         } else if self.queue_entered {
             OutcomeKind::LostInQueue
+        } else if self.dnd && statuses.is_empty() {
+            // Interno in non disturbare e nulla ha squillato: senza uscita il
+            // dialplan chiude con la causa 17 (occupato), altrimenti la
+            // chiamata è finita in casella senza risposta.
+            if closing_cause == Some(17) {
+                OutcomeKind::Busy
+            } else {
+                OutcomeKind::NoAnswer
+            }
         } else if statuses.iter().any(|s| matches!(*s, "CANCEL" | "NOANSWER")) {
             // Il chiamante ha rinunciato mentre squillava (o lo squillo è
             // scaduto): Asterisk 22.11 chiude un CANCEL PJSIP con la causa
@@ -6588,6 +6621,28 @@ mod call_service_tests {
         let passed_step = step(passed, "passed_by_secretary");
         assert_eq!(passed_step.subject, "102");
         assert_eq!(passed_step.from.as_deref(), Some("103"));
+    }
+
+    /// Il marcatore `dnd` dell'exten dell'interno apre il passo `dnd`
+    /// (subject l'interno, esito `Success`); senza interno si ignora.
+    #[test]
+    fn dnd_marker_opens_step() {
+        let x = channel("x1", "PJSIP/acme-100-00000001", Some("L1"), "");
+        let events = vec![
+            created(0, &x),
+            marker(10, &x, &[("kind", "dnd"), ("extension", "101")]),
+            marker(20, &x, &[("kind", "dnd")]),
+            hangup(30, &x),
+            destroyed(40, &x),
+        ];
+        let done = feed(&mut Collector::new(), events);
+        assert_eq!(done.len(), 1, "{done:#?}");
+        assert_eq!(kinds(&done[0]), ["dnd", "hangup"]);
+        let dnd = step(&done[0], "dnd");
+        assert_eq!(dnd.subject, "101");
+        assert!(!dnd.subject_external);
+        assert_eq!(dnd.outcome.as_deref(), Some("Success"));
+        assert_eq!(dnd.at_ms, TEN + 10);
     }
 
     #[test]

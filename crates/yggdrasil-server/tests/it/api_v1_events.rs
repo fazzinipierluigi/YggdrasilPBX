@@ -369,15 +369,21 @@ async fn types_route_200_401() {
     let names: Vec<&str> = items.iter().map(|i| i["type"].as_str().unwrap()).collect();
     let mut expected = CALL_TYPES.to_vec();
     expected.push("extension.state");
+    expected.push("presence.changed");
     assert_eq!(names, expected);
     for item in items {
-        let calls = item["type"].as_str().unwrap().starts_with("call.");
+        let name = item["type"].as_str().unwrap();
+        let calls = name.starts_with("call.");
         assert_eq!(item["allowed"], calls, "{item}");
         assert_eq!(item["level"], "Elenco");
-        assert_eq!(
-            item["module"],
-            if calls { "ActiveCalls" } else { "Extensions" }
-        );
+        let module = if calls {
+            "ActiveCalls"
+        } else if name == "presence.changed" {
+            "Presence"
+        } else {
+            "Extensions"
+        };
+        assert_eq!(item["module"], module);
         assert!(!item["description"].as_str().unwrap().is_empty());
     }
 
@@ -420,7 +426,10 @@ async fn subscribe_star_lists_allowed_and_denied() {
         json!({
             "type": "subscribed",
             "events": CALL_TYPES,
-            "denied": [{"type": "extension.state", "code": "forbidden"}],
+            "denied": [
+                {"type": "extension.state", "code": "forbidden"},
+                {"type": "presence.changed", "code": "forbidden"},
+            ],
             "resumed": false,
         })
     );
@@ -434,7 +443,7 @@ async fn unknown_type_4400() {
     let addr = common::ws_server(fx.state.clone()).await;
     for bad in [
         json!({"type": "subscribe", "events": ["call.nope"]}),
-        json!({"type": "subscribe", "events": ["presence.*"]}),
+        json!({"type": "subscribe", "events": ["presence.x"]}),
         json!({"type": "unsubscribe", "events": ["call"]}),
         json!({"type": "boh"}),
         json!({"events": ["*"]}),
@@ -483,6 +492,8 @@ async fn snapshot_after_subscribe() {
         registered: true,
         status: ExtensionStatus::Idle,
         ringing: false,
+        dnd: false,
+        desk: None,
     };
     bus.publish(TenantEvent {
         snapshot: SnapshotChange::Extension(state.clone()),

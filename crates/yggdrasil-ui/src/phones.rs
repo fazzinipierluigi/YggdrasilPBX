@@ -271,12 +271,17 @@ pub const KEY_ACTIONS: [(&str, &str); 4] = [
 
 /// Codici di servizio: valore (serde di `ServiceCode`), numero da comporre
 /// ed etichetta predefinita del tasto (le stesse del dominio).
-pub const SERVICE_CODES: [(&str, &str, &str); 5] = [
+///
+/// Il tasto «Non disturbare» compone `*76` seguito dal numero della linea 1
+/// (spec della Fase 4, pezzo 6, §8.2): la sua spia è il non disturbare
+/// dell'interno.
+pub const SERVICE_CODES: [(&str, &str, &str); 6] = [
     ("hotdesk_login", "*11", "Accedi postazione"),
     ("hotdesk_logout", "*12", "Esci postazione"),
     ("queue_toggle", "*45", "Code"),
     ("queue_pause", "*46", "Pausa code"),
     ("voicemail", "*97", "Segreteria"),
+    ("dnd", "*76", "Non disturbare"),
 ];
 
 /// Formato dell'ora: valore (serde di `TimeFormat`) ed etichetta. Il valore

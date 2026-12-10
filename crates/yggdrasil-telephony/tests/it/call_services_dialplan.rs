@@ -1486,12 +1486,13 @@ fn without_hash(name: &str) -> &str {
 }
 
 /// Context che non appartengono a un tenant, scritti una volta per tutti.
-const GLOBAL_CONTEXTS: [&str; 6] = [
+const GLOBAL_CONTEXTS: [&str; 7] = [
     "global",
     "general",
     "ygg-astdb",
     "ygg-queue",
     "ygg-followme",
+    "ygg-dnd",
     "ygg-trunk-group",
 ];
 

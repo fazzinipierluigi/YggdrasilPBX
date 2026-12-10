@@ -1,8 +1,9 @@
 //! Bus degli eventi: un canale `broadcast` per tutte le connessioni, la
 //! finestra di ripresa per tenant (ultimi [`REPLAY_MAX_EVENTS`] eventi e al
 //! più quelli degli ultimi [`REPLAY_MAX_AGE`]), l'istantanea (chiamate aperte
-//! e stati degli interni per tenant), gli avvisi sulle credenziali di un
-//! tenant e i contatori delle connessioni del WebSocket. Vive in
+//! stati degli interni e presenza per tenant), gli avvisi sulle credenziali
+//! di un tenant, gli avvisi sulle postazioni occupate dal pannello e i
+//! contatori delle connessioni del WebSocket. Vive in
 //! `ServicesShared` (`state.services.events()`).
 //!
 //! Ogni evento porta anche la sua modifica dell'istantanea
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use super::model::{EventEnvelope, ExtensionStateData};
+use super::model::{EventEnvelope, ExtensionStateData, PresenceStateData};
 use super::ws::Close;
 
 /// Eventi tenuti per tenant per la ripresa.
@@ -89,9 +90,23 @@ pub enum SnapshotChange {
     EndCall { id: String },
     /// Mette o aggiorna lo stato di un interno (`extension.state`).
     Extension(ExtensionStateData),
-    /// Toglie un interno (cancellato dal tenant): nessun evento, solo con
+    /// Toglie un interno (cancellato dal tenant, o diventato postazione):
+    /// stato e presenza. Nessun evento, solo con
     /// [`EventBus::update_snapshot`].
     RemoveExtension(String),
+    /// Mette o aggiorna la presenza di un interno (`presence.changed`).
+    Presence(PresenceStateData),
+    /// Presenza letta da MongoDB dal tracciatore degli interni, senza
+    /// evento. `read_seq` è il `seq` del bus ([`EventBus::seq`]) preso prima
+    /// della lettura: la presenza entra se l'interno non ne ha una o se
+    /// l'ultimo evento applicato alla sua voce ha `seq` <= `read_seq` (la
+    /// lettura lo contiene già); un `presence.changed` arrivato durante la
+    /// lettura vince. Così una scrittura in MongoDB senza evento (restore
+    /// del backup, interno ricreato) si riallinea alla rilettura seguente.
+    SeedPresence {
+        data: PresenceStateData,
+        read_seq: u64,
+    },
 }
 
 /// Evento di un tenant con le due viste dei dati.
@@ -138,6 +153,8 @@ pub struct Snapshot {
     pub calls: Vec<(Value, Value)>,
     /// Stati degli interni, per numero.
     pub extensions: Vec<ExtensionStateData>,
+    /// Presenza degli interni, per numero.
+    pub presence: Vec<PresenceStateData>,
 }
 
 #[derive(Default)]
@@ -147,10 +164,15 @@ struct TenantState {
     /// Chiamate aperte nell'ordine di apertura: id → (`full`, `masked`).
     calls: Vec<(String, (Value, Value))>,
     extensions: BTreeMap<String, ExtensionStateData>,
+    /// Presenza per interno, con il `seq` dell'ultimo evento (o della
+    /// lettura) che l'ha scritta.
+    presence: BTreeMap<String, (u64, PresenceStateData)>,
 }
 
 impl TenantState {
-    fn apply(&mut self, change: SnapshotChange) {
+    /// Applica `change`; `seq` è quello dell'evento che la porta (0 senza
+    /// evento).
+    fn apply(&mut self, change: SnapshotChange, seq: u64) {
         match change {
             SnapshotChange::None => {}
             SnapshotChange::OpenCall { id, full, masked } => {
@@ -165,6 +187,20 @@ impl TenantState {
             }
             SnapshotChange::RemoveExtension(extension) => {
                 self.extensions.remove(&extension);
+                self.presence.remove(&extension);
+            }
+            SnapshotChange::Presence(data) => {
+                self.presence.insert(data.extension.clone(), (seq, data));
+            }
+            SnapshotChange::SeedPresence { data, read_seq } => {
+                match self.presence.get_mut(&data.extension) {
+                    // Un evento arrivato durante la lettura vince.
+                    Some((last, _)) if *last > read_seq => {}
+                    _ => {
+                        self.presence
+                            .insert(data.extension.clone(), (read_seq, data));
+                    }
+                }
             }
         }
     }
@@ -243,6 +279,9 @@ struct Inner {
     state: Mutex<State>,
     events: broadcast::Sender<Arc<PublishedEvent>>,
     notices: broadcast::Sender<String>,
+    /// Tenant le cui postazioni sono cambiate dal pannello: il tracciatore
+    /// degli interni rilegge lo specchio.
+    desks: broadcast::Sender<String>,
     /// Tempi del protocollo del WebSocket (più brevi nei test).
     timings: Mutex<ProtocolTimings>,
     connections: Mutex<Connections>,
@@ -258,6 +297,7 @@ impl Default for Inner {
             state: Mutex::new(State::default()),
             events: broadcast::channel(BROADCAST_CAPACITY).0,
             notices: broadcast::channel(NOTICE_CAPACITY).0,
+            desks: broadcast::channel(NOTICE_CAPACITY).0,
             timings: Mutex::new(ProtocolTimings::default()),
             connections: Mutex::new(Connections::default()),
             pending: AtomicUsize::new(0),
@@ -328,7 +368,7 @@ impl EventBus {
             masked,
         });
         let tenant = state.tenants.entry(event.tenant).or_default();
-        tenant.apply(event.snapshot);
+        tenant.apply(event.snapshot, seq);
         tenant.window.push_back((now, published.clone()));
         tenant.prune(now);
         // Sotto il lucchetto: i ricevitori vedono gli eventi in ordine di
@@ -381,7 +421,14 @@ impl EventBus {
             .tenants
             .entry(tenant.to_string())
             .or_default()
-            .apply(change);
+            .apply(change, 0);
+    }
+
+    /// `seq` dell'ultimo evento pubblicato: preso prima di una lettura da
+    /// MongoDB, lega la sua semina dell'istantanea
+    /// ([`SnapshotChange::SeedPresence`]).
+    pub fn seq(&self) -> u64 {
+        self.state().seq
     }
 
     /// ARI raggiungibile o no (`snapshot.available`).
@@ -411,7 +458,40 @@ impl EventBus {
                 .map(|(_, views)| views.clone())
                 .collect(),
             extensions: tenant.extensions.values().cloned().collect(),
+            presence: tenant
+                .presence
+                .values()
+                .map(|(_, data)| data.clone())
+                .collect(),
         }
+    }
+
+    /// Lo stato dell'interno `extension` del tenant nell'istantanea (lo
+    /// stesso di [`super::extensions::ExtensionTracker::state_of`]). `None`
+    /// se l'interno non c'è o se ARI non è raggiungibile (stato vecchio).
+    pub fn extension_state(&self, tenant: &str, extension: &str) -> Option<ExtensionStateData> {
+        let state = self.state();
+        if !state.available {
+            return None;
+        }
+        state
+            .tenants
+            .get(tenant)?
+            .extensions
+            .get(extension)
+            .cloned()
+    }
+
+    /// Le postazioni del tenant sono cambiate fuori dal dialplan (accesso o
+    /// uscita dal pannello): il tracciatore degli interni rilegge lo
+    /// specchio `Extension::occupant`.
+    pub fn desks_changed(&self, tenant: &str) {
+        let _ = self.inner.desks.send(tenant.to_string());
+    }
+
+    /// Ricevitore degli avvisi sulle postazioni (slug del tenant).
+    pub fn desk_notices(&self) -> broadcast::Receiver<String> {
+        self.inner.desks.subscribe()
     }
 
     /// Le credenziali del tenant sono cambiate (revoca, aggiornamento,
@@ -712,6 +792,8 @@ mod tests {
             registered: true,
             status,
             ringing: false,
+            dnd: false,
+            desk: None,
         };
         for (n, status) in [
             ("101", ExtensionStatus::Idle),
@@ -759,6 +841,8 @@ mod tests {
             registered: false,
             status: ExtensionStatus::Offline,
             ringing: false,
+            dnd: false,
+            desk: None,
         };
         bus.update_snapshot("acme", SnapshotChange::Extension(state.clone()));
         let snap = bus.snapshot("acme");
@@ -770,6 +854,75 @@ mod tests {
             SnapshotChange::RemoveExtension("100".to_string()),
         );
         assert!(bus.snapshot("acme").extensions.is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn presence_snapshot_seed_bound_to_seq() {
+        use yggdrasil_telephony::presence::PresenceStatus;
+        let bus = EventBus::default();
+        let item = |name: &str, dnd: bool| PresenceStateData {
+            extension: "101".to_string(),
+            name: name.to_string(),
+            dnd,
+            status: PresenceStatus::Available,
+        };
+        let seed = |data, read_seq| SnapshotChange::SeedPresence { data, read_seq };
+        change(&bus, "acme", SnapshotChange::Presence(item("Anna", true)));
+        // Una lettura cominciata prima dell'evento non lo sovrascrive.
+        let before = bus.seq() - 1;
+        bus.update_snapshot("acme", seed(item("Anna", false), before));
+        assert_eq!(bus.snapshot("acme").presence, [item("Anna", true)]);
+        // Una lettura cominciata dopo lo contiene: vince, anche se MongoDB è
+        // cambiato senza evento (restore del backup).
+        let after = bus.seq();
+        bus.update_snapshot("acme", seed(item("Anna B.", false), after));
+        assert_eq!(bus.snapshot("acme").presence, [item("Anna B.", false)]);
+        // Un evento sulla voce seminata vale di nuovo più di una lettura
+        // vecchia.
+        let stale = bus.seq();
+        change(
+            &bus,
+            "acme",
+            SnapshotChange::Presence(item("Anna B.", true)),
+        );
+        bus.update_snapshot("acme", seed(item("Anna B.", false), stale));
+        assert_eq!(bus.snapshot("acme").presence, [item("Anna B.", true)]);
+        // Senza presenza la lettura entra.
+        bus.update_snapshot("beta", seed(item("Anna", false), 0));
+        assert_eq!(bus.snapshot("beta").presence, [item("Anna", false)]);
+        // L'interno tolto perde anche la presenza.
+        bus.update_snapshot("acme", SnapshotChange::RemoveExtension("101".to_string()));
+        assert!(bus.snapshot("acme").presence.is_empty());
+    }
+
+    #[test]
+    fn extension_state_only_when_available() {
+        let bus = EventBus::default();
+        let state = ExtensionStateData {
+            extension: "100".to_string(),
+            name: "Mario".to_string(),
+            registered: true,
+            status: ExtensionStatus::Idle,
+            ringing: false,
+            dnd: true,
+            desk: None,
+        };
+        change(&bus, "acme", SnapshotChange::Extension(state.clone()));
+        assert_eq!(bus.extension_state("acme", "100"), None);
+        bus.set_available(true);
+        assert_eq!(bus.extension_state("acme", "100"), Some(state));
+        assert_eq!(bus.extension_state("acme", "101"), None);
+        assert_eq!(bus.extension_state("beta", "100"), None);
+    }
+
+    #[test]
+    fn desk_notices_received() {
+        let bus = EventBus::default();
+        bus.desks_changed("acme");
+        let mut rx = bus.desk_notices();
+        bus.desks_changed("acme-100");
+        assert_eq!(rx.try_recv().unwrap(), "acme-100");
         assert!(rx.try_recv().is_err());
     }
 

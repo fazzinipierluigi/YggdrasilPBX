@@ -347,20 +347,27 @@ async fn run_operation(
             Err(failed) => Err(failed),
         },
     };
+    // Dopo il riallineamento dello specchio (anche dopo un errore a metà) lo
+    // stato degli interni (`extension.state`) lo rilegge.
+    let events = state.services.events();
     match outcome {
-        Ok(()) => reconcile_tenant(&tenant.db, slug, db, &state.hotdesk)
-            .await
-            .map_err(ServiceError::from),
+        Ok(()) => {
+            let reconciled = reconcile_tenant(&tenant.db, slug, db, &state.hotdesk).await;
+            events.desks_changed(slug);
+            reconciled.map_err(ServiceError::from)
+        }
         Err(Failed { error, wrote }) => {
             tracing::warn!("AstDB: {error}");
             // AstDB può essere a metà: lo specchio segue AstDB, se Asterisk
             // risponde di nuovo.
-            if wrote
-                && reconcile_tenant(&tenant.db, slug, db, &state.hotdesk)
+            if wrote {
+                if reconcile_tenant(&tenant.db, slug, db, &state.hotdesk)
                     .await
                     .is_err()
-            {
-                tracing::warn!("postazioni: riallineamento dopo un errore non riuscito");
+                {
+                    tracing::warn!("postazioni: riallineamento dopo un errore non riuscito");
+                }
+                events.desks_changed(slug);
             }
             Err(unavailable())
         }
@@ -406,7 +413,23 @@ pub async fn login(
             ),
         });
     }
-    run_operation(state, tenant, Operation::Login { desk, user }).await
+    // Postazioni in cui `user` era seduto: anche la loro spia del non
+    // disturbare va riallineata.
+    let mut lights: Vec<String> = domain::list_extensions(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?
+        .into_iter()
+        .filter(|extension| {
+            extension.hot_desk
+                && extension.number != desk
+                && extension.occupant.as_deref() == Some(user)
+        })
+        .map(|extension| extension.number)
+        .collect();
+    run_operation(state, tenant, Operation::Login { desk, user }).await?;
+    lights.insert(0, desk.to_string());
+    super::presence::refresh_desks(state, tenant, &lights).await;
+    Ok(())
 }
 
 /// Libera la postazione `desk` (come `*12`). Una postazione già libera non
@@ -417,7 +440,9 @@ pub async fn logout(
     desk: &str,
 ) -> Result<(), ServiceError> {
     find_desk(tenant, desk).await?;
-    run_operation(state, tenant, Operation::FreeDesk { desk }).await
+    run_operation(state, tenant, Operation::FreeDesk { desk }).await?;
+    super::presence::refresh_desks(state, tenant, &[desk.to_string()]).await;
+    Ok(())
 }
 
 async fn tenant_has_desks(tenant: &TenantContext) -> Result<bool, ServiceError> {
@@ -440,6 +465,15 @@ pub(crate) async fn release_extension(
     if !extension.hot_desk && !tenant_has_desks(tenant).await? {
         return Ok(());
     }
+    // Le postazioni occupate dall'interno: liberate senza `desk`, la loro
+    // spia del non disturbare va riallineata dopo.
+    let lights: Vec<String> = domain::list_extensions(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?
+        .into_iter()
+        .filter(|desk| desk.hot_desk && desk.occupant.as_deref() == Some(extension.number.as_str()))
+        .map(|desk| desk.number)
+        .collect();
     run_operation(
         state,
         tenant,
@@ -457,6 +491,8 @@ pub(crate) async fn release_extension(
         )
         .await
         .map_err(ServiceError::internal)?;
+    state.services.events().desks_changed(tenant.slug.as_str());
+    super::presence::refresh_desks(state, tenant, &lights).await;
     Ok(())
 }
 

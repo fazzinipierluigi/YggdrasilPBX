@@ -37,6 +37,7 @@ pub mod personal_contacts;
 pub mod phones;
 pub mod platform_audit;
 pub mod platform_trunks;
+pub mod presence;
 pub mod queue_agents;
 pub mod queues;
 pub mod recordings;

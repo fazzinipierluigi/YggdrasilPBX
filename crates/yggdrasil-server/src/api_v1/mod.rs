@@ -19,6 +19,7 @@ pub mod me;
 mod page;
 pub mod personal;
 pub mod platform;
+pub mod presence;
 pub mod roles;
 pub mod users;
 
@@ -355,6 +356,25 @@ pub const V1_ROUTES: &[V1Route] = &[
         handler: || {
             post(calls::transfer_cancel)
                 .route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+        },
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/presence",
+        handler: || get(presence::list).route_layer(v1_permission(Module::Presence, Level::Elenco)),
+    },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/presence/{extension}",
+        handler: || {
+            get(presence::get_one).route_layer(v1_permission(Module::Presence, Level::Lettura))
+        },
+    },
+    V1Route {
+        method: "PATCH",
+        path: "/api/v1/presence/{extension}",
+        handler: || {
+            patch(presence::patch).route_layer(v1_permission(Module::Presence, Level::Scrittura))
         },
     },
     V1Route {
@@ -728,6 +748,25 @@ declare!(
     "POST /api/v1/calls/{id}/transfer/cancel"
 );
 
+declare!(
+    Presence,
+    Elenco,
+    "api_v1.presence.list",
+    "GET /api/v1/presence"
+);
+declare!(
+    Presence,
+    Lettura,
+    "api_v1.presence.read",
+    "GET /api/v1/presence/{extension}"
+);
+declare!(
+    Presence,
+    Scrittura,
+    "api_v1.presence.update",
+    "PATCH /api/v1/presence/{extension}"
+);
+
 inventory::submit! {
     yggdrasil_acl::PublicRoute {
         route: "GET /api/v1/openapi.json",
@@ -749,6 +788,8 @@ inventory::submit! {
         crate::events::model::CallEventData,
         crate::events::model::CallEventView,
         crate::events::model::ExtensionStateData,
+        crate::events::model::PresenceChangedData,
+        crate::events::model::PresenceStateData,
         crate::events::ws::ClientMessage,
         crate::events::ws::ServerMessage,
     )),
@@ -797,6 +838,9 @@ inventory::submit! {
         calls::transfer,
         calls::transfer_complete,
         calls::transfer_cancel,
+        presence::list,
+        presence::get_one,
+        presence::patch,
         credential::get_credential,
         events::open,
         events::types,

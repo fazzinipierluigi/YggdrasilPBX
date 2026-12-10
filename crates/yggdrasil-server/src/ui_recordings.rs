@@ -111,7 +111,7 @@ fn service_error(error: ServiceError, entity: Entity) -> ManageError {
 
 /// Ora locale `AAAA-MM-GG hh:mm:ss` di un istante in millisecondi, nel fuso
 /// di sistema come il registro chiamate.
-fn local_time(ms: i64) -> String {
+pub(crate) fn local_time(ms: i64) -> String {
     match jiff::Timestamp::from_millisecond(ms) {
         Ok(timestamp) => timestamp
             .to_zoned(jiff::tz::TimeZone::system())

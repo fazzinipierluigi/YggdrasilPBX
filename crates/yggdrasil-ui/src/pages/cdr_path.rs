@@ -22,8 +22,8 @@ use crate::server::{
     queue_leave_detailed, step_columns, step_sentence,
 };
 use icons::{
-    ArrowRightLeft, BellRing, Check, ListOrdered, LogOut, MessageSquareText, Mic, PhoneIncoming,
-    PhoneOutgoing, Route, Split, Square, X,
+    ArrowRightLeft, BellOff, BellRing, Check, ListOrdered, LogOut, MessageSquareText, Mic,
+    PhoneIncoming, PhoneOutgoing, Route, Split, Square, X,
 };
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -174,6 +174,7 @@ enum Icon {
     Talk,
     Recording,
     Hangup,
+    Dnd,
 }
 
 /// Durata breve: `9s` sotto il minuto, altrimenti `m:ss`.
@@ -302,6 +303,8 @@ fn entry(steps: &[CdrStepRow], index: usize, total_ms: i64) -> Option<Entry> {
         "park_timeout" => (Icon::QueueLeave, Tone::Neutral, shared_sentence(step), mark),
         "paging" => (Icon::Talk, Tone::Neutral, shared_sentence(step), mark),
         "screened" => (Icon::Split, Tone::Neutral, shared_sentence(step), mark),
+        // Interno in non disturbare: frase condivisa con la TUI.
+        "dnd" => (Icon::Dnd, Tone::Neutral, shared_sentence(step), mark),
         // Casella vocale e conferenze: frase condivisa con la TUI.
         "voicemail" => {
             let tone = match outcome {
@@ -595,6 +598,7 @@ fn icon_view(icon: Icon) -> AnyView {
         Icon::Talk => view! { <MessageSquareText /> }.into_any(),
         Icon::Recording => view! { <Mic /> }.into_any(),
         Icon::Hangup => view! { <Square class="fill-current" /> }.into_any(),
+        Icon::Dnd => view! { <BellOff /> }.into_any(),
     }
 }
 

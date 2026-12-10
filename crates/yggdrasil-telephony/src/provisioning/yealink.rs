@@ -320,6 +320,10 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
             if let Some(keys) = &profile.keys {
                 push_keys(&mut out, profile, keys);
             }
+            // Non disturbare solo del centralino (spec §8.2-§8.3, Task 1 del
+            // pezzo 6): il telefono non può accenderlo in locale. Le basi DECT
+            // non hanno un parametro confermato.
+            push(&mut out, "features.dnd.allow", "0");
         }
     }
     push_common(

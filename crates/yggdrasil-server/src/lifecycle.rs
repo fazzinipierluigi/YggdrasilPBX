@@ -17,7 +17,10 @@
 //! ([`crate::events::pipeline::run_call_events`], in un task a sé: un loro
 //! guasto non tocca il registro) e allo stato degli interni
 //! ([`crate::events::pipeline::run_extension_states`], anch'esso in un task
-//! a sé, con gli endpoint letti da ARI e il `watch` delle chiamate attive).
+//! a sé, con gli endpoint letti da ARI e il `watch` delle chiamate attive)
+//! e alla presenza ([`crate::services::presence::run_presence_events`]: gli
+//! `YggDnd` del dialplan aggiornano la copia del non disturbare, e a ogni
+//! connessione ad ARI la presenza si riallinea da AstDB).
 //! La diramazione non ascolta lo spegnimento: si ferma quando le postazioni
 //! escono, dopo aver inoltrato gli ultimi eventi. Con lo stesso token girano
 //! l'allineamento di follow-me e operatori fra AstDB e MongoDB
@@ -120,6 +123,7 @@ pub async fn run_with_asterisk(
     let (cdr_tx, call_events_rx) = tokio::sync::mpsc::unbounded_channel();
     let (live_calls_tx, live_calls_rx) = tokio::sync::mpsc::unbounded_channel();
     let (extensions_tx, extensions_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (presence_tx, presence_rx) = tokio::sync::mpsc::unbounded_channel();
     let extensions_calls = active_calls.subscribe();
     let extensions_client = yggdrasil_ari::AriClient::new(
         format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
@@ -229,6 +233,28 @@ pub async fn run_with_asterisk(
         Ok::<(), String>(())
     };
 
+    // Presenza: gli `YggDnd` del dialplan (anche le risposte già consegnate
+    // al client di AstDB) aggiornano la copia in MongoDB, e a ogni
+    // connessione ad ARI la presenza si riallinea da AstDB.
+    let presence_cancel = cancel.clone();
+    let presence_task = crate::services::presence::run_presence_events(
+        mongo.clone(),
+        hotdesk.clone(),
+        services.events().clone(),
+        presence_rx,
+        async move { presence_cancel.cancelled().await },
+    );
+    let presence_fut = async move {
+        if AbortOnDrop(tokio::spawn(presence_task))
+            .join()
+            .await
+            .is_err()
+        {
+            tracing::error!("presenza: errore interno, eventi fermati");
+        }
+        Ok::<(), String>(())
+    };
+
     let hotdesk_cancel = cancel.clone();
     let hotdesk_mongo = mongo.clone();
     let hotdesk_fut = async move {
@@ -246,7 +272,11 @@ pub async fn run_with_asterisk(
     // Finisce quando le postazioni chiudono `fan_tx`, dopo gli ultimi
     // eventi: il registro chiamate li riceve tutti.
     let fan_fut = async move {
-        crate::events::pipeline::fan_out(fan_rx, vec![cdr_tx, live_calls_tx, extensions_tx]).await;
+        crate::events::pipeline::fan_out(
+            fan_rx,
+            vec![cdr_tx, live_calls_tx, extensions_tx, presence_tx],
+        )
+        .await;
         Ok::<(), String>(())
     };
 
@@ -368,6 +398,7 @@ pub async fn run_with_asterisk(
         cdr_fut,
         live_calls_fut,
         extensions_fut,
+        presence_fut,
         tui_fut,
         state_sync_fut,
         recorder_fut,

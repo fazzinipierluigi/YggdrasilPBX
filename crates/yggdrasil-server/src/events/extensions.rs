@@ -4,15 +4,22 @@
 //! manda solo questi due) e attività dai canali attivi dell'endpoint `{slug}-{n}` (`ActiveCall.endpoint`), con la
 //! regola con cui Asterisk calcola il device dei suoi hint.
 //!
+//! Dal pezzo 6 della Fase 4 (spec §7 e §10.2):
+//! - `dnd` è la copia del non disturbare (MongoDB e `presence.changed`);
+//! - le postazioni condivise non hanno uno stato loro. Chi ne occupa una
+//!   (`desk`) conta anche l'endpoint della postazione: registrato se uno dei
+//!   due endpoint è `online`, attività dai canali di tutti e due.
+//!
 //! Ogni metodo di [`ExtensionTracker`] restituisce solo i cambiamenti di
-//! `registered`, `status` o `ringing`, come coppie (tenant, dato): chi lo usa
-//! li pubblica come `extension.state`.
+//! `registered`, `status`, `ringing`, `dnd` o `desk`, come coppie (tenant,
+//! dato): chi lo usa li pubblica come `extension.state`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use yggdrasil_ari::{ActiveCalls, AriEndpoint, endpoint_identifier};
 
 use super::model::{ExtensionStateData, ExtensionStatus};
+use crate::services::hotdesk::HotDeskEvent;
 
 /// `(busy, ringing)` dagli stati ARI dei canali di un endpoint: `Ringing` →
 /// squilla; `Down` e `Rsrvd` ignorati (come `NOT_INUSE`); ogni altro stato
@@ -44,8 +51,15 @@ pub struct EndpointChange {
 /// Stato degli interni di tutti i tenant.
 #[derive(Debug, Default)]
 pub struct ExtensionTracker {
-    /// Interni per tenant e per numero, con l'ultimo stato calcolato.
+    /// Interni per tenant e per numero, con l'ultimo stato calcolato. Mai le
+    /// postazioni condivise.
     tenants: BTreeMap<String, BTreeMap<String, ExtensionStateData>>,
+    /// Postazioni condivise per tenant.
+    desks: BTreeMap<String, BTreeSet<String>>,
+    /// Occupazione delle postazioni per tenant: postazione → occupante.
+    occupancy: BTreeMap<String, BTreeMap<String, String>>,
+    /// Interni in non disturbare per tenant.
+    dnd: BTreeMap<String, BTreeSet<String>>,
     /// Endpoint `{slug}-{n}` `online` per Asterisk.
     online: HashSet<String>,
     /// `(busy, ringing)` per endpoint `{slug}-{n}` con canali attivi.
@@ -70,6 +84,8 @@ fn offline(number: &str, name: &str) -> ExtensionStateData {
         registered: false,
         status: ExtensionStatus::Offline,
         ringing: false,
+        dnd: false,
+        desk: None,
     }
 }
 
@@ -131,7 +147,11 @@ impl ExtensionTracker {
         let known = self
             .tenants
             .get(tenant)
-            .is_some_and(|extensions| extensions.contains_key(number));
+            .is_some_and(|extensions| extensions.contains_key(number))
+            || self
+                .desks
+                .get(tenant)
+                .is_some_and(|desks| desks.contains(number));
         EndpointChange {
             changes: self.refresh(),
             unknown_tenant: (!known).then(|| tenant.to_string()),
@@ -164,6 +184,110 @@ impl ExtensionTracker {
         self.refresh()
     }
 
+    /// Il non disturbare di un interno (copia in MongoDB o
+    /// `presence.changed`). Un interno sconosciuto lo ricorda per quando
+    /// arriva nell'elenco.
+    pub fn set_dnd(
+        &mut self,
+        tenant: &str,
+        extension: &str,
+        dnd: bool,
+    ) -> Vec<(String, ExtensionStateData)> {
+        let set = self.dnd.entry(tenant.to_string()).or_default();
+        if dnd {
+            set.insert(extension.to_string());
+        } else {
+            set.remove(extension);
+        }
+        self.refresh()
+    }
+
+    /// Sostituisce gli interni in non disturbare di un tenant (lettura della
+    /// copia in MongoDB).
+    pub fn set_dnd_all(
+        &mut self,
+        tenant: &str,
+        in_dnd: BTreeSet<String>,
+    ) -> Vec<(String, ExtensionStateData)> {
+        self.dnd.insert(tenant.to_string(), in_dnd);
+        self.refresh()
+    }
+
+    /// Sostituisce le postazioni condivise di un tenant (libere e
+    /// occupate). L'occupazione di una postazione che non lo è più si toglie.
+    pub fn set_desk_numbers(
+        &mut self,
+        tenant: &str,
+        desks: BTreeSet<String>,
+    ) -> Vec<(String, ExtensionStateData)> {
+        if let Some(occupancy) = self.occupancy.get_mut(tenant) {
+            occupancy.retain(|desk, _| desks.contains(desk));
+        }
+        self.desks.insert(tenant.to_string(), desks);
+        self.refresh()
+    }
+
+    /// Sostituisce l'occupazione delle postazioni di un tenant
+    /// (postazione → occupante, dallo specchio `Extension::occupant`).
+    pub fn set_desks(
+        &mut self,
+        tenant: &str,
+        occupancy: BTreeMap<String, String>,
+    ) -> Vec<(String, ExtensionStateData)> {
+        self.occupancy.insert(tenant.to_string(), occupancy);
+        self.refresh()
+    }
+
+    /// Un accesso o un'uscita dal telefono di una postazione
+    /// (`UserEvent(YggHotDesk,…)`), con le regole dello specchio: chi entra
+    /// lascia ogni altra postazione e prende il posto del precedente
+    /// occupante; un'uscita libera la postazione solo se era sua. Una
+    /// postazione o un occupante sconosciuti non cambiano nulla.
+    pub fn hotdesk_event(
+        &mut self,
+        tenant: &str,
+        event: &HotDeskEvent,
+    ) -> Vec<(String, ExtensionStateData)> {
+        let (desk, user) = match event {
+            HotDeskEvent::Login { desk, user } | HotDeskEvent::Logout { desk, user } => {
+                (desk, user)
+            }
+        };
+        let known = self
+            .desks
+            .get(tenant)
+            .is_some_and(|desks| desks.contains(desk))
+            && self
+                .tenants
+                .get(tenant)
+                .is_some_and(|extensions| extensions.contains_key(user));
+        if !known {
+            return Vec::new();
+        }
+        let occupancy = self.occupancy.entry(tenant.to_string()).or_default();
+        match event {
+            HotDeskEvent::Login { .. } => {
+                occupancy.retain(|_, occupant| occupant != user);
+                occupancy.insert(desk.clone(), user.clone());
+            }
+            HotDeskEvent::Logout { .. } => {
+                if occupancy.get(desk) == Some(user) {
+                    occupancy.remove(desk);
+                }
+            }
+        }
+        self.refresh()
+    }
+
+    /// Dimentica postazioni, occupazione e non disturbare di un tenant
+    /// cancellato (gli interni li toglie [`Self::set_extensions`]).
+    pub fn forget_tenant(&mut self, tenant: &str) -> Vec<(String, ExtensionStateData)> {
+        self.desks.remove(tenant);
+        self.occupancy.remove(tenant);
+        self.dnd.remove(tenant);
+        self.refresh()
+    }
+
     /// Stati degli interni di un tenant, per numero.
     pub fn states(&self, tenant: &str) -> Vec<ExtensionStateData> {
         self.tenants
@@ -172,15 +296,37 @@ impl ExtensionTracker {
             .unwrap_or_default()
     }
 
-    /// Ricalcola ogni interno; restituisce quelli con `registered`, `status`
-    /// o `ringing` cambiati.
+    /// Lo stato di un interno (non di una postazione), per la risorsa
+    /// `Presence` della v1.
+    pub fn state_of(&self, tenant: &str, extension: &str) -> Option<ExtensionStateData> {
+        self.tenants.get(tenant)?.get(extension).cloned()
+    }
+
+    /// Ricalcola ogni interno; restituisce quelli con `registered`,
+    /// `status`, `ringing`, `dnd` o `desk` cambiati.
     fn refresh(&mut self) -> Vec<(String, ExtensionStateData)> {
         let mut changes = Vec::new();
+        let none = BTreeMap::new();
         for (tenant, extensions) in &mut self.tenants {
+            let occupancy = self.occupancy.get(tenant).unwrap_or(&none);
+            let in_dnd = self.dnd.get(tenant);
             for (number, data) in extensions.iter_mut() {
-                let endpoint = format!("{tenant}-{number}");
-                let registered = self.online.contains(&endpoint);
-                let (busy, ringing) = self.activity.get(&endpoint).copied().unwrap_or_default();
+                let desk = occupancy
+                    .iter()
+                    .find(|(_, occupant)| *occupant == number)
+                    .map(|(desk, _)| desk.clone());
+                let mut endpoints = vec![format!("{tenant}-{number}")];
+                if let Some(desk) = &desk {
+                    endpoints.push(format!("{tenant}-{desk}"));
+                }
+                let registered = endpoints.iter().any(|e| self.online.contains(e));
+                let (busy, ringing) = endpoints
+                    .iter()
+                    .filter_map(|e| self.activity.get(e))
+                    .fold((false, false), |(b, r), (busy, ringing)| {
+                        (b || *busy, r || *ringing)
+                    });
+                let dnd = in_dnd.is_some_and(|set| set.contains(number));
                 let status = if busy {
                     ExtensionStatus::Busy
                 } else if ringing {
@@ -190,10 +336,19 @@ impl ExtensionTracker {
                 } else {
                     ExtensionStatus::Offline
                 };
-                if (data.registered, data.status, data.ringing) != (registered, status, ringing) {
+                let before = (
+                    data.registered,
+                    data.status,
+                    data.ringing,
+                    data.dnd,
+                    data.desk.as_deref(),
+                );
+                if before != (registered, status, ringing, dnd, desk.as_deref()) {
                     data.registered = registered;
                     data.status = status;
                     data.ringing = ringing;
+                    data.dnd = dnd;
+                    data.desk = desk;
                     changes.push((tenant.clone(), data.clone()));
                 }
             }
@@ -260,6 +415,8 @@ mod tests {
             registered,
             status,
             ringing,
+            dnd: false,
+            desk: None,
         }
     }
 
@@ -481,5 +638,87 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(t.states("acme").len(), 1);
+    }
+    fn desks(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn seated(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+        list.iter()
+            .map(|(desk, user)| ((*desk).to_string(), (*user).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn dnd_changes_only_dnd() {
+        let s = slugs(&["acme"]);
+        let mut t = ExtensionTracker::default();
+        t.set_extensions("acme", exts(&[("100", "Mario")]));
+        t.set_endpoints(&[ep("acme-100", "online")], &s);
+        let mut expected = data("100", "Mario", true, ExtensionStatus::Idle, false);
+        expected.dnd = true;
+        assert_eq!(
+            t.set_dnd("acme", "100", true),
+            [("acme".to_string(), expected.clone())]
+        );
+        assert!(t.set_dnd("acme", "100", true).is_empty());
+        // Ricordato anche per un interno che arriva dopo.
+        assert!(t.set_dnd("acme", "101", true).is_empty());
+        t.set_extensions("acme", exts(&[("100", "Mario"), ("101", "Luisa")]));
+        assert!(t.state_of("acme", "101").unwrap().dnd);
+        assert_eq!(t.state_of("acme", "100"), Some(expected));
+        assert_eq!(t.state_of("acme", "102"), None);
+        assert_eq!(t.set_dnd_all("acme", BTreeSet::new()).len(), 2);
+    }
+
+    #[test]
+    fn desk_counts_for_occupant_only() {
+        let s = slugs(&["acme"]);
+        let mut t = ExtensionTracker::default();
+        t.set_extensions("acme", exts(&[("100", "Mario"), ("101", "Luisa")]));
+        t.set_desk_numbers("acme", desks(&["190"]));
+        // La postazione non ha uno stato suo e il suo endpoint è noto.
+        assert_eq!(
+            t.endpoint_changed(&ep("acme-190", "online"), &s),
+            EndpointChange::default()
+        );
+        let mut seated_100 = data("100", "Mario", true, ExtensionStatus::Idle, false);
+        seated_100.desk = Some("190".to_string());
+        assert_eq!(
+            t.set_desks("acme", seated(&[("190", "100")])),
+            [("acme".to_string(), seated_100)]
+        );
+        let mut ringing = data("100", "Mario", true, ExtensionStatus::Ringing, true);
+        ringing.desk = Some("190".to_string());
+        assert_eq!(
+            t.set_calls(&calls(&[("acme-190", "Ringing")]), &s),
+            [("acme".to_string(), ringing)]
+        );
+        // 101 entra: 100 perde la postazione.
+        let login = HotDeskEvent::Login {
+            desk: "190".to_string(),
+            user: "101".to_string(),
+        };
+        let changes = t.hotdesk_event("acme", &login);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            t.state_of("acme", "100").unwrap(),
+            data("100", "Mario", false, ExtensionStatus::Offline, false)
+        );
+        assert_eq!(
+            t.state_of("acme", "101").unwrap().desk.as_deref(),
+            Some("190")
+        );
+        // Postazione o occupante sconosciuti: nulla.
+        for (desk, user) in [("191", "100"), ("190", "999"), ("100", "101")] {
+            let event = HotDeskEvent::Login {
+                desk: desk.to_string(),
+                user: user.to_string(),
+            };
+            assert!(t.hotdesk_event("acme", &event).is_empty(), "{desk} {user}");
+        }
+        // La postazione non è più tale: l'occupazione sparisce.
+        assert_eq!(t.set_desk_numbers("acme", BTreeSet::new()).len(), 1);
+        assert_eq!(t.state_of("acme", "101").unwrap().desk, None);
     }
 }

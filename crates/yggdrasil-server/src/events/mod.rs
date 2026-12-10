@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod extensions;
 pub mod model;
 pub mod pipeline;
+pub mod presence;
 pub mod resolve;
 pub mod ws;
 

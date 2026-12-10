@@ -19,10 +19,10 @@ use yggdrasil_telephony::provisioning::file_templates::{
 use yggdrasil_telephony::provisioning::firmware_store::{get_defaults, list_firmware};
 use yggdrasil_telephony::provisioning::{
     Account, DeviceKind, FilePart, FirmwareDefaults, FirmwareEntry, FirmwareRef, FirmwareSource,
-    FirmwareWarning, GeneratedFile, Key, KeyWarning, LineAccount, ModelFirmware, ModelInfo, Phone,
-    PhoneProfile, ProvisioningSettings, Transport, Vendor, effective_firmware, effective_line,
-    effective_settings, generate, generate_secondary, get_template, key_context, models_of,
-    resolve_keys, served_name, template_id,
+    FirmwareWarning, GeneratedFile, Key, KeyContext, KeyWarning, LineAccount, ModelFirmware,
+    ModelInfo, Phone, PhoneProfile, ProvisioningSettings, Transport, Vendor, effective_firmware,
+    effective_line, effective_settings, generate, generate_secondary, get_template, key_context,
+    models_of, resolve_keys, served_name, template_id,
 };
 use yggdrasil_telephony::settings::get_settings;
 use yggdrasil_telephony::sip_tls::SIP_TLS_PORT;
@@ -235,7 +235,14 @@ pub async fn build_profile(
     let (saved, keys_origin) = saved_keys(db, phone, model).await?;
     let (keys, warnings) = match saved {
         Some(saved) => {
-            let ctx = key_context(db).await?;
+            // Il tasto «Non disturbare» usa il numero della linea 1.
+            let ctx = KeyContext {
+                line_one: accounts
+                    .iter()
+                    .find(|a| a.line == 1)
+                    .map(|a| a.account.number.clone()),
+                ..key_context(db).await?
+            };
             let configured: Vec<u8> = accounts.iter().map(|a| a.line).collect();
             let (keys, warnings) =
                 resolve_keys(model, phone.expansion_modules, &saved, &configured, &ctx);

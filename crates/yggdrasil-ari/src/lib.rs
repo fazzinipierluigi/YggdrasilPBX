@@ -28,8 +28,9 @@ mod events;
 mod stasis;
 
 pub use astdb::{
-    ASTDB_CONTEXT, ASTDB_EVENT, AstDbClient, AstDbError, FOLLOW_ME_CONTEXT, FOLLOW_ME_EVENT,
-    QUEUE_CONTEXT, QUEUE_EVENT, QueueMemberState, QueueOp, QueueState, is_astdb_channel,
+    ASTDB_CONTEXT, ASTDB_EVENT, AstDbClient, AstDbError, DND_CONTEXT, DND_DESK_EVENT, DND_EVENT,
+    DndOp, DndReply, FOLLOW_ME_CONTEXT, FOLLOW_ME_EVENT, QUEUE_CONTEXT, QUEUE_EVENT,
+    QueueMemberState, QueueOp, QueueState, is_astdb_channel,
 };
 pub use bridges::{AppCreate, AppOriginate, AriBridge, MuteDirection};
 pub use call_events::{AriCallEvent, CallEvent, parse_call_event};
