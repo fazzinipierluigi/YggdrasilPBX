@@ -52,7 +52,7 @@
   | variabili | `YGG_SC_DIAL`, `YGG_SC_TIMEOUT`, `YGG_SC_OPTIONS`, `YGG_SC_ORIGIN` (`<context>,<exten>`), `YGG_SC_HANDLED` (`1`), `YGG_SC_FROM` (sulla gamba), `SHARED(YGG_SC_RESULT)` = `<DIALSTATUS>,<HANGUPCAUSE>`, `DIALSTATUS`, `YGG_DIALCAUSE` |
   | variabili ereditate dalla gamba | `DYNAMIC_FEATURES`, `TOUCH_MIXMONITOR`, `TOUCH_MIXMONITOR_FORMAT`, `TOUCH_MIXMONITOR_MESSAGE_START`, `TOUCH_MIXMONITOR_MESSAGE_STOP`, `TOUCH_MIXMONITOR_PREFIX`, `YGG_FM_EXT`, `YGG_FM_OUT`, `YGG_REC`, `YGG_REC_TRUNK`, `YGG_XCLASS` (`LEG_INHERITED_VARS`, 11) |
   | ARI | `POST /channels/create` (`endpoint`, `app`, `appArgs`, `channelId`, `otherChannelId`, `originator`); `POST /channels/{leg}/dial?caller={chi chiama}` senza `timeout`; fine con `DELETE /channels/{id}?reason=normal` |
-  | esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=0` |
+  | esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=` (vuota; Ruling del coordinatore 2026-12-09: `Hangup(0)` scrive un avviso) |
   | e2e | sezione `f4d`, `[f4d]=16c` in `e2e_select`, dopo la `f4c` e prima della 17; interni 152, 153 e 154 (porte 5111, 5112 e 5113), DID `0612000152`, chiamante `0699887755`, applicazione `f4d-eventi`, variabili e file con il prefisso `f4d_` |
 
 ## Ordine e parallelismo (nota per l'esecutore)
@@ -72,7 +72,7 @@
 
 1. **Doppio bridge o ricorsione**: un `Local` che rientra in `sys_dial` (gamba, ring group, cellulare, uscita esterna, `;2` trasferito), lo stesso chiamante con più `Dial` in fila (ring group in ordine, trunk di riserva). Atteso: un solo bridge del server per ogni `Dial` del canale vero, mai uno per un `Local`, e `YGG_SC_HANDLED` azzerata a ogni ingresso. Test nel Task 2 (`local_channel_goes_plain`, `handled_reset_each_entry`) e nel Task 5 (`sequential_dials_one_bridge_each`).
 2. **Guardia scaduta mentre il server agisce**: `StasisStart` letto dopo la scadenza, risposta di `TIMEOUT(absolute)=0` con 404 o 409, server che riparte dopo un `SIGSTOP`. Atteso: nessuna gamba creata per un canale già uscito, nessun errore che fermi il dispatcher. Test nel Task 4 (`guard_failed_abandons`) e nel Task 5 (`late_start_after_timeout_ignored`); caso 8 della f4d.
-3. **Esito della gamba perso o sbagliato**: gamba distrutta senza `SHARED(YGG_SC_RESULT)`, esito con una causa vuota, chi chiama che riaggancia mentre il server legge l'esito. Atteso: `CHANUNAVAIL`/`0` e `continue`, nessun `continue` su un canale distrutto, nessuna sessione appesa. Test nel Task 4 (`result_unreadable_is_chanunavail`, `caller_gone_before_result`).
+3. **Esito della gamba perso o sbagliato**: gamba distrutta senza `SHARED(YGG_SC_RESULT)`, esito con una causa vuota, chi chiama che riaggancia mentre il server legge l'esito. Atteso: `CHANUNAVAIL` con causa vuota e `continue`, nessun `continue` su un canale distrutto, nessuna sessione appesa. Test nel Task 4 (`result_unreadable_is_chanunavail`, `caller_gone_before_result`).
 4. **Tenant sbagliato in Stasis**: slug di un altro tenant negli argomenti, tenant sospeso, slug prefisso di un altro (`acme` e `acme-100`). Atteso: `continue` senza `YGG_SC_HANDLED` (Dial classico), nessun bridge. Test nel Task 4 (`tenant_mismatch_falls_back`) e nel Task 5 (`prefix_slug_rejected`).
 5. **Storico diverso per strada**: trasferimento del chiamato con il `;2` come trasferito, trasferimento di chi chiama dentro il bridge del server, chiamata non risposta verso la voicemail, ring group, cellulare. Atteso: record e sequenza di `call.*` uguali alla strada del `Dial()` classico. Test nel Task 3 (`stasis_path_same_record`, `stasis_path_same_events` su ogni coppia).
 
@@ -90,14 +90,14 @@
 - Produces: fixture JSONL nel formato di `tests/fixtures/cdr/internal_answered.jsonl` (un evento ARI per riga, come lo riceve `run_events` con `subscribeAll`). Le scene sono `internal_answered`, `internal_no_answer_voicemail`, `busy`, `outbound_answered`, `inbound_answered`, `callee_blind_transfer`, `caller_blind_transfer`, `callee_attended_transfer` e `ring_group_all`. Ognuna ha la variante `-stasis` e la variante `-dial`, con la subroutine forzata a `plain`.
 - Produces: il resoconto, con una riga per V1-V10 (spec §17) e un verdetto **REALIZZABILE**, **REALIZZABILE CON AVVERTENZA** o **IRREALIZZABILE**, più i vincoli per i task successivi.
 
-- [ ] **Step 1: Prova V2, V4 e V5 per prime** (guardia con il WebSocket aperto, creazione e `dial` della gamba, `HANGUPCAUSE` non scrivibile). Sono le tre da cui dipende la forma della subroutine. Atteso: comportamenti del §17. Se uno fallisce, si applica il suo ripiego.
-- [ ] **Step 2: Prova V1, V3, V6, V8, V9 e V10.** Per V1 e V6 si contano i pacchetti RTP verso chi chiama, come nella prova del 2026-11-24. Per V10 si confronta il codice SIP finale delle due strade.
-- [ ] **Step 3: Prova V7** (quattro trasferimenti) **e registrazione delle nove coppie di fixture.** Dalle fixture si tolgono gli indirizzi IP della rete di prova, come per le fixture esistenti.
-- [ ] **Step 4: Resoconto** in `docs/progress/tasks/2026-12-10-prova-stasis-chiamate.md`, con la tabella degli esiti, l'ambiente, il registro della prova e i vincoli per i task.
-- [ ] **Step 5: Contratti.** Aggiungere a `config_gen.rs` le costanti e le due funzioni, con il test unitario `calls_contract_values`, che confronta i valori con la tabella. Eseguire `packaging/dev/test.sh -p yggdrasil-telephony calls_contract`. Atteso: PASS.
-- [ ] **Step 6: Ripieghi.** Per ogni voce non **REALIZZABILE**, applicare il ripiego del §17: una nota datata nella spec (§17 e la riga del §11 toccata), in ADR-0005 se cambia il ripiego o il perimetro, e nei passi dei Task 2, 4, 5 e 6 di questo piano. Se V7 o V10 sono **IRREALIZZABILI**, o se un esito non ha ripiego, fermarsi e chiedere al coordinatore con l'evidenza (eventi ARI grezzi, log SIPp).
-- [ ] **Step 7: fmt e clippy puliti**
-- [ ] **Step 8: Commit.** `test: prova su Asterisk delle chiamate in Stasis, fixture e contratti`
+- [x] **Step 1: Prova V2, V4 e V5 per prime** (guardia con il WebSocket aperto, creazione e `dial` della gamba, `HANGUPCAUSE` non scrivibile). Sono le tre da cui dipende la forma della subroutine. Atteso: comportamenti del §17. Se uno fallisce, si applica il suo ripiego.
+- [x] **Step 2: Prova V1, V3, V6, V8, V9 e V10.** Per V1 e V6 si contano i pacchetti RTP verso chi chiama, come nella prova del 2026-11-24. Per V10 si confronta il codice SIP finale delle due strade.
+- [x] **Step 3: Prova V7** (quattro trasferimenti) **e registrazione delle nove coppie di fixture.** Dalle fixture si tolgono gli indirizzi IP della rete di prova, come per le fixture esistenti.
+- [x] **Step 4: Resoconto** in `docs/progress/tasks/2026-12-10-prova-stasis-chiamate.md`, con la tabella degli esiti, l'ambiente, il registro della prova e i vincoli per i task.
+- [x] **Step 5: Contratti.** Aggiungere a `config_gen.rs` le costanti e le due funzioni, con il test unitario `calls_contract_values`, che confronta i valori con la tabella. Eseguire `packaging/dev/test.sh -p yggdrasil-telephony calls_contract`. Atteso: PASS.
+- [x] **Step 6: Ripieghi.** Per ogni voce non **REALIZZABILE**, applicare il ripiego del §17: una nota datata nella spec (§17 e la riga del §11 toccata), in ADR-0005 se cambia il ripiego o il perimetro, e nei passi dei Task 2, 4, 5 e 6 di questo piano. Se V7 o V10 sono **IRREALIZZABILI**, o se un esito non ha ripiego, fermarsi e chiedere al coordinatore con l'evidenza (eventi ARI grezzi, log SIPp).
+- [x] **Step 7: fmt e clippy puliti**
+- [x] **Step 8: Commit.** `test: prova su Asterisk delle chiamate in Stasis, fixture e contratti`
 
 ### Task 2: Dialplan — subroutine, gamba e `Gosub` al posto di ogni `Dial` (parallelo ai Task 3 e 4)
 
@@ -109,7 +109,7 @@
 - Consumes: i contratti del Task 1.
 - Produces: `fn dial_step(slug: &str, destinations: &str, timeout: &str, options: &str) -> String` (privato al generatore e ai suoi moduli figli). Restituisce `Gosub(tenant-{slug}-sys_dial,s,1({destinations},{timeout},{options},${CONTEXT},${EXTEN}))`. `fn dial_subroutine_text(slug: &str) -> String` e `fn dial_leg_text(slug: &str) -> String` danno il testo dei §7.1 e §7.2. Le due sezioni stanno in ogni tenant.
 
-- [ ] **Step 1: Test.** Nel file `stasis_dialplan.rs`:
+- [x] **Step 1: Test.** Nel file `stasis_dialplan.rs`:
   - `dial_subroutine_text`: passi e ordine del §7.1, con `Stasis(yggdrasil-calls,dial,acme)`, `TIMEOUT(absolute)=3`, `T` che salta a `plain` e `Set(YGG_DIALCAUSE=${HANGUPCAUSE})` dopo il `Dial` classico;
   - `dial_leg_text`: `_X.`, `IMPORT` di `CALLERID(all)`, di `CALLERID(pres)` e delle 11 variabili, il `Dial` con i tre `IMPORT` e `SHARED(YGG_SC_RESULT,${YGG_SC_FROM})`;
   - `local_channel_goes_plain`: il controllo di `CHANNEL(channeltype)` precede `Stasis`;
@@ -119,16 +119,18 @@
   - `no_g_or_f_options`: nessuna opzione `g`, `G(` o `F(` negli argomenti dei `Gosub`;
   - `inherited_vars_complete`: ogni `Set(__X=` e `Set(_X=` del dialplan generato ha `X` in `LEG_INHERITED_VARS`;
   - `trunk_try_reads_dial_cause`: i marcatori `trunk_try` e i `GotoIf` del trunk successivo leggono `${YGG_DIALCAUSE}`, mai `${HANGUPCAUSE}`, fuori da `sys_dial` e `sys_dleg`;
-  - `tenant_without_extensions_has_contexts`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-telephony stasis_dialplan::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
+  - `tenant_without_extensions_has_contexts`;
+  - `hangup_keeps_dial_cause` (Ruling V10 del Task 1, nota del 2026-12-09): nessun `Hangup()` senza argomento nei context del tenant fuori dagli exten `h` e dalle subroutine degli hangup handler; al loro posto `Hangup(${YGG_DIALCAUSE})`.
+- [x] **Step 2: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-telephony stasis_dialplan::`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
   - Ogni `format!("…Dial(…)")` dei siti passa per `dial_step`. Gli argomenti sono gli stessi di oggi: le destinazioni, poi il timeout e le opzioni separati come in `rec::dial_tail`, vuoti se assenti.
   - I due context si aggiungono nella costruzione del dialplan del tenant, accanto a `sys_internal`.
-  - Se il Task 1 ha applicato il ripiego di V8, la subroutine salta a `plain` quando `${YGG_OD_DIAL}` contiene `X`, con il test `od_caller_goes_plain`.
-- [ ] **Step 4: Aggiornare i test esistenti e gli snapshot.** Si aggiornano solo le stringhe `Dial(` diventate `Gosub(`, i due context e `YGG_DIALCAUSE`. `cargo insta review` deve mostrare solo questi cambi. Eseguire `packaging/dev/test.sh -p yggdrasil-telephony` con i filtri `config_gen`, `contacts_dialplan`, `queue_followme_dialplan`, `call_services_dialplan`, `call_apps_dialplan`, `blf_context`, `stasis_dialplan` e `recording`. Atteso: PASS.
-- [ ] **Step 5: Il server compila e i suoi test sul dialplan passano.** `packaging/dev/test.sh -p yggdrasil-server config:: telephony_end_to_end`. Atteso: PASS.
-- [ ] **Step 6: fmt e clippy puliti**
-- [ ] **Step 7: Commit.** `feat: ogni Dial del dialplan passa dalla subroutine verso l'applicazione yggdrasil-calls`
+  - Il Task 1 non ha applicato il ripiego di V8 (prova del 2026-12-09): nessun salto a `plain` per `YGG_OD_DIAL`.
+  - Ruling V10 del Task 1: `Hangup()` → `Hangup(${YGG_DIALCAUSE})` nei context del tenant raggiungibili da chi chiama dopo il `Gosub` (rotte in uscita, destinazione «riaggancia», fine degli exten), esclusi gli exten `h` e gli hangup handler. Con il `Dial()` classico il codice SIP resta quello di oggi; con Stasis evita il 603.
+- [x] **Step 4: Aggiornare i test esistenti e gli snapshot.** Si aggiornano solo le stringhe `Dial(` diventate `Gosub(`, i due context e `YGG_DIALCAUSE`. `cargo insta review` deve mostrare solo questi cambi. Eseguire `packaging/dev/test.sh -p yggdrasil-telephony` con i filtri `config_gen`, `contacts_dialplan`, `queue_followme_dialplan`, `call_services_dialplan`, `call_apps_dialplan`, `blf_context`, `stasis_dialplan` e `recording`. Atteso: PASS.
+- [x] **Step 5: Il server compila e i suoi test sul dialplan passano.** `packaging/dev/test.sh -p yggdrasil-server config:: telephony_end_to_end`. Atteso: PASS.
+- [x] **Step 6: fmt e clippy puliti**
+- [x] **Step 7: Commit.** `feat: ogni Dial del dialplan passa dalla subroutine verso l'applicazione yggdrasil-calls`
 
 ### Task 3: Storico ed eventi con le gambe del server (parallelo ai Task 2 e 4)
 
@@ -141,19 +143,20 @@
 - Produces: nessuna API nuova. Il `Collector` dà lo stesso `CompletedCall` normalizzato per le due strade.
 - Produces (test): l'aiuto `normalized(record: &CdrRecord) -> serde_json::Value` in `tests/it/common`. Toglie `id`, gli istanti e le durate, e controlla che le durate siano > 0 dove lo sono nell'altra strada.
 
-- [ ] **Step 1: Test.**
+- [x] **Step 1: Test.**
   - Unitari: `dleg_is_app_leg` (le due gambe, con o senza hash nel context); `server_bridge_not_a_step`; `dialed_extension_from_origin` (`YGG_SC_ORIGIN=tenant-acme-sys_internal,153` → `153`); `origin_of_other_channel_ignored`.
   - `cdr_stasis.rs`: `stasis_path_same_record`, su ognuna delle nove coppie (`to_record` delle due fixture, poi `normalized` uguali); `callee_transfer_via_leg` e `caller_transfer_in_server_bridge` (passo `transfer` con `from` e `subject` di oggi); `answered_by_is_phone_not_leg`.
   - `events_calls.rs`: `stasis_path_same_events` (stessa sequenza di tipi e stessi `data.call` normalizzati per le due strade di ogni coppia; nessun `call.started` in più).
   - `events_extensions.rs`: `local_legs_ignored` (canali `Local/…@tenant-acme-sys_dleg-…;1` e `;2` nel `watch` non cambiano `extension.state`).
-- [ ] **Step 2: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-server cdr::collector cdr_stasis:: events_calls:: events_extensions::`. Atteso: FAIL sui test nuovi.
-- [ ] **Step 3: Implementare.**
+- [x] **Step 2: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-server cdr::collector cdr_stasis:: events_calls:: events_extensions::`. Atteso: FAIL sui test nuovi.
+- [x] **Step 3: Implementare.**
   - Regole del §9 della spec, solo in aggiunta. `YGG_SC_ORIGIN` si legge dai `ChannelVarset` del canale di chi chiama, già ricevuti dal collettore.
   - La gamba `;2` si lega a chi chiama per `linkedid` e per l'exten del suo context (`uniqueid`).
+  - Dalla prova del Task 1: il `Dial` **senza `caller`** con `peer` = il `;1` di una gamba `sys_dleg` (dialstring `{uid}@tenant-{slug}-sys_dleg/n`) è l'operazione `dial` di ARI e non apre passi; il canale del telefono chiamato ha come exten l'`uniqueid` di chi chiama; `YGG_SC_ORIGIN` vale `<context>,<exten>` con la virgola.
   - Nessun ramo esistente cambia comportamento.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `cdr_writer:: hotdesk recordings_purge::`. Atteso: PASS, con i test esistenti invariati.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: lo storico e gli eventi riconoscono le gambe e il bridge delle chiamate in Stasis`
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `cdr_writer:: hotdesk recordings_purge::`. Atteso: PASS, con i test esistenti invariati.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: lo storico e gli eventi riconoscono le gambe e il bridge delle chiamate in Stasis`
 
 ### Task 4: ARI e macchina a stati della chiamata (parallelo ai Task 2 e 3)
 
@@ -179,11 +182,11 @@
   - `pub fn leg_request(slug: &str, caller_id: &str, uniqueid: &str) -> AppCreate`;
   - `pub fn parse_result(raw: &str) -> Option<(String, String)>`, che restituisce `None` se il valore è vuoto o se manca la virgola.
 
-- [ ] **Step 1: Test ARI.** Sul server finto di `yggdrasil-ari`:
+- [x] **Step 1: Test ARI.** Sul server finto di `yggdrasil-ari`:
   - `create_channel_request`: percorso `/ari/channels/create` e query esatta con `endpoint=Local/1795506737.1@tenant-acme-sys_dleg/n`, `app=yggdrasil-calls`, `appArgs=leg,acme`, `channelId`, `otherChannelId` e `originator`;
   - `dial_request`: `/ari/channels/ygg-leg-1795506737.1/dial?caller=…`, senza `timeout`;
   - `remove_from_bridge_request`.
-- [ ] **Step 2: Test della macchina a stati.** Una prova per riga del §8.2, e in più:
+- [x] **Step 2: Test della macchina a stati.** Una prova per riga del §8.2, e in più:
   - `guard_cleared_before_any_ari_call`: la prima azione di `Start` è `ClearGuard`, l'unica;
   - `guard_failed_abandons`;
   - `tenant_mismatch_falls_back`: `Continue` senza `SetVar YGG_SC_HANDLED`;
@@ -194,18 +197,18 @@
   - `caller_gone_before_result`: nessun `Continue`;
   - `caller_hangup_while_ringing`: `Hangup` della gamba e `DestroyBridge`;
   - `talking_hangup_closes_other_side`;
-  - `transfer_replaces_caller`: dopo `Transfer` la sessione non si chiude e la fine del canale sostituito non chiude l'altra parte;
+  - `transfer_replaces_caller`: dopo `Transfer` la sessione non si chiude e la fine del canale sostituito non chiude l'altra parte; il canale **nuovo** (quello dello `StasisStart` con `replace_channel`) entra nella sessione e la sua uscita conta come quella di una parte (prova del Task 1);
   - `leg_start_not_a_session`;
   - `parse_result_cases`;
   - `leg_request_values`.
-- [ ] **Step 3: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-ari channels` e `packaging/dev/test.sh -p yggdrasil-server calls::session`. Atteso: FAIL.
-- [ ] **Step 4: Implementare.**
+- [x] **Step 3: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-ari channels` e `packaging/dev/test.sh -p yggdrasil-server calls::session`. Atteso: FAIL.
+- [x] **Step 4: Implementare.**
   - La macchina a stati non fa I/O e non legge l'orologio.
   - I metodi nuovi di `ServicesAri` delegano ad `AriClient`.
   - Il finto dei servizi registra le chiamate e risponde con valori configurabili, come gli altri metodi.
-- [ ] **Step 5: Eseguire e vedere passare.** Gli stessi comandi, più `packaging/dev/test.sh -p yggdrasil-server call_services`. Atteso: PASS, con i test dei servizi invariati salvo il finto.
-- [ ] **Step 6: fmt e clippy puliti**
-- [ ] **Step 7: Commit.** `feat: richieste ARI per le gambe e macchina a stati delle chiamate in Stasis`
+- [x] **Step 5: Eseguire e vedere passare.** Gli stessi comandi, più `packaging/dev/test.sh -p yggdrasil-server call_services`. Atteso: PASS, con i test dei servizi invariati salvo il finto.
+- [x] **Step 6: fmt e clippy puliti**
+- [x] **Step 7: Commit.** `feat: richieste ARI per le gambe e macchina a stati delle chiamate in Stasis`
 
 ### Task 5: Applicazione `yggdrasil-calls` — runner, dispatcher, riconciliazione, registro, avvio
 
@@ -220,9 +223,10 @@
   - `pub async fn reconcile(ari: &dyn ServicesAri, registry: &CallRegistry, sessions: &…) -> CallsReconcileReport`, con i quattro casi del §8.4;
   - `#[derive(Clone, Default)] pub struct CallRegistry` con `calls_of(&self, tenant: &str) -> Vec<CallHandle>` e `by_linkedid(&self, linkedid: &str) -> Option<CallHandle>`; `pub struct CallHandle { pub tenant: String, pub linkedid: String, pub bridge_id: String, pub caller_channel: String, pub leg_channel: String, pub answered: bool }`;
   - `ServicesShared::calls(&self) -> &CallRegistry`.
-- Il runner traduce le `Action` in chiamate ARI e le risposte in `Input`. Un 404 o un 409 su `ClearGuard` dà `GuardFailed`. `CheckTenant` usa la lettura del tenant attivo di `call_services::tenant_db` e, per un canale `PJSIP/…`, `tenant_of`. `ReadResult` legge `SHARED(YGG_SC_RESULT)` con `get_variable`.
+- Il runner traduce le `Action` in chiamate ARI e le risposte in `Input`. Un 404 o un 409 su `ClearGuard` dà `GuardFailed` (la prova del Task 1 ha visto 409 sulla scrittura tardiva).
+- Dalla prova del Task 1: la fine di una parte si riconosce da `StasisEnd` oltre che da `ChannelDestroyed`, perché dopo `StasisEnd` l'app non riceve più `ChannelDestroyed` di quel canale (caso `Local/_attended;2`); con una consultazione anch'essa in Stasis, un trasferimento assistito lega due sessioni con un `Local/_attended` e ognuna si chiude quando nel suo bridge resta un canale solo; dopo la risposta della gamba Asterisk ha già risposto a chi chiama (`answer` idempotente, 204). `CheckTenant` usa la lettura del tenant attivo di `call_services::tenant_db` e, per un canale `PJSIP/…`, `tenant_of`. `ReadResult` legge `SHARED(YGG_SC_RESULT)` con `get_variable`.
 
-- [ ] **Step 1: Test.** Nel file `calls_app.rs` (finto `ServicesAri`, DB di prova con i tenant `acme`, `acme-100` e un tenant sospeso):
+- [x] **Step 1: Test.** Nel file `calls_app.rs` (finto `ServicesAri`, DB di prova con i tenant `acme`, `acme-100` e un tenant sospeso):
   - `answered_call_full_flow`: ordine delle chiamate ARI dei Valori, registro con la chiamata, svuotato alla fine;
   - `no_answer_flow_continues_with_status`;
   - `suspended_tenant_falls_back`;
@@ -239,14 +243,14 @@
   - `reconcile_rebuilds_talking_session`;
   - `logs_have_no_numbers`: le righe di log catturate del modulo `calls` non contengono il CallerID del finto;
   - `lifecycle` (esistente) verde, con il task nuovo che si ferma allo spegnimento.
-- [ ] **Step 2: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-server calls_app::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
+- [x] **Step 2: Eseguire e vedere fallire.** `packaging/dev/test.sh -p yggdrasil-server calls_app::`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
   - L'avvio in `lifecycle.rs` sta accanto a `yggdrasil-services`, con lo stesso modello di riconnessione (attese da 1 s a 30 s).
   - Il registro va in `ServicesShared`, senza campi nuovi in `AppState`.
   - Ogni log riporta solo id di canali, `linkedid`, slug e codici.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `lifecycle call_services shutdown_signals`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: applicazione yggdrasil-calls che crea i bridge e chiama i destinatari, con ripiego e riconciliazione`
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `lifecycle call_services shutdown_signals`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: applicazione yggdrasil-calls che crea i bridge e chiama i destinatari, con ripiego e riconciliazione`
 
 ### Task 6: Prova end-to-end f4d
 
@@ -258,15 +262,15 @@
 - Consumes: i Task 2, 3 e 5 (prodotto completo). Gli aiuti esistenti: `sipp_relay`, `v1`, `ari_curl`, `check`, `/root/f4c-ws.py` (riscritto dalla sezione se la `f4c` è saltata, come fa la `f4c` con i suoi aiuti).
 - Aiuti della sezione: `f4d_bridges` (`asterisk -rx "bridge show all"` filtrato su `ygg-call-`), `f4d_show` (diagnostica con i token oscurati, come `f4c_show`), `f4d_pid` (PID del servizio `yggdrasil` letto da systemd o OpenRC).
 
-- [ ] **Step 1: Sezione f4d.**
+- [x] **Step 1: Sezione f4d.**
   - I casi 1-9 della spec §18, in quest'ordine, con la diagnostica stampata **prima** di ogni `check`.
   - Interni, porte, DID e chiamante dei Valori, verificati liberi con grep sull'intero script.
   - Il caso 8 mette `kill -CONT` in una `trap` della sezione, così un errore non lascia il server fermo.
-  - Se il Task 1 ha applicato un ripiego (V1, V2), il caso toccato segue la nota della spec.
-- [ ] **Step 2: Prova debian.** `E2E_SECTIONS=f4d`, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati (riferimento `memory/reference_install-test-env.md`). Atteso: tutte le verifiche OK.
-- [ ] **Step 3: Prova alpine.** La stessa sezione, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
-- [ ] **Step 4: Le 16x del flusso di chiamata.** `E2E_SECTIONS=16h,16i,16j,16k,16l,16n,16q,16t,f4c` su debian-12 e su alpine-3.22. Atteso: tutte le verifiche OK.
-- [ ] **Step 5: Commit.** `test: prova end-to-end f4d delle chiamate in Stasis`
+  - Il Task 1 non ha applicato ripieghi per V1 e V2 (prova del 2026-12-09): i casi 4 e 8 restano come nella spec. Per il Ruling V10, il caso 5 verifica anche il codice SIP di una chiamata in uscita con il trunk occupato (486, non 603).
+- [x] **Step 2: Prova debian.** `E2E_SECTIONS=f4d`, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati (riferimento `memory/reference_install-test-env.md`). Atteso: tutte le verifiche OK.
+- [x] **Step 3: Prova alpine.** La stessa sezione, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
+- [x] **Step 4: Le 16x del flusso di chiamata.** `E2E_SECTIONS=16h,16i,16j,16k,16l,16n,16q,16t,f4c` su debian-12 e su alpine-3.22. Atteso: tutte le verifiche OK.
+- [x] **Step 5: Commit.** `test: prova end-to-end f4d delle chiamate in Stasis`
 
 ### Task 7: Suite completa, prove complete, documenti, merge
 
@@ -274,15 +278,15 @@
 - Modify: `README.md`, `packaging/README.md`, `docs/progress/JOURNAL.md`, `docs/progress/STATE.md`, `docs/roadmap.md`
 - Modify: `docs/progress/DECISIONS.md` (nota datata in ADR-0005) e `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`, solo se la prova o l'esecuzione hanno cambiato un punto
 
-- [ ] **Step 1: Prova completa.** Debian-12 e alpine-3.22 senza `E2E_SECTIONS`. Atteso: tutte le sezioni OK, in particolare le 16x, che dimostrano il comportamento invariato.
-- [ ] **Step 2: Suite completa.** `packaging/dev/test.sh --all`. Atteso: tutto verde.
-- [ ] **Step 3: Documenti.**
+- [x] **Step 1: Prova completa.** Debian-12 e alpine-3.22 senza `E2E_SECTIONS`. Atteso: tutte le sezioni OK, in particolare le 16x, che dimostrano il comportamento invariato.
+- [x] **Step 2: Suite completa.** `packaging/dev/test.sh --all`. Atteso: tutto verde.
+- [x] **Step 3: Documenti.**
   - README: flusso di chiamata con `yggdrasil-calls`, ripiego e guardia, code fuori, limiti dei ripieghi applicati.
   - packaging/README: sezione `f4d`, prova `spike-stasis-calls`, `uas-early.xml`.
   - JOURNAL: decisioni, comportamenti di Asterisk trovati, esiti, backlog della Fase 11.
   - STATE, con la prossima azione: pezzo 5.
   - roadmap: Fase 4, pezzo 4 chiuso.
-- [ ] **Step 4: Commit e merge.** Commit `docs: chiamate in Stasis nei documenti del pezzo 4`; merge locale in `develop`; worktree e branch rimossi.
+- [x] **Step 4: Commit e merge.** Commit `docs: chiamate in Stasis nei documenti del pezzo 4`; merge locale in `develop`; worktree e branch rimossi.
 
 ## Ruling del piano
 
@@ -293,3 +297,4 @@
 5. Ruling: il Task 6 prova anche le 16x del flusso di chiamata prima del giro completo — un difetto del flusso si vede in un'ora invece che a fine pezzo — costo: due giri in più per sistema.
 6. Ruling: il server fermo si prova con `SIGSTOP` del processo di `yggdrasil` — Asterisk è un processo figlio e resta acceso, il WebSocket resta aperto ed è proprio il caso della guardia — costo: per qualche secondo anche l'HTTP del server è fermo; il caso non chiama la v1 mentre il server è fermo e la `trap` lo riprende.
 7. Ruling: il ripiego con l'applicazione non connessa (`STASISSTATUS=FAILED`) si prova nel Task 1 e non nella f4d — chiudere solo il WebSocket di un'applicazione dall'esterno non è affidabile nei container — costo: in prodotto quel ramo si prova solo nella prova di Asterisk e nei test sul testo del dialplan.
+8. Ruling: ogni `Hangup()` senza argomento raggiungibile da chi chiama dopo il Gosub diventa `Hangup(${YGG_DIALCAUSE})`, esclusi gli exten `h` e gli hangup handler (aggiunto dal Task 1, accettato dal coordinatore) — su Stasis `Hangup()` dopo un Dial fallito dà 603 invece di 404/486 (prova V10) — costo: più punti del dialplan cambiati nel Task 2, provati da `hangup_keeps_dial_cause` e dal caso 5 della f4d.
