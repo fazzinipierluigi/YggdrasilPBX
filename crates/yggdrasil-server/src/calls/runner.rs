@@ -282,7 +282,11 @@ impl Runner {
                 }
                 Ok(())
             }
-            Action::Register => {
+            // Fino al registro dei comandi (Task 7) la chiamata si registra
+            // solo alla risposta, come nel pezzo 4: la sessione chiede
+            // `Register` allo squillo e `UpdateRegistry` alla risposta.
+            Action::Register if session.state() != State::Talking => Ok(()),
+            Action::Register | Action::UpdateRegistry => {
                 let linkedid = ari
                     .get_variable(caller, LINKEDID_VAR)
                     .await
@@ -342,6 +346,28 @@ impl Runner {
             Action::Abandon => Ok(()),
             // Un passo non è mai un lotto: `drive` e `close` li aprono prima.
             Action::Close(_) => Ok(()),
+            // Azioni dei comandi (pezzo 5): le esegue il runner del Task 7.
+            // Il runner di oggi non manda alla sessione gli ingressi che le
+            // producono (comandi, click-to-call); se ne arrivasse una, vale
+            // come fallita.
+            Action::DestroyHoldBridge
+            | Action::Originate(_)
+            | Action::MoveToHold { .. }
+            | Action::MoveToMain { .. }
+            | Action::StartHoldMusic
+            | Action::StopHoldMusic
+            | Action::Marker { .. }
+            | Action::CreateConsult(_)
+            | Action::DialConsult { .. }
+            | Action::StartRingTone { .. }
+            | Action::StopRingTone
+            | Action::Reply(_) => {
+                tracing::warn!(
+                    "chiamate: {} non ancora eseguita per {caller}",
+                    action_name(action)
+                );
+                return Outcome::Failed;
+            }
         };
         match result {
             Ok(()) => Outcome::Done,
@@ -480,5 +506,18 @@ fn action_name(action: &Action) -> &'static str {
         Action::Hangup { .. } => "chiusura",
         Action::Abandon => "abbandono",
         Action::Close(_) => "lotto",
+        Action::UpdateRegistry => "aggiornamento del registro",
+        Action::DestroyHoldBridge => "distruzione del bridge d'attesa",
+        Action::Originate(_) => "originate del click-to-call",
+        Action::MoveToHold { .. } => "spostamento in attesa",
+        Action::MoveToMain { .. } => "ritorno dall'attesa",
+        Action::StartHoldMusic => "avvio della musica d'attesa",
+        Action::StopHoldMusic => "arresto della musica d'attesa",
+        Action::Marker { .. } => "marcatore",
+        Action::CreateConsult(_) => "creazione della consultazione",
+        Action::DialConsult { .. } => "dial della consultazione",
+        Action::StartRingTone { .. } => "avvio del tono",
+        Action::StopRingTone => "arresto del tono",
+        Action::Reply(_) => "risposta al comando",
     }
 }

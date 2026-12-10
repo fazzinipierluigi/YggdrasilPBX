@@ -1,7 +1,8 @@
-//! Macchina a stati pura di una chiamata in Stasis (spec §8.2): riceve gli
-//! ingressi ([`Input`]) dal dispatcher e dal runner e restituisce le azioni
-//! ([`Action`]) da eseguire con ARI, in ordine. Nessun I/O e nessun
-//! orologio: le risposte di ARI tornano come ingressi.
+//! Macchina a stati pura di una chiamata in Stasis (spec §8.2 del pezzo 4,
+//! §7, §8 e §11.2 del pezzo 5): riceve gli ingressi ([`Input`]) dal
+//! dispatcher e dal runner e restituisce le azioni ([`Action`]) da eseguire
+//! con ARI, in ordine. Nessun I/O e nessun orologio: le risposte di ARI
+//! tornano come ingressi.
 //!
 //! Stati ([`State`]): `Guarding` (guardia da annullare) → `Checking`
 //! (tenant da controllare) → `Ringing` (bridge e gamba richiesti, la gamba
@@ -9,6 +10,25 @@
 //! `Closed`. Il `Bridging` della spec coincide con `Ringing`: la macchina non
 //! vede la fine delle richieste di bridge e gamba, e un `AriFailed` arriva
 //! solo da quelle finché la gamba non risponde o esce.
+//!
+//! Comandi (pezzo 5, ADR-0006): il click-to-call parte da `Idle` con
+//! [`Input::Originate`] e passa da `Originating` (squilla l'interno) a
+//! `Ringing` (squilla la destinazione) e `Talking`, senza guardia, esito né
+//! `continue`. Dopo la risposta la chiamata ha due lati simmetrici
+//! ([`Side`]): `Caller` (chi chiama del pezzo 4, o il `;1` d'anello del
+//! click-to-call) e `Leg` (la gamba). `Talking` tiene l'attesa facoltativa
+//! (il lato opposto a chi l'ha chiesta è nel bridge `holding`);
+//! `Consulting` è il trasferimento assistito (il trasferito in attesa, la
+//! consultazione nel bridge principale accanto a chi trasferisce);
+//! `Transferring` è il trasferimento cieco (o l'assistito completato) con la
+//! consultazione che squilla. Un trasferimento sostituisce il canale di un
+//! lato, non il suo nome. I canali che la sessione ha chiuso o lasciato
+//! andare (chi ha trasferito, la consultazione annullata) sono «in uscita»:
+//! la loro fine non chiude nulla.
+//!
+//! La sessione non conosce gli interni: i marcatori portano `party` e
+//! `from` vuoti e la consultazione un context senza il numero di chi agisce;
+//! il runner li riempie con l'interno risolto ([`Action::with_actor`]).
 //!
 //! # Contratto del runner
 //!
@@ -33,18 +53,52 @@
 //! essere ancora in Stasis senza guardia, quindi la sessione tenta il
 //! ripiego (`Continue`); se il canale era già uscito, il `Continue` fallisce
 //! senza danni. Il runner non deve ritentare `ClearGuard`.
+//!
+//! Comandi: i passi di un comando finiscono sempre con [`Action::Reply`];
+//! se un passo fallisce, l'`AriFailed` che segue riporta la sessione allo
+//! stato di prima (il lato spostato torna nel bridge principale, la
+//! consultazione si chiude) e risponde [`CommandError::Unavailable`]; se
+//! anche il ritorno fallisce, o se il comando aveva già chiuso una parte
+//! (cieco, completamento), la chiamata si chiude con un lotto: meglio una
+//! chiamata chiusa che una parte isolata per sempre. Ogni comando riceve
+//! una sola risposta. Le azioni di contorno (tono, musica da fermare,
+//! marcatore del click-to-call) sono lotti: un loro errore non tocca la
+//! chiamata.
 
-use yggdrasil_ari::AppCreate;
+use std::collections::BTreeMap;
+use yggdrasil_ari::{AppCreate, AppOriginate};
 use yggdrasil_telephony::config_gen::{
-    CALLS_APP, DIAL_CAUSE_VAR, SC_HANDLED_VAR, dial_leg_context,
+    C2C_RING_TIMEOUT_S, C2C_TO_VAR, CALLS_APP, DIAL_CAUSE_VAR, MARKER_API_HOLD, MARKER_API_RESUME,
+    MARKER_API_TRANSFER, MARKER_CLICK_TO_CALL, SC_HANDLED_VAR, c2c_ring_context, cmdas_context,
+    cmdtr_context, dial_leg_context,
 };
 
 /// Primo argomento di `Stasis()` per chi chiama.
 pub const DIAL_ARG: &str = "dial";
 /// Primo argomento di `Stasis()` per la gamba.
 pub const LEG_ARG: &str = "leg";
+/// Primo argomento di `Stasis()` per la gamba d'anello del click-to-call.
+pub const C2C_ARG: &str = "c2c";
+/// Prefisso dell'id della gamba d'anello del click-to-call: `ygg-c2c-{k}`.
+pub const C2C_PREFIX: &str = "ygg-c2c-";
 /// Tipo del bridge della chiamata.
 pub const BRIDGE_TYPE: &str = "mixing";
+/// Tipo del bridge d'attesa.
+pub const HOLD_BRIDGE_TYPE: &str = "holding";
+/// Formati delle gambe dei comandi (gamba d'anello, gamba verso la
+/// destinazione del click-to-call, consultazione): i codec degli endpoint
+/// generati. Senza, un `Local` nasce in `slin192` e la voce passa
+/// ricampionata e attenuata (prova V1 del pezzo 5).
+pub const COMMAND_FORMATS: &str = "alaw,ulaw";
+/// Tono di chiamata suonato dal server su un lato già risposto mentre la
+/// gamba squilla: lo squillo italiano scritto per esteso, che non dipende da
+/// `indications.conf` (prova V2 del pezzo 5).
+pub const RING_TONE: &str = "tone:425/1000,0/4000";
+/// Variabili dei marcatori dei comandi (spec §10.1).
+pub const EXTENSION_VAR: &str = "extension";
+pub const PARTY_VAR: &str = "party";
+pub const FROM_VAR: &str = "from";
+pub const MODE_VAR: &str = "mode";
 /// Variabile del `Dial` letta dal dialplan dopo la subroutine.
 pub const DIALSTATUS_VAR: &str = "DIALSTATUS";
 /// `DIALSTATUS` di una gamba che aveva risposto: la conversazione è finita e
@@ -81,9 +135,24 @@ pub fn bridge_id(uniqueid: &str) -> String {
     format!("ygg-call-{uniqueid}")
 }
 
+/// Id del bridge d'attesa: `ygg-hold-{uniqueid}`.
+pub fn hold_bridge_id(uniqueid: &str) -> String {
+    format!("ygg-hold-{uniqueid}")
+}
+
 /// Id del `;1` della gamba: `ygg-leg-{uniqueid}`.
 pub fn leg_id(uniqueid: &str) -> String {
     format!("ygg-leg-{uniqueid}")
+}
+
+/// Id della gamba d'anello del click-to-call: `ygg-c2c-{k}`.
+pub fn c2c_id(k: &str) -> String {
+    format!("{C2C_PREFIX}{k}")
+}
+
+/// Id della `j`-esima consultazione della chiamata: `ygg-cns-{uniqueid}-{j}`.
+pub fn consult_id(uniqueid: &str, j: u32) -> String {
+    format!("ygg-cns-{uniqueid}-{j}")
 }
 
 /// Richiesta `POST /channels/create` della gamba di chi chiama (`caller_id`,
@@ -100,6 +169,73 @@ pub fn leg_request(slug: &str, caller_id: &str, uniqueid: &str) -> AppCreate {
         channel_id: leg,
         originator: Some(caller_id.to_string()),
         formats: None,
+    }
+}
+
+/// Originate della gamba d'anello del click-to-call (spec §7.1 passo 2):
+/// `Local/{extension}@tenant-{slug}-sys_c2cring/n` con id `ygg-c2c-{k}` e
+/// `-2`, argomenti `c2c,{slug}`, CallerID il numero da chiamare (il
+/// telefono dell'interno vede chi sta per chiamare), squillo di
+/// [`C2C_RING_TIMEOUT_S`] secondi e `_YGG_C2C_TO` ereditato dal solo `;2`.
+pub fn c2c_request(slug: &str, extension: &str, to: &str, k: &str) -> AppOriginate {
+    let id = c2c_id(k);
+    AppOriginate {
+        endpoint: format!("Local/{extension}@{}/n", c2c_ring_context(slug)),
+        app: CALLS_APP.to_string(),
+        app_args: vec![C2C_ARG.to_string(), slug.to_string()],
+        other_channel_id: Some(format!("{id}-2")),
+        channel_id: Some(id),
+        originator: None,
+        caller_id: Some(to.to_string()),
+        formats: Some(COMMAND_FORMATS.to_string()),
+        timeout_s: C2C_RING_TIMEOUT_S,
+        variables: BTreeMap::from([(format!("_{C2C_TO_VAR}"), to.to_string())]),
+    }
+}
+
+/// Gamba del click-to-call verso `to`, chiamata come l'interno `extension`
+/// (spec §7.1 passo 5): `Local/{to}@tenant-{slug}-sys_cmdas_{extension}/n`,
+/// id `ygg-leg-{id}` e `-2`, figlia della gamba d'anello `id`.
+pub fn c2c_leg_request(slug: &str, extension: &str, to: &str, id: &str) -> AppCreate {
+    let leg = leg_id(id);
+    AppCreate {
+        endpoint: format!("Local/{to}@{}/n", cmdas_context(slug, extension)),
+        app: CALLS_APP.to_string(),
+        app_args: vec![LEG_ARG.to_string(), slug.to_string()],
+        other_channel_id: format!("{leg}-2"),
+        channel_id: leg,
+        originator: Some(id.to_string()),
+        formats: Some(COMMAND_FORMATS.to_string()),
+    }
+}
+
+/// Consultazione `j` della chiamata `uniqueid` verso `to`, per conto
+/// dell'interno `actor` (spec §8.3 e §8.4): `sys_cmdtr_{actor}` per il
+/// cieco, `sys_cmdas_{actor}` per l'assistito; figlia di `originator`.
+/// La sessione la chiede con `actor` vuoto e il runner lo riempie
+/// ([`Action::with_actor`]).
+pub fn consult_request(
+    slug: &str,
+    actor: &str,
+    to: &str,
+    uniqueid: &str,
+    j: u32,
+    mode: TransferMode,
+    originator: &str,
+) -> AppCreate {
+    let context = match mode {
+        TransferMode::Blind => cmdtr_context(slug, actor),
+        TransferMode::Attended => cmdas_context(slug, actor),
+    };
+    let id = consult_id(uniqueid, j);
+    AppCreate {
+        endpoint: format!("Local/{to}@{context}/n"),
+        app: CALLS_APP.to_string(),
+        app_args: vec![LEG_ARG.to_string(), slug.to_string()],
+        other_channel_id: format!("{id}-2"),
+        channel_id: id,
+        originator: Some(originator.to_string()),
+        formats: Some(COMMAND_FORMATS.to_string()),
     }
 }
 
@@ -124,6 +260,89 @@ pub fn parse_result(raw: &str) -> Option<(String, String)> {
     let status_ok = !status.is_empty() && status.bytes().all(|b| b.is_ascii_uppercase());
     let cause_ok = !cause.is_empty() && cause.bytes().all(|b| b.is_ascii_digit());
     (status_ok && cause_ok).then(|| (status.to_string(), cause.to_string()))
+}
+
+/// Lato del bridge principale dopo la risposta. Un trasferimento cambia il
+/// canale di un lato, non il suo nome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// Chi chiama del pezzo 4, o il `;1` d'anello del click-to-call.
+    Caller,
+    /// La gamba (del pezzo 4 o verso la destinazione del click-to-call).
+    Leg,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Caller => Side::Leg,
+            Side::Leg => Side::Caller,
+        }
+    }
+}
+
+/// Modo di un trasferimento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferMode {
+    Blind,
+    Attended,
+}
+
+impl TransferMode {
+    /// Valore di `mode` nel marcatore `api_transfer`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TransferMode::Blind => "blind",
+            TransferMode::Attended => "attended",
+        }
+    }
+}
+
+/// Comando su una chiamata (spec §8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Hold,
+    Resume,
+    Transfer { to: String, mode: TransferMode },
+    Complete,
+    Cancel,
+    Hangup,
+}
+
+/// Rifiuto di un comando (spec §9.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandError {
+    NotAnswered,
+    NotAParty,
+    AlreadyHeld,
+    NotHeld,
+    TransferInProgress,
+    NoTransfer,
+    Unavailable,
+}
+
+impl CommandError {
+    /// `code` dell'errore della v1.
+    pub fn code(self) -> &'static str {
+        match self {
+            CommandError::NotAnswered => "call_not_answered",
+            CommandError::NotAParty => "not_a_party",
+            CommandError::AlreadyHeld => "already_held",
+            CommandError::NotHeld => "not_held",
+            CommandError::TransferInProgress => "transfer_in_progress",
+            CommandError::NoTransfer => "no_transfer",
+            CommandError::Unavailable => "call_control_unavailable",
+        }
+    }
+}
+
+/// Stato di una chiamata per i comandi (`CallRegistry.state`, spec §9.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlState {
+    Ringing,
+    Talking,
+    Consulting,
+    Transferring,
 }
 
 /// Ingressi della sessione.
@@ -156,11 +375,39 @@ pub enum Input {
     /// `StasisStart` di `channel` con `replace_channel` = `replaced`: un
     /// trasferimento ha messo `channel` nel bridge al posto di `replaced`.
     Transfer { channel: String, replaced: String },
+    /// Click-to-call dell'interno `extension` verso `to` nel tenant `slug`,
+    /// con id `ygg-c2c-{k}` già legato alla sessione dal dispatcher.
+    Originate {
+        slug: String,
+        extension: String,
+        to: String,
+        id: String,
+    },
+    /// L'originate della gamba d'anello è stato rifiutato.
+    OriginateFailed,
+    /// `StasisStart` del `;1` d'anello: l'interno ha risposto.
+    C2cAnswered,
+    /// Comando per conto dell'interno sul lato `side`, risolto dal runner
+    /// (`None` per `Hangup`, `Complete` e `Cancel`, o se l'interno non è una
+    /// parte). Il runner scarta prima un comando scaduto.
+    Command {
+        command: Command,
+        side: Option<Side>,
+    },
+    /// Fine di un canale della sessione ([`CallSession::end_of`]).
+    PartyGone { channel: String },
+    /// La consultazione ha risposto.
+    ConsultAnswered,
+    /// Evento `Dial` con `dialstatus` `PROGRESS` o `ANSWER` del `;1` di una
+    /// gamba o consultazione: il tono del server si ferma.
+    LegProgress { channel: String },
 }
 
 /// Azioni da eseguire con ARI, in ordine. Quelle senza canale riguardano
-/// chi chiama ([`CallSession::caller`]), la gamba ([`CallSession::leg`]) o
-/// il bridge ([`CallSession::bridge`]) della sessione.
+/// chi chiama ([`CallSession::caller`]), la gamba ([`CallSession::leg`]),
+/// la consultazione ([`CallSession::consultation`]), il bridge
+/// ([`CallSession::bridge`]) o il bridge d'attesa
+/// ([`CallSession::hold_bridge`]) della sessione.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Scrive `TIMEOUT(absolute)=0` su chi chiama.
@@ -177,11 +424,17 @@ pub enum Action {
     DialLeg,
     /// Risponde a chi chiama (idempotente: 204 anche se già risposto). Il
     /// runner ne ignora il fallimento (solo un avviso nel log) e prosegue con
-    /// `Register`: dopo la risposta della gamba Asterisk ha già risposto a chi
-    /// chiama, e in `Talking` la sessione ignora comunque `AriFailed`.
+    /// `UpdateRegistry`: dopo la risposta della gamba Asterisk ha già
+    /// risposto a chi chiama, e in `Talking` la sessione ignora comunque
+    /// `AriFailed`.
     Answer,
-    /// Registra la chiamata nel `CallRegistry`.
+    /// Registra la chiamata nel `CallRegistry`, non ancora risposta: una
+    /// chiamata del pezzo 4 allo squillo della gamba, un click-to-call
+    /// all'originate.
     Register,
+    /// Aggiorna la chiamata nel `CallRegistry` (risposta, stato, attesa,
+    /// consultazione, canali).
+    UpdateRegistry,
     /// Toglie la chiamata dal `CallRegistry`.
     Unregister,
     /// Toglie `channel` dal bridge della chiamata. La sessione non la
@@ -189,6 +442,8 @@ pub enum Action {
     RemoveFromBridge { channel: String },
     /// Distrugge il bridge della chiamata.
     DestroyBridge,
+    /// Distrugge il bridge d'attesa.
+    DestroyHoldBridge,
     /// Legge `SHARED(YGG_SC_RESULT)` da chi chiama e risponde con
     /// [`Input::Result`].
     ReadResult,
@@ -200,11 +455,86 @@ pub enum Action {
     Hangup { channel: String },
     /// La sessione finisce senza altre azioni.
     Abandon,
+    /// Originate della gamba d'anello del click-to-call. Un rifiuto vale
+    /// [`Input::OriginateFailed`].
+    Originate(AppOriginate),
+    /// Sposta `channel` dal bridge principale al bridge d'attesa
+    /// [`HOLD_BRIDGE_TYPE`], che il runner crea la prima volta.
+    MoveToHold { channel: String },
+    /// Riporta `channel` nel bridge principale dal bridge d'attesa (anche se
+    /// non c'è più: dopo uno spostamento fallito a metà).
+    MoveToMain { channel: String },
+    /// Musica d'attesa sul bridge d'attesa.
+    StartHoldMusic,
+    /// Ferma la musica d'attesa: sempre prima di togliere l'ultimo canale
+    /// dal bridge d'attesa (V3).
+    StopHoldMusic,
+    /// Marcatore `YggStep` (evento utente ARI) con `kind` e `vars`; `party`
+    /// e `from` vuoti li mette il runner.
+    Marker {
+        kind: &'static str,
+        vars: Vec<(&'static str, String)>,
+    },
+    /// Crea la consultazione (con il numero di chi agisce messo dal runner).
+    CreateConsult(AppCreate),
+    /// `dial` della consultazione con `caller` come chiamante.
+    DialConsult { caller: String },
+    /// Suona [`RING_TONE`] su `channel` mentre squilla `ringing`, con un id
+    /// di playback della sessione; sempre prima del `dial` (V2).
+    StartRingTone { channel: String, ringing: String },
+    /// Ferma il tono della sessione.
+    StopRingTone,
+    /// Risponde al comando in corso.
+    Reply(Result<(), CommandError>),
     /// Lotto di chiusura: il runner esegue tutte le azioni, in ordine,
     /// anche se qualcuna fallisce, e non manda `AriFailed` (vedi il
     /// contratto del runner nella documentazione del modulo). Non contiene
     /// altri `Close`.
     Close(Vec<Action>),
+}
+
+impl Action {
+    /// L'azione con l'interno `actor` che agisce: `party` e `from` vuoti
+    /// dei marcatori e il context di una consultazione (`…_/n` →
+    /// `…_{actor}/n`). Le altre azioni restano come sono.
+    pub fn with_actor(self, actor: &str) -> Action {
+        match self {
+            Action::Marker { kind, vars } => Action::Marker {
+                kind,
+                vars: vars
+                    .into_iter()
+                    .map(|(name, value)| {
+                        if (name == PARTY_VAR || name == FROM_VAR) && value.is_empty() {
+                            (name, actor.to_string())
+                        } else {
+                            (name, value)
+                        }
+                    })
+                    .collect(),
+            },
+            Action::CreateConsult(mut request) => {
+                if let Some(base) = request.endpoint.strip_suffix("_/n") {
+                    request.endpoint = format!("{base}_{actor}/n");
+                }
+                Action::CreateConsult(request)
+            }
+            other => other,
+        }
+    }
+}
+
+fn marker(kind: &'static str, vars: &[(&'static str, &str)]) -> Action {
+    Action::Marker {
+        kind,
+        vars: vars
+            .iter()
+            .map(|(name, value)| (*name, value.to_string()))
+            .collect(),
+    }
+}
+
+fn reply(error: CommandError) -> Vec<Action> {
+    vec![Action::Reply(Err(error))]
 }
 
 /// Stato della sessione.
@@ -216,10 +546,18 @@ pub enum State {
     Guarding,
     /// Tenant in controllo.
     Checking,
+    /// Click-to-call: originate richiesto, squilla l'interno.
+    Originating,
     /// Bridge e gamba richiesti; la gamba squilla.
     Ringing,
-    /// La gamba ha risposto.
+    /// La gamba ha risposto; un lato può essere in attesa.
     Talking,
+    /// Trasferimento assistito: il trasferito in attesa, la consultazione
+    /// accanto a chi trasferisce.
+    Consulting,
+    /// Trasferimento cieco (o assistito completato) con la consultazione che
+    /// squilla.
+    Transferring,
     /// La gamba è uscita senza risposta; esito da leggere.
     Resulting,
     /// Guardia scaduta: il canale è uscito da Stasis da solo.
@@ -228,7 +566,36 @@ pub enum State {
     Closed,
 }
 
-/// Sessione di una chiamata: una per canale di chi chiama.
+#[derive(Debug, Clone)]
+struct ClickToCall {
+    extension: String,
+    to: String,
+}
+
+#[derive(Debug, Clone)]
+struct Consultation {
+    channel: String,
+    answered: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RingTone {
+    channel: String,
+    ringing: String,
+}
+
+/// Cosa fare se un passo del comando appena chiesto fallisce.
+#[derive(Debug, Clone, Copy)]
+enum Recovery {
+    /// Riportare il lato `held` nel bridge principale, chiudere la
+    /// consultazione; `reply`: rispondere `Unavailable`.
+    Restore { held: Side, reply: bool },
+    /// Chiudere la chiamata.
+    CloseAll { reply: bool },
+}
+
+/// Sessione di una chiamata: una per canale di chi chiama, o per
+/// click-to-call.
 #[derive(Debug, Clone)]
 pub struct CallSession {
     state: State,
@@ -237,6 +604,21 @@ pub struct CallSession {
     slug: String,
     /// Id del `;1` della gamba, una volta richiesta.
     leg: Option<String>,
+    /// Interno e destinazione del click-to-call.
+    c2c: Option<ClickToCall>,
+    /// Lato che ha chiesto l'attesa: l'altro è nel bridge d'attesa.
+    holder: Option<Side>,
+    /// Il bridge d'attesa è stato richiesto almeno una volta.
+    hold_created: bool,
+    consult: Option<Consultation>,
+    /// Consultazioni chieste finora (il `j` dell'ultima).
+    consults: u32,
+    /// Canali chiusi o lasciati andare dalla sessione: la loro fine è attesa.
+    leaving: Vec<String>,
+    tone: Option<RingTone>,
+    /// Ripiego dei passi dell'ultimo ingresso; vale solo per l'`AriFailed`
+    /// che li segue.
+    recovery: Option<Recovery>,
 }
 
 impl Default for CallSession {
@@ -253,6 +635,14 @@ impl CallSession {
             uniqueid: String::new(),
             slug: String::new(),
             leg: None,
+            c2c: None,
+            holder: None,
+            hold_created: false,
+            consult: None,
+            consults: 0,
+            leaving: Vec::new(),
+            tone: None,
+            recovery: None,
         }
     }
 
@@ -272,11 +662,44 @@ impl CallSession {
             uniqueid: uniqueid.to_string(),
             slug: slug.to_string(),
             leg: Some(leg.to_string()),
+            ..Self::new()
         }
     }
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// Stato per i comandi: `Ringing` fino alla risposta.
+    pub fn control_state(&self) -> ControlState {
+        match self.state {
+            State::Talking => ControlState::Talking,
+            State::Consulting => ControlState::Consulting,
+            State::Transferring => ControlState::Transferring,
+            _ => ControlState::Ringing,
+        }
+    }
+
+    /// Lato che ha messo in attesa l'altro.
+    pub fn held_by(&self) -> Option<Side> {
+        self.holder
+    }
+
+    /// Ogni canale del server della sessione: la gamba, chi chiama (o chi lo
+    /// ha sostituito) e la consultazione, senza i canali in uscita.
+    pub fn channels(&self) -> Vec<String> {
+        let mut channels: Vec<String> = Vec::new();
+        let candidates = [
+            self.leg.clone(),
+            Some(self.caller.clone()),
+            self.consult.as_ref().map(|c| c.channel.clone()),
+        ];
+        for channel in candidates.into_iter().flatten() {
+            if !channel.is_empty() && !channels.contains(&channel) {
+                channels.push(channel);
+            }
+        }
+        channels
     }
 
     /// Id del canale di chi chiama; dopo un trasferimento, quello del canale
@@ -290,6 +713,19 @@ impl CallSession {
         self.leg.as_deref().unwrap_or_default()
     }
 
+    /// Id del `;1` della consultazione in corso; vuoto senza consultazione.
+    pub fn consultation(&self) -> &str {
+        self.consult
+            .as_ref()
+            .map(|c| c.channel.as_str())
+            .unwrap_or_default()
+    }
+
+    /// Interno del click-to-call; `None` per una chiamata del pezzo 4.
+    pub fn click_to_call(&self) -> Option<&str> {
+        self.c2c.as_ref().map(|c| c.extension.as_str())
+    }
+
     /// Id del bridge della chiamata; vuoto prima di `Start`.
     pub fn bridge(&self) -> String {
         if self.uniqueid.is_empty() {
@@ -299,11 +735,21 @@ impl CallSession {
         }
     }
 
+    /// Id del bridge d'attesa; vuoto prima di `Start`.
+    pub fn hold_bridge(&self) -> String {
+        if self.uniqueid.is_empty() {
+            String::new()
+        } else {
+            hold_bridge_id(&self.uniqueid)
+        }
+    }
+
     pub fn slug(&self) -> &str {
         &self.slug
     }
 
-    /// `uniqueid` del canale di chi chiama all'ingresso in Stasis.
+    /// `uniqueid` del canale di chi chiama all'ingresso in Stasis (l'id
+    /// `ygg-c2c-{k}` per un click-to-call).
     pub fn uniqueid(&self) -> &str {
         &self.uniqueid
     }
@@ -315,16 +761,20 @@ impl CallSession {
 
     /// Ingresso che corrisponde alla fine di `channel`: `CallerDestroyed`
     /// per chi chiama (o chi lo ha sostituito), `LegDestroyed` per la gamba,
-    /// `None` per un altro canale, come quello sostituito da un
-    /// trasferimento.
+    /// `PartyGone` per la consultazione e per un canale in uscita, `None`
+    /// per un altro canale, come quello sostituito da un trasferimento.
     pub fn end_of(&self, channel: &str) -> Option<Input> {
-        if self.state == State::Idle {
+        if self.state == State::Idle || channel.is_empty() {
             return None;
         }
         if channel == self.caller {
             Some(Input::CallerDestroyed)
         } else if self.leg.as_deref() == Some(channel) {
             Some(Input::LegDestroyed)
+        } else if self.consultation() == channel || self.leaving.iter().any(|c| c == channel) {
+            Some(Input::PartyGone {
+                channel: channel.to_string(),
+            })
         } else {
             None
         }
@@ -333,7 +783,11 @@ impl CallSession {
     /// Applica un ingresso e restituisce le azioni da eseguire, in ordine.
     /// Un ingresso che non vale nello stato corrente non fa nulla.
     pub fn on(&mut self, input: Input) -> Vec<Action> {
-        match (self.state, input) {
+        let recovery = self.recovery.take();
+        if let (Input::AriFailed, Some(recovery)) = (&input, recovery) {
+            return self.recover(recovery);
+        }
+        match (self.state, self.normalize(input)) {
             (
                 State::Idle,
                 Input::Start {
@@ -342,6 +796,17 @@ impl CallSession {
                     args,
                 },
             ) => self.start(caller, uniqueid, &args),
+            (
+                State::Idle,
+                Input::Originate {
+                    slug,
+                    extension,
+                    to,
+                    id,
+                },
+            ) => self.originate(slug, extension, to, &id),
+            (_, Input::Command { command, side }) => self.command(command, side),
+            (_, Input::LegProgress { channel }) => self.progress(&channel),
             (State::Guarding, Input::GuardCleared) => self.guard_cleared(),
             (State::Guarding, Input::GuardFailed) => {
                 self.state = State::Abandoned;
@@ -357,6 +822,22 @@ impl CallSession {
                 self.state = State::Closed;
                 Vec::new()
             }
+            // Originate rifiutato o incerto: il `;1` si chiude se c'è.
+            (State::Originating, Input::OriginateFailed | Input::AriFailed) => {
+                self.state = State::Closed;
+                vec![
+                    Action::Close(vec![
+                        Action::Hangup {
+                            channel: self.caller.clone(),
+                        },
+                        Action::Unregister,
+                    ]),
+                    Action::Reply(Err(CommandError::Unavailable)),
+                ]
+            }
+            (State::Originating, Input::C2cAnswered) => self.c2c_answered(),
+            // Click-to-call: nessun `continue` per il `;1` d'anello.
+            (State::Ringing, Input::AriFailed) if self.c2c.is_some() => vec![self.close_all()],
             (State::Ringing, Input::AriFailed) => {
                 self.state = State::Closed;
                 vec![Action::Close(vec![
@@ -365,9 +846,21 @@ impl CallSession {
                     Action::Continue,
                 ])]
             }
+            (State::Ringing, Input::LegAnswered) if self.c2c.is_some() => {
+                self.state = State::Talking;
+                let mut actions = self.stop_tone();
+                actions.push(Action::UpdateRegistry);
+                actions
+            }
             (State::Ringing, Input::LegAnswered) => {
                 self.state = State::Talking;
-                vec![Action::Answer, Action::Register, answered_result()]
+                vec![Action::Answer, Action::UpdateRegistry, answered_result()]
+            }
+            // Click-to-call: la destinazione non ha risposto, si chiude
+            // l'interno.
+            (State::Ringing, Input::LegDestroyed) if self.c2c.is_some() => {
+                let caller = self.caller.clone();
+                self.close_with(caller)
             }
             (State::Ringing, Input::LegDestroyed) => {
                 // Distruggere il bridge basta a toglierne chi chiama, che
@@ -376,46 +869,74 @@ impl CallSession {
                 // lotto non ferma la lettura dell'esito.
                 self.state = State::Resulting;
                 vec![
-                    Action::Close(vec![Action::DestroyBridge]),
+                    Action::Close(vec![Action::DestroyBridge, Action::Unregister]),
                     Action::ReadResult,
                 ]
             }
-            (State::Ringing, Input::CallerDestroyed) => self.close_ringing(),
+            (State::Ringing, Input::CallerDestroyed) => {
+                let leg = self.leg().to_string();
+                self.close_with(leg)
+            }
             (State::Resulting, Input::Result(result)) => self.apply_result(result),
             (State::Resulting, Input::AriFailed) => self.apply_result(None),
-            // La chiamata non era registrata (nessuna risposta): solo il
-            // bridge, nel caso la distruzione di `LegDestroyed` sia fallita.
+            // La chiamata è già fuori dal registro: solo il bridge, nel caso
+            // la distruzione di `LegDestroyed` sia fallita.
             (State::Resulting, Input::CallerDestroyed) => {
                 self.state = State::Closed;
                 vec![Action::Close(vec![Action::DestroyBridge])]
             }
-            (State::Talking, Input::LegDestroyed) => {
-                let caller = self.caller.clone();
-                self.close_talking(caller)
-            }
-            (State::Talking, Input::CallerDestroyed) => {
-                let leg = self.leg().to_string();
-                self.close_talking(leg)
-            }
-            (State::Talking, Input::Transfer { channel, replaced }) => {
-                if replaced == self.caller {
-                    // Chi ha trasferito resta in Stasis, fermo in `sys_dial`,
-                    // senza `StasisEnd` né `ChannelDestroyed` (f4d, Asterisk
-                    // 22.11): lo si chiude come fa il `Dial()` classico.
-                    // Gamba e bridge restano. In un lotto: il telefono può
-                    // aver già mandato il BYE.
-                    self.caller = channel;
-                    return vec![Action::Close(vec![Action::Hangup { channel: replaced }])];
+            (State::Consulting, Input::ConsultAnswered) => {
+                if let Some(consult) = self.consult.as_mut() {
+                    consult.answered = true;
                 }
-                // Il `;1` della gamba è un `Local` senza REFER: un
-                // trasferimento non lo sostituisce mai davvero; se succede,
-                // basta seguirlo.
-                if self.leg.as_deref() == Some(replaced.as_str()) {
-                    self.leg = Some(channel);
-                }
-                Vec::new()
+                let mut actions = self.stop_tone();
+                actions.push(Action::UpdateRegistry);
+                actions
             }
+            (State::Transferring, Input::ConsultAnswered) => {
+                self.consult = None;
+                self.state = State::Talking;
+                let mut actions = self.stop_tone();
+                actions.push(Action::UpdateRegistry);
+                actions
+            }
+            (
+                State::Originating | State::Talking | State::Consulting | State::Transferring,
+                Input::PartyGone { channel },
+            ) => self.gone(channel),
+            (
+                State::Talking | State::Consulting | State::Transferring,
+                Input::Transfer { channel, replaced },
+            ) => self.replace(channel, replaced),
             _ => Vec::new(),
+        }
+    }
+
+    /// Dopo la risposta (e per il `;1` d'anello che squilla) le fini di chi
+    /// chiama e della gamba valgono come quelle di un lato; prima, la fine
+    /// di un lato vale come quella di chi chiama o della gamba del pezzo 4.
+    fn normalize(&self, input: Input) -> Input {
+        let by_channel = matches!(
+            self.state,
+            State::Originating | State::Talking | State::Consulting | State::Transferring
+        );
+        match input {
+            Input::CallerDestroyed if by_channel => Input::PartyGone {
+                channel: self.caller.clone(),
+            },
+            Input::LegDestroyed if by_channel && self.leg.is_some() => Input::PartyGone {
+                channel: self.leg().to_string(),
+            },
+            Input::PartyGone { channel } if !by_channel => {
+                if !channel.is_empty() && channel == self.caller {
+                    Input::CallerDestroyed
+                } else if self.leg.as_deref() == Some(channel.as_str()) {
+                    Input::LegDestroyed
+                } else {
+                    Input::PartyGone { channel }
+                }
+            }
+            other => other,
         }
     }
 
@@ -457,6 +978,8 @@ impl CallSession {
         ]
     }
 
+    /// Bridge, gamba e `dial`; la chiamata si registra allo squillo (non
+    /// risposta), così si può riagganciare anche mentre squilla.
     fn bridge_and_dial(&mut self) -> Vec<Action> {
         let request = leg_request(&self.slug, &self.caller, &self.uniqueid);
         let leg = request.channel_id.clone();
@@ -469,6 +992,54 @@ impl CallSession {
             },
             Action::CreateLeg(request),
             Action::AddToBridge { channel: leg },
+            Action::DialLeg,
+            Action::Register,
+        ]
+    }
+
+    /// Click-to-call (spec §7.1 passi 2 e 3). Il marcatore è in un lotto:
+    /// con un numero senza strada il `;1` sparisce subito e il marcatore
+    /// fallisce (422), ma la chiamata resta avviata (V4).
+    fn originate(&mut self, slug: String, extension: String, to: String, id: &str) -> Vec<Action> {
+        let k = id.strip_prefix(C2C_PREFIX).unwrap_or(id);
+        let request = c2c_request(&slug, &extension, &to, k);
+        let channel = c2c_id(k);
+        self.caller = channel.clone();
+        self.uniqueid = channel;
+        self.slug = slug;
+        let marker = Action::Marker {
+            kind: MARKER_CLICK_TO_CALL,
+            vars: vec![(EXTENSION_VAR, extension.clone())],
+        };
+        self.c2c = Some(ClickToCall { extension, to });
+        self.state = State::Originating;
+        vec![
+            Action::Originate(request),
+            Action::Close(vec![marker]),
+            Action::Register,
+            Action::Reply(Ok(())),
+        ]
+    }
+
+    /// L'interno ha risposto (spec §7.1 passo 5): bridge, gamba verso la
+    /// destinazione e `dial`, con il tono sul `;1` prima del `dial` (V2).
+    fn c2c_answered(&mut self) -> Vec<Action> {
+        let Some(c2c) = self.c2c.clone() else {
+            return Vec::new();
+        };
+        let request = c2c_leg_request(&self.slug, &c2c.extension, &c2c.to, &self.uniqueid);
+        let leg = request.channel_id.clone();
+        self.leg = Some(leg.clone());
+        self.state = State::Ringing;
+        let tone = self.start_tone(self.caller.clone(), leg.clone());
+        vec![
+            Action::CreateBridge { id: self.bridge() },
+            Action::AddToBridge {
+                channel: self.caller.clone(),
+            },
+            Action::CreateLeg(request),
+            Action::AddToBridge { channel: leg },
+            tone,
             Action::DialLeg,
         ]
     }
@@ -486,23 +1057,512 @@ impl CallSession {
         }
     }
 
-    /// Chiude gamba e bridge prima della risposta.
-    fn close_ringing(&mut self) -> Vec<Action> {
-        self.state = State::Closed;
-        vec![Action::Close(vec![
-            self.hangup_leg(),
-            Action::DestroyBridge,
-        ])]
+    fn side_channel(&self, side: Side) -> String {
+        match side {
+            Side::Caller => self.caller.clone(),
+            Side::Leg => self.leg().to_string(),
+        }
     }
 
-    /// Una parte è uscita dopo la risposta: si chiude `other`.
-    fn close_talking(&mut self, other: String) -> Vec<Action> {
+    fn set_side(&mut self, side: Side, channel: String) {
+        match side {
+            Side::Caller => self.caller = channel,
+            Side::Leg => self.leg = Some(channel),
+        }
+    }
+
+    fn side_of(&self, channel: &str) -> Option<Side> {
+        if channel.is_empty() {
+            None
+        } else if channel == self.caller {
+            Some(Side::Caller)
+        } else if self.leg.as_deref() == Some(channel) {
+            Some(Side::Leg)
+        } else {
+            None
+        }
+    }
+
+    /// Avvia il tono su `channel` mentre squilla `ringing`, in un lotto: un
+    /// tono mancato non tocca la chiamata.
+    fn start_tone(&mut self, channel: String, ringing: String) -> Action {
+        self.tone = Some(RingTone {
+            channel: channel.clone(),
+            ringing: ringing.clone(),
+        });
+        Action::Close(vec![Action::StartRingTone { channel, ringing }])
+    }
+
+    /// `StopRingTone` in un lotto, se il tono è acceso.
+    fn stop_tone(&mut self) -> Vec<Action> {
+        self.tone
+            .take()
+            .map(|_| vec![Action::Close(vec![Action::StopRingTone])])
+            .unwrap_or_default()
+    }
+
+    fn progress(&mut self, channel: &str) -> Vec<Action> {
+        if self.tone.as_ref().is_some_and(|t| t.ringing == channel) {
+            self.stop_tone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Una parte è uscita: si chiude `other` con i bridge e la chiamata
+    /// esce dal registro.
+    fn close_with(&mut self, other: String) -> Vec<Action> {
         self.state = State::Closed;
-        vec![Action::Close(vec![
-            Action::Hangup { channel: other },
-            Action::DestroyBridge,
-            Action::Unregister,
-        ])]
+        let mut lot = Vec::new();
+        if self.tone.take().is_some() {
+            lot.push(Action::StopRingTone);
+        }
+        lot.push(Action::Hangup { channel: other });
+        lot.push(Action::DestroyBridge);
+        if self.hold_created {
+            lot.push(Action::DestroyHoldBridge);
+        }
+        lot.push(Action::Unregister);
+        vec![Action::Close(lot)]
+    }
+
+    /// Lotto che chiude ogni canale della sessione (anche quelli in uscita)
+    /// e i suoi bridge, e toglie la chiamata dal registro.
+    fn close_all(&mut self) -> Action {
+        let mut lot = Vec::new();
+        if self.tone.take().is_some() {
+            lot.push(Action::StopRingTone);
+        }
+        let mut channels = self.channels();
+        for channel in std::mem::take(&mut self.leaving) {
+            if !channels.contains(&channel) {
+                channels.push(channel);
+            }
+        }
+        lot.extend(
+            channels
+                .into_iter()
+                .map(|channel| Action::Hangup { channel }),
+        );
+        if self.state != State::Originating {
+            lot.push(Action::DestroyBridge);
+        }
+        if self.hold_created {
+            lot.push(Action::DestroyHoldBridge);
+        }
+        lot.push(Action::Unregister);
+        self.state = State::Closed;
+        Action::Close(lot)
+    }
+
+    /// Un passo dell'ultimo comando è fallito.
+    fn recover(&mut self, recovery: Recovery) -> Vec<Action> {
+        match recovery {
+            Recovery::Restore { held, reply } => {
+                let channel = self.side_channel(held);
+                let mut lot = Vec::new();
+                if self.tone.take().is_some() {
+                    lot.push(Action::StopRingTone);
+                }
+                if let Some(consult) = self.consult.take() {
+                    lot.push(Action::Hangup {
+                        channel: consult.channel.clone(),
+                    });
+                    self.leaving.push(consult.channel);
+                }
+                self.holder = None;
+                self.state = State::Talking;
+                self.recovery = Some(Recovery::CloseAll { reply });
+                let mut actions = Vec::new();
+                if !lot.is_empty() {
+                    actions.push(Action::Close(lot));
+                }
+                actions.extend([
+                    Action::Close(vec![Action::StopHoldMusic]),
+                    Action::MoveToMain { channel },
+                    Action::UpdateRegistry,
+                ]);
+                if reply {
+                    actions.push(Action::Reply(Err(CommandError::Unavailable)));
+                }
+                actions
+            }
+            Recovery::CloseAll { reply } => {
+                let mut actions = vec![self.close_all()];
+                if reply {
+                    actions.push(Action::Reply(Err(CommandError::Unavailable)));
+                }
+                actions
+            }
+        }
+    }
+
+    fn command(&mut self, command: Command, side: Option<Side>) -> Vec<Action> {
+        if matches!(self.state, State::Idle | State::Closed | State::Abandoned) {
+            return reply(CommandError::Unavailable);
+        }
+        if command == Command::Hangup {
+            return vec![self.close_all(), Action::Reply(Ok(()))];
+        }
+        match (self.state, command) {
+            (State::Talking, Command::Hold) => self.hold(side),
+            (State::Talking, Command::Resume) => self.resume(side),
+            (State::Talking, Command::Transfer { to, mode }) => self.transfer(side, to, mode),
+            (State::Consulting, Command::Complete) => self.complete(true),
+            (State::Consulting, Command::Cancel) => self.cancel(true),
+            (_, Command::Complete | Command::Cancel) => reply(CommandError::NoTransfer),
+            (State::Consulting | State::Transferring, _) => reply(CommandError::TransferInProgress),
+            _ => reply(CommandError::NotAnswered),
+        }
+    }
+
+    /// Attesa per conto del lato `side`: il lato opposto va nel bridge
+    /// d'attesa con la musica (spec §8.2).
+    fn hold(&mut self, side: Option<Side>) -> Vec<Action> {
+        let Some(actor) = side else {
+            return reply(CommandError::NotAParty);
+        };
+        match self.holder {
+            Some(holder) if holder == actor => vec![Action::Reply(Ok(()))],
+            Some(_) => reply(CommandError::AlreadyHeld),
+            None => {
+                let held = actor.other();
+                self.holder = Some(actor);
+                self.hold_created = true;
+                self.recovery = Some(Recovery::Restore { held, reply: true });
+                vec![
+                    Action::MoveToHold {
+                        channel: self.side_channel(held),
+                    },
+                    Action::StartHoldMusic,
+                    marker(MARKER_API_HOLD, &[(PARTY_VAR, "")]),
+                    Action::UpdateRegistry,
+                    Action::Reply(Ok(())),
+                ]
+            }
+        }
+    }
+
+    /// Ripresa, da uno dei due lati: la musica si ferma prima che il lato in
+    /// attesa lasci il bridge d'attesa (V3).
+    fn resume(&mut self, side: Option<Side>) -> Vec<Action> {
+        if side.is_none() {
+            return reply(CommandError::NotAParty);
+        }
+        let Some(holder) = self.holder.take() else {
+            return reply(CommandError::NotHeld);
+        };
+        let held = holder.other();
+        self.recovery = Some(Recovery::Restore { held, reply: true });
+        vec![
+            Action::Close(vec![Action::StopHoldMusic]),
+            Action::MoveToMain {
+                channel: self.side_channel(held),
+            },
+            marker(MARKER_API_RESUME, &[(PARTY_VAR, "")]),
+            Action::UpdateRegistry,
+            Action::Reply(Ok(())),
+        ]
+    }
+
+    fn transfer(&mut self, side: Option<Side>, to: String, mode: TransferMode) -> Vec<Action> {
+        let Some(actor) = side else {
+            return reply(CommandError::NotAParty);
+        };
+        // Chi è in attesa non trasferisce.
+        if self.holder.is_some_and(|holder| holder != actor) {
+            return reply(CommandError::AlreadyHeld);
+        }
+        self.consults += 1;
+        match mode {
+            TransferMode::Blind => self.blind(actor, &to),
+            TransferMode::Attended => self.attended(actor, &to),
+        }
+    }
+
+    /// Trasferimento cieco (spec §8.3): chi agisce si chiude, il trasferito
+    /// torna dall'attesa, sente il tono e la consultazione prende il posto
+    /// di chi agisce. Un errore a metà chiude la chiamata: chi agisce
+    /// potrebbe essere già chiuso.
+    fn blind(&mut self, actor: Side, to: &str) -> Vec<Action> {
+        let held = actor.other();
+        let leaving = self.side_channel(actor);
+        let transferee = self.side_channel(held);
+        let request = consult_request(
+            &self.slug,
+            "",
+            to,
+            &self.uniqueid,
+            self.consults,
+            TransferMode::Blind,
+            &transferee,
+        );
+        let consult = request.channel_id.clone();
+        let mut actions = vec![Action::Hangup {
+            channel: leaving.clone(),
+        }];
+        if self.holder.take().is_some() {
+            actions.push(Action::Close(vec![Action::StopHoldMusic]));
+            actions.push(Action::MoveToMain {
+                channel: transferee.clone(),
+            });
+        }
+        let tone = self.start_tone(transferee.clone(), consult.clone());
+        actions.extend([
+            Action::CreateConsult(request),
+            Action::AddToBridge {
+                channel: consult.clone(),
+            },
+            // Il marcatore prima del `dial`: storico ed eventi vedono il
+            // trasferimento prima dello squillo, come dal telefono.
+            marker(
+                MARKER_API_TRANSFER,
+                &[(FROM_VAR, ""), (MODE_VAR, TransferMode::Blind.as_str())],
+            ),
+            tone,
+            Action::DialConsult { caller: transferee },
+            Action::UpdateRegistry,
+            Action::Reply(Ok(())),
+        ]);
+        self.leaving.push(leaving);
+        self.set_side(actor, consult.clone());
+        self.consult = Some(Consultation {
+            channel: consult,
+            answered: false,
+        });
+        self.state = State::Transferring;
+        self.recovery = Some(Recovery::CloseAll { reply: true });
+        actions
+    }
+
+    /// Trasferimento assistito (spec §8.4 punto 1): il trasferito va in
+    /// attesa (se non c'è già), la consultazione entra accanto a chi agisce,
+    /// che sente il tono. Un errore a metà riporta il trasferito e chiude la
+    /// consultazione.
+    fn attended(&mut self, actor: Side, to: &str) -> Vec<Action> {
+        let held = actor.other();
+        let actor_channel = self.side_channel(actor);
+        let mut actions = Vec::new();
+        if self.holder.is_none() {
+            actions.extend([
+                Action::MoveToHold {
+                    channel: self.side_channel(held),
+                },
+                Action::StartHoldMusic,
+                marker(MARKER_API_HOLD, &[(PARTY_VAR, "")]),
+            ]);
+            self.holder = Some(actor);
+            self.hold_created = true;
+        }
+        let request = consult_request(
+            &self.slug,
+            "",
+            to,
+            &self.uniqueid,
+            self.consults,
+            TransferMode::Attended,
+            &actor_channel,
+        );
+        let consult = request.channel_id.clone();
+        let tone = self.start_tone(actor_channel.clone(), consult.clone());
+        actions.extend([
+            Action::CreateConsult(request),
+            Action::AddToBridge {
+                channel: consult.clone(),
+            },
+            tone,
+            Action::DialConsult {
+                caller: actor_channel,
+            },
+            Action::UpdateRegistry,
+            Action::Reply(Ok(())),
+        ]);
+        self.consult = Some(Consultation {
+            channel: consult,
+            answered: false,
+        });
+        self.state = State::Consulting;
+        self.recovery = Some(Recovery::Restore { held, reply: true });
+        actions
+    }
+
+    /// Completamento (spec §8.4 punto 2), con il comando o alla fine di chi
+    /// agisce (punto 5): il trasferito torna nel bridge principale con la
+    /// consultazione, che prende il posto di chi agisce. Se la consultazione
+    /// squilla ancora il tono passa al trasferito (`Transferring`).
+    fn complete(&mut self, command: bool) -> Vec<Action> {
+        let (Some(actor), Some(consult)) = (self.holder, self.consult.clone()) else {
+            return self.reply_if(command, CommandError::NoTransfer);
+        };
+        let held = actor.other();
+        let actor_channel = self.side_channel(actor);
+        let transferee = self.side_channel(held);
+        let mut actions = Vec::new();
+        if command {
+            actions.push(Action::Hangup {
+                channel: actor_channel.clone(),
+            });
+            self.leaving.push(actor_channel);
+        }
+        actions.extend(self.stop_tone());
+        actions.push(Action::Close(vec![Action::StopHoldMusic]));
+        actions.push(Action::MoveToMain {
+            channel: transferee.clone(),
+        });
+        self.holder = None;
+        self.set_side(actor, consult.channel.clone());
+        if consult.answered {
+            self.consult = None;
+            self.state = State::Talking;
+        } else {
+            actions.push(self.start_tone(transferee, consult.channel));
+            self.state = State::Transferring;
+        }
+        actions.extend([
+            marker(MARKER_API_RESUME, &[(PARTY_VAR, "")]),
+            marker(
+                MARKER_API_TRANSFER,
+                &[(FROM_VAR, ""), (MODE_VAR, TransferMode::Attended.as_str())],
+            ),
+            Action::UpdateRegistry,
+        ]);
+        if command {
+            actions.push(Action::Reply(Ok(())));
+        }
+        self.recovery = Some(Recovery::CloseAll { reply: command });
+        actions
+    }
+
+    /// Annullamento (spec §8.4 punto 3), con il comando o alla fine della
+    /// consultazione (punto 4): la consultazione si chiude e il trasferito
+    /// torna.
+    fn cancel(&mut self, command: bool) -> Vec<Action> {
+        let (Some(actor), Some(consult)) = (self.holder, self.consult.take()) else {
+            return self.reply_if(command, CommandError::NoTransfer);
+        };
+        let held = actor.other();
+        let mut lot = Vec::new();
+        if self.tone.take().is_some() {
+            lot.push(Action::StopRingTone);
+        }
+        lot.push(Action::Hangup {
+            channel: consult.channel.clone(),
+        });
+        if command {
+            self.leaving.push(consult.channel);
+        }
+        self.holder = None;
+        self.state = State::Talking;
+        self.recovery = Some(Recovery::Restore {
+            held,
+            reply: command,
+        });
+        let mut actions = vec![
+            Action::Close(lot),
+            Action::Close(vec![Action::StopHoldMusic]),
+            Action::MoveToMain {
+                channel: self.side_channel(held),
+            },
+            marker(MARKER_API_RESUME, &[(PARTY_VAR, "")]),
+            Action::UpdateRegistry,
+        ];
+        if command {
+            actions.push(Action::Reply(Ok(())));
+        }
+        actions
+    }
+
+    /// Il trasferito è uscito durante la consultazione (spec §8.4 punto 6):
+    /// la consultazione diventa il suo lato; se squilla ancora chi agisce
+    /// aspetta la risposta (`Transferring`).
+    fn transferee_gone(&mut self) -> Vec<Action> {
+        let (Some(actor), Some(consult)) = (self.holder.take(), self.consult.clone()) else {
+            return Vec::new();
+        };
+        self.set_side(actor.other(), consult.channel);
+        if consult.answered {
+            self.consult = None;
+            self.state = State::Talking;
+        } else {
+            self.state = State::Transferring;
+        }
+        vec![
+            Action::Close(vec![Action::StopHoldMusic]),
+            Action::UpdateRegistry,
+        ]
+    }
+
+    fn reply_if(&self, command: bool, error: CommandError) -> Vec<Action> {
+        if command { reply(error) } else { Vec::new() }
+    }
+
+    /// Fine di un canale della sessione dopo l'originate o la risposta.
+    fn gone(&mut self, channel: String) -> Vec<Action> {
+        if let Some(index) = self.leaving.iter().position(|c| *c == channel) {
+            self.leaving.remove(index);
+            return Vec::new();
+        }
+        let side = self.side_of(&channel);
+        match self.state {
+            // L'interno non ha risposto: il `;1` sparisce senza Stasis.
+            State::Originating if side == Some(Side::Caller) => {
+                self.state = State::Closed;
+                vec![Action::Close(vec![Action::Unregister])]
+            }
+            State::Consulting if self.consultation() == channel => self.cancel(false),
+            State::Consulting => match side {
+                Some(side) if Some(side) == self.holder => self.complete(false),
+                Some(_) => self.transferee_gone(),
+                None => Vec::new(),
+            },
+            // In `Transferring` la consultazione è il lato di chi ha
+            // trasferito: la fine di un lato chiude l'altro, come in
+            // `Talking`.
+            State::Talking | State::Transferring => match side {
+                Some(side) => {
+                    let other = self.side_channel(side.other());
+                    self.close_with(other)
+                }
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// `channel` entra nel bridge al posto di `replaced` (REFER dal
+    /// telefono): prende il suo ruolo (lato, lato in attesa, consultazione).
+    /// Chi chiama sostituito resta in Stasis, fermo in `sys_dial`, senza
+    /// `StasisEnd` né `ChannelDestroyed` (f4d, Asterisk 22.11): lo si chiude
+    /// come fa il `Dial()` classico, in un lotto (il telefono può aver già
+    /// mandato il BYE). Il `;1` di una gamba è un `Local` senza REFER: un
+    /// trasferimento non lo sostituisce mai davvero; se succede, basta
+    /// seguirlo.
+    fn replace(&mut self, channel: String, replaced: String) -> Vec<Action> {
+        let was_caller = replaced == self.caller;
+        if was_caller {
+            self.caller = channel.clone();
+        }
+        if self.leg.as_deref() == Some(replaced.as_str()) {
+            self.leg = Some(channel.clone());
+        }
+        if let Some(consult) = self.consult.as_mut()
+            && consult.channel == replaced
+        {
+            consult.channel = channel.clone();
+        }
+        if let Some(tone) = self.tone.as_mut() {
+            if tone.channel == replaced {
+                tone.channel = channel.clone();
+            }
+            if tone.ringing == replaced {
+                tone.ringing = channel;
+            }
+        }
+        if was_caller {
+            vec![Action::Close(vec![Action::Hangup { channel: replaced }])]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Copia l'esito della gamba su chi chiama e lo riporta nel dialplan.
@@ -689,6 +1749,7 @@ mod tests {
                     channel: LEG.to_string()
                 },
                 Action::DialLeg,
+                Action::Register,
             ]
         );
         assert_eq!(session.state(), State::Ringing);
@@ -759,7 +1820,7 @@ mod tests {
         let mut session = ringing();
         assert_eq!(
             session.on(Input::LegAnswered),
-            [Action::Answer, Action::Register, answered_result()]
+            [Action::Answer, Action::UpdateRegistry, answered_result()]
         );
         assert_eq!(session.state(), State::Talking);
     }
@@ -770,7 +1831,7 @@ mod tests {
         assert_eq!(
             session.on(Input::LegDestroyed),
             [
-                Action::Close(vec![Action::DestroyBridge]),
+                Action::Close(vec![Action::DestroyBridge, Action::Unregister]),
                 Action::ReadResult,
             ]
         );
@@ -829,7 +1890,7 @@ mod tests {
         let mut session = ringing();
         assert_eq!(
             session.on(Input::CallerDestroyed),
-            close(vec![hangup(LEG), Action::DestroyBridge])
+            close(vec![hangup(LEG), Action::DestroyBridge, Action::Unregister])
         );
         assert!(session.is_finished());
     }
@@ -973,7 +2034,10 @@ mod tests {
             |a| matches!(a, Action::Hangup { .. }),
             None,
         );
-        assert_eq!(attempted, [hangup(LEG), Action::DestroyBridge]);
+        assert_eq!(
+            attempted,
+            [hangup(LEG), Action::DestroyBridge, Action::Unregister]
+        );
 
         // Ripiego dopo un errore di `CreateLeg`, con anche la chiusura della
         // gamba fallita: bridge distrutto e `Continue` tentati.
@@ -1030,6 +2094,7 @@ mod tests {
             attempted,
             [
                 Action::DestroyBridge,
+                Action::Unregister,
                 Action::ReadResult,
                 set("DIALSTATUS", "BUSY"),
                 set("YGG_DIALCAUSE", "17"),
@@ -1122,14 +2187,14 @@ mod tests {
         assert_eq!(
             session.on(Input::LegDestroyed),
             [
-                Action::Close(vec![Action::DestroyBridge]),
+                Action::Close(vec![Action::DestroyBridge, Action::Unregister]),
                 Action::ReadResult
             ]
         );
         let mut session = CallSession::resumed(UID, UID, "acme", LEG, false);
         assert_eq!(
             session.on(Input::LegAnswered),
-            [Action::Answer, Action::Register, answered_result()]
+            [Action::Answer, Action::UpdateRegistry, answered_result()]
         );
     }
 
@@ -1185,3 +2250,6 @@ mod tests {
         assert!(session.is_finished());
     }
 }
+
+#[cfg(test)]
+mod command_tests;

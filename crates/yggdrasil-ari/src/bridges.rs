@@ -46,7 +46,7 @@ impl MuteDirection {
 
 /// Richiesta di un canale in uscita che entra subito nell'applicazione
 /// Stasis `app` (`POST /ari/channels`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppOriginate {
     /// Endpoint da chiamare, per esempio `PJSIP/acme-101`.
     pub endpoint: String,
