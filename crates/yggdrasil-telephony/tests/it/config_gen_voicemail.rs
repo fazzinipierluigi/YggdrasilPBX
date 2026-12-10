@@ -294,9 +294,9 @@ async fn no_answer_busy_unavailable_branch_to_the_right_greeting() {
     );
     assert!(outcome.voicemail.is_empty());
     assert!(
-        generated
-            .text
-            .contains("exten => 101,1,Dial(PJSIP/acme-101)\n"),
+        generated.text.contains(
+            "exten => 101,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))\n"
+        ),
         "{}",
         section(&generated.text, "tenant-acme-sys_internal")
     );
@@ -338,11 +338,9 @@ async fn no_answer_rings_for_a_bounded_time() {
     );
     assert_eq!(outcome.voicemail, ["VoiceMail(100@tenant-acme,u)"]);
     // Senza casella attiva il `Dial` non ha tempo massimo.
-    assert!(
-        generated
-            .text
-            .contains("exten => 101,1,Dial(PJSIP/acme-101)\n")
-    );
+    assert!(generated.text.contains(
+        "exten => 101,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-101,,,${CONTEXT},${EXTEN}))\n"
+    ));
     // Lo squillo salvato nell'interno è quello del `Dial`.
     let mut slow = fallbacks(true, true, true);
     slow.ring_seconds = 45;
@@ -384,11 +382,9 @@ async fn disabled_options_skip_the_box() {
     let outcome = call_100(&generated.contexts, "BUSY");
     assert!(outcome.voicemail.is_empty());
     // Con tutte le opzioni spente la casella resta (MWI, `*97`), il ramo no.
-    assert!(
-        generated
-            .text
-            .contains("exten => 100,1,Dial(PJSIP/acme-100)\n")
-    );
+    assert!(generated.text.contains(
+        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))\n"
+    ));
     assert!(generated.pjsip.contains("mailboxes = 100@tenant-acme\n"));
 }
 

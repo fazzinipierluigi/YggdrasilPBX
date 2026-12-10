@@ -114,6 +114,16 @@
   heartbeat, chiusura immediata alla revoca del token o alla sospensione dell'applicazione.
   Catalogo leggibile in `GET /api/v1/events/types`. Prova end-to-end f4c (117 verifiche). Dettagli ed esempi in
   Python e JavaScript: «Eventi in tempo reale (WebSocket)», sotto.
+- **Chiamate degli interni in Stasis** (Fase 4, pezzo 4, ADR-0005): ogni `Dial()` del dialplan
+  di un tenant eseguito da un canale vero passa dall'applicazione Stasis `yggdrasil-calls` del
+  server, che crea il bridge della chiamata (`ygg-call-…`) e chiama i destinatari con una gamba
+  `Local`; il dialplan decide ancora chi chiamare, con quali opzioni e cosa fare dopo. È la base
+  dei comandi sulle chiamate (pezzo 5) e della Web CTI (pezzo 11): oggi non dà comandi nuovi.
+  Telefoni e chiamanti non vedono differenze (squilli, 183 e audio prima della risposta, BLF,
+  CallerID, registrazioni, codici di risposta), e storico ed eventi `call.*` sono gli stessi.
+  Con il server fermo o non connesso le chiamate passano dal `Dial()` classico di prima, entro
+  3 s. Code fuori. Nessuna impostazione, pagina o rotta nuova. Prova end-to-end f4d. Dettagli e
+  limiti: «Flusso di una chiamata», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -500,6 +510,83 @@ un token (rubrica, import, export della rubrica e dello storico) hanno attore
 ripristino rimette in funzione i token **attivi al momento del backup**, così le integrazioni
 ripartono senza riconfigurazione. Un token revocato dopo il backup torna valido dopo il
 ripristino e va **revocato di nuovo** (come una password cambiata dopo il backup).
+
+## Flusso di una chiamata (Stasis `yggdrasil-calls`)
+
+Dalla Fase 4, pezzo 4 (ADR-0005 in `docs/progress/DECISIONS.md`, spec
+`docs/superpowers/specs/2026-12-10-phase4-stasis-calls-design.md`) il collegamento delle
+chiamate degli interni lo fa il server, in un'applicazione Stasis di ARI; il dialplan generato
+resta per instradamento, classi di servizio, orari, servizi, postazioni, cellulare, contatti
+multipli, registrazioni e casella vocale.
+
+Strada normale, per una chiamata fra interni, in entrata verso un interno (da DID, rotta, IVR,
+orario, «nessuna risposta») o in uscita verso un trunk, e per ring group, follow-me, filtro
+segretaria e ritorno dal parcheggio:
+
+1. il dialplan di chi chiama calcola destinazioni, timeout e opzioni come prima, ma al posto di
+   `Dial(D,T,O)` scrive `Gosub(tenant-{slug}-sys_dial,s,1(D,T,O,${CONTEXT},${EXTEN}))`;
+2. la subroutine `sys_dial` salva i tre argomenti nel canale, arma una guardia di 3 s
+   (`TIMEOUT(absolute)=3`) ed entra in `Stasis(yggdrasil-calls,dial,{slug})`. Un canale `Local`
+   (gamba di ring group, cellulare, uscita esterna, gamba del server) salta Stasis e fa il
+   `Dial()` classico: ogni chiamata ha un solo bridge del server, sul canale vero;
+3. il server spegne la guardia, controlla che il tenant sia attivo e sia quello del canale,
+   crea il bridge `mixing` `ygg-call-{uniqueid}` e vi mette chi chiama, ancora senza risposta;
+4. crea la gamba `Local/{uniqueid}@tenant-{slug}-sys_dleg/n` (`ygg-leg-{uniqueid}`, con il
+   `linkedid` di chi chiama), la aggiunge al bridge e la chiama. Il suo `;2` importa CallerID e
+   variabili ereditate di chi chiama ed esegue lo **stesso** `Dial(D,T,O)`: squilli, 180, 183 e
+   audio prima della risposta arrivano a chi chiama attraverso il bridge;
+5. alla risposta la conversazione resta nel bridge del server, che alla fine chiude l'altra
+   parte e distrugge il bridge. Senza risposta il `;2` scrive l'esito (`DIALSTATUS` e causa) sul
+   canale di chi chiama; il server lo copia in `DIALSTATUS` e `YGG_DIALCAUSE` e lo riporta nel
+   dialplan, che prosegue come dopo un `Dial()`: voicemail, `Busy()`, trunk successivo,
+   `Hangup(${YGG_DIALCAUSE})`.
+
+Trasferimenti e attesa dal telefono funzionano come prima: se trasferisce il chiamato, il
+trasferito è il `;2` e la nuova destinazione fa il `Dial()` classico dietro la gamba; se
+trasferisce chi chiama, Asterisk mette un `Local` al suo posto nel bridge del server e il server
+chiude il canale di chi ha trasferito, come fa il `Dial()` classico. Le chiamate restano
+controllabili da `CallRegistry` del server (bridge, chi chiama, gamba), che i pezzi 5 e 11
+useranno per attesa, trasferimento e riaggancio dall'API.
+
+**Ripiego e guardia.** Mai un rifiuto: se il server non serve la chiamata, la subroutine fa il
+`Dial()` classico di prima, sul canale di chi chiama.
+
+| Situazione | Cosa succede |
+|---|---|
+| applicazione non connessa (server spento, WebSocket chiuso, aggiornamento) | `Stasis()` torna subito con `STASISSTATUS=FAILED`: `Dial()` classico |
+| server connesso ma fermo | dopo 3 s scade la guardia e l'estensione `T` di `sys_dial` fa il `Dial()` classico |
+| server che rifiuta (tenant non attivo o diverso dal canale, errore prima della gamba) | `continue` senza esito: `Dial()` classico |
+| server che cade con la gamba già creata | bridge e conversazione restano in Asterisk; alla riconnessione la riconciliazione chiude chi è rimasto solo e riporta nel dialplan chi aspetta un esito |
+| `continue` di chi chiama fallito due volte | il server riarma la guardia a 1 s (`Dial()` classico); solo se anche questo fallisce chiude il canale |
+
+**Code fuori.** `Queue()`, voicemail, IVR, codici di servizio e i servizi già in Stasis
+(`yggdrasil-services`: parcheggio, paging, filtro, conferenze; `yggdrasil-record`) non passano da
+`yggdrasil-calls`: una chiamata in coda si controlla dal telefono come prima. Il `Dial()` degli
+operatori resta di `app_queue`.
+
+Storico ed eventi: lo stesso record dello storico e gli stessi eventi `call.*` per le due
+strade; le gambe `sys_dleg` sono gambe interne come quelle di ring group e follow-me, e il
+bridge del server non è un passo. Le chiamate attive del tenant (pannello e
+`GET /api/v1/calls/active`) non mostrano le gambe, quelle della piattaforma sì. Il server
+consuma per chiamata due canali `Local`, un bridge e, sul suo WebSocket ARI in più, gli eventi
+dell'applicazione; nei log scrive solo id di canali, `linkedid`, slug, stati e codici.
+
+**Limiti.**
+- Una chiamata servita dal ripiego non si controlla dall'API per tutta la sua durata (attesa e
+  trasferimento solo dal telefono). Con il server fermo ma connesso la chiamata parte 3 s dopo.
+- Se Asterisk annuncia in ritardo la gamba appena creata (`addChannel` con 422), il server
+  riprova per al più 1 s prima del ripiego.
+- Due differenze dello storico vengono da Asterisk e non si correggono: dopo un `Dial()` senza
+  risposta verso la voicemail la causa di chiusura di chi chiama è `16 Normal Clearing` invece
+  di `0 Unknown`; un rifiuto per occupato squilla 0 ms invece di 2 ms.
+- Tasto `*1` attraverso la gamba: il tratto registrato parte sul chiamato e il marcatore
+  `on_demand` arriva con `last` vuoto; i tratti si trovano dal `linkedid` come prima.
+- Se chi chiama ha acceso il tasto `*1` e trasferisce alla cieca verso una destinazione che
+  registra (per esempio una coda con una regola), il tratto a richiesta resta aperto fino alla
+  fine della chiamata, accanto alla registrazione della regola, e dopo il trasferimento il `*1`
+  del chiamato non dà il bip d'errore. Con il `Dial()` classico il tratto si chiudeva al
+  trasferimento. Nessuno strumento lo ferma oggi su un altro canale (AMI spento, ARI senza
+  comando); si riapre con il pezzo 5.
 
 ## Rubrica sui telefoni: URL e JSON
 

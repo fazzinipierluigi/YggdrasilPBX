@@ -210,3 +210,105 @@ pub async fn ws_silent(ws: &mut WsClient, wait: std::time::Duration) {
         panic!("nessun messaggio atteso, arrivato {message:?}");
     }
 }
+
+/// Finestra entro cui due passi `ring` consecutivi sono squilli in
+/// parallelo (stesso `Dial` o `Dial` dello stesso istante).
+#[allow(dead_code)]
+pub const PARALLEL_RING_MS: i64 = 50;
+
+/// Record del registro chiamate da confrontare fra due strade della stessa
+/// scena (chiamate in Stasis, Fase 4 pezzo 4) con [`assert_same_path`]:
+/// senza `_id` e istanti assoluti. Al posto delle durate resta il loro segno
+/// (`"positivo"`, `0`, `"negativo"` o `null`) e al posto di `answered_at` la
+/// sua presenza: due record uguali hanno durate positive negli stessi punti.
+/// `offset_ms` dei passi resta, e si confronta con una tolleranza. I passi
+/// `ring` consecutivi entro [`PARALLEL_RING_MS`] dal primo (squilli in
+/// parallelo) sono ordinati per `subject`: Asterisk non garantisce l'ordine
+/// fra canali paralleli. Un ordine invertito fra squilli lontani resta.
+#[allow(dead_code)]
+pub fn normalized(record: &yggdrasil_telephony::cdr::record::CdrRecord) -> serde_json::Value {
+    use serde_json::Value;
+    fn sign(value: &Value) -> Value {
+        match value.as_i64() {
+            Some(n) if n > 0 => Value::from("positivo"),
+            Some(0) => Value::from(0),
+            Some(_) => Value::from("negativo"),
+            None => Value::Null,
+        }
+    }
+    let mut value = serde_json::to_value(record).expect("record in JSON");
+    let object = value.as_object_mut().expect("record come oggetto");
+    object.remove("_id");
+    object.remove("started_at");
+    object.remove("ended_at");
+    let answered = object.remove("answered_at").unwrap_or(Value::Null);
+    object.insert(
+        "answered_at".to_string(),
+        Value::from(if answered.is_null() {
+            "assente"
+        } else {
+            "presente"
+        }),
+    );
+    for key in ["total_ms", "talk_ms"] {
+        let signed = sign(&object[key]);
+        object.insert(key.to_string(), signed);
+    }
+    let steps = object
+        .get_mut("steps")
+        .and_then(Value::as_array_mut)
+        .expect("passi del record");
+    for step in steps.iter_mut() {
+        let signed = sign(&step["duration_ms"]);
+        step["duration_ms"] = signed;
+    }
+    let offset = |step: &Value| step["offset_ms"].as_i64().expect("offset_ms del passo");
+    let mut start = 0;
+    while start < steps.len() {
+        let mut end = start;
+        while end < steps.len()
+            && steps[end]["kind"] == "ring"
+            && offset(&steps[end]) - offset(&steps[start]) <= PARALLEL_RING_MS
+        {
+            end += 1;
+        }
+        if end > start + 1 {
+            steps[start..end].sort_by_key(|step| step["subject"].to_string());
+        }
+        start = end.max(start + 1);
+    }
+    value
+}
+
+/// Confronta due record di [`normalized`]: `offset_ms` di ogni passo
+/// entro `tolerance_ms`, tutto il resto uguale.
+#[allow(dead_code)]
+pub fn assert_same_path(
+    left: &serde_json::Value,
+    right: &serde_json::Value,
+    tolerance_ms: i64,
+    label: &str,
+) {
+    fn split(value: &serde_json::Value) -> (serde_json::Value, Vec<i64>) {
+        let mut value = value.clone();
+        let mut offsets = Vec::new();
+        for step in value["steps"].as_array_mut().expect("passi").iter_mut() {
+            let offset = step
+                .as_object_mut()
+                .and_then(|step| step.remove("offset_ms"))
+                .and_then(|offset| offset.as_i64())
+                .expect("offset_ms del passo");
+            offsets.push(offset);
+        }
+        (value, offsets)
+    }
+    let (left, left_offsets) = split(left);
+    let (right, right_offsets) = split(right);
+    assert_eq!(left, right, "{label}");
+    for (n, (l, r)) in left_offsets.iter().zip(&right_offsets).enumerate() {
+        assert!(
+            (l - r).abs() <= tolerance_ms,
+            "{label}: passo {n}, offset {l} e {r} oltre {tolerance_ms} ms"
+        );
+    }
+}

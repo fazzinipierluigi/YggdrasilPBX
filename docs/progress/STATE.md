@@ -1,14 +1,32 @@
 # STATE
 
-Aggiornato: 2026-12-09 (Fase 4 in corso: pezzo 3 — eventi in tempo reale, WebSocket — Task
-1-7 sul branch `feat/phase4-events`, prova f4c verde su debian-12 e alpine-3.22 nei giri
-completi (4889 e 4890 verifiche), suite della workspace 3842 test verdi (1 saltato); prossimo: merge
-in `develop`, poi il pezzo 4, chiamate degli interni in Stasis. Prima: pezzi 1 e 2 in `develop`;
-Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
+Aggiornato: 2026-12-10 (Fase 4 in corso: pezzo 4 — chiamate degli interni in Stasis, ADR-0005 —
+Task 1-7 sul branch `feat/phase4-stasis`, prova f4d verde su debian-12 e alpine-3.22, giri
+completi verdi (5055 e 5056 verifiche), suite della workspace 3951 test verdi (1 saltato); prossimo:
+merge in `develop`, poi il pezzo 5, comandi sulle chiamate. Prima: pezzi 1-3 in `develop`; Fase 3
+chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 3 (eventi in tempo reale:
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 4 (chiamate degli interni
+in Stasis, ADR-0005: ogni `Dial()` del dialplan di un tenant eseguito da un canale vero diventa
+un `Gosub` della subroutine `tenant-{slug}-sys_dial`, che entra nell'applicazione Stasis
+`yggdrasil-calls` del server; il server crea il bridge `ygg-call-{uniqueid}` e una gamba `Local`
+verso `tenant-{slug}-sys_dleg`, che esegue lo stesso `Dial()`; ripiego sul `Dial()` classico con
+l'applicazione non connessa, con la guardia di 3 s o con un rifiuto del server; riconciliazione
+alla riconnessione; `CallRegistry` per i pezzi 5 e 11; code fuori; storico ed eventi `call.*`
+uguali per le due strade; nessuna impostazione, migrazione, rotta o vista nuova; spec
+`docs/superpowers/specs/2026-12-10-phase4-stasis-calls-design.md`, piano
+`docs/superpowers/plans/2026-12-10-phase4-stasis-calls.md`) completato sul branch
+`feat/phase4-stasis`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-10, «Fase
+4, pezzo 4»). Prova end-to-end f4d (169 verifiche su ciascuno) verde su debian-12 e
+alpine-3.22, con le 16x invariate nei giri completi (5055 e 5056 verifiche); suite
+della workspace 3951 test verdi (1 saltato). Due comportamenti di Asterisk 22.11 corretti nel server (422 su
+`addChannel` della gamba appena creata, chi trasferisce resta in Stasis senza `StasisEnd`); una
+differenza accettata sulle registrazioni (tratto a richiesta aperto dopo il trasferimento cieco di
+chi chiama verso una destinazione che registra, 16l caso 11). Prossima azione: pezzo 5 della
+scomposizione, comandi sulle chiamate.
+Pezzo 3 (eventi in tempo reale:
 `GET /api/v1/events` in WebSocket con credenziale Bearer, sessione con controllo dell'origine o
 primo messaggio `auth`; catalogo di otto tipi, `call.*` con gli stessi campi e mascheramenti
 dello storico ed `extension.state`, con i permessi dei moduli che già proteggono gli stessi dati;
@@ -16,13 +34,12 @@ istantanea, ripresa, heartbeat, limiti e chiusura immediata alla revoca;
 `GET /api/v1/events/types`; nessun dato nel database e nessuna vista nuova; spec
 `docs/superpowers/specs/2026-12-10-phase4-events-design.md`, piano
 `docs/superpowers/plans/2026-12-10-phase4-events.md`) completato sul branch
-`feat/phase4-events`, merge in `develop` a seguire (dettaglio nel JOURNAL del 2026-12-09,
+`feat/phase4-events`, unito in `develop` il 2026-12-09 (dettaglio nel JOURNAL del 2026-12-09,
 «Fase 4, pezzo 3»). Prova end-to-end f4c (117 verifiche) verde su
 debian-12 e alpine-3.22, nei giri completi (4889 e 4890 verifiche); suite
 della workspace 3842 test verdi (1 saltato). Due comportamenti di Asterisk 22.11 corretti nel server
 (`PeerStatusChange`/`ContactStatusChange` invece di `EndpointStateChange`, `ChannelUnhold`
-spurio dopo il REFER); l'attesa resta nel pezzo 3. Prossima azione: pezzo 4 della scomposizione,
-chiamate degli interni in Stasis (ADR nuova).
+spurio dopo il REFER); l'attesa resta nel pezzo 3.
 Pezzo 2 (applicazioni del tenant
 con permessi propri e token mostrati una volta, nel DB solo lo SHA-256 del segreto; modulo
 `Applications` con il seed 10, migrazione 4; ingresso Bearer della v1 con limite di frequenza per
@@ -748,11 +765,14 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 4, pezzo 3 (eventi in tempo reale, WebSocket): Task 1-7 completati sul branch
-`feat/phase4-events` (prova f4c verde nei giri completi su debian-12 e alpine-3.22, suite
-3842 test verdi, 1 saltato). Prossima: merge locale in `develop`, poi il **pezzo 4** della Fase 4, chiamate degli
-interni in Stasis con una ADR nuova (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`): brainstorming, spec e piano.
+Fase 4, pezzo 4 (chiamate degli interni in Stasis, ADR-0005): Task 1-7 completati sul branch
+`feat/phase4-stasis` (prova f4d e giri completi verdi su debian-12 e alpine-3.22, suite
+3951 test verdi, 1 saltato). Prossima: merge locale in `develop`, poi il **pezzo 5** della Fase 4, comandi sulle
+chiamate (click-to-call, riaggancio, attesa e ripresa, trasferimento cieco e assistito, permesso
+nuovo; scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`, con la nota
+del 2026-12-10 sul tratto a richiesta): brainstorming, spec e piano.
+
+Prima del pezzo 4: pezzo 3 (eventi in tempo reale, WebSocket) unito in `develop` il 2026-12-09.
 
 Prima del pezzo 3: pezzo 2 (applicazioni, token e prime risorse della v1) unito in `develop` il
 2026-12-09.

@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -49,6 +49,11 @@
 #        piattaforma); gira dopo la f4b con login propri e usa gli aiuti
 #        delle 16b, 16c e 16m (v1, api, sec_events…), che skip_section
 #        lascia definiti
+#   f4d: 16c (tenant acme, trunk prov approvato e rotta in uscita _0X.,
+#        telefoni SIPp, amministratore); gira dopo la f4c con un login
+#        proprio, usa gli aiuti delle 16b, 16c, 16i e 16k (v1, api_json,
+#        ast_cli, sipp_relay…) e riscrive da questo script il client degli
+#        eventi della f4c e il taglio di ARI della 16j
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -455,8 +460,8 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [19b]=17)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -2182,10 +2187,14 @@ check "100 chiama 101 (10 s)" sipp_relay tel start chiamata-1 -sf /sipp/call-aut
     -key caller "$user_100" -au "$user_100" -ap "$password_100" -d 10000 -m 1 "$pbx"
 check "GET /api/v1/calls/active: 2 canali (available: true) entro 8 s" \
     wait_for 8 calls_count_is /api/v1/calls/active "$acme_cookie" 2
+# La chiamata passa dal bridge del server (Fase 4, pezzo 4): la piattaforma
+# vede anche le due gambe Local (ygg-leg-…, senza tenant), come vede quelle
+# di ring group e follow-me (spec delle chiamate in Stasis, §13).
 v1 chiamate-piattaforma GET /api/v1/platform/calls/active "$platform_cookie" >/dev/null
-platform_tenants=$(json_get /root/ui-chiamate-piattaforma.body '" ".join(sorted(str(c["tenant"]) for c in d["items"]))')
-check "GET /api/v1/platform/calls/active: 2 canali, entrambi del tenant acme ($platform_tenants)" \
-    test "$platform_tenants" = "acme acme"
+platform_tenants=$(json_get /root/ui-chiamate-piattaforma.body '" ".join(sorted(str(c["tenant"]) for c in d["items"] if not c["channel_id"].startswith("ygg-leg-")))')
+platform_legs=$(json_get /root/ui-chiamate-piattaforma.body 'sorted(str(c["tenant"]) for c in d["items"] if c["channel_id"].startswith("ygg-leg-"))')
+check "GET /api/v1/platform/calls/active: 2 canali del tenant acme ($platform_tenants) e le 2 gambe del server senza tenant ($platform_legs)" \
+    test "$platform_tenants $platform_legs" = "acme acme ['None', 'None']"
 check "GET /api/v1/calls/active con il cookie di beta: 0 canali" calls_count_is /api/v1/calls/active "$beta_cookie" 0
 check "la chiamata finisce con il BYE dello scenario (SIPp di 100: codice 0)" \
     sipp_relay tel wait chiamata-1 40
@@ -3225,8 +3234,11 @@ cdr_wait() {
     wait_for 15 cdr_seen "$1" "$2" || true
     cdr_check "/root/ui-$1.body" "$2"
 }
+# ari_channels_are <n>: n canali in Asterisk senza contare le due gambe
+# Local del server (ygg-leg-…, spec §13): una chiamata che passa da Stasis
+# ha gli stessi canali di prima più la gamba.
 ari_channels_are() {
-    [ "$(ari_channel_count)" = "$1" ]
+    [ "$(ari_curl "$ari_url/channels" | python3 -c 'import json, sys; print(len([c for c in json.load(sys.stdin) if not c["id"].startswith("ygg-leg-")]))' 2>/dev/null || true)" = "$1" ]
 }
 # set_timezone <fuso>: PUT /{tenant}/settings/timezone, poi reload riuscito.
 set_timezone() {
@@ -5666,6 +5678,25 @@ ca_heard() {
 ca_played_on_count() {
     tail -n "+$ca_log_start" "$ca_log" | grep -F -- "$tenant_slug-$1-" | grep -cF -- "Playing '$2." || true
 }
+# ca_played_on_caller, ca_heard_caller, ca_played_on_caller_count: come
+# sopra, per il lato di chi chiama. Con la chiamata nel bridge del server
+# (spec §13) il Dial gira sulla gamba Local/<uid>@tenant-<slug>-sys_dleg-…;2:
+# le opzioni del lato chiamante (bip, beeperr del tasto) suonano lì, e chi
+# chiama le sente dal bridge. Valgono con una sola chiamata alla volta.
+ca_caller_plays() {
+    tail -n "+$ca_log_start" "$ca_log" | grep -F -e "$tenant_slug-$1-" -e "@tenant-$tenant_slug-sys_dleg-" | grep -F -- "Playing '$2."
+}
+ca_played_on_caller() {
+    ca_caller_plays "$1" "$2" >/dev/null
+}
+ca_heard_caller() {
+    wait_for 5 ca_played_on_caller "$1" "$2" && return 0
+    echo "   riproduzioni: $(tail -n "+$ca_log_start" "$ca_log" | grep -F "Playing '" | sed -n "s/.*<\([^>]*\)> Playing '\([^']*\)'.*/\1 \2/p" | tr '\n' '|')"
+    return 1
+}
+ca_played_on_caller_count() {
+    ca_caller_plays "$1" "$2" | grep -c . || true
+}
 # rec_monitor_count: tratti del tasto ancora nella cartella di lavoro.
 rec_monitor_count() {
     find "$rec_monitor" -maxdepth 1 -name '*-od.wav' 2>/dev/null | wc -l
@@ -5917,7 +5948,7 @@ check "140 chiama 551234 (rotta recusc)" vk ph140 call 551234
 check "140 resta in linea" vk ph140 sleep 6
 check "140 chiude" vk ph140 bye
 check "log: l'avviso della libreria al chiamato (il provider)" ca_played_prompt "$rec_sound"
-check "log: il bip a 140" ca_heard 140 beep
+check "log: il bip a 140" ca_heard_caller 140 beep
 check "elenco: una registrazione della rotta recusc, WAV coerente" \
     rec_new 'pairs == [("outbound_route", "recusc")] and wav_ok(rs[0])'
 check "registro: un passo recording della rotta recusc" rec_steps caller:140 '[("recusc", "regola")]'
@@ -5931,11 +5962,11 @@ check "143 (tasto) chiama 142 (regola «tutte»)" vk ph143 call 142
 check "143 aspetta" vk ph143 sleep 2
 check "143 preme *1" vk ph143 dtmf '*1'
 check "143 aspetta" vk ph143 sleep 3
-check "log: il bip d'errore (beeperr) a 143" ca_heard 143 beeperr
+check "log: il bip d'errore (beeperr) a 143" ca_heard_caller 143 beeperr
 check "nessun tratto a richiesta in spool/monitor" rec_monitor_is 0
 check "143 chiude" vk ph143 bye
 check "log: l'avviso a 142 (chiamato)" ca_heard 142 "$rec_sound"
-check "log: il bip a 143 (chiamante)" ca_heard 143 beep
+check "log: il bip a 143 (chiamante)" ca_heard_caller 143 beep
 check "elenco: una registrazione dell'interno 142, WAV coerente" \
     rec_new 'pairs == [("extension", "142")] and wav_ok(rs[0])'
 check "elenco" rec_mark
@@ -5944,7 +5975,7 @@ check "142 (regola sulle chiamate che fa, YGG_REC_OUT) chiama 144" vk ph142 call
 check "142 resta in linea" vk ph142 sleep 5
 check "142 chiude" vk ph142 bye
 check "log: l'avviso a 144 (chiamato)" ca_heard 144 "$rec_sound"
-check "log: il bip a 142 (chiamante)" ca_heard 142 beep
+check "log: il bip a 142 (chiamante)" ca_heard_caller 142 beep
 check "elenco: una registrazione dell'interno 142, WAV coerente" \
     rec_new 'pairs == [("extension", "142")] and wav_ok(rs[0])'
 
@@ -5967,8 +5998,8 @@ check "143 preme *1 (arresto)" vk ph143 dtmf '*1'
 check "143 aspetta" vk ph143 sleep 1
 check "143 chiude" vk ph143 bye
 check "log: il bip a tutte e due le parti a ogni avvio e arresto (almeno 4 per parte)" \
-    test "$(ca_played_on_count 143 beep)" -ge 4 -a "$(ca_played_on_count 144 beep)" -ge 4
-check "nessun bip d'errore" not ca_played_on 143 beeperr
+    test "$(ca_played_on_caller_count 143 beep)" -ge 4 -a "$(ca_played_on_count 144 beep)" -ge 4
+check "nessun bip d'errore" not ca_played_on_caller 143 beeperr
 check "a chiamata chiusa i tratti lasciano spool/monitor" wait_for 20 rec_monitor_is 0
 check "elenco: due tratti a richiesta di 143, stessa chiamata, WAV coerenti" \
     rec_new 'pairs == [("on_demand", "143"), ("on_demand", "143")] and len({r["linkedid"] for r in rs}) == 1 and all(wav_ok(r) for r in rs)'
@@ -5999,7 +6030,7 @@ for rec_target in 642:coda 651:ring-group; do
     check "log: l'avviso al membro 145 (U() del Dial, sys_recanswer)" ca_heard 145 "$rec_sound"
     check "143 preme *1" vk ph143 dtmf '*1'
     check "143 aspetta" vk ph143 sleep 3
-    check "${rec_target#*:}: il bip d'errore (beeperr) a 143 (MASTER_CHANNEL ygg_recdeny)" ca_heard 143 beeperr
+    check "${rec_target#*:}: il bip d'errore (beeperr) a 143 (MASTER_CHANNEL ygg_recdeny)" ca_heard_caller 143 beeperr
     check "${rec_target#*:}: nessun tratto a richiesta in spool/monitor" rec_monitor_is 0
     check "143 chiude" vk ph143 bye
     check "${rec_target#*:}: elenco: solo la registrazione dell'interno 145, WAV coerente" \
@@ -6007,7 +6038,14 @@ for rec_target in 642:coda 651:ring-group; do
     check "${rec_target#*:}: registro: un passo recording dell'interno 145 (regola)" rec_steps caller:143 '[("145", "regola")]'
 done
 
-echo "-- 11. tratto a richiesta, poi trasferimento cieco verso la coda registrata: il tratto si chiude, parte la regola, *1 dà il bip d'errore (Review Focus 2)"
+# In Stasis (spec §9, nota del 2026-12-09 sulla 16l caso 11) il chiamato resta
+# nel Dial della gamba: nella coda entra il Local messo da Asterisk al posto
+# di chi chiama, e StopMixMonitor e ygg_recdeny della regola agiscono su quel
+# Local. Il tratto a richiesta su 144 resta aperto fino a fine chiamata,
+# accanto alla registrazione della coda, e il suo marcatore arriva alla
+# chiusura; il *1 di 144 dopo il trasferimento non dà il bip d'errore e non
+# si prova. Differenza accettata.
+echo "-- 11. tratto a richiesta, poi trasferimento cieco verso la coda registrata: parte la regola, il tratto resta aperto fino a fine chiamata (spec §9)"
 check "elenco" rec_mark
 ca_mark
 check "143 chiama 144" vk ph143 call 144
@@ -6024,14 +6062,11 @@ check "143 chiude il suo dialogo dopo il trasferimento" vk ph143 bye
 check "144 aspetta l'avviso e la risposta di 141" vk ph144 sleep 7
 rec_rule_file=$(find "$rec_root" -name "$rec_linkedid-*-r.wav" | head -n 1)
 check "la regola della coda apre un file con il linkedid della chiamata (${rec_rule_file:-nessuno})" test -n "$rec_rule_file"
-check "il tratto a richiesta è chiuso (StopMixMonitor della regola)" rec_not_growing "$rec_od_file"
 check "il file della regola cresce" rec_growing "$rec_rule_file"
-check "144 preme *1" vk ph144 dtmf '*1'
-check "144 aspetta" vk ph144 sleep 3
-check "log: il bip d'errore (beeperr) a 144" ca_heard 144 beeperr
-check "nessun tratto nuovo in spool/monitor" rec_monitor_is 1
+check "il tratto a richiesta resta aperto accanto alla regola (cresce, spec §9)" rec_growing "$rec_od_file"
+check "un solo tratto in spool/monitor" rec_monitor_is 1
 check "144 chiude" vk ph144 bye
-check "a chiamata chiusa il tratto lascia spool/monitor" wait_for 20 rec_monitor_is 0
+check "a chiamata chiusa il tratto si chiude e lascia spool/monitor" wait_for 20 rec_monitor_is 0
 check "elenco: il tratto a richiesta di 143 e la registrazione della coda 640, stessa chiamata, WAV coerenti" \
     rec_new 'sorted(pairs) == [("on_demand", "143"), ("queue", "640")] and len({r["linkedid"] for r in rs}) == 1 and all(wav_ok(r) for r in rs)'
 check "registro: il passo del tratto a richiesta e quello della coda sulla stessa chiamata" \
@@ -15762,6 +15797,772 @@ rm -f /root/ui-f4c-* /root/f4c-*
 
 else
     skip_section f4c
+fi
+if want f4d; then
+echo "== f4d. chiamate in Stasis: dialplan e applicazione, interna risposta, in entrata, in uscita con 183, cellulare, codici sulle due strade, attesa, trasferimenti, server fermo, riconnessione mentre squilla, riservatezza"
+# Spec delle chiamate in Stasis (Fase 4, pezzo 4), §18 (sezione scritta dal
+# Task 6 del piano): gira dopo la f4c e prima dei controlli finali; chiede
+# solo la 16c (tenant acme, trunk prov approvato, rotta in uscita _0X.,
+# telefoni SIPp, amministratore della piattaforma). Login nuovo per mrossi.
+#
+# Ogni Dial() di un canale vero passa dall'applicazione yggdrasil-calls:
+# bridge mixing ygg-call-{uniqueid} con chi chiama e la gamba
+# Local/{uniqueid}@tenant-acme-sys_dleg. f4d_bridges legge i bridge del
+# server da Asterisk; la strada del Dial() classico (il ripiego) si ottiene
+# fermando il server con SIGSTOP (f4d_stop): la guardia di 3 s scade e
+# l'estensione T di sys_dial fa il Dial() classico. Il server fermo non
+# riceve chiamate alla v1; f4d_restore (restore_on_exit) lo riprende con
+# kill -CONT anche se un controllo fallisce.
+#
+# Telefoni: 152 (porta 5111) è vmphone.py (chiama, trasferisce con REFER,
+# riaggancia, dà il codice finale di ogni chiamata); 153 (5112) e 154 (5113)
+# sono UAS di SIPp, e per l'occupato 153 è un vmphone.py in modo busy sulla
+# stessa porta. Il provider chiama da un vmphone.py (0699887755, porta
+# 5114 del container prov); il trunk prov risponde con uas-early.xml (183
+# con SDP e audio, poi 200) o con un vmphone.py occupato sulla 5060.
+#
+# Dati della sezione, verificati liberi nell'intero script: applicazione
+# f4d-eventi (ActiveCalls: Elenco, Extensions: Elenco), interni 152, 153 e
+# 154, DID 0612000152 verso 152 (rotta f4d), chiamante 0699887755, numeri
+# in uscita 0155500152 e 0155500154 (cellulare di 154); variabili e file con
+# il prefisso f4d_ (/root/f4d-*, /root/ui-f4d-*, $f4d_tmp, telefoni f4d-*).
+#
+# Scostamenti dalla spec (§18):
+# - caso 5: «non registrato» è 154, che si registra solo al caso 7: un
+#   telefono registrato non si può togliere (Expires fisso negli scenari);
+# - caso 5: i codici della strada classica si misurano nella stessa prova
+#   (server fermo) e si confrontano con quelli della strada di Stasis
+#   (V10); così anche il CallerID in uscita del caso 4 (caso 8);
+# - in più: cellulare di 154 via Stasis (caso 4), trasferimento cieco di
+#   chi chiama (caso 7, StasisStart con replace_channel) e riconnessione di
+#   ARI mentre squilla (caso 8).
+f4d_ext=152
+f4d_port=5111
+f4d_ext2=153
+f4d_port2=5112
+f4d_ext3=154
+f4d_port3=5113
+f4d_did=0612000152
+f4d_caller=0699887755
+f4d_caller_port=5114
+f4d_out=0155500152
+f4d_mobile=0155500154
+f4d_tmp=/var/tmp/f4d
+f4d_ws_url="ws://127.0.0.1:8080/api/v1/events"
+f4d_seq_file=/root/f4d-seq
+f4d_stopped=""
+
+# f4d_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4d-; corpo in /root/ui-f4d-<nome>.body.
+f4d_v1() {
+    v1 "f4d-$1" "${@:2}"
+}
+f4d_get() {
+    json_get "/root/ui-f4d-$1.body" "$2"
+}
+# f4d_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
+# nulla.
+f4d_login() {
+    local status
+    status=$(ui_request "f4d-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4d-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4d-$1"
+    fi
+    return 0
+}
+# f4d_pid: PID del servizio yggdrasil (systemd o OpenRC).
+f4d_pid() {
+    svc_pid
+}
+# f4d_ari_bridges: i bridge del server (ygg-call-*) letti da ARI, una riga
+# per bridge: id, tipo, canali (nomi). f4d_bridges li stampa per la
+# diagnostica.
+f4d_ari_bridges() {
+    ari_curl "$ari_url/bridges" >/root/f4d-ari-bridges.json 2>/dev/null || true
+    ari_curl "$ari_url/channels" >/root/f4d-ari-channels.json 2>/dev/null || true
+    python3 -c '
+import json, sys
+try:
+    bridges = json.load(open(sys.argv[1]))
+    names = {c["id"]: c["name"] for c in json.load(open(sys.argv[2]))}
+except Exception:
+    sys.exit(0)
+for b in bridges:
+    if b["id"].startswith("ygg-call-"):
+        print("%s %s %d %s" % (b["id"], b.get("bridge_type"), len(b["channels"]), " ".join(names.get(c, c) for c in b["channels"])))
+' /root/f4d-ari-bridges.json /root/f4d-ari-channels.json 2>/dev/null || true
+}
+f4d_bridges() {
+    local out
+    out=$(f4d_ari_bridges)
+    echo "bridge del server: ${out:-nessuno}"
+}
+# f4d_bridge_count: quanti bridge del server.
+f4d_bridge_count() {
+    f4d_ari_bridges | grep -c . || true
+}
+# f4d_bridge_has <canali> <testo>…: un bridge del server di tipo mixing con
+# <canali> canali (- per qualunque numero) i cui nomi contengono tutti i
+# testi.
+f4d_bridge_has() {
+    local want=$1 line text ok
+    shift
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        read -r _ type count _ <<<"$line"
+        [ "$type" = mixing ] || continue
+        [ "$want" = - ] || [ "$count" = "$want" ] || continue
+        ok=1
+        for text in "$@"; do
+            grep -qF -- "$text" <<<"$line" || ok=0
+        done
+        [ "$ok" = 1 ] && return 0
+    done < <(f4d_ari_bridges)
+    return 1
+}
+# f4d_alog_count <espressione regolare>: righe nuove del log verboso di
+# Asterisk della sezione ($f4d_alog, da f4d_alog_mark) che la contengono.
+f4d_alog=/var/log/yggdrasil/asterisk-f4d.log
+f4d_alog_mark() {
+    f4d_alog_start=$(($(wc -l <"$f4d_alog") + 1))
+}
+f4d_alog_count() {
+    tail -n "+$f4d_alog_start" "$f4d_alog" | grep -cE -- "$1" || true
+}
+# f4d_ctl <tel|prov> <telefono> <comando…>: un comando a un vmphone.py.
+# L'id del comando viene da un file ($f4d_seq_file), non da una variabile:
+# f4d_call gira in una sostituzione di comando, e un id ripetuto
+# restituirebbe la risposta di un comando vecchio.
+f4d_ctl() {
+    local box=$1 name=$2 seq
+    shift 2
+    seq=$(($(cat "$f4d_seq_file" 2>/dev/null || echo 0) + 1))
+    echo "$seq" >"$f4d_seq_file"
+    sipp_relay "$box" ctl "$name" "$seq" "$@"
+}
+# f4d_call <tel|prov> <telefono> <numero> [secondi]: il telefono chiama il
+# numero; stampa il codice finale (200 se ha risposto, altrimenti quello
+# dell'errore, ? se nessuno). L'output del telefono va su stderr.
+f4d_call() {
+    local out
+    out=$(f4d_ctl "$1" "$2" call "$3" "${4:-40}" 2>&1 || true)
+    printf '%s\n' "$out" >&2
+    if grep -q 'ok chiamata a .* risposta' <<<"$out"; then
+        echo 200
+    else
+        out=$(sed -n 's/.*errore chiamata a [^:]*: \([0-9][0-9]*\).*/\1/p' <<<"$out" | tail -n 1)
+        echo "${out:-?}"
+    fi
+}
+# f4d_from <tel|prov> <sipp>: la riga From del primo INVITE ricevuto da quel
+# sipp.
+f4d_from() {
+    sipp_relay "$1" invite-from "$2" | sed -n 's/^   | //p' | grep -i '^From:' | tail -n 1
+}
+# f4d_hint <interno>: la riga di core show hints dell'interno.
+f4d_hint() {
+    ast_cli "core show hints" 2>/dev/null | grep -E "^ *$1@" || true
+}
+f4d_hint_is() {
+    f4d_hint "$1" | grep -qF "$2"
+}
+# f4d_stop: ferma il servizio con SIGSTOP (Asterisk, figlio, resta acceso e
+# il WebSocket di ARI resta aperto); f4d_cont lo riprende.
+f4d_stop() {
+    f4d_stopped=$(f4d_pid)
+    [ -n "$f4d_stopped" ] && kill -STOP "$f4d_stopped"
+}
+f4d_cont() {
+    if [ -n "$f4d_stopped" ]; then
+        kill -CONT "$f4d_stopped" 2>/dev/null || true
+        f4d_stopped=""
+    fi
+}
+# Client degli eventi: /root/f4d-ws.py è il client della f4c (stesso testo,
+# preso da questo script), che la f4c cancella a fine sezione.
+sed -n "/^cat >\/root\/f4c-ws.py <<'PYEOF'\$/,/^PYEOF\$/p" "$0" | sed '1d;$d' >/root/f4d-ws.py
+# Lo stesso per il taglio delle connessioni verso ARI della 16j
+# (sv-cut-ari.py).
+sed -n "/^cat >\/root\/sv-cut-ari.py <<'PYEOF'\$/,/^PYEOF\$/p" "$0" | sed '1d;$d' >/root/f4d-cut-ari.py
+declare -A f4d_pids=()
+f4d_ws_start() {
+    local name=$1
+    shift
+    rm -f "/root/f4d-$name.jsonl" "/root/f4d-$name.close.json"
+    python3 /root/f4d-ws.py --url "$f4d_ws_url" --out "/root/f4d-$name.jsonl" \
+        --close-file "/root/f4d-$name.close.json" "$@" >"/root/f4d-$name.log" 2>&1 &
+    f4d_pids[$name]=$!
+}
+f4d_ws_stop() {
+    local pid=${f4d_pids[$1]:-}
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        unset "f4d_pids[$1]"
+    fi
+}
+# f4d_eval <nome> <espressione Python su msgs, close ed ev (gli eventi)>.
+f4d_eval() {
+    python3 -c '
+import json, os, sys
+name, expr = sys.argv[1], sys.argv[2]
+path = "/root/f4d-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+cpath = "/root/f4d-%s.close.json" % name
+close = json.load(open(cpath)) if os.path.exists(cpath) else None
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+first = lambda t: next((m for m in msgs if m.get("type") == t), None)
+print(eval(expr))
+' "$1" "$2" 2>/dev/null || true
+}
+f4d_is_true() {
+    [ "$(f4d_eval "$1" "$2")" = "True" ]
+}
+f4d_ws_wait() {
+    wait_for "$3" f4d_is_true "$1" "bool($2)"
+}
+# f4d_show <nome> [da]: diagnostica del client (eventi dall'indice <da>), in
+# breve; ogni token intero oscurato.
+f4d_show() {
+    python3 -c '
+import json, os, re, sys
+name, start = sys.argv[1], int(sys.argv[2])
+token = re.compile(r"yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+path = "/root/f4d-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+print("   | f4d-%s: %d messaggi, %d eventi (da %d)" % (name, len(msgs), len(ev), start))
+for e in ev[start:][-40:]:
+    d = e["data"]
+    if "call" in d:
+        extra = ""
+        if "step" in d:
+            extra += " passo %s %s->%s" % (d["step"].get("kind"), d["step"].get("from"), d["step"].get("subject"))
+        if "transfer" in d:
+            extra += " " + d["transfer"]
+        if "party" in d:
+            extra += " parte " + d["party"]["number"]
+        c = d["call"]
+        line = "%s %s chiamante %s chiamato %s%s" % (e["type"], c["id"], c["caller"]["number"], (c.get("callee") or {}).get("number"), extra)
+    else:
+        line = "%s %s %s" % (e["type"], d.get("extension"), d.get("status"))
+    print("   |   " + token.sub("***", line))
+' "$1" "${2:-0}" 2>/dev/null || true
+}
+# f4d_call_id <da>: id della prima chiamata iniziata dall'evento <da>.
+f4d_call_id() {
+    f4d_eval main "next((e['data']['call']['id'] for e in ev[$1:] if e['type'] == 'call.started'), '')"
+}
+# f4d_types <id>: i tipi degli eventi della chiamata, in ordine.
+f4d_types() {
+    f4d_eval main "[e['type'] for e in ev if e['data'].get('call', {}).get('id') == '$1']"
+}
+# f4d_cdr_ready <id>: lo storico ha il record <id> (mrossi).
+f4d_cdr_ready() {
+    [ "$(f4d_v1 cdr GET "/api/v1/cdr/$1" "$f4d_admin")" = "200" ]
+}
+# f4d_cdr_show: il record letto, in breve.
+f4d_cdr_show() {
+    echo "   | storico: $(f4d_get cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"], d.get("incomplete"), [(s.get("kind"), s.get("from"), s.get("subject")) for s in d.get("steps", [])])')"
+}
+# f4d_cdr_ids <interno>: gli id dello storico con quell'interno (100 voci).
+f4d_cdr_ids() {
+    f4d_v1 cdr-elenco GET "/api/v1/cdr?number=$1&limit=100" "$f4d_admin" >/dev/null
+    f4d_get cdr-elenco '" ".join(sorted(r["id"] for r in d["items"]))'
+}
+# f4d_log_mark / f4d_log_has <testo>: righe nuove del log del servizio.
+f4d_log_mark() {
+    f4d_log_start=$(($(wc -l </var/log/yggdrasil/yggdrasil.log) + 1))
+}
+f4d_log_has() {
+    tail -n "+$f4d_log_start" /var/log/yggdrasil/yggdrasil.log | grep -F -- "$1" >/dev/null
+}
+f4d_log_show() {
+    tail -n "+$f4d_log_start" /var/log/yggdrasil/yggdrasil.log | grep -F 'yggdrasil_server::calls' | tail -n 20 | sed 's/^/   | log: /' || true
+}
+# f4d_restore: pulizia anche se un controllo fallisce: il server ripreso,
+# i client fermati, i telefoni comandati chiusi.
+f4d_restore() {
+    local n
+    f4d_cont
+    for n in "${!f4d_pids[@]}"; do
+        f4d_ws_stop "$n"
+    done
+    for n in f4d-152 f4d-153b; do
+        sipp_relay tel stop "$n" >/dev/null 2>&1 || true
+    done
+    for n in f4d-pv f4d-po; do
+        sipp_relay prov stop "$n" >/dev/null 2>&1 || true
+    done
+}
+
+echo "-- 1. preparazione: applicazione f4d-eventi con un token, interni $f4d_ext, $f4d_ext2 e $f4d_ext3, rotta del DID $f4d_did, telefoni di $f4d_ext e $f4d_ext2"
+rm -rf "$f4d_tmp"
+mkdir -m 0700 -p "$f4d_tmp"
+echo 0 >"$f4d_seq_file"
+restore_on_exit=f4d_restore
+ast_cli "logger add channel $f4d_alog notice,warning,error,verbose(3)" >/dev/null || true
+check "canale di log verboso $f4d_alog attivo" wait_for 5 test -f "$f4d_alog"
+check "client degli eventi /root/f4d-ws.py preso dalla f4c" python3 -m py_compile /root/f4d-ws.py
+check "taglio delle connessioni /root/f4d-cut-ari.py preso dalla 16j" python3 -m py_compile /root/f4d-cut-ari.py
+f4d_auth="$f4d_tmp/token-eventi.hdr"
+f4d_admin=$(f4d_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4d_admin"
+ui_request f4d-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4d-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+ui_status=$(f4d_v1 app POST /api/v1/applications "$f4d_admin" \
+    '{"name":"f4d-eventi","grants":[{"module":"ActiveCalls","level":"Elenco"},{"module":"Extensions","level":"Elenco"}]}')
+echo "   | f4d-app: $ui_status $(f4d_get app '(d.get("id"), d.get("name"))')"
+f4d_app_id=$(f4d_get app 'd["id"]')
+check "applicazione f4d-eventi (ActiveCalls: Elenco, Extensions: Elenco) -> 201 (stato $ui_status)" \
+    test "$ui_status" = "201" -a -n "$f4d_app_id"
+ui_status=$(f4d_v1 app-token POST "/api/v1/applications/$f4d_app_id/tokens" "$f4d_admin" '{"label":"f4d"}')
+echo "   | f4d-app-token: $ui_status"
+[ "$ui_status" = 201 ] && (umask 077 && json_get /root/ui-f4d-app-token.body '"Authorization: Bearer " + d["value"]' >"$f4d_auth")
+rm -f /root/ui-f4d-app-token.body
+check "token di f4d-eventi -> 201, nel file (root 600)" \
+    test "$ui_status $(stat -c '%U %a' "$f4d_auth" 2>/dev/null)" = "201 root 600"
+f4d_t=$(date +%s)
+for f4d_n in "$f4d_ext" "$f4d_ext2" "$f4d_ext3"; do
+    ui_status=$(api "f4d-interno-$f4d_n" POST "/$tenant_slug/extensions" "$f4d_admin" "number=$f4d_n&display_name=Stasis+F4d+$f4d_n")
+    echo "   | f4d-interno-$f4d_n: $ui_status"
+    check "POST /$tenant_slug/extensions $f4d_n -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+f4d_user=$(json_get "/root/ui-f4d-interno-$f4d_ext.body" 'd["sip_username"]')
+f4d_password=$(json_get "/root/ui-f4d-interno-$f4d_ext.body" 'd["sip_password"]')
+f4d_user2=$(json_get "/root/ui-f4d-interno-$f4d_ext2.body" 'd["sip_username"]')
+f4d_password2=$(json_get "/root/ui-f4d-interno-$f4d_ext2.body" 'd["sip_password"]')
+f4d_user3=$(json_get "/root/ui-f4d-interno-$f4d_ext3.body" 'd["sip_username"]')
+f4d_password3=$(json_get "/root/ui-f4d-interno-$f4d_ext3.body" 'd["sip_password"]')
+ui_status=$(api f4d-rotta POST "/$tenant_slug/inbound-routes" "$f4d_admin" \
+    "name=f4d&trunk=prov&did=$f4d_did&destination_kind=extension&destination_number=$f4d_ext")
+echo "   | f4d-rotta: $ui_status $(head -c 200 /root/ui-f4d-rotta.body)"
+check "POST /$tenant_slug/inbound-routes DID $f4d_did -> $f4d_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo interni e rotta, entro 30 s" wait_for 30 reload_ok_since "$f4d_t"
+check "gli endpoint $f4d_user, $f4d_user2 e $f4d_user3 sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$f4d_user" && ari_endpoint_exists "$f4d_user2" && ari_endpoint_exists "$f4d_user3"'
+check "telefono di $f4d_ext (vmphone.py, porta $f4d_port) avviato" \
+    sipp_relay tel pystart f4d-152 vmphone.py --pbx "$pbx" "--user=$f4d_user" "--password=$f4d_password" \
+    --port "$f4d_port" --name f4d-152
+check "REGISTER di $f4d_user dal telefono comandato -> 200" f4d_ctl tel f4d-152 reg
+check "$f4d_ext risponde alle chiamate in arrivo" f4d_ctl tel f4d-152 mode answer
+check "REGISTER di $f4d_user2 (Contact sulla porta $f4d_port2) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$f4d_user2" -au "$f4d_user2" -ap "$f4d_password2" \
+    -key contact_port "$f4d_port2" -p "$f4d_port2" -m 1 "$pbx"
+check "telefono del provider $f4d_caller (vmphone.py, porta $f4d_caller_port del provider) avviato" \
+    sipp_relay prov pystart f4d-pv vmphone.py --pbx "$pbx" "--user=$f4d_caller" --password=nessuna \
+    --port "$f4d_caller_port" --name f4d-pv
+
+echo "-- 2. dialplan e applicazione: sys_dial e sys_dleg, nessun Dial( fuori, yggdrasil-calls in ARI, hint di $f4d_ext"
+ast_cli "dialplan show tenant-$tenant_slug-sys_dial" >/root/f4d-sys-dial.txt 2>&1 || true
+ast_cli "dialplan show tenant-$tenant_slug-sys_dleg" >/root/f4d-sys-dleg.txt 2>&1 || true
+sed 's/^/   | /' /root/f4d-sys-dial.txt /root/f4d-sys-dleg.txt | head -n 60
+check "dialplan show tenant-$tenant_slug-sys_dial: Stasis(yggdrasil-calls,dial,$tenant_slug), guardia di 3 s, estensione T" \
+    test "$(grep -cE "Stasis\(yggdrasil-calls,dial,$tenant_slug\)|Set\(TIMEOUT\(absolute\)=3\)|'T' =>" /root/f4d-sys-dial.txt)" = "3"
+check "dialplan show tenant-$tenant_slug-sys_dleg: _X., Dial con IMPORT e SHARED(YGG_SC_RESULT…)" \
+    test "$(grep -cE "'_X\.' =>|Dial\(\\$\{IMPORT|SHARED\(YGG_SC_RESULT" /root/f4d-sys-dleg.txt)" = "3"
+ast_cli "dialplan show" >/root/f4d-dialplan.txt 2>&1 || true
+f4d_out_text=$(python3 -c '
+import re, sys
+ctx, bad = None, []
+for line in open(sys.argv[1], errors="replace"):
+    m = re.match(r"\[ Context .(\S+). created by", line)
+    if m:
+        ctx = m.group(1)
+        continue
+    if ctx and ctx.startswith("tenant-" + sys.argv[2] + "-") and ctx not in ("tenant-%s-sys_dial" % sys.argv[2], "tenant-%s-sys_dleg" % sys.argv[2]) and "Dial(" in line:
+        bad.append(ctx + ": " + line.strip())
+print(len(bad))
+for b in bad[:10]:
+    print(b)
+' /root/f4d-dialplan.txt "$tenant_slug" 2>&1)
+echo "   | Dial( fuori da sys_dial e sys_dleg: $f4d_out_text"
+check "nessun Dial( nei context di $tenant_slug fuori da sys_dial e sys_dleg" test "$(head -n 1 <<<"$f4d_out_text")" = "0"
+check "il dialplan di $tenant_slug ha dei Gosub(tenant-$tenant_slug-sys_dial,s,1(" \
+    grep -qF "Gosub(tenant-$tenant_slug-sys_dial,s,1(" /root/f4d-dialplan.txt
+ast_cli "dialplan show $f4d_ext2@tenant-$tenant_slug" 2>&1 | head -n 30 | sed 's/^/   | /' || true
+ast_cli "ari show apps" 2>&1 | sed 's/^/   | /' || true
+check "ari show apps elenca yggdrasil-calls" eval 'ast_cli "ari show apps" | grep -qw yggdrasil-calls'
+echo "   | hint di $f4d_ext: $(f4d_hint "$f4d_ext")"
+check "core show hints: hint di $f4d_ext presente" test -n "$(f4d_hint "$f4d_ext")"
+
+echo "-- 3. interna risposta $f4d_ext -> $f4d_ext2: bridge ygg-call- mixing con $f4d_ext e la gamba, hint di $f4d_ext2 InUse, CallerID, storico, eventi"
+f4d_ws_start main --header-file "$f4d_auth" --subscribe '*' --timeout 1500
+check "il client degli eventi riceve l'istantanea entro 10 s" f4d_ws_wait main 'first("snapshot")' 10
+f4d_mark=$(f4d_eval main 'len(ev)')
+check "UAS di $f4d_ext2 in ascolto" sipp_relay tel start f4d-uas153 -sf /sipp/uas.xml -p "$f4d_port2" -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+sleep 1
+f4d_bridges | sed 's/^/   | /'
+echo "   | hint di $f4d_ext2: $(f4d_hint "$f4d_ext2")"
+check "durante la conversazione un bridge ygg-call- mixing con il canale di $f4d_ext e un Local/…@tenant-$tenant_slug-sys_dleg" \
+    f4d_bridge_has 2 "PJSIP/$f4d_user-" "@tenant-$tenant_slug-sys_dleg"
+check "un solo bridge del server" test "$(f4d_bridge_count)" = "1"
+check "hint di $f4d_ext2 InUse" wait_for 5 f4d_hint_is "$f4d_ext2" InUse
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "$f4d_ext2 ha risposto e ha ricevuto il BYE (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
+f4d_from_line=$(f4d_from tel f4d-uas153)
+echo "   | From ricevuto da $f4d_ext2: $f4d_from_line"
+check "$f4d_ext2 riceve il CallerID di $f4d_ext: nome «Stasis F4d $f4d_ext» e numero $f4d_ext" \
+    eval 'grep -qF "\"Stasis F4d $f4d_ext\"" <<<"$f4d_from_line" && grep -qF "<sip:$f4d_ext@" <<<"$f4d_from_line"'
+check "il bridge del server è stato distrutto entro 5 s" wait_for 5 eval 'test "$(f4d_bridge_count)" = 0'
+check "call.ended della chiamata entro 10 s" \
+    f4d_ws_wait main "[e for e in ev[$f4d_mark:] if e['type'] == 'call.ended']" 10
+f4d_show main "$f4d_mark"
+f4d_call1=$(f4d_call_id "$f4d_mark")
+check "eventi della chiamata $f4d_call1: call.started, call.ringing, call.answered, call.ended (uno ciascuno)" \
+    test "$(f4d_types "$f4d_call1")" = "['call.started', 'call.ringing', 'call.answered', 'call.ended']"
+check "call.ringing: passo ring verso $f4d_ext2 (interno)" \
+    test "$(f4d_eval main "[(e['data']['step']['kind'], e['data']['step']['subject'], e['data']['step']['subject_kind']) for e in ev if e['type'] == 'call.ringing' and e['data']['call']['id'] == '$f4d_call1']")" \
+    = "[('ring', '$f4d_ext2', 'extension')]"
+check "nessun evento con un canale Local né un'altra chiamata" \
+    test "$(f4d_eval main "(any('Local/' in json.dumps(e) for e in ev[$f4d_mark:]), {e['data']['call']['id'] for e in ev[$f4d_mark:] if 'call' in e['data']})")" \
+    = "(False, {'$f4d_call1'})"
+check "lo storico ha il record $f4d_call1 entro 30 s" wait_for 30 f4d_cdr_ready "$f4d_call1"
+f4d_cdr_show
+check "storico: caller $f4d_ext, callee $f4d_ext2, outcome answered, talk_ms > 0" \
+    test "$(f4d_get cdr '(d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"] > 0)')" \
+    = "('$f4d_ext', '$f4d_ext2', 'answered', True)"
+
+echo "-- 4. in entrata e in uscita: il provider ($f4d_caller) chiama il DID di $f4d_ext; $f4d_ext chiama $f4d_out con 183 e audio prima della risposta; cellulare di $f4d_ext3"
+f4d_mark=$(f4d_eval main 'len(ev)')
+f4d_code=$(f4d_call prov f4d-pv "$f4d_did")
+check "il provider chiama $f4d_did e $f4d_ext risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+sleep 1
+f4d_bridges | sed 's/^/   | /'
+check "bridge del server con il canale del trunk prov e la gamba" \
+    f4d_bridge_has 2 "PJSIP/$tenant_slug-prov-" "@tenant-$tenant_slug-sys_dleg"
+check "il provider riaggancia" f4d_ctl prov f4d-pv bye
+check "call.ended della chiamata dal provider entro 10 s" \
+    f4d_ws_wait main "[e for e in ev[$f4d_mark:] if e['type'] == 'call.ended']" 10
+f4d_show main "$f4d_mark"
+f4d_call2=$(f4d_call_id "$f4d_mark")
+check "eventi della chiamata dal provider: call.started, call.ringing, call.answered, call.ended" \
+    test "$(f4d_types "$f4d_call2")" = "['call.started', 'call.ringing', 'call.answered', 'call.ended']"
+f4d_masked=$(f4d_eval main "next(e['data']['call']['caller']['number'] for e in ev if e['data'].get('call', {}).get('id') == '$f4d_call2')")
+echo "   | chiamante negli eventi (mascherato): $f4d_masked"
+check "il chiamante esterno è mascherato in ogni evento (•), nessun 9887755, chiamato $f4d_ext" \
+    test "$(f4d_eval main "({e['data']['call']['caller']['number'] for e in ev if e['data'].get('call', {}).get('id') == '$f4d_call2'} == {'$f4d_masked'}, '•' in '$f4d_masked', any('9887755' in json.dumps(e) for e in ev), [e['data']['step']['subject'] for e in ev if e['type'] == 'call.ringing' and e['data']['call']['id'] == '$f4d_call2'])")" \
+    = "(True, True, False, ['$f4d_ext'])"
+f4d_c183=$(sipp_count tel f4d-152 'SIP/2.0 183')
+check "provider in ascolto: 183 con SDP e 2 s di audio, poi 200" \
+    sipp_relay prov start f4d-early -sf /sipp/uas-early.xml -p 5060 -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_out")
+check "$f4d_ext chiama $f4d_out sul trunk prov e riceve il 200 (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+f4d_bridges | sed 's/^/   | /'
+check "bridge del server con $f4d_ext e la gamba" f4d_bridge_has 2 "PJSIP/$f4d_user-" "@tenant-$tenant_slug-sys_dleg"
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "il provider ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" sipp_relay prov wait f4d-early 15
+f4d_c183_now=$(sipp_count tel f4d-152 'SIP/2.0 183')
+echo "   | 183 ricevuti da $f4d_ext: prima $f4d_c183, ora $f4d_c183_now"
+check "$f4d_ext ha ricevuto il 183 attraverso il bridge del server (V1)" test "$f4d_c183_now" -gt "$f4d_c183"
+f4d_from_stasis=$(f4d_from prov f4d-early)
+echo "   | From ricevuto dal provider (strada di Stasis): $f4d_from_stasis"
+check "il provider riceve INVITE sip:39155500152@… (strip 1, prepend 39)" \
+    test "$(sipp_count prov f4d-early 'INVITE sip:39155500152@')" -gt 0
+f4d_t=$(date +%s)
+ui_status=$(api f4d-cellulare PUT "/$tenant_slug/extensions/$f4d_ext3/options" "$f4d_admin" "mobile_number=$f4d_mobile")
+echo "   | f4d-cellulare: $ui_status $(head -c 200 /root/ui-f4d-cellulare.body)"
+check "PUT /$tenant_slug/extensions/$f4d_ext3/options cellulare $f4d_mobile -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo il cellulare, entro 30 s" wait_for 30 reload_ok_since "$f4d_t"
+check "provider in ascolto (il cellulare di $f4d_ext3 risponde)" \
+    sipp_relay prov start f4d-mob -sf /sipp/uas.xml -p 5060 -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext3")
+check "$f4d_ext chiama $f4d_ext3 (non registrato, con il cellulare): risponde il cellulare (codice ${f4d_code:-?})" \
+    test "$f4d_code" = "200"
+f4d_bridges | sed 's/^/   | /'
+check "un solo bridge del server, con $f4d_ext e la gamba sys_dleg (il Local mob_$f4d_ext3 fa il Dial classico)" \
+    test "$(f4d_bridge_count)" = "1"
+check "il bridge ha $f4d_ext e la gamba" f4d_bridge_has 2 "PJSIP/$f4d_user-" "@tenant-$tenant_slug-sys_dleg"
+check "il Local del cellulare non è in un bridge del server" not f4d_bridge_has - "mob_$f4d_ext3"
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "il cellulare ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" sipp_relay prov wait f4d-mob 15
+check "il provider riceve INVITE sip:39155500154@…" test "$(sipp_count prov f4d-mob 'INVITE sip:39155500154@')" -gt 0
+f4d_t=$(date +%s)
+ui_status=$(api f4d-cellulare-via PUT "/$tenant_slug/extensions/$f4d_ext3/options" "$f4d_admin" "mobile_number=")
+check "cellulare di $f4d_ext3 tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito, entro 30 s" wait_for 30 reload_ok_since "$f4d_t"
+
+echo "-- 5. codici sulle due strade (V10): $f4d_ext2 occupato (486), $f4d_ext3 non registrato, trunk occupato (486); nessuna risposta con la voicemail"
+# Strada classica: server fermo (SIGSTOP), la guardia di 3 s scade e T fa
+# il Dial() classico. Poi la strada di Stasis, gli stessi numeri.
+check "telefono occupato di $f4d_ext2 (vmphone.py, porta $f4d_port2) avviato" \
+    sipp_relay tel pystart f4d-153b vmphone.py --pbx "$pbx" "--user=$f4d_user2" "--password=$f4d_password2" \
+    --port "$f4d_port2" --name f4d-153b
+check "$f4d_ext2 risponde occupato (486)" f4d_ctl tel f4d-153b mode busy
+check "trunk occupato: vmphone.py sulla 5060 del provider avviato" \
+    sipp_relay prov pystart f4d-po vmphone.py --pbx "$pbx" --user=provider --password=nessuna --port 5060 --name f4d-po
+check "il trunk risponde occupato (486)" f4d_ctl prov f4d-po mode busy
+f4d_alog_mark
+f4d_stop
+check "yggdrasil fermato con SIGSTOP (PID ${f4d_stopped:-nessuno})" test -n "$f4d_stopped"
+f4d_classic_busy=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_classic_unreg=$(f4d_call tel f4d-152 "$f4d_ext3")
+f4d_classic_trunk=$(f4d_call tel f4d-152 "$f4d_out")
+f4d_bridges | sed 's/^/   | /'
+f4d_n=$(f4d_bridge_count)
+f4d_cont
+echo "   | strada classica: occupato $f4d_classic_busy, non registrato $f4d_classic_unreg, trunk occupato $f4d_classic_trunk; bridge del server: $f4d_n"
+check "con il server fermo nessun bridge del server" test "$f4d_n" = "0"
+f4d_n=$(f4d_alog_count "Executing \\[T@tenant-$tenant_slug-sys_dial:1\\]")
+f4d_n2=$(f4d_alog_count "Executing \\[[^]]*@tenant-$tenant_slug-sys_dleg:[0-9]+\\] Dial\\(")
+check "strada classica: la guardia è scaduta tre volte (T di sys_dial: $f4d_n) e nessuna gamba ($f4d_n2)" \
+    test "$f4d_n" -ge 3 -a "$f4d_n2" = 0
+check "il servizio risponde di nuovo (/healthz) entro 30 s" wait_for 30 health_is_200
+check "ari show apps elenca yggdrasil-calls" wait_for 15 eval 'ast_cli "ari show apps" | grep -qw yggdrasil-calls'
+sleep 2
+f4d_log_mark
+f4d_alog_mark
+f4d_stasis_busy=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_stasis_unreg=$(f4d_call tel f4d-152 "$f4d_ext3")
+f4d_stasis_trunk=$(f4d_call tel f4d-152 "$f4d_out")
+echo "   | strada di Stasis: occupato $f4d_stasis_busy, non registrato $f4d_stasis_unreg, trunk occupato $f4d_stasis_trunk"
+f4d_log_show
+f4d_n=$(f4d_alog_count "Executing \\[[^]]*@tenant-$tenant_slug-sys_dleg:[0-9]+\\] Dial\\(")
+check "le tre chiamate di Stasis sono passate dalla gamba sys_dleg (Dial della gamba: $f4d_n)" test "$f4d_n" -ge 3
+check "$f4d_ext2 occupato: 486 sulle due strade" test "$f4d_classic_busy $f4d_stasis_busy" = "486 486"
+check "$f4d_ext3 non registrato: stesso codice sulle due strade ($f4d_classic_unreg, $f4d_stasis_unreg), non 603" \
+    test "$f4d_stasis_unreg" = "$f4d_classic_unreg" -a "$f4d_stasis_unreg" != "603" -a "$f4d_stasis_unreg" != "?"
+check "trunk occupato: 486 sulle due strade, non 603 (Hangup(\${YGG_DIALCAUSE}))" \
+    test "$f4d_classic_trunk $f4d_stasis_trunk" = "486 486"
+check "telefono occupato di $f4d_ext2 chiuso" f4d_ctl tel f4d-153b quit
+check "trunk occupato chiuso" f4d_ctl prov f4d-po quit
+ui_status=$(api_json f4d-casella PUT "/$tenant_slug/extensions/$f4d_ext2/voicemail" "$f4d_admin" \
+    '{"enabled":true,"pin":{"set":"481516"},"on_no_answer":true,"on_busy":false,"on_unavailable":false,"ring_seconds":5}')
+echo "   | f4d-casella: $ui_status $(head -c 300 /root/ui-f4d-casella.body)"
+f4d_t=$(date +%s)
+check "casella vocale di $f4d_ext2 (solo nessuna risposta, 5 s) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la casella, entro 30 s" wait_for 30 reload_ok_since "$((f4d_t - 5))"
+f4d_mark=$(f4d_eval main 'len(ev)')
+check "$f4d_ext2 squilla senza rispondere" sipp_relay tel start f4d-uas153 -sf /sipp/uas-ring.xml -p "$f4d_port2" -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+check "$f4d_ext chiama $f4d_ext2, nessuna risposta: risponde la voicemail (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+check "lo squillo di $f4d_ext2 è stato annullato (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
+sleep 2
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "call.ended della chiamata verso la voicemail entro 10 s" \
+    f4d_ws_wait main "[e for e in ev[$f4d_mark:] if e['type'] == 'call.ended']" 10
+f4d_show main "$f4d_mark"
+f4d_call3=$(f4d_call_id "$f4d_mark")
+check "lo storico ha il record $f4d_call3 entro 30 s" wait_for 30 f4d_cdr_ready "$f4d_call3"
+f4d_cdr_show
+check "storico: callee $f4d_ext2, outcome no_answer con il passo voicemail, come con il Dial classico" \
+    test "$(f4d_get cdr '(d["callee"]["number"], d["outcome"], [s["kind"] for s in d["steps"]])')" \
+    = "('$f4d_ext2', 'no_answer', ['ring', 'voicemail', 'hangup'])"
+
+echo "-- 6. attesa: $f4d_ext2 risponde, mette in attesa e riprende -> call.held e call.resumed con party $f4d_ext2"
+f4d_mark=$(f4d_eval main 'len(ev)')
+check "UAS di $f4d_ext2 in ascolto (risponde, attesa, ripresa)" \
+    sipp_relay tel start f4d-uas153 -sf /sipp/uas-hold.xml -p "$f4d_port2" -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+check "$f4d_ext resta in linea 8 s" f4d_ctl tel f4d-152 sleep 8
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "$f4d_ext2 ha messo in attesa, ripreso e ricevuto il BYE (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
+check "call.ended entro 10 s" f4d_ws_wait main "[e for e in ev[$f4d_mark:] if e['type'] == 'call.ended']" 10
+f4d_show main "$f4d_mark"
+f4d_call4=$(f4d_call_id "$f4d_mark")
+check "call.held e poi call.resumed, entrambi con party $f4d_ext2 (interno)" \
+    test "$(f4d_eval main "[(e['type'], e['data']['party']['number'], e['data']['party']['kind']) for e in ev if e['type'] in ('call.held', 'call.resumed') and e['data']['call']['id'] == '$f4d_call4']")" \
+    = "[('call.held', '$f4d_ext2', 'extension'), ('call.resumed', '$f4d_ext2', 'extension')]"
+
+echo "-- 7. trasferimenti: $f4d_ext2 trasferisce alla cieca a $f4d_ext3 (il ;2 è il trasferito); poi $f4d_ext (chi chiama, nel bridge del server) trasferisce alla cieca a $f4d_ext3"
+check "REGISTER di $f4d_user3 (Contact sulla porta $f4d_port3) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$f4d_user3" -au "$f4d_user3" -ap "$f4d_password3" \
+    -key contact_port "$f4d_port3" -p "$f4d_port3" -m 1 "$pbx"
+f4d_mark=$(f4d_eval main 'len(ev)')
+check "UAS di $f4d_ext3 in ascolto" sipp_relay tel start f4d-uas154 -sf /sipp/uas.xml -p "$f4d_port3" -m 1
+check "UAS di $f4d_ext2 in ascolto (risponde, poi REFER verso $f4d_ext3)" \
+    sipp_relay tel start f4d-uas153 -sf /sipp/uas-refer.xml -s "$f4d_ext3" -p "$f4d_port2" -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+check "$f4d_ext2 ha trasferito (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 30
+sleep 2
+f4d_bridges | sed 's/^/   | /'
+check "dopo il trasferimento $f4d_ext parla con $f4d_ext3 ancora dal bridge del server" \
+    f4d_bridge_has 2 "PJSIP/$f4d_user-" "@tenant-$tenant_slug-sys_dleg"
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "$f4d_ext3 ha risposto e ha ricevuto il BYE (SIPp di $f4d_ext3: codice 0)" sipp_relay tel wait f4d-uas154 15
+check "call.ended della chiamata trasferita entro 10 s" \
+    f4d_ws_wait main "[e for e in ev[$f4d_mark:] if e['type'] == 'call.ended']" 10
+f4d_show main "$f4d_mark"
+f4d_call5=$(f4d_call_id "$f4d_mark")
+check "call.transferred: transfer blind, step.from $f4d_ext2, step.subject $f4d_ext3" \
+    test "$(f4d_eval main "[(e['data']['transfer'], e['data']['step']['from'], e['data']['step']['subject']) for e in ev if e['type'] == 'call.transferred' and e['data']['call']['id'] == '$f4d_call5']")" \
+    = "[('blind', '$f4d_ext2', '$f4d_ext3')]"
+check "un solo call.answered, prima del trasferimento, e call.ended per ultimo" \
+    test "$(f4d_eval main "(lambda t: (t.count('call.answered'), t.index('call.answered') < t.index('call.transferred'), t[-1]))([e['type'] for e in ev if e['data'].get('call', {}).get('id') == '$f4d_call5'])")" \
+    = "(1, True, 'call.ended')"
+# Chi chiama trasferisce: Asterisk mette nel bridge del server un Local al
+# posto di 152 (StasisStart con replace_channel, prima dello StasisEnd di
+# 152): la sessione resta viva e finisce quando nel bridge resta un canale.
+f4d_mark=$(f4d_eval main 'len(ev)')
+f4d_log_mark
+check "UAS di $f4d_ext2 in ascolto" sipp_relay tel start f4d-uas153 -sf /sipp/uas.xml -p "$f4d_port2" -m 1
+check "UAS di $f4d_ext3 in ascolto" sipp_relay tel start f4d-uas154 -sf /sipp/uas.xml -p "$f4d_port3" -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+check "$f4d_ext trasferisce alla cieca a $f4d_ext3 (REFER -> 202)" f4d_ctl tel f4d-152 refer "$f4d_ext3"
+check "$f4d_ext3 riceve la chiamata entro 10 s" wait_for 10 eval 'test "$(sipp_count tel f4d-uas154 "INVITE sip:")" -gt 0'
+sleep 4
+f4d_bridges | sed 's/^/   | /'
+f4d_log_show
+check "il server lega il canale nuovo al posto di chi chiama (log: entra al posto di)" f4d_log_has "entra al posto di"
+check "dopo il trasferimento il bridge del server ha ancora due canali: la gamba e il Local entrato" \
+    f4d_bridge_has 2 "@tenant-$tenant_slug-sys_dleg" "Local/$f4d_ext3@"
+check "il canale di $f4d_ext non è più nel bridge del server" not f4d_bridge_has - "PJSIP/$f4d_user-"
+check "$f4d_ext2 è ancora in linea (SIPp di $f4d_ext2 non ha finito)" \
+    test "$(sipp_count tel f4d-uas153 'BYE sip:')" = "0"
+f4d_chan=$(ast_cli "core show channels concise" | grep -oE "^PJSIP/$f4d_user3-[0-9a-f]+" | head -n 1)
+echo "   | canale di $f4d_ext3: ${f4d_chan:-nessuno}"
+check "Asterisk chiude il canale di $f4d_ext3 (${f4d_chan:-nessuno})" ast_cli "channel request hangup $f4d_chan"
+check "$f4d_ext3 ha ricevuto il BYE (SIPp di $f4d_ext3: codice 0)" sipp_relay tel wait f4d-uas154 15
+check "il server chiude l'altra parte: $f4d_ext2 riceve il BYE (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
+check "il bridge del server è stato distrutto entro 5 s" wait_for 5 eval 'test "$(f4d_bridge_count)" = 0'
+f4d_ws_wait main "[e for e in ev[$f4d_mark:] if e['type'] == 'call.ended']" 15 || true
+f4d_show main "$f4d_mark"
+f4d_call6=$(f4d_call_id "$f4d_mark")
+f4d_cdr_ready "$f4d_call6" && f4d_cdr_show
+# Come col Dial classico, chi trasferisce esce dalla chiamata: il server
+# riaggancia il canale sostituito. Il BYE verso il telefono no: dopo un REFER
+# Asterisk rimanda la chiusura della sessione SIP (ast_sip_session_defer_
+# termination) e aspetta il BYE del telefono, come fanno i telefoni veri
+# dopo il NOTIFY 200.
+check "il server chiude il canale di chi trasferisce: nessun canale PJSIP di $f4d_ext entro 10 s" \
+    wait_for 10 not eval 'ast_cli "core show channels concise" | grep -q "^PJSIP/$f4d_user-"'
+check "$f4d_ext chiude il dialogo dopo il NOTIFY del trasferimento (BYE)" f4d_ctl tel f4d-152 bye
+check "call.ended della chiamata entro 15 s" \
+    f4d_ws_wait main "[e for e in ev[$f4d_mark:] if e['type'] == 'call.ended']" 1
+check "call.transferred: transfer blind, step.from $f4d_ext, step.subject $f4d_ext3" \
+    test "$(f4d_eval main "[(e['data']['transfer'], e['data']['step']['from'], e['data']['step']['subject']) for e in ev if e['type'] == 'call.transferred' and e['data']['call']['id'] == '$f4d_call6']")" \
+    = "[('blind', '$f4d_ext', '$f4d_ext3')]"
+
+echo "-- 8. server fermo: SIGSTOP di yggdrasil, $f4d_ext chiama $f4d_ext2 (Dial classico dopo la guardia), nessun bridge; CallerID in uscita uguale; ripresa; riconnessione di ARI mentre squilla"
+f4d_ids_before=$(f4d_cdr_ids "$f4d_ext2")
+check "UAS di $f4d_ext2 in ascolto" sipp_relay tel start f4d-uas153 -sf /sipp/uas.xml -p "$f4d_port2" -m 1
+check "provider in ascolto: 183 con SDP e 2 s di audio, poi 200" \
+    sipp_relay prov start f4d-early2 -sf /sipp/uas-early.xml -p 5060 -m 1
+f4d_c183=$(sipp_count tel f4d-152 'SIP/2.0 183')
+f4d_alog_mark
+f4d_stop
+check "yggdrasil fermato con SIGSTOP (PID ${f4d_stopped:-nessuno})" test -n "$f4d_stopped"
+f4d_s=$SECONDS
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_elapsed=$((SECONDS - f4d_s))
+f4d_bridges | sed 's/^/   | /'
+f4d_n=$(f4d_bridge_count)
+check "$f4d_ext chiama $f4d_ext2 con il server fermo: risponde (codice ${f4d_code:-?}) in $f4d_elapsed s (guardia di 3 s)" \
+    test "$f4d_code" = "200" -a "$f4d_elapsed" -ge 2 -a "$f4d_elapsed" -le 10
+check "nessun bridge ygg-call- con il server fermo (trovati: $f4d_n)" test "$f4d_n" = "0"
+check "il Dial classico dopo la guardia (T di sys_dial eseguita)" \
+    test "$(f4d_alog_count "Executing \\[T@tenant-$tenant_slug-sys_dial:1\\]")" -ge 1
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "$f4d_ext2 ha risposto e ha ricevuto il BYE (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
+f4d_code=$(f4d_call tel f4d-152 "$f4d_out")
+check "$f4d_ext chiama $f4d_out con il server fermo: 200 (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+f4d_cont
+check "il provider ha risposto e ha ricevuto il BYE (SIPp del provider: codice 0)" sipp_relay prov wait f4d-early2 15
+f4d_from_classic=$(f4d_from prov f4d-early2)
+echo "   | From ricevuto dal provider (strada classica): $f4d_from_classic"
+check "il provider vede lo stesso CallerID in uscita sulle due strade" \
+    test -n "$f4d_from_classic" -a "${f4d_from_classic%%;tag=*}" = "${f4d_from_stasis%%;tag=*}"
+check "il 183 arriva anche con il Dial classico" test "$(sipp_count tel f4d-152 'SIP/2.0 183')" -gt "$f4d_c183"
+check "kill -CONT: il servizio risponde di nuovo (/healthz) entro 30 s" wait_for 30 health_is_200
+check "UAS di $f4d_ext2 in ascolto" sipp_relay tel start f4d-uas153 -sf /sipp/uas.xml -p "$f4d_port2" -m 1
+f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+check "dopo la ripresa $f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
+f4d_bridges | sed 's/^/   | /'
+check "la chiamata passa di nuovo dal bridge del server" f4d_bridge_has 2 "PJSIP/$f4d_user-" "@tenant-$tenant_slug-sys_dleg"
+check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
+check "$f4d_ext2 ha ricevuto il BYE (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
+f4d_classic_id=""
+f4d_classic_ready() {
+    local ids id
+    ids=$(f4d_cdr_ids "$f4d_ext2")
+    for id in $ids; do
+        case " $f4d_ids_before $f4d_call1 $f4d_call3 $f4d_call4 $f4d_call5 $f4d_call6 " in
+        *" $id "*) ;;
+        *)
+            f4d_classic_id=$id
+            return 0
+            ;;
+        esac
+    done
+    return 1
+}
+check "lo storico ha i record delle chiamate del caso entro 30 s" wait_for 30 f4d_classic_ready
+f4d_v1 cdr-elenco GET "/api/v1/cdr?number=$f4d_ext2&limit=100" "$f4d_admin" >/dev/null
+echo "   | storico di $f4d_ext2: $(f4d_get cdr-elenco '[(r["id"], r["caller"]["number"], r["callee"]["number"], r["outcome"], r.get("incomplete")) for r in d["items"]][:12]')"
+check "lo storico ha il record della chiamata servita dal ripiego: caller $f4d_ext, callee $f4d_ext2" \
+    test "$(f4d_get cdr-elenco "[(r['caller']['number'], r['callee']['number']) for r in d['items'] if r['id'] not in '$f4d_ids_before $f4d_call1 $f4d_call3 $f4d_call4 $f4d_call5 $f4d_call6'.split()][-1:]")" \
+    = "[('$f4d_ext', '$f4d_ext2')]"
+# Riconnessione di ARI mentre squilla: le connessioni del server verso ARI
+# si chiudono (come una rete che cade) con la chiamata in squillo; alla
+# riconnessione la riconciliazione gira e lascia stare la sessione ancora
+# viva, e la gamba ancora in squillo dà il suo esito (nessuna risposta) a
+# chi chiama, che va nella voicemail di 153.
+f4d_log_mark
+check "$f4d_ext2 squilla senza rispondere" sipp_relay tel start f4d-uas153 -sf /sipp/uas-ring.xml -p "$f4d_port2" -m 1
+check "$f4d_ext chiama $f4d_ext2 (SIPp, in background, 2 s dopo la risposta)" \
+    sipp_relay tel start f4d-c8 -sf /sipp/call-auth.xml -s "$f4d_ext2" \
+    -key caller "$f4d_user" -au "$f4d_user" -ap "$f4d_password" -d 2000 -m 1 "$pbx"
+check "la chiamata squilla nel bridge del server entro 5 s" \
+    wait_for 5 f4d_bridge_has 2 "@tenant-$tenant_slug-sys_dleg"
+f4d_cut=$(python3 /root/f4d-cut-ari.py "$(f4d_pid)")
+check "connessioni del server verso ARI chiuse mentre squilla (chiuse: ${f4d_cut:-0})" test "${f4d_cut:-0}" -ge 1
+# Il processo non è ripartito: la sessione in memoria è ancora viva, la
+# riconciliazione la salta (spec §8.4: solo bridge senza sessione) e gli
+# eventi della gamba le arrivano dal WebSocket nuovo.
+check "il server si riconnette e riconcilia entro 15 s" wait_for 15 f4d_log_has "chiamate riconciliate"
+check "la sessione in squillo resta viva: niente ricostruita, niente ripiego, gamba non chiusa" \
+    f4d_log_has "rebuilt: 0, rebuilt_ringing: 0, orphan_legs_closed: 0, answered_closed: 0, idle_legs_closed: 0"
+check "riconciliazione senza ripieghi né esiti applicati" f4d_log_has "results_applied: 0, fallbacks: 0,"
+check "dopo la riconnessione la chiamata squilla ancora nel bridge del server" \
+    f4d_bridge_has 2 "@tenant-$tenant_slug-sys_dleg"
+check "nessuna risposta: la voicemail risponde a $f4d_ext e la chiamata finisce (SIPp di $f4d_ext: codice 0)" \
+    sipp_relay tel wait f4d-c8 40
+check "lo squillo di $f4d_ext2 è stato annullato (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
+f4d_log_show
+check "il bridge del server è stato distrutto entro 5 s" wait_for 5 eval 'test "$(f4d_bridge_count)" = 0'
+
+echo "-- 9. riservatezza: nessun numero esterno nelle righe del modulo calls del log del servizio"
+grep -F 'yggdrasil_server::calls' /var/log/yggdrasil/yggdrasil.log | tail -n 5 | sed 's/^/   | /' || true
+check "righe del modulo calls nel log del servizio" grep -qF 'yggdrasil_server::calls' /var/log/yggdrasil/yggdrasil.log
+check "nessun numero esterno ($f4d_caller, $f4d_out, $f4d_mobile) né nome nelle righe del modulo calls" \
+    test "$(grep -F 'yggdrasil_server::calls' /var/log/yggdrasil/yggdrasil.log | grep -cE '9887755|155500152|155500154|Stasis F4d' || true)" = "0"
+check "il token di f4d-eventi assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4d_auth")"
+
+echo "-- pulizia della f4d: telefoni, client, applicazione, casella, rotta e interni"
+f4d_ws_stop main
+check "telefono di $f4d_ext chiuso" f4d_ctl tel f4d-152 quit
+check "telefono del provider chiuso" f4d_ctl prov f4d-pv quit
+ui_status=$(f4d_v1 app-via DELETE "/api/v1/applications/$f4d_app_id" "$f4d_admin")
+check "DELETE dell'applicazione f4d-eventi -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f4d_t=$(date +%s)
+ui_status=$(api f4d-rotta-via DELETE "/$tenant_slug/inbound-routes/f4d" "$f4d_admin")
+check "DELETE della rotta f4d (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+for f4d_n in "$f4d_ext" "$f4d_ext2" "$f4d_ext3"; do
+    ui_status=$(api f4d-interno-via DELETE "/$tenant_slug/extensions/$f4d_n" "$f4d_admin")
+    check "DELETE /$tenant_slug/extensions/$f4d_n -> 200 (stato $ui_status)" test "$ui_status" = "200"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4d_t"
+check "nessun bridge del server rimasto" test "$(f4d_bridge_count)" = "0"
+check "nessun canale rimasto in Asterisk entro 10 s (GET /ari/channels)" wait_for 10 eval 'test "$(ari_channel_count)" = 0'
+f4d_restore
+restore_on_exit=""
+ast_cli "logger remove channel $f4d_alog" >/dev/null || true
+rm -rf "$f4d_tmp"
+rm -f /root/ui-f4d-* /root/f4d-*
+
+else
+    skip_section f4d
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

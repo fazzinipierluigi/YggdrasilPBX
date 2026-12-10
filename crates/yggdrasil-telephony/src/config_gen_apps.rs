@@ -70,8 +70,8 @@
 //! verso un elemento inesistente riagganciano; sempre con un `warn`.
 
 use super::{
-    RoutePlan, allowed_routes, contacts_steps, context_name, desk_steps, dialplan_name,
-    exten_block, pattern_matches,
+    DIAL_HANGUP, RoutePlan, allowed_routes, contacts_steps, context_name, desk_steps, dial_step,
+    dialplan_name, exten_block, pattern_matches,
 };
 use crate::conference::ConferenceRoom;
 use crate::extension::{Extension, MobileMode};
@@ -283,7 +283,7 @@ fn hop_guard(element: &str, name: &str, number: &str) -> Vec<String> {
         format!(
             "UserEvent(YggStep,kind: hop_limit,element: {element},name: {name},number: {number},hops: {MAX_HOPS})"
         ),
-        "Hangup()".to_string(),
+        DIAL_HANGUP.to_string(),
     ]
 }
 
@@ -828,7 +828,7 @@ impl<'a> AppTargets<'a> {
                 {
                     let gosub = format!("U({answer}^{extension}^{index}^0)");
                     let mut steps = self.phone_steps(extension, "", "", &gosub);
-                    steps.push("Hangup()".to_string());
+                    steps.push(DIAL_HANGUP.to_string());
                     members.push(steps);
                 }
                 RingMember::External(external) if validate_external_number(external).is_ok() => {
@@ -838,11 +838,13 @@ impl<'a> AppTargets<'a> {
                     confirms |= group.confirm_external;
                     members.push(vec![
                         format!("Set(__YGG_XCLASS={class})"),
-                        format!(
-                            "Dial(Local/{external}@{},,U({answer}^{external}^{index}^{confirm}))",
-                            external_context(slug)
+                        dial_step(
+                            slug,
+                            &format!("Local/{external}@{}", external_context(slug)),
+                            "",
+                            &format!("U({answer}^{external}^{index}^{confirm})"),
                         ),
-                        "Hangup()".to_string(),
+                        DIAL_HANGUP.to_string(),
                     ]);
                 }
                 RingMember::Extension(missing) | RingMember::External(missing) => {
@@ -879,11 +881,16 @@ impl<'a> AppTargets<'a> {
                 RingStrategy::All => {
                     let all: Vec<String> =
                         (1..=count).map(|index| local(index.to_string())).collect();
-                    steps.push(format!("Dial({},{ring})", all.join("&")));
+                    steps.push(dial_step(slug, &all.join("&"), &ring.to_string(), ""));
                 }
                 RingStrategy::Ordered => {
                     for index in 1..=count {
-                        steps.push(format!("Dial({},{ring})", local(index.to_string())));
+                        steps.push(dial_step(
+                            slug,
+                            &local(index.to_string()),
+                            &ring.to_string(),
+                            "",
+                        ));
                     }
                 }
                 RingStrategy::Memory => {
@@ -894,7 +901,12 @@ impl<'a> AppTargets<'a> {
                         format!("(next)GotoIf($[${{YGG_RG_K}} >= {count}]?none)"),
                         format!("Set(YGG_RG_I=$[(0${{YGG_RG_S}} + ${{YGG_RG_K}}) % {count} + 1])"),
                         "Set(YGG_RG_K=$[${YGG_RG_K} + 1])".to_string(),
-                        format!("Dial({},{ring})", local("${YGG_RG_I}".to_string())),
+                        dial_step(
+                            slug,
+                            &local("${YGG_RG_I}".to_string()),
+                            &ring.to_string(),
+                            "",
+                        ),
                         "Goto(next)".to_string(),
                         "(none)NoOp()".to_string(),
                     ]);
@@ -959,11 +971,6 @@ impl<'a> AppTargets<'a> {
         let slug = self.slug;
         let options = self.recording.member_options(extension, options);
         let options = options.as_str();
-        let tail = match (timeout.is_empty(), options.is_empty()) {
-            (true, true) => String::new(),
-            (false, true) => format!(",{timeout}"),
-            _ => format!(",{timeout},{options}"),
-        };
         let multi = self.multi_contact.contains(extension);
         let desk = self.desk_occupants.contains(extension);
         let mut steps = Vec::new();
@@ -975,11 +982,24 @@ impl<'a> AppTargets<'a> {
         if desk {
             // La postazione occupata, come in `extension_exten`.
             steps.extend(desk_steps(slug, extension));
-            steps.push(format!("(dial)Dial(${{YGG_DIAL}}{extra}{tail})"));
+            steps.push(format!(
+                "(dial){}",
+                dial_step(slug, &format!("${{YGG_DIAL}}{extra}"), timeout, options)
+            ));
         } else if multi {
-            steps.push(format!("Dial(${{YGG_DIAL}}{extra}{tail})"));
+            steps.push(dial_step(
+                slug,
+                &format!("${{YGG_DIAL}}{extra}"),
+                timeout,
+                options,
+            ));
         } else {
-            steps.push(format!("Dial(PJSIP/{slug}-{extension}{extra}{tail})"));
+            steps.push(dial_step(
+                slug,
+                &format!("PJSIP/{slug}-{extension}{extra}"),
+                timeout,
+                options,
+            ));
         }
         steps
     }
@@ -1216,7 +1236,7 @@ impl<'a> AppTargets<'a> {
                 .collect();
             steps.push(format!("GotoIf($[{}]?{reason})", any.join(" | ")));
         }
-        steps.push("Hangup()".to_string());
+        steps.push(DIAL_HANGUP.to_string());
         for (reason, _, destination) in &exits {
             steps.push(format!(
                 "({reason})UserEvent(YggStep,kind: queue_exit,queue: {number},name: {name},reason: {reason},destination: {},target: {})",
@@ -1373,14 +1393,14 @@ impl<'a> AppTargets<'a> {
                 steps.push(add_member(slug, number, agent));
                 steps.push(format!("Set(DB({})=0)", pause_key(slug, number, agent)));
                 steps.push(format!("Playback({AGENT_IN_SOUND})"));
-                steps.push("Hangup()".to_string());
+                steps.push(DIAL_HANGUP.to_string());
                 steps.push(format!(
                     "(out)RemoveQueueMember({slug}-{number},{})",
                     agent_interface(slug, agent)
                 ));
                 steps.push(format!("Set(DB({})=0)", pause_key(slug, number, agent)));
                 steps.push(format!("Playback({AGENT_OUT_SOUND})"));
-                steps.push("Hangup()".to_string());
+                steps.push(DIAL_HANGUP.to_string());
                 text.push_str(&exten_block(agent, &steps));
             }
             text.push('\n');
@@ -1410,7 +1430,7 @@ impl<'a> AppTargets<'a> {
                     steps.push(format!("(a{index})NoOp()"));
                 }
                 steps.push(format!("Playback({AGENT_IN_SOUND})"));
-                steps.push("Hangup()".to_string());
+                steps.push(DIAL_HANGUP.to_string());
                 for (index, queue) in queues.iter().enumerate() {
                     let step = format!(
                         "RemoveQueueMember({slug}-{queue},{})",
@@ -1424,7 +1444,7 @@ impl<'a> AppTargets<'a> {
                     steps.push(format!("Set(DB({})=0)", pause_key(slug, queue, agent)));
                 }
                 steps.push(format!("Playback({AGENT_OUT_SOUND})"));
-                steps.push("Hangup()".to_string());
+                steps.push(DIAL_HANGUP.to_string());
                 text.push_str(&exten_block(agent, &steps));
             }
             text.push('\n');
@@ -1460,13 +1480,13 @@ impl<'a> AppTargets<'a> {
                     steps.push(format!("Set(DB({})=0)", pause_key(slug, queue, agent)));
                 }
                 steps.push(format!("Playback({RESUMED_SOUND})"));
-                steps.push("Hangup()".to_string());
+                steps.push(DIAL_HANGUP.to_string());
                 steps.push(format!("(pause)PauseQueueMember(,{interface})"));
                 for queue in queues {
                     steps.push(format!("Set(DB({})=1)", pause_key(slug, queue, agent)));
                 }
                 steps.push(format!("Playback({PAUSED_SOUND})"));
-                steps.push("Hangup()".to_string());
+                steps.push(DIAL_HANGUP.to_string());
                 text.push_str(&exten_block(agent, &steps));
             }
             text.push('\n');
@@ -1492,10 +1512,10 @@ impl<'a> AppTargets<'a> {
                     ),
                     format!("Set(DB({key})=1)"),
                     format!("Playback({FOLLOW_ME_ON_SOUND})"),
-                    "Hangup()".to_string(),
+                    DIAL_HANGUP.to_string(),
                     format!("(off)Set(DB({key})=0)"),
                     format!("Playback({FOLLOW_ME_OFF_SOUND})"),
-                    "Hangup()".to_string(),
+                    DIAL_HANGUP.to_string(),
                 ]);
                 text.push_str(&exten_block(number, &steps));
             }
@@ -1520,7 +1540,7 @@ impl<'a> AppTargets<'a> {
                 format!("(refuse){denied}"),
                 format!("(record)Set(CHANNEL(language)={})", self.language),
                 format!("Stasis({RECORD_APP},{slug},${{YGG_CODE}})"),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ]);
             internal.push_str(&exten_block(super::SOUND_RECORD_PATTERN, &steps));
             let mut text = format!("[{context}]\n");
@@ -1534,7 +1554,7 @@ impl<'a> AppTargets<'a> {
         if !internal.is_empty() {
             let mut steps = prologue();
             steps.push(format!("Playback({DENIED_SOUND})"));
-            steps.push("Hangup()".to_string());
+            steps.push(DIAL_HANGUP.to_string());
             contexts.push_str(&format!("[{codes}]\n{}\n", exten_block("denied", &steps)));
         }
         (internal, contexts)
@@ -1570,7 +1590,7 @@ impl<'a> AppTargets<'a> {
                 steps.push("GotoIf($[\"${YGG_DS}\"=\"INUSE\" | \"${YGG_DS}\"=\"BUSY\" | \"${YGG_DS}\"=\"ONHOLD\" | \"${YGG_DS}\"=\"RINGINUSE\"]?busy)".to_string());
                 steps.push(dial);
             }
-            steps.push("Hangup()".to_string());
+            steps.push(DIAL_HANGUP.to_string());
             if desk {
                 steps.push("(busy)Busy()".to_string());
             }
@@ -1690,9 +1710,11 @@ impl<'a> AppTargets<'a> {
                     format!("Set(__YGG_XCLASS={class})"),
                     format!("Set(__YGG_FM_EXT={number})"),
                     format!("Set(__YGG_FM_OUT={outbound})"),
-                    format!(
-                        "Dial(Local/{target}@{},{ring},U({answer}^{position}^{confirm}))",
-                        external_context(slug)
+                    dial_step(
+                        slug,
+                        &format!("Local/{target}@{}", external_context(slug)),
+                        &ring.to_string(),
+                        &format!("U({answer}^{position}^{confirm})"),
                     ),
                 ]);
             } else {
@@ -1703,7 +1725,7 @@ impl<'a> AppTargets<'a> {
                     &format!("U({answer}^{position}^0)"),
                 ));
             }
-            steps.push("Hangup()".to_string());
+            steps.push(DIAL_HANGUP.to_string());
             legs.push((format!("x{position}"), steps));
             delay += u32::from(ring);
         }
@@ -1720,7 +1742,7 @@ impl<'a> AppTargets<'a> {
             &delay.to_string(),
             &format!("U({answer}^0^0)"),
         );
-        phones.push("Hangup()".to_string());
+        phones.push(DIAL_HANGUP.to_string());
         let confirms = follow_me.confirm_external
             && legs
                 .iter()
@@ -1734,7 +1756,7 @@ impl<'a> AppTargets<'a> {
             .iter()
             .map(|(leg, _)| format!("Local/{leg}@{context}"))
             .collect();
-        steps.push(format!("Dial({},{total})", targets.join("&")));
+        steps.push(dial_step(slug, &targets.join("&"), &total.to_string(), ""));
         steps.push(format!("{marker},result: no_answer)"));
         match final_step {
             Some(destination) if self.exists(destination) => {
@@ -1746,12 +1768,12 @@ impl<'a> AppTargets<'a> {
                     destination.kind.as_storage_str(),
                     logged_target(destination)
                 );
-                steps.push("Hangup()".to_string());
+                steps.push(DIAL_HANGUP.to_string());
             }
             None if extension.vm_on_no_answer && self.boxes.contains_key(number) => {
                 steps.push(super::vm::box_goto(slug, number, Greeting::Unavailable));
             }
-            None => steps.push("Hangup()".to_string()),
+            None => steps.push(DIAL_HANGUP.to_string()),
         }
 
         let mut text = format!("[{context}]\n{}", exten_block("s", &steps));
@@ -1826,7 +1848,7 @@ impl<'a> AppTargets<'a> {
                 let steps = [
                     format!("UserEvent(YggStep,kind: sound,sound: {name})"),
                     format!("Playback({path})"),
-                    "Hangup()".to_string(),
+                    DIAL_HANGUP.to_string(),
                 ];
                 text.push_str(&format!(
                     "[{}]\n{}\n",
@@ -1841,7 +1863,7 @@ impl<'a> AppTargets<'a> {
         if used.hangup {
             let steps = [
                 "UserEvent(YggStep,kind: hangup)".to_string(),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ];
             text.push_str(&format!(
                 "[{}]\n{}\n",
@@ -1972,7 +1994,7 @@ impl<'a> AppTargets<'a> {
         steps.push(format!(
             "{label}UserEvent(YggStep,kind: external,number: {number},class: ${{FILTER(0-9a-zA-Z_*,${{YGG_XCLASS}})}},status: refused)"
         ));
-        steps.push("Hangup()".to_string());
+        steps.push(DIAL_HANGUP.to_string());
         for (index, (class, context, route, foreign, missing)) in branches.iter().enumerate() {
             steps.push(format!(
                 "(c{}){}",

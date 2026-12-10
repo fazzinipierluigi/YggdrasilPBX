@@ -432,7 +432,7 @@ async fn box_options_of_the_extension_are_saved_and_generated() {
     let dialplan =
         std::fs::read_to_string(f.state.asterisk_config_dir.join("extensions.conf")).unwrap();
     assert!(
-        dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100,35)\n"),
+        dialplan.contains("exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,35,,${CONTEXT},${EXTEN}))\n"),
         "{dialplan}"
     );
     assert!(

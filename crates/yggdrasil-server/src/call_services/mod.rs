@@ -62,16 +62,22 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use yggdrasil_ari::{
-    AppOriginate, AriBridge, AriChannel, AriClient, MuteDirection, StasisEvent, StasisMessage,
+    AppCreate, AppOriginate, AriBridge, AriChannel, AriClient, MuteDirection, StasisEvent,
+    StasisMessage,
 };
 use yggdrasil_db::{MongoContext, TenantSlug, TenantStatus};
 use yggdrasil_telephony::config_gen::{SERVICE_FALLBACK_VAR, SERVICES_APP};
 
 pub use reconcile::{ReconcileReport, reconcile};
 
-/// Operazioni ARI dei servizi di chiamata; nei test un finto.
+/// Operazioni ARI dei servizi di chiamata e delle chiamate in Stasis
+/// (`crate::calls`); nei test un finto.
 pub trait ServicesAri: Send + Sync {
     fn answer<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
+    /// Chiude il canale; uno già chiuso non è un errore. Per `AriClient`
+    /// manda `DELETE /channels/{id}?reason=normal`: `normal` è anche il
+    /// motivo che Asterisk usa quando manca, quindi per i servizi di
+    /// chiamata esistenti non cambia nulla.
     fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
     /// Fa sentire il tono di chiamata al canale.
     fn ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()>;
@@ -139,6 +145,14 @@ pub trait ServicesAri: Send + Sync {
     fn live_recording<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool>;
     /// La registrazione `name` è finita e salvata.
     fn stored_recording_exists<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool>;
+    /// Crea un canale senza chiamarlo, dentro l'applicazione Stasis della
+    /// richiesta (la gamba delle chiamate in Stasis); restituisce l'id.
+    fn create_channel<'a>(&'a self, request: &'a AppCreate) -> AriFuture<'a, String>;
+    /// Chiama un canale creato con `create_channel`, con `caller` come
+    /// canale che chiama; senza `timeout`.
+    fn dial<'a>(&'a self, channel: &'a str, caller: Option<&'a str>) -> AriFuture<'a, ()>;
+    /// Toglie il canale dal bridge.
+    fn remove_from_bridge<'a>(&'a self, bridge: &'a str, channel: &'a str) -> AriFuture<'a, ()>;
 }
 
 impl ServicesAri for AriClient {
@@ -147,7 +161,9 @@ impl ServicesAri for AriClient {
     }
 
     fn hangup<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
-        Box::pin(AriClient::hangup(self, channel))
+        // Motivo `normal` esplicito (spec delle chiamate in Stasis, §15): è
+        // anche quello che Asterisk usa senza motivo.
+        Box::pin(AriClient::hangup_with_reason(self, channel, "normal"))
     }
 
     fn ring<'a>(&'a self, channel: &'a str) -> AriFuture<'a, ()> {
@@ -295,6 +311,18 @@ impl ServicesAri for AriClient {
     fn stored_recording_exists<'a>(&'a self, name: &'a str) -> AriFuture<'a, bool> {
         Box::pin(AriClient::stored_recording_exists(self, name))
     }
+
+    fn create_channel<'a>(&'a self, request: &'a AppCreate) -> AriFuture<'a, String> {
+        Box::pin(AriClient::create_channel(self, request))
+    }
+
+    fn dial<'a>(&'a self, channel: &'a str, caller: Option<&'a str>) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::dial(self, channel, caller))
+    }
+
+    fn remove_from_bridge<'a>(&'a self, bridge: &'a str, channel: &'a str) -> AriFuture<'a, ()> {
+        Box::pin(AriClient::remove_from_bridge(self, bridge, channel))
+    }
 }
 
 /// Quello che serve alle sessioni oltre ad ARI.
@@ -383,12 +411,19 @@ pub struct ServicesShared {
     link: ServicesLink,
     /// Bus degli eventi in tempo reale (`GET /api/v1/events`).
     events: crate::events::EventBus,
+    /// Chiamate risposte nei bridge di `yggdrasil-calls` ([`crate::calls`]).
+    calls: crate::calls::CallRegistry,
 }
 
 impl ServicesShared {
     /// Bus degli eventi in tempo reale.
     pub fn events(&self) -> &crate::events::EventBus {
         &self.events
+    }
+
+    /// Registro delle chiamate in Stasis (`yggdrasil-calls`).
+    pub fn calls(&self) -> &crate::calls::CallRegistry {
+        &self.calls
     }
 
     /// Registro delle sale aperte.

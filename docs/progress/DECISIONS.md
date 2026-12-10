@@ -223,13 +223,41 @@
     oggi il dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS`).
   - Lo dimostrano le sezioni 16x della prova end-to-end, che restano verdi su debian-12 e
     alpine-3.22, e la sezione nuova `f4d`.
+  - Nota del 2026-12-10 (16l caso 11, spec §9): un'eccezione accettata sulle registrazioni. Se
+    chi chiama ha acceso il tasto `*1` e trasferisce alla cieca verso una destinazione che
+    registra, il tratto a richiesta (che gira sul chiamato, rimasto nel `Dial` del `;2`) resta
+    aperto fino a fine chiamata accanto alla registrazione della regola, e il `*1` del chiamato
+    dopo il trasferimento non dà il bip d'errore: `StopMixMonitor` e `ygg_recdeny` agiscono sul
+    `Local` messo da Asterisk al posto di chi chiama. Nessuno strumento ferma il tratto su un
+    altro canale con l'AMI spento; si riapre con il pezzo 5.
 - **Conseguenze**:
   - Due canali `Local` e un bridge in più per chiamata, e un WebSocket ARI in più
     (`app=yggdrasil-calls`).
   - Il `Dial()` scompare dal dialplan fuori da `sys_dial` e `sys_dleg` (un test lo garantisce).
   - `${HANGUPCAUSE}` dopo il `Dial()` diventa `${YGG_DIALCAUSE}`: la causa è una proprietà del
     canale che ARI non scrive.
+    Per lo stesso motivo (nota del 2026-12-09, prova del Task 1, V10) ogni `Hangup()` senza
+    argomento raggiungibile da chi chiama dopo il `Gosub` diventa `Hangup(${YGG_DIALCAUSE})`:
+    senza la causa del `Dial` Asterisk risponderebbe 603 invece di 404 o 486. Ripiego e
+    perimetro non cambiano.
   - Il server tiene un registro delle chiamate in Stasis per i pezzi 5 e 11.
+  - Nota del 2026-12-10: con la gamba il `Dial(…,X)` gira sul `;2`, quindi i tasti di chi
+    chiama (`*1`, `DYNAMIC_FEATURES`) valgono lì. Il `;2` scrive `__YGG_DIALER` con il proprio
+    nome e `sys_recanswer` porta `YGG_REC` e `DYNAMIC_FEATURES` su quel canale con
+    `EXPORT(${YGG_DIALER},…)`. La variabile la scrive solo il `;2`, nessun ingresso non fidato
+    la imposta e non passa fra tenant; con il `Dial()` classico è vuota e i passi si saltano.
+  - Nota del 2026-12-10: un esito `ANSWER` (conversazione già avvenuta) chiude chi chiama
+    invece di riportarlo nel dialplan, nella sessione e nella riconciliazione, come il
+    `Dial()` classico senza `g`: un `continue` richiamerebbe il membro successivo di un ring
+    group o di un filtro in ordine. Il server scrive `ANSWER,16` in `SHARED(YGG_SC_RESULT)`
+    alla risposta, così anche una chiamata finita senza esito del `;2` (trasferimento cieco
+    del chiamato con il server giù) non richiama la destinazione.
+  - Il registro chiamate è lo stesso per le due strade, con due eccezioni che vengono da Asterisk.
+    Nota del 2026-12-09, Task 3 del pezzo 4, spec §9.
+    - Dopo un `Dial()` senza risposta verso la voicemail, la causa di chiusura di chi chiama è
+      `16 Normal Clearing` in Stasis e `0 Unknown` con il `Dial()` classico. 16 è la causa vera
+      del BYE, quindi il collettore non la riscrive.
+    - Un rifiuto per occupato dura 0 ms in Stasis contro 2 ms.
   - Comportamenti di Asterisk 22.11 da provare prima del codice: bridge prima della risposta,
     `T` dopo `Stasis()`, `SHARED` e `IMPORT` fra canali, trasferimenti con gamba `Local`, tasto
     `*1` attraverso la gamba. La prova è il Task 1 del piano, e ogni comportamento ha un ripiego

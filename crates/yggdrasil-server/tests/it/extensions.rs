@@ -585,7 +585,9 @@ async fn put_valid_extension_updates_and_regenerates_config() {
 
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert_ne!(dialplan, sentinel);
-    assert!(dialplan.contains("exten => 100,1,Dial(PJSIP/acme-100)"));
+    assert!(dialplan.contains(
+        "exten => 100,1,Gosub(tenant-acme-sys_dial,s,1(PJSIP/acme-100,,,${CONTEXT},${EXTEN}))"
+    ));
 }
 
 #[tokio::test]

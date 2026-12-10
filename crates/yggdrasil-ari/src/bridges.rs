@@ -1,6 +1,8 @@
 //! Bridge, controllo dei canali e originate verso un'applicazione Stasis:
 //! le chiamate ARI dei servizi di chiamata (parcheggio, paging, filtro
-//! segretaria, sale di conferenza e la loro registrazione). Gli id di canale e di bridge sono codificati nel percorso.
+//! segretaria, sale di conferenza e la loro registrazione) e delle chiamate
+//! in Stasis (gamba `Local` creata e chiamata, chiusura con un motivo). Gli id
+//! di canale e di bridge sono codificati nel percorso.
 //! Nessun log riporta numeri di telefono.
 
 use std::collections::BTreeMap;
@@ -64,6 +66,25 @@ pub struct AppOriginate {
     /// Variabili di canale; gli header SIP passano come
     /// `PJSIP_HEADER(add,Nome)`.
     pub variables: BTreeMap<String, String>,
+}
+
+/// Richiesta di un canale creato senza chiamarlo, che entra subito
+/// nell'applicazione Stasis `app` (`POST /ari/channels/create`): la gamba
+/// `Local` delle chiamate in Stasis, chiamata dopo con [`AriClient::dial`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppCreate {
+    /// Endpoint, per esempio `Local/{uniqueid}@tenant-acme-sys_dleg/n`.
+    pub endpoint: String,
+    /// Applicazione Stasis che riceve il canale.
+    pub app: String,
+    /// Argomenti dello `StasisStart`, uniti da virgole nella richiesta.
+    pub app_args: Vec<String>,
+    /// Id del canale (`channelId`), scelto da chi lo crea.
+    pub channel_id: String,
+    /// Id della seconda metà di un `Local` (`otherChannelId`).
+    pub other_channel_id: String,
+    /// Canale di cui il nuovo è figlio (eredita il `linkedid`).
+    pub originator: Option<String>,
 }
 
 /// Corpo di `POST /channels`: l'unico campo letto è l'id.
@@ -409,6 +430,58 @@ impl AriClient {
             StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
             other => Err(AriError::UnexpectedStatus(other.as_u16())),
         }
+    }
+
+    /// Crea un canale senza chiamarlo e lo passa all'applicazione Stasis
+    /// (`POST /channels/create`); restituisce l'id del canale. Con un
+    /// `Local` il `;2` parte solo con [`Self::dial`].
+    pub async fn create_channel(&self, request: &AppCreate) -> Result<String, AriError> {
+        let url = self.url(&["channels", "create"]);
+        let app_args = request.app_args.join(",");
+        let mut query = vec![
+            ("endpoint", request.endpoint.as_str()),
+            ("app", request.app.as_str()),
+            ("appArgs", app_args.as_str()),
+            ("channelId", request.channel_id.as_str()),
+            ("otherChannelId", request.other_channel_id.as_str()),
+        ];
+        if let Some(originator) = &request.originator {
+            query.push(("originator", originator.as_str()));
+        }
+        let response = self
+            .request(Method::POST, &url)
+            .query(&query)
+            .send()
+            .await?;
+        match response.status() {
+            StatusCode::OK => Ok(response.json::<CreatedChannel>().await?.id),
+            StatusCode::UNAUTHORIZED => Err(AriError::Unauthorized),
+            other => Err(AriError::UnexpectedStatus(other.as_u16())),
+        }
+    }
+
+    /// Chiama un canale creato con [`Self::create_channel`]
+    /// (`POST /channels/{id}/dial`), con `caller` come canale che chiama.
+    /// Nessun `timeout`: il tempo di squillo è del dialplan.
+    pub async fn dial(&self, channel: &str, caller: Option<&str>) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel, "dial"]);
+        let mut request = self.request(Method::POST, &url);
+        if let Some(caller) = caller {
+            request = request.query(&[("caller", caller)]);
+        }
+        Self::expect_success(request.send().await).await
+    }
+
+    /// Chiude il canale con il motivo `reason` (`normal`, `busy`, …;
+    /// `DELETE /channels/{id}?reason=…`); uno già chiuso (404) non è un
+    /// errore.
+    pub async fn hangup_with_reason(&self, channel: &str, reason: &str) -> Result<(), AriError> {
+        let url = self.url(&["channels", channel]);
+        self.send_tolerating_missing(
+            self.request(Method::DELETE, &url)
+                .query(&[("reason", reason)]),
+        )
+        .await
     }
 
     /// Imposta lo stato di un device (`PUT /deviceStates/{name}`), per

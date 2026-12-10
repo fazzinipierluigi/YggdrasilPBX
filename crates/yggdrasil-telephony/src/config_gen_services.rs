@@ -152,7 +152,9 @@ use super::apps::{
     AppTargets, DENIED_SOUND, FOLLOW_ME_OFF_SOUND, FOLLOW_ME_ON_SOUND, follow_me_on_test, in_range,
     logged_target,
 };
-use super::{CALLER_NUMBER, FILTER_PASS_PATTERN, context_name, exten_block};
+use super::{
+    CALLER_NUMBER, DIAL_HANGUP, FILTER_PASS_PATTERN, context_name, dial_step, exten_block,
+};
 use crate::conference::ConferenceRoom;
 use crate::extension::{Extension, is_numeric_number};
 use crate::page_group::{PAGE_SECONDS_RANGE, PageGroup};
@@ -517,7 +519,7 @@ fn stasis_steps(
     steps.extend([
         format!("Stasis({SERVICES_APP},{args})"),
         format!("GotoIf($[\"${{STASISSTATUS}}\"=\"FAILED\"]?${{{SERVICE_FALLBACK_VAR}}})"),
-        "Hangup()".to_string(),
+        DIAL_HANGUP.to_string(),
     ]);
     steps
 }
@@ -687,9 +689,11 @@ pub(super) fn services_dialplan(
             format!(
                 "GotoIf($[! ${{DIALPLAN_EXISTS({internal_callers},${{{PARKER_VAR}}},1)}}]?{fallback})"
             ),
-            format!(
-                "Dial(Local/${{{PARKER_VAR}}}@{},{PARK_RETURN_RING_S})",
-                ring_context(slug)
+            dial_step(
+                slug,
+                &format!("Local/${{{PARKER_VAR}}}@{}", ring_context(slug)),
+                &PARK_RETURN_RING_S.to_string(),
+                "",
             ),
             format!("Goto({fallback})"),
         ];
@@ -793,7 +797,7 @@ pub(super) fn services_dialplan(
             &[
                 "Set(TIMEOUT(absolute)=0)".to_string(),
                 format!("Busy({BUSY_TONE_S})"),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ],
         ));
         text.push_str(&exten_block(
@@ -802,7 +806,7 @@ pub(super) fn services_dialplan(
                 "Answer()".to_string(),
                 format!("Set(CHANNEL(language)={language})"),
                 format!("Playback({DENIED_SOUND})"),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ],
         ));
         text.push_str(&format!("\n[{internal_callers}]\n"));
@@ -813,7 +817,7 @@ pub(super) fn services_dialplan(
         for extension in &callers {
             let number = extension.number.as_str();
             let mut steps = apps.phone_steps(number, "", &PARK_RETURN_RING_S.to_string(), "");
-            steps.push("Hangup()".to_string());
+            steps.push(DIAL_HANGUP.to_string());
             text.push_str(&exten_block(number, &steps));
         }
         text.push('\n');
@@ -974,9 +978,14 @@ fn filters_dialplan(
             .collect();
         if !legs.is_empty() {
             match filter.strategy {
-                FilterStrategy::RingAll => steps.push(format!("Dial({},{ring})", legs.join("&"))),
+                FilterStrategy::RingAll => {
+                    steps.push(dial_step(slug, &legs.join("&"), &ring.to_string(), ""));
+                }
                 FilterStrategy::Ordered => {
-                    steps.extend(legs.iter().map(|leg| format!("Dial({leg},{ring})")));
+                    steps.extend(
+                        legs.iter()
+                            .map(|leg| dial_step(slug, leg, &ring.to_string(), "")),
+                    );
                 }
             }
         }
@@ -984,7 +993,7 @@ fn filters_dialplan(
         text.push_str(&exten_block(FILTER_SCREEN_EXTEN, &steps));
         for (index, secretary) in secretaries.iter().enumerate() {
             let mut steps = apps.phone_steps(secretary, "", "", "");
-            steps.push("Hangup()".to_string());
+            steps.push(DIAL_HANGUP.to_string());
             text.push_str(&exten_block(&format!("m{}", index + 1), &steps));
         }
 
@@ -1019,10 +1028,10 @@ fn filters_dialplan(
                 ),
                 format!("Set(DB({key})=1)"),
                 format!("Playback({FOLLOW_ME_ON_SOUND})"),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
                 format!("(off)Set(DB({key})=0)"),
                 format!("Playback({FOLLOW_ME_OFF_SOUND})"),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ],
         ));
 
@@ -1104,7 +1113,7 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
             format!("Set(CHANNEL(language)={})", apps.language),
             super::vm::access_marker(""),
             format!("VoiceMailMain(@{mailboxes})"),
-            "Hangup()".to_string(),
+            DIAL_HANGUP.to_string(),
         ],
     ));
     let mut text = format!("[{context}]\n");
@@ -1123,7 +1132,7 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
                 ),
                 super::vm::access_marker(number),
                 format!("VoiceMailMain({number}@{mailboxes}{skip})"),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ],
         ));
     }
@@ -1181,7 +1190,7 @@ fn conferences_dialplan(
                 "Answer()".to_string(),
                 format!("Set(CHANNEL(language)={})", apps.language),
                 format!("Playback({DENIED_SOUND})"),
-                "Hangup()".to_string(),
+                DIAL_HANGUP.to_string(),
             ],
         ));
         text.push('\n');

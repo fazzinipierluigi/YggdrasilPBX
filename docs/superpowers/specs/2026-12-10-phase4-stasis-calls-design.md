@@ -125,11 +125,14 @@ come oggi.
 1. Il dialplan di chi chiama arriva al punto del `Dial()` e fa
    `Gosub(tenant-{slug}-sys_dial,s,1(<destinazioni>,<timeout>,<opzioni>,${CONTEXT},${EXTEN}))`.
 2. La subroutine scrive su chi chiama `YGG_SC_DIAL`, `YGG_SC_TIMEOUT`, `YGG_SC_OPTIONS`,
-   `YGG_SC_ORIGIN` (`<context>,<exten>`), azzera `YGG_SC_HANDLED`, scrive
+   `YGG_SC_ORIGIN` (`<context>,<exten>`), azzera `YGG_SC_HANDLED` e `SHARED(YGG_SC_RESULT)`, scrive
    `TIMEOUT(absolute)=3` ed entra in `Stasis(yggdrasil-calls,dial,{slug})`.
 3. Il server riceve `StasisStart` e per **prima cosa** scrive `TIMEOUT(absolute)=0` sul
    canale. Solo se questa scrittura riesce (204) continua; altrimenti abbandona (il canale è
-   già uscito per `T`).
+   già uscito per `T`). Poi azzera `SHARED(YGG_SC_RESULT)` di chi chiama, perché un esito
+   rimasto da un `Dial` precedente dello stesso canale non valga (se la scrittura fallisce,
+   ripiego). Il dialplan lo azzera anche lui (passo 2), come seconda difesa per un server
+   ripartito.
 4. Il server controlla che `{slug}` sia un tenant attivo e che, per un canale `PJSIP/…`,
    `tenant_of` dia lo stesso slug; altrimenti `continue` senza `YGG_SC_HANDLED` (ripiego).
 5. Crea il bridge `mixing` `ygg-call-{uniqueid}` e vi aggiunge chi chiama, ancora senza
@@ -146,15 +149,24 @@ come oggi.
    bridge, a chi chiama.
 8. **Risposta**: il `;1` va `Up`; il server risponde a chi chiama (se il bridge non l'ha già
    fatto) e registra la chiamata nel `CallRegistry`. La conversazione è nel bridge del server.
+   Il server scrive anche `SHARED(YGG_SC_RESULT)=ANSWER,16` su chi chiama (nota del
+   2026-12-10): se la chiamata finisce senza che il `;2` scriva il suo esito (il chiamato
+   trasferisce alla cieca e il trasferito finisce mentre il server è giù), la riconciliazione
+   trova `ANSWER` e chiude chi chiama invece di richiamare la destinazione. Se la scrittura
+   fallisce, la chiamata prosegue.
 9. **Fine dopo la risposta**: chi riaggancia per primo chiude la sua parte; il server chiude
    l'altra (`DELETE /channels/{id}`, motivo `normal`) e distrugge il bridge.
 10. **Nessuna risposta** (occupato, non raggiungibile, nessuna risposta, congestione): il `Dial()`
     del `;2` torna, il `;2` scrive `SHARED(YGG_SC_RESULT,${YGG_SC_FROM})=${DIALSTATUS},${HANGUPCAUSE}`
-    e riaggancia; il server vede la gamba distrutta, toglie chi chiama dal bridge, distrugge il
-    bridge, legge `SHARED(YGG_SC_RESULT)` da chi chiama e scrive `DIALSTATUS`,
+    e riaggancia; il server vede la gamba distrutta, distrugge il bridge, legge
+    `SHARED(YGG_SC_RESULT)` da chi chiama e scrive `DIALSTATUS`,
     `YGG_DIALCAUSE` e `YGG_SC_HANDLED=1`, poi `continue`. La subroutine fa `Return()` e il
     dialplan di chi chiama prosegue come dopo un `Dial()`: voicemail, `Busy()`, trunk
-    successivo, `Hangup()`.
+    successivo, `Hangup()`. Nessun `RemoveFromBridge` di chi chiama (nota del 2026-12-10):
+    distruggere il bridge ne toglie già chi chiama, che resta nell'applicazione; con chi chiama
+    già uscito un `RemoveFromBridge` darebbe un 404 da gestire, e un `DestroyBridge` fallito non
+    ferma la lettura dell'esito. Con l'esito `ANSWER` (risposta di cui l'evento è andato perso)
+    chi chiama viene chiuso, senza `continue`, come dopo una conversazione (§8.2).
 11. **Chi chiama riaggancia mentre squilla**: il server chiude la gamba; il `Dial()` interno
     annulla gli squilli come oggi.
 
@@ -166,9 +178,12 @@ come oggi.
   classico. Chi chiama resta nel bridge del server con il `;1` e parla con la destinazione.
 - **Chi chiama trasferisce** (è nel bridge del server): Asterisk mette nel bridge un `Local`
   al posto suo (`StasisStart` con `replace_channel`, prova del 2026-11-24, c1 e c2). Il server
-  lega il canale nuovo alla sessione della chiamata e non chiude nulla quando chi ha trasferito
-  esce; la sessione finisce quando nel bridge resta un canale solo e nessuna sostituzione è in
-  corso.
+  lega il canale nuovo alla sessione della chiamata al posto di chi chiama e **chiude chi ha
+  trasferito** (nota del 2026-12-10, f4d caso 7 bis): su Asterisk 22.11 il suo canale resta in
+  Stasis, fermo in `sys_dial`, senza `StasisEnd` né `ChannelDestroyed`, mentre con il `Dial()`
+  classico Asterisk lo chiude. Gamba e bridge restano; un 404 (il telefono ha già mandato il
+  BYE) non è un errore. La sessione finisce quando finisce chi chiama (il canale entrato al suo
+  posto) o la gamba.
 - **Attesa**: il re-INVITE `sendonly` del telefono arriva come oggi (`ChannelHold`); la musica
   d'attesa la avvia il `Local` dalla parte opposta (senza `/m`), con la classe suggerita dal
   telefono, o il driver del canale nel bridge. Il server non fa nulla in questo pezzo; l'attesa
@@ -184,9 +199,16 @@ come oggi.
 | server che cade con la gamba già creata | il bridge resta in Asterisk e la conversazione continua; alla riconnessione la riconciliazione (§8.4) chiude chi è rimasto solo e completa chi aspetta un esito | server, dopo |
 
 Il `Dial()` classico è lo stesso testo di oggi, eseguito sul canale di chi chiama dentro la
-subroutine, con `YGG_DIALCAUSE=${HANGUPCAUSE}` subito dopo. Il registro chiamate lo ricostruisce
+subroutine, con `YGG_DIALCAUSE` uguale a `${HANGUPCAUSE}` subito dopo (vuota se la causa è 0,
+§7.1). Il registro chiamate lo ricostruisce
 come oggi. Nessun rifiuto in nessun caso **[scelta mia]** (ADR-0005: aggiornamento con re-exec,
 riconnessione di ARI).
+
+Eccezione esplicita (nota del 2026-12-10): se il `continue` di chi chiama fallisce, il server
+lo riprova una volta; se fallisce ancora (non con 404 o 409, che vogliono dire canale già fuori
+da Stasis), riarma la guardia con `TIMEOUT(absolute)=1`, così l'estensione `T` porta al `Dial()`
+classico; solo se anche questa scrittura fallisce chiude il canale, che altrimenti resterebbe in
+Stasis senza guardia per sempre.
 
 ## 7. Dialplan
 
@@ -199,6 +221,7 @@ Argomenti: `ARG1` destinazioni, `ARG2` timeout (vuoto: nessuno), `ARG3` opzioni 
 ```
 [tenant-{slug}-sys_dial]
 exten => s,1,Set(YGG_SC_HANDLED=)
+ same => n,Set(SHARED(YGG_SC_RESULT)=)
  same => n,GotoIf($["${CHANNEL(channeltype)}"="Local"]?plain)
  same => n,Set(YGG_SC_DIAL=${ARG1})
  same => n,Set(YGG_SC_TIMEOUT=${ARG2})
@@ -209,13 +232,22 @@ exten => s,1,Set(YGG_SC_HANDLED=)
  same => n,Set(TIMEOUT(absolute)=0)
  same => n,GotoIf($["${YGG_SC_HANDLED}"="1"]?done)
  same => n(plain),Dial(${ARG1},${ARG2},${ARG3})
- same => n,Set(YGG_DIALCAUSE=${HANGUPCAUSE})
+ same => n,Set(YGG_DIALCAUSE=${IF($["${HANGUPCAUSE}"="0"]?:${HANGUPCAUSE})})
  same => n(done),Return()
 exten => T,1,Set(TIMEOUT(absolute)=0)
  same => n,Goto(s,plain)
 ```
 
 Testo esatto lasciato a chi costruisce, purché i passi, i nomi e l'ordine siano questi.
+
+Nota del 2026-12-10: `Set(SHARED(YGG_SC_RESULT)=)` è una seconda difesa contro l'esito di un
+`Dial` precedente dello stesso canale, se il server riparte prima di azzerarlo lui (§6.2,
+passo 3).
+
+Nota del 2026-12-09 (revisione del Task 2): con la causa 0 (nessuna causa, per esempio un
+`Dial()` senza risposta) `YGG_DIALCAUSE` resta vuota. `Hangup(${YGG_DIALCAUSE})` diventa allora
+`Hangup()`, mentre `Hangup(0)` su Asterisk 22.11 scrive
+`WARNING Invalid cause given to Hangup()`. Il server scrive già vuota per l'esito illeggibile.
 
 ### 7.2 Gamba `tenant-{slug}-sys_dleg`
 
@@ -225,6 +257,7 @@ exten => _X.,1,Set(YGG_SC_FROM=${FILTER(0-9.,${EXTEN})})
  same => n,Set(CALLERID(all)=${IMPORT(${YGG_SC_FROM},CALLERID(all))})
  same => n,Set(CALLERID(pres)=${IMPORT(${YGG_SC_FROM},CALLERID(pres))})
  same => n,ExecIf($["${IMPORT(${YGG_SC_FROM},<V>)}"!=""]?Set(__<V>=${IMPORT(${YGG_SC_FROM},<V>)}))   ; per ogni V di LEG_INHERITED_VARS
+ same => n,Set(__YGG_DIALER=${CHANNEL(name)})
  same => n,Dial(${IMPORT(${YGG_SC_FROM},YGG_SC_DIAL)},${IMPORT(${YGG_SC_FROM},YGG_SC_TIMEOUT)},${IMPORT(${YGG_SC_FROM},YGG_SC_OPTIONS)})
  same => n,Set(SHARED(YGG_SC_RESULT,${YGG_SC_FROM})=${DIALSTATUS},${HANGUPCAUSE})
  same => n,Hangup()
@@ -237,6 +270,14 @@ exten => _X.,1,Set(YGG_SC_FROM=${FILTER(0-9.,${EXTEN})})
   `TOUCH_MIXMONITOR_PREFIX`, `YGG_FM_EXT`, `YGG_FM_OUT`, `YGG_REC`, `YGG_REC_TRUNK`,
   `YGG_XCLASS`. Un test fallisce se il dialplan generato scrive un `Set(__X=` o `Set(_X=` con
   una `X` fuori dall'elenco.
+- `YGG_DIALER` (`DIALER_VAR`, nota del 2026-12-10): nome del `;2`, ereditato dai canali
+  chiamati. Il tasto `*1` e i `DYNAMIC_FEATURES` di chi chiama valgono sul canale che esegue il
+  `Dial(…,X)`, cioè sul `;2`, non su `MASTER_CHANNEL`: la subroutine `sys_recanswer` lo usa con
+  `Set(EXPORT(${YGG_DIALER},__YGG_REC)=1)` e
+  `Set(EXPORT(${YGG_DIALER},__DYNAMIC_FEATURES)=ygg_recdeny)`. Con il `Dial()` classico è vuota
+  e quei passi si saltano. Sicurezza: la scrive solo il `;2` in `sys_dleg`, con il nome del
+  proprio canale; nessun ingresso non fidato (argomenti, CallerID, header SIP) la imposta, e
+  non passa fra tenant perché la ereditano solo i canali chiamati da quel `;2`.
 - Le variabili dell'endpoint (`set_var`: `TRANSFER_CONTEXT`, `YGG_OUT_CID`, `YGG_OD`,
   `YGG_REC_OUT`, `YGG_SECURE_CTX`) restano sui canali dei telefoni e non servono alla gamba:
   regole delle rotte, CallerID in uscita e registrazioni si valutano prima del `Gosub`.
@@ -251,6 +292,14 @@ exten => _X.,1,Set(YGG_SC_FROM=${FILTER(0-9.,${EXTEN})})
   non può scrivere (V5 del §17) **[scelta mia]**. `DIALSTATUS` resta.
 - Nessun `Dial()` usa `g`, `G()` o `F()`: un test lo controlla, perché con queste opzioni il
   dialplan proseguirebbe sul `;2` dopo la risposta invece che su chi chiama.
+- **Nota del 2026-12-09 (Task 1, V10)**: ogni `Hangup()` senza argomento dei context del tenant
+  che il canale di chi chiama può raggiungere dopo il `Gosub` (fine della rotta in uscita,
+  destinazione «riaggancia», fine degli exten dopo il `Dial`) diventa
+  `Hangup(${YGG_DIALCAUSE})`; restano `Hangup()` gli exten `h` e le subroutine degli hangup
+  handler. Con la strada di Stasis il canale di chi chiama non ha la causa del `Dial` (ARI non la
+  scrive, V5) e `Hangup()` chiude con 16, che chan_pjsip manda come 603 al posto di 404 o 486
+  (provato). Con il `Dial()` classico `YGG_DIALCAUSE` è la causa che il canale ha già: il codice
+  resta quello di oggi. Test `hangup_keeps_dial_cause`.
 - Un test (`no_bare_dial`) controlla che nel dialplan generato di un tenant con tutte le
   funzioni non ci sia `Dial(` fuori da `sys_dial` e `sys_dleg`.
 - Ogni tenant ha sempre `sys_dial` e `sys_dleg`, anche senza interni.
@@ -262,7 +311,8 @@ In `yggdrasil_telephony::config_gen`: `pub const CALLS_APP: &str = "yggdrasil-ca
 `pub fn dial_leg_context(slug: &str) -> String` (`tenant-{slug}-sys_dleg`);
 `pub const DIAL_GUARD_S: u32 = 3`; costanti dei nomi di variabile
 (`SC_DIAL_VAR`, `SC_TIMEOUT_VAR`, `SC_OPTIONS_VAR`, `SC_ORIGIN_VAR`, `SC_HANDLED_VAR`,
-`SC_RESULT_VAR`, `DIAL_CAUSE_VAR`); `pub const LEG_INHERITED_VARS: [&str; 11]`.
+`SC_RESULT_VAR`, `SC_FROM_VAR`, `DIAL_CAUSE_VAR`, `DIALER_VAR`); `pub const
+LEG_INHERITED_VARS: [&str; 11]`.
 
 ## 8. Applicazione `yggdrasil-calls` nel server
 
@@ -282,27 +332,34 @@ vive in `ServicesShared` (`state.services.calls()`), come il bus del pezzo 3 **[
 
 ### 8.2 Macchina a stati
 
-Stati: `Guarding` (timeout da annullare) → `Bridging` (bridge e gamba in creazione) →
-`Ringing` → `Talking` → `Closing`; più `Resulting` (esito da applicare) e `Abandoned`.
+Stati (nomi del codice, `calls::session::State`): `Idle` → `Guarding` (timeout da annullare)
+→ `Checking` (tenant in controllo) → `Ringing` (bridge e gamba richiesti, la gamba squilla) →
+`Talking` → `Closed`; più `Resulting` (esito da applicare) e `Abandoned`.
 
 | Ingresso | Stato | Azioni |
 |---|---|---|
 | `Start { caller, args: ["dial", slug] }` | — | `ClearGuard(caller)` |
-| `GuardCleared` | `Guarding` | `CheckTenant`; poi `CreateBridge`, `AddToBridge(caller)`, `CreateLeg`, `AddToBridge(leg)`, `DialLeg` |
+| `GuardCleared` | `Guarding` | `SetVar SHARED(YGG_SC_RESULT)=` vuota (nota 2026-12-09: azzera l'esito di un `Dial` precedente dello stesso canale; se fallisce, ripiego), `CheckTenant`; poi `CreateBridge`, `AddToBridge(caller)`, `CreateLeg`, `AddToBridge(leg)`, `DialLeg` |
 | `GuardFailed` (404/409) | `Guarding` | nessuna; `Abandoned` |
 | `TenantRejected` o errore ARI prima di `DialLeg` | qualsiasi prima di `Ringing` | `DestroyBridge` se creato, `HangupLeg` se creata, `Continue(caller)` senza `YGG_SC_HANDLED` |
-| `LegAnswered` | `Ringing` | `Answer(caller)` (idempotente), `Register` |
-| `LegDestroyed` | `Ringing` | `RemoveFromBridge(caller)`, `DestroyBridge`, `ReadResult(caller)` |
-| `Result(status, cause)` | `Resulting` | `SetVar DIALSTATUS`, `SetVar YGG_DIALCAUSE`, `SetVar YGG_SC_HANDLED=1`, `Continue(caller)` |
-| `Result` vuoto o illeggibile | `Resulting` | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=0`, `YGG_SC_HANDLED=1`, `Continue` **[scelta mia]** |
+| `LegAnswered` | `Ringing` | `Answer(caller)` (idempotente; se fallisce si prosegue), `Register`, `SetVar SHARED(YGG_SC_RESULT)=ANSWER,16` in un lotto di chiusura (§6.2 passo 8) |
+| `LegDestroyed` | `Ringing` | `DestroyBridge`, `ReadResult(caller)` (niente `RemoveFromBridge`, §6.2 passo 10) |
+| `Result(status, cause)` | `Resulting` | `SetVar DIALSTATUS`, `SetVar YGG_DIALCAUSE` (vuota se la causa è `0`, come il dialplan dopo il `Dial()` classico), `SetVar YGG_SC_HANDLED=1`, `Continue(caller)` |
+| `Result(ANSWER, _)` | `Resulting` | `Hangup(caller)`, senza `continue` (nota 2026-12-10: la conversazione c'è stata; un `continue` richiamerebbe il membro successivo di un ring group o di un filtro in ordine) |
+| `Result` vuoto o illeggibile | `Resulting` | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE` vuota, `YGG_SC_HANDLED=1`, `Continue` **[scelta mia]** (nota 2026-12-09: vuota e non `0`, perché `Hangup(0)` scrive un avviso e chiude con 16 come `Hangup()` vuoto) |
 | `LegDestroyed` o `CallerDestroyed` | `Talking` | `Hangup` dell'altra parte, `DestroyBridge`, `Unregister` |
 | `CallerDestroyed` | `Ringing` o prima | `HangupLeg` se c'è, `DestroyBridge` se c'è |
-| `Transfer { channel, replaced }` | `Talking` | lega `channel` alla sessione al posto di `replaced`; nessuna chiusura |
+| `Transfer { channel, replaced }` | `Talking` | lega `channel` alla sessione al posto di `replaced`; se `replaced` è chi chiama, `Hangup(replaced)` in un lotto di chiusura (§6.3); gamba e bridge restano |
 | `Reconnected` | qualsiasi | la sessione rilegge bridge e canali (§8.4) |
 
 `Start` con `args[0] = "leg"` è la gamba: non apre una sessione (il dispatcher l'ha legata
 prima di crearla, con l'id scelto). `Start` con argomenti sconosciuti: `continue` senza
 `YGG_SC_HANDLED`.
+
+Ogni `Continue` passa per `continue_caller` (nota del 2026-12-10): 404 o 409 vogliono dire
+canale già fuori da Stasis e non c'è altro da fare; un altro errore si riprova una volta, poi
+`TIMEOUT(absolute)=1`, poi `Hangup` solo se fallisce anche quella scrittura (eccezione del
+§6.4).
 
 ### 8.3 ARI
 
@@ -315,19 +372,42 @@ prima di crearla, con l'id scelto). `Start` con argomenti sconosciuti: `continue
   `call_services` e quello nuovo dei test di `calls` li implementano.
 - Nessun nuovo `StasisEvent`: bastano `Start`, `End`, `Answered`, `Destroyed`, `Transfer`,
   `Connected`.
+- Nota del 2026-12-10 (f4d): `POST /channels/create` risponde prima che la gamba sia entrata
+  nell'applicazione, e un `addChannel` subito dopo può avere 422 («Channel not in Stasis
+  application», circa una chiamata su sei). Solo per `AddToBridge` e solo con 422 il runner
+  riprova, al più 20 volte ogni 50 ms; poi l'errore va come gli altri (ripiego). 404, 409 e
+  gli altri errori non si riprovano. Due conseguenze accettate: durante i tentativi la
+  sessione non legge i suoi eventi, quindi resta sorda fino a 1 s (gli eventi aspettano in
+  coda e arrivano dopo); lo spegnimento interrompe i tentativi, ma non la `sleep` in corso,
+  che dura al più 50 ms.
 
 ### 8.4 Riconciliazione
 
 A ogni `Connected` del WebSocket di `yggdrasil-calls` (e all'avvio), dopo
 `GET /channels` e `GET /bridges`:
 - bridge `ygg-call-*` con un canale solo e nessuna sessione viva: si chiude il canale e il
-  bridge;
+  bridge; se il canale è chi chiama, anche già `Up`, si distrugge il bridge e lo si tratta
+  come il caso di chi aspetta un esito (nota 2026-12-09);
 - bridge `ygg-call-*` vuoto: si distrugge;
 - canale di chi chiama in `yggdrasil-calls` senza bridge e senza gamba: se
   `SHARED(YGG_SC_RESULT)` ha un esito, lo si applica come al passo 10 del §6.2; altrimenti
   `continue` senza `YGG_SC_HANDLED` (ripiego);
 - bridge con due canali vivi: si ricostruisce la sessione `Talking` e la si registra nel
-  `CallRegistry` (il pezzo 5 potrà controllarla).
+  `CallRegistry` (il pezzo 5 potrà controllarla) se il `;1` della gamba è `Up` (o se al suo
+  posto c'è un canale entrato con un trasferimento); altrimenti la gamba squilla ancora e si
+  ricostruisce una sessione `Ringing` non registrata (nota 2026-12-09). Per una sessione
+  `Talking` ricostruita il server scrive `SHARED(YGG_SC_RESULT)=ANSWER,16` su chi chiama, come
+  alla risposta (§6.2 passo 8). Un `;1` ancora `Down` (creato e mai chiamato) non squillerà: si
+  chiudono gamba e bridge e chi chiama riceve l'esito o il ripiego (nota 2026-12-10);
+- `;1` di una gamba (in Stasis con `leg,{slug}`) fuori da ogni bridge e senza sessione: si
+  chiude (nota 2026-12-09). Il `;2` (`ygg-leg-{uniqueid}-2`) **non viene mai chiuso** dalla
+  riconciliazione: non sta in un bridge né in una sessione ed è la chiamata viva verso i
+  destinatari (nota 2026-12-10);
+- con l'esito `ANSWER` chi chiama viene chiuso, senza `continue` (nota 2026-12-10), come nella
+  sessione (§8.2); gli altri esiti come al passo 10 del §6.2.
+
+Prima di ogni `continue` della riconciliazione si ricontrolla che nessuna sessione possieda il
+canale.
 
 ### 8.5 Registro per i pezzi 5 e 11
 
@@ -358,6 +438,44 @@ Prova: coppie di fixture registrate nel Task 1 (§17) per la stessa scena con le
 test confronta i due record dopo aver tolto id, istanti e durate (che devono essere positivi in
 entrambi). I test esistenti del collettore e di `cdr_writer` restano invariati.
 
+Nota del 2026-12-09 (Task 3, prova sulle fixture del Task 1): due differenze vengono da
+Asterisk, non dal collettore, e il collettore non le corregge.
+- Dopo un `Dial()` senza risposta verso la voicemail, la causa di chiusura di chi chiama
+  (`detail` del passo `hangup`) vale `16 Normal Clearing` in Stasis e `0 Unknown` con il `Dial()`
+  classico. Il `Dial()` classico copia su chi chiama la causa 0 del telefono che non ha risposto;
+  in Stasis il `Dial()` è del `;2`. 16 è la causa vera del BYE, quindi il collettore non la
+  riscrive.
+- Con il telefono occupato lo squillo dura 0 ms in Stasis (`Dial` e `BUSY` nello stesso istante)
+  e 2 ms con il `Dial()` classico: è lo stesso rifiuto immediato, e non si vede.
+
+Il test (`cdr_stasis::stasis_path_same_record`) controlla i valori esatti delle due strade e
+confronta il resto.
+- Gli `offset_ms` dei passi si confrontano con una tolleranza di 600 ms.
+- Gli squilli paralleli entro 50 ms si confrontano a meno dell'ordine.
+
+Nota del 2026-12-09 (16l, caso 11): differenza accettata, non corretta.
+- Scena: chi chiama ha acceso il tasto `*1` e trasferisce alla cieca verso una coda (o un'altra
+  destinazione) con una regola di registrazione.
+- Il tratto a richiesta gira sul canale del chiamato: `automixmon` avvia `MixMonitor` sull'altro
+  canale del bridge, cioè sul telefono chiamato.
+- Con il `Dial()` classico entra nella coda il canale del chiamato. `StopMixMonitor()` di
+  `sys_recstart` chiude il tratto e `ygg_recdeny` arriva sul suo canale.
+- In Stasis il chiamato resta nel `Dial` del `;2`. Nella coda entra il `Local` messo da
+  Asterisk al posto di chi chiama: `StopMixMonitor()` e `ygg_recdeny` agiscono su quel `Local`.
+- Conseguenza: il tratto a richiesta resta aperto fino alla fine della chiamata, insieme alla
+  registrazione della coda. Il suo marcatore `on_demand` arriva alla chiusura. Dopo il
+  trasferimento il tasto `*1` del chiamato non dà il bip d'errore.
+- Perché non si corregge:
+  - `StopMixMonitor` agisce solo sul canale che lo esegue;
+  - nessuna funzione del dialplan ferma un `MixMonitor` su un altro canale;
+  - `ChannelRedirect` del chiamato romperebbe il `Dial` del `;2`;
+  - l'azione AMI `StopMixMonitor` richiede l'AMI, spento per scelta (`check-security`,
+    controllo 13);
+  - ARI non ferma un `MixMonitor` e non esegue dialplan su un canale fuori da Stasis;
+  - un `SendDTMF(*1)` verso la gamba commuta il tasto senza sapere se il tratto è aperto.
+- Si riapre con il pezzo 5, se il server prende i trasferimenti, o con un modo di fermare il
+  tratto da ARI.
+
 ## 10. Eventi del pezzo 3
 
 - `call.*` nascono dallo stesso `Collector` (§9): stessi tipi, stesso `data.call`, stesso `id`
@@ -380,9 +498,9 @@ entrambi). I test esistenti del collettore e di `cdr_writer` restano invariati.
 | BLF e hint | canali dei telefoni invariati | 16q, f4d caso 2 |
 | CallerID e nome dalla rubrica verso il chiamato | `CALLERID(all)` e `pres` importati dal `;2` (V3) | 16h, 16t, f4d |
 | CallerID in uscita, classi, regole delle rotte | valutati prima del `Gosub` | 16h, 16k, f4d caso 4 |
-| registrazioni (regole, avviso, tasto `*1`) | `MixMonitor` sul canale di chi chiama o del chiamato come oggi; `*1` attraverso la gamba (V8) | 16l, 16n |
+| registrazioni (regole, avviso, tasto `*1`) | `MixMonitor` sul canale di chi chiama o del chiamato come oggi; `*1` attraverso la gamba (`sys_recanswer` porta `__YGG_REC` e `__DYNAMIC_FEATURES` sul `;2` con `EXPORT(${YGG_DIALER},…)`, §7.2, nota del 2026-12-10; V8: il tratto parte sul chiamato, il marcatore `on_demand` arriva con `last` vuoto e i tratti si trovano dal `linkedid`, nota del 2026-12-09; con un trasferimento cieco di chi chiama verso una destinazione che registra il tratto resta aperto, differenza accettata in §9) | 16l, 16n |
 | musica d'attesa | `Local` senza `/m` o driver del canale (V6) | f4c caso 8, f4d caso 6 |
-| codici di risposta (486, 480, 404, 503, voicemail) | prodotti dal dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS` | 16h, 16j, f4d caso 5 |
+| codici di risposta (486, 480, 404, 503, voicemail) | prodotti dal dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS`; dopo un `Dial` fallito `Hangup(${YGG_DIALCAUSE})` al posto di `Hangup()` (nota del 2026-12-09, V10, §7.3) | 16h, 16j, f4d caso 5 |
 | trasferimenti dal telefono | §6.3 (V7) | 16i, f4c caso 7, f4d caso 7 |
 
 ## 12. Sicurezza e dati
@@ -393,6 +511,8 @@ entrambi). I test esistenti del collettore e di `cdr_writer` restano invariati.
 - Il server accetta una sessione solo per un tenant attivo e, per un canale `PJSIP/…`, solo se
   `tenant_of` dà lo stesso slug: un dialplan manomesso non porta una chiamata nel bridge di un
   altro tenant.
+- `YGG_DIALER` la scrive solo il `;2` in `sys_dleg` (§7.2): nessun ingresso non fidato la
+  imposta e non passa fra tenant.
 - Log: id di canali, `linkedid`, slug, stati e codici; mai numeri, nomi, CallerID.
 - Controllo 13 di `check-security` (AMI spento) invariato; nessuna porta nuova.
 
@@ -419,11 +539,13 @@ Asterisk.
 | bridge | tipo `mixing`, id `ygg-call-{uniqueid}` |
 | guardia | `TIMEOUT(absolute)=3` prima di `Stasis()`; il server scrive `TIMEOUT(absolute)=0` come prima azione |
 | variabili su chi chiama | `YGG_SC_DIAL`, `YGG_SC_TIMEOUT`, `YGG_SC_OPTIONS`, `YGG_SC_ORIGIN` (`<context>,<exten>`), `YGG_SC_HANDLED` (`1` dal server), `DIALSTATUS`, `YGG_DIALCAUSE` |
-| esito della gamba | `SHARED(YGG_SC_RESULT)` su chi chiama = `<DIALSTATUS>,<HANGUPCAUSE>` |
-| variabili della gamba | `YGG_SC_FROM` (`uniqueid` di chi chiama) e le `LEG_INHERITED_VARS` (11) |
+| esito della gamba | `SHARED(YGG_SC_RESULT)` su chi chiama = `<DIALSTATUS>,<HANGUPCAUSE>`; il server lo azzera (valore vuoto) dopo `TIMEOUT(absolute)=0`, a ogni ingresso (nota 2026-12-09), e lo azzera anche `sys_dial` (nota 2026-12-10) |
+| variabili della gamba | `YGG_SC_FROM` (`uniqueid` di chi chiama), le `LEG_INHERITED_VARS` (11) e `__YGG_DIALER=${CHANNEL(name)}` (`DIALER_VAR`, nota del 2026-12-10) |
+| esito alla risposta | `SHARED(YGG_SC_RESULT)=ANSWER,16` su chi chiama (nota del 2026-12-10); con `ANSWER` chi chiama si chiude |
+| `addChannel` della gamba | 422 riprovato al più 20 volte ogni 50 ms (nota del 2026-12-10) |
 | `dial` della gamba | `POST /channels/{leg}/dial?caller={chi chiama}`, senza `timeout` |
 | fine dopo la risposta | `DELETE /channels/{id}?reason=normal` dell'altra parte |
-| esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE=0` |
+| esito illeggibile | `DIALSTATUS=CHANUNAVAIL`, `YGG_DIALCAUSE` vuota (nota 2026-12-09: era `0`; `Hangup(0)` su Asterisk 22.11 scrive un avviso e chiude con 16) |
 | riconnessione | attesa da 1 s a 30 s come `yggdrasil_ari::stasis`; riconciliazione a ogni `Connected` |
 | e2e | sezione `f4d`, `[f4d]=16c` in `e2e_select`, dopo la `f4c` e prima della 17; interni 152, 153 e 154 (porte 5111, 5112 e 5113), DID `0612000152`, chiamante esterno `0699887755`, variabili e file con il prefisso `f4d_`, tutti verificati liberi nell'intero script |
 
@@ -469,6 +591,18 @@ un esito che non ha ripiego ferma l'esecutore, che chiede al coordinatore.
 | V8 | tasto `*1` di chi chiama (`X`) attraverso bridge e gamba | il tratto registrato parte, l'hangup handler emette il suo `UserEvent` | la subroutine fa il `Dial()` classico quando `YGG_OD_DIAL` di chi chiama contiene `X` (chi chiama può registrare a richiesta): quelle chiamate non sono controllabili dall'API, limite scritto |
 | V9 | variabili ereditate | le `LEG_INHERITED_VARS` arrivano al chiamato; si annota se `originator` le eredita già | nessuno (l'import esplicito resta comunque) |
 | V10 | codici con la strada di Stasis: occupato (486 dal telefono e `Busy()` del dialplan), non registrato, nessuna risposta verso la voicemail | stesso codice SIP e stessi messaggi verso chi chiama del `Dial()` classico | nessuno: ci si ferma e si chiede |
+
+**Esito della prova (nota del 2026-12-09, `docs/progress/tasks/2026-12-10-prova-stasis-chiamate.md`)**:
+V1-V7 e V9 **REALIZZABILI**, nessun ripiego applicato (bridge prima della risposta con 180, 183 e
+audio; guardia `T` a 3,0 s con il WebSocket aperto e 409 sulla scrittura tardiva;
+`STASISSTATUS=FAILED` immediato con l'app non connessa; `IMPORT` e `SHARED` per `uniqueid`;
+squillo oltre 60 s; musica d'attesa nelle due direzioni; i quattro trasferimenti; le variabili
+`__` arrivano già con `originator`). V8 **REALIZZABILE CON AVVERTENZA**: il tratto del tasto `*1`
+parte sul chiamato e il marcatore dell'hangup handler di chi chiama ha `last` vuoto; i tratti si
+trovano dal `linkedid` come oggi, nessun ripiego. V10 **REALIZZABILE CON AVVERTENZA**: i casi
+della tabella danno gli stessi codici, ma un `Hangup()` senza argomento dopo un `Dial` fallito dà
+603 con Stasis (404 o 486 col `Dial()` classico); il §17 non ha ripiego e il Task 1 ha deciso
+(Ruling) `Hangup(${YGG_DIALCAUSE})` nel generatore (§7.3, §11).
 
 Il Task 1 registra anche le **coppie di fixture** (WebSocket `subscribeAll`, come
 `run_events`) per la stessa scena con le due strade (la seconda con la subroutine forzata a
