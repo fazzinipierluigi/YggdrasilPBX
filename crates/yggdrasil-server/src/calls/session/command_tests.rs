@@ -59,16 +59,20 @@ fn marker(kind: &'static str, vars: &[(&'static str, &str)]) -> Action {
     }
 }
 
+/// Marcatori dei comandi: in un lotto, un loro errore non disfa nulla.
 fn hold_marker() -> Action {
-    marker("api_hold", &[("party", "")])
+    close(vec![marker("api_hold", &[("party", "")])])
 }
 
 fn resume_marker() -> Action {
-    marker("api_resume", &[("party", "")])
+    close(vec![marker("api_resume", &[("party", "")])])
 }
 
 fn transfer_marker(mode: &str) -> Action {
-    marker("api_transfer", &[("from", ""), ("mode", mode)])
+    close(vec![marker(
+        "api_transfer",
+        &[("from", ""), ("mode", mode)],
+    )])
 }
 
 fn ok() -> Action {
@@ -129,11 +133,24 @@ fn drive(session: &mut CallSession, input: Input, fails: impl Fn(&Action) -> boo
                         next = Some(Input::AriFailed);
                         break;
                     }
+                    if step == Action::Proceed {
+                        next = Some(Input::Proceed);
+                    }
                 }
             }
         }
     }
     attempted
+}
+
+/// `on` più il resto di un comando chiesto con `Proceed`, come il runner
+/// quando il primo passo riesce.
+fn run(session: &mut CallSession, input: Input) -> Vec<Action> {
+    let mut actions = session.on(input);
+    if actions.last() == Some(&Action::Proceed) {
+        actions.extend(session.on(Input::Proceed));
+    }
+    actions
 }
 
 fn replies(actions: &[Action]) -> Vec<Action> {
@@ -167,17 +184,17 @@ fn talking() -> CallSession {
 /// `Caller` ha messo in attesa `Leg`.
 fn held() -> CallSession {
     let mut session = talking();
-    session.on(command(Command::Hold, Some(Side::Caller)));
+    run(&mut session, command(Command::Hold, Some(Side::Caller)));
     session
 }
 
 /// `Caller` consulta `TO`; `Leg` in attesa; la consultazione squilla.
 fn consulting() -> CallSession {
     let mut session = talking();
-    session.on(command(
-        transfer(TO, TransferMode::Attended),
-        Some(Side::Caller),
-    ));
+    run(
+        &mut session,
+        command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
+    );
     session
 }
 
@@ -191,10 +208,10 @@ fn consulting_answered() -> CallSession {
 /// `Caller` ha trasferito alla cieca `Leg` verso `TO`, che squilla.
 fn transferring() -> CallSession {
     let mut session = talking();
-    session.on(command(
-        transfer(TO, TransferMode::Blind),
-        Some(Side::Caller),
-    ));
+    run(
+        &mut session,
+        command(transfer(TO, TransferMode::Blind), Some(Side::Caller)),
+    );
     session
 }
 
@@ -306,11 +323,14 @@ fn with_actor_fills_party_and_consult() {
     );
     assert_eq!(
         hold_marker().with_actor("101"),
-        marker("api_hold", &[("party", "101")])
+        close(vec![marker("api_hold", &[("party", "101")])])
     );
     assert_eq!(
         transfer_marker("blind").with_actor("101"),
-        marker("api_transfer", &[("from", "101"), ("mode", "blind")])
+        close(vec![marker(
+            "api_transfer",
+            &[("from", "101"), ("mode", "blind")]
+        )])
     );
     assert_eq!(Action::DialLeg.with_actor("101"), Action::DialLeg);
 }
@@ -509,11 +529,11 @@ fn c2c_leg_failure_closes_without_continue() {
 fn c2c_commands_while_originating() {
     let mut session = c2c_originating();
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Caller))),
+        run(&mut session, command(Command::Hold, Some(Side::Caller))),
         [err(CommandError::NotAnswered)]
     );
     assert_eq!(
-        session.on(command(Command::Hangup, None)),
+        run(&mut session, command(Command::Hangup, None)),
         [close(vec![hangup(C2C), Action::Unregister]), ok()]
     );
     assert!(session.is_finished());
@@ -534,10 +554,10 @@ fn ring_tone_before_dial() {
 
     // Cieco: su `T`, dopo il ritorno dall'attesa, prima di `DialConsult`.
     let mut session = held();
-    let actions = flat(&session.on(command(
-        transfer(TO, TransferMode::Blind),
-        Some(Side::Caller),
-    )));
+    let actions = flat(&run(
+        &mut session,
+        command(transfer(TO, TransferMode::Blind), Some(Side::Caller)),
+    ));
     let back = actions.iter().position(|a| *a == to_main(LEG));
     let start = actions.iter().position(|a| *a == tone(LEG, CNS));
     let dial = actions.iter().position(|a| *a == dial_consult(LEG));
@@ -552,10 +572,10 @@ fn ring_tone_before_dial() {
 
     // Assistito: sul lato di chi agisce, prima di `DialConsult`.
     let mut session = talking();
-    let actions = flat(&session.on(command(
-        transfer(TO, TransferMode::Attended),
-        Some(Side::Caller),
-    )));
+    let actions = flat(&run(
+        &mut session,
+        command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
+    ));
     let start = actions.iter().position(|a| *a == tone(UID, CNS));
     let dial = actions.iter().position(|a| *a == dial_consult(UID));
     assert!(start.is_some() && start < dial, "{actions:?}");
@@ -598,7 +618,7 @@ fn c2c_commands_after_answer() {
     // verso D.
     let mut session = c2c_talking();
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Caller))),
+        run(&mut session, command(Command::Hold, Some(Side::Caller))),
         [
             to_hold(C2C_LEG),
             Action::StartHoldMusic,
@@ -657,7 +677,7 @@ fn phone_call_registered_while_ringing() {
 #[test]
 fn hangup_while_ringing_closes_caller_without_continue() {
     let mut session = ringing();
-    let actions = session.on(command(Command::Hangup, None));
+    let actions = run(&mut session, command(Command::Hangup, None));
     assert_eq!(
         actions,
         [
@@ -689,7 +709,7 @@ fn command_while_ringing_conflict() {
         ] {
             let mut session = ringing();
             assert_eq!(
-                session.on(command(cmd.clone(), side)),
+                run(&mut session, command(cmd.clone(), side)),
                 [err(CommandError::NotAnswered)],
                 "{cmd:?}"
             );
@@ -699,12 +719,15 @@ fn command_while_ringing_conflict() {
     for cmd in [Command::Complete, Command::Cancel] {
         let mut session = ringing();
         assert_eq!(
-            session.on(command(cmd, None)),
+            run(&mut session, command(cmd, None)),
             [err(CommandError::NoTransfer)]
         );
     }
     let mut session = ringing();
-    assert_eq!(replies(&session.on(command(Command::Hangup, None))), [ok()]);
+    assert_eq!(
+        replies(&run(&mut session, command(Command::Hangup, None))),
+        [ok()]
+    );
 }
 
 #[test]
@@ -713,12 +736,12 @@ fn command_on_a_finished_session_is_unavailable() {
     session.on(Input::LegDestroyed);
     assert!(session.is_finished());
     assert_eq!(
-        session.on(command(Command::Hangup, None)),
+        run(&mut session, command(Command::Hangup, None)),
         [err(CommandError::Unavailable)]
     );
     let mut session = CallSession::new();
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Caller))),
+        run(&mut session, command(Command::Hold, Some(Side::Caller))),
         [err(CommandError::Unavailable)]
     );
 }
@@ -728,7 +751,7 @@ fn command_on_a_finished_session_is_unavailable() {
 #[test]
 fn hold_moves_other_side() {
     let mut session = talking();
-    let actions = session.on(command(Command::Hold, Some(Side::Caller)));
+    let actions = run(&mut session, command(Command::Hold, Some(Side::Caller)));
     assert_eq!(
         actions,
         [
@@ -746,7 +769,7 @@ fn hold_moves_other_side() {
     // Dall'altro lato: chi chiama va in attesa.
     let mut session = talking();
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Leg)))[0],
+        run(&mut session, command(Command::Hold, Some(Side::Leg)))[0],
         to_hold(UID)
     );
     assert_eq!(session.held_by(), Some(Side::Leg));
@@ -756,7 +779,7 @@ fn hold_moves_other_side() {
 fn hold_twice_same_side_is_noop() {
     let mut session = held();
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Caller))),
+        run(&mut session, command(Command::Hold, Some(Side::Caller))),
         [ok()]
     );
     assert_eq!(session.held_by(), Some(Side::Caller));
@@ -766,7 +789,7 @@ fn hold_twice_same_side_is_noop() {
 fn hold_other_side_conflict() {
     let mut session = held();
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Leg))),
+        run(&mut session, command(Command::Hold, Some(Side::Leg))),
         [err(CommandError::AlreadyHeld)]
     );
     assert_eq!(session.held_by(), Some(Side::Caller));
@@ -776,7 +799,7 @@ fn hold_other_side_conflict() {
 fn resume_without_hold_conflict() {
     let mut session = talking();
     assert_eq!(
-        session.on(command(Command::Resume, Some(Side::Caller))),
+        run(&mut session, command(Command::Resume, Some(Side::Caller))),
         [err(CommandError::NotHeld)]
     );
 }
@@ -790,7 +813,7 @@ fn command_without_party() {
     ] {
         let mut session = held();
         assert_eq!(
-            session.on(command(cmd, None)),
+            run(&mut session, command(cmd, None)),
             [err(CommandError::NotAParty)]
         );
         assert_eq!(session.held_by(), Some(Side::Caller));
@@ -801,7 +824,7 @@ fn command_without_party() {
 fn resume_stops_music_first() {
     // V3: la musica si ferma prima di togliere `T` dal bridge d'attesa.
     let mut session = held();
-    let actions = session.on(command(Command::Resume, Some(Side::Caller)));
+    let actions = run(&mut session, command(Command::Resume, Some(Side::Caller)));
     assert_eq!(
         actions,
         [
@@ -816,7 +839,10 @@ fn resume_stops_music_first() {
     // Anche la parte in attesa può riprendere.
     let mut session = held();
     assert_eq!(
-        replies(&session.on(command(Command::Resume, Some(Side::Leg)))),
+        replies(&run(
+            &mut session,
+            command(Command::Resume, Some(Side::Leg))
+        )),
         [ok()]
     );
     assert_eq!(session.held_by(), None);
@@ -825,9 +851,9 @@ fn resume_stops_music_first() {
 #[test]
 fn second_hold_reuses_the_bridge() {
     let mut session = held();
-    session.on(command(Command::Resume, Some(Side::Caller)));
+    run(&mut session, command(Command::Resume, Some(Side::Caller)));
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Leg)))[0],
+        run(&mut session, command(Command::Hold, Some(Side::Leg)))[0],
         to_hold(UID)
     );
 }
@@ -854,13 +880,18 @@ fn failed_move_rolls_back() {
     assert_eq!(session.held_by(), None);
     // La sessione accetta altri comandi.
     assert_eq!(
-        replies(&session.on(command(Command::Hold, Some(Side::Caller)))),
+        replies(&run(
+            &mut session,
+            command(Command::Hold, Some(Side::Caller))
+        )),
         [ok()]
     );
 }
 
 #[test]
 fn failed_hold_marker_rolls_back() {
+    // Un marcatore fallito (V4: 422) non disfa l'attesa riuscita: è in un
+    // lotto, e un'azione di un lotto che fallisce non manda `AriFailed`.
     let mut session = talking();
     let attempted = drive(
         &mut session,
@@ -868,15 +899,117 @@ fn failed_hold_marker_rolls_back() {
         |a| matches!(a, Action::Marker { .. }),
     );
     assert_eq!(
-        attempted[3..],
+        attempted,
         [
-            Action::StopHoldMusic,
-            to_main(LEG),
+            to_hold(LEG),
+            Action::StartHoldMusic,
+            marker("api_hold", &[("party", "")]),
+            Action::UpdateRegistry,
+            ok(),
+        ]
+    );
+    assert_eq!(session.held_by(), Some(Side::Caller));
+    assert_eq!(session.state(), State::Talking);
+}
+
+#[test]
+fn failed_resume_marker_keeps_resume() {
+    let mut session = held();
+    let attempted = drive(
+        &mut session,
+        command(Command::Resume, Some(Side::Caller)),
+        |a| matches!(a, Action::Marker { .. }),
+    );
+    assert_eq!(replies(&attempted), [ok()]);
+    assert_eq!(attempted.iter().filter(|a| **a == to_main(LEG)).count(), 1);
+    assert_eq!(session.held_by(), None);
+    assert_eq!(session.state(), State::Talking);
+}
+
+#[test]
+fn failed_blind_marker_keeps_transfer() {
+    let mut session = talking();
+    let attempted = drive(
+        &mut session,
+        command(transfer(TO, TransferMode::Blind), Some(Side::Caller)),
+        |a| matches!(a, Action::Marker { .. }),
+    );
+    assert_eq!(replies(&attempted), [ok()]);
+    assert!(!attempted.contains(&hangup(LEG)), "{attempted:?}");
+    assert!(attempted.contains(&dial_consult(LEG)));
+    assert_eq!(session.state(), State::Transferring);
+    assert_eq!(session.channels(), [LEG, CNS]);
+}
+
+#[test]
+fn failed_complete_marker_keeps_transfer() {
+    let mut session = consulting_answered();
+    let attempted = drive(&mut session, command(Command::Complete, None), |a| {
+        matches!(a, Action::Marker { .. })
+    });
+    assert_eq!(replies(&attempted), [ok()]);
+    assert!(!attempted.contains(&hangup(LEG)));
+    assert_eq!(session.state(), State::Talking);
+    assert_eq!(session.channels(), [LEG, CNS]);
+}
+
+#[test]
+fn blind_actor_hangup_failure_changes_nothing() {
+    let mut session = held();
+    let attempted = drive(
+        &mut session,
+        command(transfer(TO, TransferMode::Blind), Some(Side::Caller)),
+        |a| *a == hangup(UID),
+    );
+    assert_eq!(attempted, [hangup(UID), err(CommandError::Unavailable)]);
+    assert_eq!(session.state(), State::Talking);
+    assert_eq!(session.held_by(), Some(Side::Caller));
+    assert_eq!(session.channels(), [LEG, UID]);
+    // La fine di chi doveva uscire chiude ancora la chiamata come prima.
+    assert_eq!(session.end_of(UID), Some(Input::CallerDestroyed));
+    // Un secondo tentativo usa la prima consultazione.
+    let actions = run(
+        &mut session,
+        command(transfer(TO, TransferMode::Blind), Some(Side::Caller)),
+    );
+    assert!(flat(&actions).contains(&add(CNS)), "{actions:?}");
+}
+
+#[test]
+fn complete_actor_hangup_failure_changes_nothing() {
+    let mut session = consulting_answered();
+    let attempted = drive(&mut session, command(Command::Complete, None), |a| {
+        *a == hangup(UID)
+    });
+    assert_eq!(attempted, [hangup(UID), err(CommandError::Unavailable)]);
+    assert_eq!(session.state(), State::Consulting);
+    assert_eq!(session.held_by(), Some(Side::Caller));
+    assert_eq!(session.channels(), [LEG, UID, CNS]);
+}
+
+#[test]
+fn attended_from_hold_failure_keeps_hold() {
+    // Partito da un'attesa già in corso: il ritorno lascia `T` in attesa.
+    let mut session = held();
+    let attempted = drive(
+        &mut session,
+        command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
+        |a| matches!(a, Action::DialConsult { .. }),
+    );
+    assert_eq!(
+        attempted[attempted.len() - 4..],
+        [
+            Action::StopRingTone,
+            hangup(CNS),
             Action::UpdateRegistry,
             err(CommandError::Unavailable),
         ]
     );
-    assert_eq!(session.held_by(), None);
+    assert!(!attempted.contains(&to_main(LEG)), "{attempted:?}");
+    assert_eq!(session.state(), State::Talking);
+    assert_eq!(session.held_by(), Some(Side::Caller));
+    assert_eq!(session.channels(), [LEG, UID]);
+    assert_eq!(session.end_of(CNS), None);
 }
 
 #[test]
@@ -918,14 +1051,15 @@ fn ari_failure_without_command_is_ignored() {
 #[test]
 fn blind_hangs_up_actor_and_dials() {
     let mut session = talking();
-    let actions = session.on(command(
-        transfer(TO, TransferMode::Blind),
-        Some(Side::Caller),
-    ));
+    let actions = run(
+        &mut session,
+        command(transfer(TO, TransferMode::Blind), Some(Side::Caller)),
+    );
     assert_eq!(
         actions,
         [
             hangup(UID),
+            Action::Proceed,
             Action::CreateConsult(consult_request(
                 "acme",
                 "",
@@ -959,14 +1093,15 @@ fn blind_hangs_up_actor_and_dials() {
 #[test]
 fn blind_from_hold_returns_transferee_first() {
     let mut session = held();
-    let actions = session.on(command(
-        transfer(TO, TransferMode::Blind),
-        Some(Side::Caller),
-    ));
+    let actions = run(
+        &mut session,
+        command(transfer(TO, TransferMode::Blind), Some(Side::Caller)),
+    );
     assert_eq!(
-        actions[..3],
+        actions[..4],
         [
             hangup(UID),
+            Action::Proceed,
             close(vec![Action::StopHoldMusic]),
             to_main(LEG)
         ]
@@ -975,7 +1110,10 @@ fn blind_from_hold_returns_transferee_first() {
     // Chi è in attesa non trasferisce.
     let mut session = held();
     assert_eq!(
-        session.on(command(transfer(TO, TransferMode::Blind), Some(Side::Leg))),
+        run(
+            &mut session,
+            command(transfer(TO, TransferMode::Blind), Some(Side::Leg))
+        ),
         [err(CommandError::AlreadyHeld)]
     );
 }
@@ -1048,7 +1186,7 @@ fn leaving_channel_does_not_close_call() {
     assert_eq!(session.end_of(UID), None);
 
     let mut session = consulting_answered();
-    session.on(command(Command::Complete, None));
+    run(&mut session, command(Command::Complete, None));
     assert!(session.on(gone(UID)).is_empty());
     assert_eq!(session.state(), State::Talking);
 }
@@ -1081,15 +1219,18 @@ fn blind_failure_closes_the_call() {
 fn commands_during_blind() {
     let mut session = transferring();
     assert_eq!(
-        session.on(command(transfer(TO, TransferMode::Blind), Some(Side::Leg))),
+        run(
+            &mut session,
+            command(transfer(TO, TransferMode::Blind), Some(Side::Leg))
+        ),
         [err(CommandError::TransferInProgress)]
     );
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Leg))),
+        run(&mut session, command(Command::Hold, Some(Side::Leg))),
         [err(CommandError::TransferInProgress)]
     );
     assert_eq!(
-        session.on(command(Command::Complete, None)),
+        run(&mut session, command(Command::Complete, None)),
         [err(CommandError::NoTransfer)]
     );
 }
@@ -1099,10 +1240,10 @@ fn commands_during_blind() {
 #[test]
 fn attended_holds_and_dials() {
     let mut session = talking();
-    let actions = session.on(command(
-        transfer(TO, TransferMode::Attended),
-        Some(Side::Caller),
-    ));
+    let actions = run(
+        &mut session,
+        command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
+    );
     assert_eq!(
         actions,
         [
@@ -1134,10 +1275,10 @@ fn attended_holds_and_dials() {
 #[test]
 fn attended_from_hold_skips_the_move() {
     let mut session = held();
-    let actions = session.on(command(
-        transfer(TO, TransferMode::Attended),
-        Some(Side::Caller),
-    ));
+    let actions = run(
+        &mut session,
+        command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
+    );
     assert!(
         matches!(actions[0], Action::CreateConsult(_)),
         "{actions:?}"
@@ -1149,11 +1290,12 @@ fn attended_from_hold_skips_the_move() {
 #[test]
 fn attended_complete() {
     let mut session = consulting_answered();
-    let actions = session.on(command(Command::Complete, None));
+    let actions = run(&mut session, command(Command::Complete, None));
     assert_eq!(
         actions,
         [
             hangup(UID),
+            Action::Proceed,
             close(vec![Action::StopHoldMusic]),
             to_main(LEG),
             resume_marker(),
@@ -1171,11 +1313,12 @@ fn attended_complete() {
 #[test]
 fn complete_while_ringing_moves_tone() {
     let mut session = consulting();
-    let actions = session.on(command(Command::Complete, None));
+    let actions = run(&mut session, command(Command::Complete, None));
     assert_eq!(
         actions,
         [
             hangup(UID),
+            Action::Proceed,
             close(vec![Action::StopRingTone]),
             close(vec![Action::StopHoldMusic]),
             to_main(LEG),
@@ -1203,7 +1346,7 @@ fn complete_while_ringing_moves_tone() {
 #[test]
 fn attended_cancel() {
     let mut session = consulting_answered();
-    let actions = session.on(command(Command::Cancel, None));
+    let actions = run(&mut session, command(Command::Cancel, None));
     assert_eq!(
         actions,
         [
@@ -1311,20 +1454,20 @@ fn transferee_gone_keeps_consult() {
 fn commands_during_consultation() {
     let mut session = consulting();
     assert_eq!(
-        session.on(command(
-            transfer(TO, TransferMode::Attended),
-            Some(Side::Caller)
-        )),
+        run(
+            &mut session,
+            command(transfer(TO, TransferMode::Attended), Some(Side::Caller))
+        ),
         [err(CommandError::TransferInProgress)]
     );
     assert_eq!(
-        session.on(command(Command::Resume, Some(Side::Caller))),
+        run(&mut session, command(Command::Resume, Some(Side::Caller))),
         [err(CommandError::TransferInProgress)]
     );
     let mut session = talking();
     for cmd in [Command::Complete, Command::Cancel] {
         assert_eq!(
-            session.on(command(cmd, None)),
+            run(&mut session, command(cmd, None)),
             [err(CommandError::NoTransfer)]
         );
     }
@@ -1354,10 +1497,10 @@ fn failed_consult_dial_restores() {
     assert_eq!(session.held_by(), None);
     assert_eq!(session.channels(), [LEG, UID]);
     // Un secondo tentativo usa una consultazione nuova.
-    let actions = session.on(command(
-        transfer(TO, TransferMode::Attended),
-        Some(Side::Caller),
-    ));
+    let actions = run(
+        &mut session,
+        command(transfer(TO, TransferMode::Attended), Some(Side::Caller)),
+    );
     assert!(flat(&actions).contains(&add(CNS2)), "{actions:?}");
 }
 
@@ -1380,7 +1523,7 @@ fn hangup_closes_everything() {
     let mut session = consulting();
     let channels = session.channels();
     assert_eq!(channels, [LEG, UID, CNS]);
-    let actions = session.on(command(Command::Hangup, None));
+    let actions = run(&mut session, command(Command::Hangup, None));
     assert_eq!(
         actions,
         [
@@ -1403,7 +1546,7 @@ fn hangup_closes_everything() {
 
     let mut session = talking();
     assert_eq!(
-        session.on(command(Command::Hangup, Some(Side::Leg))),
+        run(&mut session, command(Command::Hangup, Some(Side::Leg))),
         [
             close(vec![
                 hangup(LEG),
@@ -1456,7 +1599,7 @@ fn phone_transfer_replaces_any_side() {
     assert_eq!(session.end_of(LEG), None);
     assert_eq!(session.end_of("1795506737.9"), Some(Input::LegDestroyed));
     assert_eq!(
-        session.on(command(Command::Hold, Some(Side::Caller)))[0],
+        run(&mut session, command(Command::Hold, Some(Side::Caller)))[0],
         to_hold("1795506737.9")
     );
 
@@ -1485,7 +1628,7 @@ fn refer_during_hold_swaps_in_place() {
         replaced: LEG.to_string(),
     });
     assert_eq!(session.held_by(), Some(Side::Caller));
-    let actions = session.on(command(Command::Resume, Some(Side::Caller)));
+    let actions = run(&mut session, command(Command::Resume, Some(Side::Caller)));
     assert!(
         flat(&actions).contains(&to_main("1795506737.9")),
         "{actions:?}"
@@ -1503,7 +1646,7 @@ fn refer_during_hold_swaps_in_place() {
         session.on(progress("1795506737.7")),
         [close(vec![Action::StopRingTone])]
     );
-    let actions = session.on(command(Command::Cancel, None));
+    let actions = run(&mut session, command(Command::Cancel, None));
     assert_eq!(actions[0], close(vec![hangup("1795506737.7")]));
     assert!(session.on(gone(CNS)).is_empty());
 }

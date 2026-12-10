@@ -447,6 +447,10 @@ Nel servizio `services::call_control`, `CallScope`:
 
 - `origin`: `phone` (chiamata del pezzo 4) o `click_to_call`.
 - `state`: `ringing`, `talking`, `consulting`, `transferring`.
+  Nota del 2026-12-10 (Task 6, revisione): se il trasferito riaggancia durante una
+  consultazione che squilla ancora (§8.4 punto 6), la chiamata passa a `transferring`. Chi
+  trasferisce sente il tono e aspetta la risposta della consultazione, poi si va in `talking`.
+  Se uno dei due esce prima, si chiude anche l'altro, come nel cieco.
 - `held_by`: interno che ha messo in attesa, `null` senza attesa.
 - `consultation`: solo in `consulting`; `to` con lo stesso mascheramento dei numeri dello
   storico (numero esterno mascherato senza `PersonalData: Lettura`).

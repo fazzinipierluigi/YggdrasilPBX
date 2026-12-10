@@ -344,6 +344,7 @@ impl Runner {
             Action::Hangup { channel } if channel.is_empty() => Ok(()),
             Action::Hangup { channel } => ari.hangup(channel).await,
             Action::Abandon => Ok(()),
+            Action::Proceed => return Outcome::Reply(Input::Proceed),
             // Un passo non è mai un lotto: `drive` e `close` li aprono prima.
             Action::Close(_) => Ok(()),
             // Azioni dei comandi (pezzo 5): le esegue il runner del Task 7.
@@ -519,5 +520,6 @@ fn action_name(action: &Action) -> &'static str {
         Action::StartRingTone { .. } => "avvio del tono",
         Action::StopRingTone => "arresto del tono",
         Action::Reply(_) => "risposta al comando",
+        Action::Proceed => "prosecuzione del comando",
     }
 }

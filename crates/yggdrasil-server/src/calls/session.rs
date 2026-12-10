@@ -401,6 +401,9 @@ pub enum Input {
     /// Evento `Dial` con `dialstatus` `PROGRESS` o `ANSWER` del `;1` di una
     /// gamba o consultazione: il tono del server si ferma.
     LegProgress { channel: String },
+    /// Risposta di [`Action::Proceed`]: il primo passo di un comando è
+    /// riuscito e la sessione chiede il resto.
+    Proceed,
 }
 
 /// Azioni da eseguire con ARI, in ordine. Quelle senza canale riguardano
@@ -486,6 +489,11 @@ pub enum Action {
     StopRingTone,
     /// Risponde al comando in corso.
     Reply(Result<(), CommandError>),
+    /// Nessuna chiamata ARI: il runner risponde subito con
+    /// [`Input::Proceed`]. Chiude i passi di un comando il cui primo passo
+    /// (`Hangup` di chi trasferisce) va confermato prima di cambiare lo
+    /// stato.
+    Proceed,
     /// Lotto di chiusura: il runner esegue tutte le azioni, in ordine,
     /// anche se qualcuna fallisce, e non manda `AriFailed` (vedi il
     /// contratto del runner nella documentazione del modulo). Non contiene
@@ -512,6 +520,9 @@ impl Action {
                     })
                     .collect(),
             },
+            Action::Close(lot) => {
+                Action::Close(lot.into_iter().map(|a| a.with_actor(actor)).collect())
+            }
             Action::CreateConsult(mut request) => {
                 if let Some(base) = request.endpoint.strip_suffix("_/n") {
                     request.endpoint = format!("{base}_{actor}/n");
@@ -523,14 +534,16 @@ impl Action {
     }
 }
 
+/// Marcatore di un comando, in un lotto: un marcatore fallito (V4: 422 se
+/// il canale sorgente non c'è più) non disfa un comando riuscito.
 fn marker(kind: &'static str, vars: &[(&'static str, &str)]) -> Action {
-    Action::Marker {
+    Action::Close(vec![Action::Marker {
         kind,
         vars: vars
             .iter()
             .map(|(name, value)| (*name, value.to_string()))
             .collect(),
-    }
+    }])
 }
 
 fn reply(error: CommandError) -> Vec<Action> {
@@ -592,6 +605,19 @@ enum Recovery {
     Restore { held: Side, reply: bool },
     /// Chiudere la chiamata.
     CloseAll { reply: bool },
+    /// Chiudere la consultazione e lasciare l'attesa com'era (assistito
+    /// partito da un'attesa già in corso).
+    DropConsult,
+    /// Niente da disfare: il primo passo è fallito e lo stato non è
+    /// cambiato.
+    Unchanged,
+}
+
+/// Resto di un comando, chiesto con [`Action::Proceed`].
+#[derive(Debug, Clone)]
+enum Pending {
+    Blind { actor: Side, to: String },
+    Complete,
 }
 
 /// Sessione di una chiamata: una per canale di chi chiama, o per
@@ -619,6 +645,8 @@ pub struct CallSession {
     /// Ripiego dei passi dell'ultimo ingresso; vale solo per l'`AriFailed`
     /// che li segue.
     recovery: Option<Recovery>,
+    /// Resto del comando in corso, fino a [`Input::Proceed`].
+    pending: Option<Pending>,
 }
 
 impl Default for CallSession {
@@ -643,6 +671,7 @@ impl CallSession {
             leaving: Vec::new(),
             tone: None,
             recovery: None,
+            pending: None,
         }
     }
 
@@ -784,6 +813,7 @@ impl CallSession {
     /// Un ingresso che non vale nello stato corrente non fa nulla.
     pub fn on(&mut self, input: Input) -> Vec<Action> {
         let recovery = self.recovery.take();
+        let pending = self.pending.take();
         if let (Input::AriFailed, Some(recovery)) = (&input, recovery) {
             return self.recover(recovery);
         }
@@ -807,6 +837,11 @@ impl CallSession {
             ) => self.originate(slug, extension, to, &id),
             (_, Input::Command { command, side }) => self.command(command, side),
             (_, Input::LegProgress { channel }) => self.progress(&channel),
+            (_, Input::Proceed) => match pending {
+                Some(Pending::Blind { actor, to }) => self.blind_rest(actor, &to),
+                Some(Pending::Complete) => self.complete_rest(true),
+                None => Vec::new(),
+            },
             (State::Guarding, Input::GuardCleared) => self.guard_cleared(),
             (State::Guarding, Input::GuardFailed) => {
                 self.state = State::Abandoned;
@@ -1165,10 +1200,11 @@ impl CallSession {
                     lot.push(Action::StopRingTone);
                 }
                 if let Some(consult) = self.consult.take() {
+                    // Non in uscita: la consultazione può non essere mai
+                    // nata, e la sua fine non riguarda più la sessione.
                     lot.push(Action::Hangup {
-                        channel: consult.channel.clone(),
+                        channel: consult.channel,
                     });
-                    self.leaving.push(consult.channel);
                 }
                 self.holder = None;
                 self.state = State::Talking;
@@ -1187,6 +1223,24 @@ impl CallSession {
                 }
                 actions
             }
+            Recovery::DropConsult => {
+                let mut lot = Vec::new();
+                if self.tone.take().is_some() {
+                    lot.push(Action::StopRingTone);
+                }
+                if let Some(consult) = self.consult.take() {
+                    lot.push(Action::Hangup {
+                        channel: consult.channel,
+                    });
+                }
+                self.state = State::Talking;
+                vec![
+                    Action::Close(lot),
+                    Action::UpdateRegistry,
+                    Action::Reply(Err(CommandError::Unavailable)),
+                ]
+            }
+            Recovery::Unchanged => vec![Action::Reply(Err(CommandError::Unavailable))],
             Recovery::CloseAll { reply } => {
                 let mut actions = vec![self.close_all()];
                 if reply {
@@ -1273,7 +1327,6 @@ impl CallSession {
         if self.holder.is_some_and(|holder| holder != actor) {
             return reply(CommandError::AlreadyHeld);
         }
-        self.consults += 1;
         match mode {
             TransferMode::Blind => self.blind(actor, &to),
             TransferMode::Attended => self.attended(actor, &to),
@@ -1285,6 +1338,23 @@ impl CallSession {
     /// di chi agisce. Un errore a metà chiude la chiamata: chi agisce
     /// potrebbe essere già chiuso.
     fn blind(&mut self, actor: Side, to: &str) -> Vec<Action> {
+        // Se la chiusura di chi agisce fallisce non è cambiato nulla.
+        self.pending = Some(Pending::Blind {
+            actor,
+            to: to.to_string(),
+        });
+        self.recovery = Some(Recovery::Unchanged);
+        vec![
+            Action::Hangup {
+                channel: self.side_channel(actor),
+            },
+            Action::Proceed,
+        ]
+    }
+
+    /// Resto del cieco, dopo la chiusura di chi agisce.
+    fn blind_rest(&mut self, actor: Side, to: &str) -> Vec<Action> {
+        self.consults += 1;
         let held = actor.other();
         let leaving = self.side_channel(actor);
         let transferee = self.side_channel(held);
@@ -1298,9 +1368,7 @@ impl CallSession {
             &transferee,
         );
         let consult = request.channel_id.clone();
-        let mut actions = vec![Action::Hangup {
-            channel: leaving.clone(),
-        }];
+        let mut actions = Vec::new();
         if self.holder.take().is_some() {
             actions.push(Action::Close(vec![Action::StopHoldMusic]));
             actions.push(Action::MoveToMain {
@@ -1340,10 +1408,12 @@ impl CallSession {
     /// che sente il tono. Un errore a metà riporta il trasferito e chiude la
     /// consultazione.
     fn attended(&mut self, actor: Side, to: &str) -> Vec<Action> {
+        self.consults += 1;
         let held = actor.other();
         let actor_channel = self.side_channel(actor);
+        let was_held = self.holder.is_some();
         let mut actions = Vec::new();
-        if self.holder.is_none() {
+        if !was_held {
             actions.extend([
                 Action::MoveToHold {
                     channel: self.side_channel(held),
@@ -1382,7 +1452,12 @@ impl CallSession {
             answered: false,
         });
         self.state = State::Consulting;
-        self.recovery = Some(Recovery::Restore { held, reply: true });
+        // Partito da un'attesa già in corso, il ritorno lascia l'attesa.
+        self.recovery = Some(if was_held {
+            Recovery::DropConsult
+        } else {
+            Recovery::Restore { held, reply: true }
+        });
         actions
     }
 
@@ -1391,6 +1466,26 @@ impl CallSession {
     /// consultazione, che prende il posto di chi agisce. Se la consultazione
     /// squilla ancora il tono passa al trasferito (`Transferring`).
     fn complete(&mut self, command: bool) -> Vec<Action> {
+        let (Some(actor), Some(_)) = (self.holder, self.consult.as_ref()) else {
+            return self.reply_if(command, CommandError::NoTransfer);
+        };
+        if !command {
+            return self.complete_rest(false);
+        }
+        // Se la chiusura di chi agisce fallisce non è cambiato nulla.
+        self.pending = Some(Pending::Complete);
+        self.recovery = Some(Recovery::Unchanged);
+        vec![
+            Action::Hangup {
+                channel: self.side_channel(actor),
+            },
+            Action::Proceed,
+        ]
+    }
+
+    /// Resto del completamento; `command`: chi agisce è stato chiuso dalla
+    /// sessione (altrimenti è uscito da solo).
+    fn complete_rest(&mut self, command: bool) -> Vec<Action> {
         let (Some(actor), Some(consult)) = (self.holder, self.consult.clone()) else {
             return self.reply_if(command, CommandError::NoTransfer);
         };
@@ -1399,9 +1494,6 @@ impl CallSession {
         let transferee = self.side_channel(held);
         let mut actions = Vec::new();
         if command {
-            actions.push(Action::Hangup {
-                channel: actor_channel.clone(),
-            });
             self.leaving.push(actor_channel);
         }
         actions.extend(self.stop_tone());
