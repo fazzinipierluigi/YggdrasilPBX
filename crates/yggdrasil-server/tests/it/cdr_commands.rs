@@ -52,6 +52,37 @@ pub fn events(scene: &str) -> Vec<CallEvent> {
         .collect()
 }
 
+/// Eventi della fixture con il marcatore `api_transfer` subito prima del
+/// `dial` di ARI verso la gamba di consultazione, con il suo istante:
+/// l'ordine del server (marcatore dopo la creazione della consultazione,
+/// prima del `dial`).
+pub fn marker_before_consult(scene: &str) -> Vec<CallEvent> {
+    let mut all: Vec<serde_json::Value> = lines(scene)
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("riga della fixture"))
+        .collect();
+    let marker = all
+        .iter()
+        .position(|e| e["userevent"]["kind"] == "api_transfer")
+        .expect("marcatore api_transfer");
+    let mut marker = all.remove(marker);
+    let consult = all
+        .iter()
+        .position(|e| {
+            e["type"] == "Dial"
+                && e["caller"].is_null()
+                && e["peer"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("ygg-cns-"))
+        })
+        .expect("dial della consultazione");
+    marker["timestamp"] = all[consult]["timestamp"].clone();
+    all.insert(consult, marker);
+    all.iter()
+        .filter_map(|e| parse_call_event(&e.to_string()))
+        .collect()
+}
+
 /// L'unica chiamata conclusa dal collettore per questi eventi.
 fn completed_from(label: &str, events: Vec<CallEvent>) -> CompletedCall {
     let mut collector = Collector::new();

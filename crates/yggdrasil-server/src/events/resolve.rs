@@ -16,7 +16,7 @@ use yggdrasil_telephony::extension::list_extensions;
 use yggdrasil_telephony::settings::get_settings;
 
 use super::bus::{SnapshotChange, TenantEvent};
-use super::calls::{CallSignal, SignalKind};
+use super::calls::{CallSignal, SignalKind, is_party_number};
 use super::model::{CallEventData, CallEventView};
 use crate::api_v1::cdr::{PartyView, StepView};
 use crate::cdr::writer::to_record;
@@ -158,8 +158,11 @@ pub async fn resolve(
     // Parte interna in attesa: l'endpoint del canale è un interno del
     // tenant.
     let mut extension = None;
+    // Il marcatore del server porta il solo numero: lo slug è quello del
+    // record.
     if let SignalKind::Held { endpoint } | SignalKind::Resumed { endpoint } = &kind
         && let Some(number) = endpoint_identifier(endpoint, slug.as_str())
+            .or_else(|| is_party_number(endpoint).then_some(endpoint.as_str()))
     {
         let Ok(extensions) = list_extensions(&db).await else {
             error!(

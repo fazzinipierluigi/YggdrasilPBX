@@ -7174,6 +7174,12 @@ mod command_tests {
         include_str!("../../tests/fixtures/cdr/commands/c2c_internal_answered.jsonl");
     const HOLD_RESUME: &str =
         include_str!("../../tests/fixtures/cdr/commands/api_hold_resume.jsonl");
+    const BLIND_BY_CALLEE: &str =
+        include_str!("../../tests/fixtures/cdr/commands/api_blind_by_callee.jsonl");
+    const BLIND_BY_CALLER: &str =
+        include_str!("../../tests/fixtures/cdr/commands/api_blind_by_caller.jsonl");
+    const ATTENDED_COMPLETE: &str =
+        include_str!("../../tests/fixtures/cdr/commands/api_attended_complete.jsonl");
 
     fn channel(id: &str, name: &str, context: &str, exten: &str, app: &str) -> AriChannel {
         serde_json::from_value(json!({
@@ -7414,5 +7420,90 @@ mod command_tests {
         assert_eq!(call.outcome, OutcomeKind::Answered);
         assert!(HOLD_RESUME.contains("ygg-hold-"));
         assert!(HOLD_RESUME.contains("api_hold"));
+    }
+
+    /// Eventi della fixture con il marcatore `api_transfer` spostato subito
+    /// prima del `dial` di ARI verso la gamba di consultazione, con il suo
+    /// istante: l'ordine del server (marcatore dopo la creazione della
+    /// consultazione, prima del `dial`).
+    fn marker_before_consult(text: &str) -> Vec<CallEvent> {
+        let mut lines: Vec<serde_json::Value> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("riga della fixture"))
+            .collect();
+        let marker = lines
+            .iter()
+            .position(|e| e["userevent"]["kind"] == "api_transfer")
+            .expect("marcatore api_transfer");
+        let mut marker = lines.remove(marker);
+        let consult = lines
+            .iter()
+            .position(|e| {
+                e["type"] == "Dial"
+                    && e["caller"].is_null()
+                    && e["peer"]["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("ygg-cns-"))
+            })
+            .expect("dial della consultazione");
+        marker["timestamp"] = lines[consult]["timestamp"].clone();
+        lines.insert(consult, marker);
+        lines
+            .iter()
+            .filter_map(|e| parse_call_event(&e.to_string()))
+            .collect()
+    }
+
+    /// Il marcatore `api_transfer` prima del `Dial` della consultazione: il
+    /// passo `transfer` precede lo squillo della destinazione, come dal
+    /// telefono, e il record non cambia altrimenti.
+    #[test]
+    fn api_transfer_before_consult_dial() {
+        for (text, from, detail) in [
+            (BLIND_BY_CALLEE, "101", "cieco"),
+            (BLIND_BY_CALLER, "100", "cieco"),
+            (ATTENDED_COMPLETE, "101", "con consultazione"),
+        ] {
+            let moved = feed(marker_before_consult(text));
+            let order: Vec<(&str, &str)> = path(&moved)
+                .into_iter()
+                .filter(|(kind, _)| *kind != "hangup")
+                .collect();
+            assert_eq!(
+                order,
+                [("ring", "101"), ("transfer", "102"), ("ring", "102")],
+                "{from} {detail}"
+            );
+            let transfer = &moved.steps[1];
+            assert_eq!(transfer.from.as_deref(), Some(from));
+            assert_eq!(transfer.detail.as_deref(), Some(detail));
+            let original = fixture(text);
+            let transfer_of = |call: &CompletedCall| {
+                call.steps.iter().find(|s| s.kind == "transfer").map(|s| {
+                    (
+                        s.subject.clone(),
+                        s.from.clone(),
+                        s.detail.clone(),
+                        s.outcome.clone(),
+                    )
+                })
+            };
+            assert_eq!(transfer_of(&moved), transfer_of(&original));
+            assert_eq!(
+                (
+                    moved.caller_number.as_str(),
+                    moved.callee_number.as_str(),
+                    moved.outcome
+                ),
+                (
+                    original.caller_number.as_str(),
+                    original.callee_number.as_str(),
+                    original.outcome
+                )
+            );
+            assert_eq!(moved.answered_by, original.answered_by);
+            assert_eq!(path(&moved).last(), path(&original).last());
+        }
     }
 }

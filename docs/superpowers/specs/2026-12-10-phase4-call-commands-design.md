@@ -512,6 +512,13 @@ Nessun numero nelle variabili: la destinazione la vede il collettore dal `Dial` 
   `call.answered` alla risposta di `D`; `call.ended`.
 - Le gambe nuove (`sys_c2cring`, `sys_cmd_`, `sys_cmdtr_`, `sys_cmdas_`) non danno `call.started`.
 
+Nota del 2026-12-10 (Task 5): `call.held` e `call.resumed` dal telefono e dall'API condividono
+la stessa chiave dei cambi, cioè l'identificatore della parte: `101` per il canale
+`PJSIP/acme-101-…` e per `party: 101`. Un'attesa dal telefono si può quindi riprendere
+dall'API, e viceversa, senza `Held` doppi. Limite: una postazione occupata mette in attesa con
+il numero della postazione, mentre l'API usa quello dell'occupante. Fra le due strade, per una
+postazione, un `call.resumed` può mancare o un `call.held` può ripetersi.
+
 ### 10.3 Storico
 
 Il collettore impara, in aggiunta:
@@ -523,8 +530,18 @@ Il collettore impara, in aggiunta:
    `answered_by`;
 4. il marcatore `click_to_call` fissa `caller` = `A` e la direzione dal destinatario
    (`outbound` verso un trunk, `internal` verso un interno);
+   nota del 2026-12-10 (Task 5): se `D` non ha mai squillato (`A` non risponde, numero senza
+   strada), la rotta non è mai stata provata. La direzione viene allora da un'euristica:
+   `outbound` se `D` non ha la forma di un interno, cioè non ha solo cifre quante quelle di
+   `A`. Un numero esterno corto come un interno risulta `internal`; un interno con più cifre
+   di `A` risulta `outbound`;
 5. il marcatore `api_transfer` apre il passo `transfer` di oggi (`from` = `A`, `subject` = la
    destinazione della gamba di consultazione, `detail` = `blind` o `attended`);
+   nota del 2026-12-10 (Task 5): il server scrive il marcatore dopo la creazione della
+   consultazione e prima del suo `dial`. Così `transfer` precede lo squillo della
+   destinazione, come dal telefono. Limite: un marcatore arrivato prima che la gamba di
+   consultazione sia nella chiamata non ha destinazione e si ignora (solo un `debug!`), e il
+   passo `transfer` manca;
 6. `api_hold`/`api_resume` non aprono passi (come l'attesa dal telefono);
 7. i bridge `ygg-hold-*` non sono un trasferimento né un parcheggio.
 

@@ -808,3 +808,33 @@ fn markers_carry_no_numbers() {
     }
     assert!(seen >= 10, "{seen}");
 }
+
+/// Con il marcatore `api_transfer` prima del `dial` della consultazione
+/// (l'ordine del server) `call.transferred` precede lo squillo della
+/// destinazione, come dal telefono.
+#[test]
+fn api_transfer_before_ringing() {
+    for scene in [
+        "api_blind_by_callee",
+        "api_blind_by_caller",
+        "api_attended_complete",
+    ] {
+        let order: Vec<String> = signals(crate::cdr_commands::marker_before_consult(scene))
+            .into_iter()
+            .filter_map(|signal| match signal.kind {
+                SignalKind::Ringing { step } => {
+                    Some(format!("ringing {}", signal.call.steps[step].subject))
+                }
+                SignalKind::Transferred { step, .. } => {
+                    Some(format!("transferred {}", signal.call.steps[step].subject))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["ringing 101", "transferred 102", "ringing 102"],
+            "{scene}"
+        );
+    }
+}
