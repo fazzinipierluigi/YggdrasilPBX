@@ -16,7 +16,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use yggdrasil_ari::{AriClient, AstDbClient, AstDbError, is_astdb_channel};
+use yggdrasil_ari::{
+    AriClient, AstDbClient, AstDbError, DND_CONTEXT, DND_DESK_EVENT, DND_EVENT, DndOp,
+    is_astdb_channel,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -555,4 +558,314 @@ async fn tree_errors_carry_the_reason() {
         }
         other => panic!("atteso InvalidKey, ottenuto {other:?}"),
     }
+}
+
+/// Risposta del finto di `ygg-dnd`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DndMode {
+    /// Risponde come il context generato.
+    Reply,
+    /// `UserEvent(YggDnd,req: …,status: error)` per ogni operazione.
+    Error,
+    /// Nessun evento: il client va in timeout.
+    Silent,
+    /// Solo una risposta con un altro `req`.
+    OtherRequest,
+    /// Un `YggDnd` senza `dnd` né `status`.
+    Garbled,
+}
+
+/// Canale della risposta di `ygg-dnd`: la parte `;1`.
+const DND_CHANNEL: &str = "Local/answer@ygg-dnd-00000001;1";
+
+struct DndFake {
+    mode: DndMode,
+    /// AstDB del non disturbare: interno e valore.
+    keys: Mutex<BTreeMap<String, String>>,
+    requests: Mutex<Vec<Request>>,
+    client: OnceLock<AstDbClient>,
+}
+
+/// Il context `ygg-dnd` come lo genera `yggdrasil-telephony`: `on`, `off`
+/// e `seed` rispondono `YggDnd` con `dnd` e `prev`, `desk` e `clear`
+/// `YggDndDesk` con `status: ok`, gli errori `YggDnd` con `status: error`.
+async fn dnd_channels(
+    State(fake): State<Arc<DndFake>>,
+    Query(query): Query<HashMap<String, String>>,
+    Json(body): Json<Body>,
+) -> impl IntoResponse {
+    fake.requests
+        .lock()
+        .unwrap()
+        .push((query, body.variables.clone()));
+    let vars = body.variables;
+    let get = |name: &str| vars.get(name).cloned().unwrap_or_default();
+    let req = get("YGG_REQ");
+    let ext = get("YGG_EXT");
+    let (name, reply) = {
+        let mut keys = fake.keys.lock().unwrap();
+        let prev = keys.get(&ext).cloned().unwrap_or_else(|| "0".to_string());
+        let changed = |value: &str, source: &str| {
+            event(&[
+                ("slug", &get("YGG_SLUG")),
+                ("extension", &ext),
+                ("dnd", value),
+                ("prev", &prev),
+                ("source", source),
+                ("req", &req),
+            ])
+        };
+        match get("YGG_OP").as_str() {
+            "on" => {
+                keys.insert(ext.clone(), "1".to_string());
+                ("YggDnd", changed("1", &get("YGG_SRC")))
+            }
+            "off" => {
+                keys.insert(ext.clone(), "0".to_string());
+                ("YggDnd", changed("0", &get("YGG_SRC")))
+            }
+            "seed" => {
+                let value = keys.entry(ext.clone()).or_insert_with(|| "1".to_string());
+                let value = value.clone();
+                ("YggDnd", changed(&value, "sync"))
+            }
+            "desk" => ("YggDndDesk", event(&[("req", &req), ("status", "ok")])),
+            "clear" => {
+                keys.remove(&ext);
+                ("YggDndDesk", event(&[("req", &req), ("status", "ok")]))
+            }
+            _ => ("YggDnd", event(&[("req", &req), ("status", "error")])),
+        }
+    };
+    let mode = fake.mode;
+    let client = fake.client.get().cloned();
+    tokio::spawn(async move {
+        let Some(client) = client else { return };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        match mode {
+            DndMode::Reply => assert!(client.deliver(DND_CHANNEL, name, &reply)),
+            DndMode::Error => assert!(client.deliver(
+                DND_CHANNEL,
+                "YggDnd",
+                &event(&[("req", &req), ("status", "error")]),
+            )),
+            DndMode::Garbled => assert!(client.deliver(
+                DND_CHANNEL,
+                "YggDnd",
+                &event(&[("req", &req), ("extension", &ext)]),
+            )),
+            DndMode::OtherRequest => {
+                let mut other = reply;
+                other.insert("req".to_string(), "altra".to_string());
+                assert!(!client.deliver(DND_CHANNEL, name, &other));
+            }
+            DndMode::Silent => {}
+        }
+    });
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "id": "1700000000.1",
+            "name": DND_CHANNEL,
+            "state": "Down",
+        })),
+    )
+        .into_response()
+}
+
+async fn start_dnd(mode: DndMode) -> (Arc<DndFake>, AstDbClient) {
+    let fake = Arc::new(DndFake {
+        mode,
+        keys: Mutex::new(BTreeMap::new()),
+        requests: Mutex::new(Vec::new()),
+        client: OnceLock::new(),
+    });
+    let app = Router::new()
+        .route("/ari/channels", post(dnd_channels))
+        .with_state(fake.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let ari = AriClient::new(format!("http://{addr}/ari"), "u", "p");
+    let client = AstDbClient::new(ari).with_timeout(Duration::from_millis(300));
+    assert!(fake.client.set(client.clone()).is_ok());
+    (fake, client)
+}
+
+/// Richiesta a `ygg-dnd`: canale `Local/answer@ygg-dnd` che esegue
+/// `run@ygg-dnd` con `YGG_OP`, `YGG_SRC`, `YGG_SLUG`, `YGG_EXT` e
+/// `YGG_REQ`; la risposta `YggDnd` con lo stesso `req` dà `dnd` e `prev`.
+#[tokio::test]
+async fn dnd_control_request() {
+    let (fake, client) = start_dnd(DndMode::Reply).await;
+    let reply = client.dnd("acme", "166", DndOp::On, "api").await.unwrap();
+    assert!(reply.dnd);
+    assert!(!reply.prev);
+    {
+        let requests = fake.requests.lock().unwrap();
+        let (query, vars) = &requests[0];
+        assert_eq!(
+            query.get("endpoint").map(String::as_str),
+            Some("Local/answer@ygg-dnd")
+        );
+        assert_eq!(query.get("context").map(String::as_str), Some("ygg-dnd"));
+        assert_eq!(query.get("extension").map(String::as_str), Some("run"));
+        assert_eq!(query.get("priority").map(String::as_str), Some("1"));
+        // Lo schema dell'originate di `ygg-followme`: niente `originator`
+        // né `formats` (insieme Asterisk risponde 400).
+        assert!(!query.contains_key("originator"));
+        assert!(!query.contains_key("formats"));
+        let names: Vec<&str> = vars.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["YGG_EXT", "YGG_OP", "YGG_REQ", "YGG_SLUG", "YGG_SRC"]
+        );
+        assert_eq!(vars["YGG_OP"], "on");
+        assert_eq!(vars["YGG_SRC"], "api");
+        assert_eq!(vars["YGG_SLUG"], "acme");
+        assert_eq!(vars["YGG_EXT"], "166");
+        assert_eq!(reply.req, vars["YGG_REQ"]);
+    }
+    let reply = client.dnd("acme", "166", DndOp::On, "panel").await.unwrap();
+    assert!(reply.dnd && reply.prev);
+    let reply = client.dnd("acme", "166", DndOp::Off, "tui").await.unwrap();
+    assert!(!reply.dnd && reply.prev);
+    assert_eq!(fake.requests.lock().unwrap()[2].1["YGG_OP"], "off");
+    assert_eq!(fake.requests.lock().unwrap()[2].1["YGG_SRC"], "tui");
+    assert_eq!(client.pending_requests(), 0);
+}
+
+/// `seed` scrive `1` solo se la chiave manca e dice lo stato che resta.
+#[tokio::test]
+async fn dnd_control_seed() {
+    let (fake, client) = start_dnd(DndMode::Reply).await;
+    let reply = client
+        .dnd("acme", "166", DndOp::Seed, "sync")
+        .await
+        .unwrap();
+    assert!(reply.dnd);
+    client.dnd("acme", "167", DndOp::Off, "api").await.unwrap();
+    let reply = client
+        .dnd("acme", "167", DndOp::Seed, "sync")
+        .await
+        .unwrap();
+    assert!(!reply.dnd && !reply.prev);
+    assert_eq!(fake.requests.lock().unwrap()[0].1["YGG_OP"], "seed");
+}
+
+/// `clear` risponde `YggDndDesk` con `status: ok`: `DndReply` spento.
+#[tokio::test]
+async fn dnd_control_clear() {
+    let (fake, client) = start_dnd(DndMode::Reply).await;
+    client.dnd("acme", "166", DndOp::On, "api").await.unwrap();
+    let reply = client
+        .dnd("acme", "166", DndOp::Clear, "sync")
+        .await
+        .unwrap();
+    assert!(!reply.dnd && !reply.prev);
+    let requests = fake.requests.lock().unwrap();
+    assert_eq!(requests[1].1["YGG_OP"], "clear");
+    assert_eq!(reply.req, requests[1].1["YGG_REQ"]);
+    assert!(fake.keys.lock().unwrap().is_empty());
+}
+
+/// `desk` riaccende la spia della postazione: `YggDndDesk` `status: ok`.
+#[tokio::test]
+async fn dnd_control_desk() {
+    let (fake, client) = start_dnd(DndMode::Reply).await;
+    client.dnd_desk("acme", "169").await.unwrap();
+    let requests = fake.requests.lock().unwrap();
+    let (query, vars) = &requests[0];
+    assert_eq!(query.get("context").map(String::as_str), Some("ygg-dnd"));
+    assert_eq!(vars["YGG_OP"], "desk");
+    assert_eq!(vars["YGG_SLUG"], "acme");
+    assert_eq!(vars["YGG_EXT"], "169");
+}
+
+/// Gli errori arrivano sempre come `YggDnd` `status: error`, anche per
+/// `desk` e `clear`.
+#[tokio::test]
+async fn dnd_control_error_is_failed() {
+    let (_, client) = start_dnd(DndMode::Error).await;
+    for op in [DndOp::On, DndOp::Off, DndOp::Seed, DndOp::Clear] {
+        let result = client.dnd("acme", "166", op, "api").await;
+        assert!(matches!(result, Err(AstDbError::Failed)), "{result:?}");
+    }
+    let result = client.dnd_desk("acme", "169").await;
+    assert!(matches!(result, Err(AstDbError::Failed)), "{result:?}");
+    assert_eq!(client.pending_requests(), 0);
+}
+
+/// Un `YggDnd` senza `dnd` né `status` non è una risposta valida.
+#[tokio::test]
+async fn dnd_control_garbled_is_protocol() {
+    let (_, client) = start_dnd(DndMode::Garbled).await;
+    let result = client.dnd("acme", "166", DndOp::On, "api").await;
+    assert!(matches!(result, Err(AstDbError::Protocol(_))), "{result:?}");
+    let result = client.dnd_desk("acme", "169").await;
+    assert!(matches!(result, Err(AstDbError::Protocol(_))), "{result:?}");
+}
+
+/// Nessuna risposta, o solo una per un altro `req`: timeout.
+#[tokio::test]
+async fn dnd_control_timeout() {
+    for mode in [DndMode::Silent, DndMode::OtherRequest] {
+        let (_, client) = start_dnd(mode).await;
+        let result = client.dnd("acme", "166", DndOp::On, "api").await;
+        assert!(matches!(result, Err(AstDbError::Timeout)), "{result:?}");
+        let result = client.dnd_desk("acme", "169").await;
+        assert!(matches!(result, Err(AstDbError::Timeout)), "{result:?}");
+        assert_eq!(client.pending_requests(), 0);
+    }
+}
+
+/// Slug, interno, postazione o origine non validi: rifiutati prima di
+/// creare il canale.
+#[tokio::test]
+async fn dnd_control_invalid_input_refused() {
+    let (fake, client) = start_dnd(DndMode::Reply).await;
+    for (slug, extension, source) in [
+        ("", "166", "api"),
+        ("Acme", "166", "api"),
+        ("acme,x", "166", "api"),
+        ("acme", "", "api"),
+        ("acme", "16-6", "api"),
+        ("acme", "166,1", "api"),
+        ("acme", "+393331234567", "api"),
+        ("acme", "166", ""),
+        ("acme", "166", "phone"),
+        ("acme", "166", "api,x"),
+    ] {
+        let result = client.dnd(slug, extension, DndOp::On, source).await;
+        assert!(
+            matches!(result, Err(AstDbError::InvalidInput(_))),
+            "{slug} {extension} {source}: {result:?}"
+        );
+    }
+    for (slug, desk) in [("ACME", "169"), ("acme", ""), ("acme", "1 69")] {
+        let result = client.dnd_desk(slug, desk).await;
+        assert!(
+            matches!(result, Err(AstDbError::InvalidInput(_))),
+            "{slug} {desk}: {result:?}"
+        );
+    }
+    assert!(fake.requests.lock().unwrap().is_empty());
+}
+
+/// I canali di `ygg-dnd` sono di controllo e le risposte arrivano solo da
+/// lì, con i nomi `YggDnd` e `YggDndDesk`.
+#[tokio::test]
+async fn dnd_control_channels_and_events() {
+    assert!(is_astdb_channel("Local/answer@ygg-dnd-00000001;1"));
+    assert!(is_astdb_channel("Local/answer@ygg-dnd-0000000a;2"));
+    assert!(!is_astdb_channel("Local/answer@ygg-dndx-00000001;1"));
+    assert_eq!(DND_CONTEXT, "ygg-dnd");
+    assert_eq!([DND_EVENT, DND_DESK_EVENT], ["YggDnd", "YggDndDesk"]);
+    let (_, client) = start_dnd(DndMode::Silent).await;
+    let fields = event(&[("req", "r1"), ("status", "ok")]);
+    // Nessuna attesa con quel `req`: non consegnato, ma neanche un errore.
+    assert!(!client.deliver(DND_CHANNEL, "YggDnd", &fields));
+    assert!(!client.deliver("PJSIP/acme-166-00000001", "YggDnd", &fields));
 }

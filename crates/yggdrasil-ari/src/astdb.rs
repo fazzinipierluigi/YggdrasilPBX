@@ -38,8 +38,26 @@ pub const QUEUE_EVENT: &str = "YggQueue";
 pub const FOLLOW_ME_CONTEXT: &str = "ygg-followme";
 /// Nome dell'evento di risposta di [`FOLLOW_ME_CONTEXT`].
 pub const FOLLOW_ME_EVENT: &str = "YggFollowMe";
+/// Context generato che comanda il non disturbare.
+pub const DND_CONTEXT: &str = "ygg-dnd";
+/// Evento di [`DND_CONTEXT`] per `on`, `off`, `seed` e per gli errori di
+/// ogni operazione; lo manda anche il codice del telefono, senza `req`.
+pub const DND_EVENT: &str = "YggDnd";
+/// Evento di [`DND_CONTEXT`] per `desk` e `clear` riusciti.
+pub const DND_DESK_EVENT: &str = "YggDndDesk";
 /// Context che creano canali di controllo: non sono chiamate.
-const CONTROL_CONTEXTS: [&str; 3] = [ASTDB_CONTEXT, QUEUE_CONTEXT, FOLLOW_ME_CONTEXT];
+const CONTROL_CONTEXTS: [&str; 4] = [ASTDB_CONTEXT, QUEUE_CONTEXT, FOLLOW_ME_CONTEXT, DND_CONTEXT];
+/// Eventi di risposta dei control context.
+const CONTROL_EVENTS: [&str; 5] = [
+    ASTDB_EVENT,
+    QUEUE_EVENT,
+    FOLLOW_ME_EVENT,
+    DND_EVENT,
+    DND_DESK_EVENT,
+];
+/// Origini di una richiesta a [`DND_CONTEXT`] (`YGG_SRC`): `phone` lo
+/// scrive solo il codice del telefono.
+const DND_SOURCES: [&str; 4] = ["api", "panel", "tui", "sync"];
 /// Estensione eseguita dalla parte `;1` del canale.
 const RUN: &str = "run";
 /// Tempo massimo di un'operazione intera: creazione del canale e
@@ -81,8 +99,8 @@ pub enum AstDbError {
 }
 
 /// `true` per i canali creati da [`AstDbClient`]
-/// (`Local/answer@ygg-astdb-0000000a;1`, e così per `ygg-queue` e
-/// `ygg-followme`): non sono chiamate, e registro chiamate e chiamate attive
+/// (`Local/answer@ygg-astdb-0000000a;1`, e così per `ygg-queue`,
+/// `ygg-followme` e `ygg-dnd`): non sono chiamate, e registro chiamate e chiamate attive
 /// li ignorano.
 pub fn is_astdb_channel(name: &str) -> bool {
     name.strip_prefix("Local/")
@@ -113,6 +131,41 @@ impl QueueOp {
             QueueOp::Resume => "resume",
         }
     }
+}
+
+/// Operazione sul non disturbare, eseguita da [`DND_CONTEXT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DndOp {
+    /// Attiva (chiave `1` e spia accesa).
+    On,
+    /// Disattiva (chiave `0` e spia spenta).
+    Off,
+    /// Scrive `1` solo se la chiave manca, nella stessa esecuzione del
+    /// dialplan; risponde con lo stato che resta.
+    Seed,
+    /// Cancella la chiave e spegne la spia (interno cancellato).
+    Clear,
+}
+
+impl DndOp {
+    fn as_str(self) -> &'static str {
+        match self {
+            DndOp::On => "on",
+            DndOp::Off => "off",
+            DndOp::Seed => "seed",
+            DndOp::Clear => "clear",
+        }
+    }
+}
+
+/// Risposta di [`DND_CONTEXT`] a [`AstDbClient::dnd`]: `dnd` è lo stato
+/// scritto (o rimasto, per `seed`), `prev` quello di prima. Per `clear`
+/// (`YggDndDesk` con `status: ok`) entrambi `false`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DndReply {
+    pub req: String,
+    pub dnd: bool,
+    pub prev: bool,
 }
 
 /// Un membro della coda come lo vede Asterisk.
@@ -256,9 +309,7 @@ impl AstDbClient {
     ) -> bool {
         // Solo dai canali creati da questo client: un `UserEvent` uguale da
         // un altro canale (un dialplan qualsiasi) non è una risposta.
-        if ![ASTDB_EVENT, QUEUE_EVENT, FOLLOW_ME_EVENT].contains(&eventname)
-            || !is_astdb_channel(channel)
-        {
+        if !CONTROL_EVENTS.contains(&eventname) || !is_astdb_channel(channel) {
             return false;
         }
         let Some(id) = fields.get("req") else {
@@ -508,6 +559,87 @@ impl AstDbClient {
                 (Some("ok"), Some("0")) => Ok(false),
                 (Some("ok"), _) => Err(AstDbError::Protocol("follow-me senza active".into())),
                 _ => Err(AstDbError::Failed),
+            }
+        };
+        tokio::time::timeout(self.timeout, answer)
+            .await
+            .map_err(|_| AstDbError::Timeout)?
+    }
+
+    /// Esegue `op` sul non disturbare dell'interno via [`DND_CONTEXT`];
+    /// `source` è l'origine del cambio (`api`, `panel`, `tui`, `sync`).
+    /// Errori dal dialplan (`YggDnd` con `status: error`, per ogni
+    /// operazione): [`AstDbError::Failed`].
+    pub async fn dnd(
+        &self,
+        slug: &str,
+        extension: &str,
+        op: DndOp,
+        source: &str,
+    ) -> Result<DndReply, AstDbError> {
+        check_slug(slug)?;
+        check_identifier(extension)?;
+        if !DND_SOURCES.contains(&source) {
+            return Err(AstDbError::InvalidInput("origine"));
+        }
+        let variables = control_variables(
+            op.as_str(),
+            &[
+                ("YGG_SLUG", slug),
+                ("YGG_EXT", extension),
+                ("YGG_SRC", source),
+            ],
+        );
+        let reply = self.dnd_request(variables).await?;
+        let req = reply.get("req").cloned().unwrap_or_default();
+        // `YggDnd` riuscito: senza `status`, con `dnd` e `prev`.
+        let flag = |name: &str| match reply.get(name).map(String::as_str) {
+            Some("1") => Some(true),
+            Some("0") => Some(false),
+            _ => None,
+        };
+        if let (Some(dnd), Some(prev)) = (flag("dnd"), flag("prev")) {
+            return Ok(DndReply { req, dnd, prev });
+        }
+        match (op, reply.get("status").map(String::as_str)) {
+            // `clear` risponde `YggDndDesk` con `status: ok`.
+            (DndOp::Clear, Some("ok")) => Ok(DndReply {
+                req,
+                dnd: false,
+                prev: false,
+            }),
+            _ => Err(AstDbError::Protocol(
+                "non disturbare senza dnd o prev".into(),
+            )),
+        }
+    }
+
+    /// Riallinea la spia della postazione `desk` al non disturbare di chi
+    /// la occupa (spenta se è libera) via [`DND_CONTEXT`].
+    pub async fn dnd_desk(&self, slug: &str, desk: &str) -> Result<(), AstDbError> {
+        check_slug(slug)?;
+        check_identifier(desk)?;
+        let variables = control_variables("desk", &[("YGG_SLUG", slug), ("YGG_EXT", desk)]);
+        let reply = self.dnd_request(variables).await?;
+        match reply.get("status").map(String::as_str) {
+            Some("ok") => Ok(()),
+            _ => Err(AstDbError::Protocol("postazione senza status".into())),
+        }
+    }
+
+    /// Una richiesta a [`DND_CONTEXT`] e la sua risposta, `YggDnd` o
+    /// `YggDndDesk` con lo stesso `req`; `status: error` è
+    /// [`AstDbError::Failed`].
+    async fn dnd_request(
+        &self,
+        variables: BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, AstDbError> {
+        let answer = async {
+            let (_waiting, mut replies) = self.start_on(DND_CONTEXT, variables).await?;
+            let reply = next_reply(&mut replies).await?;
+            match reply.get("status").map(String::as_str) {
+                Some("error") => Err(AstDbError::Failed),
+                _ => Ok(reply),
             }
         };
         tokio::time::timeout(self.timeout, answer)
