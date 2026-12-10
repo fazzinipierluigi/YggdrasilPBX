@@ -333,6 +333,17 @@
     `holding`, eventi utente ARI, `BRIDGEPEER`, consultazione, `DIALPLAN_EXISTS` con `include`):
     Task 1 del piano, con un ripiego deciso nella spec per ogni voce salvo consultazione e
     chiusura del `;1`.
+  - Nota del 2026-12-10 (Task 1, `docs/progress/tasks/2026-12-10-prova-comandi-chiamate.md`):
+    consultazione, chiusura del `;1`, originate, eventi utente, spostamenti fra bridge e
+    `DIALPLAN_EXISTS` funzionano come previsto. Due cambi al meccanismo: il **tono di
+    chiamata** verso un lato già risposto (click-to-call, cieco, consultazione) lo suona il
+    server (`play` di `tone:425/1000,0/4000` sul canale del lato risposto, fermato al
+    `PROGRESS` o all'`ANSWER` della gamba), perché Asterisk non lo genera: il prodotto non ha
+    `indications.conf`; l'originate della gamba d'anello porta `formats=alaw,ulaw`, perché senza
+    `formats` il `Local` nasce in `slin192` e la voce del click-to-call passa attenuata di 6 dB.
+    Avvertenze: `BRIDGEPEER` del `;2` mentre squilla riporta il lato opposto del bridge del
+    server (copiato dal `;1`), e il marcatore del click-to-call verso un numero senza strada non
+    si scrive (422, il `;1` è già sparito).
 - **Scartate**:
   - click-to-call con l'originate del solo endpoint `PJSIP` dell'interno: squilla un solo
     contatto e non la postazione occupata;

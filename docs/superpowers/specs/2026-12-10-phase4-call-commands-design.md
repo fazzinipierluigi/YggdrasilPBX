@@ -152,6 +152,13 @@ cambiato le parti **[scelta mia]**. Regole, in ordine, sul canale `c` di un lato
    di ring group): si legge `BRIDGEPEER` dal `;2` gemello (stesso nome con `;2`, cercato in
    `GET /channels`) e si applicano queste regole al canale trovato, al più 4 passi. `BRIDGEPEER`
    vuoto: il lato squilla ancora, nessun interno.
+   Nota del 2026-12-10 (Task 1, V5): mentre la gamba squilla il `;2` **non** ha `BRIDGEPEER`
+   vuoto: il `Local` copia al `;2`, alla chiamata, le variabili del `;1`, e il `;1` è già nel
+   bridge del server, quindi il `;2` riporta il canale del lato opposto (per esempio
+   `PJSIP/acme-100-…`, chi chiama). Regola in più: un `BRIDGEPEER` che nomina un canale del
+   server della stessa sessione (lato, consultazione, lato in attesa) o un canale che non esiste
+   più vale come vuoto. Una variabile mai scritta dà **404** a `GET …/variable` (dopo un REFER,
+   mentre il `;2` richiama, `BRIDGEPEER` non c'è): anche il 404 vale come vuoto.
 
 Il risultato serve solo a scegliere il lato su cui agisce un interno e a dire chi ha messo in
 attesa; non entra nello storico. Prova: V5 del §17.
@@ -230,9 +237,19 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
    variabile `_YGG_C2C_TO=D` (ereditata dal solo `;2`). `{k}`: 16 cifre esadecimali casuali.
    Il `linkedid` della chiamata è `ygg-c2c-{k}`: è l'`id` della chiamata nella v1, negli
    eventi e nello storico.
+   Nota del 2026-12-10 (Task 1, V1): l'originate porta anche `formats=alaw,ulaw` (i codec degli
+   endpoint generati). Senza `formats` e senza `originator` Asterisk crea il `Local` in
+   `slin192`: la voce passa ricampionata e attenuata di 6 dB nei due sensi per tutta la
+   chiamata; con `formats=alaw,ulaw` passa intatta. La gamba verso `D` eredita il formato con
+   `originator`.
 3. Il server scrive il marcatore `click_to_call` (§10.1) e registra la chiamata nel
    `CallRegistry` (`origin: click_to_call`, `answered: false`). La v1 risponde **202** con la
    chiamata (§9.4).
+   Nota del 2026-12-10 (Task 1, V4 e V8): se il numero non ha strada il `;2` chiude in pochi
+   millisecondi e il marcatore trova il `;1` già sparito: `POST /events/user` risponde **422**
+   («Event source was not found»). Non è un errore del comando: la chiamata resta avviata
+   (202), finisce con `failed` e lo storico la riconosce dalla gamba d'anello senza marcatore
+   (§10.3).
 4. Il `;2` esegue `sys_c2cring`: controlla la strada di `D`, poi fa squillare i telefoni di `A`.
    Con il numero senza strada chiude con la causa 1 e la chiamata finisce senza squilli.
 5. `A` risponde: il `;1` entra in Stasis (`StasisStart` con `c2c,{slug}`, legato alla sessione).
@@ -241,6 +258,14 @@ exten => {n},1,Set(YGG_C2C_TO=${FILTER(0-9*#+,${YGG_C2C_TO})})
    `appArgs=leg,{slug}`, `channelId=ygg-leg-ygg-c2c-{k}`,
    `otherChannelId=ygg-leg-ygg-c2c-{k}-2`, `originator=ygg-c2c-{k}`), la aggiunge e la chiama
    (`dial` con `caller=ygg-c2c-{k}`). `A` sente il tono di chiamata (V2).
+   Nota del 2026-12-10 (Task 1, V2, ripiego): Asterisk non manda alcun tono a un canale già
+   risposto (il prodotto non ha `indications.conf`, e `tone:ring` senza zona non suona). Il
+   server, subito dopo il `dial` della gamba, suona sul `;1` d'anello
+   `tone:425/1000,0/4000` (lo squillo italiano scritto per esteso, che non dipende da
+   `indications.conf`) con `play` e un id di playback suo, e lo ferma (`stop_playback`) al
+   primo evento `Dial` della gamba con `dialstatus` `PROGRESS` o `ANSWER`, o alla sua fine.
+   Così l'audio di un 183 del provider arriva ad `A` dopo il tono: il limite del ripiego
+   («l'audio prima della risposta si perde») non c'è.
 6. Risposta di `D`: `Talking`, registro aggiornato (`answered: true`). Da qui la chiamata è come
    ogni altra (§8).
 7. Nessuna risposta di `A` entro 30 s, `A` occupato o non registrato: l'originate fallisce, il
@@ -291,6 +316,9 @@ riaggancia). Risposta 204.
   `A` resta solo nel bridge principale e non sente nulla; `T` sente la musica. Se `T` è un `;1`,
   la musica passa dal `;2` al telefono o al trunk.
 - `resume`: `T` torna nel bridge principale; la musica si ferma.
+  Nota del 2026-12-10 (Task 1, V3): `stop_bridge_moh` va **prima** di togliere `T` dal bridge
+  d'attesa: con il bridge vuoto Asterisk ha già fermato la musica e `DELETE /bridges/{id}/moh`
+  risponde 409 («Bridge isn't playing music»), che il runner tratta comunque come riuscito.
 - Una sola attesa per chiamata: attesa già fatta dallo stesso interno → 200 senza cambiamenti;
   dall'altro lato → 409 `already_held`; `resume` senza attesa → 409 `not_held`.
 - L'attesa fatta dal telefono (re-INVITE) resta indipendente, come nel pezzo 4.
@@ -308,7 +336,10 @@ Per conto di `A`, verso `to` (stesso formato di `D`, §7.2):
 3. se `T` era in attesa, torna nel bridge principale;
 4. marcatore `api_transfer` (`mode: blind`); risposta **202**.
 
-`T` sente il tono di chiamata (V2). La gamba nuova diventa il lato di `T` opposto; se esce senza
+`T` sente il tono di chiamata (V2; nota del 2026-12-10, Task 1, ripiego: il tono lo suona il
+server su `T` dopo il `dial` della consultazione e lo ferma al `PROGRESS` o all'`ANSWER` della
+consultazione o alla sua fine, come nel §7.1 passo 5; se `T` era in attesa, il tono parte dopo il
+ritorno nel bridge principale). La gamba nuova diventa il lato di `T` opposto; se esce senza
 risposta, la sessione chiude `T` (come un trasferimento cieco fallito dal telefono). Se `T`
 riaggancia mentre squilla, la sessione chiude la gamba. Stato `transferring` fino alla risposta,
 poi `talking`.
@@ -333,6 +364,11 @@ poi `talking`.
    chiamata continua fra loro (`talking`, nessun lato in attesa).
 7. Un secondo `transfer` durante una consultazione: 409 `transfer_in_progress`;
    `complete`/`cancel` senza consultazione: 409 `no_transfer`.
+
+Nota del 2026-12-10 (Task 1, V2, ripiego): mentre la consultazione squilla, il tono lo suona il
+server sul canale del lato di `A` (punto 1), fermato al `PROGRESS` o all'`ANSWER` della
+consultazione o alla sua fine; con `transfer/complete` mentre la consultazione squilla ancora
+il tono passa a `T`, che rientra nel bridge principale accanto a una gamba che squilla.
 
 ### 8.5 Regole comuni
 
@@ -506,6 +542,13 @@ Record attesi (prova con le fixture del Task 1):
 | cieco dall'API (chi agisce è chi chiama) | come prima | come oggi | `answered` | `transfer` (blind, da A) |
 | assistito dall'API, completato | come prima | come oggi | `answered` | `ring` della consultazione, `transfer` (attended) |
 | assistito dall'API, annullato | come prima | invariato | `answered` | `ring` della consultazione, nessun `transfer` |
+
+Nota del 2026-12-10 (Task 1, V4 e V9): nella scena «numero senza strada» non c'è il marcatore
+`click_to_call` (il `;1` sparisce prima che il server lo scriva) né un `Dial`: il collettore
+riconosce il click-to-call dal `;2` in `sys_c2cring` (exten = `A`, `ChannelVarset` di
+`YGG_C2C_TO` = `D`, fine con causa 1) e dà lo stesso record della tabella. Nelle fixture ci
+sono anche i playback del tono del server (`PlaybackStarted`, `PlaybackContinuing`,
+`PlaybackFinished`) e il bridge `holding` `ygg-hold-*`: nessun passo.
 
 Il valore esatto di ogni campo lo fissa il Task 1 con le fixture reali e il test del collettore;
 «come oggi» vuol dire lo stesso valore del trasferimento fatto dal telefono nella stessa scena.
@@ -715,6 +758,21 @@ Fixture in `crates/yggdrasil-server/tests/fixtures/cdr/commands/<scena>.jsonl`: 
 `api_hold_resume`, `api_blind_by_callee`, `api_blind_by_caller`, `api_attended_complete`,
 `api_attended_cancel`. Le fixture si registrano con lo script della prova, che fa da server
 (come lo spike del pezzo 4), con i context del §6.2 scritti a mano.
+
+Nota del 2026-12-10 (Task 1, esiti; resoconto
+`docs/progress/tasks/2026-12-10-prova-comandi-chiamate.md`):
+
+| | Verdetto | Conseguenza |
+|---|---|---|
+| V1 | REALIZZABILE CON AVVERTENZA | tutto come atteso (`callerId` visto, `StasisStart` solo alla risposta, `ChannelDestroyed` con causa 19 dopo 30 s consegnato all'app, `linkedid` = `channelId`, il `;2` legge `YGG_C2C_TO`); in più `formats=alaw,ulaw` nell'originate (§7.1 passo 2) |
+| V2 | IRREALIZZABILE | ripiego: tono suonato dal server, con `tone:425/1000,0/4000` (non `tone:ring`) e fermato al `PROGRESS` o all'`ANSWER` della gamba, quindi l'audio del 183 passa (§7.1 passo 5, §8.3, §8.4) |
+| V3 | REALIZZABILE CON AVVERTENZA | musica, isolamento e ritorno nei due sensi con `T` = chi chiama e `T` = `;1`; `stop_bridge_moh` prima di togliere `T` (§8.2) |
+| V4 | REALIZZABILE CON AVVERTENZA | `ChannelUserevent` identico a quello di `UserEvent()` (anche `eventname` in `userevent`), solo all'app degli eventi; 422 se `source` non esiste più: nel click-to-call senza strada il marcatore manca (§7.1 passo 3) |
+| V5 | REALIZZABILE CON AVVERTENZA | interno, catena del ring group (3 passi), cellulare (`mob_`) e click-to-call risolti; mentre squilla il `;2` riporta il lato opposto, dopo un REFER la variabile manca (404): regola in più nel §6.1 |
+| V6 | REALIZZABILE | consultazione, completamento e annullamento con audio nei due sensi |
+| V7 | REALIZZABILE | BYE al chiamato, chi chiama resta nel bridge e in Stasis |
+| V8 | REALIZZABILE | `DIALPLAN_EXISTS` segue `include` e pattern; `Hangup(1)` senza squillo |
+| V9 | REALIZZABILE | dieci fixture registrate |
 
 ## 18. Prova end-to-end: sezione f4e
 
