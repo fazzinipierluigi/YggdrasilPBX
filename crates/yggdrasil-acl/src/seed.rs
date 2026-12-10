@@ -593,6 +593,49 @@ fn revoke_call_control_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(),
     })
 }
 
+/// Grant del modulo Presence per ciascun ruolo built-in, aggiunte dalla
+/// versione 12 del seed (come `CALL_CONTROL_GRANTS`).
+const PRESENCE_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::Presence, Level::Scrittura),
+    ("privacy-admin", Module::Presence, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 12, come sono salvati su MongoDB.
+const PRESENCE_MODULES: [&str; 1] = ["Presence"];
+
+/// Aggiunge la grant di Presence ai ruoli built-in che non ne hanno una
+/// (idempotente).
+fn grant_presence_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in PRESENCE_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie la grant di Presence da TUTTI i ruoli del tenant.
+fn revoke_presence_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": PRESENCE_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": PRESENCE_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -661,6 +704,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo CallControl: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_call_control_to_builtin_roles,
             down: revoke_call_control_from_all_roles,
+        },
+        MigrationStep {
+            version: 12,
+            description: "modulo Presence: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_presence_to_builtin_roles,
+            down: revoke_presence_from_all_roles,
         },
     ],
 };

@@ -11141,12 +11141,12 @@ grep -v '^; yggdrasil: generato il ' "$ct_conf" > "$ct_tmp/extensions-prima.conf
 check "extensions.conf letto prima del primo contatto (senza la riga della data: ${ct_sha_before:0:12})" test -n "$ct_sha_before"
 check "prima del primo contatto extensions.conf non ha né il context tenant-$tenant_slug-cnam né un Gosub" ct_conf_lacks_cnam
 
-echo "-- 1. seed: tenant-admin Contacts Scrittura, privacy-admin Nessuno, versioni 8, 9, 10 e 11 del seed, migrazione 18 e indici"
+echo "-- 1. seed: tenant-admin Contacts Scrittura, privacy-admin Nessuno, versioni 8, 9, 10, 11 e 12 del seed, migrazione 18 e indici"
 check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubrica-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi la 9, la 10 e la 11, moduli Users, Applications e CallControl della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9, la 10, la 11 e la 12, moduli Users, Applications, CallControl e Presence della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -12037,11 +12037,11 @@ pc_sha0=$(ct_conf_sha)
 grep -v '^; yggdrasil: generato il ' "$ct_conf" > /root/extensions-prima-16u.conf
 check "SHA-256 di extensions.conf prima del primo legame (senza la riga della data: ${pc_sha0:0:12})" test -n "$pc_sha0"
 
-echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8 (più la 9, la 10 e la 11 della Fase 4)"
+echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle ACL ancora alla versione 8 (più la 9, la 10, la 11 e la 12 della Fase 4)"
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10 e la 11 (moduli Users, Applications e CallControl della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11 e la 12 (moduli Users, Applications, CallControl e Presence della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -12922,10 +12922,10 @@ check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y0 "$dv_mac_y.cfg")" = "200"
 check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
     test "$(grep -c '^remote_phonebook\.\|^features\.remote_phonebook' /root/dv-y0.body || true)" = "0"
 
-echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10 e la 11 della Fase 4); GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
+echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11 e la 12 della Fase 4); GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10 e la 11 (moduli Users, Applications e CallControl della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11 e la 12 (moduli Users, Applications, CallControl e Presence della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12$' "$rec_relay_file"
 ui_status=$(api dv-predefiniti GET "/$tenant_slug/provisioning/directory" "$acme_cookie")
 check "GET /$tenant_slug/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -13830,9 +13830,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(f4a_v1 moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 21 moduli (con Applications del pezzo 2 e CallControl del pezzo 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 22 moduli (con Applications del pezzo 2, CallControl del pezzo 5 e Presence del pezzo 6), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(f4a_get moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (21, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (22, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(f4a_v1 operatore POST /api/v1/users "$f4a_admin" \
@@ -16961,8 +16961,8 @@ echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'Open
 ui_status=$(f4e_v1 moduli GET /api/v1/permissions/modules "$f4e_admin")
 f4e_out=$(f4e_get moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
 echo "   | f4e-moduli: $ui_status $f4e_out"
-check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 21 moduli (stato $ui_status)" \
-    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 21)"
+check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 22 moduli (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 22)"
 ui_status=$(f4e_v1 openapi GET /api/v1/openapi.json -)
 f4e_out=$(f4e_get openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
 echo "   | f4e-openapi: $ui_status $f4e_out"
