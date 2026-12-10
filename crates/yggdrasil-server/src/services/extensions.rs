@@ -508,6 +508,7 @@ pub async fn delete_extension(
     }
     super::queue_agents::remove_deleted(state, tenant, number, &agent_of).await;
     super::follow_me::forget(state, tenant, number).await;
+    super::presence::forget(state, tenant, number).await;
     let reloaded = regenerate_and_reload(state).await;
     // Dopo il reload: la casella non esiste più per Asterisk e si stringe la
     // finestra in cui un messaggio nuovo ricreerebbe `{interno}/INBOX`.
@@ -691,6 +692,11 @@ pub(crate) async fn apply_options(
     })?;
     if !updated {
         return Err(ServiceError::NotFound);
+    }
+    // Un interno che diventa postazione perde la presenza (spec della
+    // presenza, §11.1).
+    if !current.hot_desk && options.hot_desk {
+        super::presence::forget(state, tenant, number).await;
     }
     if let Some(allowed) = options.can_record_sounds
         && allowed != current.can_record_sounds

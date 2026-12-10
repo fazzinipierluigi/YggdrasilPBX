@@ -69,6 +69,9 @@ pub const TENANT_INCLUDED: &[&str] = &[
     "contacts",
     "personal_contacts",
     "personal_settings",
+    // Presenza (copia del non disturbare e stato manuale): stato, dopo un
+    // ripristino il riallineamento semina AstDB dalla copia.
+    yggdrasil_telephony::presence::PRESENCE_COLLECTION,
     // Applicazioni e token dell'API v1: dei token solo l'hash del segreto.
     yggdrasil_auth::app_token::APPLICATIONS_COLLECTION,
     yggdrasil_auth::app_token::APP_TOKENS_COLLECTION,

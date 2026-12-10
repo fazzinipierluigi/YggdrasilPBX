@@ -406,7 +406,23 @@ pub async fn login(
             ),
         });
     }
-    run_operation(state, tenant, Operation::Login { desk, user }).await
+    // Postazioni in cui `user` era seduto: anche la loro spia del non
+    // disturbare va riallineata.
+    let mut lights: Vec<String> = domain::list_extensions(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)?
+        .into_iter()
+        .filter(|extension| {
+            extension.hot_desk
+                && extension.number != desk
+                && extension.occupant.as_deref() == Some(user)
+        })
+        .map(|extension| extension.number)
+        .collect();
+    run_operation(state, tenant, Operation::Login { desk, user }).await?;
+    lights.insert(0, desk.to_string());
+    super::presence::refresh_desks(state, tenant, &lights).await;
+    Ok(())
 }
 
 /// Libera la postazione `desk` (come `*12`). Una postazione già libera non
@@ -417,7 +433,9 @@ pub async fn logout(
     desk: &str,
 ) -> Result<(), ServiceError> {
     find_desk(tenant, desk).await?;
-    run_operation(state, tenant, Operation::FreeDesk { desk }).await
+    run_operation(state, tenant, Operation::FreeDesk { desk }).await?;
+    super::presence::refresh_desks(state, tenant, &[desk.to_string()]).await;
+    Ok(())
 }
 
 async fn tenant_has_desks(tenant: &TenantContext) -> Result<bool, ServiceError> {

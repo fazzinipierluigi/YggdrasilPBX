@@ -201,6 +201,9 @@ pub struct HotDesk {
     /// (vedi `queue_agents::run_state_sync`): a ogni generazione e a ogni
     /// connessione ad ARI.
     pub state_sync: Arc<tokio::sync::Notify>,
+    /// Presenza: lucchetti per tenant delle scritture del non disturbare,
+    /// copia e chiavi orfane (vedi `services::presence`).
+    pub presence: super::presence::PresenceShared,
 }
 
 impl Default for HotDesk {
@@ -211,6 +214,7 @@ impl Default for HotDesk {
             orphans: Arc::default(),
             orphan_min_age: ORPHAN_MIN_AGE,
             state_sync: Arc::default(),
+            presence: Default::default(),
         }
     }
 }

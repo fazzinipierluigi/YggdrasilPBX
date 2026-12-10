@@ -60,6 +60,7 @@ mod login;
 mod phones_api;
 mod platform_auth;
 mod platform_trunks;
+mod presence_service;
 mod provisioning_http;
 mod provisioning_routing;
 mod proxy;
