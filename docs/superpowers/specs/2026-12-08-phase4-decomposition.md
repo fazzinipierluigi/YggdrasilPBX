@@ -226,6 +226,12 @@ assistito, su ogni chiamata grazie al pezzo 4. Permesso nuovo per il controllo d
 Un'applicazione agisce sugli interni del tenant che i suoi permessi concedono; un token personale
 solo sul proprio interno.
 
+Nota del 2026-12-10 (esecuzione del pezzo 4): il pezzo riprende la differenza accettata del
+tratto a richiesta che resta aperto dopo il trasferimento cieco di chi chiama verso una
+destinazione che registra (spec `docs/superpowers/specs/2026-12-10-phase4-stasis-calls-design.md`,
+§9, 16l caso 11), se i trasferimenti passano dal server; le chiamate servite dal ripiego del
+pezzo 4 (`Dial()` classico) restano non controllabili.
+
 ### Pezzo 6 — Presenza e non disturbare
 
 Non disturbare lato centralino per interno: le chiamate vanno alla destinazione di «nessuna

@@ -3808,3 +3808,118 @@ dopo il `subscribe` non entra da solo; un tenant appena creato entra negli event
 interni entro 60 s; finestra di ripresa, istantanee e contatori in memoria, azzerati al
 riavvio; l'attesa fatta dal server e i trasferimenti dall'API arrivano con i pezzi 4 e 5,
 webhook nel pezzo 9, Web CTI nel pezzo 11.
+
+## 2026-12-10 — Fase 4, pezzo 4: chiamate degli interni in Stasis; prova end-to-end f4d (Task 7)
+
+Pezzo 4 della Fase 4 (ADR-0005, spec `docs/superpowers/specs/2026-12-10-phase4-stasis-calls-design.md`,
+piano `docs/superpowers/plans/2026-12-10-phase4-stasis-calls.md`) completato sul branch
+`feat/phase4-stasis`. Task 1: prova su Asterisk 22.11 (`packaging/test/sipp/spike-stasis-calls/`,
+resoconto `docs/progress/tasks/2026-12-10-prova-stasis-chiamate.md`), nove coppie di fixture
+reali delle due strade in `crates/yggdrasil-server/tests/fixtures/cdr/stasis/` e contratti
+(`CALLS_APP`, nomi dei context e delle variabili, `LEG_INHERITED_VARS`) in `config_gen.rs`.
+Task 2: subroutine `tenant-{slug}-sys_dial` e gamba `tenant-{slug}-sys_dleg` in ogni tenant,
+`dial_step` al posto di ogni `Dial(` del generatore (interni, contatti, postazioni, ring group,
+follow-me, rotte con i trunk a catena, filtro, ritorno dal parcheggio), `${HANGUPCAUSE}` dopo il
+`Dial` diventato `${YGG_DIALCAUSE}`; interprete dei test con `Gosub`, `Return` e `Stasis`
+senza server. Task 3: il collettore dello storico tratta le gambe `sys_dleg` come gambe interne,
+prende l'interno chiamato da `YGG_SC_ORIGIN` e riconosce i trasferimenti attraverso la gamba;
+`cdr_stasis::stasis_path_same_record` ed `events_calls::stasis_path_same_events` sulle nove
+coppie. Task 4: `create_channel`, `dial` e `hangup_with_reason` in `yggdrasil-ari`, macchina a
+stati pura `calls::session` (nessun I/O). Task 5: applicazione `yggdrasil-calls` (dispatcher,
+una sessione per chiamata, runner delle azioni ARI, riconciliazione alla riconnessione,
+`CallRegistry` per i pezzi 5 e 11) accanto a `yggdrasil-services` in `lifecycle.rs`. Task 6:
+sezione `f4d` (`[f4d]=16c`), scenario SIPp `uas-early.xml` e adattamenti delle 16x alle gambe del
+server.
+
+Decisioni (ruling del registro del pezzo):
+- Ruling: prova su Asterisk reale prima di ogni riga di codice, con i ripieghi già decisi nella
+  spec; nessun ripiego applicato (V1-V7 e V9 realizzabili, V8 e V10 con avvertenza).
+- Ruling (V10): ogni `Hangup()` senza argomento raggiungibile da chi chiama dopo il `Gosub`
+  diventa `Hangup(${YGG_DIALCAUSE})`, esclusi gli exten `h` e gli hangup handler: senza la causa
+  del `Dial` Asterisk chiudeva con 603 al posto di 404 o 486.
+- Ruling: `YGG_DIALCAUSE` vuota, non `0`, per la causa 0 e per un esito illeggibile.
+- Ruling: le due differenze del record dello storico che vengono da Asterisk (causa 16 invece di
+  0 dopo un `Dial()` senza risposta verso la voicemail; squillo di 0 ms invece di 2 ms
+  sull'occupato) si accettano e si documentano (spec §9, ADR-0005).
+- Ruling: lotti di chiusura eseguiti sempre per intero dal runner, `continue` sempre tentato;
+  `DestroyBridge` al posto di `RemoveFromBridge` di chi chiama.
+- Ruling: `SHARED(YGG_SC_RESULT)` azzerato dal server dopo lo spegnimento della guardia e, come
+  seconda difesa, anche da `sys_dial` a ogni ingresso.
+- Ruling: ultima risorsa se il `continue` di chi chiama fallisce due volte: guardia riarmata
+  con `TIMEOUT(absolute)=1`, poi chiusura del canale solo se anche questo fallisce.
+- Ruling: un esito `ANSWER` chiude chi chiama come il `Dial()` classico senza `g`, nella
+  sessione e nella riconciliazione; il server scrive `ANSWER,16` in `SHARED(YGG_SC_RESULT)` alla
+  risposta, così una chiamata finita senza esito del `;2` non richiama la destinazione.
+- Ruling: `addChannel` della gamba riprovato fino a 20 volte ogni 50 ms su un 422 (sotto).
+- Ruling: il server chiude il canale di chi trasferisce dal bridge del server (sotto).
+- Ruling: `*1` attraverso la gamba con `EXPORT(${YGG_DIALER},__YGG_REC)` e
+  `EXPORT(${YGG_DIALER},__DYNAMIC_FEATURES)` in `sys_recanswer`; `YGG_DIALER` la scrive solo il
+  `;2` con il nome del proprio canale.
+- Ruling: il tratto a richiesta che resta aperto dopo il trasferimento cieco di chi chiama
+  verso una destinazione che registra (16l caso 11) è una differenza accettata (sotto).
+- Ruling: 16c caso 2 adattata (la piattaforma vede anche le due gambe `ygg-leg-…`, spec §13); le
+  16x chiedono `16d,16f` in testa; 16m con `ari_channels_are` senza le gambe.
+
+Comportamenti di Asterisk 22.11 trovati, oltre a quelli della prova del Task 1:
+- `POST /channels/create` risponde prima che il thread del canale metta la gamba in Stasis: un
+  `addChannel` subito dopo risponde 422 («Channel not in Stasis application»), circa una
+  chiamata su sei nella f4d, mai nello spike in Python (più lento). La chiamata andava al
+  `Dial()` classico. Ora il runner riprova il 422 fino a 1 s (la sessione resta sorda per quel
+  tempo; uno `sleep` non interrompibile allo spegnimento, al più 50 ms).
+- Chi trasferisce alla cieca dal bridge del server resta in Stasis, fermo in `sys_dial`, senza
+  `StasisEnd` né `ChannelDestroyed`; con il `Dial()` classico Asterisk lo chiude. Ora il server
+  lo chiude alla `StasisStart` con `replace_channel` (un 404 non è un errore).
+- `automixmon` (tasto `*1`) avvia `MixMonitor` sull'altro canale del bridge, cioè sul chiamato:
+  il tratto a richiesta gira sul chiamato anche in Stasis (V8), e `StopMixMonitor` nel dialplan
+  agisce solo sul canale che lo esegue.
+- `EXPORT()` è presente in Asterisk 22.11 e scrive una variabile su un altro canale per nome:
+  serve a portare `__YGG_REC` e `__DYNAMIC_FEATURES` sul `;2`, che fa il `Dial(…,X)`.
+- Dopo il `REFER` di chi chiama il dialogo con il suo telefono lo chiude il `BYE` del telefono:
+  che Asterisk aspetti quel `BYE` è una deduzione dal comportamento osservato, non verificata nel
+  sorgente.
+- `Hangup(0)` scrive `WARNING Invalid cause given to Hangup()` e chiude con 16: per questo
+  `YGG_DIALCAUSE` resta vuota con la causa 0.
+
+Differenza accettata (spec §9 e §11, README «Flusso di una chiamata»): se chi chiama ha acceso
+il tasto `*1` e trasferisce alla cieca verso una destinazione che registra (16l caso 11, coda
+con una regola), Asterisk mette un `Local` al suo posto nel bridge del server e il chiamato resta
+nel `Dial` del `;2`; `StopMixMonitor()` di `sys_recstart` e `ygg_recdeny` agiscono sul `Local`.
+Il tratto a richiesta resta aperto fino a fine chiamata accanto alla registrazione della coda, e
+il `*1` del chiamato dopo il trasferimento non dà il bip d'errore. Nessuna funzione del dialplan
+ferma un `MixMonitor` su un altro canale, l'AMI è spento e ARI non ha il comando; si riapre con il
+pezzo 5 (trasferimenti dal server) o con un modo di fermare il tratto da ARI.
+
+Esito: f4d 169 verifiche su debian-12 e su alpine-3.22; giro completo verde su
+debian-12 con 5055 verifiche e su alpine-3.22 con 5056; suite della workspace
+(`packaging/dev/test.sh --all`) 3951 test verdi (1 saltato). Il primo giro completo di debian-12, in parallelo con quello di alpine-3.22, è fallito
+nella 16i caso 8b («senza conferma: nessun messaggio ricevuto dal trunk porta il numero del
+chiamante», una riga contro zero), mai fallito negli altri giri del pezzo; il secondo giro è passato
+intero, con la 16i caso 8c (M-5) verde. Nessun 422 su `addChannel` nei log dei due giri verdi.
+Da tenere d'occhio con la 16l e la 16i caso 8c fra i controlli sensibili al carico.
+
+Backlog della Fase 11 dalla revisione finale e dai registri dei task:
+- M-3 della revisione finale, rimandato senza correzione (nessun rischio di sicurezza: verificati
+  `YGG_DIALER`, `YGG_SC_ORIGIN` e `parse_result`).
+- Runner: nessun test d'integrazione per gli eventi tardivi e per un hangup fallito; un hangup
+  con 404 o 409 andrebbe trattato come riuscito (oggi un `warn` di rumore); il `Transfer` di chi
+  chiama mentre la gamba squilla cade nel ramo vuoto della macchina a stati.
+- M-4: l'`EXTEN` d'origine passa non filtrato in `ARG5` del `Gosub`; l'effetto è solo nello
+  storico, dove il collettore accetta già solo exten di cifre.
+- M-5: 16i caso 8c (`P-Asserted-Identity` della rotta) instabile, una volta su quattro su debian.
+- Il `;2` di una gamba dopo un trasferimento usa `YGG_SC_ORIGIN` invece di `gosub_origins`
+  (oggi senza effetto); `gosub_origins` non viene ripulita su `ChannelDestroyed`.
+- La finestra di 50 ms dal primo squillo, con cui il test dello storico confronta gli squilli
+  paralleli, può dividere un gruppo.
+- Un `;1` `Down` chiuso nella finestra fra la creazione e lo squillo porta al ripiego (accettabile).
+- `get_variable` letto prima del ramo `Down` nella riconciliazione (ordine).
+- Fine implicita dopo il `Gosub` (autofallthrough) provata solo indirettamente dai codici uguali
+  sulle due strade; `YGG_DIALCAUSE` vecchia dopo una `Queue`; trunk senza endpoint non provato in
+  Stasis dall'interprete dei test.
+- Il cellulare (`mob_`) in Stasis non ha una coppia di fixture (provato dalla f4d caso 4).
+- Il `last` vuoto del marcatore `on_demand` attraverso la gamba non ha un controllo dedicato
+  nelle 16x.
+
+Limiti: una chiamata servita dal ripiego non si controlla dall'API; con il server fermo ma
+connesso la chiamata parte 3 s dopo; due canali `Local` e un bridge in più per chiamata; le code
+restano fuori; i comandi (attesa, trasferimento, riaggancio, click-to-call) arrivano con il pezzo
+5, la Web CTI con il pezzo 11.

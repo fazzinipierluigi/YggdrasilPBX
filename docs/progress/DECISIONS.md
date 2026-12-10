@@ -223,6 +223,13 @@
     oggi il dialplan di chi chiama dopo il `Gosub`, con lo stesso `DIALSTATUS`).
   - Lo dimostrano le sezioni 16x della prova end-to-end, che restano verdi su debian-12 e
     alpine-3.22, e la sezione nuova `f4d`.
+  - Nota del 2026-12-10 (16l caso 11, spec §9): un'eccezione accettata sulle registrazioni. Se
+    chi chiama ha acceso il tasto `*1` e trasferisce alla cieca verso una destinazione che
+    registra, il tratto a richiesta (che gira sul chiamato, rimasto nel `Dial` del `;2`) resta
+    aperto fino a fine chiamata accanto alla registrazione della regola, e il `*1` del chiamato
+    dopo il trasferimento non dà il bip d'errore: `StopMixMonitor` e `ygg_recdeny` agiscono sul
+    `Local` messo da Asterisk al posto di chi chiama. Nessuno strumento ferma il tratto su un
+    altro canale con l'AMI spento; si riapre con il pezzo 5.
 - **Conseguenze**:
   - Due canali `Local` e un bridge in più per chiamata, e un WebSocket ARI in più
     (`app=yggdrasil-calls`).

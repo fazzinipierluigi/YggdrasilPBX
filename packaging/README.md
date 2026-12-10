@@ -856,6 +856,49 @@ L'unica eccezione è la registrazione di un audio dal telefono (`*77`).
 - **Giri chiusi**: rifiutati in scrittura se fatti solo di passaggi automatici; il «torna al
   menu» con un tasto è ammesso. Limite di 20 salti per chiamata nel dialplan.
 
+### Chiamate degli interni in Stasis (Fase 4, pezzo 4)
+
+Ogni `Dial()` del dialplan di un tenant eseguito da un canale vero passa dall'applicazione Stasis
+`yggdrasil-calls` del server (ADR-0005; flusso, ripiego e limiti nel README principale, «Flusso
+di una chiamata»). Non c'è niente da configurare né da accendere: nessuna impostazione, nessuna
+porta, nessun dato nel database; l'AMI resta spento (controllo 13 di `check-security`). Il
+dialplan generato ha in ogni tenant due context in più, `tenant-{slug}-sys_dial` (la subroutine
+che sostituisce ogni `Dial()`) e `tenant-{slug}-sys_dleg` (la gamba del server); `Dial(` compare
+solo in questi due context. Per vedere una chiamata servita dal server, dalla console di
+Asterisk:
+
+```bash
+asterisk -rx 'ari show apps'        # yggdrasil-calls accanto a yggdrasil-services e yggdrasil-record
+asterisk -rx 'bridge show all'      # un bridge ygg-call-<uniqueid> di tipo mixing per chiamata
+asterisk -rx 'core show channels'   # chi chiama, Local/<uniqueid>@tenant-<slug>-sys_dleg-…;1 e ;2, il chiamato
+```
+
+Con il servizio spento, in aggiornamento o fermo le chiamate continuano con il `Dial()` classico
+(subito se l'applicazione non è connessa, dopo 3 s se è connessa ma non risponde); una chiamata
+già nel bridge del server continua anche se il servizio si ferma, e alla riconnessione la
+riconciliazione chiude le parti rimaste sole. Le code (`Queue()`) restano fuori. Nelle chiamate
+attive della piattaforma compaiono anche le due gambe `ygg-leg-…`, senza tenant.
+
+Prova su Asterisk reale (Task 1 del piano, resoconto in
+`docs/progress/tasks/2026-12-10-prova-stasis-chiamate.md`):
+
+```bash
+packaging/test/sipp/spike-stasis-calls/run.sh            # tutte le prove
+packaging/test/sipp/spike-stasis-calls/run.sh v7 fx      # solo alcune
+```
+
+Gira in un container senza rete (il `docker build` scarica pacchetti Debian, oppure usa la cache
+dell'immagine di `spike-services`, stesso `Dockerfile`) con l'Asterisk di
+`asterisk-build/dist/`, telefoni e trunk come UA SIP minimi in Python (`spike.py`) e un driver
+ARI che fa la parte di `yggdrasil-calls` con `sys_dial` e `sys_dleg` scritti a mano. Prove `v1`
+… `v10` (bridge prima della risposta con 180, 183 e audio; guardia `T` con il WebSocket aperto;
+`IMPORT` e `SHARED` per `uniqueid`; gamba con `originator`; `HANGUPCAUSE` non scrivibile da
+ARI; musica d'attesa; quattro trasferimenti; tasto `*1`; variabili ereditate; codici SIP) e `fx`,
+che registra le coppie di fixture del registro chiamate (stessa scena con le due strade) in
+`out/fixtures/`. Ogni fatto stampa PASS o FAIL, l'uscita è 1 se c'è un FAIL; gli esiti vanno in
+`packaging/test/sipp/spike-stasis-calls/out/` (ignorata da git). Le fixture usate dai test sono
+in `crates/yggdrasil-server/tests/fixtures/cdr/stasis/<scena>-{stasis,dial}.jsonl`.
+
 ## Backup e ripristino (Fase 2, pezzo 8)
 
 Spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`, piano
@@ -1888,10 +1931,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b` e la `f4c` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c` e la `f4d` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2139,8 +2182,9 @@ differenze dell'init isolate nelle funzioni `svc_*`):
        approvato prima della prova "non riconosciuto" il test fallisce su quella prova;
     2. 100 chiama 101: durante la chiamata `GET /api/v1/calls/active` con la sessione di acme
        ha 2 canali (`available: true`, voci in `items`), `GET /api/v1/platform/calls/active` 2
-       canali del tenant `acme`, `GET /api/v1/calls/active` con la sessione di beta nessuno;
-       dopo il BYE 0;
+       canali del tenant `acme` e le due gambe del server (`ygg-leg-…`, senza tenant: la
+       chiamata passa dal bridge di `yggdrasil-calls`, Fase 4, pezzo 4),
+       `GET /api/v1/calls/active` con la sessione di beta nessuno; dopo il BYE 0;
     3. durante una chiamata di 20 s `PUT /acme/extensions/101`: reload via ARI riuscito, la
        chiamata finisce con il BYE dello scenario, PID di Asterisk e `restarts` invariati;
     4. 100 chiama `0123456`: il provider riceve `INVITE sip:39123456@…` con il From
@@ -2389,9 +2433,16 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     - `U()` annidata: chiamante con il tasto verso una coda, poi verso un ring group, il cui
       membro registra le chiamate ricevute. L'avviso va al membro, il `*1` del chiamante dà
       `beeperr` (`MASTER_CHANNEL`), nessun tratto in `spool/monitor`, un solo passo.
-    - Tratto a richiesta aperto, poi trasferimento cieco (`REFER`) verso la coda registrata: il
-      tratto si chiude, la regola della coda apre il suo file, il `*1` dà `beeperr`; due
-      registrazioni e due passi sulla stessa chiamata (Review Focus 2).
+    - Tratto a richiesta aperto, poi trasferimento cieco (`REFER`) verso la coda registrata: la
+      regola della coda apre il suo file e il tratto a richiesta resta aperto accanto (cresce),
+      con un solo tratto in `spool/monitor`; a fine chiamata il tratto si chiude; due
+      registrazioni e due passi sulla stessa chiamata (Review Focus 2). Dalla Fase 4, pezzo 4
+      il tratto non si chiude più al trasferimento e il `*1` del chiamato dopo il trasferimento
+      non si prova: differenza accettata (spec delle chiamate in Stasis, §9; README, «Flusso di
+      una chiamata»).
+    - Con la chiamata nel bridge del server il `Dial` gira sulla gamba
+      `Local/<uid>@tenant-<slug>-sys_dleg-…;2`: i bip e il `beeperr` del lato di chi chiama si
+      cercano nel log sul suo canale o su quello della gamba (`ca_heard_caller`).
     - Sala 860: l'avviso della libreria (`sound:` con il percorso assoluto) a chi entra e non a
       chi è respinto; nessuna registrazione con la sola attesa del moderatore; la registrazione
       parte con il primo nel bridge della sala; dopo una riconnessione ARI è la stessa, viva;
@@ -2938,6 +2989,40 @@ f4c. Eventi in tempo reale (Fase 4, pezzo 3). Gira dopo la f4b e prima dei contr
     esterno nelle righe del modulo degli eventi. La f4a esclude le due rotte degli eventi
     (`GET /api/v1/events` e `/api/v1/events/types`) dal confronto dell'OpenAPI, come quelle del
     pezzo 2. Esito: 117 verifiche su debian-12 e su alpine-3.22.
+f4d. Chiamate degli interni in Stasis (Fase 4, pezzo 4). Gira dopo la f4c e prima dei
+    controlli finali e vuole solo la 16c (`[f4d]=16c`); fa login propri di `mrossi` e della
+    piattaforma e riscrive il client degli eventi della f4c (`/root/f4c-ws.py`) se la f4c è
+    saltata. Il bridge del server si legge da Asterisk (`ygg-call-…` `mixing` con chi chiama e la
+    gamba `Local/…@tenant-acme-sys_dleg`); la strada del `Dial()` classico (il ripiego) si ottiene
+    fermando il server con `kill -STOP` del PID di `yggdrasil`: Asterisk è un processo figlio e
+    resta acceso, il WebSocket resta aperto e scade la guardia di 3 s. Il `kill -CONT` sta in
+    `restore_on_exit`, così un controllo fallito non lascia il server fermo. Telefoni: 152
+    (porta 5111) è un `vmphone.py` (chiama, trasferisce con `REFER`, riaggancia, dà il codice
+    finale); 153 (5112) e 154 (5113) sono UAS di SIPp, e 153 occupato è un `vmphone.py` sulla
+    stessa porta. Il provider chiama da un `vmphone.py` (`0699887755`); il trunk `prov` risponde
+    con lo scenario nuovo `sipp/uas-early.xml` (183 Session Progress con SDP e l'audio di
+    `g711a.pcap` per 2 s, poi 200, ACK, attesa del BYE; il From dell'INVITE ricevuto si legge
+    con `run.sh invite-from`) o con un `vmphone.py` occupato. Risorse: applicazione `f4d-eventi`
+    (`ActiveCalls: Elenco`, `Extensions: Elenco`), interni 152, 153 e 154, DID `0612000152`
+    verso 152, numeri in uscita `0155500152` e `0155500154` (cellulare di 154), verificati liberi
+    nell'intero script. Casi (spec §18): (1) preparazione; (2) `sys_dial` e `sys_dleg` nel
+    dialplan, nessun `Dial(` fuori, `yggdrasil-calls` in `ari show apps`, hint di 152; (3)
+    interna risposta 152 → 153 con bridge `ygg-call-` e gamba, hint `InUse`, CallerID, storico
+    `answered` con `talk_ms` > 0, eventi `call.*` una volta ciascuno e nessuno con un `Local`;
+    (4) dal provider al DID di 152 con il numero mascherato negli eventi, 152 verso l'esterno con
+    183 e audio prima del 200 attraverso il bridge, CallerID in uscita, cellulare di 154 via
+    Stasis; (5) codici sulle due strade (V10): 153 occupato 486, 154 non registrato, trunk
+    occupato 486, nessuna risposta con la voicemail (200 e `outcome` della voicemail), gli stessi
+    con il server fermo; (6) attesa con `uas-hold.xml` (`call.held` e `call.resumed` con `party`
+    153); (7) trasferimento cieco del chiamato (il `;2` è il trasferito, `call.transferred`
+    `blind`, la conversazione resta nel bridge del server) e di chi chiama (`StasisStart` con
+    `replace_channel`, il canale di chi ha trasferito chiuso); (8) server fermo: chiamata
+    collegata dal `Dial()` classico senza bridge `ygg-call-`, stesso CallerID in uscita, record
+    dello storico con `callee` 153, ripresa con `kill -CONT`, chiamata successiva di nuovo nel
+    bridge, riconnessione di ARI mentre squilla; (9) nessun numero esterno nelle righe del modulo
+    `calls` del log. Scostamenti in testa alla sezione: «non registrato» è 154, che si registra
+    solo al caso 7; i codici della strada classica si misurano nella stessa prova con il server
+    fermo. Esito: 169 verifiche su debian-12 e su alpine-3.22.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
