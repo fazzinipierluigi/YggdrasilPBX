@@ -17,5 +17,6 @@ expression: text(&generate(&p))
     <language perm="R">Italiano</language>
     <time_24_format perm="R">off</time_24_format>
     <user_ringer idx="1" perm="R">Ringer2</user_ringer>
+    <no_dnd perm="R">on</no_dnd>
   </phone-settings>
 </settings>

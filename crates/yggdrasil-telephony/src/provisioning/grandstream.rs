@@ -455,6 +455,12 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     if let Some(directory) = &profile.directory {
         push_directory(&mut out, directory);
     }
+    // Non disturbare solo del centralino (spec §8.2-§8.3, Task 1 del pezzo 6):
+    // `P8446` «Enable DND Feature» a 0, solo nelle famiglie dei modelli di
+    // configurazione ufficiali che lo documentano (GRP261x, GXP21xx).
+    if matches!(profile.model.family, "GRP26xx" | "GXP21xx") {
+        p(&mut out, 8446, "0");
+    }
     file(Some(profile.mac.as_str()), out)
 }
 

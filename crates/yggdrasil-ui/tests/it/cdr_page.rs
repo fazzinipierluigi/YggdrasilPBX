@@ -575,6 +575,51 @@ fn click_to_call_step_has_its_label() {
     assert!(icons[0].0.contains("border-destructive"), "{icons:?}");
 }
 
+/// Passo `dnd`: frase, colonne della tabella (condivise con la TUI) e linea
+/// del tempo con l'icona del non disturbare (campana sbarrata), mai il ramo
+/// generico `dnd: 101` né l'esito grezzo `Success`.
+#[test]
+fn dnd_step_phrase() {
+    let dnd = CdrStepRow {
+        outcome: Some("Success".to_string()),
+        ..step(0, "dnd", "101")
+    };
+    assert_eq!(step_sentence(&dnd), "L'interno 101 era in non disturbare");
+    let [_, kind, object, result, _] = step_columns(&dnd);
+    assert_eq!(
+        [kind.as_str(), object.as_str(), result.as_str()],
+        ["Non disturbare", "interno 101", ""]
+    );
+
+    let mut call = row(false);
+    call.steps = vec![dnd.clone()];
+    let html = render_path(call, PathViewChoice::Timeline);
+    let text = visible_text(&html);
+    assert!(
+        text.contains("L'interno 101 era in non disturbare"),
+        "{text}"
+    );
+    assert!(!text.contains("dnd:"), "{text}");
+    assert!(!text.contains("Success"), "{text}");
+    assert!(
+        html.contains("<strong class=\"font-semibold\">101</strong>"),
+        "{html}"
+    );
+    // La barra della campana sbarrata (`BellOff`).
+    assert!(html.contains("m2 2 20 20"), "{html}");
+    let icons = elements(&html, "PathIcon");
+    assert!(!icons[0].0.contains("border-destructive"), "{icons:?}");
+
+    let mut call = row(false);
+    call.steps = vec![dnd];
+    let html = render_path(call, PathViewChoice::Table);
+    let text = visible_text(&html);
+    for cell in ["Non disturbare", "interno 101"] {
+        assert!(text.contains(cell), "{cell}: {text}");
+    }
+    assert!(!text.contains("Success"), "{text}");
+}
+
 /// Passaggi oltre la fine della chiamata e chiamata lunga 0: stili sempre
 /// finiti e dentro il pannello.
 #[test]

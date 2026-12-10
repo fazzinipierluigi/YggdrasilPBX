@@ -144,5 +144,6 @@ pub async fn key_context(db: &Database) -> Result<KeyContext, TelephonyError> {
         park_slots,
         has_queues,
         directory,
+        line_one: None,
     })
 }

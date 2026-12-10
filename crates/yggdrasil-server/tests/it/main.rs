@@ -37,6 +37,7 @@ mod call_services_parking;
 mod calls_app;
 mod calls_commands;
 mod cdr_commands;
+mod cdr_dnd;
 mod cdr_stasis;
 mod cdr_writer;
 mod classes;

@@ -360,6 +360,7 @@ expansion_module.1.key.60.type = 0
 expansion_module.1.key.60.line = 1
 expansion_module.1.key.60.value = 
 expansion_module.1.key.60.label = 
+features.dnd.allow = 0
 static.auto_provision.server.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/
 static.auto_provision.power_on = 1
 static.auto_provision.repeat.enable = 1

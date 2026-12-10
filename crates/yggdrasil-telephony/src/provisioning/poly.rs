@@ -346,6 +346,12 @@ pub fn phone_file(profile: &PhoneProfile) -> GeneratedFile {
     prov.write(&mut out);
     sntp(&profile.settings.timezone).write(&mut out);
     lcl(&profile.settings).write(&mut out);
+    // Non disturbare solo del centralino (spec §8.2-§8.3, Task 1 del pezzo 6):
+    // il telefono non può accenderlo in locale; la sincronizzazione con il
+    // server (`voIpProt.SIP.serverFeatureControl.dnd`) resta al predefinito 0.
+    let mut dnd = Element::new("feature");
+    dnd.set("feature.doNotDisturb.enable", "0");
+    dnd.write(&mut out);
     // Directory (spec §7.7, vincolo 15 del Task 1): il telefono chiede da
     // solo `<mac>-directory.xml`; la rubrica locale resta in sola lettura.
     if profile.directory.is_some() {

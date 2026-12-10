@@ -3,6 +3,7 @@ source: crates/yggdrasil-telephony/tests/it/provisioning_files.rs
 expression: text(&generate(&p))
 ---
 #!version:1.0.0.1
+features.dnd.allow = 0
 static.auto_provision.server.url = https://pbx.example/_prov/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/
 static.auto_provision.power_on = 1
 static.auto_provision.repeat.enable = 1
