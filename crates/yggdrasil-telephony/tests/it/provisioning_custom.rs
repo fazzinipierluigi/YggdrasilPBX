@@ -11,8 +11,9 @@ use yggdrasil_telephony::provisioning::custom::{
     self, FileFormat, MAX_OUTPUT, MAX_SOURCE, RenderRequest, TemplateError, TemplateMode,
 };
 use yggdrasil_telephony::provisioning::{
-    Account, EffectiveSettings, KeyAction, LineAccount, MODELS, Mac, ModelInfo, PhoneProfile,
-    ProvLanguage, Ringtone, Transport, Vendor, find_model, generate, generate_secondary,
+    Account, DeviceKind, EffectiveSettings, KeyAction, LineAccount, MODELS, Mac, ModelInfo,
+    PhoneProfile, ProvLanguage, Ringtone, Transport, Vendor, find_model, generate,
+    generate_secondary,
 };
 
 const TOKEN: &str = "Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a";
@@ -917,5 +918,249 @@ fn profile_debug_masks_directory_urls() {
     let error = render(&p, "{{ directory.json_url | int }}");
     if let Err(error) = error {
         assert!(!error.message.contains(TOKEN), "{}", error.message);
+    }
+}
+
+// Non disturbare (Fase 4, pezzo 6, spec §8.3): riga del DND locale spento
+// solo per i produttori confermati dal Task 1, tasto BLF su `*76{linea 1}`.
+
+/// Riga del DND locale nel file personalizzabile del modello, `None` se il
+/// produttore (o il modello) non ha un parametro confermato.
+fn local_dnd_line(model: &ModelInfo) -> Option<&'static str> {
+    match (model.vendor, model.family) {
+        (Vendor::Yealink, _) if model.kind == DeviceKind::Desk => Some("features.dnd.allow = 0"),
+        (Vendor::Poly, _) => Some("<feature feature.doNotDisturb.enable=\"0\"/>"),
+        (Vendor::Snom, _) => Some("<no_dnd perm=\"R\">on</no_dnd>"),
+        (Vendor::Grandstream, "GRP26xx" | "GXP21xx") => Some("<P8446>0</P8446>"),
+        _ => None,
+    }
+}
+
+/// Indice della riga (senza i rientri) nel testo.
+fn line_at(text: &str, line: &str) -> Option<usize> {
+    text.lines().position(|l| l.trim() == line)
+}
+
+/// La riga del DND locale c'è una volta sola e viene prima delle righe
+/// aggiuntive del template, che quindi possono cambiarla.
+fn assert_local_dnd(vendor: Vendor, name: &str, line: &str, extra: &str) {
+    let profile = sample_without_firmware(vendor, name);
+    assert_eq!(local_dnd_line(profile.model), Some(line), "{name}");
+    let file = generated(&profile);
+    assert_eq!(
+        file.lines().filter(|l| l.trim() == line).count(),
+        1,
+        "{name}: {file}"
+    );
+    let merged = custom::apply(vendor, TemplateMode::Extra, &file, extra).unwrap();
+    let dnd = line_at(&merged, line).unwrap();
+    let added = line_at(&merged, extra).unwrap();
+    assert!(dnd < added, "{name}: {merged}");
+}
+
+#[test]
+fn local_dnd_disabled_yealink() {
+    for name in ["T31G", "T54W", "T57W"] {
+        assert_local_dnd(
+            Vendor::Yealink,
+            name,
+            "features.dnd.allow = 0",
+            "features.dnd.allow = 1",
+        );
+    }
+}
+
+#[test]
+fn local_dnd_disabled_poly() {
+    for name in ["VVX450", "EdgeE450"] {
+        assert_local_dnd(
+            Vendor::Poly,
+            name,
+            "<feature feature.doNotDisturb.enable=\"0\"/>",
+            "<feature feature.doNotDisturb.enable=\"1\"/>",
+        );
+    }
+}
+
+#[test]
+fn local_dnd_disabled_snom() {
+    for name in ["D713", "D785"] {
+        assert_local_dnd(
+            Vendor::Snom,
+            name,
+            "<no_dnd perm=\"R\">on</no_dnd>",
+            "<no_dnd perm=\"RW\">off</no_dnd>",
+        );
+    }
+}
+
+#[test]
+fn local_dnd_disabled_grandstream() {
+    for name in [
+        "GRP2612", "GRP2614", "GRP2616", "GXP2135", "GXP2160", "GXP2170",
+    ] {
+        assert_local_dnd(
+            Vendor::Grandstream,
+            name,
+            "<P8446>0</P8446>",
+            "<P8446>1</P8446>",
+        );
+    }
+}
+
+#[test]
+fn local_dnd_only_confirmed_vendors() {
+    const MARKERS: [&str; 4] = [
+        "features.dnd.allow",
+        "feature.doNotDisturb.enable",
+        "no_dnd",
+        "P8446",
+    ];
+    for model in MODELS {
+        let profile = PhoneProfile {
+            firmware: None,
+            ..custom::sample_profile(model, &base())
+        };
+        let file = generated(&profile);
+        let found: Vec<&str> = MARKERS.into_iter().filter(|m| file.contains(m)).collect();
+        match local_dnd_line(model) {
+            Some(line) => {
+                assert!(line_at(&file, line).is_some(), "{}: {file}", model.model);
+                assert_eq!(found.len(), 1, "{}: {found:?}", model.model);
+            }
+            // Fanvil (non confermato), Gigaset e basi DECT, Grandstream
+            // GRP260x e GXP16xx (nessun modello di configurazione con P8446):
+            // nessuna riga inventata.
+            None => assert!(found.is_empty(), "{}: {found:?}", model.model),
+        }
+        // Mai nel master Poly: solo nel file del telefono.
+        if model.vendor == Vendor::Poly {
+            let master = String::from_utf8(generate(&profile).body).unwrap();
+            assert!(!master.contains("doNotDisturb"), "{}", model.model);
+        }
+    }
+    for name in ["X3U", "X4U", "X5U", "X6U", "X210"] {
+        let file = generated(&sample_without_firmware(Vendor::Fanvil, name));
+        assert!(!file.to_ascii_lowercase().contains("dnd"), "{name}: {file}");
+    }
+}
+
+#[test]
+fn feature_key_sync_never_enabled() {
+    for model in MODELS {
+        let profile = PhoneProfile {
+            firmware: None,
+            ..custom::sample_profile(model, &base())
+        };
+        let file = generated(&profile);
+        match model.vendor {
+            Vendor::Yealink => {
+                for l in file.lines() {
+                    let Some((key, value)) = l.split_once('=') else {
+                        continue;
+                    };
+                    let key = key.trim();
+                    let account_sync =
+                        key.starts_with("account.") && key.ends_with(".feature_key_sync.enable");
+                    if key == "features.feature_key_sync.enable" || account_sync {
+                        assert_eq!(value.trim(), "0", "{}: {l}", model.model);
+                    }
+                    // Il nome senza `.enable` non esiste: nessuna riga lo usa.
+                    assert!(
+                        !(key.starts_with("account.") && key.ends_with(".feature_key_sync")),
+                        "{}: {l}",
+                        model.model
+                    );
+                }
+            }
+            Vendor::Poly => {
+                for (_, attrs) in xml_attributes(&file) {
+                    for (k, v) in attrs {
+                        if k == "voIpProt.SIP.serverFeatureControl.dnd" {
+                            assert_eq!(v, "0", "{}", model.model);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn dnd_key_blf_in_every_generator() {
+    use yggdrasil_telephony::provisioning::{Key, KeyContext, KeyKind, ServiceCode, resolve_keys};
+    let saved = [Key {
+        module: 0,
+        index: 2,
+        kind: KeyKind::Service {
+            code: ServiceCode::Dnd,
+        },
+        label: None,
+    }];
+    let ctx = KeyContext {
+        line_one: Some("101".into()),
+        ..KeyContext::default()
+    };
+    let with_key = |vendor: Vendor, name: &str| {
+        let model = model(vendor, name);
+        let (keys, warnings) = resolve_keys(model, 0, &saved, &[1], &ctx);
+        assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        assert_eq!(
+            keys[0].action,
+            KeyAction::Blf {
+                number: "*76101".into()
+            }
+        );
+        generated(&PhoneProfile {
+            keys: Some(keys),
+            ..sample_without_firmware(vendor, name)
+        })
+    };
+    // Yealink: tipo 16.
+    let file = with_key(Vendor::Yealink, "T54W");
+    for line in [
+        "linekey.2.type = 16",
+        "linekey.2.value = *76101",
+        "linekey.2.label = Non disturbare",
+    ] {
+        assert!(line_at(&file, line).is_some(), "{line}: {file}");
+    }
+    // Snom: `blf sip:*76101@…`.
+    let file = with_key(Vendor::Snom, "D785");
+    assert!(
+        file.contains(
+            "<fkey idx=\"1\" context=\"1\" label=\"Non disturbare\" perm=\"R\">blf sip:*76101@pbx.example.it</fkey>"
+        ),
+        "{file}"
+    );
+    // Fanvil: `*76101@1/bc`.
+    let file = with_key(Vendor::Fanvil, "X4U");
+    assert!(file.contains("<Value>*76101@1/bc</Value>"), "{file}");
+    assert!(file.contains("<Title>Non disturbare</Title>"), "{file}");
+    // Grandstream: VPK 2 in modo BLF (1) con il numero.
+    let file = with_key(Vendor::Grandstream, "GRP2614");
+    for line in [
+        "<P1365>1</P1365>",
+        "<P1467>Non disturbare</P1467>",
+        "<P1468>*76101</P1468>",
+    ] {
+        assert!(line_at(&file, line).is_some(), "{line}: {file}");
+    }
+    // Poly: `attendant.resourceList`.
+    let file = with_key(Vendor::Poly, "VVX450");
+    let attrs: Vec<(String, String)> = xml_attributes(&file)
+        .into_iter()
+        .flat_map(|(_, attrs)| attrs)
+        .collect();
+    for (k, v) in [
+        ("lineKey.2.category", "BLF"),
+        ("attendant.resourceList.1.address", "*76101"),
+        ("attendant.resourceList.1.label", "Non disturbare"),
+    ] {
+        assert!(
+            attrs.contains(&(k.to_string(), v.to_string())),
+            "{k}: {file}"
+        );
     }
 }

@@ -16,6 +16,7 @@ expression: text(&generate(&d785_keys_with_d7()))
     <settings_refresh_timer perm="R">3600</settings_refresh_timer>
     <timezone perm="R">ITA+1</timezone>
     <language perm="R">Italiano</language>
+    <no_dnd perm="R">on</no_dnd>
   </phone-settings>
   <functionKeys>
     <fkey idx="0" context="active" label="Linea 1" perm="R">line</fkey>

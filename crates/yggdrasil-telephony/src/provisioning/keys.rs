@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{DeviceKind, ModelInfo, Vendor};
+use crate::config_gen::DND_TOGGLE_CODE;
 
 /// Lunghezza massima di un'etichetta, in caratteri.
 pub const MAX_LABEL: usize = 20;
@@ -19,6 +20,8 @@ pub enum ServiceCode {
     QueueToggle,
     QueuePause,
     Voicemail,
+    /// Non disturbare (Fase 4, pezzo 6): BLF su `*76{linea 1}`, con la spia.
+    Dnd,
 }
 
 impl ServiceCode {
@@ -30,6 +33,7 @@ impl ServiceCode {
             ServiceCode::QueueToggle => "*45",
             ServiceCode::QueuePause => "*46",
             ServiceCode::Voicemail => "*97",
+            ServiceCode::Dnd => DND_TOGGLE_CODE,
         }
     }
 
@@ -40,6 +44,7 @@ impl ServiceCode {
             ServiceCode::QueueToggle => "Code",
             ServiceCode::QueuePause => "Pausa code",
             ServiceCode::Voicemail => "Segreteria",
+            ServiceCode::Dnd => "Non disturbare",
         }
     }
 
@@ -94,6 +99,10 @@ pub struct KeyContext {
     pub has_queues: bool,
     /// Directory per i telefoni accesa nel tenant (pezzo 8).
     pub directory: bool,
+    /// Numero (interno o postazione) sulla linea 1 del telefono, per il
+    /// tasto «Non disturbare»; `None` per i modelli del tenant e per un
+    /// telefono senza account sulla linea 1.
+    pub line_one: Option<String>,
 }
 
 /// Errore di validazione di un tasto, con la sua posizione.
@@ -415,6 +424,22 @@ pub fn resolve_keys(
                 }
                 (KeyAction::Directory, DIRECTORY_KEY_LABEL.to_string())
             }
+            // Il BLF su `*76{n}` accende la spia con il non disturbare attivo
+            // e lo inverte (spec §8.2).
+            KeyKind::Service {
+                code: ServiceCode::Dnd,
+            } => match ctx.line_one.as_deref().filter(|n| !n.is_empty()) {
+                Some(number) => (
+                    KeyAction::Blf {
+                        number: format!("{DND_TOGGLE_CODE}{number}"),
+                    },
+                    ServiceCode::Dnd.default_label().to_string(),
+                ),
+                None => {
+                    warnings.push(orphan("nessun interno sulla linea 1"));
+                    continue;
+                }
+            },
             KeyKind::Service { code } => {
                 if code.is_queue() && !ctx.has_queues {
                     warnings.push(KeyWarning::QueueCodeWithoutQueues { index: key.index });
@@ -471,6 +496,7 @@ mod tests {
             park_slots: [7161, 7162].into_iter().collect(),
             has_queues: false,
             directory: false,
+            line_one: None,
         }
     }
 
@@ -875,5 +901,87 @@ mod tests {
         );
         let json = serde_json::to_value(key(0, 1, speed("1"))).unwrap();
         assert_eq!(json["kind"]["type"], "speed_dial");
+    }
+
+    fn dnd() -> KeyKind {
+        KeyKind::Service {
+            code: ServiceCode::Dnd,
+        }
+    }
+
+    fn on_line_one(number: &str) -> KeyContext {
+        KeyContext {
+            line_one: Some(number.into()),
+            ..ctx()
+        }
+    }
+
+    #[test]
+    fn dnd_key_resolves_to_blf_on_line_one() {
+        assert_eq!(ServiceCode::Dnd.code(), crate::config_gen::DND_TOGGLE_CODE);
+        assert_eq!(ServiceCode::Dnd.default_label(), "Non disturbare");
+        let k: Key = serde_json::from_str(
+            r#"{"module":0,"index":3,"kind":{"type":"service","code":"dnd"}}"#,
+        )
+        .unwrap();
+        assert_eq!(k.kind, dnd());
+        // Interno e postazione: lo stesso tasto, sul numero della linea 1.
+        for (number, blf) in [("101", "*76101"), ("190", "*76190")] {
+            let (r, w) = resolve_keys(t54w(), 0, &[key(0, 3, dnd())], &[1], &on_line_one(number));
+            assert!(w.is_empty(), "{w:?}");
+            assert_eq!(
+                r,
+                vec![ResolvedKey {
+                    module: 0,
+                    index: 3,
+                    action: KeyAction::Blf { number: blf.into() },
+                    label: "Non disturbare".into(),
+                }]
+            );
+        }
+        // Il tasto si salva sempre: la linea 1 conta solo nella risoluzione.
+        assert!(validate_keys(t54w(), 0, &[key(0, 3, dnd())], &ctx()).is_ok());
+        // Etichetta propria.
+        let labelled = Key {
+            label: Some("DND".into()),
+            ..key(0, 3, dnd())
+        };
+        let (r, _) = resolve_keys(t54w(), 0, &[labelled], &[1], &on_line_one("101"));
+        assert_eq!(r[0].label, "DND");
+    }
+
+    #[test]
+    fn dnd_key_orphan_without_line() {
+        for c in [ctx(), on_line_one("")] {
+            let (r, w) = resolve_keys(t54w(), 0, &[key(0, 3, dnd())], &[], &c);
+            assert!(r.is_empty());
+            assert_eq!(
+                w,
+                vec![KeyWarning::Orphan {
+                    module: 0,
+                    index: 3,
+                    reason: "nessun interno sulla linea 1".into(),
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn dnd_key_not_on_dect() {
+        let base = find_model(Vendor::Gigaset, "N870").unwrap();
+        assert!(validate_keys(base, 0, &[key(0, 1, dnd())], &ctx()).is_err());
+        let (r, w) = resolve_keys(base, 0, &[key(0, 1, dnd())], &[1], &on_line_one("101"));
+        assert!(r.is_empty());
+        assert!(
+            matches!(&w[..], [KeyWarning::Orphan { reason, .. }] if reason == "posizione inesistente sul modello"),
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn dnd_key_label_fits() {
+        let label = ServiceCode::Dnd.default_label();
+        assert!(label.chars().count() <= MAX_LABEL);
+        assert_eq!(capped(label), label);
     }
 }

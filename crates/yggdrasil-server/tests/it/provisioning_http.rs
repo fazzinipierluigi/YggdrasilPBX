@@ -26,8 +26,8 @@ use yggdrasil_telephony::extension::{
 };
 use yggdrasil_telephony::provisioning::{
     ExtraLine, FetchScheme, Key, KeyKind, Mac, PhoneInput, PhoneOverrides, PlatformProvisioning,
-    ProvLanguage, SettingsInput, TimeFormat, Transport, Vendor, create_phone, find_model,
-    find_phone, list_unknown, load_settings, peek_settings, put_template, rotate_token,
+    ProvLanguage, ServiceCode, SettingsInput, TimeFormat, Transport, Vendor, create_phone,
+    find_model, find_phone, list_unknown, load_settings, peek_settings, put_template, rotate_token,
     save_platform, save_settings, set_phone_keys, update_phone,
 };
 use yggdrasil_telephony::security::{
@@ -1218,6 +1218,35 @@ async fn template_keys_are_used_until_custom() {
     let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
     assert!(body.contains("linekey.1.type = 16\n"), "{body}");
     assert!(body.contains("linekey.2.type = 0\n"), "{body}");
+}
+
+/// Il tasto «Non disturbare» è un BLF sul numero della linea 1 del telefono
+/// (Fase 4, pezzo 6, spec §8.2), e il DND locale del telefono è spento.
+#[tokio::test]
+async fn dnd_key_uses_line_one_number() {
+    let env = env().await;
+    let tok = token(&env.acme).await;
+    let mac = Mac::parse(YEALINK_FILE.trim_end_matches(".cfg")).unwrap();
+    set_phone_keys(
+        &env.acme,
+        &mac,
+        Some(vec![key(
+            3,
+            KeyKind::Service {
+                code: ServiceCode::Dnd,
+            },
+        )]),
+    )
+    .await
+    .unwrap();
+    let body = get(&env, &prov(&tok, YEALINK_FILE)).await.body;
+    assert!(body.contains("linekey.3.type = 16\n"), "{body}");
+    assert!(body.contains("linekey.3.value = *76190\n"), "{body}");
+    assert!(
+        body.contains("linekey.3.label = Non disturbare\n"),
+        "{body}"
+    );
+    assert!(body.contains("features.dnd.allow = 0\n"), "{body}");
 }
 
 #[tokio::test]

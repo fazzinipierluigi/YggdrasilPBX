@@ -129,6 +129,7 @@ linekey.27.type = 0
 linekey.27.line = 1
 linekey.27.value = 
 linekey.27.label = 
+features.dnd.allow = 0
 static.auto_provision.server.url = https://pbx.example.it/_prov/Zq3vN8kT1xWp6yR2mB5cH9dF4gJ7sL0a/
 static.auto_provision.power_on = 1
 static.auto_provision.repeat.enable = 1

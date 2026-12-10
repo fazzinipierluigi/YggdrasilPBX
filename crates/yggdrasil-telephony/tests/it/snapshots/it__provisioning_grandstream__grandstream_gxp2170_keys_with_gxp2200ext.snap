@@ -374,5 +374,6 @@ expression: text(&generate(&gxp2170()))
     <P23196>0</P23196>
     <P23197></P23197>
     <P23198></P23198>
+    <P8446>0</P8446>
   </config>
 </gs_provision>
