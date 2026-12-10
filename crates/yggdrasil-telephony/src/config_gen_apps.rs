@@ -968,9 +968,22 @@ impl<'a> AppTargets<'a> {
         timeout: &str,
         options: &str,
     ) -> Vec<String> {
-        let slug = self.slug;
         let options = self.recording.member_options(extension, options);
-        let options = options.as_str();
+        self.unrecorded_phone_steps(extension, extra, timeout, &options)
+    }
+
+    /// Come [`Self::phone_steps`], ma con le opzioni `options` così come
+    /// sono, senza la registrazione «in entrata» dell'interno: lo squillo
+    /// del click-to-call (spec §6.2 dei comandi sulle chiamate), dove
+    /// l'interno chiama, non è chiamato.
+    pub(super) fn unrecorded_phone_steps(
+        &self,
+        extension: &str,
+        extra: &str,
+        timeout: &str,
+        options: &str,
+    ) -> Vec<String> {
+        let slug = self.slug;
         let multi = self.multi_contact.contains(extension);
         let desk = self.desk_occupants.contains(extension);
         let mut steps = Vec::new();

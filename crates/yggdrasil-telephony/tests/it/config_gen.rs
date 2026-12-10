@@ -1237,11 +1237,16 @@ async fn tenants_never_include_each_other() {
             ("beta", "acme")
         };
         // Gli `include` restano nel tenant: il context interno e le rotte
-        // (Fase 2: `tenant-{slug}-sys_internal`).
+        // (Fase 2: `tenant-{slug}-sys_internal`); i context «come
+        // l'interno» dei comandi sulle chiamate includono le rotte
+        // dell'interno, cioè il context del tenant o della sua classe.
         for line in body.lines().filter(|line| line.starts_with("include")) {
             assert!(
                 line.starts_with(&format!("include => tenant-{own}-out_"))
-                    || line == format!("include => tenant-{own}-sys_internal"),
+                    || line == format!("include => tenant-{own}-sys_internal")
+                    || (name.starts_with(&format!("tenant-{own}-sys_cmd_"))
+                        && (line == format!("include => tenant-{own}")
+                            || line.starts_with(&format!("include => tenant-{own}-cos_")))),
                 "[{name}]: {line}"
             );
         }
@@ -1257,8 +1262,9 @@ async fn tenants_never_include_each_other() {
         checked += 1;
     }
     // Per tenant: il context del tenant, l'interno, la subroutine dei
-    // `Dial` e la gamba, la rotta in uscita, il trunk.
-    assert_eq!(checked, 12, "{dialplan}");
+    // `Dial` e la gamba, lo squillo del click-to-call e i tre context dei
+    // comandi del 100, la rotta in uscita, il trunk.
+    assert_eq!(checked, 20, "{dialplan}");
 }
 
 /// Controllo dei riferimenti e scrittura non sono atomici (vedi
@@ -1523,6 +1529,10 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
             "tenant-acme-sys_internal",
             "tenant-acme-sys_dial",
             "tenant-acme-sys_dleg",
+            "tenant-acme-sys_c2cring",
+            "tenant-acme-sys_cmd_100",
+            "tenant-acme-sys_cmdtr_100",
+            "tenant-acme-sys_cmdas_100",
             "tenant-acme-out_30",
             "tenant-acme-out_40",
             "from-trunk-acme-badcid",
@@ -1747,6 +1757,11 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
     }
     // `CALLERID(num)=` come destinazione di `Set` non è un dato letto.
     rest = rest.replace("Set(CALLERID(num)=", "Set(");
+    // Nemmeno `CALLERID(name)=` (identità dell'interno nei context dei
+    // comandi sulle chiamate); il `Goto` verso `sys_cmd_` porta l'exten di
+    // `_[*#+0-9]!`, che ha solo quei caratteri.
+    rest = rest.replace("Set(CALLERID(name)=", "Set(");
+    rest = rest.replace("Goto(tenant-acme-sys_cmd_100,${EXTEN},1)", "");
     assert!(!rest.contains("${EXTEN"), "{rest}");
     assert!(!rest.contains("CALLERID("), "{rest}");
 }
@@ -3234,7 +3249,9 @@ async fn numbers_with_letters_never_get_hot_desking_contexts() {
 
     let (pjsip, dialplan, logs) = generate_logged(&mongo).await;
 
-    for name in ["as_mario", "desk_sala2", "as_sala2"] {
+    // Con il trattino: `sys_cmdas_mario` (comandi sulle chiamate) non è il
+    // context dell'occupante.
+    for name in ["-as_mario", "-desk_sala2", "-as_sala2"] {
         assert!(!dialplan.contains(name), "{name}\n{dialplan}");
     }
     assert!(

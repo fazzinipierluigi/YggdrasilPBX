@@ -11,6 +11,7 @@ mod call_services_dialplan;
 mod cdr_export;
 mod cdr_store;
 mod class_of_service;
+mod commands_dialplan;
 mod common;
 mod conference;
 mod config_gen;
