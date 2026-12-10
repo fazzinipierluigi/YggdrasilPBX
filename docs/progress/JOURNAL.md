@@ -4035,3 +4035,126 @@ né comandi per loro conto; dopo un riavvio del server la ripresa fatta dalla ri
 arriva agli eventi (§11.3); 16l caso 11; registrazioni che seguono la gamba; niente `*1` nel
 click-to-call; tono del server italiano per ogni tenant; chiamate del ripiego, code e servizi non
 controllabili.
+
+## 2026-12-10 — Fase 4, pezzo 6: presenza e non disturbare; prova end-to-end f4f (Task 11)
+
+Pezzo 6 della Fase 4 (spec `docs/superpowers/specs/2026-12-10-phase4-presence-dnd-design.md`,
+piano `docs/superpowers/plans/2026-12-10-phase4-presence-dnd.md`, nessuna ADR nuova) completato
+sul branch `feat/phase4-presence-dnd`. Task 1: prova su Asterisk 22.11
+(`packaging/test/sipp/spike-presence-dnd/`, resoconto
+`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`, 149 PASS dopo il fix round del Task 2),
+verifica dei parametri dei produttori sulle guide ufficiali, sei fixture reali in
+`crates/yggdrasil-server/tests/fixtures/cdr/dnd/`. Task 2: dialplan (controllo nell'exten
+dell'interno dopo il filtro e prima del follow-me, uscita di «nessuna risposta», variante di
+`phone_steps` con il controllo per ring group, follow-me di altri e segretarie, codici `*76`,
+`*78`, `*79` e `*76{n}`, hint sulla spia, `sys_dnd`, `sys_dndset`, passi in `sys_hotdesk`,
+control context `ygg-dnd`, device delle code `Custom:ygg-dndq-…`). Task 3: modulo `Presence` e
+seed 12 delle ACL, `Module::ALL` a 22. Task 4: documento `presence` in MongoDB e
+`AstDbClient::dnd`. Task 5: tasto «Non disturbare» (`ServiceCode::Dnd`, BLF su `*76{linea 1}`) e
+non disturbare locale spento nei generatori confermati. Task 6: passo `dnd` dello storico. Task
+7: servizio `services::presence` (ambito `All`/`Only`, un solo scrittore della copia, lucchetto
+per tenant, riallineamento, audit). Task 8: evento `presence.changed`, `extension.state` con
+`dnd` e `desk`, presenza nell'istantanea. Task 9: tre rotte v1 con OpenAPI. Task 10: scheda
+«Presenza» del pannello, distintivo nell'elenco, TUI. Task 11: sezione `f4f` (`[f4f]=16c`).
+
+Decisioni (ruling della spec §23 e del registro del pezzo):
+- Ruling: un solo non disturbare, quello del centralino, con il non disturbare locale dei
+  telefoni spento dal provisioning e un tasto BLF su uno stato `Custom:` — Asterisk 22 non
+  gestisce `as-feature-event`; i codici `on_code`/`off_code` allineano in un solo verso.
+- Ruling: AstDB fa fede, MongoDB tiene la copia, la spia si scrive nello stesso passo del
+  dialplan e solo il dialplan scrive la chiave (modello di follow-me, filtro e postazioni).
+- Ruling: in non disturbare la chiamata diretta va all'uscita di «nessuna risposta» (passo
+  finale del follow-me attivo, poi casella «non disponibile», poi occupato con 17); il filtro
+  segretaria resta prima; paging, intercom, click-to-call e ritorno dal parcheggio squillano.
+- Ruling (builder check): il controllo sta in una variante di `phone_steps` usata solo da membri
+  dei ring group, passi «interno» del follow-me di un altro interno e segretarie.
+- Ruling (builder check): per una coda l'operatore in non disturbare vale come occupato; con
+  tutti in non disturbare chi entra aspetta l'uscita a tempo, `joinempty` invariato.
+- Ruling (fix round del Task 2): l'hint di `sys_agent` unisce un device solo per le code,
+  `Custom:ygg-dndq-{slug}-{n}` (`INUSE` acceso, `UNAVAILABLE` spento), non la spia.
+- Ruling (fix round del Task 2): una postazione membro di un ring group squilla anche con
+  l'occupante in non disturbare (limite nel README).
+- Ruling: P8446 solo dove le fonti lo confermano (Grandstream GRP2612-2616 e GXP21xx); GRP2602,
+  GXP16xx, Fanvil e basi DECT Yealink senza riga, Gigaset senza tasto: mai parametri inventati.
+- Ruling (builder check): un `PATCH` con `dnd` scrive sempre in Asterisk; audit ed evento solo
+  per i cambi veri (`prev` della risposta, copia).
+- Ruling (fix round del Task 7): un solo scrittore della copia (il task degli eventi, che
+  completa l'attesa della richiesta per `req`), con ripiego dopo 1 s.
+- Ruling (fix round del Task 8): la semina della presenza nell'istantanea è legata al numero
+  d'ordine del bus, così una lettura vecchia non sovrascrive un evento più recente.
+- Ruling: `dnd` e `desk` di `extension.state` con `Extensions: Elenco`; lo stato manuale e
+  l'origine solo con `Presence`. Il non disturbare non cambia `status`.
+- Ruling: le postazioni escono da `extension.state` (il codice del pezzo 3 le includeva); lo
+  stato dell'interno conta la postazione occupata.
+- Ruling: audit solo per i cambi da v1, pannello e TUI; quelli dal telefono negli eventi.
+- Ruling: il controllo visivo della scheda del pannello (Task 10, Step 5) non fatto
+  nell'esecuzione: richiederebbe di ricostruire i container della demo dell'utente.
+
+Comportamenti di Asterisk 22.11 trovati (dettagli nel resoconto del Task 1):
+- Nessun gestore per `as-feature-event`: un SUBSCRIBE riceve **489 Bad Event** e lascia un
+  avviso «No registered subscribe handler for event as-feature-event» per ogni tentativo. Un
+  telefono con la «feature key synchronization» accesa riempirebbe il log: i file generati la
+  tengono spenta.
+- Nell'unione degli stati di un hint `NOT_INUSE` batte `UNAVAILABLE`: con la spia (`NOT_INUSE`
+  da spenta) nell'hint di `sys_agent`, un operatore con il telefono non registrato valeva
+  `Idle` dopo il primo spegnimento e `joinempty`/`leavewhenempty` non scattavano più. Da qui il
+  device `ygg-dndq` per le code, `UNAVAILABLE` da spento.
+- Un device `Custom:` mai scritto vale `UNKNOWN`, che non cambia l'unione dell'hint: un interno
+  nuovo non ha bisogno della semina del device delle code.
+- Lo stato di un device `Custom:` resta dopo `core restart now` (Asterisk lo tiene in AstDB,
+  `CustomDevstate/…`): niente operazione `light` per riscrivere le spie.
+- Le risposte di `ygg-dnd` arrivano dal `;1` di `Local/answer@ygg-dnd-…` con due nomi
+  (`YggDnd`, `YggDndDesk`); gli errori sono sempre `YggDnd` `status: error`.
+- Con tutti i membri di un ring group in non disturbare il `Dial` finisce subito con `BUSY`
+  (486 senza squillo); con un membro in non disturbare e gli altri senza risposta, chi chiama
+  riceve 486 a fine squillo (la causa 17 della gamba), come con un membro occupato.
+- Con un solo operatore irraggiungibile la coda dà `JOINEMPTY`, non `JOINUNAVAIL`.
+
+Esito: f4f 180 verifiche su debian-12 e 180 su alpine-3.22 nei giri completi; giro
+completo verde su debian-12 con 5401 verifiche e su alpine-3.22 con 5402, nessuna sezione saltata, al quarto giro; suite della workspace (`packaging/dev/test.sh --all`) 4238 test verdi (1 saltato). Durante
+il Task 11 tre correzioni della sola sezione (espressione Python senza `d` legata, `date +%s%N`
+di busybox, controllo del PIN come la 16k). Il primo giro completo del Task 12 si è fermato
+nella f4a, il secondo nella f4f, il terzo nella 17, sulle due distribuzioni:
+- f4a e f4b (difetto dello script, `6290996`): la f4a confrontava le rotte dell'OpenAPI senza
+  escludere `/api/v1/presence…` (le prova la f4f), la f4b contava 19 moduli concedibili invece
+  di 20. Nel Task 11 queste sezioni non erano nelle prove ridotte.
+- f4f (difetto del prodotto, `3485ef6`): un interno diventato postazione dal pannello restava
+  nell'istantanea della presenza e di `extension.state` fino alla rilettura periodica (60 s).
+  L'avviso al tracciatore partiva da `release_extension`, prima della scrittura del ruolo, e la
+  rilettura trovava il ruolo vecchio; ora `apply_options` avvisa di nuovo dopo la scrittura
+  (test `presence_service::role_change_reaches_presence_snapshot`). Nelle prove ridotte del
+  Task 11 la corsa non si era vista.
+- 17 (difetto dello script, `6114520`): il caso 12 della f4f riavvia servizio e Asterisk senza
+  aggiornare i PID di riferimento, e la 17 concludeva che `install.sh` aveva riavviato il
+  servizio. Ora la f4f li aggiorna, come le altre sezioni che riavviano.
+Il quarto giro è verde sulle due distribuzioni, 16l compresa senza ripetizioni. La prima suite
+completa ha trovato cinque snapshot di `directory_files` (Yealink T54W con e senza personali,
+Grandstream GRP2614, Poly VVX 450, Snom D785) senza la riga del DND locale del Task 5: riaccettati
+con la sola riga in più (`7f5423c`); la seconda suite è verde.
+
+Backlog della Fase 11 dalla spec, dalla revisione finale e dai registri dei task:
+- Sincronizzazione nativa del non disturbare dei telefoni (`as-feature-event`), se Asterisk la
+  offrirà o con un modulo o un proxy SIP (servirebbe un'ADR).
+- Presenza sui BLF degli interni (PIDF, stato `dnd` sulla spia dell'interno di un collega).
+- Messaggio libero e scadenza dello stato manuale.
+- Eccezioni al non disturbare (chi passa comunque, segretaria che lo supera, orari).
+- `field` dell'errore 422 per un campo sconosciuto del corpo: manca in tutta la v1.
+- Il PIN digitato a `*11` compare in chiaro in `asterisk.log` quando la verbosità di Asterisk è
+  alta (dialplan con le cifre): c'è dalla 16k, in esercizio la verbosità è 0.
+- `list` della presenza legge a ogni pagina tutti gli interni del tenant e tutti i documenti
+  `presence` dopo il cursore, senza limite (`u32::MAX`): da rivedere per i volumi grandi.
+- `MORE_INDEX` fisso nella TUI invece che derivato da `more_ops`.
+- L'errore del non disturbare resta a video nella TUI dopo un cambio riuscito.
+- Test dell'icona `BellOff` del passo `dnd` nel registro chiamate (oggi solo sul testo).
+- Follow-me verso un ring group con tutti i membri in non disturbare: nessuna fixture reale.
+- La semina (`seed`) non riscrive `dndq` per le chiavi già presenti: un device delle code
+  rimasto sporco da prima del fix round resterebbe `UNKNOWN` (il controllo in `sys_agent`
+  copre).
+- Nit della re-review finale: `list_extensions` a ogni rilascio di postazione, `refresh_desks`
+  sequenziale, riga di aiuto della TUI lunga.
+
+Limiti (README, «Presenza e non disturbare»): postazione membro di un ring group che squilla con
+l'occupante in non disturbare; non disturbare locale non spento su GRP2602, GXP16xx, Fanvil,
+basi DECT Yealink e Gigaset; trasferimento cieco verso `*76`/`*78`/`*79` che cambia il non
+disturbare di chi trasferisce; coda con tutti in non disturbare che aspetta l'uscita a tempo;
+copia che può restare indietro fino al riallineamento dopo il ripiego di 1 s.

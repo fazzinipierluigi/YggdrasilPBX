@@ -916,6 +916,26 @@ completamento e annullamento, chiusura del `;1` della gamba, `DIALPLAN_EXISTS`) 
 registra le dieci fixture in `out/fixtures/`. Le fixture usate dai test sono in
 `crates/yggdrasil-server/tests/fixtures/cdr/commands/<scena>.jsonl`. Ultimo giro: 156 PASS.
 
+Prova su Asterisk reale della presenza e del non disturbare (Fase 4, pezzo 6, Task 1 del piano,
+resoconto in `docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`):
+
+```bash
+packaging/test/sipp/spike-presence-dnd/run.sh            # tutte le prove
+packaging/test/sipp/spike-presence-dnd/run.sh v5 r1      # solo alcune
+```
+
+Stesso schema delle prove precedenti (container senza rete, stesso `Dockerfile`, telefoni e
+trunk in Python). Il dialplan scritto a mano ha i controlli del non disturbare, i codici `*76`,
+`*78`, `*79` e `*76{n}` con gli hint sulla spia, `sys_dnd`, `sys_dndset`, il control context
+`ygg-dnd`, la postazione 190, il ring group 600 e le code `acme-500`..`acme-502`; `spike.py` fa
+la parte di `yggdrasil-calls` e del server. SIPp manda lo scenario `subscribe-feature.xml`
+(`as-feature-event`). Prove `v1` … `v8` (489 Bad Event per `as-feature-event`, spia `Custom:`
+e riavvio di Asterisk, operazioni di `ygg-dnd`, chiamata in non disturbare verso casella,
+occupato e follow-me, operatore di coda, membro di ring group, postazione, suoni), `r1` (il
+device delle code `Custom:ygg-dndq-…` con un operatore non registrato) e `fx`, che registra le
+sei fixture in `out/fixtures/`. Le fixture usate dai test sono in
+`crates/yggdrasil-server/tests/fixtures/cdr/dnd/<scena>.jsonl`. Ultimo giro: 149 PASS.
+
 ## Backup e ripristino (Fase 2, pezzo 8)
 
 Spec `docs/superpowers/specs/2026-12-02-phase2-backup-design.md`, piano
@@ -1948,10 +1968,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d` e la `f4e` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e` e la `f4f` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -2983,7 +3003,8 @@ f4c. Eventi in tempo reale (Fase 4, pezzo 3). Gira dopo la f4b e prima dei contr
     `f4c-interni` (solo `Extensions`), utente `f4c-privacy` (`tenant-admin` e `privacy-admin`
     dalla piattaforma: `privacy-admin` da solo non ha `ActiveCalls`), interni 149 e 151 (porte
     5099 e 5100), DID `0612000149`, chiamante esterno `0699887766`, verificati liberi
-    nell'intero script. Casi (spec §15): catalogo di otto tipi con `allowed` per credenziale e
+    nell'intero script. Casi (spec §15): catalogo dei tipi (nove dal pezzo 6: `presence.changed` non
+    permesso senza `Presence`, e rifiutato in `denied` dal `subscribe ["*"]`) con `allowed` per credenziale e
     le due rotte degli eventi nell'OpenAPI; primo messaggio `auth`, `subscribe ["*"]`,
     `authenticated`, `subscribed` e istantanea con 149 `offline` (la sezione aspetta, con
     client brevi e al più 75 s, che l'istantanea abbia 149: l'elenco degli interni si rilegge
@@ -3067,6 +3088,41 @@ f4e. Comandi sulle chiamate (Fase 4, pezzo 5). Gira dopo la f4d e prima dei cont
     `calls` e `call_control` né nell'intero log del servizio, voci `calls.*` dell'audit senza
     `0699887756`. Le attese sui bridge usano `wait_for` invece di pause fisse. Esito: 166
     verifiche della sezione su debian-12 e su alpine-3.22 nei giri completi.
+f4f. Presenza e non disturbare (Fase 4, pezzo 6). Gira dopo la f4e e prima dei controlli finali
+    e vuole solo la 16c (`[f4f]=16c`); fa login propri di `mrossi` in `acme` e in `beta` e della
+    piattaforma e riscrive il client degli eventi della f4c (`/root/f4f-ws.py`). Le richieste
+    partono dalla v1 col token dell'applicazione `f4f-crm` (`Presence: Scrittura`, `Extensions:
+    Elenco`, `Cdr: Lettura`), letto da un file d'intestazioni; `f4f-lettore` (solo `Extensions:
+    Elenco`) serve al 403. Lo stesso token apre il client degli eventi sottoscritto a
+    `presence.*` ed `extension.state`; gli `id` delle chiamate li legge un secondo client con la
+    sessione di `mrossi` (`call.*`). Telefoni `vmphone.py`: 166 (porta 5118, con la casella e
+    «casella se non risponde»), 167 (5119, con il PIN della postazione) e la postazione 169
+    (5121) registrati; 168 (5120) chiama ma non si registra mai (l'operatore non registrato delle
+    code). Le spie si leggono con una sottoscrizione breve (`subscribe.xml`): lo stato del primo
+    NOTIFY è quello del device. Un canale di log verboso della sezione
+    (`/var/log/yggdrasil/asterisk-f4f.log`) conta suoni, marcatori `YggStep`, `Dial` verso i
+    telefoni e ingressi in Stasis. Risorse, verificate libere nell'intero script: interni 166,
+    167, 168, postazione 169, interno inesistente 999, ring group `f4fgruppo` (1660), code 1661
+    (solo 168) e 1662 (solo 167), PIN 73916716. Casi (spec §18): (1) preparazione; (2)
+    `Presence` nei moduli, le tre rotte nell'OpenAPI, 401, 403, 422 su `status` e sul corpo
+    vuoto, 404 per 999 e per la postazione; (3) `*78` da 166: suono, `presence.changed` con
+    `source: phone`, `extension.state` con `dnd: true`, copia e chiave; (4) spia `*76166`
+    `confirmed`, `terminated` dopo `*79`; (5) 167 chiama 166 in non disturbare: nessun `Dial`
+    verso 166, nessun ingresso in Stasis, casella con il saluto «non disponibile», passo `dnd`
+    nello storico, stesso `id` negli eventi; (6) 168 senza casella in non disturbare dall'API
+    (`source: api`, audit `presence.dnd`): 486; (7) ring group con 166 in non disturbare: squilla
+    solo 167; (7b) tutti i membri in non disturbare: 486 subito; code: operatore registrato in non
+    disturbare, uscita a tempo (`TIMEOUT`, dopo più di 6 s); operatore non registrato in non
+    disturbare, device `Custom:ygg-dndq-acme-168` `INUSE` e uscita a tempo; spento, `JOINEMPTY`
+    subito; (8) `PATCH {"dnd": false}`: spia `terminated` e 166 squilla di nuovo; (9) `*76166` da
+    167 rifiutato; (10) 167 alla postazione con `*11`: `desk: "169"`, `*76` dalla postazione,
+    spia `*76169` accesa, nessuno squillo né su 167 né sulla postazione, `*12` spegne solo la
+    spia della postazione; (11) stato manuale `meeting` con `changed: ["status"]`, instradamento
+    invariato; (11b) `*78` dal telefono e subito un `PATCH` off: alla fine copia, chiave e spia
+    spente; (12) riavvio del servizio e di Asterisk: copia, chiave e spia invariate; (13) un
+    client di `beta` non riceve gli eventi di `acme`, audit `presence.*` solo per i cambi
+    dell'API, nessun PIN nei log del servizio. Esito: 180 verifiche della sezione su
+    debian-12 e 180 su alpine-3.22 nei giri completi.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

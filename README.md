@@ -133,6 +133,17 @@
   canali del bridge del server, mai sui telefoni; compaiono negli eventi `call.*` del pezzo 3
   (nessun tipo nuovo) e nello storico (passi `click_to_call` e `transfer`), con audit senza
   numeri. Prova end-to-end f4e. Dettagli e limiti: «Comandi sulle chiamate», sotto.
+- **Presenza e non disturbare** (Fase 4, pezzo 6): un solo non disturbare per interno, quello
+  del centralino (chiave in AstDB, copia in MongoDB), che si accende dal telefono (`*76`
+  inverte, `*78` attiva, `*79` disattiva, tasto «Non disturbare» con la spia), dal pannello,
+  dalla TUI e dalla v1 (`/api/v1/presence…`, permesso nuovo `Presence`). In non disturbare
+  nessun telefono, postazione o cellulare dell'interno squilla: la chiamata diretta va
+  all'uscita di «nessuna risposta» (passo finale del follow-me, casella, occupato); ring group,
+  follow-me di altri, segretarie e code saltano l'interno. Il provisioning spegne il non
+  disturbare locale dei telefoni dove il produttore lo permette. Stato manuale informativo
+  (disponibile, assente, in riunione, in pausa, fuori ufficio), evento nuovo `presence.changed`
+  ed `extension.state` con `dnd` e `desk` (la postazione occupata conta per l'interno). Prova
+  end-to-end f4f. Dettagli e limiti: «Presenza e non disturbare», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -272,6 +283,7 @@ fidate. L'IP si sblocca come ogni altro blocco, dalla pagina «Sicurezza» della
 | Storico chiamate | `GET /cdr?number=&from=&to=&direction=&outcome=`, `GET /cdr/{id}` (con `steps`), `GET /cdr/export` (CSV, ≤ 100.000 righe) | `Cdr: Lettura` |
 | Chiamate attive | `GET /calls/active`; `GET /platform/calls/active` (tutti i tenant) | `ActiveCalls: Elenco`; sessione della piattaforma |
 | Comandi sulle chiamate | `POST /calls`, `GET /calls`, `GET/DELETE /calls/{id}`, `POST /calls/{id}/hold`, `POST /calls/{id}/resume`, `POST /calls/{id}/transfer`, `POST /calls/{id}/transfer/complete`, `POST /calls/{id}/transfer/cancel` | `CallControl` («Comandi sulle chiamate», sotto) |
+| Presenza e non disturbare | `GET /presence?dnd=&status=`, `GET/PATCH /presence/{extension}` | `Presence` («Presenza e non disturbare», sotto) |
 | Applicazioni | `GET/POST /applications`, `GET/PATCH/DELETE /applications/{id}`, `POST /applications/{id}/tokens`, `DELETE /applications/{id}/tokens/{token_id}` | `Applications` (solo sessione) |
 | Credenziale | `GET /credential` | qualunque credenziale del tenant |
 | Eventi in tempo reale | `GET /events` (WebSocket), `GET /events/types` | qualunque credenziale del tenant; i permessi valgono per tipo di evento («Eventi in tempo reale», sotto) |
@@ -334,8 +346,8 @@ ogni tenant al più 200: oltre, l'apertura riceve 429 `too_many_connections` (ne
 
 **Catalogo e permessi.** `GET /api/v1/events/types` risponde a ogni credenziale del tenant con
 `{"items": [{"type", "description", "module", "level", "allowed"}]}`: `allowed` dice che cosa
-può sottoscrivere la credenziale che chiama. Nessun modulo RBAC nuovo: ogni tipo chiede il
-modulo che protegge già lo stesso dato.
+può sottoscrivere la credenziale che chiama. Ogni tipo chiede il modulo che protegge già lo
+stesso dato; `presence.changed` (pezzo 6) chiede il modulo `Presence`.
 
 | Tipo | Quando | Permesso |
 |---|---|---|
@@ -345,7 +357,8 @@ modulo che protegge già lo stesso dato.
 | `call.held`, `call.resumed` | un canale va in attesa o ne torna; `data.party` dice chi | `ActiveCalls: Elenco` |
 | `call.transferred` | trasferimento dal telefono; `data.step`, e `data.transfer` = `blind` o `attended` | `ActiveCalls: Elenco` |
 | `call.ended` | la chiamata si chiude, anche interrotta: `data.call` è il record dello storico | `ActiveCalls: Elenco` |
-| `extension.state` | cambia registrazione o attività di un interno | `Extensions: Elenco` |
+| `extension.state` | cambia registrazione, attività, non disturbare o postazione occupata di un interno | `Extensions: Elenco` |
+| `presence.changed` | cambia il non disturbare o lo stato manuale di un interno | `Presence: Elenco` |
 
 Ogni evento è una busta `{"id", "type", "at", "tenant", "data"}`. `id` è opaco e crescente,
 `at` è un istante RFC 3339 in UTC, `tenant` è lo slug. Gli eventi `call.*` hanno in `data.call`
@@ -356,7 +369,13 @@ riempiono solo in `call.ended`. Il percorso completo (`steps`) si legge dallo st
 finita. Senza `PersonalData: Lettura` i numeri esterni escono mascherati, come nello storico.
 `extension.state` ha in `data` `extension`, `name`, `registered`, `status` (`offline`, `idle`,
 `ringing`, `busy`) e `ringing`; `ringing` vale anche con `busy` (una seconda chiamata che
-squilla). Dentro la v1 si aggiungono solo campi nuovi.
+squilla). Dal pezzo 6 ha anche `dnd` (il non disturbare: non cambia `status`, un interno in non
+disturbare e libero è `idle` con `dnd: true`) e `desk` (la postazione che l'interno occupa,
+`null` senza): finché l'interno occupa una postazione, registrazione e attività contano anche il
+telefono della postazione. Le postazioni non hanno un `extension.state` proprio.
+`presence.changed` ha in `data` `extension`, `name`, `dnd`, `status` (stato manuale), `changed`
+(`["dnd"]` o `["status"]`) e `source` (`phone`, `api`, `panel`, `tui`, `sync`). Dentro la v1 si
+aggiungono solo campi nuovi.
 
 **Messaggi del client** (testo JSON, al più 4 KiB l'uno e 20 in 10 secondi, ping del protocollo
 compresi):
@@ -368,7 +387,7 @@ compresi):
 | `{"type": "unsubscribe", "events": ["extension.state"]}` | toglie i tipi |
 | `{"type": "ping"}` | il server risponde `{"type": "pong"}`; serve ai browser, che non mandano i ping del protocollo |
 
-Un nome è un tipo esatto, una famiglia (`call.*`, `extension.*`) oppure `*`, cioè tutti i tipi
+Un nome è un tipo esatto, una famiglia (`call.*`, `extension.*`, `presence.*`) oppure `*`, cioè tutti i tipi
 che la credenziale ha il permesso di ricevere. Un nome che non esiste chiude con 4400
 `invalid_message`.
 
@@ -378,7 +397,7 @@ che la credenziale ha il permesso di ricevere. Un nome che non esiste chiude con
 |---|---|
 | `{"type": "authenticated", "credential": {…}}` | dopo un `auth` riuscito |
 | `{"type": "subscribed", "events": [...], "denied": [{"type": "…", "code": "forbidden"}], "resumed": true\|false}` | dopo ogni `subscribe`; in `denied` i tipi senza permesso |
-| `{"type": "snapshot", "available": bool, "calls": [...], "extensions": [...]}` | dopo un `subscribe` senza ripresa: le chiamate aperte (`data.call`) e lo stato degli interni, solo per i tipi sottoscritti e con la vista dei numeri della connessione; `available` è `false` finché ARI non risponde |
+| `{"type": "snapshot", "available": bool, "calls": [...], "extensions": [...], "presence": [...]}` | dopo un `subscribe` senza ripresa: le chiamate aperte (`data.call`), lo stato degli interni e, solo con `presence.changed` sottoscritto, la presenza di tutti gli interni (la forma di `data` senza `changed` e `source`), solo per i tipi sottoscritti e con la vista dei numeri della connessione; `available` è `false` finché ARI non risponde |
 | `{"type": "event", "event": {busta}}` | ogni evento sottoscritto, in ordine di `id` |
 | `{"type": "pong"}` | risposta a `ping` |
 
@@ -722,6 +741,175 @@ parte degli interni.
 - Una postazione occupata mette in attesa dal telefono con il numero della postazione, l'API
   con quello dell'occupante: fra le due strade un `call.resumed` può mancare o un `call.held`
   ripetersi.
+
+## Presenza e non disturbare (API v1, `Presence`)
+
+Dalla Fase 4, pezzo 6 (spec `docs/superpowers/specs/2026-12-10-phase4-presence-dnd-design.md`,
+nessuna ADR nuova) ogni interno ha un **non disturbare** e uno **stato manuale**. Le stesse
+funzioni serviranno ai token personali (pezzo 10) e alla Web CTI (pezzo 11).
+
+**Un solo non disturbare, quello del centralino.** Lo stato che decide l'instradamento è la
+chiave AstDB `ygg/{slug}/dnd/{n}` (`1` attivo, `0` o assente spento), scritta solo dal dialplan:
+dai codici del telefono e dal control context `ygg-dnd`, che il server usa via ARI. Nello stesso
+passo il dialplan scrive la spia del telefono (lo stato di device `Custom:ygg-dnd-{slug}-{n}`,
+`INUSE` acceso, `NOT_INUSE` spento) e manda un evento `YggDnd`. MongoDB tiene una copia
+(collezione `presence`, `_id` = numero dell'interno) che leggono v1, pannello, TUI ed eventi.
+La copia segue gli eventi del dialplan e un riallineamento a ogni connessione ad ARI e ogni
+300 s: a chiave presente vince la chiave; a chiave assente e copia accesa (per esempio dopo un
+ripristino su un Asterisk nuovo) il riallineamento riscrive la chiave dalla copia; una chiave
+di un interno che non c'è più si cancella dopo due giri. Lo stato della spia resta dopo un
+riavvio di Asterisk. Cancellare un interno (o farlo diventare postazione) cancella chiave, spia
+e copia. La collezione `presence` è nel backup del tenant.
+
+**Dal telefono.** Nel context interno del tenant:
+
+| Codice | Effetto |
+|---|---|
+| `*76` | inverte il non disturbare di chi chiama |
+| `*78` | lo attiva |
+| `*79` | lo spegne |
+| `*76{n}` | inverte quello dell'interno `n`, solo se chiama `n` stesso: è il tasto con la spia |
+
+Un tono conferma (`do-not-disturb` e `activated` o `de-activated`, nella lingua del tenant). Da
+un altro interno, da un trunk o da una postazione libera il codice è rifiutato
+(`ss-noservice`). Da una postazione occupata i codici agiscono sull'occupante. Un
+**trasferimento cieco** verso `*76`, `*78` o `*79` (dal telefono o con il comando della v1)
+cambia il non disturbare di **chi trasferisce**, non del trasferito: è lo stesso comportamento
+di `*21` e degli altri codici di servizio.
+
+**Tasto «Non disturbare».** Nei tasti programmabili del telefono c'è il codice di servizio
+«Non disturbare» (`dnd`): diventa un BLF su `*76{n}`, dove `n` è il numero della linea 1 del
+telefono (un interno o una postazione). La spia è accesa quando il non disturbare è attivo, e
+premerla lo inverte. Senza un interno sulla linea 1 il tasto è orfano («nessun interno sulla
+linea 1») e non si scrive. Chi non ha tasti usa i codici. Un collega può mettere `*76{n}` su un
+suo BLF per vedere il non disturbare di `n`, come oggi vede l'occupato del suo interno; la spia
+del BLF dell'interno resta quella delle chiamate.
+
+**Effetto sulle chiamate.**
+
+| Strada | Con il non disturbare attivo |
+|---|---|
+| Chiamata diretta all'interno (da un interno, da una rotta in entrata, da un IVR, da un trasferimento, da una consultazione) | nessun telefono, postazione occupata o cellulare «insieme» squilla; la chiamata va all'uscita di «nessuna risposta»: il passo finale (ring group o coda) del follow-me se è attivo, senza i passi intermedi; altrimenti la casella con il saluto «non disponibile», se esiste ed è accesa «casella se non risponde»; altrimenti occupato (486 al trunk, causa 17) |
+| Membro di un ring group, passo «interno» del follow-me di un altro interno | il membro non squilla, gli altri sì; con tutti i membri in non disturbare il ring group finisce subito con «occupato» |
+| Operatore di una coda | la coda lo salta come un operatore occupato e non lo mette in pausa; con tutti gli operatori in non disturbare chi chiama aspetta fino all'uscita a tempo della coda (se c'è), non prende l'uscita «nessun operatore». Chi non vuole squillare per niente esce dalla coda con `*45` |
+| Segretaria di un filtro | non squilla; se sono tutte in non disturbare la chiamata filtrata va all'uscita «nessuna risposta» del filtro |
+| Chiamata passata dalla segretaria con `*48{n}` | arriva all'exten dell'interno e trova il non disturbare |
+| Paging e intercom, click-to-call del pezzo 5, ritorno dal parcheggio a chi ha parcheggiato, risposta per assente, conferenze, chiamate in uscita | invariati: squillano o passano anche in non disturbare |
+
+Il filtro segretaria viene prima del non disturbare: la chiamata filtrata va alla segretaria come
+sempre. Lo storico ha il passo `dnd` («L'interno {n} era in non disturbare») quando una chiamata
+diretta trova l'interno in non disturbare; i membri dei ring group e gli operatori saltati non
+hanno un passo.
+
+**Postazioni condivise.** Una postazione non ha un non disturbare proprio: chi la occupa porta il
+suo. I codici dal telefono della postazione agiscono sull'occupante; il tasto della postazione è
+un BLF su `*76{p}` (il numero della postazione) che copia la spia dell'occupante: si accende o
+spegne all'accesso (`*11` o pannello), all'uscita (`*12`, spenta) e a ogni cambio. Una chiamata
+all'interno in non disturbare non fa squillare la postazione che occupa. In `extension.state`
+l'interno ha `desk` = la postazione, e registrazione e attività contano anche il telefono della
+postazione.
+
+**Telefoni: allineamento per produttore.** Asterisk 22 non gestisce la «feature key
+synchronization» dei telefoni (il pacchetto SIP `as-feature-event` di BroadWorks: risponde 489
+Bad Event), quindi il non disturbare locale del telefono e quello del centralino non si possono
+sincronizzare. Il provisioning lo **spegne** dove il produttore lo permette con un parametro
+documentato, così ne esiste uno solo; la sincronizzazione resta spenta in tutti i file generati.
+La riga va nel file del telefono (`<mac>`), prima delle righe aggiuntive dei template, che la
+possono cambiare.
+
+| Produttore e modelli | Non disturbare locale spento | Tasto «Non disturbare» | Esito |
+|---|---|---|---|
+| Yealink fissi | `features.dnd.allow = 0` | BLF (tipo 16) su `*76{n}` | allineato |
+| Poly | `feature.doNotDisturb.enable = 0` (il telefono si riavvia al cambio) | BLF (`attendant.resourceList`) | allineato |
+| Snom | `no_dnd` = `on` («Block DND») | `blf sip:*76{n}@…` | allineato |
+| Grandstream GRP2612-2616 e GXP21xx | `P8446 = 0` («Enable DND Feature») | BLF (VPK/MPK) | allineato |
+| Grandstream GRP2602 e GXP16xx | nessun parametro confermato: resta acceso | BLF (VPK/MPK) | solo con il tasto |
+| Fanvil | nessun parametro confermato: resta acceso | BLF `*76{n}@1/bc` | solo con il tasto |
+| Yealink basi DECT (W60B, W70B, W80B) | nessun parametro confermato: resta acceso | nessun tasto | solo i codici |
+| Gigaset (basi DECT N610, N670, N870) | nessun parametro: il non disturbare è del portatile | nessun tasto | solo i codici |
+
+«Solo con il tasto» e «solo i codici» vogliono dire che il non disturbare del centralino
+funziona, ma il non disturbare **locale** del telefono resta disponibile e non è allineato: se
+l'utente lo accende dal menu o dal tasto DND del telefono, il telefono rifiuta le chiamate da sé
+e il centralino non lo sa (né la spia, né gli eventi, né la v1). Su questi modelli conviene
+spiegare agli utenti di usare solo il tasto «Non disturbare» o i codici. Nessun parametro è
+scritto senza la conferma della guida del produttore (fonti nel resoconto
+`docs/progress/tasks/2026-12-10-prova-presenza-dnd.md`).
+
+**Stato manuale.** `available` («Disponibile», predefinito), `away` («Assente»), `meeting` («In
+riunione»), `break` («In pausa»), `out_of_office` («Fuori ufficio»). È solo informativo: non
+cambia l'instradamento. Niente testo libero né scadenza.
+
+**Permesso.** Modulo nuovo `Presence` («Presenza», seed 12 delle ACL: `Scrittura` a
+`tenant-admin`, `Nessuno` a `privacy-admin`): `Elenco` per l'elenco e per `presence.changed`,
+`Lettura` per il dettaglio, `Scrittura` per cambiare non disturbare e stato. Si concede alle
+applicazioni. `dnd` e `desk` di `extension.state` si vedono con `Extensions: Elenco`, come
+registrazione e attività; lo stato manuale e l'origine dei cambi solo con `Presence`.
+
+| Rotta | Permesso | Corpo | Risposta |
+|---|---|---|---|
+| `GET /api/v1/presence` | `Presence: Elenco` | query `limit`, `cursor`, `dnd` (`true`/`false`), `status` | 200 pagina di `Presence` |
+| `GET /api/v1/presence/{extension}` | `Presence: Lettura` | — | 200 `Presence` |
+| `PATCH /api/v1/presence/{extension}` | `Presence: Scrittura` | `{"dnd"?: bool, "status"?: "…"}` | 200 `Presence` |
+
+`Presence` ha `extension`, `name`, `dnd`, `dnd_changed_at`, `status`, `status_changed_at` e
+`state` (i campi di `extension.state` senza `extension`, `name` e `dnd`; `null` se il
+tracciatore degli eventi non è disponibile). L'elenco comprende tutti gli interni del tenant che
+non sono postazioni, anche quelli mai toccati (valori predefiniti). `{extension}` è il numero di
+un interno del tenant; una postazione, un interno di un altro tenant o inesistente danno 404.
+Un `PATCH` con `dnd` va **sempre** ad Asterisk, anche con lo stesso valore della copia, e
+risponde dopo che la chiave è scritta e la copia aggiornata: un 200 vuol dire «la chiave vale
+così», e una `GET` subito dopo vede il valore nuovo. Con i due campi si applica prima `dnd` e poi
+`status`, e un 503 lascia tutto com'era. Errori: 400 `validation` per un corpo non JSON (anche un
+`status` numerico); 404 `not_found`; 422 `validation` per un corpo vuoto, un campo sconosciuto,
+uno `status` sconosciuto, un `dnd` non booleano, un filtro non valido; 503 `presence_unavailable`
+se ARI non è connesso o `ygg-dnd` non risponde entro 5 s (più a lungo se altre richieste dello
+stesso tenant aspettano davanti). Dopo un 503 per tempo scaduto la chiave può essere stata
+scritta lo stesso: la copia la segue dall'evento o dal riallineamento.
+
+```sh
+# Non disturbare per 166, poi «in riunione»
+curl -H @intestazioni -H 'Content-Type: application/json' -X PATCH \
+  -d '{"dnd":true}' https://pbx.example/api/v1/presence/166
+curl -H @intestazioni -H 'Content-Type: application/json' -X PATCH \
+  -d '{"status":"meeting"}' https://pbx.example/api/v1/presence/166
+# Chi è in non disturbare
+curl -H @intestazioni 'https://pbx.example/api/v1/presence?dnd=true'
+```
+
+**Eventi e audit.** `presence.changed` esce quando cambia la copia, una volta sola per cambio:
+un `PATCH` con i due campi dà due eventi (`changed: ["dnd"]`, poi `["status"]`), ognuno solo se
+cambia. `source` dice da dove: `phone`, `api`, `panel`, `tui`, oppure `sync` quando la copia si
+riallinea alla chiave (per esempio se il riallineamento legge la chiave prima che arrivi
+l'evento del telefono). L'istantanea della connessione porta la presenza di tutti gli interni
+(«Eventi in tempo reale», sopra). Audit `presence.dnd` e `presence.status` con l'attore, solo
+per i cambi veri dalla v1, dal pannello e dalla TUI; i cambi dal telefono li raccontano gli
+eventi con `source: phone`.
+
+**Pannello e TUI.** Nella pagina dell'interno la scheda «Presenza» (sotto il follow-me) mostra
+il non disturbare, lo stato manuale, il momento e l'origine dell'ultimo cambio e la spiegazione
+dei codici e del tasto; con `Presence: Scrittura` ha l'interruttore «Non disturbare» e la scelta
+dello stato, con `Presence: Lettura` è in sola lettura, senza non c'è; per una postazione non
+c'è. Con Asterisk non raggiungibile l'interruttore risponde «Asterisk non raggiungibile: il non
+disturbare non è cambiato». L'elenco degli interni ha il distintivo «Non disturbare» (con
+`Presence: Elenco`). Nella TUI il dettaglio dell'interno ha le righe «Non disturbare» e
+«Stato»; con `Presence: Scrittura` `d` inverte il non disturbare e `p` sceglie lo stato (il PIN
+della postazione passa allora sul tasto `i`, e l'interno si elimina con `d` dall'elenco);
+l'elenco ha la colonna «DND».
+
+**Limiti.**
+- Una **postazione membro di un ring group** squilla anche se il suo occupante è in non
+  disturbare: il controllo della gamba usa il numero del membro (la postazione), non quello
+  dell'occupante. L'occupante è protetto solo sulle chiamate al proprio interno.
+- Nessuna sincronizzazione nativa con il tasto DND del telefono (sopra); su GRP2602, GXP16xx,
+  Fanvil, basi DECT Yealink e Gigaset il non disturbare locale resta acceso.
+- Con tutti gli operatori di una coda in non disturbare la coda tiene chi chiama fino all'uscita
+  a tempo: una coda senza attesa massima lo tiene finché qualcuno esce dal non disturbare.
+- Il ripiego della v1 quando gli eventi restano indietro più di 1 s scrive la copia da sé; un
+  evento del telefono ancora in coda può riportarla indietro fino al riallineamento (al più
+  300 s).
+- Nessuna eccezione al non disturbare (chi passa comunque, orari), nessun messaggio libero né
+  scadenza dello stato, nessuna presenza per gli utenti senza interno: backlog.
 
 ## Rubrica sui telefoni: URL e JSON
 
