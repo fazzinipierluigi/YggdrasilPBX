@@ -16,6 +16,7 @@ mod api_v1_events_conn;
 mod api_v1_inventory;
 mod api_v1_personal;
 mod api_v1_platform;
+mod api_v1_presence;
 mod api_v1_users;
 mod app_router;
 mod applications_service;
