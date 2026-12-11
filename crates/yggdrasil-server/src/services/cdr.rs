@@ -463,6 +463,86 @@ pub async fn settings_update(
     Ok(())
 }
 
+/// Campi generali da cambiare in un `PATCH` della v1 (spec 7a §14): assente
+/// resta com'è. I campi delle registrazioni non ci sono (li porta 7b).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettingsPatch {
+    pub timezone: Option<String>,
+    pub language: Option<settings::SystemLanguage>,
+    pub default_country: Option<String>,
+    pub cdr_retention_months: Option<u8>,
+    pub mask_external_names: Option<bool>,
+    pub cdr_default_path_view: Option<DefaultPathView>,
+}
+
+impl SettingsPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        self.changed_fields().is_empty()
+    }
+
+    /// Nomi dei campi presenti, nell'ordine della risorsa.
+    pub fn changed_fields(&self) -> Vec<&'static str> {
+        [
+            ("timezone", self.timezone.is_some()),
+            ("language", self.language.is_some()),
+            ("default_country", self.default_country.is_some()),
+            ("cdr_retention_months", self.cdr_retention_months.is_some()),
+            ("mask_external_names", self.mask_external_names.is_some()),
+            (
+                "cdr_default_path_view",
+                self.cdr_default_path_view.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, present)| present.then_some(name))
+        .collect()
+    }
+}
+
+/// Cambia i campi presenti di `patch` e dà le impostazioni salvate. Tutti i
+/// campi si validano con le regole di [`settings_update`] prima della
+/// scrittura, in un solo salvataggio: un campo sbagliato non lascia scritti
+/// gli altri. Rigenera una volta sola, e solo se cambiano fuso o lingua. La
+/// conservazione fuori intervallo è `Invalid` sul campo
+/// `cdr_retention_months` (il nome del corpo della v1).
+pub async fn settings_patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    patch: SettingsPatch,
+) -> Result<TenantSettings, ServiceError> {
+    let current = settings_get(state, tenant).await?;
+    let next = TenantSettings {
+        timezone: patch.timezone.unwrap_or(current.timezone),
+        language: patch.language.unwrap_or(current.language),
+        default_country: patch.default_country.unwrap_or(current.default_country),
+        cdr_retention_months: patch
+            .cdr_retention_months
+            .unwrap_or(current.cdr_retention_months),
+        mask_external_names: patch
+            .mask_external_names
+            .unwrap_or(current.mask_external_names),
+        cdr_default_path_view: patch
+            .cdr_default_path_view
+            .unwrap_or(current.cdr_default_path_view),
+        recording_retention_days: current.recording_retention_days,
+        recording_announce_sound: current.recording_announce_sound,
+    };
+    settings_update(state, tenant, next)
+        .await
+        .map_err(|error| match error {
+            ServiceError::Invalid {
+                field: "retention_months",
+                message,
+            } => ServiceError::Invalid {
+                field: "cdr_retention_months",
+                message,
+            },
+            error => error,
+        })?;
+    settings_get(state, tenant).await
+}
+
 /// Cambia solo la lingua dei messaggi di sistema; le altre impostazioni
 /// restano quelle salvate. Il cambio rigenera la configurazione (vedi
 /// [`settings_update`]).

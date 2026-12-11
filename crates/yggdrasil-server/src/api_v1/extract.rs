@@ -646,6 +646,9 @@ const BODY_FIELDS: &[&str] = &[
     "user",
     "subject",
     "body",
+    // Mittente del server SMTP (§14): in fondo, dopo `body`, così un
+    // messaggio che cita `body` non cambia attribuzione.
+    "from",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del
