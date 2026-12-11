@@ -12,6 +12,8 @@ use jiff::tz::TimeZone;
 use jiff::{ToSpan, Zoned};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use utoipa::ToSchema;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::route::routes_using_schedule;
 use yggdrasil_telephony::schedule::{
@@ -20,14 +22,18 @@ use yggdrasil_telephony::schedule::{
 use yggdrasil_telephony::settings::get_settings;
 use yggdrasil_telephony::validation::validate_name;
 
-/// Giorni ammessi in un'anteprima.
-pub const PREVIEW_DAYS: std::ops::RangeInclusive<u16> = 1..=62;
+/// Giorni ammessi in un'anteprima del pannello e della REST di oggi.
+pub const PREVIEW_DAYS: RangeInclusive<u16> = 1..=62;
+
+/// Giorni ammessi in un'anteprima della v1 (spec 7a §13): un anno intero.
+pub const V1_PREVIEW_DAYS: RangeInclusive<u16> = 1..=366;
 
 /// Descrizione dell'orario creato da «Crea festività italiane».
 const HOLIDAYS_DESCRIPTION: &str = "Festività nazionali italiane";
 
-/// Orario come appare in elenco e in dettaglio.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Orario come appare in elenco e in dettaglio. È anche la risorsa della v1
+/// (schema `ScheduleInfo`, spec 7a §13), senza la data d'archivio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ScheduleInfo {
     pub name: String,
     pub description: Option<String>,
@@ -59,6 +65,22 @@ pub struct ScheduleChanges {
     /// Vuota o assente: tolta.
     pub description: Option<String>,
     pub rules: Vec<ScheduleRule>,
+}
+
+/// Modifica parziale della v1 (spec 7a §13): un campo assente resta com'è.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SchedulePatch {
+    /// `Some(None)` (o vuota) toglie la descrizione.
+    pub description: Option<Option<String>>,
+    /// Sostituisce le regole intere.
+    pub rules: Option<Vec<ScheduleRule>>,
+}
+
+impl SchedulePatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        self.description.is_none() && self.rules.is_none()
+    }
 }
 
 /// Errore di scrittura del dominio dopo il controllo del nome: formato
@@ -162,6 +184,36 @@ pub async fn update(
     regenerate_and_reload(state).await
 }
 
+/// `PATCH` della v1: legge l'orario (404 se manca), applica i campi
+/// presenti e scrive con una sola modifica di dominio, che valida formato
+/// delle regole, orari richiamati e circolarità prima di scrivere
+/// ([`domain::update_schedule`]); poi rigenera una volta. Le funzioni del
+/// pannello ([`update`]) non cambiano.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: SchedulePatch,
+) -> Result<ScheduleInfo, ServiceError> {
+    let current = domain::find_schedule(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let description = match changes.description {
+        Some(description) => non_empty(description),
+        None => current.description,
+    };
+    let rules = changes.rules.unwrap_or(current.rules);
+    let updated = domain::update_schedule(&tenant.db, name, description.as_deref(), &rules)
+        .await
+        .map_err(write_error)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await?;
+    get(state, tenant, name).await
+}
+
 /// `InUse` con i nomi (in ordine alfabetico) delle rotte con una regola che
 /// usa l'orario e degli altri orari che lo richiamano. Una rotta che lo
 /// cita fra il controllo e la cancellazione resta con un riferimento
@@ -223,16 +275,52 @@ pub async fn preview_from(
     from: Date,
     days: u16,
 ) -> Result<Vec<(Date, Vec<TimeRange>)>, ServiceError> {
-    if !PREVIEW_DAYS.contains(&days) {
+    check_days(days, &PREVIEW_DAYS)?;
+    preview_days(tenant, name, from, days).await
+}
+
+/// Anteprima della v1 (spec 7a §13): `from` assente vale oggi nel fuso del
+/// tenant, `days` nell'intervallo [`V1_PREVIEW_DAYS`] (`Invalid` su `days`
+/// fuori). Stesso calcolo di [`preview_from`].
+pub async fn preview_v1(
+    _state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    from: Option<Date>,
+    days: u16,
+) -> Result<Vec<(Date, Vec<TimeRange>)>, ServiceError> {
+    check_days(days, &V1_PREVIEW_DAYS)?;
+    let from = match from {
+        Some(from) => from,
+        None => {
+            let zone = tenant_zone(tenant).await?;
+            Zoned::now().with_time_zone(zone).date()
+        }
+    };
+    preview_days(tenant, name, from, days).await
+}
+
+fn check_days(days: u16, range: &RangeInclusive<u16>) -> Result<(), ServiceError> {
+    if !range.contains(&days) {
         return Err(ServiceError::Invalid {
             field: "days",
             message: format!(
                 "giorni dell'anteprima: da {} a {}",
-                PREVIEW_DAYS.start(),
-                PREVIEW_DAYS.end()
+                range.start(),
+                range.end()
             ),
         });
     }
+    Ok(())
+}
+
+/// Calcolo dell'anteprima, dopo il controllo di `days`.
+async fn preview_days(
+    tenant: &TenantContext,
+    name: &str,
+    from: Date,
+    days: u16,
+) -> Result<Vec<(Date, Vec<TimeRange>)>, ServiceError> {
     let all: HashMap<String, Schedule> = domain::list_schedules(&tenant.db)
         .await
         .map_err(ServiceError::internal)?

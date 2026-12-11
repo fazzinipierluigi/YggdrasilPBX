@@ -7,6 +7,7 @@
 use super::{ServiceError, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
+use utoipa::ToSchema;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::class_of_service::{self as domain, ClassOfService};
 use yggdrasil_telephony::route::list_outbound_routes;
@@ -14,8 +15,9 @@ use yggdrasil_telephony::validation::validate_identifier;
 
 /// Classe come appare in elenco e in dettaglio. `allowed_routes` contiene
 /// solo le rotte che esistono ancora: una rotta cancellata o rinominata
-/// sparisce dalla classe (la generazione la salta con un `warn`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// sparisce dalla classe (la generazione la salta con un `warn`). È anche
+/// la risorsa della v1 (schema `ClassInfo`, spec 7a §12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ClassInfo {
     pub name: String,
     pub description: Option<String>,
@@ -37,6 +39,22 @@ pub struct ClassChanges {
     /// Vuota o assente: tolta.
     pub description: Option<String>,
     pub allowed_routes: Vec<String>,
+}
+
+/// Modifica parziale della v1 (spec 7a §12): un campo assente resta com'è.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassPatch {
+    /// `Some(None)` (o vuota) toglie la descrizione.
+    pub description: Option<Option<String>>,
+    /// Sostituisce l'elenco intero; ogni rotta deve esistere.
+    pub allowed_routes: Option<Vec<String>>,
+}
+
+impl ClassPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        self.description.is_none() && self.allowed_routes.is_none()
+    }
 }
 
 /// Nomi delle rotte in uscita del tenant.
@@ -156,6 +174,44 @@ pub async fn update(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await
+}
+
+/// `PATCH` della v1: legge la classe (404 se manca), applica i campi
+/// presenti, valida le rotte nuove **prima** di scrivere, scrive con una
+/// sola modifica di dominio e rigenera una volta. Un `allowed_routes`
+/// assente riscrive l'elenco salvato così com'è, senza ricontrollarlo: una
+/// rotta cancellata nel frattempo non blocca un cambio di descrizione.
+/// Le funzioni del pannello ([`update`]) non cambiano.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: ClassPatch,
+) -> Result<ClassInfo, ServiceError> {
+    let current = domain::find_class_of_service(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let description = match changes.description {
+        Some(description) => non_empty(description),
+        None => current.description,
+    };
+    let allowed_routes = match changes.allowed_routes {
+        Some(routes) => {
+            check_routes(tenant, &routes).await?;
+            routes
+        }
+        None => current.allowed_routes,
+    };
+    let updated =
+        domain::update_class_of_service(&tenant.db, name, description.as_deref(), &allowed_routes)
+            .await
+            .map_err(|error| ServiceError::from_validation(error, "allowed_routes", false))?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await?;
+    get(state, tenant, name).await
 }
 
 /// `InUse` con i numeri degli interni che usano la classe; se nessun
