@@ -485,6 +485,210 @@ pub async fn update_trunk_with_tls(
     reloaded
 }
 
+/// Modifica parziale di un trunk (v1, spec 7a §9): un campo assente tiene il
+/// valore salvato; `caller_id: Some(None)` (o vuoto) toglie il CallerID,
+/// `max_channels: Some(None)` toglie il limite. `username` e `password`
+/// assenti tengono quelli salvati di un trunk con registrazione; un trunk
+/// che passa da `ip` a registrazione li chiede. `Debug` oscura la password.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct TrunkPatch {
+    pub display_name: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub auth_mode: Option<TrunkAuthMode>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub caller_id: Option<Option<String>>,
+    pub transport: Option<TrunkTransport>,
+    pub encryption: Option<Encryption>,
+    pub max_channels: Option<Option<u32>>,
+    pub accepts_foreign_cli: Option<bool>,
+}
+
+impl std::fmt::Debug for TrunkPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrunkPatch")
+            .field("display_name", &self.display_name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("auth_mode", &self.auth_mode)
+            .field("username", &self.username)
+            .field("password", &hidden_password(&self.password))
+            .field("caller_id", &self.caller_id)
+            .field("transport", &self.transport)
+            .field("encryption", &self.encryption)
+            .field("max_channels", &self.max_channels)
+            .field("accepts_foreign_cli", &self.accepts_foreign_cli)
+            .finish()
+    }
+}
+
+impl TrunkPatch {
+    /// Cambia un campo del documento del trunk (quelli di
+    /// [`update_trunk_with_tls`]): allora si controllano anche formato e
+    /// host condiviso.
+    fn touches_trunk(&self) -> bool {
+        self.display_name.is_some()
+            || self.host.is_some()
+            || self.port.is_some()
+            || self.auth_mode.is_some()
+            || self.username.is_some()
+            || self.password.is_some()
+            || self.caller_id.is_some()
+    }
+
+    fn tls(&self) -> TrunkTls {
+        TrunkTls {
+            transport: self.transport,
+            encryption: self.encryption,
+        }
+    }
+}
+
+/// Limite di canali fuori da [`domain::MAX_CHANNELS_RANGE`]: lo stesso
+/// errore di [`set_limit`], prima di scrivere.
+fn check_limit(limit: Option<u32>) -> Result<(), ServiceError> {
+    match limit {
+        Some(limit) if !domain::MAX_CHANNELS_RANGE.contains(&limit) => Err(ServiceError::Invalid {
+            field: "max_channels",
+            message: format!(
+                "limite di canali {limit}: da {} a {}",
+                domain::MAX_CHANNELS_RANGE.start(),
+                domain::MAX_CHANNELS_RANGE.end()
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Modifica parziale di un trunk (v1). Controlla tutto prima della prima
+/// scrittura: formato dei campi e credenziali secondo il modo risultante,
+/// limite, trasporto e cifratura, poi l'host condiviso (409 `conflict`).
+/// Scrive il trunk (con i cambi dell'approvazione di
+/// `update_trunk_with_options_from`), poi limite, CLI estraneo e TLS, e
+/// rigenera una volta sola. Torna il trunk riletto.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    patch: TrunkPatch,
+) -> Result<TrunkInfo, ServiceError> {
+    let current = domain::find_trunk(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let touches_trunk = patch.touches_trunk();
+    let tls = patch.tls();
+    if !touches_trunk
+        && tls.is_empty()
+        && patch.max_channels.is_none()
+        && patch.accepts_foreign_cli.is_none()
+    {
+        return Ok(TrunkInfo::from(current));
+    }
+    let options = TrunkOptions {
+        auth_mode: patch.auth_mode.unwrap_or(current.auth_mode),
+        caller_id: match patch.caller_id {
+            Some(caller_id) => non_empty(caller_id),
+            None => current.caller_id.clone(),
+        },
+    };
+    let display_name = patch
+        .display_name
+        .unwrap_or_else(|| current.display_name.clone());
+    let host = patch.host.unwrap_or_else(|| current.host.clone());
+    let port = patch.port.unwrap_or(current.port);
+    // Le credenziali salvate valgono solo da un trunk già con registrazione:
+    // un trunk `ip` le ha vuote.
+    let stored = |value: &str| {
+        (current.auth_mode == TrunkAuthMode::Registration && !value.is_empty())
+            .then(|| value.to_string())
+    };
+    let username = patch.username.or_else(|| stored(&current.username));
+    let password = patch.password.or_else(|| stored(&current.password));
+    let checked = if touches_trunk {
+        let (username, password) = credentials(options.auth_mode, username, password)?;
+        check_fields(name, &host, &username, &password, &options)?;
+        Some((username, password))
+    } else {
+        None
+    };
+    if let Some(limit) = patch.max_channels {
+        check_limit(limit)?;
+    }
+    let tls_enabled = if tls.is_empty() {
+        false
+    } else {
+        check_change(state, &current, tls).await?
+    };
+    if let Some((username, password)) = &checked {
+        check_host(state, &tenant.slug, name, &host, options.auth_mode).await?;
+        // Scrittura condizionata al trunk letto sopra, come in
+        // `update_trunk_with_tls`.
+        domain::update_trunk_with_options_from(
+            &tenant.db,
+            &current,
+            &display_name,
+            &host,
+            port,
+            username,
+            password,
+            &options,
+        )
+        .await
+        .map_err(write_error)?;
+    }
+    // Dopo la prima scrittura si rigenera comunque, poi si riporta l'errore.
+    let written = write_settings(
+        tenant,
+        name,
+        patch.max_channels,
+        patch.accepts_foreign_cli,
+        tls,
+        tls_enabled,
+    )
+    .await;
+    if touches_trunk {
+        crate::security::trunk_dns::resolve_before_generation(state).await;
+    }
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded?;
+    get_trunk(state, tenant, name).await
+}
+
+/// Limite, CLI estraneo e TLS del [`patch`], già controllati, senza
+/// rigenerare.
+async fn write_settings(
+    tenant: &TenantContext,
+    name: &str,
+    max_channels: Option<Option<u32>>,
+    accepts_foreign_cli: Option<bool>,
+    tls: TrunkTls,
+    tls_enabled: bool,
+) -> Result<(), ServiceError> {
+    if let Some(limit) = max_channels {
+        let found = domain::set_trunk_limit(&tenant.db, name, limit)
+            .await
+            .map_err(|error| ServiceError::from_validation(error, "max_channels", false))?;
+        if !found {
+            return Err(ServiceError::NotFound);
+        }
+    }
+    if let Some(accepts) = accepts_foreign_cli {
+        let found = domain::set_trunk_foreign_cli(&tenant.db, name, accepts)
+            .await
+            .map_err(ServiceError::internal)?;
+        if !found {
+            return Err(ServiceError::NotFound);
+        }
+    }
+    if !tls.is_empty() {
+        write_tls(tenant, name, tls, tls_enabled).await?;
+    }
+    Ok(())
+}
+
 /// Il tenant chiede di nuovo l'approvazione di un trunk `ip` rifiutato:
 /// torna in attesa, motivo tolto. `NotFound` se il trunk non esiste,
 /// `Invalid` sul campo `approval` se non è un trunk `ip` rifiutato.
