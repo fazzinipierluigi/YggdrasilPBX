@@ -425,11 +425,12 @@ async fn service_error_mapping() {
             "validation",
         ),
         (
+            // Pezzo 7a (spec §6.4): 422 come ogni errore dei dati.
             ServiceError::Malformed {
                 field: "slug",
                 message: s("x"),
             },
-            StatusCode::BAD_REQUEST,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "validation",
         ),
         (ServiceError::NotFound, StatusCode::NOT_FOUND, "not_found"),
@@ -473,9 +474,10 @@ async fn service_error_mapping() {
         ),
         (ServiceError::Modified, StatusCode::CONFLICT, "conflict"),
         (
+            // Pezzo 7a (spec §6.4): `unavailable` con il messaggio.
             ServiceError::Unavailable { message: s("x") },
             StatusCode::SERVICE_UNAVAILABLE,
-            "internal",
+            "unavailable",
         ),
         (
             ServiceError::TooLarge {
@@ -593,6 +595,17 @@ async fn service_error_mapping() {
     .await;
     assert_eq!(body["error"]["users"], serde_json::json!(["a", "b"]));
     assert!(body["error"].get("field").is_none());
+    let body = value(ServiceError::Malformed {
+        field: "number",
+        message: s("x"),
+    })
+    .await;
+    assert_eq!(body["error"]["field"], "number");
+    let body = value(ServiceError::Unavailable {
+        message: s("Asterisk non raggiungibile"),
+    })
+    .await;
+    assert_eq!(body["error"]["message"], "Asterisk non raggiungibile");
     let body = value(ServiceError::NotFound).await;
     assert!(body["error"].get("field").is_none());
     assert!(body["error"].get("users").is_none());

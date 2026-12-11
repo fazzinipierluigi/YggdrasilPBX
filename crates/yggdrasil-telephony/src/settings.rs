@@ -25,6 +25,7 @@ pub const RETENTION_RANGE: RangeInclusive<u8> = 1..=60;
 /// degli utenti che non ne hanno scelta una). Stessi valori salvati di
 /// `yggdrasil_auth::PathView`, da cui questo crate non dipende.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum DefaultPathView {
     /// Linea del tempo (predefinita).
@@ -38,6 +39,7 @@ pub enum DefaultPathView {
 /// del tenant: è il codice della cartella `sounds/{lingua}` del tarball di
 /// Asterisk. Una lingua sconosciuta nel documento è un errore di lettura.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SystemLanguage {
     /// Italiano (predefinita).
@@ -170,6 +172,7 @@ pub const PLATFORM_CONFIG_COLLECTION: &str = "platform_config";
 
 /// Sicurezza della connessione SMTP.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum SmtpSecurity {
     /// Connessione in chiaro promossa con `STARTTLS`, obbligatorio
@@ -326,6 +329,7 @@ pub async fn clear_platform_smtp(control: &Database) -> Result<bool, TelephonyEr
 /// e corpo accettano i segnaposti `{mailbox}`, `{caller}`, `{duration}` e
 /// `{date}` ([`render_template`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct EmailTemplate {
     pub subject: String,
     pub body: String,

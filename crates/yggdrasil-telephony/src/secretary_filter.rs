@@ -40,6 +40,7 @@ fn default_ring_seconds() -> u8 {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum FilterStrategy {
     /// Tutte le segretarie insieme.
@@ -51,6 +52,7 @@ pub enum FilterStrategy {
 
 /// Uscita se nessuna segretaria risponde.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "kind", content = "destination", rename_all = "snake_case")]
 pub enum FilterExit {
     /// Fa squillare l'interno filtrato.
@@ -61,6 +63,7 @@ pub enum FilterExit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SecretaryFilter {
     /// Interno filtrato.
     pub extension: String,

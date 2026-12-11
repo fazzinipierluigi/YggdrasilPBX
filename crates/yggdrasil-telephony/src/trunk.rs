@@ -13,6 +13,7 @@ pub const TRUNKS_COLLECTION: &str = "trunks";
 
 /// Come il provider riconosce il PBX (e viceversa).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TrunkAuthMode {
     /// Registrazione con username e password (comportamento di Fase 0).
@@ -39,6 +40,7 @@ impl TrunkAuthMode {
 /// l'host lo sceglie il tenant. Solo i trunk `Approved` entrano nella
 /// configurazione generata (`config_gen`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TrunkApproval {
     /// Creato o con host, porta o modo cambiati: in attesa della piattaforma.
@@ -113,6 +115,7 @@ pub struct Trunk {
 /// cominciano con `prefix`. Gli importi sono interi in decimillesimi della
 /// valuta (nessuna valuta gestita: si confrontano solo fra loro).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TariffLine {
     /// Solo cifre, confrontato col numero così come esce verso il trunk.
     pub prefix: String,

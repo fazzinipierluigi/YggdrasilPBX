@@ -29,6 +29,12 @@ quick-xml = "0.41.0"
 csv = { workspace = true }
 encoding_rs = { workspace = true }
 unicode-normalization = { workspace = true }
+# Schemi OpenAPI dei tipi usati nei corpi della v1 (feature `openapi`, la
+# attiva `yggdrasil-server`).
+utoipa = { workspace = true, optional = true }
+
+[features]
+openapi = ["dep:utoipa"]
 
 [dev-dependencies]
 yggdrasil-testkit = { workspace = true }

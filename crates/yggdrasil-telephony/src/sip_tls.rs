@@ -30,6 +30,7 @@ pub const CA_BUNDLES: [&str; 4] = [
 
 /// Cifratura di un interno o di un trunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Encryption {
     #[default]
@@ -66,6 +67,7 @@ impl From<Encryption> for Srtp {
 
 /// Trasporto di un trunk: niente TCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum TrunkTransport {
     #[default]

@@ -54,6 +54,7 @@ fn default_true() -> bool {
 /// l'avviso acceso. Senza `announce_sound` l'avviso usa l'audio scelto nelle
 /// impostazioni del tenant, o il bip se non c'è.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(default)]
 pub struct RecordOption {
     pub enabled: bool,
@@ -73,6 +74,7 @@ impl Default for RecordOption {
 
 /// Regola di registrazione di un interno: quali chiamate registra.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ExtensionRecordMode {
     #[default]

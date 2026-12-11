@@ -24,7 +24,7 @@ yggdrasil-acl = { workspace = true }
 yggdrasil-db = { workspace = true }
 yggdrasil-ari = { workspace = true }
 yggdrasil-asterisk-supervisor = { workspace = true }
-yggdrasil-telephony = { workspace = true }
+yggdrasil-telephony = { workspace = true, features = ["openapi"] }
 yggdrasil-tui = { workspace = true }
 axum = { workspace = true, features = ["ws"] }
 axum-server = { workspace = true, features = ["tls-rustls"] }

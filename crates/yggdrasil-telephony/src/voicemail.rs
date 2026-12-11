@@ -139,6 +139,7 @@ pub(crate) fn validate_secret_pin(pin: &Secret, what: &str) -> Result<(), Teleph
 /// Saluto della destinazione `voicemail`: i comandi `u`, `b` e `s` di
 /// `VoiceMail()`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Greeting {
     /// «Non disponibile» (`u`).

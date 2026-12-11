@@ -22,6 +22,7 @@ pub mod call_control;
 pub mod cdr;
 pub mod classes;
 pub mod conferences;
+pub mod config_audit;
 pub mod contacts;
 mod error;
 pub mod events;

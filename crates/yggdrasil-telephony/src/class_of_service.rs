@@ -15,6 +15,7 @@ use yggdrasil_db::is_duplicate_key_error;
 pub const CLASSES_OF_SERVICE_COLLECTION: &str = "classes_of_service";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ClassOfService {
     #[serde(rename = "_id")]
     pub name: String,
@@ -23,6 +24,8 @@ pub struct ClassOfService {
     /// Nomi delle rotte in uscita consentite.
     #[serde(default)]
     pub allowed_routes: Vec<String>,
+    /// `DateTime` di BSON: nella v1 la risorsa non lo espone.
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub created_at: DateTime,
 }
 

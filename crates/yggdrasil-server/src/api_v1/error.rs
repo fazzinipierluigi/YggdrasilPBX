@@ -217,6 +217,14 @@ impl ApiError {
         Self::new(StatusCode::BAD_REQUEST, "validation", message).with_field(field)
     }
 
+    /// 422 `validation` su `field`: un valore dei dati sbagliato che il
+    /// handler controlla da sé (filtri dell'elenco, parametri dell'anteprima,
+    /// un corpo `PATCH` vuoto), con lo stesso codice di un `Invalid` del
+    /// servizio.
+    pub fn invalid_field(field: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, "validation", message).with_field(field)
+    }
+
     /// 500: dettagli solo nel log.
     pub fn internal() -> Self {
         Self::new(
@@ -264,8 +272,11 @@ impl From<ServiceError> for ApiError {
                 field: "cursor",
                 message,
             } => Self::validation("cursor", message),
+            // Nella v1 un identificatore o un valore di configurazione mal
+            // formato è un errore dei dati come gli altri: 422, non il 400
+            // della REST di oggi (spec 7a §6.4).
+            ServiceError::Malformed { field, message } => Self::invalid_field(field, message),
             ServiceError::Invalid { field, message }
-            | ServiceError::Malformed { field, message }
             | ServiceError::ReferenceMissing { field, message }
             | ServiceError::TooLarge { field, message } => {
                 Self::new(status, "validation", message).with_field(field)
@@ -324,11 +335,50 @@ impl From<ServiceError> for ApiError {
                 "unsupported_auth_source",
                 "L'operazione vale solo per gli utenti locali.",
             ),
-            ServiceError::Unavailable { .. }
-            | ServiceError::RenderBusy
+            // Asterisk non raggiungibile per AstDB: nulla è cambiato, si può
+            // riprovare (spec 7a §6.4).
+            ServiceError::Unavailable { message } => Self::new(status, "unavailable", message),
+            ServiceError::RenderBusy
             | ServiceError::NoSpace { .. }
             | ServiceError::Failed { .. }
             | ServiceError::Internal => Self::new(status, "internal", "Errore interno."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_is_422_with_field() {
+        let error = ApiError::from(ServiceError::Malformed {
+            field: "number",
+            message: "numero non valido".to_string(),
+        });
+        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code, "validation");
+        assert_eq!(error.field, Some("number"));
+        assert_eq!(error.message, "numero non valido");
+    }
+
+    #[test]
+    fn unavailable_is_503_unavailable() {
+        let error = ApiError::from(ServiceError::Unavailable {
+            message: "Asterisk non raggiungibile".to_string(),
+        });
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.code, "unavailable");
+        assert_eq!(error.message, "Asterisk non raggiungibile");
+        assert_eq!(error.field, None);
+    }
+
+    #[test]
+    fn invalid_field_is_422_validation() {
+        let error =
+            ApiError::invalid_field("hot_desk", "Il filtro «hot_desk» vale «true» o «false».");
+        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code, "validation");
+        assert_eq!(error.field, Some("hot_desk"));
     }
 }

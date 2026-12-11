@@ -7925,6 +7925,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
+ "utoipa",
  "yggdrasil-db",
  "yggdrasil-testkit",
 ]
