@@ -324,6 +324,8 @@ pub const ROUTES: &[V1Route] = &[
         PatchInboundBody,
         OutboundRulesBody,
         InboundRulesBody,
+        FallbackBody,
+        RecordBody,
         OutboundRule,
         OutboundConditions,
         InboundRule,
@@ -439,6 +441,60 @@ pub struct OutboundRulesBody {
 #[serde(deny_unknown_fields)]
 pub struct InboundRulesBody {
     pub rules: Vec<InboundRule>,
+}
+
+/// Gruppo «altrimenti» intero: lo stesso JSON di [`TrunkGroup`], senza campi
+/// sconosciuti (il tipo del dominio li tollera perché si legge anche da
+/// MongoDB).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackBody {
+    /// Trunk in ordine, da 1 a 20, senza ripetizioni.
+    pub trunks: Vec<String>,
+    /// `ordered` o `cost`.
+    pub strategy: TrunkStrategy,
+}
+
+impl From<FallbackBody> for TrunkGroup {
+    fn from(body: FallbackBody) -> Self {
+        Self {
+            trunks: body.trunks,
+            strategy: body.strategy,
+        }
+    }
+}
+
+/// Opzione «Registra»: lo stesso JSON di [`RecordOption`] (un campo assente
+/// prende il valore predefinito: spento, con l'avviso), senza campi
+/// sconosciuti.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordBody {
+    pub enabled: bool,
+    pub announce: bool,
+    /// Audio dell'avviso; assente o vuoto: quello del tenant, o il bip.
+    pub announce_sound: Option<String>,
+}
+
+impl Default for RecordBody {
+    fn default() -> Self {
+        let record = RecordOption::default();
+        Self {
+            enabled: record.enabled,
+            announce: record.announce,
+            announce_sound: record.announce_sound,
+        }
+    }
+}
+
+impl From<RecordBody> for RecordOption {
+    fn from(body: RecordBody) -> Self {
+        Self {
+            enabled: body.enabled,
+            announce: body.announce,
+            announce_sound: body.announce_sound,
+        }
+    }
 }
 
 /// Query dell'elenco delle rotte in uscita.
@@ -753,7 +809,7 @@ pub async fn reorder_outbound_rules(
 #[utoipa::path(
     put, path = "/api/v1/outbound-routes/{name}/fallback", tag = "routes",
     params(("name" = String, Path, description = "Nome della rotta")),
-    request_body = TrunkGroup,
+    request_body = FallbackBody,
     responses(
         (status = 200, body = OutboundRouteInfo),
         (status = 400, body = ErrorBody),
@@ -769,9 +825,9 @@ pub async fn set_outbound_fallback(
     State(state): State<AppState>,
     session: V1Tenant,
     Path(name): Path<String>,
-    V1Json(group): V1Json<TrunkGroup>,
+    V1Json(body): V1Json<FallbackBody>,
 ) -> Result<Json<OutboundRouteInfo>, ApiError> {
-    service::set_outbound_fallback(&state, &session.ctx, &name, &group).await?;
+    service::set_outbound_fallback(&state, &session.ctx, &name, &body.into()).await?;
     audit(&session, ConfigAction::OutboundRouteFallback, &name).await;
     outbound_reply(&state, &session, &name).await
 }
@@ -781,7 +837,7 @@ pub async fn set_outbound_fallback(
 #[utoipa::path(
     put, path = "/api/v1/outbound-routes/{name}/record", tag = "routes",
     params(("name" = String, Path, description = "Nome della rotta")),
-    request_body = RecordOption,
+    request_body = RecordBody,
     responses(
         (status = 200, body = OutboundRouteInfo),
         (status = 400, body = ErrorBody),
@@ -797,9 +853,9 @@ pub async fn set_outbound_record(
     State(state): State<AppState>,
     session: V1Tenant,
     Path(name): Path<String>,
-    V1Json(record): V1Json<RecordOption>,
+    V1Json(record): V1Json<RecordBody>,
 ) -> Result<Json<OutboundRouteInfo>, ApiError> {
-    service::set_outbound_record(&state, &session.ctx, &name, record).await?;
+    service::set_outbound_record(&state, &session.ctx, &name, record.into()).await?;
     audit(&session, ConfigAction::OutboundRouteRecord, &name).await;
     outbound_reply(&state, &session, &name).await
 }
@@ -879,6 +935,15 @@ pub async fn create_inbound(
     session: V1Tenant,
     V1Json(body): V1Json<CreateInboundBody>,
 ) -> Result<(StatusCode, Json<InboundRouteInfo>), ApiError> {
+    // La classe prima della scrittura: il servizio del pannello attribuisce
+    // una classe mancante alla destinazione.
+    service::check_external_class(
+        &session.ctx,
+        body.external_class
+            .as_deref()
+            .filter(|class| !class.is_empty()),
+    )
+    .await?;
     let input = NewInboundRoute {
         name: body.name,
         trunk: body.trunk,
@@ -1041,7 +1106,7 @@ pub async fn reorder_inbound_rules(
 #[utoipa::path(
     put, path = "/api/v1/inbound-routes/{name}/record", tag = "routes",
     params(("name" = String, Path, description = "Nome della rotta")),
-    request_body = RecordOption,
+    request_body = RecordBody,
     responses(
         (status = 200, body = InboundRouteInfo),
         (status = 400, body = ErrorBody),
@@ -1057,9 +1122,9 @@ pub async fn set_inbound_record(
     State(state): State<AppState>,
     session: V1Tenant,
     Path(name): Path<String>,
-    V1Json(record): V1Json<RecordOption>,
+    V1Json(record): V1Json<RecordBody>,
 ) -> Result<Json<InboundRouteInfo>, ApiError> {
-    service::set_inbound_record(&state, &session.ctx, &name, record).await?;
+    service::set_inbound_record(&state, &session.ctx, &name, record.into()).await?;
     audit(&session, ConfigAction::InboundRouteRecord, &name).await;
     inbound_reply(&state, &session, &name).await
 }

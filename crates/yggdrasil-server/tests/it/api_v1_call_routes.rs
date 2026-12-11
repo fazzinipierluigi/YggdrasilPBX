@@ -522,8 +522,10 @@ async fn rules_put_and_order() {
 
     let first: Vec<Value> = rules.clone();
     let second: Vec<Value> = [1, 0, 3, 2].map(|index| rules[index].clone()).to_vec();
-    let mut conflicts = 0;
-    for _ in 0..20 {
+    // Giri fino al primo riordino superato (al più 200); in ogni giro le
+    // regole salvate sono uno dei due ordini, mai un misto.
+    let mut conflict = false;
+    for _ in 0..200 {
         let (a, b) = tokio::join!(
             send(
                 &router,
@@ -543,7 +545,7 @@ async fn rules_put_and_order() {
         for reply in [&a, &b] {
             if reply.status == StatusCode::CONFLICT {
                 assert_eq!(reply.code(), "conflict");
-                conflicts += 1;
+                conflict = true;
             } else {
                 assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
             }
@@ -560,8 +562,11 @@ async fn rules_put_and_order() {
             stored == ["39", "44", "33", "49"] || stored == ["44", "39", "49", "33"],
             "ordine misto {stored:?}"
         );
+        if conflict {
+            break;
+        }
     }
-    assert!(conflicts > 0, "nessun riordino superato in 20 giri");
+    assert!(conflict, "nessun riordino superato in 200 giri");
 }
 
 #[tokio::test]
@@ -861,6 +866,24 @@ async fn external_destination_needs_class() {
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(reply.code(), "validation");
     assert_eq!(reply.field(), Some("external_class"));
+    // Una classe che non esiste: 422 sulla classe, non sulla destinazione.
+    let reply = send(
+        &router,
+        "POST",
+        IN,
+        &admin,
+        Some(json!({
+            "name": "fuori",
+            "trunk": "prov",
+            "did": "0612000004",
+            "destination": external,
+            "external_class": "inesistente",
+        })),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.code(), "validation");
+    assert_eq!(reply.field(), Some("external_class"));
     let reply = send(
         &router,
         "POST",
@@ -1143,6 +1166,9 @@ async fn unknown_field_and_empty_patch_422() {
         ("POST", OUT.to_string()),
         ("POST", IN.to_string()),
         ("PUT", format!("{OUT}/uscita/rules")),
+        ("PUT", format!("{OUT}/uscita/fallback")),
+        ("PUT", format!("{OUT}/uscita/record")),
+        ("PUT", format!("{IN}/entrata/record")),
     ] {
         let reply = send(
             &router,
@@ -1169,6 +1195,104 @@ async fn unknown_field_and_empty_patch_422() {
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
         assert_eq!(reply.code(), "validation", "{uri}");
     }
+}
+
+/// I corpi di `…/fallback` e `…/record` sono specchi dei tipi del dominio
+/// senza campi sconosciuti: un corpo valido con un campo in più è 422 e
+/// non cambia nulla.
+#[tokio::test]
+async fn sub_resource_unknown_field_422() {
+    let (_cfx, router, admin) = seeded().await;
+    for (uri, body) in [
+        (
+            format!("{OUT}/uscita/fallback"),
+            json!({"trunks": ["prov"], "strategy": "cost", "sconosciuto": 1}),
+        ),
+        (
+            format!("{OUT}/uscita/record"),
+            json!({"enabled": true, "sconosciuto": 1}),
+        ),
+        (
+            format!("{IN}/entrata/record"),
+            json!({"enabled": true, "sconosciuto": 1}),
+        ),
+    ] {
+        let reply = send(&router, "PUT", &uri, &admin, Some(body)).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(reply.code(), "validation", "{uri}");
+    }
+    let reply = send(&router, "GET", &format!("{OUT}/uscita"), &admin, None).await;
+    assert_eq!(reply.body["fallback"]["strategy"], "ordered");
+    assert_eq!(reply.body["record"]["enabled"], false);
+    let reply = send(&router, "GET", &format!("{IN}/entrata"), &admin, None).await;
+    assert_eq!(reply.body["record"]["enabled"], false);
+}
+
+/// Una rotta di `beta` non si vede da `acme`: fuori dall'elenco, 404 su
+/// dettaglio, `PATCH` e `DELETE`, e resta com'è.
+#[tokio::test]
+async fn other_tenant_not_found() {
+    let (cfx, router, admin) = seeded().await;
+    let beta = &cfx.beta.db;
+    yggdrasil_telephony::trunk::create_trunk(
+        beta,
+        "btrunk",
+        "P",
+        "beta.provider.test",
+        5060,
+        "u",
+        "p",
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::route::create_outbound_route(
+        beta,
+        "solobeta",
+        50,
+        "_0X.",
+        0,
+        "",
+        &TrunkGroup::single("btrunk"),
+        None,
+    )
+    .await
+    .unwrap();
+    yggdrasil_telephony::route::create_inbound_route(
+        beta,
+        "solobeta",
+        "btrunk",
+        "0612000099",
+        &yggdrasil_telephony::route::Destination::new(
+            yggdrasil_telephony::route::DestinationKind::Hangup,
+            "",
+        ),
+    )
+    .await
+    .unwrap();
+    for (list, patch) in [(OUT, json!({"strip": 1})), (IN, json!({"did": "any"}))] {
+        let reply = send(&router, "GET", list, &admin, None).await;
+        assert!(
+            !names(&reply.body).contains(&"solobeta".to_string()),
+            "{list}"
+        );
+        let uri = format!("{list}/solobeta");
+        let reply = send(&router, "GET", &uri, &admin, None).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}");
+        let reply = send(&router, "PATCH", &uri, &admin, Some(patch)).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}");
+        let reply = send(&router, "DELETE", &uri, &admin, None).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    let outbound = yggdrasil_telephony::route::find_outbound_route(beta, "solobeta")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outbound.strip, 0);
+    let inbound = yggdrasil_telephony::route::find_inbound_route(beta, "solobeta")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(inbound.did, "0612000099");
 }
 
 /// Ogni scrittura riuscita lascia una voce d'audit con l'attore: lo

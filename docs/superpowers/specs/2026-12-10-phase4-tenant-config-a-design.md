@@ -490,6 +490,12 @@ dichiarano il percorso v1.
 
 `message` in italiano dal dominio, come oggi. Nessun messaggio nomina un altro tenant.
 
+Nota (2026-12-11, revisione del Task 4): il 422 per un campo sconosciuto vale per i corpi di primo
+livello, compresi quelli delle sotto-risorse (`…/fallback` e `…/record` hanno corpi specchio
+senza campi sconosciuti). I tipi del dominio annidati nei corpi (`Destination`, `OutboundRule`,
+`InboundRule`, `OutboundConditions`) si leggono anche da MongoDB e restano tolleranti: un campo
+sconosciuto annidato è accettato e ignorato. Rifiutarlo è nel backlog della Fase 11.
+
 ## 17. Permessi e audit
 
 ### 17.1 Permessi

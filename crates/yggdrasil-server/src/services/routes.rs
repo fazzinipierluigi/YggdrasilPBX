@@ -490,17 +490,7 @@ pub async fn update_inbound_route_with_class(
     }
     check_inbound(&changes.did, &changes.destination)?;
     let external_class = non_empty(external_class);
-    if let Some(class) = &external_class {
-        let known = yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
-            .await
-            .map_err(ServiceError::internal)?;
-        if known.is_none() {
-            return Err(ServiceError::ReferenceMissing {
-                field: "external_class",
-                message: format!("la classe di servizio '{class}' non esiste"),
-            });
-        }
-    }
+    check_external_class(tenant, external_class.as_deref()).await?;
     let result = domain::update_inbound_route_with_class(
         &tenant.db,
         name,
@@ -540,6 +530,28 @@ pub async fn patch_inbound(
     let external_class = patch.external_class.unwrap_or(current.external_class);
     update_inbound_route_with_class(state, tenant, name, changes, external_class).await?;
     get_inbound_route(state, tenant, name).await
+}
+
+/// La classe per le uscite esterne `class`, se c'è, esiste: altrimenti
+/// `ReferenceMissing` su `external_class` (422). Va chiamata prima della
+/// scrittura, così l'errore è della classe e non della destinazione.
+pub async fn check_external_class(
+    tenant: &TenantContext,
+    class: Option<&str>,
+) -> Result<(), ServiceError> {
+    let Some(class) = class else {
+        return Ok(());
+    };
+    let known = yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
+        .await
+        .map_err(ServiceError::internal)?;
+    if known.is_none() {
+        return Err(ServiceError::ReferenceMissing {
+            field: "external_class",
+            message: format!("la classe di servizio '{class}' non esiste"),
+        });
+    }
+    Ok(())
 }
 
 /// Nome dell'audio dell'avviso senza spazi ai lati; vuoto: nessun audio (il
