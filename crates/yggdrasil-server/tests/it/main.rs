@@ -11,6 +11,7 @@ mod api_v1_call_routes;
 mod api_v1_calls;
 mod api_v1_cdr;
 mod api_v1_classes_schedules;
+mod api_v1_config_inventory;
 mod api_v1_contacts;
 mod api_v1_core;
 mod api_v1_events;

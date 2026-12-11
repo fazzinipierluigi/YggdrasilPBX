@@ -6,7 +6,6 @@ use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
-use yggdrasil_server::extensions::router;
 
 async fn setup_tenant_with_user_role(
     state: &AppState,
@@ -61,7 +60,7 @@ async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -79,7 +78,7 @@ async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str
 }
 
 fn test_router(state: AppState) -> Router {
-    router(state)
+    yggdrasil_server::api_v1::router(state)
 }
 
 #[tokio::test]
@@ -110,7 +109,7 @@ async fn list_with_elenco_permission_returns_200() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -147,7 +146,7 @@ async fn list_without_sufficient_permission_returns_403() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -193,13 +192,12 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
 
@@ -243,15 +241,12 @@ async fn create_with_duplicate_number_returns_409() {
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
     let router = test_router(state);
 
-    let body = "number=100&display_name=Reception";
+    let body = r#"{"number":"100","display_name":"Reception"}"#;
     let first = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
     assert_eq!(
@@ -261,12 +256,9 @@ async fn create_with_duplicate_number_returns_409() {
 
     let second = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
     assert_eq!(
@@ -303,7 +295,7 @@ async fn get_unknown_number_returns_404() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/extensions/999")
+        .uri("/api/v1/extensions/999")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -349,29 +341,28 @@ async fn delete_with_scrittura_permission_removes_extension() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     router.clone().oneshot(create).await.unwrap();
 
     let delete = axum::http::Request::builder()
         .method("DELETE")
-        .uri("/acme/extensions/100")
+        .uri("/api/v1/extensions/100")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
     let response = router.oneshot(delete).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
-async fn create_with_invalid_number_returns_400_and_does_not_touch_config() {
+async fn create_with_invalid_number_returns_422_and_does_not_touch_config() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
@@ -409,19 +400,16 @@ async fn create_with_invalid_number_returns_400_and_does_not_touch_config() {
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(
-            "number=100%0A%5Biniettata%5D&display_name=Reception",
+            r#"{"number":"100\n[iniettata]","display_name":"Reception"}"#,
         ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let after = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap_or_default();
     assert_eq!(before, after);
 }
@@ -463,13 +451,12 @@ async fn create_response_exposes_sip_password_but_get_does_not() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     let create_response = router.clone().oneshot(create).await.unwrap();
     assert_eq!(create_response.status(), StatusCode::CREATED);
@@ -484,7 +471,7 @@ async fn create_response_exposes_sip_password_but_get_does_not() {
     assert!(!sip_password.is_empty());
 
     let get = axum::http::Request::builder()
-        .uri("/acme/extensions/100")
+        .uri("/api/v1/extensions/100")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -534,13 +521,12 @@ async fn put_valid_extension_updates_and_regenerates_config() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(create).await.unwrap().status(),
@@ -553,20 +539,19 @@ async fn put_valid_extension_updates_and_regenerates_config() {
     std::fs::write(tmp.path().join("extensions.conf"), sentinel).unwrap();
 
     let update = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/acme/extensions/100")
+        .method("PATCH")
+        .uri("/api/v1/extensions/100")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("display_name=Reception+Bis"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"display_name":"Reception Bis"}"#,
+        ))
         .unwrap();
     let response = router.clone().oneshot(update).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     let get = axum::http::Request::builder()
-        .uri("/acme/extensions/100")
+        .uri("/api/v1/extensions/100")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -627,13 +612,12 @@ async fn put_unknown_extension_returns_404_and_does_not_regenerate_config() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(create).await.unwrap().status(),
@@ -645,14 +629,11 @@ async fn put_unknown_extension_returns_404_and_does_not_regenerate_config() {
     let before = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
 
     let update = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/acme/extensions/999")
+        .method("PATCH")
+        .uri("/api/v1/extensions/999")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("display_name=Fantasma"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(r#"{"display_name":"Fantasma"}"#))
         .unwrap();
     let response = router.oneshot(update).await.unwrap();
 
@@ -698,13 +679,12 @@ async fn delete_unknown_extension_returns_404_and_does_not_regenerate_config() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(create).await.unwrap().status(),
@@ -717,7 +697,7 @@ async fn delete_unknown_extension_returns_404_and_does_not_regenerate_config() {
 
     let delete = axum::http::Request::builder()
         .method("DELETE")
-        .uri("/acme/extensions/999")
+        .uri("/api/v1/extensions/999")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -775,13 +755,12 @@ async fn create_with_number_of_existing_queue_returns_409_without_config_regen()
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=600&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"600","display_name":"Reception"}"#,
+        ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
 
@@ -793,10 +772,10 @@ async fn create_with_number_of_existing_queue_returns_409_without_config_regen()
 }
 
 /// `new` è riservato: `/{t}/admin/extensions/new` è la pagina di creazione della
-/// UI. Stesso codice di un numero non valido (400), come il nome `new` dei
-/// trunk.
+/// UI. Stesso codice di un numero non valido (422 nella v1), come il nome
+/// `new` dei trunk.
 #[tokio::test]
-async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config() {
+async fn create_with_reserved_number_new_returns_422_and_does_not_touch_config() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
@@ -832,17 +811,16 @@ async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config()
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=new&display_name=Nuovo"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"new","display_name":"Nuovo"}"#,
+        ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
         .await
         .unwrap();
@@ -899,13 +877,12 @@ async fn extension_fixture() -> (
     let router = test_router(state.clone());
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(create).await.unwrap().status(),
@@ -914,15 +891,26 @@ async fn extension_fixture() -> (
     (mongo, tmp, router, cookie, state)
 }
 
-async fn put_options(router: &Router, cookie: &str, body: &str) -> StatusCode {
+/// Le opzioni dell'interno `100` con un `PATCH`: come il `PUT …/options` di
+/// prima (spec §23.2), i quattro campi che il form azzerava se assenti sono
+/// sempre presenti (`class_of_service` e `mobile_number` `null`,
+/// `max_devices` 1, `hot_desk` falso), più quelli di `body`.
+async fn put_options(router: &Router, cookie: &str, body: serde_json::Value) -> StatusCode {
+    let mut body = body;
+    let fields = body.as_object_mut().unwrap();
+    for (name, default) in [
+        ("class_of_service", serde_json::Value::Null),
+        ("max_devices", serde_json::json!(1)),
+        ("mobile_number", serde_json::Value::Null),
+        ("hot_desk", serde_json::json!(false)),
+    ] {
+        fields.entry(name).or_insert(default);
+    }
     let request = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/acme/extensions/100/options")
+        .method("PATCH")
+        .uri("/api/v1/extensions/100")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body.to_string()))
         .unwrap();
     router.clone().oneshot(request).await.unwrap().status()
@@ -930,7 +918,7 @@ async fn put_options(router: &Router, cookie: &str, body: &str) -> StatusCode {
 
 async fn get_extension(router: &Router, cookie: &str) -> serde_json::Value {
     let request = axum::http::Request::builder()
-        .uri("/acme/extensions/100")
+        .uri("/api/v1/extensions/100")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -943,8 +931,8 @@ async fn get_extension(router: &Router, cookie: &str) -> serde_json::Value {
 }
 
 /// Le «Reti ammesse» si salvano normalizzate, si rileggono dalla REST, un
-/// PUT senza il campo le lascia com'erano, un campo vuoto le toglie, e
-/// valori non validi (CIDR sbagliato, più di 20 reti) sono 400.
+/// PATCH senza il campo le lascia com'erano, un elenco vuoto le toglie, e
+/// valori non validi (CIDR sbagliato, più di 20 reti) sono 422.
 #[tokio::test]
 async fn extension_allowed_networks_round_trip_and_absent_keeps_value() {
     let (_mongo, _tmp, router, cookie, _state) = extension_fixture().await;
@@ -956,7 +944,10 @@ async fn extension_allowed_networks_round_trip_and_absent_keeps_value() {
     let status = put_options(
         &router,
         &cookie,
-        "max_devices=1&allowed_networks=192.168.77.5%2C10.0.0.0%2F8+%0A192.168.77.5",
+        serde_json::json!({
+            "max_devices": 1,
+            "allowed_networks": ["192.168.77.5", "10.0.0.0/8", "192.168.77.5"],
+        }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -967,7 +958,7 @@ async fn extension_allowed_networks_round_trip_and_absent_keeps_value() {
 
     // Assente: resta com'è.
     assert_eq!(
-        put_options(&router, &cookie, "max_devices=2").await,
+        put_options(&router, &cookie, serde_json::json!({"max_devices": 2})).await,
         StatusCode::OK
     );
     let kept = get_extension(&router, &cookie).await;
@@ -976,16 +967,25 @@ async fn extension_allowed_networks_round_trip_and_absent_keeps_value() {
 
     // Non valido: nulla cambia.
     assert_eq!(
-        put_options(&router, &cookie, "allowed_networks=non-una-rete").await,
-        StatusCode::BAD_REQUEST
+        put_options(
+            &router,
+            &cookie,
+            serde_json::json!({"allowed_networks": ["non-una-rete"]})
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     let many = (1..=21)
-        .map(|n| format!("10.0.{n}.0%2F24"))
-        .collect::<Vec<_>>()
-        .join("%2C");
+        .map(|n| format!("10.0.{n}.0/24"))
+        .collect::<Vec<_>>();
     assert_eq!(
-        put_options(&router, &cookie, &format!("allowed_networks={many}")).await,
-        StatusCode::BAD_REQUEST
+        put_options(
+            &router,
+            &cookie,
+            serde_json::json!({"allowed_networks": many})
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
         get_extension(&router, &cookie).await["allowed_networks"]
@@ -997,7 +997,12 @@ async fn extension_allowed_networks_round_trip_and_absent_keeps_value() {
 
     // Vuoto: toglie le reti.
     assert_eq!(
-        put_options(&router, &cookie, "allowed_networks=").await,
+        put_options(
+            &router,
+            &cookie,
+            serde_json::json!({"allowed_networks": []})
+        )
+        .await,
         StatusCode::OK
     );
     assert_eq!(
@@ -1024,7 +1029,12 @@ async fn extension_allowed_networks_regenerates_pjsip() {
     .await;
 
     assert_eq!(
-        put_options(&router, &cookie, "allowed_networks=192.168.77.0%2F24").await,
+        put_options(
+            &router,
+            &cookie,
+            serde_json::json!({"allowed_networks": ["192.168.77.0/24"]})
+        )
+        .await,
         StatusCode::OK
     );
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
@@ -1055,23 +1065,23 @@ async fn set_platform_tls(state: &AppState, enabled: bool) {
         .unwrap();
 }
 
-/// Richiesta con un form a una rotta degli interni; stato e corpo.
+/// Richiesta JSON a una rotta v1 degli interni; stato e corpo.
 async fn send_form(
     router: &Router,
     cookie: &str,
     method: &str,
     uri: &str,
-    body: &str,
+    body: Option<serde_json::Value>,
 ) -> (StatusCode, String) {
     let request = axum::http::Request::builder()
         .method(method)
         .uri(uri)
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(body.to_string()))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(match body {
+            Some(body) => axum::body::Body::from(body.to_string()),
+            None => axum::body::Body::empty(),
+        })
         .unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -1093,9 +1103,9 @@ async fn encryption_round_trip_and_422_without_tls() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Cambiato&encryption=preferita",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Cambiato", "encryption": "preferita"})),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -1107,12 +1117,12 @@ async fn encryption_round_trip_and_422_without_tls() {
         &router,
         &cookie,
         "POST",
-        "/acme/extensions",
-        "number=101&display_name=Ufficio&encryption=obbligatoria",
+        "/api/v1/extensions",
+        Some(serde_json::json!({"number": "101", "display_name": "Ufficio", "encryption": "obbligatoria"})),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let (status, _) = send_form(&router, &cookie, "GET", "/acme/extensions/101", "").await;
+    let (status, _) = send_form(&router, &cookie, "GET", "/api/v1/extensions/101", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // TLS acceso: si salva, si rilegge e la configurazione è rigenerata.
@@ -1120,9 +1130,9 @@ async fn encryption_round_trip_and_422_without_tls() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Reception&encryption=preferita",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Reception", "encryption": "preferita"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1134,8 +1144,8 @@ async fn encryption_round_trip_and_422_without_tls() {
         &router,
         &cookie,
         "POST",
-        "/acme/extensions",
-        "number=101&display_name=Ufficio&encryption=obbligatoria",
+        "/api/v1/extensions",
+        Some(serde_json::json!({"number": "101", "display_name": "Ufficio", "encryption": "obbligatoria"})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -1149,7 +1159,7 @@ async fn encryption_round_trip_and_422_without_tls() {
         "interno obbligatoria aperto in chiaro"
     );
     assert!(pjsip.contains("username = acme-100"), "interno 100 chiuso");
-    let (status, body) = send_form(&router, &cookie, "GET", "/acme/extensions/101", "").await;
+    let (status, body) = send_form(&router, &cookie, "GET", "/api/v1/extensions/101", None).await;
     assert_eq!(status, StatusCode::OK);
     let created: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(created["encryption"], "obbligatoria");
@@ -1158,9 +1168,9 @@ async fn encryption_round_trip_and_422_without_tls() {
     let (status, _) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Reception&encryption=massima",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Reception", "encryption": "massima"})),
     )
     .await;
     assert!(status.is_client_error(), "{status}");
@@ -1170,7 +1180,7 @@ async fn encryption_round_trip_and_422_without_tls() {
     );
 }
 
-/// Review Focus 5: un `PUT` senza `encryption` tiene il valore salvato,
+/// Review Focus 5: un `PATCH` senza `encryption` tiene il valore salvato,
 /// anche con il TLS della piattaforma spento nel frattempo.
 #[tokio::test]
 async fn put_without_encryption_keeps_it() {
@@ -1179,9 +1189,9 @@ async fn put_without_encryption_keeps_it() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Reception&encryption=obbligatoria",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Reception", "encryption": "obbligatoria"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1190,9 +1200,9 @@ async fn put_without_encryption_keeps_it() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Nuovo+nome",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Nuovo nome"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1204,9 +1214,9 @@ async fn put_without_encryption_keeps_it() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Nuovo+nome&encryption=obbligatoria",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Nuovo nome", "encryption": "obbligatoria"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1214,9 +1224,9 @@ async fn put_without_encryption_keeps_it() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Nuovo+nome&encryption=nessuna",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Nuovo nome", "encryption": "nessuna"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1252,9 +1262,9 @@ async fn encryption_refused_for_phone_without_secure_sip() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Reception&encryption=preferita",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Reception", "encryption": "preferita"})),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -1275,9 +1285,9 @@ async fn invalid_caller_id_leaves_encryption_unchanged() {
     let (status, body) = send_form(
         &router,
         &cookie,
-        "PUT",
-        "/acme/extensions/100",
-        "display_name=Cambiato&outbound_caller_id=abc&encryption=obbligatoria",
+        "PATCH",
+        "/api/v1/extensions/100",
+        Some(serde_json::json!({"display_name": "Cambiato", "outbound_caller_id": "abc", "encryption": "obbligatoria"})),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");

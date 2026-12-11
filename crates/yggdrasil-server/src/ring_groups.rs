@@ -29,7 +29,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::RingGroups, level: Level::Scrittura, operation: "ring_groups.delete", route: "DELETE /{tenant}/ring-groups/{name}" }
 }
 
-/// Vedi la nota su `NamePath` in `trunks.rs`.
+/// Vedi la nota su `NumberPath` in `queues.rs`.
 #[derive(Debug, Deserialize)]
 struct NamePath {
     name: String,

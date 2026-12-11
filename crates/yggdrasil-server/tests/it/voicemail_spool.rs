@@ -12,7 +12,6 @@ use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
-use yggdrasil_server::extensions::router;
 use yggdrasil_server::voicemail::spool::{self, Folder, Mailbox};
 use yggdrasil_telephony::voicemail::message_key;
 
@@ -330,7 +329,7 @@ async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -348,7 +347,7 @@ async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str
 }
 
 fn test_router(state: AppState) -> Router {
-    router(state)
+    yggdrasil_server::api_v1::router(state)
 }
 
 #[tokio::test]
@@ -391,24 +390,23 @@ async fn deleting_the_extension_archives_the_box() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Reception"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Reception"}"#,
+        ))
         .unwrap();
     router.clone().oneshot(create).await.unwrap();
     let delete = axum::http::Request::builder()
         .method("DELETE")
-        .uri("/acme/extensions/100")
+        .uri("/api/v1/extensions/100")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
     let response = router.oneshot(delete).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(!spool_root.join("tenant-acme/100").exists());
     let archived: Vec<PathBuf> = fs::read_dir(spool_root.join("tenant-acme/deleted"))
         .unwrap()

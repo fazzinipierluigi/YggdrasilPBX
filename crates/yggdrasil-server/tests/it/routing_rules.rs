@@ -1,7 +1,6 @@
-//! API delle regole delle rotte (`call_routes::router`: `…/rules` e
-//! `…/rules/order` delle rotte in entrata e in uscita, modulo `Routes`) e di
-//! listino e limite di canali dei trunk (`trunks::router`, modulo
-//! `Trunks`): validazione con i messaggi del dominio, riordino che non
+//! API v1 delle regole delle rotte (`…/rules` e `…/rules/order` delle rotte
+//! in entrata e in uscita, modulo `Routes`) e di listino e limite di canali
+//! dei trunk (`…/tariff` e `max_channels` del `PATCH`, modulo `Trunks`): validazione con i messaggi del dominio, riordino che non
 //! mescola mai due elenchi, rigenerazione a ogni scrittura, isolamento fra
 //! tenant. Stesso stile di `tests/classes.rs`.
 
@@ -15,7 +14,6 @@ use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_telephony::route::{Destination, DestinationKind, NOT_A_PERMUTATION, TrunkGroup};
 
-const FORM: &str = "application/x-www-form-urlencoded";
 const JSON: &str = "application/json";
 
 async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
@@ -105,7 +103,7 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -122,12 +120,10 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
 }
 
 fn app(state: AppState) -> Router {
-    Router::new()
-        .merge(yggdrasil_server::call_routes::router(state.clone()))
-        .merge(yggdrasil_server::trunks::router(state))
+    yggdrasil_server::api_v1::router(state)
 }
 
-/// Richiesta con corpo JSON (`JSON`) o form (`FORM`).
+/// Richiesta con il corpo facoltativo e il suo tipo (`JSON`).
 async fn send(
     router: &Router,
     method: &str,
@@ -263,13 +259,13 @@ async fn inbound_rules_are_set_and_validated() {
     };
 
     let set = vec![inbound_rule("Ufficio", "202"), inbound_rule("Sera", "203")];
-    let (status, body) = put("/acme/inbound-routes/entrata/rules", rules(&set)).await;
+    let (status, body) = put("/api/v1/inbound-routes/entrata/rules", rules(&set)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(reload_notified(&state).await, "le regole rigenerano");
     let (_, body) = send(
         &router,
         "GET",
-        "/acme/inbound-routes/entrata",
+        "/api/v1/inbound-routes/entrata",
         Some(&cookie),
         None,
     )
@@ -278,30 +274,41 @@ async fn inbound_rules_are_set_and_validated() {
     assert_eq!(json(&body)["destination"]["number"], "201", "{body}");
 
     let (status, body) = put(
-        "/acme/inbound-routes/entrata/rules",
+        "/api/v1/inbound-routes/entrata/rules",
         rules(&[inbound_rule("Manca", "202")]),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("l'orario 'Manca' non esiste"), "{body}");
     let (status, body) = put(
-        "/acme/inbound-routes/entrata/rules",
+        "/api/v1/inbound-routes/entrata/rules",
         rules(&[inbound_rule("Ufficio", "299")]),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("l'interno '299' non esiste"), "{body}");
     let too_many: Vec<_> = (0..101).map(|_| inbound_rule("Ufficio", "202")).collect();
-    let (status, body) = put("/acme/inbound-routes/entrata/rules", rules(&too_many)).await;
+    let (status, body) = put("/api/v1/inbound-routes/entrata/rules", rules(&too_many)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("al massimo 100"), "{body}");
-    let (status, _) = put("/acme/inbound-routes/manca/rules", rules(&[])).await;
+    let (status, _) = put("/api/v1/inbound-routes/manca/rules", rules(&[])).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = put("/acme/inbound-routes/manca/rules/order", rules(&[])).await;
+    let (status, _) = put("/api/v1/inbound-routes/manca/rules/order", rules(&[])).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     // Le regole salvate non sono cambiate.
-    let (_, body) = send(&router, "GET", "/acme/inbound-routes", Some(&cookie), None).await;
-    assert_eq!(json(&body)[0]["rules"], serde_json::json!(set), "{body}");
+    let (_, body) = send(
+        &router,
+        "GET",
+        "/api/v1/inbound-routes",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        json(&body)["items"][0]["rules"],
+        serde_json::json!(set),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -327,7 +334,7 @@ async fn outbound_rules_are_set_and_validated() {
             send(
                 &router,
                 "PUT",
-                "/acme/outbound-routes/uscita/rules",
+                "/api/v1/outbound-routes/uscita/rules",
                 Some(&cookie),
                 Some((JSON, &body)),
             )
@@ -353,7 +360,7 @@ async fn outbound_rules_are_set_and_validated() {
     let (_, body) = send(
         &router,
         "GET",
-        "/acme/outbound-routes/uscita",
+        "/api/v1/outbound-routes/uscita",
         Some(&cookie),
         None,
     )
@@ -397,7 +404,7 @@ async fn outbound_rules_are_set_and_validated() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/outbound-routes/manca/rules",
+        "/api/v1/outbound-routes/manca/rules",
         Some(&cookie),
         Some((JSON, &rules(&[]))),
     )
@@ -428,7 +435,7 @@ async fn reorder_needs_exactly_the_saved_rules() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/inbound-routes/entrata/rules",
+        "/api/v1/inbound-routes/entrata/rules",
         Some(&cookie),
         Some((JSON, &rules(&[r1.clone(), r2.clone(), r3.clone()]))),
     )
@@ -440,7 +447,7 @@ async fn reorder_needs_exactly_the_saved_rules() {
     let (status, body) = send(
         &router,
         "PUT",
-        "/acme/inbound-routes/entrata/rules/order",
+        "/api/v1/inbound-routes/entrata/rules/order",
         Some(&cookie),
         Some((JSON, &rules(&order))),
     )
@@ -450,7 +457,7 @@ async fn reorder_needs_exactly_the_saved_rules() {
     let (_, body) = send(
         &router,
         "GET",
-        "/acme/inbound-routes/entrata",
+        "/api/v1/inbound-routes/entrata",
         Some(&cookie),
         None,
     )
@@ -466,13 +473,13 @@ async fn reorder_needs_exactly_the_saved_rules() {
         let (status, body) = send(
             &router,
             "PUT",
-            "/acme/inbound-routes/entrata/rules/order",
+            "/api/v1/inbound-routes/entrata/rules/order",
             Some(&cookie),
             Some((JSON, &rules(&wrong))),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        assert_eq!(body, NOT_A_PERMUTATION);
+        assert_eq!(json(&body)["error"]["message"], NOT_A_PERMUTATION);
     }
 
     let o1 = outbound_rule("3", &["a"], "ordered");
@@ -480,7 +487,7 @@ async fn reorder_needs_exactly_the_saved_rules() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/outbound-routes/uscita/rules",
+        "/api/v1/outbound-routes/uscita/rules",
         Some(&cookie),
         Some((JSON, &rules(&[o1.clone(), o2.clone()]))),
     )
@@ -489,17 +496,17 @@ async fn reorder_needs_exactly_the_saved_rules() {
     let (status, body) = send(
         &router,
         "PUT",
-        "/acme/outbound-routes/uscita/rules/order",
+        "/api/v1/outbound-routes/uscita/rules/order",
         Some(&cookie),
         Some((JSON, &rules(std::slice::from_ref(&o2)))),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body, NOT_A_PERMUTATION);
+    assert_eq!(json(&body)["error"]["message"], NOT_A_PERMUTATION);
     let (status, body) = send(
         &router,
         "PUT",
-        "/acme/outbound-routes/uscita/rules/order",
+        "/api/v1/outbound-routes/uscita/rules/order",
         Some(&cookie),
         Some((JSON, &rules(&[o2.clone(), o1.clone()]))),
     )
@@ -508,7 +515,7 @@ async fn reorder_needs_exactly_the_saved_rules() {
     let (_, body) = send(
         &router,
         "GET",
-        "/acme/outbound-routes/uscita",
+        "/api/v1/outbound-routes/uscita",
         Some(&cookie),
         None,
     )
@@ -562,7 +569,7 @@ async fn concurrent_reorders_never_mix() {
         let (status, _) = send(
             &router,
             "PUT",
-            "/acme/inbound-routes/entrata/rules",
+            "/api/v1/inbound-routes/entrata/rules",
             Some(&cookie),
             Some((JSON, &rules(&saved))),
         )
@@ -572,14 +579,14 @@ async fn concurrent_reorders_never_mix() {
             send(
                 &router,
                 "PUT",
-                "/acme/inbound-routes/entrata/rules/order",
+                "/api/v1/inbound-routes/entrata/rules/order",
                 Some(&cookie),
                 Some((JSON, &first_body)),
             ),
             send(
                 &router,
                 "PUT",
-                "/acme/inbound-routes/entrata/rules/order",
+                "/api/v1/inbound-routes/entrata/rules/order",
                 Some(&cookie),
                 Some((JSON, &second_body)),
             ),
@@ -597,7 +604,7 @@ async fn concurrent_reorders_never_mix() {
         let (_, body) = send(
             &router,
             "GET",
-            "/acme/inbound-routes/entrata",
+            "/api/v1/inbound-routes/entrata",
             Some(&cookie),
             None,
         )
@@ -642,7 +649,7 @@ async fn tariff_and_limit_of_a_trunk() {
     let (status, body) = send(
         &router,
         "PUT",
-        "/acme/trunks/a/tariff",
+        "/api/v1/trunks/a/tariff",
         Some(&cookie),
         Some((JSON, &tariff.to_string())),
     )
@@ -651,15 +658,15 @@ async fn tariff_and_limit_of_a_trunk() {
     assert!(reload_notified(&state).await, "il listino rigenera");
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/trunks/a/limit",
+        "PATCH",
+        "/api/v1/trunks/a",
         Some(&cookie),
-        Some((FORM, "max_channels=10")),
+        Some((JSON, r#"{"max_channels": 10}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(reload_notified(&state).await, "il limite rigenera");
-    let (_, body) = send(&router, "GET", "/acme/trunks/a", Some(&cookie), None).await;
+    let (_, body) = send(&router, "GET", "/api/v1/trunks/a", Some(&cookie), None).await;
     assert_eq!(json(&body)["tariff"], tariff["tariff"], "{body}");
     assert_eq!(json(&body)["max_channels"], 10, "{body}");
 
@@ -680,7 +687,7 @@ async fn tariff_and_limit_of_a_trunk() {
         let (status, reply) = send(
             &router,
             "PUT",
-            "/acme/trunks/a/tariff",
+            "/api/v1/trunks/a/tariff",
             Some(&cookie),
             Some((JSON, body)),
         )
@@ -691,10 +698,10 @@ async fn tariff_and_limit_of_a_trunk() {
     for limit in ["0", "1001"] {
         let (status, reply) = send(
             &router,
-            "PUT",
-            "/acme/trunks/a/limit",
+            "PATCH",
+            "/api/v1/trunks/a",
             Some(&cookie),
-            Some((FORM, &format!("max_channels={limit}"))),
+            Some((JSON, &format!(r#"{{"max_channels": {limit}}}"#))),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{limit}: {reply}");
@@ -703,14 +710,14 @@ async fn tariff_and_limit_of_a_trunk() {
     // Vuoto: limite tolto.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/trunks/a/limit",
+        "PATCH",
+        "/api/v1/trunks/a",
         Some(&cookie),
-        Some((FORM, "max_channels=")),
+        Some((JSON, r#"{"max_channels": null}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, body) = send(&router, "GET", "/acme/trunks/a", Some(&cookie), None).await;
+    let (_, body) = send(&router, "GET", "/api/v1/trunks/a", Some(&cookie), None).await;
     assert_eq!(
         json(&body)["max_channels"],
         serde_json::Value::Null,
@@ -718,13 +725,11 @@ async fn tariff_and_limit_of_a_trunk() {
     );
     assert_eq!(json(&body)["tariff"], tariff["tariff"], "{body}");
 
-    for uri in ["/acme/trunks/manca/tariff", "/acme/trunks/manca/limit"] {
-        let body = if uri.ends_with("tariff") {
-            (JSON, r#"{"tariff": []}"#)
-        } else {
-            (FORM, "max_channels=5")
-        };
-        let (status, _) = send(&router, "PUT", uri, Some(&cookie), Some(body)).await;
+    for (method, uri, body) in [
+        ("PUT", "/api/v1/trunks/manca/tariff", r#"{"tariff": []}"#),
+        ("PATCH", "/api/v1/trunks/manca", r#"{"max_channels": 5}"#),
+    ] {
+        let (status, _) = send(&router, method, uri, Some(&cookie), Some((JSON, body))).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
 }
@@ -761,20 +766,24 @@ async fn rules_and_tariffs_follow_their_modules() {
 
     let inbound = rules(&[inbound_rule("Ufficio", "202")]);
     let outbound = rules(&[outbound_rule("3", &["a"], "ordered")]);
-    for uri in ["/acme/inbound-routes", "/acme/outbound-routes"] {
+    for uri in ["/api/v1/inbound-routes", "/api/v1/outbound-routes"] {
         let (status, body) = send(&router, "GET", uri, Some(&viewer), None).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
-        assert_eq!(json(&body)[0]["rules"], serde_json::json!([]), "{body}");
+        assert_eq!(
+            json(&body)["items"][0]["rules"],
+            serde_json::json!([]),
+            "{body}"
+        );
     }
     for (uri, body) in [
-        ("/acme/inbound-routes/entrata/rules", &inbound),
-        ("/acme/inbound-routes/entrata/rules/order", &inbound),
-        ("/acme/outbound-routes/uscita/rules", &outbound),
-        ("/acme/outbound-routes/uscita/rules/order", &outbound),
+        ("/api/v1/inbound-routes/entrata/rules", &inbound),
+        ("/api/v1/inbound-routes/entrata/rules/order", &inbound),
+        ("/api/v1/outbound-routes/uscita/rules", &outbound),
+        ("/api/v1/outbound-routes/uscita/rules/order", &outbound),
     ] {
         let (status, reply) = send(&router, "PUT", uri, Some(&viewer), Some((JSON, body))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
-        assert!(reply.is_empty(), "{uri}: {reply}");
+        assert_eq!(json(&reply)["error"]["code"], "forbidden", "{uri}: {reply}");
         let (status, reply) = send(
             &router,
             "PUT",
@@ -785,15 +794,23 @@ async fn rules_and_tariffs_follow_their_modules() {
         .await;
         assert_eq!(status, StatusCode::OK, "{uri}: {reply}");
     }
-    for (uri, body) in [
-        ("/acme/trunks/a/tariff", (JSON, r#"{"tariff": []}"#)),
-        ("/acme/trunks/a/limit", (FORM, "max_channels=5")),
+    for (method, uri, body) in [
+        (
+            "PUT",
+            "/api/v1/trunks/a/tariff",
+            (JSON, r#"{"tariff": []}"#),
+        ),
+        (
+            "PATCH",
+            "/api/v1/trunks/a",
+            (JSON, r#"{"max_channels": 5}"#),
+        ),
     ] {
         for cookie in [&viewer, &routes_writer] {
-            let (status, _) = send(&router, "PUT", uri, Some(cookie), Some(body)).await;
+            let (status, _) = send(&router, method, uri, Some(cookie), Some(body)).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
         }
-        let (status, _) = send(&router, "PUT", uri, None, Some(body)).await;
+        let (status, _) = send(&router, method, uri, None, Some(body)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
     }
 }
@@ -864,12 +881,12 @@ async fn rules_cannot_reach_another_tenant() {
     // Orario, interno e trunk di acme non esistono per beta.
     for (uri, body, message) in [
         (
-            "/beta/inbound-routes/entrata/rules",
+            "/api/v1/inbound-routes/entrata/rules",
             rules(&[inbound_rule("Ufficio", "301")]),
             "l'orario 'Ufficio' non esiste",
         ),
         (
-            "/beta/outbound-routes/uscita/rules",
+            "/api/v1/outbound-routes/uscita/rules",
             rules(&[outbound_rule("3", &["a"], "ordered")]),
             "il trunk 'a' non esiste",
         ),
@@ -881,22 +898,24 @@ async fn rules_cannot_reach_another_tenant() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/beta/trunks/a/tariff",
+        "/api/v1/trunks/a/tariff",
         Some(&beta),
         Some((JSON, r#"{"tariff": []}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // La sessione di beta non vale su acme.
-    let (status, _) = send(
-        &router,
-        "PUT",
-        "/acme/inbound-routes/entrata/rules",
-        Some(&beta),
-        Some((JSON, &rules(&[]))),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // La sessione di beta non vale su acme: il tenant chiesto con
+    // `Yggdrasil-Tenant` è diverso da quello della sessione.
+    let request = axum::http::Request::builder()
+        .method("PUT")
+        .uri("/api/v1/inbound-routes/entrata/rules")
+        .header(axum::http::header::COOKIE, &beta)
+        .header("Yggdrasil-Tenant", "acme")
+        .header(axum::http::header::CONTENT_TYPE, JSON)
+        .body(axum::body::Body::from(rules(&[])))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let route = yggdrasil_telephony::route::find_inbound_route(&acme_db, "entrata")
         .await
         .unwrap()
@@ -959,7 +978,7 @@ async fn outbound_fallback_group_is_set_and_validated() {
         let router = router.clone();
         async move { send(&router, "PUT", uri, Some(&cookie), Some((JSON, body))).await }
     };
-    const URI: &str = "/acme/outbound-routes/uscita/fallback";
+    const URI: &str = "/api/v1/outbound-routes/uscita/fallback";
 
     let (status, body) = put(
         URI,
@@ -980,7 +999,7 @@ async fn outbound_fallback_group_is_set_and_validated() {
     let (_, body) = send(
         &router,
         "GET",
-        "/acme/outbound-routes/uscita",
+        "/api/v1/outbound-routes/uscita",
         Some(&cookie),
         None,
     )
@@ -1018,7 +1037,7 @@ async fn outbound_fallback_group_is_set_and_validated() {
     .await;
     assert!(status.is_client_error(), "{status}: {reply}");
     let (status, _) = put(
-        "/acme/outbound-routes/manca/fallback",
+        "/api/v1/outbound-routes/manca/fallback",
         cookie.clone(),
         r#"{"trunks": ["a"], "strategy": "ordered"}"#,
     )
@@ -1031,10 +1050,10 @@ async fn outbound_fallback_group_is_set_and_validated() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(reply.is_empty(), "{reply}");
+    assert_eq!(json(&reply)["error"]["code"], "forbidden", "{reply}");
     // Il trunk `a` di acme non esiste per beta.
     let (status, reply) = put(
-        "/beta/outbound-routes/uscita/fallback",
+        "/api/v1/outbound-routes/uscita/fallback",
         beta.clone(),
         r#"{"trunks": ["c", "a"], "strategy": "ordered"}"#,
     )
@@ -1074,10 +1093,10 @@ async fn outbound_fallback_group_is_set_and_validated() {
     // Il `trunk` dell'aggiornamento della rotta cambia solo il primo trunk.
     let (status, reply) = send(
         &router,
-        "PUT",
-        "/acme/outbound-routes/uscita",
+        "PATCH",
+        "/api/v1/outbound-routes/uscita",
         Some(&cookie),
-        Some((FORM, "priority=10&pattern=_0X.&trunk=a")),
+        Some((JSON, r#"{"priority":10,"pattern":"_0X.","trunk":"a","strip":0,"prepend":"","caller_id":null}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
@@ -1097,22 +1116,23 @@ async fn outbound_fallback_group_is_set_and_validated() {
 #[test]
 fn every_rules_endpoint_declares_its_permission() {
     for (route, module) in [
-        ("PUT /{tenant}/inbound-routes/{name}/rules", Module::Routes),
+        ("PUT /api/v1/inbound-routes/{name}/rules", Module::Routes),
         (
-            "PUT /{tenant}/inbound-routes/{name}/rules/order",
+            "PUT /api/v1/inbound-routes/{name}/rules/order",
             Module::Routes,
         ),
-        ("PUT /{tenant}/outbound-routes/{name}/rules", Module::Routes),
+        ("PUT /api/v1/outbound-routes/{name}/rules", Module::Routes),
         (
-            "PUT /{tenant}/outbound-routes/{name}/rules/order",
+            "PUT /api/v1/outbound-routes/{name}/rules/order",
             Module::Routes,
         ),
         (
-            "PUT /{tenant}/outbound-routes/{name}/fallback",
+            "PUT /api/v1/outbound-routes/{name}/fallback",
             Module::Routes,
         ),
-        ("PUT /{tenant}/trunks/{name}/tariff", Module::Trunks),
-        ("PUT /{tenant}/trunks/{name}/limit", Module::Trunks),
+        ("PUT /api/v1/trunks/{name}/tariff", Module::Trunks),
+        // Il limite di canali è il campo `max_channels` del `PATCH`.
+        ("PATCH /api/v1/trunks/{name}", Module::Trunks),
     ] {
         let declaration = inventory::iter::<PermissionDeclaration>()
             .find(|declaration| declaration.route == route)

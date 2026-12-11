@@ -1,5 +1,5 @@
 //! Campi avanzati dell'interno (opzioni e PIN) e postazioni condivise:
-//! REST con i permessi di `Extensions`, accesso e uscita dal pannello che
+//! API v1 con i permessi di `Extensions`, accesso e uscita dal pannello che
 //! scrivono AstDB e poi lo specchio in MongoDB, eventi `YggHotDesk` di
 //! Asterisk e riallineamento da AstDB. AstDB è un backend in memoria dietro
 //! l'astrazione `AstDb` (in produzione ARI e il context `ygg-astdb`, provato
@@ -20,7 +20,7 @@ use yggdrasil_server::services::astdb::{AstDb, AstDbError, AstDbFuture, HotDesk}
 use yggdrasil_server::services::hotdesk::{self, HotDeskEvent};
 use yggdrasil_telephony::extension::{self as domain, Extension};
 
-const FORM: &str = "application/x-www-form-urlencoded";
+const JSON: &str = "application/json";
 
 /// AstDB in memoria: chiave completa (`/ygg/acme/at/100`) e valore.
 type AstDbMap = Arc<Mutex<BTreeMap<String, String>>>;
@@ -298,7 +298,7 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -315,9 +315,25 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
 }
 
 fn app(state: AppState) -> Router {
-    Router::new()
-        .merge(yggdrasil_server::extensions::router(state.clone()))
-        .merge(yggdrasil_server::classes::router(state))
+    yggdrasil_server::api_v1::router(state)
+}
+
+/// Corpo del `PATCH` delle opzioni come il `PUT …/options` di prima (spec
+/// §23.2): i quattro campi che il form azzerava se assenti ci sono sempre
+/// (`class_of_service` e `mobile_number` `null`, `max_devices` 1,
+/// `hot_desk` falso), più quelli di `body`.
+fn options(body: serde_json::Value) -> String {
+    let mut body = body;
+    let fields = body.as_object_mut().unwrap();
+    for (name, default) in [
+        ("class_of_service", serde_json::Value::Null),
+        ("max_devices", serde_json::json!(1)),
+        ("mobile_number", serde_json::Value::Null),
+        ("hot_desk", serde_json::json!(false)),
+    ] {
+        fields.entry(name).or_insert(default);
+    }
+    body.to_string()
 }
 
 async fn send(
@@ -333,7 +349,7 @@ async fn send(
     }
     let request = match body {
         Some(body) => request
-            .header(axum::http::header::CONTENT_TYPE, FORM)
+            .header(axum::http::header::CONTENT_TYPE, JSON)
             .body(axum::body::Body::from(body.to_string())),
         None => request.body(axum::body::Body::empty()),
     }
@@ -420,25 +436,28 @@ async fn options_and_pin_are_set_and_never_returned() {
 
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("class_of_service=&max_devices=3&mobile_number=0331234567&mobile_delay=0&hot_desk=false"),
+        // `mobile_delay=0` del form era «insieme ai telefoni», l'unico modo
+        // della v1: il campo non c'è più.
+        Some(&options(serde_json::json!({"class_of_service": null, "max_devices": 3, "mobile_number": "0331234567", "hot_desk": false}))),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(reload_notified(&state).await);
 
-    let (status, body) = send(
+    let (status, pin_reply) = send(
         &router,
         "PUT",
-        "/acme/extensions/100/pin",
+        "/api/v1/extensions/100/pin",
         Some(&cookie),
-        Some("pin=97531"),
+        Some(r#"{"pin": "97531"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.is_empty(), "{body}");
+    assert_eq!(status, StatusCode::OK, "{pin_reply}");
+    // La v1 risponde con l'interno (prima: nessun corpo), mai con il PIN.
+    assert_eq!(json(&pin_reply)["has_pin"], true, "{pin_reply}");
     assert!(reload_notified(&state).await);
 
     let hash = domain::pin_hash("acme", "100", "97531");
@@ -448,7 +467,14 @@ async fn options_and_pin_are_set_and_never_returned() {
         .unwrap();
     assert_eq!(stored.pin_hash.as_deref(), Some(hash.as_str()));
 
-    let (status, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (status, detail) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let detail_json = json(&detail);
     assert_eq!(detail_json["max_devices"], 3);
@@ -459,54 +485,79 @@ async fn options_and_pin_are_set_and_never_returned() {
     assert_eq!(detail_json["hot_desk"], false);
     assert_eq!(detail_json["class_of_service"], serde_json::Value::Null);
 
-    let (_, list) = send(&router, "GET", "/acme/extensions", Some(&cookie), None).await;
+    let (_, list) = send(&router, "GET", "/api/v1/extensions", Some(&cookie), None).await;
     // Review Focus 5: né il PIN né il suo hash in nessuna risposta, e
     // nessun campo `pin` o `pin_hash`.
-    for body in [&detail, &list] {
+    for body in [&pin_reply, &detail, &list] {
         assert!(!body.contains("97531"), "{body}");
         assert!(!body.contains(&hash), "{body}");
         assert!(!body.contains("\"pin\""), "{body}");
         assert!(!body.contains("pin_hash"), "{body}");
     }
-    assert_eq!(json(&list)[0]["has_pin"], true);
+    assert_eq!(json(&list)["items"][0]["has_pin"], true);
 
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/extensions/100/pin",
+        "/api/v1/extensions/100/pin",
         Some(&cookie),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(reload_notified(&state).await);
-    let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (_, detail) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(json(&detail)["has_pin"], false);
 
-    // `mobile_delay` assente o vuoto: insieme ai telefoni; senza numero
-    // nessun cellulare.
+    // Il cellulare squilla insieme ai telefoni (`mobile_delay` non c'è più
+    // nella v1); senza numero nessun cellulare.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("max_devices=1&mobile_number=0331234567"),
+        Some(&options(
+            serde_json::json!({"max_devices": 1, "mobile_number": "0331234567"}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (_, detail) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(json(&detail)["mobile_number"], "0331234567");
     assert_eq!(json(&detail)["mobile_delay"], serde_json::Value::Null);
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("max_devices=1&mobile_number="),
+        Some(&options(
+            serde_json::json!({"max_devices": 1, "mobile_number": null}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, detail) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (_, detail) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(json(&detail)["mobile_number"], serde_json::Value::Null);
     assert_eq!(json(&detail)["mobile_delay"], serde_json::Value::Null);
 }
@@ -531,52 +582,61 @@ async fn options_and_pin_validation_messages() {
     let router = app(state.clone());
 
     for (body, status, needle) in [
-        ("max_devices=9", StatusCode::BAD_REQUEST, "dispositivi"),
-        ("max_devices=tanti", StatusCode::BAD_REQUEST, "dispositivi"),
-        // Il «dopo» è un follow-me dalla migrazione 8: ogni ritardo è
-        // rifiutato con un errore del chiamante.
         (
-            "max_devices=1&mobile_number=0331234567&mobile_delay=3",
+            serde_json::json!({"max_devices": 9}),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "follow-me",
+            "dispositivi",
         ),
         (
-            "max_devices=1&mobile_number=0331234567&mobile_delay=20",
+            serde_json::json!({"max_devices": "tanti"}),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "follow-me",
+            "max_devices",
+        ),
+        // Il «dopo» è un follow-me dalla migrazione 8: nella v1
+        // `mobile_delay` non esiste più ed è un campo sconosciuto (il `field`
+        // dei campi sconosciuti non si asserisce, Ruling P16).
+        (
+            serde_json::json!({"max_devices": 1, "mobile_number": "0331234567", "mobile_delay": 3}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "non è valido",
         ),
         (
-            "max_devices=1&mobile_number=0331234567&mobile_delay=presto",
-            StatusCode::BAD_REQUEST,
-            "ritardo",
+            serde_json::json!({"max_devices": 1, "mobile_number": "0331234567", "mobile_delay": 20}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "non è valido",
         ),
         (
-            "max_devices=1&mobile_number=numero+sbagliato",
-            StatusCode::BAD_REQUEST,
+            serde_json::json!({"max_devices": 1, "mobile_number": "0331234567", "mobile_delay": "presto"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "non è valido",
+        ),
+        (
+            serde_json::json!({"max_devices": 1, "mobile_number": "numero sbagliato"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
             "",
         ),
         (
-            "max_devices=1&hot_desk=forse",
-            StatusCode::BAD_REQUEST,
-            "postazione",
+            serde_json::json!({"max_devices": 1, "hot_desk": "forse"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "hot_desk",
         ),
         (
-            "max_devices=1&class_of_service=inesistente",
+            serde_json::json!({"max_devices": 1, "class_of_service": "inesistente"}),
             StatusCode::UNPROCESSABLE_ENTITY,
             "inesistente",
         ),
         (
-            "max_devices=2&hot_desk=true",
-            StatusCode::BAD_REQUEST,
+            serde_json::json!({"max_devices": 2, "hot_desk": true}),
+            StatusCode::UNPROCESSABLE_ENTITY,
             "postazione condivisa",
         ),
     ] {
         let (got, message) = send(
             &router,
-            "PUT",
-            "/acme/extensions/100/options",
+            "PATCH",
+            "/api/v1/extensions/100",
             Some(&cookie),
-            Some(body),
+            Some(&options(body.clone())),
         )
         .await;
         assert_eq!(got, status, "{body}: {message}");
@@ -588,40 +648,45 @@ async fn options_and_pin_validation_messages() {
     let (status, message) = send(
         &router,
         "PUT",
-        "/acme/extensions/100/pin",
+        "/api/v1/extensions/100/pin",
         Some(&cookie),
-        Some("pin=12a4"),
+        Some(r#"{"pin": "12a4"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!message.contains("12a4"), "{message}");
     assert!(message.contains("PIN"), "{message}");
     // Postazione: niente PIN.
     let (status, message) = send(
         &router,
         "PUT",
-        "/acme/extensions/200/pin",
+        "/api/v1/extensions/200/pin",
         Some(&cookie),
-        Some("pin=1234"),
+        Some(r#"{"pin": "1234"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{message}");
     assert!(message.contains("postazione"), "{message}");
-    // Numero con lettere: 400 anche se l'interno non esiste.
+    // Numero con lettere: 422 anche se l'interno non esiste.
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/extensions/mario/pin",
+        "/api/v1/extensions/mario/pin",
         Some(&cookie),
-        Some("pin=1234"),
+        Some(r#"{"pin": "1234"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     // Interno inesistente di sole cifre: 404.
+    let one_device = options(serde_json::json!({"max_devices": 1}));
     for (method, uri, body) in [
-        ("PUT", "/acme/extensions/999/pin", Some("pin=1234")),
-        ("DELETE", "/acme/extensions/999/pin", None),
-        ("PUT", "/acme/extensions/999/options", Some("max_devices=1")),
+        (
+            "PUT",
+            "/api/v1/extensions/999/pin",
+            Some(r#"{"pin": "1234"}"#),
+        ),
+        ("DELETE", "/api/v1/extensions/999/pin", None),
+        ("PATCH", "/api/v1/extensions/999", Some(one_device.as_str())),
     ] {
         let (status, _) = send(&router, method, uri, Some(&cookie), body).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
@@ -630,21 +695,23 @@ async fn options_and_pin_validation_messages() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/extensions/100/pin",
+        "/api/v1/extensions/100/pin",
         Some(&cookie),
-        Some("pin=1234"),
+        Some(r#"{"pin": "1234"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let (status, message) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("max_devices=1&hot_desk=true"),
+        Some(&options(
+            serde_json::json!({"max_devices": 1, "hot_desk": true}),
+        )),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{message}");
     assert!(message.contains("PIN"), "{message}");
 }
 
@@ -693,7 +760,14 @@ async fn the_recording_permission_is_set_from_rest() {
     let writer = login_session_cookie(&state, "acme", "writer").await;
     let reader = login_session_cookie(&state, "acme", "reader").await;
     let router = app(state.clone());
-    let form = |flag: &str| format!("class_of_service=&max_devices=1&hot_desk=false{flag}");
+    let form = |flag: serde_json::Value| {
+        let mut body =
+            serde_json::json!({"class_of_service": null, "max_devices": 1, "hot_desk": false});
+        if let (Some(fields), Some(flag)) = (body.as_object_mut(), flag.as_object()) {
+            fields.extend(flag.clone());
+        }
+        options(body)
+    };
     let allowed = |db: mongodb::Database| async move {
         domain::find_extension(&db, "100")
             .await
@@ -702,32 +776,35 @@ async fn the_recording_permission_is_set_from_rest() {
             .can_record_sounds
     };
 
-    let body = form("&can_record_sounds=true");
+    let body = form(serde_json::json!({"can_record_sounds": true}));
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&reader),
         Some(&body),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!allowed(tenant_db(&state)).await);
-    let (status, _) = send(
-        &router,
-        "PUT",
-        "/beta/extensions/100/options",
-        Some(&writer),
-        Some(&body),
-    )
-    .await;
+    // Il tenant viene dalla sessione: chiedere beta con la sessione di acme
+    // è rifiutato.
+    let request = axum::http::Request::builder()
+        .method("PATCH")
+        .uri("/api/v1/extensions/100")
+        .header(axum::http::header::COOKIE, &writer)
+        .header("Yggdrasil-Tenant", "beta")
+        .header(axum::http::header::CONTENT_TYPE, JSON)
+        .body(axum::body::Body::from(body.clone()))
+        .unwrap();
+    let status = router.clone().oneshot(request).await.unwrap().status();
     assert_ne!(status, StatusCode::OK);
     assert!(!allowed(beta.clone()).await);
 
     let (status, text) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&writer),
         Some(&body),
     )
@@ -735,35 +812,42 @@ async fn the_recording_permission_is_set_from_rest() {
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(allowed(tenant_db(&state)).await);
     assert!(!allowed(beta.clone()).await);
-    let (_, text) = send(&router, "GET", "/acme/extensions/100", Some(&reader), None).await;
+    let (_, text) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&reader),
+        None,
+    )
+    .await;
     assert_eq!(json(&text)["can_record_sounds"], true);
 
-    let body = form("");
+    let body = form(serde_json::json!({}));
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&writer),
         Some(&body),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(allowed(tenant_db(&state)).await, "senza il campo resta");
-    let body = form("&can_record_sounds=forse");
+    let body = form(serde_json::json!({"can_record_sounds": "forse"}));
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&writer),
         Some(&body),
     )
     .await;
     assert!(status.is_client_error(), "{status}");
-    let body = form("&can_record_sounds=false");
+    let body = form(serde_json::json!({"can_record_sounds": false}));
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&writer),
         Some(&body),
     )
@@ -791,35 +875,50 @@ async fn extension_writes_and_hot_desks_need_extensions_write() {
     let cookie = login_session_cookie(&state, "acme", "reader").await;
     let router = app(state.clone());
 
-    let (status, _) = send(&router, "GET", "/acme/hot-desks", Some(&cookie), None).await;
+    let (status, _) = send(&router, "GET", "/api/v1/hot-desks", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::OK);
+    let two_devices = options(serde_json::json!({"max_devices": 2}));
     for (method, uri, body) in [
-        ("PUT", "/acme/extensions/100/options", Some("max_devices=2")),
-        ("PUT", "/acme/extensions/100/pin", Some("pin=1234")),
-        ("DELETE", "/acme/extensions/100/pin", None),
-        ("PUT", "/acme/hot-desks/200", Some("user=100")),
-        ("DELETE", "/acme/hot-desks/200", None),
+        (
+            "PATCH",
+            "/api/v1/extensions/100",
+            Some(two_devices.as_str()),
+        ),
+        (
+            "PUT",
+            "/api/v1/extensions/100/pin",
+            Some(r#"{"pin": "1234"}"#),
+        ),
+        ("DELETE", "/api/v1/extensions/100/pin", None),
+        (
+            "PUT",
+            "/api/v1/hot-desks/200/occupant",
+            Some(r#"{"extension": "100"}"#),
+        ),
+        ("DELETE", "/api/v1/hot-desks/200/occupant", None),
     ] {
         let (status, body) = send(&router, method, uri, Some(&cookie), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
-        assert!(body.is_empty(), "{method} {uri}: {body}");
+        assert_eq!(
+            json(&body)["error"]["code"],
+            "forbidden",
+            "{method} {uri}: {body}"
+        );
     }
-    let (status, _) = send(&router, "GET", "/acme/hot-desks", None, None).await;
+    let (status, _) = send(&router, "GET", "/api/v1/hot-desks", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[test]
 fn every_new_extension_endpoint_declares_its_permission() {
     for (route, level) in [
-        (
-            "PUT /{tenant}/extensions/{number}/options",
-            Level::Scrittura,
-        ),
-        ("PUT /{tenant}/extensions/{number}/pin", Level::Scrittura),
-        ("DELETE /{tenant}/extensions/{number}/pin", Level::Scrittura),
-        ("GET /{tenant}/hot-desks", Level::Elenco),
-        ("PUT /{tenant}/hot-desks/{desk}", Level::Scrittura),
-        ("DELETE /{tenant}/hot-desks/{desk}", Level::Scrittura),
+        // Le opzioni sono campi del `PATCH` dell'interno.
+        ("PATCH /api/v1/extensions/{number}", Level::Scrittura),
+        ("PUT /api/v1/extensions/{number}/pin", Level::Scrittura),
+        ("DELETE /api/v1/extensions/{number}/pin", Level::Scrittura),
+        ("GET /api/v1/hot-desks", Level::Elenco),
+        ("PUT /api/v1/hot-desks/{desk}/occupant", Level::Scrittura),
+        ("DELETE /api/v1/hot-desks/{desk}/occupant", Level::Scrittura),
     ] {
         let declaration = inventory::iter::<PermissionDeclaration>()
             .find(|declaration| declaration.route == route)
@@ -845,9 +944,9 @@ async fn panel_login_writes_astdb_and_the_mirror() {
     let (status, body) = send(
         &router,
         "PUT",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
-        Some("user=100"),
+        Some(r#"{"extension": "100"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -860,10 +959,10 @@ async fn panel_login_writes_astdb_and_the_mirror() {
     );
     assert_eq!(occupant(&state, "200").await.as_deref(), Some("100"));
 
-    let (status, body) = send(&router, "GET", "/acme/hot-desks", Some(&cookie), None).await;
+    let (status, body) = send(&router, "GET", "/api/v1/hot-desks", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        json(&body),
+        json(&body)["items"],
         serde_json::json!([
             {"desk": "200", "display_name": "Sala A", "occupant": "100", "occupant_name": "Mario"},
             {"desk": "201", "display_name": "Sala B", "occupant": null, "occupant_name": null},
@@ -873,24 +972,24 @@ async fn panel_login_writes_astdb_and_the_mirror() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(astdb(&astdb_state), vec![]);
     assert_eq!(occupant(&state, "200").await, None);
     // Liberare una postazione già libera non è un errore.
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 /// Review Focus 4: X entra in A e poi in B (A torna libera); Y entra in B
@@ -910,9 +1009,9 @@ async fn close_logins_move_the_user_and_replace_the_occupant() {
         let (status, body) = send(
             &router,
             "PUT",
-            &format!("/acme/hot-desks/{desk}"),
+            &format!("/api/v1/hot-desks/{desk}/occupant"),
             Some(&cookie),
-            Some(&format!("user={user}")),
+            Some(&format!(r#"{{"extension": "{user}"}}"#)),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -930,9 +1029,9 @@ async fn close_logins_move_the_user_and_replace_the_occupant() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/hot-desks/201",
+        "/api/v1/hot-desks/201/occupant",
         Some(&cookie),
-        Some("user=101"),
+        Some(r#"{"extension": "101"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -964,35 +1063,45 @@ async fn panel_login_validation() {
     for (uri, body, status, needle) in [
         // Non è una postazione.
         (
-            "/acme/hot-desks/101",
-            "user=100",
-            StatusCode::BAD_REQUEST,
+            "/api/v1/hot-desks/101/occupant",
+            r#"{"extension": "100"}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "postazione",
         ),
         // Una postazione non entra in un'altra.
         (
-            "/acme/hot-desks/200",
-            "user=201",
-            StatusCode::BAD_REQUEST,
+            "/api/v1/hot-desks/200/occupant",
+            r#"{"extension": "201"}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "postazione",
         ),
         // Numero con lettere.
         (
-            "/acme/hot-desks/200",
-            "user=mario",
-            StatusCode::BAD_REQUEST,
+            "/api/v1/hot-desks/200/occupant",
+            r#"{"extension": "mario"}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
             "cifre",
         ),
         // Interno inesistente.
         (
-            "/acme/hot-desks/200",
-            "user=999",
+            "/api/v1/hot-desks/200/occupant",
+            r#"{"extension": "999"}"#,
             StatusCode::UNPROCESSABLE_ENTITY,
             "999",
         ),
-        ("/acme/hot-desks/200", "user=", StatusCode::BAD_REQUEST, ""),
+        (
+            "/api/v1/hot-desks/200/occupant",
+            r#"{"extension": ""}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "",
+        ),
         // Postazione inesistente.
-        ("/acme/hot-desks/999", "user=100", StatusCode::NOT_FOUND, ""),
+        (
+            "/api/v1/hot-desks/999/occupant",
+            r#"{"extension": "100"}"#,
+            StatusCode::NOT_FOUND,
+            "",
+        ),
     ] {
         let (got, message) = send(&router, "PUT", uri, Some(&cookie), Some(body)).await;
         assert_eq!(got, status, "{uri} {body}: {message}");
@@ -1001,12 +1110,12 @@ async fn panel_login_validation() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/hot-desks/101",
+        "/api/v1/hot-desks/101/occupant",
         Some(&cookie),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(astdb(&astdb_state), vec![]);
 }
 
@@ -1025,9 +1134,9 @@ async fn unreachable_asterisk_is_a_clear_error_and_leaves_the_mirror_alone() {
     let (status, message) = send(
         &router,
         "PUT",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
-        Some("user=100"),
+        Some(r#"{"extension": "100"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1040,9 +1149,9 @@ async fn unreachable_asterisk_is_a_clear_error_and_leaves_the_mirror_alone() {
     let (status, message) = send(
         &router,
         "PUT",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
-        Some("user=100"),
+        Some(r#"{"extension": "100"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1067,9 +1176,9 @@ async fn deleting_the_occupant_or_the_desk_frees_the_occupancy() {
         let (status, _) = send(
             &router,
             "PUT",
-            &format!("/acme/hot-desks/{desk}"),
+            &format!("/api/v1/hot-desks/{desk}/occupant"),
             Some(&cookie),
-            Some(&format!("user={user}")),
+            Some(&format!(r#"{{"extension": "{user}"}}"#)),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1078,12 +1187,12 @@ async fn deleting_the_occupant_or_the_desk_frees_the_occupancy() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/extensions/100",
+        "/api/v1/extensions/100",
         Some(&cookie),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(
         astdb(&astdb_state),
         vec![
@@ -1096,12 +1205,12 @@ async fn deleting_the_occupant_or_the_desk_frees_the_occupancy() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/extensions/201",
+        "/api/v1/extensions/201",
         Some(&cookie),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(astdb(&astdb_state), vec![]);
 
     // Il dialplan rigenerato non chiama più l'interno cancellato.
@@ -1127,28 +1236,32 @@ async fn changing_hot_desk_frees_the_occupancy() {
         let (status, _) = send(
             &router,
             "PUT",
-            &format!("/acme/hot-desks/{desk}"),
+            &format!("/api/v1/hot-desks/{desk}/occupant"),
             Some(&cookie),
-            Some(&format!("user={user}")),
+            Some(&format!(r#"{{"extension": "{user}"}}"#)),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
     }
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/extensions/200/options",
+        "PATCH",
+        "/api/v1/extensions/200",
         Some(&cookie),
-        Some("max_devices=1&hot_desk=false"),
+        Some(&options(
+            serde_json::json!({"max_devices": 1, "hot_desk": false}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/extensions/101/options",
+        "PATCH",
+        "/api/v1/extensions/101",
         Some(&cookie),
-        Some("max_devices=1&hot_desk=true"),
+        Some(&options(
+            serde_json::json!({"max_devices": 1, "hot_desk": true}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1505,16 +1618,16 @@ async fn concurrent_logins_of_the_same_user_stay_consistent() {
             send(
                 &router,
                 "PUT",
-                "/acme/hot-desks/200",
+                "/api/v1/hot-desks/200/occupant",
                 Some(&cookie),
-                Some("user=100")
+                Some(r#"{"extension": "100"}"#)
             ),
             send(
                 &router,
                 "PUT",
-                "/acme/hot-desks/201",
+                "/api/v1/hot-desks/201/occupant",
                 Some(&cookie),
-                Some("user=100")
+                Some(r#"{"extension": "100"}"#)
             ),
         );
         assert_eq!(a.0, StatusCode::OK, "{}", a.1);
@@ -1554,9 +1667,9 @@ async fn astdb_failing_mid_login_is_reconciled_right_away() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
-        Some("user=101"),
+        Some(r#"{"extension": "101"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1568,9 +1681,9 @@ async fn astdb_failing_mid_login_is_reconciled_right_away() {
     let (status, message) = send(
         &router,
         "PUT",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
-        Some("user=100"),
+        Some(r#"{"extension": "100"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1623,9 +1736,9 @@ async fn tenants_with_the_same_desk_number_stay_separate() {
     let (status, _) = send(
         &router,
         "PUT",
-        "/acme/hot-desks/200",
+        "/api/v1/hot-desks/200/occupant",
         Some(&cookie),
-        Some("user=100"),
+        Some(r#"{"extension": "100"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1772,9 +1885,9 @@ async fn creating_an_extension_clears_stale_astdb_keys() {
     let (status, body) = send(
         &router,
         "POST",
-        "/acme/extensions",
+        "/api/v1/extensions",
         Some(&cookie),
-        Some("number=300&display_name=Nuovo"),
+        Some(r#"{"number": "300", "display_name": "Nuovo"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
