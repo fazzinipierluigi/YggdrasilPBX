@@ -70,9 +70,6 @@ pub struct ListResponse<T> {
 /// ordine del numero (per esempio `format!("{:010}\u{0}{}", priority, name)`
 /// per le rotte in uscita). `limit` fuori da 1-200 e cursore illeggibile:
 /// 400 `validation` su `limit` o `cursor`, come [`ListQuery::to_page_request`].
-// Gli elenchi dei moduli del pezzo 7a arrivano con i Task 2-6: fino ad
-// allora la usano solo i test.
-#[allow(dead_code)]
 pub(crate) fn paginate<T>(
     items: Vec<T>,
     key: impl Fn(&T) -> String,
