@@ -3,8 +3,8 @@
 Aggiornato: 2026-12-12 (Fase 4 in corso: pezzo 7b — applicazioni di chiamata e code nella v1 —
 completato sul branch `feat/phase4-tenant-config-b`, il pezzo 7 è chiuso; prova f4h verde su
 debian-12 e alpine-3.22, giri completi verdi senza la 16s (5466 verifiche su debian-12 e 5467 su
-alpine-3.22), suite della workspace 4444 test verdi (1 saltato); prossimo: spec e piano del pezzo
-8, piattaforma e provisioning. Prima: pezzi 1-7a in `develop`; Fase 3 chiusa il 2026-12-08,
+alpine-3.22), suite della workspace 4444 test verdi (1 saltato), unito in `develop` (`6fb5e5c`);
+pezzo 8 diviso in 8a e 8b, spec di 8a scritta; prossimo: piano del pezzo 8a. Prima: pezzi 1-7a in `develop`; Fase 3 chiusa il 2026-12-08,
 Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
@@ -37,10 +37,15 @@ e TUI invariati; nessuna ADR né migrazione; spec
 2026-12-12, «Fase 4, pezzo 7b»). Prova end-to-end f4h (148 verifiche) verde su debian-12 e
 alpine-3.22; giri completi verdi senza la 16s (5466 e 5467 verifiche); suite della workspace
 4444 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL. La 16s va rifatta dopo il
-riavvio sul kernel dei moduli installati (7.3.8). **Prossima azione: spec e piano del pezzo 8**
-(migrazione della piattaforma e del provisioning). La spec del pezzo 8 deve includere la pagina
-`/api/v1/docs` con Scalar self-hosted: bundle vendorizzato, `withDefaultFonts: false`, nessun
-`proxyUrl`, solo Bearer, tema del pannello, Swagger UI 5 di riserva.
+riavvio sul kernel dei moduli installati (7.3.8). Pezzo 8 (migrazione della piattaforma e del
+provisioning) diviso in due spec: **8a** (telefoni, catalogo, modelli dei tasti, impostazioni
+del provisioning e token, directory, sconosciuti, file personalizzati, firmware del tenant,
+provisioning di piattaforma, TFTP e libreria dei firmware: 38 rotte vecchie, 36 tolte e 2 rotte
+interne del pannello, 40 rotte v1, prova f4i; spec
+`docs/superpowers/specs/2026-12-12-phase4-platform-a-design.md`) e **8b** (sicurezza, backup,
+SIP TLS, pagina `/api/v1/docs` con Scalar self-hosted, cancellazione del router vecchio;
+perimetro e requisiti vincolanti nel §28 della spec di 8a). **Prossima azione: piano del pezzo
+8a**, poi esecuzione su `feat/phase4-platform-a`.
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo
@@ -834,6 +839,18 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
+Fase 4, pezzo 8a (piattaforma e provisioning nella v1, parte a): spec scritta il 2026-12-12 in
+`docs/superpowers/specs/2026-12-12-phase4-platform-a-design.md` (pezzo 8 diviso in 8a e 8b,
+nota datata nella scomposizione). Prossima: **piano del pezzo 8a**
+(`docs/superpowers/plans/2026-12-12-phase4-platform-a.md`), poi esecuzione sul branch
+`feat/phase4-platform-a`, merge locale in `develop`, e spec e piano di 8b (sicurezza, backup,
+SIP TLS, `/api/v1/docs` con Scalar, cancellazione del router vecchio; requisiti nel §28 della
+spec di 8a). La 16s, che 8a converte, gira solo dopo un riavvio sul kernel dei moduli
+installati (oggi 7.3.5 contro 7.3.8).
+
+Prima del pezzo 8a: pezzo 7b (applicazioni di chiamata e code nella v1) unito in `develop` il
+2026-12-12 (`6fb5e5c`).
+
 Fase 4, pezzo 7a (configurazione del tenant nella v1): Task 1-10 completati sul branch
 `feat/phase4-tenant-config-a` (prova f4g e giri completi verdi su debian-12 e alpine-3.22, suite
 4349 test verdi (1 saltato)). Prossima: merge locale in `develop`, poi il **pezzo 7b** della Fase 4: spec e piano

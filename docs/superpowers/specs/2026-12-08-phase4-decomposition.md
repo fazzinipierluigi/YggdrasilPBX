@@ -273,6 +273,18 @@ pezzo la REST di oggi non ha più rotte di gestione: il router vecchio si cancel
 pubbliche dei telefoni (`/_prov/...`), le pagine del pannello e le rotte interne del pannello
 (convenzioni, ultimo punto) restano dove sono.
 
+Nota (2026-12-12): il pezzo 8 è diviso in due spec (59 rotte vecchie, circa 65 rotte v1 con la
+documentazione). **8a** (spec `docs/superpowers/specs/2026-12-12-phase4-platform-a-design.md`,
+prova f4i): tutto `provisioning/rest.rs` e `tftp/rest.rs`, cioè telefoni, catalogo, modelli dei
+tasti, impostazioni del provisioning e token, directory, telefoni sconosciuti, file
+personalizzati, firmware del tenant, provisioning di piattaforma, TFTP e libreria dei firmware:
+38 rotte vecchie (36 tolte, 2 rotte interne del pannello per il caricamento dei firmware), 40
+rotte v1. **8b** (dopo il merge di 8a, prova f4j): sicurezza, backup e ripristino, SIP TLS (21
+rotte vecchie, il download dei backup resta anche rotta del pannello), pagina `GET /api/v1/docs`
+con Scalar self-hosted (requisiti vincolanti nel §28.3 della spec di 8a) e cancellazione del
+router vecchio. Approvazione dei trunk per IP e gestione dei tenant, che non hanno rotte REST,
+restano fuori dalla v1 (backlog della Fase 11).
+
 ### Pezzo 9 — Webhook
 
 Sottoscrizioni per applicazione: URL HTTPS, tipi di evento, segreto. Consegna firmata (HMAC con
