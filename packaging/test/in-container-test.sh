@@ -26,7 +26,10 @@
 #   16d..16o: 16c (tenant acme e beta, utenti, trunk, telefoni SIPp, sessioni)
 #   16f: 16d (l'interno 102 e la sua password, creati dalla 16d)
 #   16g: 16f (la 16f ri-registra 102 dopo il riavvio di Asterisk della 16e)
-#   16l: 16i (/root/benvenuto.wav)   16n: 16k (la casella di beta della 16k)
+#   16k e 16l: 16i (/root/benvenuto.wav) e 16j (/root/sv-cdr.py e
+#        /root/sv-cut-ari.py, scritti dalla 16j e letti da sv_cdr e
+#        sv_cut_ari)
+#   16n: 16k (la casella di beta della 16k)
 #   16p: 16o (provisioning HTTPS, HTTPS su 8443)   16r: 16o
 #   16q: 16p (telefoni e modello dei tasti) e quindi 16o
 #   16s: 16o (HTTPS su 8443, CA, ruoli e utenti della 16o; non usa lo stato
@@ -478,8 +481,9 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
+    local -a todo more
     local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [19b]=17
-        [16f]=16d [16g]=16f [16l]=16i [16n]=16k)
+        [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j" [16n]=16k)
     local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
@@ -494,15 +498,21 @@ e2e_select() {
             exit 1
             ;;
         esac
-        while [ -n "$id" ]; do
+        todo=("$id")
+        while [ "${#todo[@]}" -gt 0 ]; do
+            id=${todo[-1]}
+            unset 'todo[-1]'
+            [ -z "${e2e_on[$id]:-}" ] || continue
             e2e_on[$id]=1
-            # La mappa vince: 16g, 16l e 16n chiedono un'altra 16x (che a
-            # sua volta chiede la 16c).
+            # La mappa vince: 16g, 16k, 16l e 16n chiedono altre 16x (che a
+            # loro volta chiedono la 16c); 16k e 16l usano /root/benvenuto.wav
+            # della 16i e /root/sv-cdr.py e /root/sv-cut-ari.py della 16j.
             dep="${deps[$id]:-}"
             if [ -z "$dep" ]; then
                 case "$id" in 16[d-o]) dep=16c ;; esac
             fi
-            id=$dep
+            read -r -a more <<<"$dep"
+            todo+=("${more[@]}")
         done
     done
     # La 16c prepara i dati di ogni sezione 16x.
@@ -2047,14 +2057,41 @@ print(text[:300].replace("\n", " "))
 }
 # v1d <nome> <metodo> <percorso> <cookie|-> [JSON]: come v1, e stampa nel
 # log (stderr) la diagnostica di v1_show prima del controllo che segue.
-# Le rotte della configurazione del tenant (interni, postazioni, trunk,
-# rotte, classi, orari, impostazioni) passano da qui; api resta per le
-# rotte di 7b (code, casella vocale, registrazioni, audio, …).
+# Le rotte della configurazione del tenant passano da qui; api resta per
+# le rotte interne del pannello (ascolto e download, pagine).
 v1d() {
     local status
     status=$(v1 "$@")
     v1_show "$1" "$status" >&2
     echo "$status"
+}
+# v1_file <nome> <percorso> <cookie> <Content-Type> <file>: PUT all'API v1
+# con il file come corpo grezzo (PUT /api/v1/sounds/{name}/file); stampa il
+# codice HTTP e, nel log (stderr), la diagnostica di v1_show.
+v1_file() {
+    local status
+    status=$(ui_request "$1" -X PUT -H "Cookie: $3" -H "Content-Type: $4" --data-binary "@$5" "$ui_base$2")
+    v1_show "$1" "$status" >&2
+    echo "$status"
+}
+# rfc3339_ms <istante RFC 3339>: i millisecondi Unix, o nulla; per
+# confrontare gli updated_at della v1 (la frazione di secondo può mancare).
+rfc3339_ms() {
+    python3 -c 'import datetime, sys; print(int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")).timestamp() * 1000))' "$1" 2>/dev/null || true
+}
+# vm_box_body <JSON>: il corpo del PATCH /api/v1/extensions/{n}/voicemail
+# con tutti i campi espliciti: quelli dati in <JSON>, gli altri con il
+# valore che il PUT di prima metteva per assenza (il PIN assente resta).
+vm_box_body() {
+    python3 -c '
+import json, sys
+body = {"enabled": False, "email": None, "attach": True, "delete_after_email": False,
+        "language": None, "max_seconds": 180, "max_messages": 100,
+        "skip_pin_on_own_phone": False, "on_no_answer": True, "on_busy": True,
+        "on_unavailable": True, "ring_seconds": 20}
+body.update(json.loads(sys.argv[1]))
+print(json.dumps(body, ensure_ascii=False))
+' "$1"
 }
 # json_str <testo>: il testo come stringa JSON (accenti, apici e a capo
 # compresi), per i corpi della v1 costruiti con valori variabili.
@@ -2975,9 +3012,9 @@ check "REGISTER di $user_102 (Contact sulla porta 5074) -> 200" \
 
 echo "-- 1. coda 200 con il membro 101: 100 chiama 200, risponde 101"
 queue_time=$(date +%s)
-ui_status=$(api coda-200 POST "/$tenant_slug/queues" "$acme_cookie" \
-    'number=200&display_name=Supporto&strategy=ring_all&members=101')
-check "POST /$tenant_slug/queues 200 (membro 101) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d coda-200 POST /api/v1/queues "$acme_cookie" \
+    '{"number":"200","display_name":"Supporto","strategy":"ring_all","members":["101"]}')
+check "POST /api/v1/queues 200 (membro 101) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "ultimo reload via ARI riuscito e successivo alla coda, entro 30 s" wait_for 30 reload_ok_since "$queue_time"
 check "UAS di 101 in ascolto" sipp_relay tel start uas-101 -sf /sipp/uas.xml -p 5072 -m 1
 check "100 chiama la coda 200 e 101 risponde (SIPp di 100: codice 0)" \
@@ -3575,10 +3612,16 @@ ca_did() {
         "{\"name\":\"$1\",\"trunk\":\"prov\",\"did\":\"$2\",\"destination\":{\"kind\":\"$3\",\"number\":\"$4\"}}")
     [ "$status" = "201" ] || { echo "   POST /api/v1/inbound-routes $1 -> $status: $(head -c 300 "/root/ui-rotta-$1.body")"; return 1; }
 }
-# ca_upload <nome> <file>: POST /sounds multipart; stampa il codice HTTP.
+# ca_upload <nome> <file>: POST /api/v1/sounds (la voce, JSON) e PUT
+# /api/v1/sounds/<nome>/file (il file grezzo, audio/mpeg per .mp3, se no
+# audio/wav); stampa i due codici HTTP come «POST/PUT» (201/200 se va). La
+# risorsa con la durata, risposta del PUT, in /root/ui-suono-<nome>.body.
 ca_upload() {
-    ui_request "suono-$1" -X POST -H "Cookie: $acme_cookie" -F "name=$1" -F "description=Prova" \
-        -F "file=@$2" "$ui_base/$tenant_slug/sounds"
+    local post put type=audio/wav
+    case "$2" in *.mp3) type=audio/mpeg ;; esac
+    post=$(v1d "suono-$1-voce" POST /api/v1/sounds "$acme_cookie" "{\"name\":\"$1\",\"description\":\"Prova\"}")
+    put=$(v1_file "suono-$1" "/api/v1/sounds/$1/file" "$acme_cookie" "$type" "$2")
+    echo "$post/$put"
 }
 # ca_cdr <chiamato> <espressione Python su r>: il record più recente verso
 # quel numero soddisfa l'espressione (k = tipi dei passaggi, s(tipo) = quei
@@ -3633,9 +3676,9 @@ with wave.open("/root/benvenuto.wav", "wb") as w:
     w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 0.2))) for i in range(32000)))
 PYEOF
 ui_status=$(ca_upload benvenuto /root/benvenuto.wav)
-check "POST /sounds benvenuto (WAV 16 kHz) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/sounds e PUT …/file benvenuto (WAV 16 kHz) -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
 ui_status=$(ca_upload avviso /artifacts/audio-prova.mp3)
-check "POST /sounds avviso (MP3 44,1 kHz stereo) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/sounds e PUT …/file avviso (MP3 44,1 kHz stereo) -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
 check "durata di benvenuto 2000 ms" test "$(json_get /root/ui-suono-benvenuto.body 'd["duration_ms"]')" = "2000"
 check "avviso convertito: durata fra 900 e 1200 ms" \
     test "$(json_get /root/ui-suono-avviso.body '900 <= d["duration_ms"] <= 1200')" = "True"
@@ -3647,17 +3690,17 @@ for sound in benvenuto avviso; do
 done
 
 echo "-- 2. dati: coda, ring group, IVR, rotte"
-ui_status=$(api coda-610 POST "/$tenant_slug/queues" "$acme_cookie" 'number=610&display_name=Vendite&strategy=ring_all&members=')
-check "POST /queues 610 -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(api_json coda-610-imp PUT "/$tenant_slug/queues/610/settings" "$acme_cookie" \
-    '{"display_name":"Vendite","strategy":"ring_all","members":[],"announce_every_s":0,"agent_ring_s":5,"retry_s":1,"wrapup_s":0,"dynamic_agents":["110"],"max_wait_s":10,"on_timeout":{"kind":"extension","number":"113"},"on_no_agents":{"kind":"extension","number":"112"}}')
-check "PUT /queues/610/settings -> 200 (stato $ui_status: $(head -c 200 /root/ui-coda-610-imp.body))" test "$ui_status" = "200"
-ui_status=$(api_json rg-vendite POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+ui_status=$(v1d coda-610 POST /api/v1/queues "$acme_cookie" '{"number":"610","display_name":"Vendite","strategy":"ring_all","members":[]}')
+check "POST /api/v1/queues 610 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d coda-610-imp PATCH /api/v1/queues/610 "$acme_cookie" \
+    '{"display_name":"Vendite","strategy":"ring_all","members":[],"moh":{"kind":"system"},"join_sound":null,"announce_every_s":0,"announce_position":false,"announce_holdtime":false,"periodic_sound":null,"agent_ring_s":5,"retry_s":1,"wrapup_s":0,"dynamic_agents":["110"],"max_wait_s":10,"on_timeout":{"kind":"extension","number":"113"},"max_len":null,"on_full":null,"on_no_agents":{"kind":"extension","number":"112"}}')
+check "PATCH /api/v1/queues/610 (tutte le impostazioni) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d rg-vendite POST /api/v1/ring-groups "$acme_cookie" \
     '{"name":"vendite","strategy":"ordered","members":[{"extension":"110"},{"extension":"111"}],"ring_s":5,"no_answer":{"kind":"hangup","number":""}}')
-check "POST /ring-groups vendite (ordered) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rg-vendite.body))" test "$ui_status" = "201"
-ui_status=$(api_json ivr-menu POST "/$tenant_slug/ivrs" "$acme_cookie" \
+check "POST /api/v1/ring-groups vendite (ordered) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d ivr-menu POST /api/v1/ivrs "$acme_cookie" \
     '{"name":"menu","number":"700","greeting":"benvenuto","options":{"1":{"kind":"queue","number":"610"},"2":{"kind":"ring_group","number":"vendite"}},"timeout_s":3,"timeout_repeats":1,"no_input":{"kind":"extension","number":"112"},"invalid_sound":"avviso","invalid_attempts":1,"invalid":{"kind":"sound","number":"avviso"},"direct_dial":true}')
-check "POST /ivrs menu -> 201 (stato $ui_status: $(head -c 200 /root/ui-ivr-menu.body))" test "$ui_status" = "201"
+check "POST /api/v1/ivrs menu -> 201 (stato $ui_status)" test "$ui_status" = "201"
 apps_time=$(date +%s)
 check "rotta DID 0612000001 -> IVR menu" ca_did dimenu 0612000001 ivr menu
 check "rotta DID 0612000002 -> IVR menu (nessuna scelta)" ca_did dimenu2 0612000002 ivr menu
@@ -3824,9 +3867,9 @@ check "POST /api/v1/outbound-routes regcid _89XXXX con CallerID -> 201 (stato $u
 ui_status=$(v1d classe-solo-reg POST /api/v1/classes-of-service "$acme_cookie" \
     '{"name":"solo_reg","description":"Solo regcid","allowed_routes":["regcid"]}')
 check "POST /api/v1/classes-of-service solo_reg -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(api_json rg-fuoripai POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+ui_status=$(v1d rg-fuoripai POST /api/v1/ring-groups "$acme_cookie" \
     '{"name":"fuoripai","strategy":"all","members":[{"external":"891234"}],"ring_s":10,"no_answer":{"kind":"hangup","number":""},"external_class":"solo_reg"}')
-check "POST /ring-groups fuoripai (membro esterno 891234) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rg-fuoripai.body))" \
+check "POST /api/v1/ring-groups fuoripai (membro esterno 891234) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 check "rotta DID 0612000011 -> ring group fuoripai" ca_did direg 0612000011 ring_group fuoripai
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$rg_pai_time"
@@ -3866,9 +3909,9 @@ class_time=$(date +%s)
 ui_status=$(v1d classe-solo-it POST /api/v1/classes-of-service "$acme_cookie" \
     '{"name":"solo_it","description":"Solo nazionali","allowed_routes":["nazionali"]}')
 check "POST /api/v1/classes-of-service solo_it -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(api_json rg-fuori POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+ui_status=$(v1d rg-fuori POST /api/v1/ring-groups "$acme_cookie" \
     '{"name":"fuori","strategy":"all","members":[{"external":"3331234567"}],"ring_s":5,"no_answer":{"kind":"hangup","number":""},"external_class":"solo_it"}')
-check "POST /ring-groups fuori (membro 3331234567, classe solo_it) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rg-fuori.body))" \
+check "POST /api/v1/ring-groups fuori (membro 3331234567, classe solo_it) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 check "rotta DID 0612000010 -> ring group fuori" ca_did dibad 0612000010 ring_group fuori
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$class_time"
@@ -3935,12 +3978,12 @@ ca_queue_has() {
     ast_cli "queue show $tenant_slug-$1" 2>/dev/null | grep -qF -- "$2"
 }
 ca_live_paused() {
-    [ "$(api coda-live GET "/$tenant_slug/queues/$1/live" "$acme_cookie")" = "200" ] &&
+    [ "$(v1 coda-live GET "/api/v1/queues/$1/live" "$acme_cookie")" = "200" ] &&
         [ "$(json_get /root/ui-coda-live.body '[a["paused"] for a in d["agents"] if a["extension"] == "'"$2"'"][0]')" = "$3" ]
 }
 queue_time=$(date +%s)
-ui_status=$(api coda-611 POST "/$tenant_slug/queues" "$acme_cookie" 'number=611&display_name=Fissa&strategy=ring_all&members=111')
-check "POST /queues 611 con 111 fisso -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d coda-611 POST /api/v1/queues "$acme_cookie" '{"number":"611","display_name":"Fissa","strategy":"ring_all","members":["111"]}')
+check "POST /api/v1/queues 611 con 111 fisso -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$queue_time"
 check "coda 611 caricata con 111" wait_for 20 ca_queue_has 611 '111'
 check "111 (fisso) va in pausa con *46" ca_code 111 '*46'
@@ -3972,7 +4015,7 @@ check "ripresa di 111 in AstDB" ca_astdb_is "ygg/$tenant_slug/qpause/611" 111 0
 
 echo "-- 13. *77 da un endpoint PJSIP vero: rifiuto senza permesso, salvataggio con 1 e con 9"
 ca_sound_field() {
-    api suono-letto GET "/$tenant_slug/sounds/benvenuto" "$acme_cookie" >/dev/null
+    v1 suono-letto GET /api/v1/sounds/benvenuto "$acme_cookie" >/dev/null
     json_get /root/ui-suono-letto.body "d[\"$1\"]"
 }
 ca_sound_sum() {
@@ -3985,8 +4028,8 @@ check "PATCH /api/v1/extensions/110 can_record_sounds=true -> 200 (stato $ui_sta
 v1d int-110 GET /api/v1/extensions/110 "$acme_cookie" >/dev/null
 check "GET /api/v1/extensions/110: può registrare audio" \
     test "$(json_get /root/ui-int-110.body 'd["can_record_sounds"]')" = "True"
-ui_status=$(api suono-codice PUT "/$tenant_slug/sounds/benvenuto" "$acme_cookie" 'description=Prova&phone_code=42')
-check "PUT /sounds/benvenuto phone_code=42 -> 200 (stato $ui_status: $(head -c 160 /root/ui-suono-codice.body))" test "$ui_status" = "200"
+ui_status=$(v1d suono-codice PATCH /api/v1/sounds/benvenuto "$acme_cookie" '{"description":"Prova","phone_code":"42"}')
+check "PATCH /api/v1/sounds/benvenuto phone_code=42 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$rec_time"
 sleep 2
 check "extensions.conf: *77 solo per 110" grep -qxF "[tenant-$tenant_slug-sys_rec]" /etc/yggdrasil/asterisk/extensions.conf
@@ -4000,7 +4043,7 @@ check "110 registra con *7742 e salva con 1" sipp_relay tel run 60 -sf /sipp/cal
 check "log: conferma «messaggio salvato» riprodotta" wait_for 5 ca_log_has "vm-msgsaved"
 check "origine dopo il salvataggio con 1: recorded" wait_for 10 test "$(ca_sound_field origin)" = "recorded"
 check "con 1 il file audio è cambiato" test "$(ca_sound_sum)" != "$sum_before"
-saved_one=$(ca_sound_field updated_at_ms)
+saved_one=$(rfc3339_ms "$(ca_sound_field updated_at)")
 check "durata registrata fra 5 e 12 s ($(ca_sound_field duration_ms) ms)" \
     test "$(json_get /root/ui-suono-letto.body '5000 <= d["duration_ms"] <= 12000')" = "True"
 ca_mark
@@ -4008,8 +4051,8 @@ check "110 registra di nuovo e salva con 9 (R11)" sipp_relay tel run 60 -sf /sip
     -key caller "$ca_user_110" -au "$ca_user_110" -ap "$ca_pass_110" -key choice 9 -d 900 -m 1 "$pbx"
 # Lo stesso pcap dà gli stessi byte: prova del salvataggio è l'aggiornamento
 # della voce, insieme al messaggio di conferma di questa chiamata.
-ca_saved_again() { [ "$(ca_sound_field updated_at_ms)" -gt "$saved_one" ]; }
-check "con 9 l'audio è stato salvato di nuovo (updated_at_ms aumenta)" wait_for 10 ca_saved_again
+ca_saved_again() { [ "$(rfc3339_ms "$(ca_sound_field updated_at)")" -gt "$saved_one" ]; }
+check "con 9 l'audio è stato salvato di nuovo (updated_at aumenta)" wait_for 10 ca_saved_again
 check "log: «messaggio salvato» anche dopo il tasto 9" ca_log_has "vm-msgsaved"
 check "nessuna registrazione temporanea rimasta" \
     test -z "$(find /var/lib/yggdrasil/asterisk -name 'ygg-rec-*' -print -quit)"
@@ -4081,21 +4124,21 @@ reply=$(ca_tui imp-fuori "$(ca_op sound_upload_path name=avviso file=../nuovo.wa
 check "un nome con percorso è rifiutato con lo stesso errore" grep -qF 'File non disponibile' <<<"$reply"
 reply=$(ca_tui imp-ok "$(ca_op sound_upload_path name=avviso file=nuovo.wav)")
 check "importazione di nuovo.wav dalla cartella del tenant: Ok ($reply)" test "$reply" = "Ok"
-api suono-imp GET "/$tenant_slug/sounds/avviso" "$acme_cookie" >/dev/null
+v1d suono-imp GET /api/v1/sounds/avviso "$acme_cookie" >/dev/null
 check "dopo l'importazione avviso dura 2000 ms" test "$(json_get /root/ui-suono-imp.body 'd["duration_ms"]')" = "2000"
 rm -f "$import_dir/collegamento.wav"
 
 payload='{"name":"tui","number":"","strategy":"ordered","members":[{"external":false,"number":"110"},{"external":false,"number":"111"}],"ring_s":7,"no_answer":{"kind":"hangup","number":""},"cid_prefix":"","confirm_external":false,"external_class":""}'
 reply=$(ca_tui rg-save "$(ca_op ring_group_save creating=true "payload=$payload")")
 check "ring_group_save nel canale: Ok ($reply)" test "$reply" = "Ok"
-ui_status=$(api rg-tui GET "/$tenant_slug/ring-groups/tui" "$acme_cookie")
+ui_status=$(v1d rg-tui GET /api/v1/ring-groups/tui "$acme_cookie")
 check "il ring group salvato dalla TUI esiste, ordered, 7 s (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-rg-tui.body 'd["strategy"]') $(json_get /root/ui-rg-tui.body 'd["ring_s"]')" = "200 ordered 7"
 payload='{"moh_sounds":[],"moh_random":false,"join_sound":"","announce_every_s":0,"announce_position":false,"announce_holdtime":false,"periodic_sound":"","max_wait_s":"30","on_timeout":{"kind":"extension","number":"112"},"max_len":"","on_full":null,"on_no_agents":{"kind":"extension","number":"112"},"agent_ring_s":9,"retry_s":2,"wrapup_s":0,"dynamic_agents":["110"]}'
 reply=$(ca_tui q-save "$(ca_op queue_app_save number=611 "payload=$payload")")
 check "queue_app_save nel canale: Ok ($reply)" test "$reply" = "Ok"
-# La GET della REST dà solo i dati base: le impostazioni si leggono nella
-# configurazione generata, che è ciò che Asterisk esegue.
+# Le impostazioni si leggono nella configurazione generata, che è ciò che
+# Asterisk esegue.
 ca_queue_conf() {
     sed -n "/^\[$tenant_slug-611\]/,/^\[/p" /etc/yggdrasil/asterisk/queues.conf
 }
@@ -4130,25 +4173,24 @@ for x in dimenu dimenu2 dimenu3 dimenu4 dirg diq diq2 difm dibad direg; do
     check "DELETE /api/v1/inbound-routes/$x -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for path in ivrs/menu ring-groups/vendite ring-groups/fuori ring-groups/fuoripai ring-groups/tui; do
-    ui_status=$(api x-app DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(v1d x-app DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 # La classe solo_reg e la rotta regcid (usata dalla classe) prima della rotta
-# regpai e del trunk regpai, come nell'ordine di prima; code e audio (7b)
-# restano sulla REST di oggi.
+# regpai e del trunk regpai, come nell'ordine di prima.
 for path in classes-of-service/solo_reg outbound-routes/regcid outbound-routes/regpai trunks/regpai; do
     ui_status=$(v1d x-app DELETE "/api/v1/$path" "$acme_cookie")
     check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for path in queues/610 queues/611; do
-    ui_status=$(api x-app DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-app.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+    ui_status=$(v1d x-app DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 ui_status=$(v1d x-app DELETE /api/v1/classes-of-service/solo_it "$acme_cookie")
 check "DELETE /api/v1/classes-of-service/solo_it -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for path in sounds/benvenuto sounds/avviso; do
-    ui_status=$(api x-app DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-app.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+    ui_status=$(v1d x-app DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for x in 112 113; do
     ui_status=$(v1d x-fm DELETE "/api/v1/extensions/$x/follow-me" "$acme_cookie")
@@ -4192,11 +4234,11 @@ done
 # sv_live <lotto> <espressione Python su s (slot -> voce)>: vista dal vivo
 # del lotto di acme.
 sv_live() {
-    [ "$(api sv-live GET "/$tenant_slug/parking-lots/$1/live" "$acme_cookie")" = "200" ] &&
+    [ "$(v1 sv-live GET "/api/v1/parking-lots/$1/live" "$acme_cookie")" = "200" ] &&
         [ "$(json_get /root/ui-sv-live.body "(lambda s: $2)({x['slot']: x for x in d['slots']})")" = "True" ]
 }
 sv_live_show() {
-    api sv-live GET "/$tenant_slug/parking-lots/$1/live" "$acme_cookie" >/dev/null
+    v1 sv-live GET "/api/v1/parking-lots/$1/live" "$acme_cookie" >/dev/null
     head -c 400 /root/ui-sv-live.body
 }
 # sv_devstate <device>: stato di un device Custom di Asterisk.
@@ -4360,18 +4402,18 @@ sv_cut_ari() {
 
 echo "-- 1. dati: lotti, gruppi di paging, filtro segretaria, DID"
 sv_time=$(date +%s)
-ui_status=$(api_json lotto-auto POST "/$tenant_slug/parking-lots" "$acme_cookie" \
+ui_status=$(v1d lotto-auto POST /api/v1/parking-lots "$acme_cookie" \
     '{"name":"auto","number":"750","first_slot":751,"slot_count":2,"fallback":{"kind":"extension","number":"125"}}')
-check "POST /parking-lots auto (750, slot 751-752) -> 201 (stato $ui_status: $(head -c 200 /root/ui-lotto-auto.body))" test "$ui_status" = "201"
-ui_status=$(api_json lotto-rapido POST "/$tenant_slug/parking-lots" "$acme_cookie" \
+check "POST /api/v1/parking-lots auto (750, slot 751-752) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d lotto-rapido POST /api/v1/parking-lots "$acme_cookie" \
     '{"name":"rapido","number":"760","first_slot":761,"slot_count":2,"timeout_s":30,"fallback":{"kind":"extension","number":"125"}}')
-check "POST /parking-lots rapido (760, slot 761-762, 30 s) -> 201 (stato $ui_status: $(head -c 200 /root/ui-lotto-rapido.body))" test "$ui_status" = "201"
-ui_status=$(api_json pg-tutti POST "/$tenant_slug/page-groups" "$acme_cookie" \
+check "POST /api/v1/parking-lots rapido (760, slot 761-762, 30 s) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d pg-tutti POST /api/v1/page-groups "$acme_cookie" \
     '{"name":"tutti","number":"780","members":["121","122","123"],"max_seconds":20}')
-check "POST /page-groups tutti (780: 121, 122, 123; 20 s) -> 201 (stato $ui_status: $(head -c 200 /root/ui-pg-tutti.body))" test "$ui_status" = "201"
-ui_status=$(api_json pg-solo POST "/$tenant_slug/page-groups" "$acme_cookie" \
+check "POST /api/v1/page-groups tutti (780: 121, 122, 123; 20 s) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d pg-solo POST /api/v1/page-groups "$acme_cookie" \
     '{"name":"solo","number":"781","members":["124"],"max_seconds":10}')
-check "POST /page-groups solo (781: 124; 10 s) -> 201 (stato $ui_status: $(head -c 200 /root/ui-pg-solo.body))" test "$ui_status" = "201"
+check "POST /api/v1/page-groups solo (781: 124; 10 s) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ui_status=$(v1d sf-126 PUT /api/v1/extensions/126/secretary-filter "$acme_cookie" \
     '{"secretaries":["125"],"ring_seconds":5,"pass_numbers":["0699887766"],"pass_extensions":["121"]}')
 check "PUT /api/v1/extensions/126/secretary-filter -> 200 (stato $ui_status: $(head -c 200 /root/ui-sf-126.body))" test "$ui_status" = "200"
@@ -4729,9 +4771,9 @@ ui_status=$(v1d beta-120 POST /api/v1/extensions "$beta_cookie_sv" '{"number":"1
 check "POST /api/v1/extensions 120 (sessione di beta) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 user_beta_120=$(json_get /root/ui-beta-120.body 'd["sip_username"]')
 password_beta_120=$(json_get /root/ui-beta-120.body 'd["sip_password"]')
-ui_status=$(api_json beta-lotto POST /beta/parking-lots "$beta_cookie_sv" \
+ui_status=$(v1d beta-lotto POST /api/v1/parking-lots "$beta_cookie_sv" \
     '{"name":"auto","number":"750","first_slot":751,"slot_count":2,"fallback":{"kind":"extension","number":"120"}}')
-check "POST /beta/parking-lots auto (stessi numeri di acme) -> 201 (stato $ui_status: $(head -c 200 /root/ui-beta-lotto.body))" \
+check "POST /api/v1/parking-lots auto (sessione di beta, stessi numeri di acme) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$beta_time"
 check "endpoint beta-120 caricato" wait_for 30 ca_endpoint_loaded "$user_beta_120"
@@ -4747,7 +4789,7 @@ check "beta-120 compone 751: lo slot di beta è vuoto, messaggio e chiusura" sip
     -ap "$password_beta_120" -m 1 "$pbx"
 check "log: messaggio dello slot vuoto per beta" ca_log_has 'pbx-invalidpark'
 check "acme: 751 ancora parcheggiato" sv_live auto 'list(s) == [751] and s[751]["state"] == "parked"'
-ui_status=$(api beta-live GET /beta/parking-lots/auto/live "$beta_cookie_sv")
+ui_status=$(v1d beta-live GET /api/v1/parking-lots/auto/live "$beta_cookie_sv")
 check "beta: vista del lotto auto vuota (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-beta-live.body 'len(d["slots"])')" = "200 0"
 check "BLF di beta: 751 non in uso mentre quello di acme lo è" \
@@ -4777,21 +4819,21 @@ for x in sv121 sv122 sv123 sv124 sv126; do
     check "DELETE /api/v1/inbound-routes/$x -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for path in page-groups/tutti page-groups/solo; do
-    ui_status=$(api x-sv DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-sv.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+    ui_status=$(v1d x-sv DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 ui_status=$(v1d x-sv DELETE /api/v1/extensions/126/secretary-filter "$acme_cookie")
 check "DELETE /api/v1/extensions/126/secretary-filter -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for path in parking-lots/auto parking-lots/rapido; do
-    ui_status=$(api x-sv DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-sv.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+    ui_status=$(v1d x-sv DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for x in 120 121 122 123 124 125 126 127; do
     ui_status=$(v1d x-int DELETE "/api/v1/extensions/$x" "$acme_cookie")
     check "DELETE /api/v1/extensions/$x -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-ui_status=$(api x-beta DELETE /beta/parking-lots/auto "$beta_cookie_sv")
-check "DELETE /beta/parking-lots/auto (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(v1d x-beta DELETE /api/v1/parking-lots/auto "$beta_cookie_sv")
+check "DELETE /api/v1/parking-lots/auto (sessione di beta) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(v1d x-beta DELETE /api/v1/extensions/120 "$beta_cookie_sv")
 check "DELETE /api/v1/extensions/120 (sessione di beta) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_sv_time"
@@ -4867,15 +4909,15 @@ vk_msgs_are() {
     [ "$(vk_msgs "$1" "$2" "$3")" = "$4" ]
 }
 # vk_box <casella> <espressione Python su b>: la riga della casella in
-# GET /voicemail-boxes di acme.
+# GET /api/v1/voicemail-boxes di acme.
 vk_box() {
-    [ "$(api vk-boxes GET "/$tenant_slug/voicemail-boxes" "$acme_cookie")" = "200" ] &&
-        [ "$(json_get /root/ui-vk-boxes.body "(lambda b: $2)({x['extension']: x for x in d}['$1'])")" = "True" ]
+    [ "$(v1 vk-boxes GET "/api/v1/voicemail-boxes?limit=200" "$acme_cookie")" = "200" ] &&
+        [ "$(json_get /root/ui-vk-boxes.body "(lambda b: $2)({x['extension']: x for x in d['items']}['$1'])")" = "True" ]
 }
 # vk_live <espressione Python su d (vista) e p (partecipanti per numero)>:
 # vista dal vivo della sala 850 di acme.
 vk_live() {
-    [ "$(api vk-live GET "/$tenant_slug/conference-rooms/850/live" "$acme_cookie")" = "200" ] &&
+    [ "$(v1 vk-live GET /api/v1/conference-rooms/850/live "$acme_cookie")" = "200" ] &&
         [ "$(json_get /root/ui-vk-live.body "(lambda p: $1)({x['caller']: x for x in d['participants']})")" = "True" ]
 }
 # vk_live_wait <secondi> <espressione>: come vk_live, riprovando; se non
@@ -4888,12 +4930,12 @@ vk_live_wait() {
     return 1
 }
 vk_live_show() {
-    api vk-live GET "/$tenant_slug/conference-rooms/850/live" "$acme_cookie" >/dev/null
+    v1 vk-live GET /api/v1/conference-rooms/850/live "$acme_cookie" >/dev/null
     head -c 600 /root/ui-vk-live.body
 }
 # vk_channel <numero>: il canale ARI del partecipante della sala 850.
 vk_channel() {
-    api vk-live GET "/$tenant_slug/conference-rooms/850/live" "$acme_cookie" >/dev/null
+    v1 vk-live GET /api/v1/conference-rooms/850/live "$acme_cookie" >/dev/null
     json_get /root/ui-vk-live.body "[x['channel'] for x in d['participants'] if x['caller'] == '$1'][0]"
 }
 # vk_conf_pin <file>: il PIN della casella 130 nel voicemail.conf, senza
@@ -5087,15 +5129,15 @@ vk_time=$(date +%s)
 for x in 130 131 132 133 134 135; do
     check "interno $x creato" vk_ext "ph$x" "$x"
 done
-ui_status=$(api_json vk-box-130 PUT "/$tenant_slug/extensions/130/voicemail" "$acme_cookie" \
-    '{"enabled":true,"pin":{"set":"1234"},"email":"mario@example.test","attach":true}')
-check "PUT casella 130 (PIN, email con allegato) -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-box-130.body))" \
+ui_status=$(v1d vk-box-130 PATCH /api/v1/extensions/130/voicemail "$acme_cookie" \
+    "$(vm_box_body '{"enabled":true,"pin":"1234","email":"mario@example.test","attach":true}')")
+check "PATCH /api/v1/extensions/130/voicemail (PIN, email con allegato) -> 200 (stato $ui_status)" \
     test "$ui_status" = "200"
 check "la risposta della casella 130 non riporta il PIN (pin_set: true)" \
     test "$(json_get /root/ui-vk-box-130.body 'd["pin_set"] and "1234" not in open("/root/ui-vk-box-130.body").read()')" = "True"
-ui_status=$(api_json vk-box-131 PUT "/$tenant_slug/extensions/131/voicemail" "$acme_cookie" \
-    '{"enabled":true,"pin":{"set":"2345"}}')
-check "PUT casella 131 -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-box-131.body))" test "$ui_status" = "200"
+ui_status=$(v1d vk-box-131 PATCH /api/v1/extensions/131/voicemail "$acme_cookie" \
+    "$(vm_box_body '{"enabled":true,"pin":"2345"}')")
+check "PATCH /api/v1/extensions/131/voicemail -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(v1d vk-smtp PUT /api/v1/settings/smtp "$acme_cookie" \
     '{"host":"127.0.0.1","port":2525,"security":"none","from":"pbx@example.test"}')
 check "PUT /api/v1/settings/smtp (127.0.0.1:2525, senza cifratura) -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-smtp.body))" \
@@ -5148,9 +5190,9 @@ check "MWI: NOTIFY «Messages-Waiting: yes» per 130" vk ph130 mwi yes 20
 check "spool: un messaggio nell'INBOX di 130 (.txt e .wav)" \
     test "$(vk_msgs acme 130 INBOX) $(ls "$vm_spool/tenant-acme/130/INBOX/" 2>/dev/null | grep -c '^msg0000\.wav$')" = "1 1"
 check "REST: la casella 130 ha 1 messaggio nuovo" wait_for 10 vk_box 130 'b["new"] == 1 and b["old"] == 0'
-ui_status=$(api vk-msgs GET "/$tenant_slug/voicemail-boxes/130/messages" "$acme_cookie")
-check "REST: messaggio di 132 nell'INBOX, almeno 6 s (stato $ui_status: $(head -c 300 /root/ui-vk-msgs.body))" \
-    test "$ui_status $(json_get /root/ui-vk-msgs.body 'len(d) == 1 and d[0]["folder"] == "inbox" and d[0]["caller"] == "132" and d[0]["duration_s"] >= 6')" = "200 True"
+ui_status=$(v1d vk-msgs GET "/api/v1/voicemail-boxes/130/messages?limit=200" "$acme_cookie")
+check "v1: messaggio di 132 nell'INBOX, almeno 6 s (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-vk-msgs.body 'len(d["items"]) == 1 and d["items"][0]["folder"] == "inbox" and d["items"][0]["caller"] == "132" and d["items"][0]["duration_s"] >= 6')" = "200 True"
 check "registro: 130 non risponde, casella 130 con il messaggio lasciato (esito da VMSTATUS)" ca_cdr 130 \
     'subj("voicemail") == ["130"] and s("voicemail")[0]["outcome"] == "messaggio lasciato" and s("voicemail")[0]["duration_ms"] > 10000'
 check "SMTP giù: l'avviso non è spedito e si ritenta (log «tentativo 1»)" \
@@ -5233,12 +5275,12 @@ check "spool: 1 nuovo e 1 vecchio" test "$(vk_msgs acme 130 INBOX) $(vk_msgs acm
 check "registro: occupato, messaggio lasciato" ca_cdr 130 \
     'subj("voicemail") == ["130"] and s("voicemail")[0]["outcome"] == "messaggio lasciato"'
 check "secondo avviso arrivato al server finto" wait_for 40 vk_eml_count_is "$smtp_dir" 3
-ui_status=$(api vk-msgs GET "/$tenant_slug/voicemail-boxes/130/messages" "$acme_cookie")
-vk_row=$(json_get /root/ui-vk-msgs.body '["%s/%s/%s" % (x["folder"], x["index"], x["id"]) for x in d if x["folder"] == "inbox"][0]')
-check "REST: elenco dei messaggi di 130 con la riga nuova (${vk_row:-nessuna})" test "$ui_status" = "200" -a -n "$vk_row"
+ui_status=$(v1d vk-msgs GET "/api/v1/voicemail-boxes/130/messages?limit=200" "$acme_cookie")
+vk_row=$(json_get /root/ui-vk-msgs.body '[x["id"] for x in d["items"] if x["folder"] == "inbox"][0]')
+check "v1: elenco dei messaggi di 130 con il messaggio nuovo (${vk_row:-nessuno})" test "$ui_status" = "200" -a -n "$vk_row"
 check "130: mark" vk ph130 mark
-ui_status=$(api vk-del DELETE "/$tenant_slug/voicemail-boxes/130/messages/$vk_row" "$acme_cookie")
-check "DELETE del messaggio nuovo dalla REST -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v1d vk-del DELETE "/api/v1/voicemail-boxes/130/messages/$vk_row" "$acme_cookie")
+check "DELETE /api/v1/voicemail-boxes/130/messages/{id} del messaggio nuovo -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "spool: INBOX vuota, Old intatta" test "$(vk_msgs acme 130 INBOX) $(vk_msgs acme 130 Old)" = "0 1"
 check "MWI: NOTIFY «Messages-Waiting: no» entro 25 s dalla cancellazione (pollmailboxes)" vk ph130 mwi no 25
 
@@ -5311,8 +5353,8 @@ check "poi la rigenerazione ha sostituito il file (inode nuovo) tenendo il PIN n
     test "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f2-)" = "yggdrasil:640 generato pin-nuovo" -a \
     "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f1)" != "$vm_inode"
 regen_time=$(date +%s)
-ui_status=$(api_json vk-box-131 PUT "/$tenant_slug/extensions/131/voicemail" "$acme_cookie" \
-    '{"enabled":true,"pin":"keep"}')
+ui_status=$(v1d vk-box-131 PATCH /api/v1/extensions/131/voicemail "$acme_cookie" \
+    "$(vm_box_body '{"enabled":true}')")
 check "una modifica di un'altra casella rigenera la configurazione -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$regen_time"
 check "dopo la rigenerazione voicemail.conf ha ancora il PIN cambiato dal telefono" vk_conf_pin_is 130 739154
@@ -5330,13 +5372,13 @@ check "log: PIN nuovo accettato (menu vm-opts, nessun vm-incorrect)" \
 
 echo "-- 8. destinazioni voicemail: IVR, ring group, filtro segretaria, rotte in entrata (anche voicemail_main)"
 ui_status=$(ca_upload vksaluto /root/benvenuto.wav)
-check "POST /sounds vksaluto -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(api_json vk-ivr POST "/$tenant_slug/ivrs" "$acme_cookie" \
+check "POST /api/v1/sounds e PUT …/file vksaluto -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
+ui_status=$(v1d vk-ivr POST /api/v1/ivrs "$acme_cookie" \
     '{"name":"vmmenu","greeting":"vksaluto","options":{"3":{"kind":"voicemail","number":"131","greeting":"none"}},"timeout_s":3,"timeout_repeats":1,"no_input":{"kind":"hangup","number":""},"invalid_attempts":1,"invalid":{"kind":"hangup","number":""},"direct_dial":false}')
-check "POST /ivrs vmmenu (3 -> casella 131, solo bip) -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-ivr.body))" test "$ui_status" = "201"
-ui_status=$(api_json vk-rg POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+check "POST /api/v1/ivrs vmmenu (3 -> casella 131, solo bip) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d vk-rg POST /api/v1/ring-groups "$acme_cookie" \
     '{"name":"vmgruppo","strategy":"all","members":[{"extension":"133"}],"ring_s":5,"no_answer":{"kind":"voicemail","number":"131","greeting":"busy"}}')
-check "POST /ring-groups vmgruppo (nessuna risposta -> casella 131, «occupato») -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-rg.body))" test "$ui_status" = "201"
+check "POST /api/v1/ring-groups vmgruppo (nessuna risposta -> casella 131, «occupato») -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ui_status=$(v1d vk-sf PUT /api/v1/extensions/134/secretary-filter "$acme_cookie" \
     '{"secretaries":["135"],"ring_seconds":5,"no_answer":{"kind":"destination","destination":{"kind":"voicemail","number":"131","greeting":"unavailable"}}}')
 check "PUT /api/v1/extensions/134/secretary-filter (nessuna risposta -> casella 131) -> 200 (stato $ui_status: $(head -c 200 /root/ui-vk-sf.body))" test "$ui_status" = "200"
@@ -5412,19 +5454,21 @@ echo "-- 10. spool: cancellazione e spostamento dalla REST con la casella aperta
 # 132 resta dentro la casella 131 (VoiceMailMain) mentre la REST cancella e
 # sposta, e mentre il provider lascia un messaggio nuovo: le operazioni sullo
 # spool prendono lo stesso blocco di cartella di app_voicemail.
+# vk_rows: gli id dei messaggi di 131, per cartella e dal più vecchio (la
+# scelta dell'indice msgNNNN di prima: la v1 dà gli id dal più recente).
 vk_rows() {
-    api vk-msgs-131 GET "/$tenant_slug/voicemail-boxes/131/messages" "$acme_cookie" >/dev/null
-    json_get /root/ui-vk-msgs-131.body '" ".join("%s/%s/%s" % (x["folder"], x["index"], x["id"]) for x in sorted(d, key=lambda x: (x["folder"], x["index"])))'
+    v1d vk-msgs-131 GET "/api/v1/voicemail-boxes/131/messages?limit=200" "$acme_cookie" >/dev/null
+    json_get /root/ui-vk-msgs-131.body '" ".join(x["id"] for x in sorted(d["items"], key=lambda x: (x["folder"], x["received_at"], x["id"])))'
 }
 rows=$(vk_rows)
 read -r vk_r0 vk_r1 _ <<<"$rows"
 check "REST: quattro righe nell'INBOX di 131 ($rows)" test "$(wc -w <<<"$rows")" = "4"
 check "il provider chiama la casella 131 e comincia il messaggio" vkp call 0612000034
 sleep 8
-ui_status=$(api vk-del DELETE "/$tenant_slug/voicemail-boxes/131/messages/$vk_r1" "$acme_cookie")
+ui_status=$(v1d vk-del DELETE "/api/v1/voicemail-boxes/131/messages/$vk_r1" "$acme_cookie")
 check "DELETE del secondo messaggio di 131 durante la registrazione -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(api_json vk-move PUT "/$tenant_slug/voicemail-boxes/131/messages/$vk_r0/folder" "$acme_cookie" '{"folder":"old"}')
-check "spostamento del primo messaggio in Old -> 200 (stato $ui_status: $(head -c 120 /root/ui-vk-move.body))" test "$ui_status" = "200"
+ui_status=$(v1d vk-move PATCH "/api/v1/voicemail-boxes/131/messages/$vk_r0" "$acme_cookie" '{"folder":"old"}')
+check "spostamento del primo messaggio in Old (PATCH {\"folder\":\"old\"}) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il provider continua il messaggio" vkp sleep 6
 check "il provider chiude" vkp bye
 check "132 chiude la casella (se app_voicemail non l'ha già chiusa per inattività)" vk ph132 bye
@@ -5468,9 +5512,9 @@ check "log: nessun errore di blocco di app_voicemail" not ca_log_has 'Couldn'"'"
 
 echo "-- 11. sala 850: PIN sbagliato tre volte, attesa del moderatore con la musica, ingresso del moderatore"
 vk_room_time=$(date +%s)
-ui_status=$(api_json vk-sala POST "/$tenant_slug/conference-rooms" "$acme_cookie" \
-    '{"number":"850","name":"riunione","user_pin":{"set":"1111"},"admin_pin":{"set":"9999"},"max_members":3,"wait_for_admin":true}')
-check "POST /conference-rooms 850 -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-sala.body))" test "$ui_status" = "201"
+ui_status=$(v1d vk-sala POST /api/v1/conference-rooms "$acme_cookie" \
+    '{"number":"850","name":"riunione","user_pin":"1111","admin_pin":"9999","max_members":3,"wait_for_admin":true}')
+check "POST /api/v1/conference-rooms 850 -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "la sala salvata non riporta i PIN" not grep -qE '1111|9999' /root/ui-vk-sala.body
 ui_status=$(v1d vk-sala-trunk POST /api/v1/inbound-routes "$acme_cookie" \
     '{"name":"vksala","trunk":"prov","did":"0612000036","destination":{"kind":"conference","number":"850"}}')
@@ -5547,18 +5591,18 @@ check "vista dal vivo: sala sbloccata" vk_live_wait 5 'd["locked"] is False'
 echo "-- 13. comandi dalla REST: silenzia, riattiva, espelli, blocca, sblocca"
 ch_134=$(vk_channel 134)
 check "canale di 134 nella vista dal vivo (${ch_134:-nessuno})" test -n "$ch_134"
-ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/participants/$ch_134/mute" "$acme_cookie" '')
-check "POST …/participants/134/mute -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d vk-cmd POST "/api/v1/conference-rooms/850/participants/$ch_134/mute" "$acme_cookie")
+check "POST /api/v1/conference-rooms/850/participants/134/mute -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "vista dal vivo: 134 silenziato" vk_live_wait 5 'p["134"]["muted"]'
-ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/participants/$ch_134/unmute" "$acme_cookie" '')
-check "POST …/participants/134/unmute -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d vk-cmd POST "/api/v1/conference-rooms/850/participants/$ch_134/unmute" "$acme_cookie")
+check "POST /api/v1/conference-rooms/850/participants/134/unmute -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "vista dal vivo: 134 riattivato" vk_live_wait 5 'not p["134"]["muted"]'
-ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/participants/$ch_134/kick" "$acme_cookie" '')
-check "POST …/participants/134/kick -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d vk-cmd POST "/api/v1/conference-rooms/850/participants/$ch_134/kick" "$acme_cookie")
+check "POST /api/v1/conference-rooms/850/participants/134/kick -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "134 espulso: il PBX chiude la sua chiamata" vk ph134 waitbye 10
 check "vista dal vivo: restano 133 e 135" vk_live_wait 5 'sorted(p) == ["133", "135"]'
-ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/lock" "$acme_cookie" '')
-check "POST …/850/lock -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d vk-cmd POST /api/v1/conference-rooms/850/lock "$acme_cookie")
+check "POST /api/v1/conference-rooms/850/lock -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "vista dal vivo: bloccata" vk_live_wait 5 'd["locked"] is True'
 ca_mark
 check "134 chiama 850 bloccata" vk ph134 call 850
@@ -5566,8 +5610,8 @@ check "134 aspetta conf-getpin" vk ph134 sleep 2
 check "134 compone il PIN partecipante" vk ph134 dtmf '1111#'
 check "sala bloccata: il PBX chiude la chiamata di 134" vk ph134 waitbye 15
 check "log: conf-locked" vk_prompt conf-locked
-ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/unlock" "$acme_cookie" '')
-check "POST …/850/unlock -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d vk-cmd POST /api/v1/conference-rooms/850/unlock "$acme_cookie")
+check "POST /api/v1/conference-rooms/850/unlock -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "vista dal vivo: sbloccata" vk_live_wait 5 'd["locked"] is False'
 check "133 preme # (esce)" vk ph133 dtmf '#'
 check "il PBX chiude la chiamata di 133" vk ph133 waitbye 10
@@ -5592,10 +5636,10 @@ check "login nel tenant beta -> 200 (stato $ui_status)" test "$ui_status" = "200
 beta_cookie_vk=$(session_cookie login-beta-vk)
 beta_vk_time=$(date +%s)
 check "beta: interno 130 creato" vk_ext phb130 130 "$beta_cookie_vk"
-ui_status=$(api_json vk-beta-box PUT /beta/extensions/130/voicemail "$beta_cookie_vk" '{"enabled":true,"pin":{"set":"4321"}}')
-check "beta: PUT casella 130 -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api_json vk-beta-sala POST /beta/conference-rooms "$beta_cookie_vk" '{"number":"850","name":"beta"}')
-check "beta: POST /conference-rooms 850 (senza PIN) -> 201 (stato $ui_status: $(head -c 200 /root/ui-vk-beta-sala.body))" test "$ui_status" = "201"
+ui_status=$(v1d vk-beta-box PATCH /api/v1/extensions/130/voicemail "$beta_cookie_vk" "$(vm_box_body '{"enabled":true,"pin":"4321"}')")
+check "beta: PATCH /api/v1/extensions/130/voicemail -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d vk-beta-sala POST /api/v1/conference-rooms "$beta_cookie_vk" '{"number":"850","name":"beta"}')
+check "beta: POST /api/v1/conference-rooms 850 (senza PIN) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$beta_vk_time"
 check "beta: telefono di 130 avviato e registrato dalla porta 5088" vk_start phb130 5088
 check "voicemail.conf: context tenant-beta separato con la casella 130" \
@@ -5607,7 +5651,7 @@ check "beta-130 entra nella sala di beta (nessun PIN)" wait_for 15 sv_bridges "y
 check "la sala di acme ha ancora due canali" sv_bridges "ygg-conf-$tenant_slug-850" 2
 check "log: conf-onlyperson a beta-130 (prima persona della sua sala)" vk_prompt conf-onlyperson
 check "vista dal vivo di acme: solo 134 e 135" vk_live_wait 1 'sorted(p) == ["134", "135"]'
-ui_status=$(api vk-beta-live GET /beta/conference-rooms/850/live "$beta_cookie_vk")
+ui_status=$(v1d vk-beta-live GET /api/v1/conference-rooms/850/live "$beta_cookie_vk")
 check "vista dal vivo di beta: un partecipante (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-vk-beta-live.body 'len(d["participants"])')" = "200 1"
 check "beta-130 chiude" vk phb130 bye
@@ -5623,9 +5667,9 @@ check "beta-130 chiude" vk phb130 bye
 echo "   prompt: $(ca_prompts)"
 check "log: col suo PIN la casella di beta si apre, senza messaggi (vm-no, menu vm-opts)" \
     test "$(ca_played_prompt vm-no && ca_played_prompt vm-opts && echo si)" = "si"
-ui_status=$(api vk-beta-boxes GET /beta/voicemail-boxes "$beta_cookie_vk")
-check "REST di beta: casella 130 vuota, nessuna casella di acme (stato $ui_status: $(head -c 200 /root/ui-vk-beta-boxes.body))" \
-    test "$ui_status $(json_get /root/ui-vk-beta-boxes.body '[(x["extension"], x["new"], x["old"]) for x in d] == [("130", 0, 0)]')" = "200 True"
+ui_status=$(v1d vk-beta-boxes GET "/api/v1/voicemail-boxes?limit=200" "$beta_cookie_vk")
+check "v1 di beta: casella 130 vuota, nessuna casella di acme (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-vk-beta-boxes.body '[(x["extension"], x["new"], x["old"]) for x in d["items"]] == [("130", 0, 0)]')" = "200 True"
 check "spool: tenant-beta/130 senza messaggi" test "$(vk_msgs beta 130 INBOX) $(vk_msgs beta 130 Old)" = "0 0"
 check "acme: casella 130 con il suo messaggio vecchio" vk_box 130 'b["old"] == 1'
 
@@ -5642,8 +5686,8 @@ check "audio nella sala dopo la riconnessione" vk ph135 rtpin 2 50
 check "135 preme * dopo la riconnessione" vk ph135 dtmf '*'
 check "vista dal vivo: la sala ricostruita risponde ai tasti (bloccata)" vk_live_wait 5 'd["locked"] is True'
 check "registro: 134 in conferenza nella sala 850" sv_cdr caller:134 'subj("conference") == ["850"]'
-ui_status=$(api vk-cmd POST "/$tenant_slug/conference-rooms/850/end" "$acme_cookie" '')
-check "POST …/850/end -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d vk-cmd POST /api/v1/conference-rooms/850/end "$acme_cookie")
+check "POST /api/v1/conference-rooms/850/end -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "sala chiusa: il PBX chiude la chiamata di 134" vk ph134 waitbye 10
 check "sala chiusa: il PBX chiude la chiamata di 135" vk ph135 waitbye 10
 check "nessun bridge della sala rimasto" wait_for 10 sv_no_bridge "ygg-conf-$tenant_slug-850"
@@ -5669,14 +5713,14 @@ for x in vkivr vkrg vksf vkvm vkvmm; do
     check "DELETE /api/v1/inbound-routes/$x -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for path in ivrs/vmmenu ring-groups/vmgruppo; do
-    ui_status=$(api x-vk DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-vk.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+    ui_status=$(v1d x-vk DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 ui_status=$(v1d x-vk DELETE /api/v1/extensions/134/secretary-filter "$acme_cookie")
 check "DELETE /api/v1/extensions/134/secretary-filter -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for path in conference-rooms/850 sounds/vksaluto; do
-    ui_status=$(api x-vk DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-vk.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+    ui_status=$(v1d x-vk DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 ui_status=$(v1d x-vk DELETE /api/v1/settings/smtp "$acme_cookie")
 check "DELETE /api/v1/settings/smtp -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -5686,8 +5730,8 @@ for x in 130 131 132 133 134 135; do
 done
 check "la casella dell'interno 130 cancellato è in deleted/ dello spool di acme, con il suo messaggio" \
     test -n "$(find "$vm_spool/tenant-acme/deleted" -path '*/130-*/Old/msg0000.wav' 2>/dev/null | head -n 1)"
-ui_status=$(api x-vk DELETE /beta/conference-rooms/850 "$beta_cookie_vk")
-check "DELETE /beta/conference-rooms/850 (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(v1d x-vk DELETE /api/v1/conference-rooms/850 "$beta_cookie_vk")
+check "DELETE /api/v1/conference-rooms/850 (sessione di beta) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(v1d x-vk DELETE /api/v1/extensions/130 "$beta_cookie_vk")
 check "DELETE /api/v1/extensions/130 (sessione di beta) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$cleanup_vk_time"
@@ -5818,18 +5862,24 @@ rec_growing() {
     sleep 2
     [ "$(rec_size "$1")" -gt "$before" ]
 }
-# Registrazioni nuove (dopo rec_mark) nell'elenco REST letto da privacy:
+# Registrazioni nuove (dopo rec_mark) nell'elenco v1 letto da privacy:
 # l'espressione Python vede rs (in ordine d'inizio), pairs ((tipo
 # d'origine, oggetto)) e wav_ok(r): un file del tenant con il linkedid nel
 # nome (o conf-<sala>- per le sale) e la dimensione dei metadati, WAV mono
 # 8 kHz 16 bit, durata dall'intestazione uguale a duration_s (±1 s).
 cat >/root/rec-new.py <<'PYEOF'
-import json, os, sys, wave
+import datetime, json, os, sys, wave
 
 body, seen, root, expr = sys.argv[1:5]
 d = json.load(open(body))
 old = set(open(seen).read().split()) if os.path.exists(seen) else set()
-rs = sorted((r for r in d["recordings"] if r["id"] not in old), key=lambda r: r["started_ms"])
+
+
+def started(r):
+    return datetime.datetime.fromisoformat(r["started_at"].replace("Z", "+00:00"))
+
+
+rs = sorted((r for r in d["items"] if r["id"] not in old), key=started)
 
 
 def kind(r):
@@ -5872,10 +5922,10 @@ if not eval(expr):
     sys.exit(1)
 PYEOF
 rec_fetch() {
-    [ "$(api rec-list GET "/$tenant_slug/recordings" "$rec_cookie")" = "200" ]
+    [ "$(v1 rec-list GET "/api/v1/recordings?limit=200" "$rec_cookie")" = "200" ]
 }
 rec_mark() {
-    rec_fetch && json_get /root/ui-rec-list.body '" ".join(r["id"] for r in d["recordings"])' >/root/rec-seen.txt
+    rec_fetch && json_get /root/ui-rec-list.body '" ".join(r["id"] for r in d["items"])' >/root/rec-seen.txt
 }
 rec_new_once() {
     rec_fetch && python3 /root/rec-new.py /root/ui-rec-list.body /root/rec-seen.txt "$rec_root" "$1" >/dev/null
@@ -5886,10 +5936,10 @@ rec_new() {
     python3 /root/rec-new.py /root/ui-rec-list.body /root/rec-seen.txt "$rec_root" "$1"
 }
 # rec_id <espressione Python su r>: id della registrazione più recente
-# dell'elenco (privacy) che la soddisfa.
+# dell'elenco (privacy) che la soddisfa; la v1 dà l'elenco dal più recente.
 rec_id() {
     rec_fetch >/dev/null
-    json_get /root/ui-rec-list.body "[r['id'] for r in sorted(d['recordings'], key=lambda r: -r['started_ms']) if (lambda r: $1)(r)][0]"
+    json_get /root/ui-rec-list.body "[r['id'] for r in d['items'] if (lambda r: $1)(r)][0]"
 }
 # rec_cdr_any <oggetto>: un record della prima pagina del registro ha un
 # passo recording con quell'oggetto.
@@ -5913,7 +5963,7 @@ rec_steps() {
 echo "-- 1. dati: audio, utenti, interni, code, ring group, rotte, telefoni"
 rec_time=$(date +%s)
 ui_status=$(ca_upload recavviso /root/benvenuto.wav)
-check "POST /sounds recavviso -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/sounds e PUT …/file recavviso -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
 check "utenti privacy (acme e beta) e ascolto creati in MongoDB" mongo_rec utenti
 check "esito della creazione: $(cat "$rec_relay_file" 2>/dev/null)" grep -qx 'utenti-registrazioni-creati' "$rec_relay_file"
 rec_cookie=$(rec_login login-rec-privacy "$tenant_slug" privacy)
@@ -5940,19 +5990,19 @@ for q in 640:141:true 641:142:true 642:145:false; do
     number=${q%%:*}
     member=${q#*:}
     member=${member%%:*}
-    ui_status=$(api "rec-q-$number" POST "/$tenant_slug/queues" "$acme_cookie" \
-        "number=$number&display_name=Rec+$number&strategy=ring_all&members=$member")
-    check "POST /queues $number (membro $member) -> 201 (stato $ui_status)" test "$ui_status" = "201"
-    ui_status=$(api_json "rec-qs-$number" PUT "/$tenant_slug/queues/$number/settings" "$acme_cookie" \
-        "{\"display_name\":\"Rec $number\",\"strategy\":\"ring_all\",\"members\":[\"$member\"],\"announce_every_s\":0,\"agent_ring_s\":15,\"retry_s\":1,\"wrapup_s\":0,\"dynamic_agents\":[],\"record\":{\"enabled\":${q##*:},\"announce\":true,\"announce_sound\":null}}")
-    check "PUT /queues/$number/settings (registrata: ${q##*:}) -> 200 (stato $ui_status: $(head -c 200 "/root/ui-rec-qs-$number.body"))" \
+    ui_status=$(v1d "rec-q-$number" POST /api/v1/queues "$acme_cookie" \
+        "{\"number\":\"$number\",\"display_name\":\"Rec $number\",\"strategy\":\"ring_all\",\"members\":[\"$member\"]}")
+    check "POST /api/v1/queues $number (membro $member) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+    ui_status=$(v1d "rec-qs-$number" PATCH "/api/v1/queues/$number" "$acme_cookie" \
+        "{\"display_name\":\"Rec $number\",\"strategy\":\"ring_all\",\"members\":[\"$member\"],\"moh\":{\"kind\":\"system\"},\"join_sound\":null,\"announce_every_s\":0,\"announce_position\":false,\"announce_holdtime\":false,\"periodic_sound\":null,\"max_wait_s\":null,\"on_timeout\":null,\"max_len\":null,\"on_full\":null,\"on_no_agents\":null,\"agent_ring_s\":15,\"retry_s\":1,\"wrapup_s\":0,\"dynamic_agents\":[],\"record\":{\"enabled\":${q##*:},\"announce\":true,\"announce_sound\":null}}")
+    check "PATCH /api/v1/queues/$number (registrata: ${q##*:}) -> 200 (stato $ui_status)" \
         test "$ui_status" = "200"
 done
-check "GET /queues/640: record acceso" \
-    test "$(api rec-q-get GET "/$tenant_slug/queues/640" "$acme_cookie") $(json_get /root/ui-rec-q-get.body 'd["record"]["enabled"]')" = "200 True"
-ui_status=$(api_json rec-rg POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+check "GET /api/v1/queues/640: record acceso" \
+    test "$(v1d rec-q-get GET /api/v1/queues/640 "$acme_cookie") $(json_get /root/ui-rec-q-get.body 'd["record"]["enabled"]')" = "200 True"
+ui_status=$(v1d rec-rg POST /api/v1/ring-groups "$acme_cookie" \
     '{"name":"recgruppo","number":"651","strategy":"all","members":[{"extension":"145"}],"ring_s":15,"no_answer":{"kind":"hangup","number":""}}')
-check "POST /ring-groups recgruppo (651, membro 145) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rec-rg.body))" test "$ui_status" = "201"
+check "POST /api/v1/ring-groups recgruppo (651, membro 145) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "rotta DID 0612000041 -> 140" ca_did recin1 0612000041 extension 140
 check "rotta DID 0612000043 -> coda 641" ca_did recin2 0612000043 queue 641
 check "rotta DID 0612000044 -> 144" ca_did recin3 0612000044 extension 144
@@ -5985,8 +6035,8 @@ check "telefono ro del provider avviato (porta 5060, risponde al trunk)" sipp_re
 check "ro risponde alle chiamate" rec_prov ro mode answer
 check "rp manda il tono" rec_prov rp tone on
 check "rx manda il tono" rec_prov rx tone on
-ui_status=$(api rec-settings GET "/$tenant_slug/settings/recordings" "$rec_cookie")
-check "GET /settings/recordings: 30 giorni, nessun audio dell'avviso (stato $ui_status: $(head -c 200 /root/ui-rec-settings.body))" \
+ui_status=$(v1d rec-settings GET /api/v1/settings/recordings "$rec_cookie")
+check "GET /api/v1/settings/recordings: 30 giorni, nessun audio dell'avviso (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-rec-settings.body '(d["retention_days"], d["announce_sound"])')" = "200 (30, None)"
 check "elenco delle registrazioni letto da privacy" rec_mark
 
@@ -6007,12 +6057,12 @@ check "registrazione della rotta in entrata trovata (${rec_inbound_id:-nessuna})
 
 echo "-- 3. audio dell'avviso del tenant (Scrittura); ascolto non lo cambia"
 rec_time=$(date +%s)
-ui_status=$(api_json rec-settings-put PUT "/$tenant_slug/settings/recordings" "$rec_ascolto_cookie" \
+ui_status=$(v1d rec-settings-put PATCH /api/v1/settings/recordings "$rec_ascolto_cookie" \
     '{"retention_days":30,"announce_sound":"recavviso"}')
-check "PUT /settings/recordings da ascolto (solo Lettura) -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api_json rec-settings-put PUT "/$tenant_slug/settings/recordings" "$rec_cookie" \
+check "PATCH /api/v1/settings/recordings da ascolto (solo Lettura) -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1d rec-settings-put PATCH /api/v1/settings/recordings "$rec_cookie" \
     '{"retention_days":30,"announce_sound":"recavviso"}')
-check "PUT /settings/recordings audio recavviso -> 200 (stato $ui_status: $(head -c 200 /root/ui-rec-settings-put.body))" \
+check "PATCH /api/v1/settings/recordings audio recavviso -> 200 (stato $ui_status)" \
     test "$ui_status" = "200"
 check "reload riuscito dopo il cambio dell'audio, entro 30 s" wait_for 30 reload_ok_since "$rec_time"
 sleep 2
@@ -6053,7 +6103,7 @@ check "elenco: una registrazione della rotta recusc, WAV coerente" \
     rec_new 'pairs == [("outbound_route", "recusc")] and wav_ok(rs[0])'
 check "registro: un passo recording della rotta recusc" rec_steps caller:140 '[("recusc", "regola")]'
 rec_outbound_id=$(rec_id 'r["origin"]["kind"] == "outbound_route"')
-rec_outbound_linkedid=$(json_get /root/ui-rec-list.body "[r['linkedid'] for r in d['recordings'] if r['id'] == '$rec_outbound_id'][0]")
+rec_outbound_linkedid=$(json_get /root/ui-rec-list.body "[r['linkedid'] for r in d['items'] if r['id'] == '$rec_outbound_id'][0]")
 
 echo "-- 7. regola dell'interno fra interni: il chiamato sente l'avviso, il chiamante il bip; con la regola il *1 dà il bip d'errore"
 check "elenco" rec_mark
@@ -6174,9 +6224,9 @@ check "registro: il passo del tratto a richiesta e quello della coda sulla stess
 
 echo "-- 12. sala 860 registrata: avviso a chi entra, registrazione dal primo nel bridge, riconnessione ARI, sala svuotata in attesa del moderatore, stop con il nome codificato"
 rec_time=$(date +%s)
-ui_status=$(api_json rec-sala POST "/$tenant_slug/conference-rooms" "$acme_cookie" \
-    '{"number":"860","name":"registrata","user_pin":{"set":"1111"},"admin_pin":{"set":"9999"},"max_members":5,"wait_for_admin":true,"record":true,"record_announce_sound":"recavviso"}')
-check "POST /conference-rooms 860 (registrata, avviso recavviso) -> 201 (stato $ui_status: $(head -c 200 /root/ui-rec-sala.body))" \
+ui_status=$(v1d rec-sala POST /api/v1/conference-rooms "$acme_cookie" \
+    '{"number":"860","name":"registrata","user_pin":"1111","admin_pin":"9999","max_members":5,"wait_for_admin":true,"record":true,"record_announce_sound":"recavviso"}')
+check "POST /api/v1/conference-rooms 860 (registrata, avviso recavviso) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$rec_time"
 sleep 2
@@ -6262,16 +6312,16 @@ check "registro: il passo recording della sala per 141 (ammesso; YGG_CONF_REC me
 check "registro: nessun passo recording per 143 (respinto)" sv_cdr caller:143 '"recording" not in k'
 
 echo "-- 13. elenco, ascolto e download con e senza permesso, mascheramento, audit, 404 fra tenant"
-ui_status=$(api rec-admin GET "/$tenant_slug/recordings" "$acme_cookie")
-check "mrossi (tenant-admin, CallRecordings: Nessuno): GET /recordings -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1d rec-admin GET "/api/v1/recordings?limit=200" "$acme_cookie")
+check "mrossi (tenant-admin, CallRecordings: Nessuno): GET /api/v1/recordings -> 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(api rec-admin GET "/$tenant_slug/recordings/$rec_inbound_id/audio" "$acme_cookie")
 check "mrossi: GET /recordings/{id}/audio -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api rec-ascolto GET "/$tenant_slug/recordings" "$rec_ascolto_cookie")
-check "ascolto (senza PersonalData): il chiamante esterno mascherato, il numero assente dalla risposta (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-rec-ascolto.body "'•' in [r for r in d['recordings'] if r['id'] == '$rec_inbound_id'][0]['caller']") $(grep -c 0699887766 /root/ui-rec-ascolto.body)" = "200 True 0"
+ui_status=$(v1 rec-ascolto GET "/api/v1/recordings?limit=200" "$rec_ascolto_cookie")
+check "ascolto (senza PersonalData): GET /api/v1/recordings, il chiamante esterno mascherato, il numero assente dalla risposta (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-rec-ascolto.body "'•' in [r for r in d['items'] if r['id'] == '$rec_inbound_id'][0]['caller']") $(grep -c 0699887766 /root/ui-rec-ascolto.body)" = "200 True 0"
 check "privacy (PersonalData): il chiamante esterno completo" \
-    test "$(json_get /root/ui-rec-list.body "'0699887766' in [r for r in d['recordings'] if r['id'] == '$rec_inbound_id'][0]['caller']")" = "True"
-rec_size_meta=$(json_get /root/ui-rec-list.body "[r['size_bytes'] for r in d['recordings'] if r['id'] == '$rec_inbound_id'][0]")
+    test "$(json_get /root/ui-rec-list.body "'0699887766' in [r for r in d['items'] if r['id'] == '$rec_inbound_id'][0]['caller']")" = "True"
+rec_size_meta=$(json_get /root/ui-rec-list.body "[r['size_bytes'] for r in d['items'] if r['id'] == '$rec_inbound_id'][0]")
 ui_status=$(api rec-audio GET "/$tenant_slug/recordings/$rec_inbound_id/audio" "$rec_cookie")
 check "privacy: GET /recordings/{id}/audio -> 200 audio/wav, RIFF, la dimensione dei metadati (stato $ui_status)" \
     test "$ui_status $(header_values rec-audio content-type) $(head -c 4 /root/ui-rec-audio.body) $(rec_size /root/ui-rec-audio.body)" = "200 audio/wav RIFF $rec_size_meta"
@@ -6285,23 +6335,23 @@ echo "   audit: $(tr '\n' '|' <"$rec_relay_file")"
 check "audit: ascolto e download di privacy e ascolto di ascolto, con l'id della registrazione" \
     test "$(grep -cxE "recording\.(listen $rec_inbound_id privacy|download $rec_inbound_id privacy|listen $rec_inbound_id ascolto)" "$rec_relay_file")" -ge 3
 check "audit: nessun numero di telefono" not grep -qE '0699887766|0612000041' "$rec_relay_file"
-ui_status=$(api rec-beta GET "/beta/recordings/$rec_inbound_id" "$rec_beta_cookie")
-check "beta (privacy-admin): GET /recordings/{id di acme} -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(v1d rec-beta GET "/api/v1/recordings/$rec_inbound_id" "$rec_beta_cookie")
+check "beta (privacy-admin): GET /api/v1/recordings/{id di acme} -> 404 (stato $ui_status)" test "$ui_status" = "404"
 ui_status=$(api rec-beta GET "/beta/recordings/$rec_inbound_id/audio" "$rec_beta_cookie")
 check "beta: GET /recordings/{id di acme}/audio -> 404 (stato $ui_status)" test "$ui_status" = "404"
-ui_status=$(api rec-beta GET /beta/recordings "$rec_beta_cookie")
-check "beta: elenco vuoto (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-rec-beta.body 'len(d["recordings"])')" = "200 0"
+ui_status=$(v1d rec-beta GET "/api/v1/recordings?limit=200" "$rec_beta_cookie")
+check "beta: GET /api/v1/recordings, elenco vuoto (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-rec-beta.body 'len(d["items"])')" = "200 0"
 
 echo "-- 14. cancellazione manuale: 403 senza Scrittura; 204, file e metadati via, il passo del registro resta"
-ui_status=$(api rec-del DELETE "/$tenant_slug/recordings/$rec_outbound_id" "$rec_ascolto_cookie")
-check "ascolto: DELETE /recordings/{id} -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1d rec-del DELETE "/api/v1/recordings/$rec_outbound_id" "$rec_ascolto_cookie")
+check "ascolto: DELETE /api/v1/recordings/{id} -> 403 (stato $ui_status)" test "$ui_status" = "403"
 check "il file della rotta in uscita c'è (linkedid $rec_outbound_linkedid)" \
     test -n "$(find "$rec_root" -name "$rec_outbound_linkedid-*.wav" | head -n 1)"
-ui_status=$(api rec-del DELETE "/$tenant_slug/recordings/$rec_outbound_id" "$rec_cookie")
-check "privacy: DELETE /recordings/{id} -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(api rec-del GET "/$tenant_slug/recordings/$rec_outbound_id" "$rec_cookie")
-check "GET /recordings/{id} cancellata -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(v1d rec-del DELETE "/api/v1/recordings/$rec_outbound_id" "$rec_cookie")
+check "privacy: DELETE /api/v1/recordings/{id} -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v1d rec-del GET "/api/v1/recordings/$rec_outbound_id" "$rec_cookie")
+check "GET /api/v1/recordings/{id} cancellata -> 404 (stato $ui_status)" test "$ui_status" = "404"
 check "il file è cancellato" test -z "$(find "$rec_root" -name "$rec_outbound_linkedid-*.wav" | head -n 1)"
 check "registro: il passo recording della rotta recusc resta" rec_cdr_any recusc
 check "audit letto da MongoDB" mongo_rec audit
@@ -6363,7 +6413,7 @@ check "audit: due esportazioni (mrossi e registro) con il numero di righe e i fi
 echo "-- 16. cancellazione per scadenza: anteprima, giro della pulizia dopo il riavvio, file orfano"
 check "una registrazione (coda 640, ${rec_queue_id:-nessuna}) finita 3 giorni fa" mongo_rec invecchia "$rec_queue_id"
 check "esito: $(cat "$rec_relay_file" 2>/dev/null)" grep -qx 'invecchiate=1' "$rec_relay_file"
-rec_queue_linkedid=$(json_get /root/ui-rec-list.body "[r['linkedid'] for r in d['recordings'] if r['id'] == '$rec_queue_id'][0]")
+rec_queue_linkedid=$(json_get /root/ui-rec-list.body "[r['linkedid'] for r in d['items'] if r['id'] == '$rec_queue_id'][0]")
 check "il file della coda 640 c'è (linkedid $rec_queue_linkedid)" test -n "$(find "$rec_root" -name "$rec_queue_linkedid-*-r.wav" | head -n 1)"
 # Un file senza metadati più vecchio della conservazione: un orfano.
 install -d -o yggdrasil -g yggdrasil -m 0700 "$rec_root/2020" "$rec_root/2020/01" "$rec_root/2020/01/01"
@@ -6372,15 +6422,16 @@ install -o yggdrasil -g yggdrasil -m 0644 /root/ui-rec-audio.body "$rec_root/202
 python3 -c 'import os, sys, time; t = time.time() - 3 * 86400; os.utime(sys.argv[1], (t, t))' \
     "$rec_root/2020/01/01/orfano-16l.wav"
 rec_fetch
-rec_total=$(json_get /root/ui-rec-list.body 'len(d["recordings"])')
-ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":1,"dry_run":true}')
-check "anteprima della conservazione a 1 giorno: 1 registrazione da cancellare, nulla salvato (stato $ui_status: $(head -c 200 /root/ui-rec-retention.body))" \
-    test "$ui_status $(json_get /root/ui-rec-retention.body 'd["preview"]')" = "200 1"
+rec_total=$(json_get /root/ui-rec-list.body 'len(d["items"])')
+ui_status=$(v1d rec-retention GET "/api/v1/settings/recordings/retention-preview?retention_days=1" "$rec_cookie")
+check "anteprima della conservazione a 1 giorno (GET …/retention-preview): 1 registrazione da cancellare, nulla salvato (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-rec-retention.body 'd["expired"]')" = "200 1"
 check "dopo l'anteprima la conservazione è ancora 30" \
-    test "$(api rec-settings GET "/$tenant_slug/settings/recordings" "$rec_cookie") $(json_get /root/ui-rec-settings.body 'd["retention_days"]')" = "200 30"
-ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":0}')
-check "conservazione 0 giorni: 422 (stato $ui_status)" test "$ui_status" = "422"
-ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":1}')
+    test "$(v1d rec-settings GET /api/v1/settings/recordings "$rec_cookie") $(json_get /root/ui-rec-settings.body 'd["retention_days"]')" = "200 30"
+ui_status=$(v1d rec-retention PATCH /api/v1/settings/recordings "$rec_cookie" '{"retention_days":0}')
+check "conservazione 0 giorni: 422 su retention_days (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-rec-retention.body 'd["error"]["field"]')" = "422 retention_days"
+ui_status=$(v1d rec-retention PATCH /api/v1/settings/recordings "$rec_cookie" '{"retention_days":1}')
 check "conservazione 1 giorno salvata (stato $ui_status)" test "$ui_status" = "200"
 for name in ph140 ph141 ph142 ph143 ph144 ph145; do
     vk "$name" quit >/dev/null || true
@@ -6397,24 +6448,24 @@ check "nuovo Asterisk in esecuzione entro 120 s" wait_for 120 new_asterisk_runni
 main_pid=$(svc_pid)
 pid_before=$(asterisk_pid)
 rec_expired_gone() {
-    [ "$(api rec-exp GET "/$tenant_slug/recordings/$rec_queue_id" "$rec_cookie")" = "404" ]
+    [ "$(v1 rec-exp GET "/api/v1/recordings/$rec_queue_id" "$rec_cookie")" = "404" ]
 }
 check "la registrazione scaduta non c'è più (GET -> 404) entro 150 s" wait_for 150 rec_expired_gone
 check "il suo file è cancellato" test -z "$(find "$rec_root" -name "$rec_queue_linkedid-*-r.wav" | head -n 1)"
 check "il file orfano più vecchio della conservazione è cancellato" test ! -e "$rec_root/2020/01/01/orfano-16l.wav"
 rec_fetch
 check "le altre registrazioni restano ($((rec_total - 1)))" \
-    test "$(json_get /root/ui-rec-list.body 'len(d["recordings"])')" = "$((rec_total - 1))"
+    test "$(json_get /root/ui-rec-list.body 'len(d["items"])')" = "$((rec_total - 1))"
 check "registro: i passi recording della coda 640 restano" rec_cdr_any 640
 
 echo "-- 17. pulizia"
 cleanup_rec_time=$(date +%s)
-ui_status=$(api_json rec-retention PUT "/$tenant_slug/settings/recordings" "$rec_cookie" '{"retention_days":30,"announce_sound":""}')
+ui_status=$(v1d rec-retention PATCH /api/v1/settings/recordings "$rec_cookie" '{"retention_days":30,"announce_sound":null}')
 check "conservazione di nuovo 30 giorni, avviso tolto (stato $ui_status)" test "$ui_status" = "200"
 rec_fetch
-for id in $(json_get /root/ui-rec-list.body '" ".join(r["id"] for r in d["recordings"])'); do
-    ui_status=$(api x-rec DELETE "/$tenant_slug/recordings/$id" "$rec_cookie")
-    check "DELETE registrazione $id (stato $ui_status)" test "$ui_status" = "204"
+for id in $(json_get /root/ui-rec-list.body '" ".join(r["id"] for r in d["items"])'); do
+    ui_status=$(v1d x-rec DELETE "/api/v1/recordings/$id" "$rec_cookie")
+    check "DELETE /api/v1/recordings/$id -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 check "nessun file WAV rimasto nella cartella del tenant" test -z "$(find "$rec_root" -name '*.wav' | head -n 1)"
 for x in recin1 recin2 recin3; do
@@ -6424,8 +6475,8 @@ done
 ui_status=$(v1d x-rec DELETE /api/v1/outbound-routes/recusc "$acme_cookie")
 check "DELETE /api/v1/outbound-routes/recusc -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for path in conference-rooms/860 ring-groups/recgruppo queues/640 queues/641 queues/642 sounds/recavviso; do
-    ui_status=$(api x-rec DELETE "/$tenant_slug/$path" "$acme_cookie")
-    check "DELETE $path (stato $ui_status: $(head -c 120 /root/ui-x-rec.body))" test "$ui_status" = "204" -o "$ui_status" = "200"
+    ui_status=$(v1d x-rec DELETE "/api/v1/$path" "$acme_cookie")
+    check "DELETE /api/v1/$path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for x in 140 141 142 143 144 145; do
     ui_status=$(v1d x-int DELETE "/api/v1/extensions/$x" "$acme_cookie")
@@ -7261,11 +7312,11 @@ with wave.open(sys.argv[1], "wb") as w:
     w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i * 0.3))) for i in range(16000)))
 PYEOF
 ui_status=$(ca_upload "$bk_sound" "$bk_tmp/provabackup.wav")
-check "POST /sounds $bk_sound -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "POST /api/v1/sounds e PUT …/file $bk_sound -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
 check "file dell'audio nella cartella del tenant" test -s "$bk_sound_file"
 bk_sound_sha=$(sha256sum "$bk_sound_file" | cut -d' ' -f1)
-ui_status=$(api_json bk-pin PUT "/$tenant_slug/extensions/180/voicemail" "$acme_cookie" '{"enabled":true,"pin":{"set":"482915"}}')
-check "PUT segreteria di 180 con il PIN 482915 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d bk-pin PATCH /api/v1/extensions/180/voicemail "$acme_cookie" "$(vm_box_body '{"enabled":true,"pin":"482915"}')")
+check "PATCH /api/v1/extensions/180/voicemail con il PIN 482915 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$bk_time"
 check "voicemail.conf: casella 180 con il PIN 482915" wait_for 15 vk_conf_pin_is 180 482915
 check "endpoint di 180 caricato entro 30 s" wait_for 30 ca_endpoint_loaded "$bk_user"
@@ -7333,11 +7384,11 @@ ui_status=$(v1d bk-int-180-nuovo POST /api/v1/extensions "$acme_cookie" '{"numbe
 check "POST /api/v1/extensions 180 di nuovo, con un altro nome e un'altra password SIP (stato $ui_status)" test "$ui_status" = "201"
 bk_new_pass=$(json_get /root/ui-bk-int-180-nuovo.body 'd["sip_password"]')
 check "la password SIP di 180 è cambiata" test -n "$bk_new_pass" -a "$bk_new_pass" != "$bk_pass"
-ui_status=$(api bk-suono-del DELETE "/$tenant_slug/sounds/$bk_sound" "$acme_cookie")
-check "DELETE audio $bk_sound (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(v1d bk-suono-del DELETE "/api/v1/sounds/$bk_sound" "$acme_cookie")
+check "DELETE /api/v1/sounds/$bk_sound -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "il file dell'audio non c'è più" test ! -e "$bk_sound_file"
-ui_status=$(api_json bk-pin-nuovo PUT "/$tenant_slug/extensions/180/voicemail" "$acme_cookie" '{"enabled":true,"pin":{"set":"760318"}}')
-check "PUT segreteria di 180 con il PIN 760318 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d bk-pin-nuovo PATCH /api/v1/extensions/180/voicemail "$acme_cookie" "$(vm_box_body '{"enabled":true,"pin":"760318"}')")
+check "PATCH /api/v1/extensions/180/voicemail con il PIN 760318 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$bk_time"
 check "voicemail.conf: casella 180 con il PIN 760318" wait_for 15 vk_conf_pin_is 180 760318
 check "prima del ripristino: nome dell'interno 180 «Cambiato 180», rotta verso 181" \
@@ -7529,8 +7580,8 @@ rm -f /root/bk-*.out /root/bk-*.err
 bk_time=$(date +%s)
 ui_status=$(v1d bk-x DELETE /api/v1/inbound-routes/bk16n "$acme_cookie")
 check "DELETE /api/v1/inbound-routes/bk16n -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(api bk-x DELETE "/$tenant_slug/sounds/$bk_sound" "$acme_cookie")
-check "DELETE audio $bk_sound (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(v1d bk-x DELETE "/api/v1/sounds/$bk_sound" "$acme_cookie")
+check "DELETE /api/v1/sounds/$bk_sound -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for x in 180 181; do
     ui_status=$(v1d bk-x DELETE "/api/v1/extensions/$x" "$acme_cookie")
     check "DELETE /api/v1/extensions/$x -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -8157,9 +8208,9 @@ for x in 192 194 196; do
         '{"class_of_service":null,"max_devices":2,"mobile_number":null,"hot_desk":false}')
     check "PATCH /api/v1/extensions/$x max_devices=2 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 done
-ui_status=$(api_json kp-lotto POST "/$tenant_slug/parking-lots" "$acme_cookie" \
+ui_status=$(v1d kp-lotto POST /api/v1/parking-lots "$acme_cookie" \
     '{"name":"p16p","number":"7160","first_slot":7161,"slot_count":3,"fallback":{"kind":"extension","number":"190"}}')
-check "POST /$tenant_slug/parking-lots p16p (7160, slot 7161-7163) -> 201 (stato $ui_status: $(head -c 200 /root/ui-kp-lotto.body))" \
+check "POST /api/v1/parking-lots p16p (7160, slot 7161-7163) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 check "reload riuscito dopo interni e lotto, entro 30 s" wait_for 30 reload_ok_since "$kp_time"
 for x in 192 193 194 195 196; do
@@ -10690,8 +10741,8 @@ for x in 192 193 194 195 196; do
     ui_status=$(v1d kp-x DELETE "/api/v1/extensions/$x" "$acme_cookie")
     check "DELETE /api/v1/extensions/$x -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-ui_status=$(api kp-x DELETE "/$tenant_slug/parking-lots/p16p" "$acme_cookie")
-check "DELETE /$tenant_slug/parking-lots/p16p (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(v1d kp-x DELETE /api/v1/parking-lots/p16p "$acme_cookie")
+check "DELETE /api/v1/parking-lots/p16p -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$kp_time"
 
 echo "-- 18. segreti e audit: password di 192-196 assenti da log e audit; phone.keys, phone_template.set e phone_template.delete presenti"
@@ -12139,9 +12190,9 @@ check "PATCH /api/v1/extensions/180 hot_desk=true -> 200 (stato $ui_status)" tes
 ui_status=$(v1d pc-orario POST /api/v1/schedules "$acme_cookie" \
     '{"name":"pc16usempre","rules":[{"months":[1,2,3,4,5,6,7,8,9,10,11,12]}]}')
 check "POST /api/v1/schedules pc16usempre (tutti i mesi) -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(api_json pc-rg POST "/$tenant_slug/ring-groups" "$acme_cookie" \
+ui_status=$(v1d pc-rg POST /api/v1/ring-groups "$acme_cookie" \
     '{"name":"rg16u","strategy":"all","members":[{"extension":"178"},{"extension":"179"}],"ring_s":15,"no_answer":{"kind":"hangup","number":""}}')
-check "POST /ring-groups rg16u (178 e 179 tutti insieme) -> 201 (stato $ui_status: $(head -c 200 /root/ui-pc-rg.body))" \
+check "POST /api/v1/ring-groups rg16u (178 e 179 tutti insieme) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 check "rotta ct16u: DID $pc_did1 -> 178" ca_did ct16u "$pc_did1" extension 178
 check "rotta ct16u2: DID $pc_did2 -> 179" ca_did ct16u2 "$pc_did2" extension 179
@@ -12746,8 +12797,8 @@ for pc_rotta in ct16u ct16u2 ct16u3; do
     ui_status=$(v1d pc-x2 DELETE "/api/v1/inbound-routes/$pc_rotta" "$acme_cookie")
     check "DELETE /api/v1/inbound-routes/$pc_rotta -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-ui_status=$(api pc-x3 DELETE "/$tenant_slug/ring-groups/rg16u" "$acme_cookie")
-check "DELETE ring group rg16u (stato $ui_status)" test "$ui_status" = "204" -o "$ui_status" = "200"
+ui_status=$(v1d pc-x3 DELETE /api/v1/ring-groups/rg16u "$acme_cookie")
+check "DELETE /api/v1/ring-groups/rg16u -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(v1d pc-x4 DELETE /api/v1/schedules/pc16usempre "$acme_cookie")
 check "DELETE /api/v1/schedules/pc16usempre -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for x in 178 179 180; do
@@ -13901,9 +13952,9 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # (pezzo 6, /api/v1/presence…) la f4f, quelle della configurazione del
 # tenant (pezzo 7a: interni, postazioni, trunk, rotte, classi, orari,
 # impostazioni) le sezioni 16c-16v e la f4g: qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
-check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2 e 7a e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
+check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a e 7b e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
 echo "-- 2. errore unico: 401 senza sessione, 403 tenant_mismatch con Yggdrasil-Tenant sbagliato, 404 e 405 in JSON"
 ui_status=$(f4a_v1 anonimo GET /api/v1/users -)
@@ -16457,9 +16508,8 @@ check "trunk occupato: 486 sulle due strade, non 603 (Hangup(\${YGG_DIALCAUSE}))
     test "$f4d_classic_trunk $f4d_stasis_trunk" = "486 486"
 check "telefono occupato di $f4d_ext2 chiuso" f4d_ctl tel f4d-153b quit
 check "trunk occupato chiuso" f4d_ctl prov f4d-po quit
-ui_status=$(api_json f4d-casella PUT "/$tenant_slug/extensions/$f4d_ext2/voicemail" "$f4d_admin" \
-    '{"enabled":true,"pin":{"set":"481516"},"on_no_answer":true,"on_busy":false,"on_unavailable":false,"ring_seconds":5}')
-echo "   | f4d-casella: $ui_status $(head -c 300 /root/ui-f4d-casella.body)"
+ui_status=$(v1d f4d-casella PATCH "/api/v1/extensions/$f4d_ext2/voicemail" "$f4d_admin" \
+    "$(vm_box_body '{"enabled":true,"pin":"481516","on_no_answer":true,"on_busy":false,"on_unavailable":false,"ring_seconds":5}')")
 f4d_t=$(date +%s)
 check "casella vocale di $f4d_ext2 (solo nessuna risposta, 5 s) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito dopo la casella, entro 30 s" wait_for 30 reload_ok_since "$((f4d_t - 5))"
@@ -17933,23 +17983,22 @@ ui_status=$(v1d f4f-postazione PATCH "/api/v1/extensions/$f4f_desk" "$f4f_admin"
 check "PATCH /api/v1/extensions/$f4f_desk hot_desk=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(v1d f4f-pin PUT "/api/v1/extensions/$f4f_ext2/pin" "$f4f_admin" "{\"pin\":\"$f4f_pin\"}")
 check "PUT /api/v1/extensions/$f4f_ext2/pin -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api_json f4f-casella PUT "/$tenant_slug/extensions/$f4f_ext/voicemail" "$f4f_admin" \
-    '{"enabled":true,"pin":{"set":"506166"},"on_no_answer":true,"on_busy":false,"on_unavailable":false,"ring_seconds":10}')
-echo "   | f4f-casella: $ui_status $(head -c 300 /root/ui-f4f-casella.body)"
+ui_status=$(v1d f4f-casella PATCH "/api/v1/extensions/$f4f_ext/voicemail" "$f4f_admin" \
+    "$(vm_box_body '{"enabled":true,"pin":"506166","on_no_answer":true,"on_busy":false,"on_unavailable":false,"ring_seconds":10}')")
 check "casella vocale di $f4f_ext (nessuna risposta) -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api_json f4f-rg POST "/$tenant_slug/ring-groups" "$f4f_admin" \
+ui_status=$(v1d f4f-rg POST /api/v1/ring-groups "$f4f_admin" \
     "{\"name\":\"f4fgruppo\",\"number\":\"$f4f_rg\",\"strategy\":\"all\",\"members\":[{\"extension\":\"$f4f_ext\"},{\"extension\":\"$f4f_ext2\"}],\"ring_s\":15,\"no_answer\":{\"kind\":\"hangup\",\"number\":\"\"}}")
-check "POST /$tenant_slug/ring-groups f4fgruppo ($f4f_rg, tutti: $f4f_ext e $f4f_ext2) -> 201 (stato $ui_status: $(head -c 200 /root/ui-f4f-rg.body))" \
+check "POST /api/v1/ring-groups f4fgruppo ($f4f_rg, tutti: $f4f_ext e $f4f_ext2) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 for f4f_q in "$f4f_q3:$f4f_ext3" "$f4f_q2:$f4f_ext2"; do
     f4f_qn=${f4f_q%%:*}
     f4f_qm=${f4f_q#*:}
-    ui_status=$(api "f4f-coda-$f4f_qn" POST "/$tenant_slug/queues" "$f4f_admin" \
-        "number=$f4f_qn&display_name=Coda+F4f+$f4f_qm&strategy=ring_all&members=$f4f_qm")
-    check "POST /$tenant_slug/queues $f4f_qn (operatore $f4f_qm) -> 201 (stato $ui_status)" test "$ui_status" = "201"
-    ui_status=$(api_json "f4f-coda-imp-$f4f_qn" PUT "/$tenant_slug/queues/$f4f_qn/settings" "$f4f_admin" \
-        "{\"display_name\":\"Coda F4f $f4f_qm\",\"strategy\":\"ring_all\",\"members\":[\"$f4f_qm\"],\"announce_every_s\":0,\"agent_ring_s\":5,\"retry_s\":1,\"wrapup_s\":0,\"dynamic_agents\":[],\"max_wait_s\":10,\"on_timeout\":{\"kind\":\"hangup\",\"number\":\"\"},\"on_no_agents\":{\"kind\":\"hangup\",\"number\":\"\"}}")
-    check "PUT /$tenant_slug/queues/$f4f_qn/settings (attesa massima 10 s, uscite a tempo e «nessun operatore») -> 200 (stato $ui_status: $(head -c 200 "/root/ui-f4f-coda-imp-$f4f_qn.body"))" \
+    ui_status=$(v1d "f4f-coda-$f4f_qn" POST /api/v1/queues "$f4f_admin" \
+        "{\"number\":\"$f4f_qn\",\"display_name\":\"Coda F4f $f4f_qm\",\"strategy\":\"ring_all\",\"members\":[\"$f4f_qm\"]}")
+    check "POST /api/v1/queues $f4f_qn (operatore $f4f_qm) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+    ui_status=$(v1d "f4f-coda-imp-$f4f_qn" PATCH "/api/v1/queues/$f4f_qn" "$f4f_admin" \
+        "{\"display_name\":\"Coda F4f $f4f_qm\",\"strategy\":\"ring_all\",\"members\":[\"$f4f_qm\"],\"moh\":{\"kind\":\"system\"},\"join_sound\":null,\"announce_every_s\":0,\"announce_position\":false,\"announce_holdtime\":false,\"periodic_sound\":null,\"agent_ring_s\":5,\"retry_s\":1,\"wrapup_s\":0,\"dynamic_agents\":[],\"max_wait_s\":10,\"on_timeout\":{\"kind\":\"hangup\",\"number\":\"\"},\"max_len\":null,\"on_full\":null,\"on_no_agents\":{\"kind\":\"hangup\",\"number\":\"\"}}")
+    check "PATCH /api/v1/queues/$f4f_qn (attesa massima 10 s, uscite a tempo e «nessun operatore») -> 200 (stato $ui_status)" \
         test "$ui_status" = "200"
 done
 check "reload riuscito dopo interni, postazione, casella, ring group e code, entro 30 s" wait_for 30 reload_ok_since "$f4f_t"
@@ -17960,8 +18009,11 @@ check "il dialplan ha sys_dnd e sys_dndset per $f4f_ext, $f4f_ext2 e $f4f_ext3 e
     f4f_dnd_contexts_ok
 { ast_cli "dialplan show *76$f4f_ext@tenant-$tenant_slug-sys_internal"; ast_cli "dialplan show $f4f_ext2@tenant-$tenant_slug-sys_agent"; } 2>/dev/null |
     grep -F 'hint:' | sed 's/^/   | /' || true
+# Il reload dopo l'ultimo PATCH della coda può arrivare dopo il controllo di
+# reload_ok_since (soddisfatto da un reload precedente): si aspetta l'hint.
+f4f_hints_ok || ast_cli "dialplan show tenant-$tenant_slug-sys_agent" 2>&1 | grep -E "^ *'|hint" | head -n 20 | sed 's/^/   | sys_agent: /' || true
 check "hint *76{n} su Custom:ygg-dnd-$tenant_slug-{n} per $f4f_ext, $f4f_ext2, $f4f_ext3 e la postazione $f4f_desk; hint di $f4f_ext2 e $f4f_ext3 in sys_agent con Custom:ygg-dndq-$tenant_slug-{n}" \
-    f4f_hints_ok
+    wait_for 30 f4f_hints_ok
 for f4f_ph in "f4f-166 $f4f_user $f4f_password $f4f_port" "f4f-167 $f4f_user2 $f4f_password2 $f4f_port2" \
     "f4f-168 $f4f_user3 $f4f_password3 $f4f_port3" "f4f-169 $f4f_user_desk $f4f_password_desk $f4f_desk_port"; do
     read -r f4f_name f4f_u f4f_p f4f_po <<<"$f4f_ph"
@@ -18404,11 +18456,11 @@ for f4f_n in "$f4f_crm_id" "$f4f_reader_id"; do
 done
 f4f_t=$(date +%s)
 for f4f_n in "$f4f_q3" "$f4f_q2"; do
-    ui_status=$(api f4f-coda-via DELETE "/$tenant_slug/queues/$f4f_n" "$f4f_admin")
-    check "DELETE /$tenant_slug/queues/$f4f_n -> 200 o 204 (stato $ui_status)" test "$ui_status" = "200" -o "$ui_status" = "204"
+    ui_status=$(v1d f4f-coda-via DELETE "/api/v1/queues/$f4f_n" "$f4f_admin")
+    check "DELETE /api/v1/queues/$f4f_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-ui_status=$(api f4f-rg-via DELETE "/$tenant_slug/ring-groups/f4fgruppo" "$f4f_admin")
-check "DELETE /$tenant_slug/ring-groups/f4fgruppo -> 200 o 204 (stato $ui_status)" test "$ui_status" = "200" -o "$ui_status" = "204"
+ui_status=$(v1d f4f-rg-via DELETE /api/v1/ring-groups/f4fgruppo "$f4f_admin")
+check "DELETE /api/v1/ring-groups/f4fgruppo -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for f4f_n in "$f4f_ext" "$f4f_ext2" "$f4f_ext3" "$f4f_desk"; do
     ui_status=$(v1d f4f-interno-via DELETE "/api/v1/extensions/$f4f_n" "$f4f_admin")
     check "DELETE /api/v1/extensions/$f4f_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -18601,7 +18653,7 @@ check "applicazione f4g-config (Extensions, Trunks, Routes: Scrittura; Cdr: Lett
 f4g_reader_id=$(f4g_app app-lettore f4g-lettore '[{"module":"Extensions","level":"Elenco"}]' "$f4g_auth_reader")
 check "applicazione f4g-lettore (solo Extensions: Elenco) con un token" test -n "$f4g_reader_id" -a -s "$f4g_auth_reader"
 ui_status=$(f4g_v1 openapi GET /api/v1/openapi.json -)
-f4g_out=$(f4g_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings"))))')
+f4g_out=$(f4g_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings")) and not (p.startswith("/api/v1/extensions/") and p.endswith("/voicemail") or p.startswith("/api/v1/settings/recordings"))))')
 echo "   | f4g-openapi: $ui_status, $(tr '|' '\n' <<<"$f4g_out" | grep -c .) rotte con i prefissi di 7a"
 diff <(tr '|' '\n' <<<"$f4g_routes_expected") <(tr '|' '\n' <<<"$f4g_out") | sed 's/^/   | /' || true
 check "GET /api/v1/openapi.json -> 200; le rotte con i prefissi di 7a sono esattamente le 66 del §15 (stato $ui_status)" \
