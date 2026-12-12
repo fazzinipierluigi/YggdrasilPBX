@@ -21,8 +21,9 @@ pub struct ApiError {
     pub field: Option<&'static str>,
     /// Solo per `in_use`: chi usa l'elemento.
     pub users: Option<Vec<String>>,
-    /// Solo per `import_rejected`: le righe rifiutate (in una scatola: il
-    /// tipo resta sotto i 128 byte di `clippy::result_large_err`).
+    /// Solo per `import_rejected` e per i 422 di tasti e file personalizzati:
+    /// le righe rifiutate (in una scatola: il tipo resta sotto i 128 byte di
+    /// `clippy::result_large_err`).
     pub rows: Option<Box<[serde_json::Value]>>,
     /// Solo per `rate_limited`: secondi da aspettare (`Retry-After`).
     pub retry_after: Option<u64>,
@@ -42,7 +43,7 @@ pub struct ErrorDetail {
     /// `method_not_allowed`, `user_required`, `token_expired`,
     /// `token_revoked`, `application_disabled`, `rate_limited`,
     /// `limit_reached`, `import_rejected`, `too_many_connections`,
-    /// `unavailable`, `internal`; dei comandi sulle chiamate
+    /// `unavailable`, `insufficient_storage`, `internal`; dei comandi sulle chiamate
     /// `extension_not_allowed`, `call_not_controllable`,
     /// `call_not_answered`, `not_a_party`, `already_held`, `not_held`,
     /// `transfer_in_progress`, `no_transfer`, `click_to_call_pending`,
@@ -57,7 +58,9 @@ pub struct ErrorDetail {
     /// Chi usa l'elemento (solo `in_use`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub users: Option<Vec<String>>,
-    /// Righe rifiutate (solo `import_rejected`).
+    /// Righe rifiutate: `import_rejected` (una per riga importata), tasti non
+    /// validi (`{"module", "index", "message"}`) e file personalizzato non
+    /// valido (`{"line", "message"}`, `line` può essere `null`).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Vec<Object>>)]
     pub rows: Option<Vec<serde_json::Value>>,
@@ -261,6 +264,20 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Secondi di `Retry-After` di un rendering occupato (come il 503 del
+/// provisioning pubblico).
+const RENDER_RETRY_AFTER_S: u64 = 5;
+
+/// Le righe di un errore per riga (tasti, file personalizzato): i campi di
+/// oggi, un valore JSON ciascuna. Un valore che non si serializza (non
+/// succede: sono numeri e testo) diventa `null`.
+fn rows_of<T: Serialize>(errors: &[T]) -> Box<[serde_json::Value]> {
+    errors
+        .iter()
+        .map(|error| serde_json::to_value(error).unwrap_or(serde_json::Value::Null))
+        .collect()
+}
+
 impl From<ServiceError> for ApiError {
     fn from(error: ServiceError) -> Self {
         let status = error.status();
@@ -282,11 +299,18 @@ impl From<ServiceError> for ApiError {
                 Self::new(status, "validation", message).with_field(field)
             }
             ServiceError::TooMany { message } => Self::new(status, "validation", message),
-            ServiceError::KeyErrors(_) => {
-                Self::new(status, "validation", "Alcuni tasti non sono validi.")
+            // Il dettaglio per tasto e per riga sta in `rows` (spec 8a §19),
+            // con i campi di oggi; il messaggio resta generico.
+            ServiceError::KeyErrors(errors) => {
+                let mut api = Self::new(status, "validation", "Alcuni tasti non sono validi.");
+                api.rows = Some(rows_of(&errors));
+                api
             }
-            ServiceError::TemplateErrors(_) => {
-                Self::new(status, "validation", "Il file personalizzato non è valido.")
+            ServiceError::TemplateErrors(errors) => {
+                let mut api =
+                    Self::new(status, "validation", "Il file personalizzato non è valido.");
+                api.rows = Some(rows_of(&errors));
+                api
             }
             ServiceError::NotFound => Self::new(status, "not_found", "Elemento non trovato."),
             ServiceError::FileMissing { message } => Self::new(status, "not_found", message),
@@ -338,10 +362,22 @@ impl From<ServiceError> for ApiError {
             // Asterisk non raggiungibile per AstDB: nulla è cambiato, si può
             // riprovare (spec 7a §6.4).
             ServiceError::Unavailable { message } => Self::new(status, "unavailable", message),
-            ServiceError::RenderBusy
-            | ServiceError::NoSpace { .. }
-            | ServiceError::Failed { .. }
-            | ServiceError::Internal => Self::new(status, "internal", "Errore interno."),
+            // Lo spazio della libreria è finito: il messaggio del servizio dice
+            // quanto serve e quanto resta, senza percorsi (spec 8a §19).
+            ServiceError::NoSpace { message } => Self::new(status, "insufficient_storage", message),
+            // Troppi rendering insieme: si riprova fra poco (`Retry-After: 5`).
+            ServiceError::RenderBusy => {
+                let mut api = Self::new(
+                    status,
+                    "unavailable",
+                    "Troppi rendering in corso: riprova fra poco.",
+                );
+                api.retry_after = Some(RENDER_RETRY_AFTER_S);
+                api
+            }
+            ServiceError::Failed { .. } | ServiceError::Internal => {
+                Self::new(status, "internal", "Errore interno.")
+            }
         }
     }
 }
@@ -349,6 +385,8 @@ impl From<ServiceError> for ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yggdrasil_telephony::provisioning::KeyError;
+    use yggdrasil_telephony::provisioning::custom::TemplateError;
 
     #[test]
     fn malformed_is_422_with_field() {
@@ -380,5 +418,73 @@ mod tests {
         assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(error.code, "validation");
         assert_eq!(error.field, Some("hot_desk"));
+    }
+
+    #[test]
+    fn key_errors_have_rows() {
+        let error = ApiError::from(ServiceError::KeyErrors(vec![KeyError {
+            module: 1,
+            index: 3,
+            message: "numero non valido".to_string(),
+        }]));
+        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code, "validation");
+        assert_eq!(error.message, "Alcuni tasti non sono validi.");
+        let rows = error.rows.expect("righe");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0],
+            serde_json::json!({"module": 1, "index": 3, "message": "numero non valido"})
+        );
+    }
+
+    #[test]
+    fn template_errors_have_rows() {
+        let error = ApiError::from(ServiceError::TemplateErrors(vec![
+            TemplateError {
+                line: Some(4),
+                message: "parentesi non chiusa".to_string(),
+            },
+            TemplateError {
+                line: None,
+                message: "file troppo lungo".to_string(),
+            },
+        ]));
+        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code, "validation");
+        assert_eq!(error.message, "Il file personalizzato non è valido.");
+        let rows = error.rows.expect("righe");
+        assert_eq!(
+            rows[0],
+            serde_json::json!({"line": 4, "message": "parentesi non chiusa"})
+        );
+        assert_eq!(
+            rows[1],
+            serde_json::json!({"line": null, "message": "file troppo lungo"})
+        );
+    }
+
+    #[test]
+    fn no_space_is_507() {
+        let error = ApiError::from(ServiceError::NoSpace {
+            message: "Servono 10 MiB, ne restano 2.".to_string(),
+        });
+        assert_eq!(error.status, StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(error.code, "insufficient_storage");
+        assert_eq!(error.message, "Servono 10 MiB, ne restano 2.");
+        assert_eq!(error.field, None);
+    }
+
+    #[test]
+    fn render_busy_is_503_retry_after_5() {
+        let error = ApiError::from(ServiceError::RenderBusy);
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.code, "unavailable");
+        assert_eq!(error.retry_after, Some(5));
+        let response = error.into_response();
+        assert_eq!(
+            response.headers().get(header::RETRY_AFTER),
+            Some(&HeaderValue::from_static("5"))
+        );
     }
 }

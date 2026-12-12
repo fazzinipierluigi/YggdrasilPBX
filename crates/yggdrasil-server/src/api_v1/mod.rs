@@ -5,7 +5,9 @@
 //! `ROUTES` dei moduli della configurazione del tenant (pezzo 7a:
 //! [`extensions`], [`trunks`], [`call_routes`], [`classes`], [`schedules`],
 //! [`settings`]; pezzo 7b: [`sounds`], [`ivrs`], [`ring_groups`], [`paging`],
-//! [`parking`], [`conferences`], [`voicemail`], [`recordings`], [`queues`]).
+//! [`parking`], [`conferences`], [`voicemail`], [`recordings`], [`queues`];
+//! pezzo 8a: [`phones`], [`provisioning`], [`phone_files`],
+//! [`platform_provisioning`]).
 //! Da lì nascono il router e i controlli d'inventario (ogni
 //! rotta è nell'OpenAPI e dichiara il permesso): aggiungere una rotta v1 vuol
 //! dire aggiungere una riga a una di quelle liste, il suo `#[utoipa::path]`
@@ -32,6 +34,15 @@ macro_rules! declare {
     };
 }
 
+/// Dichiara una rotta della piattaforma (`platform!("GET /api/v1/platform/…")`,
+/// una [`PlatformRoute`] nell'inventario). Definita prima dei moduli, come
+/// `declare!`, così la usano anche i moduli figli.
+macro_rules! platform {
+    ($route:literal) => {
+        inventory::submit! { $crate::api_v1::PlatformRoute { route: $route } }
+    };
+}
+
 pub mod applications;
 pub mod call_routes;
 pub mod calls;
@@ -50,8 +61,12 @@ mod page;
 pub mod paging;
 pub mod parking;
 pub mod personal;
+pub mod phone_files;
+pub mod phones;
 pub mod platform;
+pub mod platform_provisioning;
 pub mod presence;
+pub mod provisioning;
 pub mod queues;
 pub mod recordings;
 pub mod ring_groups;
@@ -544,12 +559,6 @@ pub struct PlatformRoute {
 
 inventory::collect!(PlatformRoute);
 
-macro_rules! platform {
-    ($route:literal) => {
-        inventory::submit! { PlatformRoute { route: $route } }
-    };
-}
-
 platform!("GET /api/v1/platform/tenants/{slug}/users");
 platform!("POST /api/v1/platform/tenants/{slug}/users");
 platform!("PUT /api/v1/platform/tenants/{slug}/users/{id}/roles");
@@ -911,10 +920,14 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(voicemail::ROUTES)
         .chain(recordings::ROUTES)
         .chain(queues::ROUTES)
+        .chain(phones::ROUTES)
+        .chain(provisioning::ROUTES)
+        .chain(phone_files::ROUTES)
+        .chain(platform_provisioning::ROUTES)
 }
 
 /// OpenAPI 3.1 dell'API v1, con la versione del pacchetto: [`ApiDoc`] più i
-/// `Doc` dei moduli dei pezzi 7a e 7b. Uno schema di un tipo di dominio compare
+/// `Doc` dei moduli dei pezzi 7a, 7b e 8a. Uno schema di un tipo di dominio compare
 /// solo se un percorso o un `Doc` lo usa.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut document = ApiDoc::openapi();
@@ -933,6 +946,10 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(voicemail::Doc::openapi());
     document.merge(recordings::Doc::openapi());
     document.merge(queues::Doc::openapi());
+    document.merge(phones::Doc::openapi());
+    document.merge(provisioning::Doc::openapi());
+    document.merge(phone_files::Doc::openapi());
+    document.merge(platform_provisioning::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(

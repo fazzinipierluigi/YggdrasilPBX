@@ -21,10 +21,11 @@ use yggdrasil_server::provisioning::rebuild_index;
 use yggdrasil_server::services::{audit, platform_audit};
 use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
+use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{create_extension, find_extension, set_allowed_networks};
 use yggdrasil_telephony::provisioning::{
-    FetchScheme, LastFetch, Mac, PlatformProvisioning, full_message, note_unknown, peek_settings,
-    record_fetch, save_platform,
+    FetchScheme, LastFetch, Mac, PhoneInput, PlatformProvisioning, Transport, create_phone,
+    full_message, note_unknown, peek_settings, record_fetch, save_platform,
 };
 
 const OWN_IP: &str = "198.51.100.7";
@@ -2710,4 +2711,55 @@ async fn permissions_unchanged() {
         call(&fx, Method::GET, &uri, &cookie, None).await.json()["transport"],
         "udp"
     );
+}
+
+/// Pezzo 8a, Task 1 (anti-obiettivo §4): il 409 sul MAC già nell'inventario ha
+/// il testo del dominio, uguale in ogni forma del MAC, e non cita altro.
+/// L'inventario è per tenant: lo stesso MAC in un altro tenant non è un
+/// conflitto (non c'è un 409 «MAC di un altro tenant»), e lì il doppione ha
+/// lo stesso testo.
+#[tokio::test]
+async fn duplicate_mac_text_is_fixed_and_inventory_is_per_tenant() {
+    const TEXT: &str = "Il telefono 80:5e:c0:aa:16:01 è già nell'inventario";
+    let fx = fixture().await;
+    let cookie = writer(&fx).await;
+    let created = call(
+        &fx,
+        Method::POST,
+        "/acme/phones",
+        &cookie,
+        Some(phone_body("805ec0aa1601", "T54W", None)),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    for form in ["805ec0aa1601", "80:5E:C0:AA:16:01", "80-5e-c0-aa-16-01"] {
+        let duplicate = call(
+            &fx,
+            Method::POST,
+            "/acme/phones",
+            &cookie,
+            Some(phone_body(form, "T54W", None)),
+        )
+        .await;
+        assert_eq!(duplicate.status, StatusCode::CONFLICT, "{form}");
+        assert_eq!(duplicate.body, TEXT, "{form}");
+    }
+    let beta = fx.state.mongo.tenant(&TenantSlug::parse("beta").unwrap());
+    apply_pending(&beta, &TELEPHONY_MIGRATIONS).await.unwrap();
+    let input = PhoneInput {
+        mac: MAC.to_string(),
+        vendor: Vendor::Yealink,
+        model: "T54W".to_string(),
+        extension: None,
+        transport: Transport::Udp,
+        label: None,
+        extra_lines: None,
+        expansion_modules: None,
+        overrides: None,
+    };
+    create_phone(&beta, &input).await.unwrap();
+    match create_phone(&beta, &input).await {
+        Err(TelephonyError::Conflict(message)) => assert_eq!(message, TEXT),
+        other => panic!("atteso Conflict: {other:?}"),
+    }
 }

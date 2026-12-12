@@ -16,13 +16,18 @@ use crate::users_service::{Fx, add_user, fixture};
 
 use axum::Router;
 use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::response::IntoResponse;
+use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use serde_json::Value;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tower::ServiceExt;
 use yggdrasil_acl::{Level, Module};
+use yggdrasil_auth::platform_admin::create_platform_admin;
+use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, create_session};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::services::audit::{self, AuditEntry};
 use yggdrasil_server::{AppState, TenantContext};
 
@@ -48,6 +53,53 @@ impl ConfigFx {
     /// finto).
     pub(crate) fn router(&self) -> Router {
         yggdrasil_server::api_v1::router(self.fx.state.clone())
+    }
+
+    /// Router della v1 come `router`, con lo strato di `ClientAddr` (`x-test-ip`,
+    /// come in `firmware_api`): le scritture della piattaforma lo vogliono. Un
+    /// valore in `x-test-ip` diverso da [`TEST_IP`] si manda con `send_raw`;
+    /// senza l'intestazione il client manca e la scrittura è 403. La variante
+    /// senza strato è `router`.
+    pub(crate) fn router_with_client(&self) -> Router {
+        with_client_layer(self.router())
+    }
+
+    /// Cookie di un nuovo amministratore della piattaforma (nome utente
+    /// diverso a ogni chiamata), da dare come `Auth::Cookie` alle rotte
+    /// `/api/v1/platform/…` e alle rotte interne `/platform/…` del pannello.
+    pub(crate) async fn platform_cookie(&self) -> String {
+        self.platform_admin().await.1
+    }
+
+    /// Come `platform_cookie`, con l'id dell'amministratore (l'attore
+    /// dell'audit della piattaforma).
+    pub(crate) async fn platform_admin(&self) -> (String, String) {
+        let control = self.fx.state.mongo.control();
+        let username = format!("piattaforma-{}", uuid::Uuid::new_v4().simple());
+        let admin = create_platform_admin(&control, "Root", &username, None, "password123")
+            .await
+            .unwrap();
+        let session = create_session(
+            &control,
+            PLATFORM_SESSIONS_COLLECTION,
+            &admin.admin_id,
+            Duration::from_secs(3600),
+        )
+        .await
+        .unwrap();
+        let jar = SignedCookieJar::new(self.fx.state.key.clone()).add(Cookie::new(
+            PLATFORM_SESSION_COOKIE_NAME.to_string(),
+            session.token,
+        ));
+        let cookie = jar
+            .into_response()
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .unwrap()
+            .to_string();
+        (admin.admin_id, cookie)
     }
 
     /// Sessione di un nuovo utente di `acme` con i ruoli `roles`.
@@ -89,6 +141,76 @@ impl ConfigFx {
     pub(crate) async fn audit_all(&self) -> Vec<AuditEntry> {
         audit::list(&self.fx.tenant.db).await.unwrap()
     }
+}
+
+/// Indirizzo del client che `with_client_layer` mette in `ClientAddr` quando la
+/// richiesta non porta un suo `x-test-ip`.
+pub(crate) const TEST_IP: &str = "127.0.0.1";
+
+/// `router` con lo strato di `ClientAddr` dei test: l'IP è quello di
+/// `x-test-ip` (come in `firmware_api`), assente l'intestazione nessun
+/// `ClientAddr`, come senza lo strato di `run`. Vale per ogni router, v1,
+/// pannello o completo.
+pub(crate) fn with_client_layer(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(
+        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+            let client = request
+                .headers()
+                .get("x-test-ip")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<std::net::IpAddr>().ok());
+            if let Some(client) = client {
+                request
+                    .extensions_mut()
+                    .insert(yggdrasil_server::ClientAddr(client));
+            }
+            next.run(request).await
+        },
+    ))
+}
+
+/// Log del processo di prova, per cercarci i segreti che non devono esserci.
+#[derive(Clone, Default)]
+pub(crate) struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl LogCapture {
+    /// Tutto ciò che il processo ha scritto nel log finora.
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Sottoscrittore globale del processo di prova (livello `TRACE`, senza
+/// colori), installato una volta sola: raccoglie anche i compiti avviati dal
+/// router. Si chiama all'inizio di ogni test che cerca un segreto nel log;
+/// più chiamate danno lo stesso `LogCapture`.
+pub(crate) fn capture_logs() -> LogCapture {
+    static CAPTURE: OnceLock<LogCapture> = OnceLock::new();
+    CAPTURE
+        .get_or_init(|| {
+            let capture = LogCapture::default();
+            let writer = capture.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("un solo subscriber globale per processo di prova");
+            capture
+        })
+        .clone()
 }
 
 /// `acme` e `beta` pronti.
@@ -357,4 +479,33 @@ async fn config_fixture_works() {
     assert!(!reload_notified(cfx.state()).await);
     cfx.state().asterisk_reload.notify_one();
     assert!(reload_notified(cfx.state()).await);
+}
+
+/// Gli aiuti della piattaforma: il cookie vale per le rotte della
+/// piattaforma, lo strato di `ClientAddr` c'è solo se la richiesta porta
+/// `x-test-ip`, il log si cattura una volta sola.
+#[tokio::test]
+async fn platform_helpers_work() {
+    let capture = capture_logs();
+    let again = capture_logs();
+    tracing::info!("riga di prova del log catturato");
+    assert!(capture.text().contains("riga di prova del log catturato"));
+    assert!(again.text().contains("riga di prova del log catturato"));
+
+    let cfx = config_fixture().await;
+    let (admin_id, cookie) = cfx.platform_admin().await;
+    assert!(!admin_id.is_empty());
+    let auth = Auth::Cookie(cookie);
+    let uri = "/api/v1/platform/tenants/acme/roles";
+    let reply = send(&cfx.router(), "GET", uri, &auth, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let second = cfx.platform_cookie().await;
+    assert_ne!(second, "");
+    // Una richiesta con `x-test-ip` passa dallo strato, una senza no: il
+    // router con lo strato lascia comunque passare le letture.
+    let client = cfx.router_with_client();
+    let reply = send_raw(&client, "GET", uri, &auth, &[("x-test-ip", TEST_IP)], None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let reply = send(&client, "GET", uri, &auth, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 }

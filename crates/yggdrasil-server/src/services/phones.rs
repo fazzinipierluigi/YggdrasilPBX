@@ -27,6 +27,7 @@ use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize, Serializer};
+use utoipa::ToSchema;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::custom::{
@@ -53,6 +54,15 @@ use yggdrasil_telephony::provisioning::{
 use yggdrasil_telephony::security::Cidr;
 use yggdrasil_telephony::sip_tls::{Srtp, load_sip_tls};
 
+// Servizi `patch*` della v1 (pezzo 8a, spec §24): moduli figli, così vedono i
+// privati di questo; ognuno lo scrive un task diverso.
+mod phone_patch;
+mod platform_patch;
+mod settings_patch;
+pub use phone_patch::*;
+pub use platform_patch::*;
+pub use settings_patch::*;
+
 /// Token mascherato nell'URL mostrato senza `Phones: Scrittura`.
 pub const MASKED_TOKEN: &str = "********";
 
@@ -74,7 +84,7 @@ fn date<S: Serializer>(at: &Option<DateTime>, s: S) -> Result<S::Ok, S::Error> {
 }
 
 /// Riga dell'elenco dei telefoni.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct PhoneRow {
     /// `80:5e:c0:aa:16:01`.
     pub mac: String,
@@ -83,11 +93,13 @@ pub struct PhoneRow {
     pub extension: Option<String>,
     pub label: Option<String>,
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub last_fetch_at: Option<DateTime>,
     pub last_fetch_ip: Option<String>,
     pub last_fetch_scheme: Option<FetchScheme>,
     /// Ultimo scaricamento della directory (pezzo 8).
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub last_directory_at: Option<DateTime>,
 }
 
@@ -95,7 +107,7 @@ pub struct PhoneRow {
 /// JSON; quelli dei tasti ([`KeyWarning`]) oggetti con `type`, posizione e
 /// motivo (`tasto_orfano`, `linea_senza_interno`, `modulo_non_montato`,
 /// `codice_coda_senza_code`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub enum PhoneWarning {
     /// La piattaforma non ha configurato il provisioning (o manca l'host SIP).
     #[serde(rename = "provisioning_spento")]
@@ -141,7 +153,7 @@ pub enum PhoneWarning {
 }
 
 /// File personalizzato del modello del telefono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum FileTemplateKind {
     None,
@@ -160,7 +172,7 @@ impl From<TemplateMode> for FileTemplateKind {
 
 /// Firmware del telefono (spec §9.5): versione desiderata e sua origine,
 /// versione letta dallo User-Agent dell'ultimo scaricamento, stato.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct FirmwareDetail {
     pub desired: Option<String>,
     pub source: FirmwareSource,
@@ -169,7 +181,7 @@ pub struct FirmwareDetail {
 }
 
 /// Da dove vengono i tasti del telefono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum KeysSource {
     /// Il modello dei tasti del tenant.
@@ -191,7 +203,7 @@ impl From<KeysOrigin> for KeysSource {
 }
 
 /// Modulo di espansione di un modello del catalogo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ExpansionRow {
     pub name: String,
     pub keys: u16,
@@ -199,7 +211,7 @@ pub struct ExpansionRow {
 }
 
 /// Modello del catalogo (`GET /{slug}/phones/models`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ModelRow {
     pub vendor: Vendor,
     pub model: String,
@@ -212,7 +224,7 @@ pub struct ModelRow {
 }
 
 /// I tasti seguono il modello del tenant o sono propri del telefono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum KeysMode {
     Inherit,
@@ -224,7 +236,7 @@ pub type ResolvedKeyRow = ResolvedKey;
 
 /// Tasti del telefono: quelli salvati (del modello del tenant con
 /// `inherit`, propri con `custom`), quelli che il file scrive e gli avvisi.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct PhoneKeysView {
     pub mode: KeysMode,
     pub keys: Vec<Key>,
@@ -234,7 +246,7 @@ pub struct PhoneKeysView {
 
 /// Corpo di `PUT /{slug}/phones/{mac}/keys`: `{"mode": "inherit"}` o
 /// `{"mode": "custom", "keys": [...]}`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct KeysInput {
     pub mode: KeysMode,
     #[serde(default)]
@@ -242,7 +254,7 @@ pub struct KeysInput {
 }
 
 /// Modello dei tasti del tenant nell'elenco.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct TemplateRow {
     pub vendor: Vendor,
     pub model: String,
@@ -253,19 +265,21 @@ pub struct TemplateRow {
 }
 
 /// Modello dei tasti del tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct TemplateView {
     pub vendor: Vendor,
     pub model: String,
     pub keys: Vec<Key>,
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub updated_at: Option<DateTime>,
 }
 
 /// Ultimo scaricamento come lo mostra il dettaglio.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct FetchView {
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub at: Option<DateTime>,
     pub ip: String,
     pub file: String,
@@ -276,16 +290,17 @@ pub struct FetchView {
 /// Ultima richiesta rifiutata: fuori dalle reti del tenant (`reason`
 /// assente) o configurazione cifrata in HTTP in chiaro
 /// (`secure_config_over_http`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct RefusedView {
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub at: Option<DateTime>,
     pub ip: String,
     pub reason: Option<RefusedReason>,
 }
 
 /// SRTP di una linea come nel JSON (`off`, `optional`, `mandatory`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SrtpView {
     Off,
@@ -305,7 +320,7 @@ impl From<Srtp> for SrtpView {
 
 /// Linea con un interno come la scrive il file del telefono: trasporto,
 /// porta e SRTP effettivi (spec §10.1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct LineView {
     pub line: u8,
     pub extension: String,
@@ -316,9 +331,10 @@ pub struct LineView {
 
 /// Ultimo scaricamento della directory come lo mostra il dettaglio (pezzo
 /// 8): mai il testo cercato, nomi o numeri; mai `last_personal`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct DirectoryFetchView {
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub at: Option<DateTime>,
     pub ip: String,
     /// `yealink`, `snom_tbook`, `snom_minibrowser`, `grandstream`, `fanvil`,
@@ -333,7 +349,7 @@ pub struct DirectoryFetchView {
 }
 
 /// Un URL della directory servito al telefono, con il token a `<token>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct DirectoryUrlView {
     /// Nome del file (`yealink-rubrica.xml`, `directory.json`…).
     pub name: String,
@@ -341,7 +357,7 @@ pub struct DirectoryUrlView {
 }
 
 /// Directory del telefono: i formati che riceve (spec §13.1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct PhoneDirectoryView {
     pub formats: Vec<DirectoryUrlView>,
 }
@@ -427,7 +443,7 @@ pub struct PhoneDetail {
 
 /// Impostazioni del provisioning del tenant come le vede la pagina.
 /// `Debug` è scritto a mano: mai il token nei log (spec §4 e §9.6).
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ProvisioningView {
     /// `<public_url>/_prov/<token>/`, con il token a [`MASKED_TOKEN`] senza
     /// `Phones: Scrittura`; `None` con il provisioning spento.
@@ -442,6 +458,7 @@ pub struct ProvisioningView {
     pub enabled: bool,
     /// Fine della validità del token precedente, se è ancora valido.
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub previous_until: Option<DateTime>,
     /// Host SIP del tenant (prevale su quello di piattaforma).
     pub sip_host: Option<String>,
@@ -490,7 +507,7 @@ impl std::fmt::Debug for ProvisioningView {
 }
 
 /// Telefono sconosciuto, con i suggerimenti per il form «Aggiungi».
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct UnknownRow {
     /// `80:5e:c0:aa:16:01`.
     pub mac: String,
@@ -501,8 +518,10 @@ pub struct UnknownRow {
     pub ip: String,
     pub user_agent: String,
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub first_seen: Option<DateTime>,
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub last_seen: Option<DateTime>,
     pub count: u32,
 }
@@ -1372,12 +1391,13 @@ pub const EXTRA_REPEAT_WARNING: &str = "Fanvil e Poly non ammettono di ripetere 
      scritta nel file: per cambiarla usa «File intero»";
 
 /// Riga dell'elenco dei file personalizzati: mai la sorgente.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct FileTemplateRow {
     pub vendor: Vendor,
     pub model: String,
     pub mode: TemplateMode,
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub updated_at: Option<DateTime>,
     /// C'è un errore di rendering su un telefono vero (`last_error`).
     pub error: bool,
@@ -1386,9 +1406,10 @@ pub struct FileTemplateRow {
 }
 
 /// Ultimo errore di rendering su un telefono vero, già ripulito.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct TemplateFailureView {
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub at: Option<DateTime>,
     /// `80:5e:c0:aa:16:01`.
     pub mac: String,
@@ -1397,13 +1418,14 @@ pub struct TemplateFailureView {
 
 /// File personalizzato con la sorgente (solo con `Phones: Scrittura`).
 /// `Debug` scritto a mano: la sorgente può contenere segreti.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct FileTemplateView {
     pub vendor: Vendor,
     pub model: String,
     pub mode: TemplateMode,
     pub source: String,
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub updated_at: Option<DateTime>,
     pub last_error: Option<TemplateFailureView>,
 }
@@ -1423,7 +1445,7 @@ impl std::fmt::Debug for FileTemplateView {
 
 /// Corpo di `PUT /{slug}/phone-files/{vendor}/{model}`. `Debug` a mano:
 /// mai la sorgente.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct FileTemplateInput {
     pub mode: TemplateMode,
     pub source: String,
@@ -1440,7 +1462,7 @@ impl std::fmt::Debug for FileTemplateInput {
 
 /// File personalizzato salvato e gli avvisi (telefoni veri per cui non
 /// funziona, «Aggiunte» di Fanvil e Poly).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct SavedTemplate {
     pub template: FileTemplateView,
     pub warnings: Vec<String>,
@@ -1449,7 +1471,7 @@ pub struct SavedTemplate {
 /// Anteprima di un file personalizzato non salvato: il file come lo
 /// riceverebbe il telefono, con password e token mascherati; con un errore
 /// il file generato e gli errori.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct TemplatePreview {
     pub text: String,
     pub errors: Vec<TemplateError>,
@@ -1803,7 +1825,7 @@ pub async fn preview_file_template(
 /// Scelta del tenant per un modello come la mostra e la riceve la REST:
 /// `{"type": "platform"}` (nessuna scelta), `{"type": "off"}`,
 /// `{"type": "version", "version": …}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FirmwareChoiceInput {
     Platform,
@@ -1824,7 +1846,7 @@ impl From<Option<&FirmwareChoice>> for FirmwareChoiceInput {
 }
 
 /// Firmware di un modello per il tenant (`GET /{slug}/firmware`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct FirmwareRow {
     pub vendor: Vendor,
     pub model: String,
@@ -2087,7 +2109,7 @@ pub const DIRECTORY_MAC_PLACEHOLDER: &str = "<mac>";
 
 /// URL d'esempio di un formato della directory; `vendor` `None`: il JSON,
 /// servito a tutti.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct DirectoryFormatExample {
     pub vendor: Option<Vendor>,
     pub url: String,
@@ -2095,7 +2117,7 @@ pub struct DirectoryFormatExample {
 
 /// Impostazioni della directory per i telefoni come le vedono REST,
 /// pannello e TUI (spec §10.1 e §13.1). `Debug` a mano: mai il token.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct DirectorySettingsView {
     pub enabled: bool,
     pub extensions: bool,
@@ -2105,6 +2127,7 @@ pub struct DirectorySettingsView {
     pub refresh_min: u32,
     pub outside_prefix: String,
     #[serde(serialize_with = "date")]
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub updated_at: Option<DateTime>,
     pub updated_by: Option<String>,
     /// URL d'esempio del JSON, con il token solo per `Phones: Scrittura`
@@ -2144,7 +2167,7 @@ impl std::fmt::Debug for DirectorySettingsView {
 
 /// Corpo del salvataggio: i campi di spec §10.1; un campo assente prende
 /// il predefinito (sostituzione dell'intero documento).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct DirectorySettingsInput {
     pub enabled: bool,

@@ -43,6 +43,7 @@ pub mod cdr;
 mod config;
 pub mod contacts;
 pub mod events;
+pub mod firmware_upload;
 mod health;
 mod lifecycle;
 pub mod logging;

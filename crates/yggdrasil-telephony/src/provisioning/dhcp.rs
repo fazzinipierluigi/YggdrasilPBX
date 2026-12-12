@@ -15,6 +15,7 @@ pub struct TftpTarget {
 }
 
 /// Una riga della guida: opzione, produttori, valore e nota.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DhcpHint {
     pub option: u8,

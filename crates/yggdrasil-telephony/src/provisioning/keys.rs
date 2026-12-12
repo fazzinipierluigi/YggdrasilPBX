@@ -12,6 +12,7 @@ use crate::config_gen::DND_TOGGLE_CODE;
 pub const MAX_LABEL: usize = 20;
 
 /// Codici di servizio del PBX richiamabili da un tasto.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceCode {
@@ -53,6 +54,7 @@ impl ServiceCode {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyKind {
@@ -80,6 +82,7 @@ pub const DIRECTORY_KEY_LABEL: &str = "Rubrica";
 
 /// Tasto salvato: `module` 0 è il telefono, 1… i moduli di espansione;
 /// `index` parte da 1.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
     pub module: u8,
@@ -106,6 +109,7 @@ pub struct KeyContext {
 }
 
 /// Errore di validazione di un tasto, con la sua posizione.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeyError {
     pub module: u8,
@@ -257,6 +261,7 @@ pub fn validate_keys(
 }
 
 /// Azione di un tasto per i generatori.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyAction {
@@ -275,6 +280,7 @@ pub enum KeyAction {
     Directory,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedKey {
     pub module: u8,
@@ -285,6 +291,7 @@ pub struct ResolvedKey {
 }
 
 /// Avviso della risoluzione: il tasto (tranne i codici di coda) non va nel file.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type")]
 pub enum KeyWarning {

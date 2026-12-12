@@ -66,6 +66,9 @@
 
 use crate::ClientAddr;
 use crate::auth::TenantUser;
+use crate::firmware_upload::{
+    FirmwareCheckQuery, FirmwareUploadQuery, check_size, declared_length, upload_params,
+};
 use crate::platform_auth::PlatformAdminId;
 use crate::services::ServiceError;
 use crate::services::firmware;
@@ -636,18 +639,6 @@ async fn put_platform(
     Ok(Json(service::platform(&state).await?).into_response())
 }
 
-/// Query di `POST /platform/firmware`: tutto facoltativo qui, la
-/// validazione (422) è del servizio.
-#[derive(Debug, Default, Deserialize)]
-struct FirmwareUploadQuery {
-    vendor: Option<String>,
-    version: Option<String>,
-    models: Option<String>,
-    file_name: Option<String>,
-    sha256: Option<String>,
-    note: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 struct FirmwarePath {
     short_id: String,
@@ -677,22 +668,6 @@ async fn firmware_library(State(state): State<AppState>) -> Result<Response, Ser
     Ok(Json(firmware::library(&state).await?).into_response())
 }
 
-fn upload_params(query: FirmwareUploadQuery) -> firmware::UploadParams {
-    firmware::UploadParams {
-        vendor: query.vendor.unwrap_or_default(),
-        version: query.version.unwrap_or_default(),
-        models: query
-            .models
-            .unwrap_or_default()
-            .split(',')
-            .map(str::to_string)
-            .collect(),
-        file_name: query.file_name.unwrap_or_default(),
-        sha256: query.sha256,
-        note: query.note,
-    }
-}
-
 fn upload_query(
     query: Result<Query<FirmwareUploadQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<FirmwareUploadQuery, ServiceError> {
@@ -702,15 +677,6 @@ fn upload_query(
             field: "query",
             message: "parametri del caricamento non leggibili".to_string(),
         })
-}
-
-/// Query di `POST /platform/firmware/check`: quella del caricamento più la
-/// dimensione del file.
-#[derive(Debug, Default, Deserialize)]
-struct FirmwareCheckQuery {
-    #[serde(flatten)]
-    upload: FirmwareUploadQuery,
-    size: Option<String>,
 }
 
 /// Controllo preventivo del caricamento, senza corpo (revisione finale,
@@ -724,15 +690,8 @@ async fn firmware_check(
         field: "query",
         message: "parametri del caricamento non leggibili".to_string(),
     })?;
-    let size = query
-        .size
-        .as_deref()
-        .and_then(|size| size.trim().parse::<u64>().ok())
-        .ok_or_else(|| ServiceError::Invalid {
-            field: "size",
-            message: "serve la dimensione del file in byte".to_string(),
-        })?;
-    firmware::check_upload(&state, upload_params(query.upload), size).await?;
+    let size = check_size(&query)?;
+    firmware::check_upload(&state, upload_params(query.into_upload()), size).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -748,10 +707,7 @@ async fn firmware_upload(
     body: Body,
 ) -> Result<Response, ServiceError> {
     let params = upload_params(upload_query(query)?);
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let declared = declared_length(&headers);
     let ctx = platform_ctx(admin, ip);
     let entry = firmware::upload(&state, &ctx, params, body, declared).await?;
     Ok((

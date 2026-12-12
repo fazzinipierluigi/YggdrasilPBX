@@ -65,6 +65,7 @@ pub struct ModelFirmware {
 
 /// Scelta del tenant per un modello; assente: «come la piattaforma».
 /// `{"type":"platform"}` della REST toglie la scelta e non è una variante.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FirmwareChoice {
@@ -73,6 +74,7 @@ pub enum FirmwareChoice {
 }
 
 /// Da dove viene la versione desiderata.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FirmwareSource {
@@ -83,6 +85,7 @@ pub enum FirmwareSource {
 }
 
 /// Avviso del firmware effettivo: la versione desiderata non è nella libreria.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum FirmwareWarning {
@@ -305,6 +308,7 @@ pub fn firmware_from_user_agent(vendor: Vendor, ua: &str) -> Option<String> {
 }
 
 /// Stato del firmware sul telefono.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FirmwareStatus {

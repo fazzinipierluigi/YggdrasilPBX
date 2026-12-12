@@ -40,6 +40,7 @@ pub struct RefusedFetch {
 }
 
 /// Perché una richiesta è stata rifiutata.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusedReason {
@@ -50,6 +51,7 @@ pub enum RefusedReason {
 
 /// Linea in più di un telefono: la linea 2… del modello con il suo interno
 /// (per una base DECT, il portatile N).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtraLine {
     pub line: u8,
@@ -231,6 +233,7 @@ impl PhoneInput {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProvLanguage {
@@ -375,6 +378,7 @@ fn validate_sip_host(host: &str) -> Result<(), TelephonyError> {
     }
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlatformProvisioning {
     #[serde(default)]
