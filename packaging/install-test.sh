@@ -35,8 +35,8 @@
 #   "all": gira tutto. Con un elenco girano sempre l'installazione e le
 #   sezioni 1-16b, poi solo le sezioni scelte e quelle da cui dipendono (la
 #   16r e la 16s vogliono la 16o, la 16q la 16p e la 16o, ogni 16d..16s la 16c, la 16f
-#   la 16d, la 16g la 16f, la 16l la 16i, la 16n la 16k, la f4a, la f4b, la f4c, la f4d, la f4e, la f4f
-#   e la f4g la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
+#   la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l anche la 16f, la 16n la 16k, la f4a, la f4b, la f4c, la f4d, la f4e, la f4f,
+#   la f4g e la f4h la 16c, la 19b la 17); le altre stampano «SALTATA <id> (E2E_SECTIONS)». Le sezioni 17-21
 #   girano solo se scelte ("post" = tutte). Mappa delle dipendenze in testa a
 #   packaging/test/in-container-test.sh.
 # Chiamate end-to-end (sezione 16c del test nel container): tre container
@@ -642,6 +642,19 @@ print("tenant-beta-creato");
 #   class_of_service.*, schedule.*, settings.*: azione, oggetto, attore), una
 #   per riga e precedute da "acme ", poi le stesse voci intere in EJSON
 #   precedute da "voce " (la sezione vi cerca i segreti, senza stamparle).
+# - f4h-ruolo (sezione f4h, applicazioni di chiamata e code nella v1): in
+#   "acme" il ruolo "f4h-privacy" (le grant di tenant-admin con CallRecordings:
+#   Scrittura e PersonalData: Lettura) e l'utente "f4h-admin" con quel ruolo e
+#   lo stesso hash di password di mrossi (rifatti da capo se esistono già);
+#   stampa "f4h-ruolo-creato <id utente>". f4h-ruolo-via li toglie.
+# - f4h-audit (f4h): le voci di audit_log di acme della configurazione di
+#   audio, IVR, ring group, paging, parcheggio, conferenze, caselle vocali,
+#   code e registrazioni (sound.*, ivr.*, ring_group.*, page_group.*,
+#   parking_lot.*, conference_room.*, voicemail_box.*, voicemail.*, queue.*,
+#   recording.*, settings.recordings, inbound_route.*), una per riga e
+#   precedute da "acme " (azione, oggetto, attore), poi le stesse voci intere
+#   in EJSON precedute da "voce " (la sezione vi cerca i segreti, senza
+#   stamparli).
 # - fm-copia <numero> (16i): la copia dello stato «attivo» del follow-me
 #   (follow_me.active_copy) dell'interno di acme, "copia=true" o
 #   "copia=false" ("copia=assente" senza follow-me): la v1 dà lo stato di
@@ -872,6 +885,33 @@ if (op === "utenti") {
 } else if (op === "f4g-audit") {
     const entries = acme.audit_log
         .find({action: /^(extension|hot_desk|trunk|outbound_route|inbound_route|class_of_service|schedule|settings)\./})
+        .sort({at: 1, _id: 1}).toArray();
+    entries.forEach(e => print("acme " + e.action + " " + e.subject + " " + e.user));
+    entries.forEach(e => print("voce " + EJSON.stringify(e)));
+} else if (op === "f4h-ruolo") {
+    const admin = acme.users.findOne({username: "mrossi"});
+    const role = acme.roles.findOne({_id: "tenant-admin"});
+    if (!admin || !role) { print("mrossi o tenant-admin mancanti"); quit(1); }
+    const old = acme.users.findOne({username: "f4h-admin"});
+    if (old) { acme.users.deleteOne({_id: old._id}); acme.role_assignments.deleteOne({_id: old._id}); }
+    acme.roles.deleteOne({_id: "f4h-privacy"});
+    const levels = {CallRecordings: "Scrittura", PersonalData: "Lettura"};
+    const grants = role.grants.filter(g => !(g.module in levels))
+        .concat(Object.entries(levels).map(([module, level]) => ({module: module, level: level})));
+    acme.roles.insertOne({_id: "f4h-privacy", name: "F4h privacy", priority: role.priority, grants: grants, is_system: false});
+    const id = require("crypto").randomUUID();
+    acme.users.insertOne({_id: id, display_name: "F4h admin", username: "f4h-admin", email: null,
+        password_hash: admin.password_hash, created_at: new Date()});
+    acme.role_assignments.insertOne({_id: id, role_slugs: ["f4h-privacy"]});
+    print("f4h-ruolo-creato " + id);
+} else if (op === "f4h-ruolo-via") {
+    const old = acme.users.findOne({username: "f4h-admin"});
+    if (old) { acme.users.deleteOne({_id: old._id}); acme.role_assignments.deleteOne({_id: old._id}); }
+    acme.roles.deleteOne({_id: "f4h-privacy"});
+    print("f4h-ruolo-tolto");
+} else if (op === "f4h-audit") {
+    const entries = acme.audit_log
+        .find({action: /^(sound|ivr|ring_group|page_group|parking_lot|conference_room|voicemail_box|voicemail|queue|recording|inbound_route)\.|^settings\.recordings$/})
         .sort({at: 1, _id: 1}).toArray();
     entries.forEach(e => print("acme " + e.action + " " + e.subject + " " + e.user));
     entries.forEach(e => print("voce " + EJSON.stringify(e)));

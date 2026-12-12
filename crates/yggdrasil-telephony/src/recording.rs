@@ -87,6 +87,7 @@ pub enum ExtensionRecordMode {
 /// Cosa ha avviato la registrazione: una regola (con id e nome dell'oggetto)
 /// o il tasto in chiamata (con l'interno).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RecordingOrigin {
     InboundRoute { id: String, name: String },
@@ -332,6 +333,43 @@ pub async fn recordings_page(
     let has_more = rows.len() > RECORDINGS_PAGE_SIZE as usize;
     rows.truncate(RECORDINGS_PAGE_SIZE as usize);
     Ok((rows, has_more))
+}
+
+/// Pagina a cursore (API v1, Fase 4, pezzo 7b, spec §14): al più `limit`
+/// registrazioni dopo la chiave `after` (`started_at` in millisecondi e
+/// `_id`), nello stesso ordine di [`recordings_page`] (`started_at`
+/// decrescente, a pari `started_at` `_id` crescente), senza `skip`. Il
+/// secondo valore dice se ce ne sono altre (chiede una riga in più e la
+/// scarta).
+pub async fn search_after(
+    db: &Database,
+    query: &RecordingQuery,
+    after: Option<(i64, String)>,
+    limit: u32,
+) -> Result<(Vec<RecordingMeta>, bool), TelephonyError> {
+    let mut filter = build_query(query);
+    if let Some((started_ms, id)) = after {
+        let started_at = DateTime::from_millis(started_ms);
+        filter = doc! { "$and": [
+            filter,
+            { "$or": [
+                { "started_at": { "$lt": started_at } },
+                { "started_at": started_at, "_id": { "$gt": id } },
+            ] },
+        ] };
+    }
+    let limit = limit.max(1);
+    let mut rows: Vec<RecordingMeta> = db
+        .collection::<RecordingMeta>(RECORDINGS_COLLECTION)
+        .find(filter)
+        .sort(doc! { "started_at": -1, "_id": 1 })
+        .limit(i64::from(limit) + 1)
+        .await?
+        .try_collect()
+        .await?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    Ok((rows, more))
 }
 
 /// Spazio occupato dalle registrazioni del tenant: somma di `size_bytes`

@@ -2,8 +2,9 @@
 //! spec §15 e §19, Task 7 del piano): le 71 rotte sotto `/{tenant}/` di
 //! interni, postazioni, trunk, rotte, classi, orari e impostazioni non
 //! rispondono più, e nessuna `PermissionDeclaration` ne porta il percorso.
-//! Restano solo le due di 7b, `/{tenant}/extensions/{number}/voicemail` e
-//! `/{tenant}/settings/recordings`.
+//! Le due di 7b, `/{tenant}/extensions/{number}/voicemail` e
+//! `/{tenant}/settings/recordings`, sono passate alla v1 con il pezzo 7b:
+//! le rotte v1 ci sono, le vecchie no.
 
 use crate::config_v1::{Auth, config_fixture};
 
@@ -109,8 +110,8 @@ const OLD_FAMILIES: [&str; 8] = [
     "/{tenant}/settings",
 ];
 
-/// Le sole rotte di quelle famiglie che restano: sono di 7b.
-const KEPT_FOR_7B: [&str; 2] = [
+/// Le rotte di quelle famiglie che erano di 7b: tolte anche loro.
+const MOVED_IN_7B: [&str; 2] = [
     "/{tenant}/extensions/{number}/voicemail",
     "/{tenant}/settings/recordings",
 ];
@@ -151,7 +152,7 @@ fn old_routes_are_the_71_of_the_spec() {
             "{route} non è di una famiglia di 7a"
         );
         assert!(
-            !KEPT_FOR_7B.iter().any(|kept| path.starts_with(kept)),
+            !MOVED_IN_7B.iter().any(|kept| path.starts_with(kept)),
             "{route} è di 7b"
         );
     }
@@ -228,7 +229,7 @@ fn no_old_declarations() {
         if !OLD_FAMILIES.iter().any(|family| path.starts_with(family)) {
             continue;
         }
-        if KEPT_FOR_7B.contains(&path) {
+        if MOVED_IN_7B.contains(&path) {
             kept.push(declaration.route);
         } else {
             left.push(declaration.route);
@@ -238,11 +239,20 @@ fn no_old_declarations() {
     kept.sort_unstable();
     assert_eq!(
         kept,
-        [
-            "GET /{tenant}/extensions/{number}/voicemail",
-            "GET /{tenant}/settings/recordings",
-            "PUT /{tenant}/extensions/{number}/voicemail",
-            "PUT /{tenant}/settings/recordings",
-        ]
+        Vec::<&str>::new(),
+        "dichiarazioni vecchie di 7b rimaste"
     );
+    // Le due rotte di 7b sono nella v1, ciascuna con lettura e modifica.
+    for route in [
+        "GET /api/v1/extensions/{number}/voicemail",
+        "PATCH /api/v1/extensions/{number}/voicemail",
+        "GET /api/v1/settings/recordings",
+        "PATCH /api/v1/settings/recordings",
+    ] {
+        let (method, path) = route.split_once(' ').unwrap();
+        assert!(
+            yggdrasil_server::api_v1::all_routes().any(|v1| v1.method == method && v1.path == path),
+            "{route} assente dalla v1"
+        );
+    }
 }

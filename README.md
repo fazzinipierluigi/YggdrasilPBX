@@ -152,6 +152,15 @@
   esce solo alla creazione e alla rigenerazione; il legame utente-interno solo con la sessione.
   Le 71 rotte della REST di prima per queste risorse sono tolte; pannello e TUI invariati. Prova
   end-to-end f4g. Dettagli: «Configurazione del tenant (API v1)», sotto.
+- **Applicazioni di chiamata e code nella v1** (Fase 4, pezzo 7b): audio, IVR, ring group,
+  paging, parcheggio, conferenze, caselle e messaggi vocali, registrazioni e code in 64 rotte
+  JSON con OpenAPI, sessione o token di un'applicazione. I file audio si mandano e si scaricano
+  come corpo grezzo (niente multipart), i comandi su conferenze e operatori delle code
+  rispondono 204, le registrazioni si elencano a cursore e i messaggi vocali si indicano per
+  `id`; l'audio dei messaggi vuole anche `PersonalData: Lettura`. Le 60 rotte della REST di
+  prima per queste risorse sono tolte; sei rotte che il browser del pannello apre restano
+  rotte interne; pannello e TUI invariati. Con il 7b la REST di configurazione del tenant è
+  chiusa. Prova end-to-end f4h. Dettagli: «Applicazioni di chiamata e code (API v1)», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -293,6 +302,7 @@ fidate. L'IP si sblocca come ogni altro blocco, dalla pagina «Sicurezza» della
 | Comandi sulle chiamate | `POST /calls`, `GET /calls`, `GET/DELETE /calls/{id}`, `POST /calls/{id}/hold`, `POST /calls/{id}/resume`, `POST /calls/{id}/transfer`, `POST /calls/{id}/transfer/complete`, `POST /calls/{id}/transfer/cancel` | `CallControl` («Comandi sulle chiamate», sotto) |
 | Presenza e non disturbare | `GET /presence?dnd=&status=`, `GET/PATCH /presence/{extension}` | `Presence` («Presenza e non disturbare», sotto) |
 | Configurazione del tenant | `/extensions…`, `/hot-desks…`, `/trunks…`, `/outbound-routes…`, `/inbound-routes…`, `/classes-of-service…`, `/schedules…`, `/settings…` (66 rotte) | `Extensions`, `Trunks`, `Routes`, `Cdr` («Configurazione del tenant (API v1)», sotto) |
+| Applicazioni di chiamata e code | `/sounds…`, `/ivrs…`, `/ring-groups…`, `/page-groups…`, `/parking-lots…`, `/conference-rooms…`, `/voicemail-boxes…`, `/extensions/{number}/voicemail`, `/recordings…`, `/settings/recordings…`, `/queues…` (64 rotte) | `Sounds`, `Ivr`, `RingGroups`, `Paging`, `Parking`, `Conferences`, `Voicemail`, `Extensions`, `CallRecordings`, `PersonalData`, `Queues` («Applicazioni di chiamata e code (API v1)», sotto) |
 | Applicazioni | `GET/POST /applications`, `GET/PATCH/DELETE /applications/{id}`, `POST /applications/{id}/tokens`, `DELETE /applications/{id}/tokens/{token_id}` | `Applications` (solo sessione) |
 | Credenziale | `GET /credential` | qualunque credenziale del tenant |
 | Eventi in tempo reale | `GET /events` (WebSocket), `GET /events/types` | qualunque credenziale del tenant; i permessi valgono per tipo di evento («Eventi in tempo reale», sotto) |
@@ -995,7 +1005,7 @@ null}`) vogliono `Extensions: Scrittura` **e** la sessione del pannello; un toke
 
 **Impostazioni sotto `Cdr`.** `GET/PATCH /settings` ha `timezone`, `language`,
 `default_country`, `cdr_retention_months`, `mask_external_names` e `cdr_default_path_view`;
-le impostazioni delle registrazioni arrivano con il pezzo 7b. SMTP: `GET` dà `password_set`, mai
+le impostazioni delle registrazioni stanno a `/settings/recordings` (pezzo 7b). SMTP: `GET` dà `password_set`, mai
 la password (404 se non configurato); `PUT` senza `password` tiene quella salvata solo se host,
 porta, utente e sicurezza non cambiano. `POST /settings/smtp/test` risponde 200 con `{"sent",
 "error"}`; se l'invio non riesce, `error` è sempre lo stesso messaggio generico (il dettaglio va
@@ -1050,9 +1060,8 @@ permessi:
 - `/{tenant}/schedules…` (con `italian-holidays` e `preview`);
 - `/{tenant}/settings/timezone`, `…/language`, `…/smtp`, `…/smtp/test` e `…/email-template`.
 
-Restano sulla REST di prima, fino al pezzo 7b, `/{tenant}/extensions/{number}/voicemail` e
-`/{tenant}/settings/recordings`. I percorsi v1 `/api/v1/extensions/{number}/voicemail` e
-`/api/v1/settings/recordings` sono riservati al pezzo 7b: oggi nessuna rotta li dichiara.
+La casella vocale dell'interno e le impostazioni delle registrazioni, che il pezzo 7a lasciava sulla
+REST di prima, sono passate alla v1 con il pezzo 7b («Applicazioni di chiamata e code (API v1)»).
 
 **Limiti.**
 - Un `PATCH` legge, unisce e scrive senza condizione (niente `ETag`/`If-Match`): due `PATCH`
@@ -1060,6 +1069,133 @@ Restano sulla REST di prima, fino al pezzo 7b, `/{tenant}/extensions/{number}/vo
 - Gli elenchi si filtrano e si paginano in memoria: ogni pagina legge l'elenco intero.
 - Le scritture fatte dal pannello e dalla TUI non vanno nell'audit, come prima.
 - Cellulari e numeri del follow-me si vedono con `Extensions: Elenco`, senza mascheramento.
+
+## Applicazioni di chiamata e code (API v1)
+
+Dal pezzo 7b della Fase 4 (spec `docs/superpowers/specs/2026-12-12-phase4-tenant-config-b-design.md`,
+nessuna ADR nuova) audio, IVR, ring group, paging, parcheggio, conferenze, caselle e messaggi
+vocali, registrazioni e code stanno nella v1: 64 rotte in nove moduli, con l'OpenAPI in
+`/api/v1/openapi.json`, la sessione del pannello o il token di un'applicazione e l'audit con
+l'utente o `applicazione:<id>` come attore. Valgono le regole della sezione precedente
+(`PATCH` sui soli campi presenti, validati prima di scrivere, al più una rigenerazione per
+richiesta, elenchi con `limit` e cursore, errori). Pannello e TUI non cambiano.
+
+| Risorsa | Rotte (sotto `/api/v1`) | Permesso |
+|---|---|---|
+| Audio | `GET/POST /sounds?q=&origin=`, `GET/PATCH/DELETE /sounds/{name}`, `GET/PUT /sounds/{name}/file` | `Sounds` |
+| IVR | `GET/POST /ivrs?q=`, `GET/PATCH/DELETE /ivrs/{name}` | `Ivr` |
+| Ring group | `GET/POST /ring-groups?q=&member=`, `GET/PATCH/DELETE /ring-groups/{name}` | `RingGroups` |
+| Paging | `GET/POST /page-groups?q=&member=`, `GET/PATCH/DELETE /page-groups/{name}` | `Paging` |
+| Parcheggio | `GET/POST /parking-lots?q=`, `GET/PATCH/DELETE /parking-lots/{name}`, `GET /parking-lots/{name}/live` | `Parking` |
+| Conferenze | `GET/POST /conference-rooms?q=`, `GET/PATCH/DELETE /conference-rooms/{number}`, `GET …/live`, `POST …/lock`, `…/unlock`, `…/end`, `POST …/participants/{channel}/mute`, `…/unmute`, `…/kick` | `Conferences` |
+| Casella dell'interno | `GET/PATCH /extensions/{number}/voicemail` | `Extensions` (Lettura, Scrittura) |
+| Caselle e messaggi | `GET /voicemail-boxes?enabled=`, `GET /voicemail-boxes/{number}/messages?folder=`, `GET …/messages/{id}/audio`, `PATCH/DELETE …/messages/{id}` | `Voicemail`; l'audio anche `PersonalData: Lettura` |
+| Registrazioni | `GET /recordings?from=&to=&number=&extension=&origin=`, `GET/DELETE /recordings/{id}`, `GET /recordings/{id}/audio` | `CallRecordings` (Lettura; `DELETE` Scrittura) |
+| Impostazioni delle registrazioni | `GET/PATCH /settings/recordings`, `GET /settings/recordings/retention-preview?retention_days=` | `CallRecordings` |
+| Code | `GET/POST /queues?q=&member=`, `GET/PATCH/DELETE /queues/{number}`, `GET /queues/{number}/live`, `POST /queues/{number}/agents/{extension}/login`, `…/logout`, `…/pause`, `…/resume` | `Queues` (Elenco per elenco e `live`, Lettura per il dettaglio, Scrittura) |
+
+**Forma delle risorse.**
+- Ogni risposta ha un tipo v1 proprio (`SoundView`, `IvrView`, `RingGroupView`, `PageGroupView`,
+  `ParkingLotView`, `ConferenceRoomView`, `VoicemailBoxView`, `VoicemailMessage`,
+  `RecordingView`, `QueueView`), senza gli `_id` dell'archivio. Le date sono RFC 3339 in UTC.
+- `PATCH` prende **tutti** i campi della risorsa, liste e oggetti annidati compresi (`options`
+  dell'IVR, `members`, `allowed_classes`…): una lista si manda
+  intera. Un campo assente resta, `null` toglie un campo facoltativo, `{}` è 422. Non ci sono
+  sotto-risorse `PUT`: le impostazioni di una coda sono la coda stessa e stanno nel suo `PATCH`.
+- `POST /queues` vuole `number`, `display_name`, `strategy` e `members` come lista JSON (non più
+  la stringa con le virgole); le altre opzioni si cambiano con `PATCH`. Elenco e dettaglio della
+  coda danno tutti i campi.
+- I PIN delle conferenze (`user_pin`, `admin_pin`) e della casella (`pin`) sono stringhe nel
+  `PATCH`: assente resta, `null` toglie, una stringa sostituisce. Le risposte hanno solo
+  `user_pin_set`, `admin_pin_set` e `pin_set`, mai il valore, né nell'audit né nei log.
+
+**File come corpo grezzo.** Nella v1 non c'è il multipart. Un suono nasce con `POST /sounds`
+(JSON: `name`, `description`, `phone_code`), in attesa del file, che arriva con `PUT
+/sounds/{name}/file`: il corpo è il file con il suo `Content-Type`, `audio/wav` o `audio/mpeg`
+(un altro tipo è 422 su `file`), al più 20 MiB (oltre: 413 `validation` su `file`). Il file si
+converte come prima; se non si decodifica la risposta è 422 su `file` con un testo nostro, mai
+quello della libreria. `GET /sounds/{name}/file` dà un `audio/wav` (404 se la voce è ancora in
+attesa).
+
+```sh
+curl -H @intestazioni -H 'Content-Type: application/json' \
+  -d '{"name":"benvenuto"}' https://pbx.example/api/v1/sounds
+curl -H @intestazioni -H 'Content-Type: audio/wav' -X PUT \
+  --data-binary @benvenuto.wav https://pbx.example/api/v1/sounds/benvenuto/file
+# Coda con un solo PATCH: audio di benvenuto e attesa massima, una rigenerazione
+curl -H @intestazioni -H 'Content-Type: application/json' -X PATCH \
+  -d '{"join_sound":"benvenuto","max_wait_s":120}' https://pbx.example/api/v1/queues/800
+```
+
+**Comandi: 204.** I sei comandi sulle conferenze (`lock`, `unlock`, `end`, `mute`, `unmute`,
+`kick`) e i quattro sugli operatori delle code (`login`, `logout`, `pause`, `resume`) sono
+`POST` senza corpo e rispondono 204; lo stato si legge da `…/live`. Non rigenerano la
+configurazione. Senza l'applicazione ARI collegata o con AstDB non raggiungibile la risposta è
+503 `unavailable`; un canale che non è in quella sala è 404; un interno che non è operatore
+della coda è 422 su `extension`.
+
+**Registrazioni a cursore.** `GET /recordings` dà `{"items": [...], "next_cursor": ...}` dal
+più recente (`started_at`, poi `id`), con la ricerca fatta nel database: le registrazioni
+crescono senza limite e non si paginano in memoria. I filtri `from` e `to` sono istanti RFC 3339;
+un valore non valido è 422 sul campo. `GET …/audio` serve il file con `Range` (206, 416 fuori dal
+file) e `Content-Disposition: attachment`, e scrive la voce `recording.download` con l'attore.
+`GET /settings/recordings` dà `retention_days`, `announce_sound` (`null` = il bip) e
+`used_bytes`; l'anteprima della conservazione è una lettura a parte, non un `dry_run`.
+
+**Messaggi vocali per `id`.** Un messaggio si indica solo con il suo `id` (stabile fra
+rinumerazioni e spostamenti), mai con l'indice `msgNNNN` né con la cartella. Un `id` che non c'è
+è 404; una riga cambiata fra la lettura e l'azione è 409 `conflict`. L'elenco va dal più recente
+e ha `folder` (`inbox` o `old`). Il `PATCH` di un messaggio cambia solo la cartella.
+
+**Due permessi per l'audio dei messaggi.** `GET …/messages/{id}/audio` vuole `Voicemail: Elenco`
+**e** `PersonalData: Lettura`; senza il secondo permesso la risposta è 403 `forbidden`. Scrive la
+voce `voicemail.download` con la casella come soggetto e l'attore della credenziale, mai il
+chiamante. Numeri e nomi esterni, nei messaggi e nelle viste `live`, sono completi solo con
+`PersonalData: Lettura`, censurati senza. `CallRecordings` e `PersonalData` li concede solo
+l'amministratore della piattaforma: un'applicazione legge registrazioni e audio dei messaggi
+solo se la piattaforma lo ha deciso. L'audio delle registrazioni vuole solo `CallRecordings:
+Lettura`, come nel pannello.
+
+**Errori.** Valgono quelli della sezione precedente più questi:
+
+| Caso | Risposta |
+|---|---|
+| audio dei messaggi senza `PersonalData: Lettura` | 403 `forbidden` |
+| file oltre il limite | 413 `validation` su `file` |
+| file di tipo diverso o che non si decodifica | 422 `validation` su `file` |
+| audio, IVR, ring group, coda o lotto usati; slot occupati che si vorrebbero togliere | 409 `in_use` con `error.users` |
+| riga del messaggio cambiata nel frattempo | 409 `conflict` |
+| `Range` fuori dal file | 416 |
+| ARI o AstDB non raggiungibili (comandi, operatori, viste `live`) | 503 `unavailable` |
+
+**Rotte interne del pannello.** Sei rotte che il browser apre restano dove stanno, con la sola
+sessione e i permessi di prima (con un token danno 401): `GET` e `PUT /{tenant}/sounds/{name}/file`
+(lettore e caricamento della libreria), `GET /{tenant}/recordings/{id}/audio` e `…/download`, e
+`GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/audio` e `…/download`. Non
+fanno parte della v1 né dell'OpenAPI.
+
+**Rotte vecchie tolte.** Le 60 rotte della REST di prima per queste risorse non esistono più
+(chiederle dà la pagina del pannello, mai un 2xx né JSON), con le loro dichiarazioni dei
+permessi:
+- `/{tenant}/sounds…` (elenco, creazione, dettaglio, modifica);
+- `/{tenant}/ivrs…`, `/{tenant}/ring-groups…`, `/{tenant}/page-groups…`;
+- `/{tenant}/parking-lots…` (con `live`);
+- `/{tenant}/conference-rooms…` (con `live` e i comandi);
+- `/{tenant}/extensions/{number}/voicemail`, `/{tenant}/voicemail-boxes`,
+  `…/messages` e le rotte di spostamento e cancellazione dei messaggi;
+- `/{tenant}/recordings`, `/{tenant}/recordings/{id}`, la cancellazione e
+  `/{tenant}/settings/recordings`;
+- `/{tenant}/queues…` (con `settings`, `live` e gli operatori).
+
+Con il 7b la REST di configurazione del tenant è chiusa: la configurazione telefonica si fa solo
+dalla v1 (e dal pannello e dalla TUI, che usano gli stessi servizi).
+
+**Limiti.**
+- Un `PATCH` legge, unisce e scrive senza condizione (niente `ETag`/`If-Match`).
+- `null` su un campo obbligatorio vale come assente (come nella v1 di 7a).
+- Il `PATCH` della casella vocale scrive in due tempi (casella, poi ripieghi dell'interno): se
+  l'interno sparisce nel frattempo la risposta è 404 ma la casella è già scritta.
+- Se la rilettura dopo la creazione di una coda fallisce, la risposta è 500 con la coda creata.
 
 ## Rubrica sui telefoni: URL e JSON
 

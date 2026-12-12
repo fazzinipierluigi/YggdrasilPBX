@@ -100,10 +100,11 @@ async fn fixture() -> Fixture {
     }
 }
 
+/// La v1 e, per l'ascolto dei messaggi vocali, le rotte del pannello.
 fn app(state: &AppState) -> Router {
     Router::new()
-        .merge(yggdrasil_server::conferences::router(state.clone()))
-        .merge(yggdrasil_server::voicemail::rest::router(state.clone()))
+        .merge(yggdrasil_server::api_v1::router(state.clone()))
+        .merge(yggdrasil_server::panel_files::router(state.clone()))
 }
 
 /// Cookie di un utente con i soli permessi `grants`.
@@ -148,7 +149,7 @@ async fn cookie_for(
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&tenant, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -183,6 +184,39 @@ fn json_request(method: &str, uri: &str, cookie: &str, body: Value) -> Request<B
         .unwrap()
 }
 
+/// Come [`request`], con il tenant atteso in `Yggdrasil-Tenant`.
+fn tenant_request(method: &str, uri: &str, cookie: &str, tenant: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header("Yggdrasil-Tenant", tenant)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// `PATCH` della v1 al posto del `PUT` che sostituiva la sala (spec §25.1):
+/// i campi che il corpo di prima lasciava ai predefiniti per assenza ci
+/// sono sempre, espliciti. PIN, registrazione e avviso assenti restavano
+/// com'erano anche prima.
+fn room_patch(uri: &str, cookie: &str, body: Value) -> Request<Body> {
+    let mut body = body;
+    let fields = body.as_object_mut().unwrap();
+    for (name, default) in [
+        ("max_members", json!(50)),
+        ("wait_for_admin", json!(false)),
+        ("end_on_admin_leave", json!(false)),
+        ("muted_on_join", json!(false)),
+        ("announce_count", json!(true)),
+        ("join_leave_sound", json!(false)),
+        ("music_class", Value::Null),
+        ("trunk_reachable", json!(false)),
+    ] {
+        fields.entry(name).or_insert(default);
+    }
+    json_request("PATCH", uri, cookie, body)
+}
+
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -200,8 +234,8 @@ fn room_body(name: &str, number: &str) -> Value {
     json!({
         "name": name,
         "number": number,
-        "user_pin": { "set": "1111" },
-        "admin_pin": { "set": "2222" },
+        "user_pin": "1111",
+        "admin_pin": "2222",
         "max_members": 10,
     })
 }
@@ -216,12 +250,12 @@ async fn writer(f: &Fixture) -> String {
     .await
 }
 
-async fn create(app: &Router, cookie: &str, slug: &str, name: &str, number: &str) {
+async fn create(app: &Router, cookie: &str, name: &str, number: &str) {
     let (status, text) = send(
         app,
         json_request(
             "POST",
-            &format!("/{slug}/conference-rooms"),
+            "/api/v1/conference-rooms",
             cookie,
             room_body(name, number),
         ),
@@ -254,29 +288,32 @@ async fn room_get_never_returns_pins() {
         &[(Module::Conferences, Level::Elenco)],
     )
     .await;
-    create(&app, &writer, "acme", "Riunione", "850").await;
+    create(&app, &writer, "Riunione", "850").await;
 
-    for uri in ["/acme/conference-rooms", "/acme/conference-rooms/850"] {
+    for uri in ["/api/v1/conference-rooms", "/api/v1/conference-rooms/850"] {
         let (status, text) = send(&app, request("GET", uri, &reader)).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {text}");
         assert!(!text.contains("1111") && !text.contains("2222"), "{text}");
         assert!(!text.contains("\"user_pin\""), "{text}");
     }
-    let (_, text) = send(&app, request("GET", "/acme/conference-rooms/850", &reader)).await;
+    let (_, text) = send(
+        &app,
+        request("GET", "/api/v1/conference-rooms/850", &reader),
+    )
+    .await;
     let view = json_of(&text);
     assert_eq!(view["user_pin_set"], true);
     assert_eq!(view["admin_pin_set"], true);
     assert_eq!(view["max_members"], 10);
 
-    // Modifica senza PIN: restano; un PIN vuoto toglie quello dei
-    // moderatori.
+    // Modifica senza PIN: restano; `null` toglie quello dei moderatori
+    // (prima `{"set": ""}`).
     let (status, text) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/conference-rooms/850",
+        room_patch(
+            "/api/v1/conference-rooms/850",
             &writer,
-            json!({ "name": "Riunione grande", "max_members": 20, "admin_pin": { "set": "" } }),
+            json!({ "name": "Riunione grande", "max_members": 20, "admin_pin": null }),
         ),
     )
     .await;
@@ -294,7 +331,7 @@ async fn room_get_never_returns_pins() {
         &app,
         json_request(
             "POST",
-            "/acme/conference-rooms",
+            "/api/v1/conference-rooms",
             &reader,
             room_body("Altra", "851"),
         ),
@@ -303,16 +340,16 @@ async fn room_get_never_returns_pins() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = send(
         &app,
-        request("DELETE", "/acme/conference-rooms/850", &reader),
+        request("DELETE", "/api/v1/conference-rooms/850", &reader),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // PIN non valido: 422 senza il valore.
     let mut bad = room_body("Altra", "851");
-    bad["user_pin"] = json!({ "set": "12x" });
+    bad["user_pin"] = json!("12x");
     let (status, text) = send(
         &app,
-        json_request("POST", "/acme/conference-rooms", &writer, bad),
+        json_request("POST", "/api/v1/conference-rooms", &writer, bad),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -322,7 +359,7 @@ async fn room_get_never_returns_pins() {
         &app,
         json_request(
             "POST",
-            "/acme/conference-rooms",
+            "/api/v1/conference-rooms",
             &writer,
             room_body("Doppia", "100"),
         ),
@@ -331,11 +368,15 @@ async fn room_get_never_returns_pins() {
     assert_eq!(status, StatusCode::CONFLICT);
     let (status, _) = send(
         &app,
-        request("DELETE", "/acme/conference-rooms/850", &writer),
+        request("DELETE", "/api/v1/conference-rooms/850", &writer),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = send(&app, request("GET", "/acme/conference-rooms/850", &reader)).await;
+    let (status, _) = send(
+        &app,
+        request("GET", "/api/v1/conference-rooms/850", &reader),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -361,7 +402,7 @@ async fn live_view_masks_numbers() {
         ],
     )
     .await;
-    create(&app, &writer, "acme", "Riunione", "850").await;
+    create(&app, &writer, "Riunione", "850").await;
     join_session(&f.tenant.db, "850", "c1", RoomRole::Admin)
         .await
         .unwrap();
@@ -380,7 +421,7 @@ async fn live_view_masks_numbers() {
 
     let (status, masked) = send(
         &app,
-        request("GET", "/acme/conference-rooms/850/live", &reader),
+        request("GET", "/api/v1/conference-rooms/850/live", &reader),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{masked}");
@@ -405,7 +446,7 @@ async fn live_view_masks_numbers() {
 
     let (_, visible) = send(
         &app,
-        request("GET", "/acme/conference-rooms/850/live", &personal),
+        request("GET", "/api/v1/conference-rooms/850/live", &personal),
     )
     .await;
     assert_eq!(
@@ -417,13 +458,13 @@ async fn live_view_masks_numbers() {
     f.calls.send(ActiveCalls::Unavailable).unwrap();
     let (_, text) = send(
         &app,
-        request("GET", "/acme/conference-rooms/850/live", &personal),
+        request("GET", "/api/v1/conference-rooms/850/live", &personal),
     )
     .await;
     assert_eq!(json_of(&text)["participants"][0]["caller"], Value::Null);
     let (status, _) = send(
         &app,
-        request("GET", "/acme/conference-rooms/851/live", &personal),
+        request("GET", "/api/v1/conference-rooms/851/live", &personal),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -444,11 +485,11 @@ async fn mute_kick_need_write() {
         ],
     )
     .await;
-    create(&app, &writer, "acme", "Riunione", "850").await;
+    create(&app, &writer, "Riunione", "850").await;
     join_session(&f.tenant.db, "850", "c1", RoomRole::User)
         .await
         .unwrap();
-    let base = "/acme/conference-rooms/850";
+    let base = "/api/v1/conference-rooms/850";
 
     // Senza l'applicazione ARI connessa: 503 con un messaggio.
     let (status, text) = send(
@@ -519,7 +560,7 @@ async fn mute_kick_need_write() {
         request("POST", &format!("{base}/participants/c1/mute"), &writer),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
     assert!(ari.has("mute c1 In"));
     let sessions = list_sessions(&f.tenant.db, Some("850")).await.unwrap();
     assert!(sessions[0].muted);
@@ -528,7 +569,7 @@ async fn mute_kick_need_write() {
         request("POST", &format!("{base}/participants/c1/unmute"), &writer),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(ari.has("unmute c1 In"));
 
     // Canale che non è in questa sala: 404, nessuna azione.
@@ -548,10 +589,10 @@ async fn mute_kick_need_write() {
         request("POST", &format!("{base}/participants/c1/kick"), &writer),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(ari.has("hangup c1"));
     let (status, _) = send(&app, request("POST", &format!("{base}/end"), &writer)).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
 
     // Fermato il dispatcher, i comandi tornano a 503.
     drop(events);
@@ -586,7 +627,7 @@ async fn cross_tenant_is_404() {
         ],
     )
     .await;
-    create(&app, &acme, "acme", "Riunione", "850").await;
+    create(&app, &acme, "Riunione", "850").await;
     join_session(&f.tenant.db, "850", "c1", RoomRole::User)
         .await
         .unwrap();
@@ -614,27 +655,28 @@ async fn cross_tenant_is_404() {
     let id = yggdrasil_telephony::voicemail::message_key("100", 1_795_000_000, "<3331234567>", 3);
 
     for uri in [
-        "/other/conference-rooms/850",
-        "/other/conference-rooms/850/live",
-        "/other/voicemail-boxes/100/messages",
+        "/api/v1/conference-rooms/850",
+        "/api/v1/conference-rooms/850/live",
+        "/api/v1/voicemail-boxes/100/messages",
+        // Ascolto: la rotta del pannello e quella della v1.
         &format!("/other/voicemail-boxes/100/messages/inbox/0/{id}/audio"),
+        &format!("/api/v1/voicemail-boxes/100/messages/{id}/audio"),
     ] {
         let (status, _) = send(&app, request("GET", uri, &outsider)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
     for uri in [
-        "/other/conference-rooms/850/participants/c1/mute",
-        "/other/conference-rooms/850/participants/c1/kick",
-        "/other/conference-rooms/850/end",
+        "/api/v1/conference-rooms/850/participants/c1/mute",
+        "/api/v1/conference-rooms/850/participants/c1/kick",
+        "/api/v1/conference-rooms/850/end",
     ] {
         let (status, _) = send(&app, request("POST", uri, &outsider)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/other/conference-rooms/850",
+        room_patch(
+            "/api/v1/conference-rooms/850",
             &outsider,
             json!({ "name": "Presa" }),
         ),
@@ -643,7 +685,7 @@ async fn cross_tenant_is_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = send(
         &app,
-        request("DELETE", "/other/conference-rooms/850", &outsider),
+        request("DELETE", "/api/v1/conference-rooms/850", &outsider),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -651,16 +693,16 @@ async fn cross_tenant_is_404() {
         &app,
         request(
             "DELETE",
-            &format!("/other/voicemail-boxes/100/messages/inbox/0/{id}"),
+            &format!("/api/v1/voicemail-boxes/100/messages/{id}"),
             &outsider,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (_, text) = send(&app, request("GET", "/other/conference-rooms", &outsider)).await;
-    assert_eq!(json_of(&text), json!([]));
-    let (_, text) = send(&app, request("GET", "/other/voicemail-boxes", &outsider)).await;
-    assert_eq!(json_of(&text), json!([]));
+    let (_, text) = send(&app, request("GET", "/api/v1/conference-rooms", &outsider)).await;
+    assert_eq!(json_of(&text)["items"], json!([]));
+    let (_, text) = send(&app, request("GET", "/api/v1/voicemail-boxes", &outsider)).await;
+    assert_eq!(json_of(&text)["items"], json!([]));
     // Niente è cambiato in acme.
     assert_eq!(
         list_sessions(&f.tenant.db, Some("850"))
@@ -670,8 +712,13 @@ async fn cross_tenant_is_404() {
         1
     );
     assert!(inbox.join("msg0000.wav").exists());
-    // La sessione di un tenant non vale sull'altro.
-    let (status, _) = send(&app, request("GET", "/acme/conference-rooms", &outsider)).await;
+    // La sessione di un tenant non vale sull'altro: nella v1 il tenant
+    // atteso va in `Yggdrasil-Tenant`.
+    let (status, _) = send(
+        &app,
+        tenant_request("GET", "/api/v1/conference-rooms", &outsider, "acme"),
+    )
+    .await;
     assert!(
         matches!(
             status,
@@ -785,7 +832,7 @@ async fn cdr_shows_voicemail_and_conference_steps() {
     })
     .await
     .unwrap();
-    create(&app, &writer, "acme", "Riunione", "850").await;
+    create(&app, &writer, "Riunione", "850").await;
     let dialplan = std::fs::read_to_string(f.dir.path().join("config/extensions.conf")).unwrap();
     for expected in [
         "UserEvent(YggStep,kind: voicemail,mailbox: 100)",
@@ -905,18 +952,19 @@ fn every_new_route_declares_its_permission() {
             .map(|declaration| declaration.route)
             .collect();
     for route in [
-        "GET /{tenant}/conference-rooms",
-        "GET /{tenant}/conference-rooms/{number}",
-        "GET /{tenant}/conference-rooms/{number}/live",
-        "POST /{tenant}/conference-rooms",
-        "PUT /{tenant}/conference-rooms/{number}",
-        "DELETE /{tenant}/conference-rooms/{number}",
-        "POST /{tenant}/conference-rooms/{number}/participants/{channel}/mute",
-        "POST /{tenant}/conference-rooms/{number}/participants/{channel}/unmute",
-        "POST /{tenant}/conference-rooms/{number}/participants/{channel}/kick",
-        "POST /{tenant}/conference-rooms/{number}/lock",
-        "POST /{tenant}/conference-rooms/{number}/unlock",
-        "POST /{tenant}/conference-rooms/{number}/end",
+        // Pezzo 7b: le sale nella v1, il `PUT` è un `PATCH`.
+        "GET /api/v1/conference-rooms",
+        "GET /api/v1/conference-rooms/{number}",
+        "GET /api/v1/conference-rooms/{number}/live",
+        "POST /api/v1/conference-rooms",
+        "PATCH /api/v1/conference-rooms/{number}",
+        "DELETE /api/v1/conference-rooms/{number}",
+        "POST /api/v1/conference-rooms/{number}/participants/{channel}/mute",
+        "POST /api/v1/conference-rooms/{number}/participants/{channel}/unmute",
+        "POST /api/v1/conference-rooms/{number}/participants/{channel}/kick",
+        "POST /api/v1/conference-rooms/{number}/lock",
+        "POST /api/v1/conference-rooms/{number}/unlock",
+        "POST /api/v1/conference-rooms/{number}/end",
     ] {
         assert!(declared.contains(route), "{route}");
     }

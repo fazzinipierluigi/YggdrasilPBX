@@ -483,7 +483,8 @@ pub struct V1Query<T>(pub T);
 
 /// Nomi dei parametri di query della v1, per attribuire l'errore al campo.
 /// Quelli dei pezzi 1-6, poi quelli della configurazione del tenant (pezzo
-/// 7a, spec §7-§14: filtri degli elenchi e anteprima degli orari): i nomi
+/// 7a, spec §7-§14: filtri degli elenchi e anteprima degli orari; pezzo 7b,
+/// spec §7-§15: filtri e anteprima della conservazione): i nomi
 /// nuovi stanno in fondo, così un messaggio che ne cita più d'uno si
 /// attribuisce come prima.
 const QUERY_FIELDS: &[&str] = &[
@@ -507,6 +508,13 @@ const QUERY_FIELDS: &[&str] = &[
     "trunk",
     "did",
     "days",
+    // Pezzo 7b: filtri degli elenchi e anteprima della conservazione.
+    "origin",
+    "member",
+    "enabled",
+    "folder",
+    "extension",
+    "retention_days",
 ];
 
 /// Campo a cui attribuire una query illeggibile: quello all'inizio del
@@ -553,7 +561,8 @@ pub struct V1Json<T>(pub T);
 
 /// Nomi dei campi dei corpi della v1, per attribuire l'errore al campo.
 /// Quelli dei pezzi 1-6, poi quelli della configurazione del tenant (pezzo
-/// 7a, spec §7-§14), in fondo per non cambiare l'attribuzione di prima. Un
+/// 7a, spec §7-§14; pezzo 7b, spec §7-§15), in fondo per non cambiare
+/// l'attribuzione di prima. Un
 /// campo sconosciuto (`deny_unknown_fields`) si attribuisce al primo campo
 /// noto citato nell'elenco «expected one of» del messaggio: è il limite
 /// segnato nel backlog (Ruling P16), i test non ne fissano il `field`.
@@ -649,6 +658,70 @@ const BODY_FIELDS: &[&str] = &[
     // Mittente del server SMTP (§14): in fondo, dopo `body`, così un
     // messaggio che cita `body` non cambia attribuzione.
     "from",
+    // Pezzo 7b: audio, IVR, ring group, paging (§7-§10).
+    "phone_code",
+    "file",
+    "origin",
+    "greeting",
+    "options",
+    "timeout_s",
+    "timeout_repeats",
+    "no_input",
+    "invalid_sound",
+    "invalid_attempts",
+    "invalid",
+    "direct_dial",
+    "members",
+    "ring_s",
+    "cid_prefix",
+    "skip_busy",
+    "auto_answer",
+    "max_seconds",
+    "allowed_classes",
+    // Parcheggio e conferenze (§11-§12).
+    "first_slot",
+    "slot_count",
+    "on_timeout",
+    "fallback",
+    "music_class",
+    "announce_slot",
+    "user_pin",
+    "admin_pin",
+    "max_members",
+    "wait_for_admin",
+    "end_on_admin_leave",
+    "muted_on_join",
+    "announce_count",
+    "join_leave_sound",
+    "trunk_reachable",
+    "record",
+    "record_announce_sound",
+    // Caselle vocali e registrazioni (§13-§14).
+    "attach",
+    "delete_after_email",
+    "max_messages",
+    "skip_pin_on_own_phone",
+    "on_no_answer",
+    "on_busy",
+    "on_unavailable",
+    "folder",
+    "retention_days",
+    // Code (§15).
+    "moh",
+    "join_sound",
+    "announce_every_s",
+    "announce_position",
+    "announce_holdtime",
+    "periodic_sound",
+    "max_wait_s",
+    "max_len",
+    "on_full",
+    "on_no_agents",
+    "agent_ring_s",
+    "retry_s",
+    "wrapup_s",
+    "dynamic_agents",
+    "member",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del

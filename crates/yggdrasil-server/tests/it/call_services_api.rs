@@ -166,10 +166,7 @@ async fn fixture() -> Fixture {
 }
 
 fn app(state: &AppState) -> Router {
-    Router::new()
-        .merge(yggdrasil_server::parking::router(state.clone()))
-        .merge(yggdrasil_server::paging::router(state.clone()))
-        .merge(yggdrasil_server::api_v1::router(state.clone()))
+    yggdrasil_server::api_v1::router(state.clone())
 }
 
 /// Cookie di un utente con i soli permessi `grants`.
@@ -247,6 +244,45 @@ fn json_request(method: &str, uri: &str, cookie: &str, body: Value) -> Request<B
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))
         .unwrap()
+}
+
+/// Come [`request`], con il tenant atteso in `Yggdrasil-Tenant`.
+fn tenant_request(method: &str, uri: &str, cookie: &str, tenant: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header("Yggdrasil-Tenant", tenant)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// `PATCH` della v1 al posto del `PUT` che sostituiva lotto o gruppo (spec
+/// §25.1): i campi che il corpo di prima lasciava ai predefiniti per
+/// assenza ci sono sempre, espliciti.
+fn patch_request(uri: &str, cookie: &str, body: Value) -> Request<Body> {
+    let mut body = body;
+    let fields = body.as_object_mut().unwrap();
+    let defaults = if uri.contains("/parking-lots/") {
+        vec![
+            ("timeout_s", json!(120)),
+            ("on_timeout", json!({ "kind": "return_to_parker" })),
+            ("music_class", Value::Null),
+            ("announce_slot", json!(true)),
+        ]
+    } else {
+        vec![
+            ("mode", json!("one_way")),
+            ("skip_busy", json!(true)),
+            ("auto_answer", json!("auto")),
+            ("max_seconds", json!(120)),
+            ("allowed_classes", json!([])),
+        ]
+    };
+    for (name, default) in defaults {
+        fields.entry(name).or_insert(default);
+    }
+    json_request("PATCH", uri, cookie, body)
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, String) {
@@ -354,7 +390,7 @@ async fn crud_requires_module_permissions() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &parking_writer,
             lot_with_name("sala", "700", 701, 5),
         ),
@@ -365,7 +401,7 @@ async fn crud_requires_module_permissions() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &paging_writer,
             lot_with_name("altro", "710", 711, 5),
         ),
@@ -376,7 +412,7 @@ async fn crud_requires_module_permissions() {
         &app,
         json_request(
             "POST",
-            "/acme/page-groups",
+            "/api/v1/page-groups",
             &paging_writer,
             group_body("tutti", "800"),
         ),
@@ -387,7 +423,7 @@ async fn crud_requires_module_permissions() {
         &app,
         json_request(
             "POST",
-            "/acme/page-groups",
+            "/api/v1/page-groups",
             &parking_writer,
             group_body("altri", "810"),
         ),
@@ -397,11 +433,11 @@ async fn crud_requires_module_permissions() {
 
     // Elenco legge ma non scrive.
     for uri in [
-        "/acme/parking-lots",
-        "/acme/parking-lots/sala",
-        "/acme/parking-lots/sala/live",
-        "/acme/page-groups",
-        "/acme/page-groups/tutti",
+        "/api/v1/parking-lots",
+        "/api/v1/parking-lots/sala",
+        "/api/v1/parking-lots/sala/live",
+        "/api/v1/page-groups",
+        "/api/v1/page-groups/tutti",
     ] {
         let (status, _) = send(&app, request("GET", uri, &reader)).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
@@ -409,17 +445,16 @@ async fn crud_requires_module_permissions() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
     }
     for (method, uri) in [
-        ("DELETE", "/acme/parking-lots/sala"),
-        ("DELETE", "/acme/page-groups/tutti"),
+        ("DELETE", "/api/v1/parking-lots/sala"),
+        ("DELETE", "/api/v1/page-groups/tutti"),
     ] {
         let (status, _) = send(&app, request(method, uri, &reader)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/sala",
+        patch_request(
+            "/api/v1/parking-lots/sala",
             &reader,
             lot_body("700", 701, 5),
         ),
@@ -430,7 +465,7 @@ async fn crud_requires_module_permissions() {
     // Letture, modifiche e cancellazioni di chi scrive.
     let (status, body) = send(
         &app,
-        request("GET", "/acme/parking-lots/sala", &parking_writer),
+        request("GET", "/api/v1/parking-lots/sala", &parking_writer),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -439,9 +474,8 @@ async fn crud_requires_module_permissions() {
     assert_eq!(lot["on_timeout"]["kind"], "return_to_parker");
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/sala",
+        patch_request(
+            "/api/v1/parking-lots/sala",
             &parking_writer,
             lot_body("700", 701, 8),
         ),
@@ -450,19 +484,19 @@ async fn crud_requires_module_permissions() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = send(
         &app,
-        request("DELETE", "/acme/parking-lots/sala", &parking_writer),
+        request("DELETE", "/api/v1/parking-lots/sala", &parking_writer),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = send(
         &app,
-        request("DELETE", "/acme/parking-lots/sala", &parking_writer),
+        request("DELETE", "/api/v1/parking-lots/sala", &parking_writer),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, body) = send(
         &app,
-        request("GET", "/acme/page-groups/tutti", &paging_writer),
+        request("GET", "/api/v1/page-groups/tutti", &paging_writer),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -471,9 +505,8 @@ async fn crud_requires_module_permissions() {
     assert_eq!(group["members"], json!(["101", "102"]));
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/page-groups/tutti",
+        patch_request(
+            "/api/v1/page-groups/tutti",
             &paging_writer,
             json!({ "number": "800", "members": ["101"], "mode": "two_way" }),
         ),
@@ -482,7 +515,7 @@ async fn crud_requires_module_permissions() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = send(
         &app,
-        request("DELETE", "/acme/page-groups/tutti", &paging_writer),
+        request("DELETE", "/api/v1/page-groups/tutti", &paging_writer),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -517,7 +550,7 @@ async fn invalid_values_are_422() {
     ] {
         let (status, _) = send(
             &app,
-            json_request("POST", "/acme/parking-lots", &writer, body.clone()),
+            json_request("POST", "/api/v1/parking-lots", &writer, body.clone()),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -531,7 +564,7 @@ async fn invalid_values_are_422() {
     ] {
         let (status, _) = send(
             &app,
-            json_request("POST", "/acme/page-groups", &writer, body.clone()),
+            json_request("POST", "/api/v1/page-groups", &writer, body.clone()),
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -539,9 +572,8 @@ async fn invalid_values_are_422() {
     // Un lotto inesistente è 404 anche con campi non validi.
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/assente",
+        patch_request(
+            "/api/v1/parking-lots/assente",
             &writer,
             lot_body("700", 701, 0),
         ),
@@ -570,7 +602,7 @@ async fn write_regenerates_and_reloads() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &writer,
             lot_with_name("sala", "700", 701, 5),
         ),
@@ -585,7 +617,7 @@ async fn write_regenerates_and_reloads() {
         &app,
         json_request(
             "POST",
-            "/acme/page-groups",
+            "/api/v1/page-groups",
             &writer,
             group_body("tutti", "800"),
         ),
@@ -595,11 +627,19 @@ async fn write_regenerates_and_reloads() {
     assert!(reload_notified(&f.state).await);
     assert!(dialplan(&f).contains("page_tutti"));
 
-    let (status, _) = send(&app, request("DELETE", "/acme/parking-lots/sala", &writer)).await;
+    let (status, _) = send(
+        &app,
+        request("DELETE", "/api/v1/parking-lots/sala", &writer),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(reload_notified(&f.state).await);
     assert!(!dialplan(&f).contains(&context));
-    let (status, _) = send(&app, request("DELETE", "/acme/page-groups/tutti", &writer)).await;
+    let (status, _) = send(
+        &app,
+        request("DELETE", "/api/v1/page-groups/tutti", &writer),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(reload_notified(&f.state).await);
     assert!(!dialplan(&f).contains("page_tutti"));
@@ -609,7 +649,7 @@ async fn write_regenerates_and_reloads() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &writer,
             lot_with_name("rotto", "700", 701, 0),
         ),
@@ -640,7 +680,7 @@ async fn number_collision_is_409() {
     ] {
         let (status, _) = send(
             &app,
-            json_request("POST", "/acme/parking-lots", &writer, body.clone()),
+            json_request("POST", "/api/v1/parking-lots", &writer, body.clone()),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -649,7 +689,7 @@ async fn number_collision_is_409() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &writer,
             lot_with_name("sala", "700", 701, 5),
         ),
@@ -665,7 +705,7 @@ async fn number_collision_is_409() {
     ] {
         let (status, _) = send(
             &app,
-            json_request("POST", "/acme/parking-lots", &writer, body.clone()),
+            json_request("POST", "/api/v1/parking-lots", &writer, body.clone()),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -676,7 +716,7 @@ async fn number_collision_is_409() {
             &app,
             json_request(
                 "POST",
-                "/acme/page-groups",
+                "/api/v1/page-groups",
                 &writer,
                 group_body("tutti", number),
             ),
@@ -688,7 +728,7 @@ async fn number_collision_is_409() {
         &app,
         json_request(
             "POST",
-            "/acme/page-groups",
+            "/api/v1/page-groups",
             &writer,
             group_body("tutti", "800"),
         ),
@@ -699,7 +739,7 @@ async fn number_collision_is_409() {
         &app,
         json_request(
             "POST",
-            "/acme/page-groups",
+            "/api/v1/page-groups",
             &writer,
             group_body("tutti", "810"),
         ),
@@ -709,9 +749,8 @@ async fn number_collision_is_409() {
     // Un lotto non prende il numero del paging, né un gruppo la modifica.
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/sala",
+        patch_request(
+            "/api/v1/parking-lots/sala",
             &writer,
             lot_body("800", 701, 5),
         ),
@@ -721,9 +760,8 @@ async fn number_collision_is_409() {
     // Il proprio numero non è una collisione.
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/sala",
+        patch_request(
+            "/api/v1/parking-lots/sala",
             &writer,
             lot_body("700", 701, 5),
         ),
@@ -747,7 +785,7 @@ async fn shrink_or_delete_with_calls_is_refused_with_slots() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &writer,
             lot_with_name("sala", "700", 701, 5),
         ),
@@ -776,9 +814,8 @@ async fn shrink_or_delete_with_calls_is_refused_with_slots() {
     // Ridurre a tre slot toglie il 704 e il 705.
     let (status, body) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/sala",
+        patch_request(
+            "/api/v1/parking-lots/sala",
             &writer,
             lot_body("700", 701, 3),
         ),
@@ -786,39 +823,41 @@ async fn shrink_or_delete_with_calls_is_refused_with_slots() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
-        json_of(&body),
-        json!({ "in_use_by": ["slot 704", "slot 705"] })
+        json_of(&body)["error"]["users"],
+        json!(["slot 704", "slot 705"])
     );
     // Spostare l'inizio toglie il 704: solo gli occupati tolti sono elencati.
     let (status, body) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/sala",
+        patch_request(
+            "/api/v1/parking-lots/sala",
             &writer,
             lot_body("700", 705, 5),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(json_of(&body), json!({ "in_use_by": ["slot 704"] }));
-    let (status, body) = send(&app, request("DELETE", "/acme/parking-lots/sala", &writer)).await;
+    assert_eq!(json_of(&body)["error"]["users"], json!(["slot 704"]));
+    let (status, body) = send(
+        &app,
+        request("DELETE", "/api/v1/parking-lots/sala", &writer),
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
-        json_of(&body),
-        json!({ "in_use_by": ["slot 704", "slot 705"] })
+        json_of(&body)["error"]["users"],
+        json!(["slot 704", "slot 705"])
     );
     // Nulla è cambiato né rigenerato.
     assert!(!reload_notified(&f.state).await);
-    let (_, body) = send(&app, request("GET", "/acme/parking-lots/sala", &writer)).await;
+    let (_, body) = send(&app, request("GET", "/api/v1/parking-lots/sala", &writer)).await;
     assert_eq!(json_of(&body)["slot_count"], 5);
 
     // Allargare, o ridurre senza toccare gli occupati, si può.
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/parking-lots/sala",
+        patch_request(
+            "/api/v1/parking-lots/sala",
             &writer,
             lot_body("700", 701, 5),
         ),
@@ -832,7 +871,11 @@ async fn shrink_or_delete_with_calls_is_refused_with_slots() {
                 .unwrap()
         );
     }
-    let (status, _) = send(&app, request("DELETE", "/acme/parking-lots/sala", &writer)).await;
+    let (status, _) = send(
+        &app,
+        request("DELETE", "/api/v1/parking-lots/sala", &writer),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
@@ -854,7 +897,7 @@ async fn live_shows_slot_caller_and_remaining() {
     body["timeout_s"] = json!(90);
     let (status, _) = send(
         &app,
-        json_request("POST", "/acme/parking-lots", &writer, body),
+        json_request("POST", "/api/v1/parking-lots", &writer, body),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -862,7 +905,7 @@ async fn live_shows_slot_caller_and_remaining() {
     // Vuoto.
     let (status, body) = send(
         &app,
-        request("GET", "/acme/parking-lots/sala/live", &writer),
+        request("GET", "/api/v1/parking-lots/sala/live", &writer),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -898,7 +941,7 @@ async fn live_shows_slot_caller_and_remaining() {
     .unwrap();
     let (_, body) = send(
         &app,
-        request("GET", "/acme/parking-lots/sala/live", &writer),
+        request("GET", "/api/v1/parking-lots/sala/live", &writer),
     )
     .await;
     let slots = json_of(&body)["slots"].as_array().unwrap().clone();
@@ -924,7 +967,7 @@ async fn live_shows_slot_caller_and_remaining() {
 
     let (status, _) = send(
         &app,
-        request("GET", "/acme/parking-lots/assente/live", &writer),
+        request("GET", "/api/v1/parking-lots/assente/live", &writer),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -955,7 +998,7 @@ async fn live_masks_numbers_without_personal_data() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &writer,
             lot_with_name("sala", "700", 701, 5),
         ),
@@ -990,7 +1033,7 @@ async fn live_masks_numbers_without_personal_data() {
 
     let (_, masked) = send(
         &app,
-        request("GET", "/acme/parking-lots/sala/live", &writer),
+        request("GET", "/api/v1/parking-lots/sala/live", &writer),
     )
     .await;
     for raw in ["3331234567", "6543210", "333 1234 567"] {
@@ -1004,7 +1047,7 @@ async fn live_masks_numbers_without_personal_data() {
 
     let (_, visible) = send(
         &app,
-        request("GET", "/acme/parking-lots/sala/live", &personal),
+        request("GET", "/api/v1/parking-lots/sala/live", &personal),
     )
     .await;
     let slots = json_of(&visible)["slots"].as_array().unwrap().clone();
@@ -1200,7 +1243,7 @@ async fn tenants_are_isolated() {
         &app,
         json_request(
             "POST",
-            "/acme/parking-lots",
+            "/api/v1/parking-lots",
             &acme,
             lot_with_name("sala", "700", 701, 5),
         ),
@@ -1211,7 +1254,7 @@ async fn tenants_are_isolated() {
         &app,
         json_request(
             "POST",
-            "/acme/page-groups",
+            "/api/v1/page-groups",
             &acme,
             group_body("tutti", "800"),
         ),
@@ -1238,17 +1281,17 @@ async fn tenants_are_isolated() {
 
     // L'altro tenant non vede nulla e non tocca nulla di acme.
     for uri in [
-        "/other/parking-lots/sala",
-        "/other/parking-lots/sala/live",
-        "/other/page-groups/tutti",
+        "/api/v1/parking-lots/sala",
+        "/api/v1/parking-lots/sala/live",
+        "/api/v1/page-groups/tutti",
     ] {
         let (status, _) = send(&app, request("GET", uri, &outsider)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
-    for uri in ["/other/parking-lots", "/other/page-groups"] {
+    for uri in ["/api/v1/parking-lots", "/api/v1/page-groups"] {
         let (status, text) = send(&app, request("GET", uri, &outsider)).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
-        assert_eq!(json_of(&text), json!([]), "{uri}");
+        assert_eq!(json_of(&text)["items"], json!([]), "{uri}");
     }
     // Il tenant viene dalla sessione: other non ha l'interno 100 e non vede
     // il filtro di acme (prima 200 con `null`).
@@ -1260,24 +1303,22 @@ async fn tenants_are_isolated() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = send(
         &app,
-        request("DELETE", "/other/parking-lots/sala", &outsider),
+        request("DELETE", "/api/v1/parking-lots/sala", &outsider),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // La sessione di un tenant non vale sull'altro.
-    for uri in ["/other/parking-lots", "/acme/parking-lots"] {
-        let cookie = if uri.starts_with("/acme") {
-            &outsider
-        } else {
-            &acme
-        };
-        let (status, _) = send(&app, request("GET", uri, cookie)).await;
+    // La sessione di un tenant non vale sull'altro: nella v1 il tenant
+    // atteso va in `Yggdrasil-Tenant`.
+    for tenant in ["other", "acme"] {
+        let cookie = if tenant == "acme" { &outsider } else { &acme };
+        let uri = "/api/v1/parking-lots";
+        let (status, _) = send(&app, tenant_request("GET", uri, cookie, tenant)).await;
         assert!(
             matches!(
                 status,
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
             ),
-            "{uri}: {status}"
+            "{tenant}: {status}"
         );
     }
     // Stessi nomi e numeri sono liberi nell'altro tenant.
@@ -1285,7 +1326,7 @@ async fn tenants_are_isolated() {
         &app,
         json_request(
             "POST",
-            "/other/parking-lots",
+            "/api/v1/parking-lots",
             &outsider,
             lot_with_name("sala", "700", 701, 5),
         ),
@@ -1296,7 +1337,7 @@ async fn tenants_are_isolated() {
         &app,
         json_request(
             "POST",
-            "/other/page-groups",
+            "/api/v1/page-groups",
             &outsider,
             group_body("tutti", "800"),
         ),
@@ -1306,17 +1347,21 @@ async fn tenants_are_isolated() {
     // Le chiamate di acme non compaiono, e il lotto di other si cancella.
     let (_, text) = send(
         &app,
-        request("GET", "/other/parking-lots/sala/live", &outsider),
+        request("GET", "/api/v1/parking-lots/sala/live", &outsider),
     )
     .await;
     assert_eq!(json_of(&text)["slots"], json!([]));
     let (status, _) = send(
         &app,
-        request("DELETE", "/other/parking-lots/sala", &outsider),
+        request("DELETE", "/api/v1/parking-lots/sala", &outsider),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, text) = send(&app, request("GET", "/acme/parking-lots/sala/live", &acme)).await;
+    let (_, text) = send(
+        &app,
+        request("GET", "/api/v1/parking-lots/sala/live", &acme),
+    )
+    .await;
     assert_eq!(json_of(&text)["slots"].as_array().unwrap().len(), 1);
     let _ = other;
 }
@@ -1329,17 +1374,18 @@ fn every_new_route_declares_its_permission() {
             .map(|declaration| declaration.route)
             .collect();
     for route in [
-        "GET /{tenant}/parking-lots",
-        "GET /{tenant}/parking-lots/{name}",
-        "GET /{tenant}/parking-lots/{name}/live",
-        "POST /{tenant}/parking-lots",
-        "PUT /{tenant}/parking-lots/{name}",
-        "DELETE /{tenant}/parking-lots/{name}",
-        "GET /{tenant}/page-groups",
-        "GET /{tenant}/page-groups/{name}",
-        "POST /{tenant}/page-groups",
-        "PUT /{tenant}/page-groups/{name}",
-        "DELETE /{tenant}/page-groups/{name}",
+        // Pezzo 7b: parcheggio e paging nella v1, il `PUT` è un `PATCH`.
+        "GET /api/v1/parking-lots",
+        "GET /api/v1/parking-lots/{name}",
+        "GET /api/v1/parking-lots/{name}/live",
+        "POST /api/v1/parking-lots",
+        "PATCH /api/v1/parking-lots/{name}",
+        "DELETE /api/v1/parking-lots/{name}",
+        "GET /api/v1/page-groups",
+        "GET /api/v1/page-groups/{name}",
+        "POST /api/v1/page-groups",
+        "PATCH /api/v1/page-groups/{name}",
+        "DELETE /api/v1/page-groups/{name}",
         "GET /api/v1/extensions/{number}/secretary-filter",
         "PUT /api/v1/extensions/{number}/secretary-filter",
         "DELETE /api/v1/extensions/{number}/secretary-filter",

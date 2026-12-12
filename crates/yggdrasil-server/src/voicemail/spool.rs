@@ -62,7 +62,9 @@ pub enum SpoolError {
 }
 
 /// Cartella di una casella: `inbox` («nuovi») e `old` («vecchi») in JSON.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Folder {
     Inbox,
@@ -618,7 +620,7 @@ pub fn delete_at(
 
 /// Saluti della casella registrati dal telefono (file `unavail.*`,
 /// `busy.*` e `greet.*` di `app_voicemail` nella cartella della casella).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 pub struct Greetings {
     pub unavailable: bool,
     pub busy: bool,

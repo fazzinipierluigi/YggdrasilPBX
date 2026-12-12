@@ -15,7 +15,7 @@ use yggdrasil_telephony::recording::{
     ExtensionRecordMode, RecordOption, RecordingMeta, RecordingOrigin, RecordingOriginKind,
     RecordingQuery, count_expired, delete_recording, expired_recordings, get_recording,
     insert_recording, list_recordings, mark_missing, recording_dir, recording_step,
-    retention_days_valid,
+    retention_days_valid, search_after,
 };
 use yggdrasil_telephony::route::{InboundRoute, OutboundRoute};
 use yggdrasil_telephony::settings::TenantSettings;
@@ -323,4 +323,67 @@ fn cdr_step_recording_round_trips() {
         },
     );
     assert_eq!(key.detail.as_deref(), Some("tasto"));
+}
+
+/// Cursore nel dominio (Fase 4, pezzo 7b, spec §14): dal più recente, a pari
+/// `started_at` per `_id` crescente come `recordings_page`, senza ripetere né
+/// saltare, con i filtri.
+#[tokio::test]
+async fn search_after_walks_ties_in_page_order() {
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    for (id, started) in [
+        ("e", 3_000),
+        ("b", 2_000),
+        ("a", 2_000),
+        ("c", 2_000),
+        ("g", 1_000),
+        ("d", 1_000),
+        ("f", 0),
+    ] {
+        insert_recording(
+            &db,
+            &meta(id, &format!("f/{id}.wav"), started, started + 500),
+        )
+        .await
+        .unwrap();
+    }
+    let expected = ["e", "a", "b", "c", "d", "g", "f"];
+    let query = RecordingQuery::default();
+    for limit in [1, 2, 3, 7, 50] {
+        let mut seen: Vec<String> = Vec::new();
+        let mut after: Option<(i64, String)> = None;
+        for _ in 0..20 {
+            let (rows, more) = search_after(&db, &query, after.clone(), limit)
+                .await
+                .unwrap();
+            assert!(rows.len() <= limit as usize);
+            after = rows
+                .last()
+                .map(|row| (row.started_at.timestamp_millis(), row.id.clone()));
+            seen.extend(rows.into_iter().map(|row| row.id));
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(seen, expected, "limit {limit}");
+    }
+    // Lo stesso ordine della pagina a numero.
+    let (page, _) = yggdrasil_telephony::recording::recordings_page(&db, &query, 0)
+        .await
+        .unwrap();
+    let page: Vec<String> = page.into_iter().map(|row| row.id).collect();
+    assert_eq!(page, expected);
+    // Con un filtro.
+    let filtered = RecordingQuery {
+        from: Some(DateTime::from_millis(1_000)),
+        to: Some(DateTime::from_millis(3_000)),
+        ..RecordingQuery::default()
+    };
+    let (rows, more) = search_after(&db, &filtered, Some((2_000, "a".to_string())), 2)
+        .await
+        .unwrap();
+    let ids: Vec<String> = rows.into_iter().map(|row| row.id).collect();
+    assert_eq!(ids, ["b", "c"]);
+    assert!(more);
 }

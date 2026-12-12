@@ -6,6 +6,7 @@
 
 mod api_v1_applications;
 mod api_v1_bearer;
+mod api_v1_call_apps_inventory;
 mod api_v1_call_commands;
 mod api_v1_call_routes;
 mod api_v1_calls;
@@ -18,12 +19,16 @@ mod api_v1_events;
 mod api_v1_events_conn;
 mod api_v1_extensions;
 mod api_v1_inventory;
+mod api_v1_parking_conferences;
 mod api_v1_personal;
 mod api_v1_platform;
 mod api_v1_presence;
+mod api_v1_queues;
 mod api_v1_settings;
+mod api_v1_sounds_apps;
 mod api_v1_trunks;
 mod api_v1_users;
+mod api_v1_voicemail_recordings;
 mod app_router;
 mod applications_service;
 mod auth;

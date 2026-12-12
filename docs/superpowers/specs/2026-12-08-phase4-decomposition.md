@@ -259,6 +259,12 @@ audio, IVR, ring group, parcheggio, paging, voicemail, conferenze, registrazioni
 chiamata come ring group e IVR). Restano a 7b anche `/{tenant}/extensions/{number}/voicemail` e
 `/{tenant}/settings/recordings`, con i percorsi v1 riservati.
 
+Nota (2026-12-12): **7b chiuso** (spec `docs/superpowers/specs/2026-12-12-phase4-tenant-config-b-design.md`):
+audio, IVR, ring group, paging, parcheggio, conferenze, caselle e messaggi vocali, registrazioni
+e code in 64 rotte v1 con il permesso di oggi, 60 rotte vecchie tolte, sei rotte che il browser
+del pannello apre rimaste come rotte interne, prova end-to-end f4h. La REST di configurazione del
+tenant è chiusa e il pezzo 7 è finito.
+
 ### Pezzo 8 — Migrazione della piattaforma e del provisioning
 
 Telefoni, template, firmware, impostazioni di provisioning e della directory, TFTP, SIP TLS,

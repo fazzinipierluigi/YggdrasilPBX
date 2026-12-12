@@ -87,6 +87,69 @@ impl IvrInput {
     }
 }
 
+/// Modifica parziale della v1 (spec 7b §8): un campo assente resta com'è;
+/// per `number`, `invalid_sound` ed `external_class` `Some(None)` (o vuoto)
+/// toglie; `options` sostituisce la mappa intera.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IvrPatch {
+    pub number: Option<Option<String>>,
+    pub greeting: Option<String>,
+    pub options: Option<BTreeMap<String, Destination>>,
+    pub timeout_s: Option<u8>,
+    pub timeout_repeats: Option<u8>,
+    pub no_input: Option<Destination>,
+    pub invalid_sound: Option<Option<String>>,
+    pub invalid_attempts: Option<u8>,
+    pub invalid: Option<Destination>,
+    pub direct_dial: Option<bool>,
+    pub external_class: Option<Option<String>>,
+}
+
+impl IvrPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `ivr` con i campi presenti sostituiti.
+    fn apply(self, mut ivr: Ivr) -> Ivr {
+        if let Some(number) = self.number {
+            ivr.number = non_empty(number);
+        }
+        if let Some(greeting) = self.greeting {
+            ivr.greeting = greeting;
+        }
+        if let Some(options) = self.options {
+            ivr.options = options;
+        }
+        if let Some(timeout_s) = self.timeout_s {
+            ivr.timeout_s = timeout_s;
+        }
+        if let Some(timeout_repeats) = self.timeout_repeats {
+            ivr.timeout_repeats = timeout_repeats;
+        }
+        if let Some(no_input) = self.no_input {
+            ivr.no_input = no_input;
+        }
+        if let Some(invalid_sound) = self.invalid_sound {
+            ivr.invalid_sound = non_empty(invalid_sound);
+        }
+        if let Some(invalid_attempts) = self.invalid_attempts {
+            ivr.invalid_attempts = invalid_attempts;
+        }
+        if let Some(invalid) = self.invalid {
+            ivr.invalid = invalid;
+        }
+        if let Some(direct_dial) = self.direct_dial {
+            ivr.direct_dial = direct_dial;
+        }
+        if let Some(external_class) = self.external_class {
+            ivr.external_class = non_empty(external_class);
+        }
+        ivr
+    }
+}
+
 /// `AlreadyExists` è del nome se l'IVR esiste già (solo in creazione),
 /// altrimenti del numero.
 fn write_error(error: TelephonyError, name_taken: bool) -> ServiceError {
@@ -163,6 +226,29 @@ pub async fn update(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await
+}
+
+/// Modifica parziale (v1): legge l'IVR, unisce i campi presenti, valida
+/// l'IVR intero col dominio prima di scrivere e rigenera una volta.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: IvrPatch,
+) -> Result<IvrInfo, ServiceError> {
+    let current = domain::find_ivr(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let merged = changes.apply(current);
+    let updated = domain::update_ivr(&tenant.db, &merged)
+        .await
+        .map_err(|error| write_error(error, false))?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await?;
+    get(state, tenant, name).await
 }
 
 /// `InUse` con chi ha l'IVR come destinazione.

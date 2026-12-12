@@ -843,7 +843,7 @@ async fn openapi_lists_settings_routes() {
             );
         }
     }
-    assert!(document["paths"]["/api/v1/settings/recordings"].is_null());
+    assert!(document["paths"]["/api/v1/settings/recordings"].is_object());
     let schemas = &document["components"]["schemas"];
     for name in [
         "Settings",

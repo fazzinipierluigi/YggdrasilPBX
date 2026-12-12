@@ -42,6 +42,7 @@ fn default_announce_count() -> bool {
 
 /// Ruolo di chi è in sala.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     /// Moderatore: blocca la sala, silenzia, espelle.
@@ -115,6 +116,7 @@ impl ConferenceRoom {
 
 /// Sala come la vedono REST e pannello: senza PIN, solo se ci sono.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ConferenceRoomView {
     pub name: String,
     pub number: String,

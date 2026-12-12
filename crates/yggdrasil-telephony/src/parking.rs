@@ -41,6 +41,7 @@ fn default_announce_slot() -> bool {
 
 /// Dove va la chiamata quando il tempo finisce.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "kind", content = "destination", rename_all = "snake_case")]
 pub enum ParkTimeout {
     /// Torna a chi l'ha parcheggiata (se non risponde o non è un interno,
@@ -125,6 +126,7 @@ impl ParkingLot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ParkState {
     /// Slot prenotato da una consultazione: nessuna chiamata parcheggiata.

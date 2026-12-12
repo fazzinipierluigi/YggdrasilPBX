@@ -50,6 +50,7 @@ fn default_vm_ring_s() -> u32 {
 /// attiva) e dopo quanti secondi di squillo senza risposta. Un campo assente
 /// prende il predefinito: tutte accese, [`VOICEMAIL_RING_DEFAULT_S`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(default)]
 pub struct VoicemailFallbacks {
     /// Se non risponde entro `ring_seconds`.

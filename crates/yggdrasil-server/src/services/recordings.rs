@@ -11,6 +11,7 @@
 //! della registrazione, mai un numero.
 
 use super::cdr::shown_number;
+use super::page::{Page, PageRequest, invalid_cursor, join_key, split_key};
 use super::voicemail::AudioUse;
 use super::{ServiceError, audit, regenerate_and_reload};
 use crate::recordings::{recordings_root, tenant_audio_file};
@@ -117,6 +118,60 @@ pub async fn list(
         has_more,
         used_bytes,
     })
+}
+
+/// Chiave del cursore delle registrazioni: `started_at` in millisecondi e
+/// `_id`.
+fn recording_key(meta: &RecordingMeta) -> String {
+    join_key(&meta.started_at.timestamp_millis().to_string(), &meta.id)
+}
+
+/// La chiave di [`recording_key`]; un cursore illeggibile è `Invalid` su
+/// `cursor`.
+fn parse_recording_key(key: &str) -> Result<(i64, String), ServiceError> {
+    let (millis, id) = split_key(key).ok_or_else(invalid_cursor)?;
+    let millis: i64 = millis.parse().map_err(|_| invalid_cursor())?;
+    Ok((millis, id.to_string()))
+}
+
+/// Pagina a cursore delle registrazioni (API v1, Fase 4, pezzo 7b, spec
+/// §14), dalla più recente come [`list`] (a pari inizio per id), con la
+/// ricerca a cursore del dominio: nessuna pagina in memoria. Filtri,
+/// censura e Paese come [`list`].
+pub async fn search(
+    _state: &AppState,
+    tenant: &TenantContext,
+    mut query: RecordingQuery,
+    page: PageRequest,
+    numbers_visible: bool,
+) -> Result<Page<RecordingView>, ServiceError> {
+    let after = page.after.as_deref().map(parse_recording_key).transpose()?;
+    let settings = tenant_settings(tenant).await?;
+    query.default_country = settings.default_country.clone();
+    query.numbers_allowed = numbers_visible;
+    let (rows, more) = recording::search_after(&tenant.db, &query, after, page.limit)
+        .await
+        .map_err(ServiceError::internal)?;
+    let next_after = if more {
+        rows.last().map(recording_key)
+    } else {
+        None
+    };
+    Ok(Page {
+        items: rows
+            .into_iter()
+            .map(|meta| view(meta, &settings, numbers_visible))
+            .collect(),
+        next_after,
+    })
+}
+
+/// Spazio occupato da tutte le registrazioni del tenant (somma delle
+/// dimensioni nei metadati).
+pub async fn used_bytes(_state: &AppState, tenant: &TenantContext) -> Result<u64, ServiceError> {
+    recording::total_size_bytes(&tenant.db)
+        .await
+        .map_err(ServiceError::internal)
 }
 
 async fn find(tenant: &TenantContext, id: &str) -> Result<RecordingMeta, ServiceError> {
@@ -306,6 +361,66 @@ pub async fn update_settings(
     let current = tenant_settings(tenant).await?;
     let announce = match announce_sound {
         Some(sound) => clean_sound(&sound),
+        None => current.recording_announce_sound.clone(),
+    };
+    let changed_sound = announce != current.recording_announce_sound;
+    let next = TenantSettings {
+        recording_retention_days: days,
+        recording_announce_sound: announce,
+        ..current
+    };
+    settings::update_settings(&tenant.db, &next)
+        .await
+        .map_err(|error| ServiceError::from_validation(error, "retention_days", false))?;
+    if changed_sound {
+        regenerate_and_reload(state).await?;
+    }
+    Ok(RecordingSettings::from(&next))
+}
+
+/// Modifica parziale delle impostazioni delle registrazioni (API v1, spec
+/// §14): un campo assente resta; `announce_sound: Some(None)` (o un nome
+/// vuoto) torna al bip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordingsSettingsPatch {
+    pub retention_days: Option<u32>,
+    pub announce_sound: Option<Option<String>>,
+}
+
+impl RecordingsSettingsPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        self.retention_days.is_none() && self.announce_sound.is_none()
+    }
+
+    /// Nomi dei campi presenti, per l'audit.
+    pub fn changed_fields(&self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        if self.retention_days.is_some() {
+            fields.push("retention_days");
+        }
+        if self.announce_sound.is_some() {
+            fields.push("announce_sound");
+        }
+        fields
+    }
+}
+
+/// Applica [`RecordingsSettingsPatch`]: valida prima di scrivere, salva una
+/// volta e rigenera solo se cambia l'audio dell'avviso, come
+/// [`update_settings`].
+pub async fn patch_settings(
+    state: &AppState,
+    tenant: &TenantContext,
+    patch: RecordingsSettingsPatch,
+) -> Result<RecordingSettings, ServiceError> {
+    let current = tenant_settings(tenant).await?;
+    let days = match patch.retention_days {
+        Some(days) => checked_days(days)?,
+        None => current.recording_retention_days,
+    };
+    let announce = match patch.announce_sound {
+        Some(sound) => sound.as_deref().and_then(clean_sound),
         None => current.recording_announce_sound.clone(),
     };
     let changed_sound = announce != current.recording_announce_sound;

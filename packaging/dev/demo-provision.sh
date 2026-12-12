@@ -3,15 +3,14 @@
 #   demo-provision.sh install   prima volta: HTTPS locale per gli artefatti,
 #                               install.sh, wizard di setup, configurazione
 #                               dietro proxy, avvio con Asterisk
-#   demo-provision.sh seed      dati d'esempio del tenant via API REST: la v1
-#                               (/api/v1) per la configurazione (interni,
-#                               coda, trunk, rotte, classe di servizio,
-#                               postazione condivisa e PIN, orari, regole delle
-#                               rotte, listini e limite, audio, IVR, ring group,
-#                               operatori dinamici, follow-me, parcheggio,
-#                               paging, filtro segretaria), le rotte di oggi
-#                               per code, audio, IVR, ring group, parcheggio,
-#                               paging, casella vocale e conferenze; idempotente
+#   demo-provision.sh seed      dati d'esempio del tenant con l'API v1
+#                               (/api/v1): interni, code, trunk, rotte, classe
+#                               di servizio, postazione condivisa e PIN,
+#                               orari, regole delle rotte, listini e limite,
+#                               audio, IVR, ring group, operatori dinamici,
+#                               follow-me, parcheggio, paging, filtro
+#                               segretaria, casella vocale e conferenze;
+#                               idempotente
 #   demo-provision.sh serve     solo il server HTTPS degli artefatti (a ogni
 #                               riavvio del container: lo usa yggdrasil se deve
 #                               riscaricare Asterisk)
@@ -141,16 +140,6 @@ api_login() {
     fi
 }
 
-# api <metodo> <percorso> [dati]: chiamata REST di oggi (/<tenant>/…) come
-# mrossi, per le risorse non ancora nella v1; stampa il codice HTTP.
-api() {
-    local method=$1 path=$2
-    shift 2
-    api_login
-    curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X "$method" -H "Cookie: $api_session" \
-        "$@" "http://127.0.0.1:$DEMO_PORT/$DEMO_TENANT$path"
-}
-
 # v1 <metodo> <percorso> [JSON]: chiamata alla v1 (/api/v1/…) come mrossi,
 # il tenant dalla sessione; il corpo in /root/demo-v1.body, stampa il codice
 # HTTP.
@@ -163,6 +152,15 @@ v1() {
         "http://127.0.0.1:$DEMO_PORT/api/v1$path"
 }
 
+# v1_file <percorso> <Content-Type> <file>: PUT alla v1 con il file come
+# corpo grezzo (PUT /api/v1/sounds/{name}/file); il corpo della risposta in
+# /root/demo-v1.body, stampa il codice HTTP.
+v1_file() {
+    api_login
+    curl -s -o /root/demo-v1.body -w '%{http_code}' --max-time 60 -X PUT -H "Cookie: $api_session" \
+        -H "Content-Type: $2" --data-binary "@$3" "http://127.0.0.1:$DEMO_PORT/api/v1$1"
+}
+
 # v1_fail <descrizione> <metodo> <percorso> <codice>: errore con il corpo
 # della risposta (codice e messaggio della v1), poi esce.
 v1_fail() {
@@ -170,31 +168,6 @@ v1_fail() {
     head -c 600 /root/demo-v1.body >&2 || true
     echo >&2
     exit 1
-}
-
-# seed_one <descrizione> <collezione> <chiave> <dati...>: crea la risorsa se
-# GET <collezione>/<chiave> non la trova (404); altrimenti la salta.
-seed_one() {
-    local label=$1 collection=$2 key=$3 code
-    shift 3
-    if [ "$(api GET "/$collection/$key")" = "200" ]; then
-        say "$label: già presente"
-        return 0
-    fi
-    code=$(api POST "/$collection" "$@")
-    [ "$code" = "201" ] || { echo "$label: POST /$collection -> $code" >&2; exit 1; }
-    say "$label: creato"
-}
-
-# seed_put <descrizione> <percorso> <dati...>: PUT di una risorsa non ancora
-# nella v1 (impostazioni della coda, casella vocale), deve rispondere 200.
-# È una sostituzione completa: ripeterla lascia lo stesso stato.
-seed_put() {
-    local label=$1 path=$2 code
-    shift 2
-    code=$(api PUT "$path" "$@")
-    [ "$code" = "200" ] || { echo "$label: PUT $path -> $code" >&2; exit 1; }
-    say "$label: impostato"
 }
 
 # seed_one_v1 <descrizione> <collezione> <chiave> <JSON>: crea la risorsa
@@ -213,6 +186,29 @@ seed_one_v1() {
     say "$label: creato"
 }
 
+# seed_sound_v1 <descrizione> <nome> <JSON> <file WAV>: crea la voce
+# dell'audio con POST /api/v1/sounds se GET /api/v1/sounds/<nome> non la
+# trova (404), poi carica il file con PUT /api/v1/sounds/<nome>/file; una
+# voce già presente ma ancora in attesa del file (origin «pending») riceve
+# il file, una completa si salta.
+seed_sound_v1() {
+    local label=$1 name=$2 body=$3 file=$4 code
+    code=$(v1 GET "/sounds/$name")
+    if [ "$code" = "200" ] && ! grep -q '"origin":"pending"' /root/demo-v1.body; then
+        say "$label: già presente"
+        return 0
+    fi
+    if [ "$code" = "404" ]; then
+        code=$(v1 POST /sounds "$body")
+        [ "$code" = "201" ] || v1_fail "$label" POST /sounds "$code"
+    elif [ "$code" != "200" ]; then
+        v1_fail "$label" GET "/sounds/$name" "$code"
+    fi
+    code=$(v1_file "/sounds/$name/file" audio/wav "$file")
+    [ "$code" = "200" ] || v1_fail "$label" PUT "/sounds/$name/file" "$code"
+    say "$label: creato"
+}
+
 # seed_put_v1 <descrizione> <metodo> <percorso> <JSON>: PUT o PATCH sulla v1,
 # deve rispondere 200. I PUT sostituiscono la risorsa intera e i PATCH danno
 # tutti i campi che contano: ripeterli lascia lo stesso stato.
@@ -228,8 +224,8 @@ seed_demo() {
     seed_one_v1 "interno 101" extensions 101 '{"number":"101","display_name":"Mario Rossi"}'
     seed_one_v1 "interno 102" extensions 102 '{"number":"102","display_name":"Lucia Bianchi"}'
     seed_one_v1 "interno 103" extensions 103 '{"number":"103","display_name":"Reception"}'
-    seed_one "coda supporto" queues 800 -d number=800 -d display_name=supporto \
-        -d strategy=ring_all --data-urlencode "members=101,102,103"
+    seed_one_v1 "coda supporto" queues 800 \
+        '{"number":"800","display_name":"supporto","strategy":"ring_all","members":["101","102","103"]}'
     seed_one_v1 "trunk provider_demo" trunks provider_demo \
         '{"name":"provider_demo","display_name":"Provider demo","host":"sip.provider.example","port":5060,"auth_mode":"registration","username":"demo-trunk","password":"demo-trunk-secret"}'
     # Trunk per IP: resta in attesa di approvazione nella pagina della piattaforma.
@@ -292,13 +288,13 @@ with wave.open("/root/demo-benvenuto.wav", "wb") as w:
     w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
     w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i * 0.15))) for i in range(48000)))
 PYEOF
-    seed_one "audio benvenuto" sounds benvenuto -F name=benvenuto \
-        -F "description=Benvenuto del centralino" -F phone_code=10 -F file=@/root/demo-benvenuto.wav
-    seed_one "ring group commerciale" ring-groups commerciale -H 'Content-Type: application/json' --data \
+    seed_sound_v1 "audio benvenuto" benvenuto \
+        '{"name":"benvenuto","description":"Benvenuto del centralino","phone_code":"10"}' /root/demo-benvenuto.wav
+    seed_one_v1 "ring group commerciale" ring-groups commerciale \
         '{"name":"commerciale","number":"720","strategy":"ordered","members":[{"extension":"101"},{"extension":"102"}],"ring_s":15,"no_answer":{"kind":"extension","number":"103"},"cid_prefix":"Commerciale: "}'
-    seed_put "coda 800: operatori dinamici e uscite" /queues/800/settings -H 'Content-Type: application/json' --data \
-        '{"display_name":"supporto","strategy":"ring_all","members":["101","102","103"],"announce_every_s":60,"announce_position":true,"max_wait_s":120,"on_timeout":{"kind":"ring_group","number":"commerciale"},"on_no_agents":{"kind":"extension","number":"103"},"agent_ring_s":15,"retry_s":5,"wrapup_s":0,"dynamic_agents":["105"]}'
-    seed_one "IVR menu" ivrs menu -H 'Content-Type: application/json' --data \
+    seed_put_v1 "coda 800: operatori dinamici e uscite" PATCH /queues/800 \
+        '{"display_name":"supporto","strategy":"ring_all","members":["101","102","103"],"moh":{"kind":"system"},"join_sound":null,"announce_every_s":60,"announce_position":true,"announce_holdtime":false,"periodic_sound":null,"max_wait_s":120,"on_timeout":{"kind":"ring_group","number":"commerciale"},"max_len":null,"on_full":null,"on_no_agents":{"kind":"extension","number":"103"},"agent_ring_s":15,"retry_s":5,"wrapup_s":0,"dynamic_agents":["105"]}'
+    seed_one_v1 "IVR menu" ivrs menu \
         '{"name":"menu","number":"700","greeting":"benvenuto","options":{"1":{"kind":"queue","number":"800"},"2":{"kind":"ring_group","number":"commerciale"}},"timeout_s":5,"timeout_repeats":2,"no_input":{"kind":"queue","number":"800"},"invalid_attempts":3,"invalid":{"kind":"extension","number":"103"},"direct_dial":true}'
     seed_put_v1 "follow-me di 103" PUT /extensions/103/follow-me \
         '{"initial_ring_s":15,"steps":[{"destination":{"kind":"external","number":"0331234568"},"ring_s":25}],"confirm_external":true}'
@@ -319,9 +315,9 @@ PYEOF
     # Servizi di chiamata (Fase 2, pezzo 4): lotto «principale» (750, slot
     # 751-755, riserva la reception), gruppo di paging «tutti» (790) e filtro
     # segretaria di 101 con 103 segretaria, attivo (*47 dal telefono).
-    seed_one "lotto principale" parking-lots principale -H 'Content-Type: application/json' --data \
+    seed_one_v1 "lotto principale" parking-lots principale \
         '{"name":"principale","number":"750","first_slot":751,"slot_count":5,"timeout_s":90,"fallback":{"kind":"extension","number":"103"}}'
-    seed_one "paging tutti" page-groups tutti -H 'Content-Type: application/json' --data \
+    seed_one_v1 "paging tutti" page-groups tutti \
         '{"name":"tutti","number":"790","members":["101","102","103","105"]}'
     seed_put_v1 "filtro segretaria di 101" PUT /extensions/101/secretary-filter \
         '{"secretaries":["103"],"ring_seconds":20,"pass_numbers":["0698765432","_0331XXXXXX"],"pass_extensions":["102"]}'
@@ -329,10 +325,10 @@ PYEOF
     # Voicemail e conferenze (Fase 2, pezzo 5): casella di 101 attiva (PIN
     # 1234, avviso email) con due messaggi nello spool, uno nuovo e uno
     # vecchio; sala «Riunione» (850) con il PIN dei partecipanti.
-    seed_put "casella vocale di 101" /extensions/101/voicemail -H 'Content-Type: application/json' --data \
-        '{"enabled":true,"pin":{"set":"1234"},"email":"mario.rossi@example.it"}'
-    seed_one "sala Riunione" conference-rooms 850 -H 'Content-Type: application/json' --data \
-        '{"name":"Riunione","number":"850","user_pin":{"set":"4321"},"max_members":20}'
+    seed_put_v1 "casella vocale di 101" PATCH /extensions/101/voicemail \
+        '{"enabled":true,"pin":"1234","email":"mario.rossi@example.it","attach":true,"delete_after_email":false,"language":null,"max_seconds":180,"max_messages":100,"skip_pin_on_own_phone":false,"on_no_answer":true,"on_busy":true,"on_unavailable":true,"ring_seconds":20}'
+    seed_one_v1 "sala Riunione" conference-rooms 850 \
+        '{"name":"Riunione","number":"850","user_pin":"4321","max_members":20}'
     local spool owner folder index caller
     spool=$(find /var/lib/yggdrasil -type d -path '*asterisk-var/spool' 2>/dev/null | head -n1)
     if [ -n "$spool" ]; then

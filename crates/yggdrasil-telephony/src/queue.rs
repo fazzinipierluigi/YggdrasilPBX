@@ -45,6 +45,7 @@ pub const WRAPUP_RANGE: RangeInclusive<u16> = 0..=3600;
 pub const MAX_MOH_SOUNDS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum QueueStrategy {
     RingAll,
@@ -94,6 +95,7 @@ impl QueueStrategy {
 /// Musica d'attesa della coda. Serializzata con il tag `kind`:
 /// `{"kind":"system"}` o `{"kind":"sounds","names":[…],"random":true}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MusicOnHold {
     /// La classe predefinita di sistema.
