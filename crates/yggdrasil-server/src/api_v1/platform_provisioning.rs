@@ -562,7 +562,7 @@ pub async fn list_firmware(
             })
         })
         .transpose()?;
-    let entries: Vec<EntryRow> = firmware::library(&state)
+    let mut entries: Vec<EntryRow> = firmware::library(&state)
         .await?
         .entries
         .into_iter()
@@ -574,6 +574,7 @@ pub async fn list_firmware(
                     .is_none_or(|model| entry.models.iter().any(|m| m == model))
         })
         .collect();
+    entries.sort_by_key(entry_key);
     let page = ListQuery {
         limit: query.limit,
         cursor: query.cursor,

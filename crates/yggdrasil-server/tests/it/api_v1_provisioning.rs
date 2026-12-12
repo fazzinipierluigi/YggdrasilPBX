@@ -707,7 +707,7 @@ async fn unknown_list_filter_delete() {
         None,
     )
     .await;
-    expect(&bad, StatusCode::BAD_REQUEST, "produttore");
+    expect(&bad, StatusCode::UNPROCESSABLE_ENTITY, "produttore");
     assert_eq!(bad.field(), Some("vendor"));
 
     let gone = send(
@@ -1096,7 +1096,7 @@ async fn firmware_list_filters() {
         None,
     )
     .await;
-    expect(&bad, StatusCode::BAD_REQUEST, "booleano");
+    expect(&bad, StatusCode::UNPROCESSABLE_ENTITY, "booleano");
     assert_eq!(bad.field(), Some("outdated"));
 }
 

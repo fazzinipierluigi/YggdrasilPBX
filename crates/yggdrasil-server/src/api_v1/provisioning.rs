@@ -152,8 +152,8 @@ pub struct Doc;
 /// Corpo del `PATCH` delle impostazioni: almeno un campo; assente resta,
 /// `null` torna al livello sopra (`sip_host`: quello della piattaforma;
 /// `timezone`: il fuso del tenant). `networks` si sostituisce intera. Il
-/// formato dell'ora si cambia ma non si toglie: `time_format: null` lo
-/// lascia com'è.
+/// formato dell'ora si cambia o si toglie: `time_format: null` lo toglie (il
+/// file non lo scrive).
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProvisioningPatchBody {
@@ -232,7 +232,7 @@ pub struct UnknownListQuery {
     /// Cursore della pagina precedente (`next_cursor`).
     pub cursor: Option<String>,
     /// Produttore suggerito dal nome del file chiesto.
-    pub vendor: Option<Vendor>,
+    pub vendor: Option<String>,
 }
 
 // --- Aiuti ---
@@ -438,14 +438,11 @@ pub async fn list_unknown(
     session: V1Tenant,
     V1Query(query): V1Query<UnknownListQuery>,
 ) -> Result<Json<ListResponse<UnknownRow>>, ApiError> {
+    let vendor: Option<Vendor> = super::phones::filter("vendor", query.vendor.as_deref())?;
     let items: Vec<UnknownRow> = service::unknown(&state, &session.ctx)
         .await?
         .into_iter()
-        .filter(|row| {
-            query
-                .vendor
-                .is_none_or(|vendor| row.vendor_hint == Some(vendor))
-        })
+        .filter(|row| vendor.is_none_or(|vendor| row.vendor_hint == Some(vendor)))
         .collect();
     let page = ListQuery {
         limit: query.limit,

@@ -14,6 +14,7 @@
 use super::error::ErrorBody;
 use super::extract::{V1Json, V1Query, V1Tenant};
 use super::page::{ListQuery, ListResponse};
+use super::phones::filter;
 use super::provisioning::{no_store, paginate_in_order};
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
@@ -242,7 +243,7 @@ pub struct FileListQuery {
     pub limit: Option<u32>,
     /// Cursore della pagina precedente (`next_cursor`).
     pub cursor: Option<String>,
-    pub vendor: Option<Vendor>,
+    pub vendor: Option<String>,
 }
 
 /// Query dell'elenco dei firmware del tenant.
@@ -252,10 +253,10 @@ pub struct FirmwareListQuery {
     pub limit: Option<u32>,
     /// Cursore della pagina precedente (`next_cursor`).
     pub cursor: Option<String>,
-    pub vendor: Option<Vendor>,
+    pub vendor: Option<String>,
     /// `true`: solo i modelli con telefoni da aggiornare; `false`: solo gli
-    /// altri.
-    pub outdated: Option<bool>,
+    /// altri. Altri valori sono 422.
+    pub outdated: Option<String>,
 }
 
 // --- Handler ---
@@ -279,10 +280,11 @@ pub async fn list_files(
     session: V1Tenant,
     V1Query(query): V1Query<FileListQuery>,
 ) -> Result<axum::Json<ListResponse<FileTemplateRow>>, ApiError> {
+    let vendor: Option<Vendor> = filter("vendor", query.vendor.as_deref())?;
     let items: Vec<FileTemplateRow> = service::file_templates(&state, &session.ctx)
         .await?
         .into_iter()
-        .filter(|row| query.vendor.is_none_or(|vendor| row.vendor == vendor))
+        .filter(|row| vendor.is_none_or(|vendor| row.vendor == vendor))
         .collect();
     let page = ListQuery {
         limit: query.limit,
@@ -452,15 +454,23 @@ pub async fn list_firmware(
     session: V1Tenant,
     V1Query(query): V1Query<FirmwareListQuery>,
 ) -> Result<axum::Json<ListResponse<FirmwareRow>>, ApiError> {
+    let vendor: Option<Vendor> = filter("vendor", query.vendor.as_deref())?;
+    let outdated = match query.outdated.as_deref() {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(_) => {
+            return Err(ApiError::invalid_field(
+                "outdated",
+                "Il valore di «outdated» non è valido: usa true o false.",
+            ));
+        }
+    };
     let items: Vec<FirmwareRow> = service::firmware(&state, &session.ctx)
         .await?
         .into_iter()
-        .filter(|row| query.vendor.is_none_or(|vendor| row.vendor == vendor))
-        .filter(|row| {
-            query
-                .outdated
-                .is_none_or(|outdated| (row.outdated > 0) == outdated)
-        })
+        .filter(|row| vendor.is_none_or(|vendor| row.vendor == vendor))
+        .filter(|row| outdated.is_none_or(|outdated| (row.outdated > 0) == outdated))
         .collect();
     let page = ListQuery {
         limit: query.limit,

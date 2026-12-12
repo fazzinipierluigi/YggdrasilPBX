@@ -439,7 +439,7 @@ fn template_not_found() -> ApiError {
 
 /// Valore di un filtro che è un'enumerazione del dominio: uno sconosciuto è
 /// 422 sul campo (come un valore sbagliato nel corpo), non 400.
-fn filter<T: serde::de::DeserializeOwned>(
+pub(super) fn filter<T: serde::de::DeserializeOwned>(
     field: &'static str,
     value: Option<&str>,
 ) -> Result<Option<T>, ApiError> {
