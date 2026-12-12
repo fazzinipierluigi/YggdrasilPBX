@@ -485,9 +485,17 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             },
         ))
     };
+    // I parametri oltre `{tenant}` prendono valori fittizi: nessun oggetto
+    // con quei nomi esiste nella fixture.
     let request = |route: &str, credential: (header::HeaderName, String)| {
         let (method, path) = route.split_once(' ').unwrap();
-        let path = path.replace("{tenant}", "acme");
+        let path = path
+            .replace("{tenant}", "acme")
+            .replace("{name}", "fittizio")
+            .replace("{number}", "999")
+            .replace("{folder}", "inbox")
+            .replace("{index}", "0")
+            .replace("{id}", &"0".repeat(64));
         let builder = Request::builder()
             .method(method)
             .header(credential.0, credential.1);
@@ -502,17 +510,74 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         }
     };
     // Le rotte dei file (audio, registrazioni, messaggi vocali, pezzo 7b)
-    // vogliono un oggetto che esista: le prova con i loro dati
+    // vogliono un oggetto che esista: con i valori fittizi la rotta c'è se
+    // risponde con il suo stato (404 dell'oggetto, 400 del PUT senza
+    // multipart) e non con quello di una rotta assente, provato qui sotto.
+    // L'insieme è esattamente quello delle sei rotte della spec §16: una
+    // rotta nuova con parametri va aggiunta qui. Con i dati veri le prova
     // `api_v1_call_apps_inventory::panel_routes_stay`.
-    let routes = routes
-        .into_iter()
-        .filter(|route| !route.replace("{tenant}", "").contains('{'));
+    let with_object: [(&str, StatusCode); 6] = [
+        ("GET /{tenant}/sounds/{name}/file", StatusCode::NOT_FOUND),
+        ("PUT /{tenant}/sounds/{name}/file", StatusCode::BAD_REQUEST),
+        ("GET /{tenant}/recordings/{id}/audio", StatusCode::NOT_FOUND),
+        (
+            "GET /{tenant}/recordings/{id}/download",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/audio",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download",
+            StatusCode::NOT_FOUND,
+        ),
+    ];
+    let mut parametric: Vec<&str> = routes
+        .iter()
+        .copied()
+        .filter(|route| route.replace("{tenant}", "").contains('{'))
+        .collect();
+    parametric.sort_unstable();
+    let mut expected: Vec<&str> = with_object.iter().map(|(route, _)| *route).collect();
+    expected.sort_unstable();
+    assert_eq!(parametric, expected, "rotte del pannello con parametri");
+    // Una rotta che non c'è risponde in un altro modo (stato, tipo o
+    // corpo): la risposta delle sei con il loro stato prova che il router le
+    // ha, anche quando lo stato è un 404.
+    let answer = |request: Request<axum::body::Body>| {
+        let router = app();
+        async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let kind = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .map(|value| value.to_str().unwrap().to_string());
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, kind, body)
+        }
+    };
+    for (route, status) in with_object {
+        let (method, _) = route.split_once(' ').unwrap();
+        let absent = format!("{method} /{{tenant}}/rotta-assente/{{name}}/file");
+        let missing = answer(request(&absent, (header::COOKIE, cookie.clone()))).await;
+        let present = answer(request(route, (header::COOKIE, cookie.clone()))).await;
+        assert_eq!(present.0, status, "{route} con il cookie: {present:?}");
+        assert_ne!(present, missing, "{route} risponde come {absent}");
+    }
     for route in routes {
+        let expected = with_object
+            .iter()
+            .find(|(wanted, _)| *wanted == route)
+            .map_or(StatusCode::OK, |(_, status)| *status);
         let response = app()
             .oneshot(request(route, (header::COOKIE, cookie.clone())))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "{route} con il cookie");
+        assert_eq!(response.status(), expected, "{route} con il cookie");
         let response = app()
             .oneshot(request(
                 route,

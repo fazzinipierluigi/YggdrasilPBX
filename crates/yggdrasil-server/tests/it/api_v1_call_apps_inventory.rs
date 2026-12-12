@@ -541,6 +541,26 @@ async fn panel_routes_stay() {
     )
     .await;
     assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    // Senza `Content-Length` (corpo a pezzi): il campo `file` si legge a
+    // pezzi e la lettura si ferma appena supera il limite, sempre 413; il
+    // file di prima resta (il GET qui sotto lo rilegge).
+    let body = multipart(&vec![
+        0u8;
+        yggdrasil_telephony::sound_convert::MAX_SOUND_BYTES + 1
+    ]);
+    let streamed = Request::builder()
+        .method("PUT")
+        .uri("/acme/sounds/prova/file")
+        .header(header::COOKIE, session().1)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    assert!(streamed.headers().get(header::CONTENT_LENGTH).is_none());
+    let refused = call(&router, streamed).await;
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
     let file = call(
         &router,
         panel_request(PANEL_ROUTES[0].0, &message_id, session(), &[], &[]),
