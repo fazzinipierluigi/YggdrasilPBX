@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -24,6 +24,9 @@
 # costanti letterali restano definite (vedi skip_section), perché le usano le
 # sezioni successive. Dipendenze di stato (sezione: sezioni richieste):
 #   16d..16o: 16c (tenant acme e beta, utenti, trunk, telefoni SIPp, sessioni)
+#   16f: 16d (l'interno 102 e la sua password, creati dalla 16d)
+#   16g: 16f (la 16f ri-registra 102 dopo il riavvio di Asterisk della 16e)
+#   16l: 16i (/root/benvenuto.wav)   16n: 16k (la casella di beta della 16k)
 #   16p: 16o (provisioning HTTPS, HTTPS su 8443)   16r: 16o
 #   16q: 16p (telefoni e modello dei tasti) e quindi 16o
 #   16s: 16o (HTTPS su 8443, CA, ruoli e utenti della 16o; non usa lo stato
@@ -64,6 +67,11 @@
 #        propri, usa gli aiuti delle 16b, 16c, 16i e 16k (v1, api, api_json,
 #        ast_cli, sipp_relay, tui_*…) e l'operazione f4f-audit di mongo_rec, e
 #        riscrive da questo script il client degli eventi della f4c
+#   f4g: 16c (tenant acme e beta, mrossi in tutti e due, trunk prov approvato
+#        e rotta nazionali, telefoni SIPp, amministratore della piattaforma);
+#        gira dopo la f4f con login propri, usa gli aiuti delle 16b, 16c e
+#        16h (v1, v1_show, reload_ok_since, sipp_relay, ast_cli…) e
+#        l'operazione f4g-audit di mongo_rec
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -470,8 +478,9 @@ declare -A e2e_on=()
 e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [19b]=17)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f 17 18 19 19b 20 21 "
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [19b]=17
+        [16f]=16d [16g]=16f [16l]=16i [16n]=16k)
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -487,10 +496,12 @@ e2e_select() {
         esac
         while [ -n "$id" ]; do
             e2e_on[$id]=1
-            case "$id" in
-            16[d-o]) dep=16c ;;
-            *) dep="${deps[$id]:-}" ;;
-            esac
+            # La mappa vince: 16g, 16l e 16n chiedono un'altra 16x (che a
+            # sua volta chiede la 16c).
+            dep="${deps[$id]:-}"
+            if [ -z "$dep" ]; then
+                case "$id" in 16[d-o]) dep=16c ;; esac
+            fi
             id=$dep
         done
     done
@@ -18414,6 +18425,512 @@ rm -f /root/ui-f4f-* /root/f4f-* /root/tui-f4f-*
 
 else
     skip_section f4f
+fi
+if want f4g; then
+echo "== f4g. configurazione del tenant nella v1: contratto, interno dal token, PATCH composto, rotte e classe, rotta in entrata con orario, trunk, postazione e follow-me, impostazioni, legame utente, tenant, audit e riservatezza"
+# Spec della configurazione del tenant, parte a (Fase 4, pezzo 7a), §24
+# (sezione scritta dal Task 9 del piano): gira dopo la f4f e prima dei
+# controlli finali; chiede solo la 16c (tenant acme e beta, mrossi in tutti e
+# due, trunk prov approvato, telefoni SIPp, amministratore della
+# piattaforma). Login nuovi per mrossi in acme e in beta e per la
+# piattaforma (reload_ok_since).
+#
+# Le richieste di configurazione arrivano dalla v1 col token
+# dell'applicazione f4g-config (Extensions, Trunks e Routes: Scrittura; Cdr:
+# Lettura), letto da un file d'intestazioni (f4g_api); f4g-lettore (solo
+# Extensions: Elenco) serve al 403. Impostazioni e SMTP (casi 8 e 11) con la
+# sessione di mrossi: con Cdr: Lettura f4g-config ha 403 sulle scritture
+# (ruling P15 del piano), e la sezione lo verifica.
+#
+# Segreti: le password SIP di 173 e 174, quella del trunk f4gtrunk e quella
+# dell'SMTP stanno solo in file root 600 sotto $f4g_tmp. Le richieste che le
+# portano leggono il corpo da un file (--data @file), SIPp le riceve come
+# argomento letto dal file, e i confronti usano grep -c e cmp: mai stampate.
+#
+# Caso 5: un orario corrisponde quando una sua regola d'inclusione
+# corrisponde, e una regola di una rotta in entrata scatta quando il suo
+# orario corrisponde. f4gorario è l'orario di chiusura che vale sempre (una
+# regola con tutti i mesi): la regola «f4gorario -> hangup» chiude ogni
+# chiamata, finché le regole tornano vuote.
+#
+# Dati della sezione, verificati liberi nell'intero script: interni 173,
+# 174, postazione 175, porte 5122-5124, DID 0612000173, numero esterno
+# 0173000174 (rotta f4gout _0173X., priorità 173), applicazioni f4g-config e
+# f4g-lettore, trunk f4gtrunk (registrazione verso 192.0.2.173, indirizzo di
+# documentazione mai raggiunto), rotte f4gout e f4gin, classe f4gclasse,
+# orario f4gorario; variabili e file con il prefisso f4g_ (/root/ui-f4g-*,
+# $f4g_tmp, telefoni f4g-*).
+f4g_ext=173
+f4g_port=5122
+f4g_ext2=174
+f4g_port2=5123
+f4g_desk=175
+f4g_did=0612000173
+f4g_number=0173000174
+f4g_tmp=/var/tmp/f4g
+f4g_smtp_host=smtp-f4g.example.test
+# Le 66 rotte v1 della configurazione del tenant (spec §15), in ordine.
+f4g_routes_expected='DELETE /api/v1/classes-of-service/{name}|DELETE /api/v1/extensions/{number}|DELETE /api/v1/extensions/{number}/follow-me|DELETE /api/v1/extensions/{number}/pin|DELETE /api/v1/extensions/{number}/secretary-filter|DELETE /api/v1/hot-desks/{desk}/occupant|DELETE /api/v1/inbound-routes/{name}|DELETE /api/v1/outbound-routes/{name}|DELETE /api/v1/schedules/{name}|DELETE /api/v1/settings/smtp|DELETE /api/v1/trunks/{name}|GET /api/v1/classes-of-service|GET /api/v1/classes-of-service/{name}|GET /api/v1/extensions|GET /api/v1/extensions/linkable-users|GET /api/v1/extensions/{number}|GET /api/v1/extensions/{number}/follow-me|GET /api/v1/extensions/{number}/secretary-filter|GET /api/v1/hot-desks|GET /api/v1/hot-desks/{desk}|GET /api/v1/inbound-routes|GET /api/v1/inbound-routes/{name}|GET /api/v1/outbound-routes|GET /api/v1/outbound-routes/refused-identity|GET /api/v1/outbound-routes/{name}|GET /api/v1/schedules|GET /api/v1/schedules/{name}|GET /api/v1/schedules/{name}/preview|GET /api/v1/settings|GET /api/v1/settings/email-template|GET /api/v1/settings/smtp|GET /api/v1/trunks|GET /api/v1/trunks/{name}|PATCH /api/v1/classes-of-service/{name}|PATCH /api/v1/extensions/{number}|PATCH /api/v1/extensions/{number}/follow-me|PATCH /api/v1/extensions/{number}/secretary-filter|PATCH /api/v1/inbound-routes/{name}|PATCH /api/v1/outbound-routes/{name}|PATCH /api/v1/schedules/{name}|PATCH /api/v1/settings|PATCH /api/v1/trunks/{name}|POST /api/v1/classes-of-service|POST /api/v1/extensions|POST /api/v1/extensions/{number}/sip-password|POST /api/v1/inbound-routes|POST /api/v1/outbound-routes|POST /api/v1/schedules|POST /api/v1/schedules/italian-holidays|POST /api/v1/settings/smtp/test|POST /api/v1/trunks|PUT /api/v1/extensions/{number}/follow-me|PUT /api/v1/extensions/{number}/pin|PUT /api/v1/extensions/{number}/secretary-filter|PUT /api/v1/extensions/{number}/user|PUT /api/v1/hot-desks/{desk}/occupant|PUT /api/v1/inbound-routes/{name}/record|PUT /api/v1/inbound-routes/{name}/rules|PUT /api/v1/inbound-routes/{name}/rules/order|PUT /api/v1/outbound-routes/{name}/fallback|PUT /api/v1/outbound-routes/{name}/record|PUT /api/v1/outbound-routes/{name}/rules|PUT /api/v1/outbound-routes/{name}/rules/order|PUT /api/v1/settings/email-template|PUT /api/v1/settings/smtp|PUT /api/v1/trunks/{name}/tariff'
+
+# f4g_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4g-; corpo in /root/ui-f4g-<nome>.body.
+f4g_v1() {
+    v1 "f4g-$1" "${@:2}"
+}
+# f4g_api <nome> <metodo> <percorso> [JSON o @file]: v1 col token di
+# f4g-config, letto dal file d'intestazioni $f4g_auth; stampa il codice HTTP.
+f4g_api() {
+    local -a args=(-X "$2" -H "@$f4g_auth")
+    [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
+    ui_request "f4g-$1" "${args[@]}" "$ui_base$3"
+}
+f4g_get() {
+    json_get "/root/ui-f4g-$1.body" "$2"
+}
+# f4g_err <nome>: codice e campo dell'errore della v1.
+f4g_err() {
+    f4g_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4g_show <nome> <stato>: diagnostica prima di un controllo (v1_show:
+# sip_password, password, pin e token oscurati; token interi oscurati).
+f4g_show() {
+    v1_show "f4g-$1" "$2" | sed -E 's/yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}/***/g'
+}
+# f4g_not_json <nome>: il corpo di /root/ui-f4g-<nome>.body non è JSON.
+f4g_not_json() {
+    ! python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "/root/ui-f4g-$1.body" 2>/dev/null
+}
+# f4g_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
+# nulla.
+f4g_login() {
+    local status
+    status=$(ui_request "f4g-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4g-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4g-$1"
+    fi
+    return 0
+}
+# f4g_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
+# l'applicazione (mrossi) e un token, scritto nel file d'intestazioni (root
+# 600, mai stampato); stampa l'id dell'applicazione.
+f4g_app() {
+    local status id
+    status=$(f4g_v1 "$1" POST /api/v1/applications "$f4g_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    f4g_show "$1" "$status" >&2
+    id=$(f4g_get "$1" 'd["id"]')
+    status=$(f4g_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4g_admin" '{"label":"f4g"}')
+    echo "   | f4g-$1-token: $status" >&2
+    if [ "$status" = 201 ]; then
+        (umask 077 && json_get "/root/ui-f4g-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
+    fi
+    rm -f "/root/ui-f4g-$1-token.body"
+    echo "$id"
+}
+# f4g_keep_secret <nome> <file>: sip_password del corpo nel file (root 600),
+# poi il corpo sparisce; vero se il file non è vuoto.
+f4g_keep_secret() {
+    (umask 077 && json_get "/root/ui-f4g-$1.body" 'd["sip_password"]' >"$2")
+    rm -f "/root/ui-f4g-$1.body"
+    [ -s "$2" ]
+}
+# f4g_secret_body <modello JSON> <file del segreto> <file del corpo>: il
+# modello con @SEGRETO@ sostituito dal segreto, nel file del corpo (600).
+f4g_secret_body() {
+    (umask 077 && python3 -c '
+import json, sys
+secret = open(sys.argv[2]).read().strip()
+open(sys.argv[3], "w").write(sys.argv[1].replace("@SEGRETO@", json.dumps(secret)[1:-1]))
+' "$1" "$2" "$3")
+}
+# f4g_register <scenario> <file della password> <interno> <porta>: REGISTER
+# dal container dei telefoni con la password letta dal file.
+f4g_register() {
+    sipp_relay tel run 30 -sf "/sipp/$1" -s "$tenant_slug-$3" -au "$tenant_slug-$3" -ap "$(cat "$2")" \
+        -key contact_port "$4" -p "$4" -m 1 "$pbx"
+}
+# f4g_detail <nome> <interno>: GET /api/v1/extensions/<interno> col token;
+# stampa codice, nome, classe e presenza del campo sip_password.
+f4g_detail() {
+    local status
+    status=$(f4g_api "$1" GET "/api/v1/extensions/$2")
+    f4g_show "$1" "$status" >&2
+    echo "$status $(f4g_get "$1" '(d["display_name"], d.get("class_of_service"), "sip_password" in d)')"
+}
+# f4g_desk_occupant: occupante della postazione 175 (col token), «libera»
+# se nessuno.
+f4g_desk_occupant() {
+    f4g_api postazione GET "/api/v1/hot-desks/$f4g_desk" >/dev/null
+    f4g_get postazione 'd["occupant"] or "libera"'
+}
+# f4g_fm_key: la chiave AstDB ygg/acme/followme/173, o nulla.
+f4g_fm_key() {
+    ast_cli "database get ygg/$tenant_slug/followme $f4g_ext" 2>/dev/null | sed -n 's/^Value: //p'
+}
+# f4g_password_lines <file della password>: righe di pjsip.conf con la
+# password del trunk (contate, mai stampate).
+f4g_password_lines() {
+    grep -cF -- "password = $(cat "$1")" /etc/yggdrasil/asterisk/pjsip.conf || true
+}
+# f4g_restore: pulizia anche se un controllo fallisce: SIPp fermati.
+f4g_restore() {
+    sipp_relay tel stop f4g-uas-173 >/dev/null 2>&1 || true
+    sipp_relay prov stop f4g-prov >/dev/null 2>&1 || true
+}
+
+echo "-- 1. preparazione e contratto: login, applicazioni f4g-config e f4g-lettore; le 66 rotte nell'OpenAPI, 200 e 403 con f4g-lettore, 401 senza credenziale, le rotte vecchie senza 2xx né JSON"
+rm -rf "$f4g_tmp"
+mkdir -p "$f4g_tmp"
+chmod 0700 "$f4g_tmp"
+restore_on_exit=f4g_restore
+f4g_auth="$f4g_tmp/token-config.hdr"
+f4g_auth_reader="$f4g_tmp/token-lettore.hdr"
+f4g_admin=$(f4g_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4g_admin"
+f4g_beta=$(f4g_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4g_beta"
+ui_request f4g-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4g-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+f4g_config_id=$(f4g_app app-config f4g-config \
+    '[{"module":"Extensions","level":"Scrittura"},{"module":"Trunks","level":"Scrittura"},{"module":"Routes","level":"Scrittura"},{"module":"Cdr","level":"Lettura"}]' "$f4g_auth")
+check "applicazione f4g-config (Extensions, Trunks, Routes: Scrittura; Cdr: Lettura) con un token (root 600)" \
+    test -n "$f4g_config_id" -a "$(stat -c '%U %a' "$f4g_auth" 2>/dev/null)" = "root 600" -a -s "$f4g_auth"
+f4g_reader_id=$(f4g_app app-lettore f4g-lettore '[{"module":"Extensions","level":"Elenco"}]' "$f4g_auth_reader")
+check "applicazione f4g-lettore (solo Extensions: Elenco) con un token" test -n "$f4g_reader_id" -a -s "$f4g_auth_reader"
+ui_status=$(f4g_v1 openapi GET /api/v1/openapi.json -)
+f4g_out=$(f4g_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings"))))')
+echo "   | f4g-openapi: $ui_status, $(tr '|' '\n' <<<"$f4g_out" | grep -c .) rotte con i prefissi di 7a"
+diff <(tr '|' '\n' <<<"$f4g_routes_expected") <(tr '|' '\n' <<<"$f4g_out") | sed 's/^/   | /' || true
+check "GET /api/v1/openapi.json -> 200; le rotte con i prefissi di 7a sono esattamente le 66 del §15 (stato $ui_status)" \
+    test "$ui_status $f4g_out" = "200 $f4g_routes_expected"
+ui_status=$(ui_request f4g-lettore-elenco -X GET -H "@$f4g_auth_reader" "$ui_base/api/v1/extensions")
+f4g_show lettore-elenco "$ui_status"
+check "GET /api/v1/extensions col token di f4g-lettore -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request f4g-lettore-crea -X POST -H "@$f4g_auth_reader" -H 'Content-Type: application/json' \
+    --data "{\"number\":\"$f4g_ext\",\"display_name\":\"Non creato\"}" "$ui_base/api/v1/extensions")
+f4g_show lettore-crea "$ui_status"
+check "POST /api/v1/extensions col token di f4g-lettore -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4g_err lettore-crea)" = "403 ('forbidden', None)"
+ui_status=$(ui_request f4g-senza -X GET "$ui_base/api/v1/extensions")
+f4g_show senza "$ui_status"
+check "GET /api/v1/extensions senza credenziale -> 401 (stato $ui_status)" test "$ui_status" = "401"
+for f4g_path in extensions trunks outbound-routes inbound-routes classes-of-service schedules settings/timezone hot-desks; do
+    ui_status=$(ui_request f4g-vecchia -X GET -H "Cookie: $f4g_admin" "$ui_base/$tenant_slug/$f4g_path")
+    echo "   | f4g-vecchia /$tenant_slug/$f4g_path: $ui_status $(head -c 80 /root/ui-f4g-vecchia.body | tr '\n' ' ')"
+    check "rotta vecchia GET /$tenant_slug/$f4g_path: nessun 2xx né corpo JSON (stato $ui_status)" \
+        eval 'case "$ui_status" in 2??) false ;; *) f4g_not_json vecchia ;; esac'
+done
+
+echo "-- 2. interno dal token: $f4g_ext e $f4g_ext2 creati da f4g-config con la password SIP; il dettaglio non la mostra; $f4g_ext si registra; la password rigenerata sostituisce la vecchia"
+f4g_t=$(date +%s)
+for f4g_n in "$f4g_ext" "$f4g_ext2" "$f4g_desk"; do
+    ui_status=$(f4g_api "interno-$f4g_n" POST /api/v1/extensions "{\"number\":\"$f4g_n\",\"display_name\":\"Configurazione F4g $f4g_n\"}")
+    f4g_show "interno-$f4g_n" "$ui_status"
+    check "POST /api/v1/extensions $f4g_n (f4g-config) -> 201 con sip_password (stato $ui_status)" \
+        test "$ui_status $(f4g_get "interno-$f4g_n" 'bool(d.get("sip_password"))')" = "201 True"
+    check "password SIP di $f4g_n tenuta in un file root 600 (mai stampata)" \
+        f4g_keep_secret "interno-$f4g_n" "$f4g_tmp/sip-$f4g_n"
+done
+check "reload riuscito dopo la creazione degli interni, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+check "gli endpoint $tenant_slug-$f4g_ext, $tenant_slug-$f4g_ext2 e $tenant_slug-$f4g_desk sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$tenant_slug-$f4g_ext" && ari_endpoint_exists "$tenant_slug-$f4g_ext2" && ari_endpoint_exists "$tenant_slug-$f4g_desk"'
+f4g_out=$(f4g_detail dettaglio-173 "$f4g_ext")
+check "GET /api/v1/extensions/$f4g_ext -> 200 senza sip_password ($f4g_out)" \
+    test "$f4g_out" = "200 ('Configurazione F4g $f4g_ext', None, False)"
+check "REGISTER di $tenant_slug-$f4g_ext con la password della creazione (porta $f4g_port) -> 200" \
+    f4g_register register.xml "$f4g_tmp/sip-$f4g_ext" "$f4g_ext" "$f4g_port"
+f4g_t=$(date +%s)
+ui_status=$(f4g_api nuova-password POST "/api/v1/extensions/$f4g_ext/sip-password")
+f4g_show nuova-password "$ui_status"
+check "POST /api/v1/extensions/$f4g_ext/sip-password (f4g-config) -> 200 con sip_password (stato $ui_status)" \
+    test "$ui_status $(f4g_get nuova-password 'sorted(d) == ["sip_password"] and bool(d["sip_password"])')" = "200 True"
+check "password SIP nuova di $f4g_ext in un file root 600" f4g_keep_secret nuova-password "$f4g_tmp/sip-$f4g_ext-nuova"
+check "la password nuova è diversa dalla vecchia (cmp, senza stamparle)" \
+    not cmp -s "$f4g_tmp/sip-$f4g_ext" "$f4g_tmp/sip-$f4g_ext-nuova"
+check "reload riuscito dopo la rigenerazione, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+check "REGISTER di $tenant_slug-$f4g_ext con la password vecchia -> rifiutata (401 o 403)" \
+    f4g_register register-badpass.xml "$f4g_tmp/sip-$f4g_ext" "$f4g_ext" "$f4g_port"
+check "REGISTER di $tenant_slug-$f4g_ext con la password nuova -> 200" \
+    f4g_register register.xml "$f4g_tmp/sip-$f4g_ext-nuova" "$f4g_ext" "$f4g_port"
+
+echo "-- 3. PATCH composto: nome e classe f4gclasse di $f4g_ext2 in una richiesta; un PATCH con max_devices 9 è 422 e non cambia nulla"
+ui_status=$(f4g_api classe POST /api/v1/classes-of-service '{"name":"f4gclasse","description":"Classe F4g","allowed_routes":[]}')
+f4g_show classe "$ui_status"
+check "POST /api/v1/classes-of-service f4gclasse (nessuna rotta, f4g-config) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4g_t=$(date +%s)
+ui_status=$(f4g_api composto PATCH "/api/v1/extensions/$f4g_ext2" '{"display_name":"Composto F4g","class_of_service":"f4gclasse"}')
+f4g_show composto "$ui_status"
+check "PATCH /api/v1/extensions/$f4g_ext2 display_name e class_of_service -> 200 con i due campi (stato $ui_status)" \
+    test "$ui_status $(f4g_get composto '(d["display_name"], d["class_of_service"])')" = "200 ('Composto F4g', 'f4gclasse')"
+check "reload riuscito dopo il PATCH composto, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+check "pjsip.conf: l'endpoint $tenant_slug-$f4g_ext2 usa il context della classe f4gclasse" \
+    grep -qxF "context = tenant-$tenant_slug-cos_f4gclasse" /etc/yggdrasil/asterisk/pjsip.conf
+ui_status=$(f4g_api max-devices PATCH "/api/v1/extensions/$f4g_ext2" '{"display_name":"Mai scritto","max_devices":9}')
+f4g_show max-devices "$ui_status"
+check "PATCH /api/v1/extensions/$f4g_ext2 con display_name nuovo e max_devices 9 -> 422 validation su max_devices (stato $ui_status)" \
+    test "$ui_status $(f4g_err max-devices)" = "422 ('validation', 'max_devices')"
+f4g_out=$(f4g_detail dettaglio-174 "$f4g_ext2")
+check "il dettaglio di $f4g_ext2 resta com'era, nome compreso ($f4g_out)" \
+    test "$f4g_out" = "200 ('Composto F4g', 'f4gclasse', False)"
+
+echo "-- 4. rotte e classe: f4gout sul trunk prov; $f4g_ext2 (f4gclasse senza f4gout) chiama $f4g_number ed è rifiutato; con f4gout nella classe la chiamata arriva all'operatore"
+f4g_t=$(date +%s)
+ui_status=$(f4g_api uscita POST /api/v1/outbound-routes '{"name":"f4gout","priority":173,"pattern":"_0173X.","strip":0,"prepend":"","trunk":"prov"}')
+f4g_show uscita "$ui_status"
+check "POST /api/v1/outbound-routes f4gout _0173X. sul trunk prov (f4g-config) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo la rotta f4gout, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+check "operatore (provider finto) in ascolto sulla 5060 (non deve ricevere INVITE)" \
+    sipp_relay prov start f4g-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "$f4g_ext2 chiama $f4g_number: 404, f4gout non è nella classe f4gclasse (SIPp: codice 0)" \
+    sipp_relay tel run 30 -sf /sipp/call-rejected.xml -s "$f4g_number" \
+    -key caller "$tenant_slug-$f4g_ext2" -au "$tenant_slug-$f4g_ext2" -ap "$(cat "$f4g_tmp/sip-$f4g_ext2")" -p "$f4g_port2" -m 1 "$pbx"
+sleep 2
+f4g_out=$(sipp_count prov f4g-prov 'INVITE sip:')
+check "l'operatore non ha ricevuto nessun INVITE (ricevuti: ${f4g_out:-?})" test "$f4g_out" = "0"
+check "SIPp dell'operatore fermato" sipp_relay prov stop f4g-prov
+f4g_t=$(date +%s)
+ui_status=$(f4g_api classe-rotte PATCH /api/v1/classes-of-service/f4gclasse '{"allowed_routes":["f4gout"]}')
+f4g_show classe-rotte "$ui_status"
+check "PATCH /api/v1/classes-of-service/f4gclasse allowed_routes [f4gout] -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4g_get classe-rotte 'd["allowed_routes"]')" = "200 ['f4gout']"
+check "reload riuscito dopo il PATCH della classe, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+check "operatore in ascolto sulla 5060 (risponde a qualunque numero)" \
+    sipp_relay prov start f4g-prov -sf /sipp/uas.xml -p 5060 -m 1
+check "$f4g_ext2 chiama $f4g_number e risponde l'operatore (SIPp di $f4g_ext2: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s "$f4g_number" \
+    -key caller "$tenant_slug-$f4g_ext2" -au "$tenant_slug-$f4g_ext2" -ap "$(cat "$f4g_tmp/sip-$f4g_ext2")" -p "$f4g_port2" -d 2000 -m 1 "$pbx"
+check "l'operatore ha risposto e ha ricevuto il BYE (SIPp dell'operatore: codice 0)" sipp_relay prov wait f4g-prov 15
+f4g_out=$(sipp_count prov f4g-prov "INVITE sip:$f4g_number@")
+check "l'operatore ha ricevuto INVITE sip:$f4g_number@… (ricevuti: ${f4g_out:-?})" test "$f4g_out" -gt 0
+
+echo "-- 5. rotta in entrata con orario: f4gorario (chiusura che vale sempre), f4gin ($f4g_did -> $f4g_ext) con la regola «f4gorario -> hangup»: la chiamata è chiusa; regole vuote: squilla $f4g_ext"
+ui_status=$(f4g_api orario POST /api/v1/schedules '{"name":"f4gorario","description":"Chiusura F4g, sempre","rules":[{"months":[1,2,3,4,5,6,7,8,9,10,11,12]}]}')
+f4g_show orario "$ui_status"
+check "POST /api/v1/schedules f4gorario (tutti i mesi, f4g-config) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4g_api entrata POST /api/v1/inbound-routes "{\"name\":\"f4gin\",\"trunk\":\"prov\",\"did\":\"$f4g_did\",\"destination\":{\"kind\":\"extension\",\"number\":\"$f4g_ext\"}}")
+f4g_show entrata "$ui_status"
+check "POST /api/v1/inbound-routes f4gin ($f4g_did -> $f4g_ext, f4g-config) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4g_t=$(date +%s)
+ui_status=$(f4g_api regole PUT /api/v1/inbound-routes/f4gin/rules '{"rules":[{"schedule":"f4gorario","destination":{"kind":"hangup","number":""}}]}')
+f4g_show regole "$ui_status"
+check "PUT /api/v1/inbound-routes/f4gin/rules: f4gorario -> hangup -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la regola, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+check "telefono di $f4g_ext in ascolto sulla porta $f4g_port (non deve ricevere INVITE)" \
+    sipp_relay tel start f4g-uas-173 -sf /sipp/uas.xml -p "$f4g_port" -m 1
+check "l'operatore chiama $f4g_did: la chiamata è chiusa senza risposta (SIPp: codice 0)" \
+    sipp_relay prov run 40 -sf /sipp/call-noauth-closed.xml -s "$f4g_did" -m 1 "$pbx"
+sleep 2
+f4g_out=$(sipp_count tel f4g-uas-173 'INVITE sip:')
+check "$f4g_ext non ha ricevuto nessun INVITE (ricevuti: ${f4g_out:-?})" test "$f4g_out" = "0"
+check "telefono di $f4g_ext fermato" sipp_relay tel stop f4g-uas-173
+f4g_t=$(date +%s)
+ui_status=$(f4g_api regole-vuote PUT /api/v1/inbound-routes/f4gin/rules '{"rules":[]}')
+f4g_show regole-vuote "$ui_status"
+check "PUT /api/v1/inbound-routes/f4gin/rules [] -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo le regole vuote, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+check "telefono di $f4g_ext in ascolto sulla porta $f4g_port" \
+    sipp_relay tel start f4g-uas-173 -sf /sipp/uas.xml -p "$f4g_port" -m 1
+check "l'operatore chiama $f4g_did e risponde $f4g_ext (SIPp dell'operatore: codice 0)" \
+    sipp_relay prov run 40 -sf /sipp/call-noauth.xml -s "$f4g_did" -d 2000 -m 1 "$pbx"
+check "$f4g_ext ha risposto e ha ricevuto il BYE (SIPp di $f4g_ext: codice 0)" sipp_relay tel wait f4g-uas-173 15
+
+echo "-- 6. trunk: f4gtrunk con registrazione; PATCH di max_channels e accepts_foreign_cli senza password: la password salvata resta; listino; DELETE 204"
+(umask 077 && python3 -c 'import secrets; print("f4g" + secrets.token_hex(12))' >"$f4g_tmp/trunk-password")
+f4g_secret_body "{\"name\":\"f4gtrunk\",\"display_name\":\"Trunk F4g\",\"host\":\"192.0.2.173\",\"port\":5060,\"auth_mode\":\"registration\",\"username\":\"f4gutente\",\"password\":\"@SEGRETO@\"}" \
+    "$f4g_tmp/trunk-password" "$f4g_tmp/trunk-body.json"
+f4g_t=$(date +%s)
+ui_status=$(f4g_api trunk POST /api/v1/trunks "@$f4g_tmp/trunk-body.json")
+f4g_show trunk "$ui_status"
+check "POST /api/v1/trunks f4gtrunk (registrazione, f4g-config) -> 201 senza password nella risposta (stato $ui_status)" \
+    test "$ui_status $(f4g_get trunk '"password" in d')" = "201 False"
+check "reload riuscito dopo il trunk, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+f4g_lines=$(f4g_password_lines "$f4g_tmp/trunk-password")
+check "pjsip.conf ha la riga della password di f4gtrunk (righe: ${f4g_lines:-?})" test "$f4g_lines" = "1"
+f4g_t=$(date +%s)
+ui_status=$(f4g_api trunk-patch PATCH /api/v1/trunks/f4gtrunk '{"max_channels":3,"accepts_foreign_cli":true}')
+f4g_show trunk-patch "$ui_status"
+check "PATCH /api/v1/trunks/f4gtrunk max_channels 3 e accepts_foreign_cli senza password -> 200 senza password (stato $ui_status)" \
+    test "$ui_status $(f4g_get trunk-patch '(d["max_channels"], d["accepts_foreign_cli"], "password" in d)')" = "200 (3, True, False)"
+check "reload riuscito dopo il PATCH del trunk, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+f4g_lines=$(f4g_password_lines "$f4g_tmp/trunk-password")
+check "la password salvata resta: pjsip.conf ha ancora la stessa riga (righe: ${f4g_lines:-?})" test "$f4g_lines" = "1"
+ui_status=$(f4g_api listino PUT /api/v1/trunks/f4gtrunk/tariff '{"tariff":[{"prefix":"0173","per_minute":10,"setup":0}]}')
+f4g_show listino "$ui_status"
+check "PUT /api/v1/trunks/f4gtrunk/tariff -> 200 con il listino (stato $ui_status)" \
+    test "$ui_status $(f4g_get listino '[(t["prefix"], t["per_minute"]) for t in d["tariff"]]')" = "200 [('0173', 10)]"
+f4g_t=$(date +%s)
+ui_status=$(f4g_api trunk-via DELETE /api/v1/trunks/f4gtrunk)
+f4g_show trunk-via "$ui_status"
+check "DELETE /api/v1/trunks/f4gtrunk -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "reload riuscito dopo la cancellazione del trunk, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+f4g_lines=$(f4g_password_lines "$f4g_tmp/trunk-password")
+check "pjsip.conf non ha più la password di f4gtrunk (righe: ${f4g_lines:-?})" test "$f4g_lines" = "0"
+
+echo "-- 7. postazione e follow-me: $f4g_desk postazione, occupata da $f4g_ext e liberata; follow-me di $f4g_ext attivo, chiave AstDB ygg/$tenant_slug/followme/$f4g_ext = 1"
+ui_status=$(f4g_api postazione-patch PATCH "/api/v1/extensions/$f4g_desk" '{"hot_desk":true}')
+f4g_show postazione-patch "$ui_status"
+check "PATCH /api/v1/extensions/$f4g_desk hot_desk=true -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4g_get postazione-patch 'd["hot_desk"]')" = "200 True"
+ui_status=$(f4g_api occupa PUT "/api/v1/hot-desks/$f4g_desk/occupant" "{\"extension\":\"$f4g_ext\"}")
+f4g_show occupa "$ui_status"
+check "PUT /api/v1/hot-desks/$f4g_desk/occupant $f4g_ext -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f4g_out=$(f4g_desk_occupant)
+echo "   | occupante di $f4g_desk: $f4g_out"
+check "GET /api/v1/hot-desks/$f4g_desk: occupata da $f4g_ext" test "$f4g_out" = "$f4g_ext"
+ui_status=$(f4g_api libera DELETE "/api/v1/hot-desks/$f4g_desk/occupant")
+f4g_show libera "$ui_status"
+check "DELETE /api/v1/hot-desks/$f4g_desk/occupant -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f4g_out=$(f4g_desk_occupant)
+echo "   | occupante di $f4g_desk: $f4g_out"
+check "GET /api/v1/hot-desks/$f4g_desk: libera" test "$f4g_out" = "libera"
+ui_status=$(f4g_api fm PUT "/api/v1/extensions/$f4g_ext/follow-me" \
+    "{\"initial_ring_s\":5,\"steps\":[{\"destination\":{\"kind\":\"extension\",\"number\":\"$f4g_ext2\"},\"ring_s\":10}],\"confirm_external\":false}")
+f4g_show fm "$ui_status"
+check "PUT /api/v1/extensions/$f4g_ext/follow-me (passo $f4g_ext2) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4g_api fm-attivo PATCH "/api/v1/extensions/$f4g_ext/follow-me" '{"active":true}')
+f4g_show fm-attivo "$ui_status"
+check "PATCH /api/v1/extensions/$f4g_ext/follow-me {\"active\":true} -> 200 attivo (stato $ui_status)" \
+    test "$ui_status $(f4g_get fm-attivo 'd["active"]')" = "200 True"
+echo "   | chiave ygg/$tenant_slug/followme/$f4g_ext: $(f4g_fm_key)"
+check "la chiave AstDB ygg/$tenant_slug/followme/$f4g_ext vale 1 (entro 10 s)" \
+    wait_for 10 eval 'test "$(f4g_fm_key)" = 1'
+
+echo "-- 8. impostazioni (sessione di mrossi): fuso cambiato e riportato, con reload; SMTP con password -> password_set senza password; f4g-config (Cdr: Lettura) non scrive"
+ui_status=$(f4g_api impostazioni-token PATCH /api/v1/settings '{"timezone":"Europe/Berlin"}')
+f4g_show impostazioni-token "$ui_status"
+check "PATCH /api/v1/settings col token di f4g-config (Cdr: Lettura) -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4g_err impostazioni-token)" = "403 ('forbidden', None)"
+ui_status=$(f4g_v1 impostazioni GET /api/v1/settings "$f4g_admin")
+f4g_show impostazioni "$ui_status"
+f4g_tz=$(f4g_get impostazioni 'd["timezone"]')
+check "GET /api/v1/settings -> 200 con il fuso (${f4g_tz:-?})" test "$ui_status" = "200" -a -n "$f4g_tz"
+f4g_tz_new=Europe/Berlin
+[ "$f4g_tz" != "$f4g_tz_new" ] || f4g_tz_new=Europe/Rome
+f4g_t=$(date +%s)
+ui_status=$(f4g_v1 fuso PATCH /api/v1/settings "$f4g_admin" "{\"timezone\":\"$f4g_tz_new\"}")
+f4g_show fuso "$ui_status"
+check "PATCH /api/v1/settings timezone $f4g_tz_new -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4g_get fuso 'd["timezone"]')" = "200 $f4g_tz_new"
+check "reload riuscito dopo il fuso, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+f4g_t=$(date +%s)
+ui_status=$(f4g_v1 fuso-ritorno PATCH /api/v1/settings "$f4g_admin" "{\"timezone\":\"$f4g_tz\"}")
+f4g_show fuso-ritorno "$ui_status"
+check "PATCH /api/v1/settings timezone $f4g_tz (ritorno) -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4g_get fuso-ritorno 'd["timezone"]')" = "200 $f4g_tz"
+check "reload riuscito dopo il ritorno del fuso, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+f4g_smtp_before=$(f4g_v1 smtp-prima GET /api/v1/settings/smtp "$f4g_admin")
+f4g_show smtp-prima "$f4g_smtp_before"
+cp /root/ui-f4g-smtp-prima.body "$f4g_tmp/smtp-prima.json" 2>/dev/null || true
+(umask 077 && python3 -c 'import secrets; print("f4g" + secrets.token_hex(12))' >"$f4g_tmp/smtp-password")
+f4g_secret_body "{\"host\":\"$f4g_smtp_host\",\"port\":2525,\"security\":\"none\",\"user\":\"f4gposta\",\"password\":\"@SEGRETO@\",\"from\":\"pbx-f4g@example.test\"}" \
+    "$f4g_tmp/smtp-password" "$f4g_tmp/smtp-body.json"
+ui_status=$(f4g_v1 smtp PUT /api/v1/settings/smtp "$f4g_admin" "@$f4g_tmp/smtp-body.json")
+f4g_show smtp "$ui_status"
+check "PUT /api/v1/settings/smtp con password -> 200 senza password (stato $ui_status)" \
+    test "$ui_status $(f4g_get smtp '("password" in d, d["password_set"])')" = "200 (False, True)"
+ui_status=$(f4g_v1 smtp-letto GET /api/v1/settings/smtp "$f4g_admin")
+f4g_show smtp-letto "$ui_status"
+check "GET /api/v1/settings/smtp -> 200 con password_set true e senza password (stato $ui_status)" \
+    test "$ui_status $(f4g_get smtp-letto '(d["host"], d["password_set"], "password" in d)')" = "200 ('$f4g_smtp_host', True, False)"
+
+echo "-- 9. legame utente: con f4g-config PUT /api/v1/extensions/$f4g_ext/user -> 403 user_required; con la sessione di mrossi 200"
+ui_status=$(f4g_v1 legabili GET "/api/v1/extensions/linkable-users?limit=200" "$f4g_admin")
+f4g_mrossi_id=$(f4g_get legabili 'next(u["id"] for u in d["items"] if u["username"] == "mrossi")')
+f4g_link=$(f4g_get legabili '" ".join(next((u["id"], u["username"]) for u in sorted(d["items"], key=lambda u: u["username"] != "mrossi") if u["extension"] is None))')
+f4g_link_id=${f4g_link%% *}
+echo "   | f4g-legabili: $ui_status, utente da legare: ${f4g_link#* }"
+check "GET /api/v1/extensions/linkable-users (mrossi) -> 200 con l'id di mrossi e un utente senza interno (stato $ui_status)" \
+    test "$ui_status" = "200" -a -n "$f4g_mrossi_id" -a -n "$f4g_link_id"
+ui_status=$(f4g_api lega-token PUT "/api/v1/extensions/$f4g_ext/user" "{\"user_id\":\"$f4g_link_id\"}")
+f4g_show lega-token "$ui_status"
+check "PUT /api/v1/extensions/$f4g_ext/user col token di f4g-config -> 403 user_required (stato $ui_status)" \
+    test "$ui_status $(f4g_err lega-token)" = "403 ('user_required', None)"
+ui_status=$(f4g_v1 lega PUT "/api/v1/extensions/$f4g_ext/user" "$f4g_admin" "{\"user_id\":\"$f4g_link_id\"}")
+f4g_show lega "$ui_status"
+check "PUT /api/v1/extensions/$f4g_ext/user con la sessione di mrossi -> 200 legato a ${f4g_link#* } (stato $ui_status)" \
+    test "$ui_status $(f4g_get lega 'd["user"]["username"]')" = "200 ${f4g_link#* }"
+ui_status=$(f4g_v1 slega PUT "/api/v1/extensions/$f4g_ext/user" "$f4g_admin" '{"user_id":null}')
+f4g_show slega "$ui_status"
+check "PUT /api/v1/extensions/$f4g_ext/user null (sessione di mrossi) -> 200 senza utente (stato $ui_status)" \
+    test "$ui_status $(f4g_get slega 'd.get("user")')" = "200 None"
+
+echo "-- 10. tenant: Yggdrasil-Tenant: beta col token di acme -> 403 tenant_mismatch; con la sessione di beta $f4g_ext non esiste"
+ui_status=$(ui_request f4g-altro-tenant -X GET -H "@$f4g_auth" -H 'Yggdrasil-Tenant: beta' "$ui_base/api/v1/extensions/$f4g_ext")
+f4g_show altro-tenant "$ui_status"
+check "GET /api/v1/extensions/$f4g_ext col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
+    test "$ui_status $(f4g_err altro-tenant)" = "403 ('tenant_mismatch', None)"
+ui_status=$(f4g_v1 beta-dettaglio GET "/api/v1/extensions/$f4g_ext" "$f4g_beta")
+f4g_show beta-dettaglio "$ui_status"
+check "GET /api/v1/extensions/$f4g_ext con la sessione di beta -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4g_err beta-dettaglio)" = "404 ('not_found', None)"
+
+echo "-- 11. audit e riservatezza: voci della configurazione con l'attore giusto; password SIP, del trunk e dell'SMTP assenti dal log del servizio e dall'audit"
+check "audit della configurazione di acme letto da MongoDB" mongo_rec f4g-audit
+cp "$rec_relay_file" "$f4g_tmp/audit.txt"
+grep '^acme ' "$f4g_tmp/audit.txt" | grep -E "f4g| 17[345][: ]" | tail -n 40 | sed 's/^/   | /' || true
+for f4g_entry in "extension.create $f4g_ext applicazione:$f4g_config_id" "extension.create $f4g_ext2 applicazione:$f4g_config_id" \
+    "extension.sip_password $f4g_ext applicazione:$f4g_config_id" "outbound_route.create f4gout applicazione:$f4g_config_id" \
+    "class_of_service.update f4gclasse applicazione:$f4g_config_id" "trunk.update f4gtrunk applicazione:$f4g_config_id" \
+    "settings.smtp $f4g_smtp_host $f4g_mrossi_id"; do
+    check "audit di acme: $f4g_entry" grep -qxF "acme $f4g_entry" "$f4g_tmp/audit.txt"
+done
+for f4g_secret in "sip-$f4g_ext" "sip-$f4g_ext-nuova" "sip-$f4g_ext2" "sip-$f4g_desk" trunk-password smtp-password; do
+    check "il segreto $f4g_secret è assente dall'audit (voci intere)" \
+        not grep -qF -- "$(cat "$f4g_tmp/$f4g_secret")" "$f4g_tmp/audit.txt"
+    check "il segreto $f4g_secret è assente dal log del servizio e da quelli dell'init" \
+        absent_from_logs "$(cat "$f4g_tmp/$f4g_secret")"
+done
+check "il token di f4g-config assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4g_auth")"
+
+echo "-- pulizia della f4g: SMTP e fuso come prima, interni, classe, rotte, orario, applicazioni"
+f4g_restore
+case "$f4g_smtp_before" in
+200)
+    # Il server di prima senza password: password vuota (nessuna password).
+    f4g_out=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(json.dumps({"host": d["host"], "port": d["port"], "security": d["security"], "user": d["user"], "from": d["from"], "password": ""}))' "$f4g_tmp/smtp-prima.json")
+    ui_status=$(f4g_v1 smtp-ritorno PUT /api/v1/settings/smtp "$f4g_admin" "$f4g_out")
+    f4g_show smtp-ritorno "$ui_status"
+    check "PUT /api/v1/settings/smtp: il server di prima -> 200 (stato $ui_status)" test "$ui_status" = "200"
+    ;;
+*)
+    ui_status=$(f4g_v1 smtp-via DELETE /api/v1/settings/smtp "$f4g_admin")
+    f4g_show smtp-via "$ui_status"
+    check "DELETE /api/v1/settings/smtp (prima non c'era) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+    ;;
+esac
+f4g_t=$(date +%s)
+# Prima la rotta in entrata, che punta a 173 (un interno in uso dà 409),
+# poi 173 (il suo follow-me cita 174), 174 e 175, poi la classe di 174.
+ui_status=$(f4g_api entrata-via DELETE /api/v1/inbound-routes/f4gin)
+f4g_show entrata-via "$ui_status"
+check "DELETE /api/v1/inbound-routes/f4gin -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for f4g_n in "$f4g_ext" "$f4g_ext2" "$f4g_desk"; do
+    ui_status=$(f4g_api interno-via DELETE "/api/v1/extensions/$f4g_n")
+    f4g_show interno-via "$ui_status"
+    check "DELETE /api/v1/extensions/$f4g_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f4g_path in classes-of-service/f4gclasse outbound-routes/f4gout schedules/f4gorario; do
+    ui_status=$(f4g_api risorsa-via DELETE "/api/v1/$f4g_path")
+    f4g_show risorsa-via "$ui_status"
+    check "DELETE /api/v1/$f4g_path -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f4g_n in "$f4g_config_id" "$f4g_reader_id"; do
+    ui_status=$(f4g_v1 app-via DELETE "/api/v1/applications/$f4g_n" "$f4g_admin")
+    check "DELETE dell'applicazione $f4g_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
+echo "   | chiave ygg/$tenant_slug/followme/$f4g_ext dopo la cancellazione: $(f4g_fm_key)"
+check "nessun canale rimasto in Asterisk entro 10 s (GET /ari/channels)" wait_for 10 eval 'test "$(ari_channel_count)" = 0'
+restore_on_exit=""
+rm -rf "$f4g_tmp"
+rm -f /root/ui-f4g-*
+
+else
+    skip_section f4g
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
