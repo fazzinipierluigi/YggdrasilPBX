@@ -15,12 +15,12 @@ use yggdrasil_telephony::provisioning::{
     ExtraLine, FetchScheme, FetchWrite, Key, KeyKind, LastFetch, Mac,
     PHONE_KEY_TEMPLATES_COLLECTION, PHONES_COLLECTION, PLATFORM_DOC_ID, PROVISIONING_COLLECTION,
     PhoneInput, PhoneOverrides, PlatformProvisioning, ProvLanguage, Ringtone, SETTINGS_ID,
-    ServiceCode, SettingsInput, TimeFormat, Transport, UNKNOWN_COLLECTION, Vendor, create_phone,
-    delete_phone, delete_template, delete_unknown, find_model, find_phone, full_message,
-    get_template, key_context, list_phones, list_templates, list_unknown, load_platform,
-    load_settings, mark_secure_provisioned, note_unknown, peek_settings, phones_of_extension,
-    put_template, record_fetch, record_refused, rotate_token, save_platform, save_settings,
-    set_phone_keys, template_id, update_phone,
+    ServiceCode, SettingsInput, TimeFormat, Transport, UNKNOWN_COLLECTION, Vendor,
+    clear_time_format, create_phone, delete_phone, delete_template, delete_unknown, find_model,
+    find_phone, full_message, get_template, key_context, list_phones, list_templates, list_unknown,
+    load_platform, load_settings, mark_secure_provisioned, note_unknown, peek_settings,
+    phones_of_extension, put_template, record_fetch, record_refused, rotate_token, save_platform,
+    save_settings, set_phone_keys, template_id, update_phone,
 };
 use yggdrasil_telephony::references::Ref;
 use yggdrasil_telephony::route::{Destination, DestinationKind};
@@ -1146,6 +1146,18 @@ async fn settings_new_fields_round_trip_and_absent_keeps_saved() {
         .unwrap();
     assert!(!raw.contains_key("timezone"), "{raw:?}");
     assert_eq!(cleared.time_format, Some(TimeFormat::H12));
+    // `clear_time_format` toglie il campo e lascia il resto.
+    let none = clear_time_format(&db).await.unwrap();
+    assert_eq!(none.time_format, None);
+    assert_eq!(none.ringtone, Ringtone::Ring2);
+    assert_eq!(none.resync_min, 60);
+    let raw = db
+        .collection::<Document>(PROVISIONING_COLLECTION)
+        .find_one(doc! { "_id": SETTINGS_ID })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!raw.contains_key("time_format"), "{raw:?}");
 }
 
 #[tokio::test]
