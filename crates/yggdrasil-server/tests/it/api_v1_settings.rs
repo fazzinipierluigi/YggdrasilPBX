@@ -525,6 +525,39 @@ async fn smtp_test_shape() {
     assert_eq!(entries[1].subject, "127.0.0.1");
 }
 
+/// Prova SMTP nella v1: per ogni guasto (nessun server, porta chiusa,
+/// rifiuto con codice SMTP) `error` è sempre lo stesso messaggio generico,
+/// così la prova non fa da sonda di porte e banner della rete interna.
+#[tokio::test]
+async fn smtp_test_error_is_generic() {
+    let cfx = config_fixture().await;
+    let router = cfx.router();
+    let (_, admin) = cfx.admin().await;
+    let uri = "/api/v1/settings/smtp/test";
+    let generic = yggdrasil_server::api_v1::settings::SMTP_TEST_FAILED;
+    let reply = send(&router, "POST", uri, &admin, None).await;
+    expect(&reply, StatusCode::OK, "senza server");
+    assert_eq!(reply.body["sent"], false);
+    assert_eq!(reply.body["error"], generic, "senza server");
+    // Porta chiusa: connessione rifiutata.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    smtp(&cfx, "127.0.0.1", closed).await;
+    let reply = send(&router, "POST", uri, &admin, None).await;
+    expect(&reply, StatusCode::OK, "porta chiusa");
+    assert_eq!(reply.body["sent"], false);
+    assert_eq!(reply.body["error"], generic, "porta chiusa");
+    // Server che rifiuta con un codice SMTP.
+    let port = rejecting_smtp().await;
+    smtp(&cfx, "127.0.0.1", port).await;
+    let reply = send(&router, "POST", uri, &admin, None).await;
+    expect(&reply, StatusCode::OK, "server che rifiuta");
+    assert_eq!(reply.body["sent"], false);
+    assert_eq!(reply.body["error"], generic, "server che rifiuta");
+}
+
 // --- Modello dell'email ---
 
 #[tokio::test]
@@ -714,6 +747,84 @@ async fn audit_entries_with_actor() {
     .await;
     expect(&reply, StatusCode::UNPROCESSABLE_ENTITY, "PUT rifiutato");
     assert_eq!(cfx.audit("settings.smtp").await.len(), 1);
+}
+
+// --- Isolamento fra tenant ---
+
+/// SMTP e impostazioni di `beta` non si vedono né si toccano con le
+/// credenziali di `acme`: `GET` dà i valori di `acme` (SMTP 404), `PATCH` e
+/// `DELETE` cambiano solo `acme`, la prova non usa il server di `beta`.
+#[tokio::test]
+async fn other_tenant_untouched() {
+    let cfx = config_fixture().await;
+    let router = cfx.router();
+    let (_, admin) = cfx.admin().await;
+    let beta = &cfx.beta;
+    set_tenant_smtp(
+        &beta.db,
+        &SmtpSettings {
+            host: "smtp.beta.test".to_string(),
+            port: 2525,
+            security: SmtpSecurity::None,
+            user: SMTP_USER.to_string(),
+            password: Secret::new(PASSWORD),
+            from: "centralino@beta.test".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    cdr::settings_patch(
+        cfx.state(),
+        beta,
+        SettingsPatch {
+            timezone: Some("Europe/London".to_string()),
+            default_country: Some("FR".to_string()),
+            cdr_retention_months: Some(12),
+            ..SettingsPatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    let smtp_before = get_tenant_smtp(&beta.db).await.unwrap().unwrap();
+    let settings_before = get_settings(&beta.db).await.unwrap();
+
+    let reply = send(&router, "GET", "/api/v1/settings", &admin, None).await;
+    expect(&reply, StatusCode::OK, "GET");
+    assert_eq!(reply.body["timezone"], "Europe/Rome");
+    assert_eq!(reply.body["default_country"], "IT");
+    assert_eq!(reply.body["cdr_retention_months"], 3);
+    let reply = send(&router, "GET", "/api/v1/settings/smtp", &admin, None).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(reply.code(), "not_found");
+    assert!(!reply.body.to_string().contains("beta"), "{}", reply.body);
+    let reply = send(&router, "DELETE", "/api/v1/settings/smtp", &admin, None).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(reply.code(), "not_found");
+    let reply = send(&router, "POST", "/api/v1/settings/smtp/test", &admin, None).await;
+    expect(&reply, StatusCode::OK, "prova");
+    assert_eq!(reply.body["sent"], false);
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/settings",
+        &admin,
+        Some(json!({"default_country": "DE", "cdr_retention_months": 6})),
+    )
+    .await;
+    expect(&reply, StatusCode::OK, "PATCH");
+    assert_eq!(reply.body["default_country"], "DE");
+    assert_eq!(reply.body["timezone"], "Europe/Rome");
+
+    assert_eq!(
+        get_tenant_smtp(&beta.db).await.unwrap().unwrap(),
+        smtp_before
+    );
+    assert_eq!(get_settings(&beta.db).await.unwrap(), settings_before);
+    assert_eq!(settings_before.default_country, "FR");
+    assert_eq!(
+        get_settings(&cfx.acme().db).await.unwrap().default_country,
+        "DE"
+    );
 }
 
 // --- OpenAPI ---

@@ -295,6 +295,60 @@ async fn patch_one_reload() {
     assert!(info.record_on_demand);
 }
 
+/// Un errore a metà delle opzioni rigenera lo stesso: il cambio di
+/// postazione libera l'interno su AstDB prima che la scrittura delle
+/// opzioni rifiuti i dispositivi sotto i telefoni assegnati (409).
+#[tokio::test]
+async fn patch_options_failing_midway_reloads() {
+    use yggdrasil_telephony::provisioning::{PhoneInput, Transport, Vendor, create_phone};
+    let (cfx, _memory) = fixture_with_astdb().await;
+    let (state, acme) = (cfx.state(), cfx.acme());
+    create(state, acme, "101", "Alfa").await;
+    service::patch(
+        state,
+        acme,
+        "101",
+        ExtensionPatch {
+            max_devices: Some(2),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for mac in ["00:15:65:00:00:01", "00:15:65:00:00:02"] {
+        create_phone(
+            &acme.db,
+            &PhoneInput {
+                mac: mac.to_string(),
+                vendor: Vendor::Yealink,
+                model: "T54W".to_string(),
+                extension: Some("101".to_string()),
+                transport: Transport::Udp,
+                label: None,
+                extra_lines: None,
+                expansion_modules: None,
+                overrides: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let (_, admin) = cfx.admin().await;
+    let router = cfx.router();
+    let counter = ReloadCounter::start(state).await;
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/extensions/101",
+        &admin,
+        Some(json!({"hot_desk": true, "max_devices": 1})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(reply.code(), "conflict", "{}", reply.body);
+    assert_eq!(counter.settled().await, 1);
+}
+
 struct NoEndpoints;
 
 impl yggdrasil_server::events::pipeline::EndpointSource for NoEndpoints {

@@ -635,6 +635,66 @@ async fn delete_204_and_in_use() {
     assert_eq!(reply.code(), "not_found");
 }
 
+// --- Isolamento fra tenant ---
+
+/// Un trunk di `beta` non si vede né si tocca con le credenziali di `acme`:
+/// assente dall'elenco, 404 `not_found` su lettura, modifica, cancellazione
+/// e tariffa; in `beta` resta com'era.
+#[tokio::test]
+async fn other_tenant_not_found() {
+    let (cfx, router, admin) = seeded().await;
+    let beta = &cfx.beta.db;
+    yggdrasil_telephony::trunk::create_trunk(
+        beta,
+        "btrunk",
+        "Provider beta",
+        "beta.provider.test",
+        5060,
+        "u",
+        SECRET,
+    )
+    .await
+    .unwrap();
+    let before = serde_json::to_value(
+        yggdrasil_telephony::trunk::find_trunk(beta, "btrunk")
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let reply = send(&router, "GET", TRUNKS, &admin, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!names(&reply.body).contains(&"btrunk".to_string()));
+    let uri = format!("{TRUNKS}/btrunk");
+    let tariff = format!("{uri}/tariff");
+    for (method, uri, body) in [
+        ("GET", uri.as_str(), None),
+        (
+            "PATCH",
+            uri.as_str(),
+            Some(json!({"display_name": "Preso da acme"})),
+        ),
+        ("DELETE", uri.as_str(), None),
+        (
+            "PUT",
+            tariff.as_str(),
+            Some(json!({"tariff": [{"prefix": "39", "per_minute": 1, "setup": 0}]})),
+        ),
+    ] {
+        let reply = send(&router, method, uri, &admin, body).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(reply.code(), "not_found", "{method} {uri}");
+    }
+    let after = serde_json::to_value(
+        yggdrasil_telephony::trunk::find_trunk(beta, "btrunk")
+            .await
+            .unwrap()
+            .expect("il trunk di beta resta"),
+    )
+    .unwrap();
+    assert_eq!(after, before);
+}
+
 // --- Elenco ---
 
 /// Ordine per `name`, filtri `q` (nome o nome visualizzato, senza

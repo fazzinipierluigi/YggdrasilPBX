@@ -3,7 +3,7 @@
 //! creano col dominio (Ruling P10).
 
 use crate::config_v1::{
-    Auth, ConfigFx, ReloadCounter, Reply, config_fixture, reload_notified, send,
+    Auth, ConfigFx, ReloadCounter, Reply, config_fixture, reload_notified, send, send_raw,
 };
 
 use axum::Router;
@@ -1159,6 +1159,104 @@ async fn audit_entries_with_actor() {
             (app.actor.clone(), "FesteSeconde".to_string())
         ]
     );
+}
+
+// --- Isolamento fra tenant ---
+
+/// Una classe e un orario di `beta` non si vedono né si toccano con le
+/// credenziali di `acme`: assenti dagli elenchi, 404 `not_found` su
+/// lettura, modifica, cancellazione e anteprima; con `Yggdrasil-Tenant:
+/// beta` 403 `tenant_mismatch`, senza nominare `beta`; in `beta` restano
+/// com'erano.
+#[tokio::test]
+async fn other_tenant_not_found() {
+    let cfx = config_fixture().await;
+    let router = cfx.router();
+    let (_, admin) = cfx.admin().await;
+    let beta = &cfx.beta.db;
+    yggdrasil_telephony::class_of_service::create_class_of_service(
+        beta,
+        "solobeta",
+        Some("Classe di beta"),
+        &[],
+    )
+    .await
+    .unwrap();
+    create_schedule(
+        beta,
+        "Solobeta",
+        Some("Orario di beta"),
+        &[weekdays("09:00", "18:00")],
+    )
+    .await
+    .unwrap();
+    let stored = || async {
+        let class = yggdrasil_telephony::class_of_service::find_class_of_service(beta, "solobeta")
+            .await
+            .unwrap()
+            .expect("la classe di beta resta");
+        let schedule = yggdrasil_telephony::schedule::find_schedule(beta, "Solobeta")
+            .await
+            .unwrap()
+            .expect("l'orario di beta resta");
+        (
+            serde_json::to_value(class).unwrap(),
+            serde_json::to_value(schedule).unwrap(),
+        )
+    };
+    let before = stored().await;
+    for (list, name) in [
+        ("/api/v1/classes-of-service", "solobeta"),
+        ("/api/v1/schedules", "Solobeta"),
+    ] {
+        let reply = send(&router, "GET", list, &admin, None).await;
+        expect(&reply, StatusCode::OK, list);
+        assert!(!names(&reply).contains(&name.to_string()), "{list}");
+    }
+    let class = "/api/v1/classes-of-service/solobeta";
+    let schedule = "/api/v1/schedules/Solobeta";
+    let preview = format!("{schedule}/preview");
+    let requests = [
+        ("GET", class, None),
+        (
+            "PATCH",
+            class,
+            Some(json!({"description": "Presa da acme"})),
+        ),
+        ("DELETE", class, None),
+        ("GET", schedule, None),
+        ("GET", preview.as_str(), None),
+        (
+            "PATCH",
+            schedule,
+            Some(json!({"description": "Preso da acme"})),
+        ),
+        ("DELETE", schedule, None),
+    ];
+    for (method, uri, body) in &requests {
+        let reply = send(&router, method, uri, &admin, body.clone()).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(reply.code(), "not_found", "{method} {uri}");
+    }
+    for (method, uri, body) in &requests {
+        let reply = send_raw(
+            &router,
+            method,
+            uri,
+            &admin,
+            &[("Yggdrasil-Tenant", "beta")],
+            body.as_ref().map(Value::to_string),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(reply.code(), "tenant_mismatch", "{method} {uri}");
+        assert!(
+            !reply.body.to_string().contains("beta"),
+            "{method} {uri}: {}",
+            reply.body
+        );
+    }
+    assert_eq!(stored().await, before);
 }
 
 #[tokio::test]

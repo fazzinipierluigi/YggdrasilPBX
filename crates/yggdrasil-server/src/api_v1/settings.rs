@@ -207,8 +207,15 @@ impl From<SmtpView> for SmtpInfo {
     }
 }
 
-/// Esito della prova di invio: `error` dice il tipo (e il codice SMTP), mai
-/// il testo della risposta del server.
+/// Errore della prova di invio nella v1, uguale per ogni guasto (nessun
+/// server, timeout, connessione rifiutata, codice SMTP): con un `PUT` di host
+/// e porta liberi, un errore che distingue i casi farebbe della prova una
+/// sonda di porte e banner della rete interna. Il dettaglio va solo nel log.
+pub const SMTP_TEST_FAILED: &str =
+    "invio di prova non riuscito: controlla la configurazione del server SMTP";
+
+/// Esito della prova di invio: `error`, se l'invio non riesce, è sempre
+/// [`SMTP_TEST_FAILED`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct SmtpTestResult {
     pub sent: bool,
@@ -504,7 +511,12 @@ pub async fn test_smtp(
     let host = service::smtp_get(&state, &session.ctx)
         .await?
         .map(|view| view.host);
-    let outcome = service::smtp_test(&state, &session.ctx).await?;
+    // Il servizio scrive già il dettaglio nel log (livello `info`, senza
+    // password); qui il chiamante riceve solo il messaggio generico.
+    let mut outcome = service::smtp_test(&state, &session.ctx).await?;
+    if !outcome.sent {
+        outcome.error = Some(SMTP_TEST_FAILED.to_string());
+    }
     config_audit::record(
         &session.ctx,
         &session.caller.audit_name(),

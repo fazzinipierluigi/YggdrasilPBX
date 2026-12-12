@@ -869,10 +869,11 @@ pub async fn patch(
                 .map(Option::unwrap_or_default),
         }
     });
-    // Scrittura: prima le opzioni (possono fallire su AstDB o sui telefoni
-    // assegnati senza aver scritto nulla), poi nome e CallerID, la cifratura
-    // per ultima. Dopo la prima scrittura riuscita si rigenera comunque, come
-    // in `update_extension_with_encryption`.
+    // Scrittura: prima le opzioni, poi nome e CallerID, la cifratura per
+    // ultima. Dal primo passo che può scrivere si rigenera comunque, anche se
+    // fallisce a metà (le opzioni possono liberare la postazione su AstDB e
+    // poi fallire sui telefoni assegnati), come in
+    // `update_extension_with_encryption`.
     let mut wrote = false;
     let written = write_patch(
         state,
@@ -894,8 +895,10 @@ pub async fn patch(
     get_extension(state, tenant, number).await
 }
 
-/// Le scritture di [`patch`], già validate; `wrote` diventa vero alla prima
-/// scrittura riuscita.
+/// Le scritture di [`patch`], già validate; `wrote` diventa vero prima di
+/// ogni passo che può scrivere: un passo che scrive e poi fallisce (per
+/// esempio `apply_options`, che libera la postazione su AstDB e poi trova i
+/// dispositivi sotto i telefoni assegnati) rigenera lo stesso.
 async fn write_patch(
     state: &AppState,
     tenant: &TenantContext,
@@ -906,16 +909,16 @@ async fn write_patch(
     wrote: &mut bool,
 ) -> Result<(), ServiceError> {
     if let Some(options) = options {
-        apply_options(state, tenant, number, options).await?;
         *wrote = true;
+        apply_options(state, tenant, number, options).await?;
     }
     if let Some(changes) = changes {
-        apply_changes(tenant, number, changes).await?;
         *wrote = true;
+        apply_changes(tenant, number, changes).await?;
     }
     if encryption.is_some() {
-        apply_encryption(state, tenant, number, encryption).await?;
         *wrote = true;
+        apply_encryption(state, tenant, number, encryption).await?;
     }
     Ok(())
 }
