@@ -7660,14 +7660,17 @@ pv_burst() {
     sed -n 's/^   | [0-9]* [0-9]* \(.*\)/\1/p' <<<"$out" >"/root/prov-$2.retry"
     [ "$(wc -l <"/root/prov-$2.stati")" -eq "$3" ]
 }
-# pv_platform <JSON>: PUT /platform/provisioning; stampa il codice.
+# pv_platform <JSON>: PATCH /api/v1/platform/provisioning con la sessione
+# della piattaforma; stampa il codice. Il corpo porta sempre i tre campi
+# (public_url, sip_host, allow_plain_http): il PATCH non azzera quelli assenti.
 pv_platform() {
-    api_json prov-piattaforma PUT /platform/provisioning "$platform_cookie" "$1"
+    v1d prov-piattaforma PATCH /api/v1/platform/provisioning "$platform_cookie" "$1"
 }
 # pv_url <nome> <slug> <cookie>: l'URL di provisioning del tenant (con il
-# token) da GET /<slug>/provisioning, o nulla.
+# token) da GET /api/v1/provisioning con il cookie del tenant (lo slug non
+# serve più: il tenant è quello della sessione), o nulla.
 pv_url() {
-    [ "$(api "$1" GET "/$2/provisioning" "$3")" = "200" ] || return 0
+    [ "$(v1d "$1" GET /api/v1/provisioning "$3")" = "200" ] || return 0
     json_get "/root/ui-$1.body" 'd["url"] or ""'
 }
 # pv_token_of <url>: il token dell'URL di provisioning.
@@ -7679,9 +7682,9 @@ pv_events() {
     sec_get events /platform/security/events >/dev/null
     json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$1' and e['rule'] == 'prov_scan'])"
 }
-# pv_phone <nome> <metodo> <percorso> <JSON>: REST dei telefoni di acme.
+# pv_phone <nome> <metodo> <percorso v1> [JSON]: la v1 dei telefoni di acme.
 pv_phone() {
-    api_json "$1" "$2" "$3" "$acme_cookie" "$4"
+    v1d "$1" "$2" "$3" "$acme_cookie" "${@:4}"
 }
 pv_restart() {
     old_main_pid=$(svc_pid)
@@ -7713,17 +7716,17 @@ check "reload riuscito dopo gli interni nuovi, entro 30 s" wait_for 30 reload_ok
 pv_phone_json() {
     printf '{"mac":"%s","vendor":"%s","model":"%s","extension":"%s"}' "$@"
 }
-ui_status=$(pv_phone pv-tel-1601 POST "/$tenant_slug/phones" "$(pv_phone_json 80:5E:C0:AA:16:01 yealink T54W 190)")
-check "POST /$tenant_slug/phones Yealink T54W 80:5E:C0:AA:16:01 -> 190: 201 (stato $ui_status: $(head -c 200 /root/ui-pv-tel-1601.body))" \
+ui_status=$(pv_phone pv-tel-1601 POST "/api/v1/phones" "$(pv_phone_json 80:5E:C0:AA:16:01 yealink T54W 190)")
+check "POST /api/v1/phones Yealink T54W 80:5E:C0:AA:16:01 -> 190: 201 (stato $ui_status: $(head -c 200 /root/ui-pv-tel-1601.body))" \
     test "$ui_status" = "201"
 check "il MAC è normalizzato (80:5e:c0:aa:16:01) e il telefono non ha mai scaricato" \
-    test "$(json_get /root/ui-pv-tel-1601.body '(d["phone"]["mac"], d["phone"]["extension"], "mai_scaricato" in d["warnings"])')" \
+    test "$(json_get /root/ui-pv-tel-1601.body '(d["mac"], d["extension"], "mai_scaricato" in d["warnings"])')" \
     = "('80:5e:c0:aa:16:01', '190', True)"
-ui_status=$(pv_phone pv-tel-1602 POST "/$tenant_slug/phones" "$(pv_phone_json 00:04:13:AA:16:02 snom D785 191)")
-check "POST /$tenant_slug/phones Snom D785 00:04:13:AA:16:02 -> 191: 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(api_json pv-tel-1603 POST /beta/phones "$beta_cookie" "$(pv_phone_json 80:5E:C0:AA:16:03 yealink T31P 290)")
-check "POST /beta/phones Yealink T31P 80:5E:C0:AA:16:03 -> 290: 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(pv_phone pv-tel-doppio POST "/$tenant_slug/phones" "$(pv_phone_json 80-5e-c0-aa-16-01 yealink T54W "")")
+ui_status=$(pv_phone pv-tel-1602 POST "/api/v1/phones" "$(pv_phone_json 00:04:13:AA:16:02 snom D785 191)")
+check "POST /api/v1/phones Snom D785 00:04:13:AA:16:02 -> 191: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d pv-tel-1603 POST /api/v1/phones "$beta_cookie" "$(pv_phone_json 80:5E:C0:AA:16:03 yealink T31P 290)")
+check "POST /api/v1/phones (sessione di beta) Yealink T31P 80:5E:C0:AA:16:03 -> 290: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone pv-tel-doppio POST "/api/v1/phones" "$(pv_phone_json 80-5e-c0-aa-16-01 yealink T54W "")")
 check "lo stesso MAC scritto in un'altra forma: 409 (stato $ui_status)" test "$ui_status" = "409"
 
 cat >"$tls_dir/prov16o.ext" <<CNF
@@ -7778,18 +7781,18 @@ ui_status=$(ui_request pv-http-salute http://127.0.0.1:8080/healthz)
 check "in direct_tls l'HTTP reindirizza /healthz all'HTTPS (301, stato $ui_status)" test "$ui_status" = "301"
 check "endpoint di 190 e 191 caricati" wait_for 30 ca_endpoint_loaded "$pv_user_190"
 check "endpoint di 191 caricato" wait_for 30 ca_endpoint_loaded "$pv_user_191"
-ui_status=$(api pv-piattaforma-iniziale GET /platform/provisioning "$platform_cookie")
-check "GET /platform/provisioning: nessun URL pubblico né host SIP, HTTP in chiaro spento (stato $ui_status)" \
+ui_status=$(v1d pv-piattaforma-iniziale GET /api/v1/platform/provisioning "$platform_cookie")
+check "GET /api/v1/platform/provisioning: nessun URL pubblico né host SIP, HTTP in chiaro spento (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pv-piattaforma-iniziale.body '(d["public_url"], d["sip_host"], d["allow_plain_http"])')" \
     = "200 (None, None, False)"
-ui_status=$(api pv-impostazioni-spente GET "/$tenant_slug/provisioning" "$acme_cookie")
-check "GET /$tenant_slug/provisioning a provisioning spento: enabled False, nessun URL (stato $ui_status)" \
+ui_status=$(v1d pv-impostazioni-spente GET "/api/v1/provisioning" "$acme_cookie")
+check "GET /api/v1/provisioning a provisioning spento: enabled False, nessun URL (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pv-impostazioni-spente.body '(d["enabled"], d["url"])')" = "200 (False, None)"
 
 echo "-- 1. provisioning spento: il token giusto con il MAC giusto riceve 404"
 pv_platform_on="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":false}"
 ui_status=$(pv_platform "$pv_platform_on")
-check "PUT /platform/provisioning public_url $pv_https, sip_host $PBX_IP -> 200 (stato $ui_status: $(head -c 200 /root/ui-prov-piattaforma.body))" \
+check "PATCH /api/v1/platform/provisioning public_url $pv_https, sip_host $PBX_IP -> 200 (stato $ui_status: $(head -c 200 /root/ui-prov-piattaforma.body))" \
     test "$ui_status" = "200"
 pv_url_1=$(pv_url pv-url-acme "$tenant_slug" "$acme_cookie")
 pv_tok_1=$(pv_token_of "$pv_url_1")
@@ -7799,15 +7802,15 @@ pv_url_beta=$(pv_url pv-url-beta beta "$beta_cookie")
 pv_tok_beta=$(pv_token_of "$pv_url_beta")
 check "l'URL di beta ha un token diverso da quello di acme" test "${#pv_tok_beta}" = "32" -a "$pv_tok_beta" != "$pv_tok_1"
 ui_status=$(pv_platform '{"public_url":null,"sip_host":null,"allow_plain_http":false}')
-check "PUT /platform/provisioning senza URL né host SIP (spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/provisioning senza URL né host SIP (spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "a provisioning spento il file di 190 riceve 404" \
     test "$(pv_fetch tel spento "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
 check "il 404 ha il corpo vuoto" test -z "$(pv_body spento)"
 check "nessun evento prov_scan per $SIPP_PHONE_IP" test "$(pv_events "$SIPP_PHONE_IP")" = "0"
 ui_status=$(pv_platform "$pv_platform_on")
 check "la piattaforma riaccende il provisioning -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api pv-impostazioni-accese GET "/$tenant_slug/provisioning" "$acme_cookie")
-check "GET /$tenant_slug/provisioning: enabled True, URL in chiaro per l'amministratore (stato $ui_status)" \
+ui_status=$(v1d pv-impostazioni-accese GET "/api/v1/provisioning" "$acme_cookie")
+check "GET /api/v1/provisioning: enabled True, URL in chiaro per l'amministratore (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pv-impostazioni-accese.body '(d["enabled"], d["url_masked"])')" = "200 (True, False)"
 
 echo "-- 2. Yealink in HTTPS dal container dei telefoni: 200, no-store, account e URL del token"
@@ -7822,7 +7825,7 @@ check "il file punta a $PBX_IP:5060 per la registrazione" \
     test "$(sed -n 's/^account\.1\.sip_server\.1\.address = //p' /root/prov-y190.cfg):$(sed -n 's/^account\.1\.sip_server\.1\.port = //p' /root/prov-y190.cfg)" = "$PBX_IP:5060"
 check "static.auto_provision.server.url è l'URL del token" \
     grep -qxF "static.auto_provision.server.url = $pv_url_1" /root/prov-y190.cfg
-ui_status=$(api pv-dettaglio-1601 GET "/$tenant_slug/phones/805ec0aa1601" "$acme_cookie")
+ui_status=$(v1d pv-dettaglio-1601 GET "/api/v1/phones/805ec0aa1601" "$acme_cookie")
 check "il telefono annota lo scaricamento: IP $SIPP_PHONE_IP, file, User-Agent, https (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pv-dettaglio-1601.body '(d["last_fetch"]["ip"], d["last_fetch"]["file"], d["last_fetch"]["user_agent"], d["last_fetch"]["scheme"])')" \
     = "200 ('$SIPP_PHONE_IP', '805ec0aa1601.cfg', '$pv_ua_yealink', 'https')"
@@ -7882,12 +7885,12 @@ echo "-- 6. telefono sconosciuto: 404, compare fra gli sconosciuti, adottato ric
 pv_ua_unknown="Yealink SIP-T54W 96.86.0.100 80:5e:c0:aa:16:09"
 check "token giusto con un MAC non registrato: 404" \
     test "$(pv_fetch tel sconosciuto "${pv_url_1}805ec0aa1609.cfg" "$pv_ua_unknown")" = "404"
-ui_status=$(api pv-sconosciuti GET "/$tenant_slug/provisioning/unknown" "$acme_cookie")
-check "GET /$tenant_slug/provisioning/unknown: 80:5e:c0:aa:16:09 con IP, User-Agent e suggerimenti yealink T54W (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-pv-sconosciuti.body "[(u['ip'], u['user_agent'], u['vendor_hint'], u['model_hint']) for u in d if u['mac'] == '80:5e:c0:aa:16:09']")" \
+ui_status=$(v1d pv-sconosciuti GET "/api/v1/provisioning/unknown?limit=200" "$acme_cookie")
+check "GET /api/v1/provisioning/unknown: 80:5e:c0:aa:16:09 con IP, User-Agent e suggerimenti yealink T54W (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-pv-sconosciuti.body "[(u['ip'], u['user_agent'], u['vendor_hint'], u['model_hint']) for u in d['items'] if u['mac'] == '80:5e:c0:aa:16:09']")" \
     = "200 [('$SIPP_PHONE_IP', '$pv_ua_unknown', 'yealink', 'T54W')]"
 check "nessun evento prov_scan per un solo MAC sconosciuto" test "$(pv_events "$SIPP_PHONE_IP")" = "0"
-ui_status=$(pv_phone pv-adotta POST "/$tenant_slug/phones" '{"mac":"80:5e:c0:aa:16:09","vendor":"yealink","model":"T54W"}')
+ui_status=$(pv_phone pv-adotta POST "/api/v1/phones" '{"mac":"80:5e:c0:aa:16:09","vendor":"yealink","model":"T54W"}')
 check "il telefono creato dalla voce degli sconosciuti (senza interno) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "il telefono adottato riceve 200" \
     test "$(pv_fetch tel adottato "${pv_url_1}805ec0aa1609.cfg" "$pv_ua_unknown")" = "200"
@@ -7922,9 +7925,9 @@ check "le 30 richieste ricevono 404, nessun 429 ($(sort /root/prov-alt-trenta.st
     test "$(sort -u /root/prov-alt-trenta.stati)" = "404"
 sleep 3
 check "nessun blocco per $SIPP_ALT_IP" sec_not_banned "$SIPP_ALT_IP"
-api pv-sconosciuti-30 GET "/$tenant_slug/provisioning/unknown" "$acme_cookie" >/dev/null
+v1d pv-sconosciuti-30 GET "/api/v1/provisioning/unknown?limit=200" "$acme_cookie" >/dev/null
 check "i 30 MAC compaiono fra gli sconosciuti di acme" \
-    test "$(json_get /root/ui-pv-sconosciuti-30.body "len([u for u in d if u['mac'].startswith('80:5e:c0:bb:00:') and u['ip'] == '$SIPP_ALT_IP'])")" = "30"
+    test "$(json_get /root/ui-pv-sconosciuti-30.body "len([u for u in d['items'] if u['mac'].startswith('80:5e:c0:bb:00:') and u['ip'] == '$SIPP_ALT_IP'])")" = "30"
 
 echo "-- 9. HTTP in chiaro: 403 senza reindirizzamento; permesso solo alle reti fidate; avviso di check-security"
 pv_plain_url="$pv_plain/_prov/$pv_tok_1/805ec0aa1601.cfg"
@@ -7933,7 +7936,7 @@ check "il 403 dice «Provisioning solo in HTTPS», senza Location" \
     test "$(pv_body chiaro-1)|$(pv_header chiaro-1 location | wc -l)" = "Provisioning solo in HTTPS|0"
 pv_platform_plain="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":true}"
 ui_status=$(pv_platform "$pv_platform_plain")
-check "PUT /platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "HTTP permesso ma da un IP non fidato ($SIPP_PHONE_IP): 403" \
     test "$(pv_fetch tel chiaro-2 "$pv_plain_url" "$pv_ua_yealink")" = "403"
 check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
@@ -7971,33 +7974,32 @@ check "da $SIPP_ALT_IP /_prov/ di nuovo 200 entro 15 s" wait_for 15 pv_alt_ok
 
 echo "-- 11. reti del tenant: con le sole reti di $SIPP_ALT_IP il container dei telefoni riceve 404, senza evento"
 pv_events_before=$(pv_events "$SIPP_PHONE_IP")
-ui_status=$(api_json pv-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" \
-    "{\"sip_host\":null,\"resync_min\":60,\"language\":\"it\",\"networks\":[\"$SIPP_ALT_IP/32\"]}")
-check "PUT /$tenant_slug/provisioning networks [$SIPP_ALT_IP/32] -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d pv-reti PATCH "/api/v1/provisioning" "$acme_cookie" \
+    "{\"networks\":[\"$SIPP_ALT_IP/32\"]}")
+check "PATCH /api/v1/provisioning networks [$SIPP_ALT_IP/32] -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "dal container dei telefoni il file di 190: 404" \
     test "$(pv_fetch tel reti-fuori "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
 check "da $SIPP_ALT_IP (nelle reti) il file comune: 200" \
     test "$(pv_fetch alt reti-dentro "${pv_url_1}y000000000096.cfg" "$pv_ua_yealink")" = "200"
 check "nessun evento prov_scan in più per $SIPP_PHONE_IP" test "$(pv_events "$SIPP_PHONE_IP")" = "$pv_events_before"
-api pv-rifiuto GET "/$tenant_slug/phones/805ec0aa1601" "$acme_cookie" >/dev/null
+v1d pv-rifiuto GET "/api/v1/phones/805ec0aa1601" "$acme_cookie" >/dev/null
 check "il telefono 80:5e:c0:aa:16:01 registra lo scaricamento rifiutato da $SIPP_PHONE_IP" \
     test "$(json_get /root/ui-pv-rifiuto.body 'd["last_refused"]["ip"]')" = "$SIPP_PHONE_IP"
-ui_status=$(api_json pv-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" \
-    '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+ui_status=$(v1d pv-reti PATCH "/api/v1/provisioning" "$acme_cookie" '{"networks":[]}')
 check "reti del tenant di nuovo vuote -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 12. rotazione con grazia, poi immediata"
-ui_status=$(api pv-ruota POST "/$tenant_slug/provisioning/token" "$acme_cookie")
+ui_status=$(v1d pv-ruota POST "/api/v1/provisioning/token" "$acme_cookie")
 pv_url_2=$(json_get /root/ui-pv-ruota.body 'd["url"]')
 pv_tok_2=$(pv_token_of "$pv_url_2")
-check "POST /$tenant_slug/provisioning/token -> 200 con un token nuovo e la fine della grazia (stato $ui_status)" \
+check "POST /api/v1/provisioning/token -> 200 con un token nuovo e la fine della grazia (stato $ui_status)" \
     test "$ui_status ${#pv_tok_2} $([ "$pv_tok_2" != "$pv_tok_1" ] && echo nuovo) $(json_get /root/ui-pv-ruota.body 'd["previous_until"] is not None')" \
     = "200 32 nuovo True"
 check "il vecchio token serve ancora il file di 190" \
     test "$(pv_fetch tel grazia "${pv_url_1}805ec0aa1601.cfg" "$pv_ua_yealink")" = "200"
 check "il file servito col vecchio token contiene già l'URL nuovo" \
     test "$(pv_body grazia | grep -cxF "static.auto_provision.server.url = $pv_url_2" || true) $(pv_body grazia | grep -cF -- "$pv_tok_1" || true)" = "1 0"
-ui_status=$(api_json pv-ruota-subito POST "/$tenant_slug/provisioning/token" "$acme_cookie" '{"immediate":true}')
+ui_status=$(v1d pv-ruota-subito POST "/api/v1/provisioning/token" "$acme_cookie" '{"immediate":true}')
 pv_url_3=$(json_get /root/ui-pv-ruota-subito.body 'd["url"]')
 pv_tok_3=$(pv_token_of "$pv_url_3")
 check "rotazione immediata -> 200 con un terzo token, senza grazia (stato $ui_status)" \
@@ -8035,13 +8037,13 @@ check "un file comune da $SIPP_ALT_IP resta 200 (il limitatore conta solo le ris
     test "$(pv_fetch alt alt-dopo-limite "${pv_url}y000000000096.cfg" "$pv_ua_yealink")" = "200"
 
 echo "-- 15. riferimenti, limite per interno e cancellazione"
-ui_status=$(pv_phone pv-assegna PUT "/$tenant_slug/phones/805ec0aa1609" '{"vendor":"yealink","model":"T54W","extension":"190"}')
+ui_status=$(pv_phone pv-assegna PATCH "/api/v1/phones/805ec0aa1609" '{"extension":"190"}')
 check "un secondo telefono su 190 (Telefoni registrabili 1): 409 (stato $ui_status)" test "$ui_status" = "409"
 check "il 409 dice «L'interno 190 ha già 1 telefono su 1»" grep -qF "L'interno 190 ha già 1 telefono su 1" /root/ui-pv-assegna.body
 ui_status=$(v1d pv-opzioni-2 PATCH /api/v1/extensions/190 "$acme_cookie" \
     '{"class_of_service":null,"max_devices":2,"mobile_number":null,"hot_desk":false}')
 check "PATCH /api/v1/extensions/190 max_devices=2 -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(pv_phone pv-assegna PUT "/$tenant_slug/phones/805ec0aa1609" '{"vendor":"yealink","model":"T54W","extension":"190"}')
+ui_status=$(pv_phone pv-assegna PATCH "/api/v1/phones/805ec0aa1609" '{"extension":"190"}')
 check "ora il secondo telefono va su 190 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(v1d pv-opzioni-1 PATCH /api/v1/extensions/190 "$acme_cookie" \
     '{"class_of_service":null,"max_devices":1,"mobile_number":null,"hot_desk":false}')
@@ -8060,13 +8062,13 @@ check "login di senza-telefoni" test -n "$pv_no_phones_cookie"
 ui_status=$(ui_request pv-pagina-negata -H "Cookie: $pv_no_phones_cookie" "$ui_base/$tenant_slug/admin/phones")
 check "GET /$tenant_slug/admin/phones (senza Phones) -> 403 «Accesso negato» (stato $ui_status)" \
     test "$ui_status $(body_has pv-pagina-negata 'Accesso negato' && echo negato)" = "403 negato"
-ui_status=$(api pv-elenco-negato GET "/$tenant_slug/phones" "$pv_no_phones_cookie")
-check "GET /$tenant_slug/phones (senza Phones) -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1d pv-elenco-negato GET "/api/v1/phones" "$pv_no_phones_cookie")
+check "GET /api/v1/phones (senza Phones) -> 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(ui_request pv-pagina-telefono -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/805ec0aa1601")
 check "GET /$tenant_slug/admin/phones/805ec0aa1601 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "la pagina del telefono mostra il MAC" body_has pv-pagina-telefono '80:5e:c0:aa:16:01'
-ui_status=$(api pv-anteprima GET "/$tenant_slug/phones/805ec0aa1601/preview" "$acme_cookie")
-check "GET /$tenant_slug/phones/805ec0aa1601/preview -> 200 con password e token mascherati (stato $ui_status)" \
+ui_status=$(v1d pv-anteprima GET "/api/v1/phones/805ec0aa1601/preview" "$acme_cookie")
+check "GET /api/v1/phones/805ec0aa1601/preview -> 200 con password e token mascherati (stato $ui_status)" \
     test "$ui_status $(grep -cxF 'account.1.password = ********' /root/ui-pv-anteprima.body || true) $(grep -cF '/_prov/<token>/' /root/ui-pv-anteprima.body || true)" = "200 1 1"
 for i in 1 2 3; do
     pv_tok_var="pv_tok_$i"
@@ -8077,11 +8079,11 @@ check "le password di 190 (vecchia e nuova) non compaiono nella pagina del telef
     test "$(cat /root/ui-pv-pagina-telefono.body /root/ui-pv-anteprima.body | grep -cF -e "$pv_pass_190" -e "$pv_new_pass_190" || true)" = "0"
 pv_reader_cookie=$(rec_login pv-login-tecnico "$tenant_slug" tecnico || true)
 check "login di tecnico (Phones: Lettura)" test -n "$pv_reader_cookie"
-ui_status=$(api pv-lettura GET "/$tenant_slug/provisioning" "$pv_reader_cookie")
-check "GET /$tenant_slug/provisioning con Phones: Lettura: URL mascherato (stato $ui_status)" \
+ui_status=$(v1d pv-lettura GET "/api/v1/provisioning" "$pv_reader_cookie")
+check "GET /api/v1/provisioning con Phones: Lettura: URL mascherato (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-pv-lettura.body '(d["url_masked"], d["url"].endswith("/_prov/********/"))')" = "200 (True, True)"
 check "la risposta in lettura non contiene il token" not grep -qF -- "$pv_tok_3" /root/ui-pv-lettura.body
-ui_status=$(api pv-lettura-ruota POST "/$tenant_slug/provisioning/token" "$pv_reader_cookie")
+ui_status=$(v1d pv-lettura-ruota POST "/api/v1/provisioning/token" "$pv_reader_cookie")
 check "con Phones: Lettura la rotazione è negata (403, stato $ui_status)" test "$ui_status" = "403"
 
 echo "-- 17. TUI: yggdrasil tui --raw elenca i telefoni di acme con MAC e interno"
@@ -8092,8 +8094,8 @@ check "l'elenco ha 80:5e:c0:aa:16:01 e 80:5e:c0:aa:16:09 su 190, 00:04:13:aa:16:
     = "[('00:04:13:aa:16:02', '191'), ('80:5e:c0:aa:16:01', '190'), ('80:5e:c0:aa:16:09', '190')]"
 
 echo "-- 15 (fine). cancellazione del telefono: 204, poi il file riceve 404"
-ui_status=$(api pv-del-1601 DELETE "/$tenant_slug/phones/805ec0aa1601" "$acme_cookie")
-check "DELETE /$tenant_slug/phones/805ec0aa1601 -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v1d pv-del-1601 DELETE "/api/v1/phones/805ec0aa1601" "$acme_cookie")
+check "DELETE /api/v1/phones/805ec0aa1601 -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "il file di 80:5e:c0:aa:16:01 riceve 404" \
     test "$(pv_fetch tel cancellato "${pv_url}805ec0aa1601.cfg" "$pv_ua_yealink")" = "404"
 
@@ -8130,7 +8132,7 @@ else
     skip_section 16o
 fi
 if want 16p; then
-echo "== 16p. catalogo dei modelli e tasti programmabili: sei produttori, file e credenziali, nomi ambigui, DECT, modelli dei tasti, tasti propri, BLF su Asterisk (anche dalla postazione e verso lo slot), validazione, orfani, impostazioni ereditate, PUT parziale, pezzo 1 intatto, pannello, TUI, segreti"
+echo "== 16p. catalogo dei modelli e tasti programmabili: sei produttori, file e credenziali, nomi ambigui, DECT, modelli dei tasti, tasti propri, BLF su Asterisk (anche dalla postazione e verso lo slot), validazione, orfani, impostazioni ereditate, PATCH parziale, pezzo 1 intatto, pannello, TUI, segreti"
 # Gira dentro la 16o (Ruling 8 del piano): riusa la configurazione
 # direct_tls, la CA nei container SIPp, prov-get e l'URL del token ($pv_url),
 # e lascia alla pulizia della 16o il ritorno a direct_http. Interni nuovi
@@ -8197,7 +8199,7 @@ kp_hint_loaded() {
             END { exit !found }'
 }
 kp_keys() {
-    api_json "$1" PUT "/$tenant_slug/phones/$2/keys" "$acme_cookie" "$3"
+    v1d "$1" PUT "/api/v1/phones/$2/keys" "$acme_cookie" "$3"
 }
 
 echo "-- 0. preparazione: interni 192-196, lotto p16p, Telefoni registrabili 2 su 192, 194 e 196, sei telefoni"
@@ -8223,8 +8225,8 @@ for x in 192 193 194 195 196; do
     check "endpoint $tenant_slug-$x caricato" wait_for 30 ca_endpoint_loaded "$tenant_slug-$x"
 done
 kp_phone() {
-    ui_status=$(pv_phone "kp-tel-$1" POST "/$tenant_slug/phones" "$2")
-    check "POST /$tenant_slug/phones $3: 201 (stato $ui_status: $(head -c 200 "/root/ui-kp-tel-$1.body"))" test "$ui_status" = "201"
+    ui_status=$(pv_phone "kp-tel-$1" POST "/api/v1/phones" "$2")
+    check "POST /api/v1/phones $3: 201 (stato $ui_status: $(head -c 200 "/root/ui-kp-tel-$1.body"))" test "$ui_status" = "201"
 }
 kp_phone 1611 '{"mac":"00:0B:82:AA:16:11","vendor":"grandstream","model":"GRP2614","extension":"192"}' "Grandstream GRP2614 -> 192"
 kp_phone 1612 '{"mac":"0C:38:3E:AA:16:12","vendor":"fanvil","model":"X4U","extension":"193"}' "Fanvil X4U -> 193"
@@ -8238,15 +8240,15 @@ check "il W70B ha la linea 2 su 196 nel dettaglio" \
     test "$(json_get /root/ui-kp-tel-1615.body '[(l["line"], l["extension"]) for l in d["extra_lines"]]')" = "[(2, '196')]"
 
 echo "-- 1. catalogo: sei produttori con linee e tasti, le basi DECT senza tasti"
-ui_status=$(api kp-modelli GET "/$tenant_slug/phones/models" "$acme_cookie")
-check "GET /$tenant_slug/phones/models -> 200 con i sei produttori (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-kp-modelli.body 'sorted(set(m["vendor"] for m in d))')" \
+ui_status=$(v1d kp-modelli GET "/api/v1/phone-models?limit=200" "$acme_cookie")
+check "GET /api/v1/phone-models -> 200 con i sei produttori (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-kp-modelli.body 'sorted(set(m["vendor"] for m in d["items"]))')" \
     = "200 ['fanvil', 'gigaset', 'grandstream', 'poly', 'snom', 'yealink']"
 check "GRP2614: 4 linee, 16 tasti, 4 posizioni di linea; T54W: 16 linee, 27 tasti" \
-    test "$(json_get /root/ui-kp-modelli.body '[(m["lines"], m["keys"], m["line_keys"]) for m in d if m["model"] in ("GRP2614", "T54W")]')" \
+    test "$(json_get /root/ui-kp-modelli.body '[(m["lines"], m["keys"], m["line_keys"]) for m in d["items"] if m["model"] in ("GRP2614", "T54W")]')" \
     = "[(16, 27, 27), (4, 16, 4)]"
 check "W70B e N870 sono basi DECT con 0 tasti (10 e 20 portatili)" \
-    test "$(json_get /root/ui-kp-modelli.body '[(m["model"], m["kind"], m["lines"], m["keys"]) for m in d if m["model"] in ("W70B", "N870")]')" \
+    test "$(json_get /root/ui-kp-modelli.body '[(m["model"], m["kind"], m["lines"], m["keys"]) for m in d["items"] if m["model"] in ("W70B", "N870")]')" \
     = "[('W70B', 'dect_base', 10, 0), ('N870', 'dect_base', 20, 0)]"
 
 echo "-- 15. pezzo 1 intatto (prima dei tasti e delle impostazioni nuove): Snom di 191 senza fkey, time_24_format, user_ringer; Yealink di 190 senza linekey"
@@ -8338,21 +8340,21 @@ check "le password dei due portatili sono quelle di 196 e 192" \
 
 echo "-- 8. modello dei tasti del tenant per il T54W: BLF 191, parcheggio 7161, chiamata rapida, segreteria, linea 1"
 kp_template='{"keys":[{"module":0,"index":1,"kind":{"type":"blf","extension":"191"}},{"module":0,"index":2,"kind":{"type":"park","slot":7161}},{"module":0,"index":3,"kind":{"type":"speed_dial","number":"0612345678"}},{"module":0,"index":4,"kind":{"type":"service","code":"voicemail"}},{"module":0,"index":5,"kind":{"type":"line","line":1}}]}'
-ui_status=$(api_json kp-modello PUT "/$tenant_slug/phone-templates/yealink/T54W" "$acme_cookie" "$kp_template")
-check "PUT /$tenant_slug/phone-templates/yealink/T54W -> 200 con 5 tasti (stato $ui_status: $(head -c 200 /root/ui-kp-modello.body))" \
+ui_status=$(v1d kp-modello PUT "/api/v1/phone-templates/yealink/T54W" "$acme_cookie" "$kp_template")
+check "PUT /api/v1/phone-templates/yealink/T54W -> 200 con 5 tasti (stato $ui_status: $(head -c 200 /root/ui-kp-modello.body))" \
     test "$ui_status $(json_get /root/ui-kp-modello.body 'len(d["keys"])')" = "200 5"
 kp_template_keys="1:16:191 2:16:7161 3:13:0612345678 4:13:*97 5:15: vuoti=22 totale=27"
 check "GET del file di 190 -> 200" test "$(kp_file kp-t54w-modello 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
 check "il file ha i cinque tasti e «nessuna funzione» nelle altre 22 posizioni ($(kp_yealink_keys /root/prov-kp-t54w-modello.out))" \
     test "$(kp_yealink_keys /root/prov-kp-t54w-modello.out)" = "$kp_template_keys"
 check "il tasto 5 è la linea 1" grep -qxF 'linekey.5.line = 1' /root/prov-kp-t54w-modello.out
-ui_status=$(api kp-dettaglio-1609 GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+ui_status=$(v1d kp-dettaglio-1609 GET "/api/v1/phones/805ec0aa1609" "$acme_cookie")
 check "il dettaglio del telefono di 190 dice che i tasti vengono dal modello (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-kp-dettaglio-1609.body 'd["keys_source"]')" = "200 template"
 
 echo "-- 9. tasti propri: un solo BLF 192, poi il ritorno al modello"
 ui_status=$(kp_keys kp-propri 805ec0aa1609 '{"mode":"custom","keys":[{"module":0,"index":1,"kind":{"type":"blf","extension":"192"}}]}')
-check "PUT /$tenant_slug/phones/805ec0aa1609/keys custom con BLF 192 -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-propri.body))" \
+check "PUT /api/v1/phones/805ec0aa1609/keys custom con BLF 192 -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-propri.body))" \
     test "$ui_status $(json_get /root/ui-kp-propri.body 'd["mode"]')" = "200 custom"
 check "GET del file di 190 -> 200" test "$(kp_file kp-t54w-propri 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
 check "il file ha solo il BLF 192 ($(kp_yealink_keys /root/prov-kp-t54w-propri.out))" \
@@ -8409,12 +8411,12 @@ ui_status=$(kp_keys kp-v-slot 805ec0aa1609 "$(kp_one_key 1 '{"type":"park","slot
 check "slot 7170, fuori dai lotti: 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-slot.body))" test "$ui_status" = "422"
 ui_status=$(kp_keys kp-v-pos 805ec0aa1609 "$(kp_one_key 30 '{"type":"blf","extension":"191"}')")
 check "tasto 30 su un T54W (27 tasti): 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-pos.body))" test "$ui_status" = "422"
-check "il 422 indica la posizione 30" test "$(json_get /root/ui-kp-v-pos.body '[e["index"] for e in d["errors"]]')" = "[30]"
-ui_status=$(api_json kp-v-linea PUT "/$tenant_slug/phone-templates/yealink/T31G" "$acme_cookie" \
+check "il 422 indica la posizione 30" test "$(json_get /root/ui-kp-v-pos.body '[e["index"] for e in d["error"]["rows"]]')" = "[30]"
+ui_status=$(v1d kp-v-linea PUT "/api/v1/phone-templates/yealink/T31G" "$acme_cookie" \
     '{"keys":[{"module":0,"index":1,"kind":{"type":"line","line":3}}]}')
 check "linea 3 su un T31G (2 linee): 422 (stato $ui_status: $(head -c 200 /root/ui-kp-v-linea.body))" test "$ui_status" = "422"
-ui_status=$(pv_phone kp-v-pieno PUT "/$tenant_slug/phones/805ec0aa1615" \
-    '{"vendor":"yealink","model":"W70B","extension":"195","extra_lines":[{"line":2,"extension":"196"},{"line":3,"extension":"191"}]}')
+ui_status=$(pv_phone kp-v-pieno PATCH "/api/v1/phones/805ec0aa1615" \
+    '{"extra_lines":[{"line":2,"extension":"196"},{"line":3,"extension":"191"}]}')
 check "linea 3 del W70B verso 191 (1 telefono su 1): 409 (stato $ui_status)" test "$ui_status" = "409"
 check "il 409 dice «L'interno 191 ha già 1 telefono su 1»" grep -qF "L'interno 191 ha già 1 telefono su 1" /root/ui-kp-v-pieno.body
 ui_status=$(kp_keys kp-v-dect 805ec0aa1615 "$(kp_one_key 1 '{"type":"blf","extension":"191"}')")
@@ -8438,7 +8440,7 @@ ui_status=$(v1d kp-del-197 DELETE /api/v1/extensions/197 "$acme_cookie")
 check "DELETE /api/v1/extensions/197 con un BLF verso di lui: non bloccato, 204 (stato $ui_status)" test "$ui_status" = "204"
 check "il file non ha più il BLF 197" \
     test "$(kp_file kp-t54w-orfano 805ec0aa1609.cfg "$kp_ua_t54w") $(kp_yealink_keys /root/prov-kp-t54w-orfano.out)" = "200 1:16:191 vuoti=26 totale=27"
-ui_status=$(api kp-orfano GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+ui_status=$(v1d kp-orfano GET "/api/v1/phones/805ec0aa1609" "$acme_cookie")
 check "il dettaglio ha l'avviso tasto_orfano sulla posizione 2 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-kp-orfano.body '[(w["module"], w["index"]) for w in d["warnings"] if isinstance(w, dict) and w.get("type") == "tasto_orfano"]')" \
     = "200 [(0, 2)]"
@@ -8447,9 +8449,9 @@ check "il telefono di 190 torna al modello (stato $ui_status)" test "$ui_status"
 check "reload riuscito dopo 197, entro 30 s" wait_for 30 reload_ok_since "$kp_time"
 
 echo "-- 13. impostazioni ereditate: 12 ore e suoneria 2 nel tenant, 24 ore solo sul Grandstream"
-ui_status=$(api_json kp-imp PUT "/$tenant_slug/provisioning" "$acme_cookie" \
-    '{"sip_host":null,"resync_min":60,"language":"it","networks":[],"time_format":"h12","ringtone":"ring2"}')
-check "PUT /$tenant_slug/provisioning time_format h12, ringtone ring2 -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-imp.body))" \
+ui_status=$(v1d kp-imp PATCH "/api/v1/provisioning" "$acme_cookie" \
+    '{"time_format":"h12","ringtone":"ring2"}')
+check "PATCH /api/v1/provisioning time_format h12, ringtone ring2 -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-imp.body))" \
     test "$ui_status" = "200"
 kp_fetch_all() {
     kp_file "kp-$1-y" 805ec0aa1609.cfg "$kp_ua_t54w" >/dev/null &&
@@ -8472,18 +8474,18 @@ check "suoneria 2 nei fissi: Yealink Ring2.wav, Poly ringer3, Fanvil Type 2" \
     = "Ring2.wav ringer3 Type 2"
 check "nessuna suoneria nei file DECT (W70B e Gigaset)" \
     test "$(grep -cE 'ring_type|RingType|ringType|Ring[0-9]' /root/prov-kp-h12-w70b.out /root/prov-kp-h12-gigaset.out | awk -F: '{s += $NF} END {print s}')" = "0"
-ui_status=$(pv_phone kp-override PUT "/$tenant_slug/phones/000b82aa1611" \
-    '{"vendor":"grandstream","model":"GRP2614","extension":"192","overrides":{"time_format":"h24"}}')
+ui_status=$(pv_phone kp-override PATCH "/api/v1/phones/000b82aa1611" \
+    '{"overrides":{"time_format":"h24"}}')
 check "override h24 sul Grandstream -> 200 (stato $ui_status: $(head -c 200 /root/ui-kp-override.body))" \
     test "$ui_status $(json_get /root/ui-kp-override.body 'd["effective"]["time_format"]')" = "200 h24"
 check "i sei file scaricati di nuovo" kp_fetch_all h24
 check "solo il Grandstream torna a 24 ore (0 1 0: $(kp_hours h24))" test "$(kp_hours h24)" = "0 1 0"
 
-echo "-- 14. PUT parziale: senza extra_lines il W70B tiene la linea 2"
-ui_status=$(pv_phone kp-parziale PUT "/$tenant_slug/phones/805ec0aa1615" '{"vendor":"yealink","model":"W70B","extension":"195","label":"Base DECT"}')
-check "PUT /$tenant_slug/phones/805ec0aa1615 senza extra_lines -> 200 (stato $ui_status)" test "$ui_status" = "200"
+echo "-- 14. PATCH parziale: senza extra_lines il W70B tiene la linea 2"
+ui_status=$(pv_phone kp-parziale PATCH "/api/v1/phones/805ec0aa1615" '{"label":"Base DECT"}')
+check "PATCH /api/v1/phones/805ec0aa1615 senza extra_lines -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il dettaglio ha ancora la linea 2 su 196" \
-    test "$(json_get /root/ui-kp-parziale.body '([(l["line"], l["extension"]) for l in d["extra_lines"]], d["phone"]["label"])')" = "([(2, '196')], 'Base DECT')"
+    test "$(json_get /root/ui-kp-parziale.body '([(l["line"], l["extension"]) for l in d["extra_lines"]], d["label"])')" = "([(2, '196')], 'Base DECT')"
 check "il file del W70B ha ancora account.2 di 196" \
     test "$(kp_file kp-w70b-parziale 805ec0aa1615.cfg "$kp_ua_w70b") $(sed -n 's/^account\.2\.user_name = //p' /root/prov-kp-w70b-parziale.out)" \
     = "200 $tenant_slug-196"
@@ -8494,9 +8496,9 @@ check "GET /$tenant_slug/admin/phones?scheda=modelli (amministratore) -> 200 con
     test "$ui_status $(body_has kp-pagina 'Modelli dei tasti' && echo scheda)" = "200 scheda"
 ui_status=$(ui_request kp-pagina-negata -H "Cookie: $pv_no_phones_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=modelli")
 check "la stessa pagina senza Phones -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api_json kp-tasti-lettura PUT "/$tenant_slug/phones/805ec0aa1609/keys" "$pv_reader_cookie" '{"mode":"inherit"}')
+ui_status=$(v1d kp-tasti-lettura PUT "/api/v1/phones/805ec0aa1609/keys" "$pv_reader_cookie" '{"mode":"inherit"}')
 check "PUT .../keys con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api kp-modello-lettura GET "/$tenant_slug/phone-templates/yealink/T54W" "$pv_reader_cookie")
+ui_status=$(v1d kp-modello-lettura GET "/api/v1/phone-templates/yealink/T54W" "$pv_reader_cookie")
 check "GET del modello T54W con Phones: Lettura -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(ui_request kp-pagina-w70b -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/805ec0aa1615")
 check "GET /$tenant_slug/admin/phones/805ec0aa1615 -> 200 con il MAC (stato $ui_status)" \
@@ -8559,16 +8561,23 @@ fq_download() {
     fq_sum tel "$1" GET "$2" "$kp_ua_t54w" || return 1
     printf '%s %s %s' "$(fq_sum_line "$1" status)" "$(fq_sum_line "$1" size)" "$(fq_sum_line "$1" sha256)"
 }
-# fq_upload <nome> <file> <query>: POST /platform/firmware con il corpo grezzo;
-# stampa il codice.
+# fq_upload <nome> <file> <query>: POST /api/v1/platform/firmware con il corpo grezzo
+# e la sessione della piattaforma; stampa il codice e, nel log (stderr), la
+# diagnostica di v1_show.
 fq_upload() {
-    ui_request "$1" -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
-        --data-binary "@$2" "$ui_base/platform/firmware?$3"
+    local status
+    status=$(ui_request "$1" -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+        --data-binary "@$2" "$ui_base/api/v1/platform/firmware?$3")
+    v1_show "$1" "$status" >&2
+    echo "$status"
 }
-# fq_check <nome> <query> <byte>: POST /platform/firmware/check senza corpo
-# (revisione finale, I4); stampa il codice.
+# fq_check <nome> <query> <byte>: POST /api/v1/platform/firmware/check senza corpo
+# (revisione finale, I4); stampa il codice e la diagnostica come fq_upload.
 fq_check() {
-    ui_request "$1" -X POST -H "Cookie: $platform_cookie" "$ui_base/platform/firmware/check?$2&size=$3"
+    local status
+    status=$(ui_request "$1" -X POST -H "Cookie: $platform_cookie" "$ui_base/api/v1/platform/firmware/check?$2&size=$3")
+    v1_show "$1" "$status" >&2
+    echo "$status"
 }
 # fq_template_json <modo> <sorgente>: il corpo JSON di un file personalizzato.
 fq_template_json() {
@@ -8576,15 +8585,16 @@ fq_template_json() {
 }
 # fq_put_template <nome> <produttore/modello> <modo> <sorgente>: PUT; stampa il codice.
 fq_put_template() {
-    api_json "$1" PUT "/$tenant_slug/phone-files/$2" "$acme_cookie" "$(fq_template_json "$3" "$4")"
+    v1d "$1" PUT "/api/v1/phone-files/$2" "$acme_cookie" "$(fq_template_json "$3" "$4")"
 }
-# fq_choice <nome> <slug> <cookie> <produttore/modello> <JSON>: PUT della scelta.
+# fq_choice <nome> <slug> <cookie> <produttore/modello> <JSON>: PUT della scelta
+# del tenant della sessione <cookie> (lo slug è solo per chi legge).
 fq_choice() {
-    api_json "$1" PUT "/$2/firmware/$4" "$3" "$5"
+    v1d "$1" PUT "/api/v1/firmware/$4" "$3" "$5"
 }
 # fq_default <nome> <produttore/modello> <JSON>: PUT del predefinito.
 fq_default() {
-    api_json "$1" PUT "/platform/firmware/defaults/$2" "$platform_cookie" "$3"
+    v1d "$1" PUT "/api/v1/platform/firmware-defaults/$2" "$platform_cookie" "$3"
 }
 # fq_files_snapshot <nome>: scarica i file con MAC dei quattro telefoni (più
 # il master comune Poly) e ne scrive gli SHA-256 in $fq_tmp/<nome>.sha; i
@@ -8635,7 +8645,7 @@ for fw in yealink:5 grandstream:3 poly:2 snom:1; do
     printf -v "fq_sha_${fw%%:*}" '%s' "$(sha256sum "$fq_tmp/${fw%%:*}.bin" | cut -d' ' -f1)"
 done
 # I rifiuti prima del corpo si provano con il controllo preventivo senza corpo
-# (POST /platform/firmware/check, revisione finale I4) e con un caricamento
+# (POST /api/v1/platform/firmware/check, revisione finale I4) e con un caricamento
 # vero di qualche MiB in HTTP/1.1 con «Expect: 100-continue», come dice il
 # README (in HTTP/2 curl non aspetta il 100 e riporta 000): senza,
 # il servizio risponde senza leggere il corpo e chiude la connessione mentre
@@ -8647,9 +8657,9 @@ check "quattro firmware finti da 5, 3, 2 e 1 MiB con i loro SHA-256" \
 echo "-- 1. caricamento: 201 con lo SHA-256 giusto, file 0600 in una cartella 0700; doppione 409; SHA-256 sbagliato 422; versione con / 422; Fanvil 422; controllo preventivo 204/413/422/409; Expect: 100-continue"
 fq_q_yealink="vendor=yealink&models=T54W&version=96.86.0.70&file_name=T54W-96.86.0.70.rom&note=prova+16q"
 ui_status=$(fq_upload fq-up-yealink "$fq_tmp/yealink.bin" "$fq_q_yealink&sha256=$fq_sha_yealink")
-check "POST /platform/firmware Yealink T54W 96.86.0.70 (5 MiB) -> 201 (stato $ui_status: $(head -c 300 /root/ui-fq-up-yealink.body))" \
+check "POST /api/v1/platform/firmware Yealink T54W 96.86.0.70 (5 MiB) -> 201 (stato $ui_status: $(head -c 300 /root/ui-fq-up-yealink.body))" \
     test "$ui_status" = "201"
-fq_short_yealink=$(json_get /root/ui-fq-up-yealink.body 'd["short_id"]')
+fq_short_yealink=$(json_get /root/ui-fq-up-yealink.body 'd["id"]')
 fq_name_yealink=$(json_get /root/ui-fq-up-yealink.body 'd["file_name"]')
 check "la risposta ha lo SHA-256 di sha256sum, 5242880 byte, short_id di 16 cifre esadecimali, file presente" \
     test "$(json_get /root/ui-fq-up-yealink.body '(d["sha256"], d["size"], d["file_present"])') ${#fq_short_yealink}" \
@@ -8666,7 +8676,8 @@ check "controllo preventivo: un altro file con la stessa versione per il T54W ->
     test "$ui_status $(grep -c "c'è già" /root/ui-fq-up-versione.body || true)" = "422 1"
 ui_status=$(ui_request fq-up-versione-100 -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
     --http1.1 -H 'Expect: 100-continue' --data-binary "@$fq_tmp/grandstream.bin" \
-    "$ui_base/platform/firmware?vendor=yealink&models=T54W&version=96.86.0.70&file_name=altro.rom")
+    "$ui_base/api/v1/platform/firmware?vendor=yealink&models=T54W&version=96.86.0.70&file_name=altro.rom")
+v1_show fq-up-versione-100 "$ui_status" >&2
 check "lo stesso caricamento con 3 MiB di corpo in HTTP/1.1 con Expect: 100-continue -> 422 visto da curl, non 000 (stato $ui_status: $(head -c 200 /root/ui-fq-up-versione-100.body))" \
     test "$ui_status" = "422"
 ui_status=$(fq_check fq-up-grande "vendor=yealink&models=T54W&version=96.86.0.99&file_name=grande.rom" 629145600)
@@ -8680,7 +8691,7 @@ check "controllo preventivo di un caricamento ammesso -> 204 (stato $ui_status: 
 fq_slow_status="$fq_tmp/lento.status"
 (ui_request fq-up-lento -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
     --limit-rate 1M --data-binary "@$fq_tmp/yealink.bin" \
-    "$ui_base/platform/firmware?vendor=yealink&models=T57W&version=96.86.0.98&file_name=lento.rom&sha256=$(printf '0%.0s' $(seq 64))" \
+    "$ui_base/api/v1/platform/firmware?vendor=yealink&models=T57W&version=96.86.0.98&file_name=lento.rom&sha256=$(printf '0%.0s' $(seq 64))" \
     >"$fq_slow_status") &
 fq_slow_pid=$!
 fq_has_part() {
@@ -8691,6 +8702,7 @@ ui_status=$(fq_check fq-up-occupato "vendor=yealink&models=T54W&version=96.86.0.
 check "controllo preventivo con un caricamento in corso -> 409 (stato $ui_status: $(head -c 200 /root/ui-fq-up-occupato.body))" \
     test "$ui_status $(grep -c 'già in corso' /root/ui-fq-up-occupato.body || true)" = "409 1"
 wait "$fq_slow_pid" || true
+v1_show fq-up-lento "$(cat "$fq_slow_status")" >&2
 check "il caricamento lento finisce con 422 (SHA-256 sbagliato) e nessun parziale ($(cat "$fq_slow_status"))" \
     test "$(cat "$fq_slow_status") $(fq_parts)" = "422 0"
 fq_q_grandstream="vendor=grandstream&models=GRP2614&version=1.0.13.21&file_name=grp2600fw.bin"
@@ -8703,7 +8715,8 @@ ui_status=$(fq_check fq-up-fanvil "vendor=fanvil&models=X4U&version=2.12.1&file_
 check "controllo preventivo: un firmware Fanvil -> 422: Fanvil si aggiorna dalla pagina web del telefono (stato $ui_status)" test "$ui_status" = "422"
 ui_status=$(ui_request fq-up-fanvil-100 -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
     --http1.1 -H 'Expect: 100-continue' --data-binary "@$fq_tmp/grandstream.bin" \
-    "$ui_base/platform/firmware?vendor=fanvil&models=X4U&version=2.12.1&file_name=x4u.z")
+    "$ui_base/api/v1/platform/firmware?vendor=fanvil&models=X4U&version=2.12.1&file_name=x4u.z")
+v1_show fq-up-fanvil-100 "$ui_status" >&2
 check "lo stesso caricamento Fanvil con 3 MiB di corpo in HTTP/1.1 con Expect: 100-continue -> 422 visto da curl (stato $ui_status)" test "$ui_status" = "422"
 check "ancora un solo .bin e nessun parziale" test "$(fq_bins) $(fq_parts)" = "1 0"
 ui_status=$(fq_upload fq-up-grandstream "$fq_tmp/grandstream.bin" "$fq_q_grandstream&sha256=$fq_sha_grandstream")
@@ -8713,18 +8726,19 @@ check "POST Poly VVX450 6.4.6.2012 -> 201 (stato $ui_status: $(head -c 200 /root
 ui_status=$(fq_upload fq-up-snom "$fq_tmp/snom.bin" "vendor=snom&models=D785&version=10.1.175.12&file_name=snomD785-10.1.175.12-r.bin&sha256=$fq_sha_snom")
 check "POST Snom D785 10.1.175.12 -> 201 (stato $ui_status: $(head -c 200 /root/ui-fq-up-snom.body))" test "$ui_status" = "201"
 for v in grandstream poly snom; do
-    printf -v "fq_short_$v" '%s' "$(json_get "/root/ui-fq-up-$v.body" 'd["short_id"]')"
+    printf -v "fq_short_$v" '%s' "$(json_get "/root/ui-fq-up-$v.body" 'd["id"]')"
     printf -v "fq_name_$v" '%s' "$(json_get "/root/ui-fq-up-$v.body" 'd["file_name"]')"
 done
 check "quattro .bin nella cartella, tutti 600, nessun parziale" \
     test "$(fq_bins) $(fq_parts) $(stat -c %a "$fq_dir"/*.bin | sort -u)" = "4 0 600"
-ui_status=$(api fq-libreria GET /platform/firmware "$platform_cookie")
-check "GET /platform/firmware: quattro voci, 11 MiB in tutto (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-fq-libreria.body '(len(d["entries"]), d["total_size"])')" = "200 (4, 11534336)"
+ui_status=$(v1d fq-libreria GET "/api/v1/platform/firmware?limit=200" "$platform_cookie")
+fq_spazio_status=$(v1d fq-spazio GET /api/v1/platform/firmware-storage "$platform_cookie")
+check "GET /api/v1/platform/firmware e firmware-storage: quattro voci, 11 MiB in tutto (stato $ui_status $fq_spazio_status)" \
+    test "$ui_status $fq_spazio_status $(json_get /root/ui-fq-libreria.body 'len(d["items"])') $(json_get /root/ui-fq-spazio.body 'd["total_size"]')" = "200 200 4 11534336"
 
 echo "-- 2. predefinito di piattaforma per Yealink T54W: il file di 190 ha static.firmware.url; GET 200 con lo stesso SHA-256; HEAD con Content-Length ed ETag; Range ignorato"
 ui_status=$(fq_default fq-def-yealink yealink/T54W '{"version":"96.86.0.70"}')
-check "PUT /platform/firmware/defaults/yealink/T54W 96.86.0.70 -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-def-yealink.body))" \
+check "PUT /api/v1/platform/firmware-defaults/yealink/T54W 96.86.0.70 -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-def-yealink.body))" \
     test "$ui_status" = "200"
 fq_url_yealink="${pv_url}fw-$fq_short_yealink-$fq_name_yealink"
 check "GET del file di 190 -> 200" test "$(kp_file fq-y190-def 805ec0aa1609.cfg "$kp_ua_t54w")" = "200"
@@ -8752,7 +8766,7 @@ echo "   | V4: due richieste di fila del firmware Yealink ricevono due volte 200
 
 echo "-- 3. scelta del tenant: off toglie static.firmware.url e l'URL dà 404; platform lo rimette"
 ui_status=$(fq_choice fq-off-acme "$tenant_slug" "$acme_cookie" yealink/T54W '{"type":"off"}')
-check "PUT /$tenant_slug/firmware/yealink/T54W off -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-off-acme.body))" test "$ui_status" = "200"
+check "PUT /api/v1/firmware/yealink/T54W off -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-off-acme.body))" test "$ui_status" = "200"
 check "il file di 190 non ha più static.firmware.url" \
     test "$(kp_file fq-y190-off 805ec0aa1609.cfg "$kp_ua_t54w") $(grep -c '^static\.firmware\.url' /root/prov-fq-y190-off.out || true)" = "200 0"
 check "l'URL del firmware con il token di acme: 404 (non è effettivo per acme)" \
@@ -8768,7 +8782,7 @@ fq_url_beta="${pv_url_beta}fw-$fq_short_yealink-$fq_name_yealink"
 check "il firmware con il token di beta: 200 e lo stesso SHA-256" \
     test "$(fq_download fq-dl-beta "$fq_url_beta")" = "200 5242880 $fq_sha_yealink"
 ui_status=$(fq_choice fq-off-beta beta "$beta_cookie" yealink/T54W '{"type":"off"}')
-check "PUT /beta/firmware/yealink/T54W off -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/firmware/yealink/T54W off (sessione di beta) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "con off di beta il token di beta riceve 404" test "$(fq_download fq-dl-beta-off "$fq_url_beta" | cut -d' ' -f1)" = "404"
 check "acme riceve ancora 200 (la scelta di beta non tocca acme)" test "$(fq_download fq-dl-acme-ancora "$fq_url_yealink" | cut -d' ' -f1)" = "200"
 ui_status=$(fq_choice fq-platform-beta beta "$beta_cookie" yealink/T54W '{"type":"platform"}')
@@ -8783,7 +8797,7 @@ check "nessun evento prov_scan per lo short_id inventato" test "$(pv_events "$SI
 
 echo "-- 5. Grandstream: con la scelta di acme P192, P232, P238 e P6767; il firmware con il nome fisso del telefono"
 ui_status=$(fq_choice fq-gs-scelta "$tenant_slug" "$acme_cookie" grandstream/GRP2614 '{"type":"version","version":"1.0.13.21"}')
-check "PUT /$tenant_slug/firmware/grandstream/GRP2614 1.0.13.21 -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-gs-scelta.body))" test "$ui_status" = "200"
+check "PUT /api/v1/firmware/grandstream/GRP2614 1.0.13.21 -> 200 (stato $ui_status: $(head -c 200 /root/ui-fq-gs-scelta.body))" test "$ui_status" = "200"
 check "GET cfg000b82aa1611.xml -> 200" test "$(kp_file fq-gs cfg000b82aa1611.xml "$kp_ua_grandstream")" = "200"
 fq_gs_p=$(kp_xml /root/prov-fq-gs.out '"|".join((root.find("config").find(p).text or "") for p in ("P192", "P232", "P238", "P6767"))')
 check "XML ben formato: P192 = $PBX_IP:8443/_prov/<token> senza schema, P232 = fw-<short_id>-, P238 = 1, P6767 = 2 (HTTPS)" \
@@ -8793,7 +8807,7 @@ check "fw-<short_id>-grp2600fw.bin (il nome che chiede il telefono): 200 e lo SH
 
 echo "-- 6. Poly: il master del VVX450 ha APP_FILE_PATH relativo senza token; 000000000000.cfg ha APP_FILE_PATH_VVX450"
 ui_status=$(fq_choice fq-poly-scelta "$tenant_slug" "$acme_cookie" poly/VVX450 '{"type":"version","version":"6.4.6.2012"}')
-check "PUT /$tenant_slug/firmware/poly/VVX450 6.4.6.2012 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/firmware/poly/VVX450 6.4.6.2012 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "GET del master 64167faa1613.cfg -> 200" test "$(kp_file fq-poly-master 64167faa1613.cfg "$kp_ua_vvx")" = "200"
 check "APP_FILE_PATH = fw-<short_id>-$fq_name_poly, nessun token nel master" \
     test "$(kp_xml /root/prov-fq-poly-master.out 'root.get("APP_FILE_PATH")') $(grep -cF -- "$pv_tok_3" /root/prov-fq-poly-master.out || true)" \
@@ -8808,7 +8822,7 @@ echo "-- 7. Snom: senza firmware effettivo snomD785-firmware.htm 404; con la sce
 check "snomD785-firmware.htm senza firmware effettivo: 404" \
     test "$(pv_fetch tel fq-snom-stato-404 "${pv_url}snomD785-firmware.htm" "$pv_ua_snom")" = "404"
 ui_status=$(fq_choice fq-snom-scelta "$tenant_slug" "$acme_cookie" snom/D785 '{"type":"version","version":"10.1.175.12"}')
-check "PUT /$tenant_slug/firmware/snom/D785 10.1.175.12 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PUT /api/v1/firmware/snom/D785 10.1.175.12 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 fq_url_snom="${pv_url}fw-$fq_short_snom-$fq_name_snom"
 check "snomD785-firmware.htm: 200, XML ben formato con <firmware> = URL del firmware Snom" \
     test "$(pv_fetch tel fq-snom-stato "${pv_url}snomD785-firmware.htm" "$pv_ua_snom") $(pv_body fq-snom-stato >/root/prov-fq-snom-stato.out; kp_xml /root/prov-fq-snom-stato.out 'root.find("firmware").text')" \
@@ -8825,27 +8839,27 @@ ui_status=$(fq_choice fq-y-scelta "$tenant_slug" "$acme_cookie" yealink/T54W '{"
 check "acme sceglie 96.86.0.70 per il T54W -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "richiesta di 190 da $SIPP_ALT_IP con User-Agent 96.85.0.5 -> 200" \
     test "$(pv_fetch alt fq-ua-vecchio "${pv_url}805ec0aa1609.cfg" "$fq_ua_t54w_old")" = "200"
-ui_status=$(api fq-det-vecchio GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+ui_status=$(v1d fq-det-vecchio GET "/api/v1/phones/805ec0aa1609" "$acme_cookie")
 check "il dettaglio dice da_aggiornare: desiderata 96.86.0.70 del tenant, letta 96.85.0.5 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-det-vecchio.body '(d["firmware"]["status"], d["firmware"]["desired"], d["firmware"]["source"], d["firmware"]["current"])')" \
     = "200 ('da_aggiornare', '96.86.0.70', 'tenant', '96.85.0.5')"
 check "richiesta di 190 da $SIPP_PHONE_IP con User-Agent 96.86.0.70 -> 200" \
     test "$(pv_fetch tel fq-ua-nuovo "${pv_url}805ec0aa1609.cfg" "$fq_ua_t54w_new")" = "200"
-ui_status=$(api fq-det-nuovo GET "/$tenant_slug/phones/805ec0aa1609" "$acme_cookie")
+ui_status=$(v1d fq-det-nuovo GET "/api/v1/phones/805ec0aa1609" "$acme_cookie")
 check "il dettaglio dice aggiornato (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-det-nuovo.body '(d["firmware"]["status"], d["firmware"]["current"])')" = "200 ('aggiornato', '96.86.0.70')"
 
 echo "-- 9. cancellazione: in uso 409 con la piattaforma e il tenant; tolti i riferimenti 204 e il file sparisce"
-ui_status=$(api fq-del-uso DELETE "/platform/firmware/$fq_short_yealink" "$platform_cookie")
+ui_status=$(v1d fq-del-uso DELETE "/api/v1/platform/firmware/$fq_short_yealink" "$platform_cookie")
 check "DELETE del firmware T54W in uso -> 409 (stato $ui_status: $(head -c 300 /root/ui-fq-del-uso.body))" test "$ui_status" = "409"
-check "in_use_by nomina la piattaforma e il tenant acme per yealink/T54W" \
-    test "$(json_get /root/ui-fq-del-uso.body 'sorted(d["in_use_by"])')" = "['piattaforma yealink/T54W', 'tenant acme (yealink/T54W)']"
+check "users nomina la piattaforma e il tenant acme per yealink/T54W" \
+    test "$(json_get /root/ui-fq-del-uso.body 'sorted(d["error"]["users"])')" = "['piattaforma yealink/T54W', 'tenant acme (yealink/T54W)']"
 check "il file è ancora sul disco" test -f "$fq_dir/$fq_sha_yealink.bin"
 ui_status=$(fq_choice fq-y-platform "$tenant_slug" "$acme_cookie" yealink/T54W '{"type":"platform"}')
 check "acme torna al predefinito per il T54W -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(fq_default fq-def-via yealink/T54W '{"version":null}')
 check "predefinito del T54W tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api fq-del DELETE "/platform/firmware/$fq_short_yealink" "$platform_cookie")
+ui_status=$(v1d fq-del DELETE "/api/v1/platform/firmware/$fq_short_yealink" "$platform_cookie")
 check "DELETE del firmware T54W senza riferimenti -> 204 (stato $ui_status: $(head -c 200 /root/ui-fq-del.body))" test "$ui_status" = "204"
 check "il file $fq_sha_yealink.bin non c'è più; restano tre .bin" test ! -e "$fq_dir/$fq_sha_yealink.bin" -a "$(fq_bins)" = "3"
 check "l'URL del firmware cancellato dà 404" test "$(fq_download fq-dl-cancellato "$fq_url_yealink" | cut -d' ' -f1)" = "404"
@@ -8862,7 +8876,7 @@ check "yggdrasil render-template (binario di release) risponde in JSON a una ric
     test "$fq_child_status $(json_get /root/fq-figlio.out 'd["error"]["message"]')" = "0 richiesta di rendering non valida"
 fq_src_y1=$'# sorgente16q-yealink-uno\nfeatures.dnd.enable = 1\nphone.label_extra = {{ lines[0].number }}-{{ phone.mac }}\n'
 ui_status=$(fq_put_template fq-y-extra yealink/T54W extra "$fq_src_y1")
-check "PUT /$tenant_slug/phone-files/yealink/T54W extra -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-y-extra.body))" \
+check "PUT /api/v1/phone-files/yealink/T54W extra -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-y-extra.body))" \
     test "$ui_status" = "200"
 check "la risposta: modo extra, nessun avviso, Cache-Control no-store" \
     test "$(json_get /root/ui-fq-y-extra.body '(d["template"]["mode"], d["warnings"])') $(header_values fq-y-extra cache-control)" = "('extra', []) no-store"
@@ -8872,12 +8886,12 @@ check "il file finisce con features.dnd.enable = 1 e phone.label_extra = 190-805
     test "$(tail -n 2 /root/prov-fq-y190-extra.out | tr '\n' '|')" = "features.dnd.enable = 1|phone.label_extra = 190-805ec0aa1609|"
 check "le righe del file generato ci sono ancora (account.1.user_name di 190)" \
     grep -qxF "account.1.user_name = $tenant_slug-190" /root/prov-fq-y190-extra.out
-ui_status=$(api fq-anteprima-tel GET "/$tenant_slug/phones/805ec0aa1609/preview" "$acme_cookie")
+ui_status=$(v1d fq-anteprima-tel GET "/api/v1/phones/805ec0aa1609/preview" "$acme_cookie")
 check "anteprima del telefono di 190 -> 200 senza la password di 190 (stato $ui_status)" \
     test "$ui_status $(grep -cF -- "$pv_new_pass_190" /root/ui-fq-anteprima-tel.body || true)" = "200 0"
 check "con Phones: Scrittura l'anteprima ha il template applicato (phone.label_extra in fondo)" \
     grep -qxF "phone.label_extra = 190-805ec0aa1609" /root/ui-fq-anteprima-tel.body
-ui_status=$(api fq-anteprima-lettore GET "/$tenant_slug/phones/805ec0aa1609/preview" "$pv_reader_cookie")
+ui_status=$(v1d fq-anteprima-lettore GET "/api/v1/phones/805ec0aa1609/preview" "$pv_reader_cookie")
 check "con Phones: Lettura l'anteprima del telefono di 190 -> 200 senza il template: né phone.label_extra né il commento della sorgente (Ruling 14; stato $ui_status)" \
     test "$ui_status $(grep -c 'phone\.label_extra' /root/ui-fq-anteprima-lettore.body || true) $(grep -c sorgente16q /root/ui-fq-anteprima-lettore.body || true)" = "200 0 0"
 check "l'anteprima per Lettura è il file generato, con la password mascherata" \
@@ -8886,7 +8900,7 @@ ui_status=$(ui_request fq-pagina-lettore -H "Cookie: $pv_reader_cookie" "$ui_bas
 check "la pagina del telefono di 190 con Phones: Lettura dice che l'anteprima è senza il template e non ha phone.label_extra (stato $ui_status)" \
     test "$ui_status $(body_has fq-pagina-lettore "richiede il permesso Scrittura sui telefoni" && echo nota) $(grep -c 'phone\.label_extra' /root/ui-fq-pagina-lettore.body || true)" = "200 nota 0"
 fq_src_y2=$'# sorgente16q-yealink-due\nphone.label_secret = {{ lines[0].password }}\n'
-ui_status=$(api_json fq-y-anteprima POST "/$tenant_slug/phone-files/yealink/T54W/preview" "$acme_cookie" \
+ui_status=$(v1d fq-y-anteprima POST "/api/v1/phone-files/yealink/T54W/preview" "$acme_cookie" \
     "$(python3 -c 'import json, sys; print(json.dumps({"mode": "extra", "source": sys.argv[1], "mac": "80:5e:c0:aa:16:09"}))' "$fq_src_y2")")
 check "anteprima del template con {{ lines[0].password }} sul telefono di 190 -> 200 con ******** (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-y-anteprima.body '("phone.label_secret = ********" in d["text"].splitlines(), d["errors"])')" = "200 (True, [])"
@@ -8916,7 +8930,7 @@ ui_status=$(v1d fq-ostile-191 PATCH /api/v1/extensions/191 "$acme_cookie" \
 check "PATCH /api/v1/extensions/191 con un nome con <, &, \" e a capo -> 200 (stato $ui_status)" test "$ui_status" = "200"
 fq_src_s1=$'<!-- sorgente16q-snom-uno -->\n<yggdrasil_prova16q perm="">{{ lines[0].display_name }}</yggdrasil_prova16q>\n'
 ui_status=$(fq_put_template fq-s-nome snom/D785 extra "$fq_src_s1")
-check "PUT /$tenant_slug/phone-files/snom/D785 extra che stampa il nome -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-s-nome.body))" test "$ui_status" = "200"
+check "PUT /api/v1/phone-files/snom/D785 extra che stampa il nome -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-s-nome.body))" test "$ui_status" = "200"
 check "GET del file di 191 -> 200" test "$(kp_file fq-snom-ostile 000413aa1602.xml "$pv_ua_snom")" = "200"
 check "XML ben formato (xml.etree) e il nome arriva intero, senza a capo, come testo" \
     test "$(kp_xml /root/prov-fq-snom-ostile.out 'root.find(".//yggdrasil_prova16q").text')" = 'Ostile <x> & "y"</phone-settings>'
@@ -8935,7 +8949,7 @@ echo "-- 12. validazione: 422 con la riga; include, debug, variabile sconosciuta
 fq_invalid() {
     local status
     status=$(fq_put_template "$1" "$2" "$3" "$4")
-    printf '%s %s' "$status" "$(json_get "/root/ui-$1.body" 'd["errors"][0]["line"] if d["errors"] else "nessuno"')"
+    printf '%s %s' "$status" "$(json_get "/root/ui-$1.body" 'd["error"]["rows"][0]["line"] if d["error"].get("rows") else "nessuno"')"
 }
 check "sintassi rotta alla riga 2 -> 422 con la riga 2" \
     test "$(fq_invalid fq-v-sintassi yealink/T54W extra $'features.dnd.enable = 1\n{% if %}\n')" = "422 2"
@@ -8969,14 +8983,14 @@ check "Yealink con una riga senza = alla riga 2 -> 422 con la riga 2" \
     test "$(fq_invalid fq-v-uguale yealink/T54W extra $'features.dnd.enable = 1\nriga senza uguale\n')" = "422 2"
 check "i messaggi d'errore non contengono la password di 190" \
     test "$(cat /root/ui-fq-v-*.body | grep -cF -- "$pv_new_pass_190" || true)" = "0"
-ui_status=$(api fq-y-dopo GET "/$tenant_slug/phone-files/yealink/T54W" "$acme_cookie")
+ui_status=$(v1d fq-y-dopo GET "/api/v1/phone-files/yealink/T54W" "$acme_cookie")
 check "il template salvato è ancora quello di prima (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-y-dopo.body '"sorgente16q-yealink-tre" in d["source"]')" = "200 True"
 
 echo "-- 13. «File intero» Snom D785: {{ generated }} più un commento XML"
 fq_src_s2=$'{{ generated }}\n<!-- sorgente16q-snom-due -->\n'
 ui_status=$(fq_put_template fq-s-intero snom/D785 replace "$fq_src_s2")
-check "PUT /$tenant_slug/phone-files/snom/D785 replace -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-s-intero.body))" test "$ui_status" = "200"
+check "PUT /api/v1/phone-files/snom/D785 replace -> 200 (stato $ui_status: $(head -c 300 /root/ui-fq-s-intero.body))" test "$ui_status" = "200"
 check "GET del file di 191 -> 200" test "$(kp_file fq-snom-intero 000413aa1602.xml "$pv_ua_snom")" = "200"
 check "XML ben formato con radice settings, con il commento e l'account di 191" \
     test "$(kp_xml /root/prov-fq-snom-intero.out 'root.tag') $(grep -c 'sorgente16q-snom-due' /root/prov-fq-snom-intero.out || true) $(grep -cF "$tenant_slug-191" /root/prov-fq-snom-intero.out | sed 's/^[1-9][0-9]*$/si/')" \
@@ -8985,18 +8999,18 @@ check "XML ben formato con radice settings, con il commento e l'account di 191" 
 echo "-- 14. ripiego: un template Grandstream con lines[1] su un telefono con una linea serve il file generato"
 fq_src_g1=$'<!-- sorgente16q-grandstream -->\n<P20000>{{ lines[1].number }}</P20000>\n'
 ui_status=$(fq_put_template fq-g-ripiego grandstream/GRP2614 extra "$fq_src_g1")
-check "PUT /$tenant_slug/phone-files/grandstream/GRP2614 -> 200 con l'avviso per il telefono di 192 (stato $ui_status: $(head -c 300 /root/ui-fq-g-ripiego.body))" \
+check "PUT /api/v1/phone-files/grandstream/GRP2614 -> 200 con l'avviso per il telefono di 192 (stato $ui_status: $(head -c 300 /root/ui-fq-g-ripiego.body))" \
     test "$ui_status $(json_get /root/ui-fq-g-ripiego.body 'any("00:0b:82:aa:16:11" in w for w in d["warnings"])')" = "200 True"
-ui_status=$(api fq-det-gs-prima GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+ui_status=$(v1d fq-det-gs-prima GET "/api/v1/phones/000b82aa1611" "$acme_cookie")
 check "prima che il telefono scarichi il file, il dettaglio di 192 non ha file_personalizzato_non_valido: l'avviso viene da last_error, il dettaglio non rende (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-det-gs-prima.body '"file_personalizzato_non_valido" in d["warnings"]')" = "200 False"
 check "GET cfg000b82aa1611.xml -> 200, il file generato (nessun P20000, l'account di 192)" \
     test "$(kp_file fq-gs-ripiego cfg000b82aa1611.xml "$kp_ua_grandstream") $(grep -c 'P20000' /root/prov-fq-gs-ripiego.out || true) $(kp_xml /root/prov-fq-gs-ripiego.out 'root.find("config").find("P35").text')" \
     = "200 0 $tenant_slug-192"
-ui_status=$(api fq-det-gs GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+ui_status=$(v1d fq-det-gs GET "/api/v1/phones/000b82aa1611" "$acme_cookie")
 check "il dettaglio del telefono di 192 ha file_personalizzato_non_valido (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-det-gs.body '("file_personalizzato_non_valido" in d["warnings"], d["file_template"])')" = "200 (True, 'extra')"
-ui_status=$(api fq-g-errore GET "/$tenant_slug/phone-files/grandstream/GRP2614" "$acme_cookie")
+ui_status=$(v1d fq-g-errore GET "/api/v1/phone-files/grandstream/GRP2614" "$acme_cookie")
 check "il template ha last_error sul telefono di 192, senza la password (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-g-errore.body 'd["last_error"]["mac"]') $(grep -cF -- "$kp_pass_192" /root/ui-fq-g-errore.body || true)" = "200 00:0b:82:aa:16:11 0"
 check "la password di 192 non è nel log del servizio" absent_from_logs "$kp_pass_192"
@@ -9004,31 +9018,31 @@ check "la password di 192 non è nel log del servizio" absent_from_logs "$kp_pas
 # la stessa versione del template: un template che fallisce solo con
 # l'etichetta «rotto» (revisione finale, I2).
 fq_src_g2=$'<!-- sorgente16q-grandstream-due -->\n<P20000>{% if phone.label == "rotto" %}{{ lines[1].number }}{% else %}{{ lines[0].number }}{% endif %}</P20000>\n'
-ui_status=$(pv_phone fq-gs-rotto PUT "/$tenant_slug/phones/000b82aa1611" '{"vendor":"grandstream","model":"GRP2614","extension":"192","label":"rotto"}')
+ui_status=$(pv_phone fq-gs-rotto PATCH "/api/v1/phones/000b82aa1611" '{"label":"rotto"}')
 check "etichetta «rotto» al telefono di 192 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(fq_put_template fq-g-due grandstream/GRP2614 extra "$fq_src_g2")
 check "PUT del template che fallisce solo con l'etichetta «rotto» -> 200 con l'avviso per 192 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-g-due.body 'any("00:0b:82:aa:16:11" in w for w in d["warnings"])')" = "200 True"
 check "il telefono di 192 scarica il file generato (nessun P20000)" \
     test "$(kp_file fq-gs-rotto cfg000b82aa1611.xml "$kp_ua_grandstream") $(grep -c 'P20000' /root/prov-fq-gs-rotto.out || true)" = "200 0"
-ui_status=$(api fq-det-gs-rotto GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+ui_status=$(v1d fq-det-gs-rotto GET "/api/v1/phones/000b82aa1611" "$acme_cookie")
 check "dopo lo scaricamento fallito il dettaglio di 192 ha file_personalizzato_non_valido (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-det-gs-rotto.body '"file_personalizzato_non_valido" in d["warnings"]')" = "200 True"
-ui_status=$(pv_phone fq-gs-sano PUT "/$tenant_slug/phones/000b82aa1611" '{"vendor":"grandstream","model":"GRP2614","extension":"192"}')
+ui_status=$(pv_phone fq-gs-sano PATCH "/api/v1/phones/000b82aa1611" '{"label":null}')
 check "etichetta tolta al telefono di 192 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il telefono di 192 scarica il file con il template (P20000 = 192)" \
     test "$(kp_file fq-gs-sano cfg000b82aa1611.xml "$kp_ua_grandstream") $(kp_xml /root/prov-fq-gs-sano.out 'root.find(".//P20000").text')" = "200 192"
-ui_status=$(api fq-det-gs-sano GET "/$tenant_slug/phones/000b82aa1611" "$acme_cookie")
+ui_status=$(v1d fq-det-gs-sano GET "/api/v1/phones/000b82aa1611" "$acme_cookie")
 check "dopo lo scaricamento riuscito l'avviso sparisce dal dettaglio di 192 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-det-gs-sano.body '"file_personalizzato_non_valido" in d["warnings"]')" = "200 False"
-ui_status=$(api fq-g-pulito GET "/$tenant_slug/phone-files/grandstream/GRP2614" "$acme_cookie")
+ui_status=$(v1d fq-g-pulito GET "/api/v1/phone-files/grandstream/GRP2614" "$acme_cookie")
 check "e il template non ha più last_error (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-fq-g-pulito.body 'd["last_error"]')" = "200 None"
 # Di nuovo il template del ripiego con l'errore su 192, per i casi seguenti.
 ui_status=$(fq_put_template fq-g-ripiego-2 grandstream/GRP2614 extra "$fq_src_g1")
 check "di nuovo il template del ripiego -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il telefono di 192 lo scarica (file generato) e il template ha di nuovo last_error" \
-    test "$(kp_file fq-gs-ripiego-2 cfg000b82aa1611.xml "$kp_ua_grandstream") $(api fq-g-errore-2 GET "/$tenant_slug/phone-files/grandstream/GRP2614" "$acme_cookie") $(json_get /root/ui-fq-g-errore-2.body 'd["last_error"]["mac"]')" \
+    test "$(kp_file fq-gs-ripiego-2 cfg000b82aa1611.xml "$kp_ua_grandstream") $(v1d fq-g-errore-2 GET "/api/v1/phone-files/grandstream/GRP2614" "$acme_cookie") $(json_get /root/ui-fq-g-errore-2.body 'd["last_error"]["mac"]')" \
     = "200 200 00:0b:82:aa:16:11"
 
 echo "-- 20. backup manuale: phone_file_templates dentro, collezione firmware e cartella dei firmware fuori"
@@ -9052,23 +9066,23 @@ check "nessun firmware (per SHA-256) nel tar.gz" \
     test "$(grep -caF -e "$fq_sha_grandstream" -e "$fq_sha_poly" -e "$fq_sha_snom" "$fq_tmp/backup.list" || true)" = "0"
 rm -f "$fq_tmp/backup.tar.gz"
 
-echo "-- 16. permessi: Phones: Lettura vede l'elenco, 403 su sorgente, PUT, anteprima e scelta del firmware; il tenant non entra in /platform/firmware"
-ui_status=$(api fq-l-elenco GET "/$tenant_slug/phone-files" "$pv_reader_cookie")
-check "GET /$tenant_slug/phone-files con Phones: Lettura -> 200 con i tre template e senza sorgenti (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-fq-l-elenco.body 'sorted((r["vendor"], r["model"], r["mode"]) for r in d)') $(grep -c sorgente16q /root/ui-fq-l-elenco.body || true)" \
+echo "-- 16. permessi: Phones: Lettura vede l'elenco, 403 su sorgente, PUT, anteprima e scelta del firmware; il tenant non entra in /api/v1/platform/firmware"
+ui_status=$(v1d fq-l-elenco GET "/api/v1/phone-files?limit=200" "$pv_reader_cookie")
+check "GET /api/v1/phone-files con Phones: Lettura -> 200 con i tre template e senza sorgenti (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-fq-l-elenco.body 'sorted((r["vendor"], r["model"], r["mode"]) for r in d["items"])') $(grep -c sorgente16q /root/ui-fq-l-elenco.body || true)" \
     = "200 [('grandstream', 'GRP2614', 'extra'), ('snom', 'D785', 'replace'), ('yealink', 'T54W', 'extra')] 0"
-ui_status=$(api fq-l-firmware GET "/$tenant_slug/firmware" "$pv_reader_cookie")
-check "GET /$tenant_slug/firmware con Phones: Lettura -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api fq-l-sorgente GET "/$tenant_slug/phone-files/yealink/T54W" "$pv_reader_cookie")
+ui_status=$(v1d fq-l-firmware GET "/api/v1/firmware" "$pv_reader_cookie")
+check "GET /api/v1/firmware con Phones: Lettura -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d fq-l-sorgente GET "/api/v1/phone-files/yealink/T54W" "$pv_reader_cookie")
 check "GET della sorgente con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api_json fq-l-put PUT "/$tenant_slug/phone-files/yealink/T54W" "$pv_reader_cookie" "$(fq_template_json extra 'phone.x = 1')")
+ui_status=$(v1d fq-l-put PUT "/api/v1/phone-files/yealink/T54W" "$pv_reader_cookie" "$(fq_template_json extra 'phone.x = 1')")
 check "PUT del template con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api_json fq-l-anteprima POST "/$tenant_slug/phone-files/yealink/T54W/preview" "$pv_reader_cookie" "$(fq_template_json extra 'phone.x = 1')")
+ui_status=$(v1d fq-l-anteprima POST "/api/v1/phone-files/yealink/T54W/preview" "$pv_reader_cookie" "$(fq_template_json extra 'phone.x = 1')")
 check "anteprima del template con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(fq_choice fq-l-scelta "$tenant_slug" "$pv_reader_cookie" yealink/T54W '{"type":"off"}')
 check "PUT della scelta del firmware con Phones: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(api fq-tenant-piattaforma GET /platform/firmware "$acme_cookie")
-check "l'amministratore di acme su /platform/firmware -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+ui_status=$(v1d fq-tenant-piattaforma GET /api/v1/platform/firmware "$acme_cookie")
+check "l'amministratore di acme su /api/v1/platform/firmware -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
 
 echo "-- 17. pannello: schede «File personalizzati» e «Firmware», pagina di piattaforma «Firmware»"
 ui_status=$(ui_request fq-scheda-file -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones?scheda=file")
@@ -9104,8 +9118,8 @@ check "tre voci (Grandstream, Poly, Snom) con le versioni e nessun predefinito" 
 
 echo "-- 15. ritorno al predefinito: cancellati i template e tolte le scelte, i file sono quelli di prima"
 for vm in yealink/T54W snom/D785 grandstream/GRP2614; do
-    ui_status=$(api fq-t-del DELETE "/$tenant_slug/phone-files/$vm" "$acme_cookie")
-    check "DELETE /$tenant_slug/phone-files/$vm -> 204 (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(v1d fq-t-del DELETE "/api/v1/phone-files/$vm" "$acme_cookie")
+    check "DELETE /api/v1/phone-files/$vm -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for vm in grandstream/GRP2614 poly/VVX450 snom/D785; do
     ui_status=$(fq_choice fq-c-platform "$tenant_slug" "$acme_cookie" "$vm" '{"type":"platform"}')
@@ -9132,7 +9146,7 @@ check "ripristinata a 0700 (codice $fq_status): il controllo 15 torna ok ($(fq_c
 echo "-- pulizia della 16q: i tre firmware rimasti"
 for v in grandstream poly snom; do
     fq_short_var="fq_short_$v"
-    ui_status=$(api fq-x DELETE "/platform/firmware/${!fq_short_var}" "$platform_cookie")
+    ui_status=$(v1d fq-x DELETE "/api/v1/platform/firmware/${!fq_short_var}" "$platform_cookie")
     check "DELETE del firmware $v -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 check "la cartella dei firmware è vuota (resta, 0700)" \
@@ -9396,17 +9410,17 @@ for x in 185 186 187; do
 done
 ui_status=$(pv_platform "$pv_platform_on")
 check "provisioning di piattaforma acceso (public_url, host SIP $PBX_IP, HTTP in chiaro spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api_json tr-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+ui_status=$(v1d tr-reti PATCH "/api/v1/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[],"time_format":null,"ringtone":"default"}')
 check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
 tr_url=$(pv_url tr-url "$tenant_slug" "$acme_cookie")
 tr_token=$(pv_token_of "$tr_url")
 check "URL di provisioning di acme con un token di 32 caratteri" test "${#tr_token}" = "32"
-ui_status=$(pv_phone tr-tel-1 POST "/$tenant_slug/phones" "$(pv_phone_json 80:5E:C0:AA:17:01 yealink T54W 185)")
-check "POST /$tenant_slug/phones Yealink T54W 80:5E:C0:AA:17:01 -> 185: 201 (stato $ui_status: $(head -c 200 /root/ui-tr-tel-1.body))" test "$ui_status" = "201"
-ui_status=$(pv_phone tr-tel-2 POST "/$tenant_slug/phones" "$(pv_phone_json 00:04:13:AA:17:02 snom D785 186)")
-check "POST /$tenant_slug/phones Snom D785 00:04:13:AA:17:02 -> 186: 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(pv_phone tr-tel-3 POST "/$tenant_slug/phones" "$(pv_phone_json 00:0B:82:AA:17:03 grandstream GRP2614 187)")
-check "POST /$tenant_slug/phones Grandstream GRP2614 00:0B:82:AA:17:03 -> 187: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone tr-tel-1 POST "/api/v1/phones" "$(pv_phone_json 80:5E:C0:AA:17:01 yealink T54W 185)")
+check "POST /api/v1/phones Yealink T54W 80:5E:C0:AA:17:01 -> 185: 201 (stato $ui_status: $(head -c 200 /root/ui-tr-tel-1.body))" test "$ui_status" = "201"
+ui_status=$(pv_phone tr-tel-2 POST "/api/v1/phones" "$(pv_phone_json 00:04:13:AA:17:02 snom D785 186)")
+check "POST /api/v1/phones Snom D785 00:04:13:AA:17:02 -> 186: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone tr-tel-3 POST "/api/v1/phones" "$(pv_phone_json 00:0B:82:AA:17:03 grandstream GRP2614 187)")
+check "POST /api/v1/phones Grandstream GRP2614 00:0B:82:AA:17:03 -> 187: 201 (stato $ui_status)" test "$ui_status" = "201"
 check "il file Grandstream di 187 (TLS spento) -> 200" test "$(pv_fetch tel tr-gs0 "${tr_url}cfg000b82aa1703.xml" "$tr_ua_gs")" = "200"
 tr_sha_gs=$(pv_body tr-gs0 | sha256sum | cut -d' ' -f1)
 check "SHA-256 del file Grandstream di 187 preso ($(echo "$tr_sha_gs" | cut -c1-12)…)" test "${#tr_sha_gs}" = "64"
@@ -9462,8 +9476,8 @@ check "il messaggio dice che il SIP cifrato non è attivo sulla piattaforma" gre
 check "la cifratura di 185 è ancora nessuna" test "$(tr_enc_of 185)" = "nessuna"
 ui_status=$(tr_encryption 186 preferita)
 check "PATCH /api/v1/extensions/186 encryption=preferita con il TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
-ui_status=$(pv_phone tr-tls-spento PUT "/$tenant_slug/phones/000413aa1702" '{"vendor":"snom","model":"D785","extension":"186","transport":"tls"}')
-check "PUT del telefono Snom con transport tls e TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(pv_phone tr-tls-spento PATCH "/api/v1/phones/000413aa1702" '{"transport":"tls"}')
+check "PATCH del telefono Snom con transport tls e TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
 ui_status=$(v1d tr-trunk-spento POST /api/v1/trunks "$acme_cookie" \
     "{\"name\":\"tlsprov\",\"display_name\":\"Operatore TLS\",\"host\":\"$SIPP_ALT_IP\",\"port\":5071,\"auth_mode\":\"ip\",\"transport\":\"tls\"}")
 check "POST /api/v1/trunks con transport=tls e TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
@@ -9623,16 +9637,16 @@ check "le credenziali del file Yealink registrano 185 su TLS (200)" \
 check "risposta finale 200" test "$(tp_last tr-reg185y)" = "200"
 check "il file Grandstream di 187 è ancora quello della preparazione (SHA-256)" \
     test "$(pv_fetch tel tr-gs2 "${tr_url}cfg000b82aa1703.xml" "$tr_ua_gs") $(pv_body tr-gs2 | sha256sum | cut -d' ' -f1)" = "200 $tr_sha_gs"
-ui_status=$(pv_phone tr-snom-tls PUT "/$tenant_slug/phones/000413aa1702" '{"vendor":"snom","model":"D785","extension":"186","transport":"tls"}')
-check "PUT del telefono Snom di 186 con transport tls (TLS acceso) -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-snom-tls.body))" test "$ui_status" = "200"
-ui_status=$(api tr-dettaglio-y GET "/$tenant_slug/phones/805ec0aa1701" "$acme_cookie")
+ui_status=$(pv_phone tr-snom-tls PATCH "/api/v1/phones/000413aa1702" '{"transport":"tls"}')
+check "PATCH del telefono Snom di 186 con transport tls (TLS acceso) -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-snom-tls.body))" test "$ui_status" = "200"
+ui_status=$(v1d tr-dettaglio-y GET "/api/v1/phones/805ec0aa1701" "$acme_cookie")
 check "dettaglio del telefono di 185: linea 1 su TLS, porta 5061, SRTP mandatory (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-tr-dettaglio-y.body '[(l["transport"], l["port"], l["srtp"]) for l in d["lines"]]')" = "200 [('tls', 5061, 'mandatory')]"
 
 echo "-- 8. niente in chiaro: con allow_plain_http e $SIPP_PHONE_IP fidato il file cifrato riceve 403, quello di 187 200, nessun prov_scan"
 tr_plain="$pv_plain/_prov/$tr_token"
 ui_status=$(pv_platform "$pv_platform_plain")
-check "PUT /platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 tr_plain_gs_ok() {
     [ "$(pv_fetch tel tr-gs-chiaro "$tr_plain/cfg000b82aa1703.xml" "$tr_ua_gs")" = "200" ]
@@ -9643,10 +9657,10 @@ check "il file di 185 in http:// -> 403" test "$(pv_fetch tel tr-y-chiaro "$tr_p
 check "il corpo è «Configurazione cifrata: solo in HTTPS»" test "$(pv_body tr-y-chiaro)" = "Configurazione cifrata: solo in HTTPS"
 check "il file di 186 (Snom, TLS) in http:// -> 403" test "$(pv_fetch tel tr-s-chiaro "$tr_plain/000413aa1702.xml" "$tr_ua_snom")" = "403"
 check "nessun evento prov_scan nuovo per $SIPP_PHONE_IP (prima $tr_scan_before)" test "$(pv_events "$SIPP_PHONE_IP")" = "$tr_scan_before"
-ui_status=$(api tr-dettaglio-chiaro GET "/$tenant_slug/phones/805ec0aa1701" "$acme_cookie")
+ui_status=$(v1d tr-dettaglio-chiaro GET "/api/v1/phones/805ec0aa1701" "$acme_cookie")
 check "il dettaglio del telefono di 185 ha l'avviso cifrato_rifiutato_in_chiaro e l'ultimo rifiuto (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-tr-dettaglio-chiaro.body '("cifrato_rifiutato_in_chiaro" in d["warnings"], d["last_refused"] is not None)')" = "200 (True, True)"
-ui_status=$(api tr-dettaglio-gs GET "/$tenant_slug/phones/000b82aa1703" "$acme_cookie")
+ui_status=$(v1d tr-dettaglio-gs GET "/api/v1/phones/000b82aa1703" "$acme_cookie")
 check "il dettaglio del telefono di 187 non ha l'avviso (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-tr-dettaglio-gs.body '"cifrato_rifiutato_in_chiaro" in d["warnings"]')" = "200 False"
 check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
@@ -9938,7 +9952,7 @@ ui_status=$(tr_encryption 185 nessuna)
 check "185 torna nessuna (PATCH /api/v1/extensions/185) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(tr_encryption 186 nessuna)
 check "186 torna nessuna (PATCH /api/v1/extensions/186) -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(pv_phone tr-snom-udp PUT "/$tenant_slug/phones/000413aa1702" '{"vendor":"snom","model":"D785","extension":"186","transport":"udp"}')
+ui_status=$(pv_phone tr-snom-udp PATCH "/api/v1/phones/000413aa1702" '{"transport":"udp"}')
 check "il telefono Snom torna su UDP -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "nessun riferimento rimasto" test "$(tr_sv 'd["references"]')" = "[]"
 ui_status=$(api_json tr-p-spegni-senza PUT /platform/sip-tls "$platform_cookie" '{"enabled":false}')
@@ -10037,8 +10051,8 @@ check "nessuna password SIP nel backup cifrato (come in 16n)" \
 
 echo "-- pulizia della 16r: telefoni, interni, sorgente del certificato, file di prova"
 for mac in 805ec0aa1701 000413aa1702 000b82aa1703; do
-    ui_status=$(api tr-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
-    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(v1d tr-x DELETE "/api/v1/phones/$mac" "$acme_cookie")
+    check "DELETE /api/v1/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
 done
 tr_time=$(date +%s)
 for x in 185 186 187; do
@@ -10157,18 +10171,18 @@ ts_expect() {
     shift 2
     ts_py tel "$name" 20 "$@" && ts_py_has "$name" "$regex"
 }
-# ts_stato: GET /platform/tftp in /root/ui-ts-stato.body.
+# ts_stato: GET /api/v1/platform/tftp in /root/ui-ts-stato.body.
 ts_stato() {
-    api ts-stato GET /platform/tftp "$platform_cookie"
+    v1d ts-stato GET /api/v1/platform/tftp "$platform_cookie"
 }
 # ts_sv <espressione Python su d>: valore dallo stato.
 ts_sv() {
     [ "$(ts_stato)" = "200" ] || return 0
     json_get /root/ui-ts-stato.body "$1"
 }
-# ts_put <nome> <JSON>: PUT /platform/tftp; stampa il codice.
+# ts_put <nome> <JSON>: PATCH /api/v1/platform/tftp; stampa il codice.
 ts_put() {
-    api_json "ts-$1" PUT /platform/tftp "$platform_cookie" "$2"
+    v1d "ts-$1" PATCH /api/v1/platform/tftp "$platform_cookie" "$2"
 }
 # ts_on_port <porta>: la porta UDP è in ascolto nel processo del servizio.
 ts_on_port() {
@@ -10181,7 +10195,7 @@ ts_port_open() {
 ts_has_contact() {
     ast_cli "pjsip show contacts" 2>/dev/null | grep -q "Contact:  *$1/sip:"
 }
-# ts_transfers_zero, ts_bind_error: stato di /platform/tftp.
+# ts_transfers_zero, ts_bind_error: stato di /api/v1/platform/tftp.
 ts_transfers_zero() {
     [ "$(ts_sv 'd["status"]["transfers"]')" = "0" ]
 }
@@ -10233,7 +10247,7 @@ ts_scan_is() {
 }
 # ts_phone <nome> <mac a 12 cifre>: GET del dettaglio del telefono di acme.
 ts_phone() {
-    api "ts-ph-$1" GET "/$tenant_slug/phones/$2" "$acme_cookie"
+    v1d "ts-ph-$1" GET "/api/v1/phones/$2" "$acme_cookie"
 }
 # ts_check17 <nome>: check-security da root (il controllo 17 della CLI vede il
 # documento e le reti, non il listener); la riga del controllo 17 su stdout.
@@ -10257,10 +10271,15 @@ ts_tls_off() {
 ts_tls_listening() {
     ss -ltn 2>/dev/null | grep -qE ':5061[[:space:]]'
 }
-# ts_upload <nome> <file> <query>: POST /platform/firmware con il corpo grezzo; codice.
+# ts_upload <nome> <file> <query>: POST /api/v1/platform/firmware con il corpo grezzo
+# e la sessione della piattaforma; stampa il codice e, nel log (stderr), la
+# diagnostica di v1_show.
 ts_upload() {
-    ui_request "$1" -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
-        --data-binary "@$2" "$ui_base/platform/firmware?$3"
+    local status
+    status=$(ui_request "$1" -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+        --data-binary "@$2" "$ui_base/api/v1/platform/firmware?$3")
+    v1_show "$1" "$status" >&2
+    echo "$status"
 }
 
 echo "-- 0. preparazione: provisioning di piattaforma, interni 198, 189 e 178, tre telefoni, firmware finti, rete fidata, SHA-256 dei file in HTTPS"
@@ -10276,17 +10295,17 @@ for x in 198 189 178; do
 done
 ui_status=$(pv_platform "$pv_platform_on")
 check "provisioning di piattaforma acceso (public_url, host SIP $PBX_IP, HTTP in chiaro spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(api_json ts-reti PUT "/$tenant_slug/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+ui_status=$(v1d ts-reti PATCH "/api/v1/provisioning" "$acme_cookie" '{"networks":[]}')
 check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ts_url=$(pv_url ts-url "$tenant_slug" "$acme_cookie")
 ts_tok=$(pv_token_of "$ts_url")
 check "URL di provisioning di acme con un token di 32 caratteri" test "${#ts_tok}" = "32"
-ui_status=$(pv_phone ts-tel-1 POST "/$tenant_slug/phones" "$(pv_phone_json 80:5E:C0:AA:18:01 yealink T54W 198)")
-check "POST /$tenant_slug/phones Yealink T54W 80:5E:C0:AA:18:01 -> 198: 201 (stato $ui_status: $(head -c 200 /root/ui-ts-tel-1.body))" test "$ui_status" = "201"
-ui_status=$(pv_phone ts-tel-2 POST "/$tenant_slug/phones" "$(pv_phone_json 00:04:13:AA:18:02 snom D785 189)")
-check "POST /$tenant_slug/phones Snom D785 00:04:13:AA:18:02 -> 189: 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(pv_phone ts-tel-3 POST "/$tenant_slug/phones" "$(pv_phone_json 64:16:7F:AA:18:03 poly VVX450 178)")
-check "POST /$tenant_slug/phones Poly VVX450 64:16:7F:AA:18:03 -> 178: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone ts-tel-1 POST "/api/v1/phones" "$(pv_phone_json 80:5E:C0:AA:18:01 yealink T54W 198)")
+check "POST /api/v1/phones Yealink T54W 80:5E:C0:AA:18:01 -> 198: 201 (stato $ui_status: $(head -c 200 /root/ui-ts-tel-1.body))" test "$ui_status" = "201"
+ui_status=$(pv_phone ts-tel-2 POST "/api/v1/phones" "$(pv_phone_json 00:04:13:AA:18:02 snom D785 189)")
+check "POST /api/v1/phones Snom D785 00:04:13:AA:18:02 -> 189: 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(pv_phone ts-tel-3 POST "/api/v1/phones" "$(pv_phone_json 64:16:7F:AA:18:03 poly VVX450 178)")
+check "POST /api/v1/phones Poly VVX450 64:16:7F:AA:18:03 -> 178: 201 (stato $ui_status)" test "$ui_status" = "201"
 check "firmware finto da 3 MiB per il Yealink T54W (byte casuali)" \
     sh -c 'head -c 3145728 /dev/urandom >"$1/t54w.bin" && test "$(stat -c %s "$1/t54w.bin")" = 3145728' sh "$ts_tmp"
 check "firmware finto da 1 MiB per lo Snom D785 (byte casuali)" \
@@ -10294,14 +10313,14 @@ check "firmware finto da 1 MiB per lo Snom D785 (byte casuali)" \
 ts_fw_sha=$(sha256sum "$ts_tmp/t54w.bin" | cut -d' ' -f1)
 ts_sn_sha=$(sha256sum "$ts_tmp/d785.bin" | cut -d' ' -f1)
 ui_status=$(ts_upload ts-up-t54w "$ts_tmp/t54w.bin" "vendor=yealink&models=T54W&version=$ts_fw_version&file_name=$ts_fw_name&sha256=$ts_fw_sha")
-check "POST /platform/firmware Yealink T54W $ts_fw_version (3 MiB) -> 201 (stato $ui_status: $(head -c 200 /root/ui-ts-up-t54w.body))" test "$ui_status" = "201"
-ts_fw_short=$(json_get /root/ui-ts-up-t54w.body 'd["short_id"]')
+check "POST /api/v1/platform/firmware Yealink T54W $ts_fw_version (3 MiB) -> 201 (stato $ui_status: $(head -c 200 /root/ui-ts-up-t54w.body))" test "$ui_status" = "201"
+ts_fw_short=$(json_get /root/ui-ts-up-t54w.body 'd["id"]')
 ui_status=$(ts_upload ts-up-d785 "$ts_tmp/d785.bin" "vendor=snom&models=D785&version=$ts_sn_version&file_name=$ts_sn_name&sha256=$ts_sn_sha")
-check "POST /platform/firmware Snom D785 $ts_sn_version (1 MiB) -> 201 (stato $ui_status: $(head -c 200 /root/ui-ts-up-d785.body))" test "$ui_status" = "201"
-ts_sn_short=$(json_get /root/ui-ts-up-d785.body 'd["short_id"]')
-ui_status=$(api_json ts-sc-t54w PUT "/$tenant_slug/firmware/yealink/T54W" "$acme_cookie" "{\"type\":\"version\",\"version\":\"$ts_fw_version\"}")
+check "POST /api/v1/platform/firmware Snom D785 $ts_sn_version (1 MiB) -> 201 (stato $ui_status: $(head -c 200 /root/ui-ts-up-d785.body))" test "$ui_status" = "201"
+ts_sn_short=$(json_get /root/ui-ts-up-d785.body 'd["id"]')
+ui_status=$(v1d ts-sc-t54w PUT "/api/v1/firmware/yealink/T54W" "$acme_cookie" "{\"type\":\"version\",\"version\":\"$ts_fw_version\"}")
 check "acme sceglie il firmware $ts_fw_version per il T54W -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-sc-t54w.body))" test "$ui_status" = "200"
-ui_status=$(api_json ts-sc-d785 PUT "/$tenant_slug/firmware/snom/D785" "$acme_cookie" "{\"type\":\"version\",\"version\":\"$ts_sn_version\"}")
+ui_status=$(v1d ts-sc-d785 PUT "/api/v1/firmware/snom/D785" "$acme_cookie" "{\"type\":\"version\",\"version\":\"$ts_sn_version\"}")
 check "acme sceglie il firmware $ts_sn_version per lo Snom D785 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 # I file di riferimento in HTTPS dal container alt: size e SHA-256 dei byte; le
@@ -10328,15 +10347,15 @@ sleep 3
 ts_files_before=$(ts_pjsip_sum)
 
 echo "-- 1. spento di default: nessun socket sulla 6969, un RRQ va in timeout, controllo 17 ok"
-check "GET /platform/tftp: spento, porta $ts_port, non in ascolto, nessun trasferimento" \
+check "GET /api/v1/platform/tftp: spento, porta $ts_port, non in ascolto, nessun trasferimento" \
     test "$(ts_sv '(d["enabled"], d["port"], d["status"]["listening"], d["status"]["error"], d["status"]["transfers"])')" = "(False, $ts_port, False, None, 0)"
 check "ss -lun: nessun socket sulla $ts_port" not ts_port_open "$ts_port"
 check "un RRQ da $SIPP_PHONE_IP (fidata) a $PBX_IP:$ts_port va in timeout" ts_expect s1-spento '^TIMEOUT$' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --wait 3
 check "check-security: il controllo 17 è ok ($(ts_check17 s1))" test "$(ts_check17 s1 | cut -c1-4)" = "[ok]"
 
-echo "-- 2. accensione: PUT /platform/tftp, 6969 del processo yggdrasil, CapEff zero, unità e pjsip.conf invariati"
+echo "-- 2. accensione: PATCH /api/v1/platform/tftp, 6969 del processo yggdrasil, CapEff zero, unità e pjsip.conf invariati"
 ui_status=$(ts_put accendi '{"enabled":true}')
-check "PUT /platform/tftp enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-accendi.body))" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/tftp enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-accendi.body))" test "$ui_status" = "200"
 check "la risposta ha enabled, porta $ts_port e lo stato" \
     test "$(json_get /root/ui-ts-accendi.body '(d["enabled"], d["port"], sorted(d["status"]))')" \
     = "(True, $ts_port, ['error', 'listening', 'refused_untrusted', 'since', 'transfers'])"
@@ -10357,7 +10376,7 @@ ui_status=$(ts_phone y198 805ec0aa1801)
 check "il telefono annota lo scaricamento: IP $SIPP_PHONE_IP, file, User-Agent vuoto, tftp (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ts-ph-y198.body '(d["last_fetch"]["ip"], d["last_fetch"]["file"], d["last_fetch"]["user_agent"], d["last_fetch"]["scheme"])')" \
     = "200 ('$SIPP_PHONE_IP', '805ec0aa1801.cfg', '', 'tftp')"
-check "GET /platform/tftp: nessun trasferimento rimasto" test "$(ts_sv 'd["status"]["transfers"]')" = "0"
+check "GET /api/v1/platform/tftp: nessun trasferimento rimasto" test "$(ts_sv 'd["status"]["transfers"]')" = "0"
 check "198 (credenziali dal file scaricato in TFTP) si registra da $SIPP_PHONE_IP su UDP: 200 OK" \
     sipp_relay tel run 30 -sf /sipp/register.xml -s "$ts_cfg_user" -au "$ts_cfg_user" -ap "$ts_cfg_pass" \
     -key contact_port 5198 -p 5198 -m 1 "$pbx"
@@ -10423,9 +10442,9 @@ check "<token>/805ec0aa1801.boot (nome noto ma non servito): ERROR 1" ts_expect 
 sleep 1
 check "il .boot non produce nessun evento in più" test "$(ts_scan "$SIPP_PHONE_IP")" = "$ts_scan_mid"
 check "MAC sconosciuto con il token giusto: ERROR 1" ts_expect s7-mac '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/$ts_extra_mac.cfg"
-ui_status=$(api ts-sconosciuti GET "/$tenant_slug/provisioning/unknown" "$acme_cookie")
+ui_status=$(v1d ts-sconosciuti GET "/api/v1/provisioning/unknown?limit=200" "$acme_cookie")
 check "il MAC 80:5e:c0:aa:18:99 è fra gli sconosciuti con IP $SIPP_PHONE_IP (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-ts-sconosciuti.body "[u['ip'] for u in d if u['mac'] == '80:5e:c0:aa:18:99']")" = "200 ['$SIPP_PHONE_IP']"
+    test "$ui_status $(json_get /root/ui-ts-sconosciuti.body "[u['ip'] for u in d['items'] if u['mac'] == '80:5e:c0:aa:18:99']")" = "200 ['$SIPP_PHONE_IP']"
 check "snomD785/snomD785-firmware.htm (forma con il segmento in più) = snomD785-firmware.htm = HTTPS" \
     test "$(ts_dl busybox s7-snom-a "$ts_tok/snomD785-firmware.htm" "$(ts_https_sha sfw)" && ts_dl hpa s7-snom-b "$ts_tok/snomD785/snomD785-firmware.htm" "$(ts_https_sha sfw)" && echo uguali)" = "uguali"
 check "snomD785/snomD999-firmware.htm (tipi diversi): ERROR 1" \
@@ -10515,15 +10534,15 @@ check "nessun trasferimento rimasto entro 20 s" wait_for 20 ts_transfers_zero
 
 echo "-- 11. reti del tenant: networks senza la rete del container dei telefoni -> ERROR 1 e last_refused; ripristinate, servito"
 ts_scan_before=$(ts_scan "$SIPP_PHONE_IP")
-ui_status=$(api_json ts-reti-fuori PUT "/$tenant_slug/provisioning" "$acme_cookie" \
-    "{\"sip_host\":null,\"resync_min\":60,\"language\":\"it\",\"networks\":[\"$SIPP_ALT_IP/32\"]}")
-check "PUT /$tenant_slug/provisioning networks [$SIPP_ALT_IP/32] -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d ts-reti-fuori PATCH "/api/v1/provisioning" "$acme_cookie" \
+    "{\"networks\":[\"$SIPP_ALT_IP/32\"]}")
+check "PATCH /api/v1/provisioning networks [$SIPP_ALT_IP/32] -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "da $SIPP_PHONE_IP il file di 198: ERROR 1" ts_expect s11-fuori '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg"
 check "il telefono registra lo scaricamento rifiutato da $SIPP_PHONE_IP (last_refused)" \
     test "$(ts_phone y198-rifiuto 805ec0aa1801) $(json_get /root/ui-ts-ph-y198-rifiuto.body 'd["last_refused"]["ip"]')" = "200 $SIPP_PHONE_IP"
 sleep 1
 check "nessun evento prov_scan in più per $SIPP_PHONE_IP" test "$(ts_scan "$SIPP_PHONE_IP")" = "$ts_scan_before"
-ui_status=$(api_json ts-reti-dentro PUT "/$tenant_slug/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
+ui_status=$(v1d ts-reti-dentro PATCH "/api/v1/provisioning" "$acme_cookie" '{"networks":[]}')
 check "reti del tenant di nuovo vuote -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ts_served_again() {
     ts_dl hpa s11-dentro "$ts_tok/805ec0aa1801.cfg" "$(ts_https_sha y198)"
@@ -10532,7 +10551,7 @@ check "ripristinate, il file di 198 è servito di nuovo entro 10 s" wait_for 10 
 
 echo "-- 12. porta e reindirizzamento: 6970 apre e 6969 chiude; 69 e 5060 -> 422; ritorno a 6969; tabella inet ygg_tftp con udp dport 69 redirect to :6969"
 ui_status=$(ts_put porta '{"enabled":true,"port":6970}')
-check "PUT /platform/tftp port 6970 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/tftp port 6970 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "6970 in ascolto nel processo yggdrasil entro 20 s" wait_for 20 ts_on_port 6970
 check "6969 chiusa" wait_for 10 not ts_port_open "$ts_port"
 check "il file scaricato dalla 6970: SHA-256 uguale" \
@@ -10540,11 +10559,11 @@ check "il file scaricato dalla 6970: SHA-256 uguale" \
 check "un RRQ alla 6969 chiusa va in timeout" ts_expect s12-6969 '^TIMEOUT$' get "$PBX_IP" "$ts_port" "$ts_tok/805ec0aa1801.cfg" --wait 3
 for bad in 69 5060 5061 1023; do
     ui_status=$(ts_put porta-$bad "{\"enabled\":true,\"port\":$bad}")
-    check "PUT port $bad -> 422 (stato $ui_status)" test "$ui_status" = "422"
+    check "PATCH port $bad -> 422 (stato $ui_status)" test "$ui_status" = "422"
 done
 check "la porta resta 6970 dopo i rifiuti" test "$(ts_sv 'd["port"]')" = "6970"
 ui_status=$(ts_put porta-ritorno "{\"enabled\":true,\"port\":$ts_port}")
-check "PUT port $ts_port -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH port $ts_port -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "6969 in ascolto entro 20 s" wait_for 20 ts_on_port "$ts_port"
 check "6970 chiusa" wait_for 10 not ts_port_open 6970
 check "tabella nftables inet ygg_tftp (prerouting nat dstnat, udp dport 69 redirect to :6969) creata" \
@@ -10563,32 +10582,32 @@ python3 -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_D
 ts_blocker_pid=$!
 check "un processo di prova occupa la 6970 UDP" wait_for 10 ts_port_open 6970
 ui_status=$(ts_put occupata '{"enabled":true,"port":6970}')
-check "PUT port 6970 occupata -> 200 (il servizio non si ferma, stato $ui_status)" test "$ui_status" = "200"
+check "PATCH port 6970 occupata -> 200 (il servizio non si ferma, stato $ui_status)" test "$ui_status" = "200"
 check "lo stato ha l'errore del bind e non ascolta, entro 20 s" \
     wait_for 20 ts_bind_error
 check "REST /platform/security/check: controllo 17 errore entro 20 s" wait_for 20 ts_rest17_is errore
 ui_status=$(ts_put ripristino "{\"enabled\":true,\"port\":$ts_port}")
-check "PUT port $ts_port -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH port $ts_port -> 200 (stato $ui_status)" test "$ui_status" = "200"
 kill "$ts_blocker_pid" 2>/dev/null || true
 wait "$ts_blocker_pid" 2>/dev/null || true
 check "6969 in ascolto di nuovo entro 20 s" wait_for 20 ts_on_port "$ts_port"
 check "REST /platform/security/check: controllo 17 torna ok entro 20 s" wait_for 20 ts_rest17_is ok
 check "CLI check-security: controllo 17 ok ($(ts_check17 s15))" test "$(ts_check17 s15 | cut -c1-4)" = "[ok]"
 
-echo "-- 13. permessi: un utente del tenant su /platform/tftp 401 o 403; Phones: Lettura vede tftp_url e la guida con il token mascherato, Scrittura in chiaro"
-ui_status=$(api ts-perm-get GET /platform/tftp "$acme_cookie")
-check "GET /platform/tftp con la sessione dell'amministratore di acme -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
-ui_status=$(api ts-perm-put PUT /platform/tftp "$acme_cookie" '{"enabled":false}')
-check "PUT /platform/tftp con la sessione dell'amministratore di acme -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
-ui_status=$(api ts-perm-lettore GET /platform/tftp "$pv_reader_cookie")
-check "GET /platform/tftp con Phones: Lettura (utente del tenant) -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+echo "-- 13. permessi: un utente del tenant su /api/v1/platform/tftp 401 o 403; Phones: Lettura vede tftp_url e la guida con il token mascherato, Scrittura in chiaro"
+ui_status=$(v1d ts-perm-get GET /api/v1/platform/tftp "$acme_cookie")
+check "GET /api/v1/platform/tftp con la sessione dell'amministratore di acme -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+ui_status=$(v1d ts-perm-put PATCH /api/v1/platform/tftp "$acme_cookie" '{"enabled":false}')
+check "PATCH /api/v1/platform/tftp con la sessione dell'amministratore di acme -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
+ui_status=$(v1d ts-perm-lettore GET /api/v1/platform/tftp "$pv_reader_cookie")
+check "GET /api/v1/platform/tftp con Phones: Lettura (utente del tenant) -> 401 o 403 (stato $ui_status)" test "$ui_status" = "401" -o "$ui_status" = "403"
 check "il TFTP è ancora acceso dopo i tentativi" test "$(ts_sv 'd["enabled"]')" = "True"
-ui_status=$(api ts-prov-scrittura GET "/$tenant_slug/provisioning" "$acme_cookie")
-check "GET /$tenant_slug/provisioning con Phones: Scrittura: tftp_url in chiaro e guida con il token (stato $ui_status)" \
+ui_status=$(v1d ts-prov-scrittura GET "/api/v1/provisioning" "$acme_cookie")
+check "GET /api/v1/provisioning con Phones: Scrittura: tftp_url in chiaro e guida con il token (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ts-prov-scrittura.body "(d['tftp_url'] == 'tftp://$PBX_IP:$ts_port/$ts_tok/', len(d['dhcp']) > 0, any('tftp://$PBX_IP:$ts_port/$ts_tok/' in h['value'] for h in d['dhcp']), any('$ts_tok' in h['value'] for h in d['dhcp']))")" \
     = "200 (True, True, True, True)"
-ui_status=$(api ts-prov-lettura GET "/$tenant_slug/provisioning" "$pv_reader_cookie")
-check "GET /$tenant_slug/provisioning con Phones: Lettura: tftp_url con il token mascherato (stato $ui_status)" \
+ui_status=$(v1d ts-prov-lettura GET "/api/v1/provisioning" "$pv_reader_cookie")
+check "GET /api/v1/provisioning con Phones: Lettura: tftp_url con il token mascherato (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-ts-prov-lettura.body "d['tftp_url'] == 'tftp://$PBX_IP:$ts_port/********/'")" = "200 True"
 check "la risposta in lettura (tftp_url e guida) non contiene il token" not grep -qF -- "$ts_tok" /root/ui-ts-prov-lettura.body
 check "la guida in lettura ha le righe del TFTP con il token mascherato" \
@@ -10683,7 +10702,7 @@ rm -f "$ts_tmp/backup.tar.gz"
 
 echo "-- 17. spegnimento, segreti e audit: spento il TFTP il socket si chiude; token e password assenti da log, eventi e audit; le azioni tftp.settings.set ci sono"
 ui_status=$(ts_put spegni '{"enabled":false}')
-check "PUT /platform/tftp enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/tftp enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il socket $ts_port si chiude entro 20 s" wait_for 20 not ts_port_open "$ts_port"
 check "stato: spento, la porta resta $ts_port, non in ascolto" \
     test "$(ts_sv '(d["enabled"], d["port"], d["status"]["listening"])')" = "(False, $ts_port, False)"
@@ -10705,8 +10724,8 @@ for i in "${!ts_secret_values[@]}"; do
 done
 echo "-- pulizia della 16s: telefoni, interni, firmware, scelte, rete fidata, file di prova"
 for mac in 805ec0aa1801 000413aa1802 64167faa1803; do
-    ui_status=$(api ts-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
-    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(v1d ts-x DELETE "/api/v1/phones/$mac" "$acme_cookie")
+    check "DELETE /api/v1/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
 done
 ts_time=$(date +%s)
 for x in 198 189 178; do
@@ -10715,11 +10734,11 @@ for x in 198 189 178; do
 done
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$ts_time"
 for vm in yealink/T54W snom/D785; do
-    ui_status=$(api_json ts-x PUT "/$tenant_slug/firmware/$vm" "$acme_cookie" '{"type":"platform"}')
+    ui_status=$(v1d ts-x PUT "/api/v1/firmware/$vm" "$acme_cookie" '{"type":"platform"}')
     check "scelta di $vm tolta (platform) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 done
 for short in "$ts_fw_short" "$ts_sn_short"; do
-    ui_status=$(api ts-x DELETE "/platform/firmware/$short" "$platform_cookie")
+    ui_status=$(v1d ts-x DELETE "/api/v1/platform/firmware/$short" "$platform_cookie")
     check "DELETE del firmware $short -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
@@ -10734,13 +10753,13 @@ fi
 if want 16p; then
 echo "== 16p (seguito). pulizia e segreti della 16p, dopo la 16q che ne usa i telefoni"
 echo "-- pulizia della 16p: modello dei tasti, telefoni, interni, lotto"
-ui_status=$(api kp-modello-del DELETE "/$tenant_slug/phone-templates/yealink/T54W" "$acme_cookie")
-check "DELETE /$tenant_slug/phone-templates/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v1d kp-modello-del DELETE "/api/v1/phone-templates/yealink/T54W" "$acme_cookie")
+check "DELETE /api/v1/phone-templates/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "senza modello il file di 190 non ha più linekey" \
     test "$(kp_file kp-t54w-fine 805ec0aa1609.cfg "$kp_ua_t54w") $(grep -c '^linekey' /root/prov-kp-t54w-fine.out || true)" = "200 0"
 for mac in 000b82aa1611 0c383eaa1612 64167faa1613 482567aa1614 805ec0aa1615 7c2f80aa1616; do
-    ui_status=$(api kp-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
-    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(v1d kp-x DELETE "/api/v1/phones/$mac" "$acme_cookie")
+    check "DELETE /api/v1/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
 done
 kp_time=$(date +%s)
 for x in 192 193 194 195 196; do
@@ -10770,11 +10789,11 @@ if want 16o; then
 echo "== 16o (fine). ritorno della configurazione"
 echo "-- pulizia: telefoni, interni, provisioning di piattaforma, config.toml di nuovo direct_http su 127.0.0.1"
 for mac in 805ec0aa1609 000413aa1602; do
-    ui_status=$(api pv-x DELETE "/$tenant_slug/phones/$mac" "$acme_cookie")
-    check "DELETE /$tenant_slug/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(v1d pv-x DELETE "/api/v1/phones/$mac" "$acme_cookie")
+    check "DELETE /api/v1/phones/$mac (stato $ui_status)" test "$ui_status" = "204"
 done
-ui_status=$(api pv-x DELETE /beta/phones/805ec0aa1603 "$beta_cookie")
-check "DELETE /beta/phones/805ec0aa1603 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v1d pv-x DELETE /api/v1/phones/805ec0aa1603 "$beta_cookie")
+check "DELETE /api/v1/phones/805ec0aa1603 (sessione di beta) (stato $ui_status)" test "$ui_status" = "204"
 pv_time=$(date +%s)
 for x in 190 191; do
     ui_status=$(v1d pv-x DELETE "/api/v1/extensions/$x" "$acme_cookie")
@@ -12959,28 +12978,26 @@ for pair in sys.argv[1:]:
 print(json.dumps(d))
 ' "$@"
 }
-# dv_put <nome> [chiave=valore…]: PUT /provisioning/directory (sostituisce
-# tutti i campi) con dv_settings; stampa il codice HTTP.
+# dv_put <nome> [chiave=valore…]: PATCH /api/v1/provisioning/directory con
+# tutti i campi (dv_settings: quelli che il PUT di prima prendeva dal
+# predefinito sono espliciti); stampa il codice HTTP.
 dv_put() {
     local name=$1
     shift
-    api_json "$name" PUT "/$tenant_slug/provisioning/directory" "$acme_cookie" "$(dv_settings "$@")"
+    v1d "$name" PATCH "/api/v1/provisioning/directory" "$acme_cookie" "$(dv_settings "$@")"
 }
 # dv_detail <nome> <mac>: GET del dettaglio del telefono; stampa il codice.
 dv_detail() {
-    api "dv-$1" GET "/$tenant_slug/phones/$2" "$acme_cookie"
+    v1d "dv-$1" GET "/api/v1/phones/$2" "$acme_cookie"
 }
 # dv_yl_names <nome>: i nomi delle rubriche remote del file Yealink, «|» fra l'uno e l'altro.
 dv_yl_names() {
     sed -n 's/^remote_phonebook\.data\.[0-9]*\.name = //p' "/root/dv-$1.body" | paste -sd '|' -
 }
-# dv_networks <nome> <JSON delle reti>: PUT /provisioning del tenant con le
-# altre impostazioni lette da GET (fuso, formato dell'ora e suoneria assenti:
-# restano); stampa il codice.
+# dv_networks <nome> <JSON delle reti>: PATCH /api/v1/provisioning del tenant
+# con le sole reti (le altre impostazioni restano); stampa il codice.
 dv_networks() {
-    api dv-prov-lettura GET "/$tenant_slug/provisioning" "$acme_cookie" >/dev/null
-    api_json "$1" PUT "/$tenant_slug/provisioning" "$acme_cookie" \
-        "$(json_get /root/ui-dv-prov-lettura.body 'json.dumps({"sip_host": d["sip_host"], "resync_min": d["resync_min"], "language": d["language"], "networks": '"$2"'})')"
+    v1d "$1" PATCH "/api/v1/provisioning" "$acme_cookie" "{\"networks\":$2}"
 }
 # dv_me <nome> <cookie> <espressione Python su d>: GET /api/v1/me/settings
 # (scelte personali e phone_directory_last); stampa il valore.
@@ -13047,7 +13064,7 @@ pv_restart direct_tls
 dv_platform_on="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":false}"
 dv_platform_plain="{\"public_url\":\"$pv_https\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":true}"
 ui_status=$(pv_platform "$dv_platform_on")
-check "PUT /platform/provisioning public_url $pv_https, host SIP $PBX_IP, HTTP in chiaro spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/provisioning public_url $pv_https, host SIP $PBX_IP, HTTP in chiaro spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(dv_networks dv-reti '[]')
 check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
 dv_url=$(pv_url dv-url "$tenant_slug" "$acme_cookie")
@@ -13081,8 +13098,8 @@ for dv_pair in "80:5E:C0:AA:19:61 yealink T54W 161" "00:04:13:AA:19:62 snom D785
     "00:0B:82:AA:19:63 grandstream GRP2614 162" "0C:38:3E:AA:19:64 fanvil X4U 162" \
     "64:16:7F:AA:19:65 poly VVX450 162" "80:5E:C0:AA:19:66 yealink T46U 163"; do
     read -r dv_m dv_v dv_mo dv_x <<<"$dv_pair"
-    ui_status=$(pv_phone dv-tel POST "/$tenant_slug/phones" "$(pv_phone_json "$dv_m" "$dv_v" "$dv_mo" "$dv_x")")
-    check "POST /$tenant_slug/phones $dv_v $dv_mo $dv_m -> $dv_x: 201 (stato $ui_status: $(head -c 200 /root/ui-dv-tel.body))" test "$ui_status" = "201"
+    ui_status=$(pv_phone dv-tel POST "/api/v1/phones" "$(pv_phone_json "$dv_m" "$dv_v" "$dv_mo" "$dv_x")")
+    check "POST /api/v1/phones $dv_v $dv_mo $dv_m -> $dv_x: 201 (stato $ui_status: $(head -c 200 /root/ui-dv-tel.body))" test "$ui_status" = "201"
 done
 ui_status=$(ct_post dv-bianchi "$(ct_json Centralino Bianchi "" "" "" ufficio:"02 7654321")")
 check "POST /api/v1/contacts «Centralino Bianchi» (02 7654321) -> 201 (stato $ui_status)" test "$ui_status" = "201"
@@ -13098,12 +13115,12 @@ check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y0 "$dv_mac_y.cfg")" = "200"
 check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
     test "$(grep -c '^remote_phonebook\.\|^features\.remote_phonebook' /root/dv-y0.body || true)" = "0"
 
-echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11 e la 12 della Fase 4); GET /provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
+echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11 e la 12 della Fase 4); GET /api/v1/provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
 check "seed ACL ancora alla versione 8 più la 9, la 10, la 11 e la 12 (moduli Users, Applications, CallControl e Presence della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12$' "$rec_relay_file"
-ui_status=$(api dv-predefiniti GET "/$tenant_slug/provisioning/directory" "$acme_cookie")
-check "GET /$tenant_slug/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
+ui_status=$(v1d dv-predefiniti GET "/api/v1/provisioning/directory" "$acme_cookie")
+check "GET /api/v1/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
     = "200 (False, True, True, True, 1000, 60, '', None, False, False)"
 check "json_url_example con il token per l'amministratore: ${pv_https}/_prov/<token>/dir/<mac>/directory.json" \
@@ -13114,27 +13131,27 @@ check "nove URL d'esempio: tre Yealink, due Snom, Grandstream, Fanvil, Poly e il
 check "Cache-Control no-store" test "$(header_values dv-predefiniti cache-control)" = "no-store"
 dv_tecnico_cookie=$(rec_login dv-login-tecnico "$tenant_slug" dv16v-tecnico || true)
 check "login di dv16v-tecnico (Phones: Lettura)" test -n "$dv_tecnico_cookie"
-ui_status=$(api dv-lettura GET "/$tenant_slug/provisioning/directory" "$dv_tecnico_cookie")
+ui_status=$(v1d dv-lettura GET "/api/v1/provisioning/directory" "$dv_tecnico_cookie")
 check "con Phones: Lettura: 200, url_masked e <token> negli URL d'esempio (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-lettura.body '(d["url_masked"], d["json_url_example"].count("/_prov/<token>/"), all("/_prov/<token>/" in f["url"] for f in d["formats"]))')" \
     = "200 (True, 1, True)"
 check "la risposta in lettura non contiene il token" not grep -qF -- "$dv_tok" /root/ui-dv-lettura.body
-ui_status=$(api_json dv-lettura-put PUT "/$tenant_slug/provisioning/directory" "$dv_tecnico_cookie" "$(dv_settings)")
-check "con Phones: Lettura il PUT è negato (403, stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1d dv-lettura-put PATCH "/api/v1/provisioning/directory" "$dv_tecnico_cookie" "$(dv_settings)")
+check "con Phones: Lettura il PATCH è negato (403, stato $ui_status)" test "$ui_status" = "403"
 for dv_bad in "max_entries=20|max_entries|Le voci vanno da 50 a 5000" "max_entries=5001|max_entries|Le voci vanno da 50 a 5000" \
     "refresh_min=10|refresh_min|L'intervallo va da 15 a 1440 minuti" "outside_prefix=12345|outside_prefix|Il prefisso per l'esterno ha al massimo 4 cifre" \
     "outside_prefix=0a|outside_prefix|Il prefisso per l'esterno ha al massimo 4 cifre"; do
     IFS='|' read -r dv_pair dv_field dv_msg <<<"$dv_bad"
     ui_status=$(dv_put dv-422 "$dv_pair")
-    check "PUT con $dv_pair -> 422 sul campo $dv_field «$dv_msg» (stato $ui_status)" \
-        test "$ui_status $(json_get /root/ui-dv-422.body 'd["field"] + "|" + d["message"]')" = "422 $dv_field|$dv_msg"
+    check "PATCH con $dv_pair -> 422 sul campo $dv_field «$dv_msg» (stato $ui_status)" \
+        test "$ui_status $(json_get /root/ui-dv-422.body 'd["error"]["field"] + "|" + d["error"]["message"]')" = "422 $dv_field|$dv_msg"
 done
 check "i rifiuti non hanno salvato nulla: ancora spenta e mai salvata" \
-    test "$(api dv-dopo-422 GET "/$tenant_slug/provisioning/directory" "$acme_cookie") $(json_get /root/ui-dv-dopo-422.body '(d["enabled"], d["updated_at"])')" = "200 (False, None)"
+    test "$(v1d dv-dopo-422 GET "/api/v1/provisioning/directory" "$acme_cookie") $(json_get /root/ui-dv-dopo-422.body '(d["enabled"], d["updated_at"])')" = "200 (False, None)"
 
 echo "-- 2. spenta: salvata spenta, i sei file hanno lo SHA-256 di prima; dir/<mac>/yealink-interni.xml -> 404 vuoto, senza evento"
 ui_status=$(dv_put dv-spenta enabled=false)
-check "PUT /provisioning/directory enabled=false -> 200 (stato $ui_status)" \
+check "PATCH /api/v1/provisioning/directory enabled=false -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-spenta.body '(d["enabled"], d["updated_at"] is not None)')" = "200 (False, True)"
 for dv_f in "${dv_files[@]}"; do
     check "$dv_f con la directory spenta: SHA-256 uguale a prima" test "$(dv_sha "$dv_f")" = "${dv_sha0[$dv_f]}"
@@ -13148,7 +13165,7 @@ check "nessun evento prov_scan per $SIPP_PHONE_IP" test "$(dv_events)" = "$dv_ev
 
 echo "-- 3. accensione: audit provisioning.directory.set; Yealink con le rubriche remote 1 e 2 e flash_time 3600, Snom con setting-files e dkey_directory, Grandstream P330-P332, Poly con la directory, Fanvil invariato (Task 1)"
 ui_status=$(dv_put dv-accesa)
-check "PUT /provisioning/directory enabled=true -> 200 (stato $ui_status)" \
+check "PATCH /api/v1/provisioning/directory enabled=true -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-accesa.body '(d["enabled"], d["updated_by"] is not None)')" = "200 (True, True)"
 check "audit_log di acme letto da MongoDB" mongo_rec prov-registri
 check "audit provisioning.directory.set «attiva: enabled»" \
@@ -13218,13 +13235,13 @@ check "«Centralino Bianchi»: 027654321 con l'etichetta Ufficio" \
 check "«Bureau Dupont»: 0033123456789" test "$(dv_dial yr 'Bureau Dupont')" = "0033123456789"
 check "nessun numero con il + nella rubrica" test "$(grep -c '>+' /root/dv-yr.body || true)" = "0"
 ui_status=$(dv_put dv-prefisso outside_prefix=0)
-check "PUT outside_prefix 0 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH outside_prefix 0 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "yealink-rubrica.xml con il prefisso -> 200" test "$(dv_get tel yr0 "$dv_mac_y" yealink-rubrica.xml)" = "200"
 check "con il prefisso: 0027654321 e 00033123456789" test "$(dv_dial yr0 'Centralino Bianchi') $(dv_dial yr0 'Bureau Dupont')" = "0027654321 00033123456789"
 check "yealink-interni.xml con il prefisso -> 200" test "$(dv_get tel yi0 "$dv_mac_y" yealink-interni.xml)" = "200"
 check "gli interni restano senza prefisso (161)" test "$(dv_dial yi0 "$dv_name161")" = "161"
 ui_status=$(dv_put dv-prefisso-via)
-check "PUT senza prefisso -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH senza prefisso -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 6. ricerca: Yealink la ignora (Task 1); minibrowser Snom e JSON per nome (bianchi) e per cifre (7654321); q vuoto dà tutto; q di 101 caratteri dà un elenco vuoto"
 check "Yealink: yealink-rubrica.xml?q=bianchi -> 200" test "$(dv_get tel yr-q "$dv_mac_y" 'yealink-rubrica.xml?q=bianchi')" = "200"
@@ -13288,7 +13305,7 @@ dv_n_interni=$(dv_json j-interni 'd["total"]')
 check "interni di acme: $dv_n_interni, ognuno con un numero, meno di 49" \
     test "$(dv_json j-interni 'all(len(e["numbers"]) == 1 for e in d["entries"])')" = "True" -a "$dv_n_interni" -lt 49
 ui_status=$(dv_put dv-50 max_entries=50)
-check "PUT max_entries 50 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH max_entries 50 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 dv_flip "$dv_mac_y" yealink-rubrica.xml
 check "yealink-rubrica.xml -> 200" test "$(dv_get tel yr50 "$dv_mac_y" yealink-rubrica.xml)" = "200"
 check "la rubrica Yealink ha 50 voci" test "$(dv_entries yr50)" = "50"
@@ -13302,7 +13319,7 @@ check "il tbook ha 50 item" test "$(dv_xml tb50 'len(list(root.iter("item")))')"
 check "prima gli interni ($dv_n_interni, in ordine), poi il personale $dv_personal_dial" \
     test "$(dv_xml tb50 '" ".join(i.find("number").text for i in list(root.iter("item"))[:'"$((dv_n_interni + 1))"'])')" = "$dv_interni $dv_personal_dial"
 ui_status=$(dv_put dv-1000)
-check "PUT max_entries 1000 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH max_entries 1000 -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 9. Snom: tbook valido con complete=\"true\" e un item per numero con i tipi mappati; menu con gli elenchi del telefono e «Cerca nella rubrica»; pagine di 20 voci con «Avanti»; maschera di ricerca"
 check "snom-tbook.xml -> 200" test "$(dv_get tel tb "$dv_mac_s" snom-tbook.xml)" = "200"
@@ -13409,9 +13426,9 @@ dv_scan_more() {
 }
 check "un evento prov_scan in più per $SIPP_ALT_IP entro 10 s" wait_for 10 dv_scan_more
 check "MAC fuori inventario 80:5e:c0:aa:19:99 -> 404" test "$(dv_get tel mac-ignoto "$dv_mac_unknown" yealink-interni.xml)" = "404"
-api dv-sconosciuti GET "/$tenant_slug/provisioning/unknown" "$acme_cookie" >/dev/null
+v1d dv-sconosciuti GET "/api/v1/provisioning/unknown?limit=200" "$acme_cookie" >/dev/null
 check "80:5e:c0:aa:19:99 fra gli sconosciuti di acme con l'IP $SIPP_PHONE_IP" \
-    test "$(json_get /root/ui-dv-sconosciuti.body "[u['ip'] for u in d if u['mac'] == '80:5e:c0:aa:19:99']")" = "['$SIPP_PHONE_IP']"
+    test "$(json_get /root/ui-dv-sconosciuti.body "[u['ip'] for u in d['items'] if u['mac'] == '80:5e:c0:aa:19:99']")" = "['$SIPP_PHONE_IP']"
 check "token di beta con il MAC del T54W di acme -> 404" \
     test "$(dv_fetch tel beta "${dv_url_beta}dir/$dv_mac_y/yealink-interni.xml")" = "404"
 check "i 404 hanno tutti il corpo vuoto (nessun oracolo)" \
@@ -13442,7 +13459,7 @@ check "la postazione 163 è libera entro 10 s" wait_for 10 desk_occupant_is 163 
 
 echo "-- 15. HTTP in chiaro dalla rete fidata: interni e rubrica sì, personali vuoti anche con la scelta accesa, last_directory.scheme http; da un IP non fidato 403"
 ui_status=$(pv_platform "$dv_platform_plain")
-check "PUT /platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 dv_plain_ok() {
     [ "$(dv_plain tel chiaro-i "$dv_mac_y" yealink-interni.xml)" = "200" ]
@@ -13500,7 +13517,7 @@ done
 
 echo "-- 17. TFTP acceso: <token>/<mac>-directory.xml -> ERROR 1 senza evento; il file di configurazione via TFTP resta servito (stessi byte dell'HTTPS)"
 ui_status=$(ts_put dv-accendi '{"enabled":true}')
-check "PUT /platform/tftp enabled=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/tftp enabled=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "la $ts_port UDP è in ascolto entro 20 s" wait_for 20 ts_on_port "$ts_port"
 dv_ev0=$(dv_events)
 check "TFTP: $dv_mac_p-directory.xml -> ERROR 1" ts_expect dv-poly '^ERROR 1 ' get "$PBX_IP" "$ts_port" "$dv_tok/$dv_mac_p-directory.xml"
@@ -13509,14 +13526,14 @@ check "nessun evento prov_scan" test "$(dv_events)" = "$dv_ev0"
 dv_sha_y=$(dv_sha "$dv_mac_y.cfg")
 check "tftp-hpa: <token>/$dv_mac_y.cfg uguale al file in HTTPS" ts_dl hpa dv-y "$dv_tok/$dv_mac_y.cfg" "$dv_sha_y"
 ui_status=$(ts_put dv-spegni '{"enabled":false}')
-check "PUT /platform/tftp enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/platform/tftp enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
 ui_status=$(pv_platform "$dv_platform_on")
 check "allow_plain_http di nuovo spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 19. elenchi del tenant: personali spenti (404 e niente riga), rubrica spenta (niente riga «Rubrica»), tutti spenti con enabled -> 422"
 ui_status=$(dv_put dv-senza-pers personal=false)
-check "PUT personal false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH personal false -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "yealink-personali.xml -> 404" test "$(dv_get tel np "$dv_mac_y" yealink-personali.xml)" = "404"
 check "directory.json?list=personali -> 404" test "$(dv_get tel np-json "$dv_mac_y" 'directory.json?list=personali')" = "404"
 check "snom-dir-personali.xml -> 404" test "$(dv_get tel np-snom "$dv_mac_s" snom-dir-personali.xml)" = "404"
@@ -13528,16 +13545,16 @@ check "menu Snom senza «I miei contatti»" \
 check "il tbook non ha il personale" \
     test "$(dv_get tel tb-np "$dv_mac_s" snom-tbook.xml) $(grep -c "$dv_personal_dial" /root/dv-tb-np.body || true)" = "200 0"
 ui_status=$(dv_put dv-senza-rubrica shared=false)
-check "PUT shared false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH shared false -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "yealink-rubrica.xml -> 404" test "$(dv_get tel nr "$dv_mac_y" yealink-rubrica.xml)" = "404"
 check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-nr "$dv_mac_y.cfg")" = "200"
 check "Yealink: rubriche «Interni|I miei contatti», indici 1 e 2" \
     test "$(dv_yl_names y-nr) $(grep -cxF "remote_phonebook.data.2.url = ${dv_url}dir/$dv_mac_y/yealink-personali.xml" /root/dv-y-nr.body)" = "Interni|I miei contatti 1"
 ui_status=$(dv_put dv-nessuno extensions=false shared=false personal=false)
 check "tutti gli elenchi spenti con enabled -> 422 sul campo enabled «Scegli almeno un elenco» (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-dv-nessuno.body '(d["field"], d["message"])')" = "422 ('enabled', 'Scegli almeno un elenco')"
+    test "$ui_status $(json_get /root/ui-dv-nessuno.body '(d["error"]["field"], d["error"]["message"])')" = "422 ('enabled', 'Scegli almeno un elenco')"
 ui_status=$(dv_put dv-tutti)
-check "PUT con i tre elenchi -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH con i tre elenchi -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 20. ETag: due richieste uguali hanno lo stesso ETag; If-None-Match -> 304 senza corpo e last_directory.unchanged; una modifica della rubrica cambia l'ETag"
 check "yealink-interni.xml (prima) -> 200" test "$(dv_get tel et1 "$dv_mac_y" yealink-interni.xml)" = "200"
@@ -13562,7 +13579,7 @@ check "DELETE «Ponte Sedici» -> 204 (stato $ui_status)" test "$ui_status" = "2
 echo "-- 21. tasto «Rubrica» e template: modelli dei tasti con directory in posizione 3; Yealink linekey.3, Snom fkey col menu, Poly tasto_orfano; spenta, orfano; {{ directory.json_url }} nelle Aggiunte; anteprima con <token>"
 dv_keys='{"keys":[{"module":0,"index":3,"kind":{"type":"directory"}}]}'
 for dv_vm in yealink/T54W snom/D785 poly/VVX450; do
-    ui_status=$(api_json dv-modello PUT "/$tenant_slug/phone-templates/$dv_vm" "$acme_cookie" "$dv_keys")
+    ui_status=$(v1d dv-modello PUT "/api/v1/phone-templates/$dv_vm" "$acme_cookie" "$dv_keys")
     check "PUT /phone-templates/$dv_vm con directory in posizione 3 -> 200 (stato $ui_status: $(head -c 200 /root/ui-dv-modello.body))" test "$ui_status" = "200"
 done
 check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-tasto "$dv_mac_y.cfg")" = "200"
@@ -13593,14 +13610,14 @@ check "PUT /phone-files/yealink/T54W extra con {{ directory.json_url }} -> 200 (
 check "GET di $dv_mac_y.cfg -> 200" test "$(dv_conf y-agg "$dv_mac_y.cfg")" = "200"
 check "il file finisce con phone.dir_json = l'URL JSON del telefono" \
     test "$(tail -n 1 /root/dv-y-agg.body)" = "phone.dir_json = ${dv_url}dir/$dv_mac_y/directory.json"
-ui_status=$(api dv-anteprima GET "/$tenant_slug/phones/$dv_mac_y/preview" "$acme_cookie")
+ui_status=$(v1d dv-anteprima GET "/api/v1/phones/$dv_mac_y/preview" "$acme_cookie")
 check "anteprima del T54W -> 200 con almeno 4 URL della directory (3 rubriche e le Aggiunte), tutti con <token> (stato $ui_status)" \
     test "$ui_status $(grep -c '/dir/' /root/ui-dv-anteprima.body) $(grep '/dir/' /root/ui-dv-anteprima.body | grep -vcF '/_prov/<token>/dir/' || true)" = "200 4 0"
 check "l'anteprima non contiene il token" not grep -qF -- "$dv_tok" /root/ui-dv-anteprima.body
-ui_status=$(api dv-agg-via DELETE "/$tenant_slug/phone-files/yealink/T54W" "$acme_cookie")
+ui_status=$(v1d dv-agg-via DELETE "/api/v1/phone-files/yealink/T54W" "$acme_cookie")
 check "DELETE /phone-files/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for dv_vm in yealink/T54W snom/D785 poly/VVX450; do
-    ui_status=$(api dv-modello-via DELETE "/$tenant_slug/phone-templates/$dv_vm" "$acme_cookie")
+    ui_status=$(v1d dv-modello-via DELETE "/api/v1/phone-templates/$dv_vm" "$acme_cookie")
     check "DELETE /phone-templates/$dv_vm -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 
@@ -13613,9 +13630,9 @@ check "last_directory: json, https, $SIPP_PHONE_IP, $((dv_n_interni + 62)) voci 
     = "200 ('json', 'https', '$SIPP_PHONE_IP', $((dv_n_interni + 62)), ['at', 'entries', 'format', 'ip', 'scheme', 'search', 'truncated', 'unchanged'])"
 check "nessun campo personale nel dettaglio (last_personal, id di pd161, «Studio Verdi», $dv_personal_dial)" \
     test "$(grep -cF -e last_personal -e "$dv_id_pd161" -e 'Studio Verdi' -e "$dv_personal_dial" /root/ui-dv-det-acc.body || true)" = "0"
-api dv-elenco GET "/$tenant_slug/phones" "$acme_cookie" >/dev/null
+v1d dv-elenco GET "/api/v1/phones?limit=200" "$acme_cookie" >/dev/null
 check "l'elenco dei telefoni ha last_directory_at per il T54W" \
-    test "$(json_get /root/ui-dv-elenco.body "[p['last_directory_at'] is not None for p in (d['items'] if isinstance(d, dict) else d) if p['mac'] == '80:5e:c0:aa:19:61']")" = "[True]"
+    test "$(json_get /root/ui-dv-elenco.body "[p['last_directory_at'] is not None for p in d['items'] if p['mac'] == '80:5e:c0:aa:19:61']")" = "[True]"
 ui_status=$(ui_request dv-pagina-tel -H "Cookie: $acme_cookie" "$ui_base/$tenant_slug/admin/phones/$dv_mac_y")
 check "pagina del telefono -> 200 con il riquadro «Rubrica», l'ultimo scaricamento e l'IP (stato $ui_status)" \
     test "$ui_status $(body_has dv-pagina-tel 'data-name="DirectoryPhoneCard"' 'Ultimo scaricamento della rubrica' 'data-name="DirectoryLast"' "$SIPP_PHONE_IP" && echo testi)" = "200 testi"
@@ -13693,7 +13710,7 @@ dv_time=$(date +%s)
 ui_status=$(bk_send dv-ripristina POST "/platform/backup/file/$dv_backup/ripristina" '{"tenant":"acme"}')
 check "POST /platform/backup/file/$dv_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-dv-ripristina.body))" test "$ui_status" = "200"
 dv_admin_ok() {
-    bk_login_admin && [ "$(api dv-ripr GET "/$tenant_slug/provisioning/directory" "$acme_cookie")" = "200" ]
+    bk_login_admin && [ "$(v1d dv-ripr GET "/api/v1/provisioning/directory" "$acme_cookie")" = "200" ]
 }
 check "il tenant torna attivo e l'amministratore entra entro 60 s" wait_for 60 dv_admin_ok
 check "reload riuscito dopo il ripristino, entro 60 s" wait_for 60 reload_ok_since "$dv_time"
@@ -13711,7 +13728,7 @@ check "yealink-personali.xml dopo il ripristino: «Studio Verdi»" \
 
 echo "-- 27. spegnimento: enabled false, i sei file tornano agli SHA-256 dell'inizio; ogni URL dir/ -> 404"
 ui_status=$(dv_put dv-fine enabled=false)
-check "PUT /provisioning/directory enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "PATCH /api/v1/provisioning/directory enabled=false -> 200 (stato $ui_status)" test "$ui_status" = "200"
 for dv_f in "${dv_files[@]}"; do
     check "$dv_f: di nuovo lo SHA-256 dell'inizio" test "$(dv_sha "$dv_f")" = "${dv_sha0[$dv_f]}"
 done
@@ -13738,10 +13755,10 @@ check "il log del servizio non ha query della directory (?q= o page=)" \
 
 echo "-- pulizia della 16v: telefoni, interni, rubrica, utenti, impostazioni della directory, config.toml di nuovo direct_http su 127.0.0.1"
 for dv_m in "$dv_mac_y" "$dv_mac_s" "$dv_mac_g" "$dv_mac_f" "$dv_mac_p" "$dv_mac_d"; do
-    ui_status=$(api dv-x DELETE "/$tenant_slug/phones/$dv_m" "$acme_cookie")
-    check "DELETE /$tenant_slug/phones/$dv_m (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(v1d dv-x DELETE "/api/v1/phones/$dv_m" "$acme_cookie")
+    check "DELETE /api/v1/phones/$dv_m (stato $ui_status)" test "$ui_status" = "204"
 done
-api dv-x DELETE "/$tenant_slug/provisioning/unknown/$dv_mac_unknown" "$acme_cookie" >/dev/null || true
+v1d dv-x DELETE "/api/v1/provisioning/unknown/$dv_mac_unknown" "$acme_cookie" >/dev/null || true
 ui_status=$(pc_link dv-x 161 null)
 check "scollegamento di 161 (stato $ui_status)" test "$ui_status" = "200"
 dv_time=$(date +%s)
@@ -13958,7 +13975,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # (pezzo 6, /api/v1/presence…) la f4f, quelle della configurazione del
 # tenant (pezzo 7a: interni, postazioni, trunk, rotte, classi, orari,
 # impostazioni) le sezioni 16c-16v e la f4g: qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a e 7b e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
