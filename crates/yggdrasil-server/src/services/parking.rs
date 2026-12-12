@@ -9,6 +9,7 @@ use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use utoipa::ToSchema;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::cdr::number::normalize;
 use yggdrasil_telephony::extension::find_extension;
@@ -55,8 +56,66 @@ impl ParkingLotInput {
     }
 }
 
+/// Modifica parziale della v1 (spec 7b §11): un campo assente resta com'è;
+/// `music_class: Some(None)` (o vuota) toglie la classe di musica.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParkingLotPatch {
+    pub number: Option<String>,
+    pub first_slot: Option<u32>,
+    pub slot_count: Option<u8>,
+    pub timeout_s: Option<u32>,
+    pub on_timeout: Option<ParkTimeout>,
+    pub fallback: Option<Destination>,
+    pub music_class: Option<Option<String>>,
+    pub announce_slot: Option<bool>,
+}
+
+impl ParkingLotPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        self.number.is_none()
+            && self.first_slot.is_none()
+            && self.slot_count.is_none()
+            && self.timeout_s.is_none()
+            && self.on_timeout.is_none()
+            && self.fallback.is_none()
+            && self.music_class.is_none()
+            && self.announce_slot.is_none()
+    }
+
+    /// Il lotto `current` con i campi presenti cambiati.
+    fn apply(self, current: &ParkingLot) -> ParkingLot {
+        let mut lot = current.clone();
+        if let Some(number) = self.number {
+            lot.number = number;
+        }
+        if let Some(first_slot) = self.first_slot {
+            lot.first_slot = first_slot;
+        }
+        if let Some(slot_count) = self.slot_count {
+            lot.slot_count = slot_count;
+        }
+        if let Some(timeout_s) = self.timeout_s {
+            lot.timeout_s = timeout_s;
+        }
+        if let Some(on_timeout) = self.on_timeout {
+            lot.on_timeout = on_timeout;
+        }
+        if let Some(fallback) = self.fallback {
+            lot.fallback = fallback;
+        }
+        if let Some(music_class) = self.music_class {
+            lot.music_class = non_empty(music_class);
+        }
+        if let Some(announce_slot) = self.announce_slot {
+            lot.announce_slot = announce_slot;
+        }
+        lot
+    }
+}
+
 /// Slot occupato nella vista dal vivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct LiveSlot {
     pub slot: u32,
     pub state: ParkState,
@@ -73,7 +132,7 @@ pub struct LiveSlot {
 }
 
 /// Slot occupati di un lotto con il suo timeout, in ordine di slot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ParkingLive {
     pub name: String,
     pub timeout_s: u32,
@@ -159,18 +218,45 @@ pub async fn update(
     // Prima l'esistenza: un lotto inesistente è 404 anche con campi non validi.
     let current = get(state, tenant, name).await?;
     let lot = input.into_lot(name);
-    match domain::update_lot(&tenant.db, &lot).await {
-        Ok(true) => {}
-        Ok(false) => return Err(ServiceError::NotFound),
-        Err(TelephonyError::Conflict(_)) => {
-            let occupied = occupied(tenant, name).await?;
-            return Err(busy_error(occupied_in_removed_range(
-                &current, &lot, &occupied,
-            )));
-        }
-        Err(error) => return Err(write_error(error)),
-    }
+    replace(tenant, &current, &lot).await?;
     regenerate_and_reload(state).await
+}
+
+/// Modifica parziale della v1: i campi presenti sul lotto salvato, tutto
+/// controllato dal dominio prima della scrittura (formati, numeri, slot
+/// occupati tolti: `InUse` come [`update`]), una rigenerazione. Torna il
+/// lotto scritto. Le funzioni del pannello non cambiano.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: ParkingLotPatch,
+) -> Result<ParkingLot, ServiceError> {
+    let current = get(state, tenant, name).await?;
+    let lot = changes.apply(&current);
+    replace(tenant, &current, &lot).await?;
+    regenerate_and_reload(state).await?;
+    Ok(lot)
+}
+
+/// Sostituisce `current` con `lot` (stesso nome); `InUse` con gli slot
+/// occupati che `lot` non avrebbe più.
+async fn replace(
+    tenant: &TenantContext,
+    current: &ParkingLot,
+    lot: &ParkingLot,
+) -> Result<(), ServiceError> {
+    match domain::update_lot(&tenant.db, lot).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ServiceError::NotFound),
+        Err(TelephonyError::Conflict(_)) => {
+            let occupied = occupied(tenant, &lot.name).await?;
+            Err(busy_error(occupied_in_removed_range(
+                current, lot, &occupied,
+            )))
+        }
+        Err(error) => Err(write_error(error)),
+    }
 }
 
 /// `InUse` con gli slot occupati.

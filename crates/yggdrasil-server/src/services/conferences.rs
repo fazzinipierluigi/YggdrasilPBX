@@ -16,6 +16,7 @@ use super::{ServiceError, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 use yggdrasil_ari::ActiveCalls;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::cdr::number::normalize;
@@ -96,8 +97,96 @@ impl RoomInput {
     }
 }
 
+/// Modifica parziale della v1 (spec 7b §12): un campo assente resta com'è.
+/// `user_pin`/`admin_pin`: `Some(Some(pin))` lo imposta, `Some(None)` (o
+/// vuoto) lo toglie. `music_class: Some(None)` (o vuota) toglie la classe;
+/// `record_announce_sound: Some(None)` (o vuoto) torna all'avviso
+/// predefinito. `Debug` oscura i PIN.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RoomPatch {
+    pub name: Option<String>,
+    pub user_pin: Option<Option<String>>,
+    pub admin_pin: Option<Option<String>>,
+    pub max_members: Option<u32>,
+    pub wait_for_admin: Option<bool>,
+    pub end_on_admin_leave: Option<bool>,
+    pub muted_on_join: Option<bool>,
+    pub announce_count: Option<bool>,
+    pub join_leave_sound: Option<bool>,
+    pub music_class: Option<Option<String>>,
+    pub trunk_reachable: Option<bool>,
+    pub record: Option<bool>,
+    pub record_announce_sound: Option<Option<String>>,
+}
+
+/// Come appare un PIN nel `Debug`: mai il valore.
+fn hidden_pin(pin: &Option<Option<String>>) -> &'static str {
+    match pin {
+        Some(Some(_)) => "<oscurato>",
+        Some(None) => "<tolto>",
+        None => "<assente>",
+    }
+}
+
+impl std::fmt::Debug for RoomPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomPatch")
+            .field("name", &self.name)
+            .field("user_pin", &hidden_pin(&self.user_pin))
+            .field("admin_pin", &hidden_pin(&self.admin_pin))
+            .field("max_members", &self.max_members)
+            .field("wait_for_admin", &self.wait_for_admin)
+            .field("end_on_admin_leave", &self.end_on_admin_leave)
+            .field("muted_on_join", &self.muted_on_join)
+            .field("announce_count", &self.announce_count)
+            .field("join_leave_sound", &self.join_leave_sound)
+            .field("music_class", &self.music_class)
+            .field("trunk_reachable", &self.trunk_reachable)
+            .field("record", &self.record)
+            .field("record_announce_sound", &self.record_announce_sound)
+            .finish()
+    }
+}
+
+impl RoomPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// La sala `current` con i campi presenti cambiati.
+    fn apply(self, current: &ConferenceRoom) -> ConferenceRoom {
+        let pin = |change: Option<Option<String>>, saved: &Option<Secret>| match change {
+            Some(pin) => super::non_empty(pin).map(|pin| Secret::new(&pin)),
+            None => saved.clone(),
+        };
+        let mut room = current.clone();
+        if let Some(name) = self.name {
+            room.name = name;
+        }
+        room.user_pin = pin(self.user_pin, &current.user_pin);
+        room.admin_pin = pin(self.admin_pin, &current.admin_pin);
+        room.max_members = self.max_members.unwrap_or(room.max_members);
+        room.wait_for_admin = self.wait_for_admin.unwrap_or(room.wait_for_admin);
+        room.end_on_admin_leave = self.end_on_admin_leave.unwrap_or(room.end_on_admin_leave);
+        room.muted_on_join = self.muted_on_join.unwrap_or(room.muted_on_join);
+        room.announce_count = self.announce_count.unwrap_or(room.announce_count);
+        room.join_leave_sound = self.join_leave_sound.unwrap_or(room.join_leave_sound);
+        if let Some(music_class) = self.music_class {
+            room.music_class = super::non_empty(music_class);
+        }
+        room.trunk_reachable = self.trunk_reachable.unwrap_or(room.trunk_reachable);
+        room.record = self.record.unwrap_or(room.record);
+        if let Some(sound) = self.record_announce_sound {
+            room.record_announce_sound =
+                super::non_empty(sound.map(|sound| sound.trim().to_string()));
+        }
+        room
+    }
+}
+
 /// Un partecipante nella vista dal vivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct LiveParticipant {
     /// Canale ARI: l'argomento dei comandi.
     pub channel: String,
@@ -112,7 +201,7 @@ pub struct LiveParticipant {
 }
 
 /// Vista dal vivo di una sala.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ConferenceLive {
     pub number: String,
     pub name: String,
@@ -219,13 +308,35 @@ pub async fn update(
     // validi.
     let current = find(tenant, number).await?;
     let room = input.into_room(number, Some(&current));
-    match domain::update_room(&tenant.db, &room).await {
-        Ok(true) => {}
-        Ok(false) => return Err(ServiceError::NotFound),
-        Err(error) => return Err(write_error(error, "name")),
-    }
+    replace(tenant, &room).await?;
     regenerate_and_reload(state).await?;
     Ok(ConferenceRoomView::from(&room))
+}
+
+/// Modifica parziale della v1: i campi presenti sulla sala salvata, tutte
+/// le regole del dominio controllate prima della scrittura (PIN numerici,
+/// partecipanti, sala raggiungibile da trunk), una rigenerazione. Le
+/// funzioni del pannello non cambiano.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    changes: RoomPatch,
+) -> Result<ConferenceRoomView, ServiceError> {
+    let current = find(tenant, number).await?;
+    let room = changes.apply(&current);
+    replace(tenant, &room).await?;
+    regenerate_and_reload(state).await?;
+    Ok(ConferenceRoomView::from(&room))
+}
+
+/// Sostituisce la sala `room.number` con `room`, controllata dal dominio.
+async fn replace(tenant: &TenantContext, room: &ConferenceRoom) -> Result<(), ServiceError> {
+    match domain::update_room(&tenant.db, room).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ServiceError::NotFound),
+        Err(error) => Err(write_error(error, "name")),
+    }
 }
 
 /// Cancella la sala `number`; `InUse` con chi la usa.

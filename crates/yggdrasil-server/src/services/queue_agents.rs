@@ -18,6 +18,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
+use utoipa::ToSchema;
 use yggdrasil_db::{MongoContext, TenantSlug};
 use yggdrasil_telephony::queue::{self as domain, Queue, QueueAgentCopy};
 
@@ -36,7 +37,7 @@ const IN_CALL_STATES: [&str; 6] = [
 ];
 
 /// Un operatore della coda, fisso o autorizzato, come appare dal vivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AgentLive {
     pub extension: String,
     pub logged_in: bool,
@@ -45,8 +46,8 @@ pub struct AgentLive {
     pub static_member: bool,
 }
 
-/// Stato dal vivo della coda.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Stato dal vivo della coda: operatori e chiamate in attesa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct QueueLive {
     pub agents: Vec<AgentLive>,
     pub waiting: u32,
