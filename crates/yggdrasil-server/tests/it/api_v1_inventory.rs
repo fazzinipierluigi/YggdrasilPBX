@@ -162,6 +162,7 @@ fn all_routes_contains_v1_routes() {
         yggdrasil_server::api_v1::voicemail::ROUTES,
         yggdrasil_server::api_v1::recordings::ROUTES,
         yggdrasil_server::api_v1::queues::ROUTES,
+        yggdrasil_server::api_v1::phones::ROUTES,
     ];
     let expected = base.len() + modules.iter().map(|routes| routes.len()).sum::<usize>();
     assert_eq!(all.len(), expected);
