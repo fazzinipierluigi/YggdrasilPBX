@@ -73,6 +73,57 @@ impl RingGroupInput {
     }
 }
 
+/// Modifica parziale della v1 (spec 7b §9): un campo assente resta com'è;
+/// per `number`, `cid_prefix` ed `external_class` `Some(None)` (o vuoto)
+/// toglie; `members` sostituisce l'elenco intero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RingGroupPatch {
+    pub number: Option<Option<String>>,
+    pub strategy: Option<RingStrategy>,
+    pub members: Option<Vec<RingMember>>,
+    pub ring_s: Option<u8>,
+    pub no_answer: Option<Destination>,
+    pub cid_prefix: Option<Option<String>>,
+    pub confirm_external: Option<bool>,
+    pub external_class: Option<Option<String>>,
+}
+
+impl RingGroupPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `group` con i campi presenti sostituiti.
+    fn apply(self, mut group: RingGroup) -> RingGroup {
+        if let Some(number) = self.number {
+            group.number = non_empty(number);
+        }
+        if let Some(strategy) = self.strategy {
+            group.strategy = strategy;
+        }
+        if let Some(members) = self.members {
+            group.members = members;
+        }
+        if let Some(ring_s) = self.ring_s {
+            group.ring_s = ring_s;
+        }
+        if let Some(no_answer) = self.no_answer {
+            group.no_answer = no_answer;
+        }
+        if let Some(cid_prefix) = self.cid_prefix {
+            group.cid_prefix = non_empty(cid_prefix);
+        }
+        if let Some(confirm_external) = self.confirm_external {
+            group.confirm_external = confirm_external;
+        }
+        if let Some(external_class) = self.external_class {
+            group.external_class = non_empty(external_class);
+        }
+        group
+    }
+}
+
 fn write_error(error: TelephonyError) -> ServiceError {
     match error {
         TelephonyError::AlreadyExists => ServiceError::Duplicate { field: "number" },
@@ -149,6 +200,29 @@ pub async fn update(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await
+}
+
+/// Modifica parziale (v1): legge il gruppo, unisce i campi presenti, valida
+/// il gruppo intero col dominio prima di scrivere e rigenera una volta.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: RingGroupPatch,
+) -> Result<RingGroupInfo, ServiceError> {
+    let current = domain::find_ring_group(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let merged = changes.apply(current);
+    let updated = domain::update_ring_group(&tenant.db, &merged)
+        .await
+        .map_err(write_error)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await?;
+    get(state, tenant, name).await
 }
 
 /// `InUse` con chi ha il ring group come destinazione.

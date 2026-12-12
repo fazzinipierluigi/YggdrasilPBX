@@ -64,6 +64,21 @@ pub struct SoundChanges {
     pub phone_code: Option<String>,
 }
 
+/// Modifica parziale della v1 (spec 7b §7): un campo assente resta com'è,
+/// `Some(None)` (o vuoto) lo toglie.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundPatch {
+    pub description: Option<Option<String>>,
+    pub phone_code: Option<Option<String>>,
+}
+
+impl SoundPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        self.description.is_none() && self.phone_code.is_none()
+    }
+}
+
 fn write_error(error: TelephonyError) -> ServiceError {
     match error {
         TelephonyError::AlreadyExists => ServiceError::Duplicate { field: "name" },
@@ -314,6 +329,42 @@ pub async fn update(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await
+}
+
+/// Modifica parziale (v1): legge l'audio, unisce i campi presenti, scrive
+/// (il dominio valida il codice telefono prima di scrivere) e rigenera una
+/// volta.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: SoundPatch,
+) -> Result<SoundInfo, ServiceError> {
+    let current = domain::find_sound(&tenant.db, name)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let description = match changes.description {
+        Some(description) => non_empty(description),
+        None => current.description,
+    };
+    let phone_code = match changes.phone_code {
+        Some(code) => non_empty(code),
+        None => current.phone_code,
+    };
+    let updated = domain::update_sound(
+        &tenant.db,
+        name,
+        description.as_deref(),
+        phone_code.as_deref(),
+    )
+    .await
+    .map_err(write_error)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await?;
+    get(state, tenant, name).await
 }
 
 /// `InUse` con chi usa l'audio. Cancellata la voce, toglie i file.

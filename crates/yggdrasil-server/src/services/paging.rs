@@ -41,6 +41,53 @@ impl PageGroupInput {
     }
 }
 
+/// Modifica parziale della v1 (spec 7b §10): un campo assente resta com'è;
+/// `members` e `allowed_classes` sostituiscono l'elenco intero (`[]` di
+/// classi = tutte).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageGroupPatch {
+    pub number: Option<String>,
+    pub members: Option<Vec<String>>,
+    pub mode: Option<PageMode>,
+    pub skip_busy: Option<bool>,
+    pub auto_answer: Option<AutoAnswer>,
+    pub max_seconds: Option<u32>,
+    pub allowed_classes: Option<Vec<String>>,
+}
+
+impl PageGroupPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `group` con i campi presenti sostituiti.
+    fn apply(self, mut group: PageGroup) -> PageGroup {
+        if let Some(number) = self.number {
+            group.number = number;
+        }
+        if let Some(members) = self.members {
+            group.members = members;
+        }
+        if let Some(mode) = self.mode {
+            group.mode = mode;
+        }
+        if let Some(skip_busy) = self.skip_busy {
+            group.skip_busy = skip_busy;
+        }
+        if let Some(auto_answer) = self.auto_answer {
+            group.auto_answer = auto_answer;
+        }
+        if let Some(max_seconds) = self.max_seconds {
+            group.max_seconds = max_seconds;
+        }
+        if let Some(allowed_classes) = self.allowed_classes {
+            group.allowed_classes = allowed_classes;
+        }
+        group
+    }
+}
+
 fn write_error(error: TelephonyError) -> ServiceError {
     match error {
         TelephonyError::AlreadyExists => ServiceError::Duplicate { field: "number" },
@@ -109,6 +156,26 @@ pub async fn update(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await
+}
+
+/// Modifica parziale (v1): legge il gruppo, unisce i campi presenti, valida
+/// il gruppo intero col dominio prima di scrivere e rigenera una volta.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    changes: PageGroupPatch,
+) -> Result<PageGroup, ServiceError> {
+    let current = get(state, tenant, name).await?;
+    let merged = changes.apply(current);
+    let updated = domain::update_page_group(&tenant.db, &merged)
+        .await
+        .map_err(write_error)?;
+    if !updated {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await?;
+    get(state, tenant, name).await
 }
 
 pub async fn delete(
