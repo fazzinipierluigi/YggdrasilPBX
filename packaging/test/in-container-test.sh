@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -75,6 +75,11 @@
 #        gira dopo la f4f con login propri, usa gli aiuti delle 16b, 16c e
 #        16h (v1, v1_show, reload_ok_since, sipp_relay, ast_cli…) e
 #        l'operazione f4g-audit di mongo_rec
+#   f4h: 16c (tenant acme e beta, mrossi in tutti e due, trunk prov approvato,
+#        telefoni SIPp, amministratore della piattaforma); gira dopo la f4g
+#        con login propri, usa gli aiuti delle 16b, 16c e 16h (v1, v1_show,
+#        reload_ok_since, sipp_relay, ast_cli…), il telefono vmphone.py e le
+#        operazioni f4h-ruolo, f4h-ruolo-via e f4h-audit di mongo_rec
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -482,9 +487,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -18983,6 +18988,570 @@ rm -f /root/ui-f4g-*
 
 else
     skip_section f4g
+fi
+if want f4h; then
+echo "== f4h. applicazioni di chiamata e code nella v1: contratto, audio dal token, coda e operatori, ring group e IVR, parcheggio e paging, conferenza, casella vocale, registrazioni, pannello, tenant, audit e riservatezza"
+# Spec della configurazione del tenant, parte b (Fase 4, pezzo 7b), §26
+# (sezione scritta dal Task 8 del piano): gira dopo la f4g e prima dei
+# controlli finali; chiede solo la 16c (tenant acme e beta, mrossi in tutti e
+# due, trunk prov approvato, telefoni SIPp, amministratore della
+# piattaforma). Login nuovi per f4h-admin in acme, mrossi in beta e la
+# piattaforma (reload_ok_since).
+#
+# Le richieste di configurazione arrivano dalla v1 col token dell'applicazione
+# f4h-app (Sounds, Ivr, RingGroups, Paging, Parking, Conferences, Queues,
+# Voicemail, Extensions e Routes: Scrittura; CallRecordings e PersonalData:
+# Lettura), letto da un file d'intestazioni (f4h_api); f4h-lettore ha solo
+# Queues e Voicemail: Elenco. Chi concede CallRecordings e PersonalData
+# all'applicazione deve averli: mrossi (tenant-admin) ha Nessuno, quindi
+# l'operazione f4h-ruolo di mongo_rec crea in acme il ruolo f4h-privacy (le
+# grant di tenant-admin con CallRecordings: Scrittura e PersonalData:
+# Lettura) e l'utente f4h-admin; con la sua sessione si creano le
+# applicazioni, si cancella la registrazione (il token ha solo Lettura) e si
+# provano le rotte del pannello.
+#
+# Segreti: i PIN della sala e della casella e le password SIP stanno solo in
+# file root 600 sotto $f4h_tmp; le richieste che li portano leggono il corpo
+# da lì. Il numero del chiamante del messaggio (0699887766) si confronta con
+# grep -c, mai stampato.
+#
+# Gli interni 182 (telefono vmphone.py, porta 5125) e 184 (senza telefono);
+# il provider è un telefono vmphone.py sulla porta 5127 del container del
+# provider. Valori: DID 0612000182 (rotta f4hin), ring group f4hrg (731), IVR
+# f4hivr (732), paging f4hpage (733), lotto f4hlotto (735, slot 736-737),
+# coda 831, sala 862, audio f4hbenvenuto; variabili e file con il prefisso
+# f4h_ (/root/ui-f4h-*, $f4h_tmp, telefoni f4h-*).
+f4h_ext=182
+f4h_ext2=184
+f4h_port=5125
+f4h_port_pv=5127
+f4h_did=0612000182
+f4h_caller=0699887766
+f4h_tmp=/var/tmp/f4h
+
+f4h_routes_expected='DELETE /api/v1/conference-rooms/{number}|DELETE /api/v1/ivrs/{name}|DELETE /api/v1/page-groups/{name}|DELETE /api/v1/parking-lots/{name}|DELETE /api/v1/queues/{number}|DELETE /api/v1/recordings/{id}|DELETE /api/v1/ring-groups/{name}|DELETE /api/v1/sounds/{name}|DELETE /api/v1/voicemail-boxes/{number}/messages/{id}|GET /api/v1/conference-rooms|GET /api/v1/conference-rooms/{number}|GET /api/v1/conference-rooms/{number}/live|GET /api/v1/extensions/{number}/voicemail|GET /api/v1/ivrs|GET /api/v1/ivrs/{name}|GET /api/v1/page-groups|GET /api/v1/page-groups/{name}|GET /api/v1/parking-lots|GET /api/v1/parking-lots/{name}|GET /api/v1/parking-lots/{name}/live|GET /api/v1/queues|GET /api/v1/queues/{number}|GET /api/v1/queues/{number}/live|GET /api/v1/recordings|GET /api/v1/recordings/{id}|GET /api/v1/recordings/{id}/audio|GET /api/v1/ring-groups|GET /api/v1/ring-groups/{name}|GET /api/v1/settings/recordings|GET /api/v1/settings/recordings/retention-preview|GET /api/v1/sounds|GET /api/v1/sounds/{name}|GET /api/v1/sounds/{name}/file|GET /api/v1/voicemail-boxes|GET /api/v1/voicemail-boxes/{number}/messages|GET /api/v1/voicemail-boxes/{number}/messages/{id}/audio|PATCH /api/v1/conference-rooms/{number}|PATCH /api/v1/extensions/{number}/voicemail|PATCH /api/v1/ivrs/{name}|PATCH /api/v1/page-groups/{name}|PATCH /api/v1/parking-lots/{name}|PATCH /api/v1/queues/{number}|PATCH /api/v1/ring-groups/{name}|PATCH /api/v1/settings/recordings|PATCH /api/v1/sounds/{name}|PATCH /api/v1/voicemail-boxes/{number}/messages/{id}|POST /api/v1/conference-rooms|POST /api/v1/conference-rooms/{number}/end|POST /api/v1/conference-rooms/{number}/lock|POST /api/v1/conference-rooms/{number}/participants/{channel}/kick|POST /api/v1/conference-rooms/{number}/participants/{channel}/mute|POST /api/v1/conference-rooms/{number}/participants/{channel}/unmute|POST /api/v1/conference-rooms/{number}/unlock|POST /api/v1/ivrs|POST /api/v1/page-groups|POST /api/v1/parking-lots|POST /api/v1/queues|POST /api/v1/queues/{number}/agents/{extension}/login|POST /api/v1/queues/{number}/agents/{extension}/logout|POST /api/v1/queues/{number}/agents/{extension}/pause|POST /api/v1/queues/{number}/agents/{extension}/resume|POST /api/v1/ring-groups|POST /api/v1/sounds|PUT /api/v1/sounds/{name}/file'
+
+# f4h_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4h-; corpo in /root/ui-f4h-<nome>.body.
+f4h_v1() {
+    v1 "f4h-$1" "${@:2}"
+}
+# f4h_api <nome> <metodo> <percorso> [JSON o @file]: v1 col token di f4h-app,
+# letto dal file d'intestazioni $f4h_auth; stampa il codice HTTP.
+f4h_api() {
+    local -a args=(-X "$2" -H "@$f4h_auth")
+    [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
+    ui_request "f4h-$1" "${args[@]}" "$ui_base$3"
+}
+# f4h_get <nome> <espressione Python su d>: valore dal corpo di
+# /root/ui-f4h-<nome>.body.
+f4h_get() {
+    json_get "/root/ui-f4h-$1.body" "$2"
+}
+# f4h_err <nome>: codice e campo dell'errore della v1.
+f4h_err() {
+    f4h_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4h_show <nome> <stato>: diagnostica prima di un controllo (v1_show: segreti
+# oscurati), con token e numeri di nove cifre e più oscurati.
+f4h_show() {
+    v1_show "f4h-$1" "$2" | sed -E 's/yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}/***/g; s/[0-9+]{9,}/***/g'
+}
+# f4h_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
+# nulla.
+f4h_login() {
+    local status
+    status=$(ui_request "f4h-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4h-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4h-$1"
+    fi
+    return 0
+}
+# f4h_not_json <nome>: il corpo di /root/ui-f4h-<nome>.body non è JSON.
+f4h_not_json() {
+    ! python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "/root/ui-f4h-$1.body" 2>/dev/null
+}
+# f4h_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
+# l'applicazione (sessione di f4h-admin) e un token, scritto nel file
+# d'intestazioni (root 600, mai stampato); stampa l'id dell'applicazione.
+f4h_app() {
+    local status id
+    status=$(f4h_v1 "$1" POST /api/v1/applications "$f4h_priv" "{\"name\":\"$2\",\"grants\":$3}")
+    f4h_show "$1" "$status" >&2
+    id=$(f4h_get "$1" 'd["id"]')
+    status=$(f4h_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4h_priv" '{"label":"f4h"}')
+    echo "   | f4h-$1-token: $status" >&2
+    if [ "$status" = 201 ]; then
+        (umask 077 && json_get "/root/ui-f4h-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
+    fi
+    rm -f "/root/ui-f4h-$1-token.body"
+    echo "$id"
+}
+# f4h_keep_secret <nome> <file>: sip_password del corpo nel file (root 600),
+# poi il corpo sparisce; vero se il file non è vuoto.
+f4h_keep_secret() {
+    (umask 077 && json_get "/root/ui-f4h-$1.body" 'd["sip_password"]' >"$2")
+    rm -f "/root/ui-f4h-$1.body"
+    [ -s "$2" ]
+}
+# f4h_secret <file> <cifre>: numero casuale di <cifre> cifre (la prima non è
+# zero) nel file (root 600).
+f4h_secret() {
+    (umask 077 && python3 -c 'import secrets, sys; n = int(sys.argv[1]); print(secrets.randbelow(9 * 10 ** (n - 1)) + 10 ** (n - 1))' "$2" >"$1")
+}
+# f4h_ctl <tel|prov> <telefono> <comando…>: un comando al telefono
+# vmphone.py (vedi il suo elenco), ok se risponde «ok».
+f4h_ctl() {
+    local box=$1 name=$2 seq
+    shift 2
+    seq=$(($(cat "$f4h_tmp/seq" 2>/dev/null || echo 0) + 1))
+    echo "$seq" >"$f4h_tmp/seq"
+    sipp_relay "$box" ctl "$name" "$seq" "$@"
+}
+# f4h_phone <telefono> <interno> <porta>: avvia il telefono vmphone.py
+# dell'interno (password dal file $f4h_tmp/sip-<interno>) e lo registra.
+f4h_phone() {
+    sipp_relay tel pystart "$1" vmphone.py --pbx "$pbx" "--user=$tenant_slug-$2" \
+        "--password=$(cat "$f4h_tmp/sip-$2")" --port "$3" --name "$1" || return 1
+    f4h_ctl tel "$1" reg
+}
+# f4h_file <nome> <percorso> <Content-Type> <file>: PUT del file grezzo col
+# token di f4h-app; stampa il codice HTTP.
+f4h_file() {
+    ui_request "f4h-$1" -X PUT -H "@$f4h_auth" -H "Content-Type: $3" --data-binary "@$4" "$ui_base$2"
+}
+# f4h_queue_has <testo>: la coda 831 caricata in Asterisk contiene il testo.
+f4h_queue_has() {
+    local out
+    out=$(ast_cli "queue show $tenant_slug-831" 2>/dev/null) || true
+    grep -qF -- "$1" <<<"$out"
+}
+# f4h_agent <interno> <espressione Python su a>: l'operatore della coda 831
+# (GET …/live col token) soddisfa l'espressione.
+f4h_agent() {
+    [ "$(f4h_api coda-live GET /api/v1/queues/831/live)" = "200" ] &&
+        [ "$(f4h_get coda-live "next((bool($2) for a in d[\"agents\"] if a[\"extension\"] == \"$1\"), False)")" = "True" ]
+}
+# f4h_msgs_are <numero>: i messaggi della casella 182 (token di f4h-app).
+f4h_msgs_are() {
+    [ "$(f4h_api messaggi GET "/api/v1/voicemail-boxes/$f4h_ext/messages?limit=200")" = "200" ] &&
+        [ "$(f4h_get messaggi 'len(d["items"])')" = "$1" ]
+}
+# f4h_rec_found: la prima registrazione dell'interno 182 (token di f4h-app).
+f4h_rec_found() {
+    [ "$(f4h_api rec-elenco GET "/api/v1/recordings?extension=$f4h_ext&limit=1")" = "200" ] &&
+        [ "$(f4h_get rec-elenco 'len(d["items"])')" = "1" ]
+}
+# f4h_call <tasti> <secondi>: il telefono del provider chiama il DID della
+# rotta f4hin, preme i tasti e resta in linea per <secondi>, poi chiude. Il
+# telefono 182 risponde (mode answer) e deve vedere la chiamata.
+f4h_call() {
+    f4h_ctl prov f4h-pv call "$f4h_did" || return 1
+    f4h_ctl prov f4h-pv sleep 1 || return 1
+    f4h_ctl prov f4h-pv dtmf "$1" || return 1
+    f4h_ctl prov f4h-pv sleep "$2" || return 1
+    f4h_ctl prov f4h-pv bye
+}
+# f4h_restore: pulizia anche se un controllo fallisce: telefoni fermati.
+f4h_restore() {
+    f4h_ctl tel f4h-182 quit >/dev/null 2>&1 || true
+    f4h_ctl prov f4h-pv quit >/dev/null 2>&1 || true
+}
+
+echo "-- 1. preparazione e contratto: ruolo e login, applicazioni f4h-app e f4h-lettore; le 64 rotte nell'OpenAPI, 200 e 403 con f4h-lettore, 401 senza credenziale, le rotte vecchie senza 2xx né JSON"
+rm -rf "$f4h_tmp"
+mkdir -p "$f4h_tmp"
+chmod 0700 "$f4h_tmp"
+restore_on_exit=f4h_restore
+f4h_auth="$f4h_tmp/token-app.hdr"
+f4h_auth_reader="$f4h_tmp/token-lettore.hdr"
+check "ruolo f4h-privacy e utente f4h-admin creati in MongoDB" mongo_rec f4h-ruolo
+cp "$rec_relay_file" "$f4h_tmp/ruolo.txt"
+f4h_uid=$(sed -n 's/^f4h-ruolo-creato //p' "$f4h_tmp/ruolo.txt")
+f4h_priv=$(f4h_login login-admin "$tenant_slug" f4h-admin password123)
+check "login di f4h-admin in acme: cookie ygg_session" test -n "$f4h_priv" -a -n "$f4h_uid"
+f4h_beta=$(f4h_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4h_beta"
+ui_request f4h-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4h-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+f4h_app_id=$(f4h_app app f4h-app \
+    '[{"module":"Sounds","level":"Scrittura"},{"module":"Ivr","level":"Scrittura"},{"module":"RingGroups","level":"Scrittura"},{"module":"Paging","level":"Scrittura"},{"module":"Parking","level":"Scrittura"},{"module":"Conferences","level":"Scrittura"},{"module":"Queues","level":"Scrittura"},{"module":"Voicemail","level":"Scrittura"},{"module":"Extensions","level":"Scrittura"},{"module":"Routes","level":"Scrittura"},{"module":"CallRecordings","level":"Lettura"},{"module":"PersonalData","level":"Lettura"}]' "$f4h_auth")
+check "applicazione f4h-app (dodici moduli, CallRecordings e PersonalData: Lettura) con un token (root 600)" \
+    test -n "$f4h_app_id" -a "$(stat -c '%U %a' "$f4h_auth" 2>/dev/null)" = "root 600" -a -s "$f4h_auth"
+f4h_reader_id=$(f4h_app app-lettore f4h-lettore '[{"module":"Queues","level":"Elenco"},{"module":"Voicemail","level":"Elenco"}]' "$f4h_auth_reader")
+check "applicazione f4h-lettore (Queues e Voicemail: Elenco) con un token" test -n "$f4h_reader_id" -a -s "$f4h_auth_reader"
+ui_status=$(f4h_v1 openapi GET /api/v1/openapi.json -)
+f4h_out=$(f4h_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p.startswith(("/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/settings/recordings")) or p == "/api/v1/extensions/{number}/voicemail")))')
+echo "   | f4h-openapi: $ui_status, $(tr '|' '\n' <<<"$f4h_out" | grep -c .) rotte di 7b"
+diff <(tr '|' '\n' <<<"$f4h_routes_expected") <(tr '|' '\n' <<<"$f4h_out") | sed 's/^/   | /' || true
+check "GET /api/v1/openapi.json -> 200 con le 64 rotte di 7b, né una di più né una di meno" \
+    test "$ui_status $f4h_out" = "200 $f4h_routes_expected"
+ui_status=$(ui_request f4h-lettore-elenco -X GET -H "@$f4h_auth_reader" "$ui_base/api/v1/queues")
+f4h_show lettore-elenco "$ui_status"
+check "GET /api/v1/queues col token di f4h-lettore -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request f4h-lettore-crea -X POST -H "@$f4h_auth_reader" -H 'Content-Type: application/json' \
+    --data '{"number":"831","display_name":"Non creata","strategy":"ring_all"}' "$ui_base/api/v1/queues")
+f4h_show lettore-crea "$ui_status"
+check "POST /api/v1/queues col token di f4h-lettore -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4h_err lettore-crea)" = "403 ('forbidden', None)"
+ui_status=$(ui_request f4h-senza -X GET "$ui_base/api/v1/queues")
+f4h_show senza "$ui_status"
+check "GET /api/v1/queues senza credenziale -> 401 (stato $ui_status)" test "$ui_status" = "401"
+for f4h_path in sounds ivrs ring-groups page-groups parking-lots conference-rooms voicemail-boxes recordings queues extensions/101/voicemail settings/recordings; do
+    ui_status=$(ui_request f4h-vecchia -X GET -H "Cookie: $f4h_priv" "$ui_base/$tenant_slug/$f4h_path")
+    echo "   | f4h-vecchia /$tenant_slug/$f4h_path: $ui_status $(head -c 80 /root/ui-f4h-vecchia.body | tr '\n' ' ')"
+    check "rotta vecchia GET /$tenant_slug/$f4h_path: nessun 2xx né corpo JSON (stato $ui_status)" \
+        eval 'case "$ui_status" in 2??) false ;; *) f4h_not_json vecchia ;; esac'
+done
+
+echo "-- 2. audio dal token: f4hbenvenuto creato in attesa, WAV caricato (durata > 0) e riletto; un file di testo è 422 su file senza testo di libreria e lascia il file di prima; oltre il limite 413"
+python3 -c '
+import math, struct, sys, wave
+w = wave.open(sys.argv[1], "wb")
+w.setnchannels(1)
+w.setsampwidth(2)
+w.setframerate(8000)
+w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * n / 8000))) for n in range(8000)))
+w.close()
+' "$f4h_tmp/benvenuto.wav"
+echo "questo non e un file audio" >"$f4h_tmp/testo.txt"
+head -c $((21 * 1024 * 1024)) /dev/zero >"$f4h_tmp/grande.wav"
+ui_status=$(f4h_api suono POST /api/v1/sounds '{"name":"f4hbenvenuto","description":"Benvenuto F4h"}')
+f4h_show suono "$ui_status"
+check "POST /api/v1/sounds f4hbenvenuto (f4h-app) -> 201 in attesa, durata 0 (stato $ui_status)" \
+    test "$ui_status $(f4h_get suono '(d["origin"], d["duration_ms"])')" = "201 ('pending', 0)"
+ui_status=$(f4h_file suono-file /api/v1/sounds/f4hbenvenuto/file audio/wav "$f4h_tmp/benvenuto.wav")
+f4h_show suono-file "$ui_status"
+check "PUT /api/v1/sounds/f4hbenvenuto/file (WAV) -> 200 con duration_ms > 0 (stato $ui_status)" \
+    test "$ui_status $(f4h_get suono-file 'd["duration_ms"] > 0')" = "200 True"
+f4h_dur=$(f4h_get suono-file 'd["duration_ms"]')
+ui_status=$(f4h_api suono-letto GET /api/v1/sounds/f4hbenvenuto/file)
+echo "   | f4h-suono-letto: $ui_status $(head -c 4 /root/ui-f4h-suono-letto.body | tr -c 'A-Za-z' '.') $(header_values f4h-suono-letto content-type)"
+check "GET /api/v1/sounds/f4hbenvenuto/file -> 200 audio/wav che comincia con RIFF (stato $ui_status)" \
+    test "$ui_status $(header_values f4h-suono-letto content-type | tr -d '\r') $(head -c 4 /root/ui-f4h-suono-letto.body)" = "200 audio/wav RIFF"
+ui_status=$(f4h_file suono-testo /api/v1/sounds/f4hbenvenuto/file audio/wav "$f4h_tmp/testo.txt")
+f4h_show suono-testo "$ui_status"
+check "PUT del file di testo -> 422 validation su file (stato $ui_status)" \
+    test "$ui_status $(f4h_err suono-testo)" = "422 ('validation', 'file')"
+check "il 422 non riporta testo della libreria di decodifica (grep -c: $(grep -ciE 'symphonia|decodeerror|rubato|unsupported|probe' /root/ui-f4h-suono-testo.body || true))" \
+    test "$(grep -ciE 'symphonia|decodeerror|rubato|unsupported|probe' /root/ui-f4h-suono-testo.body || true)" = "0"
+ui_status=$(f4h_api suono-dopo GET /api/v1/sounds/f4hbenvenuto)
+f4h_show suono-dopo "$ui_status"
+check "il file di prima resta: la durata è ancora $f4h_dur ms (stato $ui_status)" \
+    test "$ui_status $(f4h_get suono-dopo 'd["duration_ms"]')" = "200 $f4h_dur"
+ui_status=$(f4h_file suono-grande /api/v1/sounds/f4hbenvenuto/file audio/wav "$f4h_tmp/grande.wav")
+f4h_show suono-grande "$ui_status"
+check "PUT di 21 MiB -> 413 (stato $ui_status)" test "$ui_status" = "413"
+rm -f "$f4h_tmp/grande.wav"
+
+echo "-- 3. coda e operatori: interni $f4h_ext e $f4h_ext2, coda 831 con i due; PATCH di join_sound, agent_ring_s e max_wait_s in una richiesta; PATCH con destinazione inesistente 422 senza cambiare nulla; pausa e ripresa di $f4h_ext2"
+f4h_t=$(date +%s)
+for f4h_n in "$f4h_ext" "$f4h_ext2"; do
+    ui_status=$(f4h_api "interno-$f4h_n" POST /api/v1/extensions "{\"number\":\"$f4h_n\",\"display_name\":\"Prova F4h $f4h_n\"}")
+    f4h_show "interno-$f4h_n" "$ui_status"
+    check "POST /api/v1/extensions $f4h_n (f4h-app) -> 201 con sip_password (stato $ui_status)" \
+        test "$ui_status $(f4h_get "interno-$f4h_n" 'bool(d.get("sip_password"))')" = "201 True"
+    check "password SIP di $f4h_n tenuta in un file root 600 (mai stampata)" \
+        f4h_keep_secret "interno-$f4h_n" "$f4h_tmp/sip-$f4h_n"
+done
+check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+check "gli endpoint $tenant_slug-$f4h_ext e $tenant_slug-$f4h_ext2 sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$tenant_slug-$f4h_ext" && ari_endpoint_exists "$tenant_slug-$f4h_ext2"'
+f4h_t=$(date +%s)
+ui_status=$(f4h_api coda POST /api/v1/queues "{\"number\":\"831\",\"display_name\":\"Coda F4h\",\"strategy\":\"ring_all\",\"members\":[\"$f4h_ext\",\"$f4h_ext2\"]}")
+f4h_show coda "$ui_status"
+check "POST /api/v1/queues 831 con $f4h_ext e $f4h_ext2 (f4h-app) -> 201 (stato $ui_status)" \
+    test "$ui_status $(f4h_get coda '(d["number"], d["members"])')" = "201 ('831', ['$f4h_ext', '$f4h_ext2'])"
+check "reload riuscito dopo la coda, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+f4h_t=$(date +%s)
+ui_status=$(f4h_api coda-imp PATCH /api/v1/queues/831 '{"join_sound":"f4hbenvenuto","agent_ring_s":10,"max_wait_s":120}')
+f4h_show coda-imp "$ui_status"
+check "PATCH /api/v1/queues/831 join_sound, agent_ring_s e max_wait_s in una richiesta -> 200 con i tre valori (stato $ui_status)" \
+    test "$ui_status $(f4h_get coda-imp '(d["join_sound"], d["agent_ring_s"], d["max_wait_s"])')" = "200 ('f4hbenvenuto', 10, 120)"
+check "reload riuscito dopo il PATCH della coda, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+ui_status=$(f4h_api coda-mai PATCH /api/v1/queues/831 '{"display_name":"Mai scritta","on_timeout":{"kind":"extension","number":"899"}}')
+f4h_show coda-mai "$ui_status"
+check "PATCH /api/v1/queues/831 con display_name nuovo e on_timeout verso 899 inesistente -> 422 (stato $ui_status: $(f4h_err coda-mai))" \
+    test "$ui_status" = "422"
+ui_status=$(f4h_api coda-resta GET /api/v1/queues/831)
+f4h_show coda-resta "$ui_status"
+check "la coda 831 resta com'era: nome, join_sound, max_wait_s e on_timeout (stato $ui_status)" \
+    test "$ui_status $(f4h_get coda-resta '(d["display_name"], d["join_sound"], d["max_wait_s"], d["on_timeout"])')" = "200 ('Coda F4h', 'f4hbenvenuto', 120, None)"
+check "Asterisk ha caricato la coda 831 con $f4h_ext2 entro 30 s" wait_for 30 f4h_queue_has "$f4h_ext2"
+ui_status=$(f4h_api coda-pausa POST "/api/v1/queues/831/agents/$f4h_ext2/pause")
+f4h_show coda-pausa "$ui_status"
+check "POST /api/v1/queues/831/agents/$f4h_ext2/pause -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "GET /api/v1/queues/831/live: $f4h_ext2 in pausa (entro 10 s)" wait_for 10 f4h_agent "$f4h_ext2" 'a["paused"]'
+echo "   | f4h-coda-live: $(f4h_get coda-live 'd')"
+ui_status=$(f4h_api coda-ripresa POST "/api/v1/queues/831/agents/$f4h_ext2/resume")
+f4h_show coda-ripresa "$ui_status"
+check "POST /api/v1/queues/831/agents/$f4h_ext2/resume -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "GET /api/v1/queues/831/live: $f4h_ext2 non più in pausa (entro 10 s)" wait_for 10 f4h_agent "$f4h_ext2" 'not a["paused"]'
+
+echo "-- 4. ring group e IVR: f4hrg (731) con $f4h_ext, f4hivr (732) con benvenuto f4hbenvenuto, tasto 1 -> coda 831, 2 -> f4hrg, 3 -> $f4h_ext; rotta f4hin ($f4h_did -> f4hivr); il provider chiama il DID e preme 1: risponde $f4h_ext"
+f4h_t=$(date +%s)
+ui_status=$(f4h_api rg POST /api/v1/ring-groups "{\"name\":\"f4hrg\",\"number\":\"731\",\"strategy\":\"all\",\"members\":[{\"extension\":\"$f4h_ext\"}],\"ring_s\":15,\"no_answer\":{\"kind\":\"hangup\",\"number\":\"\"}}")
+f4h_show rg "$ui_status"
+check "POST /api/v1/ring-groups f4hrg (731, membro $f4h_ext) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4h_api ivr POST /api/v1/ivrs "{\"name\":\"f4hivr\",\"number\":\"732\",\"greeting\":\"f4hbenvenuto\",\"options\":{\"1\":{\"kind\":\"queue\",\"number\":\"831\"},\"2\":{\"kind\":\"ring_group\",\"number\":\"f4hrg\"},\"3\":{\"kind\":\"extension\",\"number\":\"$f4h_ext\"}},\"timeout_s\":5,\"timeout_repeats\":1,\"no_input\":{\"kind\":\"hangup\",\"number\":\"\"},\"invalid_attempts\":1,\"invalid\":{\"kind\":\"hangup\",\"number\":\"\"},\"direct_dial\":false}")
+f4h_show ivr "$ui_status"
+check "POST /api/v1/ivrs f4hivr (benvenuto f4hbenvenuto; 1 coda 831, 2 f4hrg, 3 interno $f4h_ext) -> 201 (stato $ui_status)" \
+    test "$ui_status $(f4h_get ivr '(d["greeting"], sorted(d["options"]))')" = "201 ('f4hbenvenuto', ['1', '2', '3'])"
+ui_status=$(f4h_api entrata POST /api/v1/inbound-routes "{\"name\":\"f4hin\",\"trunk\":\"prov\",\"did\":\"$f4h_did\",\"destination\":{\"kind\":\"ivr\",\"number\":\"f4hivr\"}}")
+f4h_show entrata "$ui_status"
+check "POST /api/v1/inbound-routes f4hin ($f4h_did -> IVR f4hivr, f4h-app) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo ring group, IVR e rotta, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+check "telefono di $f4h_ext (vmphone.py, porta $f4h_port) avviato e registrato" f4h_phone f4h-182 "$f4h_ext" "$f4h_port"
+check "$f4h_ext risponde alle chiamate (mode answer)" f4h_ctl tel f4h-182 mode answer
+check "telefono del provider (vmphone.py, porta $f4h_port_pv) avviato" \
+    sipp_relay prov pystart f4h-pv vmphone.py --pbx "$pbx" --user="$f4h_caller" --password=nessuna \
+    --port "$f4h_port_pv" --name f4h-pv
+check "il provider manda il tono" f4h_ctl prov f4h-pv tone on
+check "il provider chiama $f4h_did e preme 1 (coda 831)" f4h_call 1 8
+check "$f4h_ext ha ricevuto la chiamata della coda" f4h_ctl tel f4h-182 incoming 5
+check "il provider chiama $f4h_did e preme 2 (ring group f4hrg)" f4h_call 2 8
+check "$f4h_ext ha ricevuto la chiamata del ring group" f4h_ctl tel f4h-182 incoming 5
+
+echo "-- 5. parcheggio e paging: f4hlotto (735, slot 736-737 dopo il PATCH di slot_count), vista dal vivo vuota; f4hpage (733) con $f4h_ext e $f4h_ext2, PATCH members [$f4h_ext]"
+f4h_t=$(date +%s)
+ui_status=$(f4h_api lotto POST /api/v1/parking-lots "{\"name\":\"f4hlotto\",\"number\":\"735\",\"first_slot\":736,\"slot_count\":1,\"fallback\":{\"kind\":\"extension\",\"number\":\"$f4h_ext\"}}")
+f4h_show lotto "$ui_status"
+check "POST /api/v1/parking-lots f4hlotto (735, slot 736) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4h_api lotto-slot PATCH /api/v1/parking-lots/f4hlotto '{"slot_count":2}')
+f4h_show lotto-slot "$ui_status"
+check "PATCH /api/v1/parking-lots/f4hlotto slot_count 2 -> 200 (slot 736-737, stato $ui_status)" \
+    test "$ui_status $(f4h_get lotto-slot '(d["first_slot"], d["slot_count"])')" = "200 (736, 2)"
+ui_status=$(f4h_api lotto-live GET /api/v1/parking-lots/f4hlotto/live)
+f4h_show lotto-live "$ui_status"
+check "GET /api/v1/parking-lots/f4hlotto/live -> 200 senza slot occupati (stato $ui_status)" \
+    test "$ui_status $(f4h_get lotto-live '(d["name"], d["slots"])')" = "200 ('f4hlotto', [])"
+ui_status=$(f4h_api paging POST /api/v1/page-groups "{\"name\":\"f4hpage\",\"number\":\"733\",\"members\":[\"$f4h_ext\",\"$f4h_ext2\"],\"max_seconds\":20}")
+f4h_show paging "$ui_status"
+check "POST /api/v1/page-groups f4hpage (733: $f4h_ext, $f4h_ext2) -> 201 (stato $ui_status)" \
+    test "$ui_status $(f4h_get paging 'd["members"]')" = "201 ['$f4h_ext', '$f4h_ext2']"
+ui_status=$(f4h_api paging-membri PATCH /api/v1/page-groups/f4hpage "{\"members\":[\"$f4h_ext\"]}")
+f4h_show paging-membri "$ui_status"
+check "PATCH /api/v1/page-groups/f4hpage members [$f4h_ext] -> 200 con un solo membro (stato $ui_status)" \
+    test "$ui_status $(f4h_get paging-membri 'd["members"]')" = "200 ['$f4h_ext']"
+check "reload riuscito dopo parcheggio e paging, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+check "extensions.conf: il numero 733 porta al contesto del gruppo f4hpage (un solo exten)" \
+    test "$(grep -cF "exten => 733,1,Goto(tenant-$tenant_slug-page_f4hpage,s,1)" /etc/yggdrasil/asterisk/extensions.conf)" = "1"
+check "extensions.conf: l'hint dello slot 737 del lotto (un solo hint)" \
+    test "$(grep -cxF "exten => 737,hint,Custom:ygg-$tenant_slug-park-737" /etc/yggdrasil/asterisk/extensions.conf)" = "1"
+ui_status=$(f4h_api paging-letto GET /api/v1/page-groups/f4hpage)
+f4h_show paging-letto "$ui_status"
+check "GET /api/v1/page-groups/f4hpage: un solo membro, $f4h_ext (stato $ui_status)" \
+    test "$ui_status $(f4h_get paging-letto 'd["members"]')" = "200 ['$f4h_ext']"
+
+echo "-- 6. conferenza: sala 862 con user_pin (user_pin_set true, mai il PIN); PATCH user_pin null -> user_pin_set false; lock senza nessuno in sala -> 404"
+f4h_secret "$f4h_tmp/pin-sala" 8
+f4h_secret "$f4h_tmp/pin-sala-mod" 8
+f4h_pin_conf=$(cat "$f4h_tmp/pin-sala")
+f4h_pin_conf_admin=$(cat "$f4h_tmp/pin-sala-mod")
+f4h_t=$(date +%s)
+ui_status=$(f4h_api sala POST /api/v1/conference-rooms "{\"number\":\"862\",\"name\":\"Sala F4h\",\"user_pin\":\"$f4h_pin_conf\"}")
+f4h_show sala "$ui_status"
+check "POST /api/v1/conference-rooms 862 con user_pin -> 201 con user_pin_set true (stato $ui_status)" \
+    test "$ui_status $(f4h_get sala '(d["user_pin_set"], "user_pin" in d)')" = "201 (True, False)"
+check "il corpo della risposta non contiene il PIN (grep -c)" \
+    test "$(grep -cF -- "$f4h_pin_conf" /root/ui-f4h-sala.body || true)" = "0"
+ui_status=$(f4h_api sala-letta GET /api/v1/conference-rooms/862)
+f4h_show sala-letta "$ui_status"
+check "GET /api/v1/conference-rooms/862: user_pin_set true, il PIN assente (stato $ui_status)" \
+    test "$ui_status $(f4h_get sala-letta 'd["user_pin_set"]') $(grep -cF -- "$f4h_pin_conf" /root/ui-f4h-sala-letta.body || true)" = "200 True 0"
+ui_status=$(f4h_api sala-senza PATCH /api/v1/conference-rooms/862 '{"user_pin":null}')
+f4h_show sala-senza "$ui_status"
+check "PATCH /api/v1/conference-rooms/862 {\"user_pin\":null} -> 200 con user_pin_set false (stato $ui_status)" \
+    test "$ui_status $(f4h_get sala-senza 'd["user_pin_set"]')" = "200 False"
+ui_status=$(f4h_api sala-mod PATCH /api/v1/conference-rooms/862 "{\"name\":\"Sala F4h bis\",\"user_pin\":\"$f4h_pin_conf\",\"admin_pin\":\"$f4h_pin_conf_admin\"}")
+f4h_show sala-mod "$ui_status"
+check "PATCH /api/v1/conference-rooms/862 con nome e due PIN -> 200 con user_pin_set e admin_pin_set veri (stato $ui_status)" \
+    test "$ui_status $(f4h_get sala-mod '(d["name"], d["user_pin_set"], d["admin_pin_set"])')" = "200 ('Sala F4h bis', True, True)"
+check "il corpo del PATCH non contiene i PIN (grep -c)" \
+    test "$(grep -cF -e "$f4h_pin_conf" -e "$f4h_pin_conf_admin" /root/ui-f4h-sala-mod.body || true)" = "0"
+check "reload riuscito dopo la sala, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+ui_status=$(f4h_api sala-live GET /api/v1/conference-rooms/862/live)
+f4h_show sala-live "$ui_status"
+check "GET /api/v1/conference-rooms/862/live -> 200 senza partecipanti (stato $ui_status)" \
+    test "$ui_status $(f4h_get sala-live 'd["participants"]')" = "200 []"
+ui_status=$(f4h_api sala-lock POST /api/v1/conference-rooms/862/lock)
+f4h_show sala-lock "$ui_status"
+check "POST /api/v1/conference-rooms/862/lock senza nessuno in sala (ARI collegato) -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4h_err sala-lock)" = "404 ('not_found', None)"
+
+echo "-- 7. casella vocale di $f4h_ext: PATCH con enabled, pin ed email -> pin_set true, gli altri campi invariati; un messaggio lasciato dal provider mentre $f4h_ext è occupato; numero censurato con f4h-lettore, completo con f4h-app; audio 403 e 200; messaggio spostato in old"
+f4h_secret "$f4h_tmp/pin-casella" 6
+f4h_pin_box=$(cat "$f4h_tmp/pin-casella")
+ui_status=$(f4h_api casella-prima GET "/api/v1/extensions/$f4h_ext/voicemail")
+f4h_show casella-prima "$ui_status"
+check "GET /api/v1/extensions/$f4h_ext/voicemail -> 200, casella spenta e senza PIN (stato $ui_status)" \
+    test "$ui_status $(f4h_get casella-prima '(d["enabled"], d["pin_set"])')" = "200 (False, False)"
+cp /root/ui-f4h-casella-prima.body "$f4h_tmp/casella-prima.json"
+f4h_t=$(date +%s)
+ui_status=$(f4h_api casella PATCH "/api/v1/extensions/$f4h_ext/voicemail" "{\"enabled\":true,\"pin\":\"$f4h_pin_box\",\"email\":\"f4h@example.test\"}")
+f4h_show casella "$ui_status"
+check "PATCH /api/v1/extensions/$f4h_ext/voicemail enabled, pin ed email -> 200 con pin_set true e l'indirizzo (stato $ui_status)" \
+    test "$ui_status $(f4h_get casella '(d["enabled"], d["pin_set"], d["email"], "pin" in d)')" = "200 (True, True, 'f4h@example.test', False)"
+check "gli altri campi della casella sono invariati" \
+    test "$(python3 -c '
+import json, sys
+a = json.load(open(sys.argv[1]))
+b = json.load(open(sys.argv[2]))
+skip = {"enabled", "pin_set", "email"}
+print({k: v for k, v in a.items() if k not in skip} == {k: v for k, v in b.items() if k not in skip})
+' "$f4h_tmp/casella-prima.json" /root/ui-f4h-casella.body)" = "True"
+check "il corpo della risposta non contiene il PIN (grep -c)" \
+    test "$(grep -cF -- "$f4h_pin_box" /root/ui-f4h-casella.body || true)" = "0"
+check "reload riuscito dopo la casella, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+check "$f4h_ext risponde occupato (486)" f4h_ctl tel f4h-182 mode busy
+check "il provider chiama $f4h_did, preme 3 ($f4h_ext, occupato) e lascia il messaggio" f4h_call 3 14
+check "un messaggio nella casella $f4h_ext entro 30 s" wait_for 30 f4h_msgs_are 1
+ui_status=$(f4h_api messaggi GET "/api/v1/voicemail-boxes/$f4h_ext/messages?limit=200")
+f4h_show messaggi "$ui_status"
+f4h_msg=$(f4h_get messaggi 'd["items"][0]["id"]')
+check "GET …/messages con f4h-app: il numero del chiamante è completo (grep -c: $(grep -cF -- "$f4h_caller" /root/ui-f4h-messaggi.body || true)), cartella inbox (stato $ui_status)" \
+    test "$ui_status $(f4h_get messaggi '(d["items"][0]["folder"], "'"$f4h_caller"'" in d["items"][0]["caller"])')" = "200 ('inbox', True)"
+ui_status=$(ui_request f4h-messaggi-lettore -X GET -H "@$f4h_auth_reader" "$ui_base/api/v1/voicemail-boxes/$f4h_ext/messages?limit=200")
+f4h_show messaggi-lettore "$ui_status"
+check "GET …/messages con f4h-lettore -> 200, un messaggio, numero censurato (grep -c: $(grep -cF -- "$f4h_caller" /root/ui-f4h-messaggi-lettore.body || true), stato $ui_status)" \
+    test "$ui_status $(f4h_get messaggi-lettore 'len(d["items"])') $(grep -cF -- "$f4h_caller" /root/ui-f4h-messaggi-lettore.body || true)" = "200 1 0"
+ui_status=$(ui_request f4h-audio-lettore -X GET -H "@$f4h_auth_reader" "$ui_base/api/v1/voicemail-boxes/$f4h_ext/messages/$f4h_msg/audio")
+f4h_show audio-lettore "$ui_status"
+check "GET …/messages/{id}/audio con f4h-lettore -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4h_err audio-lettore)" = "403 ('forbidden', None)"
+ui_status=$(f4h_api audio-app GET "/api/v1/voicemail-boxes/$f4h_ext/messages/$f4h_msg/audio")
+echo "   | f4h-audio-app: $ui_status $(header_values f4h-audio-app content-type | tr -d '\r') $(wc -c </root/ui-f4h-audio-app.body) byte"
+check "GET …/messages/{id}/audio con f4h-app -> 200 con un audio non vuoto (stato $ui_status)" \
+    test "$ui_status $(test "$(wc -c </root/ui-f4h-audio-app.body)" -gt 44 && echo grande)" = "200 grande"
+ui_status=$(f4h_api messaggio-old PATCH "/api/v1/voicemail-boxes/$f4h_ext/messages/$f4h_msg" '{"folder":"old"}')
+f4h_show messaggio-old "$ui_status"
+check "PATCH …/messages/{id} {\"folder\":\"old\"} -> 200 in old (stato $ui_status)" \
+    test "$ui_status $(f4h_get messaggio-old 'd["folder"]')" = "200 old"
+f4h_msg=$(f4h_get messaggio-old 'd["id"]')
+
+echo "-- 8. registrazioni: la coda 831 con record acceso; una chiamata risposta; l'elenco di $f4h_ext ha la registrazione con started_at RFC 3339; …/audio con Range bytes=0-43 206; anteprima della conservazione; f4h-app non cancella (403), f4h-admin sì (204)"
+f4h_t=$(date +%s)
+ui_status=$(f4h_api coda-rec PATCH /api/v1/queues/831 '{"record":{"enabled":true,"announce":false,"announce_sound":null}}')
+f4h_show coda-rec "$ui_status"
+check "PATCH /api/v1/queues/831 record acceso -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4h_get coda-rec 'd["record"]["enabled"]')" = "200 True"
+check "reload riuscito dopo il record, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+check "$f4h_ext risponde alle chiamate (mode answer)" f4h_ctl tel f4h-182 mode answer
+check "il provider chiama $f4h_did, preme 1: risponde $f4h_ext, 10 s di conversazione" f4h_call 1 10
+check "la registrazione di $f4h_ext compare nell'elenco entro 40 s" wait_for 40 f4h_rec_found
+ui_status=$(f4h_api rec-elenco GET "/api/v1/recordings?extension=$f4h_ext&limit=1")
+f4h_show rec-elenco "$ui_status"
+f4h_rec=$(f4h_get rec-elenco 'd["items"][0]["id"]')
+check "GET /api/v1/recordings?extension=$f4h_ext&limit=1 -> 200 con started_at RFC 3339 e interno $f4h_ext (stato $ui_status)" \
+    test "$ui_status $(f4h_get rec-elenco '(bool(__import__("re").fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", d["items"][0]["started_at"])), "'"$f4h_ext"'" in d["items"][0]["extensions"])')" = "200 (True, True)"
+ui_status=$(ui_request f4h-rec-audio -X GET -H "@$f4h_auth" -H 'Range: bytes=0-43' "$ui_base/api/v1/recordings/$f4h_rec/audio")
+echo "   | f4h-rec-audio: $ui_status $(header_values f4h-rec-audio content-range | tr -d '\r') $(wc -c </root/ui-f4h-rec-audio.body) byte"
+check "GET …/recordings/{id}/audio con Range: bytes=0-43 -> 206 di 44 byte (stato $ui_status)" \
+    test "$ui_status $(wc -c </root/ui-f4h-rec-audio.body)" = "206 44"
+ui_status=$(f4h_api rec-anteprima GET "/api/v1/settings/recordings/retention-preview?retention_days=30")
+f4h_show rec-anteprima "$ui_status"
+check "GET /api/v1/settings/recordings/retention-preview?retention_days=30 -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4h_api rec-cancella-app DELETE "/api/v1/recordings/$f4h_rec")
+f4h_show rec-cancella-app "$ui_status"
+check "DELETE /api/v1/recordings/{id} con f4h-app (solo Lettura) -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4h_err rec-cancella-app)" = "403 ('forbidden', None)"
+
+echo "-- 9. pannello: con la sessione di f4h-admin il download della registrazione e il lettore del messaggio rispondono; con il token di f4h-app le stesse rotte danno 401"
+ui_status=$(api f4h-pannello-rec GET "/$tenant_slug/recordings/$f4h_rec/download" "$f4h_priv")
+echo "   | f4h-pannello-rec: $ui_status $(header_values f4h-pannello-rec content-disposition | tr -d '\r' | cut -c1-60)"
+check "GET /$tenant_slug/recordings/{id}/download con la sessione -> 200 attachment (stato $ui_status)" \
+    test "$ui_status $(header_values f4h-pannello-rec content-disposition | grep -c attachment || true)" = "200 1"
+ui_status=$(ui_request f4h-pannello-rec-token -X GET -H "@$f4h_auth" "$ui_base/$tenant_slug/recordings/$f4h_rec/download")
+echo "   | f4h-pannello-rec-token: $ui_status"
+check "GET /$tenant_slug/recordings/{id}/download col token di f4h-app -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(api f4h-pannello-msg GET "/$tenant_slug/voicemail-boxes/$f4h_ext/messages/old/0/$f4h_msg/audio" "$f4h_priv")
+echo "   | f4h-pannello-msg: $ui_status $(header_values f4h-pannello-msg content-type | tr -d '\r') $(wc -c </root/ui-f4h-pannello-msg.body) byte"
+check "GET /$tenant_slug/voicemail-boxes/$f4h_ext/messages/old/0/{id}/audio con la sessione -> 200 audio (stato $ui_status)" \
+    test "$ui_status $(test "$(wc -c </root/ui-f4h-pannello-msg.body)" -gt 44 && echo grande)" = "200 grande"
+ui_status=$(ui_request f4h-pannello-msg-token -X GET -H "@$f4h_auth" "$ui_base/$tenant_slug/voicemail-boxes/$f4h_ext/messages/old/0/$f4h_msg/audio")
+echo "   | f4h-pannello-msg-token: $ui_status"
+check "GET …/messages/old/0/{id}/audio col token di f4h-app -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(f4h_api messaggio-via DELETE "/api/v1/voicemail-boxes/$f4h_ext/messages/$f4h_msg")
+f4h_show messaggio-via "$ui_status"
+check "DELETE /api/v1/voicemail-boxes/$f4h_ext/messages/{id} (f4h-app) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "la casella $f4h_ext è vuota" f4h_msgs_are 0
+ui_status=$(f4h_v1 rec-cancella DELETE "/api/v1/recordings/$f4h_rec" "$f4h_priv")
+f4h_show rec-cancella "$ui_status"
+check "DELETE /api/v1/recordings/{id} con la sessione di f4h-admin (CallRecordings: Scrittura) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4h_api rec-assente GET "/api/v1/recordings/$f4h_rec")
+f4h_show rec-assente "$ui_status"
+check "GET /api/v1/recordings/{id} dopo la cancellazione -> 404 (stato $ui_status)" test "$ui_status" = "404"
+
+echo "-- 10. tenant: Yggdrasil-Tenant: beta col token di acme -> 403 tenant_mismatch; con la sessione di beta la coda 831 non esiste (404)"
+ui_status=$(ui_request f4h-altro-tenant -X GET -H "@$f4h_auth" -H 'Yggdrasil-Tenant: beta' "$ui_base/api/v1/queues/831")
+f4h_show altro-tenant "$ui_status"
+check "GET /api/v1/queues/831 col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
+    test "$ui_status $(f4h_err altro-tenant)" = "403 ('tenant_mismatch', None)"
+ui_status=$(f4h_v1 beta-coda GET /api/v1/queues/831 "$f4h_beta")
+f4h_show beta-coda "$ui_status"
+check "GET /api/v1/queues/831 con la sessione di beta -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4h_err beta-coda)" = "404 ('not_found', None)"
+
+echo "-- 11. audit e riservatezza: voci con l'attore giusto; PIN di sala e di casella, numero del chiamante e testo delle librerie assenti dal log del servizio e dall'audit"
+check "audit di acme letto da MongoDB" mongo_rec f4h-audit
+cp "$rec_relay_file" "$f4h_tmp/audit.txt"
+grep '^acme ' "$f4h_tmp/audit.txt" | tail -n 40 | sed 's/^/   | /' || true
+for f4h_entry in "sound.upload f4hbenvenuto applicazione:$f4h_app_id" "queue.update 831 applicazione:$f4h_app_id" \
+    "queue.agent_pause 831 ← $f4h_ext2 applicazione:$f4h_app_id" "ivr.create f4hivr applicazione:$f4h_app_id" \
+    "conference_room.update 862 applicazione:$f4h_app_id" "voicemail_box.update $f4h_ext applicazione:$f4h_app_id" \
+    "voicemail.message_delete $f4h_ext applicazione:$f4h_app_id" "voicemail.download $f4h_ext applicazione:$f4h_app_id" \
+    "recording.delete $f4h_rec $f4h_uid"; do
+    check "audit di acme: $f4h_entry" grep -qxF "acme $f4h_entry" "$f4h_tmp/audit.txt"
+done
+for f4h_secret_file in pin-sala pin-sala-mod pin-casella sip-$f4h_ext sip-$f4h_ext2; do
+    check "il segreto $f4h_secret_file è assente dall'audit (voci intere)" \
+        not grep -qF -- "$(cat "$f4h_tmp/$f4h_secret_file")" "$f4h_tmp/audit.txt"
+    check "il segreto $f4h_secret_file è assente dal log del servizio e da quelli dell'init" \
+        absent_from_logs "$(cat "$f4h_tmp/$f4h_secret_file")"
+done
+check "il numero del chiamante del messaggio è assente dall'audit (voci intere)" not grep -qF -- "$f4h_caller" "$f4h_tmp/audit.txt"
+check "il numero del chiamante del messaggio è assente dal log del servizio e da quelli dell'init" absent_from_logs "$f4h_caller"
+# Il dettaglio dell'errore di decodifica sta nel log del servizio (INFO, voluto:
+# la risposta ha un testo nostro); nell'audit e nelle risposte non c'è.
+check "il testo della libreria di decodifica è assente dall'audit (voci intere)" \
+    test "$(grep -ciE 'symphonia|decodeerror|no suitable format' "$f4h_tmp/audit.txt" || true)" = "0"
+check "il token di f4h-app assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4h_auth")"
+
+echo "-- 12. pulizia in ordine inverso alle dipendenze: rotta in entrata, IVR, ring group, coda, paging, lotto, sala, audio, casella, interni, applicazioni, ruolo"
+f4h_restore
+f4h_t=$(date +%s)
+for f4h_path in inbound-routes/f4hin ivrs/f4hivr ring-groups/f4hrg queues/831 page-groups/f4hpage parking-lots/f4hlotto conference-rooms/862 sounds/f4hbenvenuto; do
+    ui_status=$(f4h_api risorsa-via DELETE "/api/v1/$f4h_path")
+    f4h_show risorsa-via "$ui_status"
+    check "DELETE /api/v1/$f4h_path -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f4h_api casella-via PATCH "/api/v1/extensions/$f4h_ext/voicemail" '{"enabled":false,"pin":null,"email":null}')
+f4h_show casella-via "$ui_status"
+check "PATCH /api/v1/extensions/$f4h_ext/voicemail: spenta, senza PIN né indirizzo -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4h_get casella-via '(d["enabled"], d["pin_set"], d["email"])')" = "200 (False, False, None)"
+for f4h_n in "$f4h_ext" "$f4h_ext2"; do
+    ui_status=$(f4h_api interno-via DELETE "/api/v1/extensions/$f4h_n")
+    f4h_show interno-via "$ui_status"
+    check "DELETE /api/v1/extensions/$f4h_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f4h_n in "$f4h_app_id" "$f4h_reader_id"; do
+    ui_status=$(f4h_v1 app-via DELETE "/api/v1/applications/$f4h_n" "$f4h_priv")
+    check "DELETE dell'applicazione $f4h_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
+check "ruolo f4h-privacy e utente f4h-admin tolti da MongoDB" mongo_rec f4h-ruolo-via
+check "nessun canale rimasto in Asterisk entro 10 s (GET /ari/channels)" wait_for 10 eval 'test "$(ari_channel_count)" = 0'
+restore_on_exit=""
+rm -rf "$f4h_tmp"
+rm -f /root/ui-f4h-*
+
+else
+    skip_section f4h
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
