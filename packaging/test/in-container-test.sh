@@ -26,6 +26,7 @@
 #   16d..16o: 16c (tenant acme e beta, utenti, trunk, telefoni SIPp, sessioni)
 #   16f: 16d (l'interno 102 e la sua password, creati dalla 16d)
 #   16g: 16f (la 16f ri-registra 102 dopo il riavvio di Asterisk della 16e)
+#   16l: anche 16f (registro_cookie, per il CSV del registro)
 #   16k e 16l: 16i (/root/benvenuto.wav) e 16j (/root/sv-cdr.py e
 #        /root/sv-cut-ari.py, scritti dalla 16j e letti da sv_cdr e
 #        sv_cut_ari)
@@ -488,7 +489,7 @@ e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
     local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [19b]=17
-        [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j" [16n]=16k)
+        [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
     local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
@@ -19237,8 +19238,8 @@ ui_status=$(f4h_file suono-testo /api/v1/sounds/f4hbenvenuto/file audio/wav "$f4
 f4h_show suono-testo "$ui_status"
 check "PUT del file di testo -> 422 validation su file (stato $ui_status)" \
     test "$ui_status $(f4h_err suono-testo)" = "422 ('validation', 'file')"
-check "il 422 non riporta testo della libreria di decodifica (grep -c: $(grep -ciE 'symphonia|decodeerror|rubato|unsupported|probe' /root/ui-f4h-suono-testo.body || true))" \
-    test "$(grep -ciE 'symphonia|decodeerror|rubato|unsupported|probe' /root/ui-f4h-suono-testo.body || true)" = "0"
+check "il 422 non riporta testo della libreria di decodifica (grep -c: $(grep -ciE 'symphonia|decodeerror|rubato|unsupported|probe|no suitable format' /root/ui-f4h-suono-testo.body || true))" \
+    test "$(grep -ciE 'symphonia|decodeerror|rubato|unsupported|probe|no suitable format' /root/ui-f4h-suono-testo.body || true)" = "0"
 ui_status=$(f4h_api suono-dopo GET /api/v1/sounds/f4hbenvenuto)
 f4h_show suono-dopo "$ui_status"
 check "il file di prima resta: la durata è ancora $f4h_dur ms (stato $ui_status)" \
@@ -19286,7 +19287,7 @@ ui_status=$(f4h_api coda-pausa POST "/api/v1/queues/831/agents/$f4h_ext2/pause")
 f4h_show coda-pausa "$ui_status"
 check "POST /api/v1/queues/831/agents/$f4h_ext2/pause -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "GET /api/v1/queues/831/live: $f4h_ext2 in pausa (entro 10 s)" wait_for 10 f4h_agent "$f4h_ext2" 'a["paused"]'
-echo "   | f4h-coda-live: $(f4h_get coda-live 'd')"
+f4h_show coda-live 200
 ui_status=$(f4h_api coda-ripresa POST "/api/v1/queues/831/agents/$f4h_ext2/resume")
 f4h_show coda-ripresa "$ui_status"
 check "POST /api/v1/queues/831/agents/$f4h_ext2/resume -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -19513,6 +19514,9 @@ for f4h_secret_file in pin-sala pin-sala-mod pin-casella sip-$f4h_ext sip-$f4h_e
     check "il segreto $f4h_secret_file è assente dal log del servizio e da quelli dell'init" \
         absent_from_logs "$(cat "$f4h_tmp/$f4h_secret_file")"
 done
+echo "   | audit di $f4h_rec: $(grep -F "recording.download $f4h_rec " "$f4h_tmp/audit.txt" | grep '^acme ' | sed 's/^/ /' | tr '\n' ';')"
+check "audit di acme: recording.download $f4h_rec applicazione:$f4h_app_id" \
+    grep -qxF "acme recording.download $f4h_rec applicazione:$f4h_app_id" "$f4h_tmp/audit.txt"
 check "il numero del chiamante del messaggio è assente dall'audit (voci intere)" not grep -qF -- "$f4h_caller" "$f4h_tmp/audit.txt"
 check "il numero del chiamante del messaggio è assente dal log del servizio e da quelli dell'init" absent_from_logs "$f4h_caller"
 # Il dettaglio dell'errore di decodifica sta nel log del servizio (INFO, voluto:
