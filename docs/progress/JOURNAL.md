@@ -4292,3 +4292,130 @@ non è stato corretto nel pezzo):
   16i (code, 7b), il caso 8b della 16i (un messaggio del trunk con il numero del chiamante, visto
   il 2026-12-12 su alpine-3.22) e i controlli a tempo delle registrazioni della 16l falliscono a
   volte con due prove in parallelo; rilanciati da soli passano.
+
+## 2026-12-12 — Fase 4, pezzo 7b: applicazioni di chiamata e code nella v1; prova end-to-end f4h (Task 9)
+
+Pezzo 7b della Fase 4 (spec `docs/superpowers/specs/2026-12-12-phase4-tenant-config-b-design.md`,
+piano `docs/superpowers/plans/2026-12-12-phase4-tenant-config-b.md`, nessuna ADR nuova)
+completato sul branch `feat/phase4-tenant-config-b`. Task 1 (`5bd464f`): ricognizione e
+contratti comuni (campi di `extract.rs`, 36 varianti di `ConfigAction`, derive, moduli vuoti,
+file di test registrati, modulo comune delle risposte audio). Task 2-5, in due worktree
+paralleli: audio, IVR, ring group e paging (`9f5cc6c`, 22 rotte), parcheggio e conferenze
+(`d4c57e8`, con il fix `0fde8d2`, 18 rotte), caselle vocali e registrazioni (`6020150`, 14
+rotte), code (`793c0d1`, 10 rotte): 64 rotte in nove moduli `api_v1/*`, ognuna con guardia,
+`PermissionDeclaration`, OpenAPI e audit. Task 6 (`26da725`, fix `0e1380e`): tolte le 60 rotte
+della REST di prima con i loro moduli, sei rotte del pannello passate a `panel_files.rs`,
+test Rust convertiti, inventario `api_v1_call_apps_inventory`. Task 7 (`c1eb8c4`): sezioni
+end-to-end e demo sulla v1, dipendenze di `e2e_select`. Task 8 (`d4ee9b6`, `92cdae9`): sezione
+f4h. Revisione finale (`92cdae9`): nessun Critical né Important, pronto per il merge.
+
+Decisioni (Ruling della spec §30 e del registro del pezzo):
+- Ruling 1: le sei rotte che il browser apre (audio della libreria in lettura e caricamento,
+  ascolto e download di registrazioni e messaggi) restano rotte interne del pannello.
+- Ruling 2: file nella v1 come corpo grezzo con `Content-Type`, metadati in JSON, niente
+  multipart; un audio con file chiede due richieste.
+- Ruling 3: tipi di risposta v1 propri per tutte le risorse, senza `_id` né PIN.
+- Ruling 4-5: `PATCH` con liste e oggetti annidati come campi, nessuna sotto-risorsa `PUT`; le
+  impostazioni della coda confluiscono nel `PATCH` della coda, che ha tutti i campi.
+- Ruling 6: PIN di sale e caselle come stringa nel `PATCH` (assente resta, `null` toglie).
+- Ruling 7: comandi di conferenza e d'operatore con 204 e stato da `…/live`.
+- Ruling 8: messaggi vocali indicati solo con l'`id` stabile (`voicemail::locate`).
+- Ruling 9: una sola rotta d'audio per messaggi e registrazioni, con l'audit `*.download`.
+- Ruling 10-11: registrazioni a cursore vero (`search_after`); `used_bytes` nelle impostazioni,
+  anteprima della conservazione come `GET …/retention-preview`.
+- Ruling 12: nella casella vocale il campo assente del `PATCH` resta.
+- Ruling 13: tipo di file sbagliato 422 su `file`, non 415.
+- Ruling 14: errori di decodifica, ARI e AstDB con testi nostri e dettaglio nel log.
+- Ruling 15-17: f4a e f4g aggiornate nel pezzo; f4h con il trunk `prov` (`[f4h]=16c`); REST di
+  configurazione del tenant chiusa, provata da `no_old_tenant_config_declarations`.
+- Ruling del registro: dipendenza `[16k]=16i` (poi `"16i 16j"`) dichiarata dal Task 7; spareggio
+  delle registrazioni come oggi (`started_at` decrescente, `_id`); `PUT …/file` su audio
+  inesistente 404; `GET …/file` v1 senza `Range`; filtro `number: null` 422; modifica di
+  `api_v1_inventory.rs` accettata nei Task 2 e 3; revisione finale prima del Task 9, senza
+  ondata di correzione.
+- Ruling T8-1: il caso 11 della f4h cede alla regola globale: il dettaglio della libreria sta
+  nel log (Ruling 14), la f4h lo toglie da risposta e audit.
+- Ruling: l'audio delle registrazioni vuole solo `CallRecordings: Lettura` (tabella §14 e
+  pannello di oggi), non anche `PersonalData`: l'anti-obiettivo §4 si può leggere in modo
+  diverso e vince la tabella. Se l'intento era l'altro serve una guardia in più su due rotte e
+  una correzione della spec.
+
+Scostamenti:
+- Tre aiuti nuovi per la shell (`v1_file`, `rfc3339_ms`, `vm_box_body`) e `seed_sound_v1` nella
+  demo; `api`, `seed_one` e `seed_put` tolti dalla demo.
+- `packaging/install-test.sh` toccato dai Task 7 e 8 (commento di `E2E_SECTIONS`, operazioni
+  `f4h-ruolo`, `f4h-ruolo-via` e `f4h-audit` di `mongo_rec`), fuori dall'elenco dei file.
+- `e2e_select` accetta più dipendenze per sezione: `[16k]="16i 16j"`, `[16l]="16i 16j 16f"` (la
+  16f per `registro_cookie`, dichiarata dal giro di correzione `92cdae9`), `[f4h]=16c`. Le
+  scriveva solo la 16j (`sv-cdr.py`, `sv-cut-ari.py`) e solo la 16f definiva `registro_cookie`.
+- Nella f4h `mrossi` non può concedere `CallRecordings` e `PersonalData`: ruolo `f4h-privacy` e
+  utente `f4h-admin`, con la cui sessione si cancella la registrazione (il token ha Lettura).
+- `wait_for 30 f4f_hints_ok` nella f4f per l'hint, fallito due volte su alpine (corsa non
+  dimostrata).
+- Cicli di pulizia `for path in …` convertiti in più rispetto al conteggio del Task 1.
+- Demo dal vivo (Task 7, Step 9) su una demo usa e getta (`ygg7b-prova*`, porta 8197): seminata,
+  seconda semina idempotente, stato controllato dalla v1.
+- Paging: i membri non stanno nel dialplan, la f4h controlla `members` dalla v1 e il `Goto` di
+  733.
+
+Esiti delle prove:
+- Task 7: sezioni convertite verdi su debian-12 (1774 e 2729 verifiche nei due giri) e su
+  alpine-3.22. Su alpine la 16i (controllo del PAI del trunk, a tempo) è fallita una volta ed è
+  passata al rilancio (1777); la f4f (hint di `*76{n}`) è fallita due volte e passata con
+  l'attesa tollerante (724); la 16k è fallita per `/root/sv-cdr.py`, dipendenza non dichiarata.
+  Nessuna delle due prove di sezione ha trovato difetti del prodotto.
+- Task 8: f4h da sola verde su debian-12 (559 verifiche) e alpine-3.22 (562); sezioni vicine
+  `16i,16k,16l,f4f,f4g,f4h` verdi dopo la dipendenza della 16l (2231 e 2234). Un primo
+  tentativo in parallelo è stato fermato dal sistema per memoria esaurita, senza esito.
+- Task 9: giri completi, in sequenza, con il tarball ricostruito da `92cdae9`, senza la 16s
+  (stessa causa e stesso elenco di 7a: kernel 7.3.5 con moduli 7.3.8, `nft_redir` non si
+  carica; `E2E_SECTIONS=16c…16r,16t…16v,f4a…f4h,post`): debian-12 verde con 5466 verifiche e
+  alpine-3.22 verde con 5467, al primo giro, nessuna sezione ripetuta; f4h 148 verifiche su
+  ciascuno. Suite della workspace (`packaging/dev/test.sh --all`) 4444 test verdi (1 saltato).
+  Nessun difetto del prodotto, `src/` non toccato. La 16s non è provata sul codice di 7b: da
+  rifare dopo un riavvio sul kernel dei moduli installati.
+
+Backlog della Fase 11 (dalla spec, dai registri dei task e dalla revisione finale; tutto ciò
+che non è stato corretto nel pezzo). Quelli di 7a ancora aperti sono nella voce del pezzo 7a,
+sopra.
+- Copie dello stesso messaggio con lo stesso `id` e lo stesso `origtime` in `inbox` e `old`:
+  `paginate` salta la seconda al confine di pagina; aggiungere la cartella alla chiave.
+- `pin: ""` su una casella spenta toglie il PIN invece di dare 422 (come `non_empty` delle sale).
+- Campo dell'errore 422 ricavato dal testo del dominio (`sounds`, `parking`, `conferences`,
+  `queues::patch_field`): varianti tipizzate in `TelephonyError` al posto dei prefissi.
+- `null` su un campo obbligatorio vale come assente, in tutta la v1: un deserializzatore «non
+  null» comune, insieme al `field` dei campi sconosciuti.
+- Coda creata ma 500 se la rilettura dopo `create_queue` fallisce: far restituire la `Queue`.
+- `members` facoltativo nel `POST` delle code (la spec lo elenca): renderlo obbligatorio o dirlo.
+- OpenAPI del caricamento audio solo con `audio/wav`, senza `audio/mpeg`.
+- OpenAPI dell'audio dei messaggi fisso su `audio/wav` (lo spool può dare gsm, mp3, ogg).
+- `Content-Disposition` dell'audio dei messaggi con l'indice `msgNNNN` che la v1 non espone.
+- `ToSchema` sul `VoicemailBoxView` del dominio, omonimo del tipo v1: toglierlo.
+- `patch_box` scrive in due tempi (casella, poi ripieghi dell'interno): rientra nella
+  rigenerazione transazionale di 7a.
+- Nessun caricamento riuscito fra 2 e 20 MiB nei test: un `PUT …/file` di circa 3 MiB → 200 per
+  provare `DefaultBodyLimit`.
+- `patch_validates_before_writing` dell'IVR senza il contatore dei reload; test del `{}` della
+  coda senza `field: "body"`.
+- `numbers_visible` duplicata (`voicemail.rs`, `recordings.rs`, in linea in `parking.rs` e
+  `conferences.rs`): un metodo di `V1Tenant`.
+- `secrets_never_leak` e gli schemi simili con `set_global_default` e `expect`: panico con
+  `cargo test` (un processo per binario); un aiuto comune con `OnceLock`.
+- Fragilità delle sezioni: `sys_agent` della f4f stampata prima del `wait_for`; un `check` della
+  16l con `v1` invece di `v1d`; `vk_rows` con spareggio al secondo; una f4h rilanciata dopo un
+  `FALLITO` riparte con 409.
+- Le rotte del pannello `GET` e `PUT /{tenant}/sounds/{name}/file` e i lettori dei messaggi non
+  hanno una prova end-to-end completa (un `curl` col cookie nella 16i).
+- Ramo di `read_file_field` che taglia un corpo oltre `MAX_SOUND_BYTES` senza `Content-Length`
+  non provato per il pannello (un `PUT` di `MAX + 1` con corpo entro `MAX + 64 KiB`).
+- Pulizia dei test: commento superato in `voicemail_api.rs` (`delete_needs_write`), due aiuti
+  quasi uguali in `panel_files.rs` (`requiring` e `with_permission`), nome `kept` in
+  `no_old_declarations`.
+- `paginate` dà 400 per un `limit` fuori da 1-200 (e non 422): uniformare per tutta la v1.
+- Concorrenza dei `PATCH` senza `ETag`; copia in memoria di 20 MiB in `upload`; `messages` e
+  `list_boxes` leggono lo spool a ogni richiesta e una `find_extension` per riga.
+- Secondo permesso sull'audio delle registrazioni: decidere se `PersonalData` serve anche lì
+  (anti-obiettivo §4 contro tabella §14); in caso, una guardia su due rotte e la spec corretta.
+- 16s da rifare sul codice di 7b dopo il riavvio sul kernel dei moduli installati.
+- Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
+  (controlli a tempo delle registrazioni) e f4f (hint).

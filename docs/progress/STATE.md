@@ -1,10 +1,10 @@
 # STATE
 
-Aggiornato: 2026-12-12 (Fase 4 in corso: pezzo 7a — configurazione del tenant nella v1 — in
-`develop` con il merge `1397838`, prova f4g verde su debian-12 e alpine-3.22, giri completi verdi
-senza la 16s (5318 verifiche su debian-12 e 5319 su alpine-3.22), suite della workspace 4349 test
-verdi (1 saltato); spec e piano del pezzo 7b scritti; prossimo: esecuzione del piano 7b,
-applicazioni di chiamata e code. Prima: pezzi 1-6 in `develop`; Fase 3 chiusa il 2026-12-08,
+Aggiornato: 2026-12-12 (Fase 4 in corso: pezzo 7b — applicazioni di chiamata e code nella v1 —
+completato sul branch `feat/phase4-tenant-config-b`, il pezzo 7 è chiuso; prova f4h verde su
+debian-12 e alpine-3.22, giri completi verdi senza la 16s (5466 verifiche su debian-12 e 5467 su
+alpine-3.22), suite della workspace 4444 test verdi (1 saltato); prossimo: spec e piano del pezzo
+8, piattaforma e provisioning. Prima: pezzi 1-7a in `develop`; Fase 3 chiusa il 2026-12-08,
 Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
@@ -28,10 +28,19 @@ l'anteprima degli orari a 366 giorni sul thread del runtime da chiudere prima de
 rilascio. Pezzo 7b (audio, IVR, ring group, paging, parcheggio, conferenze, caselle vocali,
 registrazioni e code nella v1: 64 rotte in nove moduli `api_v1/*`, 60 rotte vecchie tolte, sei
 rotte che il browser del pannello apre passate a `panel_files.rs` come rotte interne, file come
-corpo grezzo, registrazioni a cursore, messaggi vocali indicati per `id`, prova f4h): spec
+corpo grezzo, comandi 204, registrazioni a cursore, messaggi vocali indicati per `id` con il
+secondo permesso `PersonalData` per l'audio, REST di configurazione del tenant chiusa; pannello
+e TUI invariati; nessuna ADR né migrazione; spec
 `docs/superpowers/specs/2026-12-12-phase4-tenant-config-b-design.md`, piano
-`docs/superpowers/plans/2026-12-12-phase4-tenant-config-b.md`. Prossima azione: esecuzione del
-piano del pezzo 7b (branch `feat/phase4-tenant-config-b`).
+`docs/superpowers/plans/2026-12-12-phase4-tenant-config-b.md`) completato sul branch
+`feat/phase4-tenant-config-b`, merge in `develop` a seguire (dettaglio nel JOURNAL del
+2026-12-12, «Fase 4, pezzo 7b»). Prova end-to-end f4h (148 verifiche) verde su debian-12 e
+alpine-3.22; giri completi verdi senza la 16s (5466 e 5467 verifiche); suite della workspace
+4444 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL. La 16s va rifatta dopo il
+riavvio sul kernel dei moduli installati (7.3.8). **Prossima azione: spec e piano del pezzo 8**
+(migrazione della piattaforma e del provisioning). La spec del pezzo 8 deve includere la pagina
+`/api/v1/docs` con Scalar self-hosted: bundle vendorizzato, `withDefaultFonts: false`, nessun
+`proxyUrl`, solo Bearer, tema del pannello, Swagger UI 5 di riserva.
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo

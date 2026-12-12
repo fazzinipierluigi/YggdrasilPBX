@@ -1972,24 +1972,26 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f` e la `f4g` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16l la 16i, la 16n la 16k, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g` e la `f4h` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
 a `packaging/test/in-container-test.sh`. La suite intera resta quella che vale a fine fase.
 Le dipendenze della 16f, della 16g, della 16l e della 16n sono dichiarate dal pezzo 7a: prima un
-elenco come `16g` o `16l` falliva per una preparazione fatta da una sezione non scelta.
+elenco come `16g` o `16l` falliva per una preparazione fatta da una sezione non scelta. Il pezzo 7b
+ha aggiunto la 16k (`16i 16j`: `/root/benvenuto.wav` della 16i, `/root/sv-cdr.py` e
+`/root/sv-cut-ari.py` della 16j), la 16l (`16i 16j 16f`: anche `registro_cookie`, definito nella
+16f e nella 16d) e la f4h (`16c`); la mappa accetta più dipendenze per sezione.
 
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
 prima (il preambolo, 16c-16v salvo la 16f, f4a-f4f, e le funzioni dell'intestazione come
 `skip_prepare`, `ca_phone`, `vk_smtp_test`, `pc_link`) chiamano ora `/api/v1/…` in JSON con la
-sessione (aiuto `v1`, diagnostica con `v1_show` e i segreti oscurati); `api` resta per le
-risorse del pezzo 7b (code, audio, IVR, ring group, parcheggio, paging, casella vocale,
-conferenze, registrazioni). Regole della conversione: un `PUT …/options` diventa un `PATCH`
+sessione (aiuto `v1`, diagnostica con `v1_show` e i segreti oscurati); `api` resta solo per le
+sei rotte interne del pannello (sotto). Regole della conversione: un `PUT …/options` diventa un `PATCH`
 dell'interno con `class_of_service`, `max_devices`, `mobile_number` e `hot_desk` sempre
 presenti (la REST li azzerava se assenti); il `PUT` di un interno o di una rotta in uscita
 diventa un `PATCH` con i campi che il form toglieva scritti come `null` o predefiniti; i trunk si
@@ -1998,11 +2000,29 @@ vogliono 204, le validazioni 422, i conflitti d'uso 409 `in_use` con `error.user
 sezione ha perso `check`: dieci in più, dai cicli di pulizia divisi fra v1 e `api` nella 16i,
 16j, 16k e 16l.
 
+Dal pezzo 7b la stessa conversione vale per le applicazioni di chiamata e le code: 16d (nessuna
+chiamata, solo pagine del pannello), 16f, 16i, 16j, 16k, 16l, 16n, 16p, 16u, f4d e f4f, più il
+filtro dei prefissi del confronto esatto delle rotte in f4a (i nove prefissi di 7b) e in f4g
+(escluse `/api/v1/extensions/*/voicemail` e `/api/v1/settings/recordings*`, che sono di 7b).
+Regole: i form diventano JSON (le code con `members` come lista), ogni `PUT` che sostituiva
+diventa un `PATCH` con tutti i campi che il corpo mandava, anche quelli che per assenza
+prendevano il predefinito; il multipart dell'audio diventa `POST /api/v1/sounds` (aiuto
+`ca_upload`) più `PUT …/file` con il file grezzo (aiuto `v1_file`); i messaggi vocali si
+indicano per `id` (`vk_rows` ordina da sé per `(folder, received_at, id)`); gli elenchi hanno
+`items` e `next_cursor` e le date sono RFC 3339 (aiuto `rfc3339_ms` per confrontare gli
+`updated_at`); l'anteprima della conservazione delle registrazioni è
+`GET …/retention-preview`; i comandi e i `DELETE` vogliono 204, `announce_sound: null` toglie
+l'avviso. Restano sul pannello, con il cookie, solo le cinque chiamate della 16l che ascoltano e
+scaricano registrazioni. Il conteggio dei `check` per sezione non cambia; alcuni controlli
+sono più stretti (204 invece di «204 o 200»). La 16k e la 16l vogliono la 16j, e la 16l la 16f,
+per preparazioni che le sezioni non dichiaravano.
+
 Anche la demo (`packaging/dev/demo-provision.sh`, usata da `packaging/dev/run-demo.sh seed`)
-crea interni, trunk, rotte, classe, orario delle festività, opzioni, PIN, follow-me, filtro
-segretaria, listino e limite con la v1 (aiuti `v1`, `seed_one_v1`, `seed_put_v1`), 31 chiamate
-in tutto; code, ring group, IVR, audio, parcheggio, paging, conferenze e casella vocale restano
-su `seed_one` e `seed_put` fino al pezzo 7b. Lo stato finale è lo stesso di prima, e un secondo
+crea tutto con la v1 (aiuti `v1`, `seed_one_v1`, `seed_put_v1` e `seed_sound_v1`, che crea la
+voce `benvenuto` e carica il file anche se la voce è ancora in attesa): oltre a quanto di 7a, la
+coda 800 e il suo `PATCH`, l'audio, il ring group `commerciale`, l'IVR `menu`, il lotto
+`principale`, il paging `tutti`, la sala 850 e la casella di 101. Gli aiuti `api`, `seed_one` e
+`seed_put` non servivano più e sono tolti. Lo stato finale è lo stesso di prima, e un secondo
 `seed` è idempotente (verificato su una demo usa e getta, non su `yggdrasil-demo`).
 
 Immagini: una per famiglia (`test/Dockerfile.deb`, `.rpm`, `.apk`, `.pacman`), costruite
@@ -3186,6 +3206,48 @@ f4g. Configurazione del tenant nella v1 (Fase 4, pezzo 7a). Gira dopo la f4f e p
     dell'init. Pulizia: SMTP com'era (cancellato se mancava), poi `f4gin`, interni, classe,
     `f4gout`, orario e applicazioni, reload e nessun canale aperto. Esito: 129 verifiche della
     sezione su debian-12 e 129 su alpine-3.22 nei giri completi.
+f4h. Applicazioni di chiamata e code nella v1 (Fase 4, pezzo 7b). Gira dopo la f4g e prima dei
+    controlli finali e vuole solo la 16c (`[f4h]=16c`), di cui usa il trunk `prov` approvato e
+    l'operatore SIPp. Le richieste partono dal token dell'applicazione `f4h-app` (`Sounds`, `Ivr`,
+    `RingGroups`, `Paging`, `Parking`, `Conferences`, `Queues`, `Voicemail`, `Extensions` e
+    `Routes`: Scrittura; `CallRecordings` e `PersonalData`: Lettura), letto da un file
+    d'intestazioni; `f4h-lettore` (solo `Queues` e `Voicemail`: Elenco) serve ai 403. Chi concede
+    `CallRecordings` e `PersonalData` a un'applicazione deve averli, e `mrossi` no: l'operazione
+    `f4h-ruolo` di `mongo_rec` crea in acme il ruolo `f4h-privacy` (le grant di `tenant-admin` con
+    `CallRecordings: Scrittura` e `PersonalData: Lettura`) e l'utente `f4h-admin`, con la cui
+    sessione si creano le applicazioni, si cancella la registrazione (il token ha solo Lettura)
+    e si provano le rotte del pannello. Diagnostica `f4h_show` (cioè `v1_show` con i token e i
+    PIN oscurati) prima di ogni `check`. Risorse, verificate libere nell'intero script: interni
+    182 (telefono sulla porta 5125) e 184, provider sulla 5127, DID `0612000182`, ring group
+    `f4hrg` (731), IVR `f4hivr` (732), paging `f4hpage` (733), lotto `f4hlotto` (735, slot
+    736-737), coda 831, sala 862, audio `f4hbenvenuto`, rotta in entrata `f4hin`. Casi (spec §26):
+    (1) contratto: confronto **esatto** delle 64 rotte dell'OpenAPI, 200 ed elenco con
+    `f4h-lettore`, 403 sul `POST`, 401 senza credenziale, e una rotta vecchia per famiglia che non
+    dà più un 2xx né JSON; (2) audio dal token: `POST` 201 in attesa, `PUT …/file` con un WAV
+    200 con `duration_ms`, `GET …/file` un WAV, un file di testo 422 su `file` senza testo di
+    libreria nella risposta, un corpo oltre il limite 413; (3) coda 831 con 182 e 184, `PATCH`
+    con audio e attese in una richiesta (200, `reload_ok_since`), un `PATCH` con una
+    destinazione inesistente 422 e coda invariata, `pause` e `resume` 204 con 184 in pausa in
+    `…/live`; (4) ring group, IVR (tasti verso coda, ring group e 182) e `f4hin`: una chiamata
+    dell'operatore sul DID con DTMF 1 arriva a 182; (5) lotto con `slot_count` 2 e `…/live`
+    vuoto, paging con `members` ridotti a 182 (nel dialplan il `Goto` di 733); (6) sala 862 con
+    PIN: `user_pin_set` vero e mai il valore, `null` lo toglie, `lock` senza nessuno in sala; (7)
+    casella di 182 con `PATCH` di `enabled`, `pin` ed `email`, un messaggio lasciato con 182
+    occupato, numero del chiamante censurato per `f4h-lettore` e completo per `f4h-app`, audio
+    403 per `f4h-lettore` e 200 per `f4h-app` con la voce `voicemail.download`, poi cartella
+    e `DELETE`; (8) registrazioni della coda 831 a cursore (`started_at` RFC 3339, `limit`),
+    `Range` 206, anteprima della conservazione, `DELETE` 204 con la sessione di `f4h-admin`
+    (voce `recording.delete`) e `recording.download` nell'audit; (9) con la sessione di acme il
+    download di una registrazione e il lettore di un messaggio (rotte del pannello) rispondono
+    come prima, col token le stesse rotte danno 401; (10) `Yggdrasil-Tenant: beta` col token
+    403 `tenant_mismatch`, con la sessione di beta la coda 831 è 404; (11) audit `sound.upload`,
+    `queue.update`, `queue.agent_pause`, `ivr.create`, `conference_room.update`,
+    `voicemail_box.update`, `voicemail.message_delete` con attore `applicazione:<id>`; PIN,
+    numero del chiamante e testo delle librerie assenti dall'audit e dalla risposta (il testo
+    della libreria può stare nel log del servizio, a livello `info`: Ruling 14 del pezzo 7b); (12)
+    pulizia in ordine inverso alle dipendenze, ognuna con il suo `check` di 204. Una sezione
+    rilanciata dopo un `FALLITO` può ripartire con 409 per le risorse rimaste (backlog).
+    Esito: 148 verifiche della sezione su debian-12 e 148 su alpine-3.22 nei giri completi.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
