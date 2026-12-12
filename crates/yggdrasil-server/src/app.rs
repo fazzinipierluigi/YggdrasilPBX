@@ -48,12 +48,12 @@ pub fn app_router(state: AppState) -> Router {
         .merge(crate::health_router())
         .merge(crate::security::rest::router(state.clone()))
         .merge(crate::backup::rest::router(state.clone()))
-        .merge(crate::provisioning::rest::router(state.clone()))
         .merge(crate::sip_tls::rest::router(state.clone()))
         // Rotte interne del pannello (export e import dei contatti, export
-        // dello storico, file di audio, registrazioni e messaggi vocali):
-        // solo cookie.
+        // dello storico, file di audio, registrazioni e messaggi vocali,
+        // caricamento e controllo dei firmware): solo cookie.
         .merge(crate::panel_files::router(state.clone()))
+        .merge(crate::panel_files::platform_router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(crate::provisioning::router(state.clone()))
         // L'API v1 prima del pannello: `/api/v1/...` non è una server function.

@@ -258,7 +258,7 @@ async fn call_as(fx: &Fixture, function: &str, body: &str, cookie: &str) -> Repl
 /// REST, i dati nella query.
 async fn upload(fx: &Fixture, query: &str, data: &[u8]) -> Reply {
     send(
-        with_client(yggdrasil_server::provisioning::rest::router(
+        with_client(yggdrasil_server::panel_files::platform_router(
             fx.state.clone(),
         )),
         Request::builder()

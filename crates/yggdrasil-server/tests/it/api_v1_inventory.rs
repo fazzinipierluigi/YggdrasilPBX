@@ -163,6 +163,8 @@ fn all_routes_contains_v1_routes() {
         yggdrasil_server::api_v1::recordings::ROUTES,
         yggdrasil_server::api_v1::queues::ROUTES,
         yggdrasil_server::api_v1::phones::ROUTES,
+        yggdrasil_server::api_v1::provisioning::ROUTES,
+        yggdrasil_server::api_v1::phone_files::ROUTES,
         yggdrasil_server::api_v1::platform_provisioning::ROUTES,
     ];
     let expected = base.len() + modules.iter().map(|routes| routes.len()).sum::<usize>();
@@ -437,11 +439,13 @@ async fn api_v1_root_is_json_404() {
 async fn every_panel_route_exists_and_refuses_bearer() {
     use crate::api_v1_bearer::app_with_token;
     use crate::api_v1_users::cookie_of;
-    use crate::users_service::{add_user, fixture};
+    use crate::config_v1::config_fixture;
+    use crate::users_service::add_user;
     use axum::http::header;
     use yggdrasil_acl::{Level, Module, PanelRoute};
 
     let _ = yggdrasil_server::panel_files::router;
+    let _ = yggdrasil_server::panel_files::platform_router;
     let routes: Vec<&str> = inventory::iter::<PanelRoute>()
         .map(|route| {
             assert!(
@@ -458,15 +462,19 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         "GET /{tenant}/me/contacts/export",
         "POST /{tenant}/me/contacts/import",
         "GET /{tenant}/cdr/export",
+        "POST /platform/firmware",
+        "POST /platform/firmware/check",
     ] {
         assert!(routes.contains(&wanted), "{wanted} non dichiarata");
     }
 
-    let fx = fixture().await;
-    let admin = add_user(&fx, "admin", &["tenant-admin", "privacy-admin"]).await;
-    let cookie = cookie_of(&fx, &admin).await;
+    let cfx = config_fixture().await;
+    let fx = &cfx.fx;
+    let platform = cfx.platform_cookie().await;
+    let admin = add_user(fx, "admin", &["tenant-admin", "privacy-admin"]).await;
+    let cookie = cookie_of(fx, &admin).await;
     let (_, _, token) = app_with_token(
-        &fx,
+        fx,
         "Pannello",
         &[
             (Module::Contacts, Level::Scrittura),
@@ -570,7 +578,47 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         assert_eq!(present.0, status, "{route} con il cookie: {present:?}");
         assert_ne!(present, missing, "{route} risponde come {absent}");
     }
-    for route in routes {
+    // Le due rotte di piattaforma (spec 8a §17): con il cookie della
+    // piattaforma rispondono come oggi (qui senza i dati del caricamento:
+    // 422 prima di leggere il corpo; con i dati veri le prova
+    // `api_v1_provisioning_inventory::panel_firmware_routes_stay`), con il
+    // solo Bearer 401.
+    for route in routes.iter().filter(|route| route.contains(" /platform/")) {
+        let (method, path) = route.split_once(' ').unwrap();
+        let platform_request = |credential: (header::HeaderName, String)| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(credential.0, credential.1)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let response = app()
+            .oneshot(platform_request((header::COOKIE, platform.clone())))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{route} con il cookie della piattaforma"
+        );
+        let response = app()
+            .oneshot(platform_request((
+                header::AUTHORIZATION,
+                format!("Bearer {token}"),
+            )))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{route} con il solo Bearer"
+        );
+    }
+    for route in routes
+        .into_iter()
+        .filter(|route| !route.contains(" /platform/"))
+    {
         let expected = with_object
             .iter()
             .find(|(wanted, _)| *wanted == route)

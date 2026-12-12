@@ -1,6 +1,6 @@
 //! Telefoni e provisioning del tenant, e impostazioni di piattaforma del
 //! provisioning (Fase 3, pezzo 1, spec §10, §11 e §14). Lo usano la REST
-//! (`provisioning::rest`), le pagine e la TUI.
+//! (`api_v1`), le pagine e la TUI.
 //!
 //! Il chiamante ha già verificato il permesso del modulo `Phones` (o
 //! l'accesso di piattaforma) e passa chi è: `user` è l'id dell'utente del

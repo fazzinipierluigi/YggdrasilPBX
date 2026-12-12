@@ -3,11 +3,11 @@
 //! decide se e su quale porta si ascolta (spec §8.1, §9.1); documento
 //! assente = spento, nessun socket aperto. Non si avvia in modalità setup.
 //!
-//! - [`proto`]: pacchetti; [`server`]: ascolto e trasferimenti (Task 3);
-//! - [`rest`]: REST di piattaforma (Task 4).
+//! - [`proto`]: pacchetti; [`server`]: ascolto e trasferimenti (Task 3).
+//!
+//! La REST di piattaforma del TFTP è nella v1 (`api_v1::platform_provisioning`).
 
 pub mod proto;
-pub mod rest;
 pub mod server;
 
 use crate::tenant::AppState;

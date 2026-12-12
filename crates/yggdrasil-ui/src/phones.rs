@@ -1479,9 +1479,9 @@ pub fn parse_networks(text: &str) -> Result<Vec<String>, &'static str> {
 // non carica firmware (spec §14).
 
 /// Nota sopra la sorgente del template nella TUI.
-pub const TUI_SOURCE_READ_ONLY: &str = "Sola lettura: la sorgente si modifica dal pannello web o con la REST (PUT /{slug}/phone-files/{vendor}/{model}).";
+pub const TUI_SOURCE_READ_ONLY: &str = "Sola lettura: la sorgente si modifica dal pannello web o con la REST (PUT /api/v1/phone-files/{vendor}/{model}).";
 /// Nota della sezione di piattaforma «Firmware» nella TUI.
-pub const TUI_UPLOAD_ELSEWHERE: &str = "I firmware si caricano dal pannello web o con la REST (POST /platform/firmware): il file sta sulla macchina dell'amministratore.";
+pub const TUI_UPLOAD_ELSEWHERE: &str = "I firmware si caricano dal pannello web o con la REST (POST /api/v1/platform/firmware): il file sta sulla macchina dell'amministratore.";
 
 #[cfg(test)]
 mod tests {

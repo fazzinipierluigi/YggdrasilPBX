@@ -1,5 +1,5 @@
 //! REST di piattaforma `/platform/sip-tls` (spec §14.2), con la sessione di
-//! piattaforma e `require_client_addr` come `/platform/provisioning`:
+//! piattaforma e `require_client_addr` come le altre rotte di piattaforma:
 //! - `GET /platform/sip-tls` → `SipTlsStatus`;
 //! - `PUT /platform/sip-tls` `{enabled, restart?}` → 200 con lo stato, 409
 //!   (riferimenti dei tenant o riavvio da confermare), 422 (nessuna fonte o

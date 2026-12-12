@@ -25,6 +25,11 @@
 //!   `voicemail.listen` o `voicemail.download`; se a quell'indice non c'è
 //!   più quel messaggio 409).
 //!
+//! - `POST /platform/firmware` e `POST /platform/firmware/check` (caricamento
+//!   con `XmlHttpRequest` e controllo preventivo della pagina dei firmware,
+//!   spec Fase 4 pezzo 8a §17): in [`platform_router`], con la sola sessione
+//!   della piattaforma e `require_client_addr`, senza `DefaultBodyLimit`.
+//!
 //! Le sei rotte dei file (spec Fase 4, pezzo 7b, §16) venivano dai moduli
 //! REST di audio, registrazioni e caselle vocali, tolti: stessi percorsi,
 //! permessi e risposte.
@@ -34,19 +39,26 @@
 //! 413. Ogni rotta è dichiarata come [`PanelRoute`] accanto alla sua
 //! `PermissionDeclaration` o `SelfRoute`.
 
+use crate::ClientAddr;
 use crate::api_v1::contacts::{ExportQuery, ImportQuery, csv_download, import_rejected};
 use crate::auth::TenantUser;
+use crate::firmware_upload::{
+    FirmwareCheckQuery, FirmwareUploadQuery, check_size, declared_length, upload_params,
+};
+use crate::platform_auth::PlatformAdminId;
 use crate::services::ServiceError;
 use crate::services::recordings::RecordingAudio;
+use crate::services::security::PlatformCtx;
 use crate::services::sounds::too_large;
 use crate::services::voicemail::{AudioUse, MessageRef};
-use crate::services::{cdr, contacts, personal_contacts, recordings, sounds, voicemail};
+use crate::services::{cdr, contacts, firmware, personal_contacts, recordings, sounds, voicemail};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_cdr::{DIRECTIONS, OUTCOMES, choice, day_start};
 use crate::voicemail::spool::Folder;
 use axum::body::{Body, Bytes};
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, State};
+use axum::handler::Handler;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -164,6 +176,19 @@ inventory::submit! {
     PanelRoute {
         route: "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download",
         reason: "link «Scarica» dei messaggi vocali: il browser scarica il file con il cookie",
+    }
+}
+
+inventory::submit! {
+    PanelRoute {
+        route: "POST /platform/firmware",
+        reason: "caricamento con XmlHttpRequest della pagina dei firmware (corpo grezzo, senza limite del corpo): il browser usa il cookie della piattaforma",
+    }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "POST /platform/firmware/check",
+        reason: "controllo preventivo del caricamento dalla pagina dei firmware: il browser usa il cookie della piattaforma",
     }
 }
 
@@ -681,4 +706,78 @@ pub fn router(state: AppState) -> Router {
         crate::resolve_tenant,
     ))
     .with_state(state)
+}
+
+/// Il caricamento dei firmware e il controllo preventivo della pagina dei
+/// firmware (spec 8a §17). Gli errori sono quelli del servizio, come prima.
+fn upload_query(
+    query: Result<Query<FirmwareUploadQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<FirmwareUploadQuery, ServiceError> {
+    query
+        .map(|Query(query)| query)
+        .map_err(|_| ServiceError::Malformed {
+            field: "query",
+            message: "parametri del caricamento non leggibili".to_string(),
+        })
+}
+
+/// Controllo preventivo del caricamento, senza corpo: 204 o lo stesso stato
+/// e lo stesso testo che il caricamento darebbe prima di leggere il corpo.
+async fn firmware_check(
+    State(state): State<AppState>,
+    query: Result<Query<FirmwareCheckQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, ServiceError> {
+    let Query(query) = query.map_err(|_| ServiceError::Malformed {
+        field: "query",
+        message: "parametri del caricamento non leggibili".to_string(),
+    })?;
+    let size = check_size(&query)?;
+    firmware::check_upload(&state, upload_params(query.into_upload()), size).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Corpo grezzo in streaming, dati nella query; il corpo non si legge se i
+/// controlli preliminari falliscono (la pagina chiede prima
+/// `POST /platform/firmware/check`).
+async fn firmware_upload(
+    State(state): State<AppState>,
+    Extension(admin): Extension<PlatformAdminId>,
+    Extension(ClientAddr(ip)): Extension<ClientAddr>,
+    query: Result<Query<FirmwareUploadQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, ServiceError> {
+    let params = upload_params(upload_query(query)?);
+    let declared = declared_length(&headers);
+    let ctx = PlatformCtx {
+        admin,
+        ip: Some(ip),
+    };
+    let entry = firmware::upload(&state, &ctx, params, body, declared).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(firmware::entry_row(&state, entry)),
+    )
+        .into_response())
+}
+
+/// Le due rotte interne di piattaforma (caricamento e controllo dei
+/// firmware), con la sessione della piattaforma e l'indirizzo del client
+/// come le altre scritture di piattaforma. Il caricamento non ha
+/// `DefaultBodyLimit`: il limite lo applica il servizio mentre legge.
+pub fn platform_router(state: AppState) -> Router {
+    Router::new()
+        .route(
+            "/platform/firmware",
+            post(firmware_upload.layer(DefaultBodyLimit::disable())),
+        )
+        .route("/platform/firmware/check", post(firmware_check))
+        .layer(middleware::from_fn(
+            crate::security::rest::require_client_addr,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::platform_auth::authenticate_platform_admin,
+        ))
+        .with_state(state)
 }

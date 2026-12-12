@@ -1,7 +1,7 @@
 //! Codice comune del caricamento dei firmware (spec 8a §17 e §24): la query
 //! del caricamento e del controllo preventivo, il passaggio a
 //! [`UploadParams`] e la lettura di `Content-Length`. Lo usano la rotta
-//! interna del pannello (`provisioning::rest`, poi `panel_files`) e la v1
+//! interna del pannello (`panel_files::platform_router`) e la v1
 //! (`api_v1::platform_provisioning`): le regole restano nel servizio
 //! (`services::firmware`), qui solo la traduzione dalla richiesta.
 
