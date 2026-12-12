@@ -153,6 +153,15 @@ fn all_routes_contains_v1_routes() {
         yggdrasil_server::api_v1::classes::ROUTES,
         yggdrasil_server::api_v1::schedules::ROUTES,
         yggdrasil_server::api_v1::settings::ROUTES,
+        yggdrasil_server::api_v1::sounds::ROUTES,
+        yggdrasil_server::api_v1::ivrs::ROUTES,
+        yggdrasil_server::api_v1::ring_groups::ROUTES,
+        yggdrasil_server::api_v1::paging::ROUTES,
+        yggdrasil_server::api_v1::parking::ROUTES,
+        yggdrasil_server::api_v1::conferences::ROUTES,
+        yggdrasil_server::api_v1::voicemail::ROUTES,
+        yggdrasil_server::api_v1::recordings::ROUTES,
+        yggdrasil_server::api_v1::queues::ROUTES,
     ];
     let expected = base.len() + modules.iter().map(|routes| routes.len()).sum::<usize>();
     assert_eq!(all.len(), expected);
