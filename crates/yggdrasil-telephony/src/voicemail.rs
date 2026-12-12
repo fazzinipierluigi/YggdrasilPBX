@@ -220,6 +220,7 @@ impl VoicemailBox {
 
 /// Casella come la vedono REST e pannello: senza PIN, solo se c'è.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct VoicemailBoxView {
     pub extension: String,
     pub enabled: bool,

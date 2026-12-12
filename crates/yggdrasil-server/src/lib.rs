@@ -34,6 +34,7 @@
 
 pub mod api_v1;
 mod app;
+pub mod audio_file;
 pub mod auth;
 pub mod backup;
 pub mod call_services;

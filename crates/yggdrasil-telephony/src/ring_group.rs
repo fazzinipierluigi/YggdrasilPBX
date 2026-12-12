@@ -33,6 +33,7 @@ fn default_ring_s() -> u8 {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RingStrategy {
     /// Tutti insieme.
@@ -48,6 +49,7 @@ pub enum RingStrategy {
 /// Membro: un interno del tenant (squillano tutti i suoi telefoni) o un
 /// numero esterno (esce con la classe del ring group).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RingMember {
     Extension(String),

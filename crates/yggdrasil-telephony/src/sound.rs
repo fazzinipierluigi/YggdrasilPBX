@@ -28,6 +28,7 @@ pub const PHONE_CODE_INDEX: &str = "phone_code_1";
 
 /// Da dove viene il contenuto dell'audio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SoundOrigin {
     /// Caricato dal pannello, dalla REST o dalla TUI.

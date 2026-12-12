@@ -4,7 +4,9 @@
 //! Le rotte stanno in [`all_routes`]: [`V1_ROUTES`] (pezzi 1-6) più le
 //! `ROUTES` dei moduli della configurazione del tenant (pezzo 7a:
 //! [`extensions`], [`trunks`], [`call_routes`], [`classes`], [`schedules`],
-//! [`settings`]). Da lì nascono il router e i controlli d'inventario (ogni
+//! [`settings`]; pezzo 7b: [`sounds`], [`ivrs`], [`ring_groups`], [`paging`],
+//! [`parking`], [`conferences`], [`voicemail`], [`recordings`], [`queues`]).
+//! Da lì nascono il router e i controlli d'inventario (ogni
 //! rotta è nell'OpenAPI e dichiara il permesso): aggiungere una rotta v1 vuol
 //! dire aggiungere una riga a una di quelle liste, il suo `#[utoipa::path]`
 //! in [`ApiDoc`] o nel `Doc` del modulo (uniti da [`openapi`]) e la sua
@@ -35,22 +37,31 @@ pub mod call_routes;
 pub mod calls;
 pub mod cdr;
 pub mod classes;
+pub mod conferences;
 pub mod contacts;
 pub mod credential;
 mod error;
 pub mod events;
 pub mod extensions;
 mod extract;
+pub mod ivrs;
 pub mod me;
 mod page;
+pub mod paging;
+pub mod parking;
 pub mod personal;
 pub mod platform;
 pub mod presence;
+pub mod queues;
+pub mod recordings;
+pub mod ring_groups;
 pub mod roles;
 pub mod schedules;
 pub mod settings;
+pub mod sounds;
 pub mod trunks;
 pub mod users;
+pub mod voicemail;
 
 pub use error::{ApiError, ErrorBody, ErrorDetail};
 pub use extract::{
@@ -880,8 +891,8 @@ inventory::submit! {
 struct ApiDoc;
 
 /// Tutte le rotte della v1: [`V1_ROUTES`], poi quelle dei moduli della
-/// configurazione del tenant (pezzo 7a). Le leggono il router, gli inventari
-/// e i test.
+/// configurazione del tenant (pezzi 7a e 7b). Le leggono il router, gli
+/// inventari e i test.
 pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
     V1_ROUTES
         .iter()
@@ -891,10 +902,19 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(classes::ROUTES)
         .chain(schedules::ROUTES)
         .chain(settings::ROUTES)
+        .chain(sounds::ROUTES)
+        .chain(ivrs::ROUTES)
+        .chain(ring_groups::ROUTES)
+        .chain(paging::ROUTES)
+        .chain(parking::ROUTES)
+        .chain(conferences::ROUTES)
+        .chain(voicemail::ROUTES)
+        .chain(recordings::ROUTES)
+        .chain(queues::ROUTES)
 }
 
 /// OpenAPI 3.1 dell'API v1, con la versione del pacchetto: [`ApiDoc`] più i
-/// `Doc` dei moduli del pezzo 7a. Uno schema di un tipo di dominio compare
+/// `Doc` dei moduli dei pezzi 7a e 7b. Uno schema di un tipo di dominio compare
 /// solo se un percorso o un `Doc` lo usa.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut document = ApiDoc::openapi();
@@ -904,6 +924,15 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(classes::Doc::openapi());
     document.merge(schedules::Doc::openapi());
     document.merge(settings::Doc::openapi());
+    document.merge(sounds::Doc::openapi());
+    document.merge(ivrs::Doc::openapi());
+    document.merge(ring_groups::Doc::openapi());
+    document.merge(paging::Doc::openapi());
+    document.merge(parking::Doc::openapi());
+    document.merge(conferences::Doc::openapi());
+    document.merge(voicemail::Doc::openapi());
+    document.merge(recordings::Doc::openapi());
+    document.merge(queues::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(

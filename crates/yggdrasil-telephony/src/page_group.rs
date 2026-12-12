@@ -37,6 +37,7 @@ fn default_max_seconds() -> u32 {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PageMode {
     /// Chi chiama parla, i membri ascoltano muti.
@@ -48,6 +49,7 @@ pub enum PageMode {
 
 /// Come i telefoni dei membri rispondono da soli.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AutoAnswer {
     /// `Call-Info` e `Alert-Info`: la maggior parte dei telefoni.

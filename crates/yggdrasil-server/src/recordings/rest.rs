@@ -10,7 +10,7 @@
 //! solo con `PersonalData: Lettura`. Ogni ascolto, download e cancellazione
 //! scrive una voce di audit con l'utente e l'id, mai un numero. L'audio è un
 //! flusso `audio/wav` con `Range` (il lettore del browser lo usa per
-//! spostarsi). Un file sparito dal disco dà 404 con un messaggio. Un id di
+//! spostarsi), servito da [`crate::audio_file`]. Un file sparito dal disco dà 404 con un messaggio. Un id di
 //! un altro tenant dà 404.
 
 use crate::auth::TenantUser;
@@ -19,16 +19,12 @@ use crate::services::recordings::{self as service, RecordingAudio};
 use crate::services::voicemail::AudioUse;
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_cdr::day_start;
-use axum::body::Body;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use std::io::SeekFrom;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio_util::io::ReaderStream;
 use yggdrasil_acl::{
     Authorized, EffectiveRoles, Elevated, Level, Module, PermissionDeclaration, RequiredPermission,
     check_permission,
@@ -169,62 +165,6 @@ async fn get_handler(
     Ok(Json(service::get(&state, &tenant_ctx, &id, visible).await?).into_response())
 }
 
-/// Intervallo richiesto con `Range`.
-#[derive(Debug, PartialEq, Eq)]
-enum ByteRange {
-    /// Tutto il file (nessun `Range`, o uno che non si capisce).
-    Full,
-    /// Da `start` a `end`, entrambi compresi.
-    Part { start: u64, end: u64 },
-    /// Fuori dal file: 416.
-    Unsatisfiable,
-}
-
-/// Un solo intervallo `bytes=a-b`, `bytes=a-` o `bytes=-n`; più intervalli
-/// o un'unità diversa si servono come file intero.
-fn parse_range(value: Option<&HeaderValue>, len: u64) -> ByteRange {
-    let Some(text) = value.and_then(|value| value.to_str().ok()) else {
-        return ByteRange::Full;
-    };
-    let Some(spec) = text.trim().strip_prefix("bytes=") else {
-        return ByteRange::Full;
-    };
-    if spec.contains(',') || len == 0 {
-        return ByteRange::Full;
-    }
-    let Some((first, last)) = spec.split_once('-') else {
-        return ByteRange::Full;
-    };
-    let (first, last) = (first.trim(), last.trim());
-    if first.is_empty() {
-        // Gli ultimi `n` byte.
-        return match last.parse::<u64>() {
-            Ok(0) => ByteRange::Unsatisfiable,
-            Ok(count) => ByteRange::Part {
-                start: len.saturating_sub(count),
-                end: len - 1,
-            },
-            Err(_) => ByteRange::Full,
-        };
-    }
-    let Ok(start) = first.parse::<u64>() else {
-        return ByteRange::Full;
-    };
-    let end = if last.is_empty() {
-        len - 1
-    } else {
-        match last.parse::<u64>() {
-            Ok(end) => end.min(len - 1),
-            Err(_) => return ByteRange::Full,
-        }
-    };
-    if start >= len || start > end {
-        ByteRange::Unsatisfiable
-    } else {
-        ByteRange::Part { start, end }
-    }
-}
-
 async fn audio_response(
     state: AppState,
     tenant_ctx: TenantContext,
@@ -234,50 +174,12 @@ async fn audio_response(
     usage: AudioUse,
 ) -> Result<Response, ServiceError> {
     let RecordingAudio {
-        mut file,
+        file,
         len,
         filename,
     } = service::audio(&state, &tenant_ctx, &id, &user.0, usage).await?;
-    let range = parse_range(headers.get(header::RANGE), len);
-    let mut response_headers = HeaderMap::new();
-    response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
-    response_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if usage == AudioUse::Download {
-        let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
-            .map_err(ServiceError::internal)?;
-        response_headers.insert(header::CONTENT_DISPOSITION, disposition);
-    }
-    let (status, body, sent) = match range {
-        ByteRange::Unsatisfiable => {
-            let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
-                response.headers_mut().insert(header::CONTENT_RANGE, value);
-            }
-            return Ok(response);
-        }
-        ByteRange::Full => (
-            StatusCode::OK,
-            Body::from_stream(ReaderStream::new(file)),
-            len,
-        ),
-        ByteRange::Part { start, end } => {
-            file.seek(SeekFrom::Start(start))
-                .await
-                .map_err(ServiceError::internal)?;
-            let count = end - start + 1;
-            let content_range = HeaderValue::from_str(&format!("bytes {start}-{end}/{len}"))
-                .map_err(ServiceError::internal)?;
-            response_headers.insert(header::CONTENT_RANGE, content_range);
-            (
-                StatusCode::PARTIAL_CONTENT,
-                Body::from_stream(ReaderStream::new(file.take(count))),
-                count,
-            )
-        }
-    };
-    response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(sent));
-    Ok((status, response_headers, body).into_response())
+    let attachment = (usage == AudioUse::Download).then_some(filename.as_str());
+    crate::audio_file::wav_response(file, len, headers.get(header::RANGE), attachment).await
 }
 
 async fn listen(
@@ -407,38 +309,4 @@ pub fn router(state: AppState) -> Router {
             crate::resolve_tenant,
         ))
         .with_state(state)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn range(text: &str, len: u64) -> ByteRange {
-        parse_range(Some(&HeaderValue::from_str(text).unwrap()), len)
-    }
-
-    #[test]
-    fn byte_ranges_follow_the_http_forms() {
-        assert_eq!(parse_range(None, 100), ByteRange::Full);
-        assert_eq!(
-            range("bytes=0-", 100),
-            ByteRange::Part { start: 0, end: 99 }
-        );
-        assert_eq!(
-            range("bytes=10-19", 100),
-            ByteRange::Part { start: 10, end: 19 }
-        );
-        assert_eq!(
-            range("bytes=90-500", 100),
-            ByteRange::Part { start: 90, end: 99 }
-        );
-        assert_eq!(
-            range("bytes=-10", 100),
-            ByteRange::Part { start: 90, end: 99 }
-        );
-        assert_eq!(range("bytes=100-", 100), ByteRange::Unsatisfiable);
-        assert_eq!(range("bytes=20-10", 100), ByteRange::Unsatisfiable);
-        assert_eq!(range("bytes=0-1,5-6", 100), ByteRange::Full);
-        assert_eq!(range("items=0-1", 100), ByteRange::Full);
-    }
 }

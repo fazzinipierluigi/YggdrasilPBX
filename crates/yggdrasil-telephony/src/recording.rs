@@ -87,6 +87,7 @@ pub enum ExtensionRecordMode {
 /// Cosa ha avviato la registrazione: una regola (con id e nome dell'oggetto)
 /// o il tasto in chiamata (con l'interno).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RecordingOrigin {
     InboundRoute { id: String, name: String },

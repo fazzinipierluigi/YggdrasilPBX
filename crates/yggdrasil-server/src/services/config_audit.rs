@@ -1,17 +1,18 @@
 //! Audit delle scritture di configurazione fatte dalla v1 (Fase 4, pezzo 7a,
-//! spec §17.2): il handler chiama [`record`] dopo il servizio riuscito, con
+//! spec §17.2; pezzo 7b, spec §19.2): il handler chiama [`record`] dopo il servizio riuscito, con
 //! l'attore della credenziale (`V1Caller::audit_name()`: `user_id` o
 //! `applicazione:<id>`). Le scritture del pannello e della TUI non passano
 //! da qui (spec §27, Ruling 7).
 //!
-//! Il soggetto non porta mai un segreto: password SIP, PIN, password del
-//! trunk o dell'SMTP, utente dell'SMTP.
+//! Il soggetto non porta mai un segreto: password SIP, PIN (anche di sale e
+//! caselle), password del trunk o dell'SMTP, utente dell'SMTP; né il numero
+//! di un chiamante.
 
 use crate::tenant::TenantContext;
 
 /// Azione d'audit di una scrittura di configurazione della v1: una variante
-/// per ogni azione della tabella del §17.2 della spec. Il soggetto atteso è
-/// scritto su ogni variante.
+/// per ogni azione delle tabelle del §17.2 della spec di 7a e del §19.2 della
+/// spec di 7b. Il soggetto atteso è scritto su ogni variante.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ConfigAction {
     /// `extension.create`; soggetto: il numero.
@@ -106,11 +107,85 @@ pub enum ConfigAction {
     SettingsSmtpTest,
     /// `settings.email_template`; soggetto: `-`.
     SettingsEmailTemplate,
+    // Pezzo 7b (§19.2 della spec di 7b).
+    /// `sound.create`; soggetto: il nome.
+    SoundCreate,
+    /// `sound.update`; soggetto: il nome.
+    SoundUpdate,
+    /// `sound.upload`; soggetto: il nome.
+    SoundUpload,
+    /// `sound.delete`; soggetto: il nome.
+    SoundDelete,
+    /// `ivr.create`; soggetto: il nome.
+    IvrCreate,
+    /// `ivr.update`; soggetto: il nome.
+    IvrUpdate,
+    /// `ivr.delete`; soggetto: il nome.
+    IvrDelete,
+    /// `ring_group.create`; soggetto: il nome.
+    RingGroupCreate,
+    /// `ring_group.update`; soggetto: il nome.
+    RingGroupUpdate,
+    /// `ring_group.delete`; soggetto: il nome.
+    RingGroupDelete,
+    /// `page_group.create`; soggetto: il nome.
+    PageGroupCreate,
+    /// `page_group.update`; soggetto: il nome.
+    PageGroupUpdate,
+    /// `page_group.delete`; soggetto: il nome.
+    PageGroupDelete,
+    /// `parking_lot.create`; soggetto: il nome.
+    ParkingLotCreate,
+    /// `parking_lot.update`; soggetto: il nome.
+    ParkingLotUpdate,
+    /// `parking_lot.delete`; soggetto: il nome.
+    ParkingLotDelete,
+    /// `conference_room.create`; soggetto: il numero.
+    ConferenceRoomCreate,
+    /// `conference_room.update`; soggetto: il numero (mai i PIN).
+    ConferenceRoomUpdate,
+    /// `conference_room.delete`; soggetto: il numero.
+    ConferenceRoomDelete,
+    /// `conference_room.lock`; soggetto: il numero.
+    ConferenceRoomLock,
+    /// `conference_room.unlock`; soggetto: il numero.
+    ConferenceRoomUnlock,
+    /// `conference_room.end`; soggetto: il numero.
+    ConferenceRoomEnd,
+    /// `conference_room.mute`; soggetto: `<sala> ← <canale>` (mai il chiamante).
+    ConferenceRoomMute,
+    /// `conference_room.unmute`; soggetto: `<sala> ← <canale>` (mai il chiamante).
+    ConferenceRoomUnmute,
+    /// `conference_room.kick`; soggetto: `<sala> ← <canale>` (mai il chiamante).
+    ConferenceRoomKick,
+    /// `voicemail_box.update`; soggetto: il numero (mai PIN né email).
+    VoicemailBoxUpdate,
+    /// `voicemail.message_move`; soggetto: la casella (mai il chiamante).
+    VoicemailMessageMove,
+    /// `voicemail.message_delete`; soggetto: la casella (mai il chiamante).
+    VoicemailMessageDelete,
+    /// `queue.create`; soggetto: il numero.
+    QueueCreate,
+    /// `queue.update`; soggetto: il numero.
+    QueueUpdate,
+    /// `queue.delete`; soggetto: il numero.
+    QueueDelete,
+    /// `queue.agent_login`; soggetto: `<coda> ← <interno>`.
+    QueueAgentLogin,
+    /// `queue.agent_logout`; soggetto: `<coda> ← <interno>`.
+    QueueAgentLogout,
+    /// `queue.agent_pause`; soggetto: `<coda> ← <interno>`.
+    QueueAgentPause,
+    /// `queue.agent_resume`; soggetto: `<coda> ← <interno>`.
+    QueueAgentResume,
+    /// `settings.recordings`; soggetto: i nomi dei campi cambiati.
+    SettingsRecordings,
 }
 
 impl ConfigAction {
-    /// Tutte le varianti, nell'ordine della tabella del §17.2.
-    pub const ALL: [ConfigAction; 44] = [
+    /// Tutte le varianti, nell'ordine delle tabelle del §17.2 (7a) e del
+    /// §19.2 (7b).
+    pub const ALL: [ConfigAction; 80] = [
         ConfigAction::ExtensionCreate,
         ConfigAction::ExtensionUpdate,
         ConfigAction::ExtensionDelete,
@@ -155,6 +230,42 @@ impl ConfigAction {
         ConfigAction::SettingsSmtpDelete,
         ConfigAction::SettingsSmtpTest,
         ConfigAction::SettingsEmailTemplate,
+        ConfigAction::SoundCreate,
+        ConfigAction::SoundUpdate,
+        ConfigAction::SoundUpload,
+        ConfigAction::SoundDelete,
+        ConfigAction::IvrCreate,
+        ConfigAction::IvrUpdate,
+        ConfigAction::IvrDelete,
+        ConfigAction::RingGroupCreate,
+        ConfigAction::RingGroupUpdate,
+        ConfigAction::RingGroupDelete,
+        ConfigAction::PageGroupCreate,
+        ConfigAction::PageGroupUpdate,
+        ConfigAction::PageGroupDelete,
+        ConfigAction::ParkingLotCreate,
+        ConfigAction::ParkingLotUpdate,
+        ConfigAction::ParkingLotDelete,
+        ConfigAction::ConferenceRoomCreate,
+        ConfigAction::ConferenceRoomUpdate,
+        ConfigAction::ConferenceRoomDelete,
+        ConfigAction::ConferenceRoomLock,
+        ConfigAction::ConferenceRoomUnlock,
+        ConfigAction::ConferenceRoomEnd,
+        ConfigAction::ConferenceRoomMute,
+        ConfigAction::ConferenceRoomUnmute,
+        ConfigAction::ConferenceRoomKick,
+        ConfigAction::VoicemailBoxUpdate,
+        ConfigAction::VoicemailMessageMove,
+        ConfigAction::VoicemailMessageDelete,
+        ConfigAction::QueueCreate,
+        ConfigAction::QueueUpdate,
+        ConfigAction::QueueDelete,
+        ConfigAction::QueueAgentLogin,
+        ConfigAction::QueueAgentLogout,
+        ConfigAction::QueueAgentPause,
+        ConfigAction::QueueAgentResume,
+        ConfigAction::SettingsRecordings,
     ];
 
     /// Nome dell'azione nel registro.
@@ -204,6 +315,42 @@ impl ConfigAction {
             ConfigAction::SettingsSmtpDelete => "settings.smtp_delete",
             ConfigAction::SettingsSmtpTest => "settings.smtp_test",
             ConfigAction::SettingsEmailTemplate => "settings.email_template",
+            ConfigAction::SoundCreate => "sound.create",
+            ConfigAction::SoundUpdate => "sound.update",
+            ConfigAction::SoundUpload => "sound.upload",
+            ConfigAction::SoundDelete => "sound.delete",
+            ConfigAction::IvrCreate => "ivr.create",
+            ConfigAction::IvrUpdate => "ivr.update",
+            ConfigAction::IvrDelete => "ivr.delete",
+            ConfigAction::RingGroupCreate => "ring_group.create",
+            ConfigAction::RingGroupUpdate => "ring_group.update",
+            ConfigAction::RingGroupDelete => "ring_group.delete",
+            ConfigAction::PageGroupCreate => "page_group.create",
+            ConfigAction::PageGroupUpdate => "page_group.update",
+            ConfigAction::PageGroupDelete => "page_group.delete",
+            ConfigAction::ParkingLotCreate => "parking_lot.create",
+            ConfigAction::ParkingLotUpdate => "parking_lot.update",
+            ConfigAction::ParkingLotDelete => "parking_lot.delete",
+            ConfigAction::ConferenceRoomCreate => "conference_room.create",
+            ConfigAction::ConferenceRoomUpdate => "conference_room.update",
+            ConfigAction::ConferenceRoomDelete => "conference_room.delete",
+            ConfigAction::ConferenceRoomLock => "conference_room.lock",
+            ConfigAction::ConferenceRoomUnlock => "conference_room.unlock",
+            ConfigAction::ConferenceRoomEnd => "conference_room.end",
+            ConfigAction::ConferenceRoomMute => "conference_room.mute",
+            ConfigAction::ConferenceRoomUnmute => "conference_room.unmute",
+            ConfigAction::ConferenceRoomKick => "conference_room.kick",
+            ConfigAction::VoicemailBoxUpdate => "voicemail_box.update",
+            ConfigAction::VoicemailMessageMove => "voicemail.message_move",
+            ConfigAction::VoicemailMessageDelete => "voicemail.message_delete",
+            ConfigAction::QueueCreate => "queue.create",
+            ConfigAction::QueueUpdate => "queue.update",
+            ConfigAction::QueueDelete => "queue.delete",
+            ConfigAction::QueueAgentLogin => "queue.agent_login",
+            ConfigAction::QueueAgentLogout => "queue.agent_logout",
+            ConfigAction::QueueAgentPause => "queue.agent_pause",
+            ConfigAction::QueueAgentResume => "queue.agent_resume",
+            ConfigAction::SettingsRecordings => "settings.recordings",
         }
     }
 }
@@ -227,9 +374,9 @@ mod tests {
     use super::ConfigAction;
     use std::collections::BTreeSet;
 
-    /// Nomi scritti a mano dalla tabella del §17.2 della spec, non riletti da
-    /// `as_str`.
-    const EXPECTED: [(ConfigAction, &str); 44] = [
+    /// Nomi scritti a mano dalle tabelle del §17.2 della spec di 7a e del
+    /// §19.2 della spec di 7b, non riletti da `as_str`.
+    const EXPECTED: [(ConfigAction, &str); 80] = [
         (ConfigAction::ExtensionCreate, "extension.create"),
         (ConfigAction::ExtensionUpdate, "extension.update"),
         (ConfigAction::ExtensionDelete, "extension.delete"),
@@ -310,6 +457,46 @@ mod tests {
             ConfigAction::SettingsEmailTemplate,
             "settings.email_template",
         ),
+        // Pezzo 7b (§19.2 della spec di 7b).
+        (ConfigAction::SoundCreate, "sound.create"),
+        (ConfigAction::SoundUpdate, "sound.update"),
+        (ConfigAction::SoundUpload, "sound.upload"),
+        (ConfigAction::SoundDelete, "sound.delete"),
+        (ConfigAction::IvrCreate, "ivr.create"),
+        (ConfigAction::IvrUpdate, "ivr.update"),
+        (ConfigAction::IvrDelete, "ivr.delete"),
+        (ConfigAction::RingGroupCreate, "ring_group.create"),
+        (ConfigAction::RingGroupUpdate, "ring_group.update"),
+        (ConfigAction::RingGroupDelete, "ring_group.delete"),
+        (ConfigAction::PageGroupCreate, "page_group.create"),
+        (ConfigAction::PageGroupUpdate, "page_group.update"),
+        (ConfigAction::PageGroupDelete, "page_group.delete"),
+        (ConfigAction::ParkingLotCreate, "parking_lot.create"),
+        (ConfigAction::ParkingLotUpdate, "parking_lot.update"),
+        (ConfigAction::ParkingLotDelete, "parking_lot.delete"),
+        (ConfigAction::ConferenceRoomCreate, "conference_room.create"),
+        (ConfigAction::ConferenceRoomUpdate, "conference_room.update"),
+        (ConfigAction::ConferenceRoomDelete, "conference_room.delete"),
+        (ConfigAction::ConferenceRoomLock, "conference_room.lock"),
+        (ConfigAction::ConferenceRoomUnlock, "conference_room.unlock"),
+        (ConfigAction::ConferenceRoomEnd, "conference_room.end"),
+        (ConfigAction::ConferenceRoomMute, "conference_room.mute"),
+        (ConfigAction::ConferenceRoomUnmute, "conference_room.unmute"),
+        (ConfigAction::ConferenceRoomKick, "conference_room.kick"),
+        (ConfigAction::VoicemailBoxUpdate, "voicemail_box.update"),
+        (ConfigAction::VoicemailMessageMove, "voicemail.message_move"),
+        (
+            ConfigAction::VoicemailMessageDelete,
+            "voicemail.message_delete",
+        ),
+        (ConfigAction::QueueCreate, "queue.create"),
+        (ConfigAction::QueueUpdate, "queue.update"),
+        (ConfigAction::QueueDelete, "queue.delete"),
+        (ConfigAction::QueueAgentLogin, "queue.agent_login"),
+        (ConfigAction::QueueAgentLogout, "queue.agent_logout"),
+        (ConfigAction::QueueAgentPause, "queue.agent_pause"),
+        (ConfigAction::QueueAgentResume, "queue.agent_resume"),
+        (ConfigAction::SettingsRecordings, "settings.recordings"),
     ];
 
     #[test]
