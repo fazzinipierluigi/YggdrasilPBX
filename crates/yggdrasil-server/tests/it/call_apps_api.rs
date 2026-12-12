@@ -343,12 +343,7 @@ async fn fixture() -> Fixture {
 }
 
 fn app(state: &AppState) -> Router {
-    Router::new()
-        .merge(yggdrasil_server::sounds::router(state.clone()))
-        .merge(yggdrasil_server::ivrs::router(state.clone()))
-        .merge(yggdrasil_server::ring_groups::router(state.clone()))
-        .merge(yggdrasil_server::queues::router(state.clone()))
-        .merge(yggdrasil_server::api_v1::router(state.clone()))
+    yggdrasil_server::api_v1::router(state.clone())
 }
 
 /// Cookie di un utente con il solo permesso `module: level`.
@@ -409,45 +404,46 @@ async fn cookie_for(
         .to_string()
 }
 
-const BOUNDARY: &str = "ygg-test-boundary";
-
-/// Corpo multipart con i campi di testo e il file.
-fn multipart(fields: &[(&str, &str)], file: Option<&[u8]>) -> Vec<u8> {
-    let mut body = Vec::new();
-    for (name, value) in fields {
-        body.extend_from_slice(
-            format!(
-                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
-            )
-            .as_bytes(),
-        );
-    }
-    if let Some(file) = file {
-        body.extend_from_slice(
-            format!(
-                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(file);
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
-    body
-}
-
-fn upload_request(uri: &str, method: &str, cookie: &str, body: Vec<u8>) -> Request<Body> {
+/// Richiesta con un file grezzo, come lo vuole `PUT /api/v1/sounds/{name}/file`.
+fn file_request(uri: &str, cookie: &str, content_type: &str, body: Vec<u8>) -> Request<Body> {
     Request::builder()
-        .method(method)
+        .method("PUT")
         .uri(uri)
         .header(header::COOKIE, cookie)
-        .header(
-            header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={BOUNDARY}"),
-        )
+        .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, body.len())
         .body(Body::from(body))
         .unwrap()
+}
+
+/// Nuovo audio nella v1: la voce in JSON, poi il file grezzo (al posto della
+/// creazione multipart con il file). Gli stati delle due richieste.
+async fn create_sound_with_file(
+    app: &Router,
+    cookie: &str,
+    body: serde_json::Value,
+    content_type: &str,
+    file: Vec<u8>,
+) -> (StatusCode, StatusCode) {
+    let name = body["name"].as_str().unwrap().to_string();
+    let created = app
+        .clone()
+        .oneshot(json_request("POST", "/api/v1/sounds", cookie, body))
+        .await
+        .unwrap()
+        .status();
+    let uploaded = app
+        .clone()
+        .oneshot(file_request(
+            &format!("/api/v1/sounds/{name}/file"),
+            cookie,
+            content_type,
+            file,
+        ))
+        .await
+        .unwrap()
+        .status();
+    (created, uploaded)
 }
 
 fn request(method: &str, uri: &str, cookie: &str) -> Request<Body> {
@@ -455,6 +451,17 @@ fn request(method: &str, uri: &str, cookie: &str) -> Request<Body> {
         .method(method)
         .uri(uri)
         .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// Come [`request`], con il tenant atteso in `Yggdrasil-Tenant`.
+fn tenant_request(method: &str, uri: &str, cookie: &str, tenant: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header("Yggdrasil-Tenant", tenant)
         .body(Body::empty())
         .unwrap()
 }
@@ -526,7 +533,7 @@ async fn new_endpoints_follow_their_module_and_tenant() {
     .await;
     let app = app(&f.state);
 
-    for uri in ["/acme/sounds", "/acme/ivrs", "/acme/ring-groups"] {
+    for uri in ["/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups"] {
         let ok = app
             .clone()
             .oneshot(request("GET", uri, &reader))
@@ -540,10 +547,9 @@ async fn new_endpoints_follow_their_module_and_tenant() {
             .unwrap();
         assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{uri}");
         // Sessione di `acme` su un altro tenant: nessun accesso.
-        let other = uri.replacen("acme", "other", 1);
         let foreign = app
             .clone()
-            .oneshot(request("GET", &other, &reader))
+            .oneshot(tenant_request("GET", uri, &reader, "other"))
             .await
             .unwrap();
         assert!(
@@ -551,22 +557,24 @@ async fn new_endpoints_follow_their_module_and_tenant() {
                 foreign.status(),
                 StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
             ),
-            "{other}: {}",
+            "{uri} su other: {}",
             foreign.status()
         );
+        // Un tenant che non esiste: nella v1 il tenant atteso diverso da
+        // quello della sessione è 403 `tenant_mismatch` (prima 404).
         let missing = app
             .clone()
-            .oneshot(request("GET", &uri.replacen("acme", "assente", 1), &reader))
+            .oneshot(tenant_request("GET", uri, &reader, "assente"))
             .await
             .unwrap();
-        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(missing.status(), StatusCode::FORBIDDEN, "{uri}");
     }
     // Elenco non scrive.
     for (method, uri) in [
-        ("DELETE", "/acme/sounds/base"),
-        ("DELETE", "/acme/ivrs/menu"),
-        ("DELETE", "/acme/ring-groups/vendite"),
-        ("POST", "/acme/queues/600/agents/100/login"),
+        ("DELETE", "/api/v1/sounds/base"),
+        ("DELETE", "/api/v1/ivrs/menu"),
+        ("DELETE", "/api/v1/ring-groups/vendite"),
+        ("POST", "/api/v1/queues/600/agents/100/login"),
     ] {
         let denied = app
             .clone()
@@ -584,29 +592,31 @@ fn every_new_route_declares_its_permission() {
         .map(|declaration| declaration.route)
         .collect();
     for route in [
-        "GET /{tenant}/sounds",
-        "GET /{tenant}/sounds/{name}",
-        "GET /{tenant}/sounds/{name}/file",
-        "POST /{tenant}/sounds",
-        "PUT /{tenant}/sounds/{name}",
-        "PUT /{tenant}/sounds/{name}/file",
-        "DELETE /{tenant}/sounds/{name}",
-        "GET /{tenant}/ivrs",
-        "GET /{tenant}/ivrs/{name}",
-        "POST /{tenant}/ivrs",
-        "PUT /{tenant}/ivrs/{name}",
-        "DELETE /{tenant}/ivrs/{name}",
-        "GET /{tenant}/ring-groups",
-        "GET /{tenant}/ring-groups/{name}",
-        "POST /{tenant}/ring-groups",
-        "PUT /{tenant}/ring-groups/{name}",
-        "DELETE /{tenant}/ring-groups/{name}",
-        "PUT /{tenant}/queues/{number}/settings",
-        "GET /{tenant}/queues/{number}/live",
-        "POST /{tenant}/queues/{number}/agents/{extension}/login",
-        "POST /{tenant}/queues/{number}/agents/{extension}/logout",
-        "POST /{tenant}/queues/{number}/agents/{extension}/pause",
-        "POST /{tenant}/queues/{number}/agents/{extension}/resume",
+        // Pezzo 7b: audio, IVR, ring group e operatori delle code nella v1;
+        // le impostazioni della coda sono il suo `PATCH`.
+        "GET /api/v1/sounds",
+        "GET /api/v1/sounds/{name}",
+        "GET /api/v1/sounds/{name}/file",
+        "POST /api/v1/sounds",
+        "PATCH /api/v1/sounds/{name}",
+        "PUT /api/v1/sounds/{name}/file",
+        "DELETE /api/v1/sounds/{name}",
+        "GET /api/v1/ivrs",
+        "GET /api/v1/ivrs/{name}",
+        "POST /api/v1/ivrs",
+        "PATCH /api/v1/ivrs/{name}",
+        "DELETE /api/v1/ivrs/{name}",
+        "GET /api/v1/ring-groups",
+        "GET /api/v1/ring-groups/{name}",
+        "POST /api/v1/ring-groups",
+        "PATCH /api/v1/ring-groups/{name}",
+        "DELETE /api/v1/ring-groups/{name}",
+        "PATCH /api/v1/queues/{number}",
+        "GET /api/v1/queues/{number}/live",
+        "POST /api/v1/queues/{number}/agents/{extension}/login",
+        "POST /api/v1/queues/{number}/agents/{extension}/logout",
+        "POST /api/v1/queues/{number}/agents/{extension}/pause",
+        "POST /api/v1/queues/{number}/agents/{extension}/resume",
         // Pezzo 7a: le rotte di configurazione stanno nella v1; lo stato
         // attivo del follow-me è il suo `PATCH`, l'identità esterna del
         // trunk e la classe esterna della rotta sono campi dei `PATCH`.
@@ -632,21 +642,20 @@ async fn upload_wav_and_mp3_converts_and_saves_the_duration() {
     let writer = cookie_for(&f.state, "acme", "w", &[(Module::Sounds, Level::Scrittura)]).await;
     let app = app(&f.state);
 
-    for (name, bytes, expected) in [
-        ("uno", wav(16_000, 16_000), 1000),
-        ("due", MP3.to_vec(), 1000),
+    for (name, bytes, content_type, expected) in [
+        ("uno", wav(16_000, 16_000), "audio/wav", 1000),
+        ("due", MP3.to_vec(), "audio/mpeg", 1000),
     ] {
-        let response = app
-            .clone()
-            .oneshot(upload_request(
-                "/acme/sounds",
-                "POST",
-                &writer,
-                multipart(&[("name", name), ("description", "prova")], Some(&bytes)),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::CREATED, "{name}");
+        let (created, uploaded) = create_sound_with_file(
+            &app,
+            &writer,
+            serde_json::json!({ "name": name, "description": "prova" }),
+            content_type,
+            bytes,
+        )
+        .await;
+        assert_eq!(created, StatusCode::CREATED, "{name}");
+        assert_eq!(uploaded, StatusCode::OK, "{name}");
         let sound = find_sound(&f.tenant.db, name).await.unwrap().unwrap();
         assert_eq!(sound.origin, SoundOrigin::Uploaded);
         assert!(
@@ -665,46 +674,51 @@ async fn an_invalid_upload_is_422_and_keeps_the_previous_file() {
     let f = fixture().await;
     let writer = cookie_for(&f.state, "acme", "w", &[(Module::Sounds, Level::Scrittura)]).await;
     let app = app(&f.state);
-    let created = app
-        .clone()
-        .oneshot(upload_request(
-            "/acme/sounds",
-            "POST",
-            &writer,
-            multipart(&[("name", "base")], Some(&wav(8000, 8000))),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(created.status(), StatusCode::CREATED);
+    let (created, uploaded) = create_sound_with_file(
+        &app,
+        &writer,
+        serde_json::json!({ "name": "base" }),
+        "audio/wav",
+        wav(8000, 8000),
+    )
+    .await;
+    assert_eq!(created, StatusCode::CREATED);
+    assert_eq!(uploaded, StatusCode::OK);
     let path = f.state.asterisk_data_dir.join("sounds/acme/base.wav");
     let before = std::fs::read(&path).unwrap();
 
     let response = app
         .clone()
-        .oneshot(upload_request(
-            "/acme/sounds/base/file",
-            "PUT",
+        .oneshot(file_request(
+            "/api/v1/sounds/base/file",
             &writer,
-            multipart(&[], Some(b"non sono un audio")),
+            "audio/wav",
+            b"non sono un audio".to_vec(),
         ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
-    // Creazione fallita: nessuna voce rimasta a metà.
-    let failed = app
-        .clone()
-        .oneshot(upload_request(
-            "/acme/sounds",
-            "POST",
-            &writer,
-            multipart(&[("name", "rotto")], Some(b"non sono un audio")),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(failed.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(find_sound(&f.tenant.db, "rotto").await.unwrap().is_none());
+    // Caricamento fallito su una voce nuova: la voce resta da registrare,
+    // senza file (nella v1 voce e file sono due richieste).
+    let (created, failed) = create_sound_with_file(
+        &app,
+        &writer,
+        serde_json::json!({ "name": "rotto" }),
+        "audio/wav",
+        b"non sono un audio".to_vec(),
+    )
+    .await;
+    assert_eq!(created, StatusCode::CREATED);
+    assert_eq!(failed, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        find_sound(&f.tenant.db, "rotto")
+            .await
+            .unwrap()
+            .map(|sound| sound.origin),
+        Some(SoundOrigin::Pending)
+    );
 }
 
 #[tokio::test]
@@ -712,36 +726,50 @@ async fn an_oversize_upload_is_413() {
     let f = fixture().await;
     let writer = cookie_for(&f.state, "acme", "w", &[(Module::Sounds, Level::Scrittura)]).await;
     let app = app(&f.state);
+    let created = app
+        .clone()
+        .oneshot(json_request(
+            "POST",
+            "/api/v1/sounds",
+            &writer,
+            serde_json::json!({ "name": "grande" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
 
     // Content-Length oltre il limite: rifiutato senza leggere il corpo.
     let declared = Request::builder()
-        .method("POST")
-        .uri("/acme/sounds")
+        .method("PUT")
+        .uri("/api/v1/sounds/grande/file")
         .header(header::COOKIE, &writer)
-        .header(
-            header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={BOUNDARY}"),
-        )
+        .header(header::CONTENT_TYPE, "audio/wav")
         .header(header::CONTENT_LENGTH, 64 * 1024 * 1024)
         .body(Body::empty())
         .unwrap();
     let response = app.clone().oneshot(declared).await.unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
-    // Il file da solo oltre 20 MB, con un corpo entro il margine del multipart.
+    // Il file oltre 20 MB.
     let big = vec![0u8; yggdrasil_telephony::sound_convert::MAX_SOUND_BYTES + 1];
     let response = app
         .clone()
-        .oneshot(upload_request(
-            "/acme/sounds",
-            "POST",
+        .oneshot(file_request(
+            "/api/v1/sounds/grande/file",
             &writer,
-            multipart(&[("name", "grande")], Some(&big)),
+            "audio/wav",
+            big,
         ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert!(find_sound(&f.tenant.db, "grande").await.unwrap().is_none());
+    assert_eq!(
+        find_sound(&f.tenant.db, "grande")
+            .await
+            .unwrap()
+            .map(|sound| sound.origin),
+        Some(SoundOrigin::Pending)
+    );
 }
 
 #[tokio::test]
@@ -750,21 +778,20 @@ async fn the_file_is_the_converted_wav_of_the_right_tenant() {
     let other = add_tenant(&f.state, "other").await;
     let writer = cookie_for(&f.state, "acme", "w", &[(Module::Sounds, Level::Scrittura)]).await;
     let app = app(&f.state);
-    let created = app
-        .clone()
-        .oneshot(upload_request(
-            "/acme/sounds",
-            "POST",
-            &writer,
-            multipart(&[("name", "base")], Some(&wav(16_000, 8000))),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(created.status(), StatusCode::CREATED);
+    let (created, uploaded) = create_sound_with_file(
+        &app,
+        &writer,
+        serde_json::json!({ "name": "base" }),
+        "audio/wav",
+        wav(16_000, 8000),
+    )
+    .await;
+    assert_eq!(created, StatusCode::CREATED);
+    assert_eq!(uploaded, StatusCode::OK);
 
     let response = app
         .clone()
-        .oneshot(request("GET", "/acme/sounds/base/file", &writer))
+        .oneshot(request("GET", "/api/v1/sounds/base/file", &writer))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -787,7 +814,7 @@ async fn the_file_is_the_converted_wav_of_the_right_tenant() {
     // Un nome che esce dalla cartella non è un audio.
     let traversal = app
         .clone()
-        .oneshot(request("GET", "/acme/sounds/..%2Fother/file", &writer))
+        .oneshot(request("GET", "/api/v1/sounds/..%2Fother/file", &writer))
         .await
         .unwrap();
     assert_ne!(traversal.status(), StatusCode::OK);
@@ -797,7 +824,7 @@ async fn the_file_is_the_converted_wav_of_the_right_tenant() {
         .unwrap();
     let pending = app
         .clone()
-        .oneshot(request("GET", "/acme/sounds/attesa/file", &writer))
+        .oneshot(request("GET", "/api/v1/sounds/attesa/file", &writer))
         .await
         .unwrap();
     assert_eq!(pending.status(), StatusCode::NOT_FOUND);
@@ -831,7 +858,7 @@ async fn deleting_a_used_sound_is_409_with_the_list() {
         .clone()
         .oneshot(json_request(
             "POST",
-            "/acme/ivrs",
+            "/api/v1/ivrs",
             &writer,
             serde_json::json!({
                 "name": "menu",
@@ -846,12 +873,12 @@ async fn deleting_a_used_sound_is_409_with_the_list() {
 
     let response = app
         .clone()
-        .oneshot(request("DELETE", "/acme/sounds/benvenuto", &writer))
+        .oneshot(request("DELETE", "/api/v1/sounds/benvenuto", &writer))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let body = body_json(response).await;
-    assert_eq!(body["in_use_by"], serde_json::json!(["ivr menu"]));
+    assert_eq!(body["error"]["users"], serde_json::json!(["ivr menu"]));
 }
 
 // --- IVR e ring group ---
@@ -886,7 +913,7 @@ async fn ivr_and_ring_group_crud() {
         .clone()
         .oneshot(json_request(
             "POST",
-            "/acme/ring-groups",
+            "/api/v1/ring-groups",
             &writer,
             serde_json::json!({
                 "name": "vendite",
@@ -908,27 +935,30 @@ async fn ivr_and_ring_group_crud() {
     });
     let created = app
         .clone()
-        .oneshot(json_request("POST", "/acme/ivrs", &writer, ivr.clone()))
+        .oneshot(json_request("POST", "/api/v1/ivrs", &writer, ivr.clone()))
         .await
         .unwrap();
     assert_eq!(created.status(), StatusCode::CREATED);
     let duplicate = app
         .clone()
-        .oneshot(json_request("POST", "/acme/ivrs", &writer, ivr))
+        .oneshot(json_request("POST", "/api/v1/ivrs", &writer, ivr))
         .await
         .unwrap();
     assert_eq!(duplicate.status(), StatusCode::CONFLICT);
 
-    // Il numero del ring group è nello spazio degli interni.
+    // Il numero del ring group è nello spazio degli interni. Il `PUT` di
+    // prima sostituiva l'IVR: il `PATCH` porta anche i tasti che il corpo
+    // toglieva per assenza.
     let taken = app
         .clone()
         .oneshot(json_request(
-            "PUT",
-            "/acme/ivrs/menu",
+            "PATCH",
+            "/api/v1/ivrs/menu",
             &writer,
             serde_json::json!({
                 "number": "700",
                 "greeting": "benvenuto",
+                "options": {},
                 "no_input": { "kind": "hangup", "number": "" },
                 "invalid": { "kind": "hangup", "number": "" },
             }),
@@ -941,11 +971,13 @@ async fn ivr_and_ring_group_crud() {
     let no_class = app
         .clone()
         .oneshot(json_request(
-            "PUT",
-            "/acme/ivrs/menu",
+            "PATCH",
+            "/api/v1/ivrs/menu",
             &writer,
             serde_json::json!({
+                "number": null,
                 "greeting": "benvenuto",
+                "options": {},
                 "no_input": { "kind": "external", "number": "3331234567" },
                 "invalid": { "kind": "hangup", "number": "" },
             }),
@@ -956,16 +988,16 @@ async fn ivr_and_ring_group_crud() {
 
     let in_use = app
         .clone()
-        .oneshot(request("DELETE", "/acme/ring-groups/vendite", &writer))
+        .oneshot(request("DELETE", "/api/v1/ring-groups/vendite", &writer))
         .await
         .unwrap();
     assert_eq!(in_use.status(), StatusCode::CONFLICT);
     assert_eq!(
-        body_json(in_use).await["in_use_by"],
+        body_json(in_use).await["error"]["users"],
         serde_json::json!(["ivr menu"])
     );
 
-    for uri in ["/acme/ivrs/menu", "/acme/ring-groups/vendite"] {
+    for uri in ["/api/v1/ivrs/menu", "/api/v1/ring-groups/vendite"] {
         let deleted = app
             .clone()
             .oneshot(request("DELETE", uri, &writer))

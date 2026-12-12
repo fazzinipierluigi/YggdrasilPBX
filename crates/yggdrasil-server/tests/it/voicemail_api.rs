@@ -97,10 +97,11 @@ async fn fixture() -> Fixture {
     }
 }
 
+/// La v1 e le rotte del pannello (ascolto e download dei messaggi).
 fn app(state: &AppState) -> Router {
     Router::new()
-        .merge(yggdrasil_server::voicemail::rest::router(state.clone()))
         .merge(yggdrasil_server::api_v1::router(state.clone()))
+        .merge(yggdrasil_server::panel_files::router(state.clone()))
 }
 
 /// Cookie di un utente con i soli permessi `grants`.
@@ -159,6 +160,40 @@ async fn cookie_for(
         .next()
         .unwrap()
         .to_string()
+}
+
+/// `PATCH` della casella al posto del `PUT` che la sostituiva (spec
+/// §25.1): i campi che il corpo di prima lasciava ai predefiniti per
+/// assenza ci sono sempre, espliciti (casella spenta, allegato, 180 s, 100
+/// messaggi, le tre opzioni dell'interno accese con 20 s di squillo). Il
+/// PIN assente restava com'era anche prima.
+fn box_patch(uri: &str, cookie: &str, body: Value) -> Request<Body> {
+    let mut body = body;
+    let fields = body.as_object_mut().unwrap();
+    for (name, default) in [
+        ("enabled", json!(false)),
+        ("email", Value::Null),
+        ("attach", json!(true)),
+        ("delete_after_email", json!(false)),
+        ("language", Value::Null),
+        ("max_seconds", json!(180)),
+        ("max_messages", json!(100)),
+        ("skip_pin_on_own_phone", json!(false)),
+        ("on_no_answer", json!(true)),
+        ("on_busy", json!(true)),
+        ("on_unavailable", json!(true)),
+        ("ring_seconds", json!(20)),
+    ] {
+        fields.entry(name).or_insert(default);
+    }
+    json_request("PATCH", uri, cookie, body)
+}
+
+/// `received_at` della v1 per un `origtime` in secondi.
+fn received_at(origtime: i64) -> String {
+    DateTime::from_millis(origtime * 1000)
+        .try_to_rfc3339_string()
+        .unwrap()
 }
 
 fn request(method: &str, uri: &str, cookie: &str) -> Request<Body> {
@@ -237,23 +272,24 @@ async fn enable_box(f: &Fixture, app: &Router) {
     .await;
     let (status, text) = send(
         app,
-        json_request(
-            "PUT",
-            "/acme/extensions/100/voicemail",
+        box_patch(
+            "/api/v1/extensions/100/voicemail",
             &admin,
-            json!({ "enabled": true, "pin": { "set": "4321" } }),
+            json!({ "enabled": true, "pin": "4321" }),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
 }
 
+/// Voci d'audit dei messaggi (ascolto e download): la configurazione della
+/// casella dalla v1 (`voicemail_box.update`) non conta.
 async fn audit(f: &Fixture) -> Vec<AuditEntry> {
     use futures::stream::TryStreamExt;
     f.tenant
         .db
         .collection::<AuditEntry>(AUDIT_COLLECTION)
-        .find(doc! {})
+        .find(doc! { "action": { "$ne": "voicemail_box.update" } })
         .await
         .unwrap()
         .try_collect()
@@ -283,7 +319,7 @@ async fn box_get_never_returns_the_pin() {
     // Prima della configurazione: la casella spenta predefinita.
     let (status, text) = send(
         &app,
-        request("GET", "/acme/extensions/100/voicemail", &writer),
+        request("GET", "/api/v1/extensions/100/voicemail", &writer),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
@@ -294,13 +330,12 @@ async fn box_get_never_returns_the_pin() {
 
     let (status, text) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/extensions/100/voicemail",
+        box_patch(
+            "/api/v1/extensions/100/voicemail",
             &writer,
             json!({
                 "enabled": true,
-                "pin": { "set": "4321" },
+                "pin": "4321",
                 "email": "titolare@example.com",
                 "max_seconds": 120,
             }),
@@ -312,7 +347,7 @@ async fn box_get_never_returns_the_pin() {
 
     let (status, text) = send(
         &app,
-        request("GET", "/acme/extensions/100/voicemail", &writer),
+        request("GET", "/api/v1/extensions/100/voicemail", &writer),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -327,11 +362,10 @@ async fn box_get_never_returns_the_pin() {
     // Salvare senza PIN lo lascia com'è.
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/extensions/100/voicemail",
+        box_patch(
+            "/api/v1/extensions/100/voicemail",
             &writer,
-            json!({ "enabled": true, "pin": "keep", "max_seconds": 60 }),
+            json!({ "enabled": true, "max_seconds": 60 }),
         ),
     )
     .await;
@@ -343,11 +377,10 @@ async fn box_get_never_returns_the_pin() {
     // Un PIN non valido: 422 senza il valore nel messaggio.
     let (status, text) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/extensions/100/voicemail",
+        box_patch(
+            "/api/v1/extensions/100/voicemail",
             &writer,
-            json!({ "enabled": true, "pin": { "set": "12a" } }),
+            json!({ "enabled": true, "pin": "12a" }),
         ),
     )
     .await;
@@ -356,22 +389,17 @@ async fn box_get_never_returns_the_pin() {
     // Interno inesistente: 404.
     let (status, _) = send(
         &app,
-        request("GET", "/acme/extensions/999/voicemail", &writer),
+        request("GET", "/api/v1/extensions/999/voicemail", &writer),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // La casella si configura con il permesso degli interni, non con
     // `Voicemail`.
-    for (method, body) in [("GET", None), ("PUT", Some(json!({ "enabled": false })))] {
+    for (method, body) in [("GET", None), ("PATCH", Some(json!({ "enabled": false })))] {
         let request = match body {
-            Some(body) => json_request(
-                method,
-                "/acme/extensions/100/voicemail",
-                &voicemail_only,
-                body,
-            ),
-            None => request(method, "/acme/extensions/100/voicemail", &voicemail_only),
+            Some(body) => box_patch("/api/v1/extensions/100/voicemail", &voicemail_only, body),
+            None => request(method, "/api/v1/extensions/100/voicemail", &voicemail_only),
         };
         let (status, _) = send(&app, request).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
@@ -389,7 +417,7 @@ async fn box_options_of_the_extension_are_saved_and_generated() {
         &[(Module::Extensions, Level::Scrittura)],
     )
     .await;
-    let box_url = "/acme/extensions/100/voicemail";
+    let box_url = "/api/v1/extensions/100/voicemail";
 
     // Predefinite: tutte accese, 20 s di squillo.
     let (status, text) = send(&app, request("GET", box_url, &writer)).await;
@@ -402,13 +430,12 @@ async fn box_options_of_the_extension_are_saved_and_generated() {
 
     let (status, text) = send(
         &app,
-        json_request(
-            "PUT",
+        box_patch(
             box_url,
             &writer,
             json!({
                 "enabled": true,
-                "pin": { "set": "4321" },
+                "pin": "4321",
                 "on_busy": false,
                 "on_unavailable": false,
                 "ring_seconds": 35,
@@ -453,8 +480,7 @@ async fn box_options_of_the_extension_are_saved_and_generated() {
     for seconds in [4, 121] {
         let (status, text) = send(
             &app,
-            json_request(
-                "PUT",
+            box_patch(
                 box_url,
                 &writer,
                 json!({ "enabled": false, "ring_seconds": seconds }),
@@ -514,9 +540,9 @@ async fn messages_list_masks_caller_without_personal_data() {
     .await;
 
     // Elenco delle caselle con i contatori.
-    let (status, text) = send(&app, request("GET", "/acme/voicemail-boxes", &reader)).await;
+    let (status, text) = send(&app, request("GET", "/api/v1/voicemail-boxes", &reader)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let boxes = json_of(&text);
+    let boxes = json_of(&text)["items"].clone();
     assert_eq!(boxes.as_array().unwrap().len(), 1, "{text}");
     assert_eq!(boxes[0]["extension"], "100");
     assert_eq!(boxes[0]["enabled"], true);
@@ -526,7 +552,7 @@ async fn messages_list_masks_caller_without_personal_data() {
 
     let (status, masked) = send(
         &app,
-        request("GET", "/acme/voicemail-boxes/100/messages", &reader),
+        request("GET", "/api/v1/voicemail-boxes/100/messages", &reader),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{masked}");
@@ -539,31 +565,33 @@ async fn messages_list_masks_caller_without_personal_data() {
     ] {
         assert!(!masked.contains(raw), "{raw} in {masked}");
     }
-    let rows = json_of(&masked);
+    // Nella v1 dal più recente (prima per cartella e indice): il 102, poi
+    // Rossi, poi il vecchio; l'indice non c'è più, c'è `received_at`.
+    let rows = json_of(&masked)["items"].clone();
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["folder"], "inbox");
-    assert_eq!(rows[0]["index"], 0);
-    assert_eq!(rows[0]["caller"], "+39 333 ••• •567");
-    assert_eq!(rows[0]["duration_s"], 12);
-    assert!(rows[0]["id"].as_str().unwrap().len() == 64);
+    assert_eq!(rows[1]["folder"], "inbox");
+    assert_eq!(rows[1]["received_at"], received_at(1_795_000_000));
+    assert_eq!(rows[1]["caller"], "+39 333 ••• •567");
+    assert_eq!(rows[1]["duration_s"], 12);
+    assert!(rows[1]["id"].as_str().unwrap().len() == 64);
     // Un interno non è un dato personale.
-    assert_eq!(rows[1]["caller"], "102");
+    assert_eq!(rows[0]["caller"], "102");
     assert_eq!(rows[2]["folder"], "old");
 
     let (status, visible) = send(
         &app,
-        request("GET", "/acme/voicemail-boxes/100/messages", &personal),
+        request("GET", "/api/v1/voicemail-boxes/100/messages", &personal),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let rows = json_of(&visible);
-    assert_eq!(rows[0]["caller"], "+39 3331234567");
-    assert_eq!(rows[0]["caller_name"], "Rossi");
+    let rows = json_of(&visible)["items"].clone();
+    assert_eq!(rows[1]["caller"], "+39 3331234567");
+    assert_eq!(rows[1]["caller_name"], "Rossi");
 
     for uri in [
-        "/acme/voicemail-boxes",
-        "/acme/voicemail-boxes/100/messages",
+        "/api/v1/voicemail-boxes",
+        "/api/v1/voicemail-boxes/100/messages",
     ] {
         let (status, _) = send(&app, request("GET", uri, &nobody)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
@@ -571,7 +599,7 @@ async fn messages_list_masks_caller_without_personal_data() {
     // Interno senza casella: 404.
     let (status, _) = send(
         &app,
-        request("GET", "/acme/voicemail-boxes/101/messages", &reader),
+        request("GET", "/api/v1/voicemail-boxes/101/messages", &reader),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -610,10 +638,13 @@ async fn listening_needs_personal_data_and_is_audited() {
     .await;
     let (_, text) = send(
         &app,
-        request("GET", "/acme/voicemail-boxes/100/messages", &personal),
+        request("GET", "/api/v1/voicemail-boxes/100/messages", &personal),
     )
     .await;
-    let id = json_of(&text)[0]["id"].as_str().unwrap().to_string();
+    let id = json_of(&text)["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let base = format!("/acme/voicemail-boxes/100/messages/inbox/0/{id}");
 
     // Senza `PersonalData`: niente audio, niente audit.
@@ -661,6 +692,19 @@ async fn listening_needs_personal_data_and_is_audited() {
     let (status, _) = send(&app, request("GET", &other, &personal)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(audit(&f).await.len(), 2);
+
+    // L'audio dalla v1, per `id`: stessa regola su `PersonalData`, voce
+    // `voicemail.download` con l'utente.
+    let v1 = format!("/api/v1/voicemail-boxes/100/messages/{id}/audio");
+    let (status, _) = send(&app, request("GET", &v1, &reader)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) = send_raw(&app, request("GET", &v1, &personal)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"RIFF-audio");
+    let entries = audit(&f).await;
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    assert_eq!(entries[2].action, "voicemail.download");
+    assert_eq!(entries[2].user, "p");
 }
 
 #[tokio::test]
@@ -689,48 +733,45 @@ async fn delete_needs_write() {
     .await;
     let (_, text) = send(
         &app,
-        request("GET", "/acme/voicemail-boxes/100/messages", &writer),
+        request("GET", "/api/v1/voicemail-boxes/100/messages", &writer),
     )
     .await;
-    let rows = json_of(&text);
-    let first = rows[0]["id"].as_str().unwrap().to_string();
-    let second = rows[1]["id"].as_str().unwrap().to_string();
+    // Dal più recente: il primo messaggio (101) è il secondo della lista.
+    let rows = json_of(&text)["items"].clone();
+    let first = rows[1]["id"].as_str().unwrap().to_string();
+    let second = rows[0]["id"].as_str().unwrap().to_string();
 
-    let row = format!("/acme/voicemail-boxes/100/messages/inbox/0/{first}");
+    let row = format!("/api/v1/voicemail-boxes/100/messages/{first}");
     let (status, _) = send(&app, request("DELETE", &row, &reader)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = send(
         &app,
-        json_request(
-            "PUT",
-            &format!("{row}/folder"),
-            &reader,
-            json!({ "folder": "old" }),
-        ),
+        json_request("PATCH", &row, &reader, json!({ "folder": "old" })),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     let (status, _) = send(&app, request("DELETE", &row, &writer)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    // La riga 0 ora è l'altro messaggio (rinumerato): 409.
+    // Il messaggio non c'è più: nella v1 si indica per `id`, quindi 404
+    // (prima la riga 0 rinumerata dava 409).
     let (status, _) = send(&app, request("DELETE", &row, &writer)).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // «Segna letto»: il secondo, ora all'indice 0, va fra i vecchi.
-    let moved = format!("/acme/voicemail-boxes/100/messages/inbox/0/{second}/folder");
+    let moved = format!("/api/v1/voicemail-boxes/100/messages/{second}");
     let (status, text) = send(
         &app,
-        json_request("PUT", &moved, &writer, json!({ "folder": "old" })),
+        json_request("PATCH", &moved, &writer, json!({ "folder": "old" })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let (_, text) = send(
         &app,
-        request("GET", "/acme/voicemail-boxes/100/messages", &writer),
+        request("GET", "/api/v1/voicemail-boxes/100/messages", &writer),
     )
     .await;
-    let rows = json_of(&text);
+    let rows = json_of(&text)["items"].clone();
     assert_eq!(rows.as_array().unwrap().len(), 1, "{text}");
     assert_eq!(rows[0]["id"], second.as_str());
     assert_eq!(rows[0]["folder"], "old");
@@ -948,14 +989,17 @@ fn every_new_route_declares_its_permission() {
             .map(|declaration| declaration.route)
             .collect();
     for route in [
-        "GET /{tenant}/extensions/{number}/voicemail",
-        "PUT /{tenant}/extensions/{number}/voicemail",
-        "GET /{tenant}/voicemail-boxes",
-        "GET /{tenant}/voicemail-boxes/{number}/messages",
+        // Pezzo 7b: casella e messaggi nella v1, per `id`; ascolto e
+        // download del pannello restano.
+        "GET /api/v1/extensions/{number}/voicemail",
+        "PATCH /api/v1/extensions/{number}/voicemail",
+        "GET /api/v1/voicemail-boxes",
+        "GET /api/v1/voicemail-boxes/{number}/messages",
+        "GET /api/v1/voicemail-boxes/{number}/messages/{id}/audio",
         "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/audio",
         "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download",
-        "PUT /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/folder",
-        "DELETE /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}",
+        "PATCH /api/v1/voicemail-boxes/{number}/messages/{id}",
+        "DELETE /api/v1/voicemail-boxes/{number}/messages/{id}",
         "GET /api/v1/settings/smtp",
         "PUT /api/v1/settings/smtp",
         "DELETE /api/v1/settings/smtp",

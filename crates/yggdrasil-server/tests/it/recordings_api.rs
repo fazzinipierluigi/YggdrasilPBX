@@ -105,12 +105,11 @@ async fn fixture() -> Fixture {
     }
 }
 
+/// La v1 e le rotte del pannello (ascolto e download delle registrazioni).
 fn app(state: &AppState) -> Router {
     Router::new()
-        .merge(yggdrasil_server::recordings::rest::router(state.clone()))
-        .merge(yggdrasil_server::queues::router(state.clone()))
         .merge(yggdrasil_server::api_v1::router(state.clone()))
-        .merge(yggdrasil_server::conferences::router(state.clone()))
+        .merge(yggdrasil_server::panel_files::router(state.clone()))
 }
 
 /// Cookie di un utente con i soli permessi `grants`.
@@ -210,6 +209,38 @@ fn options_request(uri: &str, cookie: &str, body: Value) -> Request<Body> {
         ("max_devices", json!(1)),
         ("mobile_number", Value::Null),
         ("hot_desk", json!(false)),
+    ] {
+        fields.entry(name).or_insert(default);
+    }
+    json_request("PATCH", uri, cookie, body)
+}
+
+/// Come [`request`], con il tenant atteso in `Yggdrasil-Tenant`.
+fn tenant_request(method: &str, uri: &str, cookie: &str, tenant: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .header("Yggdrasil-Tenant", tenant)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// `PATCH` della sala al posto del `PUT` che la sostituiva (spec §25.1): i
+/// campi che il corpo di prima lasciava ai predefiniti per assenza ci sono
+/// sempre, espliciti. Registrazione e avviso assenti restavano com'erano.
+fn room_patch(uri: &str, cookie: &str, body: Value) -> Request<Body> {
+    let mut body = body;
+    let fields = body.as_object_mut().unwrap();
+    for (name, default) in [
+        ("max_members", json!(50)),
+        ("wait_for_admin", json!(false)),
+        ("end_on_admin_leave", json!(false)),
+        ("muted_on_join", json!(false)),
+        ("announce_count", json!(true)),
+        ("join_leave_sound", json!(false)),
+        ("music_class", Value::Null),
+        ("trunk_reachable", json!(false)),
     ] {
         fields.entry(name).or_insert(default);
     }
@@ -318,32 +349,36 @@ async fn list_needs_call_recordings_read() {
     )
     .await;
     for uri in [
-        "/acme/recordings",
-        "/acme/recordings/r1",
+        "/api/v1/recordings",
+        "/api/v1/recordings/r1",
+        "/api/v1/recordings/r1/audio",
+        // Ascolto e download del pannello.
         "/acme/recordings/r1/audio",
         "/acme/recordings/r1/download",
-        "/acme/settings/recordings",
+        "/api/v1/settings/recordings",
     ] {
         let (status, _) = send(&app, request("GET", uri, &nobody)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
     }
     let reader = reader(&f).await;
-    let (status, text) = send(&app, request("GET", "/acme/recordings", &reader)).await;
+    let (status, text) = send(&app, request("GET", "/api/v1/recordings", &reader)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let page = json_of(&text);
-    assert_eq!(page["recordings"].as_array().unwrap().len(), 1);
-    assert_eq!(page["has_more"], false);
-    assert_eq!(page["used_bytes"], AUDIO.len());
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert!(page["next_cursor"].is_null(), "{text}");
+    // Lo spazio usato sta nelle impostazioni delle registrazioni della v1.
+    let (_, settings) = send(&app, request("GET", "/api/v1/settings/recordings", &reader)).await;
+    assert_eq!(json_of(&settings)["used_bytes"], AUDIO.len());
     // Il percorso del file non esce.
     assert!(!text.contains("rec-r1.wav"), "{text}");
     // Lettura non cancella né cambia la conservazione.
-    let (status, _) = send(&app, request("DELETE", "/acme/recordings/r1", &reader)).await;
+    let (status, _) = send(&app, request("DELETE", "/api/v1/recordings/r1", &reader)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = send(
         &app,
         json_request(
-            "PUT",
-            "/acme/settings/recordings",
+            "PATCH",
+            "/api/v1/settings/recordings",
             &reader,
             json!({ "retention_days": 10 }),
         ),
@@ -358,26 +393,30 @@ async fn list_masks_numbers_without_personal_data() {
     let app = app(&f.state);
     add_recording(&f, "r1", 1).await;
     let plain = reader(&f).await;
-    let (_, text) = send(&app, request("GET", "/acme/recordings", &plain)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/recordings", &plain)).await;
     assert!(!text.contains("3331234567"), "{text}");
     assert!(text.contains("+39 333"), "{text}");
-    let row = &json_of(&text)["recordings"][0];
+    let row = &json_of(&text)["items"][0];
     assert_eq!(row["called"], "100");
     assert_eq!(row["extensions"], json!(["100"]));
     // Senza il permesso la ricerca per numero esterno non trova nulla (niente
     // oracolo); per interno sì.
     let (_, text) = send(
         &app,
-        request("GET", "/acme/recordings?number=%2B393331234567", &plain),
+        request("GET", "/api/v1/recordings?number=%2B393331234567", &plain),
     )
     .await;
     assert!(
-        json_of(&text)["recordings"].as_array().unwrap().is_empty(),
+        json_of(&text)["items"].as_array().unwrap().is_empty(),
         "{text}"
     );
-    let (_, text) = send(&app, request("GET", "/acme/recordings?number=100", &plain)).await;
-    assert_eq!(json_of(&text)["recordings"].as_array().unwrap().len(), 1);
-    let (_, text) = send(&app, request("GET", "/acme/recordings/r1", &plain)).await;
+    let (_, text) = send(
+        &app,
+        request("GET", "/api/v1/recordings?number=100", &plain),
+    )
+    .await;
+    assert_eq!(json_of(&text)["items"].as_array().unwrap().len(), 1);
+    let (_, text) = send(&app, request("GET", "/api/v1/recordings/r1", &plain)).await;
     assert!(!text.contains("3331234567"), "{text}");
 
     let personal = cookie_for(
@@ -390,20 +429,28 @@ async fn list_masks_numbers_without_personal_data() {
         ],
     )
     .await;
-    let (_, text) = send(&app, request("GET", "/acme/recordings", &personal)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/recordings", &personal)).await;
     assert_eq!(
-        json_of(&text)["recordings"][0]["caller"],
+        json_of(&text)["items"][0]["caller"],
         "+39 3331234567",
         "{text}"
     );
     let (_, text) = send(
         &app,
-        request("GET", "/acme/recordings?number=%2B393331234567", &personal),
+        request(
+            "GET",
+            "/api/v1/recordings?number=%2B393331234567",
+            &personal,
+        ),
     )
     .await;
-    assert_eq!(json_of(&text)["recordings"].as_array().unwrap().len(), 1);
+    assert_eq!(json_of(&text)["items"].as_array().unwrap().len(), 1);
     // Filtro per origine non valido: 422.
-    let (status, _) = send(&app, request("GET", "/acme/recordings?origin=boh", &plain)).await;
+    let (status, _) = send(
+        &app,
+        request("GET", "/api/v1/recordings?origin=boh", &plain),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
@@ -517,7 +564,7 @@ async fn delete_needs_write_and_keeps_the_cdr_step() {
     insert_record(&f.tenant.db, &call).await.unwrap();
 
     let reader = reader(&f).await;
-    let (status, _) = send(&app, request("DELETE", "/acme/recordings/r1", &reader)).await;
+    let (status, _) = send(&app, request("DELETE", "/api/v1/recordings/r1", &reader)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(path.exists());
 
@@ -531,13 +578,13 @@ async fn delete_needs_write_and_keeps_the_cdr_step() {
         ],
     )
     .await;
-    let (status, text) = send(&app, request("DELETE", "/acme/recordings/r1", &writer)).await;
+    let (status, text) = send(&app, request("DELETE", "/api/v1/recordings/r1", &writer)).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
     assert!(!path.exists());
     assert!(get_recording(&f.tenant.db, "r1").await.unwrap().is_none());
-    let (status, _) = send(&app, request("GET", "/acme/recordings/r1", &writer)).await;
+    let (status, _) = send(&app, request("GET", "/api/v1/recordings/r1", &writer)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = send(&app, request("DELETE", "/acme/recordings/r1", &writer)).await;
+    let (status, _) = send(&app, request("DELETE", "/api/v1/recordings/r1", &writer)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // Il passo del registro è rimasto.
@@ -573,8 +620,8 @@ async fn missing_file_gives_404_not_500() {
         assert!(text.contains("non c'è più"), "{text}");
     }
     // Resta nell'elenco, segnata «mancante»; nessun ascolto è stato audito.
-    let (_, text) = send(&app, request("GET", "/acme/recordings", &reader)).await;
-    assert_eq!(json_of(&text)["recordings"][0]["missing"], true, "{text}");
+    let (_, text) = send(&app, request("GET", "/api/v1/recordings", &reader)).await;
+    assert_eq!(json_of(&text)["items"][0]["missing"], true, "{text}");
     assert!(audit(&f.tenant).await.is_empty());
     // Un percorso che esce dal tenant non si serve mai: 404.
     let outside = f.dir.path().join("segreto.wav");
@@ -609,40 +656,44 @@ async fn retention_preview_counts_what_will_be_deleted() {
         ],
     )
     .await;
-    let (status, text) = send(&app, request("GET", "/acme/settings/recordings", &writer)).await;
+    let (status, text) = send(&app, request("GET", "/api/v1/settings/recordings", &writer)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(json_of(&text)["retention_days"], 30);
 
     for (days, expected) in [(30, 2), (5, 3), (200, 0)] {
         let (status, text) = send(
             &app,
-            json_request(
-                "PUT",
-                "/acme/settings/recordings",
+            request(
+                "GET",
+                &format!("/api/v1/settings/recordings/retention-preview?retention_days={days}"),
                 &writer,
-                json!({ "retention_days": days, "dry_run": true }),
             ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{text}");
-        assert_eq!(json_of(&text)["preview"], expected, "{days}: {text}");
+        assert_eq!(json_of(&text)["expired"], expected, "{days}: {text}");
     }
-    // Con `dry_run` non si salva nulla.
-    let (_, text) = send(&app, request("GET", "/acme/settings/recordings", &writer)).await;
+    // L'anteprima (prima `dry_run`) non salva nulla.
+    let (_, text) = send(&app, request("GET", "/api/v1/settings/recordings", &writer)).await;
     assert_eq!(json_of(&text)["retention_days"], 30);
 
     for days in [0, 3651, 70_000] {
         for dry_run in [true, false] {
-            let (status, text) = send(
-                &app,
-                json_request(
-                    "PUT",
-                    "/acme/settings/recordings",
+            let attempt = if dry_run {
+                request(
+                    "GET",
+                    &format!("/api/v1/settings/recordings/retention-preview?retention_days={days}"),
                     &writer,
-                    json!({ "retention_days": days, "dry_run": dry_run }),
-                ),
-            )
-            .await;
+                )
+            } else {
+                json_request(
+                    "PATCH",
+                    "/api/v1/settings/recordings",
+                    &writer,
+                    json!({ "retention_days": days }),
+                )
+            };
+            let (status, text) = send(&app, attempt).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{days}: {text}");
             assert!(text.contains("1-3650"), "{text}");
         }
@@ -651,8 +702,8 @@ async fn retention_preview_counts_what_will_be_deleted() {
     let (status, text) = send(
         &app,
         json_request(
-            "PUT",
-            "/acme/settings/recordings",
+            "PATCH",
+            "/api/v1/settings/recordings",
             &writer,
             json!({ "retention_days": 60 }),
         ),
@@ -662,11 +713,11 @@ async fn retention_preview_counts_what_will_be_deleted() {
     let saved = json_of(&text);
     assert_eq!(saved["retention_days"], 60);
     assert!(saved.get("preview").is_none());
-    let (_, text) = send(&app, request("GET", "/acme/settings/recordings", &writer)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/settings/recordings", &writer)).await;
     assert_eq!(json_of(&text)["retention_days"], 60);
     // Le registrazioni non si cancellano al salvataggio: lo fa il lavoro.
-    let (_, text) = send(&app, request("GET", "/acme/recordings", &writer)).await;
-    assert_eq!(json_of(&text)["recordings"].as_array().unwrap().len(), 3);
+    let (_, text) = send(&app, request("GET", "/api/v1/recordings", &writer)).await;
+    assert_eq!(json_of(&text)["items"].as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -790,7 +841,7 @@ async fn options_follow_the_object_permission() {
     .await;
     assert_eq!(json_of(&text)["record"]["enabled"], true, "{text}");
     // ...ma non ottiene l'accesso ai file.
-    let (status, _) = send(&app, request("GET", "/acme/recordings", &routes)).await;
+    let (status, _) = send(&app, request("GET", "/api/v1/recordings", &routes)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     // Chi ha solo i permessi sulle registrazioni non cambia l'opzione.
     let only_recordings = cookie_for(
@@ -826,7 +877,7 @@ async fn options_follow_the_object_permission() {
         ],
     )
     .await;
-    let (_, text) = send(&app, request("GET", "/acme/queues/500", &queues)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/queues/500", &queues)).await;
     assert_eq!(json_of(&text)["record"]["enabled"], false, "{text}");
     let mut settings = json!({
         "display_name": "Assistenza",
@@ -839,27 +890,22 @@ async fn options_follow_the_object_permission() {
     });
     let (status, text) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/queues/500/settings",
-            &queues,
-            settings.clone(),
-        ),
+        json_request("PATCH", "/api/v1/queues/500", &queues, settings.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let (_, text) = send(&app, request("GET", "/acme/queues/500", &queues)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/queues/500", &queues)).await;
     assert_eq!(json_of(&text)["record"]["enabled"], true, "{text}");
     assert_eq!(json_of(&text)["record"]["announce"], true);
-    // Un replace senza `record` non lo azzera.
+    // Un `PATCH` senza `record` (prima un replace) non lo azzera.
     settings.as_object_mut().unwrap().remove("record");
     let (status, text) = send(
         &app,
-        json_request("PUT", "/acme/queues/500/settings", &queues, settings),
+        json_request("PATCH", "/api/v1/queues/500", &queues, settings),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let (_, text) = send(&app, request("GET", "/acme/queues/500", &queues)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/queues/500", &queues)).await;
     assert_eq!(json_of(&text)["record"]["enabled"], true, "{text}");
 
     // Interno: `Extensions`.
@@ -924,9 +970,8 @@ async fn options_follow_the_object_permission() {
     .await;
     let (status, text) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/conference-rooms/700",
+        room_patch(
+            "/api/v1/conference-rooms/700",
             &rooms,
             json!({ "name": "Riunione", "record": true, "record_announce_sound": "benvenuto" }),
         ),
@@ -938,24 +983,22 @@ async fn options_follow_the_object_permission() {
     // Un replace senza `record` non lo azzera.
     let (status, text) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/conference-rooms/700",
+        room_patch(
+            "/api/v1/conference-rooms/700",
             &rooms,
             json!({ "name": "Riunione 2" }),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let (_, text) = send(&app, request("GET", "/acme/conference-rooms/700", &rooms)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/conference-rooms/700", &rooms)).await;
     assert_eq!(json_of(&text)["record"], true, "{text}");
     assert_eq!(json_of(&text)["record_announce_sound"], "benvenuto");
     // Vuoto toglie l'audio dell'avviso, `record: false` spegne.
     let (_, text) = send(
         &app,
-        json_request(
-            "PUT",
-            "/acme/conference-rooms/700",
+        room_patch(
+            "/api/v1/conference-rooms/700",
             &rooms,
             json!({ "name": "Riunione 2", "record": false, "record_announce_sound": "" }),
         ),
@@ -989,30 +1032,40 @@ async fn cross_tenant_is_404() {
     .await;
     // L'id di acme non esiste per `other`, in nessuna operazione.
     for (method, uri) in [
-        ("GET", "/other/recordings/r1"),
+        ("GET", "/api/v1/recordings/r1"),
+        ("GET", "/api/v1/recordings/r1/audio"),
+        // Ascolto e download del pannello.
         ("GET", "/other/recordings/r1/audio"),
         ("GET", "/other/recordings/r1/download"),
-        ("DELETE", "/other/recordings/r1"),
+        ("DELETE", "/api/v1/recordings/r1"),
     ] {
         let (status, _) = send(&app, request(method, uri, &outsider)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
     }
     // Nemmeno con metadati che puntano al file di un altro tenant.
     for uri in [
+        "/api/v1/recordings/x1/audio",
         "/other/recordings/x1/audio",
         "/other/recordings/x1/download",
     ] {
         let (status, _) = send(&app, request("GET", uri, &outsider)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
-    let (status, _) = send(&app, request("DELETE", "/other/recordings/x1", &outsider)).await;
+    let (status, _) = send(&app, request("DELETE", "/api/v1/recordings/x1", &outsider)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(path.exists(), "il file di acme non va toccato");
     // L'elenco di `other` non vede quello di acme.
-    let (_, text) = send(&app, request("GET", "/other/recordings", &outsider)).await;
-    assert!(json_of(&text)["recordings"].as_array().unwrap().is_empty());
-    // Un utente di `other` non entra nelle rotte di acme.
-    let (status, _) = send(&app, request("GET", "/acme/recordings/r1", &outsider)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/recordings", &outsider)).await;
+    assert!(json_of(&text)["items"].as_array().unwrap().is_empty());
+    // Un utente di `other` non entra nelle rotte di acme: né nella v1 (il
+    // tenant atteso va in `Yggdrasil-Tenant`) né nel pannello.
+    let (status, _) = send(
+        &app,
+        tenant_request("GET", "/api/v1/recordings/r1", &outsider, "acme"),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, _) = send(&app, request("GET", "/acme/recordings/r1/audio", &outsider)).await;
     assert_ne!(status, StatusCode::OK);
     assert!(audit(&f.tenant).await.is_empty());
 }

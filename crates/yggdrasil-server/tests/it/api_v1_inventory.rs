@@ -501,6 +501,12 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             builder.uri(path).body(axum::body::Body::empty()).unwrap()
         }
     };
+    // Le rotte dei file (audio, registrazioni, messaggi vocali, pezzo 7b)
+    // vogliono un oggetto che esista: le prova con i loro dati
+    // `api_v1_call_apps_inventory::panel_routes_stay`.
+    let routes = routes
+        .into_iter()
+        .filter(|route| !route.replace("{tenant}", "").contains('{'));
     for route in routes {
         let response = app()
             .oneshot(request(route, (header::COOKIE, cookie.clone())))

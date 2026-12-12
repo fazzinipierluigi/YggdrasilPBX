@@ -55,7 +55,6 @@ fn full_router(state: AppState) -> Router {
 
     tenant_and_platform_routes
         .merge(yggdrasil_server::health_router())
-        .merge(yggdrasil_server::queues::router(state.clone()))
         .merge(yggdrasil_server::api_v1::router(state))
 }
 

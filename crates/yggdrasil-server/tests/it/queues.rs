@@ -6,7 +6,7 @@ use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
-use yggdrasil_server::queues::router;
+use yggdrasil_server::api_v1::router;
 
 async fn setup_tenant_with_user_role(
     state: &AppState,
@@ -61,7 +61,7 @@ async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -110,7 +110,7 @@ async fn list_with_elenco_permission_returns_200() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -147,7 +147,7 @@ async fn list_without_sufficient_permission_returns_403() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -193,14 +193,14 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie)
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "number=600&display_name=Supporto&strategy=ring_all&members=100,101",
+            serde_json::json!({"number": "600", "display_name": "Supporto", "strategy": "ring_all", "members": ["100", "101"]}).to_string(),
         ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
@@ -241,16 +241,13 @@ async fn create_with_duplicate_number_returns_409() {
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
     let router = test_router(state);
 
-    let body = "number=600&display_name=Supporto&strategy=ring_all&members=100,101";
+    let body = serde_json::json!({"number": "600", "display_name": "Supporto", "strategy": "ring_all", "members": ["100", "101"]}).to_string();
     let first = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(body))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(body.clone()))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(first).await.unwrap().status(),
@@ -259,12 +256,9 @@ async fn create_with_duplicate_number_returns_409() {
 
     let second = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
     assert_eq!(
@@ -301,7 +295,7 @@ async fn get_unknown_number_returns_404() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/queues/unknown")
+        .uri("/api/v1/queues/unknown")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -347,28 +341,28 @@ async fn update_with_scrittura_permission_replaces_members() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie.clone())
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "number=600&display_name=Supporto&strategy=ring_all&members=100,101",
+            serde_json::json!({"number": "600", "display_name": "Supporto", "strategy": "ring_all", "members": ["100", "101"]}).to_string(),
         ))
         .unwrap();
     router.clone().oneshot(create).await.unwrap();
 
     let update = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/acme/queues/600")
+        .method("PATCH")
+        .uri("/api/v1/queues/600")
         .header(axum::http::header::COOKIE, cookie)
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "display_name=Supporto+Tecnico&strategy=least_recent&members=102",
+            serde_json::json!({"display_name": "Supporto Tecnico", "strategy": "least_recent", "members": ["102"]}).to_string(),
         ))
         .unwrap();
     let response = router.oneshot(update).await.unwrap();
@@ -411,27 +405,27 @@ async fn delete_with_scrittura_permission_removes_queue() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie.clone())
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "number=600&display_name=Supporto&strategy=ring_all&members=100,101",
+            serde_json::json!({"number": "600", "display_name": "Supporto", "strategy": "ring_all", "members": ["100", "101"]}).to_string(),
         ))
         .unwrap();
     router.clone().oneshot(create).await.unwrap();
 
     let delete = axum::http::Request::builder()
         .method("DELETE")
-        .uri("/acme/queues/600")
+        .uri("/api/v1/queues/600")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
     let response = router.oneshot(delete).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
@@ -468,14 +462,14 @@ async fn create_with_number_of_existing_extension_returns_409_without_config_reg
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie)
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "number=600&display_name=Supporto&strategy=ring_all&members=100",
+            serde_json::json!({"number": "600", "display_name": "Supporto", "strategy": "ring_all", "members": ["100"]}).to_string(),
         ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
@@ -488,10 +482,10 @@ async fn create_with_number_of_existing_extension_returns_409_without_config_reg
 }
 
 /// `new` è riservato: `/{t}/admin/queues/new` è la pagina di creazione della
-/// UI. Stesso codice di un numero non valido (400), come il nome `new` dei
-/// trunk.
+/// UI. Stesso codice di un numero non valido (422 nella v1), come il nome
+/// `new` dei trunk.
 #[tokio::test]
-async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config() {
+async fn create_with_reserved_number_new_returns_422_and_does_not_touch_config() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
@@ -520,19 +514,19 @@ async fn create_with_reserved_number_new_returns_400_and_does_not_touch_config()
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/queues")
+        .uri("/api/v1/queues")
         .header(axum::http::header::COOKIE, cookie)
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "number=new&display_name=Nuova&strategy=ring_all&members=100",
+            serde_json::json!({"number": "new", "display_name": "Nuova", "strategy": "ring_all", "members": ["100"]}).to_string(),
         ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
         .await
         .unwrap();

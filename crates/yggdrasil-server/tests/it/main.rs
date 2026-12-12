@@ -6,6 +6,7 @@
 
 mod api_v1_applications;
 mod api_v1_bearer;
+mod api_v1_call_apps_inventory;
 mod api_v1_call_commands;
 mod api_v1_call_routes;
 mod api_v1_calls;

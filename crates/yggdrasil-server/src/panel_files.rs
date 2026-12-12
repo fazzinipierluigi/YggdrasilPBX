@@ -12,7 +12,22 @@
 //!   filtri del pannello: `number`, `from` e `to` (`AAAA-MM-GG`, entrambi
 //!   compresi), `direction` e `outcome`. Numeri e nomi esterni censurati
 //!   come nel pannello (completi solo con `PersonalData: Lettura`), file in
-//!   streaming, oltre 100.000 righe 422, voce d'audit `cdr.export`.
+//!   streaming, oltre 100.000 righe 422, voce d'audit `cdr.export`;
+//! - `GET` e `PUT /{tenant}/sounds/{name}/file` (lettore e caricamento
+//!   multipart della libreria di audio, `Sounds: Elenco` e `Scrittura`; oltre
+//!   il limite 413 dal `Content-Length` o appena il corpo lo supera);
+//! - `GET /{tenant}/recordings/{id}/audio` e `…/download` (lettore con
+//!   `Range` e link «Scarica» delle registrazioni, `CallRecordings:
+//!   Lettura`, voce d'audit `recording.listen` o `recording.download`);
+//! - `GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/audio`
+//!   e `…/download` (lettore e link «Scarica» dei messaggi, `Voicemail:
+//!   Elenco` più `PersonalData: Lettura`, senza la quale 403; voce d'audit
+//!   `voicemail.listen` o `voicemail.download`; se a quell'indice non c'è
+//!   più quel messaggio 409).
+//!
+//! Le sei rotte dei file (spec Fase 4, pezzo 7b, §16) venivano dai moduli
+//! REST di audio, registrazioni e caselle vocali, tolti: stessi percorsi,
+//! permessi e risposte.
 //!
 //! Le risposte sono quelle di prima: errori di validazione 422 con `field` e
 //! `message`, importazione con errori 422 con il rapporto, oltre il limite
@@ -22,14 +37,19 @@
 use crate::api_v1::contacts::{ExportQuery, ImportQuery, csv_download, import_rejected};
 use crate::auth::TenantUser;
 use crate::services::ServiceError;
-use crate::services::{cdr, contacts, personal_contacts};
+use crate::services::recordings::RecordingAudio;
+use crate::services::sounds::too_large;
+use crate::services::voicemail::{AudioUse, MessageRef};
+use crate::services::{cdr, contacts, personal_contacts, recordings, sounds, voicemail};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_cdr::{DIRECTIONS, OUTCOMES, choice, day_start};
+use crate::voicemail::spool::Folder;
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Extension, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::multipart::{Field, MultipartError};
+use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router, middleware};
 use serde::Deserialize;
 use serde_json::json;
@@ -39,6 +59,7 @@ use yggdrasil_acl::{
 };
 use yggdrasil_telephony::cdr::store::CdrFilter;
 use yggdrasil_telephony::contacts::{MAX_IMPORT_BYTES, MAX_PERSONAL_IMPORT_BYTES};
+use yggdrasil_telephony::sound_convert::MAX_SOUND_BYTES;
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Contacts, level: Level::Lettura, operation: "contacts.export", route: "GET /{tenant}/contacts/export" }
@@ -89,6 +110,60 @@ inventory::submit! {
     PanelRoute {
         route: "POST /{tenant}/me/contacts/import",
         reason: "caricamento del file dei contatti personali dal pannello",
+    }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Sounds, level: Level::Elenco, operation: "sounds.file", route: "GET /{tenant}/sounds/{name}/file" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Sounds, level: Level::Scrittura, operation: "sounds.upload", route: "PUT /{tenant}/sounds/{name}/file" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::CallRecordings, level: Level::Lettura, operation: "recordings.listen", route: "GET /{tenant}/recordings/{id}/audio" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::CallRecordings, level: Level::Lettura, operation: "recordings.download", route: "GET /{tenant}/recordings/{id}/download" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Voicemail, level: Level::Elenco, operation: "voicemail_boxes.messages.listen", route: "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/audio" }
+}
+inventory::submit! {
+    PermissionDeclaration { module: Module::Voicemail, level: Level::Elenco, operation: "voicemail_boxes.messages.download", route: "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download" }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "GET /{tenant}/sounds/{name}/file",
+        reason: "lettore dell'audio nella libreria: il browser apre il file con il cookie",
+    }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "PUT /{tenant}/sounds/{name}/file",
+        reason: "caricamento multipart del file dell'audio dalla libreria del pannello",
+    }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "GET /{tenant}/recordings/{id}/audio",
+        reason: "lettore delle registrazioni: il browser apre l'audio con il cookie e con Range",
+    }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "GET /{tenant}/recordings/{id}/download",
+        reason: "link «Scarica» delle registrazioni: il browser scarica il file con il cookie",
+    }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/audio",
+        reason: "lettore dei messaggi vocali: il browser apre l'audio con il cookie",
+    }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download",
+        reason: "link «Scarica» dei messaggi vocali: il browser scarica il file con il cookie",
     }
 }
 
@@ -285,6 +360,278 @@ async fn cdr_export(
         .into_response())
 }
 
+// Nota: non si può estrarre `Path<String>` nelle rotte dei file: sono
+// montate sotto `/{tenant}/…` (vedi `mount_with_tenant_prefix`), quindi ci
+// sono sempre almeno due parametri di path catturati. `Path<String>` ne
+// vuole esattamente uno e fallisce a runtime con 500 ("Wrong number of path
+// arguments"); un piccolo struct con i soli campi che servono funziona con
+// qualunque numero di parametri in più (`axum::extract::path::de` delega
+// `deserialize_struct` a `deserialize_map`, ignorando le chiavi non usate).
+#[derive(Debug, Deserialize)]
+struct NamePath {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct IdPath {
+    id: String,
+}
+
+/// Riga di un messaggio vocale: `{folder}/{index}/{id}`. Se a quell'indice
+/// non c'è più quel messaggio il servizio risponde 409.
+#[derive(Debug, Deserialize)]
+struct MessagePath {
+    number: String,
+    folder: Folder,
+    index: u32,
+    id: String,
+}
+
+/// Margine del corpo multipart oltre il file: separatori e campi di testo.
+const MULTIPART_OVERHEAD: usize = 64 * 1024;
+
+fn multipart_error(error: MultipartError) -> ServiceError {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        too_large()
+    } else {
+        ServiceError::Invalid {
+            field: "file",
+            message: "modulo multipart non valido".to_string(),
+        }
+    }
+}
+
+/// 413 prima di leggere il corpo, se il `Content-Length` dichiara troppo.
+fn check_declared_length(headers: &HeaderMap) -> Result<(), ServiceError> {
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    match declared {
+        Some(length) if length > MAX_SOUND_BYTES + MULTIPART_OVERHEAD => Err(too_large()),
+        _ => Ok(()),
+    }
+}
+
+/// Legge il campo `file` a pezzi e si ferma appena supera il limite.
+async fn read_file_field(field: &mut Field<'_>) -> Result<Vec<u8>, ServiceError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
+        if bytes.len() + chunk.len() > MAX_SOUND_BYTES {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Il campo `file` del modulo multipart; gli altri campi si ignorano.
+async fn read_upload(mut multipart: Multipart) -> Result<Option<Vec<u8>>, ServiceError> {
+    let mut file = None;
+    while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
+        if field.name() == Some("file") {
+            file = Some(read_file_field(&mut field).await?);
+        }
+    }
+    Ok(file)
+}
+
+/// Il file WAV dell'audio, per il lettore della libreria.
+async fn sound_file(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+) -> Result<Response, ServiceError> {
+    let bytes = sounds::file(&state, &tenant, &name).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/wav"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// Sostituisce il file dell'audio con quello del modulo multipart (WAV o
+/// MP3, convertito dal servizio); risponde con l'audio.
+async fn sound_upload(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Path(NamePath { name }): Path<NamePath>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Result<Response, ServiceError> {
+    check_declared_length(&headers)?;
+    sounds::get(&state, &tenant, &name).await?;
+    let file = read_upload(multipart)
+        .await?
+        .ok_or_else(|| ServiceError::Invalid {
+            field: "file",
+            message: "manca il file".to_string(),
+        })?;
+    let sound = sounds::upload(&state, &tenant, &name, file).await?;
+    Ok(Json(sound).into_response())
+}
+
+/// Audio della registrazione: intero o a pezzi con `Range`; scaricato come
+/// allegato. Il servizio scrive l'audit con l'utente.
+async fn recording_audio(
+    state: AppState,
+    tenant: TenantContext,
+    user: TenantUser,
+    id: String,
+    headers: HeaderMap,
+    usage: AudioUse,
+) -> Result<Response, ServiceError> {
+    let RecordingAudio {
+        file,
+        len,
+        filename,
+    } = recordings::audio(&state, &tenant, &id, &user.0, usage).await?;
+    let attachment = (usage == AudioUse::Download).then_some(filename.as_str());
+    crate::audio_file::wav_response(file, len, headers.get(header::RANGE), attachment).await
+}
+
+async fn recording_listen(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(user): Extension<TenantUser>,
+    headers: HeaderMap,
+    Path(IdPath { id }): Path<IdPath>,
+) -> Result<Response, ServiceError> {
+    recording_audio(state, tenant, user, id, headers, AudioUse::Listen).await
+}
+
+async fn recording_download(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(user): Extension<TenantUser>,
+    headers: HeaderMap,
+    Path(IdPath { id }): Path<IdPath>,
+) -> Result<Response, ServiceError> {
+    recording_audio(state, tenant, user, id, headers, AudioUse::Download).await
+}
+
+/// Audio del messaggio vocale, solo con `PersonalData: Lettura` (403 senza
+/// corpo altrimenti). Il servizio scrive l'audit con l'utente.
+async fn message_audio(
+    state: AppState,
+    tenant: TenantContext,
+    roles: EffectiveRoles,
+    elevated: Option<Extension<Elevated>>,
+    user: TenantUser,
+    path: MessagePath,
+    usage: AudioUse,
+) -> Result<Response, ServiceError> {
+    let elevated = elevated.is_some_and(|Extension(Elevated(value))| value);
+    if check_permission(&roles.0, elevated, PERSONAL_DATA_LETTURA).is_err() {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let MessagePath {
+        number,
+        folder,
+        index,
+        id,
+    } = path;
+    let message = MessageRef { folder, index, id };
+    let audio = voicemail::audio(&state, &tenant, &number, message, &user.0, usage).await?;
+    let headers = [
+        (header::CONTENT_TYPE, audio.content_type.to_string()),
+        (header::CACHE_CONTROL, "no-store".to_string()),
+    ];
+    Ok(match usage {
+        AudioUse::Listen => (headers, audio.data).into_response(),
+        AudioUse::Download => (
+            headers,
+            [(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", audio.filename),
+            )],
+            audio.data,
+        )
+            .into_response(),
+    })
+}
+
+async fn message_listen(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(roles): Extension<EffectiveRoles>,
+    Extension(user): Extension<TenantUser>,
+    elevated: Option<Extension<Elevated>>,
+    Path(path): Path<MessagePath>,
+) -> Result<Response, ServiceError> {
+    message_audio(state, tenant, roles, elevated, user, path, AudioUse::Listen).await
+}
+
+async fn message_download(
+    _auth: Authorized,
+    State(state): State<AppState>,
+    Extension(tenant): Extension<TenantContext>,
+    Extension(roles): Extension<EffectiveRoles>,
+    Extension(user): Extension<TenantUser>,
+    elevated: Option<Extension<Elevated>>,
+    Path(path): Path<MessagePath>,
+) -> Result<Response, ServiceError> {
+    message_audio(
+        state,
+        tenant,
+        roles,
+        elevated,
+        user,
+        path,
+        AudioUse::Download,
+    )
+    .await
+}
+
+fn requiring(router: Router<AppState>, module: Module, level: Level) -> Router<AppState> {
+    router.route_layer(axum::Extension(RequiredPermission { module, level }))
+}
+
+const MESSAGE: &str = "/voicemail-boxes/{number}/messages/{folder}/{index}/{id}";
+
+/// Le sei rotte dei file di audio, registrazioni e messaggi vocali.
+fn file_routes() -> Router<AppState> {
+    let sound_read = requiring(
+        Router::new().route("/sounds/{name}/file", get(sound_file)),
+        Module::Sounds,
+        Level::Elenco,
+    );
+    let sound_write = requiring(
+        Router::new().route(
+            "/sounds/{name}/file",
+            put(sound_upload).layer(DefaultBodyLimit::max(MAX_SOUND_BYTES + MULTIPART_OVERHEAD)),
+        ),
+        Module::Sounds,
+        Level::Scrittura,
+    );
+    let recordings = requiring(
+        Router::new()
+            .route("/recordings/{id}/audio", get(recording_listen))
+            .route("/recordings/{id}/download", get(recording_download)),
+        Module::CallRecordings,
+        Level::Lettura,
+    );
+    let messages = requiring(
+        Router::new()
+            .route(&format!("{MESSAGE}/audio"), get(message_listen))
+            .route(&format!("{MESSAGE}/download"), get(message_download)),
+        Module::Voicemail,
+        Level::Elenco,
+    );
+    sound_read
+        .merge(sound_write)
+        .merge(recordings)
+        .merge(messages)
+}
+
 fn with_permission(router: Router<AppState>, level: Level) -> Router<AppState> {
     router.route_layer(axum::Extension(RequiredPermission {
         module: Module::Contacts,
@@ -292,8 +639,9 @@ fn with_permission(router: Router<AppState>, level: Level) -> Router<AppState> {
     }))
 }
 
-/// Le cinque rotte interne (rubrica, contatti personali, storico), con il
-/// prefisso del tenant e l'autenticazione del pannello.
+/// Le undici rotte interne (rubrica, contatti personali, storico, file di
+/// audio, registrazioni e messaggi vocali), con il prefisso del tenant e
+/// l'autenticazione del pannello.
 pub fn router(state: AppState) -> Router {
     let read = with_permission(
         Router::new().route("/contacts/export", get(shared_export)),
@@ -318,14 +666,19 @@ pub fn router(state: AppState) -> Router {
             module: Module::Cdr,
             level: Level::Lettura,
         }));
-    crate::mount_with_tenant_prefix(read.merge(write).merge(personal).merge(history))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::auth::authenticate_tenant_user,
-        ))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            crate::resolve_tenant,
-        ))
-        .with_state(state)
+    crate::mount_with_tenant_prefix(
+        read.merge(write)
+            .merge(personal)
+            .merge(history)
+            .merge(file_routes()),
+    )
+    .layer(middleware::from_fn_with_state(
+        state.clone(),
+        crate::auth::authenticate_tenant_user,
+    ))
+    .layer(middleware::from_fn_with_state(
+        state.clone(),
+        crate::resolve_tenant,
+    ))
+    .with_state(state)
 }

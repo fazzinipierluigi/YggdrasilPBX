@@ -12,7 +12,6 @@
 //! sempre. Nessun log con numeri o nomi.
 
 pub mod purge;
-pub mod rest;
 
 pub use purge::{PurgeReport, check_present, purge_spools, purge_tenant, run_recording_purge};
 

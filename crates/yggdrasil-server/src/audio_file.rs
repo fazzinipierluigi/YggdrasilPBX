@@ -4,7 +4,8 @@
 //! `Content-Disposition` facoltativa e un solo intervallo `Range` (206, o 416
 //! fuori dal file). Il lettore del browser usa `Range` per spostarsi.
 //!
-//! Spostato da `recordings/rest.rs` senza cambiarne il comportamento.
+//! Spostato dal vecchio modulo REST delle registrazioni senza cambiarne il
+//! comportamento; lo usano `panel_files` e `api_v1::recordings`.
 
 use crate::services::ServiceError;
 use axum::body::Body;
