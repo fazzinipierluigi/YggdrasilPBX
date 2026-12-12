@@ -2042,7 +2042,8 @@ v1() {
 }
 # v1_show <nome> <stato>: diagnostica prima di un controllo, il codice e
 # l'inizio del corpo di /root/ui-<nome>.body, con i segreti oscurati
-# (sip_password, password, pin, generated_password, token).
+# (sip_password, password, pin, generated_password, token, url, tftp_url,
+# value: gli URL di provisioning portano il token).
 v1_show() {
     printf '   | %s: %s ' "$1" "$2"
     python3 -c '
@@ -2050,7 +2051,7 @@ import json, sys
 raw = open(sys.argv[1], "rb").read()
 def hide(x):
     if isinstance(x, dict):
-        return {k: ("***" if k in ("sip_password", "password", "pin", "generated_password", "token") else hide(v)) for k, v in x.items()}
+        return {k: ("***" if k in ("sip_password", "password", "pin", "generated_password", "token", "url", "tftp_url", "value") else hide(v)) for k, v in x.items()}
     if isinstance(x, list):
         return [hide(v) for v in x]
     return x
@@ -8661,7 +8662,7 @@ check "POST /api/v1/platform/firmware Yealink T54W 96.86.0.70 (5 MiB) -> 201 (st
     test "$ui_status" = "201"
 fq_short_yealink=$(json_get /root/ui-fq-up-yealink.body 'd["id"]')
 fq_name_yealink=$(json_get /root/ui-fq-up-yealink.body 'd["file_name"]')
-check "la risposta ha lo SHA-256 di sha256sum, 5242880 byte, short_id di 16 cifre esadecimali, file presente" \
+check "la risposta ha lo SHA-256 di sha256sum, 5242880 byte, id di 16 cifre esadecimali, file presente" \
     test "$(json_get /root/ui-fq-up-yealink.body '(d["sha256"], d["size"], d["file_present"])') ${#fq_short_yealink}" \
     = "('$fq_sha_yealink', 5242880, True) 16"
 check "file $fq_dir/$fq_sha_yealink.bin yggdrasil:yggdrasil 600" owner_mode_is "$fq_dir/$fq_sha_yealink.bin" "yggdrasil:yggdrasil 600"
@@ -9410,7 +9411,7 @@ for x in 185 186 187; do
 done
 ui_status=$(pv_platform "$pv_platform_on")
 check "provisioning di piattaforma acceso (public_url, host SIP $PBX_IP, HTTP in chiaro spento) -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(v1d tr-reti PATCH "/api/v1/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[],"time_format":null,"ringtone":"default"}')
+ui_status=$(v1d tr-reti PATCH "/api/v1/provisioning" "$acme_cookie" '{"sip_host":null,"resync_min":60,"language":"it","networks":[]}')
 check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
 tr_url=$(pv_url tr-url "$tenant_slug" "$acme_cookie")
 tr_token=$(pv_token_of "$tr_url")
@@ -13974,10 +13975,15 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # (GET /api/v1/events e /api/v1/events/types) la f4c, le tre della presenza
 # (pezzo 6, /api/v1/presence…) la f4f, quelle della configurazione del
 # tenant (pezzo 7a: interni, postazioni, trunk, rotte, classi, orari,
-# impostazioni) le sezioni 16c-16v e la f4g: qui restano fuori dal confronto.
+# impostazioni) le sezioni 16c-16v e la f4g, quelle del provisioning del pezzo
+# 8a (telefoni, catalogo, modelli dei tasti, file personalizzati, firmware del
+# tenant, provisioning del tenant e di piattaforma, TFTP, libreria dei
+# firmware: /api/v1/phones, phone-models, phone-templates, phone-files,
+# provisioning, firmware, platform/provisioning, platform/tftp,
+# platform/firmware) le sezioni 16o-16s e 16v: qui restano fuori dal confronto.
 f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
-check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a e 7b e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
+check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b e 8a (telefoni, provisioning, firmware, TFTP) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
 echo "-- 2. errore unico: 401 senza sessione, 403 tenant_mismatch con Yggdrasil-Tenant sbagliato, 404 e 405 in JSON"
 ui_status=$(f4a_v1 anonimo GET /api/v1/users -)
