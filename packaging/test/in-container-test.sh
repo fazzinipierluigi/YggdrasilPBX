@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -81,6 +81,12 @@
 #        con login propri, usa gli aiuti delle 16b, 16c e 16h (v1, v1_show,
 #        reload_ok_since, sipp_relay, ast_cli…), il telefono vmphone.py e le
 #        operazioni f4h-ruolo, f4h-ruolo-via e f4h-audit di mongo_rec
+#   f4i: 16c (tenant acme e beta, mrossi in tutti e due, telefoni SIPp,
+#        amministratore della piattaforma); gira dopo la f4h con login
+#        propri, usa gli aiuti delle 16b, 16c e 16h (v1, v1_show,
+#        reload_ok_since, sipp_relay…), della 16m (sec_add_network), della
+#        16o (pv_token_of), della 16q (fq_template_json) e della 16s (ts_dl,
+#        ts_on_port) e l'operazione prov-registri di mongo_rec
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -488,9 +494,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -19579,6 +19585,646 @@ rm -f /root/ui-f4h-*
 
 else
     skip_section f4h
+fi
+if want f4i; then
+echo "== f4i. provisioning, telefoni, directory, TFTP e firmware nella v1: contratto e confini, telefoni dal token, tasti, impostazioni e token, directory, sconosciuti, file personalizzati, firmware, provisioning di piattaforma e TFTP, tenant, audit e riservatezza"
+# Spec di 8a (Fase 4, pezzo pari a «provisioning, telefoni, directory, TFTP e
+# firmware nella v1»), §27: gira dopo la f4h e prima dei controlli finali;
+# chiede solo la 16c (tenant acme e beta, sessioni, container dei telefoni).
+# Le rotte pubbliche /_prov/<token>/… e il TFTP sono il servizio che la v1
+# configura: le sezioni 16o-16v li provano da sole (HTTPS, nessun reload del
+# servizio); qui il file del telefono si scarica in HTTP in chiaro da
+# 127.0.0.1 (rete fidata della piattaforma per la durata della sezione, con
+# allow_plain_http acceso) e il TFTP dal container dei telefoni.
+#
+# Il provisioning di piattaforma e il TFTP si leggono all'inizio e si
+# riportano com'erano alla fine (caso 13); la rete fidata di 127.0.0.1 e del
+# container dei telefoni si toglie (aggiunta con sec_add_network, 8b: il
+# vecchio percorso resta fino a 8b). Applicazioni f4i-app (Phones: Scrittura,
+# Extensions: Scrittura) e f4i-lettore (Phones: Lettura), con il token letto
+# da un file d'intestazioni (root 600, mai stampato). Interni 155 e 160, MAC
+# 805ec0aaf401 (Yealink T54W, 155), 000b82aaf402 (Grandstream GRP2614, 160),
+# 805ec0aaf499 (lo sconosciuto) e 805ec0aaf403 (il telefono di beta); firmware
+# 96.86.0.150 (libreria) e 96.86.0.151 (dal pannello); porta TFTP 6971.
+# Verificati liberi nell'intero script il 2026-12-12: nessun'altra sezione usa
+# questi interni, questi MAC, il prefisso f4i, le due versioni né la porta.
+#
+# Scostamenti dalla spec (§27):
+# - caso 3: lo stesso MAC in beta è un telefono diverso (l'inventario è per
+#   tenant): beta lo crea (201) e lo toglie; il doppione in acme è 409 con il
+#   testo fisso, che non nomina alcun tenant (Ruling T1-a);
+# - caso 9: il 409 di una versione già presente è 422 su version (Ruling 4,
+#   provato dai test Rust); il 413 porta field file (Ruling 5, provato dai
+#   test Rust: qui il controllo preventivo da 600 MiB);
+# - caso 12: la scelta del firmware del tenant (firmware.choice) si prova nel
+#   caso 9.
+f4i_ext=155
+f4i_ext2=160
+f4i_mac1=805ec0aaf401
+f4i_mac2=000b82aaf402
+f4i_mac_unknown=805ec0aaf499
+f4i_mac_beta=805ec0aaf403
+f4i_fw_version=96.86.0.150
+f4i_fw_version2=96.86.0.151
+f4i_tftp_port=6971
+f4i_tmp=/var/tmp/f4i
+f4i_routes_expected='DELETE /api/v1/phone-files/{vendor}/{model}|DELETE /api/v1/phone-templates/{vendor}/{model}|DELETE /api/v1/phones/{mac}|DELETE /api/v1/platform/firmware/{id}|DELETE /api/v1/provisioning/unknown/{mac}|GET /api/v1/firmware|GET /api/v1/phone-files|GET /api/v1/phone-files/{vendor}/{model}|GET /api/v1/phone-models|GET /api/v1/phone-templates|GET /api/v1/phone-templates/{vendor}/{model}|GET /api/v1/phones|GET /api/v1/phones/{mac}|GET /api/v1/phones/{mac}/keys|GET /api/v1/phones/{mac}/preview|GET /api/v1/platform/firmware|GET /api/v1/platform/firmware-defaults|GET /api/v1/platform/firmware-storage|GET /api/v1/platform/firmware/{id}|GET /api/v1/platform/provisioning|GET /api/v1/platform/tftp|GET /api/v1/provisioning|GET /api/v1/provisioning/directory|GET /api/v1/provisioning/unknown|PATCH /api/v1/phones/{mac}|PATCH /api/v1/platform/firmware/{id}|PATCH /api/v1/platform/provisioning|PATCH /api/v1/platform/tftp|PATCH /api/v1/provisioning|PATCH /api/v1/provisioning/directory|POST /api/v1/phone-files/{vendor}/{model}/preview|POST /api/v1/phones|POST /api/v1/platform/firmware|POST /api/v1/platform/firmware/check|POST /api/v1/provisioning/token|PUT /api/v1/firmware/{vendor}/{model}|PUT /api/v1/phone-files/{vendor}/{model}|PUT /api/v1/phone-templates/{vendor}/{model}|PUT /api/v1/phones/{mac}/keys|PUT /api/v1/platform/firmware-defaults/{vendor}/{model}'
+
+# f4i_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato da f4i-; corpo in /root/ui-f4i-<nome>.body.
+f4i_v1() {
+    v1 "f4i-$1" "${@:2}"
+}
+# f4i_api <nome> <metodo> <percorso> [JSON]: v1 col token di f4i-app, letto
+# dal file d'intestazioni $f4i_auth; stampa il codice HTTP.
+f4i_api() {
+    local -a args=(-X "$2" -H "@$f4i_auth")
+    [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
+    ui_request "f4i-$1" "${args[@]}" "$ui_base$3"
+}
+# f4i_read <nome> <metodo> <percorso> [JSON]: lo stesso col token di f4i-lettore.
+f4i_read() {
+    local -a args=(-X "$2" -H "@$f4i_auth_reader")
+    [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
+    ui_request "f4i-$1" "${args[@]}" "$ui_base$3"
+}
+# f4i_plat <nome> <metodo> <percorso> [JSON]: v1 con la sessione della piattaforma.
+f4i_plat() {
+    v1 "f4i-$1" "$2" "$3" "$platform_cookie" "${@:4}"
+}
+# f4i_get <nome> <espressione Python su d>: valore dal corpo di
+# /root/ui-f4i-<nome>.body.
+f4i_get() {
+    json_get "/root/ui-f4i-$1.body" "$2"
+}
+# f4i_err <nome>: codice, campo e righe dell'errore della v1.
+f4i_err() {
+    f4i_get "$1" '(d["error"]["code"], d["error"].get("field"), d["error"].get("rows"))'
+}
+# f4i_show <nome> <stato>: diagnostica prima di un controllo (v1_show maschera
+# token, password e URL; qui anche la sorgente dei file e ogni parola di 32
+# caratteri, per i token di provisioning).
+f4i_show() {
+    v1_show "f4i-$1" "$2" | sed -E 's/yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}/***/g; s/[A-Za-z0-9]{32}/***/g; s/"source": "[^"]*"/"source": "***"/g'
+}
+# f4i_not_json <nome>: il corpo di /root/ui-f4i-<nome>.body non è JSON.
+f4i_not_json() {
+    ! python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "/root/ui-f4i-$1.body" 2>/dev/null
+}
+# f4i_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
+f4i_login() {
+    local status
+    status=$(ui_request "f4i-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4i-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4i-$1"
+    fi
+    return 0
+}
+# f4i_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
+# l'applicazione (sessione di acme) e un token, scritto nel file
+# d'intestazioni (root 600, mai stampato); stampa l'id dell'applicazione.
+f4i_app() {
+    local status id
+    status=$(f4i_v1 "$1" POST /api/v1/applications "$f4i_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    f4i_show "$1" "$status" >&2
+    id=$(f4i_get "$1" 'd["id"]')
+    status=$(f4i_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4i_admin" '{"label":"f4i"}')
+    echo "   | f4i-$1-token: $status" >&2
+    if [ "$status" = 201 ]; then
+        (umask 077 && json_get "/root/ui-f4i-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
+    fi
+    rm -f "/root/ui-f4i-$1-token.body"
+    echo "$id"
+}
+# f4i_old_apps: gli id delle applicazioni f4i-* rimaste da una prova interrotta.
+f4i_old_apps() {
+    [ "$(f4i_v1 vecchie-app GET "/api/v1/applications?limit=200" "$f4i_admin")" = "200" ] || return 0
+    f4i_get vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4i-"))'
+}
+# f4i_keep_secret <nome> <file>: sip_password del corpo nel file (root 600),
+# poi il corpo sparisce; vero se il file non è vuoto.
+f4i_keep_secret() {
+    (umask 077 && json_get "/root/ui-f4i-$1.body" 'd["sip_password"]' >"$2")
+    rm -f "/root/ui-f4i-$1.body"
+    [ -s "$2" ]
+}
+# f4i_token: il token di provisioning di acme (GET /api/v1/provisioning col
+# token di f4i-app, che ha Scrittura); mai stampato.
+f4i_token() {
+    [ "$(f4i_api token-letto GET /api/v1/provisioning)" = "200" ] || return 0
+    pv_token_of "$(f4i_get token-letto 'd["url"] or ""')"
+}
+# f4i_fetch <nome> <file> [User-Agent] [token]: GET di /_prov/<token>/<file>
+# in HTTP in chiaro da 127.0.0.1 (fidato); stampa il codice, corpo in
+# /root/ui-f4i-<nome>.body.
+f4i_fetch() {
+    local -a args=(-X GET)
+    [ -z "${3:-}" ] || args+=(-H "User-Agent: $3")
+    ui_request "f4i-$1" "${args[@]}" "$ui_base/_prov/${4:-$f4i_tok}/$2"
+}
+# f4i_audit <acme|piattaforma> <azione> <attore>: una voce dell'audit letto
+# in $f4i_tmp/audit.txt (mongo_rec prov-registri) con quell'azione e quell'attore;
+# «piattaforma» come attore vale per un amministratore (non un'applicazione).
+f4i_audit() {
+    python3 - "$f4i_tmp/audit.txt" "$1" "$2" "$3" <<'PYEOF'
+import json, sys
+path, scope, action, actor = sys.argv[1:5]
+for line in open(path):
+    head, _, rest = line.partition(" ")
+    if head != scope:
+        continue
+    try:
+        entry = json.loads(rest)
+    except ValueError:
+        continue
+    if entry.get("action") != action:
+        continue
+    user = str(entry.get("user", ""))
+    if user == actor or (actor == "piattaforma" and user and not user.startswith("applicazione:")):
+        sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+# f4i_restore: pulizia anche se un controllo fallisce: TFTP e provisioning
+# di piattaforma com'erano, reti fidate tolte.
+f4i_restore() {
+    if [ -n "${f4i_tftp_init:-}" ]; then
+        v1 f4i-ripristino-tftp PATCH /api/v1/platform/tftp "$platform_cookie" "$f4i_tftp_init" >/dev/null 2>&1 || true
+    fi
+    if [ -n "${f4i_plat_init:-}" ]; then
+        v1 f4i-ripristino-piattaforma PATCH /api/v1/platform/provisioning "$platform_cookie" "$f4i_plat_init" >/dev/null 2>&1 || true
+    fi
+    sec_remove_network 127.0.0.1/32 >/dev/null 2>&1 || true
+    sec_remove_network "$SIPP_PHONE_IP/32" >/dev/null 2>&1 || true
+    ts_dport=
+}
+
+echo "-- 0. preparazione: login di acme, beta e della piattaforma, stato iniziale (provisioning di piattaforma, TFTP, impostazioni, directory), reti fidate, provisioning acceso, applicazioni f4i-app e f4i-lettore"
+rm -rf "$f4i_tmp"
+mkdir -p "$f4i_tmp"
+chmod 0700 "$f4i_tmp"
+f4i_auth="$f4i_tmp/token-app.hdr"
+f4i_auth_reader="$f4i_tmp/token-lettore.hdr"
+f4i_admin=$(f4i_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4i_admin"
+f4i_beta=$(f4i_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4i_beta"
+ui_request f4i-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_cookie=$(header_values f4i-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+# Resti di una prova interrotta: applicazioni, telefoni, interni, modelli, reti.
+for f4i_old in $(f4i_old_apps); do
+    f4i_v1 vecchia-app-via DELETE "/api/v1/applications/$f4i_old" "$f4i_admin" >/dev/null || true
+done
+for f4i_old in "$f4i_mac1" "$f4i_mac2" "$f4i_mac_unknown" "$f4i_mac_beta"; do
+    f4i_v1 vecchio-tel-via DELETE "/api/v1/phones/$f4i_old" "$f4i_admin" >/dev/null || true
+    f4i_v1 vecchio-tel-beta-via DELETE "/api/v1/phones/$f4i_old" "$f4i_beta" >/dev/null || true
+done
+for f4i_old in "$f4i_ext" "$f4i_ext2"; do
+    f4i_v1 vecchio-int-via DELETE "/api/v1/extensions/$f4i_old" "$f4i_admin" >/dev/null || true
+done
+f4i_v1 vecchio-modello-via DELETE /api/v1/phone-templates/yealink/T54W "$f4i_admin" >/dev/null || true
+f4i_v1 vecchio-file-via DELETE /api/v1/phone-files/yealink/T54W "$f4i_admin" >/dev/null || true
+sec_remove_network 127.0.0.1/32 >/dev/null 2>&1 || true
+sec_remove_network "$SIPP_PHONE_IP/32" >/dev/null 2>&1 || true
+ui_status=$(f4i_plat plat-iniziale GET /api/v1/platform/provisioning)
+f4i_show plat-iniziale "$ui_status"
+f4i_plat_init=$(f4i_get plat-iniziale 'json.dumps({k: d[k] for k in ("public_url", "sip_host", "allow_plain_http")})')
+check "stato iniziale del provisioning di piattaforma letto (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_plat_init"
+ui_status=$(f4i_plat tftp-iniziale GET /api/v1/platform/tftp)
+f4i_show tftp-iniziale "$ui_status"
+f4i_tftp_init=$(f4i_get tftp-iniziale 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')
+check "stato iniziale del TFTP letto (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_tftp_init"
+ui_status=$(f4i_v1 imp-iniziali GET /api/v1/provisioning "$f4i_admin")
+f4i_show imp-iniziali "$ui_status"
+f4i_set_init=$(f4i_get imp-iniziali 'json.dumps({k: d[k] for k in ("sip_host", "resync_min", "language", "networks", "timezone", "time_format", "ringtone")})')
+check "impostazioni iniziali del provisioning di acme lette (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_set_init"
+ui_status=$(f4i_v1 dir-iniziale GET /api/v1/provisioning/directory "$f4i_admin")
+f4i_show dir-iniziale "$ui_status"
+f4i_dir_init=$(f4i_get dir-iniziale 'json.dumps({k: d[k] for k in ("enabled", "extensions", "shared", "personal", "max_entries", "refresh_min", "outside_prefix")})')
+check "impostazioni iniziali della directory lette (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_dir_init"
+ui_status=$(f4i_plat def-iniziale GET "/api/v1/platform/firmware-defaults?limit=200")
+f4i_def_init=$(f4i_get def-iniziale 'json.dumps({"version": next((i["version"] for i in d["items"] if i["vendor"] == "yealink" and i["model"] == "T54W"), None)})')
+check "predefinito iniziale del firmware yealink T54W letto (stato $ui_status: $f4i_def_init)" test "$ui_status" = "200" -a -n "$f4i_def_init"
+restore_on_exit=f4i_restore
+ui_status=$(f4i_plat plat-acceso PATCH /api/v1/platform/provisioning "{\"public_url\":\"https://$PBX_IP:8443\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":true}")
+f4i_show plat-acceso "$ui_status"
+check "PATCH /api/v1/platform/provisioning public_url, host SIP $PBX_IP, HTTP in chiaro acceso -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "POST /platform/security/networks 127.0.0.1/32 fidata -> 201" sec_add_network 127.0.0.1/32 fidata
+check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+ui_status=$(f4i_v1 reti PATCH /api/v1/provisioning "$f4i_admin" '{"networks":[]}')
+check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f4i_app_id=$(f4i_app app f4i-app '[{"module":"Phones","level":"Scrittura"},{"module":"Extensions","level":"Scrittura"}]' "$f4i_auth")
+check "applicazione f4i-app (Phones e Extensions: Scrittura) con un token (root 600)" \
+    test -n "$f4i_app_id" -a "$(stat -c '%U %a' "$f4i_auth" 2>/dev/null)" = "root 600" -a -s "$f4i_auth"
+f4i_reader_id=$(f4i_app app-lettore f4i-lettore '[{"module":"Phones","level":"Lettura"}]' "$f4i_auth_reader")
+check "applicazione f4i-lettore (Phones: Lettura) con un token (root 600)" test -n "$f4i_reader_id" -a -s "$f4i_auth_reader"
+f4i_tok=$(f4i_token)
+check "token di provisioning di acme letto (32 caratteri, mai stampato)" test "${#f4i_tok}" = "32"
+(umask 077 && printf '%s' "$f4i_tok" >"$f4i_tmp/tok-1")
+f4i_tok_1=$f4i_tok
+
+echo "-- 1. contratto: l'OpenAPI ha le 40 rotte di 8a; f4i-lettore 200 in lettura e 403 in scrittura; 401 senza credenziale; una rotta vecchia per famiglia non dà più un 2xx né JSON"
+ui_status=$(f4i_v1 openapi GET /api/v1/openapi.json -)
+f4i_out=$(f4i_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware"))))')
+echo "   | f4i-openapi: $ui_status, $(tr '|' '\n' <<<"$f4i_out" | grep -c .) rotte di 8a"
+diff <(tr '|' '\n' <<<"$f4i_routes_expected") <(tr '|' '\n' <<<"$f4i_out") | sed 's/^/   | /' || true
+check "GET /api/v1/openapi.json -> 200 con le 40 rotte di 8a, né una di più né una di meno" \
+    test "$ui_status $f4i_out" = "200 $f4i_routes_expected"
+ui_status=$(f4i_read lettore-elenco GET /api/v1/phones)
+f4i_show lettore-elenco "$ui_status"
+check "GET /api/v1/phones col token di f4i-lettore -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4i_read lettore-crea POST /api/v1/phones "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\"}")
+f4i_show lettore-crea "$ui_status"
+check "POST /api/v1/phones col token di f4i-lettore -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4i_get lettore-crea '(d["error"]["code"], d["error"].get("field"))')" = "403 ('forbidden', None)"
+ui_status=$(ui_request f4i-senza -X GET "$ui_base/api/v1/phones")
+f4i_show senza "$ui_status"
+check "GET /api/v1/phones senza credenziale -> 401 (stato $ui_status)" test "$ui_status" = "401"
+for f4i_path in phones phones/models phone-templates provisioning provisioning/directory provisioning/unknown phone-files firmware; do
+    ui_status=$(ui_request f4i-vecchia -X GET -H "Cookie: $f4i_admin" "$ui_base/$tenant_slug/$f4i_path")
+    echo "   | f4i-vecchia /$tenant_slug/$f4i_path: $ui_status $(head -c 80 /root/ui-f4i-vecchia.body | tr '\n' ' ' | tr -d '\r')"
+    check "rotta vecchia GET /$tenant_slug/$f4i_path: nessun 2xx né corpo JSON (stato $ui_status)" \
+        eval 'case "$ui_status" in 2??) false ;; *) f4i_not_json vecchia ;; esac'
+done
+for f4i_path in platform/provisioning platform/tftp platform/firmware platform/firmware/defaults; do
+    ui_status=$(ui_request f4i-vecchia -X GET -H "Cookie: $platform_cookie" "$ui_base/$f4i_path")
+    echo "   | f4i-vecchia /$f4i_path: $ui_status $(head -c 80 /root/ui-f4i-vecchia.body | tr '\n' ' ' | tr -d '\r')"
+    check "rotta vecchia GET /$f4i_path con la sessione della piattaforma: nessun 2xx né corpo JSON (stato $ui_status)" \
+        eval 'case "$ui_status" in 2??) false ;; *) f4i_not_json vecchia ;; esac'
+done
+
+echo "-- 2. la piattaforma solo con la sua sessione: GET /api/v1/platform/provisioning col token 401, con la sessione di acme 401, con la piattaforma 200"
+ui_status=$(f4i_api plat-token GET /api/v1/platform/provisioning)
+f4i_show plat-token "$ui_status"
+check "GET /api/v1/platform/provisioning col token di f4i-app -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(f4i_v1 plat-tenant GET /api/v1/platform/provisioning "$f4i_admin")
+f4i_show plat-tenant "$ui_status"
+check "GET /api/v1/platform/provisioning con la sessione di acme -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(f4i_plat plat-ok GET /api/v1/platform/provisioning)
+f4i_show plat-ok "$ui_status"
+check "GET /api/v1/platform/provisioning con la sessione della piattaforma -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 3. telefoni dal token: interni $f4i_ext e $f4i_ext2; POST, PATCH di etichetta e suoneria, interno tolto e rimesso, mac e {} 422; doppione 409 col testo fisso; lo stesso MAC in beta è un altro telefono"
+f4i_t=$(date +%s)
+for f4i_n in "$f4i_ext" "$f4i_ext2"; do
+    ui_status=$(f4i_api "interno-$f4i_n" POST /api/v1/extensions "{\"number\":\"$f4i_n\",\"display_name\":\"Prova F4i $f4i_n\"}")
+    f4i_show "interno-$f4i_n" "$ui_status"
+    check "POST /api/v1/extensions $f4i_n (f4i-app) -> 201 con sip_password (stato $ui_status)" \
+        test "$ui_status $(f4i_get "interno-$f4i_n" 'bool(d.get("sip_password"))')" = "201 True"
+    check "password SIP di $f4i_n tenuta in un file root 600 (mai stampata)" \
+        f4i_keep_secret "interno-$f4i_n" "$f4i_tmp/sip-$f4i_n"
+done
+check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$f4i_t"
+ui_status=$(f4i_api tel-crea POST /api/v1/phones "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\",\"extension\":\"$f4i_ext\"}")
+f4i_show tel-crea "$ui_status"
+check "POST /api/v1/phones $f4i_mac1 Yealink T54W sull'interno $f4i_ext -> 201 con una linea (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-crea '(d["mac"], len(d["lines"]), d["lines"][0]["extension"])')" = "201 ('80:5e:c0:aa:f4:01', 1, '$f4i_ext')"
+f4i_base=$(f4i_get tel-crea '(d["vendor"], d["model"], d["extension"], d["transport"], d["extra_lines"], d["expansion_modules"])')
+ui_status=$(f4i_api tel-patch PATCH "/api/v1/phones/$f4i_mac1" '{"label":"Reception","overrides":{"ringtone":"ring4"}}')
+f4i_show tel-patch "$ui_status"
+check "PATCH con label e overrides.ringtone -> 200, gli altri campi invariati (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-patch '(d["label"], d["overrides"]["ringtone"])') $(f4i_get tel-patch '(d["vendor"], d["model"], d["extension"], d["transport"], d["extra_lines"], d["expansion_modules"])')" \
+    = "200 ('Reception', 'ring4') $f4i_base"
+ui_status=$(f4i_api tel-senza PATCH "/api/v1/phones/$f4i_mac1" '{"extension":null}')
+f4i_show tel-senza "$ui_status"
+check "PATCH {\"extension\": null} -> 200, nessuna linea (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-senza '(d["extension"], d["lines"], d["label"])')" = "200 (None, [], 'Reception')"
+ui_status=$(f4i_api tel-di-nuovo PATCH "/api/v1/phones/$f4i_mac1" "{\"extension\":\"$f4i_ext\"}")
+f4i_show tel-di-nuovo "$ui_status"
+check "PATCH con l'interno $f4i_ext di nuovo -> 200, una linea (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-di-nuovo '(d["extension"], len(d["lines"]))')" = "200 ('$f4i_ext', 1)"
+ui_status=$(f4i_api tel-mac PATCH "/api/v1/phones/$f4i_mac1" "{\"mac\":\"$f4i_mac_unknown\"}")
+f4i_show tel-mac "$ui_status"
+check "PATCH con mac nel corpo -> 422 validation (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-mac '(d["error"]["code"])')" = "422 validation"
+ui_status=$(f4i_api tel-vuoto PATCH "/api/v1/phones/$f4i_mac1" '{}')
+f4i_show tel-vuoto "$ui_status"
+check "PATCH {} -> 422 validation (stato $ui_status)" test "$ui_status $(f4i_get tel-vuoto 'd["error"]["code"]')" = "422 validation"
+ui_status=$(f4i_api tel-doppio POST /api/v1/phones "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\"}")
+f4i_show tel-doppio "$ui_status"
+check "un secondo POST dello stesso MAC -> 409 conflict (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-doppio '(d["error"]["code"], d["error"].get("field"))')" = "409 ('conflict', None)"
+check "il testo del 409 è «Il telefono 80:5e:c0:aa:f4:01 è già nell'inventario» e non nomina alcun tenant" \
+    test "$(f4i_get tel-doppio 'd["error"]["message"]')|$(grep -ciE "$tenant_slug|beta" /root/ui-f4i-tel-doppio.body || true)" = "Il telefono 80:5e:c0:aa:f4:01 è già nell'inventario|0"
+ui_status=$(f4i_v1 tel-beta POST /api/v1/phones "$f4i_beta" "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\"}")
+f4i_show tel-beta "$ui_status"
+check "lo stesso MAC con la sessione di beta -> 201: è un telefono di beta, l'inventario è per tenant (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-beta '(d["mac"], d["label"], d["extension"])')" = "201 ('80:5e:c0:aa:f4:01', None, None)"
+ui_status=$(f4i_v1 tel-beta-dettaglio GET "/api/v1/phones/$f4i_mac1" "$f4i_beta")
+f4i_show tel-beta-dettaglio "$ui_status"
+check "GET del MAC con la sessione di beta mostra il suo, senza etichetta né interno (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-beta-dettaglio '(d["label"], d["extension"])')" = "200 (None, None)"
+ui_status=$(f4i_api tel-acme-dettaglio GET "/api/v1/phones/$f4i_mac1")
+f4i_show tel-acme-dettaglio "$ui_status"
+check "GET dello stesso MAC col token di acme mostra quello di acme: Reception, interno $f4i_ext (stato $ui_status)" \
+    test "$ui_status $(f4i_get tel-acme-dettaglio '(d["label"], d["extension"])')" = "200 ('Reception', '$f4i_ext')"
+ui_status=$(f4i_v1 tel-beta-via DELETE "/api/v1/phones/$f4i_mac1" "$f4i_beta")
+check "DELETE del telefono di beta -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4i_api tel2-crea POST /api/v1/phones "{\"mac\":\"$f4i_mac2\",\"vendor\":\"grandstream\",\"model\":\"GRP2614\",\"extension\":\"$f4i_ext2\"}")
+f4i_show tel2-crea "$ui_status"
+check "POST /api/v1/phones $f4i_mac2 Grandstream GRP2614 sull'interno $f4i_ext2 -> 201 (stato $ui_status)" test "$ui_status" = "201"
+
+echo "-- 4. tasti: catalogo con i sei produttori; modello dei tasti del T54W con un BLF su $f4i_ext2; il telefono in inherit lo mostra in effective; tasti propri non validi 422 con le righe; ritorno a inherit"
+ui_status=$(f4i_api modelli GET "/api/v1/phone-models?limit=200")
+f4i_show modelli "$ui_status"
+check "GET /api/v1/phone-models ha i sei produttori (stato $ui_status)" \
+    test "$ui_status $(f4i_get modelli 'sorted(set(i["vendor"] for i in d["items"]))')" = "200 ['fanvil', 'gigaset', 'grandstream', 'poly', 'snom', 'yealink']"
+ui_status=$(f4i_api modello PUT /api/v1/phone-templates/yealink/T54W "{\"keys\":[{\"module\":0,\"index\":1,\"kind\":{\"type\":\"blf\",\"extension\":\"$f4i_ext2\"}}]}")
+f4i_show modello "$ui_status"
+check "PUT /api/v1/phone-templates/yealink/T54W con un BLF su $f4i_ext2 -> 200 con un tasto (stato $ui_status)" \
+    test "$ui_status $(f4i_get modello 'len(d["keys"])')" = "200 1"
+ui_status=$(f4i_api tasti GET "/api/v1/phones/$f4i_mac1/keys")
+f4i_show tasti "$ui_status"
+check "il telefono in inherit mostra il BLF su $f4i_ext2 in effective (stato $ui_status)" \
+    test "$ui_status $(f4i_get tasti '(d["mode"], any(k["module"] == 0 and k["index"] == 1 and k["action"] == {"type": "blf", "number": "'"$f4i_ext2"'"} for k in d["effective"]))')" = "200 ('inherit', True)"
+ui_status=$(f4i_api tasti-invalidi PUT "/api/v1/phones/$f4i_mac1/keys" '{"mode":"custom","keys":[{"module":0,"index":99,"kind":{"type":"line","line":1}}]}')
+f4i_show tasti-invalidi "$ui_status"
+check "PUT keys custom con un tasto fuori posizione -> 422 validation con rows che nomina modulo 0 e indice 99 (stato $ui_status)" \
+    test "$ui_status $(f4i_get tasti-invalidi '(d["error"]["code"], d["error"]["rows"][0]["module"], d["error"]["rows"][0]["index"], bool(d["error"]["rows"][0]["message"]))')" = "422 ('validation', 0, 99, True)"
+ui_status=$(f4i_api tasti-eredita PUT "/api/v1/phones/$f4i_mac1/keys" '{"mode":"inherit"}')
+f4i_show tasti-eredita "$ui_status"
+check "PUT keys inherit -> 200 (stato $ui_status)" test "$ui_status $(f4i_get tasti-eredita 'd["mode"]')" = "200 inherit"
+
+echo "-- 5. impostazioni e token: il lettore vede l'URL mascherato; PATCH di formato dell'ora e suoneria lascia resync_min e networks; il file del telefono ha ora e suoneria; rotazione con periodo di grazia; il token non è nei log"
+ui_status=$(f4i_read imp-lettore GET /api/v1/provisioning)
+f4i_show imp-lettore "$ui_status"
+check "GET /api/v1/provisioning con f4i-lettore: url_masked true e il token assente dal corpo (stato $ui_status)" \
+    test "$ui_status $(f4i_get imp-lettore 'd["url_masked"]') $(grep -cF -- "$f4i_tok" /root/ui-f4i-imp-lettore.body || true)" = "200 True 0"
+ui_status=$(f4i_api imp-prima GET /api/v1/provisioning)
+f4i_resync=$(f4i_get imp-prima '(d["resync_min"], d["networks"])')
+ui_status=$(f4i_api imp PATCH /api/v1/provisioning '{"time_format":"h12","ringtone":"ring2"}')
+f4i_show imp "$ui_status"
+check "PATCH /api/v1/provisioning time_format h12 e ringtone ring2 -> 200, resync_min e networks invariati (stato $ui_status)" \
+    test "$ui_status $(f4i_get imp '(d["time_format"], d["ringtone"])') $(f4i_get imp '(d["resync_min"], d["networks"])')" = "200 ('h12', 'ring2') $f4i_resync"
+ui_status=$(f4i_api tel-eredita PATCH "/api/v1/phones/$f4i_mac1" '{"overrides":{}}')
+check "PATCH overrides vuoti: il telefono segue il tenant -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4i_fetch file-1 "$f4i_mac1.cfg")
+echo "   | f4i-file-1: $ui_status, $(wc -l </root/ui-f4i-file-1.body) righe"
+check "il file del telefono scaricato da /_prov/<token>/ -> 200 con ora a 12 ore (local_time.time_format = 0) e suoneria 2 (Ring2.wav)" \
+    test "$ui_status $(sed -n 's/^local_time\.time_format = //p' /root/ui-f4i-file-1.body) $(sed -n 's/^phone_setting\.ring_type = //p' /root/ui-f4i-file-1.body)" = "200 0 Ring2.wav"
+ui_status=$(f4i_api rota POST /api/v1/provisioning/token)
+f4i_show rota "$ui_status"
+f4i_tok_2=$(pv_token_of "$(f4i_get rota 'd["url"] or ""')")
+(umask 077 && printf '%s' "$f4i_tok_2" >"$f4i_tmp/tok-2")
+check "POST /api/v1/provisioning/token senza corpo -> 200 con previous_until e un token nuovo (stato $ui_status)" \
+    test "$ui_status $(f4i_get rota 'd["previous_until"] is not None') ${#f4i_tok_2} $([ "$f4i_tok_2" != "$f4i_tok_1" ] && echo diverso)" = "200 True 32 diverso"
+check "il vecchio URL vale ancora nel periodo di grazia: file del telefono -> 200" \
+    test "$(f4i_fetch file-grazia "$f4i_mac1.cfg" "" "$f4i_tok_1")" = "200"
+check "il nuovo URL vale: file del telefono -> 200" test "$(f4i_fetch file-nuovo "$f4i_mac1.cfg" "" "$f4i_tok_2")" = "200"
+f4i_tok=$f4i_tok_2
+check "il token vecchio è assente dal log del servizio e da quelli dell'init" absent_from_logs "$f4i_tok_1"
+check "il token nuovo è assente dal log del servizio e da quelli dell'init" absent_from_logs "$f4i_tok_2"
+
+echo "-- 6. directory: PATCH di enabled e personal lascia max_entries, refresh_min e outside_prefix; max_entries 0 è 422; il telefono scarica la directory con l'interno $f4i_ext2"
+ui_status=$(f4i_api dir-prima GET /api/v1/provisioning/directory)
+f4i_dir_valori=$(f4i_get dir-prima '(d["max_entries"], d["refresh_min"], d["outside_prefix"])')
+ui_status=$(f4i_api dir PATCH /api/v1/provisioning/directory '{"enabled":true,"personal":false,"extensions":true}')
+f4i_show dir "$ui_status"
+check "PATCH /api/v1/provisioning/directory enabled true, personal false -> 200, max_entries, refresh_min e outside_prefix invariati (stato $ui_status)" \
+    test "$ui_status $(f4i_get dir '(d["enabled"], d["personal"])') $(f4i_get dir '(d["max_entries"], d["refresh_min"], d["outside_prefix"])')" = "200 (True, False) $f4i_dir_valori"
+ui_status=$(f4i_api dir-zero PATCH /api/v1/provisioning/directory '{"max_entries":0}')
+f4i_show dir-zero "$ui_status"
+check "PATCH max_entries 0 -> 422 su max_entries (stato $ui_status)" \
+    test "$ui_status $(f4i_get dir-zero '(d["error"]["code"], d["error"].get("field"))')" = "422 ('validation', 'max_entries')"
+ui_status=$(f4i_fetch dir-interni "dir/$f4i_mac1/yealink-interni.xml")
+echo "   | f4i-dir-interni: $ui_status, $(wc -c </root/ui-f4i-dir-interni.body) byte"
+check "la directory del telefono (yealink-interni.xml) -> 200 con l'interno $f4i_ext2 (Prova F4i $f4i_ext2)" \
+    test "$ui_status $(grep -cF "Prova F4i $f4i_ext2" /root/ui-f4i-dir-interni.body || true)" = "200 1"
+
+echo "-- 7. sconosciuti: la richiesta del file di $f4i_mac_unknown lo fa comparire; DELETE 204 e poi 404"
+ui_status=$(f4i_fetch sconosciuto "$f4i_mac_unknown.cfg" "Yealink SIP-T54W 96.86.0.100 80:5e:c0:aa:f4:99")
+check "il file di un MAC non registrato -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4i_api sconosciuti GET "/api/v1/provisioning/unknown?limit=200")
+f4i_show sconosciuti "$ui_status"
+check "GET /api/v1/provisioning/unknown: 80:5e:c0:aa:f4:99 con il suggerimento yealink T54W (stato $ui_status)" \
+    test "$ui_status $(f4i_get sconosciuti '[(u["vendor_hint"], u["model_hint"]) for u in d["items"] if u["mac"] == "80:5e:c0:aa:f4:99"]')" = "200 [('yealink', 'T54W')]"
+ui_status=$(f4i_api sconosciuto-via DELETE "/api/v1/provisioning/unknown/$f4i_mac_unknown")
+check "DELETE /api/v1/provisioning/unknown/$f4i_mac_unknown -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4i_api sconosciuto-di-nuovo DELETE "/api/v1/provisioning/unknown/$f4i_mac_unknown")
+f4i_show sconosciuto-di-nuovo "$ui_status"
+check "DELETE di nuovo -> 404 (stato $ui_status)" test "$ui_status" = "404"
+
+echo "-- 8. file personalizzati: un errore di sintassi è 422 con la riga; corretto 200; anteprima con il MAC; il lettore non vede la sorgente né la riga; il testo della sorgente non è nei log"
+f4i_src_ok=$'# sorgente-f4i-riga\nphone.f4i_nota = {{ lines[0].number }}\n'
+ui_status=$(f4i_api file-errore PUT /api/v1/phone-files/yealink/T54W "$(fq_template_json extra $'# sorgente-f4i-errore\n{% if %}\n')")
+f4i_show file-errore "$ui_status"
+check "PUT /api/v1/phone-files/yealink/T54W con un errore di sintassi -> 422 validation con rows che nomina la riga 2 (stato $ui_status)" \
+    test "$ui_status $(f4i_get file-errore '(d["error"]["code"], d["error"]["rows"][0]["line"], bool(d["error"]["rows"][0]["message"]))')" = "422 ('validation', 2, True)"
+ui_status=$(f4i_api file PUT /api/v1/phone-files/yealink/T54W "$(fq_template_json extra "$f4i_src_ok")")
+f4i_show file "$ui_status"
+check "PUT del file corretto -> 200, modo extra, nessun avviso (stato $ui_status)" \
+    test "$ui_status $(f4i_get file '(d["template"]["mode"], d["warnings"])')" = "200 ('extra', [])"
+ui_status=$(f4i_api file-anteprima POST /api/v1/phone-files/yealink/T54W/preview \
+    "$(python3 -c 'import json, sys; print(json.dumps({"mode": "extra", "source": sys.argv[1], "mac": sys.argv[2]}))' "$f4i_src_ok" "$f4i_mac1")")
+check "POST …/preview con il MAC -> 200 con phone.f4i_nota = $f4i_ext nel testo, senza errori (stato $ui_status)" \
+    test "$ui_status $(f4i_get file-anteprima '("phone.f4i_nota = '"$f4i_ext"'" in d["text"].splitlines(), d["errors"])')" = "200 (True, [])"
+ui_status=$(f4i_read file-lettore GET /api/v1/phone-files/yealink/T54W)
+f4i_show file-lettore "$ui_status"
+check "GET /api/v1/phone-files/yealink/T54W con f4i-lettore -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f4i_read anteprima-lettore GET "/api/v1/phones/$f4i_mac1/preview")
+check "l'anteprima del telefono con f4i-lettore -> 200 senza la riga del file personalizzato (stato $ui_status)" \
+    test "$ui_status $(grep -c 'phone\.f4i_nota' /root/ui-f4i-anteprima-lettore.body || true)" = "200 0"
+ui_status=$(f4i_api anteprima-app GET "/api/v1/phones/$f4i_mac1/preview")
+check "l'anteprima del telefono con f4i-app -> 200 con phone.f4i_nota = $f4i_ext (stato $ui_status)" \
+    test "$ui_status $(grep -cxF "phone.f4i_nota = $f4i_ext" /root/ui-f4i-anteprima-app.body || true)" = "200 1"
+check "la sorgente del file è assente dal log del servizio e da quelli dell'init" absent_from_logs "sorgente-f4i-riga"
+check "la sorgente dell'errore è assente dal log del servizio e da quelli dell'init" absent_from_logs "sorgente-f4i-errore"
+
+echo "-- 9. firmware: controllo preventivo 204, caricamento di 1 MiB 201, spazio cresciuto, nota, predefinito, scelta del tenant, 409 in_use, tolto; il pannello carica ancora (201) e col token dà 401"
+check "firmware finto da 1 MiB per il Yealink T54W (byte casuali)" \
+    sh -c 'head -c 1048576 /dev/urandom >"$1/t54w.bin" && test "$(stat -c %s "$1/t54w.bin")" = 1048576' sh "$f4i_tmp"
+f4i_fw_sha=$(sha256sum "$f4i_tmp/t54w.bin" | cut -d' ' -f1)
+f4i_fw_q="vendor=yealink&models=T54W&version=$f4i_fw_version&file_name=f4i-t54w.rom&note=f4i"
+ui_status=$(f4i_plat spazio-prima GET /api/v1/platform/firmware-storage)
+f4i_spazio_prima=$(f4i_get spazio-prima 'd["total_size"]')
+ui_status=$(ui_request f4i-fw-check -X POST -H "Cookie: $platform_cookie" "$ui_base/api/v1/platform/firmware/check?$f4i_fw_q&size=1048576")
+v1_show f4i-fw-check "$ui_status" >&2
+check "POST /api/v1/platform/firmware/check con size -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(ui_request f4i-fw-grande -X POST -H "Cookie: $platform_cookie" \
+    "$ui_base/api/v1/platform/firmware/check?vendor=yealink&models=T54W&version=$f4i_fw_version&file_name=grande.rom&size=629145600")
+v1_show f4i-fw-grande "$ui_status" >&2
+check "controllo preventivo di 600 MiB -> 413 validation su file (stato $ui_status)" \
+    test "$ui_status $(f4i_get fw-grande '(d["error"]["code"], d["error"].get("field"))')" = "413 ('validation', 'file')"
+ui_status=$(ui_request f4i-fw-carica -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+    --data-binary "@$f4i_tmp/t54w.bin" "$ui_base/api/v1/platform/firmware?$f4i_fw_q&sha256=$f4i_fw_sha")
+f4i_show fw-carica "$ui_status"
+f4i_fw_id=$(f4i_get fw-carica 'd["id"]')
+check "POST /api/v1/platform/firmware (1 MiB) -> 201 con id e lo SHA-256 giusto (stato $ui_status)" \
+    test "$ui_status $(f4i_get fw-carica '(d["sha256"], d["size"], d["version"])') ${#f4i_fw_id}" = "201 ('$f4i_fw_sha', 1048576, '$f4i_fw_version') 16"
+ui_status=$(f4i_plat spazio-dopo GET /api/v1/platform/firmware-storage)
+f4i_show spazio-dopo "$ui_status"
+check "GET /api/v1/platform/firmware-storage: total_size cresciuto di 1 MiB ($f4i_spazio_prima -> $(f4i_get spazio-dopo 'd["total_size"]'))" \
+    test "$(f4i_get spazio-dopo 'd["total_size"]')" = "$((f4i_spazio_prima + 1048576))"
+ui_status=$(f4i_plat fw-nota PATCH "/api/v1/platform/firmware/$f4i_fw_id" '{"note":"nota f4i"}')
+f4i_show fw-nota "$ui_status"
+check "PATCH della nota -> 200 (stato $ui_status)" test "$ui_status $(f4i_get fw-nota 'd["note"]')" = "200 nota f4i"
+ui_status=$(f4i_plat fw-default PUT /api/v1/platform/firmware-defaults/yealink/T54W "{\"version\":\"$f4i_fw_version\"}")
+f4i_show fw-default "$ui_status"
+check "PUT /api/v1/platform/firmware-defaults/yealink/T54W con la versione -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4i_get fw-default '(d["vendor"], d["model"], d["version"])')" = "200 ('yealink', 'T54W', '$f4i_fw_version')"
+ui_status=$(f4i_api fw-tenant GET "/api/v1/firmware?vendor=yealink&limit=200")
+f4i_show fw-tenant "$ui_status"
+check "GET /api/v1/firmware?vendor=yealink con f4i-app: la versione effettiva per T54W è $f4i_fw_version (stato $ui_status)" \
+    test "$ui_status $(f4i_get fw-tenant 'next((r["effective"] for r in d["items"] if r["model"] == "T54W"), None)')" = "200 $f4i_fw_version"
+ui_status=$(f4i_api fw-scelta PUT /api/v1/firmware/yealink/T54W "{\"type\":\"version\",\"version\":\"$f4i_fw_version\"}")
+f4i_show fw-scelta "$ui_status"
+check "PUT /api/v1/firmware/yealink/T54W con la versione (scelta di acme) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4i_plat fw-in-uso DELETE "/api/v1/platform/firmware/$f4i_fw_id")
+f4i_show fw-in-uso "$ui_status"
+check "DELETE della voce usata -> 409 in_use con users (stato $ui_status)" \
+    test "$ui_status $(f4i_get fw-in-uso '(d["error"]["code"], len(d["error"]["users"]) > 0)')" = "409 ('in_use', True)"
+ui_status=$(f4i_api fw-scelta-via PUT /api/v1/firmware/yealink/T54W '{"type":"platform"}')
+check "la scelta di acme torna al predefinito della piattaforma -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4i_plat fw-default-via PUT /api/v1/platform/firmware-defaults/yealink/T54W '{"version":null}')
+f4i_show fw-default-via "$ui_status"
+check "PUT …/firmware-defaults/yealink/T54W {\"version\": null} -> 200, nessun predefinito (stato $ui_status)" \
+    test "$ui_status $(f4i_get fw-default-via 'd["version"]')" = "200 None"
+ui_status=$(f4i_plat fw-via DELETE "/api/v1/platform/firmware/$f4i_fw_id")
+f4i_show fw-via "$ui_status"
+check "DELETE della voce -> 204 (stato $ui_status)" test "$ui_status" = "204"
+head -c 1048576 /dev/urandom >"$f4i_tmp/pannello.bin"
+head -c 4096 /dev/urandom >"$f4i_tmp/piccolo.bin"
+ui_status=$(ui_request f4i-fw-pannello -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
+    --data-binary "@$f4i_tmp/pannello.bin" "$ui_base/platform/firmware?vendor=yealink&models=T54W&version=$f4i_fw_version2&file_name=f4i-pannello.rom")
+v1_show f4i-fw-pannello "$ui_status" >&2
+f4i_fw_id2=$(f4i_get fw-pannello 'd.get("id") or d.get("short_id")')
+check "POST /platform/firmware (rotta del pannello) con la sessione della piattaforma -> 201 con l'identificativo (stato $ui_status)" \
+    test "$ui_status ${#f4i_fw_id2}" = "201 16"
+ui_status=$(ui_request f4i-fw-pannello-token -X POST -H "@$f4i_auth" -H 'Content-Type: application/octet-stream' \
+    --data-binary "@$f4i_tmp/piccolo.bin" "$ui_base/platform/firmware?vendor=yealink&models=T54W&version=$f4i_fw_version2&file_name=f4i-pannello.rom")
+echo "   | f4i-fw-pannello-token: $ui_status"
+check "POST /platform/firmware col token di f4i-app -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(f4i_plat fw-pannello-via DELETE "/api/v1/platform/firmware/$f4i_fw_id2")
+f4i_show fw-pannello-via "$ui_status"
+check "la voce caricata dal pannello si toglie con DELETE /api/v1/platform/firmware/{id} -> 204 (stato $ui_status)" test "$ui_status" = "204"
+rm -f "$f4i_tmp/t54w.bin" "$f4i_tmp/pannello.bin" "$f4i_tmp/piccolo.bin"
+
+echo "-- 10. provisioning di piattaforma e TFTP: la porta 5060 è 422; accensione sulla $f4i_tftp_port, il container dei telefoni scarica il file di $f4i_mac1 in TFTP; il solo allow_plain_http lascia public_url; TFTP riportato"
+ui_status=$(f4i_plat tftp-5060 PATCH /api/v1/platform/tftp '{"port":5060}')
+f4i_show tftp-5060 "$ui_status"
+check "PATCH /api/v1/platform/tftp {\"port\": 5060} -> 422 su port (stato $ui_status)" \
+    test "$ui_status $(f4i_get tftp-5060 '(d["error"]["code"], d["error"].get("field"))')" = "422 ('validation', 'port')"
+check "niente è cambiato: stato e porta come all'inizio" \
+    test "$(f4i_plat tftp-resta GET /api/v1/platform/tftp) $(f4i_get tftp-resta 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
+ui_status=$(f4i_plat tftp-on PATCH /api/v1/platform/tftp "{\"enabled\":true,\"port\":$f4i_tftp_port}")
+f4i_show tftp-on "$ui_status"
+check "PATCH {\"enabled\": true, \"port\": $f4i_tftp_port} -> 200 con status.listening true (stato $ui_status)" \
+    test "$ui_status $(f4i_get tftp-on '(d["enabled"], d["port"], d["status"]["listening"])')" = "200 (True, $f4i_tftp_port, True)"
+check "la $f4i_tftp_port UDP è in ascolto nel processo yggdrasil entro 20 s" wait_for 20 ts_on_port "$f4i_tftp_port"
+ui_status=$(f4i_fetch file-tftp "$f4i_mac1.cfg")
+f4i_sha=$(sha256sum /root/ui-f4i-file-tftp.body | cut -d' ' -f1)
+check "il file di $f4i_mac1 in HTTP: 200 (stato $ui_status, $(wc -c </root/ui-f4i-file-tftp.body) byte)" test "$ui_status" = "200" -a "${#f4i_sha}" = "64"
+ts_dport=$f4i_tftp_port
+check "tftp-hpa dal container dei telefoni sulla porta $f4i_tftp_port: <token>/$f4i_mac1.cfg uguale al file in HTTP" \
+    ts_dl hpa f4i-tftp "$f4i_tok/$f4i_mac1.cfg" "$f4i_sha"
+ts_dport=
+ui_status=$(f4i_plat plat-plain PATCH /api/v1/platform/provisioning '{"allow_plain_http":false}')
+f4i_show plat-plain "$ui_status"
+check "PATCH /api/v1/platform/provisioning con il solo allow_plain_http false -> 200, public_url e sip_host com'erano (stato $ui_status)" \
+    test "$ui_status $(f4i_get plat-plain '(d["public_url"], d["sip_host"], d["allow_plain_http"])')" = "200 ('https://$PBX_IP:8443', '$PBX_IP', False)"
+ui_status=$(f4i_plat tftp-off PATCH /api/v1/platform/tftp "$f4i_tftp_init")
+f4i_show tftp-off "$ui_status"
+check "TFTP riportato com'era -> 200 (stato $ui_status: $f4i_tftp_init)" \
+    test "$ui_status $(f4i_get tftp-off 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
+check "la $f4i_tftp_port UDP non è più in ascolto entro 20 s" wait_for 20 not ts_port_open "$f4i_tftp_port"
+
+echo "-- 11. tenant: Yggdrasil-Tenant: beta col token di acme 403 tenant_mismatch; con la sessione di beta il telefono di acme non esiste (404) e quello di beta sì"
+ui_status=$(ui_request f4i-altro-tenant -X GET -H "@$f4i_auth" -H 'Yggdrasil-Tenant: beta' "$ui_base/api/v1/phones")
+f4i_show altro-tenant "$ui_status"
+check "GET /api/v1/phones col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
+    test "$ui_status $(f4i_get altro-tenant '(d["error"]["code"], d["error"].get("field"))')" = "403 ('tenant_mismatch', None)"
+ui_status=$(f4i_v1 beta-acme GET "/api/v1/phones/$f4i_mac1" "$f4i_beta")
+f4i_show beta-acme "$ui_status"
+check "GET /api/v1/phones/$f4i_mac1 con la sessione di beta -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4i_get beta-acme '(d["error"]["code"])')" = "404 not_found"
+ui_status=$(f4i_v1 beta-crea POST /api/v1/phones "$f4i_beta" "{\"mac\":\"$f4i_mac_beta\",\"vendor\":\"yealink\",\"model\":\"T31P\"}")
+f4i_show beta-crea "$ui_status"
+check "POST del telefono di beta $f4i_mac_beta -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4i_api acme-beta GET "/api/v1/phones/$f4i_mac_beta")
+f4i_show acme-beta "$ui_status"
+check "GET del telefono di beta col token di acme -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4i_get acme-beta '(d["error"]["code"])')" = "404 not_found"
+ui_status=$(f4i_v1 beta-suo GET "/api/v1/phones/$f4i_mac_beta" "$f4i_beta")
+check "GET del suo telefono con la sessione di beta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 12. audit e riservatezza: le voci con l'attore giusto; token, password SIP, sorgente del file e testo delle librerie assenti dal log del servizio e dall'audit"
+check "audit_log di acme e platform_audit letti da MongoDB" mongo_rec prov-registri
+cp "$rec_relay_file" "$f4i_tmp/audit.txt"
+for f4i_entry in phone.create phone.update phone.keys phone_template.set provisioning.settings provisioning.token.rotate \
+    provisioning.directory.set phone_file.set firmware.choice; do
+    check "audit di acme: $f4i_entry con attore applicazione:$f4i_app_id" f4i_audit acme "$f4i_entry" "applicazione:$f4i_app_id"
+done
+for f4i_entry in firmware.upload firmware.default tftp.settings.set provisioning.settings.set; do
+    check "platform_audit: $f4i_entry con l'amministratore della piattaforma" f4i_audit piattaforma "$f4i_entry" piattaforma
+done
+for f4i_secret_file in tok-1 tok-2 sip-$f4i_ext sip-$f4i_ext2; do
+    check "il segreto $f4i_secret_file è assente dall'audit (voci intere)" \
+        not grep -qF -- "$(cat "$f4i_tmp/$f4i_secret_file")" "$f4i_tmp/audit.txt"
+    check "il segreto $f4i_secret_file è assente dal log del servizio e da quelli dell'init" \
+        absent_from_logs "$(cat "$f4i_tmp/$f4i_secret_file")"
+done
+check "la sorgente del file personalizzato è assente dall'audit (voci intere)" \
+    not grep -qE 'sorgente-f4i|f4i_nota' "$f4i_tmp/audit.txt"
+check "il testo della libreria di rendering è assente dall'audit (voci intere)" \
+    test "$(grep -ciE 'minijinja|syntax error' "$f4i_tmp/audit.txt" || true)" = "0"
+check "il testo della libreria di rendering è assente dal log del servizio e da quelli dell'init" absent_from_logs "minijinja"
+check "il token di f4i-app assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4i_auth")"
+
+echo "-- 13. pulizia in ordine inverso alle dipendenze: voci della libreria, file personalizzato, modello dei tasti, telefoni di acme e di beta, interni, impostazioni, directory, provisioning di piattaforma, TFTP, reti, applicazioni"
+f4i_t=$(date +%s)
+ui_status=$(f4i_plat fw-resto GET "/api/v1/platform/firmware?limit=200")
+check "nessuna voce della libreria con le versioni $f4i_fw_version e $f4i_fw_version2 (stato $ui_status)" \
+    test "$ui_status $(f4i_get fw-resto 'len([i for i in d["items"] if i["version"] in ("'"$f4i_fw_version"'", "'"$f4i_fw_version2"'")])')" = "200 0"
+ui_status=$(f4i_plat def-resto PUT /api/v1/platform/firmware-defaults/yealink/T54W "$f4i_def_init")
+f4i_show def-resto "$ui_status"
+check "predefinito del firmware yealink T54W com'era ($f4i_def_init) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4i_api file-via DELETE /api/v1/phone-files/yealink/T54W)
+check "DELETE /api/v1/phone-files/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4i_api modello-via DELETE /api/v1/phone-templates/yealink/T54W)
+check "DELETE /api/v1/phone-templates/yealink/T54W -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for f4i_mac in "$f4i_mac1" "$f4i_mac2"; do
+    ui_status=$(f4i_api tel-via DELETE "/api/v1/phones/$f4i_mac")
+    check "DELETE /api/v1/phones/$f4i_mac -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f4i_v1 tel-beta-via2 DELETE "/api/v1/phones/$f4i_mac_beta" "$f4i_beta")
+check "DELETE del telefono di beta $f4i_mac_beta -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for f4i_n in "$f4i_ext" "$f4i_ext2"; do
+    ui_status=$(f4i_api interno-via DELETE "/api/v1/extensions/$f4i_n")
+    check "DELETE /api/v1/extensions/$f4i_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "reload riuscito dopo gli interni tolti, entro 30 s" wait_for 30 reload_ok_since "$f4i_t"
+ui_status=$(f4i_v1 imp-via PATCH /api/v1/provisioning "$f4i_admin" "$f4i_set_init")
+f4i_show imp-via "$ui_status"
+check "impostazioni del provisioning di acme riportate com'erano -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4i_get imp-via 'json.dumps({k: d[k] for k in ("sip_host", "resync_min", "language", "networks", "timezone", "time_format", "ringtone")})')" = "200 $f4i_set_init"
+ui_status=$(f4i_v1 dir-via PATCH /api/v1/provisioning/directory "$f4i_admin" "$f4i_dir_init")
+f4i_show dir-via "$ui_status"
+check "impostazioni della directory riportate com'erano -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4i_get dir-via 'json.dumps({k: d[k] for k in ("enabled", "extensions", "shared", "personal", "max_entries", "refresh_min", "outside_prefix")})')" = "200 $f4i_dir_init"
+ui_status=$(f4i_plat plat-via PATCH /api/v1/platform/provisioning "$f4i_plat_init")
+f4i_show plat-via "$ui_status"
+check "provisioning di piattaforma riportato com'era -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4i_get plat-via 'json.dumps({k: d[k] for k in ("public_url", "sip_host", "allow_plain_http")})')" = "200 $f4i_plat_init"
+ui_status=$(f4i_plat tftp-via GET /api/v1/platform/tftp)
+check "TFTP com'era all'inizio (stato $ui_status)" \
+    test "$ui_status $(f4i_get tftp-via 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
+check "DELETE della rete fidata 127.0.0.1/32 -> 204" sec_remove_network 127.0.0.1/32
+check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+for f4i_n in "$f4i_app_id" "$f4i_reader_id"; do
+    ui_status=$(f4i_v1 app-via DELETE "/api/v1/applications/$f4i_n" "$f4i_admin")
+    check "DELETE dell'applicazione $f4i_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+restore_on_exit=""
+rm -rf "$f4i_tmp"
+rm -f /root/ui-f4i-*
+
+else
+    skip_section f4i
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
