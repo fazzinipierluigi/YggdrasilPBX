@@ -100,17 +100,17 @@
 - Produces (`yggdrasil-telephony`, feature `openapi`): `#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]` su ogni tipo che i corpi della spec §7-§14 usano; campi `jiff` con `#[cfg_attr(feature = "openapi", schema(value_type = String, format = …))]`.
 - Produces: il resoconto (§ sotto, Step 1-4).
 
-- [ ] **Step 1: Ricognizione dei test Rust.** Per ognuno dei 14 file del §22 della spec: ogni test che chiama una rotta di 7a, la rotta, la sostituta v1 e il numero di asserzioni (`grep -c 'assert'`) del file, come linea di base. Cercare con grep anche gli URI costruiti con `format!`. Annotare i test che elencano `PermissionDeclaration` e quelli che montano router di 7a insieme a router di 7b.
-- [ ] **Step 2: Ricognizione end-to-end e demo.** Per ogni sezione del §23.1 della spec: righe, funzioni d'aiuto, conversione secondo il §23.2, e il numero di `check` della sezione come linea di base. Per `packaging/dev/demo-provision.sh`: le 18 chiamate e la loro forma v1. Un conteggio diverso da quello della spec si annota con il motivo.
-- [ ] **Step 3: Valori della f4g.** Con grep sull'intero script: interni 173-175, porte 5122-5124, nomi `f4g*` liberi; scegliere un DID libero per `f4gin`. Se un valore è occupato, cambiarlo qui, nei Valori del piano e nel §24 della spec con una nota datata.
-- [ ] **Step 4: Fallback delle rotte vecchie.** Con un test usa-e-getta (non committato) sul router completo: lo stato e il tipo di corpo che il pannello dà oggi a `GET /acme/percorso-inesistente` e a `POST` sullo stesso percorso con la sessione dell'amministratore. Annotarlo: è l'atteso di `old_config_routes_gone` (Task 7).
-- [ ] **Step 5: Test dei contratti.** Unitari: `page::tests::paginate_walks_all` (5 voci, `limit` 2: tre pagine, l'ultima con `next_cursor` `null`), `paginate_resumes_after_deleted_key`, `paginate_rejects_bad_cursor` (400 `validation` su `cursor`), `paginate_limit_bounds`; `error::tests::malformed_is_422_with_field`, `unavailable_is_503_unavailable`; `config_audit::tests::action_names` (ogni variante col nome del §17.2, nessun doppione). Integrazione: `api_v1_inventory::all_routes_contains_v1_routes`.
-- [ ] **Step 6: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1::page api_v1::error config_audit api_v1_inventory::`. Atteso: FAIL.
-- [ ] **Step 7: Implementare** contratti, moduli vuoti, feature e derive. Verificare che lo schema di ogni tipo derivato compaia in `openapi()` solo quando un `Doc` lo usa (nessun percorso ancora: nessuno schema nuovo pubblicato).
-- [ ] **Step 8: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony route schedule trunk`. Atteso: PASS; nessun test v1 esistente cambia salvo quelli che fissavano 400 per `Malformed` o `internal` per `Unavailable` (la ricognizione dice se ce ne sono: atteso nessuno).
-- [ ] **Step 9: Resoconto.** Scrivere `docs/progress/tasks/2026-12-10-ricognizione-config-7a.md`: tabelle degli Step 1-2 con le linee di base, valori dello Step 3, fallback dello Step 4, scostamenti dalla spec.
-- [ ] **Step 10: fmt e clippy puliti**
-- [ ] **Step 11: Commit.** `feat: contratti della migrazione della configurazione nella v1 e ricognizione`
+- [x] **Step 1: Ricognizione dei test Rust.** Per ognuno dei 14 file del §22 della spec: ogni test che chiama una rotta di 7a, la rotta, la sostituta v1 e il numero di asserzioni (`grep -c 'assert'`) del file, come linea di base. Cercare con grep anche gli URI costruiti con `format!`. Annotare i test che elencano `PermissionDeclaration` e quelli che montano router di 7a insieme a router di 7b.
+- [x] **Step 2: Ricognizione end-to-end e demo.** Per ogni sezione del §23.1 della spec: righe, funzioni d'aiuto, conversione secondo il §23.2, e il numero di `check` della sezione come linea di base. Per `packaging/dev/demo-provision.sh`: le 18 chiamate e la loro forma v1. Un conteggio diverso da quello della spec si annota con il motivo.
+- [x] **Step 3: Valori della f4g.** Con grep sull'intero script: interni 173-175, porte 5122-5124, nomi `f4g*` liberi; scegliere un DID libero per `f4gin`. Se un valore è occupato, cambiarlo qui, nei Valori del piano e nel §24 della spec con una nota datata.
+- [x] **Step 4: Fallback delle rotte vecchie.** Con un test usa-e-getta (non committato) sul router completo: lo stato e il tipo di corpo che il pannello dà oggi a `GET /acme/percorso-inesistente` e a `POST` sullo stesso percorso con la sessione dell'amministratore. Annotarlo: è l'atteso di `old_config_routes_gone` (Task 7).
+- [x] **Step 5: Test dei contratti.** Unitari: `page::tests::paginate_walks_all` (5 voci, `limit` 2: tre pagine, l'ultima con `next_cursor` `null`), `paginate_resumes_after_deleted_key`, `paginate_rejects_bad_cursor` (400 `validation` su `cursor`), `paginate_limit_bounds`; `error::tests::malformed_is_422_with_field`, `unavailable_is_503_unavailable`; `config_audit::tests::action_names` (ogni variante col nome del §17.2, nessun doppione). Integrazione: `api_v1_inventory::all_routes_contains_v1_routes`.
+- [x] **Step 6: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1::page api_v1::error config_audit api_v1_inventory::`. Atteso: FAIL.
+- [x] **Step 7: Implementare** contratti, moduli vuoti, feature e derive. Verificare che lo schema di ogni tipo derivato compaia in `openapi()` solo quando un `Doc` lo usa (nessun percorso ancora: nessuno schema nuovo pubblicato).
+- [x] **Step 8: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony route schedule trunk`. Atteso: PASS; nessun test v1 esistente cambia salvo quelli che fissavano 400 per `Malformed` o `internal` per `Unavailable` (la ricognizione dice se ce ne sono: atteso nessuno).
+- [x] **Step 9: Resoconto.** Scrivere `docs/progress/tasks/2026-12-10-ricognizione-config-7a.md`: tabelle degli Step 1-2 con le linee di base, valori dello Step 3, fallback dello Step 4, scostamenti dalla spec.
+- [x] **Step 10: fmt e clippy puliti**
+- [x] **Step 11: Commit.** `feat: contratti della migrazione della configurazione nella v1 e ricognizione`
 
 ### Task 2: Interni e postazioni nella v1 (parallelo ai Task 3, 4, 5 e 6)
 
@@ -123,7 +123,7 @@
 - Produces (servizio): `pub struct ExtensionPatch { pub display_name: Option<String>, pub outbound_caller_id: Option<Option<String>>, pub encryption: Option<Encryption>, pub class_of_service: Option<Option<String>>, pub max_devices: Option<u8>, pub mobile_number: Option<Option<String>>, pub hot_desk: Option<bool>, pub can_record_sounds: Option<bool>, pub record_mode: Option<ExtensionRecordMode>, pub record_on_demand: Option<bool>, pub allowed_networks: Option<Vec<String>> }`; `pub async fn patch(state: &AppState, ctx: &TenantContext, number: &str, patch: ExtensionPatch) -> Result<ExtensionInfo, ServiceError>` (opzioni attraverso `apply_options`).
 - Produces (v1): le 22 rotte delle tabelle §7.1 e §8; schemi `Extension`, `ExtensionDetail` (con `user`), `CreatedExtension` (con `sip_password`), `HotDesk`, `FollowMe`, `SecretaryFilterView` e i corpi (`deny_unknown_fields`, `Debug` che oscura `pin`).
 
-- [ ] **Step 1: Test** in `api_v1_extensions.rs` (MongoDB del pool, finto `AstDb` dove serve, sessione dell'amministratore e applicazione con `Extensions: Scrittura` e una con `Extensions: Elenco`):
+- [x] **Step 1: Test** in `api_v1_extensions.rs` (MongoDB del pool, finto `AstDb` dove serve, sessione dell'amministratore e applicazione con `Extensions: Scrittura` e una con `Extensions: Elenco`):
   - servizio: `patch_absent_keeps_null_clears` (`outbound_caller_id: null` toglie, `class_of_service` assente resta), `patch_validates_before_writing` (`display_name` nuovo e `max_devices` 9 → 422 su `max_devices`, interno invariato, nessuna notifica), `patch_one_reload` (nome e classe insieme → una notifica), `patch_hot_desk_like_panel` (diventare postazione passa da `apply_options`: lo specchio della presenza e delle postazioni si aggiorna come in `presence_service::role_change_reaches_presence_snapshot`);
   - permessi: `permissions_matrix` su ciascuna delle 22 rotte (200/201/204 con la sessione e con l'applicazione giusta, 401 senza credenziale, 403 con `Extensions: Elenco` sulle scritture e sul dettaglio, 403 senza `Extensions` sugli elenchi);
   - interni: `create_returns_sip_password_once` (201 con `sip_password`, dettaglio ed elenco senza), `list_filters_and_cursor` (`q`, `hot_desk`, `class_of_service=` vuoto, `hot_desk=forse` 422, giro con `limit=1`), `detail_has_user`, `delete_204_and_in_use_409` (interno destinazione di una rotta: 409 `in_use` con `users`), `malformed_number_is_422`, `unknown_field_and_empty_patch_422`, `other_tenant_not_found`;
@@ -133,11 +133,11 @@
   - postazioni: `desks_list_detail_occupant` (`occupied`, dettaglio, 404 per un interno che non è postazione, `PUT …/occupant` 200, `DELETE` 204 anche se libera), `desk_unavailable_503`;
   - audit: `audit_entries_with_actor` (`extension.create`, `extension.update`, `extension.sip_password`, `hot_desk.login` con `user_id` e con `applicazione:<id>`);
   - `openapi_lists_extension_routes` (le 22 nel documento, schemi presenti).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_extensions::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** `patch` (lettura, unione, validazione di modifica e opzioni, scrittura, una rigenerazione) e gli handler secondo §7-§8.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: presence_service:: hotdesk ui_extensions_queues follow_me secretary`. Atteso: PASS, test esistenti invariati.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: interni e postazioni nella v1`
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_extensions::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** `patch` (lettura, unione, validazione di modifica e opzioni, scrittura, una rigenerazione) e gli handler secondo §7-§8.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: presence_service:: hotdesk ui_extensions_queues follow_me secretary`. Atteso: PASS, test esistenti invariati.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: interni e postazioni nella v1`
 
 ### Task 3: Trunk nella v1 (parallelo ai Task 2, 4, 5 e 6)
 
@@ -149,12 +149,12 @@
 - Consumes: Task 1; `services::trunks` (validazioni, `TrunkTls`, host condiviso, approvazione).
 - Produces: `pub struct TrunkPatch { display_name, host, port, auth_mode, username, password: Option<String>, caller_id: Option<Option<String>>, transport, encryption, max_channels: Option<Option<u32>>, accepts_foreign_cli: Option<bool> }` (gli altri `Option<T>`); `pub async fn patch(state, ctx, name, patch: TrunkPatch) -> Result<TrunkInfo, ServiceError>` (password assente = quella salvata; chiesta solo se il trunk passa a registrazione senza averne una); sei rotte del §9.
 
-- [ ] **Step 1: Test** in `api_v1_trunks.rs`: `permissions_matrix` (sei rotte, `Trunks` Elenco/Lettura/Scrittura); `create_rules` (registrazione senza password 422 su `password`, `ip` senza credenziali 201 con `approval` `pending`); `patch_absent_keeps_null_clears`; `patch_keeps_stored_password` (`PATCH` del solo `max_channels` su un trunk con registrazione: 200, la password nel `pjsip.conf` generato non cambia); `patch_ip_to_registration_needs_password`; `patch_validates_before_writing` (limite valido e host condiviso → 409 o 422 del servizio, nulla scritto, nessuna notifica); `patch_one_reload` (limite e CLI insieme); `ip_trunk_back_to_pending` (host cambiato); `tariff_put` (200 con il trunk, valori sbagliati 422); `delete_204_and_in_use`; `list_filters_and_cursor` (`q`, `auth_mode`); `secrets_never_leak` (password assente da risposte, audit e `Debug`); `audit_entries_with_actor`; `openapi_lists_trunk_routes`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_trunks::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** `patch` e gli handler secondo §9.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: platform_trunks ui_trunks_routes`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: trunk nella v1`
+- [x] **Step 1: Test** in `api_v1_trunks.rs`: `permissions_matrix` (sei rotte, `Trunks` Elenco/Lettura/Scrittura); `create_rules` (registrazione senza password 422 su `password`, `ip` senza credenziali 201 con `approval` `pending`); `patch_absent_keeps_null_clears`; `patch_keeps_stored_password` (`PATCH` del solo `max_channels` su un trunk con registrazione: 200, la password nel `pjsip.conf` generato non cambia); `patch_ip_to_registration_needs_password`; `patch_validates_before_writing` (limite valido e host condiviso → 409 o 422 del servizio, nulla scritto, nessuna notifica); `patch_one_reload` (limite e CLI insieme); `ip_trunk_back_to_pending` (host cambiato); `tariff_put` (200 con il trunk, valori sbagliati 422); `delete_204_and_in_use`; `list_filters_and_cursor` (`q`, `auth_mode`); `secrets_never_leak` (password assente da risposte, audit e `Debug`); `audit_entries_with_actor`; `openapi_lists_trunk_routes`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_trunks::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** `patch` e gli handler secondo §9.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: platform_trunks ui_trunks_routes`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: trunk nella v1`
 
 ### Task 4: Rotte in entrata e in uscita nella v1 (parallelo ai Task 2, 3, 5 e 6)
 
@@ -166,12 +166,12 @@
 - Consumes: Task 1; `services::routes` (regole, riordino, gruppo «altrimenti», registrazione, classe esterna, identità rifiutate).
 - Produces: `pub async fn patch_outbound(state, ctx, name, patch: OutboundRoutePatch) -> Result<OutboundRouteInfo, ServiceError>` (`priority`, `pattern`, `strip`, `prepend`, `trunk`, `caller_id: Option<Option<String>>`); `pub async fn patch_inbound(state, ctx, name, patch: InboundRoutePatch) -> Result<InboundRouteInfo, ServiceError>` (`trunk`, `did`, `destination`, `external_class: Option<Option<String>>`, una scrittura e una rigenerazione); 18 rotte del §10 e §11.
 
-- [ ] **Step 1: Test** in `api_v1_call_routes.rs`: `permissions_matrix` (18 rotte; dettaglio con `Routes: Lettura`, elenchi e `refused-identity` con `Elenco`); uscita: `create_and_order` (elenco per `(priority, name)`, cursore stabile), `duplicate_priority_409`, `patch_absent_keeps_null_clears`, `patch_trunk_replaces_first_only`, `rules_put_and_order` (riordino con regole diverse 422, regole cambiate nel frattempo 409 `conflict`), `fallback_put`, `record_put`, `refused_identity_collection`, `filter_trunk`; entrata: `create_with_destination_object`, `duplicate_trunk_did_409`, `external_destination_needs_class`, `patch_validates_before_writing` (destinazione buona e classe esterna inesistente → 422 su `external_class`, rotta invariata, nessuna notifica), `patch_one_reload` (destinazione e classe insieme), `filters_trunk_did`; comuni: `delete_204`, `unknown_field_and_empty_patch_422`, `audit_entries_with_actor`, `openapi_lists_route_routes` (schemi `InboundRule`, `OutboundRule`, `TrunkGroup`, `RecordOption`, `Destination` presenti).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_call_routes::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** le due `patch` e gli handler secondo §10-§11.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: ui_routing ui_trunks_routes ui_route_list_concurrency`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: rotte in entrata e in uscita nella v1`
+- [x] **Step 1: Test** in `api_v1_call_routes.rs`: `permissions_matrix` (18 rotte; dettaglio con `Routes: Lettura`, elenchi e `refused-identity` con `Elenco`); uscita: `create_and_order` (elenco per `(priority, name)`, cursore stabile), `duplicate_priority_409`, `patch_absent_keeps_null_clears`, `patch_trunk_replaces_first_only`, `rules_put_and_order` (riordino con regole diverse 422, regole cambiate nel frattempo 409 `conflict`), `fallback_put`, `record_put`, `refused_identity_collection`, `filter_trunk`; entrata: `create_with_destination_object`, `duplicate_trunk_did_409`, `external_destination_needs_class`, `patch_validates_before_writing` (destinazione buona e classe esterna inesistente → 422 su `external_class`, rotta invariata, nessuna notifica), `patch_one_reload` (destinazione e classe insieme), `filters_trunk_did`; comuni: `delete_204`, `unknown_field_and_empty_patch_422`, `audit_entries_with_actor`, `openapi_lists_route_routes` (schemi `InboundRule`, `OutboundRule`, `TrunkGroup`, `RecordOption`, `Destination` presenti).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_call_routes::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** le due `patch` e gli handler secondo §10-§11.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: ui_routing ui_trunks_routes ui_route_list_concurrency`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: rotte in entrata e in uscita nella v1`
 
 ### Task 5: Classi di servizio e orari nella v1 (parallelo ai Task 2, 3, 4 e 6)
 
@@ -183,12 +183,12 @@
 - Consumes: Task 1; `services::{classes, schedules}` (anteprima, festività italiane, controlli d'uso e di circolarità).
 - Produces: `classes::patch(state, ctx, name, ClassPatch { description: Option<Option<String>>, allowed_routes: Option<Vec<String>> })` e `schedules::patch(state, ctx, name, SchedulePatch { description: Option<Option<String>>, rules: Option<Vec<ScheduleRule>> })`, che rendono lo stesso tipo di `classes::get` e `schedules::get`; cinque rotte del §12 e sette del §13.
 
-- [ ] **Step 1: Test** in `api_v1_classes_schedules.rs`: classi: `permissions_matrix` (dettaglio con `Routes: Elenco`), `allowed_routes_is_a_list`, `unknown_route_422`, `patch_absent_keeps_null_clears`, `in_use_409_with_users` (classe di un interno), `delete_204`; orari: `permissions_matrix`, `create_and_italian_holidays_201`, `patch_rules_replace`, `circular_reference_422`, `in_use_409_with_users` (al posto di `in_use_by`), `preview_defaults_and_bounds` (`days` 0 e 367 → 422 su `days`, `from` `2026-13-01` → 422 su `from`, predefinito 7 giorni da oggi nel fuso), `preview_shape` (`{"days": [{"date","times"}]}`); comuni: `list_filters_and_cursor` (`q`), `patch_one_reload`, `audit_entries_with_actor`, `openapi_lists_class_and_schedule_routes` (schema `ScheduleRule` presente).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_classes_schedules::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** le due `patch` e gli handler secondo §12-§13.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: ui_classes_devices ui_routing`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: classi di servizio e orari nella v1`
+- [x] **Step 1: Test** in `api_v1_classes_schedules.rs`: classi: `permissions_matrix` (dettaglio con `Routes: Elenco`), `allowed_routes_is_a_list`, `unknown_route_422`, `patch_absent_keeps_null_clears`, `in_use_409_with_users` (classe di un interno), `delete_204`; orari: `permissions_matrix`, `create_and_italian_holidays_201`, `patch_rules_replace`, `circular_reference_422`, `in_use_409_with_users` (al posto di `in_use_by`), `preview_defaults_and_bounds` (`days` 0 e 367 → 422 su `days`, `from` `2026-13-01` → 422 su `from`, predefinito 7 giorni da oggi nel fuso), `preview_shape` (`{"days": [{"date","times"}]}`); comuni: `list_filters_and_cursor` (`q`), `patch_one_reload`, `audit_entries_with_actor`, `openapi_lists_class_and_schedule_routes` (schema `ScheduleRule` presente).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_classes_schedules::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** le due `patch` e gli handler secondo §12-§13.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: ui_classes_devices ui_routing`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: classi di servizio e orari nella v1`
 
 ### Task 6: Impostazioni del tenant nella v1 (parallelo ai Task 2, 3, 4 e 5)
 
@@ -200,12 +200,12 @@
 - Consumes: Task 1; `services::cdr::settings_update` (regole e rigenerazione solo con fuso o lingua cambiati), `services::settings` (SMTP, prova, modello).
 - Produces: `pub struct SettingsPatch { timezone, language, default_country, cdr_retention_months, mask_external_names, cdr_default_path_view }` (tutti `Option`); `pub async fn settings_patch(state, ctx, patch: SettingsPatch) -> Result<TenantSettings, ServiceError>`; otto rotte del §14; schema `Settings` senza i campi delle registrazioni.
 
-- [ ] **Step 1: Test** in `api_v1_settings.rs`: `permissions_matrix` (otto rotte, `Cdr` Lettura e Scrittura); `get_has_general_fields_only` (nessun `recording_*`); `patch_timezone_reloads_once`, `patch_country_no_reload`; `patch_validates_before_writing` (fuso buono e Paese `ZZZ` → 422 su `default_country`, fuso invariato); `smtp_get_404_when_missing`; `smtp_put_keeps_password` (assente con stessi host e utente: `password_set` resta vero; host cambiato senza password: 422 del servizio); `smtp_delete_204`; `smtp_test_shape` (`sent`, `error` senza il testo del server); `email_template_roundtrip`; `secrets_never_leak` (password SMTP mai in risposte, audit, log del test); `audit_entries_with_actor` (`settings.update` con i nomi dei campi, `settings.smtp` con l'host); `openapi_lists_settings_routes`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_settings::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** `settings_patch` e gli handler secondo §14.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: ui_cdr ui_voicemail voicemail_notify`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: impostazioni del tenant nella v1`
+- [x] **Step 1: Test** in `api_v1_settings.rs`: `permissions_matrix` (otto rotte, `Cdr` Lettura e Scrittura); `get_has_general_fields_only` (nessun `recording_*`); `patch_timezone_reloads_once`, `patch_country_no_reload`; `patch_validates_before_writing` (fuso buono e Paese `ZZZ` → 422 su `default_country`, fuso invariato); `smtp_get_404_when_missing`; `smtp_put_keeps_password` (assente con stessi host e utente: `password_set` resta vero; host cambiato senza password: 422 del servizio); `smtp_delete_204`; `smtp_test_shape` (`sent`, `error` senza il testo del server); `email_template_roundtrip`; `secrets_never_leak` (password SMTP mai in risposte, audit, log del test); `audit_entries_with_actor` (`settings.update` con i nomi dei campi, `settings.smtp` con l'host); `openapi_lists_settings_routes`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_settings::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** `settings_patch` e gli handler secondo §14.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_inventory:: ui_cdr ui_voicemail voicemail_notify`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: impostazioni del tenant nella v1`
 
 ### Task 7: Rotte vecchie tolte e test Rust convertiti (dopo i Task 2-6, parallelo al Task 8)
 
@@ -219,15 +219,15 @@
 - Consumes: le rotte v1 dei Task 2-6; il fallback del pannello annotato nel resoconto del Task 1 (Step 4); le linee di base delle asserzioni (Step 1).
 - Produces: `old_config_routes_gone` (le 71 rotte del §15 con valori concreti, contro `app_router` con la sessione dell'amministratore: mai 2xx, mai un corpo JSON); `no_old_declarations` (nessuna `PermissionDeclaration` con un percorso `/{tenant}/` delle sei famiglie, salvo `/{tenant}/extensions/{number}/voicemail` e `/{tenant}/settings/recordings` di 7b).
 
-- [ ] **Step 1: Test.** Scrivere `api_v1_config_inventory.rs` con i due test dei Produces.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_config_inventory::`. Atteso: FAIL (le rotte vecchie rispondono).
-- [ ] **Step 3: Togliere** i sei moduli, le dichiarazioni in `lib.rs` e i `merge` in `app.rs`. Il compilatore elenca i test da convertire.
-- [ ] **Step 4: Convertire i test** secondo il resoconto del Task 1 e il §23.2 della spec: router v1 al posto dei router di 7a (le parti di 7b restano sui loro router), corpi JSON, stati della v1, `items` negli elenchi, dichiarazioni attese con i percorsi v1. Nessuna asserzione tolta: il numero di `assert` per file è almeno quello della linea di base, salvo i casi annotati nel resoconto con il motivo.
-- [ ] **Step 5: Eseguire e vedere passare.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_config_inventory:: extensions:: hotdesk:: trunks:: call_routes:: routing_rules:: classes:: schedules:: telephony_end_to_end:: voicemail_spool:: api_v1_personal:: call_apps_api:: call_services_api:: recordings_api:: voicemail_api:: api_v1_inventory:: app_router public_routes ui_routes_declared`. Atteso: PASS.
-- [ ] **Step 6: Pannello e TUI invariati.** `git diff --stat develop -- crates/yggdrasil-ui crates/yggdrasil-tui 'crates/yggdrasil-server/src/ui_*' crates/yggdrasil-server/src/tui_channel` vuoto. Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_ tui_channel::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui manage`. Atteso: PASS.
-- [ ] **Step 7: Residui.** Grep sui sorgenti e sui test del server per `"/{tenant}/(extensions|hot-desks|trunks|outbound-routes|inbound-routes|classes-of-service|schedules|settings/(timezone|language|smtp|email-template))"` e per `/acme/` con gli stessi segmenti: nessun risultato fuori da `api_v1_config_inventory.rs` e dalle due rotte di 7b.
-- [ ] **Step 8: fmt e clippy puliti**
-- [ ] **Step 9: Commit.** `refactor: tolte le rotte REST di interni, trunk, rotte, classi, orari e impostazioni; test sulla v1`
+- [x] **Step 1: Test.** Scrivere `api_v1_config_inventory.rs` con i due test dei Produces.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_config_inventory::`. Atteso: FAIL (le rotte vecchie rispondono).
+- [x] **Step 3: Togliere** i sei moduli, le dichiarazioni in `lib.rs` e i `merge` in `app.rs`. Il compilatore elenca i test da convertire.
+- [x] **Step 4: Convertire i test** secondo il resoconto del Task 1 e il §23.2 della spec: router v1 al posto dei router di 7a (le parti di 7b restano sui loro router), corpi JSON, stati della v1, `items` negli elenchi, dichiarazioni attese con i percorsi v1. Nessuna asserzione tolta: il numero di `assert` per file è almeno quello della linea di base, salvo i casi annotati nel resoconto con il motivo.
+- [x] **Step 5: Eseguire e vedere passare.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_config_inventory:: extensions:: hotdesk:: trunks:: call_routes:: routing_rules:: classes:: schedules:: telephony_end_to_end:: voicemail_spool:: api_v1_personal:: call_apps_api:: call_services_api:: recordings_api:: voicemail_api:: api_v1_inventory:: app_router public_routes ui_routes_declared`. Atteso: PASS.
+- [x] **Step 6: Pannello e TUI invariati.** `git diff --stat develop -- crates/yggdrasil-ui crates/yggdrasil-tui 'crates/yggdrasil-server/src/ui_*' crates/yggdrasil-server/src/tui_channel` vuoto. Eseguire `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_ tui_channel::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui manage`. Atteso: PASS.
+- [x] **Step 7: Residui.** Grep sui sorgenti e sui test del server per `"/{tenant}/(extensions|hot-desks|trunks|outbound-routes|inbound-routes|classes-of-service|schedules|settings/(timezone|language|smtp|email-template))"` e per `/acme/` con gli stessi segmenti: nessun risultato fuori da `api_v1_config_inventory.rs` e dalle due rotte di 7b.
+- [x] **Step 8: fmt e clippy puliti**
+- [x] **Step 9: Commit.** `refactor: tolte le rotte REST di interni, trunk, rotte, classi, orari e impostazioni; test sulla v1`
 
 ### Task 8: Sezioni end-to-end e demo sulla v1 (dopo i Task 2-6, parallelo al Task 7)
 
@@ -238,16 +238,16 @@
 - Consumes: le rotte v1 dei Task 2-6; il resoconto del Task 1 (conversioni e linee di base dei `check`).
 - Produces: chiamate di 7a solo con `v1` (sessione); eventuali aiuti piccoli accanto a `v1` (per esempio una lettura di `items` con `limit=200`); `api` resta per le rotte di 7b; nella demo un aiuto `v1` accanto ad `api`.
 
-- [ ] **Step 1: Convertire le funzioni d'aiuto** dell'elenco del §23.1 (`skip_prepare`, `set_timezone`, `desk_occupant`, …) secondo il §23.2: `set_timezone` diventa un `PATCH /api/v1/settings` seguito da `reload_ok_since`, come oggi.
-- [ ] **Step 2: Convertire le sezioni 16c-16k.** Ogni chiamata alla v1 con la sessione, con la diagnostica stampata **prima** del `check`; i `PUT` che azzeravano campi con i campi espliciti; elenchi con `?limit=200`; `DELETE` 204; 422 dove era 400; `in_use` con `error.users`.
-- [ ] **Step 3: Convertire le sezioni 16l-16v.** Stesse regole.
-- [ ] **Step 4: Convertire le sezioni f4a-f4f.** Stesse regole; nella `f4a` il legame utente-interno resta con la sessione (con un token sarebbe 403 `user_required`).
-- [ ] **Step 5: Demo.** Convertire le 18 chiamate di `demo-provision.sh`; `seed_one` riconosce la risorsa con un `GET` v1; code e casella vocale restano su `api`.
-- [ ] **Step 6: Controlli statici.** `bash -n` e `shellcheck` sui due script; grep dei residui con lo stesso schema del Task 7 (Step 7) sugli script: nessuna riga salvo `/extensions/{n}/voicemail` e `/settings/recordings`; numero di `check` per sezione uguale alla linea di base del Task 1, salvo i casi annotati.
-- [ ] **Step 7: Prova debian.** In tre giri, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati (riferimento `memory/reference_install-test-env.md`): `E2E_SECTIONS=16c,16d,16e,16g,16h,16i,16j,16k`, poi `E2E_SECTIONS=16l,16m,16n,16o,16p,16q,16r,16s`, poi `E2E_SECTIONS=16t,16u,16v,f4a,f4b,f4c,f4d,f4e,f4f`. Atteso: tutte le verifiche OK.
-- [ ] **Step 8: Prova alpine.** Gli stessi tre giri, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
-- [ ] **Step 9: Demo dal vivo.** `packaging/dev/run-demo.sh` su una demo nuova (seme completo) e di nuovo sulla stessa (tutto «già presente»), con le pagine di interni, trunk, rotte, classi e orari uguali a prima. Se la demo dell'utente è in uso, usare un nome di demo diverso da `yggdrasil-demo*` o saltare lo Step con una nota datata.
-- [ ] **Step 10: Commit.** `test: sezioni end-to-end e demo sulla v1 per la configurazione del tenant`
+- [x] **Step 1: Convertire le funzioni d'aiuto** dell'elenco del §23.1 (`skip_prepare`, `set_timezone`, `desk_occupant`, …) secondo il §23.2: `set_timezone` diventa un `PATCH /api/v1/settings` seguito da `reload_ok_since`, come oggi.
+- [x] **Step 2: Convertire le sezioni 16c-16k.** Ogni chiamata alla v1 con la sessione, con la diagnostica stampata **prima** del `check`; i `PUT` che azzeravano campi con i campi espliciti; elenchi con `?limit=200`; `DELETE` 204; 422 dove era 400; `in_use` con `error.users`.
+- [x] **Step 3: Convertire le sezioni 16l-16v.** Stesse regole.
+- [x] **Step 4: Convertire le sezioni f4a-f4f.** Stesse regole; nella `f4a` il legame utente-interno resta con la sessione (con un token sarebbe 403 `user_required`).
+- [x] **Step 5: Demo.** Convertire le 18 chiamate di `demo-provision.sh`; `seed_one` riconosce la risorsa con un `GET` v1; code e casella vocale restano su `api`.
+- [x] **Step 6: Controlli statici.** `bash -n` e `shellcheck` sui due script; grep dei residui con lo stesso schema del Task 7 (Step 7) sugli script: nessuna riga salvo `/extensions/{n}/voicemail` e `/settings/recordings`; numero di `check` per sezione uguale alla linea di base del Task 1, salvo i casi annotati.
+- [x] **Step 7: Prova debian.** In tre giri, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati (riferimento `memory/reference_install-test-env.md`): `E2E_SECTIONS=16c,16d,16e,16g,16h,16i,16j,16k`, poi `E2E_SECTIONS=16l,16m,16n,16o,16p,16q,16r,16s`, poi `E2E_SECTIONS=16t,16u,16v,f4a,f4b,f4c,f4d,f4e,f4f`. Atteso: tutte le verifiche OK.
+- [x] **Step 8: Prova alpine.** Gli stessi tre giri, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
+- [x] Step 9: Demo dal vivo. SALTATO il 2026-12-11 per istruzione del coordinatore (demo dell'utente da non toccare): demo-provision.sh convertito e controllato solo con bash -n e shellcheck.
+- [x] **Step 10: Commit.** `test: sezioni end-to-end e demo sulla v1 per la configurazione del tenant`
 
 ### Task 9: Prova end-to-end f4g (dopo i Task 7 e 8)
 
@@ -259,11 +259,11 @@
 - Consumes: il prodotto completo; gli aiuti `v1`, `sipp_relay`, `check`, `reload_ok_since`, `ari_curl`, `json_get`; il trunk `prov` della 16c.
 - Aiuti della sezione: `f4g_api` (`v1` col token di `f4g-config` da un file d'intestazioni, come `f4f_api`), `f4g_show` (diagnostica con token e segreti oscurati), `f4g_err` (codice e campo dell'errore).
 
-- [ ] **Step 1: Sezione f4g.** I casi 1-11 della spec §24, in quest'ordine, con la diagnostica stampata **prima** di ogni `check`; valori del resoconto del Task 1 (Step 3). Nessun segreto stampato: la password SIP si passa a SIPp da un file e si confronta con `grep -c`.
-- [ ] **Step 2: Prova debian.** `E2E_SECTIONS=f4g`, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati. Atteso: tutte le verifiche OK.
-- [ ] **Step 3: Prova alpine.** La stessa sezione, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
-- [ ] **Step 4: Sezioni vicine.** `E2E_SECTIONS=16c,16g,16h,16i,16r,f4f,f4g` su debian-12 e alpine-3.22 (interni, classi, rotte, orari, trunk, postazioni). Atteso: tutte le verifiche OK.
-- [ ] **Step 5: Commit.** `test: prova end-to-end f4g della configurazione del tenant nella v1`
+- [x] **Step 1: Sezione f4g.** I casi 1-11 della spec §24, in quest'ordine, con la diagnostica stampata **prima** di ogni `check`; valori del resoconto del Task 1 (Step 3). Nessun segreto stampato: la password SIP si passa a SIPp da un file e si confronta con `grep -c`.
+- [x] **Step 2: Prova debian.** `E2E_SECTIONS=f4g`, con `YGGDRASIL_VERIFY_KEY` e `YGGDRASIL_AGE_DIR` esportati. Atteso: tutte le verifiche OK.
+- [x] **Step 3: Prova alpine.** La stessa sezione, in parallelo alla debian, con i nomi dei container legati al PID. Atteso: OK.
+- [x] **Step 4: Sezioni vicine.** `E2E_SECTIONS=16c,16g,16h,16i,16r,f4f,f4g` su debian-12 e alpine-3.22 (interni, classi, rotte, orari, trunk, postazioni). Atteso: tutte le verifiche OK.
+- [x] **Step 5: Commit.** `test: prova end-to-end f4g della configurazione del tenant nella v1`
 
 ### Task 10: Suite completa, prove complete, documenti, merge
 
@@ -271,16 +271,16 @@
 - Modify: `README.md`, `packaging/README.md`, `docs/progress/JOURNAL.md`, `docs/progress/STATE.md`, `docs/roadmap.md`
 - Modify: `docs/superpowers/specs/2026-12-08-phase4-decomposition.md` (pezzo 7: 7a chiuso, le code in 7b; nessun altro cambio)
 
-- [ ] **Step 1: Prova completa.** Debian-12 e alpine-3.22 senza `E2E_SECTIONS`. Atteso: tutte le sezioni OK, in particolare le 16x, le f4a-f4f convertite e la f4g.
-- [ ] **Step 2: Suite completa.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all`. Atteso: tutto verde.
-- [ ] **Step 3: Documenti.**
+- [x] **Step 1: Prova completa.** Debian-12 e alpine-3.22 senza `E2E_SECTIONS`. Atteso: tutte le sezioni OK, in particolare le 16x, le f4a-f4f convertite e la f4g.
+- [x] **Step 2: Suite completa.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all`. Atteso: tutto verde.
+- [x] **Step 3: Documenti.**
   - README: sezione API con le risorse di configurazione (percorsi, `PATCH` e sotto-risorse, password SIP solo alla creazione e alla rigenerazione, legame utente-interno solo con la sessione, impostazioni sotto `Cdr`, reload asincrono), elenco delle rotte vecchie tolte, i percorsi riservati a 7b.
   - packaging/README: sezione `f4g`, conversioni delle sezioni, demo sulla v1.
   - JOURNAL: decisioni (Ruling della spec), scostamenti, esiti delle prove, backlog della Fase 11 (audit delle scritture dal pannello e dalla TUI, rigenerazione transazionale, elenchi paginati nei servizi, modulo RBAC delle impostazioni, mascheramento dei cellulari, `field` per i campi sconosciuti se ancora assente).
   - STATE, con la prossima azione: spec e piano del pezzo 7b (audio, IVR, ring group, parcheggio, paging, voicemail, conferenze, registrazioni, code).
   - roadmap: Fase 4, pezzo 7a chiuso.
   - scomposizione: nota datata nel pezzo 7 (code in 7b, Ruling 1 della spec di 7a).
-- [ ] **Step 4: Commit e merge.** Commit `docs: migrazione della configurazione del tenant, parte a, nei documenti`; merge locale in `develop`; worktree e branch rimossi.
+- [x] **Step 4: Commit e merge.** Commit `docs: migrazione della configurazione del tenant, parte a, nei documenti`; merge locale in `develop`; worktree e branch rimossi.
 
 ## Ruling del piano
 
