@@ -3,7 +3,11 @@
 //! `phones::patch_settings` e `phones::patch_directory_settings`. Il Task 1
 //! fissa le strutture, il Task 3 scrive i servizi.
 
-use super::{ProvLanguage, Ringtone, TimeFormat};
+use super::{
+    AppState, DirectorySettingsInput, DirectorySettingsView, ProvLanguage, ProvisioningView,
+    Ringtone, ServiceError, SettingsInput, TenantContext, TimeFormat, internal,
+    load_directory_settings, save_directory_settings, save_settings, tenant_settings,
+};
 
 /// Modifica parziale delle impostazioni del provisioning del tenant (v1,
 /// spec 8a §10): un campo assente resta com'è; `Some(None)` torna al valore
@@ -47,4 +51,57 @@ impl DirectorySettingsPatch {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// `PATCH` delle impostazioni del provisioning (v1, spec 8a §10): unisce la
+/// modifica alle impostazioni salvate e salva tutto con [`save_settings`], che
+/// valida prima di scrivere e scrive una voce `provisioning.settings`.
+/// `sip_host: Some(None)` torna all'host della piattaforma, `timezone:
+/// Some(None)` al fuso del tenant. Il formato dell'ora non si azzera
+/// (Ruling 19 della Fase 3): `time_format: Some(None)` lascia il salvato.
+pub async fn patch_settings(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    patch: SettingsPatch,
+) -> Result<ProvisioningView, ServiceError> {
+    let current = tenant_settings(state, tenant).await?;
+    let input = SettingsInput {
+        sip_host: match patch.sip_host {
+            Some(sip_host) => sip_host,
+            None => current.sip_host,
+        },
+        resync_min: patch.resync_min.unwrap_or(current.resync_min),
+        language: patch.language.unwrap_or(current.language),
+        networks: patch.networks.unwrap_or(current.networks),
+        // Assente tiene il salvato; vuoto toglie il campo.
+        timezone: patch.timezone.map(|timezone| timezone.unwrap_or_default()),
+        time_format: patch.time_format.flatten(),
+        ringtone: patch.ringtone,
+    };
+    save_settings(state, tenant, user, input).await
+}
+
+/// `PATCH` delle impostazioni della directory (v1, spec 8a §11): unisce la
+/// modifica a quelle salvate e salva con [`save_directory_settings`] (valida
+/// prima di scrivere, una voce `provisioning.directory.set`).
+pub async fn patch_directory_settings(
+    state: &AppState,
+    tenant: &TenantContext,
+    user: &str,
+    patch: DirectorySettingsPatch,
+) -> Result<DirectorySettingsView, ServiceError> {
+    let current = load_directory_settings(&tenant.db)
+        .await
+        .map_err(internal)?;
+    let input = DirectorySettingsInput {
+        enabled: patch.enabled.unwrap_or(current.enabled),
+        extensions: patch.extensions.unwrap_or(current.extensions),
+        shared: patch.shared.unwrap_or(current.shared),
+        personal: patch.personal.unwrap_or(current.personal),
+        max_entries: patch.max_entries.unwrap_or(current.max_entries),
+        refresh_min: patch.refresh_min.unwrap_or(current.refresh_min),
+        outside_prefix: patch.outside_prefix.unwrap_or(current.outside_prefix),
+    };
+    save_directory_settings(state, tenant, user, input).await
 }
