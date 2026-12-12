@@ -248,7 +248,9 @@ pub(crate) fn no_store<T: Serialize>(value: T) -> Response {
 }
 
 /// Pagina un elenco già nell'ordine di oggi (non lessicale: l'ultimo
-/// avvistamento, il catalogo): la chiave del cursore è la posizione.
+/// avvistamento, il catalogo): la chiave del cursore è la posizione. Se fra
+/// due pagine si cancella una voce, la pagina dopo può saltarne una: gli
+/// elenchi sono piccoli e l'ordine non è lessicale, quindi si accetta.
 pub(crate) fn paginate_in_order<T>(
     items: Vec<T>,
     query: ListQuery,

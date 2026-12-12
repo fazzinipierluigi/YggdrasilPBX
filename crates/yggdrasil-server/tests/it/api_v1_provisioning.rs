@@ -307,7 +307,8 @@ async fn settings_patch_absent_keeps_null_clears() {
     assert_eq!(second.body["resync_min"], 60);
     assert_eq!(second.body["networks"], json!(["10.0.0.0/8"]));
     assert_eq!(second.body["language"], "en");
-    // Il formato dell'ora non si toglie (Ruling 19 della Fase 3): `null` lo lascia com'è.
+    // `null` toglie il formato dell'ora (il file non lo scrive), con una sola voce d'audit.
+    let before = cfx.audit("provisioning.settings").await.len();
     let kept = send(
         &router,
         "PATCH",
@@ -317,8 +318,21 @@ async fn settings_patch_absent_keeps_null_clears() {
     )
     .await;
     expect(&kept, StatusCode::OK, "time_format null");
-    assert_eq!(kept.body["time_format"], "h12");
+    assert_eq!(kept.body["time_format"], Value::Null);
     assert_eq!(kept.body["resync_min"], 90);
+    assert_eq!(cfx.audit("provisioning.settings").await.len(), before + 1);
+    let read = send(&router, "GET", "/api/v1/provisioning", &admin, None).await;
+    assert_eq!(read.body["time_format"], Value::Null);
+    let only = send(
+        &router,
+        "PATCH",
+        "/api/v1/provisioning",
+        &admin,
+        Some(json!({"time_format": null})),
+    )
+    .await;
+    expect(&only, StatusCode::OK, "solo time_format");
+    assert_eq!(cfx.audit("provisioning.settings").await.len(), before + 2);
 
     let cleared = send(
         &router,

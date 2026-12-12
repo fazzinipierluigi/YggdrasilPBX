@@ -3,10 +3,12 @@
 //! `phones::patch_settings` e `phones::patch_directory_settings`. Il Task 1
 //! fissa le strutture, il Task 3 scrive i servizi.
 
+use yggdrasil_telephony::provisioning::clear_time_format;
+
 use super::{
     AppState, DirectorySettingsInput, DirectorySettingsView, ProvLanguage, ProvisioningView,
     Ringtone, ServiceError, SettingsInput, TenantContext, TimeFormat, internal,
-    load_directory_settings, save_directory_settings, save_settings, tenant_settings,
+    load_directory_settings, save_directory_settings, save_settings, settings, tenant_settings,
 };
 
 /// Modifica parziale delle impostazioni del provisioning del tenant (v1,
@@ -57,8 +59,8 @@ impl DirectorySettingsPatch {
 /// modifica alle impostazioni salvate e salva tutto con [`save_settings`], che
 /// valida prima di scrivere e scrive una voce `provisioning.settings`.
 /// `sip_host: Some(None)` torna all'host della piattaforma, `timezone:
-/// Some(None)` al fuso del tenant. Il formato dell'ora non si azzera
-/// (Ruling 19 della Fase 3): `time_format: Some(None)` lascia il salvato.
+/// Some(None)` al fuso del tenant, `time_format: Some(None)` toglie il formato
+/// dell'ora (il file non lo scrive).
 pub async fn patch_settings(
     state: &AppState,
     tenant: &TenantContext,
@@ -79,7 +81,14 @@ pub async fn patch_settings(
         time_format: patch.time_format.flatten(),
         ringtone: patch.ringtone,
     };
-    save_settings(state, tenant, user, input).await
+    let drop_time_format = matches!(patch.time_format, Some(None));
+    let view = save_settings(state, tenant, user, input).await?;
+    if !drop_time_format {
+        return Ok(view);
+    }
+    // Validato e scritto (una voce d'audit): ora il formato dell'ora si toglie.
+    clear_time_format(&tenant.db).await.map_err(internal)?;
+    settings(state, tenant, true).await
 }
 
 /// `PATCH` delle impostazioni della directory (v1, spec 8a §11): unisce la
