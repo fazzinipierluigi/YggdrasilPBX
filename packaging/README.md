@@ -640,7 +640,11 @@ Porte da aprire verso telefoni e provider:
 
 ARI (`127.0.0.1:8088`) e la UI (`127.0.0.1:8080`) restano locali.
 
-Trunk (API `/{tenant}/trunks`, campo `auth_mode`):
+Dal pezzo 7a della Fase 4 le rotte `/{tenant}/…` di interni, postazioni, trunk, rotte, classi,
+orari e impostazioni citate in questa sezione e nelle seguenti sono tolte: le stesse operazioni
+stanno in `/api/v1/…` («Configurazione del tenant (API v1)» nel README principale).
+
+Trunk (API `/api/v1/trunks`, campo `auth_mode`):
 
 - `registration` (il default): Asterisk si registra presso il provider con username e
   password. Le chiamate in entrata sono riconosciute dal parametro `line` del Contact
@@ -1968,14 +1972,38 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e` e la `f4f` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f` e la `f4g` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16l la 16i, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
 a `packaging/test/in-container-test.sh`. La suite intera resta quella che vale a fine fase.
+Le dipendenze della 16f, della 16g, della 16l e della 16n sono dichiarate dal pezzo 7a: prima un
+elenco come `16g` o `16l` falliva per una preparazione fatta da una sezione non scelta.
+
+Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
+classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
+prima (il preambolo, 16c-16v salvo la 16f, f4a-f4f, e le funzioni dell'intestazione come
+`skip_prepare`, `ca_phone`, `vk_smtp_test`, `pc_link`) chiamano ora `/api/v1/…` in JSON con la
+sessione (aiuto `v1`, diagnostica con `v1_show` e i segreti oscurati); `api` resta per le
+risorse del pezzo 7b (code, audio, IVR, ring group, parcheggio, paging, casella vocale,
+conferenze, registrazioni). Regole della conversione: un `PUT …/options` diventa un `PATCH`
+dell'interno con `class_of_service`, `max_devices`, `mobile_number` e `hot_desk` sempre
+presenti (la REST li azzerava se assenti); il `PUT` di un interno o di una rotta in uscita
+diventa un `PATCH` con i campi che il form toglieva scritti come `null` o predefiniti; i trunk si
+modificano senza password; gli elenchi si leggono con `?limit=200` da `items`; i `DELETE`
+vogliono 204, le validazioni 422, i conflitti d'uso 409 `in_use` con `error.users`. Nessuna
+sezione ha perso `check`: dieci in più, dai cicli di pulizia divisi fra v1 e `api` nella 16i,
+16j, 16k e 16l.
+
+Anche la demo (`packaging/dev/demo-provision.sh`, usata da `packaging/dev/run-demo.sh seed`)
+crea interni, trunk, rotte, classe, orario delle festività, opzioni, PIN, follow-me, filtro
+segretaria, listino e limite con la v1 (aiuti `v1`, `seed_one_v1`, `seed_put_v1`), 31 chiamate
+in tutto; code, ring group, IVR, audio, parcheggio, paging, conferenze e casella vocale restano
+su `seed_one` e `seed_put` fino al pezzo 7b. Lo stato finale è lo stesso di prima, e un secondo
+`seed` è idempotente (verificato su una demo usa e getta, non su `yggdrasil-demo`).
 
 Immagini: una per famiglia (`test/Dockerfile.deb`, `.rpm`, `.apk`, `.pacman`), costruite
 sull'immagine di base indicata in `systems.txt`. Contengono l'init, ciò che `install.sh`
@@ -3123,6 +3151,41 @@ f4f. Presenza e non disturbare (Fase 4, pezzo 6). Gira dopo la f4e e prima dei c
     client di `beta` non riceve gli eventi di `acme`, audit `presence.*` solo per i cambi
     dell'API, nessun PIN nei log del servizio. Esito: 180 verifiche della sezione su
     debian-12 e 180 su alpine-3.22 nei giri completi.
+f4g. Configurazione del tenant nella v1 (Fase 4, pezzo 7a). Gira dopo la f4f e prima dei
+    controlli finali e vuole solo la 16c (`[f4g]=16c`), di cui usa il trunk `prov` approvato.
+    Le richieste partono dal token dell'applicazione `f4g-config` (`Extensions`, `Trunks` e
+    `Routes`: Scrittura; `Cdr`: Lettura), letto da un file d'intestazioni; `f4g-lettore` (solo
+    `Extensions: Elenco`) serve al 403. Diagnostica `f4g_show` (cioè `v1_show` con i token
+    oscurati) prima di ogni `check`. Risorse, verificate libere nell'intero script: interni 173
+    e 174, postazione 175 (porte 5122-5124), trunk `f4gtrunk`, rotte `f4gout` (`_0173X.`,
+    priorità 173, trunk `prov`) e `f4gin` (DID `0612000173`), classe `f4gclasse`, orario
+    `f4gorario`, file con il prefisso `f4g_`. Casi (spec §24): (1) contratto: confronto
+    **esatto** delle 66 rotte dell'OpenAPI con i prefissi del pezzo 7a, 200 ed elenco con
+    `f4g-lettore`, 403 `forbidden` sul `POST`, 401 senza credenziale, 404 HTML (non JSON) sulle
+    otto rotte vecchie; (2) 173, 174 e 175 creati dal token, `sip_password` salvata in file
+    0600 e assente dal dettaglio, 173 registrato con `register.xml`, dopo `POST …/sip-password`
+    la vecchia rifiutata (`register-badpass.xml`) e la nuova accettata; (3) `PATCH` di nome e
+    classe su 174 (200, `reload_ok_since`, context `cos_f4gclasse` in `pjsip.conf`), poi
+    `max_devices` 9 con un nome nuovo: 422 su `max_devices` e dettaglio invariato; (4)
+    `f4gclasse` senza rotte: 174 verso 0173000174 riceve 404 e l'operatore nessun INVITE; con
+    `allowed_routes: ["f4gout"]` l'operatore riceve `INVITE sip:0173000174@`; (5) `f4gin` con
+    la regola «`f4gorario` → hangup»: chiamata chiusa (`call-noauth-closed.xml`) e nessun INVITE
+    a 173; con `rules: []` risponde 173; (6) `f4gtrunk` con registrazione, `PATCH` di
+    `max_channels` e `accepts_foreign_cli` senza password: 200, la riga della password resta in
+    `pjsip.conf` (`grep -c`, mai stampata), `PUT …/tariff` 200, `DELETE` 204 e riga sparita;
+    (7) 175 postazione, occupata da 173 e liberata (204), follow-me di 173 con `PUT` e `PATCH
+    {"active":true}`, chiave AstDB `1`; (8) con la sessione dell'amministratore: `PATCH` del
+    fuso a Europe/Berlin e ritorno con un reload ciascuno, SMTP con password e `password_set:
+    true` senza password; il token, con `Cdr: Lettura`, riceve 403; (9) legame di 173 col token
+    403 `user_required`, con la sessione legato a `mrossi` e slegato con `null`; (10)
+    `Yggdrasil-Tenant: beta` col token 403 `tenant_mismatch`, con la sessione di beta 173 è 404;
+    (11) audit `extension.create`, `extension.sip_password`, `outbound_route.create`,
+    `class_of_service.update`, `trunk.update` con attore `applicazione:<id>` e `settings.smtp`
+    con l'utente (operazione `f4g-audit` di `mongo_rec`); le password SIP vecchia e nuova, quelle
+    di 174 e 175, del trunk e dell'SMTP e il token mancano dall'audit e dai log del servizio e
+    dell'init. Pulizia: SMTP com'era (cancellato se mancava), poi `f4gin`, interni, classe,
+    `f4gout`, orario e applicazioni, reload e nessun canale aperto. Esito: 129 verifiche della
+    sezione su debian-12 e 129 su alpine-3.22 nei giri completi.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

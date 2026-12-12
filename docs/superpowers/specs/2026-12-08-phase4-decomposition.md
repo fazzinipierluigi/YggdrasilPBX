@@ -250,6 +250,15 @@ v1 con le convenzioni, OpenAPI, rotte vecchie tolte, test Rust e sezioni end-to-
 Probabilmente in due spec (7a: interni, trunk, rotte, classi, orari, impostazioni; 7b: le
 applicazioni di chiamata), decisione del brainstorming del pezzo.
 
+Nota (2026-12-12): il pezzo 7 è diviso in due spec. **7a chiuso** (spec
+`docs/superpowers/specs/2026-12-10-phase4-tenant-config-a-design.md`): interni e postazioni,
+trunk, rotte in entrata e in uscita, classi di servizio, orari, impostazioni del tenant (SMTP e
+modello dell'email compresi), 66 rotte v1, 71 rotte vecchie tolte, prova end-to-end f4g. **7b**:
+audio, IVR, ring group, parcheggio, paging, voicemail, conferenze, registrazioni e anche le
+**code**, che questo elenco non nominava (Ruling 1 della spec di 7a: sono un'applicazione di
+chiamata come ring group e IVR). Restano a 7b anche `/{tenant}/extensions/{number}/voicemail` e
+`/{tenant}/settings/recordings`, con i percorsi v1 riservati.
+
 ### Pezzo 8 — Migrazione della piattaforma e del provisioning
 
 Telefoni, template, firmware, impostazioni di provisioning e della directory, TFTP, SIP TLS,

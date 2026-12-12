@@ -423,6 +423,12 @@ come classe esterna: 409 `in_use` con `error.users`. Elenco per `name`, filtro `
 - Orario usato da rotte o da altri orari: 409 `in_use` con `error.users` (oggi il corpo era
   `{"in_use_by": [...]}`). Riferimento circolare o orario richiamato inesistente 422.
 
+Nota (2026-12-12, chiusura del pezzo): nell'OpenAPI gli schemi delle risorse dei §12 e §13 si
+chiamano `ClassInfo` e `ScheduleInfo` (i tipi del servizio), non `ClassOfService` e `Schedule`:
+quei nomi sono dei tipi d'archivio del dominio, che hanno `created_at` e non devono entrare nel
+documento (test `openapi_lists_class_and_schedule_routes`). La forma dei campi è quella dei §12 e
+§13.
+
 ## 14. Impostazioni del tenant (`Cdr`)
 
 | Rotta di oggi | Rotta v1 | Permesso |

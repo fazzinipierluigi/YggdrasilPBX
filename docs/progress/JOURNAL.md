@@ -4158,3 +4158,137 @@ l'occupante in non disturbare; non disturbare locale non spento su GRP2602, GXP1
 basi DECT Yealink e Gigaset; trasferimento cieco verso `*76`/`*78`/`*79` che cambia il non
 disturbare di chi trasferisce; coda con tutti in non disturbare che aspetta l'uscita a tempo;
 copia che può restare indietro fino al riallineamento dopo il ripiego di 1 s.
+
+## 2026-12-12 — Fase 4, pezzo 7a: configurazione del tenant nella v1; prova end-to-end f4g (Task 10)
+
+Pezzo 7a della Fase 4 (spec `docs/superpowers/specs/2026-12-10-phase4-tenant-config-a-design.md`,
+piano `docs/superpowers/plans/2026-12-10-phase4-tenant-config-a.md`, nessuna ADR nuova)
+completato sul branch `feat/phase4-tenant-config-a`. Task 1 (`a8a7f7e`): ricognizione
+(`docs/progress/tasks/2026-12-10-ricognizione-config-7a.md`, linee di base di 1.377 asserzioni
+per file e dei `check` per sezione, 31 chiamate della demo) e contratti comuni: `paginate`, 422
+con campo, mappatura `Malformed` → 422 e `Unavailable` → 503 `unavailable` in tutta la v1,
+`ConfigAction` con tutte le azioni del §17.2, feature `openapi` di `yggdrasil-telephony`,
+`all_routes()`, fixture v1 e contatore dei reload nei test. Task 2-6 in due worktree paralleli:
+interni e postazioni (`52ce1c2`, 22 rotte), rotte in entrata e in uscita (`51d414b`, 18, con il
+fix `d01ed45`), trunk (`1693ef6`, 6), classi e orari (`97f94c8`, 12), impostazioni (`ada409a`,
+8): 66 rotte con guardia, `PermissionDeclaration`, OpenAPI, audit e una funzione `patch` per
+servizio accanto a quelle di oggi. Task 7 (`feb7e68`): tolte le 71 rotte vecchie con i sei
+moduli, 14 file di test convertiti, inventario `api_v1_config_inventory`. Task 8 (`1f42d9f`):
+26 parti di `in-container-test.sh` e la demo sulla v1. Task 9 (`442032e`): sezione `f4g` e
+dipendenze dichiarate in `e2e_select`. Ondata finale (`4c4c88b`).
+
+Decisioni (Ruling della spec §28 e del registro del pezzo):
+- Ruling 1: le code vanno in 7b — sono un'applicazione di chiamata come ring group e IVR.
+- Ruling 2-3: `POST` con i soli campi della creazione; `PATCH` per i campi scalari, `PUT` per le
+  sotto-risorse a lista o annidate (regole, ordine, `fallback`, `record`, listino, follow-me,
+  filtro, PIN, occupante).
+- Ruling 4: `Malformed` 422 e `Unavailable` 503 `unavailable` in tutta la v1.
+- Ruling 5: la risposta non aspetta il reload (accorpato in 500 ms), al più una rigenerazione
+  per richiesta.
+- Ruling 6: elenchi filtrati e paginati in memoria.
+- Ruling 7: audit solo dalla v1, con `config_audit` chiamato dal handler.
+- Ruling 8: impostazioni sotto `Cdr`.
+- Ruling 9: cellulari e follow-me non mascherati; solo `pass_numbers` del filtro.
+- Ruling 10: legame utente-interno solo con la sessione (403 `user_required` col token).
+- Ruling 11: rigenerazione della password SIP nella v1.
+- Ruling 12: `PATCH` del trunk senza password tiene quella salvata.
+- Ruling 13: impostazioni come una risorsa con i campi di `TenantSettings`, registrazioni a 7b.
+- Ruling 14-15: niente `mobile_delay`; dettaglio della postazione e occupante come sotto-risorsa.
+- Ruling 16: anteprima degli orari da 1 a 366 giorni (`preview_v1` accanto al limite di 62 del
+  pannello).
+- Ruling 17-18: `ToSchema` nel dominio dietro la feature `openapi`; moduli `api_v1/*` con
+  `ROUTES` e `Doc` propri, uniti da `all_routes()`.
+- Ruling 19-20: voce d'audit anche per un `PATCH` senza cambi; `f4g` con il trunk `prov`.
+- Ruling P1-P17 del preflight: contratti comuni tutti nel Task 1 (campi di `extract.rs`, 422
+  con campo, `ConfigAction`, fixture, file di test vuoti registrati), `inventory::submit!` per le
+  dichiarazioni, chiavi di `paginate` ordinate come la spec (`{:010}` della priorità per
+  l'uscita), 409 `conflict` per l'host di un trunk già usato, f4g sulle impostazioni con la
+  sessione, `field` dei campi sconosciuti non asserito.
+- Ruling (fix del Task 4): i corpi di primo livello, sotto-risorse comprese, rifiutano i campi
+  sconosciuti; i tipi annidati del dominio restano tolleranti (nota del §16).
+- Ruling (review finale): nella v1 la prova SMTP dà sempre un errore generico, anche senza server
+  configurato; `wrote` vero prima di ogni passo del `patch` dell'interno; test d'isolamento con
+  beta su tutti i file v1.
+
+Scostamenti:
+- La demo aveva 31 chiamate di 7a, non 18 (P13); tutte convertite, con `seed_one_v1` e
+  `seed_put_v1` accanto agli aiuti che restano per 7b.
+- `api_v1_core::service_error_mapping` cambiato nel Task 1 (fissava la mappatura vecchia).
+- Schemi `ClassInfo` e `ScheduleInfo` al posto di `ClassOfService` e `Schedule` (nota datata
+  nella spec): i nomi della spec sono dei tipi d'archivio con `created_at`.
+- `packaging/install-test.sh` toccato dai Task 8 e 9 (operazioni `fm-copia` e `f4g-audit` di
+  `mongo_rec`), fuori dall'elenco dei file.
+- `e2e_select`: dichiarate `[16f]=16d`, `[16g]=16f`, `[16l]=16i`, `[16n]=16k` oltre a
+  `[f4g]=16c`; la mappa vince sul ramo `16[d-o]`. I giri ridotti dei Task 8 e 9 fallivano per
+  preparazioni fatte da sezioni non scelte.
+- Caso 5 della f4g: un orario senza regole d'inclusione non scatta mai, quindi `f4gorario` è un
+  orario che vale sempre, con la regola «`f4gorario` → hangup».
+- f4a: il confronto esatto delle rotte dell'OpenAPI esclude anche i prefissi di 7a (li prova la
+  f4g).
+- Demo dal vivo (Task 8, Step 9) fatta nel Task 9 su una demo usa e getta (`ygg-t9prova`, porta
+  8097): seminata, seconda semina idempotente, stato controllato dalla v1.
+
+Esito: f4g 129 verifiche su debian-12 e 129 su alpine-3.22 nei giri completi; suite della
+workspace (`packaging/dev/test.sh --all`) 4349 test verdi (1 saltato); `cargo fmt --check` e
+clippy puliti. I giri completi del Task 10 sono verdi senza la 16s: 5318 verifiche su
+debian-12 e 5319 su alpine-3.22, con tutte le 16x, le f4a-f4f convertite e la f4g. La storia:
+- il primo giro completo, il 2026-12-12, si è interrotto con un riavvio della macchina;
+- il secondo, senza `E2E_SECTIONS`, si è fermato nella 16s su tutte e due le distribuzioni.
+  `nft add rule … redirect to :6969` dava «No such file or directory» perché la macchina gira
+  con il kernel 7.3.5 ma `/lib/modules` ha solo i moduli del 7.3.8 (pacchetto `linux`
+  aggiornato senza riavvio sul kernel nuovo), quindi `nft_redir` non si carica. È un difetto
+  dell'ambiente, non del prodotto, e la 16s non tocca le risorse di 7a;
+- il terzo giro ha chiesto tutte le sezioni tranne la 16s (`…,16r,16t,…,f4g,post`), in
+  parallelo: debian-12 verde; alpine-3.22 fermo nella 16i, caso 8b («senza conferma: nessun
+  messaggio ricevuto dal trunk porta il numero del chiamante», una riga invece di zero), la
+  16i già nota come instabile sotto carico;
+- alpine-3.22 rilanciato da solo con lo stesso elenco: verde.
+Nessun segreto in chiaro nei log delle prove. La 16s va rifatta dopo il riavvio sul kernel
+7.3.8.
+
+Backlog della Fase 11 (dalla spec, dai registri dei task e dalla review finale; tutto ciò che
+non è stato corretto nel pezzo):
+- **Da chiudere prima del primo rilascio:** l'anteprima degli orari a 366 giorni gira sul thread
+  del runtime; va in `spawn_blocking`, con `reaches_cycle` fuori dal ciclo dei minuti.
+- Audit delle scritture di configurazione fatte dal pannello e dalla TUI (Ruling 7): la chiamata
+  a `config_audit` va spostata nei servizi.
+- Rigenerazione transazionale: oggi, se fallisce, il documento resta scritto e la risposta è 500.
+- Elenchi paginati nei servizi invece che in memoria nella v1 (Ruling 6).
+- Modulo RBAC dedicato alle impostazioni, oggi sotto `Cdr` (Ruling 8).
+- Mascheramento di cellulari e numeri del follow-me senza `PersonalData` (Ruling 9).
+- Errori annidati tolleranti: i tipi del dominio nei corpi (`Destination`, regole, condizioni,
+  `TariffLine`) accettano e ignorano i campi sconosciuti (nota del §16).
+- `field` del 422 per un campo sconosciuto: oggi è il primo campo noto di «expected one of»
+  (P16); manca in tutta la v1.
+- `validate_trunk_limit` nel dominio; una scrittura unica per limite, CLI estraneo e TLS del
+  trunk.
+- SMTP: allowlist di host e porte per il server del tenant e un limite di frequenza dedicato
+  alla prova d'invio.
+- `ReloadCounter` dei test fragile: un contatore unico (per esempio in `ConfigFx`) con `take()`.
+- `set_global_default` dei test funziona solo con nextest (un processo per test).
+- `PATCH` con lettura, unione e scrittura senza condizione (`ETag`/`If-Match`), compresa la
+  corsa sulle impostazioni (già in `set_language`/`set_timezone`).
+- Tipi di risposta della v1 che sono struct dei servizi (rotte, classi, orari,
+  `RefusedIdentity`); derive `ToSchema` morte sui tipi d'archivio (`ClassOfService`,
+  `Schedule`, `FollowMe`).
+- Testi dei 404 non uniformi; `DELETE …/follow-me` senza follow-me dà 204, `DELETE
+  …/secretary-filter` senza filtro dà 404.
+- `limit` e `cursor` non validi danno 400, i filtri non validi 422: da uniformare.
+- La risposta della creazione di un interno si perde se fallisce la rilettura dopo la scrittura
+  (la password SIP generata non arriva al chiamante).
+- Duplicazioni: `double_option`, il messaggio «Indica almeno un campo da cambiare.», i wrapper
+  d'audit e gli aiuti `*_not_found` ripetuti per modulo, parametri `_state` inutili; l'aiuto 422
+  privato di `presence.rs`.
+- Ordine degli errori nel `POST` di una rotta in entrata: la classe esterna è controllata prima
+  di nome e DID.
+- Test parcheggiati: matrice del follow-me con il lettore; casi CallerID e cifratura in
+  `patch_validates_before_writing`; campi sconosciuti nei `POST`; controllo positivo delle rotte
+  di 7b in `api_v1_config_inventory`; legame filtro-interno (404 su un interno inesistente);
+  `mobile_delay` con un solo caso; 403 e `tenant_mismatch` asseriti esatti; `ca_fm_copy` sullo
+  stato `active` della v1; grep del dialplan per l'hangup del caso 5 della f4g; chiave AstDB
+  `followme/173` rimossa nella f4g; avviso sul `password_set` dell'SMTP nella f4g; nit vari
+  (`present_fields`, oggetto `-` della prova SMTP, codice della validazione del listino).
+- 16i e 16l instabili sotto carico: il controllo «la copia lo rimette in coda entro 40 s» della
+  16i (code, 7b), il caso 8b della 16i (un messaggio del trunk con il numero del chiamante, visto
+  il 2026-12-12 su alpine-3.22) e i controlli a tempo delle registrazioni della 16l falliscono a
+  volte con due prove in parallelo; rilanciati da soli passano.

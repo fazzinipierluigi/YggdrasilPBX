@@ -144,6 +144,14 @@
   (disponibile, assente, in riunione, in pausa, fuori ufficio), evento nuovo `presence.changed`
   ed `extension.state` con `dnd` e `desk` (la postazione occupata conta per l'interno). Prova
   end-to-end f4f. Dettagli e limiti: «Presenza e non disturbare», sotto.
+- **Configurazione del tenant nella v1** (Fase 4, pezzo 7a): interni e postazioni, trunk, rotte
+  in uscita e in entrata, classi di servizio, orari e impostazioni del tenant (SMTP e modello
+  dell'email compresi) in 66 rotte JSON con OpenAPI, sessione o token di un'applicazione, `PATCH`
+  sui soli campi presenti validati prima di scrivere, sotto-risorse `PUT` per liste e oggetti
+  annidati, al più una rigenerazione per richiesta e audit di ogni scrittura. La password SIP
+  esce solo alla creazione e alla rigenerazione; il legame utente-interno solo con la sessione.
+  Le 71 rotte della REST di prima per queste risorse sono tolte; pannello e TUI invariati. Prova
+  end-to-end f4g. Dettagli: «Configurazione del tenant (API v1)», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -284,6 +292,7 @@ fidate. L'IP si sblocca come ogni altro blocco, dalla pagina «Sicurezza» della
 | Chiamate attive | `GET /calls/active`; `GET /platform/calls/active` (tutti i tenant) | `ActiveCalls: Elenco`; sessione della piattaforma |
 | Comandi sulle chiamate | `POST /calls`, `GET /calls`, `GET/DELETE /calls/{id}`, `POST /calls/{id}/hold`, `POST /calls/{id}/resume`, `POST /calls/{id}/transfer`, `POST /calls/{id}/transfer/complete`, `POST /calls/{id}/transfer/cancel` | `CallControl` («Comandi sulle chiamate», sotto) |
 | Presenza e non disturbare | `GET /presence?dnd=&status=`, `GET/PATCH /presence/{extension}` | `Presence` («Presenza e non disturbare», sotto) |
+| Configurazione del tenant | `/extensions…`, `/hot-desks…`, `/trunks…`, `/outbound-routes…`, `/inbound-routes…`, `/classes-of-service…`, `/schedules…`, `/settings…` (66 rotte) | `Extensions`, `Trunks`, `Routes`, `Cdr` («Configurazione del tenant (API v1)», sotto) |
 | Applicazioni | `GET/POST /applications`, `GET/PATCH/DELETE /applications/{id}`, `POST /applications/{id}/tokens`, `DELETE /applications/{id}/tokens/{token_id}` | `Applications` (solo sessione) |
 | Credenziale | `GET /credential` | qualunque credenziale del tenant |
 | Eventi in tempo reale | `GET /events` (WebSocket), `GET /events/types` | qualunque credenziale del tenant; i permessi valgono per tipo di evento («Eventi in tempo reale», sotto) |
@@ -910,6 +919,147 @@ l'elenco ha la colonna «DND».
   300 s).
 - Nessuna eccezione al non disturbare (chi passa comunque, orari), nessun messaggio libero né
   scadenza dello stato, nessuna presenza per gli utenti senza interno: backlog.
+
+## Configurazione del tenant (API v1)
+
+Dalla Fase 4, pezzo 7a (spec `docs/superpowers/specs/2026-12-10-phase4-tenant-config-a-design.md`,
+nessuna ADR nuova) la configurazione telefonica del tenant sta nella v1: interni e postazioni,
+trunk, rotte in uscita e in entrata, classi di servizio, orari, impostazioni del tenant. Sono 66
+rotte in JSON, con l'OpenAPI in `/api/v1/openapi.json`, la sessione del pannello o il token di
+un'applicazione e l'audit con l'utente o `applicazione:<id>` come attore. Pannello e TUI non
+cambiano: usano gli stessi servizi di prima.
+
+| Risorsa | Rotte (sotto `/api/v1`) | Permesso |
+|---|---|---|
+| Interni | `GET/POST /extensions?q=&hot_desk=&class_of_service=`, `GET/PATCH/DELETE /extensions/{number}`, `PUT/DELETE /extensions/{number}/pin`, `POST /extensions/{number}/sip-password` | `Extensions` (Elenco, Lettura per il dettaglio, Scrittura) |
+| Legame utente-interno | `GET /extensions/linkable-users`, `PUT /extensions/{number}/user` | `Extensions: Scrittura`, **solo sessione** |
+| Follow-me e filtro segretaria | `GET/PUT/PATCH/DELETE /extensions/{number}/follow-me`, `GET/PUT/PATCH/DELETE /extensions/{number}/secretary-filter` | `Extensions` (Elenco, Scrittura) |
+| Postazioni condivise | `GET /hot-desks?occupied=`, `GET /hot-desks/{desk}`, `PUT/DELETE /hot-desks/{desk}/occupant` | `Extensions` (Elenco, Scrittura) |
+| Trunk | `GET/POST /trunks?q=&auth_mode=`, `GET/PATCH/DELETE /trunks/{name}`, `PUT /trunks/{name}/tariff` | `Trunks` |
+| Rotte in uscita | `GET/POST /outbound-routes?trunk=`, `GET/PATCH/DELETE /outbound-routes/{name}`, `PUT /outbound-routes/{name}/rules`, `…/rules/order`, `…/fallback`, `…/record`, `GET /outbound-routes/refused-identity` | `Routes` |
+| Rotte in entrata | `GET/POST /inbound-routes?trunk=&did=`, `GET/PATCH/DELETE /inbound-routes/{name}`, `PUT /inbound-routes/{name}/rules`, `…/rules/order`, `…/record` | `Routes` |
+| Classi di servizio | `GET/POST /classes-of-service?q=`, `GET/PATCH/DELETE /classes-of-service/{name}` | `Routes` |
+| Orari | `GET/POST /schedules?q=`, `POST /schedules/italian-holidays`, `GET/PATCH/DELETE /schedules/{name}`, `GET /schedules/{name}/preview?from=&days=` | `Routes` |
+| Impostazioni del tenant | `GET/PATCH /settings`, `GET/PUT/DELETE /settings/smtp`, `POST /settings/smtp/test`, `GET/PUT /settings/email-template` | `Cdr` (Lettura, Scrittura) |
+
+**Regole comuni.**
+- L'identificatore nel percorso è il numero (interni, postazioni) o il nome (il resto) e non
+  cambia mai. I valori dei campi sono quelli del dominio (`encryption` =
+  `nessuna`/`preferita`/`obbligatoria`, `record_mode` = `none`/`inbound`/`outbound`/`all`).
+- `POST` crea con i campi della creazione e risponde 201 con la risorsa. Le opzioni (classe,
+  dispositivi, cellulare, postazione, regole, listino…) si impostano dopo, con `PATCH` o con le
+  sotto-risorse.
+- `PATCH` cambia **solo i campi presenti**: un campo assente resta com'è, `null` toglie un campo
+  facoltativo, `{}` è 422. Tutti i campi si validano prima della prima scrittura: un errore su un
+  campo lascia la risorsa invariata. Risposta 200 con la risorsa.
+- Le liste e gli oggetti annidati che si sostituiscono interi sono **sotto-risorse** con `PUT` e
+  la forma JSON di prima: regole, ordine delle regole, gruppo «altrimenti» (`fallback`),
+  registrazione (`record`), listino (`tariff`), follow-me, filtro segretaria, PIN, occupante
+  della postazione. `DELETE` risponde sempre 204.
+- Elenchi `{"items": [...], "next_cursor": ...}` con `limit` 1-200 (50) e cursore opaco. Ordine:
+  interni per `number`, postazioni per `desk`, rotte in uscita per `(priority, name)`, il resto
+  per `name`. Un filtro con un valore non valido è 422 sul suo campo;
+  `?class_of_service=` vuoto dà gli interni senza classe.
+- Corpi con campi sconosciuti: 422 `validation`, solo al primo livello del corpo. Nei tipi
+  annidati del dominio (destinazione, regole, condizioni, righe del listino) un campo sconosciuto
+  è ignorato.
+
+**Errori.** Valgono quelli dell'ingresso (sopra) più questi:
+
+| Caso | Risposta |
+|---|---|
+| risorsa o sotto-risorsa inesistente, risorsa di un altro tenant | 404 `not_found` |
+| JSON rotto, `cursor` illeggibile, `limit` fuori | 400 `validation` |
+| campo non valido o sconosciuto, `{}` nel `PATCH`, riferimento mancante, filtro non valido | 422 `validation` con `field` |
+| identificatore, priorità o `(trunk, did)` già usati | 409 `duplicate` con `field` |
+| elemento usato da altri (classe, orario, interno, trunk) | 409 `in_use` con `error.users` |
+| regole cambiate nel frattempo, host di un trunk già usato, utente o interno già legati | 409 `conflict` |
+| legame utente-interno con un token | 403 `user_required` |
+| Asterisk non raggiungibile per un'operazione su AstDB (follow-me, filtro, postazioni) | 503 `unavailable`, nulla cambia |
+| rigenerazione dei file fallita, errore del database | 500 `internal` |
+
+Dal pezzo 7a, in tutta la v1, un dato malformato è 422 (prima 400) e un Asterisk non
+raggiungibile è 503 `unavailable` (prima 500 `internal`).
+
+**Password SIP.** Esce solo due volte: nella risposta di `POST /extensions` (campo
+`sip_password`) e in quella di `POST /extensions/{number}/sip-password`, che ne genera una nuova
+(`{"sip_password": "…"}`, 200; dopo il reload la vecchia non registra più). Mai nel dettaglio, negli
+elenchi, nell'audit o nei log. Lo stesso vale per il PIN (`has_pin` dice solo se c'è) e per le
+password del trunk e dell'SMTP. Un `PATCH` del trunk senza `password` tiene quella salvata.
+
+**Legame utente-interno solo con la sessione.** Legare un interno a una persona decide quali
+chiamate quella persona controlla e che cosa vede: è una decisione sull'identità, come utenti e
+ruoli. `GET /extensions/linkable-users` e `PUT /extensions/{number}/user` (`{"user_id": "…" |
+null}`) vogliono `Extensions: Scrittura` **e** la sessione del pannello; un token riceve 403
+`user_required`.
+
+**Impostazioni sotto `Cdr`.** `GET/PATCH /settings` ha `timezone`, `language`,
+`default_country`, `cdr_retention_months`, `mask_external_names` e `cdr_default_path_view`;
+le impostazioni delle registrazioni arrivano con il pezzo 7b. SMTP: `GET` dà `password_set`, mai
+la password (404 se non configurato); `PUT` senza `password` tiene quella salvata solo se host,
+porta, utente e sicurezza non cambiano. `POST /settings/smtp/test` risponde 200 con `{"sent",
+"error"}`; se l'invio non riesce, `error` è sempre lo stesso messaggio generico (il dettaglio va
+nel log del servizio), perché la prova non diventi una sonda della rete interna.
+Un'applicazione con `Cdr: Lettura` vede host, utente e mittente dell'SMTP.
+
+**Reload asincrono.** Ogni scrittura che cambia la configurazione di Asterisk rigenera i file
+**prima** di rispondere, al più una volta per richiesta (anche un `PATCH` con più campi). Il
+reload via ARI arriva dopo, accorpato in 500 ms: la risposta non lo aspetta, e una chiamata
+partita subito dopo può trovare per un istante la configurazione vecchia. Non rigenerano lo stato
+«attivo» di follow-me e filtro, l'occupante di una postazione, SMTP, modello dell'email e un
+`PATCH /settings` senza fuso né lingua. Se la rigenerazione fallisce la risposta è 500, ma il
+documento è già scritto: la scrittura successiva o il riavvio rigenerano.
+
+**Anteprima di un orario.** `GET /schedules/{name}/preview?from=AAAA-MM-GG&days=N`: `from` è un
+giorno civile nel fuso del tenant (predefinito oggi), `days` da 1 a 366 (predefinito 7).
+Risposta `{"days": [{"date", "times": [{"start", "end"}]}]}`.
+
+```sh
+# Un interno nuovo: sip_password compare solo qui
+curl -H @intestazioni -H 'Content-Type: application/json' \
+  -d '{"number":"173","display_name":"Magazzino"}' https://pbx.example/api/v1/extensions
+# Classe e dispositivi in un solo PATCH (una rigenerazione); null toglie il cellulare
+curl -H @intestazioni -H 'Content-Type: application/json' -X PATCH \
+  -d '{"class_of_service":"italia","max_devices":2,"mobile_number":null}' \
+  https://pbx.example/api/v1/extensions/173
+# Password SIP nuova per riconfigurare il telefono
+curl -H @intestazioni -X POST https://pbx.example/api/v1/extensions/173/sip-password
+# Limite di canali e CLI estraneo del trunk, senza rimandare la password
+curl -H @intestazioni -H 'Content-Type: application/json' -X PATCH \
+  -d '{"max_channels":4,"accepts_foreign_cli":true}' https://pbx.example/api/v1/trunks/provider
+# Regole di una rotta in entrata: la lista intera
+curl -H @intestazioni -H 'Content-Type: application/json' -X PUT \
+  -d '{"rules":[]}' https://pbx.example/api/v1/inbound-routes/centralino/rules
+# Legame utente-interno: solo con la sessione
+curl -b 'ygg_session=acme.…' -H 'Content-Type: application/json' -X PUT \
+  -d '{"user_id":"<id>"}' https://pbx.example/api/v1/extensions/173/user
+```
+
+**Rotte vecchie tolte.** Le 71 rotte della REST di prima per queste risorse non esistono più
+(chiederle dà la pagina del pannello, mai un 2xx né JSON), e con loro le loro dichiarazioni dei
+permessi:
+- `/{tenant}/extensions…` (elenco, creazione, dettaglio, modifica, `options`, `pin`,
+  `linkable-users`, `user`, `follow-me` e `follow-me/active`, `secretary-filter` e
+  `secretary-filter/active`);
+- `/{tenant}/hot-desks…`;
+- `/{tenant}/trunks…` (con `limit`, `foreign-cli` e `tariff`);
+- `/{tenant}/outbound-routes…` (con `rules`, `rules/order`, `fallback`, `record`) e
+  `/{tenant}/outbound-routes-refused-identity`;
+- `/{tenant}/inbound-routes…` (con `external-class`, `rules`, `rules/order`, `record`);
+- `/{tenant}/classes-of-service…`;
+- `/{tenant}/schedules…` (con `italian-holidays` e `preview`);
+- `/{tenant}/settings/timezone`, `…/language`, `…/smtp`, `…/smtp/test` e `…/email-template`.
+
+Restano sulla REST di prima, fino al pezzo 7b, `/{tenant}/extensions/{number}/voicemail` e
+`/{tenant}/settings/recordings`. I percorsi v1 `/api/v1/extensions/{number}/voicemail` e
+`/api/v1/settings/recordings` sono riservati al pezzo 7b: oggi nessuna rotta li dichiara.
+
+**Limiti.**
+- Un `PATCH` legge, unisce e scrive senza condizione (niente `ETag`/`If-Match`): due `PATCH`
+  insieme sulla stessa risorsa possono perdere un campo dell'altro.
+- Gli elenchi si filtrano e si paginano in memoria: ogni pagina legge l'elenco intero.
+- Le scritture fatte dal pannello e dalla TUI non vanno nell'audit, come prima.
+- Cellulari e numeri del follow-me si vedono con `Extensions: Elenco`, senza mascheramento.
 
 ## Rubrica sui telefoni: URL e JSON
 

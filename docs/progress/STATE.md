@@ -1,14 +1,32 @@
 # STATE
 
-Aggiornato: 2026-12-10 (Fase 4 in corso: pezzo 6 — presenza e non disturbare — Task 1-11 sul
-branch `feat/phase4-presence-dnd`, prova f4f verde su debian-12 e alpine-3.22, giri completi
-verdi (5401 e 5402 verifiche), suite della workspace 4238 test verdi (1 saltato); prossimo: merge in `develop`, poi il pezzo 7,
-migrazione della configurazione del tenant. Prima: pezzi 1-5 in `develop`; Fase 3 chiusa il
-2026-12-08, Fase 2 chiusa dal 2026-12-04)
+Aggiornato: 2026-12-12 (Fase 4 in corso: pezzo 7a — configurazione del tenant nella v1 — Task
+1-10 sul branch `feat/phase4-tenant-config-a`, prova f4g verde su debian-12 e alpine-3.22, giri
+completi verdi senza la 16s (5318 verifiche su debian-12 e 5319 su alpine-3.22), suite della workspace 4349 test verdi (1 saltato); prossimo: merge in `develop`, poi il pezzo 7b,
+applicazioni di chiamata e code. Prima: pezzi 1-6 in `develop`; Fase 3 chiusa il 2026-12-08,
+Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
-`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 6 (presenza e non
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 7a (configurazione del
+tenant nella v1: interni e postazioni, trunk, rotte in uscita e in entrata, classi di servizio,
+orari, impostazioni del tenant con SMTP e modello dell'email; 66 rotte in sei moduli `api_v1/*`
+uniti da `all_routes()`, con guardia `v1_permission`, OpenAPI, audit `config_audit` con
+l'utente o `applicazione:<id>`; `PATCH` sui campi presenti validati prima della prima scrittura,
+al più una rigenerazione per richiesta, sotto-risorse `PUT` per liste e oggetti annidati;
+password SIP solo alla creazione e alla rigenerazione, legame utente-interno solo con la
+sessione, impostazioni sotto `Cdr`; mappatura della v1 cambiata: `Malformed` 422 e
+`Unavailable` 503 `unavailable`; feature `openapi` di `yggdrasil-telephony`; 71 rotte vecchie
+tolte con i sei moduli, 14 file di test, 26 parti delle sezioni end-to-end e la demo convertiti;
+pannello e TUI invariati; nessuna ADR né migrazione; spec
+`docs/superpowers/specs/2026-12-10-phase4-tenant-config-a-design.md`, piano
+`docs/superpowers/plans/2026-12-10-phase4-tenant-config-a.md`) completato sul branch
+`feat/phase4-tenant-config-a`, merge in `develop` a seguire (dettaglio nel JOURNAL del
+2026-12-12, «Fase 4, pezzo 7a»). Prova end-to-end f4g verde su debian-12 e alpine-3.22, giri
+completi verdi senza la 16s (5318 verifiche su debian-12 e 5319 su alpine-3.22); suite della workspace 4349 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL, con
+l'anteprima degli orari a 366 giorni sul thread del runtime da chiudere prima del primo
+rilascio. Prossima azione: pezzo 7b.
+Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo
 del dialplan e la copia nella collezione `presence`; codici `*76`, `*78`, `*79` e `*76{n}`, tasto
@@ -801,15 +819,17 @@ CI scaffold, git con branch master/develop).
   sezione. Merge in `develop` non ancora eseguito.
 
 ## PROSSIMA AZIONE CONCRETA
-Fase 4, pezzo 6 (presenza e non disturbare): Task 1-11 completati sul branch
-`feat/phase4-presence-dnd` (prova f4f e giri completi verdi su debian-12 e alpine-3.22, suite
-4238 test verdi (1 saltato)). Prossima: merge locale in `develop`, poi il **pezzo 7** della Fase 4, migrazione
-della configurazione del tenant (interni, trunk, rotte, classi di servizio, orari, impostazioni,
-audio e applicazioni di chiamata nella v1, rotte vecchie tolte; probabilmente in due spec, 7a e
-7b; scomposizione in `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`):
-brainstorming, spec e piano. Resta all'utente il controllo visivo della scheda «Presenza» del
-pannello (Task 10, Step 5 del piano).
+Fase 4, pezzo 7a (configurazione del tenant nella v1): Task 1-10 completati sul branch
+`feat/phase4-tenant-config-a` (prova f4g e giri completi verdi su debian-12 e alpine-3.22, suite
+4349 test verdi (1 saltato)). Prossima: merge locale in `develop`, poi il **pezzo 7b** della Fase 4: spec e piano
+per audio, IVR, ring group, parcheggio, paging, voicemail, conferenze, registrazioni e code nella
+v1 (con `/api/v1/extensions/{number}/voicemail` e `/api/v1/settings/recordings`, oggi riservati),
+rotte vecchie tolte, test e sezioni end-to-end convertiti; scomposizione in
+`docs/superpowers/specs/2026-12-08-phase4-decomposition.md` (nota del 2026-12-12 nel pezzo 7).
+Prima del primo rilascio: anteprima degli orari a 366 giorni fuori dal thread del runtime
+(backlog del JOURNAL del 2026-12-12).
 
+Prima del pezzo 7a: pezzo 6 (presenza e non disturbare) unito in `develop` il 2026-12-10.
 Prima del pezzo 6: pezzo 5 (comandi sulle chiamate, ADR-0006) unito in `develop` il 2026-12-10.
 Prima del pezzo 5: pezzo 4 (chiamate degli interni in Stasis, ADR-0005) unito in `develop` il
 2026-12-10.
