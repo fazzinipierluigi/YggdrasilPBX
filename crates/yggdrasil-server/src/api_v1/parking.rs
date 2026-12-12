@@ -216,6 +216,44 @@ fn lot_not_found(error: ServiceError) -> ApiError {
     }
 }
 
+/// Errore di una scrittura del lotto: come [`lot_not_found`], con il campo
+/// giusto per i valori non validi. Il servizio del pannello mette su
+/// `number` ogni errore di formato del dominio; qui si riconosce il campo
+/// dal messaggio del dominio (`slot da …` per il primo slot, `slot N` per
+/// il numero di slot, `timeout …`) o dal valore citato (`'valore': …`) del
+/// numero o della classe di musica mandati nel corpo.
+fn lot_write_error(
+    error: ServiceError,
+    number: Option<&str>,
+    music_class: Option<&str>,
+) -> ApiError {
+    let quotes = |value: Option<&str>, message: &str| {
+        value.is_some_and(|value| message.starts_with(&format!("'{value}'")))
+    };
+    match error {
+        ServiceError::Invalid {
+            field: "number",
+            message,
+        } => {
+            let field = if message.starts_with("slot da ") {
+                "first_slot"
+            } else if message.starts_with("slot ") {
+                "slot_count"
+            } else if message.starts_with("timeout") {
+                "timeout_s"
+            } else if quotes(number, &message) {
+                "number"
+            } else if quotes(music_class, &message) {
+                "music_class"
+            } else {
+                "number"
+            };
+            ServiceError::Invalid { field, message }.into()
+        }
+        error => lot_not_found(error),
+    }
+}
+
 // --- Handler ---
 
 /// Lotti del tenant, per nome.
@@ -275,6 +313,8 @@ pub async fn create(
     session: V1Tenant,
     V1Json(body): V1Json<NewParkingLotBody>,
 ) -> Result<(StatusCode, Json<ParkingLotView>), ApiError> {
+    let number = body.number.clone();
+    let music_class = body.music_class.clone();
     let input = ParkingLotInput {
         number: body.number,
         first_slot: body.first_slot,
@@ -285,7 +325,9 @@ pub async fn create(
         music_class: body.music_class,
         announce_slot: body.announce_slot,
     };
-    let created = service::create(&state, &session.ctx, &body.name, input).await?;
+    let created = service::create(&state, &session.ctx, &body.name, input)
+        .await
+        .map_err(|error| lot_write_error(error, Some(&number), music_class.as_deref()))?;
     record(&session, ConfigAction::ParkingLotCreate, &created.name).await;
     Ok((StatusCode::CREATED, Json(created.into())))
 }
@@ -367,6 +409,8 @@ pub async fn patch_one(
     Path(name): Path<String>,
     V1Json(body): V1Json<ParkingLotPatchBody>,
 ) -> Result<Json<ParkingLotView>, ApiError> {
+    let number = body.number.clone();
+    let music_class = body.music_class.clone().flatten();
     let changes = ParkingLotPatch {
         number: body.number,
         first_slot: body.first_slot,
@@ -385,7 +429,7 @@ pub async fn patch_one(
     }
     let lot = service::patch(&state, &session.ctx, &name, changes)
         .await
-        .map_err(lot_not_found)?;
+        .map_err(|error| lot_write_error(error, number.as_deref(), music_class.as_deref()))?;
     record(&session, ConfigAction::ParkingLotUpdate, &name).await;
     Ok(Json(lot.into()))
 }

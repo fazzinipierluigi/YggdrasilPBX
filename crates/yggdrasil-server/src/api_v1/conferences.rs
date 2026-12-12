@@ -348,6 +348,37 @@ fn room_error(error: ServiceError) -> ApiError {
     }
 }
 
+/// Errore di una scrittura della sala: come [`room_error`], con il campo
+/// giusto per gli errori che il servizio del pannello mette sul campo di
+/// ripiego (`number` in creazione, `name` in modifica): il numero della
+/// sala (`numero della sala …` o il valore citato) e la classe di musica
+/// (il valore citato, `'valore': …`).
+fn room_write_error(
+    error: ServiceError,
+    number: Option<&str>,
+    music_class: Option<&str>,
+) -> ApiError {
+    let quotes = |value: Option<&str>, message: &str| {
+        value.is_some_and(|value| message.starts_with(&format!("'{value}'")))
+    };
+    match error {
+        ServiceError::Invalid {
+            field: field @ ("number" | "name"),
+            message,
+        } => {
+            let field = if message.starts_with("numero della sala") || quotes(number, &message) {
+                "number"
+            } else if quotes(music_class, &message) {
+                "music_class"
+            } else {
+                field
+            };
+            room_error(ServiceError::Invalid { field, message })
+        }
+        error => room_error(error),
+    }
+}
+
 /// Errore di un comando: `not_found` con il suo messaggio, `unavailable`
 /// col testo nostro (quello di ARI nel log).
 fn command_error(error: ServiceError, not_found: &str) -> ApiError {
@@ -426,6 +457,7 @@ pub async fn create(
     session: V1Tenant,
     V1Json(body): V1Json<NewRoomBody>,
 ) -> Result<(StatusCode, Json<ConferenceRoomView>), ApiError> {
+    let music_class = body.music_class.clone();
     let input = RoomInput {
         name: body.name,
         user_pin: body.user_pin.map(SecretInput::Set),
@@ -443,7 +475,7 @@ pub async fn create(
     };
     let created = service::create(&state, &session.ctx, &body.number, input)
         .await
-        .map_err(room_error)?;
+        .map_err(|error| room_write_error(error, Some(&body.number), music_class.as_deref()))?;
     record(
         &session,
         ConfigAction::ConferenceRoomCreate,
@@ -529,6 +561,7 @@ pub async fn patch_one(
     Path(number): Path<String>,
     V1Json(body): V1Json<RoomPatchBody>,
 ) -> Result<Json<ConferenceRoomView>, ApiError> {
+    let music_class = body.music_class.clone().flatten();
     let changes = RoomPatch::from(body);
     if changes.is_empty() {
         return Err(ApiError::invalid_field(
@@ -538,7 +571,7 @@ pub async fn patch_one(
     }
     let room = service::patch(&state, &session.ctx, &number, changes)
         .await
-        .map_err(room_error)?;
+        .map_err(|error| room_write_error(error, None, music_class.as_deref()))?;
     record(&session, ConfigAction::ConferenceRoomUpdate, &number).await;
     Ok(Json(room))
 }

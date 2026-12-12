@@ -953,6 +953,150 @@ async fn conference_live_masks_without_personal_data() {
 
 // --- Comuni ---
 
+/// Il 422 di una scrittura indica il campo sbagliato, in creazione e in
+/// modifica, per lotti e sale (mai il campo di ripiego del servizio).
+#[tokio::test]
+async fn write_errors_name_the_field() {
+    let cfx = config_fixture().await;
+    extensions(&cfx.acme().db, "acme").await;
+    let router = cfx.router();
+    let (_, admin) = cfx.admin().await;
+    lot(&router, &admin).await;
+    room(&router, &admin).await;
+    let with = |mut body: Value, key: &str, value: Value| {
+        body[key] = value;
+        body
+    };
+    let new_lot = || lot_json("atrio", "710", 711, 3);
+    let new_room = || json!({"number": "851", "name": "Altra"});
+    let cases: Vec<(&str, &str, Value, &str)> = vec![
+        // Parcheggio, creazione.
+        (
+            "POST",
+            "/api/v1/parking-lots",
+            with(new_lot(), "timeout_s", json!(5)),
+            "timeout_s",
+        ),
+        (
+            "POST",
+            "/api/v1/parking-lots",
+            with(new_lot(), "slot_count", json!(0)),
+            "slot_count",
+        ),
+        (
+            "POST",
+            "/api/v1/parking-lots",
+            with(new_lot(), "first_slot", json!(999_999)),
+            "first_slot",
+        ),
+        (
+            "POST",
+            "/api/v1/parking-lots",
+            with(new_lot(), "first_slot", json!(0)),
+            "first_slot",
+        ),
+        (
+            "POST",
+            "/api/v1/parking-lots",
+            with(new_lot(), "music_class", json!("musica-rotta")),
+            "music_class",
+        ),
+        (
+            "POST",
+            "/api/v1/parking-lots",
+            with(new_lot(), "number", json!("71-0")),
+            "number",
+        ),
+        // Parcheggio, modifica.
+        (
+            "PATCH",
+            "/api/v1/parking-lots/sala",
+            json!({"timeout_s": 4000}),
+            "timeout_s",
+        ),
+        (
+            "PATCH",
+            "/api/v1/parking-lots/sala",
+            json!({"slot_count": 0}),
+            "slot_count",
+        ),
+        (
+            "PATCH",
+            "/api/v1/parking-lots/sala",
+            json!({"first_slot": 999_998}),
+            "first_slot",
+        ),
+        (
+            "PATCH",
+            "/api/v1/parking-lots/sala",
+            json!({"music_class": "musica-rotta"}),
+            "music_class",
+        ),
+        (
+            "PATCH",
+            "/api/v1/parking-lots/sala",
+            json!({"number": "70-0"}),
+            "number",
+        ),
+        // Sale, creazione.
+        (
+            "POST",
+            "/api/v1/conference-rooms",
+            with(new_room(), "music_class", json!("musica-rotta")),
+            "music_class",
+        ),
+        (
+            "POST",
+            "/api/v1/conference-rooms",
+            with(new_room(), "max_members", json!(1)),
+            "max_members",
+        ),
+        (
+            "POST",
+            "/api/v1/conference-rooms",
+            with(new_room(), "number", json!("85a")),
+            "number",
+        ),
+        (
+            "POST",
+            "/api/v1/conference-rooms",
+            with(new_room(), "name", json!("")),
+            "name",
+        ),
+        // Sale, modifica.
+        (
+            "PATCH",
+            "/api/v1/conference-rooms/850",
+            json!({"music_class": "musica-rotta"}),
+            "music_class",
+        ),
+        (
+            "PATCH",
+            "/api/v1/conference-rooms/850",
+            json!({"max_members": 500}),
+            "max_members",
+        ),
+        (
+            "PATCH",
+            "/api/v1/conference-rooms/850",
+            json!({"name": " "}),
+            "name",
+        ),
+    ];
+    let counter = ReloadCounter::start(cfx.state()).await;
+    for (method, uri, body, field) in cases {
+        let r = send(&router, method, uri, &admin, Some(body.clone())).await;
+        expect(
+            &r,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("{method} {uri} {body}"),
+        );
+        assert_eq!(r.code(), "validation", "{method} {uri} {body}");
+        assert_eq!(r.field(), Some(field), "{method} {uri} {body}: {}", r.body);
+    }
+    assert_eq!(counter.settled().await, 0);
+}
+
 /// Un `PATCH` con un campo buono e uno sbagliato: 422, nulla scritto,
 /// nessuna rigenerazione.
 #[tokio::test]
@@ -989,6 +1133,16 @@ async fn patch_validates_before_writing() {
     .await;
     expect(&r, StatusCode::UNPROCESSABLE_ENTITY, "destinazione");
     assert_eq!(r.field(), Some("fallback"));
+    let r = send(
+        &router,
+        "PATCH",
+        "/api/v1/parking-lots/sala",
+        &admin,
+        Some(json!({"announce_slot": false, "timeout_s": 5})),
+    )
+    .await;
+    expect(&r, StatusCode::UNPROCESSABLE_ENTITY, "timeout");
+    assert_eq!(r.field(), Some("timeout_s"));
     assert_eq!(counter.settled().await, 0);
     assert_eq!(find_room(db, "850").await.unwrap().unwrap(), room_before);
     assert_eq!(find_lot(db, "sala").await.unwrap().unwrap(), lot_before);
