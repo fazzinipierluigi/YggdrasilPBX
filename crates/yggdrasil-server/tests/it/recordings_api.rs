@@ -108,9 +108,8 @@ async fn fixture() -> Fixture {
 fn app(state: &AppState) -> Router {
     Router::new()
         .merge(yggdrasil_server::recordings::rest::router(state.clone()))
-        .merge(yggdrasil_server::call_routes::router(state.clone()))
         .merge(yggdrasil_server::queues::router(state.clone()))
-        .merge(yggdrasil_server::extensions::router(state.clone()))
+        .merge(yggdrasil_server::api_v1::router(state.clone()))
         .merge(yggdrasil_server::conferences::router(state.clone()))
 }
 
@@ -156,7 +155,7 @@ async fn cookie_for(
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&tenant, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -201,14 +200,20 @@ fn json_request(method: &str, uri: &str, cookie: &str, body: Value) -> Request<B
         .unwrap()
 }
 
-fn form_request(method: &str, uri: &str, cookie: &str, body: &str) -> Request<Body> {
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::COOKIE, cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(body.to_string()))
-        .unwrap()
+/// `PATCH` dell'interno come il `PUT …/options` di prima (spec §23.2): i
+/// quattro campi che il form azzerava se assenti ci sono sempre.
+fn options_request(uri: &str, cookie: &str, body: Value) -> Request<Body> {
+    let mut body = body;
+    let fields = body.as_object_mut().unwrap();
+    for (name, default) in [
+        ("class_of_service", Value::Null),
+        ("max_devices", json!(1)),
+        ("mobile_number", Value::Null),
+        ("hot_desk", json!(false)),
+    ] {
+        fields.entry(name).or_insert(default);
+    }
+    json_request("PATCH", uri, cookie, body)
 }
 
 async fn send_raw(
@@ -734,7 +739,7 @@ async fn options_follow_the_object_permission() {
     // Chi può modificare la rotta decide di registrare...
     for kind in ["inbound", "outbound"] {
         let uri = format!(
-            "/acme/{kind}-routes/{}/record",
+            "/api/v1/{kind}-routes/{}/record",
             if kind == "inbound" {
                 "ingresso"
             } else {
@@ -746,7 +751,7 @@ async fn options_follow_the_object_permission() {
     }
     let (_, text) = send(
         &app,
-        request("GET", "/acme/inbound-routes/ingresso", &routes),
+        request("GET", "/api/v1/inbound-routes/ingresso", &routes),
     )
     .await;
     let route = json_of(&text);
@@ -755,25 +760,32 @@ async fn options_follow_the_object_permission() {
     assert_eq!(route["record"]["announce_sound"], "avviso");
     let (_, text) = send(
         &app,
-        request("GET", "/acme/outbound-routes/uscita", &routes),
+        request("GET", "/api/v1/outbound-routes/uscita", &routes),
     )
     .await;
     assert_eq!(json_of(&text)["record"]["enabled"], true, "{text}");
     // ...e un salvataggio della rotta che non manda l'opzione non la spegne.
     let (status, text) = send(
         &app,
-        form_request(
-            "PUT",
-            "/acme/outbound-routes/uscita",
+        json_request(
+            "PATCH",
+            "/api/v1/outbound-routes/uscita",
             &routes,
-            "priority=10&pattern=_0X.&strip=0&prepend=&trunk=linea",
+            json!({
+                "priority": 10,
+                "pattern": "_0X.",
+                "strip": 0,
+                "prepend": "",
+                "trunk": "linea",
+                "caller_id": null,
+            }),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let (_, text) = send(
         &app,
-        request("GET", "/acme/outbound-routes/uscita", &routes),
+        request("GET", "/api/v1/outbound-routes/uscita", &routes),
     )
     .await;
     assert_eq!(json_of(&text)["record"]["enabled"], true, "{text}");
@@ -795,7 +807,7 @@ async fn options_follow_the_object_permission() {
         &app,
         json_request(
             "PUT",
-            "/acme/inbound-routes/ingresso/record",
+            "/api/v1/inbound-routes/ingresso/record",
             &only_recordings,
             on.clone(),
         ),
@@ -863,44 +875,41 @@ async fn options_follow_the_object_permission() {
     .await;
     let (status, text) = send(
         &app,
-        form_request(
-            "PUT",
-            "/acme/extensions/100/options",
+        options_request(
+            "/api/v1/extensions/100",
             &extensions,
-            "max_devices=1&record_mode=outbound&record_on_demand=true",
+            json!({"max_devices": 1, "record_mode": "outbound", "record_on_demand": true}),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let (_, text) = send(&app, request("GET", "/acme/extensions/100", &extensions)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/extensions/100", &extensions)).await;
     assert_eq!(json_of(&text)["record_mode"], "outbound", "{text}");
     assert_eq!(json_of(&text)["record_on_demand"], true);
     // Le opzioni avanzate senza i campi `record*` non li azzerano.
     let (status, text) = send(
         &app,
-        form_request(
-            "PUT",
-            "/acme/extensions/100/options",
+        options_request(
+            "/api/v1/extensions/100",
             &extensions,
-            "max_devices=2",
+            json!({"max_devices": 2}),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let (_, text) = send(&app, request("GET", "/acme/extensions/100", &extensions)).await;
+    let (_, text) = send(&app, request("GET", "/api/v1/extensions/100", &extensions)).await;
     assert_eq!(json_of(&text)["record_mode"], "outbound", "{text}");
     assert_eq!(json_of(&text)["record_on_demand"], true);
     let (status, _) = send(
         &app,
-        form_request(
-            "PUT",
-            "/acme/extensions/100/options",
+        options_request(
+            "/api/v1/extensions/100",
             &extensions,
-            "record_mode=tutto",
+            json!({"record_mode": "tutto"}),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Sala: `Conferences`.
     let rooms = cookie_for(

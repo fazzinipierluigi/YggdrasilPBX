@@ -279,7 +279,6 @@ struct Fixture {
     state: AppState,
     /// Router della v1: contatti personali e rubrica condivisa.
     api: Router,
-    extensions: Router,
     ctx: TenantContext,
 }
 
@@ -293,7 +292,6 @@ async fn fixture() -> Fixture {
         _mongo: mongo,
         _tmp: tmp,
         api: yggdrasil_server::api_v1::router(state.clone()),
-        extensions: yggdrasil_server::extensions::router(state.clone()),
         state,
         ctx,
     }
@@ -1233,8 +1231,8 @@ async fn link_errors_404_409_422() {
         .await
         .unwrap();
     let link = |number: &str, user: Value| {
-        let uri = format!("/acme/extensions/{number}/user");
-        let router = fx.extensions.clone();
+        let uri = format!("/api/v1/extensions/{number}/user");
+        let router = fx.api.clone();
         let cookie = admin.cookie.clone();
         async move {
             send(
@@ -1263,14 +1261,14 @@ async fn link_errors_404_409_422() {
     for (method, uri, body) in [
         (
             "PUT",
-            "/acme/extensions/101/user",
+            "/api/v1/extensions/101/user",
             Some(json!({"user_id": null})),
         ),
-        ("GET", "/acme/extensions/linkable-users", None),
+        ("GET", "/api/v1/extensions/linkable-users", None),
     ] {
-        let reply = send(&fx.extensions, method, uri, &reader.cookie, body.clone()).await;
+        let reply = send(&fx.api, method, uri, &reader.cookie, body.clone()).await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
-        let reply = send(&fx.extensions, method, uri, &alice.cookie, body).await;
+        let reply = send(&fx.api, method, uri, &alice.cookie, body).await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
     }
     // Nessun testo del database nelle risposte.
@@ -1287,14 +1285,14 @@ async fn link_to_a_taken_extension_is_409() {
     let bruno = add_user(&fx.state, "acme", "bruno", &[]).await;
     extension(&fx, "101").await;
     let put = |user: &str| {
-        let router = fx.extensions.clone();
+        let router = fx.api.clone();
         let cookie = admin.cookie.clone();
         let body = json!({"user_id": user});
         async move {
             send(
                 &router,
                 "PUT",
-                "/acme/extensions/101/user",
+                "/api/v1/extensions/101/user",
                 &cookie,
                 Some(body),
             )
@@ -1308,11 +1306,14 @@ async fn link_to_a_taken_extension_is_409() {
     let taken = put(&bruno.id).await;
     assert_eq!(taken.status, StatusCode::CONFLICT, "{}", taken.text());
     // Nessun dato dell'altro utente nella risposta.
-    assert_eq!(taken.text(), "Interno già legato a un altro utente");
+    assert_eq!(
+        taken.json()["error"]["message"],
+        "Interno già legato a un altro utente"
+    );
     let detail = send(
-        &fx.extensions,
+        &fx.api,
         "GET",
-        "/acme/extensions/101",
+        "/api/v1/extensions/101",
         &admin.cookie,
         None,
     )
@@ -1324,9 +1325,9 @@ async fn link_to_a_taken_extension_is_409() {
     // Lo stesso utente di nuovo: idempotente.
     assert_eq!(put(&alice.id).await.status, StatusCode::OK);
     let detail = send(
-        &fx.extensions,
+        &fx.api,
         "GET",
-        "/acme/extensions/101",
+        "/api/v1/extensions/101",
         &admin.cookie,
         None,
     )
@@ -1341,13 +1342,13 @@ async fn link_and_unlink_regenerate_and_audit() {
     let alice = add_user(&fx.state, "acme", "alice", &[]).await;
     extension(&fx, "101").await;
     let put = |user: Value| {
-        let router = fx.extensions.clone();
+        let router = fx.api.clone();
         let cookie = admin.cookie.clone();
         async move {
             send(
                 &router,
                 "PUT",
-                "/acme/extensions/101/user",
+                "/api/v1/extensions/101/user",
                 &cookie,
                 Some(json!({"user_id": user})),
             )
@@ -1360,9 +1361,9 @@ async fn link_and_unlink_regenerate_and_audit() {
     assert_eq!(linked.json()["user"]["id"], alice.id);
     assert!(reloaded(&fx.state).await, "il legame non ha rigenerato");
     let detail = send(
-        &fx.extensions,
+        &fx.api,
         "GET",
-        "/acme/extensions/101",
+        "/api/v1/extensions/101",
         &admin.cookie,
         None,
     )
@@ -1378,9 +1379,9 @@ async fn link_and_unlink_regenerate_and_audit() {
         "lo scollegamento non ha rigenerato"
     );
     let detail = send(
-        &fx.extensions,
+        &fx.api,
         "GET",
-        "/acme/extensions/101",
+        "/api/v1/extensions/101",
         &admin.cookie,
         None,
     )
@@ -1408,16 +1409,16 @@ async fn linkable_users_lists_minimal_fields() {
         .await
         .unwrap();
     let reply = send(
-        &fx.extensions,
+        &fx.api,
         "GET",
-        "/acme/extensions/linkable-users",
+        "/api/v1/extensions/linkable-users",
         &admin.cookie,
         None,
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
     let users = reply.json();
-    let users = users.as_array().unwrap();
+    let users = users["items"].as_array().unwrap();
     assert_eq!(users.len(), 2);
     assert_eq!(users[0]["username"], "alice");
     assert_eq!(users[0]["extension"], "101");

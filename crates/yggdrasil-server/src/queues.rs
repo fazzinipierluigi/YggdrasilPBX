@@ -1,6 +1,6 @@
 //! Rotte CRUD `Queues`, protette da RBAC (§4.4 kickoff, vedi
-//! `crates/yggdrasil-acl`). Simmetrico a `extensions.rs` (Task 10) e
-//! `trunks.rs` (Task 11): ogni handler dichiara esplicitamente
+//! `crates/yggdrasil-acl`). Come erano le rotte REST di interni e trunk,
+//! passate alla v1 nel pezzo 7a: ogni handler dichiara esplicitamente
 //! `(Module, Level)` richiesti tramite `PermissionDeclaration` raccolte via
 //! `inventory` e verificate a runtime dall'estrattore
 //! [`yggdrasil_acl::Authorized`]. Le mutazioni (create/update/delete)
@@ -63,8 +63,9 @@ fn parse_members(raw: &str) -> Vec<String> {
         .collect()
 }
 
-// Gli handler sono adattatori sottili su `services::queues` (vedi la nota
-// in `extensions.rs`).
+// Gli handler sono adattatori sottili su `services::queues`: estraggono il
+// form e traducono l'esito; regole, codici e corpi sono dello strato di
+// servizio (`ServiceError` implementa `IntoResponse`).
 
 async fn list_handler(
     _auth: Authorized,

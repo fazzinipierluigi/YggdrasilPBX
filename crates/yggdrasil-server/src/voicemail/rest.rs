@@ -64,7 +64,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Voicemail, level: Level::Scrittura, operation: "voicemail_boxes.messages.delete", route: "DELETE /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}" }
 }
 
-/// Vedi la nota su `NamePath` in `trunks.rs`.
+/// Vedi la nota su `NumberPath` in `queues.rs`.
 #[derive(Debug, Deserialize)]
 struct NumberPath {
     number: String,

@@ -50,6 +50,7 @@ fn default_confirm_external() -> bool {
 
 /// Passo della catena.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FollowMeStep {
     /// `extension`, `external`, `ring_group` o `queue`.
     pub destination: Destination,
@@ -60,6 +61,7 @@ pub struct FollowMeStep {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FollowMe {
     #[serde(default = "default_initial_ring_s")]
     pub initial_ring_s: u8,

@@ -11,14 +11,14 @@ use yggdrasil_server::AppState;
 
 /// Replica la composizione REALE di `placeholder_app` in
 /// `crates/yggdrasil-server/src/main.rs`: monta `/healthz` alla radice (fuori da
-/// `resolve_tenant`), login/logout di tenant, login/logout di piattaforma e i tre router di dominio
-/// (extensions/trunks/queues) in un UNICO router. `placeholder_app` è privata
+/// `resolve_tenant`), login/logout di tenant, login/logout di piattaforma, il router delle
+/// code e l'API v1 (interni e trunk, pezzo 7a) in un UNICO router. `placeholder_app` è privata
 /// dentro `main.rs` e quindi irraggiungibile da `tests/`, per cui la teniamo
 /// sincronizzata qui a mano (stesso pattern già usato in
 /// `tests/end_to_end_auth.rs::full_router`).
 ///
 /// Il punto delicato (rischio principale del Task 13) è la risoluzione di
-/// tipo: `extensions::router`/`trunks::router`/`queues::router` chiamano
+/// tipo: `queues::router` e `api_v1::router` chiamano
 /// ciascuno `.with_state(state)` internamente e ritornano quindi già
 /// `Router<()>`, mentre `tenant_routes`/`platform_routes` sono ancora
 /// `Router<AppState>` a questo punto. Per mergerli bisogna prima risolvere
@@ -55,9 +55,8 @@ fn full_router(state: AppState) -> Router {
 
     tenant_and_platform_routes
         .merge(yggdrasil_server::health_router())
-        .merge(yggdrasil_server::extensions::router(state.clone()))
-        .merge(yggdrasil_server::trunks::router(state.clone()))
-        .merge(yggdrasil_server::queues::router(state))
+        .merge(yggdrasil_server::queues::router(state.clone()))
+        .merge(yggdrasil_server::api_v1::router(state))
 }
 
 #[tokio::test]
@@ -129,7 +128,7 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -145,17 +144,16 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
         .unwrap()
         .to_string();
 
-    let router: Router = yggdrasil_server::extensions::router(state.clone());
+    let router: Router = yggdrasil_server::api_v1::router(state.clone());
 
     let create_100 = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Uno"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Uno"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(create_100).await.unwrap().status(),
@@ -164,13 +162,12 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
 
     let create_101 = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=101&display_name=Due"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"101","display_name":"Due"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.oneshot(create_101).await.unwrap().status(),
@@ -303,13 +300,12 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
     // 3. Due creazioni di interni reali, autenticate con il cookie del login.
     let create_100 = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=100&display_name=Uno"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"100","display_name":"Uno"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(create_100).await.unwrap().status(),
@@ -318,13 +314,12 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
 
     let create_101 = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/extensions")
+        .uri("/api/v1/extensions")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("number=101&display_name=Due"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            r#"{"number":"101","display_name":"Due"}"#,
+        ))
         .unwrap();
     assert_eq!(
         router.clone().oneshot(create_101).await.unwrap().status(),

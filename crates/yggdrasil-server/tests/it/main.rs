@@ -7,16 +7,22 @@
 mod api_v1_applications;
 mod api_v1_bearer;
 mod api_v1_call_commands;
+mod api_v1_call_routes;
 mod api_v1_calls;
 mod api_v1_cdr;
+mod api_v1_classes_schedules;
+mod api_v1_config_inventory;
 mod api_v1_contacts;
 mod api_v1_core;
 mod api_v1_events;
 mod api_v1_events_conn;
+mod api_v1_extensions;
 mod api_v1_inventory;
 mod api_v1_personal;
 mod api_v1_platform;
 mod api_v1_presence;
+mod api_v1_settings;
+mod api_v1_trunks;
 mod api_v1_users;
 mod app_router;
 mod applications_service;
@@ -45,6 +51,10 @@ mod classes;
 mod common;
 mod conferences_api;
 mod config;
+// Fixture comune dei test v1 della configurazione (pezzo 7a): sta in
+// `common/`, ma `common/mod.rs` è incluso anche da `ui_server_fn_access`.
+#[path = "common/config_v1.rs"]
+mod config_v1;
 mod contacts_exports;
 mod contacts_lookup;
 mod directory_http;

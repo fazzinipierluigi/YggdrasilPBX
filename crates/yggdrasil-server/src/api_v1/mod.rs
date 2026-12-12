@@ -1,19 +1,45 @@
 //! API REST v1 (spec Fase 4 §10.1): errore unico, paginazione a cursore,
 //! estrattori della sessione, guardia di rotta e OpenAPI 3.1.
 //!
-//! Le rotte stanno in [`V1_ROUTES`], una lista sola da cui nascono il router
-//! e i controlli d'inventario (ogni rotta è nell'OpenAPI e dichiara il
-//! permesso): aggiungere una rotta v1 vuol dire aggiungere una riga qui, il
-//! suo `#[utoipa::path]` in [`ApiDoc`] e la sua `PermissionDeclaration` (o
-//! `SelfRoute`).
+//! Le rotte stanno in [`all_routes`]: [`V1_ROUTES`] (pezzi 1-6) più le
+//! `ROUTES` dei moduli della configurazione del tenant (pezzo 7a:
+//! [`extensions`], [`trunks`], [`call_routes`], [`classes`], [`schedules`],
+//! [`settings`]). Da lì nascono il router e i controlli d'inventario (ogni
+//! rotta è nell'OpenAPI e dichiara il permesso): aggiungere una rotta v1 vuol
+//! dire aggiungere una riga a una di quelle liste, il suo `#[utoipa::path]`
+//! in [`ApiDoc`] o nel `Doc` del modulo (uniti da [`openapi`]) e la sua
+//! `PermissionDeclaration` (o `SelfRoute`).
+
+/// Dichiara un permesso di modulo per una rotta del tenant (modulo `Users`
+/// se non indicato): `declare!(Extensions, Elenco, "api_v1.extensions.list",
+/// "GET /api/v1/extensions")`. Definita prima dei moduli, con i percorsi
+/// completi, così la usano anche i moduli figli.
+macro_rules! declare {
+    ($level:ident, $operation:literal, $route:literal) => {
+        declare!(Users, $level, $operation, $route);
+    };
+    ($module:ident, $level:ident, $operation:literal, $route:literal) => {
+        inventory::submit! {
+            yggdrasil_acl::PermissionDeclaration {
+                module: yggdrasil_acl::Module::$module,
+                level: yggdrasil_acl::Level::$level,
+                operation: $operation,
+                route: $route,
+            }
+        }
+    };
+}
 
 pub mod applications;
+pub mod call_routes;
 pub mod calls;
 pub mod cdr;
+pub mod classes;
 pub mod contacts;
 pub mod credential;
 mod error;
 pub mod events;
+pub mod extensions;
 mod extract;
 pub mod me;
 mod page;
@@ -21,6 +47,9 @@ pub mod personal;
 pub mod platform;
 pub mod presence;
 pub mod roles;
+pub mod schedules;
+pub mod settings;
+pub mod trunks;
 pub mod users;
 
 pub use error::{ApiError, ErrorBody, ErrorDetail};
@@ -517,24 +546,6 @@ platform!("POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset");
 platform!("GET /api/v1/platform/tenants/{slug}/roles");
 platform!("GET /api/v1/platform/calls/active");
 
-/// Dichiara un permesso di modulo per una rotta del tenant (modulo
-/// `Users` se non indicato).
-macro_rules! declare {
-    ($level:ident, $operation:literal, $route:literal) => {
-        declare!(Users, $level, $operation, $route);
-    };
-    ($module:ident, $level:ident, $operation:literal, $route:literal) => {
-        inventory::submit! {
-            yggdrasil_acl::PermissionDeclaration {
-                module: Module::$module,
-                level: Level::$level,
-                operation: $operation,
-                route: $route,
-            }
-        }
-    };
-}
-
 declare!(Elenco, "api_v1.users.list", "GET /api/v1/users");
 declare!(Scrittura, "api_v1.users.create", "POST /api/v1/users");
 declare!(Lettura, "api_v1.users.read", "GET /api/v1/users/{id}");
@@ -868,9 +879,31 @@ inventory::submit! {
 )]
 struct ApiDoc;
 
-/// OpenAPI 3.1 dell'API v1, con la versione del pacchetto.
+/// Tutte le rotte della v1: [`V1_ROUTES`], poi quelle dei moduli della
+/// configurazione del tenant (pezzo 7a). Le leggono il router, gli inventari
+/// e i test.
+pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
+    V1_ROUTES
+        .iter()
+        .chain(extensions::ROUTES)
+        .chain(trunks::ROUTES)
+        .chain(call_routes::ROUTES)
+        .chain(classes::ROUTES)
+        .chain(schedules::ROUTES)
+        .chain(settings::ROUTES)
+}
+
+/// OpenAPI 3.1 dell'API v1, con la versione del pacchetto: [`ApiDoc`] più i
+/// `Doc` dei moduli del pezzo 7a. Uno schema di un tipo di dominio compare
+/// solo se un percorso o un `Doc` lo usa.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut document = ApiDoc::openapi();
+    document.merge(extensions::Doc::openapi());
+    document.merge(trunks::Doc::openapi());
+    document.merge(call_routes::Doc::openapi());
+    document.merge(classes::Doc::openapi());
+    document.merge(schedules::Doc::openapi());
+    document.merge(settings::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(
@@ -897,8 +930,8 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(openapi())
 }
 
-fn mount(router: Router<AppState>, routes: &[V1Route]) -> Router<AppState> {
-    routes.iter().fold(router, |router, route| {
+fn mount(router: Router<AppState>) -> Router<AppState> {
+    all_routes().fold(router, |router, route| {
         router.route(route.path, (route.handler)())
     })
 }
@@ -923,10 +956,10 @@ async fn json_method_not_allowed(request: Request, next: Next) -> Response {
     json
 }
 
-/// Le rotte di [`V1_ROUTES`] più `extra`, con 404 e 405 in JSON, solo sotto
+/// Le rotte di [`all_routes`] più `extra`, con 404 e 405 in JSON, solo sotto
 /// `/api/v1`: il resto dell'applicazione tiene il proprio fallback.
 fn assemble(state: AppState, extra: Router<AppState>) -> Router {
-    mount(extra, V1_ROUTES)
+    mount(extra)
         .route("/api/v1", any(unknown_route))
         .route("/api/v1/", any(unknown_route))
         .route("/api/v1/{*rest}", any(unknown_route))

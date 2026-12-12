@@ -596,18 +596,21 @@ pub async fn set_options(
     regenerate_and_reload(state).await
 }
 
-/// [`set_options`] senza rigenerare la configurazione (chi la chiama la
-/// rigenera alla fine).
-pub(crate) async fn apply_options(
-    state: &AppState,
+/// Valori delle opzioni controllati da [`check_options`]: la classe (vuota
+/// = nessuna) e le reti ammesse normalizzate.
+struct CheckedOptions {
+    class: Option<String>,
+    allowed_networks: Option<Vec<String>>,
+}
+
+/// Le regole delle opzioni dell'interno `current` (formato, dispositivi,
+/// cellulare, postazione, classe esistente) senza scrivere né toccare
+/// AstDB: ogni valore con il suo campo.
+async fn check_options(
     tenant: &TenantContext,
-    number: &str,
-    options: ExtensionOptions,
-) -> Result<(), ServiceError> {
-    let current = domain::find_extension(&tenant.db, number)
-        .await
-        .map_err(ServiceError::internal)?
-        .ok_or(ServiceError::NotFound)?;
+    current: &Extension,
+    options: &ExtensionOptions,
+) -> Result<CheckedOptions, ServiceError> {
     // Le reti ammesse si validano (e si normalizzano) prima di scrivere.
     let allowed_networks = match &options.allowed_networks {
         Some(networks) => Some(
@@ -619,7 +622,7 @@ pub(crate) async fn apply_options(
         ),
         None => None,
     };
-    let class = non_empty(options.class_of_service);
+    let class = non_empty(options.class_of_service.clone());
     if let Some(class) = &class {
         yggdrasil_telephony::validation::validate_name(class)
             .map_err(|error| malformed("class_of_service", error))?;
@@ -666,6 +669,28 @@ pub(crate) async fn apply_options(
             message: format!("la classe di servizio '{class}' non esiste"),
         });
     }
+    Ok(CheckedOptions {
+        class,
+        allowed_networks,
+    })
+}
+
+/// [`set_options`] senza rigenerare la configurazione (chi la chiama la
+/// rigenera alla fine).
+pub(crate) async fn apply_options(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    options: ExtensionOptions,
+) -> Result<(), ServiceError> {
+    let current = domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let CheckedOptions {
+        class,
+        allowed_networks,
+    } = check_options(tenant, &current, &options).await?;
     if current.hot_desk != options.hot_desk {
         super::hotdesk::release_extension(state, tenant, &current).await?;
     }
@@ -731,6 +756,169 @@ pub(crate) async fn apply_options(
             .map_err(ServiceError::internal)?
     {
         return Err(ServiceError::NotFound);
+    }
+    Ok(())
+}
+
+/// Modifica parziale di un interno (v1, spec 7a §7.3): ogni campo assente
+/// resta com'è; nei campi a doppia opzione `Some(None)` toglie il valore.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtensionPatch {
+    pub display_name: Option<String>,
+    pub outbound_caller_id: Option<Option<String>>,
+    pub encryption: Option<Encryption>,
+    pub class_of_service: Option<Option<String>>,
+    pub max_devices: Option<u8>,
+    pub mobile_number: Option<Option<String>>,
+    pub hot_desk: Option<bool>,
+    pub can_record_sounds: Option<bool>,
+    pub record_mode: Option<ExtensionRecordMode>,
+    pub record_on_demand: Option<bool>,
+    pub allowed_networks: Option<Vec<String>>,
+}
+
+impl ExtensionPatch {
+    /// Nessun campo presente.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Tocca almeno uno dei campi delle opzioni.
+    fn touches_options(&self) -> bool {
+        self.class_of_service.is_some()
+            || self.max_devices.is_some()
+            || self.mobile_number.is_some()
+            || self.hot_desk.is_some()
+            || self.can_record_sounds.is_some()
+            || self.record_mode.is_some()
+            || self.record_on_demand.is_some()
+            || self.allowed_networks.is_some()
+    }
+
+    /// Le opzioni complete: i campi assenti dall'interno `current`.
+    fn options(&self, current: &Extension) -> ExtensionOptions {
+        ExtensionOptions {
+            class_of_service: self
+                .class_of_service
+                .clone()
+                .unwrap_or_else(|| current.class_of_service.clone()),
+            max_devices: self.max_devices.unwrap_or(current.max_devices),
+            mobile: match &self.mobile_number {
+                None => current.mobile.clone(),
+                Some(None) => None,
+                // Il cellulare squilla sempre insieme ai telefoni: il «dopo»
+                // è il follow-me (migrazione 8).
+                Some(Some(number)) => Some(MobileForward {
+                    number: number.clone(),
+                    mode: MobileMode::Together,
+                }),
+            },
+            hot_desk: self.hot_desk.unwrap_or(current.hot_desk),
+            can_record_sounds: self.can_record_sounds,
+            record_mode: self.record_mode,
+            record_on_demand: self.record_on_demand,
+            allowed_networks: self.allowed_networks.clone(),
+        }
+    }
+}
+
+/// Modifica parziale dell'interno `number` (v1): legge l'interno, unisce i
+/// campi presenti, valida nome, CallerID, cifratura e opzioni **prima** di
+/// scrivere, poi scrive con le funzioni del pannello (le opzioni con
+/// [`apply_options`], così presenza, postazioni e specchi seguono come dal
+/// pannello) e rigenera una volta sola. Un errore di validazione non scrive
+/// nulla e non rigenera; un `patch` vuoto restituisce l'interno com'è.
+pub async fn patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    patch: ExtensionPatch,
+) -> Result<ExtensionInfo, ServiceError> {
+    let current = domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    if patch.is_empty() {
+        return Ok(ExtensionInfo::from(current));
+    }
+    // Validazione completa, senza scrivere.
+    if let Some(Some(caller_id)) = &patch.outbound_caller_id
+        && !caller_id.is_empty()
+    {
+        yggdrasil_telephony::validation::validate_caller_id(caller_id)
+            .map_err(|error| ServiceError::from_validation(error, "outbound_caller_id", true))?;
+    }
+    check_encryption_change(state, tenant, number, patch.encryption).await?;
+    let options = if patch.touches_options() {
+        let options = patch.options(&current);
+        check_options(tenant, &current, &options).await?;
+        Some(options)
+    } else {
+        None
+    };
+    let changes = (patch.display_name.is_some() || patch.outbound_caller_id.is_some()).then(|| {
+        ExtensionChanges {
+            display_name: patch
+                .display_name
+                .clone()
+                .unwrap_or_else(|| current.display_name.clone()),
+            // Vuoto: tolto (regola di `apply_changes`).
+            outbound_caller_id: patch
+                .outbound_caller_id
+                .clone()
+                .map(Option::unwrap_or_default),
+        }
+    });
+    // Scrittura: prima le opzioni, poi nome e CallerID, la cifratura per
+    // ultima. Dal primo passo che può scrivere si rigenera comunque, anche se
+    // fallisce a metà (le opzioni possono liberare la postazione su AstDB e
+    // poi fallire sui telefoni assegnati), come in
+    // `update_extension_with_encryption`.
+    let mut wrote = false;
+    let written = write_patch(
+        state,
+        tenant,
+        number,
+        options,
+        changes,
+        patch.encryption,
+        &mut wrote,
+    )
+    .await;
+    if !wrote {
+        written?;
+        return get_extension(state, tenant, number).await;
+    }
+    let reloaded = regenerate_and_reload(state).await;
+    written?;
+    reloaded?;
+    get_extension(state, tenant, number).await
+}
+
+/// Le scritture di [`patch`], già validate; `wrote` diventa vero prima di
+/// ogni passo che può scrivere: un passo che scrive e poi fallisce (per
+/// esempio `apply_options`, che libera la postazione su AstDB e poi trova i
+/// dispositivi sotto i telefoni assegnati) rigenera lo stesso.
+async fn write_patch(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    options: Option<ExtensionOptions>,
+    changes: Option<ExtensionChanges>,
+    encryption: Option<Encryption>,
+    wrote: &mut bool,
+) -> Result<(), ServiceError> {
+    if let Some(options) = options {
+        *wrote = true;
+        apply_options(state, tenant, number, options).await?;
+    }
+    if let Some(changes) = changes {
+        *wrote = true;
+        apply_changes(tenant, number, changes).await?;
+    }
+    if encryption.is_some() {
+        *wrote = true;
+        apply_encryption(state, tenant, number, encryption).await?;
     }
     Ok(())
 }

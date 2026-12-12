@@ -348,10 +348,7 @@ fn app(state: &AppState) -> Router {
         .merge(yggdrasil_server::ivrs::router(state.clone()))
         .merge(yggdrasil_server::ring_groups::router(state.clone()))
         .merge(yggdrasil_server::queues::router(state.clone()))
-        .merge(yggdrasil_server::extensions::router(state.clone()))
-        .merge(yggdrasil_server::trunks::router(state.clone()))
-        .merge(yggdrasil_server::call_routes::router(state.clone()))
-        .merge(yggdrasil_server::settings::router(state.clone()))
+        .merge(yggdrasil_server::api_v1::router(state.clone()))
 }
 
 /// Cookie di un utente con il solo permesso `module: level`.
@@ -396,7 +393,7 @@ async fn cookie_for(
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&tenant, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -610,15 +607,18 @@ fn every_new_route_declares_its_permission() {
         "POST /{tenant}/queues/{number}/agents/{extension}/logout",
         "POST /{tenant}/queues/{number}/agents/{extension}/pause",
         "POST /{tenant}/queues/{number}/agents/{extension}/resume",
-        "GET /{tenant}/extensions/{number}/follow-me",
-        "PUT /{tenant}/extensions/{number}/follow-me",
-        "GET /{tenant}/extensions/{number}/follow-me/active",
-        "PUT /{tenant}/extensions/{number}/follow-me/active",
-        "PUT /{tenant}/trunks/{name}/foreign-cli",
-        "GET /{tenant}/outbound-routes-refused-identity",
-        "PUT /{tenant}/inbound-routes/{name}/external-class",
-        "GET /{tenant}/settings/language",
-        "PUT /{tenant}/settings/language",
+        // Pezzo 7a: le rotte di configurazione stanno nella v1; lo stato
+        // attivo del follow-me è il suo `PATCH`, l'identità esterna del
+        // trunk e la classe esterna della rotta sono campi dei `PATCH`.
+        "GET /api/v1/extensions/{number}/follow-me",
+        "PUT /api/v1/extensions/{number}/follow-me",
+        "PATCH /api/v1/extensions/{number}/follow-me",
+        "DELETE /api/v1/extensions/{number}/follow-me",
+        "PATCH /api/v1/trunks/{name}",
+        "GET /api/v1/outbound-routes/refused-identity",
+        "PATCH /api/v1/inbound-routes/{name}",
+        "GET /api/v1/settings",
+        "PATCH /api/v1/settings",
     ] {
         assert!(declared.contains(route), "manca la dichiarazione: {route}");
     }
@@ -1004,15 +1004,17 @@ async fn inbound_routes_accept_the_new_destinations() {
     let writer = cookie_for(&f.state, "acme", "w", &[(Module::Routes, Level::Scrittura)]).await;
     let app = app(&f.state);
     let form = |name: &str, did: &str, kind: &str, number: &str, class: &str| {
-        Request::builder()
-            .method("POST")
-            .uri("/acme/inbound-routes")
-            .header(header::COOKIE, &writer)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(format!(
-                "name={name}&trunk=t1&did={did}&destination_kind={kind}&destination_number={number}&external_class={class}"
-            )))
-            .unwrap()
+        let mut body = serde_json::json!({
+            "name": name,
+            "trunk": "t1",
+            "did": did,
+            "destination": { "kind": kind, "number": number },
+        });
+        // Classe vuota del form: assente.
+        if !class.is_empty() {
+            body["external_class"] = serde_json::json!(class);
+        }
+        json_request("POST", "/api/v1/inbound-routes", &writer, body)
     };
 
     let sound = app
@@ -1076,13 +1078,13 @@ async fn a_refused_external_identity_is_exposed() {
         let response = app
             .oneshot(request(
                 "GET",
-                "/acme/outbound-routes-refused-identity",
+                "/api/v1/outbound-routes/refused-identity",
                 &cookie,
             ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        body_json(response).await
+        body_json(response).await["items"].clone()
     };
     assert_eq!(
         read(app.clone(), writer.clone()).await,
@@ -1091,15 +1093,12 @@ async fn a_refused_external_identity_is_exposed() {
 
     let set = app
         .clone()
-        .oneshot(
-            Request::builder()
-                .method("PUT")
-                .uri("/acme/trunks/t1/foreign-cli")
-                .header(header::COOKIE, &writer)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("accepts_foreign_cli=true"))
-                .unwrap(),
-        )
+        .oneshot(json_request(
+            "PATCH",
+            "/api/v1/trunks/t1",
+            &writer,
+            serde_json::json!({ "accepts_foreign_cli": true }),
+        ))
         .await
         .unwrap();
     assert_eq!(set.status(), StatusCode::OK);
@@ -1111,20 +1110,19 @@ async fn the_language_is_read_and_changed_with_the_settings_permission() {
     let f = fixture().await;
     let writer = cookie_for(&f.state, "acme", "w", &[(Module::Cdr, Level::Scrittura)]).await;
     let app = app(&f.state);
-    let change = Request::builder()
-        .method("PUT")
-        .uri("/acme/settings/language")
-        .header(header::COOKIE, &writer)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("language=en"))
-        .unwrap();
+    let change = json_request(
+        "PATCH",
+        "/api/v1/settings",
+        &writer,
+        serde_json::json!({ "language": "en" }),
+    );
     assert_eq!(
         app.clone().oneshot(change).await.unwrap().status(),
         StatusCode::OK
     );
     let read = app
         .clone()
-        .oneshot(request("GET", "/acme/settings/language", &writer))
+        .oneshot(request("GET", "/api/v1/settings", &writer))
         .await
         .unwrap();
     assert_eq!(body_json(read).await["language"], "en");
@@ -1530,23 +1528,23 @@ async fn the_follow_me_is_set_and_toggled_through_the_api() {
     let app = app(&f.state);
 
     let toggle = |active: bool| {
-        Request::builder()
-            .method("PUT")
-            .uri("/acme/extensions/100/follow-me/active")
-            .header(header::COOKIE, &writer)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(format!("active={active}")))
-            .unwrap()
+        json_request(
+            "PATCH",
+            "/api/v1/extensions/100/follow-me",
+            &writer,
+            serde_json::json!({ "active": active }),
+        )
     };
-    // Senza catena non si attiva.
+    // Senza catena non si attiva: nella v1 il follow-me non c'è, 404 (prima
+    // 422).
     let refused = app.clone().oneshot(toggle(true)).await.unwrap();
-    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
 
     let set = app
         .clone()
         .oneshot(json_request(
             "PUT",
-            "/acme/extensions/100/follow-me",
+            "/api/v1/extensions/100/follow-me",
             &writer,
             serde_json::json!({
                 "initial_ring_s": 10,
@@ -1567,11 +1565,7 @@ async fn the_follow_me_is_set_and_toggled_through_the_api() {
     assert!(follow_me::active(&f.state, &f.tenant, "100").await.unwrap());
     let read = app
         .clone()
-        .oneshot(request(
-            "GET",
-            "/acme/extensions/100/follow-me/active",
-            &writer,
-        ))
+        .oneshot(request("GET", "/api/v1/extensions/100/follow-me", &writer))
         .await
         .unwrap();
     assert_eq!(body_json(read).await["active"], true);
@@ -1581,7 +1575,7 @@ async fn the_follow_me_is_set_and_toggled_through_the_api() {
         .clone()
         .oneshot(json_request(
             "PUT",
-            "/acme/extensions/100/follow-me",
+            "/api/v1/extensions/100/follow-me",
             &writer,
             serde_json::json!({
                 "initial_ring_s": 25,
@@ -1604,10 +1598,14 @@ async fn the_follow_me_is_set_and_toggled_through_the_api() {
     // Toglierlo cancella la chiave: un follow-me nuovo non parte acceso.
     let removed = app
         .clone()
-        .oneshot(request("DELETE", "/acme/extensions/100/follow-me", &writer))
+        .oneshot(request(
+            "DELETE",
+            "/api/v1/extensions/100/follow-me",
+            &writer,
+        ))
         .await
         .unwrap();
-    assert_eq!(removed.status(), StatusCode::OK);
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
     assert_eq!(f.fake.value("ygg/acme/followme/100"), None);
 }
 
@@ -1647,18 +1645,20 @@ async fn the_follow_me_is_readable_with_elenco() {
         &[(Module::Extensions, Level::Elenco)],
     )
     .await;
+    // Nella v1 un interno senza follow-me dà 404 e lo stato attivo è un
+    // campo della lettura: serve una catena salvata.
+    set_follow_me(&f.tenant.db, "100", Some(&external_follow_me(false)))
+        .await
+        .unwrap();
     let app = app(&f.state);
-    for uri in [
-        "/acme/extensions/100/follow-me",
-        "/acme/extensions/100/follow-me/active",
-    ] {
-        let response = app
-            .clone()
-            .oneshot(request("GET", uri, &reader))
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK, "{uri}");
-    }
+    let uri = "/api/v1/extensions/100/follow-me";
+    let response = app
+        .clone()
+        .oneshot(request("GET", uri, &reader))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    assert_eq!(body_json(response).await["active"], false, "{uri}");
 }
 
 /// Fix round 1, I1: un client che chiude durante il caricamento non lascia

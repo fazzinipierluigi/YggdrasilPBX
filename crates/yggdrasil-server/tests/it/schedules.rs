@@ -1,5 +1,5 @@
-//! API degli orari (`schedules::router`) e del fuso orario del tenant
-//! (`settings::router`): CRUD sotto `/{tenant}/schedules` con i permessi del
+//! API degli orari e del fuso orario del tenant nella v1: CRUD sotto
+//! `/api/v1/schedules` con i permessi del
 //! modulo `Routes` (`Elenco` per vederli, `Scrittura` per modificarli),
 //! anteprima, «Crea festività italiane», cancellazione bloccata dagli
 //! utilizzatori, fuso orario con il permesso delle impostazioni del tenant
@@ -16,7 +16,6 @@ use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::services::ServiceError;
 use yggdrasil_server::{AppState, TenantContext};
 
-const FORM: &str = "application/x-www-form-urlencoded";
 const JSON: &str = "application/json";
 
 async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
@@ -106,7 +105,7 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -123,13 +122,10 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
 }
 
 fn app(state: AppState) -> Router {
-    Router::new()
-        .merge(yggdrasil_server::schedules::router(state.clone()))
-        .merge(yggdrasil_server::settings::router(state.clone()))
-        .merge(yggdrasil_server::call_routes::router(state))
+    yggdrasil_server::api_v1::router(state)
 }
 
-/// Richiesta con corpo JSON (`json`) o form (`form`).
+/// Richiesta con il corpo facoltativo e il suo tipo (`JSON`).
 async fn send(
     router: &Router,
     method: &str,
@@ -210,7 +206,7 @@ async fn schedule_crud_and_preview() {
     let (status, body) = send(
         &router,
         "POST",
-        "/acme/schedules",
+        "/api/v1/schedules",
         Some(&cookie),
         Some((JSON, &office().to_string())),
     )
@@ -220,9 +216,9 @@ async fn schedule_crud_and_preview() {
     assert_eq!(json(&body)["description"], "Orario d'ufficio");
     assert!(reload_notified(&state).await, "la creazione rigenera");
 
-    let (status, body) = send(&router, "GET", "/acme/schedules", Some(&cookie), None).await;
+    let (status, body) = send(&router, "GET", "/api/v1/schedules", Some(&cookie), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let list = json(&body);
+    let list = json(&body)["items"].clone();
     assert_eq!(list.as_array().map(Vec::len), Some(1), "{body}");
     assert_eq!(list[0]["rules"][0]["times"][1]["end"], "18:00");
 
@@ -231,7 +227,7 @@ async fn schedule_crud_and_preview() {
     let (status, body) = send(
         &router,
         "GET",
-        "/acme/schedules/Ufficio/preview?from=2026-11-09&days=7",
+        "/api/v1/schedules/Ufficio/preview?from=2026-11-09&days=7",
         Some(&cookie),
         None,
     )
@@ -248,7 +244,11 @@ async fn schedule_crud_and_preview() {
             serde_json::json!({"date": format!("2026-11-{day:02}"), "times": times})
         })
         .collect();
-    assert_eq!(json(&body), serde_json::Value::Array(expected), "{body}");
+    assert_eq!(
+        json(&body)["days"],
+        serde_json::Value::Array(expected),
+        "{body}"
+    );
 
     // La stessa anteprima dal servizio.
     let days = yggdrasil_server::services::schedules::preview_from(
@@ -267,8 +267,8 @@ async fn schedule_crud_and_preview() {
 
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/schedules/Ufficio",
+        "PATCH",
+        "/api/v1/schedules/Ufficio",
         Some(&cookie),
         Some((JSON, r#"{"description": "", "rules": []}"#)),
     )
@@ -278,7 +278,7 @@ async fn schedule_crud_and_preview() {
     let (_, body) = send(
         &router,
         "GET",
-        "/acme/schedules/Ufficio",
+        "/api/v1/schedules/Ufficio",
         Some(&cookie),
         None,
     )
@@ -291,7 +291,7 @@ async fn schedule_crud_and_preview() {
     let (status, body) = send(
         &router,
         "DELETE",
-        "/acme/schedules/Ufficio",
+        "/api/v1/schedules/Ufficio",
         Some(&cookie),
         None,
     )
@@ -301,7 +301,7 @@ async fn schedule_crud_and_preview() {
     let (status, _) = send(
         &router,
         "GET",
-        "/acme/schedules/Ufficio",
+        "/api/v1/schedules/Ufficio",
         Some(&cookie),
         None,
     )
@@ -330,7 +330,7 @@ async fn schedule_validation_in_italian() {
             send(
                 &router,
                 "POST",
-                "/acme/schedules",
+                "/api/v1/schedules",
                 Some(&cookie),
                 Some((JSON, &body.to_string())),
             )
@@ -373,8 +373,8 @@ async fn schedule_validation_in_italian() {
     assert_eq!(status, StatusCode::CREATED);
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/schedules/Ufficio",
+        "PATCH",
+        "/api/v1/schedules/Ufficio",
         Some(&cookie),
         Some((JSON, r#"{"rules": [{"schedule_ref": "Sera"}]}"#)),
     )
@@ -384,8 +384,8 @@ async fn schedule_validation_in_italian() {
 
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/schedules/Manca",
+        "PATCH",
+        "/api/v1/schedules/Manca",
         Some(&cookie),
         Some((JSON, r#"{"rules": []}"#)),
     )
@@ -394,7 +394,7 @@ async fn schedule_validation_in_italian() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/schedules/Manca",
+        "/api/v1/schedules/Manca",
         Some(&cookie),
         None,
     )
@@ -403,18 +403,18 @@ async fn schedule_validation_in_italian() {
     let (status, _) = send(
         &router,
         "GET",
-        "/acme/schedules/Manca/preview",
+        "/api/v1/schedules/Manca/preview",
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    for query in ["days=0", "days=63", "from=09-11-2026"] {
+    for query in ["days=0", "days=367", "from=09-11-2026"] {
         let (status, body) = send(
             &router,
             "GET",
-            &format!("/acme/schedules/Ufficio/preview?{query}"),
+            &format!("/api/v1/schedules/Ufficio/preview?{query}"),
             Some(&cookie),
             None,
         )
@@ -442,9 +442,9 @@ async fn italian_holidays_are_created_once() {
     let (status, body) = send(
         &router,
         "POST",
-        "/acme/schedules/italian-holidays",
+        "/api/v1/schedules/italian-holidays",
         Some(&cookie),
-        Some((FORM, "name=Festivita")),
+        Some((JSON, r#"{"name": "Festivita"}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -455,18 +455,18 @@ async fn italian_holidays_are_created_once() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/schedules/italian-holidays",
+        "/api/v1/schedules/italian-holidays",
         Some(&cookie),
-        Some((FORM, "name=Festivita")),
+        Some((JSON, r#"{"name": "Festivita"}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "nome già usato");
     let (status, body) = send(
         &router,
         "POST",
-        "/acme/schedules/italian-holidays",
+        "/api/v1/schedules/italian-holidays",
         Some(&cookie),
-        Some((FORM, "name=new")),
+        Some((JSON, r#"{"name": "new"}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -475,7 +475,7 @@ async fn italian_holidays_are_created_once() {
     let (status, body) = send(
         &router,
         "GET",
-        "/acme/schedules/Festivita/preview?from=2026-12-24&days=3",
+        "/api/v1/schedules/Festivita/preview?from=2026-12-24&days=3",
         Some(&cookie),
         None,
     )
@@ -483,7 +483,7 @@ async fn italian_holidays_are_created_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let all_day = serde_json::json!([{"start": "00:00", "end": "24:00"}]);
     assert_eq!(
-        json(&body),
+        json(&body)["days"],
         serde_json::json!([
             {"date": "2026-12-24", "times": []},
             {"date": "2026-12-25", "times": all_day},
@@ -511,7 +511,7 @@ async fn preview_follows_the_daylight_saving_change() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/schedules",
+        "/api/v1/schedules",
         Some(&cookie),
         Some((
             JSON,
@@ -523,14 +523,14 @@ async fn preview_follows_the_daylight_saving_change() {
     let (status, body) = send(
         &router,
         "GET",
-        "/acme/schedules/Notte/preview?from=2026-03-29&days=1",
+        "/api/v1/schedules/Notte/preview?from=2026-03-29&days=1",
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        json(&body)[0]["times"],
+        json(&body)["days"][0]["times"],
         serde_json::json!([
             {"start": "01:00", "end": "02:00"},
             {"start": "03:00", "end": "04:00"},
@@ -626,29 +626,34 @@ async fn deleting_a_schedule_in_use_lists_its_users() {
     let (status, body) = send(
         &router,
         "DELETE",
-        "/acme/schedules/Ufficio",
+        "/api/v1/schedules/Ufficio",
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json(&body)["error"]["code"], "in_use", "{body}");
     assert_eq!(
-        json(&body),
-        serde_json::json!({"in_use_by": ["entrata", "uscita"]})
+        json(&body)["error"]["users"],
+        serde_json::json!(["entrata", "uscita"])
     );
     let (status, body) = send(
         &router,
         "DELETE",
-        "/acme/schedules/Festivita",
+        "/api/v1/schedules/Festivita",
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(json(&body), serde_json::json!({"in_use_by": ["Ufficio"]}));
+    assert_eq!(json(&body)["error"]["code"], "in_use", "{body}");
+    assert_eq!(
+        json(&body)["error"]["users"],
+        serde_json::json!(["Ufficio"])
+    );
     // Nulla è stato cancellato.
-    let (_, body) = send(&router, "GET", "/acme/schedules", Some(&cookie), None).await;
-    assert_eq!(json(&body).as_array().map(Vec::len), Some(2));
+    let (_, body) = send(&router, "GET", "/api/v1/schedules", Some(&cookie), None).await;
+    assert_eq!(json(&body)["items"].as_array().map(Vec::len), Some(2));
 }
 
 /// `Routes: Elenco` vede orari e anteprima ma non li modifica; senza
@@ -681,40 +686,41 @@ async fn schedule_permissions_follow_the_routes_module() {
     let router = app(state.clone());
 
     for uri in [
-        "/acme/schedules",
-        "/acme/schedules/Ufficio",
-        "/acme/schedules/Ufficio/preview",
+        "/api/v1/schedules",
+        "/api/v1/schedules/Ufficio",
+        "/api/v1/schedules/Ufficio/preview",
     ] {
         let (status, body) = send(&router, "GET", uri, Some(&viewer), None).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
         let (status, body) = send(&router, "GET", uri, Some(&outsider), None).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
-        assert!(body.is_empty(), "{uri}: {body}");
+        assert_eq!(json(&body)["error"]["code"], "forbidden", "{uri}: {body}");
     }
     let office = office().to_string();
     for (method, uri, body) in [
-        ("POST", "/acme/schedules", Some((JSON, office.as_str()))),
+        ("POST", "/api/v1/schedules", Some((JSON, office.as_str()))),
         (
             "POST",
-            "/acme/schedules/italian-holidays",
-            Some((FORM, "name=Festivita")),
+            "/api/v1/schedules/italian-holidays",
+            Some((JSON, r#"{"name": "Festivita"}"#)),
         ),
         (
-            "PUT",
-            "/acme/schedules/Ufficio",
+            "PATCH",
+            "/api/v1/schedules/Ufficio",
             Some((JSON, r#"{"rules": []}"#)),
         ),
-        ("DELETE", "/acme/schedules/Ufficio", None),
+        ("DELETE", "/api/v1/schedules/Ufficio", None),
     ] {
         let (status, _) = send(&router, method, uri, Some(&viewer), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
-    let (status, _) = send(&router, "GET", "/acme/schedules", None, None).await;
+    let (status, _) = send(&router, "GET", "/api/v1/schedules", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-/// Il fuso orario si legge con `Cdr: Lettura` e si cambia con
-/// `Cdr: Scrittura` (il permesso delle impostazioni del tenant); un fuso
+/// Il fuso orario si legge (`GET /api/v1/settings`) con `Cdr: Lettura` e si
+/// cambia (`PATCH`) con `Cdr: Scrittura` (il permesso delle impostazioni del
+/// tenant); un fuso
 /// sconosciuto è un errore del campo `timezone`; il cambio rigenera.
 #[tokio::test]
 async fn changing_the_tenant_timezone_regenerates() {
@@ -752,7 +758,7 @@ async fn changing_the_tenant_timezone_regenerates() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/schedules",
+        "/api/v1/schedules",
         Some(&admin),
         Some((JSON, &office().to_string())),
     )
@@ -762,33 +768,26 @@ async fn changing_the_tenant_timezone_regenerates() {
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("Europe/Rome"), "{dialplan}");
 
-    let (status, body) = send(
-        &router,
-        "GET",
-        "/acme/settings/timezone",
-        Some(&reader),
-        None,
-    )
-    .await;
+    let (status, body) = send(&router, "GET", "/api/v1/settings", Some(&reader), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json(&body), serde_json::json!({"timezone": "Europe/Rome"}));
+    assert_eq!(json(&body)["timezone"], "Europe/Rome", "{body}");
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/settings/timezone",
+        "PATCH",
+        "/api/v1/settings",
         Some(&reader),
-        Some((FORM, "timezone=America/New_York")),
+        Some((JSON, r#"{"timezone": "America/New_York"}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     for (method, body) in [
         ("GET", None),
-        ("PUT", Some((FORM, "timezone=America/New_York"))),
+        ("PATCH", Some((JSON, r#"{"timezone": "America/New_York"}"#))),
     ] {
         let (status, _) = send(
             &router,
             method,
-            "/acme/settings/timezone",
+            "/api/v1/settings",
             Some(&routes_only),
             body,
         )
@@ -798,10 +797,10 @@ async fn changing_the_tenant_timezone_regenerates() {
 
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/settings/timezone",
+        "PATCH",
+        "/api/v1/settings",
         Some(&admin),
-        Some((FORM, "timezone=Marte/Olimpo")),
+        Some((JSON, r#"{"timezone": "Marte/Olimpo"}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -826,28 +825,18 @@ async fn changing_the_tenant_timezone_regenerates() {
     // Il nome si accetta anche minuscolo e si salva canonico.
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/settings/timezone",
+        "PATCH",
+        "/api/v1/settings",
         Some(&admin),
-        Some((FORM, "timezone=america/new_york")),
+        Some((JSON, r#"{"timezone": "america/new_york"}"#)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(reload_notified(&state).await, "il cambio del fuso rigenera");
     let dialplan = std::fs::read_to_string(tmp.path().join("extensions.conf")).unwrap();
     assert!(dialplan.contains("America/New_York"), "{dialplan}");
-    let (_, body) = send(
-        &router,
-        "GET",
-        "/acme/settings/timezone",
-        Some(&admin),
-        None,
-    )
-    .await;
-    assert_eq!(
-        json(&body),
-        serde_json::json!({"timezone": "America/New_York"})
-    );
+    let (_, body) = send(&router, "GET", "/api/v1/settings", Some(&admin), None).await;
+    assert_eq!(json(&body)["timezone"], "America/New_York", "{body}");
     // Le altre impostazioni non cambiano.
     let settings = yggdrasil_telephony::settings::get_settings(&tenant(&state, "acme").db)
         .await
@@ -880,24 +869,27 @@ async fn schedules_are_isolated_between_tenants() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/schedules",
+        "/api/v1/schedules",
         Some(&acme),
         Some((JSON, &office().to_string())),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let (status, body) = send(&router, "GET", "/beta/schedules", Some(&beta), None).await;
+    let (status, body) = send(&router, "GET", "/api/v1/schedules", Some(&beta), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json(&body), serde_json::json!([]));
-    for uri in ["/beta/schedules/Ufficio", "/beta/schedules/Ufficio/preview"] {
+    assert_eq!(json(&body)["items"], serde_json::json!([]));
+    for uri in [
+        "/api/v1/schedules/Ufficio",
+        "/api/v1/schedules/Ufficio/preview",
+    ] {
         let (status, _) = send(&router, "GET", uri, Some(&beta), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
     let (status, _) = send(
         &router,
         "DELETE",
-        "/beta/schedules/Ufficio",
+        "/api/v1/schedules/Ufficio",
         Some(&beta),
         None,
     )
@@ -907,7 +899,7 @@ async fn schedules_are_isolated_between_tenants() {
     let (status, body) = send(
         &router,
         "POST",
-        "/beta/schedules",
+        "/api/v1/schedules",
         Some(&beta),
         Some((
             JSON,
@@ -916,53 +908,52 @@ async fn schedules_are_isolated_between_tenants() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    // La sessione di beta non vale su acme.
-    let (status, _) = send(&router, "GET", "/acme/schedules", Some(&beta), None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (_, body) = send(&router, "GET", "/acme/schedules", Some(&acme), None).await;
-    assert_eq!(json(&body).as_array().map(Vec::len), Some(1));
+    // La sessione di beta non vale su acme: il tenant chiesto con
+    // `Yggdrasil-Tenant` è diverso da quello della sessione.
+    let request = axum::http::Request::builder()
+        .uri("/api/v1/schedules")
+        .header(axum::http::header::COOKIE, &beta)
+        .header("Yggdrasil-Tenant", "acme")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let (_, body) = send(&router, "GET", "/api/v1/schedules", Some(&acme), None).await;
+    assert_eq!(json(&body)["items"].as_array().map(Vec::len), Some(1));
 }
 
 #[test]
 fn every_schedule_endpoint_declares_its_permission() {
     for (route, module, level) in [
-        ("GET /{tenant}/schedules", Module::Routes, Level::Elenco),
+        ("GET /api/v1/schedules", Module::Routes, Level::Elenco),
         (
-            "GET /{tenant}/schedules/{name}",
+            "GET /api/v1/schedules/{name}",
             Module::Routes,
             Level::Elenco,
         ),
         (
-            "GET /{tenant}/schedules/{name}/preview",
+            "GET /api/v1/schedules/{name}/preview",
             Module::Routes,
             Level::Elenco,
         ),
-        ("POST /{tenant}/schedules", Module::Routes, Level::Scrittura),
+        ("POST /api/v1/schedules", Module::Routes, Level::Scrittura),
         (
-            "POST /{tenant}/schedules/italian-holidays",
+            "POST /api/v1/schedules/italian-holidays",
             Module::Routes,
             Level::Scrittura,
         ),
         (
-            "PUT /{tenant}/schedules/{name}",
+            "PATCH /api/v1/schedules/{name}",
             Module::Routes,
             Level::Scrittura,
         ),
         (
-            "DELETE /{tenant}/schedules/{name}",
+            "DELETE /api/v1/schedules/{name}",
             Module::Routes,
             Level::Scrittura,
         ),
-        (
-            "GET /{tenant}/settings/timezone",
-            Module::Cdr,
-            Level::Lettura,
-        ),
-        (
-            "PUT /{tenant}/settings/timezone",
-            Module::Cdr,
-            Level::Scrittura,
-        ),
+        ("GET /api/v1/settings", Module::Cdr, Level::Lettura),
+        ("PATCH /api/v1/settings", Module::Cdr, Level::Scrittura),
     ] {
         let declaration = inventory::iter::<PermissionDeclaration>()
             .find(|declaration| declaration.route == route)

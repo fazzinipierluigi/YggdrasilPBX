@@ -423,6 +423,12 @@ come classe esterna: 409 `in_use` con `error.users`. Elenco per `name`, filtro `
 - Orario usato da rotte o da altri orari: 409 `in_use` con `error.users` (oggi il corpo era
   `{"in_use_by": [...]}`). Riferimento circolare o orario richiamato inesistente 422.
 
+Nota (2026-12-12, chiusura del pezzo): nell'OpenAPI gli schemi delle risorse dei §12 e §13 si
+chiamano `ClassInfo` e `ScheduleInfo` (i tipi del servizio), non `ClassOfService` e `Schedule`:
+quei nomi sono dei tipi d'archivio del dominio, che hanno `created_at` e non devono entrare nel
+documento (test `openapi_lists_class_and_schedule_routes`). La forma dei campi è quella dei §12 e
+§13.
+
 ## 14. Impostazioni del tenant (`Cdr`)
 
 | Rotta di oggi | Rotta v1 | Permesso |
@@ -450,6 +456,14 @@ come classe esterna: 409 `in_use` con `error.users`. Elenco per `name`, filtro `
   configurato; `PUT` → `SmtpInput` di oggi (password assente = tiene quella salvata, solo se host,
   porta, utente e sicurezza non cambiano), 200 con `SmtpView`; `DELETE` 204; `POST …/test` 200
   con `{"sent": bool, "error": string | null}` senza il testo del server, come oggi.
+
+  Nota (2026-12-12, review finale del pezzo): nella v1, se l'invio non riesce, `error` è sempre
+  lo stesso messaggio generico in italiano (`api_v1::settings::SMTP_TEST_FAILED`), uguale per
+  server mancante, timeout, connessione rifiutata e codice SMTP; il tipo e il codice vanno solo
+  nel log a livello `info`, senza password. Con un `PUT /settings/smtp` di host e porta liberi,
+  un errore che distingue i casi farebbe della prova una sonda di porte e banner della rete
+  interna. Il pannello resta com'è. Nel backlog della Fase 11: allowlist di host e porte per il
+  server SMTP del tenant e un limite di frequenza dedicato alla prova.
 - Modello dell'email: `EmailTemplate` di oggi in `GET` e `PUT` (200 con il modello).
 
 ## 15. Mappa riassuntiva
@@ -489,6 +503,12 @@ dichiarano il percorso v1.
 | Rigenerazione fallita, errore del database | 500 `internal` |
 
 `message` in italiano dal dominio, come oggi. Nessun messaggio nomina un altro tenant.
+
+Nota (2026-12-11, revisione del Task 4): il 422 per un campo sconosciuto vale per i corpi di primo
+livello, compresi quelli delle sotto-risorse (`…/fallback` e `…/record` hanno corpi specchio
+senza campi sconosciuti). I tipi del dominio annidati nei corpi (`Destination`, `OutboundRule`,
+`InboundRule`, `OutboundConditions`) si leggono anche da MongoDB e restano tolleranti: un campo
+sconosciuto annidato è accettato e ignorato. Rifiutarlo è nel backlog della Fase 11.
 
 ## 17. Permessi e audit
 

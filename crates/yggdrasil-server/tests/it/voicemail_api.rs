@@ -100,7 +100,7 @@ async fn fixture() -> Fixture {
 fn app(state: &AppState) -> Router {
     Router::new()
         .merge(yggdrasil_server::voicemail::rest::router(state.clone()))
-        .merge(yggdrasil_server::settings::router(state.clone()))
+        .merge(yggdrasil_server::api_v1::router(state.clone()))
 }
 
 /// Cookie di un utente con i soli permessi `grants`.
@@ -145,7 +145,7 @@ async fn cookie_for(
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&tenant, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -745,9 +745,10 @@ async fn smtp_password_is_write_only() {
     let admin = cookie_for(&f.state, "acme", "a", &[(Module::Cdr, Level::Scrittura)]).await;
     let reader = cookie_for(&f.state, "acme", "r", &[(Module::Cdr, Level::Lettura)]).await;
 
-    let (status, text) = send(&app, request("GET", "/acme/settings/smtp", &reader)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_of(&text), Value::Null);
+    // Senza server: 404 nella v1 (prima 200 con `null`).
+    let (status, text) = send(&app, request("GET", "/api/v1/settings/smtp", &reader)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json_of(&text)["error"]["code"], "not_found", "{text}");
 
     let body = json!({
         "host": "smtp.example.com",
@@ -759,19 +760,19 @@ async fn smtp_password_is_write_only() {
     });
     let (status, _) = send(
         &app,
-        json_request("PUT", "/acme/settings/smtp", &reader, body.clone()),
+        json_request("PUT", "/api/v1/settings/smtp", &reader, body.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, text) = send(
         &app,
-        json_request("PUT", "/acme/settings/smtp", &admin, body),
+        json_request("PUT", "/api/v1/settings/smtp", &admin, body),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(!text.contains("segreta-smtp"));
 
-    let (status, text) = send(&app, request("GET", "/acme/settings/smtp", &reader)).await;
+    let (status, text) = send(&app, request("GET", "/api/v1/settings/smtp", &reader)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!text.contains("segreta-smtp"), "{text}");
     let view = json_of(&text);
@@ -786,7 +787,7 @@ async fn smtp_password_is_write_only() {
         &app,
         json_request(
             "PUT",
-            "/acme/settings/smtp",
+            "/api/v1/settings/smtp",
             &admin,
             json!({
                 "host": "smtp.example.com",
@@ -821,7 +822,7 @@ async fn smtp_password_is_write_only() {
         body[changed.0] = changed.1;
         let (status, text) = send(
             &app,
-            json_request("PUT", "/acme/settings/smtp", &admin, body),
+            json_request("PUT", "/api/v1/settings/smtp", &admin, body),
         )
         .await;
         assert_eq!(
@@ -843,7 +844,7 @@ async fn smtp_password_is_write_only() {
         &app,
         json_request(
             "PUT",
-            "/acme/settings/smtp",
+            "/api/v1/settings/smtp",
             &admin,
             json!({
                 "host": "smtp2.example.com",
@@ -865,7 +866,7 @@ async fn smtp_password_is_write_only() {
         &app,
         json_request(
             "PUT",
-            "/acme/settings/smtp",
+            "/api/v1/settings/smtp",
             &admin,
             json!({ "host": "", "port": 25, "from": "pbx@example.com" }),
         ),
@@ -878,7 +879,7 @@ async fn smtp_password_is_write_only() {
         &app,
         json_request(
             "PUT",
-            "/acme/settings/smtp",
+            "/api/v1/settings/smtp",
             &admin,
             json!({
                 "host": "127.0.0.1",
@@ -892,9 +893,9 @@ async fn smtp_password_is_write_only() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = send(&app, request("POST", "/acme/settings/smtp/test", &reader)).await;
+    let (status, _) = send(&app, request("POST", "/api/v1/settings/smtp/test", &reader)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, text) = send(&app, request("POST", "/acme/settings/smtp/test", &admin)).await;
+    let (status, text) = send(&app, request("POST", "/api/v1/settings/smtp/test", &admin)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let outcome = json_of(&text);
     assert_eq!(outcome["sent"], false, "{text}");
@@ -904,7 +905,7 @@ async fn smtp_password_is_write_only() {
     // Modello dell'email: il predefinito, poi quello salvato.
     let (status, text) = send(
         &app,
-        request("GET", "/acme/settings/email-template", &reader),
+        request("GET", "/api/v1/settings/email-template", &reader),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -918,7 +919,7 @@ async fn smtp_password_is_write_only() {
         &app,
         json_request(
             "PUT",
-            "/acme/settings/email-template",
+            "/api/v1/settings/email-template",
             &admin,
             json!({ "subject": "Messaggio per {mailbox}", "body": "Da {caller}" }),
         ),
@@ -927,16 +928,16 @@ async fn smtp_password_is_write_only() {
     assert_eq!(status, StatusCode::OK);
     let (_, text) = send(
         &app,
-        request("GET", "/acme/settings/email-template", &reader),
+        request("GET", "/api/v1/settings/email-template", &reader),
     )
     .await;
     assert_eq!(json_of(&text)["subject"], "Messaggio per {mailbox}");
 
     // Cancellato il server, la lettura torna vuota.
-    let (status, _) = send(&app, request("DELETE", "/acme/settings/smtp", &admin)).await;
+    let (status, _) = send(&app, request("DELETE", "/api/v1/settings/smtp", &admin)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, text) = send(&app, request("GET", "/acme/settings/smtp", &reader)).await;
-    assert_eq!(json_of(&text), Value::Null);
+    let (status, _) = send(&app, request("GET", "/api/v1/settings/smtp", &reader)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[test]
@@ -955,12 +956,12 @@ fn every_new_route_declares_its_permission() {
         "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download",
         "PUT /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/folder",
         "DELETE /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}",
-        "GET /{tenant}/settings/smtp",
-        "PUT /{tenant}/settings/smtp",
-        "DELETE /{tenant}/settings/smtp",
-        "POST /{tenant}/settings/smtp/test",
-        "GET /{tenant}/settings/email-template",
-        "PUT /{tenant}/settings/email-template",
+        "GET /api/v1/settings/smtp",
+        "PUT /api/v1/settings/smtp",
+        "DELETE /api/v1/settings/smtp",
+        "POST /api/v1/settings/smtp/test",
+        "GET /api/v1/settings/email-template",
+        "PUT /api/v1/settings/email-template",
     ] {
         assert!(declared.contains(route), "{route}");
     }

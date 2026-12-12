@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use yggdrasil_acl::{PermissionDeclaration, PublicRoute, SelfRoute};
 use yggdrasil_server::AppState;
-use yggdrasil_server::api_v1::{V1_ROUTES, openapi};
+use yggdrasil_server::api_v1::{V1_ROUTES, all_routes, openapi};
 
 /// Rotte che non compaiono nell'OpenAPI per costruzione: il documento stesso.
 const NOT_IN_OPENAPI: &str = "/api/v1/openapi.json";
@@ -99,14 +99,13 @@ fn every_v1_route_is_documented_and_vice_versa() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let routed: BTreeSet<String> = V1_ROUTES
-        .iter()
+    let routed: BTreeSet<String> = all_routes()
         .filter(|route| route.path != NOT_IN_OPENAPI)
         .map(|route| format!("{} {}", route.method, route.path))
         .collect();
     assert_eq!(routed, documented);
     // Il documento stesso è nell'elenco delle rotte, anche se non descritto.
-    assert!(V1_ROUTES.iter().any(|route| route.path == NOT_IN_OPENAPI));
+    assert!(all_routes().any(|route| route.path == NOT_IN_OPENAPI));
 }
 
 /// Ogni operazione del tenant passa dall'estrattore che accetta il Bearer e
@@ -133,6 +132,36 @@ fn every_tenant_route_documents_429() {
     assert!(missing.is_empty(), "senza 429: {missing:?}");
 }
 
+/// `all_routes()` dà le rotte dei pezzi 1-6 (`V1_ROUTES`), poi quelle dei
+/// moduli di 7a, senza doppioni: router, inventari e OpenAPI leggono da lì.
+#[test]
+fn all_routes_contains_v1_routes() {
+    let all: Vec<String> = all_routes()
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    let base: Vec<String> = V1_ROUTES
+        .iter()
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    assert_eq!(all[..base.len()], base[..]);
+    let unique: BTreeSet<&String> = all.iter().collect();
+    assert_eq!(unique.len(), all.len(), "rotta ripetuta");
+    let modules = [
+        yggdrasil_server::api_v1::extensions::ROUTES,
+        yggdrasil_server::api_v1::trunks::ROUTES,
+        yggdrasil_server::api_v1::call_routes::ROUTES,
+        yggdrasil_server::api_v1::classes::ROUTES,
+        yggdrasil_server::api_v1::schedules::ROUTES,
+        yggdrasil_server::api_v1::settings::ROUTES,
+    ];
+    let expected = base.len() + modules.iter().map(|routes| routes.len()).sum::<usize>();
+    assert_eq!(all.len(), expected);
+    for route in modules.iter().flat_map(|routes| routes.iter()) {
+        let key = format!("{} {}", route.method, route.path);
+        assert!(all.contains(&key), "{key} assente da all_routes()");
+    }
+}
+
 #[test]
 fn every_v1_route_declares_permission() {
     // Riferimento al modulo che dichiara le rotte: il linker tiene il suo
@@ -148,7 +177,7 @@ fn every_v1_route_declares_permission() {
         inventory::iter::<yggdrasil_server::api_v1::PlatformRoute>()
             .map(|route| route.route.to_string()),
     );
-    for route in V1_ROUTES {
+    for route in all_routes() {
         let key = format!("{} {}", route.method, route.path);
         assert!(declared.contains(&key), "{key} senza dichiarazione");
     }
@@ -174,9 +203,7 @@ fn events_routes_are_self_routes() {
         );
         let (method, path) = route.split_once(' ').unwrap();
         assert!(
-            V1_ROUTES
-                .iter()
-                .any(|r| r.method == method && r.path == path),
+            all_routes().any(|r| r.method == method && r.path == path),
             "{route} non montata"
         );
     }
@@ -262,7 +289,7 @@ fn concrete(path: &str) -> String {
 #[tokio::test]
 async fn declared_method_is_the_mounted_one() {
     let (_mongo, state) = state().await;
-    for route in V1_ROUTES {
+    for route in all_routes() {
         let path = concrete(route.path);
         let (status, _) = status_of(&state, route.method, &path).await;
         assert_ne!(
@@ -280,8 +307,7 @@ async fn declared_method_is_the_mounted_one() {
             route.path
         );
         // Un metodo che la tabella non dichiara per questo percorso: 405.
-        let declared: BTreeSet<&str> = V1_ROUTES
-            .iter()
+        let declared: BTreeSet<&str> = all_routes()
             .filter(|other| other.path == route.path)
             .map(|other| other.method)
             .collect();
@@ -370,8 +396,7 @@ fn platform_routes_are_declared_exactly() {
     let declared: BTreeSet<&str> = inventory::iter::<yggdrasil_server::api_v1::PlatformRoute>()
         .map(|route| route.route)
         .collect();
-    let routed: BTreeSet<String> = V1_ROUTES
-        .iter()
+    let routed: BTreeSet<String> = all_routes()
         .filter(|route| route.path.starts_with("/api/v1/platform/"))
         .map(|route| format!("{} {}", route.method, route.path))
         .collect();

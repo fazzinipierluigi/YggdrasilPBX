@@ -169,7 +169,7 @@ fn app(state: &AppState) -> Router {
     Router::new()
         .merge(yggdrasil_server::parking::router(state.clone()))
         .merge(yggdrasil_server::paging::router(state.clone()))
-        .merge(yggdrasil_server::extensions::router(state.clone()))
+        .merge(yggdrasil_server::api_v1::router(state.clone()))
 }
 
 /// Cookie di un utente con i soli permessi `grants`.
@@ -214,7 +214,7 @@ async fn cookie_for(
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&tenant, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -245,16 +245,6 @@ fn json_request(method: &str, uri: &str, cookie: &str, body: Value) -> Request<B
         .uri(uri)
         .header(header::COOKIE, cookie)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap()
-}
-
-fn form_request(method: &str, uri: &str, cookie: &str, body: &str) -> Request<Body> {
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::COOKIE, cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(body.to_string()))
         .unwrap()
 }
@@ -1027,7 +1017,7 @@ async fn live_masks_numbers_without_personal_data() {
 async fn filter_requires_extensions_permission() {
     let f = fixture().await;
     let app = app(&f.state);
-    let uri = "/acme/extensions/100/secretary-filter";
+    let uri = "/api/v1/extensions/100/secretary-filter";
     let body = json!({ "secretaries": ["101", "102"], "strategy": "ordered", "ring_seconds": 25 });
     // Parking e Paging in scrittura non bastano.
     let others = cookie_for(
@@ -1059,7 +1049,7 @@ async fn filter_requires_extensions_permission() {
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, _) = send(
             &app,
-            form_request("PUT", &format!("{uri}/active"), cookie, "active=true"),
+            json_request("PATCH", uri, cookie, json!({ "active": true })),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1069,25 +1059,27 @@ async fn filter_requires_extensions_permission() {
     let (status, _) = send(&app, request("GET", uri, &others)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Senza filtro: nulla; poi lo scrive chi ha Extensions: Scrittura.
+    // Senza filtro: 404 nella v1 (prima 200 con `null`); poi lo scrive chi
+    // ha Extensions: Scrittura.
     let (status, text) = send(&app, request("GET", uri, &reader)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_of(&text), Value::Null);
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json_of(&text)["error"]["code"], "not_found", "{text}");
     let (status, _) = send(&app, json_request("PUT", uri, &writer, body.clone())).await;
     assert_eq!(status, StatusCode::OK);
     assert!(reload_notified(&f.state).await);
     let (_, text) = send(&app, request("GET", uri, &reader)).await;
     let filter = json_of(&text);
-    assert_eq!(filter["extension"], "100");
+    // La vista della v1 non ripete il numero dell'interno, già nel percorso.
+    assert_eq!(filter["pass_extensions"], json!([]));
     assert_eq!(filter["secretaries"], json!(["101", "102"]));
     assert_eq!(filter["strategy"], "ordered");
     assert_eq!(filter["ring_seconds"], 25);
-    assert_eq!(filter["active_copy"], false);
+    assert_eq!(filter["active"], false);
 
     // Attiva dal pannello: AstDB e copia.
     let (status, _) = send(
         &app,
-        form_request("PUT", &format!("{uri}/active"), &writer, "active=true"),
+        json_request("PATCH", uri, &writer, json!({ "active": true })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1096,12 +1088,12 @@ async fn filter_requires_extensions_permission() {
         Some("1")
     );
     let (_, text) = send(&app, request("GET", uri, &reader)).await;
-    assert_eq!(json_of(&text)["active_copy"], true);
+    assert_eq!(json_of(&text)["active"], true);
     // Una modifica non cambia lo stato attivo.
     let (status, _) = send(&app, json_request("PUT", uri, &writer, body.clone())).await;
     assert_eq!(status, StatusCode::OK);
     let (_, text) = send(&app, request("GET", uri, &reader)).await;
-    assert_eq!(json_of(&text)["active_copy"], true);
+    assert_eq!(json_of(&text)["active"], true);
 
     // Errori: segretaria inesistente 422, interno inesistente 404.
     let (status, _) = send(
@@ -1114,7 +1106,7 @@ async fn filter_requires_extensions_permission() {
         &app,
         json_request(
             "PUT",
-            "/acme/extensions/999/secretary-filter",
+            "/api/v1/extensions/999/secretary-filter",
             &writer,
             body.clone(),
         ),
@@ -1123,17 +1115,17 @@ async fn filter_requires_extensions_permission() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, _) = send(&app, request("DELETE", uri, &writer)).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(f.astdb.value("ygg/acme/secretary/100"), None);
-    let (_, text) = send(&app, request("GET", uri, &reader)).await;
-    assert_eq!(json_of(&text), Value::Null);
+    let (status, _) = send(&app, request("GET", uri, &reader)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn filter_masks_pass_numbers_without_personal_data() {
     let f = fixture().await;
     let app = app(&f.state);
-    let uri = "/acme/extensions/100/secretary-filter";
+    let uri = "/api/v1/extensions/100/secretary-filter";
     let writer = cookie_for(
         &f.state,
         "acme",
@@ -1230,7 +1222,7 @@ async fn tenants_are_isolated() {
         &app,
         json_request(
             "PUT",
-            "/acme/extensions/100/secretary-filter",
+            "/api/v1/extensions/100/secretary-filter",
             &acme,
             json!({ "secretaries": ["101"] }),
         ),
@@ -1258,12 +1250,14 @@ async fn tenants_are_isolated() {
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(json_of(&text), json!([]), "{uri}");
     }
-    let (_, text) = send(
+    // Il tenant viene dalla sessione: other non ha l'interno 100 e non vede
+    // il filtro di acme (prima 200 con `null`).
+    let (status, _) = send(
         &app,
-        request("GET", "/other/extensions/100/secretary-filter", &outsider),
+        request("GET", "/api/v1/extensions/100/secretary-filter", &outsider),
     )
     .await;
-    assert_eq!(json_of(&text), Value::Null);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = send(
         &app,
         request("DELETE", "/other/parking-lots/sala", &outsider),
@@ -1346,10 +1340,11 @@ fn every_new_route_declares_its_permission() {
         "POST /{tenant}/page-groups",
         "PUT /{tenant}/page-groups/{name}",
         "DELETE /{tenant}/page-groups/{name}",
-        "GET /{tenant}/extensions/{number}/secretary-filter",
-        "PUT /{tenant}/extensions/{number}/secretary-filter",
-        "DELETE /{tenant}/extensions/{number}/secretary-filter",
-        "PUT /{tenant}/extensions/{number}/secretary-filter/active",
+        "GET /api/v1/extensions/{number}/secretary-filter",
+        "PUT /api/v1/extensions/{number}/secretary-filter",
+        "DELETE /api/v1/extensions/{number}/secretary-filter",
+        // Lo stato attivo è il `PATCH` del filtro.
+        "PATCH /api/v1/extensions/{number}/secretary-filter",
     ] {
         assert!(declared.contains(route), "{route}");
     }

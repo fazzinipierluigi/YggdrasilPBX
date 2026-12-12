@@ -1,5 +1,5 @@
-//! API delle rotte in uscita e in entrata (`call_routes::router`) e campi di
-//! Fase 1 di trunk e interni esposti via HTTP. Stesso stile di
+//! API delle rotte in uscita e in entrata nella v1 e campi di Fase 1 di
+//! trunk e interni esposti via HTTP. Stesso stile di
 //! `tests/trunks.rs`: router reali con sessione e ruolo di prova.
 
 use crate::common;
@@ -11,7 +11,7 @@ use yggdrasil_acl::{GrantEntry, Level, Module, PermissionDeclaration, Role, assi
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 
-const FORM: &str = "application/x-www-form-urlencoded";
+const JSON: &str = "application/json";
 
 async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
     AppState {
@@ -105,7 +105,7 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -122,10 +122,7 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
 }
 
 fn app(state: AppState) -> Router {
-    Router::new()
-        .merge(yggdrasil_server::call_routes::router(state.clone()))
-        .merge(yggdrasil_server::trunks::router(state.clone()))
-        .merge(yggdrasil_server::extensions::router(state))
+    yggdrasil_server::api_v1::router(state)
 }
 
 async fn send(
@@ -141,7 +138,7 @@ async fn send(
     }
     let request = match body {
         Some(body) => request
-            .header(axum::http::header::CONTENT_TYPE, FORM)
+            .header(axum::http::header::CONTENT_TYPE, JSON)
             .body(axum::body::Body::from(body.to_string())),
         None => request.body(axum::body::Body::empty()),
     }
@@ -186,9 +183,9 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, created) = send(
         &router,
         "POST",
-        "/acme/outbound-routes",
+        "/api/v1/outbound-routes",
         Some(&cookie),
-        Some("name=nazionali&priority=10&pattern=_0X.&strip=1&prepend=0039&trunk=prov&caller_id=021234"),
+        Some(r#"{"name":"nazionali","priority":10,"pattern":"_0X.","strip":1,"prepend":"0039","trunk":"prov","caller_id":"021234"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -209,15 +206,22 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     );
     assert!(dialplan.contains("[tenant-acme-out_10]"), "{dialplan}");
 
-    let (status, list) = send(&router, "GET", "/acme/outbound-routes", Some(&cookie), None).await;
+    let (status, list) = send(
+        &router,
+        "GET",
+        "/api/v1/outbound-routes",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list.as_array().unwrap().len(), 1);
-    assert_eq!(list[0]["name"], "nazionali");
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["name"], "nazionali");
 
     let (status, one) = send(
         &router,
         "GET",
-        "/acme/outbound-routes/nazionali",
+        "/api/v1/outbound-routes/nazionali",
         Some(&cookie),
         None,
     )
@@ -227,10 +231,10 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
 
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/outbound-routes/nazionali",
+        "PATCH",
+        "/api/v1/outbound-routes/nazionali",
         Some(&cookie),
-        Some("priority=20&pattern=_00X.&strip=2&prepend=&trunk=prov"),
+        Some(r#"{"priority":20,"pattern":"_00X.","strip":2,"prepend":"","trunk":"prov","caller_id":null}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -238,7 +242,7 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     let (_, one) = send(
         &router,
         "GET",
-        "/acme/outbound-routes/nazionali",
+        "/api/v1/outbound-routes/nazionali",
         Some(&cookie),
         None,
     )
@@ -254,7 +258,7 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/outbound-routes/nazionali",
+        "/api/v1/outbound-routes/nazionali",
         Some(&cookie),
         None,
     )
@@ -266,7 +270,7 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, _) = send(
         &router,
         "GET",
-        "/acme/outbound-routes/nazionali",
+        "/api/v1/outbound-routes/nazionali",
         Some(&cookie),
         None,
     )
@@ -275,7 +279,7 @@ async fn outbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/outbound-routes/nazionali",
+        "/api/v1/outbound-routes/nazionali",
         Some(&cookie),
         None,
     )
@@ -309,9 +313,9 @@ async fn inbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, created) = send(
         &router,
         "POST",
-        "/acme/inbound-routes",
+        "/api/v1/inbound-routes",
         Some(&cookie),
-        Some("name=centralino&trunk=prov&did=0212345678&destination_kind=extension&destination_number=100"),
+        Some(r#"{"name":"centralino","trunk":"prov","did":"0212345678","destination":{"kind":"extension","number":"100"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -325,16 +329,23 @@ async fn inbound_route_crud_regenerates_config_and_notifies_reload() {
     assert!(dialplan.contains("[from-trunk-acme-prov]"), "{dialplan}");
     assert!(dialplan.contains("0212345678"), "{dialplan}");
 
-    let (status, list) = send(&router, "GET", "/acme/inbound-routes", Some(&cookie), None).await;
+    let (status, list) = send(
+        &router,
+        "GET",
+        "/api/v1/inbound-routes",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
 
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/inbound-routes/centralino",
+        "PATCH",
+        "/api/v1/inbound-routes/centralino",
         Some(&cookie),
-        Some("trunk=prov&did=any&destination_kind=queue&destination_number=500"),
+        Some(r#"{"trunk":"prov","did":"any","destination":{"kind":"queue","number":"500"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -342,7 +353,7 @@ async fn inbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, one) = send(
         &router,
         "GET",
-        "/acme/inbound-routes/centralino",
+        "/api/v1/inbound-routes/centralino",
         Some(&cookie),
         None,
     )
@@ -362,7 +373,7 @@ async fn inbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/inbound-routes/centralino",
+        "/api/v1/inbound-routes/centralino",
         Some(&cookie),
         None,
     )
@@ -372,7 +383,7 @@ async fn inbound_route_crud_regenerates_config_and_notifies_reload() {
     let (status, _) = send(
         &router,
         "GET",
-        "/acme/inbound-routes/centralino",
+        "/api/v1/inbound-routes/centralino",
         Some(&cookie),
         None,
     )
@@ -393,20 +404,20 @@ async fn invalid_values_and_missing_references_return_422_without_regenerating()
 
     for body in [
         // Pattern con caratteri non ammessi (iniezione nel dialplan).
-        "name=r1&priority=10&pattern=_0X.,Hangup()&trunk=prov",
+        r#"{"name":"r1","priority":10,"pattern":"_0X.,Hangup()","trunk":"prov"}"#,
         // Trunk inesistente.
-        "name=r1&priority=10&pattern=_0X.&trunk=fantasma",
+        r#"{"name":"r1","priority":10,"pattern":"_0X.","trunk":"fantasma"}"#,
         // Prefisso non valido.
-        "name=r1&priority=10&pattern=_0X.&prepend=12a&trunk=prov",
+        r#"{"name":"r1","priority":10,"pattern":"_0X.","prepend":"12a","trunk":"prov"}"#,
         // Troppe cifre da togliere.
-        "name=r1&priority=10&pattern=_0X.&strip=21&trunk=prov",
+        r#"{"name":"r1","priority":10,"pattern":"_0X.","strip":21,"trunk":"prov"}"#,
         // Nome non valido.
-        "name=r-1&priority=10&pattern=_0X.&trunk=prov",
+        r#"{"name":"r-1","priority":10,"pattern":"_0X.","trunk":"prov"}"#,
     ] {
         let (status, _) = send(
             &router,
             "POST",
-            "/acme/outbound-routes",
+            "/api/v1/outbound-routes",
             Some(&cookie),
             Some(body),
         )
@@ -414,14 +425,14 @@ async fn invalid_values_and_missing_references_return_422_without_regenerating()
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
     for body in [
-        "name=i1&trunk=fantasma&did=any&destination_kind=extension&destination_number=100",
-        "name=i1&trunk=prov&did=any&destination_kind=extension&destination_number=100",
-        "name=i1&trunk=prov&did=abc&destination_kind=queue&destination_number=500",
+        r#"{"name":"i1","trunk":"fantasma","did":"any","destination":{"kind":"extension","number":"100"}}"#,
+        r#"{"name":"i1","trunk":"prov","did":"any","destination":{"kind":"extension","number":"100"}}"#,
+        r#"{"name":"i1","trunk":"prov","did":"abc","destination":{"kind":"queue","number":"500"}}"#,
     ] {
         let (status, _) = send(
             &router,
             "POST",
-            "/acme/inbound-routes",
+            "/api/v1/inbound-routes",
             Some(&cookie),
             Some(body),
         )
@@ -457,37 +468,37 @@ async fn put_distinguishes_unknown_route_from_missing_trunk() {
 
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/outbound-routes/fantasma",
+        "PATCH",
+        "/api/v1/outbound-routes/fantasma",
         Some(&cookie),
-        Some("priority=10&pattern=_0X.&trunk=prov"),
+        Some(r#"{"priority":10,"pattern":"_0X.","trunk":"prov","strip":0,"prepend":"","caller_id":null}"#),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/outbound-routes/fantasma",
+        "PATCH",
+        "/api/v1/outbound-routes/fantasma",
         Some(&cookie),
-        Some("priority=10&pattern=_0X.&trunk=fantasma"),
+        Some(r#"{"priority":10,"pattern":"_0X.","trunk":"fantasma","strip":0,"prepend":"","caller_id":null}"#),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/outbound-routes/r1",
+        "PATCH",
+        "/api/v1/outbound-routes/r1",
         Some(&cookie),
-        Some("priority=10&pattern=_0X.&trunk=fantasma"),
+        Some(r#"{"priority":10,"pattern":"_0X.","trunk":"fantasma","strip":0,"prepend":"","caller_id":null}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/inbound-routes/fantasma",
+        "PATCH",
+        "/api/v1/inbound-routes/fantasma",
         Some(&cookie),
-        Some("trunk=prov&did=any&destination_kind=extension&destination_number=100"),
+        Some(r#"{"trunk":"prov","did":"any","destination":{"kind":"extension","number":"100"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -524,14 +535,14 @@ async fn inbound_route_references_and_duplicate_did_over_http() {
     let router = app(state.clone());
 
     for body in [
-        "trunk=fantasma&did=0212345678&destination_kind=extension&destination_number=100",
-        "trunk=prov&did=0212345678&destination_kind=extension&destination_number=999",
-        "trunk=prov&did=0212345678&destination_kind=queue&destination_number=100",
+        r#"{"trunk":"fantasma","did":"0212345678","destination":{"kind":"extension","number":"100"}}"#,
+        r#"{"trunk":"prov","did":"0212345678","destination":{"kind":"extension","number":"999"}}"#,
+        r#"{"trunk":"prov","did":"0212345678","destination":{"kind":"queue","number":"100"}}"#,
     ] {
         let (status, _) = send(
             &router,
-            "PUT",
-            "/acme/inbound-routes/i1",
+            "PATCH",
+            "/api/v1/inbound-routes/i1",
             Some(&cookie),
             Some(body),
         )
@@ -542,18 +553,18 @@ async fn inbound_route_references_and_duplicate_did_over_http() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/inbound-routes",
+        "/api/v1/inbound-routes",
         Some(&cookie),
-        Some("name=i3&trunk=prov&did=0212345678&destination_kind=extension&destination_number=100"),
+        Some(r#"{"name":"i3","trunk":"prov","did":"0212345678","destination":{"kind":"extension","number":"100"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/inbound-routes/i2",
+        "PATCH",
+        "/api/v1/inbound-routes/i2",
         Some(&cookie),
-        Some("trunk=prov&did=0212345678&destination_kind=extension&destination_number=100"),
+        Some(r#"{"trunk":"prov","did":"0212345678","destination":{"kind":"extension","number":"100"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -562,14 +573,21 @@ async fn inbound_route_references_and_duplicate_did_over_http() {
     let (_, one) = send(
         &router,
         "GET",
-        "/acme/inbound-routes/i2",
+        "/api/v1/inbound-routes/i2",
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(one["did"], "0299999999");
-    let (_, list) = send(&router, "GET", "/acme/inbound-routes", Some(&cookie), None).await;
-    assert_eq!(list.as_array().unwrap().len(), 2);
+    let (_, list) = send(
+        &router,
+        "GET",
+        "/api/v1/inbound-routes",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
     assert!(!reload_notified(&state).await);
 }
 
@@ -587,9 +605,9 @@ async fn duplicate_priority_and_used_trunk_return_409() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/outbound-routes",
+        "/api/v1/outbound-routes",
         Some(&cookie),
-        Some("name=r1&priority=10&pattern=_0X.&trunk=prov"),
+        Some(r#"{"name":"r1","priority":10,"pattern":"_0X.","trunk":"prov"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -597,9 +615,9 @@ async fn duplicate_priority_and_used_trunk_return_409() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/outbound-routes",
+        "/api/v1/outbound-routes",
         Some(&cookie),
-        Some("name=r2&priority=10&pattern=_3X.&trunk=prov"),
+        Some(r#"{"name":"r2","priority":10,"pattern":"_3X.","trunk":"prov"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -607,9 +625,9 @@ async fn duplicate_priority_and_used_trunk_return_409() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/outbound-routes",
+        "/api/v1/outbound-routes",
         Some(&cookie),
-        Some("name=r1&priority=11&pattern=_3X.&trunk=prov"),
+        Some(r#"{"name":"r1","priority":11,"pattern":"_3X.","trunk":"prov"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -617,24 +635,31 @@ async fn duplicate_priority_and_used_trunk_return_409() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/outbound-routes",
+        "/api/v1/outbound-routes",
         Some(&cookie),
-        Some("name=r3&priority=30&pattern=_3X.&trunk=prov"),
+        Some(r#"{"name":"r3","priority":30,"pattern":"_3X.","trunk":"prov"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/outbound-routes/r3",
+        "PATCH",
+        "/api/v1/outbound-routes/r3",
         Some(&cookie),
-        Some("priority=10&pattern=_3X.&trunk=prov"),
+        Some(r#"{"priority":10,"pattern":"_3X.","trunk":"prov","strip":0,"prepend":"","caller_id":null}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
     // Il trunk usato dalla rotta non si cancella.
-    let (status, _) = send(&router, "DELETE", "/acme/trunks/prov", Some(&cookie), None).await;
+    let (status, _) = send(
+        &router,
+        "DELETE",
+        "/api/v1/trunks/prov",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(
         yggdrasil_telephony::trunk::find_trunk(&db, "prov")
@@ -664,7 +689,7 @@ async fn elenco_lists_but_cannot_write_and_no_session_is_401() {
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
     let router = app(state.clone());
 
-    for uri in ["/acme/outbound-routes", "/acme/inbound-routes"] {
+    for uri in ["/api/v1/outbound-routes", "/api/v1/inbound-routes"] {
         let (status, _) = send(&router, "GET", uri, Some(&cookie), None).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
         let (status, _) = send(&router, "GET", uri, None, None).await;
@@ -673,7 +698,7 @@ async fn elenco_lists_but_cannot_write_and_no_session_is_401() {
     let (status, _) = send(
         &router,
         "GET",
-        "/acme/outbound-routes/r1",
+        "/api/v1/outbound-routes/r1",
         Some(&cookie),
         None,
     )
@@ -682,27 +707,27 @@ async fn elenco_lists_but_cannot_write_and_no_session_is_401() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/outbound-routes",
+        "/api/v1/outbound-routes",
         Some(&cookie),
-        Some("name=r1&priority=10&pattern=_0X.&trunk=prov"),
+        Some(r#"{"name":"r1","priority":10,"pattern":"_0X.","trunk":"prov"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/inbound-routes",
+        "/api/v1/inbound-routes",
         Some(&cookie),
-        Some("name=i1&trunk=prov&did=any&destination_kind=extension&destination_number=100"),
+        Some(r#"{"name":"i1","trunk":"prov","did":"any","destination":{"kind":"extension","number":"100"}}"#),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/outbound-routes",
+        "/api/v1/outbound-routes",
         None,
-        Some("name=r1&priority=10&pattern=_0X.&trunk=prov"),
+        Some(r#"{"name":"r1","priority":10,"pattern":"_0X.","trunk":"prov"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -714,21 +739,21 @@ async fn elenco_lists_but_cannot_write_and_no_session_is_401() {
     );
 }
 
-/// Ogni route REST delle rotte ha la sua `PermissionDeclaration` con il
+/// Ogni rotta v1 delle rotte ha la sua `PermissionDeclaration` con il
 /// livello della mappatura CRUD (nessuna route nuda).
 #[test]
 fn every_route_endpoint_declares_its_permission() {
     for (route, level) in [
-        ("GET /{tenant}/outbound-routes", Level::Elenco),
-        ("GET /{tenant}/outbound-routes/{name}", Level::Lettura),
-        ("POST /{tenant}/outbound-routes", Level::Scrittura),
-        ("PUT /{tenant}/outbound-routes/{name}", Level::Scrittura),
-        ("DELETE /{tenant}/outbound-routes/{name}", Level::Scrittura),
-        ("GET /{tenant}/inbound-routes", Level::Elenco),
-        ("GET /{tenant}/inbound-routes/{name}", Level::Lettura),
-        ("POST /{tenant}/inbound-routes", Level::Scrittura),
-        ("PUT /{tenant}/inbound-routes/{name}", Level::Scrittura),
-        ("DELETE /{tenant}/inbound-routes/{name}", Level::Scrittura),
+        ("GET /api/v1/outbound-routes", Level::Elenco),
+        ("GET /api/v1/outbound-routes/{name}", Level::Lettura),
+        ("POST /api/v1/outbound-routes", Level::Scrittura),
+        ("PATCH /api/v1/outbound-routes/{name}", Level::Scrittura),
+        ("DELETE /api/v1/outbound-routes/{name}", Level::Scrittura),
+        ("GET /api/v1/inbound-routes", Level::Elenco),
+        ("GET /api/v1/inbound-routes/{name}", Level::Lettura),
+        ("POST /api/v1/inbound-routes", Level::Scrittura),
+        ("PATCH /api/v1/inbound-routes/{name}", Level::Scrittura),
+        ("DELETE /api/v1/inbound-routes/{name}", Level::Scrittura),
     ] {
         let declaration = inventory::iter::<PermissionDeclaration>()
             .find(|declaration| declaration.route == route)
@@ -750,10 +775,10 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     let (status, created) = send(
         &router,
         "POST",
-        "/acme/trunks",
+        "/api/v1/trunks",
         Some(&cookie),
         Some(
-            "name=ipprov&display_name=IP&host=192.0.2.10&port=5060&auth_mode=ip&caller_id=0298765",
+            r#"{"name":"ipprov","display_name":"IP","host":"192.0.2.10","port":5060,"auth_mode":"ip","caller_id":"0298765"}"#,
         ),
     )
     .await;
@@ -772,30 +797,32 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
         .unwrap();
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("match = 192.0.2.10"), "{pjsip}");
-    // L'approvazione non è scrivibile dal tenant.
+    // L'approvazione non è scrivibile dal tenant: nella v1 `approval` e
+    // `rejection_reason` sono campi sconosciuti, 422 e il trunk non nasce.
     let (status, created) = send(
         &router,
         "POST",
-        "/acme/trunks",
+        "/api/v1/trunks",
         Some(&cookie),
-        Some("name=ipself&display_name=IP&host=192.0.2.30&port=5060&auth_mode=ip&approval=approved&rejection_reason=x"),
+        Some(r#"{"name":"ipself","display_name":"IP","host":"192.0.2.30","port":5060,"auth_mode":"ip","approval":"approved","rejection_reason":"x"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert_eq!(created["approval"], "pending");
-    assert_eq!(created["rejection_reason"], serde_json::Value::Null);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{created}");
+    assert_eq!(created["error"]["code"], "validation", "{created}");
+    let (status, _) = send(&router, "GET", "/api/v1/trunks/ipself", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/trunks/ipprov",
+        "PATCH",
+        "/api/v1/trunks/ipprov",
         Some(&cookie),
-        Some("display_name=IP2&host=192.0.2.11&port=5070"),
+        Some(r#"{"display_name":"IP2","host":"192.0.2.11","port":5070}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
-    // Campi di Fase 1 assenti nel PUT: restano quelli memorizzati.
+    let (_, one) = send(&router, "GET", "/api/v1/trunks/ipprov", Some(&cookie), None).await;
+    // Campi di Fase 1 assenti nel PATCH: restano quelli memorizzati.
     assert_eq!(one["auth_mode"], "ip");
     assert_eq!(one["caller_id"], "0298765");
     assert_eq!(one["host"], "192.0.2.11");
@@ -806,7 +833,7 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     yggdrasil_server::services::platform_trunks::approve(&state, "acme", "ipprov")
         .await
         .unwrap();
-    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
+    let (_, one) = send(&router, "GET", "/api/v1/trunks/ipprov", Some(&cookie), None).await;
     assert_eq!(one["approval"], "approved");
     let pjsip = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
     assert!(pjsip.contains("match = 192.0.2.11"), "{pjsip}");
@@ -814,23 +841,23 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     // CallerID vuoto: tolto.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/trunks/ipprov",
+        "PATCH",
+        "/api/v1/trunks/ipprov",
         Some(&cookie),
-        Some("display_name=IP2&host=192.0.2.11&port=5070&caller_id="),
+        Some(r#"{"display_name":"IP2","host":"192.0.2.11","port":5070,"caller_id":null}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
+    let (_, one) = send(&router, "GET", "/api/v1/trunks/ipprov", Some(&cookie), None).await;
     assert_eq!(one["caller_id"], serde_json::Value::Null);
 
     // CallerID non valido: 422.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/trunks/ipprov",
+        "PATCH",
+        "/api/v1/trunks/ipprov",
         Some(&cookie),
-        Some("display_name=IP2&host=192.0.2.11&port=5070&caller_id=abc"),
+        Some(r#"{"display_name":"IP2","host":"192.0.2.11","port":5070,"caller_id":"abc"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -839,9 +866,9 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/trunks",
+        "/api/v1/trunks",
         Some(&cookie),
-        Some("name=reg&display_name=R&host=sip.reg.test&port=5060"),
+        Some(r#"{"name":"reg","display_name":"R","host":"sip.reg.test","port":5060}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -849,14 +876,14 @@ async fn ip_trunk_is_created_and_updated_without_credentials() {
     // Passaggio da ip a registrazione con le credenziali.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/trunks/ipprov",
+        "PATCH",
+        "/api/v1/trunks/ipprov",
         Some(&cookie),
-        Some("display_name=IP2&host=192.0.2.11&port=5070&auth_mode=registration&username=u&password=p"),
+        Some(r#"{"display_name":"IP2","host":"192.0.2.11","port":5070,"auth_mode":"registration","username":"u","password":"p"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, one) = send(&router, "GET", "/acme/trunks/ipprov", Some(&cookie), None).await;
+    let (_, one) = send(&router, "GET", "/api/v1/trunks/ipprov", Some(&cookie), None).await;
     assert_eq!(one["auth_mode"], "registration");
     assert_eq!(one["username"], "u");
     assert_eq!(one["approval"], serde_json::Value::Null);
@@ -873,26 +900,19 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
     let beta = login_session_cookie(&state, "beta", "user-2").await;
     let router = app(state.clone());
 
-    let post = |cookie: String, tenant: &'static str, body: &'static str| {
+    let post = |cookie: String, body: &'static str| {
         let router = router.clone();
         async move {
-            send(
-                &router,
-                "POST",
-                &format!("/{tenant}/trunks"),
-                Some(&cookie),
-                Some(body),
-            )
-            .await
-            .0
+            send(&router, "POST", "/api/v1/trunks", Some(&cookie), Some(body))
+                .await
+                .0
         }
     };
 
     assert_eq!(
         post(
             acme.clone(),
-            "acme",
-            "name=ip1&display_name=A&host=2001:db8::1&port=5060&auth_mode=ip"
+            r#"{"name":"ip1","display_name":"A","host":"2001:db8::1","port":5060,"auth_mode":"ip"}"#
         )
         .await,
         StatusCode::CREATED
@@ -906,8 +926,7 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
     assert_eq!(
         post(
             beta.clone(),
-            "beta",
-            "name=reg1&display_name=B&host=2001:db8:0::1&port=5060&username=u&password=p"
+            r#"{"name":"reg1","display_name":"B","host":"2001:db8:0::1","port":5060,"username":"u","password":"p"}"#
         )
         .await,
         StatusCode::CONFLICT
@@ -916,8 +935,7 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
     assert_eq!(
         post(
             acme.clone(),
-            "acme",
-            "name=ip2&display_name=A&host=2001:DB8::1&port=5060&auth_mode=ip"
+            r#"{"name":"ip2","display_name":"A","host":"2001:DB8::1","port":5060,"auth_mode":"ip"}"#
         )
         .await,
         StatusCode::CONFLICT
@@ -927,8 +945,7 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
     assert_eq!(
         post(
             acme.clone(),
-            "acme",
-            "name=reg1&display_name=A&host=sip.provider.test&port=5060&username=u&password=p"
+            r#"{"name":"reg1","display_name":"A","host":"sip.provider.test","port":5060,"username":"u","password":"p"}"#
         )
         .await,
         StatusCode::CREATED
@@ -936,63 +953,60 @@ async fn trunk_host_is_unique_on_the_platform_when_one_trunk_is_ip() {
     assert_eq!(
         post(
             beta.clone(),
-            "beta",
-            "name=reg1&display_name=B&host=SIP.Provider.test&port=5060&username=u2&password=p2"
+            r#"{"name":"reg1","display_name":"B","host":"SIP.Provider.test","port":5060,"username":"u2","password":"p2"}"#
         )
         .await,
         StatusCode::CREATED
     );
     // Un trunk ip su quell'host: un nome non è ammesso per un trunk ip
-    // (fix-wave I3), 400 prima di qualunque controllo dei conflitti.
+    // (fix-wave I3), 422 prima di qualunque controllo dei conflitti.
     assert_eq!(
         post(
             beta.clone(),
-            "beta",
-            "name=ip3&display_name=B&host=Sip.Provider.Test&port=5060&auth_mode=ip"
+            r#"{"name":"ip3","display_name":"B","host":"Sip.Provider.Test","port":5060,"auth_mode":"ip"}"#
         )
         .await,
-        StatusCode::BAD_REQUEST
+        StatusCode::UNPROCESSABLE_ENTITY
     );
-    // Fix-wave T3-M2: nome o host non validi rispondono 400 anche se l'host
+    // Fix-wave T3-M2: nome o host non validi rispondono 422 anche se l'host
     // è in conflitto, senza scandire i trunk della piattaforma.
     assert_eq!(
         post(
             acme.clone(),
-            "acme",
-            "name=nome-non-valido&display_name=A&host=2001:db8::1&port=5060&auth_mode=ip"
+            r#"{"name":"nome-non-valido","display_name":"A","host":"2001:db8::1","port":5060,"auth_mode":"ip"}"#
         )
         .await,
-        StatusCode::BAD_REQUEST
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/trunks/ip1",
+        "PATCH",
+        "/api/v1/trunks/ip1",
         Some(&acme),
-        Some("display_name=A&host=sip.provider.test&port=5060"),
+        Some(r#"{"display_name":"A","host":"sip.provider.test","port":5060}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Modifica verso un host in conflitto: 409; il trunk resta com'era.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/beta/trunks/reg1",
+        "PATCH",
+        "/api/v1/trunks/reg1",
         Some(&beta),
-        Some("display_name=B&host=2001:db8::1&port=5060&username=u2&password=p2"),
+        Some(r#"{"display_name":"B","host":"2001:db8::1","port":5060,"username":"u2","password":"p2"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (_, one) = send(&router, "GET", "/beta/trunks/reg1", Some(&beta), None).await;
+    let (_, one) = send(&router, "GET", "/api/v1/trunks/reg1", Some(&beta), None).await;
     assert_eq!(one["host"], "SIP.Provider.test");
     // Il trunk ip può essere modificato restando sul proprio host.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/trunks/ip1",
+        "PATCH",
+        "/api/v1/trunks/ip1",
         Some(&acme),
-        Some("display_name=A2&host=2001:db8::1&port=5060"),
+        Some(r#"{"display_name":"A2","host":"2001:db8::1","port":5060}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1011,63 +1025,91 @@ async fn extension_outbound_caller_id_is_exposed_and_editable() {
     let (status, created) = send(
         &router,
         "POST",
-        "/acme/extensions",
+        "/api/v1/extensions",
         Some(&cookie),
-        Some("number=100&display_name=Mario&outbound_caller_id=%2B39021234"),
+        Some(r#"{"number":"100","display_name":"Mario","outbound_caller_id":"+39021234"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(created["outbound_caller_id"], "+39021234");
-    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (_, one) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(one["outbound_caller_id"], "+39021234");
 
-    // Assente nel PUT: invariato.
+    // Assente nel PATCH: invariato.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("display_name=Mario+Rossi"),
+        Some(r#"{"display_name":"Mario Rossi"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (_, one) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(one["outbound_caller_id"], "+39021234");
     assert_eq!(one["display_name"], "Mario Rossi");
 
     // Non valido: 422 e nulla cambia.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("display_name=Altro&outbound_caller_id=12a"),
+        Some(r#"{"display_name":"Altro","outbound_caller_id":"12a"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (_, one) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(one["display_name"], "Mario Rossi");
 
     // Vuoto: tolto.
     let (status, _) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("display_name=Mario+Rossi&outbound_caller_id="),
+        Some(r#"{"display_name":"Mario Rossi","outbound_caller_id":null}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, one) = send(&router, "GET", "/acme/extensions/100", Some(&cookie), None).await;
+    let (_, one) = send(
+        &router,
+        "GET",
+        "/api/v1/extensions/100",
+        Some(&cookie),
+        None,
+    )
+    .await;
     assert_eq!(one["outbound_caller_id"], serde_json::Value::Null);
 
     // Creazione con CallerID non valido: 422, nessun interno creato.
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/extensions",
+        "/api/v1/extensions",
         Some(&cookie),
-        Some("number=101&display_name=Luigi&outbound_caller_id=12a"),
+        Some(r#"{"number":"101","display_name":"Luigi","outbound_caller_id":"12a"}"#),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);

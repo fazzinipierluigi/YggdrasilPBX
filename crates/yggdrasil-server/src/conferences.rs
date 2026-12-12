@@ -67,7 +67,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Conferences, level: Level::Scrittura, operation: "conference_rooms.end", route: "POST /{tenant}/conference-rooms/{number}/end" }
 }
 
-/// Vedi la nota su `NamePath` in `trunks.rs`.
+/// Vedi la nota su `NumberPath` in `queues.rs`.
 #[derive(Debug, Deserialize)]
 struct NumberPath {
     number: String,

@@ -6,7 +6,6 @@ use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
-use yggdrasil_server::trunks::router;
 
 async fn setup_tenant_with_user_role(
     state: &AppState,
@@ -61,7 +60,7 @@ async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -79,7 +78,7 @@ async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str
 }
 
 fn test_router(state: AppState) -> Router {
-    router(state)
+    yggdrasil_server::api_v1::router(state)
 }
 
 #[tokio::test]
@@ -110,7 +109,7 @@ async fn list_with_elenco_permission_returns_200() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -147,7 +146,7 @@ async fn list_without_sufficient_permission_returns_403() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -186,14 +185,14 @@ async fn create_with_scrittura_permission_returns_201_and_triggers_config_regen(
 
     let request = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie)
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "name=provider1&display_name=Provider&host=sip.provider.test&port=5060&username=user1&password=secret1",
+            r#"{"name":"provider1","display_name":"Provider","host":"sip.provider.test","port":5060,"username":"user1","password":"secret1"}"#,
         ))
         .unwrap();
     let response = router.oneshot(request).await.unwrap();
@@ -231,15 +230,12 @@ async fn create_with_duplicate_name_returns_409() {
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
     let router = test_router(state);
 
-    let body = "name=provider1&display_name=Provider&host=sip.provider.test&port=5060&username=user1&password=secret1";
+    let body = r#"{"name":"provider1","display_name":"Provider","host":"sip.provider.test","port":5060,"username":"user1","password":"secret1"}"#;
     let first = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
     assert_eq!(
@@ -249,12 +245,9 @@ async fn create_with_duplicate_name_returns_409() {
 
     let second = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
     assert_eq!(
@@ -291,7 +284,7 @@ async fn get_unknown_name_returns_404() {
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
-        .uri("/acme/trunks/unknown")
+        .uri("/api/v1/trunks/unknown")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -330,27 +323,27 @@ async fn delete_with_scrittura_permission_removes_trunk() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie.clone())
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "name=provider1&display_name=Provider&host=sip.provider.test&port=5060&username=user1&password=secret1",
+            r#"{"name":"provider1","display_name":"Provider","host":"sip.provider.test","port":5060,"username":"user1","password":"secret1"}"#,
         ))
         .unwrap();
     router.clone().oneshot(create).await.unwrap();
 
     let delete = axum::http::Request::builder()
         .method("DELETE")
-        .uri("/acme/trunks/provider1")
+        .uri("/api/v1/trunks/provider1")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
     let response = router.oneshot(delete).await.unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
@@ -383,14 +376,14 @@ async fn put_valid_trunk_updates_and_regenerates_config() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie.clone())
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "name=provider1&display_name=Provider&host=sip.provider.test&port=5060&username=user1&password=secret1",
+            r#"{"name":"provider1","display_name":"Provider","host":"sip.provider.test","port":5060,"username":"user1","password":"secret1"}"#,
         ))
         .unwrap();
     assert_eq!(
@@ -403,22 +396,22 @@ async fn put_valid_trunk_updates_and_regenerates_config() {
     std::fs::write(tmp.path().join("pjsip.conf"), sentinel).unwrap();
 
     let update = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/acme/trunks/provider1")
+        .method("PATCH")
+        .uri("/api/v1/trunks/provider1")
         .header(axum::http::header::COOKIE, cookie.clone())
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "display_name=Provider+Bis&host=sip.nuovo.test&port=5061&username=user2&password=secret2",
+            r#"{"display_name":"Provider Bis","host":"sip.nuovo.test","port":5061,"username":"user2","password":"secret2"}"#,
         ))
         .unwrap();
     let response = router.clone().oneshot(update).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     let get = axum::http::Request::builder()
-        .uri("/acme/trunks/provider1")
+        .uri("/api/v1/trunks/provider1")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -470,14 +463,14 @@ async fn put_unknown_trunk_returns_404_and_does_not_regenerate_config() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie.clone())
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "name=provider1&display_name=Provider&host=sip.provider.test&port=5060&username=user1&password=secret1",
+            r#"{"name":"provider1","display_name":"Provider","host":"sip.provider.test","port":5060,"username":"user1","password":"secret1"}"#,
         ))
         .unwrap();
     assert_eq!(
@@ -490,15 +483,15 @@ async fn put_unknown_trunk_returns_404_and_does_not_regenerate_config() {
     let before = std::fs::read_to_string(tmp.path().join("pjsip.conf")).unwrap();
 
     let update = axum::http::Request::builder()
-        .method("PUT")
-        .uri("/acme/trunks/fantasma")
+        .method("PATCH")
+        .uri("/api/v1/trunks/fantasma")
         .header(axum::http::header::COOKIE, cookie)
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "display_name=Fantasma&host=sip.fantasma.test&port=5060&username=user9&password=secret9",
+            r#"{"display_name":"Fantasma","host":"sip.fantasma.test","port":5060,"username":"user9","password":"secret9"}"#,
         ))
         .unwrap();
     let response = router.oneshot(update).await.unwrap();
@@ -538,14 +531,14 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
 
     let create = axum::http::Request::builder()
         .method("POST")
-        .uri("/acme/trunks")
+        .uri("/api/v1/trunks")
         .header(axum::http::header::COOKIE, cookie.clone())
         .header(
             axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
+            "application/json",
         )
         .body(axum::body::Body::from(
-            "name=provider1&display_name=Provider&host=sip.provider.test&port=5060&username=user1&password=secret1",
+            r#"{"name":"provider1","display_name":"Provider","host":"sip.provider.test","port":5060,"username":"user1","password":"secret1"}"#,
         ))
         .unwrap();
     assert_eq!(
@@ -559,7 +552,7 @@ async fn delete_unknown_trunk_returns_404_and_does_not_regenerate_config() {
 
     let delete = axum::http::Request::builder()
         .method("DELETE")
-        .uri("/acme/trunks/fantasma")
+        .uri("/api/v1/trunks/fantasma")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -616,7 +609,7 @@ async fn delete_trunk_used_by_route_returns_409_and_keeps_it() {
 
     let delete = axum::http::Request::builder()
         .method("DELETE")
-        .uri("/acme/trunks/prov")
+        .uri("/api/v1/trunks/prov")
         .header(axum::http::header::COOKIE, cookie)
         .body(axum::body::Body::empty())
         .unwrap();
@@ -692,16 +685,21 @@ async fn set_platform_tls(state: &AppState, enabled: bool) {
         .unwrap();
 }
 
-async fn send(fx: &TlsFx, method: &str, uri: &str, body: &str) -> (StatusCode, String) {
+async fn send(
+    fx: &TlsFx,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, String) {
     let request = axum::http::Request::builder()
         .method(method)
         .uri(uri)
         .header(axum::http::header::COOKIE, fx.cookie.clone())
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(body.to_string()))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(match body {
+            Some(body) => axum::body::Body::from(body.to_string()),
+            None => axum::body::Body::empty(),
+        })
         .unwrap();
     let response = fx.router.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -712,13 +710,25 @@ async fn send(fx: &TlsFx, method: &str, uri: &str, body: &str) -> (StatusCode, S
 }
 
 async fn trunk_json(fx: &TlsFx, name: &str) -> serde_json::Value {
-    let (status, body) = send(fx, "GET", &format!("/acme/trunks/{name}"), "").await;
+    let (status, body) = send(fx, "GET", &format!("/api/v1/trunks/{name}"), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
 }
 
-const REGISTRATION: &str =
-    "name=tls1&display_name=Provider&host=192.0.2.20&username=user1&password=secret1";
+/// Trunk `tls1` con registrazione, più i campi di `extra`.
+fn registration(extra: serde_json::Value) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "name": "tls1",
+        "display_name": "Provider",
+        "host": "192.0.2.20",
+        "username": "user1",
+        "password": "secret1",
+    });
+    for (name, value) in extra.as_object().unwrap() {
+        body[name] = value.clone();
+    }
+    body
+}
 
 #[tokio::test]
 async fn tls_trunk_round_trip_and_rules() {
@@ -727,8 +737,10 @@ async fn tls_trunk_round_trip_and_rules() {
     let (status, body) = send(
         &fx,
         "POST",
-        "/acme/trunks",
-        &format!("{REGISTRATION}&port=5061&transport=tls"),
+        "/api/v1/trunks",
+        Some(registration(
+            serde_json::json!({"port": 5061, "transport": "tls"}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -738,19 +750,23 @@ async fn tls_trunk_round_trip_and_rules() {
     let (status, body) = send(
         &fx,
         "POST",
-        "/acme/trunks",
-        &format!("{REGISTRATION}&port=5060&encryption=preferita"),
+        "/api/v1/trunks",
+        Some(registration(
+            serde_json::json!({"port": 5060, "encryption": "preferita"}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let (status, _) = send(&fx, "GET", "/acme/trunks/tls1", "").await;
+    let (status, _) = send(&fx, "GET", "/api/v1/trunks/tls1", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, body) = send(
         &fx,
         "POST",
-        "/acme/trunks",
-        &format!("{REGISTRATION}&port=5061&transport=tls&encryption=obbligatoria"),
+        "/api/v1/trunks",
+        Some(registration(
+            serde_json::json!({"port": 5061, "transport": "tls", "encryption": "obbligatoria"}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -765,9 +781,9 @@ async fn tls_trunk_round_trip_and_rules() {
     // Tornare a `udp` con la cifratura ancora `obbligatoria`: 422, invariato.
     let (status, body) = send(
         &fx,
-        "PUT",
-        "/acme/trunks/tls1",
-        "display_name=Provider&host=192.0.2.20&port=5060&username=user1&password=secret1&transport=udp",
+        "PATCH",
+        "/api/v1/trunks/tls1",
+        Some(serde_json::json!({"display_name": "Provider", "host": "192.0.2.20", "port": 5060, "username": "user1", "password": "secret1", "transport": "udp"})),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -777,9 +793,9 @@ async fn tls_trunk_round_trip_and_rules() {
     // Insieme a `nessuna` sì.
     let (status, body) = send(
         &fx,
-        "PUT",
-        "/acme/trunks/tls1",
-        "display_name=Provider&host=192.0.2.20&port=5060&username=user1&password=secret1&transport=udp&encryption=nessuna",
+        "PATCH",
+        "/api/v1/trunks/tls1",
+        Some(serde_json::json!({"display_name": "Provider", "host": "192.0.2.20", "port": 5060, "username": "user1", "password": "secret1", "transport": "udp", "encryption": "nessuna"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -788,7 +804,7 @@ async fn tls_trunk_round_trip_and_rules() {
     assert_eq!(saved["encryption"], "nessuna");
 }
 
-/// Review Focus 5: un `PUT` senza `transport` né `encryption` li tiene,
+/// Review Focus 5: un `PATCH` senza `transport` né `encryption` li tiene,
 /// anche con il TLS spento nel frattempo.
 #[tokio::test]
 async fn put_without_transport_keeps_it() {
@@ -797,17 +813,19 @@ async fn put_without_transport_keeps_it() {
     let (status, body) = send(
         &fx,
         "POST",
-        "/acme/trunks",
-        &format!("{REGISTRATION}&port=5061&transport=tls&encryption=preferita"),
+        "/api/v1/trunks",
+        Some(registration(
+            serde_json::json!({"port": 5061, "transport": "tls", "encryption": "preferita"}),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     set_platform_tls(&fx.state, false).await;
     let (status, body) = send(
         &fx,
-        "PUT",
-        "/acme/trunks/tls1",
-        "display_name=Nuovo&host=192.0.2.20&port=5061&username=user1&password=secret1",
+        "PATCH",
+        "/api/v1/trunks/tls1",
+        Some(serde_json::json!({"display_name": "Nuovo", "host": "192.0.2.20", "port": 5061, "username": "user1", "password": "secret1"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -826,8 +844,8 @@ async fn transport_change_keeps_approval() {
     let (status, body) = send(
         &fx,
         "POST",
-        "/acme/trunks",
-        "name=ip1&display_name=Operatore&host=192.0.2.30&port=5061&auth_mode=ip",
+        "/api/v1/trunks",
+        Some(serde_json::json!({"name": "ip1", "display_name": "Operatore", "host": "192.0.2.30", "port": 5061, "auth_mode": "ip"})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -841,9 +859,9 @@ async fn transport_change_keeps_approval() {
 
     let (status, body) = send(
         &fx,
-        "PUT",
-        "/acme/trunks/ip1",
-        "display_name=Operatore&host=192.0.2.30&port=5061&transport=tls&encryption=obbligatoria",
+        "PATCH",
+        "/api/v1/trunks/ip1",
+        Some(serde_json::json!({"display_name": "Operatore", "host": "192.0.2.30", "port": 5061, "transport": "tls", "encryption": "obbligatoria"})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

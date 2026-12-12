@@ -1,5 +1,5 @@
-//! API delle classi di servizio (`classes::router`): CRUD sotto
-//! `/{tenant}/classes-of-service` con i permessi del modulo `Routes`
+//! API delle classi di servizio nella v1: CRUD sotto
+//! `/api/v1/classes-of-service` con i permessi del modulo `Routes`
 //! (`Elenco` per vederle, `Scrittura` per modificarle), rigenerazione della
 //! configurazione a ogni scrittura. Stesso stile di `tests/call_routes.rs`.
 
@@ -12,7 +12,7 @@ use yggdrasil_acl::{GrantEntry, Level, Module, PermissionDeclaration, Role, assi
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 
-const FORM: &str = "application/x-www-form-urlencoded";
+const JSON: &str = "application/json";
 
 async fn state(mongo: &common::TestMongo, config_dir: &std::path::Path) -> AppState {
     AppState {
@@ -93,7 +93,7 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
     let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
         axum_extra::extract::cookie::Cookie::new(
             yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            session.token,
+            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
         ),
     );
     use axum::response::IntoResponse;
@@ -110,10 +110,7 @@ async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> 
 }
 
 fn app(state: AppState) -> Router {
-    Router::new()
-        .merge(yggdrasil_server::classes::router(state.clone()))
-        .merge(yggdrasil_server::call_routes::router(state.clone()))
-        .merge(yggdrasil_server::extensions::router(state))
+    yggdrasil_server::api_v1::router(state)
 }
 
 async fn send(
@@ -129,7 +126,7 @@ async fn send(
     }
     let request = match body {
         Some(body) => request
-            .header(axum::http::header::CONTENT_TYPE, FORM)
+            .header(axum::http::header::CONTENT_TYPE, JSON)
             .body(axum::body::Body::from(body.to_string())),
         None => request.body(axum::body::Body::empty()),
     }
@@ -198,9 +195,9 @@ async fn class_crud_regenerates_the_config() {
     let (status, body) = send(
         &router,
         "POST",
-        "/acme/classes-of-service",
+        "/api/v1/classes-of-service",
         Some(&cookie),
-        Some("name=base&description=Solo+nazionali&allowed_routes=nazionali"),
+        Some(r#"{"name":"base","description":"Solo nazionali","allowed_routes":["nazionali"]}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -218,10 +215,10 @@ async fn class_crud_regenerates_the_config() {
 
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/classes-of-service/base",
+        "PATCH",
+        "/api/v1/classes-of-service/base",
         Some(&cookie),
-        Some("description=&allowed_routes=nazionali,internaz"),
+        Some(r#"{"description":null,"allowed_routes":["nazionali","internaz"]}"#),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -230,14 +227,14 @@ async fn class_crud_regenerates_the_config() {
     let (status, body) = send(
         &router,
         "GET",
-        "/acme/classes-of-service",
+        "/api/v1/classes-of-service",
         Some(&cookie),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        json(&body),
+        json(&body)["items"],
         serde_json::json!([{
             "name": "base",
             "description": null,
@@ -248,17 +245,17 @@ async fn class_crud_regenerates_the_config() {
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/classes-of-service/base",
+        "/api/v1/classes-of-service/base",
         Some(&cookie),
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(reload_notified(&state).await);
     let (status, _) = send(
         &router,
         "GET",
-        "/acme/classes-of-service/base",
+        "/api/v1/classes-of-service/base",
         Some(&cookie),
         None,
     )
@@ -288,27 +285,27 @@ async fn deleted_route_disappears_from_the_class() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/classes-of-service",
+        "/api/v1/classes-of-service",
         Some(&cookie),
-        Some("name=base&allowed_routes=nazionali,internaz"),
+        Some(r#"{"name":"base","allowed_routes":["nazionali","internaz"]}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/outbound-routes/internaz",
+        "/api/v1/outbound-routes/internaz",
         Some(&cookie),
         None,
     )
     .await;
-    // Le rotte rispondono 204 alla cancellazione (comportamento esistente).
+    // `DELETE` della v1: 204.
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     let (status, body) = send(
         &router,
         "GET",
-        "/acme/classes-of-service/base",
+        "/api/v1/classes-of-service/base",
         Some(&cookie),
         None,
     )
@@ -342,20 +339,23 @@ async fn class_validation_and_conflicts() {
 
     // Nome non valido, rotta inesistente, rotta con un nome impossibile.
     for (body, expected) in [
-        ("name=a+b&allowed_routes=", StatusCode::UNPROCESSABLE_ENTITY),
         (
-            "name=base&allowed_routes=inesistente",
+            r#"{"name":"a b","allowed_routes":[]}"#,
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
-            "name=base&allowed_routes=rotta+con+spazi",
+            r#"{"name":"base","allowed_routes":["inesistente"]}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            r#"{"name":"base","allowed_routes":["rotta con spazi"]}"#,
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
     ] {
         let (status, message) = send(
             &router,
             "POST",
-            "/acme/classes-of-service",
+            "/api/v1/classes-of-service",
             Some(&cookie),
             Some(body),
         )
@@ -366,9 +366,9 @@ async fn class_validation_and_conflicts() {
     let (_, message) = send(
         &router,
         "POST",
-        "/acme/classes-of-service",
+        "/api/v1/classes-of-service",
         Some(&cookie),
-        Some("name=base&allowed_routes=inesistente"),
+        Some(r#"{"name":"base","allowed_routes":["inesistente"]}"#),
     )
     .await;
     assert!(message.contains("inesistente"), "{message}");
@@ -376,18 +376,18 @@ async fn class_validation_and_conflicts() {
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/classes-of-service",
+        "/api/v1/classes-of-service",
         Some(&cookie),
-        Some("name=base&allowed_routes=nazionali"),
+        Some(r#"{"name":"base","allowed_routes":["nazionali"]}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let (status, _) = send(
         &router,
         "POST",
-        "/acme/classes-of-service",
+        "/api/v1/classes-of-service",
         Some(&cookie),
-        Some("name=base&allowed_routes="),
+        Some(r#"{"name":"base","allowed_routes":[]}"#),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -398,17 +398,19 @@ async fn class_validation_and_conflicts() {
         .unwrap();
     let (status, body) = send(
         &router,
-        "PUT",
-        "/acme/extensions/100/options",
+        "PATCH",
+        "/api/v1/extensions/100",
         Some(&cookie),
-        Some("class_of_service=base&max_devices=1"),
+        Some(
+            r#"{"class_of_service":"base","max_devices":1,"mobile_number":null,"hot_desk":false}"#,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _) = send(
         &router,
         "DELETE",
-        "/acme/classes-of-service/base",
+        "/api/v1/classes-of-service/base",
         Some(&cookie),
         None,
     )
@@ -416,11 +418,14 @@ async fn class_validation_and_conflicts() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // M12: classe inesistente è 404 anche con rotte non valide.
-    for body in ["allowed_routes=", "allowed_routes=inesistente"] {
+    for body in [
+        r#"{"allowed_routes":[]}"#,
+        r#"{"allowed_routes":["inesistente"]}"#,
+    ] {
         let (status, _) = send(
             &router,
-            "PUT",
-            "/acme/classes-of-service/inesistente",
+            "PATCH",
+            "/api/v1/classes-of-service/inesistente",
             Some(&cookie),
             Some(body),
         )
@@ -430,7 +435,8 @@ async fn class_validation_and_conflicts() {
 }
 
 /// `Routes: Elenco` vede le classi (elenco e dettaglio) ma non le modifica;
-/// senza `Routes` nemmeno le vede. Il 403 è quello di sempre, senza corpo.
+/// senza `Routes` nemmeno le vede. Il 403 è l'errore unico della v1
+/// (`forbidden`).
 #[tokio::test]
 async fn class_permissions_follow_the_routes_module() {
     let tmp = tempfile::tempdir().unwrap();
@@ -471,44 +477,44 @@ async fn class_permissions_follow_the_routes_module() {
     let outsider = login_session_cookie(&state, "acme", "outsider").await;
     let router = app(state.clone());
 
-    for uri in ["/acme/classes-of-service", "/acme/classes-of-service/base"] {
+    for uri in [
+        "/api/v1/classes-of-service",
+        "/api/v1/classes-of-service/base",
+    ] {
         let (status, _) = send(&router, "GET", uri, Some(&viewer), None).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
         let (status, body) = send(&router, "GET", uri, Some(&outsider), None).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
-        assert!(body.is_empty(), "{uri}: {body}");
+        assert_eq!(json(&body)["error"]["code"], "forbidden", "{uri}: {body}");
     }
     for (method, uri, body) in [
         (
             "POST",
-            "/acme/classes-of-service",
-            Some("name=altra&allowed_routes="),
+            "/api/v1/classes-of-service",
+            Some(r#"{"name":"altra","allowed_routes":[]}"#),
         ),
         (
-            "PUT",
-            "/acme/classes-of-service/base",
-            Some("allowed_routes="),
+            "PATCH",
+            "/api/v1/classes-of-service/base",
+            Some(r#"{"allowed_routes":[]}"#),
         ),
-        ("DELETE", "/acme/classes-of-service/base", None),
+        ("DELETE", "/api/v1/classes-of-service/base", None),
     ] {
         let (status, _) = send(&router, method, uri, Some(&viewer), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
-    let (status, _) = send(&router, "GET", "/acme/classes-of-service", None, None).await;
+    let (status, _) = send(&router, "GET", "/api/v1/classes-of-service", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[test]
 fn every_class_endpoint_declares_its_permission() {
     for (route, level) in [
-        ("GET /{tenant}/classes-of-service", Level::Elenco),
-        ("GET /{tenant}/classes-of-service/{name}", Level::Elenco),
-        ("POST /{tenant}/classes-of-service", Level::Scrittura),
-        ("PUT /{tenant}/classes-of-service/{name}", Level::Scrittura),
-        (
-            "DELETE /{tenant}/classes-of-service/{name}",
-            Level::Scrittura,
-        ),
+        ("GET /api/v1/classes-of-service", Level::Elenco),
+        ("GET /api/v1/classes-of-service/{name}", Level::Elenco),
+        ("POST /api/v1/classes-of-service", Level::Scrittura),
+        ("PATCH /api/v1/classes-of-service/{name}", Level::Scrittura),
+        ("DELETE /api/v1/classes-of-service/{name}", Level::Scrittura),
     ] {
         let declaration = inventory::iter::<PermissionDeclaration>()
             .find(|declaration| declaration.route == route)

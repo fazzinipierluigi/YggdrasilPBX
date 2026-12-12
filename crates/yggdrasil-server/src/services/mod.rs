@@ -1,5 +1,5 @@
-//! Strato di servizio condiviso fra gli handler REST (`extensions.rs`,
-//! `queues.rs`, `trunks.rs`, `call_routes.rs`) e i backend delle server
+//! Strato di servizio condiviso fra gli handler REST (`queues.rs` e gli
+//! altri di 7b, la v1 in `api_v1/`) e i backend delle server
 //! function della UI: validazione con il campo responsabile, integrità dei
 //! riferimenti, unicità dell'host dei trunk, rigenerazione della
 //! configurazione e reload passano da qui, una volta sola. Vedi
@@ -22,6 +22,7 @@ pub mod call_control;
 pub mod cdr;
 pub mod classes;
 pub mod conferences;
+pub mod config_audit;
 pub mod contacts;
 mod error;
 pub mod events;

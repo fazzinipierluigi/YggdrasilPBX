@@ -41,6 +41,7 @@ pub const NOT_A_PERMUTATION: &str =
 
 /// Come un gruppo sceglie l'ordine dei suoi trunk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TrunkStrategy {
     /// Nell'ordine dell'elenco.
@@ -63,6 +64,7 @@ impl TrunkStrategy {
 
 /// Trunk da provare in ordine, con failover sul successivo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TrunkGroup {
     pub trunks: Vec<String>,
     pub strategy: TrunkStrategy,
@@ -100,6 +102,7 @@ impl TrunkGroup {
 /// Condizioni di una regola in uscita, tutte in AND; un campo vuoto non
 /// limita.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(default)]
 pub struct OutboundConditions {
     /// Orario che deve corrispondere.
@@ -115,6 +118,7 @@ pub struct OutboundConditions {
 /// Regola di una rotta in uscita: se le condizioni corrispondono, la
 /// chiamata esce dal gruppo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct OutboundRule {
     #[serde(default)]
     pub conditions: OutboundConditions,
@@ -124,6 +128,7 @@ pub struct OutboundRule {
 /// Regola di una rotta in entrata: se l'orario corrisponde, la chiamata va
 /// alla destinazione.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct InboundRule {
     pub schedule: String,
     pub destination: Destination,
@@ -215,6 +220,7 @@ impl TryFrom<StoredOutboundRoute> for OutboundRoute {
 /// snake_case, e un tipo nuovo (per esempio `voicemail`) si aggiunge senza
 /// migrare i documenti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DestinationKind {
     Extension,
@@ -259,6 +265,7 @@ impl DestinationKind {
 pub const QUEUE_PRIORITY_RANGE: RangeInclusive<u8> = 0..=10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Destination {
     pub kind: DestinationKind,
     pub number: String,

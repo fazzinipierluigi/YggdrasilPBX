@@ -39,6 +39,7 @@ pub const EASTER_OFFSET_RANGE: RangeInclusive<i16> = -100..=100;
 const YEAR_RANGE: RangeInclusive<i16> = 1..=9999;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Schedule {
     #[serde(rename = "_id")]
     pub name: String,
@@ -46,12 +47,15 @@ pub struct Schedule {
     pub description: Option<String>,
     #[serde(default)]
     pub rules: Vec<ScheduleRule>,
+    /// `DateTime` di BSON: nella v1 la risorsa non lo espone.
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub created_at: DateTime,
 }
 
 /// Una regola dell'orario. I nomi dei campi sono quelli salvati in MongoDB e
 /// scambiati con REST, pannello e TUI: non vanno cambiati.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(default)]
 pub struct ScheduleRule {
     /// Regola di esclusione: se corrisponde, l'orario non corrisponde.
@@ -76,6 +80,7 @@ pub struct ScheduleRule {
 
 /// Fascia oraria `HH:MM`–`HH:MM`, semiaperta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TimeRange {
     pub start: String,
     pub end: String,
@@ -83,6 +88,7 @@ pub struct TimeRange {
 
 /// Giorno della settimana, salvato con le stesse abbreviazioni di `GotoIfTime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Day {
     Mon,
@@ -111,6 +117,7 @@ impl From<Day> for Weekday {
 /// Giorno della settimana; con `ordinal` solo quello n-esimo del mese
 /// (negativo dalla fine), come BYDAY delle RRULE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WeekdaySpec {
     #[serde(default)]
     pub ordinal: Option<i8>,
@@ -119,6 +126,7 @@ pub struct WeekdaySpec {
 
 /// Data con o senza anno: senza anno si ripete ogni anno.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DateSpec {
     #[serde(default)]
     pub year: Option<i16>,
@@ -130,6 +138,7 @@ pub struct DateSpec {
 /// due senza. Senza anno si ripete ogni anno e può passare la fine dell'anno
 /// (dal 20 dicembre al 6 gennaio).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DateRange {
     pub from: DateSpec,
     pub to: DateSpec,

@@ -47,7 +47,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Sounds, level: Level::Scrittura, operation: "sounds.delete", route: "DELETE /{tenant}/sounds/{name}" }
 }
 
-/// Vedi la nota su `NamePath` in `trunks.rs`.
+/// Vedi la nota su `NumberPath` in `queues.rs`.
 #[derive(Debug, Deserialize)]
 struct NamePath {
     name: String,

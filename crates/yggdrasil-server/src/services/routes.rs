@@ -6,6 +6,7 @@
 use super::{ServiceError, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
+use utoipa::ToSchema;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::recording::RecordOption;
 use yggdrasil_telephony::route::{
@@ -16,7 +17,7 @@ use yggdrasil_telephony::validation::{
     validate_caller_id, validate_did, validate_name, validate_pattern, validate_prepend,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct OutboundRouteInfo {
     pub name: String,
     pub priority: u32,
@@ -52,7 +53,7 @@ impl From<OutboundRoute> for OutboundRouteInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct InboundRouteInfo {
     pub name: String,
     pub trunk: String,
@@ -122,6 +123,31 @@ pub struct InboundRouteChanges {
     pub trunk: String,
     pub did: String,
     pub destination: Destination,
+}
+
+/// Modifica parziale di una rotta in uscita (API v1): un campo assente
+/// resta quello salvato; `caller_id` `Some(None)` (o vuoto) toglie il
+/// CallerID. `trunk` sostituisce solo il primo trunk del gruppo
+/// «altrimenti», come [`update_outbound_route`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutboundRoutePatch {
+    pub priority: Option<u32>,
+    pub pattern: Option<String>,
+    pub strip: Option<u8>,
+    pub prepend: Option<String>,
+    pub trunk: Option<String>,
+    pub caller_id: Option<Option<String>>,
+}
+
+/// Modifica parziale di una rotta in entrata (API v1): un campo assente
+/// resta quello salvato; `destination` si sostituisce intera;
+/// `external_class` `Some(None)` (o vuota) toglie la classe.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboundRoutePatch {
+    pub trunk: Option<String>,
+    pub did: Option<String>,
+    pub destination: Option<Destination>,
+    pub external_class: Option<Option<String>>,
 }
 
 /// Valore non valido del campo `field` (422).
@@ -296,6 +322,29 @@ pub async fn update_outbound_route(
     regenerate_and_reload(state).await
 }
 
+/// Modifica parziale (API v1): unisce `patch` alla rotta salvata e passa da
+/// [`update_outbound_route`], che controlla tutti i campi (formato, trunk,
+/// priorità) prima dell'unica scrittura e rigenera una volta. Restituisce
+/// la rotta riletta.
+pub async fn patch_outbound(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    patch: OutboundRoutePatch,
+) -> Result<OutboundRouteInfo, ServiceError> {
+    let current = get_outbound_route(state, tenant, name).await?;
+    let changes = OutboundRouteChanges {
+        priority: patch.priority.unwrap_or(current.priority),
+        pattern: patch.pattern.unwrap_or(current.pattern),
+        strip: patch.strip.unwrap_or(current.strip),
+        prepend: patch.prepend.unwrap_or(current.prepend),
+        trunk: patch.trunk.unwrap_or(current.trunk),
+        caller_id: patch.caller_id.unwrap_or(current.caller_id),
+    };
+    update_outbound_route(state, tenant, name, changes).await?;
+    get_outbound_route(state, tenant, name).await
+}
+
 pub async fn delete_outbound_route(
     state: &AppState,
     tenant: &TenantContext,
@@ -441,17 +490,7 @@ pub async fn update_inbound_route_with_class(
     }
     check_inbound(&changes.did, &changes.destination)?;
     let external_class = non_empty(external_class);
-    if let Some(class) = &external_class {
-        let known = yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
-            .await
-            .map_err(ServiceError::internal)?;
-        if known.is_none() {
-            return Err(ServiceError::ReferenceMissing {
-                field: "external_class",
-                message: format!("la classe di servizio '{class}' non esiste"),
-            });
-        }
-    }
+    check_external_class(tenant, external_class.as_deref()).await?;
     let result = domain::update_inbound_route_with_class(
         &tenant.db,
         name,
@@ -470,6 +509,49 @@ pub async fn update_inbound_route_with_class(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await
+}
+
+/// Modifica parziale (API v1): unisce `patch` alla rotta salvata e passa da
+/// [`update_inbound_route_with_class`]: formato, trunk, destinazione,
+/// regole e classe per le uscite esterne sono controllati prima dell'unica
+/// scrittura, e la rigenerazione è una sola. Restituisce la rotta riletta.
+pub async fn patch_inbound(
+    state: &AppState,
+    tenant: &TenantContext,
+    name: &str,
+    patch: InboundRoutePatch,
+) -> Result<InboundRouteInfo, ServiceError> {
+    let current = get_inbound_route(state, tenant, name).await?;
+    let changes = InboundRouteChanges {
+        trunk: patch.trunk.unwrap_or(current.trunk),
+        did: patch.did.unwrap_or(current.did),
+        destination: patch.destination.unwrap_or(current.destination),
+    };
+    let external_class = patch.external_class.unwrap_or(current.external_class);
+    update_inbound_route_with_class(state, tenant, name, changes, external_class).await?;
+    get_inbound_route(state, tenant, name).await
+}
+
+/// La classe per le uscite esterne `class`, se c'è, esiste: altrimenti
+/// `ReferenceMissing` su `external_class` (422). Va chiamata prima della
+/// scrittura, così l'errore è della classe e non della destinazione.
+pub async fn check_external_class(
+    tenant: &TenantContext,
+    class: Option<&str>,
+) -> Result<(), ServiceError> {
+    let Some(class) = class else {
+        return Ok(());
+    };
+    let known = yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
+        .await
+        .map_err(ServiceError::internal)?;
+    if known.is_none() {
+        return Err(ServiceError::ReferenceMissing {
+            field: "external_class",
+            message: format!("la classe di servizio '{class}' non esiste"),
+        });
+    }
+    Ok(())
 }
 
 /// Nome dell'audio dell'avviso senza spazi ai lati; vuoto: nessun audio (il
@@ -554,7 +636,7 @@ pub async fn set_inbound_external_class(
 
 /// Rotta in uscita da cui una chiamata rinviata fuori è rifiutata: il trunk
 /// non accetta numeri non suoi e manca un CallerID di ripiego (Ruling 7).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct RefusedIdentity {
     pub route: String,
     pub trunk: String,

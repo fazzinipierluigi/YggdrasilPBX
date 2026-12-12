@@ -29,7 +29,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Paging, level: Level::Scrittura, operation: "page_groups.delete", route: "DELETE /{tenant}/page-groups/{name}" }
 }
 
-/// Vedi la nota su `NamePath` in `trunks.rs`.
+/// Vedi la nota su `NumberPath` in `queues.rs`.
 #[derive(Debug, Deserialize)]
 struct NamePath {
     name: String,

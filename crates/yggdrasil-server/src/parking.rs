@@ -43,7 +43,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Parking, level: Level::Scrittura, operation: "parking_lots.delete", route: "DELETE /{tenant}/parking-lots/{name}" }
 }
 
-/// Vedi la nota su `NamePath` in `trunks.rs`.
+/// Vedi la nota su `NumberPath` in `queues.rs`.
 #[derive(Debug, Deserialize)]
 struct NamePath {
     name: String,

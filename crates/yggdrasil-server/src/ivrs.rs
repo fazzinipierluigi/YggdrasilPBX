@@ -29,7 +29,7 @@ inventory::submit! {
     PermissionDeclaration { module: Module::Ivr, level: Level::Scrittura, operation: "ivrs.delete", route: "DELETE /{tenant}/ivrs/{name}" }
 }
 
-/// Vedi la nota su `NamePath` in `trunks.rs`.
+/// Vedi la nota su `NumberPath` in `queues.rs`.
 #[derive(Debug, Deserialize)]
 struct NamePath {
     name: String,

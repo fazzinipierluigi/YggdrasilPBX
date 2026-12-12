@@ -482,7 +482,11 @@ impl FromRequestParts<AppState> for V1Platform {
 pub struct V1Query<T>(pub T);
 
 /// Nomi dei parametri di query della v1, per attribuire l'errore al campo.
-const QUERY_FIELDS: [&str; 12] = [
+/// Quelli dei pezzi 1-6, poi quelli della configurazione del tenant (pezzo
+/// 7a, spec §7-§14: filtri degli elenchi e anteprima degli orari): i nomi
+/// nuovi stanno in fondo, così un messaggio che ne cita più d'uno si
+/// attribuisce come prima.
+const QUERY_FIELDS: &[&str] = &[
     "limit",
     "cursor",
     "q",
@@ -495,6 +499,14 @@ const QUERY_FIELDS: [&str; 12] = [
     "to",
     "direction",
     "outcome",
+    // Pezzo 7a.
+    "hot_desk",
+    "class_of_service",
+    "occupied",
+    "auth_mode",
+    "trunk",
+    "did",
+    "days",
 ];
 
 /// Campo a cui attribuire una query illeggibile: quello all'inizio del
@@ -540,7 +552,12 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for V1Query<T> {
 pub struct V1Json<T>(pub T);
 
 /// Nomi dei campi dei corpi della v1, per attribuire l'errore al campo.
-const BODY_FIELDS: [&str; 29] = [
+/// Quelli dei pezzi 1-6, poi quelli della configurazione del tenant (pezzo
+/// 7a, spec §7-§14), in fondo per non cambiare l'attribuzione di prima. Un
+/// campo sconosciuto (`deny_unknown_fields`) si attribuisce al primo campo
+/// noto citato nell'elenco «expected one of» del messaggio: è il limite
+/// segnato nel backlog (Ruling P16), i test non ne fissano il `field`.
+const BODY_FIELDS: &[&str] = &[
     "username",
     "display_name",
     "email",
@@ -570,6 +587,68 @@ const BODY_FIELDS: [&str; 29] = [
     "mode",
     "dnd",
     "status",
+    // Pezzo 7a: interni, PIN, legame utente, postazioni (§7-§8).
+    "number",
+    "outbound_caller_id",
+    "encryption",
+    "class_of_service",
+    "max_devices",
+    "mobile_number",
+    "hot_desk",
+    "can_record_sounds",
+    "record_mode",
+    "record_on_demand",
+    "allowed_networks",
+    "pin",
+    "user_id",
+    // Follow-me e filtro segretaria (§7.6).
+    "initial_ring_s",
+    "steps",
+    "confirm_external",
+    "secretaries",
+    "strategy",
+    "ring_seconds",
+    "pass_numbers",
+    "pass_extensions",
+    "no_answer",
+    // Trunk e listino (§9).
+    "host",
+    "port",
+    "auth_mode",
+    "caller_id",
+    "transport",
+    "max_channels",
+    "accepts_foreign_cli",
+    "tariff",
+    // Rotte, regole, gruppo «altrimenti», registrazione (§10-§11).
+    "pattern",
+    "strip",
+    "prepend",
+    "trunk",
+    "rules",
+    "trunks",
+    "did",
+    "destination",
+    "external_class",
+    "enabled",
+    "announce",
+    "announce_sound",
+    // Classi e orari (§12-§13).
+    "allowed_routes",
+    // Impostazioni, SMTP, modello dell'email (§14).
+    "timezone",
+    "language",
+    "default_country",
+    "cdr_retention_months",
+    "mask_external_names",
+    "cdr_default_path_view",
+    "security",
+    "user",
+    "subject",
+    "body",
+    // Mittente del server SMTP (§14): in fondo, dopo `body`, così un
+    // messaggio che cita `body` non cambia attribuzione.
+    "from",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del
