@@ -635,6 +635,10 @@ print("tenant-beta-creato");
 # - f4f-audit (sezione f4f, presenza e non disturbare): le voci di audit_log
 #   di acme con un'azione presence.* (azione, oggetto, attore), una per riga
 #   e precedute da "acme ".
+# - fm-copia <numero> (16i): la copia dello stato «attivo» del follow-me
+#   (follow_me.active_copy) dell'interno di acme, "copia=true" o
+#   "copia=false" ("copia=assente" senza follow-me): la v1 dà lo stato di
+#   AstDB, la sezione verifica che la copia lo segua.
 # shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
 recordings_js='
 const conn = new Mongo(process.env.MONGODB_URI);
@@ -858,6 +862,9 @@ if (op === "utenti") {
 } else if (op === "f4f-audit") {
     acme.audit_log.find({action: /^presence\./}).sort({at: 1, _id: 1})
         .forEach(e => print("acme " + e.action + " " + e.subject + " " + e.user));
+} else if (op === "fm-copia") {
+    const e = acme.extensions.findOne({_id: arg});
+    print("copia=" + (e && e.follow_me ? String(e.follow_me.active_copy) : "assente"));
 } else if (op === "impronta") {
     // Backup (sezione 16n). Argomento: "db" oppure "db:coll1,coll2". Una riga
     // per collezione con numero di documenti e SHA-256 dei documenti in
