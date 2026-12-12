@@ -294,6 +294,153 @@ pub async fn set_box(
     get_box(state, tenant, number).await
 }
 
+/// Modifica parziale della casella (API v1, Fase 4, pezzo 7b, spec §13): un
+/// campo assente resta com'è; per `pin`, `email` e `language` `Some(None)`
+/// toglie il valore (nessun PIN, nessun avviso, lingua del tenant). Niente
+/// `Debug` derivato: il PIN non deve finire in un log.
+#[derive(Clone, Default)]
+pub struct BoxPatch {
+    pub enabled: Option<bool>,
+    pub pin: Option<Option<String>>,
+    pub email: Option<Option<String>>,
+    pub attach: Option<bool>,
+    pub delete_after_email: Option<bool>,
+    pub language: Option<Option<Language>>,
+    pub max_seconds: Option<u32>,
+    pub max_messages: Option<u32>,
+    pub skip_pin_on_own_phone: Option<bool>,
+    pub on_no_answer: Option<bool>,
+    pub on_busy: Option<bool>,
+    pub on_unavailable: Option<bool>,
+    pub ring_seconds: Option<u32>,
+}
+
+impl std::fmt::Debug for BoxPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pin = self
+            .pin
+            .as_ref()
+            .map(|pin| if pin.is_some() { "***" } else { "null" });
+        f.debug_struct("BoxPatch")
+            .field("enabled", &self.enabled)
+            .field("pin", &pin)
+            .field("email", &self.email.as_ref().map(|email| email.is_some()))
+            .field("attach", &self.attach)
+            .field("delete_after_email", &self.delete_after_email)
+            .field("language", &self.language)
+            .field("max_seconds", &self.max_seconds)
+            .field("max_messages", &self.max_messages)
+            .field("skip_pin_on_own_phone", &self.skip_pin_on_own_phone)
+            .field("on_no_answer", &self.on_no_answer)
+            .field("on_busy", &self.on_busy)
+            .field("on_unavailable", &self.on_unavailable)
+            .field("ring_seconds", &self.ring_seconds)
+            .finish()
+    }
+}
+
+impl BoxPatch {
+    /// Nessun campo da cambiare.
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+            && self.pin.is_none()
+            && self.email.is_none()
+            && self.attach.is_none()
+            && self.delete_after_email.is_none()
+            && self.language.is_none()
+            && self.max_seconds.is_none()
+            && self.max_messages.is_none()
+            && self.skip_pin_on_own_phone.is_none()
+            && self.on_no_answer.is_none()
+            && self.on_busy.is_none()
+            && self.on_unavailable.is_none()
+            && self.ring_seconds.is_none()
+    }
+}
+
+/// Modifica parziale della casella dell'interno `number` e delle sue
+/// opzioni (vedi [`BoxPatch`]): legge la casella (o quella spenta
+/// predefinita), unisce, valida tutto prima di scrivere, scrive casella e
+/// opzioni e rigenera una volta. `NotFound` se l'interno non esiste;
+/// `Invalid` sul campo per un valore fuori regola, senza aver scritto
+/// nulla; `InUse` se la spegne mentre una destinazione la cita.
+pub async fn patch_box(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    patch: BoxPatch,
+) -> Result<BoxStatus, ServiceError> {
+    let extension = require_extension(tenant, number).await?;
+    let current = domain::get_box(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .unwrap_or_else(|| VoicemailBox::new(number));
+    let mut mailbox = current.clone();
+    if let Some(enabled) = patch.enabled {
+        mailbox.enabled = enabled;
+    }
+    if let Some(pin) = patch.pin {
+        mailbox.pin = pin.map(|pin| Secret::new(&pin)).unwrap_or_default();
+    }
+    if let Some(email) = patch.email {
+        mailbox.email = email
+            .map(|email| email.trim().to_string())
+            .filter(|email| !email.is_empty());
+    }
+    if let Some(attach) = patch.attach {
+        mailbox.attach = attach;
+    }
+    if let Some(delete_after_email) = patch.delete_after_email {
+        mailbox.delete_after_email = delete_after_email;
+    }
+    if let Some(language) = patch.language {
+        mailbox.language = language;
+    }
+    if let Some(max_seconds) = patch.max_seconds {
+        mailbox.max_seconds = max_seconds;
+    }
+    if let Some(max_messages) = patch.max_messages {
+        mailbox.max_messages = max_messages;
+    }
+    if let Some(skip) = patch.skip_pin_on_own_phone {
+        mailbox.skip_pin_on_own_phone = skip;
+    }
+    let mut fallbacks = extension.voicemail_fallbacks();
+    if let Some(value) = patch.on_no_answer {
+        fallbacks.on_no_answer = value;
+    }
+    if let Some(value) = patch.on_busy {
+        fallbacks.on_busy = value;
+    }
+    if let Some(value) = patch.on_unavailable {
+        fallbacks.on_unavailable = value;
+    }
+    if let Some(value) = patch.ring_seconds {
+        fallbacks.ring_seconds = value;
+    }
+    // Tutto prima della prima scrittura, con le stesse regole di
+    // `domain::set_box`: un PIN rimasto quello salvato segue le regole del
+    // telefono.
+    let unchanged_pin = !mailbox.pin.is_empty() && mailbox.pin == current.pin;
+    if unchanged_pin {
+        domain::stored_box_validation(&mailbox).map_err(write_error)?;
+    } else {
+        domain::box_validation(&mailbox).map_err(write_error)?;
+    }
+    fallbacks.validate().map_err(write_error)?;
+    domain::set_box(&tenant.db, &mailbox)
+        .await
+        .map_err(write_error)?;
+    if !set_voicemail_fallbacks(&tenant.db, number, &fallbacks)
+        .await
+        .map_err(write_error)?
+    {
+        return Err(ServiceError::NotFound);
+    }
+    regenerate_and_reload(state).await?;
+    get_box(state, tenant, number).await
+}
+
 /// Le caselle configurate, per interno, con i contatori dei messaggi.
 pub async fn list_boxes(
     state: &AppState,
@@ -401,6 +548,30 @@ pub async fn messages(
         });
     }
     Ok(rows)
+}
+
+/// La riga del messaggio `id` della casella dell'interno `number` (API v1,
+/// spec §13): la prima copia nelle due cartelle, come lo spool (prima i
+/// nuovi, poi i vecchi, per indice). `NotFound` se l'interno non ha una
+/// casella o il messaggio non c'è. Le azioni sulla riga danno `Modified` se
+/// nel frattempo è cambiata.
+pub async fn locate(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    id: &str,
+) -> Result<MessageRef, ServiceError> {
+    let spool_box = configured_box(state, tenant, number).await?;
+    let messages = blocking(move || spool::list(&spool_box)).await?;
+    messages
+        .into_iter()
+        .find(|message| message.id == id)
+        .map(|message| MessageRef {
+            folder: message.folder,
+            index: message.index,
+            id: message.id,
+        })
+        .ok_or(ServiceError::NotFound)
 }
 
 /// L'audio della riga `message` della casella `number`, con la voce di
