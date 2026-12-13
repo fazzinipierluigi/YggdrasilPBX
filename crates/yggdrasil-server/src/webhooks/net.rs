@@ -58,11 +58,16 @@ pub struct DestinationPolicy {
     /// `http://`. Non apre gli altri indirizzi `forbidden`.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub allow_loopback: bool,
+    /// Il loopback conta come indirizzo `internal`: ammesso solo in una rete
+    /// aperta che lo contiene (`127.0.0.0/8` nei test). Serve a provare
+    /// l'apertura e la chiusura delle reti con un destinatario locale.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub loopback_as_internal: bool,
     /// Radice (PEM) da fidare oltre al verificatore della piattaforma.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub extra_root_pem: Option<Arc<Vec<u8>>>,
     /// Risoluzione dei nomi a mano: `None` come risposta lascia il
-    /// risolutore del sistema.
+    /// risolutore del sistema, un elenco vuoto vale «nome non risolto».
     #[cfg(any(test, feature = "test-fixtures"))]
     #[allow(clippy::type_complexity)]
     pub lookup: Option<Arc<dyn Fn(&str) -> Option<Vec<IpAddr>> + Send + Sync>>,
@@ -207,8 +212,14 @@ fn in_open_network(ip: IpAddr, tenant: &str, networks: &[OpenNetwork]) -> bool {
     })
 }
 
-/// Il loopback della politica dei test; sempre `false` in produzione.
-fn test_loopback(ip: IpAddr, policy: &DestinationPolicy) -> bool {
+/// Il loopback secondo la politica dei test: `None` se la politica non lo
+/// tocca (sempre in produzione).
+fn test_loopback(
+    ip: IpAddr,
+    tenant: &str,
+    networks: &[OpenNetwork],
+    policy: &DestinationPolicy,
+) -> Option<Admission> {
     #[cfg(any(test, feature = "test-fixtures"))]
     {
         let loopback = match ip {
@@ -217,12 +228,25 @@ fn test_loopback(ip: IpAddr, policy: &DestinationPolicy) -> bool {
                 v6.is_loopback() || embedded_v4(v6).is_some_and(|v4| v4.is_loopback())
             }
         };
-        policy.allow_loopback && loopback
+        if !loopback {
+            return None;
+        }
+        if policy.allow_loopback {
+            return Some(Admission::OpenInternal);
+        }
+        if policy.loopback_as_internal {
+            return Some(if in_open_network(ip, tenant, networks) {
+                Admission::OpenInternal
+            } else {
+                Admission::Denied
+            });
+        }
+        None
     }
     #[cfg(not(any(test, feature = "test-fixtures")))]
     {
-        let _ = (ip, policy);
-        false
+        let _ = (ip, tenant, networks, policy);
+        None
     }
 }
 
@@ -232,8 +256,8 @@ fn admission(
     networks: &[OpenNetwork],
     policy: &DestinationPolicy,
 ) -> Admission {
-    if test_loopback(ip, policy) {
-        return Admission::OpenInternal;
+    if let Some(admission) = test_loopback(ip, tenant, networks, policy) {
+        return admission;
     }
     match classify(ip) {
         AddressClass::Forbidden => Admission::Denied,
@@ -331,6 +355,9 @@ impl TenantResolver {
         if let Some(lookup) = &self.shared.policy().lookup
             && let Some(addrs) = lookup(host)
         {
+            if addrs.is_empty() {
+                return Err(LookupFailed);
+            }
             return Ok(addrs);
         }
         let found = tokio::net::lookup_host((host, 0))
@@ -396,6 +423,15 @@ fn build_client(
 }
 
 impl ClientCache {
+    /// Toglie tutti i client: i successivi si ricostruiscono alla prima
+    /// richiesta, con un pool vuoto.
+    pub fn clear(&self) {
+        self.clients
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Il client del tenant per lo schema dato (`https`), costruito alla
     /// prima richiesta: risolutore del tenant (reti aperte lette a ogni
     /// risoluzione), nessun redirect, nessun proxy, tempi di `WebhookTimings`,
@@ -841,6 +877,24 @@ mod tests {
             check_addresses(&[ip("8.8.8.8")], false, "acme", &[], &policy),
             Err(DestinationError::Insecure)
         );
+    }
+
+    #[test]
+    fn test_policy_loopback_as_internal_needs_network() {
+        let policy = DestinationPolicy {
+            loopback_as_internal: true,
+            ..DestinationPolicy::default()
+        };
+        let open = [net("127.0.0.0/8", Some(&["acme"]))];
+        assert!(!admitted(ip("127.0.0.1"), "acme", &[], &policy));
+        assert!(admitted(ip("127.0.0.1"), "acme", &open, &policy));
+        assert!(!admitted(ip("127.0.0.1"), "beta", &open, &policy));
+        assert_eq!(
+            check_addresses(&[ip("127.0.0.1")], false, "acme", &open, &policy),
+            Ok(())
+        );
+        // Gli altri `forbidden` restano chiusi.
+        assert!(!admitted(ip("169.254.169.254"), "acme", &open, &policy));
     }
 
     #[test]

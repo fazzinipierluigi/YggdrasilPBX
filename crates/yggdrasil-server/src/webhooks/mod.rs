@@ -171,12 +171,22 @@ impl WebhooksShared {
             .clone()
     }
 
-    /// Sostituisce le reti aperte (vale dalla connessione successiva).
+    /// Sostituisce le reti aperte. Se l'elenco cambia svuota anche i client
+    /// dei tenant: le connessioni keep-alive già nel pool non passano dal
+    /// risolutore, e una rete chiusa deve valere anche per loro. I client tolti
+    /// chiudono il pool quando finiscono le richieste in volo. Lo stesso
+    /// elenco riscritto (la rilettura periodica) non tocca il pool.
     pub fn set_networks(&self, networks: Vec<OpenNetwork>) {
-        *self
+        let mut current = self
             .networks
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(networks);
+            .unwrap_or_else(PoisonError::into_inner);
+        if **current == networks {
+            return;
+        }
+        *current = Arc::new(networks);
+        drop(current);
+        self.clients.clear();
     }
 
     /// Cache dei webhook per tenant.
@@ -344,6 +354,32 @@ mod shared_tests {
             ..DestinationPolicy::default()
         });
         assert!(shared.policy().allow_loopback);
+    }
+
+    /// Un elenco di reti diverso svuota i client dei tenant; lo stesso
+    /// elenco li lascia.
+    #[test]
+    fn changed_networks_drop_clients() {
+        let shared = WebhooksShared::default();
+        let open = || {
+            vec![OpenNetwork {
+                network: yggdrasil_telephony::security::Cidr::parse("10.0.0.0/8").unwrap(),
+                tenants: None,
+            }]
+        };
+        let cached = |shared: &WebhooksShared| shared.clients.clients.lock().unwrap().len();
+        shared.clients().client_for(&shared, "acme", true).unwrap();
+        shared.clients().client_for(&shared, "beta", false).unwrap();
+        assert_eq!(cached(&shared), 2);
+        shared.set_networks(Vec::new());
+        assert_eq!(cached(&shared), 2, "elenco uguale (vuoto)");
+        shared.set_networks(open());
+        assert_eq!(cached(&shared), 0, "rete aperta");
+        shared.clients().client_for(&shared, "acme", true).unwrap();
+        shared.set_networks(open());
+        assert_eq!(cached(&shared), 1, "elenco uguale");
+        shared.set_networks(Vec::new());
+        assert_eq!(cached(&shared), 0, "rete chiusa");
     }
 
     /// Una prova alla volta per webhook, liberata alla `Drop` del guard.

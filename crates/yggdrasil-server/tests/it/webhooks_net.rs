@@ -1,4 +1,4 @@
-//! Rete in uscita dei webhook (Task 2): `deliver` contro destinatari axum
+//! Rete in uscita dei webhook: `deliver` contro destinatari axum
 //! locali, con la politica dei test (loopback, radice TLS di prova, risolutore
 //! a mano). Nessuna richiesta verso Internet.
 
@@ -229,6 +229,7 @@ async fn https_with_test_root() {
         allow_loopback: true,
         extra_root_pem: Some(Arc::new(pki.ca_pem.clone().into_bytes())),
         lookup: Some(localhost_lookup()),
+        ..Default::default()
     };
     let shared = shared(policy, quick());
 
@@ -249,6 +250,7 @@ async fn https_without_root_is_tls() {
         allow_loopback: true,
         extra_root_pem: None,
         lookup: Some(localhost_lookup()),
+        ..Default::default()
     };
     let shared = shared(policy, quick());
 
@@ -396,6 +398,7 @@ async fn resolver_blocks_forbidden_answer() {
         allow_loopback: false,
         extra_root_pem: None,
         lookup: Some(lookup_to("vietato.test", &["127.0.0.1"])),
+        ..Default::default()
     };
     let shared = shared(policy, quick());
 
@@ -422,10 +425,16 @@ async fn resolver_rejects_mixed_answer() {
 
 #[tokio::test]
 async fn unresolvable_name_is_dns() {
-    let (addr, _) = connection_counter().await;
-    let shared = shared(DestinationPolicy::default(), quick());
+    let (addr, count) = connection_counter().await;
+    // Il risolutore di prova risponde «non risolto»: nessuna query DNS esce
+    // dall'host.
+    let policy = DestinationPolicy {
+        lookup: Some(lookup_to("nome-che-non-esiste.test", &[])),
+        ..Default::default()
+    };
+    let shared = shared(policy, quick());
     let target = reqwest::Url::parse(&format!(
-        "https://nome-che-non-esiste.invalid:{}/",
+        "https://nome-che-non-esiste.test:{}/",
         addr.port()
     ))
     .unwrap();
@@ -433,6 +442,7 @@ async fn unresolvable_name_is_dns() {
     let outcome = send(&shared, &target).await;
 
     assert_eq!(outcome.error, Some(AttemptError::Dns), "{outcome:?}");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -514,41 +524,76 @@ async fn env_proxy_ignored() {
     assert_eq!(proxy_count.load(Ordering::SeqCst), 0);
 }
 
+/// Politica dei test in cui il loopback è `internal`: `interno.test` vi
+/// risolve e passa solo con `127.0.0.0/8` aperta per il tenant.
+fn loopback_internal() -> DestinationPolicy {
+    DestinationPolicy {
+        loopback_as_internal: true,
+        lookup: Some(lookup_to("interno.test", &["127.0.0.1"])),
+        ..Default::default()
+    }
+}
+
+fn loopback_network() -> OpenNetwork {
+    OpenNetwork {
+        network: Cidr::parse("127.0.0.0/8").unwrap(),
+        tenants: Some(vec!["acme".to_string()]),
+    }
+}
+
 #[tokio::test]
 async fn client_per_tenant_reads_networks_live() {
-    // 192.0.2.1 (TEST-NET-1) è `internal`: ammesso solo in una rete aperta.
-    let policy = DestinationPolicy {
-        lookup: Some(lookup_to("interno.test", &["192.0.2.1"])),
-        ..Default::default()
-    };
+    let (addr, count) = connection_counter().await;
     let timings = WebhookTimings {
         connect: Duration::from_millis(300),
         request: Duration::from_millis(600),
         ..WebhookTimings::default()
     };
-    let shared = shared(policy, timings);
-    let target = reqwest::Url::parse("http://interno.test:18100/hook").unwrap();
+    let shared = shared(loopback_internal(), timings);
+    let target = url("http", "interno.test", addr);
 
     let closed = send(&shared, &target).await;
     assert_eq!(closed.error, Some(AttemptError::BlockedAddress));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
 
-    shared.set_networks(vec![OpenNetwork {
-        network: Cidr::parse("192.0.2.0/24").unwrap(),
-        tenants: Some(vec!["acme".to_string()]),
-    }]);
-    // Stesso client del tenant: la rete aperta vale dalla connessione
-    // successiva. Il destinatario non esiste, ma l'errore non è più il blocco.
+    shared.set_networks(vec![loopback_network()]);
+    // La rete aperta vale dalla connessione successiva. Il destinatario non
+    // risponde, ma l'errore non è più il blocco.
     let open = send(&shared, &target).await;
-    assert!(
-        matches!(
-            open.error,
-            Some(AttemptError::Connect | AttemptError::Timeout)
-        ),
-        "{open:?}"
-    );
+    assert_eq!(open.error, Some(AttemptError::Timeout), "{open:?}");
+    assert_eq!(count.load(Ordering::SeqCst), 1);
 
     // Un altro tenant non vede la rete.
     let request = signed(&generate_secret());
     let other = deliver(&shared, "beta", &target, &request, BODY).await;
     assert_eq!(other.error, Some(AttemptError::BlockedAddress));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+/// Chiudere una rete ferma anche le connessioni keep-alive già nel pool del
+/// client del tenant: il tentativo successivo passa dal risolutore e trova
+/// la rete chiusa.
+#[tokio::test]
+async fn closing_network_drops_pooled_connections() {
+    let (addr, recorder) = recording_receiver().await;
+    let shared = shared(loopback_internal(), quick());
+    let target = url("http", "interno.test", addr);
+    shared.set_networks(vec![loopback_network()]);
+
+    // Due invii: il secondo riusa la connessione del primo.
+    for _ in 0..2 {
+        let outcome = send(&shared, &target).await;
+        assert_eq!(outcome.error, None, "{outcome:?}");
+        assert_eq!(outcome.status_code, Some(200));
+    }
+
+    shared.set_networks(Vec::new());
+    let closed = send(&shared, &target).await;
+
+    assert_eq!(
+        closed.error,
+        Some(AttemptError::BlockedAddress),
+        "{closed:?}"
+    );
+    assert_eq!(recorder.seen.lock().unwrap().len(), 2);
 }
