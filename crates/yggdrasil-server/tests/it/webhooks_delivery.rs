@@ -961,7 +961,16 @@ async fn tenant_inactive_waits() {
 #[tokio::test]
 async fn suspends_after_ten_failures() {
     let fx = fixture().await;
-    prepare(&fx.state, fast());
+    // Nessuna rilettura periodica durante il test: la cache deve sapere della
+    // sospensione dall'`invalidate` dopo la chiusura, non dal giro di
+    // `refresh`.
+    prepare(
+        &fx.state,
+        WebhookTimings {
+            refresh: Duration::from_secs(600),
+            ..fast()
+        },
+    );
     let admin = admin(&fx).await;
     let (addr, rx) = receiver().await;
     rx.always(status(500));
@@ -1421,6 +1430,7 @@ async fn logs_never_carry_query_secret_or_body() {
     }
     assert_eq!(codes[0], "http_status");
     assert_eq!(codes[1], "connect");
+    assert_eq!(codes[2], "tls");
     stop(&fx.state, handle).await;
 
     let logs = capture.text();

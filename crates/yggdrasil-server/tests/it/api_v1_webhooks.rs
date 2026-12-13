@@ -593,6 +593,20 @@ async fn create_validation() {
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(reply.code(), "validation");
     }
+    // Un campo del tipo sbagliato: 422 sul campo che il codice indica.
+    for (body, field) in [
+        (json!({"url": 5, "events": ["call.*"]}), "url"),
+        (json!({"url": URL, "events": "call.*"}), "events"),
+        (
+            json!({"url": URL, "events": ["call.*"], "enabled": "si"}),
+            "enabled",
+        ),
+    ] {
+        let reply = env.call("POST", &uri, Some(body.clone())).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(reply.code(), "validation", "{body}");
+        assert_eq!(reply.field(), Some(field), "{body}: {}", reply.body);
+    }
     // Un URL con descrizione vuota vale assente.
     let created = env
         .call(
@@ -681,6 +695,9 @@ async fn patch_rules() {
         (json!({"url": null}), "url"),
         (json!({"events": null}), "events"),
         (json!({"enabled": null}), "enabled"),
+        // Tipo sbagliato.
+        (json!({"enabled": "si"}), "enabled"),
+        (json!({"url": 5}), "url"),
     ] {
         let reply = env.call("PATCH", &uri, Some(body.clone())).await;
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
@@ -952,9 +969,13 @@ async fn ping_200_and_409() {
     sink.hold_ms.store(800, Ordering::SeqCst);
     let first = env.call("POST", &uri, None);
     let second = async {
-        while sink.hits.load(Ordering::SeqCst) < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while sink.hits.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("la prima prova arriva al destinatario entro 10 s");
         env.call("POST", &uri, None).await
     };
     let (first, second) = tokio::join!(first, second);
@@ -1210,6 +1231,27 @@ async fn retry_202_and_409s() {
     let audit = env.cfx.audit("webhook.delivery_retry").await;
     assert_eq!(audit.len(), 1);
     assert!(audit[0].subject.contains(&failed), "{}", audit[0].subject);
+
+    // Con `PersonalData: Lettura` il 202 mostra la busta (P8).
+    add_role(
+        &env.cfx.fx,
+        "scrittori",
+        20,
+        &[
+            (Module::Applications, Level::Scrittura),
+            (Module::ActiveCalls, Level::Elenco),
+            (Module::PersonalData, Level::Lettura),
+        ],
+    )
+    .await;
+    let writer = env.cfx.session("scrittore", &["scrittori"]).await;
+    let open = insert_delivery(&env, &id, &app, DeliveryStatus::Failed, EnvelopeView::Full).await;
+    let shown = send(&env.router, "POST", &retry(&id, &open), &writer, None).await;
+    assert_eq!(shown.status, StatusCode::ACCEPTED, "{}", shown.body);
+    assert_eq!(shown.body["status"], "pending");
+    assert_eq!(shown.body["payload_hidden"], false);
+    assert!(shown.body["payload"].is_object(), "{}", shown.body);
+    assert_eq!(shown.body["payload"]["data"]["from"], "+393331234567");
 
     // Una consegna `pending` o `delivered`: 409 `conflict`.
     let again = env.call("POST", &retry(&id, &failed), None).await;
