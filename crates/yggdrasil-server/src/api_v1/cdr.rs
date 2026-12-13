@@ -194,6 +194,7 @@ impl CdrFilterQuery {
             to: self.to.map(at),
             direction: self.direction,
             outcome: self.outcome,
+            extension: None,
         }
     }
 }

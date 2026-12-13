@@ -330,6 +330,7 @@ fn no_filter() -> CdrFilter {
         to: None,
         direction: None,
         outcome: None,
+        extension: None,
     }
 }
 

@@ -9,7 +9,7 @@ use futures::TryStreamExt;
 use futures::future::try_join_all;
 use mongodb::Database;
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::{Bson, Document, doc};
+use mongodb::bson::{Bson, DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use yggdrasil_db::is_duplicate_key_error;
@@ -231,7 +231,7 @@ pub async fn link_user(
         extensions
             .update_one(
                 doc! { "_id": extension },
-                doc! { "$unset": { "user_id": "" } },
+                doc! { "$unset": { "user_id": "", "user_linked_at": "" } },
             )
             .await
             .map_err(TelephonyError::from)?;
@@ -261,6 +261,16 @@ pub async fn link_user(
     {
         return Err(LinkError::ExtensionTaken);
     }
+    // `user_linked_at` (da dove parte lo storico della Web CTI) si scrive solo
+    // quando l'utente cambia davvero: rifare lo stesso legame non lo rinnova.
+    let already_linked = existing
+        .get_str("user_id")
+        .is_ok_and(|current| current == user_id);
+    let set = if already_linked {
+        doc! { "user_id": user_id }
+    } else {
+        doc! { "user_id": user_id, "user_linked_at": DateTime::now() }
+    };
     // Il filtro ripete i controlli: un legame o una postazione arrivati nel
     // frattempo non vengono sovrascritti.
     let result = extensions
@@ -270,7 +280,7 @@ pub async fn link_user(
                 "hot_desk": { "$ne": true },
                 "user_id": { "$in": [Bson::Null, user_id] },
             },
-            doc! { "$set": { "user_id": user_id } },
+            doc! { "$set": set },
         )
         .await;
     match result {
@@ -345,7 +355,7 @@ async fn purge_one(db: &Database, user_id: &str) -> Result<(u64, u64), Telephony
         .collection::<Document>(EXTENSIONS)
         .update_many(
             doc! { "user_id": user_id },
-            doc! { "$unset": { "user_id": "" } },
+            doc! { "$unset": { "user_id": "", "user_linked_at": "" } },
         )
         .await?
         .modified_count;

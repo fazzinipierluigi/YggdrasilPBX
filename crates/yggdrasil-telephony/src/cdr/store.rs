@@ -27,6 +27,10 @@ pub struct CdrFilter {
     pub to: Option<DateTime>,
     pub direction: Option<Direction>,
     pub outcome: Option<OutcomeKind>,
+    /// Solo le chiamate che coinvolgono questo interno (`search_extensions`,
+    /// compresi gli interni fatti squillare): sempre in `$and` con gli altri
+    /// filtri, mai dentro l'`$or` della ricerca per numero.
+    pub extension: Option<String>,
 }
 
 /// Salva il record; un `_id` già presente viene sostituito.
@@ -69,6 +73,9 @@ fn build_query(filter: &CdrFilter) -> Document {
             alternatives.push(doc! { "search_numbers": { "$in": wanted } });
         }
         query.insert("$or", alternatives);
+    }
+    if let Some(extension) = filter.extension.as_deref() {
+        query.insert("$and", vec![doc! { "search_extensions": extension }]);
     }
     query
 }
@@ -212,4 +219,58 @@ pub(crate) fn ttl_index(expire_after: Duration) -> IndexModel {
                 .build(),
         )
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filter() -> CdrFilter {
+        CdrFilter {
+            number: None,
+            numbers_allowed: false,
+            default_country: "IT".to_string(),
+            from: None,
+            to: None,
+            direction: None,
+            outcome: None,
+            extension: None,
+        }
+    }
+
+    /// Il filtro sull'interno sta in `$and` con tutto il resto e mai
+    /// dentro l'`$or` della ricerca: una ricerca per un numero qualunque non
+    /// può uscire dall'interno (spec §13.1).
+    #[test]
+    fn extension_filter_is_anded() {
+        let mut with_number = filter();
+        with_number.number = Some("102".to_string());
+        with_number.numbers_allowed = true;
+        with_number.extension = Some("101".to_string());
+        let query = build_query(&with_number);
+        let and = query.get_array("$and").expect("$and");
+        assert!(and.contains(&mongodb::bson::Bson::Document(
+            doc! { "search_extensions": "101" }
+        )));
+        // La ricerca resta nel suo `$or`, senza il filtro dell'interno.
+        let or = query.get_array("$or").expect("$or");
+        assert_eq!(or.len(), 2);
+        assert!(!or.contains(&mongodb::bson::Bson::Document(
+            doc! { "search_extensions": "101" }
+        )));
+        // Senza ricerca la condizione c'è lo stesso.
+        let mut only = filter();
+        only.extension = Some("101".to_string());
+        let query = build_query(&only);
+        assert!(
+            query
+                .get_array("$and")
+                .expect("$and")
+                .contains(&mongodb::bson::Bson::Document(
+                    doc! { "search_extensions": "101" }
+                ))
+        );
+        // Senza filtro nessun `$and`.
+        assert!(!build_query(&filter()).contains_key("$and"));
+    }
 }

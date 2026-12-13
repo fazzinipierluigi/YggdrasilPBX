@@ -1,18 +1,32 @@
-//! Tipi della Web CTI, la pagina «Il mio telefono» dell'utente (Fase 4,
-//! pezzo 11, spec §9.1): quello che il servizio sottile `services::cti`
-//! restituisce a server function e rotte interne. Qui solo i tipi e le
-//! costanti, nessuna funzione asincrona: le funzioni (`own_extension`,
-//! `overview`, `history`, `voicemail_*`, …) le scrive il Task 2 nello stesso
-//! file, senza cambiare questi contratti.
+//! Servizio sottile della Web CTI, la pagina «Il mio telefono» dell'utente
+//! (Fase 4, pezzo 11, spec §9): i tipi che restituisce a server function e
+//! rotte interne e le funzioni che compongono i servizi di oggi (controllo
+//! delle chiamate, presenza, storico, segreteria, rubriche). Le regole
+//! restano in quei servizi; qui solo l'interno dell'utente, l'ambito
+//! `Only(<interno>)` e la forma dei dati.
 //!
-//! L'interno non è mai un argomento delle funzioni: viene dal legame
-//! utente-interno, letto in ogni richiesta.
+//! L'interno non è mai un argomento di chi chiama: viene dal legame
+//! utente-interno ([`own_extension`]), letto in ogni richiesta. I numeri e i
+//! nomi delle proprie chiamate, dei propri messaggi e del proprio storico
+//! sono sempre in chiaro (spec §9.4). Nei log solo slug, `user_id` e codici.
 
+use super::call_control::{self, CallScope, ControlledCallView, in_snapshot, valid_target};
+use super::page::{Page, PageRequest};
+use super::{ServiceError, cdr, contacts, personal_contacts, presence, voicemail};
+use crate::calls::ControlState;
 use crate::events::model::ExtensionStateData;
 use crate::services::presence::PresenceView;
-use mongodb::bson::DateTime;
-use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
+use crate::tenant::{AppState, TenantContext};
+use crate::voicemail::spool::Folder;
+use mongodb::bson::{DateTime, Document, doc};
+use serde_json::Value;
+use yggdrasil_acl::Level;
+use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, OutcomeKind, Party};
+use yggdrasil_telephony::cdr::store::CdrFilter;
 use yggdrasil_telephony::contacts::Contact;
+use yggdrasil_telephony::extension::{EXTENSIONS_COLLECTION, find_extension};
+use yggdrasil_telephony::provisioning::directory::store::load_directory_settings;
+use yggdrasil_telephony::voicemail as voicemail_domain;
 
 /// Connessioni WebSocket aperte al più per utente (chiave `cti:<user_id>`
 /// nel contatore del bus).
@@ -23,6 +37,10 @@ pub const HISTORY_LIMIT: u64 = 25;
 pub const CONTACTS_LIMIT: u64 = 50;
 /// Caratteri al più della ricerca (storico e contatti).
 pub const MAX_SEARCH: usize = 40;
+/// Caratteri al più di un id di chiamata o di messaggio.
+const MAX_ID: usize = 64;
+/// Millisecondi di un giorno.
+const DAY_MS: i64 = 86_400_000;
 
 /// L'interno legato all'utente della sessione.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,9 +229,513 @@ pub struct CtiContacts {
     pub next_after: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Funzioni pure
+// ---------------------------------------------------------------------------
+
+/// Il numero digitato com'è dal telefono, ripulito (spec §11.2): `trim`,
+/// via spazi, `-`, `.`, `/`, `(` e `)`; il risultato deve essere
+/// componibile ([`valid_target`]), altrimenti `Invalid` su `to`. Nessuna
+/// traduzione di prefissi.
+pub fn dialable(raw: &str) -> Result<String, ServiceError> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.' | '/' | '(' | ')'))
+        .collect();
+    if valid_target(&cleaned) {
+        Ok(cleaned)
+    } else {
+        Err(ServiceError::Invalid {
+            field: "to",
+            message: yggdrasil_ui::cti::ERR_INVALID_NUMBER.to_string(),
+        })
+    }
+}
+
+/// `id` di una chiamata o di un messaggio: `^[0-9A-Za-z._-]{1,64}$`. Un id
+/// che non lo è non arriva mai ai servizi né al disco.
+pub fn valid_id(id: &str) -> bool {
+    (1..=MAX_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A quale argomento di `changed` appartiene un evento del tenant, per la
+/// connessione del proprio interno `own` (spec §10.4); `None`: nessuno.
+/// `data` è la busta `full`. `known_call`: l'id della chiamata è già stato
+/// avvisato alla connessione (così arrivano anche il `call.ended` e il
+/// passaggio di mano di un trasferimento, quando `own` non è più una
+/// parte); `held_by_me`: il registro dice che `own` ha messo in attesa.
+pub fn topic_of(
+    kind: &str,
+    data: &Value,
+    own: &str,
+    known_call: bool,
+    held_by_me: bool,
+) -> Option<Topic> {
+    let own_extension = || data.get("extension").and_then(Value::as_str) == Some(own);
+    if kind.starts_with("call.") {
+        let mine = data.get("call").is_some_and(|call| in_snapshot(call, own));
+        return (mine || known_call || held_by_me).then_some(Topic::Calls);
+    }
+    match kind {
+        "extension.state" if own_extension() => Some(Topic::Extension),
+        "presence.changed" if own_extension() => Some(Topic::Presence),
+        _ => None,
+    }
+}
+
+/// Da quando parte lo storico: il più recente fra «adesso meno il periodo»
+/// e il momento del legame. `All` senza legame: dall'inizio (`None`).
+pub fn history_from(
+    period: Period,
+    linked_at: Option<DateTime>,
+    now: DateTime,
+) -> Option<DateTime> {
+    let days = match period {
+        Period::Days7 => 7,
+        Period::Days30 => 30,
+        Period::Days90 => 90,
+        Period::All => return linked_at,
+    };
+    let start = DateTime::from_millis(now.timestamp_millis().saturating_sub(days * DAY_MS));
+    Some(linked_at.map_or(start, |linked| start.max(linked)))
+}
+
+// ---------------------------------------------------------------------------
+// Conversioni
+// ---------------------------------------------------------------------------
+
+fn party_of(party: &Party) -> CtiParty {
+    let non_empty = |value: &str| (!value.trim().is_empty()).then(|| value.to_string());
+    CtiParty {
+        kind: serde_json::to_value(party.kind)
+            .ok()
+            .and_then(|kind| kind.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        number: non_empty(&party.number),
+        name: party.name.as_deref().and_then(non_empty),
+    }
+}
+
+/// Una parte della chiamata come l'istantanea la serializza.
+fn party_of_json(party: Option<&Value>) -> CtiParty {
+    let text = |key: &str| {
+        party
+            .and_then(|party| party.get(key))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+    };
+    CtiParty {
+        kind: text("kind").unwrap_or_else(|| "external".to_string()),
+        number: text("number"),
+        name: text("name"),
+    }
+}
+
+fn is_own_party(party: Option<&Value>, own: &str) -> bool {
+    party.is_some_and(|party| {
+        party.get("kind").and_then(Value::as_str) == Some("extension")
+            && party.get("number").and_then(Value::as_str) == Some(own)
+    })
+}
+
+fn date_of(call: &Value, key: &str) -> Option<DateTime> {
+    call.get(key)
+        .and_then(Value::as_str)
+        .and_then(|text| DateTime::parse_rfc3339_str(text).ok())
+}
+
+/// Verso e altra parte di una chiamata dell'istantanea, dal proprio
+/// interno: se `own` chiama, l'altra parte è chi è chiamato; altrimenti chi
+/// chiama.
+fn sides(call: &Value, own: &str) -> (CtiDirection, CtiParty) {
+    if is_own_party(call.get("caller"), own) {
+        (CtiDirection::Out, party_of_json(call.get("callee")))
+    } else {
+        (CtiDirection::In, party_of_json(call.get("caller")))
+    }
+}
+
+fn cti_call(view: ControlledCallView, own: &str) -> CtiCall {
+    let call = view.call.unwrap_or(Value::Null);
+    let (direction, other) = sides(&call, own);
+    let held_by_me = view.held_by.as_deref() == Some(own);
+    let state = match view.state {
+        ControlState::Ringing => CtiCallState::Ringing,
+        ControlState::Talking if view.held_by.is_some() => CtiCallState::Held,
+        ControlState::Talking => CtiCallState::Talking,
+        ControlState::Consulting => CtiCallState::Consulting,
+        ControlState::Transferring => CtiCallState::Transferring,
+    };
+    CtiCall {
+        id: view.id,
+        direction,
+        other,
+        state,
+        held_by_me,
+        consultation: view.consultation.map(|consultation| CtiConsultation {
+            to: consultation.to,
+            answered: consultation.answered,
+        }),
+        started_at: date_of(&call, "started_at").unwrap_or_else(DateTime::now),
+        answered_at: date_of(&call, "answered_at"),
+        controllable: true,
+    }
+}
+
+/// Una chiamata dell'istantanea che il controllo non conosce (per esempio la
+/// seconda gamba di un ripiego `Dial()`): si vede, non si comanda.
+fn snapshot_only_call(call: &Value, id: &str, own: &str) -> CtiCall {
+    let (direction, other) = sides(call, own);
+    let answered_at = date_of(call, "answered_at");
+    CtiCall {
+        id: id.to_string(),
+        direction,
+        other,
+        state: if answered_at.is_some() {
+            CtiCallState::Talking
+        } else {
+            CtiCallState::Ringing
+        },
+        held_by_me: false,
+        consultation: None,
+        started_at: date_of(call, "started_at").unwrap_or_else(DateTime::now),
+        answered_at,
+        controllable: false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Servizio
+// ---------------------------------------------------------------------------
+
+/// L'interno legato all'utente, col momento del legame; `None` senza
+/// legame. Letto a ogni richiesta (spec §7).
+pub async fn own_extension(
+    ctx: &TenantContext,
+    user_id: &str,
+) -> Result<Option<OwnExtension>, ServiceError> {
+    let found = ctx
+        .db
+        .collection::<Document>(EXTENSIONS_COLLECTION)
+        .find_one(doc! { "user_id": user_id })
+        .projection(doc! { "display_name": 1, "user_linked_at": 1 })
+        .await
+        .map_err(ServiceError::internal)?;
+    Ok(found.map(|found| OwnExtension {
+        number: found.get_str("_id").unwrap_or_default().to_string(),
+        name: found
+            .get_str("display_name")
+            .unwrap_or_default()
+            .to_string(),
+        linked_at: found.get_datetime("user_linked_at").ok().copied(),
+    }))
+}
+
+/// La casella dell'interno è attiva.
+async fn box_enabled(ctx: &TenantContext, own: &str) -> Result<bool, ServiceError> {
+    Ok(voicemail_domain::get_box(&ctx.db, own)
+        .await
+        .map_err(ServiceError::internal)?
+        .is_some_and(|mailbox| mailbox.enabled))
+}
+
+/// Messaggi nuovi della propria casella; 0 se manca o è spenta.
+async fn new_messages(
+    state: &AppState,
+    ctx: &TenantContext,
+    own: &str,
+) -> Result<u32, ServiceError> {
+    if !box_enabled(ctx, own).await? {
+        return Ok(0);
+    }
+    let rows = voicemail::messages(state, ctx, own, true).await?;
+    let new = rows
+        .iter()
+        .filter(|row| row.folder == Folder::Inbox)
+        .count();
+    Ok(u32::try_from(new).unwrap_or(u32::MAX))
+}
+
+/// La panoramica della pagina. Senza interno legato: `extension: None` e il
+/// resto vuoto.
+pub async fn overview(
+    state: &AppState,
+    ctx: &TenantContext,
+    user_id: &str,
+) -> Result<CtiOverview, ServiceError> {
+    let Some(extension) = own_extension(ctx, user_id).await? else {
+        return Ok(CtiOverview {
+            extension: None,
+            state: None,
+            available: false,
+            presence: None,
+            calls: Vec::new(),
+            voicemail_new: 0,
+        });
+    };
+    let own = extension.number.as_str();
+    let slug = ctx.slug.as_str();
+    let events = state.services.events();
+    let presence = presence::get(
+        state,
+        ctx,
+        &presence::PresenceScope::Only(own.to_string()),
+        own,
+    )
+    .await?;
+    Ok(CtiOverview {
+        state: events.extension_state(slug, own),
+        available: events.snapshot(slug).available,
+        presence: Some(presence),
+        calls: own_calls(state, ctx, own).await?,
+        voicemail_new: new_messages(state, ctx, own).await?,
+        extension: Some(extension),
+    })
+}
+
+/// Le chiamate in corso del proprio interno (spec §9.3), per inizio: quelle
+/// del controllo del centralino (`controllable`) più quelle dell'istantanea
+/// con l'interno fra le parti che il controllo non conosce.
+pub async fn own_calls(
+    state: &AppState,
+    ctx: &TenantContext,
+    own: &str,
+) -> Result<Vec<CtiCall>, ServiceError> {
+    let scope = CallScope::Only(own.to_string());
+    let mut calls = Vec::new();
+    let mut after = None;
+    loop {
+        let page = call_control::list(
+            state,
+            ctx,
+            &scope,
+            true,
+            &PageRequest {
+                limit: crate::api_v1::MAX_LIMIT,
+                after: after.take(),
+            },
+        )
+        .await?;
+        calls.extend(page.items.into_iter().map(|view| cti_call(view, own)));
+        match page.next_after {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    for (full, _) in state.services.events().snapshot(ctx.slug.as_str()).calls {
+        let Some(id) = full.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if in_snapshot(&full, own) && !calls.iter().any(|call| call.id == id) {
+            calls.push(snapshot_only_call(&full, id, own));
+        }
+    }
+    calls.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+    Ok(calls)
+}
+
+fn history_row(record: CdrRecord, own: &str) -> CtiHistoryRow {
+    let mine = record.caller.kind == yggdrasil_telephony::cdr::record::PartyKind::Extension
+        && record.caller.number == own;
+    let (direction_for_me, other) = if mine {
+        (CtiDirection::Out, &record.callee)
+    } else {
+        (CtiDirection::In, &record.caller)
+    };
+    let number = other.e164.as_deref().unwrap_or(&other.number);
+    CtiHistoryRow {
+        dialable: dialable(number).ok(),
+        other: party_of(other),
+        direction_for_me,
+        id: record.id,
+        started_at: record.started_at,
+        outcome: record.outcome,
+        talk_s: u32::try_from(record.talk_ms.max(0) / 1000).unwrap_or(u32::MAX),
+    }
+}
+
+/// Lo storico del proprio interno dal momento del legame (spec §13): solo le
+/// chiamate che lo coinvolgono, anche quelle di gruppo e coda che l'hanno
+/// fatto squillare; il filtro sull'interno non si allarga con la ricerca.
+pub async fn history(
+    state: &AppState,
+    ctx: &TenantContext,
+    own: &OwnExtension,
+    query: HistoryQuery,
+) -> Result<Page<CtiHistoryRow>, ServiceError> {
+    let search = query.search.trim();
+    let filter = CdrFilter {
+        number: (!search.is_empty()).then(|| search.to_string()),
+        numbers_allowed: true,
+        default_country: String::new(),
+        from: history_from(query.period, own.linked_at, DateTime::now()),
+        to: None,
+        direction: query.direction,
+        outcome: query.outcome,
+        extension: Some(own.number.clone()),
+    };
+    let page = cdr::search_page(
+        state,
+        ctx,
+        filter,
+        PageRequest {
+            limit: HISTORY_LIMIT as u32,
+            after: query.after,
+        },
+        true,
+    )
+    .await?;
+    Ok(Page {
+        items: page
+            .items
+            .into_iter()
+            .map(|record| history_row(record, &own.number))
+            .collect(),
+        next_after: page.next_after,
+    })
+}
+
+/// La propria segreteria: i nuovi prima. Casella assente o spenta:
+/// `enabled: false`, senza errore.
+pub async fn voicemail_view(
+    state: &AppState,
+    ctx: &TenantContext,
+    own: &str,
+) -> Result<CtiVoicemail, ServiceError> {
+    if !box_enabled(ctx, own).await? {
+        return Ok(CtiVoicemail {
+            enabled: false,
+            messages: Vec::new(),
+        });
+    }
+    let rows = voicemail::messages(state, ctx, own, true).await?;
+    let mut messages = Vec::with_capacity(rows.len());
+    for row in rows {
+        let caller = match row.caller {
+            Some(number) => {
+                let internal = find_extension(&ctx.db, &number)
+                    .await
+                    .map_err(ServiceError::internal)?
+                    .is_some();
+                Some((number, internal))
+            }
+            None => None,
+        };
+        messages.push(CtiMessage {
+            dialable: caller
+                .as_ref()
+                .and_then(|(number, _)| dialable(number).ok()),
+            caller: match (caller, row.caller_name) {
+                (Some((number, internal)), name) => Some(CtiParty {
+                    kind: if internal { "extension" } else { "external" }.to_string(),
+                    number: Some(number),
+                    name,
+                }),
+                (None, Some(name)) => Some(CtiParty {
+                    kind: "external".to_string(),
+                    number: None,
+                    name: Some(name),
+                }),
+                (None, None) => None,
+            },
+            new: row.folder == Folder::Inbox,
+            id: row.id,
+            received_ms: row.received_ms,
+            duration_s: row.duration_s,
+        });
+    }
+    Ok(CtiVoicemail {
+        enabled: true,
+        messages,
+    })
+}
+
+/// Segna letto (`read`) o di nuovo nuovo un proprio messaggio. Id
+/// malformato (senza leggere il disco) o assente dalla propria casella:
+/// `NotFound`; riga cambiata nel frattempo: `Modified`.
+pub async fn voicemail_mark(
+    state: &AppState,
+    ctx: &TenantContext,
+    own: &str,
+    id: &str,
+    read: bool,
+) -> Result<(), ServiceError> {
+    if !valid_id(id) {
+        return Err(ServiceError::NotFound);
+    }
+    let message = voicemail::locate(state, ctx, own, id).await?;
+    let target = if read { Folder::Old } else { Folder::Inbox };
+    voicemail::move_message(state, ctx, own, message, target).await
+}
+
+/// Cancella un proprio messaggio (stesse regole di [`voicemail_mark`]).
+pub async fn voicemail_delete(
+    state: &AppState,
+    ctx: &TenantContext,
+    own: &str,
+    id: &str,
+) -> Result<(), ServiceError> {
+    if !valid_id(id) {
+        return Err(ServiceError::NotFound);
+    }
+    let message = voicemail::locate(state, ctx, own, id).await?;
+    voicemail::delete_message(state, ctx, own, message).await
+}
+
+/// Una pagina di contatti. `Shared`: la rubrica aziendale è disponibile con
+/// `Contacts >= Elenco` o se la directory dei telefoni è accesa e la
+/// pubblica (`enabled && shared`); altrimenti nessuna lettura. `Personal`:
+/// sempre disponibile, solo i contatti dell'utente della sessione.
+pub async fn contacts(
+    state: &AppState,
+    ctx: &TenantContext,
+    user_id: &str,
+    contacts_level: Level,
+    source: ContactSource,
+    search: &str,
+    after: Option<String>,
+) -> Result<CtiContacts, ServiceError> {
+    let page = PageRequest {
+        limit: CONTACTS_LIMIT as u32,
+        after,
+    };
+    let found: Page<Contact> = match source {
+        ContactSource::Shared => {
+            let published = contacts_level >= Level::Elenco || {
+                let settings = load_directory_settings(&ctx.db)
+                    .await
+                    .map_err(ServiceError::internal)?;
+                settings.enabled && settings.shared
+            };
+            if !published {
+                return Ok(CtiContacts {
+                    available: false,
+                    items: Vec::new(),
+                    next_after: None,
+                });
+            }
+            contacts::list_page(state, ctx, contacts_level, search, page).await?
+        }
+        ContactSource::Personal => {
+            personal_contacts::list_page(state, ctx, user_id, search, page).await?
+        }
+    };
+    Ok(CtiContacts {
+        available: true,
+        items: found.items,
+        next_after: found.next_after,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn topics_have_wire_names() {
@@ -237,5 +759,166 @@ mod tests {
         );
         assert_eq!(ContactSource::parse("Shared"), None);
         assert_eq!(ContactSource::parse(""), None);
+    }
+
+    fn invalid_to(raw: &str) -> bool {
+        matches!(
+            dialable(raw),
+            Err(ServiceError::Invalid { field: "to", .. })
+        )
+    }
+
+    #[test]
+    fn dialable_cleans_and_validates() {
+        assert_eq!(dialable(" 06 1234-5678 ").unwrap(), "0612345678");
+        assert_eq!(dialable("(+39) 06.12/34").unwrap(), "+39061234");
+        assert_eq!(dialable("*76#").unwrap(), "*76#");
+        assert_eq!(dialable(&"1".repeat(32)).unwrap(), "1".repeat(32));
+        assert!(invalid_to(&"1".repeat(33)));
+        assert!(invalid_to("12ab"));
+        assert!(invalid_to(""));
+        assert!(invalid_to("   "));
+        assert!(invalid_to("+"));
+        assert!(invalid_to("06+12"));
+    }
+
+    #[test]
+    fn valid_id_bounds() {
+        assert!(valid_id(&"a".repeat(64)));
+        assert!(!valid_id(&"a".repeat(65)));
+        assert!(valid_id("1795506737.1"));
+        assert!(valid_id("ygg-c2c_0001"));
+        assert!(!valid_id("../x"));
+        assert!(!valid_id("a/b"));
+        assert!(!valid_id(""));
+        assert!(!valid_id("è"));
+    }
+
+    fn call_data(caller: &str, callee: &str, answered_by: Option<&str>) -> Value {
+        json!({"call": {
+            "id": "c1",
+            "caller": {"kind": "extension", "number": caller},
+            "callee": {"kind": "extension", "number": callee},
+            "answered_by": answered_by,
+        }})
+    }
+
+    #[test]
+    fn topic_of_rules() {
+        let calls = Some(Topic::Calls);
+        // Proprio come chi chiama, come chiamato e come chi risponde.
+        assert_eq!(
+            topic_of(
+                "call.ringing",
+                &call_data("101", "102", None),
+                "101",
+                false,
+                false
+            ),
+            calls
+        );
+        assert_eq!(
+            topic_of(
+                "call.ringing",
+                &call_data("102", "101", None),
+                "101",
+                false,
+                false
+            ),
+            calls
+        );
+        let by = json!({"call": {"id": "c1", "caller": {"kind": "external", "number": "0612"},
+            "callee": {"kind": "tenant_number", "number": "600"}, "answered_by": "101"}});
+        assert_eq!(topic_of("call.answered", &by, "101", false, false), calls);
+        // Messa in attesa dal proprio interno.
+        assert_eq!(
+            topic_of(
+                "call.held",
+                &call_data("102", "103", None),
+                "101",
+                false,
+                true
+            ),
+            calls
+        );
+        // Chiamata fra altri.
+        assert_eq!(
+            topic_of(
+                "call.ringing",
+                &call_data("102", "103", None),
+                "101",
+                false,
+                false
+            ),
+            None
+        );
+        // Un interno esterno con lo stesso numero non è il proprio.
+        let external = json!({"call": {"caller": {"kind": "external", "number": "101"},
+            "callee": {"kind": "extension", "number": "102"}}});
+        assert_eq!(
+            topic_of("call.ringing", &external, "101", false, false),
+            None
+        );
+        // Stato e presenza: solo il proprio interno.
+        let own = json!({"extension": "101"});
+        let other = json!({"extension": "102"});
+        assert_eq!(
+            topic_of("extension.state", &own, "101", false, false),
+            Some(Topic::Extension)
+        );
+        assert_eq!(
+            topic_of("extension.state", &other, "101", false, false),
+            None
+        );
+        assert_eq!(
+            topic_of("presence.changed", &own, "101", false, false),
+            Some(Topic::Presence)
+        );
+        assert_eq!(
+            topic_of("presence.changed", &other, "101", false, false),
+            None
+        );
+        // Altro.
+        assert_eq!(
+            topic_of("credential.changed", &own, "101", false, false),
+            None
+        );
+        assert_eq!(topic_of("boh", &own, "101", true, true), None);
+    }
+
+    /// Review Focus 3: dopo un trasferimento l'interno non è più una parte,
+    /// ma finché la chiamata è fra quelle avvisate arrivano anche i passaggi
+    /// successivi e il `call.ended`.
+    #[test]
+    fn topic_follows_known_call_until_ended() {
+        let moved = call_data("102", "103", Some("103"));
+        assert_eq!(
+            topic_of("call.transferred", &moved, "101", false, false),
+            None
+        );
+        for kind in ["call.transferred", "call.answered", "call.ended"] {
+            assert_eq!(
+                topic_of(kind, &moved, "101", true, false),
+                Some(Topic::Calls),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn history_from_rules() {
+        let now = DateTime::from_millis(1_000 * DAY_MS);
+        let ms = |days: i64| DateTime::from_millis(now.timestamp_millis() - days * DAY_MS);
+        // Senza legame: adesso meno il periodo.
+        assert_eq!(history_from(Period::Days7, None, now), Some(ms(7)));
+        assert_eq!(history_from(Period::Days30, None, now), Some(ms(30)));
+        assert_eq!(history_from(Period::Days90, None, now), Some(ms(90)));
+        // Legame dentro il periodo: parte dal legame.
+        assert_eq!(history_from(Period::Days30, Some(ms(3)), now), Some(ms(3)));
+        // Legame prima del periodo: vale il periodo.
+        assert_eq!(history_from(Period::Days7, Some(ms(40)), now), Some(ms(7)));
+        // Tutto: dal legame, o dall'inizio.
+        assert_eq!(history_from(Period::All, Some(ms(40)), now), Some(ms(40)));
+        assert_eq!(history_from(Period::All, None, now), None);
     }
 }
