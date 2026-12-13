@@ -324,6 +324,18 @@ L'utente crea e revoca i propri token dal suo profilo (API, pannello, TUI); un t
 al massimo i permessi dell'utente, eventualmente ridotti a un sottoinsieme, e i comandi del pezzo
 5 solo sul proprio interno. L'amministratore vede e revoca i token del tenant.
 
+Nota (2026-12-13): spec `docs/superpowers/specs/2026-12-13-phase4-personal-tokens-design.md`,
+pezzo **non diviso** (7 rotte v1, 8 task, sezione f4l). Scelte da sapere: modulo RBAC nuovo
+`PersonalTokens` (seed 13) per creare e usare i propri token; token `yggp_…` con **scadenza
+obbligatoria** entro 366 giorni; livello effettivo = minimo fra le voci del token e i livelli
+**correnti** dei ruoli dell'utente (mai il breakglass); `Users`, `Applications` e
+`PersonalTokens` mai concessi, e gestione di identità e token solo con la sessione
+(`session_required`); comandi sulle chiamate (anche elenco e dettaglio) e scritture della presenza
+solo sull'interno legato all'utente, sempre con `CallControl`/`Presence` del suo ruolo (il
+permesso della Web CTI del pezzo 11 potrà aprirli senza); utente disattivato o senza
+`PersonalTokens` → token sospesi, password reimpostata → revocati, utente cancellato →
+cancellati; l'amministratore li vede e revoca con `Users`.
+
 ### Pezzo 11 — Web CTI dell'utente
 
 Pagina dell'utente con la sessione del pannello, sui servizi interni: presenza e non disturbare,
