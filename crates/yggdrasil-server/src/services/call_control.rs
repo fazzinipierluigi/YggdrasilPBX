@@ -422,12 +422,21 @@ fn is_party(handle: &CallHandle, full: Option<&Value>, extension: &str) -> bool 
 
 /// `extension` è chi chiama, chi è chiamato o chi ha risposto nella vista
 /// `call` dell'istantanea degli eventi (solo la visibilità: chi ha messo in
-/// attesa lo dice il registro dei comandi, non questa vista).
+/// attesa lo dice il registro dei comandi, non questa vista), e non ha
+/// lasciato la chiamata trasferendola (`transferred_out`): dopo un
+/// trasferimento chi chiama e chi è chiamato restano quelli dello storico.
 pub(crate) fn in_snapshot(call: &Value, extension: &str) -> bool {
     let is_extension = |party: &Value| {
         party.get("kind").and_then(Value::as_str) == Some("extension")
             && party.get("number").and_then(Value::as_str) == Some(extension)
     };
+    let transferred_out = call
+        .get("transferred_out")
+        .and_then(Value::as_array)
+        .is_some_and(|out| out.iter().any(|n| n.as_str() == Some(extension)));
+    if transferred_out {
+        return false;
+    }
     call.get("caller").is_some_and(is_extension)
         || call.get("callee").is_some_and(is_extension)
         || call.get("answered_by").and_then(Value::as_str) == Some(extension)
@@ -986,6 +995,28 @@ pub(crate) mod tests {
         ] {
             assert!(!valid_target(bad), "{bad}");
         }
+    }
+
+    /// Chi ha trasferito resta chi chiama nella vista (come nello storico)
+    /// ma non è più una parte: né visibilità né comandi con `Only`.
+    #[test]
+    fn transferer_is_not_in_snapshot() {
+        let extension = |n: &str| serde_json::json!({"kind": "extension", "number": n});
+        let call = serde_json::json!({
+            "id": "ygg-c2c-1",
+            "caller": extension("212"),
+            "callee": extension("213"),
+            "answered_by": "212",
+            "transferred_out": ["212"],
+        });
+        assert!(!in_snapshot(&call, "212"));
+        assert!(in_snapshot(&call, "213"));
+        // Senza trasferimenti (o con un campo assente) le regole di prima.
+        let mut before = call.clone();
+        before["transferred_out"] = serde_json::json!([]);
+        assert!(in_snapshot(&before, "212"));
+        before.as_object_mut().unwrap().remove("transferred_out");
+        assert!(in_snapshot(&before, "212"));
     }
 
     #[test]
