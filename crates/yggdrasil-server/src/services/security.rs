@@ -1,6 +1,7 @@
 //! Sicurezza di piattaforma: reti e zone, accesso per servizio, blocchi,
 //! eventi, impostazioni del rilevamento e controllo dell'hardening. Lo usano
-//! la REST (`/platform/security/...`), le pagine e la TUI.
+//! la REST (`/platform/security/...`), la v1 (`/api/v1/platform/security/…`),
+//! le pagine e la TUI.
 //!
 //! Il chiamante ha già verificato l'accesso di piattaforma e passa chi è
 //! (`PlatformCtx`). Ogni scrittura fa, in ordine: la validazione; il
@@ -19,9 +20,9 @@ use mongodb::bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use yggdrasil_telephony::security::{
-    BAN_HISTORY_DAYS, Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleSettings, SecurityError,
-    SecuritySettings, Service, ServiceAccess, active_bans, admitted, ban_history, canonical_ip,
-    load_settings, save_settings,
+    Access, BAN_HISTORY_DAYS, Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleSettings,
+    SecurityError, SecuritySettings, Service, ServiceAccess, active_bans, admitted, ban_history,
+    canonical_ip, load_settings, save_settings,
 };
 
 /// Testi condivisi con la UI e con la TUI: blocco manuale di un IP fidato ed
@@ -289,7 +290,48 @@ pub async fn set_access(
     new: ServiceAccess,
 ) -> Result<(), ServiceError> {
     let _guard = WRITE_LOCK.lock().await;
-    let mut settings = current(state).await?;
+    let settings = current(state).await?;
+    write_access(state, ctx, settings, new).await
+}
+
+/// Campi dell'accesso da cambiare: `None` resta com'è.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccessPatch {
+    pub sip: Option<Access>,
+    pub web_tenant: Option<Access>,
+    pub web_platform: Option<Access>,
+    pub provisioning: Option<Access>,
+}
+
+/// Cambia solo i servizi presenti in `patch` (v1, spec 8b §8.2): lettura,
+/// unione e scrittura sotto lo stesso lucchetto, con l'anti-chiusura e
+/// l'audit di [`set_access`]. Restituisce l'accesso dopo la modifica.
+pub async fn patch_access(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    patch: AccessPatch,
+) -> Result<ServiceAccess, ServiceError> {
+    let _guard = WRITE_LOCK.lock().await;
+    let settings = current(state).await?;
+    let old = settings.access;
+    let new = ServiceAccess {
+        sip: patch.sip.unwrap_or(old.sip),
+        web_tenant: patch.web_tenant.unwrap_or(old.web_tenant),
+        web_platform: patch.web_platform.unwrap_or(old.web_platform),
+        provisioning: patch.provisioning.unwrap_or(old.provisioning),
+    };
+    write_access(state, ctx, settings, new).await?;
+    Ok(new)
+}
+
+/// Corpo comune di [`set_access`] e [`patch_access`], con `WRITE_LOCK` già
+/// preso dal chiamante (il lucchetto non è rientrante).
+async fn write_access(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    mut settings: SecuritySettings,
+    new: ServiceAccess,
+) -> Result<(), ServiceError> {
     let changed: Vec<&'static str> = [
         (Service::Sip, "sip"),
         (Service::WebTenant, "web_tenant"),
@@ -402,6 +444,22 @@ pub async fn remove_ban(state: &AppState, ctx: &PlatformCtx, id: &str) -> Result
     Ok(())
 }
 
+/// Un blocco, attivo o iniziato negli ultimi 30 giorni (come lo storico di
+/// [`bans`]). `NotFound` per un id illeggibile o un blocco che non c'è.
+pub async fn ban(state: &AppState, id: &str) -> Result<Ban, ServiceError> {
+    let id = ObjectId::parse_str(id).map_err(|_| ServiceError::NotFound)?;
+    for history in [true, false] {
+        if let Some(found) = bans(state, history)
+            .await?
+            .into_iter()
+            .find(|ban| ban.id == id)
+        {
+            return Ok(found);
+        }
+    }
+    Err(ServiceError::NotFound)
+}
+
 // ----------------------------------------------------- eventi e regole ----
 
 /// Ultimi eventi del rilevamento (al massimo 500), dal più recente. Niente
@@ -433,7 +491,91 @@ pub async fn set_settings(
     settings
         .validate()
         .map_err(|error| invalid("settings", error))?;
-    save_settings(&state.mongo.control(), &settings)
+    write_rules(state, ctx, &settings).await
+}
+
+/// Regole e durate da cambiare: `None` resta com'è; una regola si sostituisce
+/// intera.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RulesPatch {
+    pub sip_password: Option<RuleSettings>,
+    pub sip_scan: Option<RuleSettings>,
+    pub web_login: Option<RuleSettings>,
+    pub prov_scan: Option<RuleSettings>,
+    pub ban_base_s: Option<u64>,
+    pub ban_max_s: Option<u64>,
+    pub recidive_s: Option<u64>,
+}
+
+/// Cambia solo le regole e le durate presenti in `patch` (v1, spec 8b §8.5):
+/// lettura, unione, validazione e scrittura sotto lo stesso lucchetto, con
+/// l'audit di [`set_settings`] una volta. Un valore fuori limite è `Invalid`
+/// sul campo della v1 che lo causa ([`rules_field`]). Restituisce le regole
+/// dopo la modifica.
+pub async fn patch_settings(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    patch: RulesPatch,
+) -> Result<RulesInput, ServiceError> {
+    let _guard = WRITE_LOCK.lock().await;
+    let mut settings = current(state).await?;
+    if let Some(rule) = patch.sip_password {
+        settings.sip_password = rule;
+    }
+    if let Some(rule) = patch.sip_scan {
+        settings.sip_scan = rule;
+    }
+    if let Some(rule) = patch.web_login {
+        settings.web_login = rule;
+    }
+    if let Some(rule) = patch.prov_scan {
+        settings.prov_scan = rule;
+    }
+    if let Some(value) = patch.ban_base_s {
+        settings.ban_base_s = value;
+    }
+    if let Some(value) = patch.ban_max_s {
+        settings.ban_max_s = value;
+    }
+    if let Some(value) = patch.recidive_s {
+        settings.recidive_s = value;
+    }
+    settings.validate().map_err(|error| ServiceError::Invalid {
+        field: rules_field(&error),
+        message: error.to_string(),
+    })?;
+    write_rules(state, ctx, &settings).await?;
+    Ok(RulesInput::of(&settings))
+}
+
+/// Campo della v1 di un errore delle regole: la soglia o la finestra della
+/// regola, la durata che lo causa (`recidive_s` si chiama `repeat_memory_s`).
+/// Gli errori delle reti non nascono qui (le reti non cambiano): `settings`.
+fn rules_field(error: &SecurityError) -> &'static str {
+    match error {
+        SecurityError::Threshold("sip_password") => "sip_password.threshold",
+        SecurityError::Threshold("sip_scan") => "sip_scan.threshold",
+        SecurityError::Threshold("web_login") => "web_login.threshold",
+        SecurityError::Threshold("prov_scan") => "prov_scan.threshold",
+        SecurityError::Window("sip_password") => "sip_password.window_min",
+        SecurityError::Window("sip_scan") => "sip_scan.window_min",
+        SecurityError::Window("web_login") => "web_login.window_min",
+        SecurityError::Window("prov_scan") => "prov_scan.window_min",
+        SecurityError::BanBase | SecurityError::BanBaseAboveMax => "ban_base_s",
+        SecurityError::BanMax => "ban_max_s",
+        SecurityError::Recidive => "repeat_memory_s",
+        _ => "settings",
+    }
+}
+
+/// Corpo comune di [`set_settings`] e [`patch_settings`], con `WRITE_LOCK`
+/// già preso e le impostazioni già valide: salvataggio, istantanea, audit.
+async fn write_rules(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    settings: &SecuritySettings,
+) -> Result<(), ServiceError> {
+    save_settings(&state.mongo.control(), settings)
         .await
         .map_err(ServiceError::internal)?;
     applied(state, false).await?;
