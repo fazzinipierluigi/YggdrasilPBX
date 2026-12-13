@@ -78,7 +78,9 @@ un token). Il valore del token si vede solo nella risposta di creazione. Disatti
 sospende i suoi token (`usable: false`, `user_disabled`); reimpostare la sua password li revoca \
 tutti; cancellarlo li cancella; cambiare la propria password li lascia com'erano. Le chiamate e \
 la presenza di un token personale valgono solo per il proprio interno (`extension_required` senza \
-interno legato). L'amministratore con `Users: Elenco` vede i token del tenant, con `Users: \
+interno legato). Il modulo `WebCti` (solo `Scrittura` ha effetto) basta a un token \
+personale per le sole rotte delle chiamate e il `PATCH` della presenza, e solo sul proprio \
+interno, anche senza `CallControl` o `Presence`. L'amministratore con `Users: Elenco` vede i token del tenant, con `Users: \
 Lettura` il dettaglio, con `Users: Scrittura` propria li revoca se i livelli dell'utente \
 proprietario sono entro i suoi; non crea token per altri e non vede mai un valore.";
 

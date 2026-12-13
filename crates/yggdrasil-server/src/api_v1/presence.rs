@@ -33,6 +33,15 @@ use utoipa::{IntoParams, ToSchema};
 use yggdrasil_acl::Level;
 use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
 
+// Rotta che un token personale apre anche con il solo `WebCti: Scrittura`
+// (guardia `v1_permission_or_own_extension` in `V1_ROUTES`).
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "PATCH /api/v1/presence/{extension}",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+
 /// Stato manuale dell'interno.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -261,6 +270,8 @@ pub async fn get_one(
 }
 
 /// Cambia non disturbare e stato manuale: prima `dnd`, poi `status`.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     patch, path = "/api/v1/presence/{extension}", tag = "presence",
     params(("extension" = String, Path, description = "Numero dell'interno")),
