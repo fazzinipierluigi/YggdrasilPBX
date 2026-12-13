@@ -658,6 +658,35 @@ async fn service_error_mapping() {
             .and_then(|v| v.to_str().ok()),
         Some("5")
     );
+
+    // Pezzo 8b (spec §17.1): l'anti-chiusura dice quale indirizzo resterebbe
+    // fuori; codici nuovi `operation_failed` (500) e `restart_required` (409).
+    let body = value(ServiceError::LockOut {
+        ip: s("198.51.100.7"),
+    })
+    .await;
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(
+        body["error"]["message"],
+        "Il salvataggio escluderebbe il tuo indirizzo 198.51.100.7 dal pannello della piattaforma."
+    );
+    let response = ApiError::operation_failed("Backup non riuscito.").into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "operation_failed");
+    assert_eq!(body["error"]["message"], "Backup non riuscito.");
+    let response =
+        ApiError::restart_required("confirm_restart", "Serve il riavvio.").into_response();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "restart_required");
+    assert_eq!(body["error"]["field"], "confirm_restart");
 }
 
 /// Il cookie del pannello dà un chiamante `Session`, con l'utente come nome

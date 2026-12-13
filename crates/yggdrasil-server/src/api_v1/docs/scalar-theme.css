@@ -1,0 +1,59 @@
+/* Tema della pagina della documentazione (spec Fase 4, pezzo 8b, §11.5).
+   Il server lo serve dopo style/theme.css del pannello: qui le variabili
+   del pannello diventano quelle di Scalar 1.88.0 (`theme: "none"`).
+
+   Scalar mette `light-mode` o `dark-mode` sul <body> e definisce le sue
+   variabili su `.light-mode` e `.dark-mode` in uno <style> aggiunto dopo
+   questo file: i selettori sotto hanno una specificità più alta, così
+   vincono. Le variabili del pannello cambiano da sole con `.dark` su
+   <html> (lo mette lo script d'avvio), quindi chiaro e scuro leggono le
+   stesse righe; i riquadri che Scalar tiene sempre scuri (esempi delle
+   richieste) restano i suoi. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/InterVariable-Italic.woff2") format("woff2");
+}
+
+/* Chiaro. */
+html:not(.dark) body.light-mode,
+/* Scuro. */
+html.dark body.dark-mode {
+  --scalar-background-1: var(--background);
+  --scalar-background-2: var(--card);
+  --scalar-background-3: var(--muted);
+  --scalar-background-accent: color-mix(in oklch, var(--primary) 12%, transparent);
+  --scalar-color-1: var(--foreground);
+  --scalar-color-2: var(--muted-foreground);
+  --scalar-color-3: var(--muted-foreground);
+  --scalar-color-accent: var(--primary);
+  --scalar-border-color: var(--border);
+  --scalar-radius: var(--radius);
+  --scalar-radius-lg: calc(var(--radius) * 2);
+  --scalar-radius-xl: calc(var(--radius) * 3);
+  --scalar-font: var(--font-sans);
+}
+
+/* Scuro: il `--primary` del pannello è il verde scuro dei fondi dei
+   pulsanti; per testo e link sul fondo scuro lo si schiarisce. */
+html.dark body.dark-mode {
+  --scalar-color-accent: color-mix(in oklch, var(--primary), white 35%);
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--background);
+  color: var(--foreground);
+  margin: 0;
+}

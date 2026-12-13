@@ -1,0 +1,169 @@
+{
+  "name": "@scalar/api-reference",
+  "description": "Generate beautiful API references from OpenAPI documents",
+  "license": "MIT",
+  "author": "Scalar (https://github.com/scalar)",
+  "homepage": "https://github.com/scalar/scalar",
+  "bugs": "https://github.com/scalar/scalar/issues/new/choose",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/scalar/scalar.git",
+    "directory": "packages/api-reference"
+  },
+  "keywords": [
+    "component",
+    "documentation",
+    "openapi",
+    "reference",
+    "spec",
+    "swagger",
+    "vue",
+    "vue3"
+  ],
+  "version": "1.88.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./components": {
+      "import": "./dist/components/index.js",
+      "types": "./dist/components/index.d.ts",
+      "default": "./dist/components/index.js"
+    },
+    "./blocks": {
+      "import": "./dist/blocks/index.js",
+      "types": "./dist/blocks/index.d.ts",
+      "default": "./dist/blocks/index.js"
+    },
+    "./hooks": {
+      "import": "./dist/hooks/index.js",
+      "types": "./dist/hooks/index.d.ts",
+      "default": "./dist/hooks/index.js"
+    },
+    "./plugins": {
+      "import": "./dist/plugins/index.js",
+      "types": "./dist/plugins/index.d.ts",
+      "default": "./dist/plugins/index.js"
+    },
+    "./plugins/posthog": {
+      "import": "./dist/plugins/posthog/index.js",
+      "types": "./dist/plugins/posthog/index.d.ts",
+      "default": "./dist/plugins/posthog/index.js"
+    },
+    "./features": {
+      "import": "./dist/features/index.js",
+      "types": "./dist/features/index.d.ts",
+      "default": "./dist/features/index.js"
+    },
+    "./helpers": {
+      "import": "./dist/helpers/index.js",
+      "types": "./dist/helpers/index.d.ts",
+      "default": "./dist/helpers/index.js"
+    },
+    "./style.css": "./dist/style.css",
+    "./tailwind.config.css": "./dist/styles/tailwind.config.css",
+    "./vue-styles.css": "./dist/vue-styles.css"
+  },
+  "files": [
+    "dist",
+    "esm.js",
+    "!dist/browser/bundle-manifest.json",
+    "!dist/examples",
+    "!dist/browser/examples",
+    "!dist/_redirects",
+    "!dist/browser/_redirects",
+    "CHANGELOG.md",
+    "THIRD_PARTY_NOTICES"
+  ],
+  "browser": "./dist/browser/standalone.js",
+  "esm.sh": {
+    "bundle": true
+  },
+  "dependencies": {
+    "@headlessui/vue": "1.7.23",
+    "@scalar/agent-chat": "0.12.66",
+    "@scalar/api-client": "3.32.0",
+    "@scalar/asyncapi-to-markdown": "0.2.22",
+    "@scalar/blocks": "0.13.0",
+    "@scalar/components": "0.38.2",
+    "@scalar/helpers": "0.21.2",
+    "@scalar/icons": "0.7.13",
+    "@scalar/localization": "0.2.20",
+    "@scalar/markdown": "0.2.1",
+    "@scalar/oas-utils": "0.20.35",
+    "@scalar/schemas": "0.24.0",
+    "@scalar/sidebar": "0.13.10",
+    "@scalar/snippetz": "0.12.0",
+    "@scalar/themes": "0.23.0",
+    "@scalar/types": "0.36.0",
+    "@scalar/use-hooks": "0.5.4",
+    "@scalar/use-toasts": "0.11.0",
+    "@scalar/validation": "0.6.9",
+    "@scalar/workspace-store": "0.80.0",
+    "@unhead/vue": "^3.5.5",
+    "@vueuse/core": "15.1.0",
+    "fuse.js": "^7.5.0",
+    "microdiff": "1.6.0",
+    "nanoid": "^6.0.2",
+    "vue": "^3.5.47",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@playwright/test": "1.65.1",
+    "@scalar/core": "0.5.62",
+    "@scalar/galaxy": "0.7.5",
+    "@storybook/addon-docs": "11.0.3",
+    "@storybook/addon-links": "11.0.3",
+    "@storybook/vue3-vite": "11.0.3",
+    "@tailwindcss/cli": "^4.3.5",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@vue/server-renderer": "^3.5.47",
+    "@vue/test-utils": "2.6.0",
+    "hono": "^5.0.0",
+    "jsdom": "31.0.1",
+    "pbkit": "0.0.72",
+    "posthog-js": "1.457.14",
+    "storybook": "11.0.3",
+    "tailwindcss": "^4.3.5",
+    "vite": "8.4.2",
+    "vite-plugin-css-injected-by-js": "^5.0.3",
+    "vitest": "5.1.2"
+  },
+  "scripts": {
+    "build": "pnpm build:default && pnpm build:styles && pnpm build:standalone && pnpm build:standalone:esm && vue-tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json",
+    "build:default": "vite build",
+    "build:standalone": "vite build -c vite.standalone.config.ts",
+    "build:standalone:esm": "vite build -c vite.standalone.esm.config.ts",
+    "build:storybook": "storybook build",
+    "build:styles": "shx cp -r src/styles dist && tailwindcss --optimize -i src/style.css -o dist/style.css && cat dist/vue-styles.css >> dist/style.css",
+    "dev": "vite",
+    "dev:standalone": "vite -c vite.standalone.config.ts",
+    "dev:storybook": "storybook dev -p 6006 --ci",
+    "playground:esm": "vite ./playground/esm -c ./playground/esm/vite.config.ts",
+    "preview": "vite preview",
+    "preview:storybook": "vite preview --outDir storybook-static -c test/vite.config.ts 1>&2",
+    "test": "vitest --run",
+    "test:benchmark": "vitest bench",
+    "test:benchmark:compare": "vitest bench --run --mode benchmark-compare",
+    "test:benchmark:save": "vitest bench --run --mode benchmark-save",
+    "test:e2e": "PW_TEST_CONNECT_WS_ENDPOINT=ws://127.0.0.1:5001/ playwright test",
+    "test:e2e:ci": "playwright test",
+    "test:e2e:mermaid": "playwright test -c playwright.mermaid.config.ts",
+    "test:e2e:storybook": "PW_TEST_CONNECT_WS_ENDPOINT=ws://127.0.0.1:5001/ playwright test -c playwright.storybook.config.ts",
+    "test:e2e:storybook:ci": "playwright test -c playwright.storybook.config.ts",
+    "test:e2e:storybook:update-snapshots": "pnpm test:e2e:storybook --update-snapshots",
+    "test:e2e:update-snapshots": "pnpm test:e2e --update-snapshots",
+    "types:check": "vue-tsc --noEmit"
+  }
+}

@@ -70,7 +70,7 @@ pub struct EventTypesBody {
         (status = 429, body = ErrorBody, description = "`rate_limited` o `too_many_connections`."),
         (status = 503, body = ErrorBody, description = "`unavailable`: troppe connessioni in attesa del primo messaggio."),
     ),
-    security((), ("session" = []), ("bearer" = []))
+    security((), ("bearer" = []), ("session" = []))
 )]
 pub async fn open(
     state: State<AppState>,
@@ -91,7 +91,7 @@ pub async fn open(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn types(caller: V1Tenant) -> Json<EventTypesBody> {
     let items = rules::types_for(&caller.caller)

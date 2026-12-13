@@ -4572,3 +4572,191 @@ ancora aperti sono nelle voci dei due pezzi, sopra.
   si può annullare e resta ruotata (il vecchio vale per il periodo di grazia).
 - Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
   (controlli a tempo delle registrazioni) e f4f (hint).
+
+## 2026-12-13 — Fase 4, pezzo 8b: sicurezza, backup, SIP TLS e documentazione nella v1; prova end-to-end f4j (Task 7 e 8)
+
+Pezzo 8b della Fase 4 (spec `docs/superpowers/specs/2026-12-13-phase4-platform-b-design.md`,
+piano `docs/superpowers/plans/2026-12-13-phase4-platform-b.md`, nessuna ADR nuova, nessuna
+migrazione) completato sul branch `feat/phase4-platform-b`; chiude il pezzo 8 e con lui la REST
+di prima: il router vecchio è cancellato. Task 1 (`0c77dd6`): ricognizione e contratti comuni
+(`operation_failed` e `restart_required`, `LockOut` con l'IP, `Outcome::name`, `EventRow::seq`,
+`require_client_addr` in `platform_auth`, derive `ToSchema`, firewall, moduli vuoti,
+`NOT_IN_OPENAPI` come elenco). Task 2 (`6008fd5`): sicurezza, 14 rotte (`patch_access`,
+`patch_settings`, `ban`, cursore sul `seq`). Task 3 (`5b3a63e`, fix `9daffcb`, worktree B):
+backup, ripristino e SIP TLS, 12 rotte, e download dei backup in streaming comune alla v1 e a
+`panel_files::platform_router`. Task 4 (`f9a8f04`, fix `bc400c5`): pagina `/api/v1/docs` con
+Scalar, 2 rotte. Task 5 (`ace4156`): tolte le 20 rotte della REST di prima con `security/rest.rs`,
+`backup/rest.rs` e `sip_tls/rest.rs`, `app.rs` ridotto a ciò che dice il §13.1,
+`api_v1_legacy_inventory.rs` con le 187 rotte tolte nella Fase 4 (71 + 60 + 36 + 20). Task 6
+(`8a1e7e6`): sezioni 16m, 16n, 16o, 16p, 16q, 16r, 16s, 16t, 16u, 16v, f4a, f4b, f4c e f4i sulla
+v1. Task 7 (`52f34d0`): sezione f4j. Revisione finale (nessun Critical né Important, cinque Minor
+nuovi) e ondata di correzioni (`0e8c8f0`, `d9e49cb`): controlli di 16p e f4j più stretti, testi
+«8b» e «via v1», nota datata sul campo `archive` nella spec. 28 rotte v1 nuove (26 della
+piattaforma con la sola sessione della piattaforma e 2 pubbliche della documentazione), 20 rotte
+vecchie tolte, 1 rotta interna del pannello (`GET /platform/backup/file/{nome}`).
+
+Decisioni (Ruling della spec §34, del piano e del registro):
+- Ruling 1-2 della spec: il pezzo non si divide; tutte le rotte sotto `/api/v1/platform/…` con
+  `V1Platform`, nessun Bearer, nessun 429.
+- Ruling 3-11 della spec: tipi v1 propri (`NetworkView`, `AccessView`, `BanView`,
+  `SecurityEventView`, `RulesView`, `CheckReport`, tipi dei backup); reti in una collezione con
+  `implicit` e `reason`; `GET` nuovi per rete, blocco, impostazioni e file dei backup; nessun
+  `PATCH` delle reti; blocchi con `started_at`, `ends_at`, `repeat_count`, `created_by`,
+  `active`; cursore degli eventi sul `seq`; `…/rules` e non `…/settings`; controllo come oggetto
+  `{checks}`; valori del dominio letti come stringa (422 sul campo).
+- Ruling 12-16 della spec: backup in tre risorse (stato, impostazioni, file); la chiave di
+  recupero non entra mai nella v1; download su `…/files/{name}/file`; rotta vecchia del download
+  come rotta interna del pannello; SIP TLS con `PATCH {enabled, confirm_restart?}`.
+- Ruling 17-21 della spec: codici nuovi `operation_failed` (500) e `restart_required` (409) e
+  `LockOut` con l'IP in tutta la v1; errori dei backup da `failure_message` (nessun testo di
+  MongoDB o di `age` verso il client); `require_client_addr` in `platform_auth`;
+  `/api/v1/platform/…` è «web della piattaforma» per il firewall; inventario unico delle 187.
+- Ruling 22-26 della spec: pagina docs con tabella fissa di tre file; `persistAuth: false`,
+  `fetch` con `credentials: "omit"`, `XMLHttpRequest` rifiutato; «nessun URL esterno» come
+  «nessuna risorsa caricata da fuori» (CSP, `EXTERNAL_HOSTS`, prova headless); bundle senza
+  compressione; link nella pagina delle applicazioni. Ruling 27-28: f4j con `[f4j]=16c` e
+  `f4j_restore`; 16s convertita e provata solo sul kernel dei moduli installati.
+- Ruling 1-12 del piano: Task 1 da solo con tutti i contratti; due worktree (A: Task 2 e 4, B:
+  Task 3); il download dei backup nel Task 3; test convertiti sul posto; `api_v1_inventory.rs`
+  toccato dai Task 3 e 4 in punti diversi; costruttori degli errori nuovi nel Task 1; file della
+  pagina con `include_str!`; prove su debian-12 e alpine-3.22 in sequenza; 16s non provata se il
+  kernel non combacia; filtro della f4a; nessuna voce `NOTICE`.
+- Ruling 1-15 del registro (Task 1-3): `write_access` e `write_rules` privati sotto lo stesso
+  `WRITE_LOCK` (un `tokio::sync::Mutex` preso due volte dallo stesso task si blocca per sempre);
+  `patch_settings` valida l'unione e dà l'errore sul campo che lo causa (`<regola>.threshold`,
+  `ban_base_s`, …); `security_error` con 409 `duplicate` e `limit_reached` e 422 su `ip` per un
+  IP fidato; il `PATCH` dell'accesso scrive una voce per servizio cambiato; `services::backup::settings`
+  senza contesto (il `GET` risponde anche con i backup non disponibili);
+  `stream_backup(&AppState, &PlatformCtx, name)`; `GET …/networks/{network}` costruito nel modulo
+  v1 sopra `networks()`.
+- Ruling 5 del registro, **scarto dal §17.2 della spec**: nessun campo `archive`. Il §17.2
+  condizionava il cambio a «pannello e TUI non leggono quel campo», e il codice lo smentisce
+  (`yggdrasil_ui::backup::invalid_message("nome")` → `UNREADABLE_BACKUP`, usato da `ui_backup.rs`
+  e dalla TUI). La v1 distingue l'archivio illeggibile (`Invalid` su `nome`, prodotto solo da
+  `RestoreError::Archive`) dal nome non valido (`Malformed` su `nome`) e dà 422 su `name` con
+  il testo fisso; `from_restore_error` non cambia. Nota datata nel §17.2 della spec. Costo: se
+  un giorno nasce un altro `Invalid` su `nome` nel servizio, la v1 lo mostrerebbe come archivio
+  illeggibile.
+- Ruling T1-a e T1-b: 16p e f4c usano `pv_events` e `f4c_api_event_after` della v1 e si
+  convertono nel Task 6; `sec_ip_events_since` della 16m confronta `at` RFC 3339.
+- Ruling T4-a: le query degli elenchi v1 erano pubblicate `"in": "path"` (`IntoParams` senza
+  `parameter_in = Query`, difetto preesistente di tutta la v1: con Scalar il «Send» restava
+  bloccato da «Path parameters must have values»). Corretto in questo pezzo con un diff solo di
+  attributi su tutti i moduli del tenant (`#[into_params(parameter_in = Query)]` su 40 strutture)
+  e con il Bearer messo prima della sessione nelle 185 `security(...)` (la pagina propone la
+  prima), più un test dell'OpenAPI (`api_v1_docs::openapi_parameters_and_security_order_fit_the_page`).
+  Costo: un diff largo su file di pezzi chiusi.
+- Ruling T4-b: `shellcheck` non è installato e il pull dell'immagine è negato: solo `bash -n` su
+  `vendor-scalar.sh`, `install-test.sh` e `in-container-test.sh`, tutti puliti. Gli avvisi di
+  stile non sono stati visti.
+- Ruling T4-c: `public_routes.rs` +2 righe (insieme esatto delle rotte pubbliche).
+- Ruling T7-a/b/c: `f4j-app` con `Extensions: Lettura` (`Users` non si concede a un'applicazione,
+  422 su `grants`: al caso serve solo un Bearer valido rifiutato); la richiesta non fidata del
+  caso 12 parte da `$PBX_IP` con `curl --interface` (il container dei telefoni non raggiunge
+  `127.0.0.1`); `install-test.sh` copia `vendor/scalar/SHA256SUMS` in
+  `/artifacts/scalar-SHA256SUMS` per confrontare lo SHA-256 del bundle servito.
+- Ruling F-1: ondata di correzioni unica prima della prova completa: grep del token finto della
+  16p su tutti gli eventi, `f4j_keep` su ogni risposta della f4j (solo le intestazioni per i
+  download e per il bundle: un file age comincia con `age-encryption.org/v1`), testi della f4a e
+  «via REST» → «via v1», nota datata nella spec e rimandi nel piano, screenshot della pagina
+  rigenerati (chiaro e scuro, accento leggibile).
+- Ruling F-2: Minor 3, 4 e 5 della revisione finale nel backlog (difesa in profondità, la CSP
+  blocca già); nessun cambio di Rust a fine pezzo. Ruling F-3: Minor 1 (MongoDB irraggiungibile)
+  e T4-b scritti qui. Ruling F-4: i parcheggiati dei Task 1-7 restano nel backlog (T7 Minor 2 e
+  5 erano falsi positivi: `check` esce subito con `exit 1` e la trap EXIT riporta lo stato; la
+  rotazione dei backup tocca solo i `-pianificato.yggbak`).
+
+Scostamenti:
+- Scalar, non Swagger UI: `@scalar/api-reference` **1.88.0**, MIT (copyright Scalar), ultima
+  1.x stabile del giorno (SHA-256 del tarball `89780de0…ade549`, bundle `standalone.js` di
+  4 844 745 byte). Nessuna condizione del ripiego del §11.3 è scattata: licenza MIT, nessuna
+  richiesta di `'unsafe-eval'` (zod gira `jitless`, impostato dallo script d'avvio), nessuna
+  risorsa fuori origine, prove del §11.7 verdi. La CSP è quella esatta del §11.6, senza
+  aggiunte. `THIRD_PARTY_NOTICES` del pacchetto (pbkit, Apache-2.0) è vendorizzato con il resto;
+  il repository non ha un `NOTICE`, la licenza è citata nel README (Ruling 12 del piano).
+  `withDefaultFonts` è deprecata e senza effetto nella 1.88.0 (la passiamo comunque a `false`).
+- `vendor/scalar/EXTERNAL_HOSTS` elenca 54 host del bundle con il motivo per cui non si
+  caricano (spazi dei nomi, link di documentazione, servizi di Scalar spenti o non configurati,
+  dati finti del generatore d'esempi); il test `bundle_hosts_are_listed` fallisce se un
+  aggiornamento ne porta uno nuovo. Il limite dell'estrazione (solo `http(s)://` minuscolo) è
+  scritto in testa all'elenco.
+- Esito della prova headless (Task 4, rifatta nell'ondata finale): la pagina aperta sul demo fa
+  solo richieste alla propria origine (pagina, tre file, `openapi.json`, `InterVariable.woff2`,
+  `favicon.ico`, le prove); nessuna violazione della CSP in console, nessuna eccezione JS;
+  `GET /api/v1/credential` con il token di un'applicazione dalla UI di Scalar 200, senza token 401;
+  l'header `Cookie` non è mai presente sulle richieste partite dalla pagina, anche con la
+  sessione del pannello aperta; `localStorage` contiene solo `yggdrasil-tema`. Scarto dal piano:
+  `GET /api/v1/users` col token è 403 (`Users` non si concede alle applicazioni), e quel 403
+  prova che la sessione non è passata; il 200 senza cookie è provato su `/credential` e
+  `/extensions`. Screenshot in chiaro e in scuro nel report dell'ondata (non nel repository).
+- `public_routes.rs` e `api_v1_inventory.rs` toccati fuori dalla lista della Compatibilità
+  (Ruling T4-c e un test nuovo `not_in_openapi_are_public_routes`).
+- `panel_firmware_routes_stay` (8a) con il filtro `" /platform/firmware"` invece di
+  `" /platform/"` (Ruling 9 del registro): eccezione dichiarata alla Compatibilità.
+- Il campo `archive` non c'è (Ruling 5 del registro, sopra).
+
+Esiti delle prove:
+- Task 6: `E2E_SECTIONS=16m,16n,16o,16p,16q,16r,16t,16u,16v,f4a,f4b,f4c,f4i`, debian-12 4081
+  verifiche e alpine-3.22 4083, in sequenza (il binario aveva ancora le rotte vecchie: Ruling 14
+  del registro). Task 7: `f4j` sola 580 verifiche su debian-12 e 582 su alpine-3.22 (168 della
+  f4j), le quattordici sezioni convertite più la f4j contro il binario senza REST 4249 e 4251,
+  la f4j due volte di fila nello stesso container verde. Ondata finale: `16p,f4j` su debian-12
+  935 verifiche.
+- Task 8: giri completi, in sequenza, con il tarball di `d9e49cb` (Rust invariato dal Task 7),
+  senza la 16s (kernel `7.3.5-arch1-1`, moduli `7.3.8-arch1-1`):
+  `E2E_SECTIONS=16c…16r,16t…16v,f4a…f4j,17…21` (con la 19b): debian-12 5789, alpine-3.22
+  5790. Nessuna sezione ripetuta (16i, 16l e f4f non hanno ceduto), nessun `FALLITO`. Suite della workspace (`packaging/dev/test.sh --all`): 4592 test verdi (1 saltato, 2 lenti), contro i 4534
+  di 8a. `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings`
+  puliti.
+- **16s non provata** sul codice di 7b, 8a e 8b: la macchina gira sul kernel `7.3.5-arch1-1` con i
+  moduli del `7.3.8-arch1-1` (`nft_redir` non si carica); le rotte TFTP girano nella 16v e nella
+  f4i, quelle TLS e di sicurezza nella 16r, 16v e f4j. Da rifare dopo il riavvio sul kernel dei
+  moduli installati.
+- **`shellcheck` non installato** (Ruling T4-b): gli script nuovi o toccati sono controllati
+  solo con `bash -n`.
+- **MongoDB irraggiungibile durante il backup: non provato** (Minor 1 della revisione finale; il
+  ledger lo diceva coperto dal caso 13 della f4j, ma il caso 13 cerca testi vietati e nessun
+  punto della f4j né dei test Rust ferma `mongod` durante un backup). Sicuro per costruzione:
+  ogni `Failed` dei backup passa da `failure_message` (template fissi) e `backup_error` ha un
+  test unitario sui quattro rami. La prova d'iniezione è nel backlog.
+
+Backlog della Fase 11 (dalla spec, dai registri dei task e dalla revisione finale; tutto ciò che
+non è stato corretto nel pezzo). Quelli di 7a, 7b e 8a ancora aperti sono nelle voci dei pezzi,
+sopra.
+- Voci nuove di 8b, dalla spec: `PATCH` delle reti (oggi toglie e rimetti); compressione del
+  bundle di Scalar (4,8 MB senza compressione, la cache immutabile lo scarica una volta per
+  versione); 403 nelle letture della piattaforma (`#[utoipa::path]` di 8a e di `platform.rs` non
+  lo documentano, un solo passaggio su tutto `/platform/`); approvazione dei trunk per IP e
+  gestione dei tenant dalla piattaforma restano senza v1; rotazione della chiave di recupero.
+- Minor F-2 della revisione finale: `NetworkCreateBody` tratta `"note": null` come assente
+  mentre `BanCreateBody` dà 422 su `"scope": null` (`deserialize_with = "present"` anche su
+  `note`, o documentarlo nell'OpenAPI); `EventSource` non spento da `boot.js` (un `EventSource`
+  verso la stessa origine manda i cookie e `connect-src 'self'` lo lascia passare; la 1.88.0
+  non lo usa; difesa in profondità per un aggiornamento del bundle); l'estrazione degli host del
+  bundle (`bundle_hosts_are_listed` e `vendor-scalar.sh`) vede solo `http(s)://`: aggiungere
+  `wss?://` e `//host` (la CSP blocca comunque).
+- Prova di MongoDB irraggiungibile durante un backup (sopra).
+- Task 1: fallback di `query_field` con `contains("{field}: ")` sui nomi corti `ip`/`zone`/`scope`
+  (in 8b tutti i filtri sono `String`, il ramo non scatta); commento di `BODY_FIELDS` senza i
+  pezzi 8a e 8b.
+- Task 2: cursore delle reti = posizione (salto se una rete sparisce fra due pagine, al più
+  `MAX_NETWORKS` voci); `security::ban` legge due elenchi interi (servirebbe un `find_one` per
+  `_id`); il 503 di `check` è provato solo sotto nextest (`OnceLock`); `SecurityEventView.at` con
+  frazioni di secondo contro i millisecondi di `users::rfc3339` dei blocchi (entrambi RFC 3339).
+- Task 3: messaggi di campo dei backup col testo minuscolo del servizio; `PATCH` delle
+  impostazioni dei backup senza lucchetto (due `PATCH` concorrenti, o un `PATCH` e il salvataggio
+  del pannello, possono perdere una modifica).
+- Task 5: l'eccezione «pagina» di `legacy_routes_gone` ammette ogni 2xx `text/html` (oggi le 187
+  danno 404 o 405 e il test le conta tutte); i commenti «servizi della REST» in `ui_security.rs`
+  e `ui_backup.rs` restano (il piano vieta diff in `src/ui_*`).
+- Task 6: `sec_ban_field` usa Python al posto di `date -d`; `|| true` dopo `python3` inghiotte gli
+  errori (vale anche per `f4j_pyeval`: un controllo negativo potrebbe passare a vuoto su un JSON
+  rotto; da rivedere in blocco); `bk_get` fa tre GET per poll; `sec_events_fetch` ha un tetto di
+  2000 eventi (l'anello ne tiene 500).
+- Task 7: `f4j_gone` ammette un 2xx HTML per i `GET`; `f4j_restore` con un login fallito non
+  avvisa (un `echo` diagnostico); il controllo del caso 1 sulla rotta del pannello è debole ma
+  ridondante col caso 9; liste di campi duplicate nella f4j.
+- Una sezione rilanciata dopo un `FALLITO` a metà nello stesso container può trovare stato sporco
+  (come la f4i); la `f4j` rilanciata di fila su un container sano è verde.
+- Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
+  (controlli a tempo delle registrazioni) e f4f (hint).

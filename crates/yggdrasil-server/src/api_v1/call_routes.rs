@@ -499,6 +499,7 @@ impl From<RecordBody> for RecordOption {
 
 /// Query dell'elenco delle rotte in uscita.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct OutboundListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -511,6 +512,7 @@ pub struct OutboundListQuery {
 
 /// Query dell'elenco delle rotte in entrata.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct InboundListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -574,7 +576,7 @@ fn inbound_error(error: ServiceError) -> ApiError {
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_outbound(
     State(state): State<AppState>,
@@ -617,7 +619,7 @@ pub async fn list_outbound(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn create_outbound(
     State(state): State<AppState>,
@@ -651,7 +653,7 @@ pub async fn create_outbound(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn refused_identity(
     State(state): State<AppState>,
@@ -674,7 +676,7 @@ pub async fn refused_identity(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_outbound(
     State(state): State<AppState>,
@@ -701,7 +703,7 @@ pub async fn get_outbound(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_outbound(
     State(state): State<AppState>,
@@ -737,7 +739,7 @@ pub async fn patch_outbound(
         (status = 409, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_outbound(
     State(state): State<AppState>,
@@ -763,7 +765,7 @@ pub async fn delete_outbound(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_outbound_rules(
     State(state): State<AppState>,
@@ -792,7 +794,7 @@ pub async fn set_outbound_rules(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn reorder_outbound_rules(
     State(state): State<AppState>,
@@ -819,7 +821,7 @@ pub async fn reorder_outbound_rules(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_outbound_fallback(
     State(state): State<AppState>,
@@ -847,7 +849,7 @@ pub async fn set_outbound_fallback(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_outbound_record(
     State(state): State<AppState>,
@@ -885,7 +887,7 @@ async fn outbound_reply(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_inbound(
     State(state): State<AppState>,
@@ -928,7 +930,7 @@ pub async fn list_inbound(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn create_inbound(
     State(state): State<AppState>,
@@ -969,7 +971,7 @@ pub async fn create_inbound(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_inbound(
     State(state): State<AppState>,
@@ -997,7 +999,7 @@ pub async fn get_inbound(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_inbound(
     State(state): State<AppState>,
@@ -1033,7 +1035,7 @@ pub async fn patch_inbound(
         (status = 409, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_inbound(
     State(state): State<AppState>,
@@ -1059,7 +1061,7 @@ pub async fn delete_inbound(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_inbound_rules(
     State(state): State<AppState>,
@@ -1088,7 +1090,7 @@ pub async fn set_inbound_rules(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn reorder_inbound_rules(
     State(state): State<AppState>,
@@ -1116,7 +1118,7 @@ pub async fn reorder_inbound_rules(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_inbound_record(
     State(state): State<AppState>,

@@ -3,8 +3,8 @@
 //! file, esito di un ripristino e chiave di recupero (solo pannello).
 //!
 //! Il backend (`yggdrasil_server::ui_backup`) chiama il servizio
-//! `services::backup`, lo stesso della REST `/platform/backup/...`. I campi
-//! hanno i nomi italiani della REST e di `ServiceError` (`ora`,
+//! `services::backup`, lo stesso della v1 (`/api/v1/platform/backup…`). I
+//! campi hanno i nomi italiani del servizio e di `ServiceError` (`ora`,
 //! `conserva`, `tenant`, `nome`), così un errore torna sul campo giusto;
 //! gli istanti viaggiano in secondi Unix. Testi e validazioni sono in
 //! `crate::backup`.
@@ -140,7 +140,7 @@ pub async fn platform_backup_status() -> Result<BackupStatusView, ManageError> {
     (backup_backend()?.status)().await
 }
 
-/// Salva le impostazioni (campi del modulo), validate come la REST.
+/// Salva le impostazioni (campi del modulo), validate come nella v1.
 /// Accesso dichiarato: sessione di piattaforma.
 #[server(prefix = "/api", endpoint = "platform_backup_settings_save")]
 pub async fn platform_backup_settings_save(

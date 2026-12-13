@@ -354,7 +354,7 @@ fn smtp_not_found() -> ApiError {
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_settings(
     State(state): State<AppState>,
@@ -376,7 +376,7 @@ pub async fn get_settings(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_settings(
     State(state): State<AppState>,
@@ -412,7 +412,7 @@ pub async fn patch_settings(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_smtp(
     State(state): State<AppState>,
@@ -436,7 +436,7 @@ pub async fn get_smtp(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_smtp(
     State(state): State<AppState>,
@@ -465,7 +465,7 @@ pub async fn put_smtp(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_smtp(
     State(state): State<AppState>,
@@ -502,7 +502,7 @@ pub async fn delete_smtp(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn test_smtp(
     State(state): State<AppState>,
@@ -536,7 +536,7 @@ pub async fn test_smtp(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_email_template(
     State(state): State<AppState>,
@@ -561,7 +561,7 @@ pub async fn get_email_template(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_email_template(
     State(state): State<AppState>,

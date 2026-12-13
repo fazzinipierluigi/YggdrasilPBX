@@ -127,6 +127,7 @@ impl From<CreatedToken> for CreatedTokenBody {
 
 /// Parametri dell'elenco delle applicazioni.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ApplicationListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,

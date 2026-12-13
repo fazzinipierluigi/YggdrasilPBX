@@ -22,7 +22,7 @@ const MAC: &str = "805ec0aa1601";
 const SHORT_ID: &str = "0123456789abcdef";
 
 /// Le 27 rotte del tenant tolte (spec, allegato A.1), con valori concreti.
-const TENANT_GONE: [(&str, &str); 27] = [
+pub(crate) const TENANT_GONE: [(&str, &str); 27] = [
     ("GET", "/acme/phones"),
     ("POST", "/acme/phones"),
     ("GET", "/acme/phones/models"),
@@ -53,7 +53,7 @@ const TENANT_GONE: [(&str, &str); 27] = [
 ];
 
 /// Le 9 rotte di piattaforma tolte (allegato A.2, senza le due del pannello).
-const PLATFORM_GONE: [(&str, &str); 9] = [
+pub(crate) const PLATFORM_GONE: [(&str, &str); 9] = [
     ("GET", "/platform/provisioning"),
     ("PUT", "/platform/provisioning"),
     ("GET", "/platform/firmware"),
@@ -147,7 +147,7 @@ fn upload(path: &str, query: &str, cookie: &str, data: &[u8]) -> Request<Body> {
 async fn panel_firmware_routes_stay() {
     let _ = yggdrasil_server::panel_files::platform_router;
     let declared: BTreeSet<&str> = inventory::iter::<PanelRoute>()
-        .filter(|route| route.route.contains(" /platform/"))
+        .filter(|route| route.route.contains(" /platform/firmware"))
         .map(|route| {
             assert!(
                 !route.reason.trim().is_empty(),

@@ -1,13 +1,13 @@
 //! Backup di piattaforma: stato, impostazioni, esecuzione, download,
 //! cancellazione, ripristino di un tenant e chiave di recupero. Lo usano la
-//! REST (`/platform/backup/...`), il pannello e la TUI.
+//! v1 (`/api/v1/platform/backup…`), il pannello e la TUI.
 //!
 //! Il chiamante ha già verificato l'accesso di piattaforma e passa chi è
 //! (`PlatformCtx`). Ogni operazione che cambia qualcosa o fa uscire dati
 //! scrive l'audit di piattaforma (`backup.*`). Il contesto dei backup
 //! (chiavi, percorsi di Asterisk) si costruisce qui al primo uso
 //! ([`BackupShared::ctx`]). La chiave di recupero esce solo da
-//! [`reveal_key`], che usa il pannello: mai dalla REST né dalla TUI.
+//! [`reveal_key`], che usa il pannello: mai dalla v1 né dalla TUI.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ const SUBJECT_KEY_SAVED: &str = "chiave_salvata";
 /// Soggetto dell'audit per la lettura della chiave.
 const SUBJECT_KEY: &str = "chiave di recupero";
 
-/// Stato dei backup per pannello, TUI e REST (`GET /platform/backup`).
+/// Stato dei backup per pannello, TUI e v1 (`GET /api/v1/platform/backup`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BackupStatus {
     pub impostazioni: BackupSettings,
@@ -262,6 +262,45 @@ pub async fn status(state: &AppState) -> Result<BackupStatus, ServiceError> {
     })
 }
 
+/// Le impostazioni salvate (i predefiniti se mancano), senza costruire il
+/// contesto dei backup: si leggono anche con i backup non disponibili.
+pub async fn settings(state: &AppState) -> Result<BackupSettings, ServiceError> {
+    settings::load(&state.mongo.control())
+        .await
+        .map(|(impostazioni, _)| impostazioni)
+        .map_err(ServiceError::internal)
+}
+
+/// Modifica parziale delle impostazioni: un campo `None` resta com'è.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupSettingsPatch {
+    pub pianificato: Option<bool>,
+    pub ora: Option<String>,
+    pub conserva: Option<u32>,
+    pub includi_segreterie: Option<bool>,
+}
+
+/// Unisce i campi presenti di `patch` alle impostazioni salvate e le salva
+/// con [`save_settings`] (validazione, una voce d'audit `backup.settings`).
+/// Restituisce le impostazioni salvate.
+pub async fn patch_settings(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    patch: BackupSettingsPatch,
+) -> Result<BackupSettings, ServiceError> {
+    let current = settings(state).await?;
+    let merged = BackupSettings {
+        pianificato: patch.pianificato.unwrap_or(current.pianificato),
+        ora: patch.ora.unwrap_or(current.ora),
+        conserva: patch.conserva.unwrap_or(current.conserva),
+        includi_segreterie: patch
+            .includi_segreterie
+            .unwrap_or(current.includi_segreterie),
+    };
+    save_settings(state, ctx, merged.clone()).await?;
+    Ok(merged)
+}
+
 /// Salva le impostazioni dopo la validazione (422 con il campo) e scrive
 /// l'audit `backup.settings`. Il pianificatore le rilegge al prossimo giro.
 pub async fn save_settings(
@@ -448,7 +487,7 @@ pub async fn mark_key_saved(
 }
 
 /// La chiave di recupero (identità privata della prima chiave), solo per il
-/// pannello dopo una conferma esplicita: mai dalla REST né dalla TUI. L'audit
+/// pannello dopo una conferma esplicita: mai dalla v1 né dalla TUI. L'audit
 /// `backup.key.view` si scrive prima: se non riesce la chiave non esce.
 pub async fn reveal_key(state: &AppState, ctx: &PlatformCtx) -> Result<SecretString, ServiceError> {
     let backup = backup_ctx(state).await?;

@@ -18,6 +18,10 @@ pub const DETAIL_DESCRIPTION: &str = "Nome, permessi e stato dell'applicazione, 
 /// Scheda con nome, descrizione, stato e permessi.
 pub const SETTINGS_TITLE: &str = "Dati e permessi";
 pub const TOKENS_TITLE: &str = "Token";
+/// Collegamento alla pagina della documentazione dell'API v1 (Fase 4,
+/// pezzo 8b, spec §16), nell'intestazione dell'elenco: apre una scheda nuova.
+pub const API_DOCS: &str = "Documentazione dell'API";
+pub const API_DOCS_HREF: &str = "/api/v1/docs";
 pub const TOKENS_DESCRIPTION: &str = "Al massimo 5 token attivi per applicazione: per ruotare, crea il nuovo, aggiorna il programma e revoca il vecchio.";
 
 // ----------------------------------------------------------- colonne ----

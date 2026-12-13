@@ -11,7 +11,6 @@
 use crate::login::server_fn_client_ip;
 use crate::platform_auth::PlatformAdminId;
 use crate::security::detector::EventRow;
-use crate::security::rest::outcome_name;
 use crate::services::ServiceError;
 use crate::services::security::{self as service, PlatformCtx, RulesInput};
 use crate::ui_manage::{
@@ -181,7 +180,7 @@ fn event_view(row: EventRow) -> EventView {
         source: row.source.to_string(),
         rule: row.rule.map(|rule| rule_name(rule).to_string()),
         ip: row.ip.to_string(),
-        outcome: outcome_name(row.outcome).to_string(),
+        outcome: row.outcome.name().to_string(),
         detail: row.detail,
     }
 }

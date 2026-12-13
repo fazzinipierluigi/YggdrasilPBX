@@ -1,6 +1,7 @@
 //! SIP cifrato della piattaforma (spec §8.4 e §14.2): stato, accensione e
-//! spegnimento, «Ricarica ora». Usato dalla REST di piattaforma, dal
-//! pannello e dalla TUI con gli stessi esiti.
+//! spegnimento, «Ricarica ora». Usato dalla v1
+//! (`/api/v1/platform/sip-tls…`), dal pannello e dalla TUI con gli stessi
+//! esiti.
 //!
 //! Accensione: controllo forzato della coppia (422 senza fonte o con una
 //! coppia non valida), `enabled = true`, rigenerazione e ricarica (prova del
@@ -41,7 +42,7 @@ pub const GENERATION_FAILED: &str =
     "Rigenerazione della configurazione di Asterisk non riuscita: nulla è cambiato";
 
 /// Certificato installato, con le date in RFC 3339.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ActiveCertView {
     pub fingerprint: String,
     pub short: String,
@@ -57,14 +58,14 @@ pub struct ActiveCertView {
 }
 
 /// Ultimo tentativo fallito, senza contenuto dei file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct LastErrorView {
     pub at: String,
     pub message: String,
 }
 
-/// Vista di `GET /platform/sip-tls` (spec §14.2). Mai la chiave né il PEM.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Vista di `GET /api/v1/platform/sip-tls` (spec §14.2). Mai la chiave né il PEM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SipTlsStatus {
     pub enabled: bool,
     pub source: Option<CertSource>,

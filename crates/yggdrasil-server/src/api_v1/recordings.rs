@@ -239,6 +239,7 @@ pub struct RetentionPreview {
 
 /// Query dell'elenco delle registrazioni.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct RecordingListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -258,6 +259,7 @@ pub struct RecordingListQuery {
 
 /// Query dell'anteprima della conservazione.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct RetentionPreviewQuery {
     /// Giorni di conservazione da provare (1-3650).
     #[param(value_type = u32)]
@@ -332,7 +334,7 @@ fn recording_not_found(error: ServiceError) -> ApiError {
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -378,7 +380,7 @@ pub async fn list(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
@@ -406,7 +408,7 @@ pub async fn get_one(
         (status = 416, description = "Intervallo fuori dal file"),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn audio(
     State(state): State<AppState>,
@@ -444,7 +446,7 @@ pub async fn audio(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
@@ -466,7 +468,7 @@ pub async fn delete_one(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_settings(
     State(state): State<AppState>,
@@ -490,7 +492,7 @@ pub async fn get_settings(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_settings(
     State(state): State<AppState>,
@@ -533,7 +535,7 @@ pub async fn patch_settings(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn retention_preview(
     State(state): State<AppState>,

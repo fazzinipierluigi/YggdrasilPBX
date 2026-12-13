@@ -292,6 +292,13 @@ caricamento dei firmware (`POST /platform/firmware` e `…/check`), REST del ten
 cancellazione del router vecchio, con il perimetro del §28 della spec di 8a. Dettagli nel
 JOURNAL del 2026-12-13, «Fase 4, pezzo 8a».
 
+Nota (2026-12-13): **8b è chiuso** (branch `feat/phase4-platform-b`, prova f4j) e con lui il
+pezzo 8: 28 rotte v1 (26 della piattaforma con la sola sessione della piattaforma e 2 pubbliche
+della pagina `/api/v1/docs`, Scalar 1.88.0 self-hosted), 20 rotte vecchie tolte, una rotta
+interna del pannello (`GET /platform/backup/file/{nome}`), **router vecchio cancellato**: la REST
+di prima non esiste più (187 rotte tolte nella Fase 4). Dettagli nel JOURNAL del 2026-12-13,
+«Fase 4, pezzo 8b».
+
 ### Pezzo 9 — Webhook
 
 Sottoscrizioni per applicazione: URL HTTPS, tipi di evento, segreto. Consegna firmata (HMAC con

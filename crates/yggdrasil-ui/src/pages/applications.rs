@@ -194,10 +194,27 @@ fn ApplicationsBody(
     search: RwSignal<String>,
     can_read: bool,
 ) -> impl IntoView {
-    let actions = view.can_write.then(|| {
+    // La documentazione dell'API (dove si usano i token) per tutti, la
+    // creazione solo con il permesso di scrittura.
+    let new_application = view.can_write.then(|| {
         view! { <NewApplicationDialog tenant=tenant.clone() modules=view.modules.clone() /> }
-            .into_any()
     });
+    let actions = Some(
+        view! {
+            <div class="flex flex-wrap items-center gap-2">
+                <a
+                    href=texts::API_DOCS_HREF
+                    target="_blank"
+                    rel="noopener"
+                    class=link_button_class(ButtonVariant::Outline)
+                >
+                    {texts::API_DOCS}
+                </a>
+                {new_application}
+            </div>
+        }
+        .into_any(),
+    );
     let next = view.next_cursor.clone().map(|cursor| {
         let href = next_page_href(&tenant, &search.get_untracked(), &cursor);
         view! {

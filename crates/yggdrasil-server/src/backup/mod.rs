@@ -5,10 +5,10 @@
 pub mod archive;
 pub mod catalog;
 pub mod cli;
+pub mod download;
 pub mod manifest;
 pub mod mongo;
 pub mod ops;
-pub mod rest;
 pub mod schedule;
 pub mod settings;
 pub mod view;

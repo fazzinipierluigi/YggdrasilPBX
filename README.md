@@ -161,6 +161,17 @@
   prima per queste risorse sono tolte; sei rotte che il browser del pannello apre restano
   rotte interne; pannello e TUI invariati. Con il 7b la REST di configurazione del tenant è
   chiusa. Prova end-to-end f4h. Dettagli: «Applicazioni di chiamata e code (API v1)», sotto.
+- **Sicurezza, backup, SIP TLS e documentazione nella v1** (Fase 4, pezzo 8b): reti, accesso,
+  blocchi, eventi del rilevamento, regole e controllo della sicurezza, backup e ripristino e SIP
+  TLS in 26 rotte JSON sotto `/api/v1/platform` (solo la sessione della piattaforma, ora anche
+  nel «web della piattaforma» del firewall), con OpenAPI e audit; `PATCH` al posto dei `PUT` che
+  sostituivano, reti con il CIDR codificato `%2F` nel percorso, cursore degli eventi sul `seq`,
+  download dei backup in streaming, codici nuovi `operation_failed` e `restart_required`. Pagina
+  interattiva `/api/v1/docs` con Scalar self-hosted (MIT, nessuna richiesta fuori origine, prove
+  senza cookie). Le 20 rotte della REST di prima sono tolte e il router vecchio è cancellato:
+  la REST non c'è più. Il pannello e la TUI non cambiano, salvo il link alla documentazione.
+  Prova end-to-end f4j. Dettagli: «Sicurezza, backup e SIP TLS (API v1)» e «Documentazione
+  dell'API», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -547,6 +558,7 @@ Bearer lì è 401:
 | `GET /{tenant}/cdr/export` | link «Esporta in CSV» dello storico (date `AAAA-MM-GG` nel fuso del tenant) |
 | `POST /platform/firmware` | caricamento dei firmware della pagina della piattaforma (solo la sessione della piattaforma e l'indirizzo del client) |
 | `POST /platform/firmware/check` | controllo preventivo dello stesso caricamento |
+| `GET /platform/backup/file/{nome}` | link «Scarica» della pagina dei backup (solo la sessione della piattaforma; stesso streaming del download della v1) |
 
 Non sono un'API: un'integrazione usa le rotte della v1.
 
@@ -560,6 +572,13 @@ un token (rubrica, import, export della rubrica e dello storico) hanno attore
 ripristino rimette in funzione i token **attivi al momento del backup**, così le integrazioni
 ripartono senza riconfigurazione. Un token revocato dopo il backup torna valido dopo il
 ripristino e va **revocato di nuovo** (come una password cambiata dopo il backup).
+
+I backup della piattaforma (pagina «Backup», TUI e v1) si scaricano dalla pagina con il link
+«Scarica» (`GET /platform/backup/file/{nome}`, solo sessione della piattaforma) e dalla v1 con
+`GET /api/v1/platform/backup/files/{name}/file`: stesso file cifrato con age, stesso streaming,
+stessa voce `backup.download` nell'audit di piattaforma. La chiave di recupero non passa mai
+dalla v1 (la risposta dello stato dice solo se è stata salvata): si legge dalla pagina o dalla
+riga di comando. Dettagli: «Sicurezza, backup e SIP TLS (API v1)», sotto.
 
 ## Flusso di una chiamata (Stasis `yggdrasil-calls`)
 
@@ -1314,6 +1333,166 @@ l'approvazione dei trunk per IP e la gestione dei tenant dalla piattaforma.
   salvataggio il client riceve 500 con gli altri campi già scritti; un nuovo tentativo converge.
 - La sezione 16s (TFTP) è convertita ma non provata sul codice di 8a: va rifatta dopo un
   riavvio sul kernel dei moduli installati.
+
+## Sicurezza, backup e SIP TLS (API v1)
+
+Dal pezzo 8b della Fase 4 (spec `docs/superpowers/specs/2026-12-13-phase4-platform-b-design.md`,
+nessuna ADR nuova) reti fidate e bloccate, accesso ai servizi, blocchi, eventi del rilevamento,
+regole, controllo dell'hardening, backup e ripristino e SIP TLS stanno nella v1: 26 rotte JSON
+sotto `/api/v1/platform`, più la pagina della documentazione (sotto). Solo la **sessione della
+piattaforma**: un Bearer o la sessione di un tenant danno 401 `unauthenticated`, una scrittura
+senza l'indirizzo del client 403 `forbidden`. L'OpenAPI è in `/api/v1/openapi.json` (tag
+`platform`), l'audit è quello di sempre (le stesse voci di `platform_audit`, con
+l'amministratore della sessione e l'IP). Valgono le regole delle sezioni precedenti (`PATCH`
+sui soli campi presenti, validati prima di scrivere, `{}` e `null` 422, elenchi con `limit` e
+cursore, errore unico). Pannello e TUI non cambiano; con l'8b **la REST di prima non esiste
+più**: le 20 rotte `/platform/security/…`, `/platform/backup/…` e `/platform/sip-tls/…` sono
+tolte (chiederle dà la pagina del pannello o 404, mai un 2xx né JSON) e il router vecchio è
+cancellato (187 rotte tolte nella Fase 4).
+
+**Firewall.** `/api/v1/platform/…` conta come «web della piattaforma», come `/platform/…`: con
+`web_piattaforma: solo_fidate` queste rotte sono chiuse (403) a chi il pannello della
+piattaforma rifiuta. Uno script che oggi gestisce la piattaforma dalla v1 da una rete non fidata
+smette di funzionare: è voluto. `/api/v1/docs` resta «web del tenant».
+
+| Risorsa | Rotte (sotto `/api/v1/platform/security`) |
+|---|---|
+| Reti | `GET/POST /networks?zone=&implicit=`, `GET/DELETE /networks/{network}` |
+| Accesso | `GET/PATCH /access` (`sip`, `web_tenant`, `web_platform`, `provisioning`: `tutti` o `solo_fidate`) |
+| Blocchi | `GET/POST /bans?history=&scope=`, `GET/DELETE /bans/{id}` |
+| Eventi | `GET /events?source=&outcome=&ip=` |
+| Regole | `GET/PATCH /rules` (`sip_password`, `sip_scan`, `web_login`, `prov_scan`, `ban_base_s`, `ban_max_s`, `repeat_memory_s`) |
+| Controllo | `GET /check` (la checklist dell'hardening: `id`, `level`, `title`, `remedy`) |
+
+| Risorsa | Rotte (sotto `/api/v1/platform/backup`) |
+|---|---|
+| Stato | `GET /backup` (`recovery_key_saved`, `last_run`, `next_run_at`, `disabled`) |
+| Impostazioni | `GET/PATCH /settings` (`scheduled`, `time` `HH:MM`, `keep` 1-90, `include_voicemail`) |
+| Esecuzione | `POST /run` |
+| File | `GET /files?kind=`, `GET/DELETE /files/{name}`, `GET /files/{name}/file` (download) |
+| Ripristino | `POST /files/{name}/restore` con `{"tenant": "slug"}` |
+
+| Risorsa | Rotte (sotto `/api/v1/platform/sip-tls`) |
+|---|---|
+| Stato e accensione | `GET /sip-tls`, `PATCH /sip-tls` con `{"enabled": bool, "confirm_restart"?: bool}` |
+| Ricarica | `POST /sip-tls/reload` |
+
+**Forma delle risorse.**
+- `PATCH` al posto dei `PUT` che sostituivano (accesso, regole, impostazioni dei backup, SIP
+  TLS). Il `PATCH` dell'accesso non rimette più a `tutti` i campi assenti: restano com'erano. Le
+  regole annidate (`sip_password`, …) si sostituiscono intere. `PATCH /sip-tls` vuole `enabled`
+  (`{}` o il solo `confirm_restart` è 422 su `enabled`); `confirm_restart` è la conferma del
+  riavvio di Asterisk che lo spegnimento chiede, non un campo della risorsa.
+- Nomi in inglese per percorsi e campi, valori del dominio come sono (`fidata`, `bloccata`,
+  `tutti`, `solo_fidate`, `sip`, `web`, `contato`, `ignorato_fidato`, `pianificato`, `manuale`,
+  `prima_del_ripristino`, …); date RFC 3339 in UTC. Un valore del dominio sconosciuto in un
+  corpo o in un filtro è 422 sul campo.
+- Le reti hanno una sola collezione: prima le salvate (`implicit: false`), poi le zone
+  implicite (loopback, host dei trunk approvati: `implicit: true`, `reason`), che si leggono ma
+  non si tolgono (`DELETE` 404). Il CIDR sta nel percorso con la barra codificata, per esempio
+  `…/networks/198.51.100.0%2F24`; una rete illeggibile è 404. Nessun `PATCH` della rete: per
+  cambiare zona o nota si toglie e si rimette.
+- Un blocco ha `id` (esadecimale), `ip`, `rule`, `scope`, `started_at`, `ends_at`,
+  `repeat_count`, `created_by` (`null` per il rilevamento) e `active`. `POST /bans` vuole `ip` e
+  `duration_s` (60 s - 30 giorni); un IP fidato è 422 su `ip`. `GET /bans/{id}` legge anche un
+  blocco finito negli ultimi 30 giorni; `DELETE` toglie solo un blocco attivo.
+- Gli eventi hanno `seq` crescente (riparte con il processo), e il **cursore** è il `seq`
+  dell'ultimo evento della pagina: la pagina dopo ha gli eventi con `seq` minore, anche mentre
+  ne arrivano di nuovi. Un cursore uscito dall'anello (al più 500 eventi) dà la pagina vuota.
+  Mai un AccountID né un token.
+- **Anti-chiusura**: una rete, un `PATCH` dell'accesso o un blocco che escluderebbe l'indirizzo
+  della richiesta dal pannello della piattaforma è 409 `conflict` con l'IP nel messaggio.
+- **Backup**: `POST /run` non vuole un corpo e risponde 202 con `{"name"}` e `Location:
+  /api/v1/platform/backup/files/{name}`; il file compare quando è scritto. Un backup o un
+  ripristino già in corso è 409 `conflict` (anche per `DELETE`). Il **download** è un corpo in
+  streaming `application/octet-stream` con `Content-Length`, `Content-Disposition: attachment`
+  e `Cache-Control: no-store`; scrive `backup.download` nell'audit. Il **ripristino** di un
+  tenant resta aperto per tutto il ripristino e risponde 200 con `{tenant, name,
+  safety_backup, warnings}`; tenant non valido o assente dal backup 422 su `tenant`, migrazioni
+  sconosciute 422 su `migrations`, backup illeggibile (archivio o chiave) 422 su `name` con un
+  testo fisso, spazio insufficiente 507 `insufficient_storage`. Un nome di backup non valido è
+  422 su `name`. La risposta non porta mai la chiave di recupero (solo `recovery_key_saved`),
+  né un testo della libreria di cifratura o di MongoDB.
+- **SIP TLS**: la risorsa non porta mai la chiave né il PEM. Spegnere con tenant che usano il
+  TLS è 409 `in_use` (`users` = slug, `rows` = `[{tenant, extensions, phones, trunks}]`);
+  spegnere senza `confirm_restart: true` è 409 `restart_required`; nessuna fonte del
+  certificato 422; riavvio non confermato in tempo 503 `unavailable`; rigenerazione o
+  installazione non riuscita 500 `operation_failed` con un messaggio fisso.
+
+**Codici nuovi.** `operation_failed` (500: un'operazione lunga non riuscita, con un messaggio
+nostro che dice cosa è successo e cosa resta da fare) e `restart_required` (409). Sono aggiunte
+compatibili, elencate nell'OpenAPI; chi ignora i codici nuovi li tratta come `internal` e
+`conflict`. Vale in tutta la v1, e `LockOut` ha ora un messaggio con l'IP in ogni risposta.
+
+```sh
+# elenco delle reti, poi una rete fidata nuova (la barra del CIDR va codificata nel percorso)
+curl -b cookie-piattaforma 'https://pbx.example/api/v1/platform/security/networks'
+curl -b cookie-piattaforma -X POST -H 'Content-Type: application/json' \
+  -d '{"network": "198.51.100.0/24", "zone": "fidata", "note": "sede"}' \
+  'https://pbx.example/api/v1/platform/security/networks'
+curl -b cookie-piattaforma -X DELETE \
+  'https://pbx.example/api/v1/platform/security/networks/198.51.100.0%2F24'
+
+# un backup a richiesta e il suo download
+curl -b cookie-piattaforma -X POST -i 'https://pbx.example/api/v1/platform/backup/run'
+curl -b cookie-piattaforma -o backup.yggbak \
+  'https://pbx.example/api/v1/platform/backup/files/yggdrasil-20261213-020000-manuale.yggbak/file'
+```
+
+**Rotta interna del pannello.** Il link «Scarica» della pagina dei backup apre
+`GET /platform/backup/file/{nome}` con la sola sessione della piattaforma (un Bearer è 401, le
+risposte d'errore restano testo semplice per il browser): resta dove sta, accanto alle due dei
+firmware, e fa lo stesso streaming della v1.
+
+**Rotte vecchie tolte.** Le 20 rotte della REST di prima non esistono più:
+- sicurezza (12): `GET/POST /platform/security/networks`, `DELETE …/networks/{network}`,
+  `GET/PUT …/access`, `GET/POST …/bans`, `DELETE …/bans/{id}`, `GET …/events`, `GET/PUT
+  …/settings`, `GET …/check`;
+- backup (5): `GET /platform/backup`, `PUT …/impostazioni`, `POST …/esegui`, `DELETE
+  …/file/{nome}`, `POST …/file/{nome}/ripristina` (il `GET …/file/{nome}` resta, come rotta
+  del pannello);
+- SIP TLS (3): `GET/PUT /platform/sip-tls`, `POST …/reload`.
+
+Con l'8b la REST è chiusa del tutto: tenant e piattaforma si gestiscono dalla v1 (e dal
+pannello e dalla TUI, che usano gli stessi servizi). Restano senza v1 l'approvazione dei trunk
+per IP e la gestione dei tenant dalla piattaforma.
+
+**Limiti.**
+- Il cursore delle reti è la posizione: se una rete sparisce fra due pagine se ne può saltare
+  una.
+- Due `PATCH` concorrenti delle impostazioni dei backup possono perdere una modifica (nessun
+  `ETag`; un solo amministratore, nessun danno ai dati).
+- `"note": null` nella creazione di una rete vale assente, mentre `"scope": null` in un blocco
+  è 422.
+- La sezione 16s (TFTP) è convertita ma non provata: va rifatta dopo un riavvio sul kernel dei
+  moduli installati.
+
+## Documentazione dell'API (`/api/v1/docs`)
+
+`GET /api/v1/docs` serve la pagina interattiva dell'OpenAPI, con il tema del pannello (chiaro e
+scuro). È pubblica come `/api/v1/openapi.json` (nessun dato della richiesta nella pagina) e sta
+nel pannello, nell'intestazione della pagina «Applicazioni», con il link «Documentazione
+dell'API». La pagina è [Scalar](https://github.com/scalar/scalar) `@scalar/api-reference` 1.88.0,
+**self-hosted**: il bundle (4,8 MB) sta nel binario, in `crates/yggdrasil-server/vendor/scalar/`,
+e non si carica nulla da fuori (nessun CDN, nessun font esterno, nessun proxy di Scalar, nessuna
+telemetria). Si aggiorna con `packaging/dev/vendor-scalar.sh <versione> <sha256 del tarball>`
+sulla macchina di sviluppo.
+
+Per provare una rotta: «Authentication» → Bearer, incollare il token di un'applicazione e
+«Send». Il token resta solo nella memoria della pagina (mai in `localStorage`) e le richieste
+partono sempre **senza cookie**, anche con la sessione del pannello aperta nello stesso
+browser: la pagina prova ciò che vedrebbe un'integrazione. Le richieste vanno solo all'origine
+della pagina. La CSP è `default-src 'none'; script-src 'self'; style-src 'self'
+'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors
+'none'; base-uri 'none'; form-action 'none'`: nessuno script in linea e nessun `unsafe-eval`.
+
+La pagina serve tre file con nome fisso (`scalar-<versione>.js` con cache lunga immutabile,
+`docs-<versione>.js` e `docs-<versione>.css` con `no-cache`); ogni altro nome è 404 `not_found`.
+
+**Licenze di terze parti.** Scalar è MIT (copyright Scalar): il testo è in
+`crates/yggdrasil-server/vendor/scalar/LICENSE`, con le note delle dipendenze incluse nel bundle
+in `THIRD_PARTY_NOTICES`, e `SHA256SUMS` e `VERSION` fissano ciò che è nel repository. Il
+repository non ha un file `NOTICE`: questa riga è l'elenco.
 
 ## Rubrica sui telefoni: URL e JSON
 

@@ -1,10 +1,11 @@
 # STATE
 
-Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 8a — telefoni e provisioning nella v1 —
-completato sul branch `feat/phase4-platform-a`; prova f4i verde su debian-12 e alpine-3.22, giri
-completi verdi senza la 16s (5621 verifiche su debian-12 e 5622 su alpine-3.22), suite della
-workspace 4534 test verdi (1 saltato); merge in `develop` a cura del controllore; prossimo:
-spec e piano del pezzo 8b. Prima: pezzi 1-7b in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2
+Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 8b — sicurezza, backup, SIP TLS e
+documentazione nella v1, router vecchio cancellato — completato sul branch
+`feat/phase4-platform-b`, il pezzo 8 è chiuso; prova f4j verde su debian-12 e alpine-3.22, giri
+completi verdi senza la 16s (5789 verifiche su debian-12 e 5790 su alpine-3.22), suite
+della workspace 4592 test verdi (1 saltato); merge in `develop` a cura del controllore; prossimo: spec e
+piano del pezzo 9 (webhook). Prima: pezzi 1-8a in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2
 chiusa dal 2026-12-04)
 
 ## Fase corrente
@@ -54,10 +55,23 @@ debian-12 e alpine-3.22; giri completi verdi senza la 16s (5621 e 5622 verifiche
 workspace 4534 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL, con l'approvazione dei
 trunk per IP e la gestione dei tenant della piattaforma oggi senza REST (Ruling 3 della spec). La
 16s non è provata sul codice di 7b e di 8a: da rifare dopo il riavvio sul kernel dei moduli
-installati (7.3.8). **8b** (sicurezza, backup, SIP TLS, pagina `/api/v1/docs` con Scalar
-self-hosted, cancellazione del router vecchio; 21 rotte vecchie; perimetro e requisiti vincolanti
-nel §28 della spec di 8a). **Prossima azione: spec e piano del pezzo 8b**, poi esecuzione su un
-branch nuovo da `develop`.
+installati (7.3.8). **8b** (sicurezza, backup, SIP TLS e pagina `/api/v1/docs`: 26 rotte v1
+della piattaforma con la sola sessione della piattaforma, ora nel «web della piattaforma» del
+firewall, e 2 rotte pubbliche della documentazione con Scalar 1.88.0 self-hosted; 20 rotte
+vecchie tolte e una rotta interna del pannello per il download dei backup; `PATCH` al posto dei
+`PUT` che sostituivano, reti con CIDR `%2F`, cursore degli eventi sul `seq`, codici nuovi
+`operation_failed` e `restart_required`; **router vecchio cancellato**, la REST di prima non
+c'è più; pannello e TUI invariati salvo il link alla documentazione; nessuna ADR né migrazione;
+spec `docs/superpowers/specs/2026-12-13-phase4-platform-b-design.md`, piano
+`docs/superpowers/plans/2026-12-13-phase4-platform-b.md`) è completato sul branch
+`feat/phase4-platform-b`, con revisione finale e ondata di correzioni (`d9e49cb`); dettaglio
+nel JOURNAL del 2026-12-13, «Fase 4, pezzo 8b». Prova end-to-end f4j (168 verifiche) verde su
+debian-12 e alpine-3.22; giri completi verdi senza la 16s (5789 e 5790 verifiche); suite
+della workspace 4592 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL. La 16s non è provata
+sul codice di 7b, 8a e 8b (kernel 7.3.5, moduli 7.3.8): da rifare dopo il riavvio. `shellcheck`
+non è installato e MongoDB irraggiungibile durante il backup non è provato (JOURNAL).
+**Prossima azione: spec e piano del pezzo 9 (webhook)**, poi esecuzione su un branch nuovo da
+`develop`.
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo

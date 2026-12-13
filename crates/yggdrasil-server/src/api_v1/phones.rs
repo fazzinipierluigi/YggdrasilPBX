@@ -377,6 +377,7 @@ pub struct TemplateBody {
 
 /// Query dell'elenco dei telefoni.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct PhoneListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -394,6 +395,7 @@ pub struct PhoneListQuery {
 
 /// Query dell'elenco del catalogo.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ModelListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -407,6 +409,7 @@ pub struct ModelListQuery {
 
 /// Query dell'elenco dei modelli dei tasti.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct TemplateListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -474,7 +477,7 @@ fn no_store(mut response: Response) -> Response {
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -525,7 +528,7 @@ pub async fn list(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn create(
     State(state): State<AppState>,
@@ -559,7 +562,7 @@ pub async fn create(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
@@ -587,7 +590,7 @@ pub async fn get_one(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_one(
     State(state): State<AppState>,
@@ -634,7 +637,7 @@ pub async fn patch_one(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
@@ -660,7 +663,7 @@ pub async fn delete_one(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn preview(
     State(state): State<AppState>,
@@ -692,7 +695,7 @@ pub async fn preview(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_keys(
     State(state): State<AppState>,
@@ -720,7 +723,7 @@ pub async fn get_keys(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_keys(
     State(state): State<AppState>,
@@ -758,7 +761,7 @@ pub async fn put_keys(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_models(
     _session: V1Tenant,
@@ -799,7 +802,7 @@ pub async fn list_models(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_templates(
     State(state): State<AppState>,
@@ -836,7 +839,7 @@ pub async fn list_templates(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_template(
     State(state): State<AppState>,
@@ -865,7 +868,7 @@ pub async fn get_template(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_template(
     State(state): State<AppState>,
@@ -899,7 +902,7 @@ pub async fn put_template(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_template(
     State(state): State<AppState>,

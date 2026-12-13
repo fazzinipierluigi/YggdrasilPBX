@@ -14,8 +14,14 @@ use yggdrasil_acl::{PermissionDeclaration, PublicRoute, SelfRoute};
 use yggdrasil_server::AppState;
 use yggdrasil_server::api_v1::{V1_ROUTES, all_routes, openapi};
 
-/// Rotte che non compaiono nell'OpenAPI per costruzione: il documento stesso.
-const NOT_IN_OPENAPI: &str = "/api/v1/openapi.json";
+/// Rotte che non compaiono nell'OpenAPI per costruzione: il documento stesso
+/// e la pagina della documentazione con i suoi file (pezzo 8b, spec §11.1),
+/// tutte `PublicRoute`.
+const NOT_IN_OPENAPI: &[&str] = &[
+    "/api/v1/openapi.json",
+    "/api/v1/docs",
+    "/api/v1/docs/{asset}",
+];
 
 #[tokio::test]
 async fn openapi_is_public_and_valid_3_1() {
@@ -100,12 +106,28 @@ fn every_v1_route_is_documented_and_vice_versa() {
         })
         .collect();
     let routed: BTreeSet<String> = all_routes()
-        .filter(|route| route.path != NOT_IN_OPENAPI)
+        .filter(|route| !NOT_IN_OPENAPI.contains(&route.path))
         .map(|route| format!("{} {}", route.method, route.path))
         .collect();
     assert_eq!(routed, documented);
-    // Il documento stesso è nell'elenco delle rotte, anche se non descritto.
-    assert!(all_routes().any(|route| route.path == NOT_IN_OPENAPI));
+    // Le eccezioni sono nell'elenco delle rotte, anche se non descritte.
+    for path in NOT_IN_OPENAPI {
+        assert!(all_routes().any(|route| route.path == *path), "{path}");
+    }
+}
+
+/// Le eccezioni dell'OpenAPI sono `GET` pubblici, ciascuno con la sua
+/// `PublicRoute` e il motivo (pezzo 8b, spec §11.1).
+#[test]
+fn not_in_openapi_are_public_routes() {
+    let _ = yggdrasil_server::api_v1::router;
+    for path in NOT_IN_OPENAPI {
+        let route = format!("GET {path}");
+        let public = inventory::iter::<PublicRoute>()
+            .find(|public| public.route == route)
+            .unwrap_or_else(|| panic!("{route} senza PublicRoute"));
+        assert!(!public.reason.trim().is_empty(), "{route} senza motivo");
+    }
 }
 
 /// Ogni operazione del tenant passa dall'estrattore che accetta il Bearer e
@@ -166,6 +188,10 @@ fn all_routes_contains_v1_routes() {
         yggdrasil_server::api_v1::provisioning::ROUTES,
         yggdrasil_server::api_v1::phone_files::ROUTES,
         yggdrasil_server::api_v1::platform_provisioning::ROUTES,
+        yggdrasil_server::api_v1::platform_security::ROUTES,
+        yggdrasil_server::api_v1::platform_backup::ROUTES,
+        yggdrasil_server::api_v1::platform_sip_tls::ROUTES,
+        yggdrasil_server::api_v1::docs::ROUTES,
     ];
     let expected = base.len() + modules.iter().map(|routes| routes.len()).sum::<usize>();
     assert_eq!(all.len(), expected);
@@ -303,7 +329,13 @@ fn concrete(path: &str) -> String {
 async fn declared_method_is_the_mounted_one() {
     let (_mongo, state) = state().await;
     for route in all_routes() {
-        let path = concrete(route.path);
+        // I file della documentazione sono una tabella fissa: un nome
+        // qualunque è 404, ne serve uno vero (il piccolo script d'avvio).
+        let path = if route.path == "/api/v1/docs/{asset}" {
+            format!("/api/v1/docs/docs-{}.js", env!("CARGO_PKG_VERSION"))
+        } else {
+            concrete(route.path)
+        };
         let (status, _) = status_of(&state, route.method, &path).await;
         assert_ne!(
             status,
@@ -464,6 +496,7 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         "GET /{tenant}/cdr/export",
         "POST /platform/firmware",
         "POST /platform/firmware/check",
+        "GET /platform/backup/file/{nome}",
     ] {
         assert!(routes.contains(&wanted), "{wanted} non dichiarata");
     }
@@ -483,8 +516,30 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         ],
     )
     .await;
+    // Un backup da scaricare (spec 8b §12): configurazione di Asterisk per il
+    // contesto dei backup, cartella propria, un file con un nome valido (il
+    // download non lo decifra).
+    let backups = tempfile::tempdir().unwrap();
+    let backup_dir = backups.path().join("backup");
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    let backup_name = "yggdrasil-20260101-000000-manuale.yggbak";
+    std::fs::write(backup_dir.join(backup_name), b"backup di prova").unwrap();
+    let asterisk_dir = fx.state.asterisk_config_dir.to_str().unwrap().to_string();
+    fx.state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(mongodb::bson::doc! {
+            "_id": "asterisk",
+            "data_dir": &asterisk_dir,
+            "config_dir": &asterisk_dir,
+        })
+        .await
+        .unwrap();
+    let mut state = fx.state.clone();
+    state.backup = yggdrasil_server::backup::ops::BackupShared::new(backup_dir);
     let app = || {
-        yggdrasil_server::app_router(fx.state.clone()).layer(axum::middleware::from_fn(
+        yggdrasil_server::app_router(state.clone()).layer(axum::middleware::from_fn(
             |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
                 request
                     .extensions_mut()
@@ -546,7 +601,9 @@ async fn every_panel_route_exists_and_refuses_bearer() {
     let mut parametric: Vec<&str> = routes
         .iter()
         .copied()
-        .filter(|route| route.replace("{tenant}", "").contains('{'))
+        .filter(|route| {
+            !route.contains(" /platform/") && route.replace("{tenant}", "").contains('{')
+        })
         .collect();
     parametric.sort_unstable();
     let mut expected: Vec<&str> = with_object.iter().map(|(route, _)| *route).collect();
@@ -578,17 +635,19 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         assert_eq!(present.0, status, "{route} con il cookie: {present:?}");
         assert_ne!(present, missing, "{route} risponde come {absent}");
     }
-    // Le due rotte di piattaforma (spec 8a §17): con il cookie della
+    // Le rotte di piattaforma: i firmware (spec 8a §17) con il cookie della
     // piattaforma rispondono come oggi (qui senza i dati del caricamento:
     // 422 prima di leggere il corpo; con i dati veri le prova
-    // `api_v1_provisioning_inventory::panel_firmware_routes_stay`), con il
-    // solo Bearer 401.
+    // `api_v1_provisioning_inventory::panel_firmware_routes_stay`), il
+    // download dei backup (spec 8b §12) dà il file; con il solo Bearer 401.
     for route in routes.iter().filter(|route| route.contains(" /platform/")) {
         let (method, path) = route.split_once(' ').unwrap();
+        let path = path.replace("{nome}", backup_name);
+        let download = path.starts_with("/platform/backup/file/");
         let platform_request = |credential: (header::HeaderName, String)| {
             Request::builder()
                 .method(method)
-                .uri(path)
+                .uri(&path)
                 .header(credential.0, credential.1)
                 .body(axum::body::Body::empty())
                 .unwrap()
@@ -597,11 +656,23 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             .oneshot(platform_request((header::COOKIE, platform.clone())))
             .await
             .unwrap();
-        assert_eq!(
-            response.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{route} con il cookie della piattaforma"
-        );
+        if download {
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{route} con il cookie della piattaforma"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], b"backup di prova", "{route}");
+        } else {
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{route} con il cookie della piattaforma"
+            );
+        }
         let response = app()
             .oneshot(platform_request((
                 header::AUTHORIZATION,

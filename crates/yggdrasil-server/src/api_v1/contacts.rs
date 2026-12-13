@@ -253,6 +253,7 @@ impl From<ContactPatchInput> for ContactPatch {
 
 /// Elenco della rubrica: ricerca e cursore.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ContactListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -294,6 +295,7 @@ pub struct DeletedBody {
 
 /// Numero cercato.
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct LookupQuery {
     #[serde(default)]
     pub number: String,
@@ -329,6 +331,7 @@ impl From<LookupResult> for LookupBody {
 
 /// Filtro dell'esportazione.
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ExportQuery {
     #[serde(default)]
     pub q: String,
@@ -336,6 +339,7 @@ pub struct ExportQuery {
 
 /// Modo dell'importazione e anteprima.
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ImportQuery {
     /// `aggiungi` o `sostituisci`.
     #[param(value_type = String)]
@@ -528,7 +532,7 @@ async fn saved_body(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -551,7 +555,7 @@ pub async fn list(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn create(
     State(state): State<AppState>,
@@ -582,7 +586,7 @@ pub async fn create(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
@@ -606,7 +610,7 @@ pub async fn get_one(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch(
     State(state): State<AppState>,
@@ -636,7 +640,7 @@ pub async fn patch(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
@@ -658,7 +662,7 @@ pub async fn delete_one(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn bulk_delete(
     State(state): State<AppState>,
@@ -685,7 +689,7 @@ pub async fn bulk_delete(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn lookup(
     State(state): State<AppState>,
@@ -707,7 +711,7 @@ pub async fn lookup(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn export(
     State(state): State<AppState>,
@@ -737,7 +741,7 @@ pub async fn export(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn import(
     State(state): State<AppState>,
@@ -767,7 +771,7 @@ pub async fn import(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn settings_get(
     State(state): State<AppState>,
@@ -789,7 +793,7 @@ pub async fn settings_get(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn settings_put(
     State(state): State<AppState>,

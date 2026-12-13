@@ -7,7 +7,9 @@
 //! [`settings`]; pezzo 7b: [`sounds`], [`ivrs`], [`ring_groups`], [`paging`],
 //! [`parking`], [`conferences`], [`voicemail`], [`recordings`], [`queues`];
 //! pezzo 8a: [`phones`], [`provisioning`], [`phone_files`],
-//! [`platform_provisioning`]).
+//! [`platform_provisioning`]; pezzo 8b: [`platform_security`],
+//! [`platform_backup`], [`platform_sip_tls`] e [`docs`], la pagina della
+//! documentazione, che non sta nell'OpenAPI).
 //! Da lì nascono il router e i controlli d'inventario (ogni
 //! rotta è nell'OpenAPI e dichiara il permesso): aggiungere una rotta v1 vuol
 //! dire aggiungere una riga a una di quelle liste, il suo `#[utoipa::path]`
@@ -51,6 +53,7 @@ pub mod classes;
 pub mod conferences;
 pub mod contacts;
 pub mod credential;
+pub mod docs;
 mod error;
 pub mod events;
 pub mod extensions;
@@ -64,7 +67,10 @@ pub mod personal;
 pub mod phone_files;
 pub mod phones;
 pub mod platform;
+pub mod platform_backup;
 pub mod platform_provisioning;
+pub mod platform_security;
+pub mod platform_sip_tls;
 pub mod presence;
 pub mod provisioning;
 pub mod queues;
@@ -900,7 +906,8 @@ inventory::submit! {
 struct ApiDoc;
 
 /// Tutte le rotte della v1: [`V1_ROUTES`], poi quelle dei moduli della
-/// configurazione del tenant (pezzi 7a e 7b). Le leggono il router, gli
+/// configurazione del tenant (pezzi 7a e 7b) e della piattaforma (pezzi 8a e
+/// 8b, con la pagina della documentazione). Le leggono il router, gli
 /// inventari e i test.
 pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
     V1_ROUTES
@@ -924,10 +931,15 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(provisioning::ROUTES)
         .chain(phone_files::ROUTES)
         .chain(platform_provisioning::ROUTES)
+        .chain(platform_security::ROUTES)
+        .chain(platform_backup::ROUTES)
+        .chain(platform_sip_tls::ROUTES)
+        .chain(docs::ROUTES)
 }
 
 /// OpenAPI 3.1 dell'API v1, con la versione del pacchetto: [`ApiDoc`] più i
-/// `Doc` dei moduli dei pezzi 7a, 7b e 8a. Uno schema di un tipo di dominio compare
+/// `Doc` dei moduli dei pezzi 7a, 7b, 8a e 8b (non [`docs`]: la pagina
+/// della documentazione non è nell'OpenAPI). Uno schema di un tipo di dominio compare
 /// solo se un percorso o un `Doc` lo usa.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut document = ApiDoc::openapi();
@@ -950,6 +962,9 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(provisioning::Doc::openapi());
     document.merge(phone_files::Doc::openapi());
     document.merge(platform_provisioning::Doc::openapi());
+    document.merge(platform_security::Doc::openapi());
+    document.merge(platform_backup::Doc::openapi());
+    document.merge(platform_sip_tls::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(

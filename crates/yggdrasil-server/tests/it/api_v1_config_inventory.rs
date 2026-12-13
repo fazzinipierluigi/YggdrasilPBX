@@ -16,7 +16,7 @@ use yggdrasil_acl::PermissionDeclaration;
 
 /// Le 71 rotte vecchie del §15, con i parametri del percorso (`{tenant}`,
 /// `{number}`, `{name}`, `{desk}`).
-const OLD_ROUTES: [&str; 71] = [
+pub(crate) const OLD_ROUTES: [&str; 71] = [
     // Interni (19).
     "GET /{tenant}/extensions",
     "POST /{tenant}/extensions",
@@ -132,7 +132,7 @@ fn full_router(state: &yggdrasil_server::AppState) -> Router {
 }
 
 /// Percorso concreto: `acme`, interno `101`, nome `prova`, postazione `175`.
-fn concrete(path: &str) -> String {
+pub(crate) fn concrete(path: &str) -> String {
     path.replace("{tenant}", "acme")
         .replace("{number}", "101")
         .replace("{name}", "prova")

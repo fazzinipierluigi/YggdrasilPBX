@@ -159,6 +159,7 @@ pub struct CdrDetail {
 
 /// Filtri dello storico; tutti facoltativi.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct CdrFilterQuery {
     /// Numero o interno cercato (parte del numero). Senza `PersonalData:
     /// Lettura` si cercano solo gli interni.
@@ -202,6 +203,7 @@ impl CdrFilterQuery {
 /// `serde_urlencoded` con `flatten` passa i valori come stringhe e rompe
 /// la lettura dei campi non testuali (date, scelte, numeri).
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct CdrListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -271,7 +273,7 @@ fn file_name(tenant: &str, query: &CdrFilterQuery) -> String {
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn search(
     State(state): State<AppState>,
@@ -309,7 +311,7 @@ pub async fn search(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
@@ -337,7 +339,7 @@ pub async fn get_one(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn export(
     State(state): State<AppState>,

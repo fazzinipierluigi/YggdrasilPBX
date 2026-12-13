@@ -718,6 +718,7 @@ pub struct OccupantBody {
 /// Query dell'elenco degli interni. I filtri sono testo, letto qui: un
 /// valore sbagliato è 422 `validation` sul suo campo.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ExtensionListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -733,6 +734,7 @@ pub struct ExtensionListQuery {
 
 /// Query dell'elenco delle postazioni.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct DeskListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -781,7 +783,7 @@ fn extension_not_found(error: ServiceError) -> ApiError {
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -828,7 +830,7 @@ pub async fn list(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn create(
     State(state): State<AppState>,
@@ -871,7 +873,7 @@ pub async fn create(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
@@ -915,7 +917,7 @@ async fn detail(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_one(
     State(state): State<AppState>,
@@ -956,7 +958,7 @@ pub async fn patch_one(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
@@ -990,7 +992,7 @@ pub async fn delete_one(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_pin(
     State(state): State<AppState>,
@@ -1025,7 +1027,7 @@ pub async fn set_pin(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn clear_pin(
     State(state): State<AppState>,
@@ -1057,7 +1059,7 @@ pub async fn clear_pin(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn sip_password(
     State(state): State<AppState>,
@@ -1195,7 +1197,7 @@ fn on_off(number: &str, active: bool) -> String {
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_follow_me(
     State(state): State<AppState>,
@@ -1221,7 +1223,7 @@ pub async fn get_follow_me(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_follow_me(
     State(state): State<AppState>,
@@ -1258,7 +1260,7 @@ pub async fn put_follow_me(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_follow_me(
     State(state): State<AppState>,
@@ -1291,7 +1293,7 @@ pub async fn patch_follow_me(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_follow_me(
     State(state): State<AppState>,
@@ -1338,7 +1340,7 @@ async fn filter_view(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_secretary_filter(
     State(state): State<AppState>,
@@ -1364,7 +1366,7 @@ pub async fn get_secretary_filter(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_secretary_filter(
     State(state): State<AppState>,
@@ -1402,7 +1404,7 @@ pub async fn put_secretary_filter(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_secretary_filter(
     State(state): State<AppState>,
@@ -1435,7 +1437,7 @@ pub async fn patch_secretary_filter(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_secretary_filter(
     State(state): State<AppState>,
@@ -1504,7 +1506,7 @@ fn login_error(error: ServiceError) -> ApiError {
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_desks(
     State(state): State<AppState>,
@@ -1537,7 +1539,7 @@ pub async fn list_desks(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_desk(
     State(state): State<AppState>,
@@ -1562,7 +1564,7 @@ pub async fn get_desk(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_occupant(
     State(state): State<AppState>,
@@ -1596,7 +1598,7 @@ pub async fn set_occupant(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn free_desk(
     State(state): State<AppState>,

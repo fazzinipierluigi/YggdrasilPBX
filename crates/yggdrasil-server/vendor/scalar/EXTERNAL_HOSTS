@@ -1,0 +1,73 @@
+# Host che compaiono come `http(s)://<host>` in standalone.js di
+# @scalar/api-reference 1.88.0, con il motivo per cui la pagina
+# /api/v1/docs non li carica (spec 8b §11.7). Una riga per host: l'host,
+# uno spazio, il motivo. Le due difese restano la CSP della pagina
+# (connect-src, script-src, img-src, font-src solo 'self') e la
+# configurazione dello script d'avvio (docs/boot.js). Il test
+# `bundle_hosts_are_listed` fallisce se il bundle porta un host che qui
+# manca: un aggiornamento si ferma lì finché qualcuno non scrive il motivo.
+#
+# Limite dell'estrazione (test e script): vede solo `http://` e `https://`
+# in minuscolo seguiti da lettere, cifre, `.` e `-`. Non vede `wss://` o
+# `ws://`, gli URL senza schema (`//host`), quelli in maiuscolo né quelli
+# composti a runtime da pezzi concatenati. L'elenco serve a fermare un
+# aggiornamento che porta host nuovi evidenti; la difesa vera è la CSP della
+# pagina, che il browser applica a qualunque URL il bundle costruisca.
+#
+# La riga «.» non è un host: l'estrazione prende il punto finale di
+# «https://.» in un testo d'errore del bundle, e il test lo vuole elencato
+# come ogni altra stringa estratta.
+. testo d'errore «must start with http:// or https://.», non un URL
+127.0.0.1 segnaposto dell'URI di ritorno OAuth2 e controllo «origine locale»; nessuna richiesta
+api-hub.com dati finti per gli esempi (generatore di valori casuali), solo testo
+api.example.com esempio di x-scalar-selected-server nella guida delle estensioni, solo testo
+api.scalar.com externalUrls.apiBaseUrl: agente e condivisione, spenti (agent.disabled, mcp.disabled); proxy deprecato non impostato; CSP connect-src 'self'
+apidocumentation.com testo delle traduzioni (hosting di Scalar), solo testo
+app.cal.com embed del calendario di Scalar (prenotazione di una demo) solo da pulsanti dei servizi di Scalar; CSP script-src 'self' lo blocca
+app.loops.so modulo d'iscrizione alla lista d'attesa di Scalar, solo su clic; CSP connect-src 'self' lo blocca
+avatars.githubusercontent.com dati finti per gli esempi, solo testo; CSP img-src 'self' data:
+byte-craft.io dati finti per gli esempi, solo testo
+chatgpt.com link «chiedi a un assistente» che apre una scheda solo su clic, nessuna richiesta della pagina
+claude.ai link «chiedi a un assistente» che apre una scheda solo su clic, nessuna richiesta della pagina
+client.scalar.com pulsante del client di Scalar, nascosto (hideClientButton: true); link di navigazione solo su clic
+cloud-nest.org dati finti per gli esempi, solo testo
+cloud.google.com link della documentazione di un header HTTP, solo su clic
+code-base.dev dati finti per gli esempi, solo testo
+cursor.com link «chiedi a un assistente» che apre una scheda solo su clic, nessuna richiesta della pagina
+dashboard.scalar.com externalUrls.dashboardUrl e link di navigazione di Scalar, solo su clic; agente spento
+data-flow.co dati finti per gli esempi, solo testo
+dev-portal.net dati finti per gli esempi, solo testo
+developer.mozilla.org link della documentazione degli header e dei codici HTTP, solo su clic
+developers.cloudflare.com link della documentazione di un header HTTP, solo su clic
+discord.gg link della comunità di Scalar, solo su clic
+docs.scalar.com link di navigazione di Scalar, solo su clic
+editor.scalar.com link di navigazione di Scalar, solo su clic
+example.com segnaposto dei campi (URL dei webhook, server d'esempio), solo testo
+galaxy.scalar.com segnaposto e predefinito degli URL OAuth2 d'esempio; l'OpenAPI della v1 non ha schemi OAuth2; CSP connect-src 'self'
+github.com intestazione della licenza e link al progetto, solo testo
+grok.com link «chiedi a un assistente» che apre una scheda solo su clic, nessuna richiesta della pagina
+html.spec.whatwg.org link degli errori del parser HTML nei messaggi, solo testo
+json-schema.org identificatori $schema di JSON Schema (confronto di stringhe), nessuna richiesta
+localhost base fittizia per new URL() e indirizzo del client in sviluppo (isDevelopment, falso nel bundle); nessuna richiesta
+loremflickr.com dati finti per gli esempi (immagini), solo testo; CSP img-src 'self' data:
+my-app.io dati finti per gli esempi, solo testo
+open-source.dev dati finti per gli esempi, solo testo
+picsum.photos dati finti per gli esempi (immagini), solo testo; CSP img-src 'self' data:
+proxy.scalar.com proxyUrl predefinito: nessun proxyUrl nella configurazione, proxy solo con layout «web» (la pagina usa il predefinito); CSP connect-src 'self'
+registry.scalar.com externalUrls.registryUrl: registro di Scalar, usato solo dall'agente e dall'MCP, spenti; CSP connect-src 'self'
+scalar.cal.com link per prenotare una demo di Scalar, solo su clic
+scalar.com link al sito di Scalar e alla pagina dei prezzi, solo su clic
+scalar.invalid base fittizia per risolvere percorsi relativi (dominio .invalid), nessuna richiesta
+scratch base fittizia «http://scratch» per new URL(), nessuna richiesta
+tailwindcss.com commento della licenza nel CSS di Tailwind, solo testo
+tech-wave.net dati finti per gli esempi, solo testo
+test-site.org dati finti per gli esempi, solo testo
+unhead.unjs.io commento della documentazione dell'opzione metaData, solo testo
+vuejs.org link dei codici d'errore di Vue nei messaggi della console, solo testo
+web-pulse.io dati finti per gli esempi, solo testo
+www.apache.org testo della licenza Apache-2.0 di una dipendenza, solo testo
+www.ibm.com identificatore di una DTD nel parser HTML (confronto di stringhe), nessuna richiesta
+www.perplexity.ai link «chiedi a un assistente» che apre una scheda solo su clic, nessuna richiesta della pagina
+www.scalar.com link al sito di Scalar nel numero di versione, solo su clic
+www.w3.org spazi dei nomi SVG, XML e XHTML (attributi xmlns), nessuna richiesta
+x.com link per scrivere a Scalar, solo su clic

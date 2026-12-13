@@ -333,6 +333,7 @@ pub struct FirmwareDefaultBody {
 
 /// Query dell'elenco dei firmware.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct FirmwareListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,

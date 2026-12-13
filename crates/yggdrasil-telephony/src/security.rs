@@ -173,6 +173,7 @@ impl<'de> Deserialize<'de> for Cidr {
 
 /// Zona di una rete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Zone {
     #[serde(rename = "fidata")]
     Trusted,
@@ -205,6 +206,7 @@ pub enum Service {
 
 /// Chi può usare un servizio.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Access {
     /// Chiunque, salvo zone bloccate e blocchi (predefinito).
     #[default]
@@ -242,6 +244,7 @@ impl ServiceAccess {
 
 /// Regola di rilevamento.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum RuleId {
     #[serde(rename = "sip_password")]
     SipPassword,
@@ -254,6 +257,7 @@ pub enum RuleId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RuleSettings {
     pub enabled: bool,
     /// Eventi (o account distinti, per `sip_scan`) che fanno scattare il blocco.
@@ -407,6 +411,7 @@ impl SecuritySettings {
 
 /// Famiglia di servizi a cui vale un blocco.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum BanScope {
     #[serde(rename = "sip")]
     Sip,
@@ -428,6 +433,7 @@ impl BanScope {
 
 /// Chi ha messo il blocco.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum BanRule {
     #[serde(rename = "sip_password")]
     SipPassword,
