@@ -174,17 +174,42 @@ impl TenantWebhooks {
     }
 }
 
+/// Voci della cache e generazioni per slug, sotto un solo lucchetto.
+#[derive(Default)]
+pub(crate) struct Entries {
+    pub(crate) tenants: HashMap<String, Arc<TenantWebhooks>>,
+    /// Cresce a ogni `invalidate`: una rilettura partita prima non installa
+    /// la sua istantanea, ormai vecchia.
+    generations: HashMap<String, u64>,
+}
+
 /// Cache per slug del tenant.
 #[derive(Clone, Default)]
 pub struct WebhookRegistry {
-    pub(crate) tenants: Arc<RwLock<HashMap<String, Arc<TenantWebhooks>>>>,
+    pub(crate) entries: Arc<RwLock<Entries>>,
 }
+
+/// Tentativi di `ensure` quando una scrittura invalida durante la lettura.
+const ENSURE_TRIES: usize = 3;
 
 impl WebhookRegistry {
     /// Rilegge i webhook e le applicazioni del tenant. Prima toglie dal
-    /// documento, con un `update_many`, i segreti precedenti scaduti.
+    /// documento, con un `update_many`, i segreti precedenti scaduti. Se nel
+    /// frattempo una scrittura ha invalidato il tenant, la lettura non si
+    /// installa (la prossima `ensure` rilegge).
     pub async fn reload(&self, state: &AppState, slug: &str) -> Result<(), ServiceError> {
+        self.load(state, slug).await.map(|_| ())
+    }
+
+    /// Legge e, se nessuna `invalidate` è arrivata nel frattempo, installa;
+    /// restituisce la lettura e se è stata installata.
+    async fn load(
+        &self,
+        state: &AppState,
+        slug: &str,
+    ) -> Result<(Arc<TenantWebhooks>, bool), ServiceError> {
         let slug = TenantSlug::parse(slug).map_err(|_| ServiceError::NotFound)?;
+        let generation = self.generation(slug.as_str());
         let db = state.mongo.tenant(&slug);
         let now = DateTime::now();
         db.collection::<WebhookDoc>(WEBHOOKS_COLLECTION)
@@ -214,41 +239,74 @@ impl WebhookRegistry {
                 .map_err(ServiceError::internal)?
         };
         let loaded = Arc::new(TenantWebhooks::build(webhooks, apps, now));
-        self.tenants
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(slug.as_str().to_string(), loaded);
-        Ok(())
+        let installed = self.install(slug.as_str(), generation, loaded.clone());
+        Ok((loaded, installed))
     }
 
-    /// Toglie la voce del tenant: la prossima `ensure` la rilegge.
-    pub fn invalidate(&self, slug: &str) {
-        self.tenants
-            .write()
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Entries> {
+        self.entries.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Generazione corrente del tenant: da leggere prima di una rilettura.
+    pub(crate) fn generation(&self, slug: &str) -> u64 {
+        self.entries
+            .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(slug);
+            .generations
+            .get(slug)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Installa una lettura fatta alla generazione `generation`; `false` (e
+    /// nulla cambia) se da allora il tenant è stato invalidato.
+    pub(crate) fn install(&self, slug: &str, generation: u64, loaded: Arc<TenantWebhooks>) -> bool {
+        let mut entries = self.write();
+        if entries.generations.get(slug).copied().unwrap_or(0) != generation {
+            return false;
+        }
+        entries.tenants.insert(slug.to_string(), loaded);
+        true
+    }
+
+    /// Toglie la voce del tenant: la prossima `ensure` la rilegge, e una
+    /// rilettura già partita non la rimette.
+    pub fn invalidate(&self, slug: &str) {
+        let mut entries = self.write();
+        entries.tenants.remove(slug);
+        *entries.generations.entry(slug.to_string()).or_default() += 1;
     }
 
     /// La voce in cache, se c'è.
     pub fn tenant(&self, slug: &str) -> Option<Arc<TenantWebhooks>> {
-        self.tenants
+        self.entries
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .tenants
             .get(slug)
             .cloned()
     }
 
     /// La voce in cache, riletta se manca. `None` se la lettura non riesce
-    /// (l'errore resta nel log).
+    /// (l'errore resta nel log). Se una scrittura invalida durante la
+    /// lettura si rilegge; dopo qualche giro si usa l'ultima lettura senza
+    /// installarla.
     pub async fn ensure(&self, state: &AppState, slug: &str) -> Option<Arc<TenantWebhooks>> {
-        if let Some(found) = self.tenant(slug) {
-            return Some(found);
+        let mut last = None;
+        for _ in 0..ENSURE_TRIES {
+            if let Some(found) = self.tenant(slug) {
+                return Some(found);
+            }
+            match self.load(state, slug).await {
+                Ok((loaded, true)) => return Some(loaded),
+                Ok((loaded, false)) => last = Some(loaded),
+                Err(error) => {
+                    tracing::warn!("cache dei webhook del tenant {slug} non letta: {error:?}");
+                    return None;
+                }
+            }
         }
-        if let Err(error) = self.reload(state, slug).await {
-            tracing::warn!("cache dei webhook del tenant {slug} non letta: {error:?}");
-            return None;
-        }
-        self.tenant(slug)
+        last
     }
 }
 
@@ -397,6 +455,26 @@ mod tests {
         assert_eq!(valid.previous_secret.as_ref().unwrap().0, "whsec_vecchio");
         let (expired, _) = cache.webhook("expired").unwrap();
         assert!(expired.previous_secret.is_none());
+    }
+
+    /// Corsa rilettura/scrittura: una lettura partita prima di `invalidate`
+    /// non si installa; una lettura nuova sì.
+    #[test]
+    fn stale_reload_not_installed_after_invalidate() {
+        let registry = WebhookRegistry::default();
+        let before = registry.generation("acme");
+        registry.invalidate("acme");
+        assert!(!registry.install("acme", before, Arc::default()));
+        assert!(registry.tenant("acme").is_none());
+        let current = registry.generation("acme");
+        assert_ne!(current, before);
+        assert!(registry.install("acme", current, Arc::default()));
+        assert!(registry.tenant("acme").is_some());
+        // Un altro tenant non risente delle invalidazioni di acme.
+        assert!(registry.install("beta", registry.generation("beta"), Arc::default()));
+        registry.invalidate("acme");
+        assert!(registry.tenant("acme").is_none());
+        assert!(registry.tenant("beta").is_some());
     }
 
     #[test]
