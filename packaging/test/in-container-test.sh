@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -87,6 +87,10 @@
 #        reload_ok_since, sipp_relay…), della 16m (sec_add_network), della
 #        16o (pv_token_of), della 16q (fq_template_json) e della 16s (ts_dl,
 #        ts_on_port) e l'operazione prov-registri di mongo_rec
+#   f4j: 16c (tenant acme e beta, amministratore della piattaforma); gira
+#        dopo la f4i con login propri, usa gli aiuti delle 16b, 16c e 16m
+#        (v1, sec_remove_network, sec_ip_events_since…) e l'operazione
+#        prov-registri di mongo_rec; legge /artifacts/scalar-SHA256SUMS
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -494,9 +498,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -20288,6 +20292,727 @@ rm -f /root/ui-f4i-*
 
 else
     skip_section f4i
+fi
+if want f4j; then
+echo "== f4j. sicurezza, backup, SIP TLS e documentazione nella v1: contratto e confini, reti, accesso, blocchi, eventi, regole, controllo, backup e ripristino, SIP TLS e pagina docs, firewall, audit e riservatezza"
+# Spec di 8b (Fase 4, pezzo «sicurezza, backup, SIP TLS e documentazione nella
+# v1»), §25: gira dopo la f4i e prima dei controlli finali; chiede solo la 16c
+# (tenant acme e beta, amministratore della piattaforma). Tutte le rotte sono
+# quelle di /api/v1/platform/{security,backup,sip-tls} e /api/v1/docs.
+#
+# Ogni impostazione della piattaforma che la sezione tocca (accesso, regole di
+# rilevamento, impostazioni dei backup, SIP TLS) si legge all'inizio e si
+# riporta com'era alla fine (caso 14); f4j_restore la riporta anche se un
+# controllo fallisce. Reti 192.0.2.0/24 (fidata) e 198.51.100.0/24 (bloccata),
+# IP da bloccare 203.0.113.77, prefisso f4j, applicazione f4j-app (Extensions:
+# Lettura) con il token in un file d'intestazioni (root 600, mai stampato).
+# Verificati liberi nell'intero script il 2026-12-13 (la ricognizione di 8b):
+# nessun'altra sezione usa queste reti, questo IP né il prefisso f4j.
+#
+# Scostamenti dalla spec (§25):
+# - applicazione f4j-app: Users non si concede a un'applicazione (422 su
+#   grants), quindi Extensions: Lettura; serve solo un Bearer valido di un
+#   tenant, che la piattaforma rifiuta;
+# - caso 12: il container dei telefoni non raggiunge il pannello (ascolta su
+#   127.0.0.1): la richiesta «non fidata» parte da $PBX_IP (curl --interface),
+#   come le sezioni 16m e f4b, che la rete di $PBX_IP non ha fra le fidate;
+# - caso 1: la rotta del pannello del download si prova con il file vero nel
+#   caso 9 (200 con la sessione della piattaforma, 401 con un Bearer).
+f4j_net_trusted=192.0.2.0/24
+f4j_net_blocked=198.51.100.0/24
+f4j_ban_ip=203.0.113.77
+f4j_tmp=/var/tmp/f4j
+f4j_csp="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+f4j_routes_expected='DELETE /api/v1/platform/backup/files/{name}|DELETE /api/v1/platform/security/bans/{id}|DELETE /api/v1/platform/security/networks/{network}|GET /api/v1/platform/backup|GET /api/v1/platform/backup/files|GET /api/v1/platform/backup/files/{name}|GET /api/v1/platform/backup/files/{name}/file|GET /api/v1/platform/backup/settings|GET /api/v1/platform/security/access|GET /api/v1/platform/security/bans|GET /api/v1/platform/security/bans/{id}|GET /api/v1/platform/security/check|GET /api/v1/platform/security/events|GET /api/v1/platform/security/networks|GET /api/v1/platform/security/networks/{network}|GET /api/v1/platform/security/rules|GET /api/v1/platform/sip-tls|PATCH /api/v1/platform/backup/settings|PATCH /api/v1/platform/security/access|PATCH /api/v1/platform/security/rules|PATCH /api/v1/platform/sip-tls|POST /api/v1/platform/backup/files/{name}/restore|POST /api/v1/platform/backup/run|POST /api/v1/platform/security/bans|POST /api/v1/platform/security/networks|POST /api/v1/platform/sip-tls/reload'
+f4j_old_routes=("GET /platform/security/networks" "POST /platform/security/networks" "DELETE /platform/security/networks/10.0.0.0%2F8"
+    "GET /platform/security/access" "PUT /platform/security/access" "GET /platform/security/bans" "POST /platform/security/bans"
+    "DELETE /platform/security/bans/0123456789abcdef01234567" "GET /platform/security/events" "GET /platform/security/settings"
+    "PUT /platform/security/settings" "GET /platform/security/check" "GET /platform/backup" "PUT /platform/backup/impostazioni"
+    "POST /platform/backup/esegui" "DELETE /platform/backup/file/yggdrasil-20000101-000000-manuale.yggbak"
+    "POST /platform/backup/file/yggdrasil-20000101-000000-manuale.yggbak/ripristina" "GET /platform/sip-tls"
+    "PUT /platform/sip-tls" "POST /platform/sip-tls/reload")
+
+# f4j_pyeval <file> <espressione Python> [JSON]: valore dal JSON del file,
+# con d = il corpo, x = il JSON dato, t(s) = i secondi Unix di un istante
+# RFC 3339 e rfc(s) = vero se s è un istante RFC 3339; o nulla.
+f4j_pyeval() {
+    python3 -c '
+import datetime, json, re, sys
+def t(s):
+    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+def rfc(s):
+    return bool(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", s))
+d = json.load(open(sys.argv[1]))
+x = json.loads(sys.argv[3]) if len(sys.argv) > 3 else None
+print(eval(sys.argv[2]))
+' "$@" 2>/dev/null || true
+}
+# f4j_get <nome> <espressione> [JSON]: valore dal corpo di
+# /root/ui-f4j-<nome>.body.
+f4j_get() {
+    f4j_pyeval "/root/ui-f4j-$1.body" "${@:2}"
+}
+# f4j_keep <nome>: intestazioni e corpo della risposta in
+# $f4j_tmp/risposte.txt (root 700): il caso 13 vi cerca i segreti.
+f4j_keep() {
+    cat "/root/ui-f4j-$1.headers" "/root/ui-f4j-$1.body" >>"$f4j_tmp/risposte.txt" 2>/dev/null || true
+}
+# f4j_plat <nome> <metodo> <percorso> [JSON]: v1 con la sessione della
+# piattaforma; stampa il codice, corpo in /root/ui-f4j-<nome>.body.
+f4j_plat() {
+    local status
+    status=$(v1 "f4j-$1" "$2" "$3" "$platform_cookie" "${@:4}")
+    f4j_keep "$1"
+    echo "$status"
+}
+# f4j_err <nome>: codice e campo dell'errore della v1.
+f4j_err() {
+    f4j_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4j_show <nome> <stato>: diagnostica prima di un controllo (v1_show
+# oscura i segreti).
+f4j_show() {
+    v1_show "f4j-$1" "$2"
+}
+# f4j_h <nome> <intestazione in minuscolo>: i valori dell'intestazione.
+f4j_h() {
+    header_values "f4j-$1" "$2"
+}
+# f4j_not_json <nome>: il corpo di /root/ui-f4j-<nome>.body non è JSON.
+f4j_not_json() {
+    ! python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "/root/ui-f4j-$1.body" 2>/dev/null
+}
+# f4j_gone <metodo> <stato>: la risposta di /root/ui-f4j-vecchia non è
+# quella di una rotta di dati: mai JSON, mai un 2xx se non una pagina del
+# pannello (GET con text/html).
+f4j_gone() {
+    f4j_not_json vecchia || return 1
+    case "$2" in
+    2??) [ "$1" = GET ] && grep -qi '^content-type: *text/html' /root/ui-f4j-vecchia.headers ;;
+    *) return 0 ;;
+    esac
+}
+# f4j_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
+f4j_login() {
+    local status
+    status=$(ui_request "f4j-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4j-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4j-$1"
+    fi
+    return 0
+}
+# f4j_login_platform <nome>: login dell'amministratore della piattaforma;
+# stampa il cookie, o nulla.
+f4j_login_platform() {
+    ui_request "f4j-$1" -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    header_values "f4j-$1" set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
+}
+# f4j_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
+# l'applicazione (sessione di acme) e un token, scritto nel file
+# d'intestazioni (root 600, mai stampato); stampa l'id dell'applicazione.
+f4j_app() {
+    local status id
+    status=$(v1 "f4j-$1" POST /api/v1/applications "$f4j_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    v1_show "f4j-$1" "$status" >&2
+    id=$(f4j_get "$1" 'd["id"]')
+    status=$(v1 "f4j-$1-token" POST "/api/v1/applications/$id/tokens" "$f4j_admin" '{"label":"f4j"}')
+    echo "   | f4j-$1-token: $status" >&2
+    if [ "$status" = 201 ]; then
+        (umask 077 && f4j_get "$1-token" '"Authorization: Bearer " + d["value"]' >"$4")
+    fi
+    rm -f "/root/ui-f4j-$1-token.body"
+    echo "$id"
+}
+# f4j_old_apps: gli id delle applicazioni f4j-* rimaste da una prova interrotta.
+f4j_old_apps() {
+    [ "$(v1 f4j-vecchie-app GET "/api/v1/applications?limit=200" "$f4j_admin")" = "200" ] || return 0
+    f4j_get vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4j-"))'
+}
+# f4j_unban_all: toglie ogni blocco attivo di $f4j_ban_ip; vero se non ne resta.
+f4j_unban_all() {
+    local id
+    [ "$(f4j_plat bans-tutti GET "/api/v1/platform/security/bans?limit=200")" = "200" ] || return 1
+    for id in $(f4j_get bans-tutti '" ".join(b["id"] for b in d["items"] if b["ip"] == "'"$f4j_ban_ip"'")'); do
+        f4j_plat ban-via DELETE "/api/v1/platform/security/bans/$id" >/dev/null || true
+    done
+    return 0
+}
+# f4j_name_add <nome del backup>: lo ricorda per la pulizia.
+f4j_name_add() {
+    printf '%s\n' "$1" >>"$f4j_tmp/backups"
+}
+# f4j_backup_ready <nome>: il file è nell'elenco, leggibile.
+f4j_backup_ready() {
+    [ "$(f4j_plat attesa GET "/api/v1/platform/backup/files/$1")" = "200" ] &&
+        [ "$(f4j_get attesa 'd["readable"]')" = "True" ]
+}
+# f4j_all_backups_ready: ogni backup ricordato è leggibile e il backup in
+# corso è finito (l'ultimo esito c'è).
+f4j_all_backups_ready() {
+    local name
+    for name in $(cat "$f4j_tmp/backups" 2>/dev/null); do
+        f4j_backup_ready "$name" || return 1
+    done
+    [ "$(f4j_plat stato-attesa GET /api/v1/platform/backup)" = "200" ] &&
+        [ "$(f4j_get stato-attesa '(d["last_run"] or {}).get("succeeded")')" = "True" ]
+}
+# f4j_delete_backup <nome>: DELETE del backup, vero con 204 (409 finché un
+# backup è in corso).
+f4j_delete_backup() {
+    [ "$(f4j_plat file-via DELETE "/api/v1/platform/backup/files/$1")" = "204" ]
+}
+# f4j_restore_beta <nome>: ripristino del tenant beta; vero se non c'è un
+# backup in corso (409); lo stato in f4j_rs.
+f4j_restore_beta() {
+    f4j_rs=$(f4j_plat ripristino POST "/api/v1/platform/backup/files/$1/restore" '{"tenant":"beta"}')
+    [ "$f4j_rs" != "409" ]
+}
+# f4j_beta_ok: beta risponde: login e GET /api/v1/extensions.
+f4j_beta_ok() {
+    f4j_beta=$(f4j_login login-beta-dopo beta mrossi password123)
+    [ -n "$f4j_beta" ] && [ "$(v1 f4j-beta-interni GET /api/v1/extensions "$f4j_beta")" = "200" ]
+}
+# f4j_fresh_events: almeno tre eventi di 127.0.0.1 da $f4j_t.
+f4j_fresh_events() {
+    [ "$(sec_ip_events_since 127.0.0.1 "$f4j_t")" -ge 3 ]
+}
+# f4j_audit <azione>: una voce di platform_audit (letta in
+# $f4j_tmp/audit.txt da mongo_rec prov-registri) con quell'azione, un
+# amministratore della piattaforma (non un'applicazione), l'IP 127.0.0.1 e
+# un'ora da $f4j_start in poi.
+f4j_audit() {
+    python3 - "$f4j_tmp/audit.txt" "$1" "$f4j_start" <<'PYEOF'
+import json, sys
+path, action, since = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def secs(v):
+    if isinstance(v, dict) and "$date" in v:
+        v = v["$date"]
+        if isinstance(v, dict):
+            return int(v["$numberLong"]) / 1000
+        import datetime
+        return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    return 0
+for line in open(path):
+    head, _, rest = line.partition(" ")
+    if head != "piattaforma":
+        continue
+    try:
+        entry = json.loads(rest)
+    except ValueError:
+        continue
+    user = str(entry.get("user", ""))
+    if (entry.get("action") == action and user and not user.startswith("applicazione:")
+            and entry.get("ip") == "127.0.0.1" and secs(entry.get("at")) >= since - 2):
+        sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+# f4j_leaks <file>: quante righe del file contengono una riga di
+# $f4j_tmp/segreti.txt o di $f4j_tmp/testi.txt (mai stampate).
+f4j_leaks() {
+    cat "$f4j_tmp/segreti.txt" "$f4j_tmp/testi.txt" | grep -cF -f - "$1" || true
+}
+# f4j_restore: pulizia anche se un controllo fallisce: accesso, regole e
+# impostazioni dei backup come all'inizio, reti e blocco tolti, backup e
+# applicazione cancellati.
+f4j_restore() {
+    local name
+    platform_cookie=$(f4j_login_platform ripristino-piattaforma) || true
+    if [ -n "${f4j_access_init:-}" ]; then
+        v1 f4j-ripristino-accesso PATCH /api/v1/platform/security/access "$platform_cookie" "$f4j_access_init" >/dev/null 2>&1 || true
+    fi
+    if [ -n "${f4j_rules_init:-}" ]; then
+        v1 f4j-ripristino-regole PATCH /api/v1/platform/security/rules "$platform_cookie" "$f4j_rules_init" >/dev/null 2>&1 || true
+    fi
+    if [ -n "${f4j_bk_init:-}" ]; then
+        v1 f4j-ripristino-backup PATCH /api/v1/platform/backup/settings "$platform_cookie" "$f4j_bk_init" >/dev/null 2>&1 || true
+    fi
+    sec_remove_network "$f4j_net_trusted" >/dev/null 2>&1 || true
+    sec_remove_network "$f4j_net_blocked" >/dev/null 2>&1 || true
+    f4j_unban_all >/dev/null 2>&1 || true
+    for name in $(cat "$f4j_tmp/backups" 2>/dev/null); do
+        v1 f4j-ripristino-file DELETE "/api/v1/platform/backup/files/$name" "$platform_cookie" >/dev/null 2>&1 || true
+    done
+    if [ -n "${f4j_app_id:-}" ] && [ -n "${f4j_admin:-}" ]; then
+        v1 f4j-ripristino-app DELETE "/api/v1/applications/$f4j_app_id" "$f4j_admin" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+echo "-- 0. preparazione: login di acme, beta e della piattaforma, resti di una prova interrotta, stato iniziale (accesso, regole, impostazioni dei backup, SIP TLS), applicazione f4j-app"
+rm -rf "$f4j_tmp"
+mkdir -p "$f4j_tmp"
+chmod 0700 "$f4j_tmp"
+: >"$f4j_tmp/risposte.txt"
+f4j_start=$(date +%s)
+f4j_auth="$f4j_tmp/token-app.hdr"
+f4j_admin=$(f4j_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4j_admin"
+f4j_beta=$(f4j_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4j_beta"
+platform_cookie=$(f4j_login_platform login-piattaforma)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+# Resti di una prova interrotta: applicazioni, reti, blocco.
+for f4j_old in $(f4j_old_apps); do
+    v1 f4j-vecchia-app-via DELETE "/api/v1/applications/$f4j_old" "$f4j_admin" >/dev/null || true
+done
+sec_remove_network "$f4j_net_trusted" >/dev/null 2>&1 || true
+sec_remove_network "$f4j_net_blocked" >/dev/null 2>&1 || true
+f4j_unban_all >/dev/null 2>&1 || true
+ui_status=$(f4j_plat access-iniziale GET /api/v1/platform/security/access)
+f4j_show access-iniziale "$ui_status"
+f4j_access_init=$(f4j_get access-iniziale 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')
+check "accesso iniziale letto (stato $ui_status: $f4j_access_init)" test "$ui_status" = "200" -a -n "$f4j_access_init"
+ui_status=$(f4j_plat regole-iniziali GET /api/v1/platform/security/rules)
+f4j_show regole-iniziali "$ui_status"
+f4j_rules_init=$(f4j_get regole-iniziali 'json.dumps({k: d[k] for k in ("sip_password", "sip_scan", "web_login", "prov_scan", "ban_base_s", "ban_max_s", "repeat_memory_s")})')
+check "regole iniziali lette (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4j_rules_init"
+ui_status=$(f4j_plat backup-iniziali GET /api/v1/platform/backup/settings)
+f4j_show backup-iniziali "$ui_status"
+f4j_bk_init=$(f4j_get backup-iniziali 'json.dumps({k: d[k] for k in ("scheduled", "time", "keep", "include_voicemail")})')
+check "impostazioni iniziali dei backup lette (stato $ui_status: $f4j_bk_init)" test "$ui_status" = "200" -a -n "$f4j_bk_init"
+ui_status=$(f4j_plat tls-iniziale GET /api/v1/platform/sip-tls)
+f4j_show tls-iniziale "$ui_status"
+f4j_tls_init=$(f4j_get tls-iniziale 'str(d["enabled"]).lower()')
+check "stato iniziale del SIP TLS letto (stato $ui_status: enabled $f4j_tls_init)" test "$ui_status" = "200" -a -n "$f4j_tls_init"
+restore_on_exit=f4j_restore
+f4j_app_id=$(f4j_app app f4j-app '[{"module":"Extensions","level":"Lettura"}]' "$f4j_auth")
+check "applicazione f4j-app (Extensions: Lettura) con un token (root 600)" \
+    test -n "$f4j_app_id" -a "$(stat -c '%U %a' "$f4j_auth" 2>/dev/null)" = "root 600" -a -s "$f4j_auth"
+
+echo "-- 1. contratto: l'OpenAPI ha le 26 rotte di 8b; le 20 rotte vecchie tolte non danno un 2xx né JSON; la rotta del pannello del download rifiuta un Bearer"
+ui_status=$(v1 f4j-openapi GET /api/v1/openapi.json -)
+f4j_out=$(f4j_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls"))))')
+f4j_exp=$(python3 -c 'import sys; print("|".join(sorted(sys.argv[1].split("|"))))' "$f4j_routes_expected")
+echo "   | f4j-openapi: $ui_status, $(tr '|' '\n' <<<"$f4j_out" | grep -c .) rotte di 8b"
+diff <(tr '|' '\n' <<<"$f4j_exp") <(tr '|' '\n' <<<"$f4j_out") | sed 's/^/   | /' || true
+check "GET /api/v1/openapi.json -> 200 con le 26 rotte di 8b, né una di più né una di meno" \
+    test "$ui_status $f4j_out" = "200 $f4j_exp"
+for f4j_r in "${f4j_old_routes[@]}"; do
+    f4j_m=${f4j_r%% *}
+    f4j_p=${f4j_r#* }
+    f4j_args=(-X "$f4j_m" -H "Cookie: $platform_cookie")
+    case "$f4j_m" in
+    POST | PUT) f4j_args+=(-H 'Content-Type: application/json' --data '{}') ;;
+    esac
+    ui_status=$(ui_request f4j-vecchia "${f4j_args[@]}" "$ui_base$f4j_p")
+    echo "   | f4j-vecchia $f4j_m $f4j_p: $ui_status $(head -c 60 /root/ui-f4j-vecchia.body | tr '\n' ' ' | tr -d '\r')"
+    check "rotta vecchia $f4j_m $f4j_p con la sessione della piattaforma: né 2xx né corpo JSON (stato $ui_status)" \
+        f4j_gone "$f4j_m" "$ui_status"
+done
+f4j_old_name=yggdrasil-20000101-000000-manuale.yggbak
+ui_status=$(ui_request f4j-pannello-bearer -X GET -H "@$f4j_auth" "$ui_base/platform/backup/file/$f4j_old_name")
+check "la rotta del pannello GET /platform/backup/file/<nome> con un Bearer -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(api f4j-pannello-cookie GET "/platform/backup/file/$f4j_old_name" "$platform_cookie")
+check "la stessa rotta con la sessione della piattaforma non dà 401 (stato $ui_status; il file non c'è)" test "$ui_status" != "401" -a "$ui_status" != "000"
+
+echo "-- 2. solo la sessione della piattaforma: GET /api/v1/platform/security/access col token di f4j-app 401, con la sessione di acme 401, con la piattaforma 200; una scrittura da un'altra origine è rifiutata"
+ui_status=$(ui_request f4j-acc-token -X GET -H "@$f4j_auth" "$ui_base/api/v1/platform/security/access")
+f4j_show acc-token "$ui_status"
+check "GET .../security/access col token di f4j-app -> 401 unauthenticated (stato $ui_status)" \
+    test "$ui_status $(f4j_get acc-token 'd["error"]["code"]')" = "401 unauthenticated"
+ui_status=$(v1 f4j-acc-tenant GET /api/v1/platform/security/access "$f4j_admin")
+f4j_show acc-tenant "$ui_status"
+check "GET .../security/access con la sessione di acme -> 401 unauthenticated (stato $ui_status)" \
+    test "$ui_status $(f4j_get acc-tenant 'd["error"]["code"]')" = "401 unauthenticated"
+ui_status=$(v1 f4j-acc-senza GET /api/v1/platform/security/access -)
+check "GET .../security/access senza credenziale -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(f4j_plat acc-ok GET /api/v1/platform/security/access)
+f4j_show acc-ok "$ui_status"
+check "GET .../security/access con la sessione della piattaforma -> 200 con i quattro campi (stato $ui_status)" \
+    test "$ui_status $(f4j_get acc-ok 'sorted(d)')" = "200 ['provisioning', 'sip', 'web_platform', 'web_tenant']"
+ui_status=$(ui_request f4j-origine -X POST -H "Cookie: $platform_cookie" -H 'Origin: https://evil.example' \
+    -H 'Content-Type: application/json' --data "{\"network\":\"$f4j_net_trusted\",\"zone\":\"fidata\"}" \
+    "$ui_base/api/v1/platform/security/networks")
+f4j_show origine "$ui_status"
+check "POST .../security/networks con Origin: https://evil.example -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4j_get origine 'd["error"]["code"]')" = "403 forbidden"
+ui_status=$(f4j_plat origine-rete GET "/api/v1/platform/security/networks/${f4j_net_trusted//\//%2F}")
+check "la rete non è stata creata dalla richiesta rifiutata (404, stato $ui_status)" test "$ui_status" = "404"
+
+echo "-- 3. reti: $f4j_net_trusted fidata -> 201, elenco con la rete e 127.0.0.0/8 implicita, lettura per CIDR, doppione 409 duplicate, zona sconosciuta 422, DELETE 204 poi 404, la zona implicita non si toglie"
+ui_status=$(f4j_plat rete-crea POST /api/v1/platform/security/networks "{\"network\":\"$f4j_net_trusted\",\"zone\":\"fidata\",\"note\":\"prova f4j\"}")
+f4j_show rete-crea "$ui_status"
+check "POST .../security/networks $f4j_net_trusted fidata -> 201 con la rete, la zona e la nota (stato $ui_status)" \
+    test "$ui_status $(f4j_get rete-crea '(d["network"], d["zone"], d["note"], d["implicit"])')" = "201 ('$f4j_net_trusted', 'fidata', 'prova f4j', False)"
+ui_status=$(f4j_plat rete-elenco GET "/api/v1/platform/security/networks?limit=200")
+f4j_show rete-elenco "$ui_status"
+check "l'elenco ha la rete (implicit false) e 127.0.0.0/8 con implicit true e un motivo (stato $ui_status)" \
+    test "$ui_status $(f4j_get rete-elenco '([(i["zone"], i["implicit"]) for i in d["items"] if i["network"] == "'"$f4j_net_trusted"'"], [bool(i["reason"]) for i in d["items"] if i["network"] == "127.0.0.0/8" and i["implicit"] is True])')" \
+    = "200 ([('fidata', False)], [True])"
+ui_status=$(f4j_plat rete-implicite GET "/api/v1/platform/security/networks?implicit=true&limit=200")
+check "?implicit=true: solo zone implicite, con 127.0.0.0/8 (stato $ui_status)" \
+    test "$ui_status $(f4j_get rete-implicite '(len(d["items"]) > 0, all(i["implicit"] for i in d["items"]), any(i["network"] == "127.0.0.0/8" for i in d["items"]))')" = "200 (True, True, True)"
+ui_status=$(f4j_plat rete-filtro GET "/api/v1/platform/security/networks?implicit=forse")
+f4j_show rete-filtro "$ui_status"
+check "?implicit=forse -> 422 validation su implicit (stato $ui_status)" test "$ui_status $(f4j_err rete-filtro)" = "422 ('validation', 'implicit')"
+ui_status=$(f4j_plat rete-leggi GET "/api/v1/platform/security/networks/${f4j_net_trusted//\//%2F}")
+f4j_show rete-leggi "$ui_status"
+check "GET .../networks/192.0.2.0%2F24 -> 200 con la rete (stato $ui_status)" \
+    test "$ui_status $(f4j_get rete-leggi '(d["network"], d["zone"])')" = "200 ('$f4j_net_trusted', 'fidata')"
+ui_status=$(f4j_plat rete-doppia POST /api/v1/platform/security/networks "{\"network\":\"$f4j_net_trusted\",\"zone\":\"fidata\"}")
+f4j_show rete-doppia "$ui_status"
+check "un secondo POST della stessa rete -> 409 duplicate su network (stato $ui_status)" \
+    test "$ui_status $(f4j_err rete-doppia)" = "409 ('duplicate', 'network')"
+ui_status=$(f4j_plat rete-zona POST /api/v1/platform/security/networks "{\"network\":\"$f4j_net_blocked\",\"zone\":\"aperta\"}")
+f4j_show rete-zona "$ui_status"
+check "zone aperta -> 422 validation su zone (stato $ui_status)" test "$ui_status $(f4j_err rete-zona)" = "422 ('validation', 'zone')"
+ui_status=$(f4j_plat rete-cidr POST /api/v1/platform/security/networks '{"network":"non-una-rete","zone":"fidata"}')
+check "una rete illeggibile -> 422 validation su network (stato $ui_status)" test "$ui_status $(f4j_err rete-cidr)" = "422 ('validation', 'network')"
+ui_status=$(f4j_plat rete-bloccata POST /api/v1/platform/security/networks "{\"network\":\"$f4j_net_blocked\",\"zone\":\"bloccata\"}")
+check "POST di $f4j_net_blocked bloccata -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4j_plat rete-zona-filtro GET "/api/v1/platform/security/networks?zone=bloccata&limit=200")
+check "?zone=bloccata: l'elenco ha $f4j_net_blocked e solo reti bloccate (stato $ui_status)" \
+    test "$ui_status $(f4j_get rete-zona-filtro '(any(i["network"] == "'"$f4j_net_blocked"'" for i in d["items"]), all(i["zone"] == "bloccata" for i in d["items"]))')" = "200 (True, True)"
+ui_status=$(f4j_plat rete-bloccata-via DELETE "/api/v1/platform/security/networks/${f4j_net_blocked//\//%2F}")
+check "DELETE di $f4j_net_blocked -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4j_plat rete-via DELETE "/api/v1/platform/security/networks/${f4j_net_trusted//\//%2F}")
+check "DELETE di $f4j_net_trusted -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4j_plat rete-via-2 DELETE "/api/v1/platform/security/networks/${f4j_net_trusted//\//%2F}")
+f4j_show rete-via-2 "$ui_status"
+check "un secondo DELETE -> 404 not_found (stato $ui_status)" test "$ui_status $(f4j_err rete-via-2)" = "404 ('not_found', None)"
+ui_status=$(f4j_plat rete-letta-dopo GET "/api/v1/platform/security/networks/${f4j_net_trusted//\//%2F}")
+check "GET della rete tolta -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4j_plat rete-loopback DELETE "/api/v1/platform/security/networks/127.0.0.0%2F8")
+f4j_show rete-loopback "$ui_status"
+check "DELETE .../networks/127.0.0.0%2F8 (zona implicita) -> 404 not_found (stato $ui_status)" test "$ui_status $(f4j_err rete-loopback)" = "404 ('not_found', None)"
+
+echo "-- 4. accesso: PATCH del solo provisioning -> 200 e sip, web_tenant, web_platform invariati; PATCH {} 422; accesso riportato"
+ui_status=$(f4j_plat acc-patch PATCH /api/v1/platform/security/access '{"provisioning":"solo_fidate"}')
+f4j_show acc-patch "$ui_status"
+check "PATCH {\"provisioning\":\"solo_fidate\"} -> 200, provisioning cambiato, gli altri tre come all'inizio (stato $ui_status)" \
+    test "$ui_status $(f4j_get acc-patch '(d["provisioning"], all(d[k] == x[k] for k in ("sip", "web_tenant", "web_platform")))' "$f4j_access_init")" = "200 ('solo_fidate', True)"
+ui_status=$(f4j_plat acc-vuoto PATCH /api/v1/platform/security/access '{}')
+f4j_show acc-vuoto "$ui_status"
+check "PATCH {} -> 422 validation (stato $ui_status)" test "$ui_status $(f4j_get acc-vuoto 'd["error"]["code"]')" = "422 validation"
+ui_status=$(f4j_plat acc-valore PATCH /api/v1/platform/security/access '{"sip":"forse"}')
+check "PATCH {\"sip\":\"forse\"} -> 422 validation su sip (stato $ui_status)" test "$ui_status $(f4j_err acc-valore)" = "422 ('validation', 'sip')"
+ui_status=$(f4j_plat acc-via PATCH /api/v1/platform/security/access "$f4j_access_init")
+f4j_show acc-via "$ui_status"
+check "accesso riportato com'era -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4j_get acc-via 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')" = "200 $f4j_access_init"
+
+echo "-- 5. blocchi: POST di $f4j_ban_ip per 600 s (web) -> 201 con le date RFC 3339 a dieci minuti, lettura per id, ?history=forse 422, IP fidato e durata 30 s 422, DELETE 204, in ?history=true come non attivo"
+ui_status=$(f4j_plat ban-crea POST /api/v1/platform/security/bans "{\"ip\":\"$f4j_ban_ip\",\"duration_s\":600,\"scope\":\"web\"}")
+f4j_show ban-crea "$ui_status"
+check "POST .../security/bans $f4j_ban_ip 600 s web -> 201 con date RFC 3339, 600 s di distanza, active true, ambito web (stato $ui_status)" \
+    test "$ui_status $(f4j_get ban-crea '(rfc(d["started_at"]), rfc(d["ends_at"]), round(t(d["ends_at"]) - t(d["started_at"])), d["active"], d["scope"], d["ip"])')" \
+    = "201 (True, True, 600, True, 'web', '$f4j_ban_ip')"
+f4j_ban_id=$(f4j_get ban-crea 'd["id"]')
+check "il blocco ha un id" test -n "$f4j_ban_id"
+ui_status=$(f4j_plat ban-leggi GET "/api/v1/platform/security/bans/$f4j_ban_id")
+f4j_show ban-leggi "$ui_status"
+check "GET .../bans/<id> -> 200 con il blocco attivo (stato $ui_status)" \
+    test "$ui_status $(f4j_get ban-leggi '(d["ip"], d["active"])')" = "200 ('$f4j_ban_ip', True)"
+ui_status=$(f4j_plat ban-elenco GET "/api/v1/platform/security/bans?limit=200")
+check "l'elenco dei blocchi ha il blocco (stato $ui_status)" \
+    test "$ui_status $(f4j_get ban-elenco 'any(b["id"] == "'"$f4j_ban_id"'" for b in d["items"])')" = "200 True"
+ui_status=$(f4j_plat ban-storico GET "/api/v1/platform/security/bans?history=forse")
+f4j_show ban-storico "$ui_status"
+check "?history=forse -> 422 validation su history (stato $ui_status)" test "$ui_status $(f4j_err ban-storico)" = "422 ('validation', 'history')"
+ui_status=$(f4j_plat ban-fidato POST /api/v1/platform/security/bans '{"ip":"127.0.0.1","duration_s":600}')
+f4j_show ban-fidato "$ui_status"
+check "un blocco di 127.0.0.1 (fidato) -> 422 validation su ip (stato $ui_status)" test "$ui_status $(f4j_err ban-fidato)" = "422 ('validation', 'ip')"
+ui_status=$(f4j_plat ban-breve POST /api/v1/platform/security/bans "{\"ip\":\"$f4j_ban_ip\",\"duration_s\":30}")
+f4j_show ban-breve "$ui_status"
+check "duration_s 30 -> 422 validation su duration_s (stato $ui_status)" test "$ui_status $(f4j_err ban-breve)" = "422 ('validation', 'duration_s')"
+ui_status=$(f4j_plat ban-via DELETE "/api/v1/platform/security/bans/$f4j_ban_id")
+check "DELETE .../bans/<id> -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4j_plat ban-via-2 DELETE "/api/v1/platform/security/bans/$f4j_ban_id")
+check "un secondo DELETE -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4j_plat ban-attivi GET "/api/v1/platform/security/bans?limit=200")
+check "senza history il blocco tolto non c'è (stato $ui_status)" \
+    test "$ui_status $(f4j_get ban-attivi 'any(b["id"] == "'"$f4j_ban_id"'" for b in d["items"])')" = "200 False"
+ui_status=$(f4j_plat ban-storia GET "/api/v1/platform/security/bans?history=true&limit=200")
+f4j_show ban-storia "$ui_status"
+check "con ?history=true il blocco c'è con active false (stato $ui_status)" \
+    test "$ui_status $(f4j_get ban-storia '[b["active"] for b in d["items"] if b["id"] == "'"$f4j_ban_id"'"]')" = "200 [False]"
+ui_status=$(f4j_plat ban-leggi-dopo GET "/api/v1/platform/security/bans/$f4j_ban_id")
+check "GET .../bans/<id> dopo la rimozione -> 200 con active false (stato $ui_status)" \
+    test "$ui_status $(f4j_get ban-leggi-dopo 'd["active"]')" = "200 False"
+ui_status=$(f4j_plat ban-assente GET "/api/v1/platform/security/bans/non-un-id")
+check "GET .../bans/non-un-id -> 404 (stato $ui_status)" test "$ui_status" = "404"
+
+echo "-- 6. eventi: tre login sbagliati della piattaforma da 127.0.0.1 (fidato: ignorato_fidato, nessun blocco), pagina da due con at RFC 3339 e seq decrescenti, la pagina dopo ha il terzo, filtro outcome"
+f4j_t=$(date +%s)
+for i in 1 2 3; do
+    ui_request f4j-login-errato -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data 'username=root&password=sbagliata-f4j' "$ui_base/platform/login" >/dev/null
+done
+check "tre eventi nuovi di 127.0.0.1 entro 15 s" wait_for 15 f4j_fresh_events
+check "nessun blocco per 127.0.0.1" sec_not_banned 127.0.0.1
+ui_status=$(f4j_plat eventi GET "/api/v1/platform/security/events?limit=2&ip=127.0.0.1")
+f4j_show eventi "$ui_status"
+check "GET .../events?limit=2: due eventi di 127.0.0.1 con at RFC 3339, seq decrescenti e un cursore (stato $ui_status)" \
+    test "$ui_status $(f4j_get eventi '(len(d["items"]), all(rfc(e["at"]) for e in d["items"]), d["items"][0]["seq"] > d["items"][1]["seq"], bool(d["next_cursor"]))')" = "200 (2, True, True, True)"
+f4j_cursor=$(f4j_get eventi 'd["next_cursor"]')
+f4j_seq=$(f4j_get eventi 'd["items"][1]["seq"]')
+ui_status=$(f4j_plat eventi-2 GET "/api/v1/platform/security/events?limit=2&ip=127.0.0.1&cursor=$f4j_cursor")
+f4j_show eventi-2 "$ui_status"
+check "la pagina dopo ha il terzo evento: ignorato_fidato di 127.0.0.1, seq minore dell'ultimo della prima pagina (stato $ui_status)" \
+    test "$ui_status $(f4j_get eventi-2 '(len(d["items"]) >= 1, d["items"][0]["seq"] < '"${f4j_seq:-0}"', d["items"][0]["outcome"], d["items"][0]["ip"], t(d["items"][0]["at"]) >= '"$f4j_t"' - 1)')" \
+    = "200 (True, True, 'ignorato_fidato', '127.0.0.1', True)"
+ui_status=$(f4j_plat eventi-esito GET "/api/v1/platform/security/events?outcome=ignorato_fidato&ip=127.0.0.1&limit=200")
+check "?outcome=ignorato_fidato: tutti con quell'esito e almeno tre (stato $ui_status)" \
+    test "$ui_status $(f4j_get eventi-esito '(len(d["items"]) >= 3, all(e["outcome"] == "ignorato_fidato" for e in d["items"]))')" = "200 (True, True)"
+ui_status=$(f4j_plat eventi-filtro GET "/api/v1/platform/security/events?outcome=forse")
+f4j_show eventi-filtro "$ui_status"
+check "?outcome=forse -> 422 validation su outcome (stato $ui_status)" test "$ui_status $(f4j_err eventi-filtro)" = "422 ('validation', 'outcome')"
+
+echo "-- 7. regole: PATCH del solo ban_base_s -> 200 e le altre invariate; sip_scan.threshold 0 -> 422 su sip_scan.threshold; regole riportate"
+f4j_base_new=$(python3 -c 'import json, sys; print(120 if json.loads(sys.argv[1])["ban_base_s"] != 120 else 180)' "$f4j_rules_init")
+ui_status=$(f4j_plat regole-patch PATCH /api/v1/platform/security/rules "{\"ban_base_s\":$f4j_base_new}")
+f4j_show regole-patch "$ui_status"
+check "PATCH {\"ban_base_s\":$f4j_base_new} -> 200, ban_base_s cambiato e le altre dieci regole come all'inizio (stato $ui_status)" \
+    test "$ui_status $(f4j_get regole-patch '(d["ban_base_s"] == '"$f4j_base_new"', all(d[k] == x[k] for k in x if k != "ban_base_s"))' "$f4j_rules_init")" = "200 (True, True)"
+ui_status=$(f4j_plat regole-soglia PATCH /api/v1/platform/security/rules '{"sip_scan":{"enabled":true,"threshold":0,"window_min":5}}')
+f4j_show regole-soglia "$ui_status"
+check "PATCH sip_scan con threshold 0 -> 422 validation su sip_scan.threshold (stato $ui_status)" \
+    test "$ui_status $(f4j_err regole-soglia)" = "422 ('validation', 'sip_scan.threshold')"
+ui_status=$(f4j_plat regole-vuoto PATCH /api/v1/platform/security/rules '{}')
+check "PATCH {} -> 422 (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(f4j_plat regole-via PATCH /api/v1/platform/security/rules "$f4j_rules_init")
+f4j_show regole-via "$ui_status"
+check "regole riportate com'erano -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4j_get regole-via 'json.dumps({k: d[k] for k in ("sip_password", "sip_scan", "web_login", "prov_scan", "ban_base_s", "ban_max_s", "repeat_memory_s")})')" = "200 $f4j_rules_init"
+
+echo "-- 8. controllo: GET .../security/check -> 200 con checks non vuoto e id, level, title, remedy"
+ui_status=$(f4j_plat controllo GET /api/v1/platform/security/check)
+f4j_show controllo "$ui_status"
+check "GET .../security/check -> 200 con checks non vuoto, ogni voce con id, level, title e remedy (stato $ui_status)" \
+    test "$ui_status $(f4j_get controllo '(len(d["checks"]) > 0, all(sorted(c) == ["id", "level", "remedy", "title"] for c in d["checks"]))')" = "200 (True, True)"
+
+echo "-- 9. backup: impostazioni, POST run 202 con Location, file e lettura, download con le intestazioni (v1 e rotta del pannello), nome non valido 422, stato senza chiavi"
+ui_status=$(f4j_plat bk-impostazioni GET /api/v1/platform/backup/settings)
+f4j_show bk-impostazioni "$ui_status"
+check "GET .../backup/settings -> 200 con i quattro campi (stato $ui_status)" \
+    test "$ui_status $(f4j_get bk-impostazioni 'sorted(d)')" = "200 ['include_voicemail', 'keep', 'scheduled', 'time']"
+f4j_keep_new=$(python3 -c 'import json, sys; print(5 if json.loads(sys.argv[1])["keep"] != 5 else 6)' "$f4j_bk_init")
+ui_status=$(f4j_plat bk-keep PATCH /api/v1/platform/backup/settings "{\"keep\":$f4j_keep_new}")
+f4j_show bk-keep "$ui_status"
+check "PATCH {\"keep\":$f4j_keep_new} -> 200, keep cambiato e gli altri tre invariati (stato $ui_status)" \
+    test "$ui_status $(f4j_get bk-keep '(d["keep"] == '"$f4j_keep_new"', all(d[k] == x[k] for k in x if k != "keep"))' "$f4j_bk_init")" = "200 (True, True)"
+ui_status=$(f4j_plat bk-ora PATCH /api/v1/platform/backup/settings '{"time":"25:00"}')
+f4j_show bk-ora "$ui_status"
+check "PATCH {\"time\":\"25:00\"} -> 422 validation su time (stato $ui_status)" test "$ui_status $(f4j_err bk-ora)" = "422 ('validation', 'time')"
+ui_status=$(f4j_plat bk-vuoto PATCH /api/v1/platform/backup/settings '{}')
+check "PATCH {} -> 422 (stato $ui_status)" test "$ui_status" = "422"
+ui_status=$(f4j_plat bk-esegui POST /api/v1/platform/backup/run)
+f4j_show bk-esegui "$ui_status"
+f4j_b1=$(f4j_get bk-esegui 'd["name"]')
+f4j_name_add "$f4j_b1"
+check "POST .../backup/run -> 202 con name e Location .../backup/files/<name> (stato $ui_status)" \
+    test "$ui_status $(f4j_h bk-esegui location | tr -d '\r')" = "202 /api/v1/platform/backup/files/$f4j_b1" -a -n "$f4j_b1"
+ui_status=$(f4j_plat bk-esegui-2 POST /api/v1/platform/backup/run)
+f4j_show bk-esegui-2 "$ui_status"
+if [ "$ui_status" = "202" ]; then
+    f4j_name_add "$(f4j_get bk-esegui-2 'd["name"]')"
+fi
+check "un secondo POST subito dopo -> 409 o 202, non un 5xx (stato $ui_status)" test "$ui_status" = "409" -o "$ui_status" = "202"
+check "i backup ricordati sono nell'elenco e leggibili e l'ultimo esito c'è, entro 120 s" wait_for 120 f4j_all_backups_ready
+ui_status=$(f4j_plat bk-file GET "/api/v1/platform/backup/files/$f4j_b1")
+f4j_show bk-file "$ui_status"
+check "GET .../backup/files/<name> -> 200 con kind manuale, leggibile, data RFC 3339 (stato $ui_status)" \
+    test "$ui_status $(f4j_get bk-file '(d["name"] == "'"$f4j_b1"'", d["kind"], d["readable"], rfc(d["created_at"]), d["size"] > 0)')" = "200 (True, 'manuale', True, True, True)"
+f4j_size=$(f4j_get bk-file 'd["size"]')
+ui_status=$(f4j_plat bk-elenco GET "/api/v1/platform/backup/files?kind=manuale&limit=200")
+check "?kind=manuale: l'elenco ha il backup e solo manuali (stato $ui_status)" \
+    test "$ui_status $(f4j_get bk-elenco '(any(f["name"] == "'"$f4j_b1"'" for f in d["items"]), all(f["kind"] == "manuale" for f in d["items"]))')" = "200 (True, True)"
+ui_status=$(ui_request f4j-scarica -X GET -H "Cookie: $platform_cookie" "$ui_base/api/v1/platform/backup/files/$f4j_b1/file")
+echo "   | f4j-scarica: $ui_status, Content-Length $(f4j_h scarica content-length | tr -d '\r'), $(stat -c %s /root/ui-f4j-scarica.body) byte, size $f4j_size"
+check "GET .../files/<name>/file -> 200, Content-Length uguale a size e ai byte ricevuti (stato $ui_status)" \
+    test "$ui_status $(f4j_h scarica content-length | tr -d '\r') $(stat -c %s /root/ui-f4j-scarica.body)" = "200 $f4j_size $f4j_size"
+check "il download ha Content-Disposition: attachment con il nome, application/octet-stream e no-store" \
+    test "$(f4j_h scarica content-disposition | tr -d '\r') $(f4j_h scarica content-type | tr -d '\r') $(f4j_h scarica cache-control | tr -d '\r')" \
+    = "attachment; filename=\"$f4j_b1\" application/octet-stream no-store"
+rm -f /root/ui-f4j-scarica.body
+ui_status=$(ui_request f4j-scarica-pannello -X GET -H "Cookie: $platform_cookie" "$ui_base/platform/backup/file/$f4j_b1")
+check "la rotta del pannello GET /platform/backup/file/<name> con la sessione della piattaforma -> 200, stessi byte (stato $ui_status)" \
+    test "$ui_status $(stat -c %s /root/ui-f4j-scarica-pannello.body)" = "200 $f4j_size"
+rm -f /root/ui-f4j-scarica-pannello.body
+ui_status=$(ui_request f4j-scarica-bearer -X GET -H "@$f4j_auth" "$ui_base/api/v1/platform/backup/files/$f4j_b1/file")
+check "il download della v1 con un Bearer -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(f4j_plat bk-nome GET "/api/v1/platform/backup/files/nome%20sbagliato")
+f4j_show bk-nome "$ui_status"
+check "GET .../files/nome%20sbagliato -> 422 validation su name (stato $ui_status)" test "$ui_status $(f4j_err bk-nome)" = "422 ('validation', 'name')"
+ui_status=$(f4j_plat bk-assente GET "/api/v1/platform/backup/files/yggdrasil-20000101-000000-manuale.yggbak")
+check "GET di un backup che non c'è -> 404 not_found (stato $ui_status)" test "$ui_status $(f4j_get bk-assente 'd["error"]["code"]')" = "404 not_found"
+ui_status=$(f4j_plat bk-stato GET /api/v1/platform/backup)
+f4j_show bk-stato "$ui_status"
+check "GET .../backup: last_run.succeeded true e solo recovery_key_saved fra i campi con key o chiave (stato $ui_status)" \
+    test "$ui_status $(f4j_get bk-stato '((d["last_run"] or {}).get("succeeded"), "recovery_key_saved" in d, sorted(set(k for k in __import__("re").findall(r"\"([^\"]+)\":", json.dumps(d)) if "key" in k or "chiave" in k)))')" \
+    = "200 (True, True, ['recovery_key_saved'])"
+ui_status=$(f4j_plat bk-via PATCH /api/v1/platform/backup/settings "$f4j_bk_init")
+f4j_show bk-via "$ui_status"
+check "impostazioni dei backup riportate com'erano -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4j_get bk-via 'json.dumps({k: d[k] for k in ("scheduled", "time", "keep", "include_voicemail")})')" = "200 $f4j_bk_init"
+
+echo "-- 10. ripristino: tenant nessuno 422, beta -> 200 con il backup di sicurezza, beta risponde; il backup e quello di sicurezza si cancellano (204, poi 404)"
+ui_status=$(f4j_plat ripr-nessuno POST "/api/v1/platform/backup/files/$f4j_b1/restore" '{"tenant":"nessuno"}')
+f4j_show ripr-nessuno "$ui_status"
+check "restore {\"tenant\":\"nessuno\"} -> 422 validation su tenant (stato $ui_status)" test "$ui_status $(f4j_err ripr-nessuno)" = "422 ('validation', 'tenant')"
+ui_status=$(f4j_plat ripr-nome POST "/api/v1/platform/backup/files/nome%20sbagliato/restore" '{"tenant":"beta"}')
+check "restore di un nome non valido -> 422 su name (stato $ui_status)" test "$ui_status $(f4j_err ripr-nome)" = "422 ('validation', 'name')"
+check "restore {\"tenant\":\"beta\"} non incontra un backup in corso (entro 30 s)" wait_for 30 f4j_restore_beta "$f4j_b1"
+f4j_show ripristino "$f4j_rs"
+f4j_safety=$(f4j_get ripristino 'd["safety_backup"] or ""')
+if [ -n "$f4j_safety" ]; then
+    f4j_name_add "$f4j_safety"
+fi
+check "restore {\"tenant\":\"beta\"} -> 200 con tenant, name e un backup di sicurezza (stato $f4j_rs)" \
+    test "$f4j_rs $(f4j_get ripristino '(d["tenant"], d["name"] == "'"$f4j_b1"'", isinstance(d["warnings"], list))')" = "200 ('beta', True, True)" -a -n "$f4j_safety"
+check "il backup di sicurezza $f4j_safety è un nome di backup della macchina" \
+    grep -qE '^yggdrasil-[0-9]{8}-[0-9]{6}-[a-z_]+\.yggbak$' <<<"$f4j_safety"
+check "beta risponde dopo il ripristino: login e GET /api/v1/extensions 200 entro 60 s" wait_for 60 f4j_beta_ok
+platform_cookie=$(f4j_login_platform login-piattaforma-dopo)
+check "la sessione della piattaforma entra ancora dopo il ripristino" test -n "$platform_cookie"
+for f4j_n in "$f4j_b1" "$f4j_safety"; do
+    check "DELETE del backup $f4j_n -> 204 entro 30 s" wait_for 30 f4j_delete_backup "$f4j_n"
+    ui_status=$(f4j_plat file-assente GET "/api/v1/platform/backup/files/$f4j_n")
+    check "GET del backup $f4j_n dopo la cancellazione -> 404 (stato $ui_status)" test "$ui_status" = "404"
+    ui_status=$(f4j_plat file-assente-via DELETE "/api/v1/platform/backup/files/$f4j_n")
+    check "un secondo DELETE di $f4j_n -> 404 (stato $ui_status)" test "$ui_status" = "404"
+done
+: >"$f4j_tmp/backups"
+
+echo "-- 11. SIP TLS e documentazione: stato, PATCH {} 422, PATCH dello stato attuale 200, reload 200 o 422; pagina /api/v1/docs, i tre file, SHA-256 del bundle, 404 JSON"
+ui_status=$(f4j_plat tls GET /api/v1/platform/sip-tls)
+f4j_show tls "$ui_status"
+check "GET /api/v1/platform/sip-tls -> 200 con le chiavi di SipTlsStatus (stato $ui_status)" \
+    test "$ui_status $(f4j_get tls 'sorted(d)')" = "200 ['active', 'ca_bundle', 'enabled', 'last_error', 'next_check', 'references', 'restart_pending', 'source', 'updated_at', 'updated_by']"
+ui_status=$(f4j_plat tls-vuoto PATCH /api/v1/platform/sip-tls '{}')
+f4j_show tls-vuoto "$ui_status"
+check "PATCH {} -> 422 validation su enabled (stato $ui_status)" test "$ui_status $(f4j_err tls-vuoto)" = "422 ('validation', 'enabled')"
+ui_status=$(f4j_plat tls-solo-riavvio PATCH /api/v1/platform/sip-tls '{"confirm_restart":true}')
+check "PATCH del solo confirm_restart -> 422 validation su enabled (stato $ui_status)" test "$ui_status $(f4j_err tls-solo-riavvio)" = "422 ('validation', 'enabled')"
+ui_status=$(f4j_plat tls-stesso PATCH /api/v1/platform/sip-tls "{\"enabled\":$f4j_tls_init}")
+f4j_show tls-stesso "$ui_status"
+check "PATCH {\"enabled\":$f4j_tls_init} (lo stato attuale) -> 200, enabled invariato (stato $ui_status)" \
+    test "$ui_status $(f4j_get tls-stesso 'str(d["enabled"]).lower()')" = "200 $f4j_tls_init"
+ui_status=$(f4j_plat tls-reload POST /api/v1/platform/sip-tls/reload)
+f4j_show tls-reload "$ui_status"
+check "POST .../sip-tls/reload -> 200 (fonte presente) o 422 (assente) (stato $ui_status)" test "$ui_status" = "200" -o "$ui_status" = "422"
+ui_status=$(ui_request f4j-docs -X GET "$ui_base/api/v1/docs")
+echo "   | f4j-docs: $ui_status, $(f4j_h docs content-type | tr -d '\r'), $(wc -c </root/ui-f4j-docs.body) byte"
+check "GET /api/v1/docs senza cookie -> 200 text/html con cache no-cache (stato $ui_status)" \
+    test "$ui_status $(f4j_h docs content-type | tr -d '\r') $(f4j_h docs cache-control | tr -d '\r')" = "200 text/html; charset=utf-8 no-cache"
+check "la pagina ha la CSP esatta, nosniff e Referrer-Policy no-referrer" \
+    test "$(f4j_h docs content-security-policy | tr -d '\r')|$(f4j_h docs x-content-type-options | tr -d '\r')|$(f4j_h docs referrer-policy | tr -d '\r')" = "$f4j_csp|nosniff|no-referrer"
+check "nessun http:// né https:// nel corpo della pagina" test "$(grep -c 'https\?://' /root/ui-f4j-docs.body || true)" = "0"
+f4j_assets=$(grep -o '/api/v1/docs/[A-Za-z0-9._-]*' /root/ui-f4j-docs.body | sed 's#.*/##')
+f4j_a_scalar=$(grep -E '^scalar-.*\.js$' <<<"$f4j_assets" || true)
+f4j_a_boot=$(grep -E '^docs-.*\.js$' <<<"$f4j_assets" || true)
+f4j_a_css=$(grep -E '^docs-.*\.css$' <<<"$f4j_assets" || true)
+check "la pagina cita tre file: scalar-<v>.js ($f4j_a_scalar), docs-<v>.js ($f4j_a_boot) e docs-<v>.css ($f4j_a_css)" \
+    test "$(grep -c . <<<"$f4j_assets")" = "3" -a -n "$f4j_a_scalar" -a -n "$f4j_a_boot" -a -n "$f4j_a_css"
+ui_status=$(ui_request f4j-docs-scalar -X GET "$ui_base/api/v1/docs/$f4j_a_scalar")
+check "GET /api/v1/docs/$f4j_a_scalar -> 200 text/javascript con cache lunga e immutable (stato $ui_status)" \
+    test "$ui_status|$(f4j_h docs-scalar content-type | tr -d '\r')|$(f4j_h docs-scalar cache-control | tr -d '\r')|$(f4j_h docs-scalar x-content-type-options | tr -d '\r')" \
+    = "200|text/javascript; charset=utf-8|public, max-age=31536000, immutable|nosniff"
+ui_status=$(ui_request f4j-docs-boot -X GET "$ui_base/api/v1/docs/$f4j_a_boot")
+check "GET /api/v1/docs/$f4j_a_boot -> 200 text/javascript no-cache (stato $ui_status)" \
+    test "$ui_status|$(f4j_h docs-boot content-type | tr -d '\r')|$(f4j_h docs-boot cache-control | tr -d '\r')" = "200|text/javascript; charset=utf-8|no-cache"
+ui_status=$(ui_request f4j-docs-css -X GET "$ui_base/api/v1/docs/$f4j_a_css")
+check "GET /api/v1/docs/$f4j_a_css -> 200 text/css no-cache (stato $ui_status)" \
+    test "$ui_status|$(f4j_h docs-css content-type | tr -d '\r')|$(f4j_h docs-css cache-control | tr -d '\r')" = "200|text/css; charset=utf-8|no-cache"
+check "nessun URL esterno (http:// o https://) nello script d'avvio e nel CSS" \
+    test "$(cat /root/ui-f4j-docs-boot.body /root/ui-f4j-docs-css.body | grep -c 'https\?://' || true)" = "0"
+f4j_sum=$(sha256sum /root/ui-f4j-docs-scalar.body | cut -d' ' -f1)
+f4j_sum_want=$(awk '$2 == "standalone.js" { print $1 }' /artifacts/scalar-SHA256SUMS 2>/dev/null || true)
+echo "   | SHA-256 del bundle servito: ${f4j_sum:0:16}…, di SHA256SUMS: ${f4j_sum_want:0:16}…"
+check "lo SHA-256 del bundle servito è quello di SHA256SUMS (vendor/scalar, copiato nel container)" \
+    test -n "$f4j_sum_want" -a "$f4j_sum" = "$f4j_sum_want"
+rm -f /root/ui-f4j-docs-scalar.body
+ui_status=$(ui_request f4j-docs-altro -X GET "$ui_base/api/v1/docs/altro.js")
+f4j_show docs-altro "$ui_status"
+check "GET /api/v1/docs/altro.js -> 404 JSON not_found (stato $ui_status)" \
+    test "$ui_status $(f4j_get docs-altro 'd["error"]["code"]')" = "404 not_found"
+
+echo "-- 12. firewall: con web_platform solo_fidate dalla v1, da $PBX_IP (non fidato) GET .../security/access 403 e /api/v1/docs 200; da 127.0.0.1 200; accesso riportato"
+ui_status=$(f4j_plat fw-accendi PATCH /api/v1/platform/security/access '{"web_platform":"solo_fidate"}')
+f4j_show fw-accendi "$ui_status"
+check "PATCH {\"web_platform\":\"solo_fidate\"} da 127.0.0.1 -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4j_get fw-accendi 'd["web_platform"]')" = "200 solo_fidate"
+ui_status=$(ui_request f4j-fw-access --interface "$PBX_IP" -X GET -H "Cookie: $platform_cookie" "$ui_base/api/v1/platform/security/access")
+echo "   | f4j-fw-access da $PBX_IP: $ui_status $(head -c 60 /root/ui-f4j-fw-access.body | tr '\n' ' ' | tr -d '\r')"
+check "da $PBX_IP GET /api/v1/platform/security/access con la sessione della piattaforma -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(ui_request f4j-fw-docs --interface "$PBX_IP" -X GET "$ui_base/api/v1/docs")
+check "da $PBX_IP GET /api/v1/docs -> 200 (web del tenant, stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4j_plat fw-locale GET /api/v1/platform/security/access)
+check "da 127.0.0.1 GET /api/v1/platform/security/access -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4j_plat fw-spegni PATCH /api/v1/platform/security/access "$f4j_access_init")
+f4j_show fw-spegni "$ui_status"
+check "accesso riportato com'era -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4j_get fw-spegni 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')" = "200 $f4j_access_init"
+ui_status=$(ui_request f4j-fw-dopo --interface "$PBX_IP" -X GET -H "Cookie: $platform_cookie" "$ui_base/api/v1/platform/security/access")
+check "da $PBX_IP la rotta della piattaforma è di nuovo raggiungibile, 200 (stato $ui_status)" test "$ui_status" = "200"
+
+echo "-- 13. audit e riservatezza: le voci con l'amministratore della piattaforma e l'IP; la chiave di recupero, un PEM e un testo di MongoDB o di age assenti da risposte, log del servizio e audit"
+check "platform_audit letto da MongoDB" mongo_rec prov-registri
+cp "$rec_relay_file" "$f4j_tmp/audit.txt"
+for f4j_entry in security.network.add security.network.remove security.access.set security.ban.add security.ban.remove \
+    security.settings.set backup.settings backup.run backup.download backup.delete backup.restore.tenant; do
+    check "platform_audit: $f4j_entry con l'amministratore della piattaforma e l'IP 127.0.0.1" f4j_audit "$f4j_entry"
+done
+# I segreti sono in file root 600: la chiave di recupero (la riga
+# dell'identità age dei backup), la seconda riga dei PEM di prova (base64
+# del contenuto) e alcuni testi che non devono uscire.
+(
+    umask 077
+    grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$f4j_tmp/segreti.txt"
+    for f4j_pem in "$tls_dir/server.key" "$tls_dir/ca.key" "$pv_dir/key.pem"; do
+        [ ! -f "$f4j_pem" ] || sed -n 2p "$f4j_pem" >>"$f4j_tmp/segreti.txt"
+    done
+    printf '%s\n' 'mongodb://' 'MongoServerError' 'age-encryption.org' 'no identity matched' 'AGE-SECRET-KEY' 'BEGIN PRIVATE KEY' 'BEGIN EC PRIVATE KEY' >"$f4j_tmp/testi.txt"
+)
+check "la chiave di recupero e almeno un PEM letti dai file del container (righe: $(grep -c . "$f4j_tmp/segreti.txt"))" \
+    test "$(grep -c '^AGE-SECRET-KEY-PQ-1' "$f4j_tmp/segreti.txt")" = "1" -a "$(grep -c . "$f4j_tmp/segreti.txt")" -ge 2
+check "nessuna risposta della sezione (intestazioni e corpi, $(wc -l <"$f4j_tmp/risposte.txt") righe) ha la chiave di recupero, un PEM o un testo di MongoDB o di age" \
+    test "$(f4j_leaks "$f4j_tmp/risposte.txt")" = "0"
+check "la pagina della documentazione non ha la chiave di recupero né un PEM" \
+    test "$(grep -cF -f "$f4j_tmp/segreti.txt" /root/ui-f4j-docs.body || true)" = "0"
+check "l'audit (voci intere) non ha la chiave di recupero, un PEM o un testo di MongoDB o di age" \
+    test "$(f4j_leaks "$f4j_tmp/audit.txt")" = "0"
+while IFS= read -r f4j_text; do
+    check "il log del servizio e quelli dell'init non hanno una riga segreta o un testo vietato (lunghezza ${#f4j_text})" \
+        absent_from_logs "$f4j_text"
+done <<<"$(cat "$f4j_tmp/segreti.txt" "$f4j_tmp/testi.txt")"
+check "il token di f4j-app assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4j_auth")"
+
+echo "-- 14. pulizia in ordine inverso: backup, impostazioni dei backup, regole, accesso, blocco, reti, applicazione; una sezione rilanciata riparte pulita"
+ui_status=$(f4j_plat pul-file GET "/api/v1/platform/backup/files?limit=200")
+check "nessun backup f4j rimasto: né $f4j_b1 né $f4j_safety nell'elenco (stato $ui_status)" \
+    test "$ui_status $(f4j_get pul-file 'len([f for f in d["items"] if f["name"] in ("'"$f4j_b1"'", "'"${f4j_safety:-nessuno}"'")])')" = "200 0"
+ui_status=$(f4j_plat pul-bk GET /api/v1/platform/backup/settings)
+check "impostazioni dei backup come all'inizio (stato $ui_status)" \
+    test "$ui_status $(f4j_get pul-bk 'json.dumps({k: d[k] for k in ("scheduled", "time", "keep", "include_voicemail")})')" = "200 $f4j_bk_init"
+ui_status=$(f4j_plat pul-regole GET /api/v1/platform/security/rules)
+check "regole come all'inizio (stato $ui_status)" \
+    test "$ui_status $(f4j_get pul-regole 'json.dumps({k: d[k] for k in ("sip_password", "sip_scan", "web_login", "prov_scan", "ban_base_s", "ban_max_s", "repeat_memory_s")})')" = "200 $f4j_rules_init"
+ui_status=$(f4j_plat pul-accesso GET /api/v1/platform/security/access)
+check "accesso come all'inizio (stato $ui_status)" \
+    test "$ui_status $(f4j_get pul-accesso 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')" = "200 $f4j_access_init"
+check "nessun blocco attivo di $f4j_ban_ip" f4j_unban_all
+check "nessun blocco attivo di $f4j_ban_ip nell'elenco" sec_not_banned "$f4j_ban_ip"
+for f4j_n in "$f4j_net_trusted" "$f4j_net_blocked"; do
+    ui_status=$(f4j_plat pul-rete GET "/api/v1/platform/security/networks/${f4j_n//\//%2F}")
+    check "la rete $f4j_n non c'è più (404, stato $ui_status)" test "$ui_status" = "404"
+done
+ui_status=$(f4j_plat pul-tls GET /api/v1/platform/sip-tls)
+check "SIP TLS come all'inizio: enabled $f4j_tls_init (stato $ui_status)" \
+    test "$ui_status $(f4j_get pul-tls 'str(d["enabled"]).lower()')" = "200 $f4j_tls_init"
+ui_status=$(v1 f4j-app-via DELETE "/api/v1/applications/$f4j_app_id" "$f4j_admin")
+check "DELETE dell'applicazione f4j-app -> 204 (stato $ui_status)" test "$ui_status" = "204"
+restore_on_exit=""
+rm -rf "$f4j_tmp"
+rm -f /root/ui-f4j-*
+
+else
+    skip_section f4j
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
