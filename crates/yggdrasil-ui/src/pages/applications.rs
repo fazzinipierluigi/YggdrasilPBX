@@ -62,6 +62,7 @@ pub fn applications_notice(outcome: Option<String>) -> Option<&'static str> {
         "riattivata" => texts::ENABLED,
         "eliminata" => texts::DELETED,
         "revocato" => texts::TOKEN_REVOKED_DONE,
+        "webhook_eliminato" => crate::webhooks::DELETED,
         _ => return None,
     })
 }
@@ -723,6 +724,13 @@ fn ApplicationBody(
         />
     };
     let title = app.name.clone();
+    let webhooks = view! {
+        <crate::pages::webhooks::WebhooksSection
+            tenant=tenant.clone()
+            app_id=app.id.clone()
+            app_name=app.name.clone()
+        />
+    };
     let tokens = view! { <TokenGrid app=app tokens=detail.tokens tenant=tenant can_act=can_act /> };
     view! {
         <PageHeader title=title description=texts::DETAIL_DESCRIPTION actions=Some(actions) />
@@ -736,6 +744,7 @@ fn ApplicationBody(
                 {tokens}
             </div>
         </SectionCard>
+        {webhooks}
     }
     .into_any()
 }

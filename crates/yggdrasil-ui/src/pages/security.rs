@@ -76,6 +76,7 @@ pub fn security_notice(outcome: Option<String>) -> Option<&'static str> {
         "blocco_messo" => "IP bloccato.",
         "blocco_tolto" => "Blocco tolto: l'IP può di nuovo accedere.",
         "impostazioni_salvate" => "Impostazioni del rilevamento salvate.",
+        "reti_webhook" => crate::webhooks::NETWORKS_SAVED,
         _ => return None,
     };
     Some(text)
@@ -118,7 +119,18 @@ pub fn SecurityPage() -> impl IntoView {
                             let bans = bans.await;
                             let events = events.await;
                             let check = check.await;
-                            view! { <SecurityTabs tab=tab networks=networks bans=bans events=events check=check /> }
+                            view! {
+                                <SecurityTabs
+                                    tab=tab
+                                    networks=networks
+                                    bans=bans
+                                    events=events
+                                    check=check
+                                    networks_extra=Arc::new(|| {
+                                        crate::pages::webhooks::WebhookNetworksSection().into_any()
+                                    }) as ChildrenFn
+                                />
+                            }
                         })
                     }}
                 </Suspense>
@@ -161,11 +173,14 @@ pub fn SecurityTabs(
     bans: Result<BansView, ManageError>,
     events: Result<Vec<EventView>, ManageError>,
     check: Result<Vec<CheckRow>, ManageError>,
+    // Sezioni che si leggono dal server da sole (le reti dei webhook): la
+    // pagina le passa, le prove di resa con dati già pronti no.
+    #[prop(optional)] networks_extra: Option<ChildrenFn>,
 ) -> impl IntoView {
     let error = RwSignal::new(None::<ManageError>);
     provide_context(ActionError(error));
     let networks = match networks {
-        Ok(view) => view! { <NetworksTab view=view /> }.into_any(),
+        Ok(view) => view! { <NetworksTab view=view extra=networks_extra /> }.into_any(),
         Err(error) => view! { <ErrorAlert error=error tenant=LOGIN /> }.into_any(),
     };
     let bans = match bans {
@@ -318,13 +333,14 @@ fn access_rows(view: &NetworksView) -> Vec<AccessRow> {
 
 /// Scheda «Reti».
 #[component]
-fn NetworksTab(view: NetworksView) -> impl IntoView {
+fn NetworksTab(view: NetworksView, extra: Option<ChildrenFn>) -> impl IntoView {
     let access = access_rows(&view);
     view! {
         <div class="flex flex-col gap-6" data-name="NetworksTab">
             <AccessSection rows=access />
             <NetworkSection entries=view.entries />
             <ImplicitSection rows=view.implicit />
+            {extra.map(|extra| extra())}
         </div>
     }
     .into_any()
