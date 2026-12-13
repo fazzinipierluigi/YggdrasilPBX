@@ -72,6 +72,9 @@ pub struct Permissions {
     /// Applicazioni del tenant e loro token (Fase 4, pezzo 2).
     #[serde(default)]
     pub applications: AccessLevel,
+    /// Token personali: creazione e uso dei propri (Fase 4, pezzo 10).
+    #[serde(default)]
+    pub personal_tokens: AccessLevel,
     /// Non disturbare e stato manuale degli interni (Fase 4, pezzo 6).
     #[serde(default)]
     pub presence: AccessLevel,
@@ -100,6 +103,7 @@ impl Permissions {
             contacts: level,
             users: level,
             applications: level,
+            personal_tokens: level,
             presence: level,
         }
     }
@@ -715,6 +719,15 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::applications::INVALID_EXPIRES,
     crate::applications::APPLICATION_NOT_FOUND,
     crate::applications::TOKEN_NOT_FOUND,
+    // Token personali (Fase 4, pezzo 10): testi condivisi con la TUI.
+    crate::personal_tokens::FORBIDDEN,
+    crate::personal_tokens::LIMIT_USER,
+    crate::personal_tokens::LIMIT_TENANT,
+    crate::personal_tokens::INVALID_LABEL,
+    crate::personal_tokens::INVALID_EXPIRES,
+    crate::personal_tokens::INVALID_GRANTS,
+    crate::personal_tokens::INVALID_STATUS,
+    crate::personal_tokens::NOT_FOUND,
     // Webhook (Fase 4, pezzo 9): testi condivisi con la TUI.
     crate::webhooks::WEBHOOK_NOT_FOUND,
     crate::webhooks::DELIVERY_NOT_FOUND,
@@ -1084,6 +1097,8 @@ mod backend {
         pub users: crate::server::users::UsersBackend,
         /// Applicazioni del tenant e loro token (Fase 4, pezzo 2).
         pub applications: crate::server::applications::ApplicationsBackend,
+        /// Token personali (Fase 4, pezzo 10).
+        pub personal_tokens: crate::server::personal_tokens::PersonalTokensBackend,
         /// Webhook delle applicazioni (Fase 4, pezzo 9).
         pub webhooks: crate::server::webhooks::WebhooksBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).

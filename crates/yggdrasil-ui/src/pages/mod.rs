@@ -28,6 +28,7 @@ pub mod paging;
 pub mod parking;
 pub mod password;
 pub mod personal_contacts;
+pub mod personal_tokens;
 pub mod phone_directory;
 pub mod phone_files;
 pub mod phone_keys;

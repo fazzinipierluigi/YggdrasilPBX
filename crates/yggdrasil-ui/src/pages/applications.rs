@@ -39,9 +39,9 @@ use crate::pages::roles::{GrantsEditor, grant_levels, grants_field};
 use crate::pages::users::{RowDialogButton, RowDialogKey, reload_when_closed};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
-    AccessLevel, ApplicationDetail, ApplicationRow, ApplicationsView, CreatedTokenView,
-    ManageError, ModuleView, TokenRow, TokenState, current_permissions, ui_applications_create,
-    ui_applications_delete, ui_applications_get, ui_applications_list, ui_applications_set_active,
+    AccessLevel, ApplicationDetail, ApplicationRow, ApplicationsView, ManageError, ModuleView,
+    TokenRow, TokenState, current_permissions, ui_applications_create, ui_applications_delete,
+    ui_applications_get, ui_applications_list, ui_applications_set_active,
     ui_applications_token_create, ui_applications_token_revoke, ui_applications_update,
 };
 use icons::{Ban, Power, PowerOff, Trash2, TriangleAlert};
@@ -388,19 +388,22 @@ fn TextInput(
     .into_any()
 }
 
-/// Titolo, errore e voci dell'editor dei permessi.
+/// Titolo, errore e voci dell'editor dei permessi (anche dei token
+/// personali, con il proprio titolo e la propria spiegazione).
 #[component]
-fn GrantsSection(
+pub(crate) fn GrantsSection(
     #[prop(into)] prefix: String,
     modules: Vec<ModuleView>,
     levels: crate::pages::roles::GrantLevels,
     read_only: bool,
     #[prop(into)] error: Signal<Option<ManageError>>,
+    #[prop(default = texts::FIELD_GRANTS)] title: &'static str,
+    #[prop(default = texts::FIELD_GRANTS_HINT)] hint: &'static str,
 ) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-1">
-            <span class="text-sm font-medium">{texts::FIELD_GRANTS}</span>
-            <span class="text-xs text-muted-foreground">{texts::FIELD_GRANTS_HINT}</span>
+            <span class="text-sm font-medium">{title}</span>
+            <span class="text-xs text-muted-foreground">{hint}</span>
             {move || {
                 field_error(error.get(), "grants").map(|message| view! { <FieldError>{message}</FieldError> })
             }}
@@ -1024,10 +1027,11 @@ fn RevokeTokenDialog(app: ApplicationRow, token: TokenRow, tenant: String) -> im
     .into_any()
 }
 
-/// Il token appena creato, una volta sola, con la copia e l'avviso; «Chiudi»
-/// ricarica la scheda.
+/// Il token appena creato (`value`), una volta sola, con la copia e
+/// l'avviso; «Chiudi» ricarica la pagina da `close_href`. Lo usano anche i
+/// token personali.
 #[component]
-fn TokenShown(created: CreatedTokenView, #[prop(into)] close_href: String) -> impl IntoView {
+pub(crate) fn TokenShown(value: String, #[prop(into)] close_href: String) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3" data-name="NewTokenValue">
             <Alert class="border-amber-500/50 text-amber-800 dark:text-amber-300" attr:role="alert">
@@ -1035,7 +1039,7 @@ fn TokenShown(created: CreatedTokenView, #[prop(into)] close_href: String) -> im
                 <AlertTitle>{texts::TOKEN_COPY_NOW}</AlertTitle>
                 <AlertDescription>{texts::TOKEN_USAGE}</AlertDescription>
             </Alert>
-            <CopyField label=texts::TOKEN_VALUE_LABEL id="new-token-value" value=created.value />
+            <CopyField label=texts::TOKEN_VALUE_LABEL id="new-token-value" value=value />
         </div>
         <DialogFooter>
             <Button attr:r#type="button" on:click=move |_| go(&close_href)>
@@ -1093,7 +1097,7 @@ fn NewTokenDialog(app: ApplicationRow, tenant: String) -> impl IntoView {
                         {move || {
                             match created() {
                                 Some(created) => {
-                                    view! { <TokenShown created=created close_href=close_href.clone() /> }
+                                    view! { <TokenShown value=created.value close_href=close_href.clone() /> }
                                         .into_any()
                                 }
                                 None => {

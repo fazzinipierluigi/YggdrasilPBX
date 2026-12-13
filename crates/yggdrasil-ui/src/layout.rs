@@ -140,10 +140,14 @@ pub enum NavIcon {
     SipTls,
     /// I contatti personali dell'utente (gruppo «Personale»).
     PersonalContacts,
+    /// I token personali dell'utente (gruppo «Personale»).
+    MyTokens,
     /// Utenti del tenant (gruppo «Utenti e ruoli»).
     Users,
     /// Ruoli del tenant (gruppo «Utenti e ruoli»).
     Roles,
+    /// Token personali degli utenti del tenant (gruppo «Utenti e ruoli»).
+    PersonalTokens,
     /// Applicazioni del tenant e loro token (gruppo «Utenti e ruoli»).
     Applications,
     /// Tenant della piattaforma e i loro utenti.
@@ -179,8 +183,10 @@ impl NavIcon {
             | Self::Firmware
             | Self::SipTls
             | Self::Tenants => "Piattaforma",
-            Self::PersonalContacts => crate::personal_contacts::NAV_GROUP,
-            Self::Users | Self::Roles | Self::Applications => crate::users::NAV_GROUP,
+            Self::PersonalContacts | Self::MyTokens => crate::personal_contacts::NAV_GROUP,
+            Self::Users | Self::Roles | Self::PersonalTokens | Self::Applications => {
+                crate::users::NAV_GROUP
+            }
         }
     }
 
@@ -215,6 +221,7 @@ impl NavIcon {
             Self::Firmware => view! { <HardDriveDownload /> }.into_any(),
             Self::SipTls => view! { <LockKeyhole /> }.into_any(),
             Self::PersonalContacts => view! { <UserRound /> }.into_any(),
+            Self::MyTokens | Self::PersonalTokens => view! { <KeyRound /> }.into_any(),
             Self::Users => view! { <Users /> }.into_any(),
             Self::Roles => view! { <ShieldUser /> }.into_any(),
             Self::Applications => view! { <Blocks /> }.into_any(),
@@ -427,8 +434,18 @@ fn personal_nav_item(tenant: &str) -> NavItem {
     )
 }
 
-/// Il gruppo «Utenti e ruoli» (Fase 4): utenti e ruoli con `Users: Elenco`,
-/// applicazioni con `Applications: Elenco` (gli stessi permessi delle
+/// La voce «I miei token» del gruppo «Personale»: i token personali
+/// dell'utente, aperti a ogni sessione del tenant (accesso `TenantSelf`).
+fn my_tokens_nav_item(tenant: &str) -> NavItem {
+    NavItem::new(
+        format!("/{tenant}/admin/me/tokens"),
+        crate::personal_tokens::PAGE_TITLE_MINE,
+        NavIcon::MyTokens,
+    )
+}
+
+/// Il gruppo «Utenti e ruoli» (Fase 4): utenti, ruoli e token personali con
+/// `Users: Elenco`, applicazioni con `Applications: Elenco` (gli stessi permessi delle
 /// pagine). Senza voci non compare.
 fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> {
     let mut items = Vec::new();
@@ -442,6 +459,11 @@ fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> 
             format!("/{tenant}/admin/roles"),
             crate::users::ROLES_TITLE,
             NavIcon::Roles,
+        ));
+        items.push(NavItem::new(
+            format!("/{tenant}/admin/personal-tokens"),
+            crate::personal_tokens::PAGE_TITLE_ADMIN,
+            NavIcon::PersonalTokens,
         ));
     }
     if permissions.applications >= AccessLevel::Elenco {
@@ -460,7 +482,7 @@ fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> 
 /// Le voci di [`tenant_nav`] (stessi permessi) nei gruppi della sidebar
 /// web: Panoramica, Telefonia, Sistema, poi «Utenti e ruoli» con
 /// `Users: Elenco` o `Applications: Elenco`. Un gruppo senza voci non compare. In fondo il gruppo
-/// «Personale» con «I miei contatti», per ogni sessione del tenant (la TUI non lo ha: [`tenant_nav`] non cambia).
+/// «Personale» con «I miei contatti» e «I miei token», per ogni sessione del tenant (la TUI non lo ha: [`tenant_nav`] non cambia).
 pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGroup> {
     let items = tenant_nav(tenant, permissions);
     let mut groups: Vec<NavGroup> = TENANT_GROUPS
@@ -478,7 +500,7 @@ pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGrou
     groups.extend(users_nav_group(tenant, permissions));
     groups.push(NavGroup {
         label: crate::personal_contacts::NAV_GROUP,
-        items: vec![personal_nav_item(tenant)],
+        items: vec![personal_nav_item(tenant), my_tokens_nav_item(tenant)],
     });
     groups
 }
