@@ -200,7 +200,7 @@ fn CheckRow(
                 on_checked_change=on_change
             />
             <div class="flex min-w-0 flex-col">
-                <label for=id class="text-sm font-mono">{label}</label>
+                <FieldLabel html_for=id class="font-mono">{label}</FieldLabel>
                 {(!description.is_empty())
                     .then(|| view! { <FieldDescription class="text-xs">{description}</FieldDescription> })}
             </div>

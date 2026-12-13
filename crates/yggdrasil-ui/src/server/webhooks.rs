@@ -59,7 +59,7 @@ pub struct WebhooksView {
 }
 
 /// Il webhook con tutto quello che serve a modificarlo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookDetail {
     pub row: WebhookRow,
     pub application_name: String,
@@ -79,7 +79,7 @@ pub struct WebhookDetail {
 }
 
 /// Dati di un webhook nuovo.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookInput {
     pub url: String,
     /// Vuota: nessuna descrizione.
@@ -90,13 +90,56 @@ pub struct WebhookInput {
 /// Dati di un webhook come si vogliono dopo la modifica. `enabled`: solo se
 /// l'interruttore cambia, o `Some(true)` con «Riattiva» (che toglie anche la
 /// sospensione); `None` lascia lo stato com'è.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookUpdateInput {
     pub url: String,
     /// Vuota: nessuna descrizione.
     pub description: String,
     pub events: Vec<String>,
     pub enabled: Option<bool>,
+}
+
+// `Debug` a mano: l'URL intero può portare query e credenziali, quindi
+// nel `Debug` c'è solo la forma breve (schema, host e percorso).
+impl std::fmt::Debug for WebhookDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookDetail")
+            .field("row", &self.row)
+            .field("application_name", &self.application_name)
+            .field("url", &crate::webhooks::url_display(&self.url))
+            .field("description", &self.description)
+            .field("events", &self.events)
+            .field("enabled", &self.enabled)
+            .field("suspended_at", &self.suspended_at)
+            .field(
+                "previous_secret_expires_at",
+                &self.previous_secret_expires_at,
+            )
+            .field("choices", &self.choices)
+            .field("can_act", &self.can_act)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for WebhookInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookInput")
+            .field("url", &crate::webhooks::url_display(&self.url))
+            .field("description", &self.description)
+            .field("events", &self.events)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for WebhookUpdateInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookUpdateInput")
+            .field("url", &crate::webhooks::url_display(&self.url))
+            .field("description", &self.description)
+            .field("events", &self.events)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 /// Webhook con il segreto appena creato o ruotato: esce solo in questa
@@ -401,6 +444,41 @@ mod tests {
             status: "active".to_string(),
             last_delivery_at: None,
             last_delivery_ok: None,
+        }
+    }
+
+    #[test]
+    fn url_carrying_types_debug_without_query_or_credentials() {
+        let url = "https://utente:password@crm.example.com/hook?token=querysegreta".to_string();
+        let detail = WebhookDetail {
+            row: row(),
+            application_name: "crm".to_string(),
+            url: url.clone(),
+            description: None,
+            events: vec!["*".to_string()],
+            enabled: true,
+            suspended_at: None,
+            previous_secret_expires_at: None,
+            choices: Vec::new(),
+            can_act: true,
+        };
+        let input = WebhookInput {
+            url: url.clone(),
+            ..WebhookInput::default()
+        };
+        let update = WebhookUpdateInput {
+            url,
+            ..WebhookUpdateInput::default()
+        };
+        for debug in [
+            format!("{detail:?}"),
+            format!("{input:?}"),
+            format!("{update:?}"),
+        ] {
+            for forbidden in ["querysegreta", "token=", "password", "utente"] {
+                assert!(!debug.contains(forbidden), "{forbidden} in {debug}");
+            }
+            assert!(debug.contains("crm.example.com"), "{debug}");
         }
     }
 
