@@ -947,6 +947,13 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(docs::ROUTES)
 }
 
+/// Descrizione dello schema `bearer`: i due prefissi e la differenza.
+const BEARER_DESCRIPTION: &str = "Token nell'intestazione `Authorization: Bearer <token>`. Due \
+forme: `yggt_<tenant>_<id>_<segreto>` è il token di un'applicazione (permessi propri, nessun \
+utente); `yggp_<tenant>_<id>_<segreto>` è il token personale di un utente (i suoi permessi, \
+ridotti dalle voci del token; solo il proprio interno per chiamate e presenza). Le rotte della \
+sola sessione (password, token personali, utenti, applicazioni) rispondono 403 a un Bearer.";
+
 /// OpenAPI 3.1 dell'API v1, con la versione del pacchetto: [`ApiDoc`] più i
 /// `Doc` dei moduli dei pezzi 7a, 7b, 8a e 8b (non [`docs`]: la pagina
 /// della documentazione non è nell'OpenAPI). Uno schema di un tipo di dominio compare
@@ -989,7 +996,12 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         );
         components.add_security_scheme(
             "bearer",
-            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some(BEARER_DESCRIPTION))
+                    .build(),
+            ),
         );
         components.add_security_scheme(
             "platform_session",

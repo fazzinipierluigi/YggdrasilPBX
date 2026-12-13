@@ -60,9 +60,13 @@ pub struct ModuleInfo {
     pub label: &'static str,
     pub description: &'static str,
     pub levels: [Level; 4],
-    /// Si può concedere a un'applicazione (falso per `Users` e
-    /// `Applications`, spec Fase 4 pezzo 2 §6.2).
+    /// Si può concedere a un'applicazione (falso per `Users`,
+    /// `Applications` e `PersonalTokens`, spec Fase 4 pezzo 2 §6.2, pezzo
+    /// 10 §6.3).
     pub grantable_to_applications: bool,
+    /// Si può concedere a un token personale (falso per `Users`,
+    /// `Applications` e `PersonalTokens`, spec pezzo 10 §6.3).
+    pub grantable_to_personal_tokens: bool,
 }
 
 /// Catalogo dei moduli e dei livelli, generato da [`Module::ALL`]: un
@@ -81,6 +85,7 @@ pub fn module_catalog() -> Vec<ModuleInfo> {
                 Level::Scrittura,
             ],
             grantable_to_applications: yggdrasil_acl::grantable_to_applications(module),
+            grantable_to_personal_tokens: yggdrasil_acl::grantable_to_personal_tokens(module),
         })
         .collect()
 }
