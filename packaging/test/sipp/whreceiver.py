@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Destinatario di prova dei webhook (sezione f4k di in-container-test.sh).
+
+Uso:
+  whreceiver.py <porta http> <porta https> <cert> <chiave> <file segreti> <file comando> <uscita jsonl>
+
+Ascolta su tutte le interfacce in HTTP e, se <cert> non è «-», in HTTPS con il
+certificato e la chiave dati. Solo libreria standard.
+
+Ogni richiesta POST (o altro metodo) produce una riga JSON in <uscita jsonl>
+(«-» è lo standard output), con: n (numero progressivo da 1), t (secondi Unix),
+scheme, method, path (senza query), has_query (la query c'era), headers (nomi in
+minuscolo), body (il testo), json (il corpo letto come JSON, o null), sig (per
+ogni voce «v1,<firma>» di webhook-signature, l'elenco dei numeri di riga, da 1,
+dei segreti del file per cui la firma è valida), ts_skew (secondi fra
+webhook-timestamp e l'ora del destinatario, o null) e status (lo stato
+risposto). Il segreto non esce mai.
+
+File dei segreti: una riga `whsec_<base64>` per segreto, riletto a ogni
+richiesta. File di comando, riletto a ogni richiesta (un comando nuovo, cioè
+un contenuto o una data di modifica diversi, riparte da zero):
+  ok                   200 a ogni richiesta (anche file assente o vuoto)
+  fail <n> <stato>     le prossime <n> richieste con quello stato, poi 200
+  fail-all <stato>     ogni richiesta con quello stato
+"""
+
+import base64
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import ssl
+import sys
+import threading
+import time
+
+lock = threading.Lock()
+counter = 0
+command_key = None
+command_state = ("ok", 0, 200)
+
+
+def read_secrets(path):
+    try:
+        lines = open(path, encoding="utf-8").read().split("\n")
+    except OSError:
+        return []
+    return [line.strip() for line in lines]
+
+
+def verify(secrets, webhook_id, timestamp, body, header):
+    """Per ogni voce v1 della firma, le righe dei segreti (da 1) che la validano."""
+    result = []
+    for entry in header.split():
+        version, _, value = entry.partition(",")
+        matches = []
+        if version == "v1":
+            for number, secret in enumerate(secrets, 1):
+                if not secret.startswith("whsec_"):
+                    continue
+                try:
+                    key = base64.b64decode(secret[len("whsec_"):], validate=True)
+                except ValueError:
+                    continue
+                message = ("%s.%s." % (webhook_id, timestamp)).encode() + body
+                expected = base64.b64encode(hmac.new(key, message, hashlib.sha256).digest()).decode()
+                if hmac.compare_digest(expected, value):
+                    matches.append(number)
+        result.append(matches)
+    return result
+
+
+def next_status(command_path):
+    """Lo stato da rispondere alla prossima richiesta (sotto il lock)."""
+    global command_key, command_state
+    try:
+        info = os.stat(command_path)
+        text = open(command_path, encoding="utf-8").read().strip()
+        key = (text, info.st_mtime_ns)
+    except OSError:
+        text, key = "ok", None
+    if key != command_key:
+        command_key = key
+        words = text.split()
+        if len(words) == 3 and words[0] == "fail" and words[1].isdigit() and words[2].isdigit():
+            command_state = ("fail", int(words[1]), int(words[2]))
+        elif len(words) == 2 and words[0] == "fail-all" and words[1].isdigit():
+            command_state = ("fail-all", 0, int(words[1]))
+        else:
+            command_state = ("ok", 0, 200)
+    mode, left, status = command_state
+    if mode == "fail-all":
+        return status
+    if mode == "fail" and left > 0:
+        command_state = ("fail", left - 1, status)
+        return status
+    return 200
+
+
+def make_handler(scheme, secrets_path, command_path, out):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "whreceiver"
+
+        def log_message(self, *args):
+            pass
+
+        def handle_any(self):
+            global counter
+            length = int(self.headers.get("content-length") or 0)
+            body = self.rfile.read(length) if length > 0 else b""
+            path, _, query = self.path.partition("?")
+            headers = {k.lower(): v for k, v in self.headers.items()}
+            secrets = read_secrets(secrets_path)
+            sig = verify(secrets, headers.get("webhook-id", ""), headers.get("webhook-timestamp", ""),
+                         body, headers.get("webhook-signature", ""))
+            try:
+                skew = abs(time.time() - int(headers["webhook-timestamp"]))
+            except (KeyError, ValueError):
+                skew = None
+            try:
+                parsed = json.loads(body.decode("utf-8"))
+            except ValueError:
+                parsed = None
+            with lock:
+                status = next_status(command_path)
+                counter += 1
+                row = {
+                    "n": counter, "t": time.time(), "scheme": scheme, "method": self.command,
+                    "path": path, "has_query": bool(query), "headers": headers,
+                    "body": body.decode("utf-8", "replace"), "json": parsed,
+                    "sig": sig, "ts_skew": skew, "status": status,
+                }
+                line = json.dumps(row, ensure_ascii=False) + "\n"
+                if out == "-":
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                else:
+                    with open(out, "a", encoding="utf-8") as f:
+                        f.write(line)
+            payload = b"ok" if status == 200 else b"fail"
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        do_POST = do_PUT = do_PATCH = do_DELETE = do_GET = handle_any
+
+    return Handler
+
+
+def main():
+    if len(sys.argv) != 8:
+        print(__doc__, file=sys.stderr)
+        return 2
+    http_port, https_port, cert, key, secrets_path, command_path, out = sys.argv[1:8]
+    servers = [http.server.ThreadingHTTPServer(("0.0.0.0", int(http_port)),
+                                               make_handler("http", secrets_path, command_path, out))]
+    if cert != "-":
+        https = http.server.ThreadingHTTPServer(("0.0.0.0", int(https_port)),
+                                                make_handler("https", secrets_path, command_path, out))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        https.socket = context.wrap_socket(https.socket, server_side=True)
+        servers.append(https)
+    for server in servers[1:]:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    servers[0].serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

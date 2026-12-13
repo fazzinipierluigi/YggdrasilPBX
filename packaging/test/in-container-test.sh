@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -91,6 +91,12 @@
 #        dopo la f4i con login propri, usa gli aiuti delle 16b, 16c e 16m
 #        (v1, sec_remove_network, sec_ip_events_since…) e l'operazione
 #        prov-registri di mongo_rec; legge /artifacts/scalar-SHA256SUMS
+#   f4k: 16c (tenant acme e beta, trunk prov approvato, telefoni SIPp,
+#        beta-100, amministratore della piattaforma); gira dopo la f4j con
+#        login propri, usa gli aiuti delle 16b, 16c e 16h (v1, v1_show,
+#        reload_ok_since, sipp_relay, ari_endpoint_exists…), l'operazione
+#        prov-registri di mongo_rec e il destinatario whreceiver.py nel
+#        container alt; riavvia il servizio (CA di prova)
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -498,9 +504,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -14058,7 +14064,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
 # platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -21043,6 +21049,894 @@ rm -f /root/ui-f4j-*
 
 else
     skip_section f4j
+fi
+
+if want f4k; then
+echo "== f4k. webhook nella v1: contratto, reti della piattaforma, creazione, prova, eventi, nuovi tentativi, nuovo tentativo a mano, TLS, indirizzi interni, rotazione, spegnimento, isolamento e permessi, audit e riservatezza"
+# Spec dei webhook (Fase 4, pezzo 9), §25: gira dopo la f4j e prima dei
+# controlli finali; chiede solo la 16c (tenant acme e beta, trunk prov
+# approvato, telefoni SIPp, beta-100, amministratore della piattaforma). Tutte
+# le rotte sono quelle di /api/v1/applications/{id}/webhooks… e di
+# /api/v1/platform/webhook-networks.
+#
+# Destinatario: packaging/test/sipp/whreceiver.py (python3, libreria standard),
+# avviato nel container «alt» (SIPP_ALT_IP) con run.sh pystart: ascolta in HTTP
+# (18100) e in HTTPS (18101, certificato per f4k-ricevitore.test firmato da una
+# CA di prova generata qui), scrive una riga JSON per richiesta nel suo output
+# (letto con run.sh pyout: intestazioni, corpo, esito della verifica di ogni
+# voce della firma contro i segreti del suo file) e risponde secondo un file di
+# comando (ok, fail <n> <stato>, fail-all <stato>). I segreti stanno solo in
+# $f4k_tmp/segreti.txt (root 600) e nel file del destinatario (put-file): mai
+# stampati, solo confrontati con grep -c.
+#
+# Dati della sezione, verificati liberi nell'intero script il 2026-12-13:
+# interno 201 (porta 5128 del telefono), DID 0612000201 verso 201 e rotta f4k,
+# chiamante 0699887766 (lo usa anche la f4c: le sezioni non si sovrappongono),
+# porte 18100 e 18101 del destinatario, nomi f4k-ricevitore.test e
+# f4k-interno.test, applicazioni f4k-app (ActiveCalls, Extensions, Presence:
+# Elenco) e f4k-full (ActiveCalls: Elenco, PersonalData: Lettura), utenti
+# f4k-privacy (tenant-admin e privacy-admin dati dalla piattaforma) e
+# f4k-elenco (Applications: Elenco), prefisso f4k.
+#
+# Scostamenti dalla spec (§25):
+# - caso 14: f4kquery (la query dell'URL) manca da log, audit e dalle risposte
+#   che non portano l'URL del webhook; le risposte che lo portano (creazione,
+#   lettura, elenco, PATCH, rotazione) sono fuori dal controllo perché l'URL è
+#   la risorsa stessa;
+# - caso 14: la cancellazione di /full precede la lettura dell'audit (la voce
+#   webhook.delete deve esserci), il resto della pulizia è nel caso 15;
+# - caso 9: dopo la pulizia il servizio si riavvia ancora, perché il
+#   processo non ricordi la CA di prova e la sezione si possa ripetere.
+f4k_ext=201
+f4k_port=5128
+f4k_did=0612000201
+f4k_caller=0699887766
+f4k_http_port=18100
+f4k_https_port=18101
+f4k_tmp=/var/tmp/f4k
+f4k_privacy_password=Privacy-f4k-1
+f4k_elenco_password=Elenco-f4k-1
+f4k_routes_expected='DELETE /api/v1/applications/{id}/webhooks/{webhook_id}|GET /api/v1/applications/{id}/webhooks|GET /api/v1/applications/{id}/webhooks/{webhook_id}|GET /api/v1/applications/{id}/webhooks/{webhook_id}/deliveries|GET /api/v1/applications/{id}/webhooks/{webhook_id}/deliveries/{delivery_id}|GET /api/v1/platform/webhook-networks|PATCH /api/v1/applications/{id}/webhooks/{webhook_id}|POST /api/v1/applications/{id}/webhooks|POST /api/v1/applications/{id}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry|POST /api/v1/applications/{id}/webhooks/{webhook_id}/ping|POST /api/v1/applications/{id}/webhooks/{webhook_id}/secret|PUT /api/v1/platform/webhook-networks'
+
+# f4k_get <nome> <espressione Python su d>: valore dal corpo di
+# /root/ui-f4k-<nome>.body.
+f4k_get() {
+    json_get "/root/ui-f4k-$1.body" "$2"
+}
+# f4k_err <nome>: codice e campo dell'errore della v1.
+f4k_err() {
+    f4k_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4k_show <nome> <stato>: diagnostica prima di un controllo: codice e inizio
+# del corpo, senza segreti (secret, url, value, password: oscurati; whsec_… e
+# f4kquery sostituiti anche nel testo).
+f4k_show() {
+    printf '   | f4k-%s: %s ' "$1" "$2"
+    python3 -c '
+import json, re, sys
+raw = open(sys.argv[1], "rb").read()
+hidden = ("secret", "url", "value", "password", "generated_password", "token")
+mask = re.compile(r"whsec_[A-Za-z0-9+/=]+|f4kquery")
+def hide(x):
+    if isinstance(x, dict):
+        return {k: ("***" if k in hidden else hide(v)) for k, v in x.items()}
+    if isinstance(x, list):
+        return [hide(v) for v in x]
+    if isinstance(x, str):
+        return mask.sub("***", x)
+    return x
+try:
+    text = json.dumps(hide(json.loads(raw)), ensure_ascii=False)
+except Exception:
+    text = mask.sub("***", raw.decode("utf-8", "replace"))
+print(text[:300].replace("\n", " "))
+' "/root/ui-f4k-$1.body" 2>/dev/null || echo
+}
+# f4k_keep <nome> <stato> <percorso>: intestazioni e corpo della risposta in
+# $f4k_tmp/risposte.txt (il caso 14 vi cerca segreti e f4kquery), tranne le
+# risposte 2xx che portano il webhook (percorso …/webhooks, …/webhooks/{id} o
+# …/secret): hanno l'URL, e quella di creazione e rotazione il segreto.
+f4k_keep() {
+    local re='/webhooks(/[^/?]+(/secret)?)?(\?.*)?$'
+    if [[ $2 == 2* ]] && [[ $3 =~ $re ]]; then
+        return 0
+    fi
+    cat "/root/ui-f4k-$1.headers" "/root/ui-f4k-$1.body" >>"$f4k_tmp/risposte.txt" 2>/dev/null || true
+}
+# f4k_req <cookie|-> <nome> <metodo> <percorso> [JSON]: v1 col nome
+# prefissato da f4k-, diagnostica sullo stderr, risposta tenuta; stampa il
+# codice HTTP.
+f4k_req() {
+    local status
+    status=$(v1 "f4k-$2" "$3" "$4" "$1" "${@:5}")
+    f4k_keep "$2" "$status" "$4"
+    f4k_show "$2" "$status" >&2
+    echo "$status"
+}
+# f4k_api: come f4k_req con la sessione di mrossi (acme); f4k_plat con quella
+# della piattaforma; f4k_priv con quella di f4k-privacy.
+f4k_api() {
+    f4k_req "$f4k_admin" "$@"
+}
+f4k_plat() {
+    f4k_req "$platform_cookie" "$@"
+}
+f4k_priv() {
+    f4k_req "$f4k_privacy_cookie" "$@"
+}
+# f4k_q <cookie> <nome> <metodo> <percorso>: la stessa richiesta senza
+# diagnostica né copia (per le attese); stampa il codice HTTP.
+f4k_q() {
+    v1 "f4k-$2" "$3" "$4" "$1"
+}
+# f4k_tok <nome> <metodo> <percorso>: richiesta col token di f4k-app (file
+# d'intestazioni, mai stampato); stampa il codice HTTP.
+f4k_tok() {
+    local status
+    status=$(ui_request "f4k-$1" -X "$2" -H "@$f4k_auth" "$ui_base$3")
+    f4k_keep "$1" "$status" "$3"
+    f4k_show "$1" "$status" >&2
+    echo "$status"
+}
+# f4k_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
+# nulla.
+f4k_login() {
+    local status
+    status=$(ui_request "f4k-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4k-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4k-$1"
+    fi
+    return 0
+}
+# f4k_login_platform <nome>: login dell'amministratore della piattaforma;
+# stampa il cookie, o nulla.
+f4k_login_platform() {
+    ui_request "f4k-$1" -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    header_values "f4k-$1" set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
+}
+# f4k_app <cookie> <nome> <nome dell'applicazione> <JSON dei grants> [file del
+# token]: crea l'applicazione con la sessione data e, se c'è il file, un token
+# scritto lì (intestazione, root 600, mai stampato); stampa l'id.
+f4k_app() {
+    local status id
+    status=$(f4k_req "$1" "$2" POST /api/v1/applications "{\"name\":\"$3\",\"grants\":$4}")
+    id=$(f4k_get "$2" 'd["id"]')
+    if [ -n "${5:-}" ] && [ "$status" = 201 ]; then
+        status=$(v1 "f4k-$2-token" POST "/api/v1/applications/$id/tokens" "$1" '{"label":"f4k"}')
+        echo "   | f4k-$2-token: $status" >&2
+        if [ "$status" = 201 ]; then
+            (umask 077 && f4k_get "$2-token" '"Authorization: Bearer " + d["value"]' >"$5")
+        fi
+        rm -f "/root/ui-f4k-$2-token.body"
+    fi
+    echo "$id"
+}
+# f4k_old_apps: gli id delle applicazioni f4k-* rimaste da una prova interrotta.
+f4k_old_apps() {
+    [ "$(f4k_q "$f4k_admin" vecchie-app GET "/api/v1/applications?limit=200")" = "200" ] || return 0
+    f4k_get vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4k-"))'
+}
+# f4k_push <nome del file> <file locale>: manda il file al destinatario
+# (put-file, contenuto in base64 su una riga). Il contenuto non si stampa.
+f4k_push() {
+    sipp_relay alt put-file "$1" "$(base64 <"$2" | tr -d '\n')"
+}
+# f4k_cmd <comando>: il file di comando del destinatario (ok, fail <n> <stato>,
+# fail-all <stato>).
+f4k_cmd() {
+    printf '%s\n' "$1" >"$f4k_tmp/comando.txt"
+    f4k_push f4k-cmd.txt "$f4k_tmp/comando.txt" >/dev/null
+}
+# f4k_take_secret <nome>: aggiunge il segreto del corpo di
+# /root/ui-f4k-<nome>.body al file dei segreti e lo manda al destinatario (la
+# riga N del file è il segreto N della sezione); stampa nulla.
+f4k_take_secret() {
+    (umask 077 && f4k_get "$1" 'd["secret"]' >>"$f4k_secrets")
+    f4k_push f4k-secrets.txt "$f4k_secrets" >/dev/null
+}
+# f4k_secrets_ok <n>: il file ha n righe di segreti ben formati (whsec_ e 32
+# byte in base64), mai stampate.
+f4k_secrets_ok() {
+    [ "$(grep -cE '^whsec_[A-Za-z0-9+/]{43}=$' "$f4k_secrets")" = "$1" ] && [ "$(grep -c . "$f4k_secrets")" = "$1" ] &&
+        [ "$(sort -u "$f4k_secrets" | grep -c .)" = "$1" ]
+}
+# f4k_pull: rilegge l'output del destinatario in $f4k_tmp/rx.jsonl.
+f4k_pull() {
+    sipp_relay alt pyout f4k-rx >"$f4k_tmp/rx.raw" || return 1
+    sed 's/^   | //' "$f4k_tmp/rx.raw" >"$f4k_tmp/rx.jsonl"
+}
+# f4k_eval <espressione Python> [file JSON…]: valuta l'espressione con
+# rows (tutte le richieste del destinatario all'ultimo f4k_pull), r (quelle
+# dopo $f4k_mark), f (i file JSON dati, in ordine) e t(s) (secondi Unix di un
+# istante RFC 3339); stampa il valore, o nulla.
+f4k_eval() {
+    python3 -c '
+import datetime, json, sys
+def t(s):
+    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+mark = int(sys.argv[1])
+rows = []
+for line in open(sys.argv[3]):
+    try:
+        rows.append(json.loads(line))
+    except ValueError:
+        pass
+r = [x for x in rows if x["n"] > mark]
+f = [json.load(open(p)) for p in sys.argv[4:]]
+print(eval(sys.argv[2]))
+' "$f4k_mark" "$1" "$f4k_tmp/rx.jsonl" "${@:2}" 2>/dev/null || true
+}
+# f4k_mark_now: da qui in poi r vede solo le richieste nuove.
+f4k_mark_now() {
+    f4k_pull || return 1
+    f4k_mark=0
+    f4k_mark=$(f4k_eval 'len(rows)')
+    [ -n "$f4k_mark" ]
+}
+# f4k_received <espressione> [file JSON…]: rilegge il destinatario e dice se
+# l'espressione è vera (per wait_for e check).
+f4k_received() {
+    f4k_pull && [ "$(f4k_eval "$@")" = "True" ]
+}
+# f4k_reg_refresh: i registri delle consegne dei due webhook (al più 200
+# voci) in /root/ui-f4k-reg-app.body e /root/ui-f4k-reg-full.body.
+f4k_reg_refresh() {
+    [ "$(f4k_q "$f4k_admin" reg-app GET "/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app/deliveries?limit=200")" = "200" ] &&
+        [ "$(f4k_q "$f4k_admin" reg-full GET "/api/v1/applications/$f4k_full_id/webhooks/$f4k_wh_full/deliveries?limit=200")" = "200" ]
+}
+# f4k_registry <espressione> : rilegge i registri e valuta l'espressione con
+# f[0] (webhook di f4k-app) e f[1] (webhook /full); vero se vale True.
+f4k_registry() {
+    f4k_reg_refresh && [ "$(f4k_eval "$1" /root/ui-f4k-reg-app.body /root/ui-f4k-reg-full.body)" = "True" ]
+}
+# f4k_settled: nessuna consegna in attesa nei due webhook.
+f4k_settled() {
+    [ "$(f4k_q "$f4k_admin" pending GET "/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app")" = "200" ] &&
+        [ "$(f4k_get pending 'd["pending"]')" = "0" ] &&
+        [ "$(f4k_q "$f4k_admin" pending-full GET "/api/v1/applications/$f4k_full_id/webhooks/$f4k_wh_full")" = "200" ] &&
+        [ "$(f4k_get pending-full 'd["pending"]')" = "0" ]
+}
+# f4k_count: il numero di consegne nei due registri, "<app> <full>".
+f4k_count() {
+    f4k_reg_refresh || return 1
+    f4k_eval 'str(len(f[0]["items"])) + " " + str(len(f[1]["items"]))' /root/ui-f4k-reg-app.body /root/ui-f4k-reg-full.body
+}
+# f4k_phone_call <millisecondi>: il telefono di $f4k_ext si registra, il
+# provider chiama $f4k_did da $f4k_caller e resta in linea per quel tempo, il
+# telefono risponde; vero se tutte e due le parti finiscono con codice 0.
+f4k_phone_call() {
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$f4k_sip_user" -au "$f4k_sip_user" -ap "$f4k_sip_password" \
+        -key contact_port "$f4k_port" -p "$f4k_port" -m 1 "$pbx" || return 1
+    sipp_relay tel start f4k-uas -sf /sipp/uas.xml -p "$f4k_port" -m 1 || return 1
+    sipp_relay prov start f4k-chiamata -sf /sipp/call-noauth.xml -s "$f4k_did" -d "$1" -m 1 "$pbx" || return 1
+    sipp_relay prov wait f4k-chiamata 60 || return 1
+    sipp_relay tel wait f4k-uas 15
+}
+# f4k_ping <nome> <percorso del webhook>: POST …/ping con l'amministratore;
+# stampa il codice HTTP.
+f4k_ping() {
+    f4k_api "$1" POST "$2/ping"
+}
+# f4k_hosts_add <indirizzo> <nome>: /etc/hosts è un bind mount del container:
+# si aggiunge con >>.
+f4k_hosts_add() {
+    printf '%s %s\n' "$1" "$2" >>/etc/hosts
+}
+# f4k_hosts_del <nome>: toglie le righe del nome riscrivendo il file con cat
+# (sed -i rinomina, e un bind mount non si rinomina).
+f4k_hosts_del() {
+    grep -v "[[:space:]]$1\$" /etc/hosts >/var/tmp/f4k-hosts.new || true
+    [ -s /var/tmp/f4k-hosts.new ] && cat /var/tmp/f4k-hosts.new >/etc/hosts
+    rm -f /var/tmp/f4k-hosts.new
+}
+# f4k_resolve <nome>: l'indirizzo che il sistema dà al nome (getaddrinfo, come
+# il servizio; getent non c'è su tutte le immagini).
+f4k_resolve() {
+    python3 -c 'import socket, sys; print(socket.getaddrinfo(sys.argv[1], None, socket.AF_INET)[0][4][0])' "$1" 2>/dev/null || true
+}
+# f4k_ca_add: la CA di prova nell'archivio di sistema (debian e alpine allo
+# stesso modo: update-ca-certificates, che scrive /etc/ssl/certs/ca-certificates.crt).
+f4k_ca_add() {
+    mkdir -p /usr/local/share/ca-certificates
+    install -m 0644 "$f4k_tmp/ca/ca.crt" /usr/local/share/ca-certificates/f4k-ca.crt
+    update-ca-certificates
+}
+# f4k_ca_del: toglie la CA di prova e rifà l'archivio.
+f4k_ca_del() {
+    rm -f /usr/local/share/ca-certificates/f4k-ca.crt
+    update-ca-certificates --fresh >/dev/null 2>&1 || update-ca-certificates >/dev/null 2>&1 || true
+}
+# f4k_ca_in_store: la CA di prova è nell'archivio di sistema.
+f4k_ca_in_store() {
+    [ -f "$f4k_tmp/ca/ca.crt" ] && grep -qF "$(sed -n 2p "$f4k_tmp/ca/ca.crt")" /etc/ssl/certs/ca-certificates.crt
+}
+# f4k_service_up <pid precedente>: servizio, Asterisk e ARI di nuovo su, con
+# yggdrasil-calls collegata.
+f4k_service_up() {
+    wait_for 60 restarted_and_healthy "$1" &&
+        wait_for 120 new_asterisk_running "$2" &&
+        wait_for 60 ari_info_is_200 &&
+        wait_for 60 eval 'ast_cli "ari show apps" | grep -qw yggdrasil-calls'
+}
+# f4k_nets_put <JSON dell'elenco>: PUT delle reti con la sessione della
+# piattaforma, senza diagnostica; stampa il codice.
+f4k_nets_put() {
+    v1 f4k-reti-put PUT /api/v1/platform/webhook-networks "$platform_cookie" "{\"networks\":$1}"
+}
+# f4k_audit <tenant|piattaforma> <azione> <prefisso del soggetto>: una voce di
+# $f4k_tmp/audit.txt (letta da mongo_rec prov-registri) con quell'azione, un
+# soggetto che comincia col prefisso (per il tenant: <app>: <id> (<origine>),
+# senza percorso né query), un attore che non è un'applicazione e un'ora da
+# $f4k_start in poi.
+f4k_audit() {
+    python3 - "$f4k_tmp/audit.txt" "$1" "$2" "$3" "$f4k_start" <<'PYEOF'
+import datetime, json, re, sys
+path, scope, action, prefix, since = sys.argv[1:5] + [int(sys.argv[5])]
+def secs(v):
+    if isinstance(v, dict) and "$date" in v:
+        v = v["$date"]
+        if isinstance(v, dict):
+            return int(v["$numberLong"]) / 1000
+        return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    return 0
+for line in open(path):
+    head, _, rest = line.partition(" ")
+    if head != scope:
+        continue
+    try:
+        entry = json.loads(rest)
+    except ValueError:
+        continue
+    user = str(entry.get("user", ""))
+    subject = str(entry.get("subject", ""))
+    if entry.get("action") != action or not user or user.startswith("applicazione:"):
+        continue
+    if secs(entry.get("at")) < since - 2 or not subject.startswith(prefix):
+        continue
+    if scope == "acme" and not re.fullmatch(r".*: [0-9a-f-]{36} \(https?://[^/?#)]+\)(;[^?]*)?", subject):
+        continue
+    sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+# f4k_leaks <file>: quante righe del file contengono un segreto di
+# $f4k_tmp/segreti.txt o un testo di $f4k_tmp/testi.txt (mai stampate).
+f4k_leaks() {
+    cat "$f4k_secrets" "$f4k_tmp/testi.txt" | grep -cF -f - "$1" || true
+}
+# f4k_cleanup_apps: cancella le applicazioni f4k-* di una prova interrotta
+# (con la sessione di mrossi: f4k-full, che ha PersonalData, resta a f4k-privacy).
+f4k_cleanup_apps() {
+    local id
+    for id in $(f4k_old_apps); do
+        v1 f4k-vecchia-app-via DELETE "/api/v1/applications/$id" "$f4k_admin" >/dev/null 2>&1 || true
+    done
+}
+# f4k_restore: pulizia anche se un controllo fallisce (restore_on_exit): reti
+# della piattaforma come all'inizio, destinatario fermato, righe di
+# /etc/hosts e CA di prova tolte, applicazioni, utenti, ruolo, interno e rotta
+# cancellati (chi non riesce resta alla prova successiva).
+f4k_restore() {
+    platform_cookie=$(f4k_login_platform ripristino-piattaforma) || true
+    if [ -n "${f4k_nets_init:-}" ] && [ -n "$platform_cookie" ]; then
+        f4k_nets_put "$f4k_nets_init" >/dev/null 2>&1 || true
+    fi
+    sipp_relay tel stop f4k-uas >/dev/null 2>&1 || true
+    sipp_relay prov stop f4k-chiamata >/dev/null 2>&1 || true
+    sipp_relay alt stop f4k-rx >/dev/null 2>&1 || true
+    f4k_hosts_del f4k-ricevitore.test || true
+    f4k_hosts_del f4k-interno.test || true
+    f4k_ca_del || true
+    if [ -n "${f4k_admin:-}" ]; then
+        if [ -n "${f4k_full_id:-}" ] && [ -n "${f4k_privacy_cookie:-}" ]; then
+            v1 f4k-ripristino-full DELETE "/api/v1/applications/$f4k_full_id" "$f4k_privacy_cookie" >/dev/null 2>&1 || true
+        fi
+        f4k_cleanup_apps >/dev/null 2>&1 || true
+        if [ -n "${f4k_elenco_id:-}" ]; then
+            v1 f4k-ripristino-elenco DELETE "/api/v1/users/$f4k_elenco_id" "$f4k_admin" >/dev/null 2>&1 || true
+            v1 f4k-ripristino-ruolo DELETE /api/v1/roles/f4k-elenco "$f4k_admin" >/dev/null 2>&1 || true
+        fi
+        if [ -n "${f4k_privacy_id:-}" ] && [ -n "$platform_cookie" ]; then
+            v1 f4k-ripristino-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4k_privacy_id/roles" "$platform_cookie" '{"roles":[]}' >/dev/null 2>&1 || true
+            v1 f4k-ripristino-privacy DELETE "/api/v1/users/$f4k_privacy_id" "$f4k_admin" >/dev/null 2>&1 || true
+        fi
+        v1 f4k-ripristino-rotta DELETE /api/v1/inbound-routes/f4k "$f4k_admin" >/dev/null 2>&1 || true
+        v1 f4k-ripristino-interno DELETE "/api/v1/extensions/$f4k_ext" "$f4k_admin" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+echo "-- 1. preparazione: login di acme, beta e della piattaforma, resti di una prova interrotta, reti iniziali, CA e certificato di prova, destinatario, interno $f4k_ext con la rotta del DID $f4k_did, applicazioni f4k-app e f4k-full, utenti f4k-privacy e f4k-elenco"
+rm -rf "$f4k_tmp"
+mkdir -m 0700 -p "$f4k_tmp/ca"
+: >"$f4k_tmp/risposte.txt"
+f4k_secrets="$f4k_tmp/segreti.txt"
+(umask 077 && : >"$f4k_secrets")
+f4k_auth="$f4k_tmp/token-app.hdr"
+f4k_start=$(date +%s)
+f4k_mark=0
+f4k_admin=$(f4k_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4k_admin"
+f4k_beta=$(f4k_login login-beta beta mrossi password123)
+check "login di mrossi in beta: cookie ygg_session" test -n "$f4k_beta"
+platform_cookie=$(f4k_login_platform login-piattaforma)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
+# Resti di una prova interrotta: applicazioni, interno, rotta, righe di /etc/hosts.
+f4k_cleanup_apps
+f4k_t=$(date +%s)
+v1 f4k-vecchia-rotta-via DELETE /api/v1/inbound-routes/f4k "$f4k_admin" >/dev/null || true
+v1 f4k-vecchio-interno-via DELETE "/api/v1/extensions/$f4k_ext" "$f4k_admin" >/dev/null || true
+f4k_hosts_del f4k-ricevitore.test
+f4k_hosts_del f4k-interno.test
+ui_status=$(f4k_plat reti-iniziali GET /api/v1/platform/webhook-networks)
+f4k_nets_init=$(f4k_get reti-iniziali 'json.dumps([n for n in d["networks"] if n["network"] != "'"$SIPP_ALT_IP"'/32"])')
+check "reti iniziali dei webhook lette (stato $ui_status: $f4k_nets_init)" test "$ui_status" = "200" -a -n "$f4k_nets_init"
+restore_on_exit=f4k_restore
+cat >"$f4k_tmp/ca/ca.cnf" <<'CNF'
+[req]
+distinguished_name = dn
+x509_extensions = v3_ca
+prompt = no
+[dn]
+CN = Yggdrasil f4k CA
+[v3_ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+CNF
+cat >"$f4k_tmp/ca/server.ext" <<'CNF'
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:f4k-ricevitore.test
+CNF
+check "CA di prova f4k generata (EC prime256v1, 2 giorni)" openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -days 2 -config "$f4k_tmp/ca/ca.cnf" -keyout "$f4k_tmp/ca/ca.key" -out "$f4k_tmp/ca/ca.crt"
+check "richiesta di certificato per f4k-ricevitore.test" openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -subj "/CN=f4k-ricevitore.test" -keyout "$f4k_tmp/ca/server.key" -out "$f4k_tmp/ca/server.csr"
+check "certificato per f4k-ricevitore.test firmato dalla CA di prova" openssl x509 -req -in "$f4k_tmp/ca/server.csr" \
+    -CA "$f4k_tmp/ca/ca.crt" -CAkey "$f4k_tmp/ca/ca.key" -CAcreateserial -days 2 \
+    -extfile "$f4k_tmp/ca/server.ext" -out "$f4k_tmp/ca/server.crt"
+f4k_push_files() {
+    f4k_push f4k-cert.pem "$f4k_tmp/ca/server.crt" && f4k_push f4k-key.pem "$f4k_tmp/ca/server.key"
+}
+check "certificato e chiave arrivano al container alt (/work/f4k-cert.pem, /work/f4k-key.pem)" f4k_push_files
+printf '\n' >"$f4k_tmp/vuoto.txt"
+check "file dei segreti (vuoto) al destinatario" f4k_push f4k-secrets.txt "$f4k_tmp/vuoto.txt"
+check "file di comando (ok) al destinatario" f4k_cmd ok
+check "destinatario whreceiver.py avviato (HTTP $f4k_http_port, HTTPS $f4k_https_port)" \
+    sipp_relay alt pystart f4k-rx whreceiver.py "$f4k_http_port" "$f4k_https_port" /work/f4k-cert.pem /work/f4k-key.pem \
+    /work/f4k-secrets.txt /work/f4k-cmd.txt -
+f4k_up() {
+    [ "$(http_status -X POST "http://$SIPP_ALT_IP:$f4k_http_port/sonda")" = "200" ]
+}
+check "il destinatario risponde 200 in HTTP entro 20 s" wait_for 20 f4k_up
+f4k_up_tls() {
+    [ "$(http_status -X POST --cacert "$f4k_tmp/ca/ca.crt" --resolve "f4k-ricevitore.test:$f4k_https_port:$SIPP_ALT_IP" \
+        "https://f4k-ricevitore.test:$f4k_https_port/sonda")" = "200" ]
+}
+check "il destinatario risponde 200 in HTTPS con la CA di prova (certificato e SAN giusti)" f4k_up_tls
+check "il destinatario scrive le richieste (output letto con pyout)" \
+    f4k_received 'len(rows) >= 2 and rows[0]["scheme"] == "http" and rows[1]["scheme"] == "https"'
+# Interno, rotta e telefono.
+ui_status=$(v1d "f4k-interno-$f4k_ext" POST /api/v1/extensions "$f4k_admin" "{\"number\":\"$f4k_ext\",\"display_name\":\"Webhook F4k $f4k_ext\"}")
+check "POST /api/v1/extensions $f4k_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4k_sip_user=$(json_get "/root/ui-f4k-interno-$f4k_ext.body" 'd["sip_username"]')
+f4k_sip_password=$(json_get "/root/ui-f4k-interno-$f4k_ext.body" 'd["sip_password"]')
+ui_status=$(v1d f4k-rotta POST /api/v1/inbound-routes "$f4k_admin" \
+    "{\"name\":\"f4k\",\"trunk\":\"prov\",\"did\":\"$f4k_did\",\"destination\":{\"kind\":\"extension\",\"number\":\"$f4k_ext\"}}")
+check "POST /api/v1/inbound-routes DID $f4k_did -> $f4k_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo interno e rotta, entro 30 s" wait_for 30 reload_ok_since "$f4k_t"
+check "l'endpoint $f4k_sip_user è caricato in Asterisk entro 30 s" wait_for 30 ari_endpoint_exists "$f4k_sip_user"
+# Applicazioni e utenti.
+f4k_app_id=$(f4k_app "$f4k_admin" app f4k-app '[{"module":"ActiveCalls","level":"Elenco"},{"module":"Extensions","level":"Elenco"},{"module":"Presence","level":"Elenco"}]' "$f4k_auth")
+check "applicazione f4k-app (ActiveCalls, Extensions, Presence: Elenco) con un token (root 600)" \
+    test -n "$f4k_app_id" -a -s "$f4k_auth" -a "$(stat -c '%U %a' "$f4k_auth" 2>/dev/null)" = "root 600"
+ui_status=$(f4k_plat privacy POST "/api/v1/platform/tenants/$tenant_slug/users" '{"username":"f4k-privacy","display_name":"Privacy f4k"}')
+f4k_privacy_id=$(f4k_get privacy 'd["user"]["id"]')
+f4k_privacy_generated=$(f4k_get privacy 'd["generated_password"]')
+check "la piattaforma crea f4k-privacy in $tenant_slug -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4k_plat privacy-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4k_privacy_id/roles" '{"roles":["tenant-admin","privacy-admin"]}')
+check "la piattaforma dà tenant-admin e privacy-admin a f4k-privacy -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4k_get privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
+f4k_privacy_cookie=$(f4k_login login-privacy "$tenant_slug" f4k-privacy "$f4k_privacy_generated")
+check "login di f4k-privacy (sessione limitata)" test -n "$f4k_privacy_cookie"
+ui_status=$(f4k_priv privacy-cambio POST /api/v1/me/password \
+    "{\"current_password\":$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$f4k_privacy_generated"),\"new_password\":\"$f4k_privacy_password\"}")
+check "f4k-privacy cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4k_priv privacy-me GET /api/v1/me)
+check "f4k-privacy: PersonalData almeno Lettura, ActiveCalls e Applications almeno Lettura (stato $ui_status)" \
+    test "$ui_status $(f4k_get privacy-me '(d["permissions"].get("PersonalData") in ("Lettura", "Scrittura"), d["permissions"].get("ActiveCalls") in ("Elenco", "Lettura", "Scrittura"), d["permissions"].get("Applications") in ("Lettura", "Scrittura"))')" \
+    = "200 (True, True, True)"
+f4k_full_id=$(f4k_app "$f4k_privacy_cookie" full f4k-full '[{"module":"ActiveCalls","level":"Elenco"},{"module":"PersonalData","level":"Lettura"}]')
+check "f4k-privacy crea l'applicazione f4k-full (ActiveCalls: Elenco, PersonalData: Lettura)" test -n "$f4k_full_id"
+ui_status=$(f4k_api ruolo POST /api/v1/roles '{"slug":"f4k-elenco","name":"F4k elenco","grants":[{"module":"Applications","level":"Elenco"}]}')
+check "ruolo f4k-elenco (Applications: Elenco) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4k_api elenco POST /api/v1/users '{"username":"f4k-elenco","display_name":"Elenco f4k","roles":["f4k-elenco"]}')
+f4k_elenco_id=$(f4k_get elenco 'd["user"]["id"]')
+f4k_elenco_generated=$(f4k_get elenco 'd["generated_password"]')
+check "utente f4k-elenco -> 201 (stato $ui_status)" test "$ui_status" = "201"
+f4k_elenco_cookie=$(f4k_login login-elenco "$tenant_slug" f4k-elenco "$f4k_elenco_generated")
+check "login di f4k-elenco (sessione limitata)" test -n "$f4k_elenco_cookie"
+ui_status=$(f4k_req "$f4k_elenco_cookie" elenco-cambio POST /api/v1/me/password \
+    "{\"current_password\":$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$f4k_elenco_generated"),\"new_password\":\"$f4k_elenco_password\"}")
+check "f4k-elenco cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 2. contratto: l'OpenAPI ha esattamente le 12 rotte dei webhook (10 del tenant e 2 delle reti della piattaforma)"
+ui_status=$(v1 f4k-openapi GET /api/v1/openapi.json -)
+f4k_out=$(f4k_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and ((p.startswith("/api/v1/applications/") and "/webhooks" in p) or p.startswith("/api/v1/platform/webhook-networks"))))')
+f4k_exp=$(python3 -c 'import sys; print("|".join(sorted(sys.argv[1].split("|"))))' "$f4k_routes_expected")
+echo "   | f4k-openapi: $ui_status, $(tr '|' '\n' <<<"$f4k_out" | grep -c .) rotte dei webhook"
+diff <(tr '|' '\n' <<<"$f4k_exp") <(tr '|' '\n' <<<"$f4k_out") | sed 's/^/   | /' || true
+check "GET /api/v1/openapi.json -> 200 con le 12 rotte dei webhook, né una di più né una di meno" \
+    test "$ui_status $f4k_out" = "200 $f4k_exp"
+
+echo "-- 3. reti della piattaforma: elenco vuoto; sessione di acme 401; 127.0.0.0/8, 8.8.8.0/24 e un tenant inesistente 422; $SIPP_ALT_IP/32 per acme 200"
+ui_status=$(f4k_plat reti-vuote GET /api/v1/platform/webhook-networks)
+check "GET .../webhook-networks con la piattaforma -> 200 con l'elenco vuoto (stato $ui_status)" \
+    test "$ui_status $(f4k_get reti-vuote 'd["networks"]')" = "200 []"
+ui_status=$(f4k_api reti-tenant GET /api/v1/platform/webhook-networks)
+check "la stessa rotta con la sessione di acme -> 401 unauthenticated (stato $ui_status)" \
+    test "$ui_status $(f4k_get reti-tenant 'd["error"]["code"]')" = "401 unauthenticated"
+ui_status=$(f4k_plat reti-loopback PUT /api/v1/platform/webhook-networks '{"networks":[{"network":"127.0.0.0/8","tenants":null}]}')
+check "PUT con 127.0.0.0/8 -> 422 validation (stato $ui_status)" test "$ui_status $(f4k_get reti-loopback 'd["error"]["code"]')" = "422 validation"
+ui_status=$(f4k_plat reti-pubblica PUT /api/v1/platform/webhook-networks '{"networks":[{"network":"8.8.8.0/24","tenants":null}]}')
+check "PUT con 8.8.8.0/24 (pubblica) -> 422 validation (stato $ui_status)" test "$ui_status $(f4k_get reti-pubblica 'd["error"]["code"]')" = "422 validation"
+ui_status=$(f4k_plat reti-tenant-no PUT /api/v1/platform/webhook-networks "{\"networks\":[{\"network\":\"$SIPP_ALT_IP/32\",\"tenants\":[\"nessuno\"]}]}")
+check "PUT con il tenant nessuno -> 422 validation (stato $ui_status)" test "$ui_status $(f4k_get reti-tenant-no 'd["error"]["code"]')" = "422 validation"
+ui_status=$(f4k_plat reti-ancora GET /api/v1/platform/webhook-networks)
+check "i PUT rifiutati non hanno cambiato nulla: elenco ancora vuoto (stato $ui_status)" \
+    test "$ui_status $(f4k_get reti-ancora 'd["networks"]')" = "200 []"
+ui_status=$(f4k_plat reti-aperta PUT /api/v1/platform/webhook-networks "{\"networks\":[{\"network\":\"$SIPP_ALT_IP/32\",\"tenants\":[\"$tenant_slug\"]}]}")
+check "PUT di $SIPP_ALT_IP/32 per [$tenant_slug] -> 200 con la rete (stato $ui_status)" \
+    test "$ui_status $(f4k_get reti-aperta '[(n["network"], n["tenants"]) for n in d["networks"]]')" = "200 [('$SIPP_ALT_IP/32', ['$tenant_slug'])]"
+ui_status=$(f4k_plat reti-lette GET /api/v1/platform/webhook-networks)
+check "GET: la rete aperta è nell'elenco (stato $ui_status)" \
+    test "$ui_status $(f4k_get reti-lette '[(n["network"], n["tenants"]) for n in d["networks"]]')" = "200 [('$SIPP_ALT_IP/32', ['$tenant_slug'])]"
+
+echo "-- 4. creazione: webhook su f4k-app con http://$SIPP_ALT_IP:$f4k_http_port/hook?k=… 201 con segreto e Location; lettura senza segreto; eventi e URL non validi 422; webhook /full su f4k-full 201"
+f4k_url_app="http://$SIPP_ALT_IP:$f4k_http_port/hook?k=f4kquery"
+ui_status=$(f4k_api crea-app POST "/api/v1/applications/$f4k_app_id/webhooks" \
+    "{\"url\":\"$f4k_url_app\",\"description\":\"f4k app\",\"events\":[\"call.*\",\"extension.state\"]}")
+f4k_wh_app=$(f4k_get crea-app 'd["id"]')
+check "POST …/webhooks su f4k-app -> 201, status active, eventi effettivi con call.started e extension.state, segreto whsec_ (stato $ui_status)" \
+    test "$ui_status $(f4k_get crea-app '(d["status"], d["enabled"], "call.started" in d["effective_events"], "extension.state" in d["effective_events"], d["secret"].startswith("whsec_"), d["pending"], d["consecutive_failures"])')" \
+    = "201 ('active', True, True, True, True, 0, 0)"
+check "Location: /api/v1/applications/<id>/webhooks/<id del webhook>" \
+    test "$(header_values f4k-crea-app location)" = "/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app"
+check "segreto di crea-app aggiunto al file della sezione e mandato al destinatario" f4k_take_secret crea-app
+check "il segreto (whsec_ e 32 byte in base64) è nel file della sezione, riga 1, e al destinatario" f4k_secrets_ok 1
+ui_status=$(f4k_api leggi-app GET "/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app")
+check "GET del webhook -> 200 senza segreto (stato $ui_status)" \
+    test "$ui_status $(f4k_get leggi-app '("secret" in d, d["id"] == "'"$f4k_wh_app"'", d["url"] == "'"$f4k_url_app"'", d["description"])')" = "200 (False, True, True, 'f4k app')"
+ui_status=$(f4k_api elenco-app GET "/api/v1/applications/$f4k_app_id/webhooks")
+check "GET dell'elenco -> 200 con un webhook, senza segreto (stato $ui_status)" \
+    test "$ui_status $(f4k_get elenco-app '(len(d["items"]), any("secret" in i for i in d["items"]))')" = "200 (1, False)"
+ui_status=$(f4k_api evento-no POST "/api/v1/applications/$f4k_app_id/webhooks" '{"url":"http://'"$SIPP_ALT_IP"':'"$f4k_http_port"'/x","events":["call.nope"]}')
+check "events [call.nope] -> 422 validation su events (stato $ui_status)" test "$ui_status $(f4k_err evento-no)" = "422 ('validation', 'events')"
+ui_status=$(f4k_priv extension-no POST "/api/v1/applications/$f4k_full_id/webhooks" '{"url":"http://'"$SIPP_ALT_IP"':'"$f4k_http_port"'/full","events":["extension.*"]}')
+check "su f4k-full (senza Extensions) events [extension.*] -> 422 validation su events (stato $ui_status)" \
+    test "$ui_status $(f4k_err extension-no)" = "422 ('validation', 'events')"
+for f4k_bad in "http://127.0.0.1:$f4k_http_port/" "https://169.254.169.254/" "http://8.8.8.8/" "ftp://f4k-ricevitore.test/" "https://u:p@example.com/"; do
+    ui_status=$(f4k_api url-no POST "/api/v1/applications/$f4k_app_id/webhooks" "{\"url\":\"$f4k_bad\",\"events\":[\"call.*\"]}")
+    check "URL $f4k_bad -> 422 validation su url (stato $ui_status)" test "$ui_status $(f4k_err url-no)" = "422 ('validation', 'url')"
+done
+ui_status=$(f4k_priv crea-full POST "/api/v1/applications/$f4k_full_id/webhooks" \
+    "{\"url\":\"http://$SIPP_ALT_IP:$f4k_http_port/full\",\"events\":[\"call.*\"]}")
+f4k_wh_full=$(f4k_get crea-full 'd["id"]')
+check "POST …/webhooks su f4k-full (f4k-privacy) /full con [call.*] -> 201, active (stato $ui_status)" \
+    test "$ui_status $(f4k_get crea-full '(d["status"], d["secret"].startswith("whsec_"))')" = "201 ('active', True)"
+check "segreto di crea-full aggiunto al file della sezione e mandato al destinatario" f4k_take_secret crea-full
+check "il secondo segreto è nel file della sezione, riga 2, e al destinatario" f4k_secrets_ok 2
+f4k_wh_path_app="/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app"
+f4k_wh_path_full="/api/v1/applications/$f4k_full_id/webhooks/$f4k_wh_full"
+
+echo "-- 5. prova: POST …/ping -> 200, consegna delivered con un tentativo 200; il destinatario ha webhook-id uguale all'id, timestamp recente, firma valida col segreto 1, user-agent e corpo webhook.ping"
+check "destinatario riletto, segno di partenza" f4k_mark_now
+ui_status=$(f4k_ping prova-1 "$f4k_wh_path_app")
+f4k_ping_id=$(f4k_get prova-1 'd["id"]')
+check "POST …/ping -> 200, delivered, kind ping, un tentativo con status_code 200 e senza errore (stato $ui_status)" \
+    test "$ui_status $(f4k_get prova-1 '(d["status"], d["kind"], d["type"], d["attempts_count"], [(a["status_code"], a["error"]) for a in d["attempts"]], d["event_id"])')" \
+    = "200 ('delivered', 'ping', 'webhook.ping', 1, [(200, None)], None)"
+check "il destinatario ha ricevuto la prova su /hook con la query e webhook-id = $f4k_ping_id" \
+    f4k_received '[(x["path"], x["has_query"], x["headers"]["webhook-id"]) for x in r] == [("/hook", True, "'"$f4k_ping_id"'")]'
+check "timestamp entro 30 s, firma valida col segreto 1 (una sola voce), intestazioni giuste" \
+    f4k_received 'len(r) == 1 and r[0]["ts_skew"] is not None and r[0]["ts_skew"] <= 30 and r[0]["sig"] == [[1]] and r[0]["headers"]["user-agent"].startswith("Yggdrasil-Webhooks/") and r[0]["headers"]["yggdrasil-event"] == "webhook.ping" and r[0]["headers"]["yggdrasil-attempt"] == "1" and r[0]["headers"]["content-type"] == "application/json" and r[0]["method"] == "POST"'
+check "corpo: busta con id della consegna, type webhook.ping, tenant $tenant_slug e data con webhook e applicazione" \
+    f4k_received '(r[0]["json"]["id"], r[0]["json"]["type"], r[0]["json"]["tenant"], r[0]["json"]["data"]) == ("'"$f4k_ping_id"'", "webhook.ping", "'"$tenant_slug"'", {"webhook_id": "'"$f4k_wh_app"'", "application_id": "'"$f4k_app_id"'"})'
+
+echo "-- 6. eventi: il provider chiama $f4k_did da $f4k_caller, $f4k_ext risponde; f4k-app riceve call.started, call.ringing, call.answered, call.ended (chiamante mascherato) ed extension.state; /full gli stessi call.* col numero completo"
+check "destinatario riletto, segno di partenza" f4k_mark_now
+f4k_t6=$(date +%s)
+check "chiamata dal provider a $f4k_ext (3 s) e risposta" f4k_phone_call 3000
+check "call.ended arrivato a /hook e a /full entro 40 s" \
+    wait_for 40 f4k_received 'any(x["json"]["type"] == "call.ended" for x in r if x["path"] == "/hook") and any(x["json"]["type"] == "call.ended" for x in r if x["path"] == "/full")'
+sleep 3
+f4k_pull || true
+echo "   | tipi a /hook: $(f4k_eval 'sorted({x["json"]["type"] for x in r if x["path"] == "/hook"})'); a /full: $(f4k_eval 'sorted({x["json"]["type"] for x in r if x["path"] == "/full"})')"
+check "f4k-app: call.started, call.ringing, call.answered, call.ended ed extension.state" \
+    f4k_received '{"call.started", "call.ringing", "call.answered", "call.ended", "extension.state"} <= {x["json"]["type"] for x in r if x["path"] == "/hook"}'
+check "/full: gli stessi call.* e nessun extension.state" \
+    f4k_received '{"call.started", "call.ringing", "call.answered", "call.ended"} <= {x["json"]["type"] for x in r if x["path"] == "/full"} and all(x["json"]["type"].startswith("call.") for x in r if x["path"] == "/full")'
+check "f4k-app: il chiamante dei call.* è mascherato (con «•», senza 9887766 in tutto il corpo)" \
+    f4k_received 'len([x for x in r if x["path"] == "/hook" and x["json"]["type"].startswith("call.")]) >= 4 and all("•" in x["json"]["data"]["call"]["caller"]["number"] and "9887766" not in x["body"] for x in r if x["path"] == "/hook" and x["json"]["type"].startswith("call."))'
+check "/full: il chiamante dei call.* ha il numero completo e l'e164" \
+    f4k_received 'len([x for x in r if x["path"] == "/full"]) >= 4 and all("9887766" in x["json"]["data"]["call"]["caller"]["number"] and x["json"]["data"]["call"]["caller"]["e164"] is not None for x in r if x["path"] == "/full")'
+check "ogni firma è valida: /hook col segreto 1, /full col segreto 2 (una sola voce ciascuna)" \
+    f4k_received 'all(x["sig"] == [[1]] for x in r if x["path"] == "/hook") and all(x["sig"] == [[2]] for x in r if x["path"] == "/full") and all(x["status"] == 200 for x in r)'
+f4k_call_id=$(f4k_eval '[x["json"]["data"]["call"]["id"] for x in r if x["path"] == "/hook" and x["json"]["type"] == "call.ended"][0]')
+check "id della chiamata letto da call.ended ($f4k_call_id)" test -n "$f4k_call_id"
+f4k_cdr_ready() {
+    [ "$(f4k_q "$f4k_admin" cdr GET "/api/v1/cdr/$f4k_call_id")" = "200" ]
+}
+check "lo storico ha il record della chiamata entro 30 s" wait_for 30 f4k_cdr_ready
+ui_status=$(f4k_api cdr GET "/api/v1/cdr/$f4k_call_id")
+check "data.call.id di call.ended è l'id di GET /api/v1/cdr/{id} (stato $ui_status)" \
+    test "$ui_status $(f4k_get cdr 'd["id"]')" = "200 $f4k_call_id"
+check "il registro ha le consegne delivered di ogni richiesta ricevuta, con event_id, webhook-id e view (masked per f4k-app, full per /full), entro 20 s" \
+    wait_for 20 f4k_registry 'all(any(i["event_id"] == x["json"]["id"] and i["id"] == x["headers"]["webhook-id"] and i["status"] == "delivered" and i["view"] == "masked" and i["type"] == x["json"]["type"] for i in f[0]["items"]) for x in r if x["path"] == "/hook") and all(any(i["event_id"] == x["json"]["id"] and i["id"] == x["headers"]["webhook-id"] and i["status"] == "delivered" and i["view"] == "full" for i in f[1]["items"]) for x in r if x["path"] == "/full")'
+
+echo "-- 7. tentativi: comando fail 1 503 e una nuova chiamata breve -> una consegna con due tentativi (503, poi riuscito fra 9 e 30 s dopo)"
+check "i registri sono tranquilli (nessuna consegna in attesa) entro 30 s" wait_for 30 f4k_settled
+check "comando fail 1 503 al destinatario" f4k_cmd "fail 1 503"
+check "destinatario riletto, segno di partenza" f4k_mark_now
+f4k_t7=$(date +%s)
+check "chiamata breve (2 s)" f4k_phone_call 2000
+check "una consegna con due tentativi e chiusa delivered entro 60 s" \
+    wait_for 60 f4k_registry 'len([i for l in f for i in l["items"] if i["attempts_count"] == 2 and i["status"] == "delivered" and t(i["created_at"]) >= '"$f4k_t7"' - 2]) == 1'
+f4k_retried=$(f4k_eval '[("app" if i in f[0]["items"] else "full") + " " + i["id"] for l in f for i in l["items"] if i["attempts_count"] == 2 and t(i["created_at"]) >= '"$f4k_t7"' - 2][0]' /root/ui-f4k-reg-app.body /root/ui-f4k-reg-full.body)
+echo "   | consegna ritentata: ${f4k_retried%% *}"
+if [ "${f4k_retried%% *}" = "app" ]; then f4k_retry_path="$f4k_wh_path_app"; else f4k_retry_path="$f4k_wh_path_full"; fi
+ui_status=$(f4k_api ritentata GET "$f4k_retry_path/deliveries/${f4k_retried#* }")
+check "il dettaglio ha due tentativi: 503 (http_status) e poi 200, distanti 9-30 s; stato delivered (stato $ui_status)" \
+    test "$ui_status $(f4k_get ritentata '(d["status"], [(a["status_code"], a["error"]) for a in d["attempts"]], 9 <= __import__("datetime").datetime.fromisoformat(d["attempts"][1]["at"].replace("Z", "+00:00")).timestamp() - __import__("datetime").datetime.fromisoformat(d["attempts"][0]["at"].replace("Z", "+00:00")).timestamp() <= 30)')" \
+    = "200 ('delivered', [(503, 'http_status'), (200, None)], True)"
+check "il destinatario ha risposto 503 una volta sola" f4k_received 'sum(1 for x in r if x["status"] == 503) == 1'
+check "comando ok al destinatario" f4k_cmd ok
+check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
+
+echo "-- 8. nuovo tentativo a mano: fail-all 500 e prova -> failed con status_code 500 e un solo tentativo; ok e …/retry -> 202 pending poi delivered; un secondo retry 409"
+check "comando fail-all 500 al destinatario" f4k_cmd "fail-all 500"
+ui_status=$(f4k_ping prova-500 "$f4k_wh_path_app")
+f4k_fail_id=$(f4k_get prova-500 'd["id"]')
+check "la prova -> 200, failed, un solo tentativo con status_code 500 e http_status (stato $ui_status)" \
+    test "$ui_status $(f4k_get prova-500 '(d["status"], d["attempts_count"], [(a["status_code"], a["error"]) for a in d["attempts"]])')" \
+    = "200 ('failed', 1, [(500, 'http_status')])"
+check "comando ok al destinatario" f4k_cmd ok
+ui_status=$(f4k_api ritenta POST "$f4k_wh_path_app/deliveries/$f4k_fail_id/retry")
+check "POST …/deliveries/{id}/retry -> 202 pending (stato $ui_status)" test "$ui_status $(f4k_get ritenta 'd["status"]')" = "202 pending"
+f4k_delivered() {
+    [ "$(f4k_q "$f4k_admin" ritenta-letta GET "$f4k_wh_path_app/deliveries/$f4k_fail_id")" = "200" ] &&
+        [ "$(f4k_get ritenta-letta '(d["status"], d["attempts_count"])')" = "('delivered', 2)" ]
+}
+check "la consegna passa a delivered con due tentativi entro 30 s" wait_for 30 f4k_delivered
+ui_status=$(f4k_api ritenta-due POST "$f4k_wh_path_app/deliveries/$f4k_fail_id/retry")
+check "un secondo retry -> 409 conflict (stato $ui_status)" test "$ui_status $(f4k_get ritenta-due 'd["error"]["code"]')" = "409 conflict"
+
+echo "-- 9. TLS: https://f4k-ricevitore.test:$f4k_https_port senza la CA -> failed tls; con la CA nell'archivio di sistema e il servizio riavviato -> delivered"
+f4k_hosts_add "$SIPP_ALT_IP" f4k-ricevitore.test
+check "f4k-ricevitore.test si risolve in $SIPP_ALT_IP (/etc/hosts)" test "$(f4k_resolve f4k-ricevitore.test)" = "$SIPP_ALT_IP"
+f4k_url_tls="https://f4k-ricevitore.test:$f4k_https_port/hook?k=f4kquery"
+ui_status=$(f4k_api url-tls PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_url_tls\"}")
+check "PATCH dell'URL a https://f4k-ricevitore.test:$f4k_https_port/hook -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4k_get url-tls 'd["url"] == "'"$f4k_url_tls"'"')" = "200 True"
+ui_status=$(f4k_ping prova-tls-no "$f4k_wh_path_app")
+check "la prova senza la CA -> failed con error tls (stato $ui_status)" \
+    test "$ui_status $(f4k_get prova-tls-no '(d["status"], d["last_attempt"]["error"], d["last_attempt"]["status_code"])')" = "200 ('failed', 'tls', None)"
+check "CA di prova nell'archivio di sistema (update-ca-certificates)" f4k_ca_add
+check "la CA è in /etc/ssl/certs/ca-certificates.crt" f4k_ca_in_store
+f4k_old_main=$(svc_pid)
+f4k_old_ast=$(asterisk_pid)
+check "riavvio del servizio ($init_system): il client legge le radici alla costruzione" svc_restart
+check "servizio, Asterisk e ARI di nuovo su (yggdrasil-calls collegata)" f4k_service_up "$f4k_old_main" "$f4k_old_ast"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+check "destinatario riletto, segno di partenza" f4k_mark_now
+ui_status=$(f4k_ping prova-tls "$f4k_wh_path_app")
+check "la prova con la CA nell'archivio e il servizio riavviato -> delivered con status_code 200 (stato $ui_status)" \
+    test "$ui_status $(f4k_get prova-tls '(d["status"], d["last_attempt"]["status_code"], d["last_attempt"]["error"])')" = "200 ('delivered', 200, None)"
+check "il destinatario ha ricevuto la prova in HTTPS su /hook con la query, firma valida col segreto 1" \
+    f4k_received 'len(r) == 1 and (r[0]["scheme"], r[0]["path"], r[0]["has_query"], r[0]["sig"]) == ("https", "/hook", True, [[1]])'
+ui_status=$(f4k_api url-http PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_url_app\"}")
+check "URL riportato a http://$SIPP_ALT_IP:$f4k_http_port/hook -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4k_get url-http 'd["url"] == "'"$f4k_url_app"'"')" = "200 True"
+
+echo "-- 10. indirizzi interni: f4k-interno.test -> $SIPP_PHONE_IP (rete non aperta): l'URL https e http è accettato (è un nome), la prova -> failed blocked_address, nessuna richiesta al destinatario"
+f4k_hosts_add "$SIPP_PHONE_IP" f4k-interno.test
+check "f4k-interno.test si risolve in $SIPP_PHONE_IP (/etc/hosts)" test "$(f4k_resolve f4k-interno.test)" = "$SIPP_PHONE_IP"
+check "destinatario riletto, segno di partenza" f4k_mark_now
+for f4k_scheme in https http; do
+    ui_status=$(f4k_api url-interno PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_scheme://f4k-interno.test:$f4k_http_port/\"}")
+    check "PATCH dell'URL a $f4k_scheme://f4k-interno.test:$f4k_http_port/ -> 200: accettato, è un nome (stato $ui_status)" test "$ui_status" = "200"
+    ui_status=$(f4k_ping prova-interno "$f4k_wh_path_app")
+    check "la prova verso $f4k_scheme://f4k-interno.test -> failed con blocked_address, un solo tentativo (stato $ui_status)" \
+        test "$ui_status $(f4k_get prova-interno '(d["status"], d["attempts_count"], d["last_attempt"]["error"], d["last_attempt"]["status_code"])')" \
+        = "200 ('failed', 1, 'blocked_address', None)"
+done
+check "nessuna richiesta è arrivata al destinatario" f4k_received 'len(r) == 0'
+ui_status=$(f4k_api url-riporta PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_url_app\"}")
+check "URL riportato a http://$SIPP_ALT_IP:$f4k_http_port/hook -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4k_get url-riporta 'd["url"] == "'"$f4k_url_app"'"')" = "200 True"
+f4k_hosts_del f4k-interno.test
+check "la riga di f4k-interno.test è tolta da /etc/hosts" test "$(grep -c 'f4k-interno.test' /etc/hosts)" = "0"
+
+echo "-- 11. rotazione: POST …/secret -> segreto nuovo e previous_secret_expires_at a 24 ore; la prova ha due firme (nuovo e vecchio); con keep_previous false una sola"
+f4k_now=$(date +%s)
+ui_status=$(f4k_api ruota POST "$f4k_wh_path_app/secret")
+check "POST …/secret -> 200, secret whsec_, previous_secret_expires_at fra 23,9 e 24,1 ore da adesso (stato $ui_status)" \
+    test "$ui_status $(f4k_get ruota '(d["secret"].startswith("whsec_"), 23.9 * 3600 <= __import__("datetime").datetime.fromisoformat(d["previous_secret_expires_at"].replace("Z", "+00:00")).timestamp() - '"$f4k_now"' <= 24.1 * 3600)')" = "200 (True, True)"
+check "segreto di ruota aggiunto al file della sezione e mandato al destinatario" f4k_take_secret ruota
+check "il segreto nuovo è nel file della sezione, riga 3, diverso dagli altri, e al destinatario" f4k_secrets_ok 3
+check "destinatario riletto, segno di partenza" f4k_mark_now
+ui_status=$(f4k_ping prova-ruotato "$f4k_wh_path_app")
+check "la prova dopo la rotazione -> 200 delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-ruotato 'd["status"]')" = "200 delivered"
+check "due firme: la prima valida col segreto nuovo (riga 3), la seconda col vecchio (riga 1)" \
+    f4k_received 'len(r) == 1 and r[0]["sig"] == [[3], [1]] and len(r[0]["headers"]["webhook-signature"].split()) == 2'
+ui_status=$(f4k_api ruota-due POST "$f4k_wh_path_app/secret" '{"keep_previous": false}')
+check "POST …/secret con keep_previous false -> 200, secret nuovo, nessun segreto precedente (stato $ui_status)" \
+    test "$ui_status $(f4k_get ruota-due '(d["secret"].startswith("whsec_"), d["previous_secret_expires_at"])')" = "200 (True, None)"
+check "segreto di ruota-due aggiunto al file della sezione e mandato al destinatario" f4k_take_secret ruota-due
+check "il terzo segreto nuovo è nel file della sezione, riga 4, e al destinatario" f4k_secrets_ok 4
+check "destinatario riletto, segno di partenza" f4k_mark_now
+ui_status=$(f4k_ping prova-ruotato-due "$f4k_wh_path_app")
+check "la prova -> 200 delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-ruotato-due 'd["status"]')" = "200 delivered"
+check "una sola firma, valida col segreto 4" f4k_received 'len(r) == 1 and r[0]["sig"] == [[4]] and len(r[0]["headers"]["webhook-signature"].split()) == 1'
+
+echo "-- 12. spento e applicazione sospesa: nessuna consegna nuova (registro e destinatario), mentre /full continua a ricevere"
+check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
+ui_status=$(f4k_api spegni PATCH "$f4k_wh_path_app" '{"enabled":false}')
+check "PATCH {\"enabled\": false} -> 200, status disabled (stato $ui_status)" \
+    test "$ui_status $(f4k_get spegni '(d["enabled"], d["status"])')" = "200 (False, 'disabled')"
+f4k_before=$(f4k_count)
+check "destinatario riletto, segno di partenza" f4k_mark_now
+check "chiamata breve (2 s) con il webhook spento" f4k_phone_call 2000
+check "/full riceve call.ended entro 40 s (la chiamata c'è stata)" \
+    wait_for 40 f4k_received 'any(x["path"] == "/full" and x["json"]["type"] == "call.ended" for x in r)'
+sleep 5
+check "a /hook nessuna richiesta nuova" f4k_received 'not any(x["path"] == "/hook" for x in r)'
+check "nel registro di f4k-app nessuna consegna nuova (prima: $f4k_before)" test "$(f4k_count | cut -d' ' -f1)" = "${f4k_before%% *}"
+ui_status=$(f4k_api accendi PATCH "$f4k_wh_path_app" '{"enabled":true}')
+check "PATCH {\"enabled\": true} -> 200, status active (stato $ui_status)" \
+    test "$ui_status $(f4k_get accendi '(d["enabled"], d["status"])')" = "200 (True, 'active')"
+check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
+ui_status=$(f4k_api app-sospendi PATCH "/api/v1/applications/$f4k_app_id" '{"active":false}')
+check "applicazione f4k-app sospesa -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f4k_before=$(f4k_count)
+check "destinatario riletto, segno di partenza" f4k_mark_now
+check "chiamata breve (2 s) con l'applicazione sospesa" f4k_phone_call 2000
+check "/full riceve call.ended entro 40 s" \
+    wait_for 40 f4k_received 'any(x["path"] == "/full" and x["json"]["type"] == "call.ended" for x in r)'
+sleep 5
+check "a /hook nessuna richiesta nuova" f4k_received 'not any(x["path"] == "/hook" for x in r)'
+check "nel registro di f4k-app nessuna consegna nuova (prima: $f4k_before)" test "$(f4k_count | cut -d' ' -f1)" = "${f4k_before%% *}"
+ui_status=$(f4k_api app-riattiva PATCH "/api/v1/applications/$f4k_app_id" '{"active":true}')
+check "applicazione f4k-app riattivata -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4k_ping prova-riattivata "$f4k_wh_path_app")
+check "con l'applicazione riattivata la prova -> delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-riattivata 'd["status"]')" = "200 delivered"
+
+echo "-- 13. isolamento e permessi: una chiamata di beta non crea consegne in acme; token di f4k-app e utente con Applications: Elenco 403; corpo di /full nascosto a mrossi e visibile a f4k-privacy"
+check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
+f4k_before=$(f4k_count)
+check "destinatario riletto, segno di partenza" f4k_mark_now
+check "REGISTER di $user_beta (Contact sulla porta 5073) -> 200" \
+    sipp_relay tel run 30 -sf /sipp/register.xml -s "$user_beta" -au "$user_beta" -ap "$password_beta" \
+    -key contact_port 5073 -p 5073 -m 1 "$pbx"
+check "UAS di beta-100 in ascolto" sipp_relay tel start f4k-uas-beta -sf /sipp/uas.xml -p 5073 -m 1
+check "beta-100 chiama se stesso (100 di beta) e risponde (SIPp: codice 0)" \
+    sipp_relay tel run 40 -sf /sipp/call-auth.xml -s 100 \
+    -key caller "$user_beta" -au "$user_beta" -ap "$password_beta" -d 2000 -m 1 "$pbx"
+check "beta-100 ha risposto e ha ricevuto il BYE (SIPp di beta-100: codice 0)" sipp_relay tel wait f4k-uas-beta 15
+sleep 8
+check "al destinatario non è arrivata nessuna richiesta per la chiamata di beta" f4k_received 'len(r) == 0'
+check "nei registri di acme nessuna consegna nuova (prima: $f4k_before)" test "$(f4k_count)" = "$f4k_before"
+ui_status=$(f4k_tok token-elenco GET "/api/v1/applications/$f4k_app_id/webhooks")
+check "il token di f4k-app su GET …/webhooks -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4k_get token-elenco 'd["error"]["code"]')" = "403 forbidden"
+ui_status=$(f4k_req "$f4k_elenco_cookie" elenco-app GET /api/v1/applications)
+check "f4k-elenco (Applications: Elenco) legge l'elenco delle applicazioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4k_req "$f4k_elenco_cookie" elenco-webhooks GET "/api/v1/applications/$f4k_app_id/webhooks")
+check "f4k-elenco su GET …/webhooks -> 403 forbidden (stato $ui_status)" \
+    test "$ui_status $(f4k_get elenco-webhooks 'd["error"]["code"]')" = "403 forbidden"
+ui_status=$(f4k_api altra-app GET "/api/v1/applications/$f4k_full_id/webhooks/$f4k_wh_app")
+check "un webhook di un'altra applicazione -> 404 not_found (stato $ui_status)" \
+    test "$ui_status $(f4k_get altra-app 'd["error"]["code"]')" = "404 not_found"
+check "i registri riletti" f4k_reg_refresh
+f4k_full_delivery=$(f4k_eval '[i["id"] for i in f[1]["items"] if i["type"].startswith("call.") and i["status"] == "delivered" and i["view"] == "full"][0]' /root/ui-f4k-reg-app.body /root/ui-f4k-reg-full.body)
+f4k_app_delivery=$(f4k_eval '[i["id"] for i in f[0]["items"] if i["type"].startswith("call.") and i["status"] == "delivered" and i["view"] == "masked"][0]' /root/ui-f4k-reg-app.body /root/ui-f4k-reg-full.body)
+check "una consegna di call.* di /full e una di f4k-app trovate" test -n "$f4k_full_delivery" -a -n "$f4k_app_delivery"
+ui_status=$(f4k_api dettaglio-admin GET "$f4k_wh_path_full/deliveries/$f4k_full_delivery")
+check "il dettaglio di una consegna di /full con mrossi -> payload null, payload_hidden true, view full (stato $ui_status)" \
+    test "$ui_status $(f4k_get dettaglio-admin '(d["payload"], d["payload_hidden"], d["view"])')" = "200 (None, True, 'full')"
+ui_status=$(f4k_priv dettaglio-privacy GET "$f4k_wh_path_full/deliveries/$f4k_full_delivery")
+check "lo stesso con f4k-privacy -> payload col numero completo, payload_hidden false (stato $ui_status)" \
+    test "$ui_status $(f4k_get dettaglio-privacy '(d["payload_hidden"], "9887766" in json.dumps(d["payload"]), d["payload"]["type"].startswith("call."), d["payload"]["id"] == d["event_id"])')" = "200 (False, True, True, True)"
+ui_status=$(f4k_api dettaglio-app GET "$f4k_wh_path_app/deliveries/$f4k_app_delivery")
+check "il dettaglio di una consegna di f4k-app (masked) con mrossi -> payload presente, senza il numero completo (stato $ui_status)" \
+    test "$ui_status $(f4k_get dettaglio-app '(d["payload_hidden"], d["payload"] is not None, "9887766" in json.dumps(d["payload"]))')" = "200 (False, True, False)"
+
+echo "-- 14. audit e riservatezza: cancellazione di /full, voci webhook.* e webhooks.networks.set; segreti e f4kquery assenti da log, audit e risposte (salvo quelle col webhook)"
+ui_status=$(f4k_priv full-via DELETE "$f4k_wh_path_full")
+check "DELETE del webhook /full (f4k-privacy) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4k_api full-assente GET "$f4k_wh_path_full")
+check "il webhook /full cancellato -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4k_api full-registro GET "$f4k_wh_path_full/deliveries")
+check "il suo registro -> 404 (stato $ui_status)" test "$ui_status" = "404"
+check "platform_audit e audit_log letti da MongoDB" mongo_rec prov-registri
+cp "$rec_relay_file" "$f4k_tmp/audit.txt"
+for f4k_action in webhook.create webhook.update webhook.disable webhook.enable webhook.secret_rotate webhook.ping webhook.delivery_retry; do
+    check "audit di $tenant_slug: $f4k_action su f4k-app, soggetto con la sola origine, attore non applicazione" \
+        f4k_audit "$tenant_slug" "$f4k_action" "f4k-app: $f4k_wh_app ("
+done
+for f4k_action in webhook.create webhook.delete; do
+    check "audit di $tenant_slug: $f4k_action su f4k-full" f4k_audit "$tenant_slug" "$f4k_action" "f4k-full: $f4k_wh_full ("
+done
+check "platform_audit: webhooks.networks.set dell'amministratore della piattaforma" f4k_audit piattaforma webhooks.networks.set ""
+check "nessuna voce dell'audit di webhook ha percorso o query nel soggetto" \
+    test "$(grep -E '^'"$tenant_slug"' \{.*"action":"webhook\.' "$f4k_tmp/audit.txt" | grep -cE '"subject":"[^"]*(/hook|/full|\?)' || true)" = "0"
+printf '%s\n' f4kquery whsec_ >"$f4k_tmp/testi.txt"
+check "i segreti (lette dal file della sezione: $(grep -c . "$f4k_secrets")) e f4kquery assenti dalle risposte tenute ($(wc -l <"$f4k_tmp/risposte.txt") righe: né la creazione né la rotazione né il webhook)" \
+    test "$(f4k_leaks "$f4k_tmp/risposte.txt")" = "0"
+check "i segreti e f4kquery assenti dall'audit (voci intere)" test "$(f4k_leaks "$f4k_tmp/audit.txt")" = "0"
+check "i segreti assenti dal log di questa prova" test "$(grep -cF -f "$f4k_secrets" "$test_log" || true)" = "0"
+while IFS= read -r f4k_text; do
+    check "il log del servizio e quelli dell'init non hanno un segreto né f4kquery (lunghezza ${#f4k_text})" absent_from_logs "$f4k_text"
+done <"$f4k_tmp/testi.txt"
+while IFS= read -r f4k_text; do
+    check "il log del servizio e quelli dell'init non hanno un segreto (lunghezza ${#f4k_text})" absent_from_logs "$f4k_text"
+done <"$f4k_secrets"
+check "il token di f4k-app assente dal log del servizio e da quelli dell'init" \
+    absent_from_logs "$(sed -n 's/^Authorization: Bearer //p' "$f4k_auth")"
+
+echo "-- 15. pulizia in ordine inverso: webhook, applicazioni, utenti e ruolo, rotta e interno, reti, destinatario, righe di /etc/hosts, CA di prova; una sezione rilanciata riparte pulita"
+ui_status=$(f4k_api app-wh-via DELETE "$f4k_wh_path_app")
+check "DELETE del webhook di f4k-app -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4k_api app-wh-assente GET "$f4k_wh_path_app")
+check "il webhook cancellato -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4k_api app-wh-registro GET "$f4k_wh_path_app/deliveries")
+check "il suo registro -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4k_api app-via DELETE "/api/v1/applications/$f4k_app_id")
+check "DELETE dell'applicazione f4k-app -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4k_priv full-app-via DELETE "/api/v1/applications/$f4k_full_id")
+check "DELETE dell'applicazione f4k-full (f4k-privacy) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4k_api elenco-via DELETE "/api/v1/users/$f4k_elenco_id")
+check "f4k-elenco cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4k_api ruolo-via DELETE /api/v1/roles/f4k-elenco)
+check "il ruolo f4k-elenco cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4k_plat privacy-senza-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4k_privacy_id/roles" '{"roles":[]}')
+check "la piattaforma toglie i ruoli a f4k-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4k_api privacy-via DELETE "/api/v1/users/$f4k_privacy_id")
+check "f4k-privacy cancellato (mrossi) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f4k_t=$(date +%s)
+ui_status=$(v1d f4k-rotta-via DELETE /api/v1/inbound-routes/f4k "$f4k_admin")
+check "DELETE /api/v1/inbound-routes/f4k -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v1d f4k-interno-via DELETE "/api/v1/extensions/$f4k_ext" "$f4k_admin")
+check "DELETE /api/v1/extensions/$f4k_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4k_t"
+ui_status=$(f4k_nets_put "$f4k_nets_init")
+check "reti della piattaforma riportate com'erano -> 200 (stato $ui_status: $f4k_nets_init)" test "$ui_status" = "200"
+ui_status=$(f4k_plat reti-finali GET /api/v1/platform/webhook-networks)
+check "le reti sono come all'inizio (stato $ui_status)" \
+    test "$ui_status $(f4k_get reti-finali 'json.dumps(d["networks"])')" = "200 $f4k_nets_init"
+check "destinatario fermato" sipp_relay alt stop f4k-rx
+f4k_hosts_del f4k-ricevitore.test
+check "nessuna riga f4k in /etc/hosts" test "$(grep -c 'f4k-' /etc/hosts)" = "0"
+check "CA di prova tolta dall'archivio di sistema" f4k_ca_del
+check "la CA di prova non è più in /etc/ssl/certs/ca-certificates.crt" not f4k_ca_in_store
+f4k_old_main=$(svc_pid)
+f4k_old_ast=$(asterisk_pid)
+check "riavvio del servizio ($init_system): il processo non ricorda la CA di prova" svc_restart
+check "servizio, Asterisk e ARI di nuovo su (yggdrasil-calls collegata)" f4k_service_up "$f4k_old_main" "$f4k_old_ast"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+restore_on_exit=""
+rm -rf "$f4k_tmp"
+rm -f /root/ui-f4k-*
+
+else
+    skip_section f4k
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
