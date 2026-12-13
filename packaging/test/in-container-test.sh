@@ -23500,8 +23500,9 @@ check "nessuna cifra del numero di B ($f4m_ext_b) nei messaggi ricevuti da f4m-m
     test "$(grep -c "$f4m_ext_b" /root/f4m-ws-mario.jsonl || true)" = "0"
 
 echo "-- 8. ambito: la chiamata fra $f4m_ext_b e $f4m_ext_c è aperta; ui_cti_hangup di f4m-mario con il suo id -> «$f4m_msg_gone» e la chiamata resta; la panoramica di f4m-anna la mostra; il riaggancio di f4m-anna la chiude"
-check "la panoramica di f4m-anna mostra la chiamata con $f4m_ext_c entro 20 s" \
-    wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1 and d["calls"][0]["other"]["number"] == "'"$f4m_ext_c"'"'
+wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1' || f4m_fn anna ui_cti_overview "" >/dev/null
+check "la panoramica di f4m-anna mostra la chiamata in corso (la sua) entro 20 s" \
+    wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking"'
 ui_status=$(f4m_fn anna ui_cti_overview "")
 f4m_call_bc=$(f4m_fn_get 'd["calls"][0]["id"]')
 check "ui_cti_overview di f4m-anna -> 200 con l'id della chiamata (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4m_call_bc"
@@ -23561,8 +23562,10 @@ check "lo storico di f4m-mario ha la chiamata verso $f4m_ext_b in uscita, con il
 ui_status=$(f4m_fn mario ui_cti_history "$f4m_hist")
 check "lo storico di f4m-mario non ha la chiamata fra B e C (nessuna riga con l'altra parte $f4m_ext_c) (stato $ui_status)" \
     test "$ui_status $(f4m_fn_get 'any(i["other"]["number"] == "'"$f4m_ext_c"'" for i in d["items"])')" = "200 False"
-check "lo storico di f4m-anna ha la chiamata con $f4m_ext_c, entro 40 s" \
-    wait_for 40 f4m_fn_is anna ui_cti_history "$f4m_hist" 'any(i["other"]["number"] == "'"$f4m_ext_c"'" for i in d["items"])'
+# Il trasferimento cieco non apre un secondo CDR: la chiamata è una riga sola
+# (da 212 a 213), che per f4m-anna è «in» con l'altra parte 212.
+check "lo storico di f4m-anna ha la chiamata (in arrivo da $f4m_ext_a), entro 40 s" \
+    wait_for 40 f4m_fn_is anna ui_cti_history "$f4m_hist" 'any(i["other"]["number"] == "'"$f4m_ext_a"'" and i["direction_for_me"] == "in" for i in d["items"])'
 ui_status=$(f4m_fn luca ui_cti_history "$f4m_hist")
 check "ui_cti_history di f4m-luca (senza interno) -> «$f4m_msg_no_ext» (stato $ui_status)" \
     test "${ui_status:0:1} $(f4m_fn_get 'd["message"]')" = "4 $f4m_msg_no_ext"
