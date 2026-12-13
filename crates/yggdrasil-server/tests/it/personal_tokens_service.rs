@@ -790,6 +790,28 @@ async fn detail_usable_and_permissions() {
         personal_tokens::get_any(&fx.state, &fx.tenant, "0000000000000000").await,
         Err(ServiceError::NotFound)
     ));
+
+    // Token orfano (pulizia di `delete_user` non riuscita): il dettaglio
+    // c'è, come nell'elenco, con il solo id come proprietario; non usabile
+    // come per un utente disattivato, nessun permesso.
+    let orphan = insert_doc(&fx, 99, "sparito", in_secs(-10), in_secs(DAY), None).await;
+    let detail = personal_tokens::get_any(&fx.state, &fx.tenant, &orphan)
+        .await
+        .unwrap();
+    assert_eq!(detail.token.user.id, "sparito");
+    assert_eq!(detail.token.user.username, "sparito");
+    assert!(!detail.usable);
+    assert_eq!(reason_of(&detail), Some(UnusableReason::UserDisabled));
+    assert!(
+        detail
+            .permissions
+            .iter()
+            .all(|(_, level)| *level == Level::Nessuno)
+    );
+    let detail = personal_tokens::get_own(&fx.state, &fx.tenant, "sparito", &orphan)
+        .await
+        .unwrap();
+    assert_eq!(reason_of(&detail), Some(UnusableReason::UserDisabled));
 }
 
 // ---------------------------------------------------------------------------

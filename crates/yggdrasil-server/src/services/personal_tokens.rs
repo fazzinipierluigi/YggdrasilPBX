@@ -511,16 +511,31 @@ fn unusable_reason(
     }
 }
 
+/// Il dettaglio. Un token orfano (utente cancellato, pulizia non riuscita)
+/// c'è come nell'elenco, con [`orphan_owner`]: nessun permesso e, se non è
+/// già revocato o scaduto, `user_disabled`, come un utente che non entra più.
 async fn detail_of(
     tenant: &TenantContext,
     token: PersonalTokenDoc,
 ) -> Result<PersonalTokenDetail, ServiceError> {
-    let user = find_owner(&tenant.db, &token.user_id)
-        .await?
-        .ok_or(ServiceError::NotFound)?;
-    let own = user_levels(&tenant.db, &token.user_id).await?;
     let now = DateTime::now();
-    let unusable_reason = unusable_reason(&token, &user, &own, now);
+    let (owner, own, unusable_reason) = match find_owner(&tenant.db, &token.user_id).await? {
+        Some(user) => {
+            let own = user_levels(&tenant.db, &token.user_id).await?;
+            let reason = unusable_reason(&token, &user, &own, now);
+            (owner_of(&user), own, reason)
+        }
+        None => {
+            let reason = if token.revoked_at.is_some() {
+                UnusableReason::Revoked
+            } else if token.expires_at <= now {
+                UnusableReason::Expired
+            } else {
+                UnusableReason::UserDisabled
+            };
+            (orphan_owner(&token.user_id), BTreeMap::new(), Some(reason))
+        }
+    };
     let permissions = Module::ALL
         .into_iter()
         .map(|module| {
@@ -531,7 +546,7 @@ async fn detail_of(
         })
         .collect();
     Ok(PersonalTokenDetail {
-        token: view_of(&tenant.slug, token, owner_of(&user), now),
+        token: view_of(&tenant.slug, token, owner, now),
         usable: unusable_reason.is_none(),
         unusable_reason,
         permissions,

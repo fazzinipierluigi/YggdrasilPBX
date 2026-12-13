@@ -146,7 +146,8 @@ pub struct PersonalTokenBody {
     pub expires_at: String,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
-    /// Chi l'ha revocato (id utente).
+    /// Chi l'ha revocato, come nome d'attore: l'id dell'utente o
+    /// `piattaforma:<id>` (reimpostazione della password dalla piattaforma).
     pub revoked_by: Option<String>,
     /// `active`, `expired` o `revoked`.
     #[schema(value_type = String)]

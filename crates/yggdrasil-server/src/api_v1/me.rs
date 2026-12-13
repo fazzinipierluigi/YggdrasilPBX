@@ -91,6 +91,7 @@ pub async fn get_me(State(state): State<AppState>, me: V1Me) -> Result<Json<MeBo
         (status = 204, description = "Password cambiata"),
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
