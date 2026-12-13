@@ -30,7 +30,7 @@ use yggdrasil_ui::security::{
 use yggdrasil_ui::server::{
     self as ui, AccessView, BanInput, BanRow, BansView, CheckRow, DetectionSettings, EventView,
     ImplicitRow, ManageError, ManageFuture, NetworkInput, NetworkRow, NetworksView, RuleView,
-    SecurityBackend, SettingsForm,
+    SecurityBackend, SettingsForm, WebhookNetworkRow,
 };
 
 pub const BACKEND: SecurityBackend = SecurityBackend {
@@ -45,6 +45,8 @@ pub const BACKEND: SecurityBackend = SecurityBackend {
     settings_save,
     events,
     check,
+    ui_security_webhook_networks,
+    ui_security_webhook_networks_set,
 };
 
 /// Marca le `Parts` sintetiche del canale locale della TUI: da lì, e solo
@@ -92,12 +94,48 @@ fn fail_security(error: ServiceError) -> ManageError {
         "ip" => ("ip", INVALID_IP),
         "duration_s" => ("duration_s", INVALID_BAN_DURATION),
         "settings" => ("settings", INVALID_SETTINGS),
+        "networks" => return webhook_networks_error(&error),
         _ => return fail(error, Entity::Settings),
     };
     with_status(
         StatusCode::UNPROCESSABLE_ENTITY,
         ManageError::at(field, text),
     )
+}
+
+/// Errore delle reti dei webhook: il testo nostro scelto dal tipo di
+/// rifiuto, con la rete come parametro quando il servizio la nomina; mai il
+/// messaggio del dominio.
+fn webhook_networks_error(error: &ServiceError) -> ManageError {
+    use yggdrasil_ui::webhooks as texts;
+    let ServiceError::Invalid { message, .. } = error else {
+        return fail(error.clone(), Entity::Settings);
+    };
+    let network = message
+        .split_whitespace()
+        .map(|word| word.trim_end_matches(&[',', ':'][..]))
+        .find(|word| {
+            word.contains('/') && word.chars().next().is_some_and(|c| c.is_ascii_hexdigit())
+        });
+    let template = if message.contains("non si apre mai") {
+        Some(texts::NETWORK_NEVER_TEMPLATE)
+    } else if message.contains("pubblica") {
+        Some(texts::NETWORK_PUBLIC_TEMPLATE)
+    } else if message.contains("ripetuta") {
+        Some(texts::NETWORK_DUPLICATE_TEMPLATE)
+    } else if message.contains("tenant sconosciuto") {
+        Some(texts::NETWORK_TENANT_TEMPLATE)
+    } else {
+        None
+    };
+    let shown = match (template, network) {
+        (Some(template), Some(network)) => {
+            ManageError::with_params(Some("networks"), template, &[network])
+        }
+        _ if message.contains("al più") => ManageError::at("networks", texts::NETWORKS_LIMIT),
+        _ => ManageError::at("networks", texts::INVALID_NETWORKS),
+    };
+    with_status(StatusCode::UNPROCESSABLE_ENTITY, shown)
 }
 
 fn zone_name(zone: Zone) -> &'static str {
@@ -463,6 +501,52 @@ fn events() -> ManageFuture<Vec<EventView>> {
             .into_iter()
             .map(event_view)
             .collect())
+    })
+}
+
+fn webhook_network_rows(
+    networks: Vec<crate::services::webhooks::WebhookNetwork>,
+) -> Vec<WebhookNetworkRow> {
+    networks
+        .into_iter()
+        .map(|entry| WebhookNetworkRow {
+            network: entry.network,
+            tenants: entry.tenants,
+        })
+        .collect()
+}
+
+/// Reti interne che i webhook possono raggiungere (Fase 4, pezzo 9).
+fn ui_security_webhook_networks() -> ManageFuture<Vec<WebhookNetworkRow>> {
+    Box::pin(async move {
+        require_platform().await?;
+        let state = app_state()?;
+        let networks = crate::services::webhooks::webhook_networks(&state)
+            .await
+            .map_err(fail_security)?;
+        Ok(webhook_network_rows(networks))
+    })
+}
+
+/// Sostituisce l'elenco intero; risponde con quello riletto. Senza
+/// `ClientAddr` 403, come le altre modifiche della piattaforma.
+fn ui_security_webhook_networks_set(
+    rows: Vec<WebhookNetworkRow>,
+) -> ManageFuture<Vec<WebhookNetworkRow>> {
+    Box::pin(async move {
+        let ctx = platform_ctx().await?;
+        let state = app_state()?;
+        let networks = rows
+            .into_iter()
+            .map(|row| crate::services::webhooks::WebhookNetwork {
+                network: row.network,
+                tenants: row.tenants,
+            })
+            .collect();
+        let saved = crate::services::webhooks::set_webhook_networks(&state, &ctx, networks)
+            .await
+            .map_err(fail_security)?;
+        Ok(webhook_network_rows(saved))
     })
 }
 

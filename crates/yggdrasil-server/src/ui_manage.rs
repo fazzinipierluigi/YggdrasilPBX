@@ -58,6 +58,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     presence: crate::ui_presence::BACKEND,
     users: crate::ui_users::BACKEND,
     applications: crate::ui_applications::BACKEND,
+    webhooks: crate::ui_webhooks::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,

@@ -145,6 +145,14 @@ pub struct BanInput {
     pub scope: String,
 }
 
+/// Una rete interna aperta ai webhook (Fase 4, pezzo 9): `tenants` a `None`
+/// vale per tutti i tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookNetworkRow {
+    pub network: String,
+    pub tenants: Option<Vec<String>>,
+}
+
 /// Elenco delle reti, zone implicite e accesso. Accesso dichiarato: sessione
 /// di piattaforma.
 #[server(prefix = "/api", endpoint = "platform_security_networks")]
@@ -289,6 +297,25 @@ pub async fn platform_security_events() -> Result<Vec<EventView>, ManageError> {
     (security_backend()?.events)().await
 }
 
+/// Reti interne che i webhook possono raggiungere. Accesso dichiarato:
+/// sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "ui_security_webhook_networks")]
+pub async fn ui_security_webhook_networks() -> Result<Vec<WebhookNetworkRow>, ManageError> {
+    (security_backend()?.ui_security_webhook_networks)().await
+}
+
+/// Sostituisce l'elenco intero delle reti dei webhook; `networks` come
+/// `192.168.10.0/24=acme,beta;10.0.0.0/8` ([`crate::webhooks::networks_field`]).
+/// Risponde con l'elenco riletto. Accesso dichiarato: sessione di
+/// piattaforma.
+#[server(prefix = "/api", endpoint = "ui_security_webhook_networks_set")]
+pub async fn ui_security_webhook_networks_set(
+    #[server(default)] networks: String,
+) -> Result<Vec<WebhookNetworkRow>, ManageError> {
+    let rows = crate::webhooks::networks_of(&networks)?;
+    (security_backend()?.ui_security_webhook_networks_set)(rows).await
+}
+
 /// Esegue di nuovo il controllo dell'hardening («Ricontrolla»). Accesso
 /// dichiarato: sessione di piattaforma.
 #[server(prefix = "/api", endpoint = "platform_security_check")]
@@ -303,7 +330,7 @@ pub use backend::{SecurityBackend, security_backend};
 mod backend {
     use super::{
         AccessView, BanInput, BansView, CheckRow, EventView, NetworkInput, NetworksView,
-        SettingsForm,
+        SettingsForm, WebhookNetworkRow,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -325,6 +352,11 @@ mod backend {
         pub settings_save: fn(SettingsForm) -> ManageFuture<()>,
         pub events: fn() -> ManageFuture<Vec<EventView>>,
         pub check: fn() -> ManageFuture<Vec<CheckRow>>,
+        /// Reti interne dei webhook (Fase 4, pezzo 9).
+        pub ui_security_webhook_networks: fn() -> ManageFuture<Vec<WebhookNetworkRow>>,
+        /// Sostituisce l'elenco intero; risponde con quello riletto.
+        pub ui_security_webhook_networks_set:
+            fn(Vec<WebhookNetworkRow>) -> ManageFuture<Vec<WebhookNetworkRow>>,
     }
 
     /// Backend di `ManageBackend`; se questo manca dal contesto, un errore

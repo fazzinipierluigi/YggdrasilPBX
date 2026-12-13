@@ -56,6 +56,7 @@ pub mod trunks;
 pub mod users;
 pub mod voicemail;
 pub mod voicemail_box;
+pub mod webhooks;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::layout::{AppShell, PathViewMenuState, platform_nav, tenant_nav_groups};
