@@ -1,6 +1,6 @@
 //! Backup di piattaforma: stato, impostazioni, esecuzione, download,
 //! cancellazione, ripristino di un tenant e chiave di recupero. Lo usano la
-//! REST (`/platform/backup/...`), il pannello e la TUI.
+//! v1 (`/api/v1/platform/backup…`), il pannello e la TUI.
 //!
 //! Il chiamante ha già verificato l'accesso di piattaforma e passa chi è
 //! (`PlatformCtx`). Ogni operazione che cambia qualcosa o fa uscire dati
@@ -260,6 +260,45 @@ pub async fn status(state: &AppState) -> Result<BackupStatus, ServiceError> {
         file,
         disabled: false,
     })
+}
+
+/// Le impostazioni salvate (i predefiniti se mancano), senza costruire il
+/// contesto dei backup: si leggono anche con i backup non disponibili.
+pub async fn settings(state: &AppState) -> Result<BackupSettings, ServiceError> {
+    settings::load(&state.mongo.control())
+        .await
+        .map(|(impostazioni, _)| impostazioni)
+        .map_err(ServiceError::internal)
+}
+
+/// Modifica parziale delle impostazioni: un campo `None` resta com'è.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackupSettingsPatch {
+    pub pianificato: Option<bool>,
+    pub ora: Option<String>,
+    pub conserva: Option<u32>,
+    pub includi_segreterie: Option<bool>,
+}
+
+/// Unisce i campi presenti di `patch` alle impostazioni salvate e le salva
+/// con [`save_settings`] (validazione, una voce d'audit `backup.settings`).
+/// Restituisce le impostazioni salvate.
+pub async fn patch_settings(
+    state: &AppState,
+    ctx: &PlatformCtx,
+    patch: BackupSettingsPatch,
+) -> Result<BackupSettings, ServiceError> {
+    let current = settings(state).await?;
+    let merged = BackupSettings {
+        pianificato: patch.pianificato.unwrap_or(current.pianificato),
+        ora: patch.ora.unwrap_or(current.ora),
+        conserva: patch.conserva.unwrap_or(current.conserva),
+        includi_segreterie: patch
+            .includi_segreterie
+            .unwrap_or(current.includi_segreterie),
+    };
+    save_settings(state, ctx, merged.clone()).await?;
+    Ok(merged)
 }
 
 /// Salva le impostazioni dopo la validazione (422 con il campo) e scrive

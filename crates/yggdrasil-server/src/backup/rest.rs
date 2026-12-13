@@ -9,8 +9,8 @@
 //! - `PUT /platform/backup/impostazioni` `{pianificato, ora, conserva,
 //!   includi_segreterie}` → le impostazioni salvate;
 //! - `POST /platform/backup/esegui` → 202 `{nome}`; il backup gira in un task;
-//! - `GET /platform/backup/file/{nome}` → il file, in streaming, come
-//!   allegato;
+//! - `GET /platform/backup/file/{nome}` (il file, come allegato) sta ora in
+//!   `panel_files::platform_router`, rotta interna del pannello;
 //! - `DELETE /platform/backup/file/{nome}` → 204;
 //! - `POST /platform/backup/file/{nome}/ripristina` `{tenant}` →
 //!   `{tenant, nome, backup_di_sicurezza}`.
@@ -21,15 +21,13 @@
 //! migrazioni sconosciute (con i nomi), 500 con il messaggio per un backup o
 //! un ripristino non riuscito. La chiave di recupero non esce mai da qui.
 
-use axum::body::Body;
 use axum::extract::{Extension, Path, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
-use tokio_util::io::ReaderStream;
 
 use crate::ClientAddr;
 use crate::backup::settings::BackupSettings;
@@ -74,32 +72,6 @@ async fn run_now(
     Ok((StatusCode::ACCEPTED, Json(json!({ "nome": name }))).into_response())
 }
 
-async fn download(
-    State(state): State<AppState>,
-    Extension(admin): Extension<PlatformAdminId>,
-    client: Option<Extension<ClientAddr>>,
-    Path(name): Path<String>,
-) -> Result<Response, ServiceError> {
-    // Un `GET` passa anche senza `ClientAddr`: l'audit resta senza IP.
-    let ctx = PlatformCtx {
-        admin,
-        ip: client.map(|client| client.0.0),
-    };
-    let found = service::download(&state, &ctx, &name).await?;
-    // Il nome è già validato: solo lettere, cifre, `-`, `_` e `.`.
-    let disposition = format!("attachment; filename=\"{}\"", found.nome);
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-            (header::CONTENT_LENGTH, found.dimensione.to_string()),
-            (header::CONTENT_DISPOSITION, disposition),
-            (header::CACHE_CONTROL, "no-store".to_string()),
-        ],
-        Body::from_stream(ReaderStream::new(found.file)),
-    )
-        .into_response())
-}
-
 async fn delete_file(
     State(state): State<AppState>,
     Extension(admin): Extension<PlatformAdminId>,
@@ -126,10 +98,10 @@ pub fn router(state: AppState) -> Router {
         .route("/platform/backup", get(get_status))
         .route("/platform/backup/impostazioni", put(put_settings))
         .route("/platform/backup/esegui", post(run_now))
-        .route(
-            "/platform/backup/file/{nome}",
-            get(download).delete(delete_file),
-        )
+        // Il `GET` (download) è la rotta interna del pannello
+        // (`panel_files::platform_router`), con lo streaming in
+        // `backup::download`.
+        .route("/platform/backup/file/{nome}", delete(delete_file))
         .route("/platform/backup/file/{nome}/ripristina", post(restore))
         .layer(axum::middleware::from_fn(
             crate::platform_auth::require_client_addr,
