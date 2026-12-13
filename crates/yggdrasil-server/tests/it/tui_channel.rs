@@ -8357,3 +8357,152 @@ async fn webhook_networks_ops_are_platform_only() {
     assert_eq!(error.field.as_deref(), Some("networks"), "{error:?}");
     service.shutdown().await;
 }
+
+// --- Token personali (Fase 4, pezzo 10) --------------------------------------
+
+fn my_token_input(label: &str) -> ui::NewPersonalTokenInput {
+    ui::NewPersonalTokenInput {
+        label: label.to_string(),
+        days: 30,
+        all_permissions: true,
+        grants: Vec::new(),
+        me_access: true,
+    }
+}
+
+/// «I miei token» sono di ogni utente del tenant e sempre del proprietario
+/// della sessione; il valore esce solo dalla creazione; quelli
+/// dell'amministratore seguono `Users` e rifiutano col testo del pannello.
+#[tokio::test]
+async fn personal_token_ops_follow_the_panel_rules() {
+    let (_mongo, service) = seeded().await;
+    let owner_id = add_user(
+        &service.state,
+        "acme",
+        "tokener",
+        vec![
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::Cdr, Level::Lettura),
+        ],
+    )
+    .await;
+    add_user(
+        &service.state,
+        "acme",
+        "tokenadmin",
+        vec![
+            (Module::Users, Level::Scrittura),
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::Cdr, Level::Lettura),
+        ],
+    )
+    .await;
+
+    // Senza `Users: Elenco`: le operazioni dell'amministratore sono
+    // rifiutate (come la guardia della pagina), le «mie» no.
+    let mut lister = login_as(&service, "acme", "lister").await;
+    let list = Op::PersonalTokensList {
+        user_id: String::new(),
+        status: String::new(),
+        after: String::new(),
+    };
+    assert_eq!(lister.call(list.clone()).await, denied());
+    assert_eq!(
+        lister
+            .call(Op::PersonalTokenGet {
+                id: "0123456789abcdef".to_string()
+            })
+            .await,
+        denied()
+    );
+    assert_eq!(
+        lister
+            .call(Op::PersonalTokenRevoke {
+                id: "0123456789abcdef".to_string()
+            })
+            .await,
+        denied()
+    );
+    let mine = lister
+        .call(Op::MyTokensList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(mine["items"], serde_json::json!([]), "{mine}");
+    assert_eq!(mine["can_create"], false, "{mine}");
+    // Senza `PersonalTokens: Scrittura` non si crea.
+    assert!(
+        lister
+            .call(Op::MyTokenCreate {
+                input: my_token_input("no")
+            })
+            .await
+            .is_err()
+    );
+
+    // Il proprietario crea: il valore c'è solo qui.
+    let mut owner = login_as(&service, "acme", "tokener").await;
+    let created = owner
+        .call(Op::MyTokenCreate {
+            input: my_token_input("cron"),
+        })
+        .await
+        .unwrap();
+    let value = created["value"].as_str().unwrap().to_string();
+    assert!(value.starts_with("yggp_acme_"), "{created}");
+    let id = created["token"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["token"]["user_id"], owner_id.as_str());
+    let others = [
+        owner
+            .call(Op::MyTokensList {
+                after: String::new(),
+            })
+            .await
+            .unwrap(),
+        owner.call(Op::MyTokenGet { id: id.clone() }).await.unwrap(),
+    ];
+    for reply in &others {
+        let text = reply.to_string();
+        assert!(!text.contains("\"value\""), "{text}");
+        assert!(!text.contains(&value), "{text}");
+    }
+    assert_eq!(others[0]["items"][0]["id"], id.as_str());
+    assert_eq!(others[0]["can_create"], true);
+
+    // Il token di un altro utente, per le «mie», è inesistente.
+    let mut admin = login_as(&service, "acme", "tokenadmin").await;
+    let foreign = admin.call(Op::MyTokenGet { id: id.clone() }).await;
+    assert!(foreign.is_err(), "{foreign:?}");
+    assert!(
+        admin
+            .call(Op::MyTokenRevoke { id: id.clone() })
+            .await
+            .is_err()
+    );
+
+    // L'amministratore lo vede (filtro per utente e stato), senza valore.
+    let listed = admin
+        .call(Op::PersonalTokensList {
+            user_id: owner_id.clone(),
+            status: "active".to_string(),
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed["items"][0]["id"], id.as_str(), "{listed}");
+    assert_eq!(listed["items"][0]["can_revoke"], true, "{listed}");
+    assert!(!listed.to_string().contains(&value));
+    let detail = admin
+        .call(Op::PersonalTokenGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(detail["usable"], true, "{detail}");
+    assert_eq!(
+        admin.call(Op::PersonalTokenRevoke { id: id.clone() }).await,
+        Ok(Value::Null)
+    );
+    let after = owner.call(Op::MyTokenGet { id }).await.unwrap();
+    assert_eq!(after["row"]["status"], "revoked", "{after}");
+    service.shutdown().await;
+}

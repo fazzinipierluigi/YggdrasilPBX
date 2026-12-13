@@ -22,6 +22,7 @@ mod contacts;
 mod dispatch;
 mod link;
 mod listener;
+mod personal_tokens;
 mod phones;
 mod recordings;
 mod security;

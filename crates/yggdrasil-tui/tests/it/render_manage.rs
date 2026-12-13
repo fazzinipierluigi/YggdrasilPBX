@@ -348,6 +348,9 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Ruoli",
             // Le applicazioni con `Applications: Elenco`.
             "Applicazioni",
+            // Token personali: l'elenco con `Users: Elenco`, i propri di tutti.
+            "Token personali",
+            "I miei token",
             "Cambia password"
         ]
     );
@@ -355,7 +358,10 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
         queues: AccessLevel::Elenco,
         ..Permissions::default()
     });
-    assert_eq!(app.menu_labels(), vec!["Code", "Cambia password"]);
+    assert_eq!(
+        app.menu_labels(),
+        vec!["Code", "I miei token", "Cambia password"]
+    );
 }
 
 #[test]
@@ -1992,20 +1998,23 @@ mod cdr {
             cdr: AccessLevel::Lettura,
             ..Permissions::default()
         });
-        assert_eq!(app.menu_labels(), vec!["CDR", "Cambia password"]);
+        assert_eq!(
+            app.menu_labels(),
+            vec!["CDR", "I miei token", "Cambia password"]
+        );
         let app = tenant(Permissions {
             cdr: AccessLevel::Scrittura,
             ..Permissions::default()
         });
         assert_eq!(
             app.menu_labels(),
-            vec!["CDR", "Impostazioni", "Cambia password"]
+            vec!["CDR", "Impostazioni", "I miei token", "Cambia password"]
         );
         let app = tenant(Permissions {
             cdr: AccessLevel::Elenco,
             ..Permissions::default()
         });
-        assert_eq!(app.menu_labels(), vec!["Cambia password"]);
+        assert_eq!(app.menu_labels(), vec!["I miei token", "Cambia password"]);
     }
 
     fn settings(retention: u8, mask: bool) -> Value {
@@ -2224,6 +2233,7 @@ mod classes_devices {
                 "Rotte entrata",
                 "Orari",
                 "Classi",
+                "I miei token",
                 "Cambia password"
             ]
         );
@@ -3413,6 +3423,7 @@ mod routing {
                 "Rotte entrata",
                 "Orari",
                 "Classi",
+                "I miei token",
                 "Cambia password"
             ]
         );

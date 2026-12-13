@@ -12,10 +12,10 @@ use yggdrasil_ui::contacts::{CallerNameMode, ImportMode};
 use yggdrasil_ui::server::{
     AccessView, ApplicationInput, ApplicationUpdateInput, BackupSettingsView, CdrQuery, ClassInput,
     DetectionSettings, DirectoryForm, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
-    KeyRow, KeysForm, NetworkInput, OutboundRouteInput, PathViewChoice, PhoneForm, Pin,
-    PlatformProvisioningForm, PlatformTrunkTarget, ProvisioningForm, QueueInput, RoleInput,
-    ScheduleInput, TenantSettingsForm, TokenInput, TrunkInput, UserInput, UserUpdateInput,
-    WebhookInput, WebhookNetworkRow, WebhookUpdateInput,
+    KeyRow, KeysForm, NetworkInput, NewPersonalTokenInput, OutboundRouteInput, PathViewChoice,
+    PhoneForm, Pin, PlatformProvisioningForm, PlatformTrunkTarget, ProvisioningForm, QueueInput,
+    RoleInput, ScheduleInput, TenantSettingsForm, TokenInput, TrunkInput, UserInput,
+    UserUpdateInput, WebhookInput, WebhookNetworkRow, WebhookUpdateInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -949,6 +949,42 @@ pub enum Op {
         id: String,
         token_id: String,
     },
+    // Token personali (Fase 4, pezzo 10): le stesse funzioni del pannello
+    // (`PersonalTokensBackend`). Le «mie» valgono per l'utente della
+    // sessione, mai per un utente passato; il valore di un token esce solo
+    // nella risposta di `MyTokenCreate`.
+    /// I token dell'utente della sessione, dopo il cursore `after` (vuoto: la
+    /// prima pagina). Ogni utente del tenant.
+    MyTokensList {
+        after: String,
+    },
+    /// Scheda di un token proprio (mai il valore).
+    MyTokenGet {
+        id: String,
+    },
+    /// Token proprio nuovo: la risposta (`CreatedPersonalTokenView`) è
+    /// l'unica con il valore. Serve `PersonalTokens: Scrittura`.
+    MyTokenCreate {
+        input: NewPersonalTokenInput,
+    },
+    MyTokenRevoke {
+        id: String,
+    },
+    /// Token personali del tenant (`user_id` e `status` vuoti: tutti), dopo
+    /// il cursore `after`. `Users: Elenco`.
+    PersonalTokensList {
+        user_id: String,
+        status: String,
+        after: String,
+    },
+    /// Scheda di un token qualunque del tenant. `Users: Lettura`.
+    PersonalTokenGet {
+        id: String,
+    },
+    /// Revoca di un token altrui. `Users: Scrittura`.
+    PersonalTokenRevoke {
+        id: String,
+    },
     // Webhook delle applicazioni e reti interne aperte ai webhook (Fase 4,
     // pezzo 9): le stesse funzioni del pannello (`WebhooksBackend` e
     // `SecurityBackend`). Il segreto `whsec_…` esce solo nelle risposte di
@@ -1485,6 +1521,13 @@ impl Op {
             Self::ApplicationDelete { .. } => "application_delete",
             Self::ApplicationTokenCreate { .. } => "application_token_create",
             Self::ApplicationTokenRevoke { .. } => "application_token_revoke",
+            Self::MyTokensList { .. } => "my_tokens_list",
+            Self::MyTokenGet { .. } => "my_token_get",
+            Self::MyTokenCreate { .. } => "my_token_create",
+            Self::MyTokenRevoke { .. } => "my_token_revoke",
+            Self::PersonalTokensList { .. } => "personal_tokens_list",
+            Self::PersonalTokenGet { .. } => "personal_token_get",
+            Self::PersonalTokenRevoke { .. } => "personal_token_revoke",
             Self::WebhooksList { .. } => "webhooks_list",
             Self::WebhookGet { .. } => "webhook_get",
             Self::WebhookCreate { .. } => "webhook_create",
@@ -1738,6 +1781,13 @@ impl Op {
             | Self::ApplicationDelete { .. }
             | Self::ApplicationTokenCreate { .. }
             | Self::ApplicationTokenRevoke { .. }
+            | Self::MyTokensList { .. }
+            | Self::MyTokenGet { .. }
+            | Self::MyTokenCreate { .. }
+            | Self::MyTokenRevoke { .. }
+            | Self::PersonalTokensList { .. }
+            | Self::PersonalTokenGet { .. }
+            | Self::PersonalTokenRevoke { .. }
             | Self::WebhooksList { .. }
             | Self::WebhookGet { .. }
             | Self::WebhookCreate { .. }
@@ -2749,13 +2799,32 @@ mod tests {
                     tenants: None,
                 }],
             },
+            Op::MyTokensList { after: s() },
+            Op::MyTokenGet { id: s() },
+            Op::MyTokenCreate {
+                input: NewPersonalTokenInput {
+                    label: s(),
+                    days: 90,
+                    all_permissions: true,
+                    grants: Vec::new(),
+                    me_access: true,
+                },
+            },
+            Op::MyTokenRevoke { id: s() },
+            Op::PersonalTokensList {
+                user_id: s(),
+                status: s(),
+                after: s(),
+            },
+            Op::PersonalTokenGet { id: s() },
+            Op::PersonalTokenRevoke { id: s() },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 244);
+        assert_eq!(ops.len(), 251);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -2866,6 +2935,119 @@ mod tests {
         for hidden in ["querysegreta", "token=", "pw@", "u:pw"] {
             assert!(!debug.contains(hidden), "{debug}");
         }
+    }
+
+    fn token_row() -> yggdrasil_ui::server::PersonalTokenRow {
+        yggdrasil_ui::server::PersonalTokenRow {
+            id: "0123456789abcdef".to_string(),
+            label: Some("cron".to_string()),
+            prefix: "yggp_acme_0123456789abcdef".to_string(),
+            user_id: "u1".to_string(),
+            username: "mrossi".to_string(),
+            display_name: "Mario Rossi".to_string(),
+            grants_label: "Tutti i miei permessi".to_string(),
+            me_access: true,
+            expires_at: 1_800_000_000,
+            last_used_at: None,
+            status: "active".to_string(),
+            can_revoke: true,
+        }
+    }
+
+    /// Il valore `yggp_…` esiste solo nella risposta di creazione
+    /// (`CreatedPersonalTokenView`): elenchi e schede serializzati non hanno
+    /// nemmeno il campo, e nessun `Debug` lo mostra.
+    #[test]
+    fn value_only_in_create() {
+        use yggdrasil_ui::server::{
+            CreatedPersonalTokenView, MyTokensPage, PersonalTokenDetailView, PersonalTokensPage,
+            TokenGrantChoice,
+        };
+        let others = [
+            serde_json::to_value(MyTokensPage {
+                items: vec![token_row()],
+                next_after: None,
+                can_create: true,
+                choices: vec![TokenGrantChoice {
+                    module: "Cdr".to_string(),
+                    label: "CDR".to_string(),
+                    max_level: "Lettura".to_string(),
+                }],
+            }),
+            serde_json::to_value(PersonalTokensPage {
+                items: vec![token_row()],
+                next_after: Some("c".to_string()),
+                users: vec![("u1".to_string(), "Mario Rossi (mrossi)".to_string())],
+            }),
+            serde_json::to_value(PersonalTokenDetailView {
+                row: token_row(),
+                usable: true,
+                unusable_reason: None,
+                permissions: vec![("CDR".to_string(), "Lettura".to_string())],
+            }),
+            serde_json::to_value(token_row()),
+            serde_json::to_value(()),
+            serde_json::to_value(vec![token_row()]),
+        ];
+        for value in others {
+            let text = value.unwrap().to_string();
+            assert!(!text.contains("\"value\""), "{text}");
+            assert!(!text.contains("yggp_acme_0123456789abcdef_"), "{text}");
+        }
+        let created = CreatedPersonalTokenView {
+            token: token_row(),
+            value: "yggp_acme_0123456789abcdef_SEGRETO".to_string(),
+        };
+        let wire = serde_json::to_value(&created).unwrap();
+        assert_eq!(wire["value"], "yggp_acme_0123456789abcdef_SEGRETO");
+        assert!(!format!("{created:?}").contains("SEGRETO"));
+        // Le operazioni portano solo i dati del modulo: nessun valore.
+        let op = Op::MyTokenCreate {
+            input: NewPersonalTokenInput {
+                label: "cron".to_string(),
+                days: 30,
+                all_permissions: false,
+                grants: vec![("Cdr".to_string(), "Lettura".to_string())],
+                me_access: false,
+            },
+        };
+        assert!(!format!("{op:?}").contains("yggp_"));
+    }
+
+    /// Nomi di filo dei token personali e forma di una creazione.
+    #[test]
+    fn personal_token_ops_wire_shape() {
+        let wire = serde_json::to_value(Op::PersonalTokensList {
+            user_id: "u".into(),
+            status: "active".into(),
+            after: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"op": "personal_tokens_list", "user_id": "u",
+                "status": "active", "after": ""})
+        );
+        let names: Vec<&str> = all_ops()
+            .iter()
+            .map(Op::name)
+            .filter(|name| name.contains("token") && !name.starts_with("application"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "my_tokens_list",
+                "my_token_get",
+                "my_token_create",
+                "my_token_revoke",
+                "personal_tokens_list",
+                "personal_token_get",
+                "personal_token_revoke",
+            ]
+        );
+        assert!(all_ops().iter().all(|op| !op.is_platform()
+            || !op.name().contains("token")
+            || op.name().starts_with("platform")));
     }
 
     /// Nomi di filo dei webhook e forma di una rotazione.

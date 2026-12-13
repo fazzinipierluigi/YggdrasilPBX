@@ -38,6 +38,7 @@ use crate::ui::layout::{KeyHint, error_style, muted_style, status_spans, wrapped
 use crate::ui::outbound_routes::OutboundRoutes;
 use crate::ui::paging::Paging;
 use crate::ui::parking::Parking;
+use crate::ui::personal_tokens::{MyTokens, PersonalTokens};
 use crate::ui::queues::Queues;
 use crate::ui::recordings::Recordings;
 use crate::ui::ring_groups::RingGroups;
@@ -272,6 +273,15 @@ pub trait Kind: Clone + fmt::Debug {
     /// sezioni che la TUI mostra soltanto (le caselle e le sale si
     /// modificano dal pannello): senza `n`, `e`, `d` e senza i loro tasti.
     const EDITABLE: bool = true;
+    /// Con [`Kind::EDITABLE`]: si crea con `n`. Falso per le sezioni che
+    /// si vedono e si revocano soltanto (i token degli altri utenti).
+    const CREATABLE: bool = true;
+    /// Con [`Kind::EDITABLE`]: si modifica con `e`. Falso per le sezioni i
+    /// cui elementi non cambiano (i token personali: si creano e si
+    /// revocano).
+    const MODIFIABLE: bool = true;
+    /// Testo del tasto `d` nella barra («elimina», «revoca»).
+    const DELETE_HINT: &'static str = "elimina";
     /// L'ultima lettura di [`Kind::edit_fetch`] è facoltativa: se fallisce il
     /// modulo si apre lo stesso e `edit_form` riceve `null` al suo posto
     /// (le opzioni «Registra»).
@@ -846,7 +856,9 @@ impl<K: Kind> Manage<K> {
                     });
                     return Effects::actions(self.tick(ctx));
                 }
-                KeyCode::Char('n') if can_write && K::EDITABLE => return self.open_new(),
+                KeyCode::Char('n') if can_write && K::EDITABLE && K::CREATABLE => {
+                    return self.open_new();
+                }
                 code if can_write => {
                     if let Some(effects) = K::list_key(code) {
                         return effects;
@@ -864,6 +876,7 @@ impl<K: Kind> Manage<K> {
         let row_key = K::key(&row).to_string();
         match key.code {
             KeyCode::Char('e' | 'd') if !K::EDITABLE => Effects::default(),
+            KeyCode::Char('e') if !K::MODIFIABLE => Effects::default(),
             KeyCode::Char('e') => self.open_edit(&row, row_key),
             KeyCode::Char('d') => {
                 if self.pending.is_some() {
@@ -1140,17 +1153,19 @@ impl<K: Kind> Manage<K> {
             if can_read && current.is_some() {
                 keys.push(("Invio", "apri"));
             }
-            if can_write && K::EDITABLE {
+            if can_write && K::EDITABLE && K::CREATABLE {
                 keys.push(("n", "nuovo"));
                 keys.extend(K::list_hints());
             }
         }
         if can_write && let Some(row) = &current {
             if K::EDITABLE {
-                keys.push(("e", "modifica"));
+                if K::MODIFIABLE {
+                    keys.push(("e", "modifica"));
+                }
                 // Nel dettaglio `d` può essere già di un tasto proprio.
                 if !keys.iter().any(|(key, _)| *key == "d") {
-                    keys.push(("d", "elimina"));
+                    keys.push(("d", K::DELETE_HINT));
                 }
             }
             if let Some(list) = &self.list {
@@ -1340,6 +1355,8 @@ pub enum ManageView {
     Users(Manage<Users>),
     Roles(Manage<Roles>),
     Applications(Manage<Applications>),
+    MyTokens(Manage<MyTokens>),
+    PersonalTokens(Manage<PersonalTokens>),
 }
 
 /// Lo stesso codice per ogni sezione.
@@ -1364,6 +1381,8 @@ macro_rules! each {
             ManageView::Users($inner) => $body,
             ManageView::Roles($inner) => $body,
             ManageView::Applications($inner) => $body,
+            ManageView::MyTokens($inner) => $body,
+            ManageView::PersonalTokens($inner) => $body,
         }
     };
 }
@@ -1390,6 +1409,8 @@ impl ManageView {
             Section::Users => Self::Users(Manage::new()),
             Section::Roles => Self::Roles(Manage::new()),
             Section::Applications => Self::Applications(Manage::new()),
+            Section::MyTokens => Self::MyTokens(Manage::new()),
+            Section::PersonalTokens => Self::PersonalTokens(Manage::new()),
             _ => return None,
         })
     }
@@ -1414,6 +1435,8 @@ impl ManageView {
             Self::Users(_) => Users::SECTION,
             Self::Roles(_) => Roles::SECTION,
             Self::Applications(_) => Applications::SECTION,
+            Self::MyTokens(_) => MyTokens::SECTION,
+            Self::PersonalTokens(_) => PersonalTokens::SECTION,
         }
     }
 
