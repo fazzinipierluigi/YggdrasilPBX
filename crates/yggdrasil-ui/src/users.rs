@@ -130,9 +130,8 @@ pub const GENERATED_PASSWORD_LABEL: &str = "Password";
 pub const CHOSEN_PASSWORD_NOTE: &str =
     "L'utente entra con la password che hai scelto e al primo accesso dovrà cambiarla.";
 pub const DELETE_USER_DESCRIPTION: &str = "L'utente non potrà più accedere. Si tolgono i suoi ruoli, le sue sessioni, i suoi contatti personali e il legame con l'interno; le voci del registro restano.";
-pub const DISABLE_USER_DESCRIPTION: &str = "L'utente non potrà più accedere e le sue sessioni si chiudono. Ruoli, dati e interno restano: puoi riattivarlo quando vuoi.";
-pub const RESET_PASSWORD_DESCRIPTION: &str =
-    "Le sessioni dell'utente si chiudono e al prossimo accesso dovrà scegliere una password nuova.";
+pub const DISABLE_USER_DESCRIPTION: &str = "L'utente non potrà più accedere e le sue sessioni si chiudono. Ruoli, dati e interno restano; i suoi token personali restano sospesi e tornano a funzionare quando lo riattivi.";
+pub const RESET_PASSWORD_DESCRIPTION: &str = "Le sessioni dell'utente si chiudono, anche i suoi token personali vengono revocati, e al prossimo accesso dovrà scegliere una password nuova.";
 pub const DELETE_ROLE_DESCRIPTION: &str =
     "Il ruolo sparisce. Si può eliminare solo se nessun utente lo ha.";
 pub const PASSWORD_MISMATCH: &str = "Le due password nuove non coincidono";

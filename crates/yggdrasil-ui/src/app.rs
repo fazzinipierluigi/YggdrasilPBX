@@ -123,6 +123,8 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/contacts/new") view=ContactNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/contacts/:id") view=ContactDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/me/contacts") view=PersonalContactsPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/me/tokens") view=crate::pages::personal_tokens::MyTokensPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/personal-tokens") view=crate::pages::personal_tokens::PersonalTokensPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/users") view=crate::pages::users::UsersPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/roles") view=crate::pages::roles::RolesPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/applications") view=crate::pages::applications::ApplicationsPage ssr=SsrMode::Async />

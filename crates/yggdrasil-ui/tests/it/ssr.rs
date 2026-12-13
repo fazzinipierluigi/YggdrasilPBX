@@ -405,9 +405,10 @@ async fn personal_group_is_for_every_session() {
         "{sidenav}"
     );
     assert!(sidenav.contains("I miei contatti"), "{sidenav}");
+    assert!(sidenav.contains("I miei token"), "{sidenav}");
     assert_eq!(
         sidenav.matches("data-name=\"SidenavLink\"").count(),
-        1,
+        2,
         "{sidenav}"
     );
     // La voce è quella della pagina: attiva, e nel breadcrumb.

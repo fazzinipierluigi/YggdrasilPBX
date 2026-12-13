@@ -499,6 +499,19 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::TenantSelf,
         operation: "ui.personal_contact_detail",
     },
+    // Token personali (Fase 4, pezzo 10): «I miei token» per ogni utente
+    // del tenant, sui propri token; l'elenco del tenant con `Users: Elenco`
+    // (le scritture le controllano le server function).
+    UiPage {
+        path: "/{tenant}/admin/me/tokens",
+        access: UiAccess::TenantSelf,
+        operation: "ui.my_tokens",
+    },
+    UiPage {
+        path: "/{tenant}/admin/personal-tokens",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.personal_tokens",
+    },
     // Utenti e ruoli (Fase 4, pezzo 1): elenchi con `Users: Elenco` (le
     // scritture le controllano le server function), il cambio della propria
     // password per ogni utente (anche con la sessione limitata), gli utenti
@@ -2161,6 +2174,50 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.manage.roles_modules",
         probe_body: "tenant=acme",
     },
+    // Token personali (Fase 4, pezzo 10): le «mie» sono `TenantSelf`, sempre
+    // sull'utente della sessione; quelle dell'amministratore `Users`.
+    UiServerFn {
+        path: "/api/ui_my_tokens",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.my_tokens",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_my_token_get",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.my_token_get",
+        probe_body: "tenant=acme&id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_my_token_create",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.my_token_create",
+        probe_body: "tenant=acme&label=&days=30&all_permissions=true&grants=&me_access=true",
+    },
+    UiServerFn {
+        path: "/api/ui_my_token_revoke",
+        access: UiAccess::TenantSelf,
+        operation: "ui.manage.my_token_revoke",
+        probe_body: "tenant=acme&id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_personal_tokens",
+        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
+        operation: "ui.manage.personal_tokens_list",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_personal_token_get",
+        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
+        operation: "ui.manage.personal_token_get",
+        probe_body: "tenant=acme&id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_personal_token_revoke",
+        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
+        operation: "ui.manage.personal_token_revoke",
+        probe_body: "tenant=acme&id=sonda",
+    },
     // Applicazioni e token (Fase 4, pezzo 2): `Applications` del tenant.
     UiServerFn {
         path: "/api/ui_applications_list",
@@ -3027,6 +3084,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         contacts: level(Module::Contacts),
         users: level(Module::Users),
         applications: level(Module::Applications),
+        personal_tokens: level(Module::PersonalTokens),
         presence: level(Module::Presence),
     }
 }
@@ -3244,6 +3302,26 @@ pub async fn require_tenant_self(
         slug: user.tenant,
     };
     Ok((state, context, user.user_id))
+}
+
+/// Come [`require_tenant_self`], con il principale della sessione (ruoli
+/// assegnati e breakglass): i token personali costruiscono da lì chi agisce
+/// (`services::actor::Actor::tenant`, senza il breakglass) per le funzioni
+/// aperte a ogni utente del tenant (accesso `TenantSelf`).
+pub async fn require_tenant_self_principal(
+    tenant: &str,
+) -> Result<(AppState, TenantContext, crate::auth::TenantPrincipal), ServerFnError> {
+    let login = LoginPage::Tenant(tenant);
+    let (state, jar) = server_fn_request(login).await?;
+    let route = server_fn_route();
+    let (user, principal) = authenticate_tenant(&state, tenant, &jar, Some(route.pair()))
+        .await
+        .map_err(|error| server_fn_rejection(error, login))?;
+    let context = TenantContext {
+        db: state.mongo.tenant(&user.tenant),
+        slug: user.tenant,
+    };
+    Ok((state, context, principal))
 }
 
 /// Come [`require_tenant`], con il contesto del tenant e il principale
@@ -3824,6 +3902,20 @@ mod tests {
         }
     }
 
+    /// `PersonalTokens` segue i ruoli come ogni altro modulo.
+    #[test]
+    fn personal_tokens_level_follows_the_roles() {
+        let permissions = ui_permissions(
+            &[role(&[(Module::PersonalTokens, Level::Scrittura)])],
+            false,
+        );
+        assert_eq!(permissions.personal_tokens, AccessLevel::Scrittura);
+        assert_eq!(
+            ui_permissions(&[], false).personal_tokens,
+            AccessLevel::Nessuno
+        );
+    }
+
     /// Breakglass attivo: `Scrittura` su ogni modulo, anche senza ruoli.
     #[test]
     fn breakglass_grants_scrittura_everywhere() {
@@ -3876,6 +3968,7 @@ mod tests {
                 contacts: AccessLevel::Nessuno,
                 users: AccessLevel::Nessuno,
                 applications: AccessLevel::Nessuno,
+                personal_tokens: AccessLevel::Nessuno,
                 presence: AccessLevel::Nessuno,
             }
         );
