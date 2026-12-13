@@ -336,6 +336,13 @@ permesso della Web CTI del pezzo 11 potrà aprirli senza); utente disattivato o 
 `PersonalTokens` → token sospesi, password reimpostata → revocati, utente cancellato →
 cancellati; l'amministratore li vede e revoca con `Users`.
 
+Nota (2026-12-13): **il pezzo 10 è chiuso** (branch `feat/phase4-personal-tokens`, prova f4l), con
+nove task invece degli otto della nota sopra (pannello e TUI separati). 7 rotte v1 (4 `me` con la
+sola sessione e 3 dell'amministratore), pannello e TUI, migrazione 6 dell'utente e seed 13, nessuna
+ADR nuova. Per il pezzo 11: il suo permesso dedicato della Web CTI può aprire comandi e presenza sul
+proprio interno anche ai token personali (`scope_of` di `call_control` e `presence`), con una nota
+datata nella spec del pezzo 10 (§32). Dettagli nel JOURNAL del 2026-12-13, «Fase 4, pezzo 10».
+
 ### Pezzo 11 — Web CTI dell'utente
 
 Pagina dell'utente con la sessione del pannello, sui servizi interni: presenza e non disturbare,

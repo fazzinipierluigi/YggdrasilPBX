@@ -1972,10 +1972,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `f4k`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `f4k`, `f4l`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i`, la `f4j` e la `f4k` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i`, la `f4j`, la `f4k` e la `f4l` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -1988,7 +1988,8 @@ ha aggiunto la 16k (`16i 16j`: `/root/benvenuto.wav` della 16i, `/root/sv-cdr.py
 (`16c`): rifà da sé il provisioning di piattaforma che le serve e lo riporta com'era. Il pezzo 8b ha
 aggiunto la f4j (`16c`): riporta com'erano accesso, regole, impostazioni dei backup e SIP TLS. Il pezzo 9 ha aggiunto la f4k (`16c`): riporta com'erano le reti dei webhook della piattaforma, il
 destinatario di prova, `/etc/hosts`, la CA di prova, le applicazioni, gli utenti, il ruolo, la rotta e l'interno
-che crea.
+che crea. Il pezzo 10 ha aggiunto la f4l (`16c`): riporta com'erano i legami
+utente-interno, i telefoni, gli utenti, il ruolo e i token che crea.
 
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
@@ -3416,6 +3417,54 @@ f4k. Webhook nella v1 (Fase 4, pezzo 9). Gira dopo la f4j e prima dei controlli 
     sezione si può rilanciare di fila: la seconda esecuzione è verde. Esito: 197 verifiche della
     sezione su debian-12 e su alpine-3.22. Il filtro dei prefissi della f4a ha un prefisso in
     più (`/api/v1/platform/webhook-networks`), perché la f4a confronta l'OpenAPI esatto.
+f4l. Token personali nella v1 (Fase 4, pezzo 10). Gira dopo la f4k e prima dei controlli finali (la
+    17) e vuole solo la 16c (`[f4l]=16c`). Dati con il prefisso `f4l`: interni 210 (porta 5129,
+    telefono `f4l-210`) e 211 (porta 5130, `f4l-211`), ruolo `f4l-scrivania` (`PersonalTokens`,
+    `CallControl` e `Presence` in `Scrittura`, `Contacts` e `ActiveCalls` in `Elenco`, `Cdr` in
+    `Lettura`), utenti `f4l-mario` (legato al 210), `f4l-anna` (al 211), `f4l-privacy`
+    (`tenant-admin` e `privacy-admin`, dati dalla piattaforma) e `f4l-ex` (cancellato nel caso 13).
+    Il valore di un token si scrive solo in `/root/f4l-token-*.hdr` (riga `Authorization: Bearer
+    …`, root 600, mai stampata) e il segreto in `/var/tmp/f4l/segreti.txt`, da cui il caso 14 li
+    cerca con `grep -cF`; la risposta 201 si tiene senza il campo `value`. Casi (spec §24): (1)
+    preparazione, con il login di `f4l-mario` e il cambio della password iniziale; (2) OpenAPI
+    con esattamente le 7 rotte nuove (la f4a ha i due prefissi in più); (3) creazione: «crm» a
+    90 giorni con tutti i permessi (201, `Location`, `value` `yggp_acme_…`), lettura senza
+    valore, `expires_at` assente, passata o a 400 giorni 422, `grants` con `Users` 422, sopra i
+    propri livelli 422, `grants: []` con `me_access: false` 422, dieci token attivi e l'undicesimo
+    409 `limit_reached`, poi i nove in più revocati (204); (4) uso: `GET /api/v1/credential`
+    (`kind: personal`, interno, permessi), `me`, un contatto personale creato, letto e cancellato,
+    `GET /api/v1/contacts`, `session_required` su `me/password` e `me/tokens`, `forbidden` su
+    utenti e `personal-tokens`, 401 su piattaforma e rotte interne, `tenant_mismatch`; (5)
+    sottoinsieme «lettore» (`Contacts: Elenco`, `me_access: false`): contatti 200, scrittura e
+    storico 403, `me/contacts` 403; (6) proprio interno: click-to-call senza `extension` verso
+    l'altro interno (202, squilla e risponde), `GET /api/v1/calls` con la sola chiamata
+    dell'interno, `extension` altrui 403 `extension_not_allowed`, riaggancio, presenza 200 sul
+    proprio e 404 sull'altro, `GET /api/v1/presence` con entrambi, legame tolto e 403
+    `extension_required`, legame rimesso; (7) eventi: WebSocket con il primo messaggio `auth` e
+    «crm» (`kind: personal`) e gli eventi `call.*` di una chiamata dell'interno; (8) permessi che
+    seguono l'utente: `Cdr` tolto al ruolo e 403 alla richiesta dopo, `PersonalTokens` tolto e 401
+    `token_not_allowed` con chiusura 4401 del WebSocket, ruolo ripristinato e 200; (9) utente
+    disattivato 401 `user_disabled`, riattivato 200, password reimpostata 401 `token_revoked` e
+    voce `personal_token.revoke_all`; (10) amministratore: nuovo login con il cambio password
+    imposto, nuovo token, elenco filtrato senza valore, `DELETE` 204 e 401 `token_revoked`; il
+    token di `f4l-privacy` non si revoca con l'amministratore di acme (403, proprietario più
+    forte) ma `f4l-privacy` lo revoca da sé; (11) scadenza: il token «breve» (70 secondi) si crea
+    all'inizio del caso 10 e il suo 200 si prova subito, l'attesa e il 401 `token_expired` sono
+    qui; (12) pannello e TUI: le due pagine rispondono 200 e senza valori, il prefisso in elenco
+    si legge con le server function `ui_my_tokens` e `ui_personal_tokens` (le pagine caricano
+    l'elenco dal client) e con le operazioni `my_tokens_list` e `personal_tokens_list` della TUI;
+    (13) utente con un token attivo cancellato: 401 `unauthenticated` e nessun token
+    nell'elenco dell'amministratore; (14) audit (`personal_token.create`, `revoke`, `revoke_all`,
+    scritture con attore `personale:…`) e riservatezza: segreti e valori assenti da log, audit,
+    backup del tenant e risposte salvo il 201; (15) pulizia in ordine inverso con un `check` per
+    passo (`f4l_restore` riporta almeno i legami degli interni anche su `FALLITO`). Scostamenti
+    dalla spec, scritti nella testata della sezione: il caso 3 usa «crm» senza `grants`, il 11
+    anticipa la creazione del token breve e il 12 prova il prefisso con le server function. I
+    controlli di altre sezioni che contano i moduli o il seed (le espressioni `…,12,13`, i «23
+    moduli» della f4a, della f4e e della f4f) sono aggiornati. **La sezione non si può rilanciare
+    di fila nello stesso container**: `e2e_select` tiene `e2e_on` in una mappa e deduplica gli id,
+    quindi un id ripetuto in `E2E_SECTIONS` gira una volta sola. Esito: 197 verifiche della
+    sezione su debian-12 e su alpine-3.22.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
