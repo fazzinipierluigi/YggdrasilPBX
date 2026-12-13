@@ -787,3 +787,64 @@ async fn platform_session_of_a_deleted_admin_goes_to_the_login() {
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert_eq!(reply.location(), Some("/platform/login"));
 }
+
+/// Dove atterra l'utente (pezzo 11, spec §8.1): con `Stato: Lettura` la
+/// dashboard; senza, con `WebCti: Scrittura` la pagina «Il mio telefono»; in
+/// ogni altro caso «I miei contatti». Contano i livelli, non il solo modulo.
+#[tokio::test]
+async fn landing_path_three_cases() {
+    use crate::users_service::{add_role, add_user, fixture};
+
+    let fx = fixture().await;
+    add_role(&fx, "r-stato", 10, &[(Module::Stato, Level::Lettura)]).await;
+    add_role(
+        &fx,
+        "r-stato-cti",
+        10,
+        &[
+            (Module::Stato, Level::Lettura),
+            (Module::WebCti, Level::Scrittura),
+        ],
+    )
+    .await;
+    add_role(&fx, "r-cti", 10, &[(Module::WebCti, Level::Scrittura)]).await;
+    add_role(
+        &fx,
+        "r-cti-elenco",
+        10,
+        &[
+            (Module::Stato, Level::Elenco),
+            (Module::WebCti, Level::Scrittura),
+        ],
+    )
+    .await;
+    add_role(
+        &fx,
+        "r-cti-lettura",
+        10,
+        &[(Module::WebCti, Level::Lettura)],
+    )
+    .await;
+    let landing = |roles: Vec<&'static str>, name: &'static str| {
+        let fx = &fx;
+        async move {
+            let id = add_user(fx, name, &roles).await;
+            yggdrasil_server::login::landing_path(&fx.state.mongo, &fx.tenant.slug, &id).await
+        }
+    };
+    // `Stato: Lettura` vince su tutto, anche con `WebCti`.
+    assert_eq!(landing(vec!["r-stato"], "u1").await, "/acme/");
+    assert_eq!(landing(vec!["r-stato-cti"], "u2").await, "/acme/");
+    // Senza `Stato: Lettura`: `WebCti: Scrittura` porta al telefono.
+    assert_eq!(landing(vec!["r-cti"], "u3").await, "/acme/admin/me/phone");
+    assert_eq!(
+        landing(vec!["r-cti-elenco"], "u4").await,
+        "/acme/admin/me/phone"
+    );
+    // Né l'uno né l'altro (o `WebCti` sotto `Scrittura`): i contatti.
+    assert_eq!(landing(vec![], "u5").await, "/acme/admin/me/contacts");
+    assert_eq!(
+        landing(vec!["r-cti-lettura"], "u6").await,
+        "/acme/admin/me/contacts"
+    );
+}
