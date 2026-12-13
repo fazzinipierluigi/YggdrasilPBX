@@ -1,4 +1,4 @@
-//! Webhook nella TUI (Fase 4, pezzo 9, Task 7): l'elenco nella scheda
+//! Webhook nella TUI (Fase 4, pezzo 9): l'elenco nella scheda
 //! dell'applicazione, la finestra del webhook con stato, registro e filtro,
 //! il dettaglio di una consegna con il corpo nascosto, il segreto mostrato
 //! una sola volta e le reti interne nella sicurezza della piattaforma. Tutto

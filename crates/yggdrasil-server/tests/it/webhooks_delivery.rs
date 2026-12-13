@@ -1,4 +1,4 @@
-//! Motore delle consegne dei webhook (Task 4): smistamento degli eventi del
+//! Motore delle consegne dei webhook: smistamento degli eventi del
 //! bus, tentativi con attese, chiusure prima dell'invio, sospensione, ripresa
 //! dopo il riavvio, coda piena, prova sincrona e nuovo tentativo a mano.
 //!

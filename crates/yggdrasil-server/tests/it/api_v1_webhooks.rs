@@ -1,5 +1,5 @@
 //! Rotte v1 dei webhook e delle reti interne della piattaforma (Fase 4,
-//! pezzo 9, Task 5; spec §12, §13, §14, §22, §23): ingressi e permessi,
+//! pezzo 9; spec §12, §13, §14, §22, §23): ingressi e permessi,
 //! creazione con il segreto una volta sola, validazione, modifica, rotazione,
 //! prova, registro a cursore, busta nascosta senza `PersonalData`, nuovo
 //! tentativo, id di un'altra applicazione, reti della piattaforma, cascata,

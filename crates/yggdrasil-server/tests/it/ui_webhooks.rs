@@ -1,4 +1,4 @@
-//! Pannello web dei webhook (Fase 4, pezzo 9, Task 6), dal router della UI con
+//! Pannello web dei webhook (Fase 4, pezzo 9), dal router della UI con
 //! MongoDB:
 //! - pagine e server function dichiarate con `Applications` (e la sessione di
 //!   piattaforma per le reti);
