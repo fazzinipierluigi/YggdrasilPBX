@@ -290,6 +290,7 @@ pub struct TrunkTariffBody {
 
 /// Query dell'elenco dei trunk.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct TrunkListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -333,7 +334,7 @@ fn auth_mode_filter(value: Option<&str>) -> Result<Option<TrunkAuthMode>, ApiErr
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -381,7 +382,7 @@ pub async fn list(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn create(
     State(state): State<AppState>,
@@ -418,7 +419,7 @@ pub async fn create(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn read(
     State(state): State<AppState>,
@@ -449,7 +450,7 @@ pub async fn read(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn update(
     State(state): State<AppState>,
@@ -493,7 +494,7 @@ pub async fn update(
         (status = 409, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn remove(
     State(state): State<AppState>,
@@ -520,7 +521,7 @@ pub async fn remove(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn set_tariff(
     State(state): State<AppState>,

@@ -124,7 +124,7 @@ impl<T> CallsPage<T> {
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn tenant_active(
     State(state): State<AppState>,
@@ -301,7 +301,7 @@ fn numbers_visible(session: &V1Tenant) -> bool {
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn click_to_call(
     State(state): State<AppState>,
@@ -339,7 +339,7 @@ pub async fn click_to_call(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -374,7 +374,7 @@ pub async fn list(
         (status = 409, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
@@ -406,7 +406,7 @@ pub async fn get_one(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn hangup(
     State(state): State<AppState>,
@@ -441,7 +441,7 @@ pub async fn hangup(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn hold(
     State(state): State<AppState>,
@@ -479,7 +479,7 @@ pub async fn hold(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn resume(
     State(state): State<AppState>,
@@ -517,7 +517,7 @@ pub async fn resume(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn transfer(
     State(state): State<AppState>,
@@ -555,7 +555,7 @@ pub async fn transfer(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn transfer_complete(
     State(state): State<AppState>,
@@ -589,7 +589,7 @@ pub async fn transfer_complete(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn transfer_cancel(
     State(state): State<AppState>,

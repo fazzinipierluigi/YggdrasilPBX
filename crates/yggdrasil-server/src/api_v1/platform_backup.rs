@@ -311,6 +311,7 @@ impl From<RestoreDone> for RestoreView {
 
 /// Query dell'elenco dei file.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct BackupFilesQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,

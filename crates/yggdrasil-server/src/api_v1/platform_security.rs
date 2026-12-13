@@ -220,6 +220,7 @@ pub struct NetworkCreateBody {
 
 /// Query dell'elenco delle reti.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct NetworkListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -329,6 +330,7 @@ pub struct BanCreateBody {
 
 /// Query dell'elenco dei blocchi.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct BanListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -376,6 +378,7 @@ impl From<EventRow> for SecurityEventView {
 /// Query dell'elenco degli eventi: il cursore è il `seq` dell'ultimo evento
 /// della pagina.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct EventListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,

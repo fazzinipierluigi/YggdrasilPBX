@@ -132,6 +132,7 @@ pub struct PresencePatch {
 /// Query dell'elenco: paginazione e filtri. I filtri sono testo, letto
 /// qui: un valore sbagliato è 422 `validation` sul suo campo.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct PresenceListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -191,7 +192,7 @@ fn scope(session: &V1Tenant) -> Result<PresenceScope, ApiError> {
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
@@ -227,7 +228,7 @@ pub async fn list(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
@@ -257,7 +258,7 @@ pub async fn get_one(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch(
     State(state): State<AppState>,

@@ -92,12 +92,10 @@ fn style_name() -> String {
     format!("docs-{}.css", env!("CARGO_PKG_VERSION"))
 }
 
-/// Risposta con le intestazioni comuni della pagina e dei file.
-fn respond(content_type: &'static str, cache: &'static str, body: impl IntoResponse) -> Response {
-    let mut response = body.into_response();
+/// Intestazioni comuni a ogni risposta della documentazione, anche al 404
+/// di un file sconosciuto.
+fn with_common_headers(mut response: Response) -> Response {
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -107,6 +105,15 @@ fn respond(content_type: &'static str, cache: &'static str, body: impl IntoRespo
         HeaderValue::from_static("no-referrer"),
     );
     response
+}
+
+/// Risposta con tipo, cache e le intestazioni comuni.
+fn respond(content_type: &'static str, cache: &'static str, body: impl IntoResponse) -> Response {
+    let mut response = body.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    with_common_headers(response)
 }
 
 async fn page() -> Response {
@@ -132,7 +139,7 @@ async fn asset(Path(name): Path<String>) -> Response {
     } else if name == style_name() {
         respond("text/css; charset=utf-8", "no-cache", STYLE)
     } else {
-        ApiError::route_not_found().into_response()
+        with_common_headers(ApiError::route_not_found().into_response())
     }
 }
 

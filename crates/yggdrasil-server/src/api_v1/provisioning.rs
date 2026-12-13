@@ -226,6 +226,7 @@ impl From<DirectoryPatchBody> for DirectorySettingsPatch {
 
 /// Query dell'elenco dei telefoni sconosciuti.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct UnknownListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -299,7 +300,7 @@ fn empty_patch() -> ApiError {
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn read(State(state): State<AppState>, session: V1Tenant) -> Result<Response, ApiError> {
     let can_write = session.caller.permits(Module::Phones, Level::Scrittura);
@@ -320,7 +321,7 @@ pub async fn read(State(state): State<AppState>, session: V1Tenant) -> Result<Re
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn update(
     State(state): State<AppState>,
@@ -349,7 +350,7 @@ pub async fn update(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn rotate(
     State(state): State<AppState>,
@@ -378,7 +379,7 @@ pub async fn rotate(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn read_directory(
     State(state): State<AppState>,
@@ -402,7 +403,7 @@ pub async fn read_directory(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn update_directory(
     State(state): State<AppState>,
@@ -431,7 +432,7 @@ pub async fn update_directory(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_unknown(
     State(state): State<AppState>,
@@ -463,7 +464,7 @@ pub async fn list_unknown(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_unknown(
     State(state): State<AppState>,

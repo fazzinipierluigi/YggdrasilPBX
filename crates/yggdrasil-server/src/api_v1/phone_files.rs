@@ -238,6 +238,7 @@ impl FirmwareChoiceBody {
 
 /// Query dell'elenco dei file personalizzati.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct FileListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -248,6 +249,7 @@ pub struct FileListQuery {
 
 /// Query dell'elenco dei firmware del tenant.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct FirmwareListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -273,7 +275,7 @@ pub struct FirmwareListQuery {
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_files(
     State(state): State<AppState>,
@@ -308,7 +310,7 @@ pub async fn list_files(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn read_file(
     State(state): State<AppState>,
@@ -340,7 +342,7 @@ pub async fn read_file(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_file(
     State(state): State<AppState>,
@@ -373,7 +375,7 @@ pub async fn put_file(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_file(
     State(state): State<AppState>,
@@ -406,7 +408,7 @@ pub async fn delete_file(
         (status = 429, body = ErrorBody),
         (status = 503, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn preview_file(
     State(state): State<AppState>,
@@ -447,7 +449,7 @@ pub async fn preview_file(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_firmware(
     State(state): State<AppState>,
@@ -497,7 +499,7 @@ pub async fn list_firmware(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn put_firmware_choice(
     State(state): State<AppState>,

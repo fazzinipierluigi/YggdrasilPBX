@@ -361,6 +361,16 @@ async fn unknown_asset_404() {
     ] {
         let response = get_v1(&format!("/api/v1/docs/{name}")).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{name}");
+        assert_eq!(
+            header_of(&response, header::X_CONTENT_TYPE_OPTIONS),
+            "nosniff",
+            "{name}"
+        );
+        assert_eq!(
+            header_of(&response, header::REFERRER_POLICY),
+            "no-referrer",
+            "{name}"
+        );
         assert!(
             header_of(&response, header::CONTENT_TYPE).starts_with("application/json"),
             "{name}"
@@ -454,4 +464,61 @@ async fn firewall_treats_docs_as_tenant_web() {
         let response = send(behind_firewall(state.clone(), trusted), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
     }
+}
+
+/// L'OpenAPI che la pagina mostra si può provare dalla pagina: ogni
+/// parametro `"in": "path"` compare come `{nome}` nel percorso (i parametri
+/// di query dichiarati come path bloccano il «Send» di Scalar), `limit` degli
+/// elenchi è di query, e dove un'operazione accetta Bearer e sessione il
+/// Bearer viene prima (Scalar costruisce l'esempio col primo requisito).
+#[test]
+fn openapi_parameters_and_security_order_fit_the_page() {
+    let document = serde_json::to_value(yggdrasil_server::api_v1::openapi()).unwrap();
+    let mut wrong = Vec::new();
+    let mut session_first = Vec::new();
+    for (path, item) in document["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            for parameter in operation["parameters"].as_array().into_iter().flatten() {
+                let name = parameter["name"].as_str().unwrap();
+                if parameter["in"] == "path" && !path.contains(&format!("{{{name}}}")) {
+                    wrong.push(format!("{method} {path}: {name}"));
+                }
+            }
+            let names: Vec<String> = operation["security"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|requirement| {
+                    requirement
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let bearer = names.iter().position(|name| name == "bearer");
+            let session = names.iter().position(|name| name == "session");
+            if let (Some(bearer), Some(session)) = (bearer, session)
+                && session < bearer
+            {
+                session_first.push(format!("{method} {path}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "parametri path fuori dal percorso: {wrong:?}"
+    );
+    assert!(
+        session_first.is_empty(),
+        "sessione prima del Bearer: {session_first:?}"
+    );
+    let limit = document["paths"]["/api/v1/users"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["name"] == "limit")
+        .unwrap();
+    assert_eq!(limit["in"], "query");
 }

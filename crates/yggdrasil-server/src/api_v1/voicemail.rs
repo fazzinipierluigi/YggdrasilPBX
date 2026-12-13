@@ -336,6 +336,7 @@ pub struct MessagePatchBody {
 
 /// Query dell'elenco delle caselle.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct BoxListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -348,6 +349,7 @@ pub struct BoxListQuery {
 
 /// Query dell'elenco dei messaggi.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct MessageListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
@@ -439,7 +441,7 @@ fn message_not_found(error: ServiceError) -> ApiError {
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_box(
     State(state): State<AppState>,
@@ -468,7 +470,7 @@ pub async fn get_box(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_box(
     State(state): State<AppState>,
@@ -508,7 +510,7 @@ pub async fn patch_box(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_boxes(
     State(state): State<AppState>,
@@ -547,7 +549,7 @@ pub async fn list_boxes(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list_messages(
     State(state): State<AppState>,
@@ -591,7 +593,7 @@ pub async fn list_messages(
         (status = 409, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn message_audio(
     State(state): State<AppState>,
@@ -650,7 +652,7 @@ pub async fn message_audio(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch_message(
     State(state): State<AppState>,
@@ -695,7 +697,7 @@ pub async fn patch_message(
         (status = 409, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_message(
     State(state): State<AppState>,

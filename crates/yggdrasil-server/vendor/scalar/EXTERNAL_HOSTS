@@ -6,6 +6,17 @@
 # configurazione dello script d'avvio (docs/boot.js). Il test
 # `bundle_hosts_are_listed` fallisce se il bundle porta un host che qui
 # manca: un aggiornamento si ferma lì finché qualcuno non scrive il motivo.
+#
+# Limite dell'estrazione (test e script): vede solo `http://` e `https://`
+# in minuscolo seguiti da lettere, cifre, `.` e `-`. Non vede `wss://` o
+# `ws://`, gli URL senza schema (`//host`), quelli in maiuscolo né quelli
+# composti a runtime da pezzi concatenati. L'elenco serve a fermare un
+# aggiornamento che porta host nuovi evidenti; la difesa vera è la CSP della
+# pagina, che il browser applica a qualunque URL il bundle costruisca.
+#
+# La riga «.» non è un host: l'estrazione prende il punto finale di
+# «https://.» in un testo d'errore del bundle, e il test lo vuole elencato
+# come ogni altra stringa estratta.
 . testo d'errore «must start with http:// or https://.», non un URL
 127.0.0.1 segnaposto dell'URI di ritorno OAuth2 e controllo «origine locale»; nessuna richiesta
 api-hub.com dati finti per gli esempi (generatore di valori casuali), solo testo

@@ -45,6 +45,12 @@ html.dark body.dark-mode {
   --scalar-font: var(--font-sans);
 }
 
+/* Scuro: il `--primary` del pannello è il verde scuro dei fondi dei
+   pulsanti; per testo e link sul fondo scuro lo si schiarisce. */
+html.dark body.dark-mode {
+  --scalar-color-accent: color-mix(in oklch, var(--primary), white 35%);
+}
+
 body {
   font-family: var(--font-sans);
   background: var(--background);

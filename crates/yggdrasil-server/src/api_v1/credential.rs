@@ -64,7 +64,7 @@ pub struct CredentialBody {
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []), ("bearer" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_credential(
     State(state): State<AppState>,

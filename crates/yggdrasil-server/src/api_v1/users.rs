@@ -94,6 +94,7 @@ impl std::fmt::Debug for UserWithPassword {
 
 /// Parametri dell'elenco degli utenti.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct UserListQuery {
     /// Voci per pagina: da 1 a 200, predefinito 50.
     pub limit: Option<u32>,
