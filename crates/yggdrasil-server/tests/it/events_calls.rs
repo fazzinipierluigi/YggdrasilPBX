@@ -247,8 +247,9 @@ async fn ended_matches_stored_record() {
 
 /// Trasferimento cieco 100 → 101 → 102: dal `call.transferred` in poi la
 /// vista (anche quella dell'istantanea) dice che 101 ha lasciato la
-/// chiamata; il chiamante e il chiamato restano quelli dello storico, ma il
-/// filtro della Web CTI non considera più 101 una parte.
+/// chiamata e che 102 ci è entrato; il chiamante e il chiamato restano quelli
+/// dello storico, ma il filtro della Web CTI considera parte 102 e non più
+/// 101.
 #[tokio::test]
 async fn transferer_leaves_the_call() {
     use yggdrasil_server::services::cti::{Topic, topic_of};
@@ -277,9 +278,18 @@ async fn transferer_leaves_the_call() {
             masked["data"]["call"]["transferred_out"], expected,
             "{kind}"
         );
+        let joined = if index >= at {
+            serde_json::json!(["102"])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(call["transferred_in"], joined, "{kind}");
+        assert_eq!(masked["data"]["call"]["transferred_in"], joined, "{kind}");
         let data = &full["data"];
         let for_101 = topic_of(kind, data, "101", false, false);
         assert_eq!(for_101.is_some(), index < at, "{kind} per 101");
+        let for_102 = topic_of(kind, data, "102", false, false);
+        assert_eq!(for_102.is_some(), index >= at, "{kind} per 102");
         assert_eq!(
             topic_of(kind, data, "100", false, false),
             Some(Topic::Calls),

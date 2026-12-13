@@ -422,8 +422,9 @@ fn is_party(handle: &CallHandle, full: Option<&Value>, extension: &str) -> bool 
 
 /// `extension` è chi chiama, chi è chiamato o chi ha risposto nella vista
 /// `call` dell'istantanea degli eventi (solo la visibilità: chi ha messo in
-/// attesa lo dice il registro dei comandi, non questa vista), e non ha
-/// lasciato la chiamata trasferendola (`transferred_out`): dopo un
+/// attesa lo dice il registro dei comandi, non questa vista), oppure ha
+/// ricevuto la chiamata da un trasferimento (`transferred_in`); in ogni caso
+/// non l'ha lasciata trasferendola (`transferred_out`). Dopo un
 /// trasferimento chi chiama e chi è chiamato restano quelli dello storico.
 pub(crate) fn in_snapshot(call: &Value, extension: &str) -> bool {
     let is_extension = |party: &Value| {
@@ -437,7 +438,12 @@ pub(crate) fn in_snapshot(call: &Value, extension: &str) -> bool {
     if transferred_out {
         return false;
     }
-    call.get("caller").is_some_and(is_extension)
+    let transferred_in = call
+        .get("transferred_in")
+        .and_then(Value::as_array)
+        .is_some_and(|joined| joined.iter().any(|n| n.as_str() == Some(extension)));
+    transferred_in
+        || call.get("caller").is_some_and(is_extension)
         || call.get("callee").is_some_and(is_extension)
         || call.get("answered_by").and_then(Value::as_str) == Some(extension)
 }
@@ -1011,6 +1017,13 @@ pub(crate) mod tests {
         });
         assert!(!in_snapshot(&call, "212"));
         assert!(in_snapshot(&call, "213"));
+        assert!(!in_snapshot(&call, "214"));
+        // Chi riceve il trasferimento diventa una parte.
+        let mut handed = call.clone();
+        handed["transferred_in"] = serde_json::json!(["214"]);
+        assert!(in_snapshot(&handed, "214"));
+        assert!(!in_snapshot(&handed, "212"));
+        assert!(!in_snapshot(&handed, "215"));
         // Senza trasferimenti (o con un campo assente) le regole di prima.
         let mut before = call.clone();
         before["transferred_out"] = serde_json::json!([]);

@@ -51,6 +51,11 @@ pub struct CallEventView {
     /// `caller`, `callee` e `answered_by` restano quelli dello storico: chi
     /// è in questo elenco non è più una parte della chiamata in corso.
     pub transferred_out: Vec<String>,
+    /// Interni che hanno ricevuto la chiamata da un trasferimento (cieco o
+    /// con consultazione) e non l'hanno trasferita a loro volta: sono parti
+    /// della chiamata in corso anche se non sono `caller`, `callee` o
+    /// `answered_by`.
+    pub transferred_in: Vec<String>,
     /// RFC 3339; solo in `call.ended`, prima `null`.
     pub ended_at: Option<String>,
     /// Solo in `call.ended`, prima `null`.
@@ -188,6 +193,7 @@ mod tests {
                 callee: party("101"),
                 answered_by: None,
                 transferred_out: Vec::new(),
+                transferred_in: Vec::new(),
                 ended_at: None,
                 total_ms: None,
                 talk_ms: None,
