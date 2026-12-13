@@ -33,7 +33,10 @@ pub fn service_of(path: &str) -> Option<Service> {
     if is_segment(path, "/_prov") {
         return Some(Service::Provisioning);
     }
+    // Le rotte v1 della piattaforma sono web della piattaforma come il suo
+    // pannello (spec 8b §14); il resto di `/api/v1` resta web del tenant.
     if is_segment(path, "/platform")
+        || is_segment(path, "/api/v1/platform")
         || is_segment(path, "/setup")
         || path.starts_with("/api/platform_")
     {
@@ -100,6 +103,30 @@ mod tests {
             "/api/platform_ip_trunks",
         ] {
             assert_eq!(service_of(path), Some(Service::WebPlatform), "{path}");
+        }
+    }
+
+    /// Le rotte v1 della piattaforma sono web della piattaforma come
+    /// `/platform` (spec 8b §14); la documentazione e le altre rotte v1
+    /// restano web del tenant.
+    #[test]
+    fn v1_platform_paths_are_platform() {
+        for path in [
+            "/api/v1/platform",
+            "/api/v1/platform/security/access",
+            "/api/v1/platform/backup/files/x/file",
+            "/api/v1/platform/sip-tls",
+        ] {
+            assert_eq!(service_of(path), Some(Service::WebPlatform), "{path}");
+        }
+        for path in [
+            "/api/v1/docs",
+            "/api/v1/docs/scalar-1.0.0.js",
+            "/api/v1/openapi.json",
+            "/api/v1/users",
+            "/api/v1/platformx",
+        ] {
+            assert_eq!(service_of(path), Some(Service::WebTenant), "{path}");
         }
     }
 

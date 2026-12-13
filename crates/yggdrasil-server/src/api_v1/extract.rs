@@ -502,7 +502,7 @@ pub struct V1Query<T>(pub T);
 /// Nomi dei parametri di query della v1, per attribuire l'errore al campo.
 /// Quelli dei pezzi 1-6, poi quelli della configurazione del tenant (pezzo
 /// 7a, spec §7-§14: filtri degli elenchi e anteprima degli orari; pezzo 7b,
-/// spec §7-§15: filtri e anteprima della conservazione): i nomi
+/// spec §7-§15: filtri e anteprima della conservazione; pezzi 8a e 8b): i nomi
 /// nuovi stanno in fondo, così un messaggio che ne cita più d'uno si
 /// attribuisce come prima.
 const QUERY_FIELDS: &[&str] = &[
@@ -545,6 +545,14 @@ const QUERY_FIELDS: &[&str] = &[
     "sha256",
     "note",
     "size",
+    // Pezzo 8b: filtri delle reti, dei blocchi e degli eventi della
+    // sicurezza (`outcome` e `kind` ci sono già).
+    "zone",
+    "implicit",
+    "history",
+    "scope",
+    "source",
+    "ip",
 ];
 
 /// Campo a cui attribuire una query illeggibile: quello all'inizio del
@@ -781,6 +789,30 @@ const BODY_FIELDS: &[&str] = &[
     "allow_plain_http",
     "models",
     "note",
+    // Pezzo 8b: sicurezza, backup e SIP TLS della piattaforma (`note`,
+    // `enabled` e `source` ci sono già).
+    "network",
+    "zone",
+    "sip",
+    "web_tenant",
+    "web_platform",
+    "provisioning",
+    "ip",
+    "duration_s",
+    "scope",
+    "sip_password",
+    "sip_scan",
+    "web_login",
+    "prov_scan",
+    "ban_base_s",
+    "ban_max_s",
+    "repeat_memory_s",
+    "scheduled",
+    "time",
+    "keep",
+    "include_voicemail",
+    "tenant",
+    "confirm_restart",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del

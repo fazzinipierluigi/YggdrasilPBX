@@ -64,7 +64,7 @@ pub fn router(state: AppState) -> Router {
         .route("/platform/sip-tls", get(get_status).put(put_status))
         .route("/platform/sip-tls/reload", post(post_reload))
         .layer(axum::middleware::from_fn(
-            crate::security::rest::require_client_addr,
+            crate::platform_auth::require_client_addr,
         ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

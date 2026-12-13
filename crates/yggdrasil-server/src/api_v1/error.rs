@@ -43,7 +43,8 @@ pub struct ErrorDetail {
     /// `method_not_allowed`, `user_required`, `token_expired`,
     /// `token_revoked`, `application_disabled`, `rate_limited`,
     /// `limit_reached`, `import_rejected`, `too_many_connections`,
-    /// `unavailable`, `insufficient_storage`, `internal`; dei comandi sulle chiamate
+    /// `unavailable`, `insufficient_storage`, `operation_failed`,
+    /// `restart_required`, `internal`; dei comandi sulle chiamate
     /// `extension_not_allowed`, `call_not_controllable`,
     /// `call_not_answered`, `not_a_party`, `already_held`, `not_held`,
     /// `transfer_in_progress`, `no_transfer`, `click_to_call_pending`,
@@ -228,6 +229,23 @@ impl ApiError {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, "validation", message).with_field(field)
     }
 
+    /// 500 `operation_failed`: un'operazione lunga (backup, ripristino,
+    /// installazione del certificato) non riuscita, con un messaggio nostro
+    /// che dice cosa è successo e cosa resta da fare (spec 8b §17.1).
+    pub fn operation_failed(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "operation_failed",
+            message,
+        )
+    }
+
+    /// 409 `restart_required` su `field`: l'operazione vuole la conferma di
+    /// un riavvio (spec 8b §10, §17.1).
+    pub fn restart_required(field: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "restart_required", message).with_field(field)
+    }
+
     /// 500: dettagli solo nel log.
     pub fn internal() -> Self {
         Self::new(
@@ -331,10 +349,14 @@ impl From<ServiceError> for ApiError {
             ServiceError::HostHeld { .. } => {
                 Self::new(status, "conflict", "L'host è già usato da un altro trunk.")
             }
-            ServiceError::LockOut { .. } => Self::new(
+            // Il messaggio dice quale indirizzo resterebbe fuori, come il
+            // pannello (spec 8b §17.1).
+            ServiceError::LockOut { ip } => Self::new(
                 status,
                 "conflict",
-                "Il salvataggio escluderebbe questo indirizzo dal servizio.",
+                format!(
+                    "Il salvataggio escluderebbe il tuo indirizzo {ip} dal pannello della piattaforma."
+                ),
             ),
             ServiceError::Modified => Self::new(
                 status,
@@ -473,6 +495,38 @@ mod tests {
         assert_eq!(error.code, "insufficient_storage");
         assert_eq!(error.message, "Servono 10 MiB, ne restano 2.");
         assert_eq!(error.field, None);
+    }
+
+    #[test]
+    fn lockout_message_has_ip() {
+        let error = ApiError::from(ServiceError::LockOut {
+            ip: "198.51.100.7".to_string(),
+        });
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "conflict");
+        assert_eq!(
+            error.message,
+            "Il salvataggio escluderebbe il tuo indirizzo 198.51.100.7 dal pannello della piattaforma."
+        );
+        assert_eq!(error.field, None);
+    }
+
+    #[test]
+    fn operation_failed_is_500() {
+        let error = ApiError::operation_failed("Backup non riuscito.");
+        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code, "operation_failed");
+        assert_eq!(error.message, "Backup non riuscito.");
+        assert_eq!(error.field, None);
+    }
+
+    #[test]
+    fn restart_required_is_409_with_field() {
+        let error = ApiError::restart_required("confirm_restart", "Serve il riavvio.");
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "restart_required");
+        assert_eq!(error.field, Some("confirm_restart"));
+        assert_eq!(error.message, "Serve il riavvio.");
     }
 
     #[test]

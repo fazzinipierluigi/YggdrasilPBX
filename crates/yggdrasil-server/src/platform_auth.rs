@@ -31,6 +31,18 @@ fn unauthorized_clearing_cookie(raw_jar: CookieJar) -> Response {
         .into_response()
 }
 
+/// Le modifiche (tutto tranne `GET`) senza `ClientAddr` sono rifiutate con
+/// 403: senza l'IP il controllo anti-chiusura fuori non si può fare, e `None`
+/// vale solo per la TUI.
+pub async fn require_client_addr(request: Request, next: Next) -> Response {
+    if request.method() != axum::http::Method::GET
+        && request.extensions().get::<crate::ClientAddr>().is_none()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
+}
+
 pub async fn authenticate_platform_admin(
     State(state): State<AppState>,
     jar: SignedCookieJar,

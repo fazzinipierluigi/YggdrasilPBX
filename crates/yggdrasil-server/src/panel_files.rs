@@ -773,7 +773,7 @@ pub fn platform_router(state: AppState) -> Router {
         )
         .route("/platform/firmware/check", post(firmware_check))
         .layer(middleware::from_fn(
-            crate::security::rest::require_client_addr,
+            crate::platform_auth::require_client_addr,
         ))
         .layer(middleware::from_fn_with_state(
             state.clone(),

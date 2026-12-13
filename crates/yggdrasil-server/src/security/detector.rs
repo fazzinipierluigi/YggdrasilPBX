@@ -89,9 +89,27 @@ pub enum Outcome {
     Ban { rule: BanRule, scope: BanScope },
 }
 
+impl Outcome {
+    /// Nome stabile dell'esito, come lo mostrano la pagina «Eventi» e la v1
+    /// (spec 8b §8.4).
+    pub fn name(self) -> &'static str {
+        match self {
+            Outcome::Counted => "contato",
+            Outcome::IgnoredTrusted => "ignorato_fidato",
+            Outcome::IgnoredDisabled => "ignorato_spento",
+            Outcome::IgnoredGlobalAcl => "ignorato_acl",
+            Outcome::Remembered => "ricordato",
+            Outcome::Ban { .. } => "blocco",
+        }
+    }
+}
+
 /// Riga della pagina «Eventi».
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventRow {
+    /// Numero crescente dell'evento, assegnato dall'anello: parte da 1 e
+    /// riparte con il processo (cursore degli eventi della v1, spec 8b §8.4).
+    pub seq: u64,
     pub at: jiff::Timestamp,
     /// `"sip"`, `"web"`, `"api"` o `"provisioning"`.
     pub source: &'static str,
@@ -112,6 +130,8 @@ pub struct Detector {
     known: HashMap<IpAddr, Instant>,
     last_sweep: Option<Instant>,
     events: VecDeque<EventRow>,
+    /// `seq` dell'ultimo evento entrato nell'anello (0: nessuno).
+    last_seq: u64,
 }
 
 fn rule_window(settings: &SecuritySettings, rule: RuleId) -> Duration {
@@ -179,6 +199,7 @@ impl Detector {
         // nella memoria degli IP noti.
         if outcome != Outcome::Remembered {
             self.push_event(EventRow {
+                seq: 0,
                 at: jiff::Timestamp::now(),
                 source,
                 rule,
@@ -292,7 +313,11 @@ impl Detector {
         }
     }
 
-    fn push_event(&mut self, row: EventRow) {
+    /// Mette l'evento nell'anello con il `seq` successivo; oltre
+    /// [`MAX_EVENTS`] esce il più vecchio.
+    fn push_event(&mut self, mut row: EventRow) {
+        self.last_seq = self.last_seq.saturating_add(1);
+        row.seq = self.last_seq;
         if self.events.len() >= MAX_EVENTS {
             self.events.pop_front();
         }
@@ -356,5 +381,47 @@ mod tests {
                 Outcome::IgnoredTrusted
             );
         }
+    }
+
+    /// I nomi degli esiti sono quelli della pagina «Eventi» e della v1
+    /// (spec 8b §8.4): non cambiano.
+    #[test]
+    fn outcome_names_are_stable() {
+        let ban = Outcome::Ban {
+            rule: BanRule::WebLogin,
+            scope: BanScope::Web,
+        };
+        assert_eq!(Outcome::Counted.name(), "contato");
+        assert_eq!(Outcome::IgnoredTrusted.name(), "ignorato_fidato");
+        assert_eq!(Outcome::IgnoredDisabled.name(), "ignorato_spento");
+        assert_eq!(Outcome::IgnoredGlobalAcl.name(), "ignorato_acl");
+        assert_eq!(Outcome::Remembered.name(), "ricordato");
+        assert_eq!(ban.name(), "blocco");
+    }
+
+    /// Ogni evento dell'anello ha un `seq` crescente che parte da 1; quando
+    /// l'anello è pieno il più vecchio esce e la numerazione continua.
+    #[test]
+    fn event_seq_increases() {
+        let settings = SecuritySettings::default();
+        let snap = FirewallSnapshot::default();
+        let mut detector = Detector::new();
+        let now = Instant::now();
+        let ip: IpAddr = "198.51.100.41".parse().unwrap();
+        for _ in 0..3 {
+            detector.observe(Observation::WebLogin(ip), now, &snap, &settings);
+        }
+        let seqs: Vec<u64> = detector.recent_events().iter().map(|row| row.seq).collect();
+        assert_eq!(seqs, vec![3, 2, 1]);
+
+        // Oltre `MAX_EVENTS` il più vecchio esce; `seq` non riparte.
+        for _ in 0..MAX_EVENTS {
+            detector.observe(Observation::WebLogin(ip), now, &snap, &settings);
+        }
+        let events = detector.recent_events();
+        let total = u64::try_from(MAX_EVENTS).unwrap() + 3;
+        assert_eq!(events.len(), MAX_EVENTS);
+        assert_eq!(events.first().map(|row| row.seq), Some(total));
+        assert_eq!(events.last().map(|row| row.seq), Some(4));
     }
 }

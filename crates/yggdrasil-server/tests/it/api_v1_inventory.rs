@@ -14,8 +14,9 @@ use yggdrasil_acl::{PermissionDeclaration, PublicRoute, SelfRoute};
 use yggdrasil_server::AppState;
 use yggdrasil_server::api_v1::{V1_ROUTES, all_routes, openapi};
 
-/// Rotte che non compaiono nell'OpenAPI per costruzione: il documento stesso.
-const NOT_IN_OPENAPI: &str = "/api/v1/openapi.json";
+/// Rotte che non compaiono nell'OpenAPI per costruzione: il documento stesso
+/// (pezzo 8b: un elenco, a cui si aggiunge la pagina della documentazione).
+const NOT_IN_OPENAPI: &[&str] = &["/api/v1/openapi.json"];
 
 #[tokio::test]
 async fn openapi_is_public_and_valid_3_1() {
@@ -100,12 +101,14 @@ fn every_v1_route_is_documented_and_vice_versa() {
         })
         .collect();
     let routed: BTreeSet<String> = all_routes()
-        .filter(|route| route.path != NOT_IN_OPENAPI)
+        .filter(|route| !NOT_IN_OPENAPI.contains(&route.path))
         .map(|route| format!("{} {}", route.method, route.path))
         .collect();
     assert_eq!(routed, documented);
-    // Il documento stesso è nell'elenco delle rotte, anche se non descritto.
-    assert!(all_routes().any(|route| route.path == NOT_IN_OPENAPI));
+    // Le eccezioni sono nell'elenco delle rotte, anche se non descritte.
+    for path in NOT_IN_OPENAPI {
+        assert!(all_routes().any(|route| route.path == *path), "{path}");
+    }
 }
 
 /// Ogni operazione del tenant passa dall'estrattore che accetta il Bearer e
@@ -166,6 +169,10 @@ fn all_routes_contains_v1_routes() {
         yggdrasil_server::api_v1::provisioning::ROUTES,
         yggdrasil_server::api_v1::phone_files::ROUTES,
         yggdrasil_server::api_v1::platform_provisioning::ROUTES,
+        yggdrasil_server::api_v1::platform_security::ROUTES,
+        yggdrasil_server::api_v1::platform_backup::ROUTES,
+        yggdrasil_server::api_v1::platform_sip_tls::ROUTES,
+        yggdrasil_server::api_v1::docs::ROUTES,
     ];
     let expected = base.len() + modules.iter().map(|routes| routes.len()).sum::<usize>();
     assert_eq!(all.len(), expected);

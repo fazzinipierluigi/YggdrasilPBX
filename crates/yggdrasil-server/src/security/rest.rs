@@ -22,7 +22,7 @@
 //! Errori: 401 senza sessione di piattaforma, 404 per rete o blocco che non
 //! c'è, 409 con il testo anti-chiusura fuori, 422 con il messaggio del dominio.
 
-use super::detector::{EventRow, Outcome};
+use super::detector::EventRow;
 use crate::ClientAddr;
 use crate::platform_auth::PlatformAdminId;
 use crate::services::ServiceError;
@@ -103,17 +103,6 @@ struct EventView {
     detail: Option<String>,
 }
 
-pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
-    match outcome {
-        Outcome::Counted => "contato",
-        Outcome::IgnoredTrusted => "ignorato_fidato",
-        Outcome::IgnoredDisabled => "ignorato_spento",
-        Outcome::IgnoredGlobalAcl => "ignorato_acl",
-        Outcome::Remembered => "ricordato",
-        Outcome::Ban { .. } => "blocco",
-    }
-}
-
 impl From<EventRow> for EventView {
     fn from(row: EventRow) -> Self {
         Self {
@@ -121,7 +110,7 @@ impl From<EventRow> for EventView {
             source: row.source,
             rule: row.rule,
             ip: row.ip.to_string(),
-            outcome: outcome_name(row.outcome),
+            outcome: row.outcome.name(),
             detail: row.detail,
         }
     }
@@ -133,21 +122,6 @@ fn ctx(admin: PlatformAdminId, client: Extension<ClientAddr>) -> PlatformCtx {
         admin,
         ip: Some(client.0.0),
     }
-}
-
-/// Le modifiche (tutto tranne `GET`) senza `ClientAddr` sono rifiutate con
-/// 403: senza l'IP il controllo anti-chiusura fuori non si può fare, e `None`
-/// vale solo per la TUI.
-pub(crate) async fn require_client_addr(
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    if request.method() != axum::http::Method::GET
-        && request.extensions().get::<ClientAddr>().is_none()
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    next.run(request).await
 }
 
 async fn list_networks(State(state): State<AppState>) -> Result<Response, ServiceError> {
@@ -334,7 +308,9 @@ pub fn router(state: AppState) -> Router {
             get(get_settings).put(put_settings),
         )
         .route("/platform/security/check", get(run_check))
-        .layer(axum::middleware::from_fn(require_client_addr))
+        .layer(axum::middleware::from_fn(
+            crate::platform_auth::require_client_addr,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::platform_auth::authenticate_platform_admin,

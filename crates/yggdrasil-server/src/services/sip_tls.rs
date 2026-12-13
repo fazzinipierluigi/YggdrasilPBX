@@ -41,7 +41,7 @@ pub const GENERATION_FAILED: &str =
     "Rigenerazione della configurazione di Asterisk non riuscita: nulla è cambiato";
 
 /// Certificato installato, con le date in RFC 3339.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ActiveCertView {
     pub fingerprint: String,
     pub short: String,
@@ -57,14 +57,14 @@ pub struct ActiveCertView {
 }
 
 /// Ultimo tentativo fallito, senza contenuto dei file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct LastErrorView {
     pub at: String,
     pub message: String,
 }
 
 /// Vista di `GET /platform/sip-tls` (spec §14.2). Mai la chiave né il PEM.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SipTlsStatus {
     pub enabled: bool,
     pub source: Option<CertSource>,

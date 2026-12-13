@@ -45,7 +45,7 @@ const UNVERIFIABLE: &str = "servizio non in esecuzione: non verificabile";
 pub use yggdrasil_ui::security::CHECK_TEXTS;
 
 /// Esito di un controllo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub enum CheckLevel {
     #[serde(rename = "ok")]
     Ok,
@@ -65,7 +65,7 @@ impl CheckLevel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CheckResult {
     pub id: u8,
     pub level: CheckLevel,

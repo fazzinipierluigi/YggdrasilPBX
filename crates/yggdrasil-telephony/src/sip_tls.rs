@@ -76,6 +76,7 @@ pub enum TrunkTransport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum CertSource {
     Panel,
@@ -165,6 +166,7 @@ pub fn find_ca_bundle(root: &Path) -> Option<PathBuf> {
 
 /// Uso del TLS di un tenant: conteggi per il rifiuto dello spegnimento.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TenantTlsUse {
     pub tenant: String,
     pub extensions: u32,

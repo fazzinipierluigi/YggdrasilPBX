@@ -22,7 +22,7 @@ use yggdrasil_telephony::recording::{RecordingMeta, RecordingOrigin, insert_reco
 use yggdrasil_telephony::voicemail::{Secret, VoicemailBox, set_box};
 
 /// Le 60 rotte vecchie tolte (spec §17), con i parametri del percorso.
-const OLD_ROUTES: [&str; 60] = [
+pub(crate) const OLD_ROUTES: [&str; 60] = [
     // Audio (5; il file resta nel pannello).
     "GET /{tenant}/sounds",
     "POST /{tenant}/sounds",
@@ -191,7 +191,7 @@ fn full_router(state: &yggdrasil_server::AppState) -> Router {
 
 /// Percorso concreto: `acme`, numero `101`, nome `prova`, id `r1`, canale
 /// `PJSIP-101-1`, interno `102`, messaggio `inbox/0`.
-fn concrete(path: &str) -> String {
+pub(crate) fn concrete(path: &str) -> String {
     path.replace("{tenant}", "acme")
         .replace("{number}", "101")
         .replace("{name}", "prova")
