@@ -75,6 +75,8 @@ pub const TENANT_INCLUDED: &[&str] = &[
     // Applicazioni e token dell'API v1: dei token solo l'hash del segreto.
     yggdrasil_auth::app_token::APPLICATIONS_COLLECTION,
     yggdrasil_auth::app_token::APP_TOKENS_COLLECTION,
+    // Token personali degli utenti: solo l'hash del segreto.
+    yggdrasil_auth::personal_token::PERSONAL_TOKENS_COLLECTION,
     // Webhook, con i segreti: un ripristino li rimette in funzione con il
     // segreto che il destinatario conosce (come i token col loro hash).
     yggdrasil_auth::webhook::WEBHOOKS_COLLECTION,
@@ -133,6 +135,22 @@ mod tests {
             yggdrasil_auth::app_token::APP_TOKENS_COLLECTION,
             "applications",
             "app_tokens",
+        ] {
+            assert_eq!(
+                classify(DbKind::Tenant, name),
+                Classification::Included,
+                "{name}"
+            );
+        }
+    }
+
+    /// I token personali entrano nel backup del tenant (c'è solo l'hash del
+    /// segreto).
+    #[test]
+    fn personal_tokens_are_backed_up() {
+        for name in [
+            yggdrasil_auth::personal_token::PERSONAL_TOKENS_COLLECTION,
+            "personal_tokens",
         ] {
             assert_eq!(
                 classify(DbKind::Tenant, name),

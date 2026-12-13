@@ -556,6 +556,8 @@ const QUERY_FIELDS: &[&str] = &[
     // Pezzo 9: registro delle consegne dei webhook.
     "status",
     "type",
+    // Pezzo 10: elenco dei token personali del tenant (`status` c'è già).
+    "user_id",
 ];
 
 /// Campo a cui attribuire una query illeggibile: quello all'inizio del
@@ -822,6 +824,10 @@ const BODY_FIELDS: &[&str] = &[
     "events",
     "keep_previous",
     "tenants",
+    // Pezzo 10: creazione di un token personale (`label` e `grants` ci sono
+    // già).
+    "expires_at",
+    "me_access",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del

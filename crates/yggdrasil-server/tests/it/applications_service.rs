@@ -171,7 +171,12 @@ async fn create_above_own_is_forbidden() {
     assert!(view.tokens.is_empty());
     let expected: Vec<Module> = Module::ALL
         .into_iter()
-        .filter(|m| !matches!(m, Module::Users | Module::Applications))
+        .filter(|m| {
+            !matches!(
+                m,
+                Module::Users | Module::Applications | Module::PersonalTokens
+            )
+        })
         .collect();
     assert_eq!(
         view.grants.iter().map(|g| g.module).collect::<Vec<_>>(),

@@ -71,6 +71,17 @@ pub enum CallScope {
     Only(String),
 }
 
+/// Perché un chiamante non ha l'ambito che serve (spec Fase 4, pezzo 10,
+/// §10): le rotte lo traducono con `From<ScopeDenied> for ApiError`. Lo usa
+/// anche `services::presence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeDenied {
+    /// Manca il permesso: 403 `forbidden`.
+    Forbidden,
+    /// Un token personale senza interno legato: 403 `extension_required`.
+    ExtensionRequired,
+}
+
 /// Ambito di un chiamante della v1: `All` con `CallControl: Scrittura`,
 /// altrimenti nessuno.
 pub fn scope_of(caller: &V1Caller) -> Option<CallScope> {

@@ -35,6 +35,7 @@ pub mod page;
 pub mod paging;
 pub mod parking;
 pub mod personal_contacts;
+pub mod personal_tokens;
 pub mod phones;
 pub mod platform_audit;
 pub mod platform_trunks;

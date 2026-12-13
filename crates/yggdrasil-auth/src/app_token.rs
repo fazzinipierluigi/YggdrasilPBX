@@ -20,9 +20,11 @@ pub const APPLICATIONS_COLLECTION: &str = "applications";
 /// Collezione dei token nel DB del tenant (`_id` = id del token).
 pub const APP_TOKENS_COLLECTION: &str = "app_tokens";
 
-/// Prefisso fisso dei token, riconoscibile da chi cerca segreti finiti in un
-/// repository.
+/// Prefisso fisso dei token delle applicazioni, riconoscibile da chi cerca
+/// segreti finiti in un repository.
 const TOKEN_PREFIX: &str = "yggt";
+/// Prefisso fisso dei token personali (spec Fase 4, pezzo 10, §8.1).
+const PERSONAL_TOKEN_PREFIX: &str = "yggp";
 /// Lunghezza dell'id del token: esadecimali minuscoli.
 const ID_LEN: usize = 16;
 /// Lunghezza del segreto: alfanumerici (≈ 256 bit).
@@ -149,14 +151,43 @@ pub fn hash_secret(secret: &str) -> String {
         .collect()
 }
 
-/// Parte pubblica del token, mostrata negli elenchi: `yggt_<slug>_<id>`.
-pub fn token_prefix(slug: &str, id: &str) -> String {
-    format!("{TOKEN_PREFIX}_{slug}_{id}")
+/// Di chi è il token: l'applicazione (`yggt`) o una persona (`yggp`). Il
+/// prefisso dice all'ingresso in quale collezione cercarlo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Application,
+    Personal,
 }
 
-/// Token nuovo del tenant `slug`: id e segreto da un generatore
-/// crittografico.
+impl TokenKind {
+    /// Prefisso fisso del valore del token.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            TokenKind::Application => TOKEN_PREFIX,
+            TokenKind::Personal => PERSONAL_TOKEN_PREFIX,
+        }
+    }
+}
+
+/// Parte pubblica del token, mostrata negli elenchi: `yggt_<slug>_<id>`.
+pub fn token_prefix(slug: &str, id: &str) -> String {
+    token_prefix_of(TokenKind::Application, slug, id)
+}
+
+/// Parte pubblica di un token di `kind`: `yggt_<slug>_<id>` o
+/// `yggp_<slug>_<id>`.
+pub fn token_prefix_of(kind: TokenKind, slug: &str, id: &str) -> String {
+    format!("{}_{slug}_{id}", kind.prefix())
+}
+
+/// Token nuovo di un'applicazione del tenant `slug`: id e segreto da un
+/// generatore crittografico.
 pub fn generate_token(slug: &TenantSlug) -> NewTokenValue {
+    generate_token_of(TokenKind::Application, slug)
+}
+
+/// Token nuovo di `kind` del tenant `slug`.
+pub fn generate_token_of(kind: TokenKind, slug: &TenantSlug) -> NewTokenValue {
     let mut rng = rand::rngs::OsRng;
     let id: String = (0..ID_LEN / 2)
         .map(|_| format!("{:02x}", rng.r#gen::<u8>()))
@@ -167,19 +198,24 @@ pub fn generate_token(slug: &TenantSlug) -> NewTokenValue {
         .map(char::from)
         .collect();
     NewTokenValue {
-        value: format!("{}_{secret}", token_prefix(slug.as_str(), &id)),
+        value: format!("{}_{secret}", token_prefix_of(kind, slug.as_str(), &id)),
         secret_hash: hash_secret(&secret),
         id,
     }
 }
 
-/// Legge un token: `None` se la forma non è quella dei Valori (prefisso,
-/// slug valido, id di 16 esadecimali minuscoli, segreto di 43 alfanumerici,
-/// niente parti in più).
+/// Legge un token di un'applicazione: `None` se la forma non è quella dei
+/// Valori (prefisso, slug valido, id di 16 esadecimali minuscoli, segreto di
+/// 43 alfanumerici, niente parti in più).
 pub fn parse_token(raw: &str) -> Option<ParsedToken<'_>> {
+    parse_token_of(TokenKind::Application, raw)
+}
+
+/// Legge un token di `kind`: un token dell'altro tipo non si legge.
+pub fn parse_token_of(kind: TokenKind, raw: &str) -> Option<ParsedToken<'_>> {
     let mut parts = raw.split('_');
     let (prefix, slug, id, secret) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || prefix != TOKEN_PREFIX {
+    if parts.next().is_some() || prefix != kind.prefix() {
         return None;
     }
     TenantSlug::parse(slug).ok()?;
@@ -242,6 +278,38 @@ mod tests {
         let other = generate_token(&slug());
         assert_ne!(other.id, token.id);
         assert_ne!(other.value, token.value);
+    }
+
+    /// Un token personale (`yggp_`) si legge solo come `Personal`, uno di
+    /// applicazione solo come `Application`; il prefisso pubblico segue il
+    /// tipo.
+    #[test]
+    fn token_kind_roundtrip_and_no_cross_parse() {
+        assert_eq!(TokenKind::Application.prefix(), "yggt");
+        assert_eq!(TokenKind::Personal.prefix(), "yggp");
+
+        let personal = generate_token_of(TokenKind::Personal, &slug());
+        assert!(personal.value.starts_with("yggp_acme-corp_"));
+        assert_eq!(personal.value.split('_').count(), 4);
+        assert!(parse_token(&personal.value).is_none());
+        assert!(parse_token_of(TokenKind::Application, &personal.value).is_none());
+        let parsed = parse_token_of(TokenKind::Personal, &personal.value).unwrap();
+        assert_eq!(parsed.slug, "acme-corp");
+        assert_eq!(parsed.id, personal.id);
+        assert!(parsed.matches(&personal.secret_hash));
+        assert_eq!(
+            token_prefix_of(TokenKind::Personal, parsed.slug, parsed.id),
+            format!("yggp_acme-corp_{}", personal.id)
+        );
+
+        let application = generate_token(&slug());
+        assert!(application.value.starts_with("yggt_acme-corp_"));
+        assert!(parse_token_of(TokenKind::Personal, &application.value).is_none());
+        assert!(parse_token_of(TokenKind::Application, &application.value).is_some());
+        assert_eq!(
+            token_prefix(slug().as_str(), &application.id),
+            token_prefix_of(TokenKind::Application, "acme-corp", &application.id)
+        );
     }
 
     #[test]

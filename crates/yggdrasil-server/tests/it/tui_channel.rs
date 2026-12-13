@@ -7410,7 +7410,8 @@ async fn applications_ops_follow_permissions() {
         .collect();
     assert!(!modules.contains(&"Users"), "{list}");
     assert!(!modules.contains(&"Applications"), "{list}");
-    assert_eq!(modules.len(), Module::ALL.len() - 2, "{list}");
+    assert!(!modules.contains(&"PersonalTokens"), "{list}");
+    assert_eq!(modules.len(), Module::ALL.len() - 3, "{list}");
     for op in [
         Op::ApplicationGet { id: id.clone() },
         Op::ApplicationCreate {

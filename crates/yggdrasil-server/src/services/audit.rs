@@ -135,6 +135,13 @@ pub const WEBHOOK_PING: &str = "webhook.ping";
 pub const WEBHOOK_DELIVERY_RETRY: &str = "webhook.delivery_retry";
 pub const WEBHOOK_SUSPEND: &str = "webhook.suspend";
 
+/// Token personali (Fase 4, pezzo 10, spec §15): il soggetto è
+/// `<username>: <id del token> (<etichetta>)`; per [`PERSONAL_TOKEN_REVOKE_ALL`]
+/// `<username>: <n> token`. Mai il valore del token, il segreto né l'hash.
+pub const PERSONAL_TOKEN_CREATE: &str = "personal_token.create";
+pub const PERSONAL_TOKEN_REVOKE: &str = "personal_token.revoke";
+pub const PERSONAL_TOKEN_REVOKE_ALL: &str = "personal_token.revoke_all";
+
 /// Comandi sulle chiamate (Fase 4, pezzo 5, spec §9.6): l'oggetto è
 /// `<id della chiamata> interno <interno>` (`-` senza interno), per
 /// [`CALLS_TRANSFER`] anche `modo blind|attended`. Mai il numero di
@@ -156,6 +163,12 @@ pub const PRESENCE_STATUS: &str = "presence.status";
 /// Nome d'attore di una richiesta fatta con un token: `applicazione:<id>`.
 pub fn application_actor(app_id: &str) -> String {
     format!("applicazione:{app_id}")
+}
+
+/// Nome d'attore di una richiesta fatta con un token personale:
+/// `personale:<user_id>:<token_id>`.
+pub fn personal_token_actor(user_id: &str, token_id: &str) -> String {
+    format!("personale:{user_id}:{token_id}")
 }
 
 /// Una voce del registro.
@@ -208,4 +221,21 @@ pub async fn list(db: &Database) -> Result<Vec<AuditEntry>, ServiceError> {
         );
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn personal_token_actor_shape() {
+        assert_eq!(
+            personal_token_actor("u-1", "0123456789abcdef"),
+            "personale:u-1:0123456789abcdef"
+        );
+        assert_eq!(application_actor("app-1"), "applicazione:app-1");
+        assert_eq!(PERSONAL_TOKEN_CREATE, "personal_token.create");
+        assert_eq!(PERSONAL_TOKEN_REVOKE, "personal_token.revoke");
+        assert_eq!(PERSONAL_TOKEN_REVOKE_ALL, "personal_token.revoke_all");
+    }
 }

@@ -10,7 +10,7 @@
 //! [`platform_provisioning`]; pezzo 8b: [`platform_security`],
 //! [`platform_backup`], [`platform_sip_tls`] e [`docs`], la pagina della
 //! documentazione, che non sta nell'OpenAPI; pezzo 9: [`webhooks`] e
-//! [`platform_webhooks`]).
+//! [`platform_webhooks`]; pezzo 10: [`me_tokens`] e [`personal_tokens`]).
 //! Da lì nascono il router e i controlli d'inventario (ogni
 //! rotta è nell'OpenAPI e dichiara il permesso): aggiungere una rotta v1 vuol
 //! dire aggiungere una riga a una di quelle liste, il suo `#[utoipa::path]`
@@ -61,10 +61,12 @@ pub mod extensions;
 mod extract;
 pub mod ivrs;
 pub mod me;
+pub mod me_tokens;
 mod page;
 pub mod paging;
 pub mod parking;
 pub mod personal;
+pub mod personal_tokens;
 pub mod phone_files;
 pub mod phones;
 pub mod platform;
@@ -939,6 +941,8 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(platform_sip_tls::ROUTES)
         .chain(webhooks::ROUTES)
         .chain(platform_webhooks::ROUTES)
+        .chain(me_tokens::ROUTES)
+        .chain(personal_tokens::ROUTES)
         .chain(docs::ROUTES)
 }
 
@@ -972,6 +976,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(platform_sip_tls::Doc::openapi());
     document.merge(webhooks::Doc::openapi());
     document.merge(platform_webhooks::Doc::openapi());
+    document.merge(me_tokens::Doc::openapi());
+    document.merge(personal_tokens::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(
