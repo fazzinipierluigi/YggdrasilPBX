@@ -21079,10 +21079,11 @@ echo "== f4k. webhook nella v1: contratto, reti della piattaforma, creazione, pr
 # f4k-elenco (Applications: Elenco), prefisso f4k.
 #
 # Scostamenti dalla spec (§25):
-# - caso 14: f4kquery (la query dell'URL) manca da log, audit e dalle risposte
-#   che non portano l'URL del webhook; le risposte che lo portano (creazione,
-#   lettura, elenco, PATCH, rotazione) sono fuori dal controllo perché l'URL è
-#   la risorsa stessa;
+# - caso 14: f4kquery (la query dell'URL) manca da log, audit e risposte,
+#   salvo il campo url delle risposte che portano il webhook (creazione,
+#   lettura, elenco, PATCH, rotazione): l'URL è la risorsa stessa. I segreti
+#   si cercano in tutte le risposte, salvo il campo secret della creazione e
+#   della rotazione;
 # - caso 14: la cancellazione di /full precede la lettura dell'audit (la voce
 #   webhook.delete deve esserci), il resto della pulizia è nel caso 15;
 # - caso 9: dopo la pulizia il servizio si riavvia ancora, perché il
@@ -21132,16 +21133,47 @@ except Exception:
 print(text[:300].replace("\n", " "))
 ' "/root/ui-f4k-$1.body" 2>/dev/null || echo
 }
-# f4k_keep <nome> <stato> <percorso>: intestazioni e corpo della risposta in
-# $f4k_tmp/risposte.txt (il caso 14 vi cerca segreti e f4kquery), tranne le
-# risposte 2xx che portano il webhook (percorso …/webhooks, …/webhooks/{id} o
-# …/secret): hanno l'URL, e quella di creazione e rotazione il segreto.
+# f4k_keep <nome> <stato> <metodo> <percorso>: intestazioni e corpo della
+# risposta in $f4k_tmp/risposte.txt, dove il caso 14 cerca segreti, whsec_ e
+# f4kquery. Le risposte 2xx che portano il webhook (…/webhooks,
+# …/webhooks/{id}, …/secret: creazione, lettura, elenco, PATCH, rotazione)
+# entrano senza il campo url, che per contratto è la risorsa stessa e porta la
+# query; la creazione e la rotazione (POST) anche senza il campo secret, che
+# per contratto mostrano una volta. Tutto il resto del corpo resta nella
+# ricerca: un segreto altrove (anche nel GET, nell'elenco o nel PATCH) la fa
+# fallire.
 f4k_keep() {
-    local re='/webhooks(/[^/?]+(/secret)?)?(\?.*)?$'
-    if [[ $2 == 2* ]] && [[ $3 =~ $re ]]; then
+    local re='/webhooks(/[^/?]+(/secret)?)?(\?.*)?$' drop=url
+    if [[ $2 == 2* ]] && [[ $4 =~ $re ]]; then
+        if [ "$3" = POST ]; then
+            drop=url,secret
+        fi
+        {
+            cat "/root/ui-f4k-$1.headers" 2>/dev/null
+            f4k_without "/root/ui-f4k-$1.body" "$drop"
+        } >>"$f4k_tmp/risposte.txt" || true
         return 0
     fi
     cat "/root/ui-f4k-$1.headers" "/root/ui-f4k-$1.body" >>"$f4k_tmp/risposte.txt" 2>/dev/null || true
+}
+# f4k_without <file JSON> <chiavi separate da virgole>: il JSON senza quelle
+# chiavi a ogni livello; un corpo che non è JSON passa intero.
+f4k_without() {
+    python3 -c '
+import json, sys
+raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+drop = set(sys.argv[2].split(","))
+def strip(x):
+    if isinstance(x, dict):
+        return {k: strip(v) for k, v in x.items() if k not in drop}
+    if isinstance(x, list):
+        return [strip(v) for v in x]
+    return x
+try:
+    print(json.dumps(strip(json.loads(raw)), ensure_ascii=False))
+except ValueError:
+    print(raw)
+' "$1" "$2" 2>/dev/null || true
 }
 # f4k_req <cookie|-> <nome> <metodo> <percorso> [JSON]: v1 col nome
 # prefissato da f4k-, diagnostica sullo stderr, risposta tenuta; stampa il
@@ -21149,7 +21181,7 @@ f4k_keep() {
 f4k_req() {
     local status
     status=$(v1 "f4k-$2" "$3" "$4" "$1" "${@:5}")
-    f4k_keep "$2" "$status" "$4"
+    f4k_keep "$2" "$status" "$3" "$4"
     f4k_show "$2" "$status" >&2
     echo "$status"
 }
@@ -21174,7 +21206,7 @@ f4k_q() {
 f4k_tok() {
     local status
     status=$(ui_request "f4k-$1" -X "$2" -H "@$f4k_auth" "$ui_base$3")
-    f4k_keep "$1" "$status" "$3"
+    f4k_keep "$1" "$status" "$2" "$3"
     f4k_show "$1" "$status" >&2
     echo "$status"
 }
@@ -21250,8 +21282,10 @@ f4k_pull() {
 }
 # f4k_eval <espressione Python> [file JSON…]: valuta l'espressione con
 # rows (tutte le richieste del destinatario all'ultimo f4k_pull), r (quelle
-# dopo $f4k_mark), f (i file JSON dati, in ordine) e t(s) (secondi Unix di un
-# istante RFC 3339); stampa il valore, o nulla.
+# dopo $f4k_mark), pings (quelle di r con corpo webhook.ping: un evento
+# tardivo, per esempio un extension.state, non conta), f (i file JSON dati, in
+# ordine) e t(s) (secondi Unix di un istante RFC 3339); stampa il valore, o
+# nulla.
 f4k_eval() {
     python3 -c '
 import datetime, json, sys
@@ -21265,6 +21299,7 @@ for line in open(sys.argv[3]):
     except ValueError:
         pass
 r = [x for x in rows if x["n"] > mark]
+pings = [x for x in r if isinstance(x.get("json"), dict) and x["json"].get("type") == "webhook.ping"]
 f = [json.load(open(p)) for p in sys.argv[4:]]
 print(eval(sys.argv[2]))
 ' "$f4k_mark" "$1" "$f4k_tmp/rx.jsonl" "${@:2}" 2>/dev/null || true
@@ -21642,11 +21677,11 @@ check "POST …/ping -> 200, delivered, kind ping, un tentativo con status_code 
     test "$ui_status $(f4k_get prova-1 '(d["status"], d["kind"], d["type"], d["attempts_count"], [(a["status_code"], a["error"]) for a in d["attempts"]], d["event_id"])')" \
     = "200 ('delivered', 'ping', 'webhook.ping', 1, [(200, None)], None)"
 check "il destinatario ha ricevuto la prova su /hook con la query e webhook-id = $f4k_ping_id" \
-    f4k_received '[(x["path"], x["has_query"], x["headers"]["webhook-id"]) for x in r] == [("/hook", True, "'"$f4k_ping_id"'")]'
+    f4k_received '[(x["path"], x["has_query"], x["headers"]["webhook-id"]) for x in pings] == [("/hook", True, "'"$f4k_ping_id"'")]'
 check "timestamp entro 30 s, firma valida col segreto 1 (una sola voce), intestazioni giuste" \
-    f4k_received 'len(r) == 1 and r[0]["ts_skew"] is not None and r[0]["ts_skew"] <= 30 and r[0]["sig"] == [[1]] and r[0]["headers"]["user-agent"].startswith("Yggdrasil-Webhooks/") and r[0]["headers"]["yggdrasil-event"] == "webhook.ping" and r[0]["headers"]["yggdrasil-attempt"] == "1" and r[0]["headers"]["content-type"] == "application/json" and r[0]["method"] == "POST"'
+    f4k_received 'len(pings) == 1 and pings[0]["ts_skew"] is not None and pings[0]["ts_skew"] <= 30 and pings[0]["sig"] == [[1]] and pings[0]["headers"]["user-agent"].startswith("Yggdrasil-Webhooks/") and pings[0]["headers"]["yggdrasil-event"] == "webhook.ping" and pings[0]["headers"]["yggdrasil-attempt"] == "1" and pings[0]["headers"]["content-type"] == "application/json" and pings[0]["method"] == "POST"'
 check "corpo: busta con id della consegna, type webhook.ping, tenant $tenant_slug e data con webhook e applicazione" \
-    f4k_received '(r[0]["json"]["id"], r[0]["json"]["type"], r[0]["json"]["tenant"], r[0]["json"]["data"]) == ("'"$f4k_ping_id"'", "webhook.ping", "'"$tenant_slug"'", {"webhook_id": "'"$f4k_wh_app"'", "application_id": "'"$f4k_app_id"'"})'
+    f4k_received '(pings[0]["json"]["id"], pings[0]["json"]["type"], pings[0]["json"]["tenant"], pings[0]["json"]["data"]) == ("'"$f4k_ping_id"'", "webhook.ping", "'"$tenant_slug"'", {"webhook_id": "'"$f4k_wh_app"'", "application_id": "'"$f4k_app_id"'"})'
 
 echo "-- 6. eventi: il provider chiama $f4k_did da $f4k_caller, $f4k_ext risponde; f4k-app riceve call.started, call.ringing, call.answered, call.ended (chiamante mascherato) ed extension.state; /full gli stessi call.* col numero completo"
 check "destinatario riletto, segno di partenza" f4k_mark_now
@@ -21739,7 +21774,7 @@ ui_status=$(f4k_ping prova-tls "$f4k_wh_path_app")
 check "la prova con la CA nell'archivio e il servizio riavviato -> delivered con status_code 200 (stato $ui_status)" \
     test "$ui_status $(f4k_get prova-tls '(d["status"], d["last_attempt"]["status_code"], d["last_attempt"]["error"])')" = "200 ('delivered', 200, None)"
 check "il destinatario ha ricevuto la prova in HTTPS su /hook con la query, firma valida col segreto 1" \
-    f4k_received 'len(r) == 1 and (r[0]["scheme"], r[0]["path"], r[0]["has_query"], r[0]["sig"]) == ("https", "/hook", True, [[1]])'
+    f4k_received 'len(pings) == 1 and (pings[0]["scheme"], pings[0]["path"], pings[0]["has_query"], pings[0]["sig"]) == ("https", "/hook", True, [[1]])'
 ui_status=$(f4k_api url-http PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_url_app\"}")
 check "URL riportato a http://$SIPP_ALT_IP:$f4k_http_port/hook -> 200 (stato $ui_status)" \
     test "$ui_status $(f4k_get url-http 'd["url"] == "'"$f4k_url_app"'"')" = "200 True"
@@ -21774,7 +21809,7 @@ check "destinatario riletto, segno di partenza" f4k_mark_now
 ui_status=$(f4k_ping prova-ruotato "$f4k_wh_path_app")
 check "la prova dopo la rotazione -> 200 delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-ruotato 'd["status"]')" = "200 delivered"
 check "due firme: la prima valida col segreto nuovo (riga 3), la seconda col vecchio (riga 1)" \
-    f4k_received 'len(r) == 1 and r[0]["sig"] == [[3], [1]] and len(r[0]["headers"]["webhook-signature"].split()) == 2'
+    f4k_received 'len(pings) == 1 and pings[0]["sig"] == [[3], [1]] and len(pings[0]["headers"]["webhook-signature"].split()) == 2'
 ui_status=$(f4k_api ruota-due POST "$f4k_wh_path_app/secret" '{"keep_previous": false}')
 check "POST …/secret con keep_previous false -> 200, secret nuovo, nessun segreto precedente (stato $ui_status)" \
     test "$ui_status $(f4k_get ruota-due '(d["secret"].startswith("whsec_"), d["previous_secret_expires_at"])')" = "200 (True, None)"
@@ -21783,7 +21818,7 @@ check "il terzo segreto nuovo è nel file della sezione, riga 4, e al destinatar
 check "destinatario riletto, segno di partenza" f4k_mark_now
 ui_status=$(f4k_ping prova-ruotato-due "$f4k_wh_path_app")
 check "la prova -> 200 delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-ruotato-due 'd["status"]')" = "200 delivered"
-check "una sola firma, valida col segreto 4" f4k_received 'len(r) == 1 and r[0]["sig"] == [[4]] and len(r[0]["headers"]["webhook-signature"].split()) == 1'
+check "una sola firma, valida col segreto 4" f4k_received 'len(pings) == 1 and pings[0]["sig"] == [[4]] and len(pings[0]["headers"]["webhook-signature"].split()) == 1'
 
 echo "-- 12. spento e applicazione sospesa: nessuna consegna nuova (registro e destinatario), mentre /full continua a ricevere"
 check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
@@ -21877,7 +21912,7 @@ check "platform_audit: webhooks.networks.set dell'amministratore della piattafor
 check "nessuna voce dell'audit di webhook ha percorso o query nel soggetto" \
     test "$(grep -E '^'"$tenant_slug"' \{.*"action":"webhook\.' "$f4k_tmp/audit.txt" | grep -cE '"subject":"[^"]*(/hook|/full|\?)' || true)" = "0"
 printf '%s\n' f4kquery whsec_ >"$f4k_tmp/testi.txt"
-check "i segreti (lette dal file della sezione: $(grep -c . "$f4k_secrets")) e f4kquery assenti dalle risposte tenute ($(wc -l <"$f4k_tmp/risposte.txt") righe: né la creazione né la rotazione né il webhook)" \
+check "i segreti (lette dal file della sezione: $(grep -c . "$f4k_secrets")) e f4kquery assenti dalle risposte tenute ($(wc -l <"$f4k_tmp/risposte.txt") righe; delle risposte col webhook solo il campo url, e secret della creazione e della rotazione, restano fuori)" \
     test "$(f4k_leaks "$f4k_tmp/risposte.txt")" = "0"
 check "i segreti e f4kquery assenti dall'audit (voci intere)" test "$(f4k_leaks "$f4k_tmp/audit.txt")" = "0"
 check "i segreti assenti dal log di questa prova" test "$(grep -cF -f "$f4k_secrets" "$test_log" || true)" = "0"
