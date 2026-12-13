@@ -7,8 +7,9 @@
 //! è reale (sotto `flock`).
 
 use crate::api_v1_bearer::app_with_token;
+use crate::api_v1_personal_bearer::personal_token;
 use crate::api_v1_users::cookie_of;
-use crate::users_service::{Fx, add_user, fixture};
+use crate::users_service::{Fx, actor, add_role, add_user, fixture};
 
 use axum::Router;
 use axum::http::{Request, StatusCode, header};
@@ -649,5 +650,146 @@ fn openapi_documents_presence() {
         "state",
     ] {
         assert!(presence.get(field).is_some(), "Presence senza {field}");
+    }
+}
+
+// ------------------------------------------- token personali (pezzo 10)
+
+/// Token personale di un utente nuovo con `Presence` al livello `level`
+/// (tutti i permessi dell'utente, `PersonalTokens` per crearlo) e, se c'è,
+/// l'interno `extension` legato.
+async fn personal(fx: &Fx, username: &str, level: Level, extension: Option<&str>) -> Auth {
+    let role = format!("presenza-{username}");
+    add_role(
+        fx,
+        &role,
+        10,
+        &[
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::Presence, level),
+        ],
+    )
+    .await;
+    let id = add_user(fx, username, &[role.as_str()]).await;
+    if let Some(number) = extension {
+        fx.tenant
+            .db
+            .collection::<mongodb::bson::Document>(EXTENSIONS_COLLECTION)
+            .update_one(doc! {"_id": number}, doc! {"$set": {"user_id": &id}})
+            .await
+            .unwrap();
+    }
+    let actor = actor(fx, &id).await;
+    Auth::Bearer(personal_token(fx, &actor, None, false).await.value)
+}
+
+/// Spec §10.2: `PATCH` con un token personale solo sul proprio interno (un
+/// altro è 404, come un interno che non c'è), senza interno legato 403
+/// `extension_required`; l'audit ha l'attore del token.
+#[tokio::test]
+async fn personal_patch_own_only() {
+    let (fx, fake, router) = setup(true).await;
+    let caller = personal(&fx, "mario", Level::Scrittura, Some("100")).await;
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/presence/100",
+        &caller,
+        Some(json!({"dnd": true, "status": "away"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["extension"], json!("100"));
+    assert_eq!(reply.body["dnd"], json!(true));
+    assert_eq!(reply.body["status"], json!("away"));
+    let actors: Vec<String> = audit::list(&fx.tenant.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.action.starts_with("presence."))
+        .map(|entry| entry.user)
+        .collect();
+    assert_eq!(actors.len(), 2, "{actors:?}");
+    assert!(
+        actors.iter().all(|user| user.starts_with("personale:")),
+        "{actors:?}"
+    );
+    for path in ["/api/v1/presence/101", "/api/v1/presence/120"] {
+        let reply = send(&router, "PATCH", path, &caller, Some(json!({"dnd": true}))).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{path}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "not_found");
+    }
+    assert_eq!(
+        fake.requests().len(),
+        1,
+        "gli altri interni non toccano Asterisk"
+    );
+
+    let unlinked = personal(&fx, "luigi", Level::Scrittura, None).await;
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/presence/100",
+        &unlinked,
+        Some(json!({"status": "meeting"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.code(), "extension_required");
+    assert_eq!(
+        reply.body["error"]["message"],
+        json!("Nessun interno legato all'utente.")
+    );
+    // Il proprio interno è cambiato una volta sola.
+    let reply = send(&router, "GET", "/api/v1/presence/100", &unlinked, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["status"], json!("away"));
+}
+
+/// Spec §10.2: le letture della presenza con un token personale vedono
+/// tutti gli interni del tenant secondo il livello effettivo, con o senza
+/// interno legato.
+#[tokio::test]
+async fn personal_reads_all() {
+    let (fx, _fake, router) = setup(true).await;
+    let lister = personal(&fx, "mario", Level::Elenco, Some("100")).await;
+    let reply = send(&router, "GET", "/api/v1/presence", &lister, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(extensions_of(&reply), ["100", "101", "102"]);
+    // `Elenco` non basta per il dettaglio né per scrivere.
+    let reply = send(&router, "GET", "/api/v1/presence/100", &lister, None).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.code(), "forbidden");
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/presence/100",
+        &lister,
+        Some(json!({"status": "away"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.code(), "forbidden");
+
+    let reader = personal(&fx, "luigi", Level::Lettura, None).await;
+    let reply = send(&router, "GET", "/api/v1/presence", &reader, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(extensions_of(&reply), ["100", "101", "102"]);
+    for number in ["100", "101", "102"] {
+        let reply = send(
+            &router,
+            "GET",
+            &format!("/api/v1/presence/{number}"),
+            &reader,
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{number}: {}", reply.body);
+        assert_eq!(reply.body["extension"], json!(number));
     }
 }

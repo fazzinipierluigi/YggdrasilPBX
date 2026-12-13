@@ -36,6 +36,7 @@
 use super::ServiceError;
 use super::astdb::{AstDb, AstDbError, DndOp, DndReply, HotDesk};
 use super::audit;
+use super::call_control::ScopeDenied;
 use super::page::{Page, PageRequest};
 use crate::api_v1::V1Caller;
 use crate::events::EventBus;
@@ -93,17 +94,29 @@ pub enum PresenceScope {
     Only(String),
 }
 
-/// Ambito di un chiamante della v1: `All` con almeno `Presence: Elenco`
-/// (il livello della singola rotta lo controlla il router). Un token
-/// personale, finché il pezzo 10 non gli dà il solo proprio interno
-/// (`Only`), non ha ambito: 403.
-pub fn scope_of(caller: &V1Caller) -> Option<PresenceScope> {
-    if matches!(caller, V1Caller::Personal(_)) {
-        return None;
+/// Ambito di un chiamante della v1 su una rotta che chiede `Presence:
+/// needed` (pezzo 10, spec §10.2): `Forbidden` sotto il livello. Un token
+/// personale scrive (`write`) solo sul proprio interno (`Only`, gli altri
+/// sono 404), `ExtensionRequired` senza interno legato; le letture, e ogni
+/// rotta della sessione e delle applicazioni, sono `All`.
+pub fn scope_of(
+    caller: &V1Caller,
+    needed: Level,
+    write: bool,
+) -> Result<PresenceScope, ScopeDenied> {
+    if !caller.permits(Module::Presence, needed) {
+        return Err(ScopeDenied::Forbidden);
     }
-    caller
-        .permits(Module::Presence, Level::Elenco)
-        .then_some(PresenceScope::All)
+    match caller {
+        V1Caller::Personal(personal) if write => personal
+            .extension
+            .clone()
+            .map(PresenceScope::Only)
+            .ok_or(ScopeDenied::ExtensionRequired),
+        V1Caller::Personal(_) | V1Caller::Session { .. } | V1Caller::Application(_) => {
+            Ok(PresenceScope::All)
+        }
+    }
 }
 
 /// Presenza di un interno (spec §9.4, senza `state`: lo compone chi ha il
@@ -1200,22 +1213,62 @@ mod tests {
         assert!(!copy.seen("r0"));
     }
 
-    /// Provvisorio fino al proprio interno (Task 4 del pezzo 10): un token
-    /// personale non tocca la presenza, anche con `Presence: Scrittura`.
+    /// Token personale (pezzo 10, spec §10.2): la scrittura solo sul proprio
+    /// interno (`ExtensionRequired` senza), le letture su tutti; sotto il
+    /// livello `Forbidden`. Sessione e applicazione restano `All`.
     #[test]
-    fn personal_scope_closed_until_only() {
-        let personal = V1Caller::Personal(crate::services::personal_tokens::PersonalPrincipal {
-            user_id: "u1".to_string(),
-            username: "mario".to_string(),
-            token_id: "0123456789abcdef".to_string(),
-            prefix: "yggp_acme_0123456789abcdef".to_string(),
-            expires_at: mongodb::bson::DateTime::now(),
-            grants: None,
-            own: [(Module::Presence, Level::Scrittura)].into_iter().collect(),
-            me_access: true,
-            extension: Some("101".to_string()),
-        });
-        assert!(personal.permits(Module::Presence, Level::Scrittura));
-        assert_eq!(scope_of(&personal), None);
+    fn presence_scope_for_personal() {
+        use crate::services::call_control::tests::{application, personal, session};
+        let writer = [(Module::Presence, Level::Scrittura)];
+        let own = personal(&writer, Some("101"));
+        assert_eq!(
+            scope_of(&own, Level::Scrittura, true),
+            Ok(PresenceScope::Only("101".to_string()))
+        );
+        assert_eq!(scope_of(&own, Level::Elenco, false), Ok(PresenceScope::All));
+        assert_eq!(
+            scope_of(&own, Level::Lettura, false),
+            Ok(PresenceScope::All)
+        );
+        let unlinked = personal(&writer, None);
+        assert_eq!(
+            scope_of(&unlinked, Level::Scrittura, true),
+            Err(ScopeDenied::ExtensionRequired)
+        );
+        assert_eq!(
+            scope_of(&unlinked, Level::Lettura, false),
+            Ok(PresenceScope::All)
+        );
+        let reader = personal(&[(Module::Presence, Level::Elenco)], Some("101"));
+        assert_eq!(
+            scope_of(&reader, Level::Elenco, false),
+            Ok(PresenceScope::All)
+        );
+        assert_eq!(
+            scope_of(&reader, Level::Lettura, false),
+            Err(ScopeDenied::Forbidden)
+        );
+        assert_eq!(
+            scope_of(&reader, Level::Scrittura, true),
+            Err(ScopeDenied::Forbidden)
+        );
+
+        assert_eq!(
+            scope_of(&session(true), Level::Scrittura, true),
+            Ok(PresenceScope::All)
+        );
+        assert_eq!(
+            scope_of(&session(false), Level::Elenco, false),
+            Err(ScopeDenied::Forbidden)
+        );
+        let app = application(&[(Module::Presence, Level::Scrittura)]);
+        assert_eq!(
+            scope_of(&app, Level::Scrittura, true),
+            Ok(PresenceScope::All)
+        );
+        assert_eq!(
+            scope_of(&application(&[]), Level::Elenco, false),
+            Err(ScopeDenied::Forbidden)
+        );
     }
 }
