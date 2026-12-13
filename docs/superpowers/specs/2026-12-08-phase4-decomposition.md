@@ -305,6 +305,14 @@ Sottoscrizioni per applicazione: URL HTTPS, tipi di evento, segreto. Consegna fi
 marca temporale), tentativi con attesa crescente, sospensione dopo errori ripetuti, registro
 delle ultime consegne visibile da API e pannello. Stessi eventi e filtri del pezzo 3.
 
+Nota (2026-12-13): spec `docs/superpowers/specs/2026-12-13-phase4-webhooks-design.md`, pezzo
+**non diviso** (12 rotte v1, 8 task, sezione f4k). Due aggiunte rispetto a questo paragrafo: le
+**reti interne dei webhook**, che l'amministratore della piattaforma apre per tenant
+(`/api/v1/platform/webhook-networks`, unica eccezione alla regola «solo indirizzi pubblici e
+HTTPS» contro le SSRF), e la **prova** (`webhook.ping`) con il **nuovo tentativo a mano** dal
+registro. Firma nel formato Standard Webhooks; i webhook li gestiscono le persone con
+`Applications: Scrittura`, non le applicazioni col loro token.
+
 ### Pezzo 10 — Token personali
 
 L'utente crea e revoca i propri token dal suo profilo (API, pannello, TUI); un token personale ha
