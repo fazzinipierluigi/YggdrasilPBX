@@ -4921,3 +4921,178 @@ sopra.
   (come la f4i); la `f4k` rilanciata di fila su un container sano è verde.
 - Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
   (controlli a tempo delle registrazioni) e f4f (hint).
+
+## 2026-12-13 — Fase 4, pezzo 10: token personali; prova end-to-end f4l (Task 1-9)
+
+Pezzo 10 della Fase 4 (spec `docs/superpowers/specs/2026-12-13-phase4-personal-tokens-design.md`,
+piano `docs/superpowers/plans/2026-12-13-phase4-personal-tokens.md`, nessuna ADR nuova) completato
+sul branch `feat/phase4-personal-tokens`: token `yggp_…` creati dall'utente per sé, ingresso nella
+v1 e nel WebSocket, comandi e presenza solo sul proprio interno, ciclo di vita con l'utente,
+amministratore che vede e revoca, pannello, TUI e prova f4l. Nove task invece degli otto del §30
+della spec (Ruling 1 del piano). Task 1 (`edd79af`): contratti, modulo `PersonalTokens`, seed 13,
+migrazione 6, ricognizione. Task 2 (`c191fd4`): servizio e ciclo di vita. Task 3 (`8bb1b62`,
+`9f5a6d4`, worktree A): ingresso v1, estrattori, WebSocket. Task 4 (`e5e0e71`): `scope_of` con
+`Only` per chiamate e presenza. Task 5 (`5aeafe0`): 7 rotte v1. Task 6 (`e7bd93b`, `9581c50`,
+worktree B): pannello. Task 7 (`4f265a2`, `6a7822c`): TUI, con un giro di correzioni. Task 8
+(`75bd173`): sezione f4l. Revisione finale (nessun Critical, 2 Important, 3 Minor) e ondata di
+correzioni F-1 (`3d59065`, `43be48a`, `de0e7d3`). Task 9: prove complete e documenti.
+
+Decisioni (Ruling della spec, del piano e del registro):
+- Ruling 1-23 della spec: pezzo non diviso; modulo RBAC `PersonalTokens` con il solo `Scrittura`
+  significativo (seed 13: `tenant-admin`); scadenza obbligatoria entro 366 giorni; livello
+  effettivo = minimo fra le voci del token e i livelli **correnti** dei ruoli dell'utente,
+  «tutti i miei permessi» dinamico, mai il breakglass; `Users`, `Applications` e `PersonalTokens`
+  mai concessi e gestione di identità e token solo con la sessione (`session_required`);
+  disattivazione e perdita di `PersonalTokens` sospendono, reimpostazione della password revoca,
+  cancellazione cancella, cambio della propria password non tocca; proprio interno = interno
+  legato (`extensions.user_id`); presenza: scritture solo sul proprio, letture di tutti; `me_access`
+  fuori dal RBAC; prefisso `yggp_`, collezione `personal_tokens`, chiave `personal:<id>` per
+  secchiello e ultimo uso, attore d'audit `personale:<user_id>:<token_id>`; 10 token attivi per
+  utente e 500 per tenant; nessun `PATCH`; pannello con scadenze fisse (7, 30, 90, 180, 365) e due
+  pagine, TUI con le stesse due schermate.
+- Ruling 1-12 del piano: nove task con pannello (Task 6) e TUI (Task 7) separati; la navigazione
+  della TUI in `menu_for` e non in `tenant_nav`; i test del WebSocket in
+  `tests/it/api_v1_events_conn.rs`; `scope_of` prende il livello della rotta e restituisce
+  `Result<CallScope, ScopeDenied>` (anche `presence::scope_of`); un token personale 403 da
+  `scope_of` fra il Task 3 e il 4; i file nuovi e `ScopeDenied` creati nel Task 1; coppie parallele
+  3∥6, 4∥5, 7∥8; prove f4l dopo il Task 7; `personal_token.revoke_all` solo se si revoca almeno un
+  token; le 13 rotte su `V1Me` con `bearer` e `session` nell'OpenAPI; `user_levels` e
+  `require_within` `pub(super)`; prove su debian-12 e alpine-3.22 in sequenza e 16s esclusa.
+- Ruling P1-P16 della scansione pre-flight: i tre test che contano i moduli concedibili alle
+  applicazioni aggiornati (P1); `me_tokens::ROUTES` e `personal_tokens::ROUTES` nell'inventario
+  (P2); attese dei gruppi del pannello (P3); testi dei dialoghi in `yggdrasil-ui/src/users.rs`
+  (P4); mappatura degli errori propria del pannello, senza `manage_error` delle applicazioni (P5);
+  `TokenShown` `pub(crate)` con `value: String` (P6); i controlli e2e esistenti che contano seed e
+  moduli portati a 13 e a 23 (P7); descrizione dello schema `bearer` nel Task 5 (P8);
+  `personal_bearer_never_reaches_session_only` con un codice esatto per rotta (P9); ordine
+  permesso → corpo → limiti (P10); «token inutile» dopo aver tolto le voci `Nessuno` (P11); il
+  Task 8 chiude con `bash -n` (P12); test della TUI e del canale nel Task 7 (P13); sonda delle
+  server function nel Task 6 (P14); elenco e dettaglio delle chiamate restano `All` per un token
+  fra il Task 3 e il 4 (P15, chiuso dal Task 4); «I miei token» in ogni menu della TUI salvo il
+  cambio obbligatorio della password (P16).
+- Ruling dei task: T1-a/b/c (aggiornamenti ai test che contano moduli e versioni, file di test con
+  la sola riga `//!`, i punti di `events/ws.rs` al Task 3), T3-a (attore d'audit dei contatti
+  personali col token, correzione `9f5a6d4`), T3-b (il WebSocket con `password_change_required`
+  chiude 4401), **T4-a** (409 `not_a_party`, sotto), T5-a/b, T6-a/b/c, T7-a, T8-a.
+- **Ruling T4-a: 409 `not_a_party`, non 404.** Un comando su una chiamata **registrata** di un
+  altro interno dà 409 `not_a_party` e non 404 come dice la parentesi del §10.1 della spec: la
+  semantica è quella di `Only` del pezzo 5 (§9.2), per cui il 404 vale per il riaggancio, il
+  dettaglio, l'elenco e le chiamate fuori dal registro. Un precontrollo darebbe 404 a una parte
+  vera di una chiamata appena registrata e non ancora nell'istantanea. Costo: l'esistenza di una
+  chiamata registrata di un altro interno si scopre per tentativi (409 contro 404), senza vederne
+  parti né numeri, e l'utente la vede già con la sessione. Scritto nel README; un test che fissa il
+  409 è nel backlog.
+- **Ruling T6-a: prova visiva del pannello dei token personali non fatta.** Manca il target
+  `wasm32` per la release idratata e la demo (`yggdrasil-demo*`) non si tocca: il controllo
+  visivo di «I miei token» (elenco, dialogo «Nuovo token» con `Select` della scadenza, editor dei
+  permessi con i livelli disabilitati, dialogo del valore), di «Token personali» (filtri, `Sheet`
+  del dettaglio, «Revoca») e dei dialoghi di reimpostazione e disattivazione degli utenti, in chiaro
+  e in scuro, resta **all'utente**. Costo: un difetto di resa nel browser scoperto dopo il merge.
+- Ruling T6-c: il Minor 4 della revisione del Task 6 (titoli, liste e descrizioni a mano, stato
+  vuoto senza `Empty`) trattato come Important (regola «rust-ui alla lettera»): giro di correzione
+  con tre `SectionCard`, `Field`, `Alert` e `EmptyState`.
+- Ruling F-1: ondata unica di correzioni dopo la revisione finale. I1: `revoke_all_of_user`
+  restituisce `Result<u64, ServiceError>`; in `reset_password` l'ordine è audit, revoca di massa,
+  chiusura delle sessioni, `credentials_changed` sempre e poi gli errori (la revoca prima delle
+  sessioni): **un errore della revoca arriva come 500** e l'amministratore ripete la
+  reimpostazione, idempotente sui token; l'avviso della disattivazione in `update_user` parte
+  prima del `?` sulle sessioni (chiude T2-1 e T2-5). I2: `create_token` rilegge l'utente sotto
+  `with_admin_lock` e rifiuta (403) se manca, è disattivato o ha l'obbligo di cambio password,
+  così una creazione concorrente alla reimpostazione non sopravvive alla revoca di massa
+  (`create_rereads_user_in_lock`). T3-2: `rejection_codes` prova che i cinque rifiuti dopo il
+  segreto consumano il secchiello `personal:<id>`. M1: il 403 di `POST /api/v1/me/password`
+  nell'OpenAPI. M2: il dettaglio di un token orfano risponde come l'elenco (non utilizzabile, motivo
+  `user_disabled`, permessi `Nessuno`) invece di 404. M3: `revoked_by` documentato come nome
+  d'attore (id dell'utente o `piattaforma:<id>`; chiude T2-2).
+
+Scostamenti:
+- Nove task invece degli otto della spec (§30, §31); i test del WebSocket in
+  `api_v1_events_conn.rs` e la navigazione della TUI in `menu_for` (Ruling 2 e 3 del piano).
+- `create_token` con un utente cancellato dà 403 `forbidden`, non 404 (rilettura sotto il blocco,
+  I2): il caso è irraggiungibile in pratica e il 403 è già nell'OpenAPI della rotta.
+- Il dettaglio di un token orfano non è 404 (M2) e il suo motivo è `user_disabled` per non
+  allargare l'insieme chiuso del §8.3 della spec.
+- La f4l (Task 8): il caso 3 usa «crm» senza `grants`, la creazione del token breve è anticipata
+  all'inizio del caso 10 e il caso 12 prova il prefisso con le server function e la TUI (le pagine
+  caricano l'elenco dal client). La f4a, la f4e e la f4f contano 23 moduli e le espressioni del
+  seed arrivano a 13 (Ruling P7 e T8-a); la f4b (20 concedibili) invariata.
+- Una sola riga di doc di 94 colonne in `services/personal_tokens.rs` (`create_token`), fuori
+  dall'a capo delle righe vicine: estetica, `rustfmt` non la tocca.
+
+Esiti delle prove (Task 9):
+- Giri completi, in sequenza (debian-12 poi alpine-3.22), con il tarball costruito da `HEAD`
+  (`de0e7d3`) e senza la 16s: `E2E_SECTIONS=16c…16r,16t…16v,f4a…f4l,17…21` (con la 19b):
+  debian-12 6183 verifiche, alpine-3.22 6184, nessun `FALLITO`, nessuna sezione ripetuta
+  (16i, 16l e f4f non hanno ceduto), sola 16s `SALTATA`. Le sezioni f4a (135 verifiche) e f4l (197
+  verifiche) sono verdi su entrambe; i controlli di altre sezioni aggiornati dal Task 8 (le espressioni
+  `…,12,13`, i 23 moduli) non hanno ceduto.
+- **16s non provata**: kernel `7.3.5-arch1-1` con i moduli del `7.3.8-arch1-1` (`nft_redir` non si
+  carica). Da rifare dopo il riavvio sul kernel dei moduli installati.
+- **`shellcheck` non installato**: `in-container-test.sh` e `install-test.sh` sono controllati solo
+  con `bash -n`.
+- **Seconda f4l di fila non eseguibile**: `e2e_select` tiene `e2e_on` in una mappa e deduplica gli
+  id, quindi `E2E_SECTIONS=f4l,f4l` gira una volta sola; la sezione si ripete solo in un container
+  nuovo (nota della revisione del Task 8). La f4l ripulisce da sé (`f4l_restore` anche su `FALLITO`).
+- **Prova visiva del pannello dei token personali non fatta** (Ruling T6-a, sopra): resta
+  all'utente.
+- Suite della workspace (`packaging/dev/test.sh --all`): 4862 test verdi (1 saltato, 2 lenti), contro i
+  4751 del pezzo 9. Il primo giro ne aveva 2 rossi per un contatore non aggiornato dal Task 1:
+  `tenant_migrations_startup::seed_10_grants_applications_to_tenant_admin_only` (`SEED_MIGRATIONS` ha 13
+  passi, non 12) e `user_migration_4_creates_app_indexes` (`USER_MIGRATIONS` ne ha 6, non 5). Corrette le
+  due asserzioni sui conteggi, nessun codice di produzione cambiato. Dopo, il file `tenant_migrations_startup`
+  è verde (10 test) e il resto del giro era già verde. `cargo fmt --all --check` e
+  `cargo clippy --workspace --all-targets -- -D warnings` puliti.
+
+Note per la spec del pezzo 11 (Web CTI): il suo permesso dedicato è il candidato naturale per i
+comandi e la presenza sul proprio interno **senza** `CallControl` e `Presence` del tenant; se la
+sua spec lo decide, lo stesso permesso vale anche per `scope_of` dei token personali
+(`call_control::scope_of` e `presence::scope_of`, che prendono il livello della rotta e restituiscono
+`Result<_, ScopeDenied>`), con una nota datata nella spec dei token personali (§32). Fino ad allora
+un utente senza `CallControl` non fa click-to-call col token, e dare `CallControl` a un utente gli
+dà con la sessione tutti gli interni (Ruling 9 della spec).
+
+Backlog della Fase 11 (dalla spec, dai registri dei task e dalle revisioni; tutto ciò che non è
+stato corretto nel pezzo). Quelli dei pezzi 7a, 7b, 8a, 8b e 9 ancora aperti sono nelle voci dei
+pezzi, sopra.
+- Voci della spec (§3, §32): gestione degli utenti con un token (integrazione HR); revoca del
+  token corrente da sé; rinnovo di un token; avviso di scadenza (per email o nel pannello);
+  nessun `PATCH` dei token (cambiare l'etichetta vuol dire un token nuovo).
+- Minor del giro di correzioni e della sua ri-revisione: la riga di doc di 94 colonne in
+  `create_token` (a capo); `create_token` dà 403 e non 404 per un utente cancellato (annotato,
+  irraggiungibile); nessun test RED per I1 (la fixture non simula un guasto del database a metà).
+- Parcheggiati da lasciare (dalle revisioni dei task e dal triage della revisione finale):
+  - Task 1: T1-1…5 (processo e estetica), chiusi.
+  - Task 2: T2-4 (`concurrent_creations_respect_limit` dipende da `ADMIN_LOCK_WAIT` di 10 s: può
+    uscire `Busy` sotto carico e rompere l'asserzione `(10, 2)`; tollerare `Busy` o annotarlo
+    come instabile); T2-3 chiuso (pannello e TUI mandano `None` per l'etichetta vuota, la v1 la
+    vuole stretta).
+  - Task 3: T3-1 (l'attore `personale:…` non è provato su `bulk-delete`, `delete-all` e `import`),
+    T3-3 (il Bearer non è provato sulle rotte interne del pannello e su una dei ruoli), T3-4
+    (`me_access: false` provato solo su `GET`, manca una scrittura), T3-5 (`ws_token_role` non
+    aggiunge nulla), T3-6 (il ramo `Application` di `get_me` è irraggiungibile: un commento).
+  - Task 4: T4-1 (**test che fissa il 409 `not_a_party`**, Ruling T4-a), T4-2 (il modulo di test
+    `call_control::tests` è `pub(crate)` e `presence.rs` lo usa: un modulo di supporto condiviso),
+    T4-3 (`PATCH` della presenza con corpo vuoto 422 prima di 403 `extension_required`, già così
+    prima del pezzo).
+  - Task 5: T5-1 (`admin_revoke_rules` dice «senza nuova voce» senza asserirlo), T5-2 (`Location`
+    non asserita assente sulle letture), T5-3 (`status` come stringa nello schema: perde l'enum,
+    come le applicazioni), T5-4 (`Location` omessa in silenzio se `HeaderValue::from_str` fallisse:
+    impossibile con un id esadecimale), T5-5, T5-6.
+  - Task 6: `<div>`, `<p>` e `<form>` di layout come le altre pagine; T6-5 (`DELETE_USER_DESCRIPTION`
+    non nomina i token, che si cancellano con l'utente); T6-6 (a capo dei commenti di
+    `users_nav_group` e `tenant_nav_groups`); T6-8 (`days` con `unwrap_or(0)`, sicuro: il server dà
+    422 e un `Select` non lo produce); il tetto di 200 utenti nel filtro dell'amministratore.
+  - Task 7: i testi italiani nella TUI e `day()` che dipende da `format_restart`.
+  - Task 8: T8-1 (il controllo «`GET /calls` ha solo la chiamata di A» passerebbe anche senza il
+    filtro: serve una seconda chiamata fra altri interni), T8-2 (`f4l_restore` non toglie
+    `/root/f4l-token-*.hdr` e `$f4l_tmp` dopo un `FALLITO`), T8-3 (`umask 077` a inizio sezione),
+    T8-4 (`f4l_take` termina con `|| true`: un 201 senza `value` passa fino al primo uso), T8-5
+    (l'attore dell'amministratore è `.+` nel caso 14), T8-6 (`cat … | grep -c … || true`), T8-7
+    (il caso 12 non verifica il titolo della pagina: un 200 con la pagina di login passerebbe),
+    T8-8 (il `14` fisso dei token del caso 12). La seconda f4l di fila non è eseguibile (sopra).
+- Il costo di quattro letture del database per richiesta (§27) è accettato dalla spec (Ruling 2):
+  nessuna cache, nessuna misura fatta.
+- `GET /api/v1/permissions/modules` resta della sola sessione (`V1User`): un token personale ci
+  riceve 403 `session_required`, la spec non chiede di aprirla.
+- Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
+  (controlli a tempo delle registrazioni) e f4f (hint).

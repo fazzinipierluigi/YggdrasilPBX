@@ -404,6 +404,37 @@ async fn roles_crud_and_catalog() {
     assert_eq!((status, code(&body)), (StatusCode::NOT_FOUND, "not_found"));
 }
 
+/// Il catalogo dei moduli dice quali si concedono a un token personale
+/// (pezzo 10, spec §14): mai `Users`, `Applications`, `PersonalTokens`; e
+/// `PersonalTokens` nemmeno a un'applicazione.
+#[tokio::test]
+async fn modules_carry_personal_token_flag() {
+    let fx = fixture().await;
+    let (_, cookie) = admin(&fx).await;
+    let (status, body) = call(
+        &fx,
+        "GET",
+        "/api/v1/permissions/modules",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), Module::ALL.len());
+    for item in items {
+        let module = item["module"].as_str().unwrap();
+        let personal = !matches!(module, "Users" | "Applications" | "PersonalTokens");
+        assert_eq!(item["grantable_to_personal_tokens"], personal, "{module}");
+        assert_eq!(item["grantable_to_applications"], personal, "{module}");
+    }
+    let tokens = items
+        .iter()
+        .find(|m| m["module"] == "PersonalTokens")
+        .unwrap();
+    assert_eq!(tokens["label"], "Token personali");
+}
+
 #[tokio::test]
 async fn must_change_blocks_v1_except_password() {
     let fx = fixture().await;

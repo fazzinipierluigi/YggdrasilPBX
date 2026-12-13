@@ -278,7 +278,7 @@ async fn personal_export(
     Extension(TenantUser(owner)): Extension<TenantUser>,
     Query(query): Query<ExportQuery>,
 ) -> Result<Response, PanelError> {
-    let bytes = personal_contacts::export_csv(&state, &tenant, &owner, &query.q).await?;
+    let bytes = personal_contacts::export_csv(&state, &tenant, &owner, &owner, &query.q).await?;
     Ok(csv_download(personal_export_filename(), bytes))
 }
 
@@ -289,9 +289,16 @@ async fn personal_import(
     Query(query): Query<ImportQuery>,
     body: Bytes,
 ) -> Result<Response, PanelError> {
-    let report =
-        personal_contacts::import_csv(&state, &tenant, &owner, &body, query.mode, query.dry_run)
-            .await?;
+    let report = personal_contacts::import_csv(
+        &state,
+        &tenant,
+        &owner,
+        &owner,
+        &body,
+        query.mode,
+        query.dry_run,
+    )
+    .await?;
     Ok(import_response(report, query.dry_run))
 }
 

@@ -6,11 +6,12 @@
 //! MongoDB è reale (sotto `flock`).
 
 use crate::api_v1_bearer::app_with_token;
+use crate::api_v1_personal_bearer::personal_token;
 use crate::api_v1_users::cookie_of;
 use crate::call_control_service::{
     CALL, EXTERNAL, FakeDispatcher, attach, extensions, handle, register, snapshot,
 };
-use crate::users_service::{Fx, add_role, add_user, fixture};
+use crate::users_service::{Fx, actor, add_role, add_user, fixture};
 
 use axum::Router;
 use axum::http::{HeaderMap, Request, StatusCode, header};
@@ -672,4 +673,315 @@ async fn privacy_admin_cannot_control() {
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.body["id"], CALL);
+}
+
+// ------------------------------------------- token personali (pezzo 10)
+
+/// Token personale di un utente nuovo con `CallControl` al livello `level`
+/// (tutti i permessi dell'utente, `PersonalTokens` per crearlo) e, se c'è,
+/// l'interno `extension` legato.
+async fn personal(fx: &Fx, username: &str, level: Level, extension: Option<&str>) -> Auth {
+    let role = format!("chiamate-{username}");
+    add_role(
+        fx,
+        &role,
+        10,
+        &[
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::CallControl, level),
+        ],
+    )
+    .await;
+    let id = add_user(fx, username, &[role.as_str()]).await;
+    if let Some(number) = extension {
+        fx.tenant
+            .db
+            .collection::<mongodb::bson::Document>("extensions")
+            .update_one(
+                mongodb::bson::doc! {"_id": number},
+                mongodb::bson::doc! {"$set": {"user_id": &id}},
+            )
+            .await
+            .unwrap();
+    }
+    let actor = actor(fx, &id).await;
+    Auth::Bearer(personal_token(fx, &actor, None, false).await.value)
+}
+
+fn ids_of(reply: &Reply) -> Vec<String> {
+    reply.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Spec §10.1: il click-to-call parte dal proprio interno (anche senza
+/// `extension`), un altro interno è 403 `extension_not_allowed`, i comandi
+/// sulle chiamate di un altro interno sono 404 e non partono.
+#[tokio::test]
+async fn personal_click_to_call_own_extension() {
+    let (fx, fake, router) = setup().await;
+    snapshot(&fx, CALL, ("extension", "100"), ("external", EXTERNAL));
+    let caller = personal(&fx, "mario", Level::Scrittura, Some("100")).await;
+
+    let reply = send(
+        &router,
+        "POST",
+        "/api/v1/calls",
+        &caller,
+        Some(json!({"to": EXTERNAL})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.body);
+    let id = reply.body["id"].as_str().unwrap().to_string();
+    assert_eq!(*fake.originated.lock().unwrap(), [("100".to_string(), id)]);
+
+    let reply = send(
+        &router,
+        "POST",
+        "/api/v1/calls",
+        &caller,
+        Some(json!({"extension": "101", "to": EXTERNAL})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.code(), "extension_not_allowed");
+    let reply = send(
+        &router,
+        "POST",
+        &format!("/api/v1/calls/{CALL}/hold"),
+        &caller,
+        Some(json!({"extension": "101"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.code(), "extension_not_allowed");
+    assert_eq!(fake.originated.lock().unwrap().len(), 1);
+    assert!(
+        fake.received().is_empty(),
+        "i 403 non arrivano alla sessione"
+    );
+
+    // La propria chiamata: il comando parte per conto di 100.
+    let reply = send(
+        &router,
+        "POST",
+        &format!("/api/v1/calls/{CALL}/hold"),
+        &caller,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(
+        fake.received().pop().unwrap().extension.as_deref(),
+        Some("100")
+    );
+
+    // Chiamate di 101: registrata (la sessione risponde `not_a_party`) e
+    // solo nell'istantanea.
+    let foreign = "1795506737.9";
+    register(&fx, handle("acme", foreign, CallOrigin::Phone));
+    snapshot(&fx, foreign, ("extension", "101"), ("external", EXTERNAL));
+    snapshot(
+        &fx,
+        "1795506737.5",
+        ("external", EXTERNAL),
+        ("extension", "101"),
+    );
+    let before = fake.received().len();
+    fake.fail_next(CommandError::NotAParty);
+    let reply = send(
+        &router,
+        "DELETE",
+        &format!("/api/v1/calls/{foreign}"),
+        &caller,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(reply.code(), "not_found");
+    assert_eq!(
+        fake.received()[before].extension.as_deref(),
+        Some("100"),
+        "il riaggancio va alla sessione per conto di 100"
+    );
+    for path in [
+        "/api/v1/calls/1795506737.5/hold",
+        "/api/v1/calls/1795506737.5/resume",
+    ] {
+        let reply = send(&router, "POST", path, &caller, Some(json!({}))).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{path}: {}",
+            reply.body
+        );
+    }
+    let reply = send(
+        &router,
+        "DELETE",
+        "/api/v1/calls/1795506737.5",
+        &caller,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(fake.received().len(), before + 1, "nessun altro comando");
+}
+
+/// Spec §10.1: elenco e dettaglio con un token personale vedono solo le
+/// chiamate di cui il proprio interno è parte (o che ha messo in attesa);
+/// le altre, anche registrate, sono 404.
+#[tokio::test]
+async fn personal_list_and_detail_filtered() {
+    let (fx, _fake, router) = setup().await;
+    snapshot(&fx, CALL, ("extension", "100"), ("external", EXTERNAL));
+    let foreign = "1795506737.9";
+    register(&fx, handle("acme", foreign, CallOrigin::Phone));
+    snapshot(&fx, foreign, ("extension", "101"), ("external", EXTERNAL));
+    // Registrata ma non ancora nell'istantanea: invisibile con `Only`.
+    let unknown = "1795506737.3";
+    register(&fx, handle("acme", unknown, CallOrigin::Phone));
+    // Messa in attesa da 100: è fra le sue.
+    let mut held = handle("acme", "1795506737.4", CallOrigin::Phone);
+    held.held_by = Some("100".to_string());
+    register(&fx, held);
+
+    let lister = personal(&fx, "mario", Level::Elenco, Some("100")).await;
+    let reply = send(&router, "GET", "/api/v1/calls", &lister, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(ids_of(&reply), [CALL, "1795506737.4"]);
+
+    let reader = personal(&fx, "luigi", Level::Lettura, Some("101")).await;
+    let reply = send(&router, "GET", "/api/v1/calls", &reader, None).await;
+    assert_eq!(ids_of(&reply), [foreign]);
+    let reply = send(
+        &router,
+        "GET",
+        &format!("/api/v1/calls/{foreign}"),
+        &reader,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["id"], foreign);
+    for id in [CALL, unknown, "1795506737.4", "1795506737.77"] {
+        let reply = send(
+            &router,
+            "GET",
+            &format!("/api/v1/calls/{id}"),
+            &reader,
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{id}: {}", reply.body);
+        assert_eq!(reply.code(), "not_found");
+    }
+}
+
+/// Spec §10.1: un token personale senza interno legato riceve 403
+/// `extension_required` su ognuna delle 9 rotte (comandi, elenco e
+/// dettaglio), e nessun comando parte.
+#[tokio::test]
+async fn personal_without_extension() {
+    let (fx, fake, router) = setup().await;
+    snapshot(&fx, CALL, ("extension", "100"), ("external", EXTERNAL));
+    let caller = personal(&fx, "mario", Level::Scrittura, None).await;
+    for route in routes() {
+        let reply = send(&router, route.method, &route.path, &caller, route.body).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{} {}: {}",
+            route.method,
+            route.path,
+            reply.body
+        );
+        assert_eq!(
+            reply.code(),
+            "extension_required",
+            "{} {}",
+            route.method,
+            route.path
+        );
+        assert_eq!(
+            reply.body["error"]["message"], "Nessun interno legato all'utente.",
+            "{} {}",
+            route.method, route.path
+        );
+    }
+    assert!(fake.received().is_empty());
+    assert!(fake.originated.lock().unwrap().is_empty());
+    // Sotto il livello resta `forbidden`, anche senza interno.
+    let lister = personal(&fx, "luigi", Level::Elenco, None).await;
+    let reply = send(
+        &router,
+        "POST",
+        &format!("/api/v1/calls/{CALL}/hold"),
+        &lister,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.code(), "forbidden");
+}
+
+/// Sessione e applicazioni restano `All` (spec §10.1): vedono ogni
+/// chiamata del tenant, anche quelle che l'istantanea non conosce, agiscono
+/// per l'interno del corpo e senza `extension` ricevono 422.
+#[tokio::test]
+async fn session_and_application_still_all() {
+    let (fx, fake, router) = setup().await;
+    snapshot(&fx, CALL, ("extension", "100"), ("external", EXTERNAL));
+    let foreign = "1795506737.9";
+    register(&fx, handle("acme", foreign, CallOrigin::Phone));
+    let session = admin(&fx).await;
+    let lister = app(&fx, "crm-elenco", &[(Module::CallControl, Level::Lettura)]).await;
+    let writer = app(&fx, "crm", &[(Module::CallControl, Level::Scrittura)]).await;
+    for caller in [&session, &lister, &writer] {
+        let reply = send(&router, "GET", "/api/v1/calls", caller, None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(ids_of(&reply), [CALL, foreign]);
+        let reply = send(
+            &router,
+            "GET",
+            &format!("/api/v1/calls/{foreign}"),
+            caller,
+            None,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+    for caller in [&session, &writer] {
+        let reply = send(
+            &router,
+            "POST",
+            &format!("/api/v1/calls/{CALL}/hold"),
+            caller,
+            Some(json!({"extension": "101"})),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        assert_eq!(
+            fake.received().pop().unwrap().extension.as_deref(),
+            Some("101")
+        );
+        let reply = send(
+            &router,
+            "POST",
+            &format!("/api/v1/calls/{CALL}/hold"),
+            caller,
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            reply.body
+        );
+        assert_eq!(reply.field(), "extension");
+    }
 }

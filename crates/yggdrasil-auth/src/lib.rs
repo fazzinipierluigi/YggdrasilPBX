@@ -6,6 +6,7 @@ pub mod app_token;
 pub mod bootstrap;
 mod error;
 mod password;
+pub mod personal_token;
 pub mod platform_admin;
 pub mod session;
 pub mod user;

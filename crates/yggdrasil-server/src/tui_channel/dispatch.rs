@@ -370,6 +370,13 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::ApplicationDelete { .. }
         | Op::ApplicationTokenCreate { .. }
         | Op::ApplicationTokenRevoke { .. }) => super::applications::run(op, t).await,
+        op @ (Op::MyTokensList { .. }
+        | Op::MyTokenGet { .. }
+        | Op::MyTokenCreate { .. }
+        | Op::MyTokenRevoke { .. }
+        | Op::PersonalTokensList { .. }
+        | Op::PersonalTokenGet { .. }
+        | Op::PersonalTokenRevoke { .. }) => super::personal_tokens::run(op, t).await,
         op @ (Op::WebhooksList { .. }
         | Op::WebhookGet { .. }
         | Op::WebhookCreate { .. }

@@ -636,6 +636,49 @@ fn revoke_presence_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbE
     })
 }
 
+/// Grant del modulo PersonalTokens per ciascun ruolo built-in, aggiunte dalla
+/// versione 13 del seed (come `PRESENCE_GRANTS`).
+const PERSONAL_TOKENS_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::PersonalTokens, Level::Scrittura),
+    ("privacy-admin", Module::PersonalTokens, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 13, come sono salvati su MongoDB.
+const PERSONAL_TOKENS_MODULES: [&str; 1] = ["PersonalTokens"];
+
+/// Aggiunge la grant di PersonalTokens ai ruoli built-in che non ne hanno una
+/// (idempotente).
+fn grant_personal_tokens_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in PERSONAL_TOKENS_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie la grant di PersonalTokens da TUTTI i ruoli del tenant.
+fn revoke_personal_tokens_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": PERSONAL_TOKENS_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": PERSONAL_TOKENS_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -710,6 +753,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Presence: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_presence_to_builtin_roles,
             down: revoke_presence_from_all_roles,
+        },
+        MigrationStep {
+            version: 13,
+            description: "modulo PersonalTokens: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_personal_tokens_to_builtin_roles,
+            down: revoke_personal_tokens_from_all_roles,
         },
     ],
 };

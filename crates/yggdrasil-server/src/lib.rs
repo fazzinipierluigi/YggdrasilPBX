@@ -83,6 +83,7 @@ pub mod ui_extensions;
 pub mod ui_firmware;
 pub mod ui_manage;
 pub mod ui_personal_contacts;
+pub mod ui_personal_tokens;
 pub mod ui_phones;
 pub mod ui_platform;
 pub mod ui_presence;

@@ -1,9 +1,11 @@
 //! Profilo e password dell'utente della sessione (spec Fase 4 §10.2, §7.3):
 //! `TenantSelf`, senza permesso di modulo. Sono le sole rotte v1 aperte a una
-//! sessione limitata dall'obbligo di cambio password.
+//! sessione limitata dall'obbligo di cambio password. Il profilo si legge
+//! anche con un token personale con `me_access` ([`V1Me`], pezzo 10 §11.1);
+//! la password si cambia solo con la sessione ([`V1User`]).
 
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1User};
+use super::extract::{V1Caller, V1Json, V1Me, V1User};
 use super::users::UserBody;
 use crate::api_v1::ApiError;
 use crate::services::users;
@@ -14,6 +16,7 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use utoipa::ToSchema;
+use yggdrasil_acl::Module;
 
 /// Nome JSON di un modulo o di un livello (come nei corpi dei ruoli).
 pub(super) fn name_of<T: Serialize + std::fmt::Debug>(value: &T) -> String {
@@ -28,7 +31,9 @@ pub(super) fn name_of<T: Serialize + std::fmt::Debug>(value: &T) -> String {
 pub struct MeBody {
     #[serde(flatten)]
     pub user: UserBody,
-    /// Livello effettivo per ogni modulo (breakglass compreso).
+    /// Livello effettivo per ogni modulo (per la sessione breakglass
+    /// compreso; per un token personale i livelli del token, senza
+    /// breakglass).
     pub permissions: BTreeMap<String, String>,
 }
 
@@ -47,27 +52,34 @@ impl std::fmt::Debug for ChangePasswordBody {
 }
 
 /// Utente corrente, ruoli, permessi effettivi e obbligo di cambio password.
+/// Con un token personale (con `me_access`) i permessi sono quelli del
+/// token.
 #[utoipa::path(
     get, path = "/api/v1/me", tag = "me",
     responses(
         (status = 200, body = MeBody),
         (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
-pub async fn get_me(
-    State(state): State<AppState>,
-    session: V1User,
-) -> Result<Json<MeBody>, ApiError> {
-    let me = users::me(&state, &session.ctx, &session.principal.user_id).await?;
-    Ok(Json(MeBody {
-        user: me.user.into(),
-        permissions: me
+pub async fn get_me(State(state): State<AppState>, me: V1Me) -> Result<Json<MeBody>, ApiError> {
+    let view = users::me(&state, &me.ctx, &me.user_id).await?;
+    let permissions = match &me.caller {
+        V1Caller::Personal(_) => Module::ALL
+            .into_iter()
+            .map(|module| (name_of(&module), name_of(&me.caller.level(module))))
+            .collect(),
+        V1Caller::Session { .. } | V1Caller::Application(_) => view
             .permissions
             .iter()
             .map(|(module, level)| (name_of(module), name_of(level)))
             .collect(),
+    };
+    Ok(Json(MeBody {
+        user: view.user.into(),
+        permissions,
     }))
 }
 
@@ -79,6 +91,7 @@ pub async fn get_me(
         (status = 204, description = "Password cambiata"),
         (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
     security(("session" = []))
@@ -103,7 +116,7 @@ pub async fn change_password(
 inventory::submit! {
     yggdrasil_acl::SelfRoute {
         route: "GET /api/v1/me",
-        reason: "profilo dell'utente della sessione, nessun permesso di modulo",
+        reason: "profilo dell'utente della sessione o del suo token personale, nessun permesso di modulo",
     }
 }
 inventory::submit! {

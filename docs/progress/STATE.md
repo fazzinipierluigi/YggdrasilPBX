@@ -1,12 +1,13 @@
 # STATE
 
-Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 9 — webhook: consegna firmata, motore con
-tentativi e sospensione, reti interne dei webhook aperte dalla piattaforma, pannello e TUI —
-completato sul branch `feat/phase4-webhooks`; prova f4k verde su debian-12 e alpine-3.22, giri
-completi verdi senza la 16s (5986 verifiche su debian-12 e 5987 su alpine-3.22), suite
-della workspace 4751 test verdi; merge in `develop` a cura del controllore; prossimo: spec e
-piano del pezzo 10 (token personali). Prima: pezzi 1-8b in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2
-chiusa dal 2026-12-04)
+Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 10 — token personali: `yggp_…` creati dall'utente
+per sé, scadenza obbligatoria, permessi mai oltre quelli dell'utente di quel momento, comandi e
+presenza solo sul proprio interno, ciclo di vita con l'utente, pannello e TUI — completato sul
+branch `feat/phase4-personal-tokens`; prova f4l verde su debian-12 e alpine-3.22, giri completi
+verdi senza la 16s (6183 verifiche su debian-12 e 6184 su alpine-3.22), suite della workspace
+4862 test verdi (1 saltato); merge in `develop` a cura del controllore; prossimo: spec e piano del pezzo 11 (Web CTI
+dell'utente). Prima: pezzi 1-9 in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal
+2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
@@ -91,8 +92,36 @@ moduli 7.3.8): da rifare dopo il riavvio. `shellcheck` non è installato. **La p
 pannello dei webhook non è stata fatta** (manca il target `wasm32` e la demo non si tocca):
 resta all'utente (scheda dell'applicazione, dialogo del segreto, pagina del webhook con lo
 `Sheet` dei tentativi, reti nella pagina della sicurezza, in chiaro e in scuro). Sospensione e
-ripresa all'avvio sono provate solo dai test Rust. **Prossima azione: spec e piano del pezzo 10
-(token personali)**, poi esecuzione su un branch nuovo da `develop`.
+ripresa all'avvio sono provate solo dai test Rust. Il pezzo 10 l'ha seguito (sotto).
+**Pezzo 10** (token personali: ogni persona con il permesso `PersonalTokens` (modulo nuovo, seed 13,
+solo `Scrittura` propria; mai il breakglass) crea token `yggp_<slug>_<id>_<segreto>` per sé, con
+scadenza obbligatoria entro 366 giorni, per «tutti i miei permessi» o per un sottoinsieme, e con
+`me_access` per i propri dati; il valore si vede una volta sola; livello effettivo = minimo fra le
+voci del token e i livelli **correnti** dei ruoli dell'utente, `Users`, `Applications` e
+`PersonalTokens` mai concessi e identità e token solo con la sessione (`session_required`); comandi
+sulle chiamate e scritture della presenza solo sul **proprio interno** (403 `extension_required` senza
+legame, 403 `extension_not_allowed` con un interno altrui; sui comandi a chiamate registrate di
+altri 409 `not_a_party`, Ruling T4-a); disattivazione e perdita del permesso sospendono, la
+reimpostazione della password revoca (un errore della revoca è 500 e si ripete), la cancellazione
+cancella; 7 rotte v1 (4 `me`, 3 dell'amministratore con `Users`), ingresso `V1Caller::Personal` e
+WebSocket con chiusura 4401, attore d'audit `personale:<utente>:<token>`, pannello («I miei
+token», «Token personali») e TUI sugli stessi servizi; migrazione 6 dell'utente e collezione
+`personal_tokens` nel backup; nessuna ADR; spec
+`docs/superpowers/specs/2026-12-13-phase4-personal-tokens-design.md`, piano
+`docs/superpowers/plans/2026-12-13-phase4-personal-tokens.md`) è completato sul branch
+`feat/phase4-personal-tokens`, con revisione finale e ondata di correzioni (`de0e7d3`); dettaglio
+nel JOURNAL del 2026-12-13, «Fase 4, pezzo 10». Prova end-to-end f4l (197 verifiche) verde su
+debian-12 e alpine-3.22; giri completi verdi senza la 16s (6183 e 6184 verifiche); suite della
+workspace 4862 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL, con la gestione degli utenti con un token,
+la revoca del token corrente da sé, il rinnovo e l'avviso di scadenza. La 16s non è provata sul
+codice di 7b, 8a, 8b, 9 e 10 (kernel 7.3.5, moduli 7.3.8): da rifare dopo il riavvio.
+`shellcheck` non è installato e la seconda f4l di fila non è eseguibile (`e2e_on` è una mappa).
+**La prova visiva del pannello dei token personali non è stata fatta** (manca il target `wasm32`
+e la demo non si tocca): resta all'utente («I miei token» con il dialogo «Nuovo token», l'editor
+dei permessi e il dialogo del valore, «Token personali» con lo `Sheet` del dettaglio, in chiaro e
+in scuro). **Prossima azione: spec e piano del pezzo 11 (Web CTI dell'utente)**, poi esecuzione su
+un branch nuovo da `develop`; la sua spec decide se il permesso dedicato della Web CTI vale anche
+per `scope_of` dei token personali (nota datata nella spec del pezzo 10, §32).
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo

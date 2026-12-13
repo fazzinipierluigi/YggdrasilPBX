@@ -10,7 +10,7 @@
 //! [`platform_provisioning`]; pezzo 8b: [`platform_security`],
 //! [`platform_backup`], [`platform_sip_tls`] e [`docs`], la pagina della
 //! documentazione, che non sta nell'OpenAPI; pezzo 9: [`webhooks`] e
-//! [`platform_webhooks`]).
+//! [`platform_webhooks`]; pezzo 10: [`me_tokens`] e [`personal_tokens`]).
 //! Da lì nascono il router e i controlli d'inventario (ogni
 //! rotta è nell'OpenAPI e dichiara il permesso): aggiungere una rotta v1 vuol
 //! dire aggiungere una riga a una di quelle liste, il suo `#[utoipa::path]`
@@ -61,10 +61,12 @@ pub mod extensions;
 mod extract;
 pub mod ivrs;
 pub mod me;
+pub mod me_tokens;
 mod page;
 pub mod paging;
 pub mod parking;
 pub mod personal;
+pub mod personal_tokens;
 pub mod phone_files;
 pub mod phones;
 pub mod platform;
@@ -89,7 +91,7 @@ pub mod webhooks;
 
 pub use error::{ApiError, ErrorBody, ErrorDetail};
 pub use extract::{
-    TENANT_HEADER, V1Caller, V1Json, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
+    TENANT_HEADER, V1Caller, V1Json, V1Me, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
 };
 pub(crate) use extract::{
     authenticate_bearer_value, authenticate_ws_upgrade, bearer_token, recheck_credential,
@@ -119,9 +121,10 @@ pub struct V1Route {
 
 /// Tutte le rotte della v1. Le rotte del tenant hanno la guardia
 /// [`v1_permission`] (e la loro `PermissionDeclaration` più sotto); quelle di
-/// `me` chiedono solo la sessione dell'utente ([`V1User`]), `credential`
-/// qualunque credenziale del tenant ([`V1Tenant`]); quelle della piattaforma
-/// estraggono [`V1Platform`].
+/// `me` chiedono l'utente della sessione o del suo token personale
+/// ([`V1Me`]), il cambio della password solo la sessione ([`V1User`]),
+/// `credential` qualunque credenziale del tenant ([`V1Tenant`]); quelle della
+/// piattaforma estraggono [`V1Platform`].
 pub const V1_ROUTES: &[V1Route] = &[
     V1Route {
         method: "GET",
@@ -939,8 +942,17 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(platform_sip_tls::ROUTES)
         .chain(webhooks::ROUTES)
         .chain(platform_webhooks::ROUTES)
+        .chain(me_tokens::ROUTES)
+        .chain(personal_tokens::ROUTES)
         .chain(docs::ROUTES)
 }
+
+/// Descrizione dello schema `bearer`: i due prefissi e la differenza.
+const BEARER_DESCRIPTION: &str = "Token nell'intestazione `Authorization: Bearer <token>`. Due \
+forme: `yggt_<tenant>_<id>_<segreto>` è il token di un'applicazione (permessi propri, nessun \
+utente); `yggp_<tenant>_<id>_<segreto>` è il token personale di un utente (i suoi permessi, \
+ridotti dalle voci del token; solo il proprio interno per chiamate e presenza). Le rotte della \
+sola sessione (password, token personali, utenti, applicazioni) rispondono 403 a un Bearer.";
 
 /// OpenAPI 3.1 dell'API v1, con la versione del pacchetto: [`ApiDoc`] più i
 /// `Doc` dei moduli dei pezzi 7a, 7b, 8a e 8b (non [`docs`]: la pagina
@@ -972,6 +984,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(platform_sip_tls::Doc::openapi());
     document.merge(webhooks::Doc::openapi());
     document.merge(platform_webhooks::Doc::openapi());
+    document.merge(me_tokens::Doc::openapi());
+    document.merge(personal_tokens::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(
@@ -982,7 +996,12 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         );
         components.add_security_scheme(
             "bearer",
-            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some(BEARER_DESCRIPTION))
+                    .build(),
+            ),
         );
         components.add_security_scheme(
             "platform_session",
@@ -1056,6 +1075,7 @@ pub fn probe_router(state: AppState) -> Router {
         let caller = match &session.caller {
             V1Caller::Session { .. } => "session",
             V1Caller::Application(_) => "application",
+            V1Caller::Personal(_) => "personal",
         };
         Ok(Json(serde_json::json!({
             "tenant": session.ctx.slug.as_str(),

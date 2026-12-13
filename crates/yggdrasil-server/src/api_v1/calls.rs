@@ -19,8 +19,11 @@
 //! controllabili, `consultation.to` e `call` mascherati senza
 //! `PersonalData: Lettura`), `DELETE /api/v1/calls/{id}` (riaggancio), e
 //! `hold`, `resume`, `transfer`, `transfer/complete`, `transfer/cancel`.
-//! L'ambito è quello di [`control::scope_of`]: per la v1 sempre `All`, con
-//! `extension` nel corpo per click-to-call, attesa, ripresa e trasferimento.
+//! L'ambito è quello di [`control::scope_of`], col livello della rotta:
+//! `All` per la sessione e le applicazioni, con `extension` nel corpo per
+//! click-to-call, attesa, ripresa e trasferimento; `Only` sul proprio interno
+//! per un token personale (pezzo 10, spec §10.1), anche per elenco e
+//! dettaglio, e 403 `extension_required` senza interno legato.
 
 use super::error::ErrorBody;
 use super::extract::{V1Json, V1Platform, V1Query, V1Tenant};
@@ -280,7 +283,7 @@ pub struct TransferBody {
 /// Ambito di chi chiama per i comandi: la guardia ha già chiesto
 /// `CallControl: Scrittura`.
 fn write_scope(session: &V1Tenant) -> Result<CallScope, ApiError> {
-    control::scope_of(&session.caller).ok_or_else(ApiError::forbidden)
+    Ok(control::scope_of(&session.caller, Level::Scrittura)?)
 }
 
 fn numbers_visible(session: &V1Tenant) -> bool {
@@ -346,12 +349,12 @@ pub async fn list(
     session: V1Tenant,
     V1Query(query): V1Query<ListQuery>,
 ) -> Result<Json<ListResponse<ControlledCall>>, ApiError> {
+    let scope = control::scope_of(&session.caller, Level::Elenco)?;
     let page = query.to_page_request()?;
     let found = control::list(
         &state,
         &session.ctx,
-        // pezzo 10: usare scope_of quando Only sarà attivo
-        &CallScope::All,
+        &scope,
         numbers_visible(&session),
         &page,
     )
@@ -381,15 +384,8 @@ pub async fn get_one(
     session: V1Tenant,
     Path(id): Path<String>,
 ) -> Result<Json<ControlledCall>, ApiError> {
-    let view = control::get(
-        &state,
-        &session.ctx,
-        // pezzo 10: usare scope_of quando Only sarà attivo
-        &CallScope::All,
-        &id,
-        numbers_visible(&session),
-    )
-    .await?;
+    let scope = control::scope_of(&session.caller, Level::Lettura)?;
+    let view = control::get(&state, &session.ctx, &scope, &id, numbers_visible(&session)).await?;
     Ok(Json(view.into()))
 }
 

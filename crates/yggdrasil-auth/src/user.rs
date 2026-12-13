@@ -367,6 +367,56 @@ fn drop_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Migrazione 6: token personali (elenco dell'utente e conteggio, elenco del
+/// tenant, dal più recente). Idempotente come la 4.
+fn create_personal_token_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    use crate::personal_token::{
+        PERSONAL_TOKEN_TENANT_INDEX, PERSONAL_TOKEN_USER_INDEX, PERSONAL_TOKENS_COLLECTION,
+    };
+    Box::pin(async move {
+        let tokens = db.collection::<Document>(PERSONAL_TOKENS_COLLECTION);
+        tokens
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "user_id": 1, "created_at": -1, "_id": -1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(PERSONAL_TOKEN_USER_INDEX.to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        tokens
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "created_at": -1, "_id": -1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(PERSONAL_TOKEN_TENANT_INDEX.to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie i due indici; i documenti restano.
+fn drop_personal_token_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    use crate::personal_token::{
+        PERSONAL_TOKEN_TENANT_INDEX, PERSONAL_TOKEN_USER_INDEX, PERSONAL_TOKENS_COLLECTION,
+    };
+    Box::pin(async move {
+        let tokens = db.collection::<Document>(PERSONAL_TOKENS_COLLECTION);
+        for name in [PERSONAL_TOKEN_USER_INDEX, PERSONAL_TOKEN_TENANT_INDEX] {
+            tokens.drop_index(name).await?;
+        }
+        Ok(())
+    })
+}
+
 pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-auth-users",
     steps: &[
@@ -399,6 +449,12 @@ pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
             description: "webhook (per applicazione) e consegne dei webhook (registro, ripresa, scadenza)",
             up: create_webhook_indexes,
             down: drop_webhook_indexes,
+        },
+        MigrationStep {
+            version: 6,
+            description: "token personali (indici per utente e per tenant)",
+            up: create_personal_token_indexes,
+            down: drop_personal_token_indexes,
         },
     ],
 };

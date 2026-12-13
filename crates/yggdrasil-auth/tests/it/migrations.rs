@@ -2,6 +2,9 @@ use crate::common;
 
 use futures::TryStreamExt;
 use mongodb::bson::Document;
+use yggdrasil_auth::personal_token::{
+    PERSONAL_TOKEN_TENANT_INDEX, PERSONAL_TOKEN_USER_INDEX, PERSONAL_TOKENS_COLLECTION,
+};
 use yggdrasil_auth::user::USER_MIGRATIONS;
 use yggdrasil_auth::webhook::{
     DELIVERY_PENDING_INDEX, DELIVERY_REGISTRY_INDEX, DELIVERY_TTL_INDEX, DELIVERY_TTL_SECONDS,
@@ -35,8 +38,11 @@ async fn webhook_indexes_are_created_and_dropped() {
         .ctx
         .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());
     apply_pending(&db, &USER_MIGRATIONS).await.unwrap();
-    let step = USER_MIGRATIONS.steps.last().unwrap();
-    assert_eq!(step.version, 5);
+    let step = USER_MIGRATIONS
+        .steps
+        .iter()
+        .find(|step| step.version == 5)
+        .unwrap();
     // Idempotente.
     (step.up)(&db).await.unwrap();
 
@@ -67,4 +73,30 @@ async fn webhook_indexes_are_created_and_dropped() {
         !after.contains(&DELIVERY_TTL_INDEX.to_string()),
         "{after:?}"
     );
+}
+
+/// La migrazione 6 crea i due indici dei token personali, si può rilanciare
+/// e la `down` li toglie.
+#[tokio::test]
+async fn personal_token_indexes_are_created_and_dropped() {
+    let mongo = common::start().await;
+    let db = mongo
+        .ctx
+        .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap());
+    apply_pending(&db, &USER_MIGRATIONS).await.unwrap();
+    let step = USER_MIGRATIONS.steps.last().unwrap();
+    assert_eq!(step.version, 6);
+    // Idempotente.
+    (step.up)(&db).await.unwrap();
+
+    let found = names(&indexes(&db, PERSONAL_TOKENS_COLLECTION).await);
+    for name in [PERSONAL_TOKEN_USER_INDEX, PERSONAL_TOKEN_TENANT_INDEX] {
+        assert!(found.contains(&name.to_string()), "{name} in {found:?}");
+    }
+
+    (step.down)(&db).await.unwrap();
+    let after = names(&indexes(&db, PERSONAL_TOKENS_COLLECTION).await);
+    for name in [PERSONAL_TOKEN_USER_INDEX, PERSONAL_TOKEN_TENANT_INDEX] {
+        assert!(!after.contains(&name.to_string()), "{name} in {after:?}");
+    }
 }

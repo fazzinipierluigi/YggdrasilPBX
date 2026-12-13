@@ -5,8 +5,9 @@
 //! ([`crate::calls`]), raggiunta con la coda [`CallControlLink`].
 //!
 //! Regole:
-//! - **Ambito** ([`CallScope`]): `All` per chi ha `CallControl: Scrittura`
-//!   (utente o applicazione); `Only(interno)` resta per i pezzi 10 e 11.
+//! - **Ambito** ([`CallScope`], [`scope_of`]): `All` per la sessione e le
+//!   applicazioni col livello della rotta; `Only(interno)` per un token
+//!   personale (pezzo 10, il proprio interno) e per il pezzo 11.
 //! - **Interno per conto di cui si agisce** ([`effective_extension`]):
 //!   - con `All`, il corpo lo indica: obbligatorio per click-to-call, attesa,
 //!     ripresa e trasferimento (422 su `extension` se manca); il riaggancio,
@@ -71,12 +72,34 @@ pub enum CallScope {
     Only(String),
 }
 
-/// Ambito di un chiamante della v1: `All` con `CallControl: Scrittura`,
-/// altrimenti nessuno.
-pub fn scope_of(caller: &V1Caller) -> Option<CallScope> {
-    caller
-        .permits(Module::CallControl, Level::Scrittura)
-        .then_some(CallScope::All)
+/// Perché un chiamante non ha l'ambito che serve (spec Fase 4, pezzo 10,
+/// §10): le rotte lo traducono con `From<ScopeDenied> for ApiError`. Lo usa
+/// anche `services::presence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeDenied {
+    /// Manca il permesso: 403 `forbidden`.
+    Forbidden,
+    /// Un token personale senza interno legato: 403 `extension_required`.
+    ExtensionRequired,
+}
+
+/// Ambito di un chiamante della v1 su una rotta che chiede `CallControl:
+/// needed` (pezzo 10, spec §10.1). Sessione e applicazione: `All` col
+/// livello, altrimenti `Forbidden`. Token personale: `Forbidden` sotto il
+/// livello effettivo, `ExtensionRequired` senza interno legato all'utente,
+/// altrimenti `Only` sul proprio interno (comandi, elenco e dettaglio).
+pub fn scope_of(caller: &V1Caller, needed: Level) -> Result<CallScope, ScopeDenied> {
+    if !caller.permits(Module::CallControl, needed) {
+        return Err(ScopeDenied::Forbidden);
+    }
+    match caller {
+        V1Caller::Personal(personal) => personal
+            .extension
+            .clone()
+            .map(CallScope::Only)
+            .ok_or(ScopeDenied::ExtensionRequired),
+        V1Caller::Session { .. } | V1Caller::Application(_) => Ok(CallScope::All),
+    }
 }
 
 /// `to` è un numero componibile: `^\+?[0-9*#]{1,32}$` (spec §7.2). È la
@@ -935,7 +958,7 @@ pub async fn get(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -990,6 +1013,104 @@ mod tests {
         assert_eq!(
             effective_extension(&CallScope::All, None, false).unwrap(),
             None
+        );
+    }
+
+    /// Token personale con i livelli propri `own`, `grants` `None` (tutti i
+    /// permessi dell'utente) e l'interno legato `extension`.
+    pub(crate) fn personal(own: &[(Module, Level)], extension: Option<&str>) -> V1Caller {
+        V1Caller::Personal(crate::services::personal_tokens::PersonalPrincipal {
+            user_id: "u1".to_string(),
+            username: "mario".to_string(),
+            token_id: "0123456789abcdef".to_string(),
+            prefix: "yggp_acme_0123456789abcdef".to_string(),
+            expires_at: mongodb::bson::DateTime::now(),
+            grants: None,
+            own: own.iter().copied().collect(),
+            me_access: true,
+            extension: extension.map(str::to_string),
+        })
+    }
+
+    /// Sessione del pannello senza ruoli: col breakglass `Scrittura`
+    /// ovunque, altrimenti `Nessuno`.
+    pub(crate) fn session(elevated: bool) -> V1Caller {
+        V1Caller::Session {
+            principal: crate::auth::TenantPrincipal {
+                user_id: "u1".to_string(),
+                roles: Vec::new(),
+                elevated,
+                must_change_password: false,
+            },
+            token: "sessione".to_string(),
+        }
+    }
+
+    /// Applicazione con le voci `grants`.
+    pub(crate) fn application(grants: &[(Module, Level)]) -> V1Caller {
+        V1Caller::Application(crate::services::applications::AppPrincipal {
+            app_id: "a".to_string(),
+            app_name: "App".to_string(),
+            token_id: "t".to_string(),
+            prefix: "yggt_acme_t".to_string(),
+            expires_at: None,
+            grants: grants
+                .iter()
+                .map(|(module, level)| yggdrasil_acl::GrantEntry {
+                    module: *module,
+                    level: *level,
+                })
+                .collect(),
+        })
+    }
+
+    /// Token personale (pezzo 10, spec §10.1): `Only` sul proprio interno
+    /// col livello della rotta, `ExtensionRequired` senza interno legato,
+    /// `Forbidden` sotto il livello. Sessione e applicazione restano `All`.
+    #[test]
+    fn call_scope_for_personal() {
+        let writer = [(Module::CallControl, Level::Scrittura)];
+        let own = personal(&writer, Some("101"));
+        for needed in [Level::Elenco, Level::Lettura, Level::Scrittura] {
+            assert_eq!(
+                scope_of(&own, needed),
+                Ok(CallScope::Only("101".to_string())),
+                "{needed:?}"
+            );
+        }
+        assert_eq!(
+            scope_of(&personal(&writer, None), Level::Scrittura),
+            Err(ScopeDenied::ExtensionRequired)
+        );
+        let lister = personal(&[(Module::CallControl, Level::Elenco)], Some("101"));
+        assert_eq!(
+            scope_of(&lister, Level::Elenco),
+            Ok(CallScope::Only("101".to_string()))
+        );
+        assert_eq!(
+            scope_of(&lister, Level::Scrittura),
+            Err(ScopeDenied::Forbidden)
+        );
+        // Senza il livello il 403 è `forbidden`, anche senza interno.
+        assert_eq!(
+            scope_of(&personal(&[], None), Level::Elenco),
+            Err(ScopeDenied::Forbidden)
+        );
+
+        assert_eq!(
+            scope_of(&session(true), Level::Scrittura),
+            Ok(CallScope::All)
+        );
+        assert_eq!(
+            scope_of(&session(false), Level::Elenco),
+            Err(ScopeDenied::Forbidden)
+        );
+        let app = application(&[(Module::CallControl, Level::Lettura)]);
+        assert_eq!(scope_of(&app, Level::Elenco), Ok(CallScope::All));
+        assert_eq!(scope_of(&app, Level::Lettura), Ok(CallScope::All));
+        assert_eq!(
+            scope_of(&app, Level::Scrittura),
+            Err(ScopeDenied::Forbidden)
         );
     }
 }

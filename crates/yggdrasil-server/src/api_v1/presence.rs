@@ -11,7 +11,9 @@
 //!
 //! `state` è lo stato dell'interno dal tracciatore degli eventi
 //! (`EventBus::extension_state`), `null` con ARI non raggiungibile.
-//! L'ambito è quello di [`service::scope_of`]: per la v1 sempre `All`.
+//! L'ambito è quello di [`service::scope_of`]: `All`, salvo il `PATCH` con un
+//! token personale, solo sul proprio interno (pezzo 10, spec §10.2; 403
+//! `extension_required` senza interno legato).
 
 use super::error::ErrorBody;
 use super::extract::{V1Json, V1Query, V1Tenant};
@@ -28,6 +30,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
+use yggdrasil_acl::Level;
 use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
 
 /// Stato manuale dell'interno.
@@ -175,9 +178,10 @@ impl PresenceListQuery {
     }
 }
 
-/// Ambito di chi chiama: la guardia ha già chiesto il livello della rotta.
-fn scope(session: &V1Tenant) -> Result<PresenceScope, ApiError> {
-    service::scope_of(&session.caller).ok_or_else(ApiError::forbidden)
+/// Ambito di chi chiama: la guardia ha già chiesto il livello della rotta
+/// (`needed`); `write` per il `PATCH`.
+fn scope(session: &V1Tenant, needed: Level, write: bool) -> Result<PresenceScope, ApiError> {
+    Ok(service::scope_of(&session.caller, needed, write)?)
 }
 
 /// Presenza degli interni del tenant, a cursore sul numero.
@@ -205,7 +209,14 @@ pub async fn list(
         cursor: query.cursor,
     }
     .to_page_request()?;
-    let found = service::list(&state, &session.ctx, &scope(&session)?, filter, &page).await?;
+    let found = service::list(
+        &state,
+        &session.ctx,
+        &scope(&session, Level::Elenco, false)?,
+        filter,
+        &page,
+    )
+    .await?;
     let events = state.services.events();
     Ok(Json(ListResponse::from_page(Page {
         items: found
@@ -235,7 +246,13 @@ pub async fn get_one(
     session: V1Tenant,
     Path(extension): Path<String>,
 ) -> Result<Json<Presence>, ApiError> {
-    let view = service::get(&state, &session.ctx, &scope(&session)?, &extension).await?;
+    let view = service::get(
+        &state,
+        &session.ctx,
+        &scope(&session, Level::Lettura, false)?,
+        &extension,
+    )
+    .await?;
     Ok(Json(Presence::of(
         view,
         state.services.events(),
@@ -277,7 +294,7 @@ pub async fn patch(
         &state,
         &session.ctx,
         &session.caller.audit_name(),
-        &scope(&session)?,
+        &scope(&session, Level::Scrittura, true)?,
         &extension,
         body.dnd,
         body.status.map(Into::into),

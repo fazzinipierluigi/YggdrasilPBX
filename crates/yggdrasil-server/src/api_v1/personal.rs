@@ -1,9 +1,13 @@
 //! Contatti e scelte personali nella v1 (spec Fase 4 §11.2): handler sottili
 //! sopra `services::personal_contacts`. Ogni rotta è una `SelfRoute` con
-//! [`V1User`]: il proprietario è sempre l'utente della sessione, mai un
+//! [`V1Me`] (pezzo 10, spec §11.1): la sessione o un token personale con
+//! `me_access`. Il proprietario è sempre l'utente della credenziale, mai un
 //! parametro, un campo del corpo o una colonna del CSV; un id non proprio,
 //! inesistente o malformato dà lo stesso 404. Un'applicazione riceve 403
-//! `user_required`.
+//! `user_required`, un token personale senza `me_access` 403 `forbidden`.
+//! L'attore dell'audit è quello della credenziale
+//! ([`super::V1Caller::audit_name`]): `personale:<user_id>:<token_id>` per
+//! un token personale (spec §15).
 
 use super::contacts::{
     BulkDeleteBody, ContactDetail, ContactInput, ContactListQuery, ContactPatchInput, DeletedBody,
@@ -11,7 +15,7 @@ use super::contacts::{
     csv_body, csv_download, duplicates_with, import_result, page_of,
 };
 use super::error::ErrorBody;
-use super::extract::{V1Json, V1Query, V1User};
+use super::extract::{V1Json, V1Me, V1Query};
 use super::page::ListResponse;
 use crate::api_v1::ApiError;
 use crate::services::ServiceError;
@@ -32,7 +36,10 @@ macro_rules! self_route {
         inventory::submit! {
             yggdrasil_acl::SelfRoute {
                 route: $route,
-                reason: concat!("utente della sessione, solo sui propri dati: ", $reason),
+                reason: concat!(
+                    "utente della sessione o del suo token personale, solo sui propri dati: ",
+                    $reason
+                ),
             }
         }
     };
@@ -140,12 +147,12 @@ pub struct PersonalSettingsInput {
 
 async fn saved_body(
     state: &AppState,
-    session: &V1User,
+    me: &V1Me,
     saved: crate::services::contacts::Saved,
 ) -> SavedContactBody {
-    let owner = session.principal.user_id.as_str();
+    let owner = me.user_id.as_str();
     let duplicates = duplicates_with(&saved.contact, &saved.duplicates, |id| async move {
-        service::get(state, &session.ctx, owner, &id).await.ok()
+        service::get(state, &me.ctx, owner, &id).await.ok()
     })
     .await;
     SavedContactBody {
@@ -166,22 +173,15 @@ async fn saved_body(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn list(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Query(query): V1Query<ContactListQuery>,
 ) -> Result<Json<ListResponse<PersonalContactItem>>, ApiError> {
     let page = query.page().to_page_request()?;
-    let found = service::list_page(
-        &state,
-        &session.ctx,
-        &session.principal.user_id,
-        &query.q,
-        page,
-    )
-    .await?;
+    let found = service::list_page(&state, &me.ctx, &me.user_id, &query.q, page).await?;
     Ok(Json(page_of(found, PersonalContactItem::from)))
 }
 
@@ -196,23 +196,24 @@ pub async fn list(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn create(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Json(body): V1Json<ContactInput>,
 ) -> Result<(StatusCode, Json<SavedContactBody>), ApiError> {
     let saved = service::create(
         &state,
-        &session.ctx,
-        &session.principal.user_id,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
         body.into(),
     )
     .await?;
     Ok((
         StatusCode::CREATED,
-        Json(saved_body(&state, &session, saved).await),
+        Json(saved_body(&state, &me, saved).await),
     ))
 }
 
@@ -227,14 +228,14 @@ pub async fn create(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn get_one(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     Path(id): Path<String>,
 ) -> Result<Json<ContactDetail>, ApiError> {
-    let contact = service::get(&state, &session.ctx, &session.principal.user_id, &id).await?;
+    let contact = service::get(&state, &me.ctx, &me.user_id, &id).await?;
     Ok(Json(contact.into()))
 }
 
@@ -251,23 +252,24 @@ pub async fn get_one(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn patch(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     Path(id): Path<String>,
     V1Json(body): V1Json<ContactPatchInput>,
 ) -> Result<Json<SavedContactBody>, ApiError> {
     let saved = service::update(
         &state,
-        &session.ctx,
-        &session.principal.user_id,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
         &id,
         body.into(),
     )
     .await?;
-    Ok(Json(saved_body(&state, &session, saved).await))
+    Ok(Json(saved_body(&state, &me, saved).await))
 }
 
 /// Cancella un proprio contatto.
@@ -281,14 +283,14 @@ pub async fn patch(
         (status = 404, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_one(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    service::delete(&state, &session.ctx, &session.principal.user_id, &id).await?;
+    service::delete(&state, &me.ctx, &me.user_id, &me.caller.audit_name(), &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -304,15 +306,21 @@ pub async fn delete_one(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn bulk_delete(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Json(body): V1Json<BulkDeleteBody>,
 ) -> Result<Json<DeletedBody>, ApiError> {
-    let deleted =
-        service::delete_many(&state, &session.ctx, &session.principal.user_id, &body.ids).await?;
+    let deleted = service::delete_many(
+        &state,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
+        &body.ids,
+    )
+    .await?;
     Ok(Json(DeletedBody { deleted }))
 }
 
@@ -327,11 +335,11 @@ pub async fn bulk_delete(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn delete_all(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Json(body): V1Json<DeleteAllBody>,
 ) -> Result<Json<DeletedBody>, ApiError> {
     if !body.confirm {
@@ -341,7 +349,8 @@ pub async fn delete_all(
         }
         .into());
     }
-    let deleted = service::delete_all(&state, &session.ctx, &session.principal.user_id).await?;
+    let deleted =
+        service::delete_all(&state, &me.ctx, &me.user_id, &me.caller.audit_name()).await?;
     Ok(Json(DeletedBody { deleted }))
 }
 
@@ -355,20 +364,14 @@ pub async fn delete_all(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn lookup(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Query(query): V1Query<LookupQuery>,
 ) -> Result<Json<LookupBody>, ApiError> {
-    let result = service::lookup(
-        &state,
-        &session.ctx,
-        &session.principal.user_id,
-        &query.number,
-    )
-    .await?;
+    let result = service::lookup(&state, &me.ctx, &me.user_id, &query.number).await?;
     Ok(Json(result.into()))
 }
 
@@ -383,15 +386,21 @@ pub async fn lookup(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn export(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Query(query): V1Query<ExportQuery>,
 ) -> Result<Response, ApiError> {
-    let bytes =
-        service::export_csv(&state, &session.ctx, &session.principal.user_id, &query.q).await?;
+    let bytes = service::export_csv(
+        &state,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
+        &query.q,
+    )
+    .await?;
     Ok(csv_download(
         crate::panel_files::personal_export_filename(),
         bytes,
@@ -412,19 +421,20 @@ pub async fn export(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn import(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Query(query): V1Query<ImportQuery>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ImportReportBody>, ApiError> {
     let body = csv_body(body, "Il file supera 1 MiB.")?;
     let report = service::import_csv(
         &state,
-        &session.ctx,
-        &session.principal.user_id,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
         &body,
         query.mode,
         query.dry_run,
@@ -442,13 +452,13 @@ pub async fn import(
         (status = 403, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn settings_get(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
 ) -> Result<Json<PersonalSettingsBody>, ApiError> {
-    let me = service::me(&state, &session.ctx, &session.principal.user_id).await?;
+    let me = service::me(&state, &me.ctx, &me.user_id).await?;
     Ok(Json(me.into()))
 }
 
@@ -463,24 +473,25 @@ pub async fn settings_get(
         (status = 422, body = ErrorBody),
         (status = 429, body = ErrorBody),
     ),
-    security(("session" = []))
+    security(("bearer" = []), ("session" = []))
 )]
 pub async fn settings_patch(
     State(state): State<AppState>,
-    session: V1User,
+    me: V1Me,
     V1Json(body): V1Json<PersonalSettingsInput>,
 ) -> Result<Json<PersonalSettingsBody>, ApiError> {
-    let owner = &session.principal.user_id;
+    let owner = &me.user_id;
     service::settings_set(
         &state,
-        &session.ctx,
+        &me.ctx,
         owner,
+        &me.caller.audit_name(),
         PersonalSettingsPatch {
             caller_name: body.caller_name,
             phone_directory: body.phone_directory,
         },
     )
     .await?;
-    let me = service::me(&state, &session.ctx, owner).await?;
+    let me = service::me(&state, &me.ctx, owner).await?;
     Ok(Json(me.into()))
 }

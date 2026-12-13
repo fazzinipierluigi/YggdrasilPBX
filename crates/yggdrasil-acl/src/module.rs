@@ -42,13 +42,15 @@ pub enum Module {
     CallControl,
     /// Non disturbare e stato manuale degli interni.
     Presence,
+    /// Creazione e uso dei propri token personali per l'API.
+    PersonalTokens,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 22] = [
+    pub const ALL: [Module; 23] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -71,6 +73,7 @@ impl Module {
         Module::Applications,
         Module::CallControl,
         Module::Presence,
+        Module::PersonalTokens,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -98,6 +101,7 @@ impl Module {
             Module::Applications => "Applicazioni",
             Module::CallControl => "Controllo delle chiamate",
             Module::Presence => "Presenza",
+            Module::PersonalTokens => "Token personali",
         }
     }
 
@@ -130,6 +134,7 @@ impl Module {
                 "Click-to-call, riaggancio, attesa e trasferimento delle chiamate degli interni."
             }
             Module::Presence => "Non disturbare e stato manuale degli interni.",
+            Module::PersonalTokens => "Creazione e uso dei propri token personali per l'API.",
         }
     }
 }
@@ -220,6 +225,7 @@ mod tests {
             (Module::Applications, "Applications"),
             (Module::CallControl, "CallControl"),
             (Module::Presence, "Presence"),
+            (Module::PersonalTokens, "PersonalTokens"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));
@@ -233,7 +239,7 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::Presence));
+        assert_eq!(Module::ALL.last(), Some(&Module::PersonalTokens));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
         assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
@@ -252,15 +258,27 @@ mod tests {
         );
     }
 
-    /// `Presence`: ultimo in `ALL`, con etichetta e descrizione dei Valori.
+    /// `Presence`: con etichetta e descrizione dei Valori.
     #[test]
     fn presence_module() {
-        assert_eq!(Module::ALL.len(), 22);
-        assert_eq!(Module::ALL.last(), Some(&Module::Presence));
+        assert_eq!(Module::ALL[21], Module::Presence);
         assert_eq!(Module::Presence.label_it(), "Presenza");
         assert_eq!(
             Module::Presence.description_it(),
             "Non disturbare e stato manuale degli interni."
+        );
+    }
+
+    /// `PersonalTokens`: ultimo in `ALL` (23 moduli), con etichetta e
+    /// descrizione dei Valori.
+    #[test]
+    fn personal_tokens_module() {
+        assert_eq!(Module::ALL.len(), 23);
+        assert_eq!(Module::ALL.last(), Some(&Module::PersonalTokens));
+        assert_eq!(Module::PersonalTokens.label_it(), "Token personali");
+        assert_eq!(
+            Module::PersonalTokens.description_it(),
+            "Creazione e uso dei propri token personali per l'API."
         );
     }
 

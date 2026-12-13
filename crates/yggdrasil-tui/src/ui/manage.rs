@@ -38,6 +38,7 @@ use crate::ui::layout::{KeyHint, error_style, muted_style, status_spans, wrapped
 use crate::ui::outbound_routes::OutboundRoutes;
 use crate::ui::paging::Paging;
 use crate::ui::parking::Parking;
+use crate::ui::personal_tokens::{MyTokens, PersonalTokens};
 use crate::ui::queues::Queues;
 use crate::ui::recordings::Recordings;
 use crate::ui::ring_groups::RingGroups;
@@ -80,6 +81,20 @@ pub enum Fetch {
     More(u32, usize),
     /// Lettura in più dell'elenco ([`Kind::list_more_op`]).
     ListMore,
+}
+
+/// Filtro dell'elenco che si manda al server: un tasto lo fa scorrere fra
+/// le opzioni (la prima è «tutti», con valore vuoto).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filter {
+    /// Tasto che cambia l'opzione («u»).
+    pub key: &'static str,
+    /// Nome del filtro sopra l'elenco («Utente»).
+    pub label: &'static str,
+    /// Testo del tasto nella barra («utente»).
+    pub hint: &'static str,
+    /// Valore e testo di ogni opzione.
+    pub options: Vec<(String, String)>,
 }
 
 /// Creazione o modifica (con la chiave dell'elemento) di un modulo.
@@ -272,6 +287,15 @@ pub trait Kind: Clone + fmt::Debug {
     /// sezioni che la TUI mostra soltanto (le caselle e le sale si
     /// modificano dal pannello): senza `n`, `e`, `d` e senza i loro tasti.
     const EDITABLE: bool = true;
+    /// Con [`Kind::EDITABLE`]: si crea con `n`. Falso per le sezioni che
+    /// si vedono e si revocano soltanto (i token degli altri utenti).
+    const CREATABLE: bool = true;
+    /// Con [`Kind::EDITABLE`]: si modifica con `e`. Falso per le sezioni i
+    /// cui elementi non cambiano (i token personali: si creano e si
+    /// revocano).
+    const MODIFIABLE: bool = true;
+    /// Testo del tasto `d` nella barra («elimina», «revoca»).
+    const DELETE_HINT: &'static str = "elimina";
     /// L'ultima lettura di [`Kind::edit_fetch`] è facoltativa: se fallisce il
     /// modulo si apre lo stesso e `edit_form` riceve `null` al suo posto
     /// (le opzioni «Registra»).
@@ -279,6 +303,23 @@ pub trait Kind: Clone + fmt::Debug {
     /// Livello che apre il dettaglio (le classi si vedono con `Elenco`).
     const DETAIL_LEVEL: AccessLevel = AccessLevel::Lettura;
     fn list_op() -> Op;
+    /// Filtri dell'elenco lato server (le opzioni vengono dalla risposta).
+    fn filters(_list: &Self::List) -> Vec<Filter> {
+        Vec::new()
+    }
+    /// Richiesta dell'elenco alla pagina dopo il cursore `after` (vuoto: la
+    /// prima) con i valori dei filtri, nell'ordine di [`Kind::filters`].
+    fn list_op_for(_after: &str, _filters: &[String]) -> Op {
+        Self::list_op()
+    }
+    /// Cursore della pagina successiva: `m` la apre, `p` torna indietro.
+    fn next_after(_list: &Self::List) -> Option<String> {
+        None
+    }
+    /// L'elenco letto permette di creare (`n`).
+    fn can_create(_list: &Self::List) -> bool {
+        true
+    }
     fn detail_op(key: &str) -> Op;
     fn rows(list: &Self::List) -> &[Self::Row];
     /// Righe che corrispondono alla ricerca, nell'ordine a video.
@@ -551,6 +592,11 @@ pub struct Manage<K: Kind> {
     pending: Option<Pending>,
     /// Numero della prossima apertura di un dettaglio.
     next_detail: u32,
+    /// Cursori delle pagine aperte dopo la prima (l'ultimo è la pagina
+    /// mostrata).
+    cursors: Vec<String>,
+    /// Opzione scelta di ogni filtro di [`Kind::filters`].
+    chosen: Vec<usize>,
 }
 
 impl<K: Kind> Default for Manage<K> {
@@ -600,7 +646,91 @@ impl<K: Kind> Manage<K> {
             detail: None,
             pending: None,
             next_detail: 0,
+            cursors: Vec::new(),
+            chosen: Vec::new(),
         }
+    }
+
+    /// Richiesta dell'elenco con la pagina e i filtri attuali.
+    fn list_request(&self) -> Op {
+        let after = self.cursors.last().map_or("", String::as_str);
+        let values: Vec<String> = self.list.as_ref().map_or_else(Vec::new, |list| {
+            K::filters(list)
+                .iter()
+                .enumerate()
+                .map(|(index, filter)| {
+                    let at = self.chosen.get(index).copied().unwrap_or(0);
+                    filter
+                        .options
+                        .get(at)
+                        .map(|(value, _)| value.clone())
+                        .unwrap_or_default()
+                })
+                .collect()
+        });
+        K::list_op_for(after, &values)
+    }
+
+    /// Tasto di pagina o di filtro dell'elenco: cambia la richiesta e
+    /// riparte da lì.
+    fn list_navigation(&mut self, code: KeyCode) -> bool {
+        let KeyCode::Char(c) = code else {
+            return false;
+        };
+        let Some(list) = &self.list else {
+            return false;
+        };
+        let changed = if c == 'm'
+            && let Some(next) = K::next_after(list)
+        {
+            self.cursors.push(next);
+            true
+        } else if c == 'p' && !self.cursors.is_empty() {
+            self.cursors.pop();
+            true
+        } else if let Some(index) = K::filters(list)
+            .iter()
+            .position(|filter| filter.key.starts_with(c))
+        {
+            let count = K::filters(list)[index].options.len().max(1);
+            if self.chosen.len() <= index {
+                self.chosen.resize(index + 1, 0);
+            }
+            self.chosen[index] = (self.chosen[index] + 1) % count;
+            self.cursors.clear();
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.selected = 0;
+            self.poll.force();
+        }
+        changed
+    }
+
+    /// Riga con i filtri scelti e la pagina, sopra l'elenco.
+    fn navigation_line(&self, list: &K::List) -> Option<Line<'static>> {
+        let filters = K::filters(list);
+        if filters.is_empty() && self.cursors.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = filters
+            .iter()
+            .enumerate()
+            .map(|(index, filter)| {
+                let at = self.chosen.get(index).copied().unwrap_or(0);
+                let shown = filter
+                    .options
+                    .get(at)
+                    .map_or("", |(_, label)| label.as_str());
+                format!("{}: {shown}", filter.label)
+            })
+            .collect();
+        if !self.cursors.is_empty() {
+            parts.push(format!("Pagina {}", self.cursors.len() + 1));
+        }
+        Some(Line::styled(parts.join("   "), muted_style()))
     }
 
     fn call(fetch: Fetch, op: Op) -> Action {
@@ -636,7 +766,7 @@ impl<K: Kind> Manage<K> {
         let mut actions = Vec::new();
         let permissions = permissions(ctx);
         if self.poll.due(ctx.now) {
-            actions.push(Self::call(Fetch::List, K::list_op()));
+            actions.push(Self::call(Fetch::List, self.list_request()));
             if let Some(op) = K::list_more_op(&permissions) {
                 actions.push(Self::call(Fetch::ListMore, op));
             }
@@ -846,7 +976,15 @@ impl<K: Kind> Manage<K> {
                     });
                     return Effects::actions(self.tick(ctx));
                 }
-                KeyCode::Char('n') if can_write && K::EDITABLE => return self.open_new(),
+                code if self.list_navigation(code) => return Effects::default(),
+                KeyCode::Char('n')
+                    if can_write
+                        && K::EDITABLE
+                        && K::CREATABLE
+                        && self.list.as_ref().is_none_or(K::can_create) =>
+                {
+                    return self.open_new();
+                }
                 code if can_write => {
                     if let Some(effects) = K::list_key(code) {
                         return effects;
@@ -864,6 +1002,7 @@ impl<K: Kind> Manage<K> {
         let row_key = K::key(&row).to_string();
         match key.code {
             KeyCode::Char('e' | 'd') if !K::EDITABLE => Effects::default(),
+            KeyCode::Char('e') if !K::MODIFIABLE => Effects::default(),
             KeyCode::Char('e') => self.open_edit(&row, row_key),
             KeyCode::Char('d') => {
                 if self.pending.is_some() {
@@ -1140,17 +1279,32 @@ impl<K: Kind> Manage<K> {
             if can_read && current.is_some() {
                 keys.push(("Invio", "apri"));
             }
-            if can_write && K::EDITABLE {
+            if let Some(list) = &self.list {
+                if K::next_after(list).is_some() {
+                    keys.push(("m", "altri"));
+                }
+                if !self.cursors.is_empty() {
+                    keys.push(("p", "precedenti"));
+                }
+                keys.extend(K::filters(list).iter().map(|f| (f.key, f.hint)));
+            }
+            if can_write
+                && K::EDITABLE
+                && K::CREATABLE
+                && self.list.as_ref().is_none_or(K::can_create)
+            {
                 keys.push(("n", "nuovo"));
                 keys.extend(K::list_hints());
             }
         }
         if can_write && let Some(row) = &current {
             if K::EDITABLE {
-                keys.push(("e", "modifica"));
+                if K::MODIFIABLE {
+                    keys.push(("e", "modifica"));
+                }
                 // Nel dettaglio `d` può essere già di un tasto proprio.
                 if !keys.iter().any(|(key, _)| *key == "d") {
-                    keys.push(("d", "elimina"));
+                    keys.push(("d", K::DELETE_HINT));
                 }
             }
             if let Some(list) = &self.list {
@@ -1246,6 +1400,7 @@ impl<K: Kind> Manage<K> {
         let total = K::rows(list).len();
         if total == 0 {
             let can_write = K::access(ctx) >= AccessLevel::Scrittura;
+            lines.extend(self.navigation_line(list));
             lines.push(heading(K::EMPTY_TITLE));
             lines.push(Line::raw(if can_write {
                 K::EMPTY_WRITE
@@ -1271,6 +1426,7 @@ impl<K: Kind> Manage<K> {
             ));
         }
         lines.push(Line::from(count));
+        lines.extend(self.navigation_line(list));
         lines.extend(K::summary(list));
         if visible.is_empty() {
             lines.push(Line::raw(""));
@@ -1340,6 +1496,8 @@ pub enum ManageView {
     Users(Manage<Users>),
     Roles(Manage<Roles>),
     Applications(Manage<Applications>),
+    MyTokens(Manage<MyTokens>),
+    PersonalTokens(Manage<PersonalTokens>),
 }
 
 /// Lo stesso codice per ogni sezione.
@@ -1364,6 +1522,8 @@ macro_rules! each {
             ManageView::Users($inner) => $body,
             ManageView::Roles($inner) => $body,
             ManageView::Applications($inner) => $body,
+            ManageView::MyTokens($inner) => $body,
+            ManageView::PersonalTokens($inner) => $body,
         }
     };
 }
@@ -1390,6 +1550,8 @@ impl ManageView {
             Section::Users => Self::Users(Manage::new()),
             Section::Roles => Self::Roles(Manage::new()),
             Section::Applications => Self::Applications(Manage::new()),
+            Section::MyTokens => Self::MyTokens(Manage::new()),
+            Section::PersonalTokens => Self::PersonalTokens(Manage::new()),
             _ => return None,
         })
     }
@@ -1414,6 +1576,8 @@ impl ManageView {
             Self::Users(_) => Users::SECTION,
             Self::Roles(_) => Roles::SECTION,
             Self::Applications(_) => Applications::SECTION,
+            Self::MyTokens(_) => MyTokens::SECTION,
+            Self::PersonalTokens(_) => PersonalTokens::SECTION,
         }
     }
 

@@ -13,7 +13,7 @@
 > **Stato: in sviluppo.** Le Fasi 0 (fondamenta), 1 (MVP telefonico), 2 (applicazioni core) e 3
 > (provisioning e rubriche) sono chiuse; la Fase 4 (API e CTI) è in corso, con i pezzi 1
 > (utenti e ruoli, scheletro della v1), 2 (applicazioni, token e prime risorse della v1) e 3
-> (eventi in tempo reale, WebSocket) completati, e con i seguenti fino al pezzo 9 (webhook). Il primo rilascio stabile arriva dopo la Fase 11
+> (eventi in tempo reale, WebSocket) completati, e con i seguenti fino al pezzo 10 (token personali). Il primo rilascio stabile arriva dopo la Fase 11
 > (`docs/roadmap.md`). Esistono prerelease canary (`X.Y.Z-canary.N`) costruite da `develop`, non
 > adatte alla produzione.
 
@@ -182,6 +182,16 @@
   interne le apre la piattaforma per tenant, nessun proxy, nessun redirect, controllo a ogni
   connessione contro SSRF e *DNS rebinding*. Prova end-to-end f4k. Dettagli, verifica della firma
   in Python e limiti: «Webhook», sotto.
+- **Token personali** (Fase 4, pezzo 10): ogni persona con il permesso `PersonalTokens` crea
+  token `yggp_…` per sé, con scadenza obbligatoria entro 366 giorni, per «tutti i miei
+  permessi» o per un sottoinsieme (sempre entro i permessi di quel momento, mai il breakglass,
+  mai `Users`, `Applications` e `PersonalTokens`) e con l'accesso ai propri dati a scelta; il
+  valore si vede una volta sola. Il token agisce come l'utente sulla v1 e sul WebSocket, e i
+  comandi sulle chiamate e la presenza valgono solo sul suo interno. Disattivare l'utente li
+  sospende, reimpostare la password li revoca, cancellarlo li cancella; l'amministratore li vede
+  e li revoca con `Users`. 7 rotte JSON con OpenAPI e audit, pannello («I miei token», «Token
+  personali») e TUI; modulo RBAC nuovo (seed 13), migrazione 6 dell'utente. Prova end-to-end f4l.
+  Dettagli e limiti: «Token personali», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -234,6 +244,10 @@ pubblica). Due credenziali:
 - **token di un'applicazione**: `Authorization: Bearer yggt_<slug>_<id>_<segreto>`. Il prefisso
   `yggt_<slug>_<id>` è pubblico (compare negli elenchi), il segreto (43 caratteri) si vede solo
   nella risposta di creazione. Un token non si legge mai dalla query string.
+- **token personale** (pezzo 10): `Authorization: Bearer yggp_<slug>_<id>_<segreto>`, stessa forma
+  e stesse regole, ma è la chiave di una persona: agisce come l'utente e solo entro i suoi
+  permessi. Accettato dalle rotte di risorse e di `me`, mai da quelle della sola sessione
+  («Token personali», sotto).
 
 ### Applicazioni e token
 
@@ -298,6 +312,11 @@ Ogni 401 ha `WWW-Authenticate: Bearer`. I tre codici specifici (`token_expired`,
 `token_revoked`, `application_disabled`) escono solo se il segreto è giusto: chi indovina vede
 sempre `unauthenticated`. Se c'è un `Authorization` vale solo lui: un token sbagliato dà 401
 anche con un cookie valido.
+
+Il token personale (`yggp_…`) segue la stessa tabella, con i codici in più `user_disabled` e
+`token_not_allowed` (401) e `session_required`, `extension_required` e `password_change_required`
+(403): «Token personali», sotto. Anche i suoi rifiuti dopo il segreto non contano per il blocco
+dell'IP e consumano il secchiello del token (chiave `personal:<id>`).
 
 **Frequenza:** per ogni token un secchiello da 60 richieste che si riempie di 10 al secondo
 (600 al minuto a regime), in memoria (si azzera al riavvio). Vale per ogni token riconosciuto
@@ -777,6 +796,195 @@ intestazioni personalizzate o il certificato client (mTLS) e un proxy in uscita 
 (backlog); chi vede l'elenco dei webhook di un'applicazione vede l'origine e il percorso degli
 URL.
 
+### Token personali
+
+Una persona può dare una chiave API **a sé stessa**: il suo CRM, uno script o un client
+WebSocket agiscono «come lei», mai oltre i suoi permessi **di quel momento**. Dal pezzo 10 della
+Fase 4 (spec `docs/superpowers/specs/2026-12-13-phase4-personal-tokens-design.md`, nessuna ADR
+nuova) i token personali stanno in 7 rotte JSON (4 sotto `/api/v1/me/tokens`, 3 sotto
+`/api/v1/personal-tokens` per l'amministratore), con OpenAPI e audit; il pannello («I miei
+token» e «Token personali») e la TUI usano gli stessi servizi. Il valore è
+`yggp_<slug>_<id>_<segreto>` (il prefisso `yggp_`, al posto di `yggt_` delle applicazioni,
+dice a chi trova un segreto in un repository che è la chiave di una **persona**): `yggp_<slug>_<id>`
+è pubblico e compare negli elenchi, il segreto (43 caratteri) esce **una sola volta**, nella
+risposta di creazione, ed è in database solo come hash.
+
+**Chi li crea.** Il permesso `PersonalTokens` (modulo nuovo, 23 in tutto): conta solo
+**`Scrittura`**, propria (dai ruoli assegnati, mai dal breakglass); `Nessuno`, `Elenco` e `Lettura`
+valgono «nessun token», per creare e per usare. Il seed lo dà a `tenant-admin` (`Nessuno` a
+`privacy-admin`): un utente normale lo ottiene da un ruolo personalizzato. Chi l'ha perso non
+crea né usa più token, ma vede e revoca ancora **i propri** senza permessi. I token personali si
+creano **solo con la sessione**: un token personale su `POST /api/v1/me/tokens` è 403 `forbidden`.
+
+```sh
+# Crea un token (con la sessione dell'utente): "value" compare solo in questa risposta
+curl -b 'ygg_session=acme.…' -H 'Content-Type: application/json' \
+  -d '{"label":"CRM","expires_at":"2027-03-13T10:00:00Z",
+       "grants":[{"module":"CallControl","level":"Scrittura"},{"module":"Contacts","level":"Elenco"}]}' \
+  https://pbx.example/api/v1/me/tokens
+# 201, intestazione Location, "value": "yggp_acme_…"
+
+# Uso: click-to-call dal proprio interno, senza indicare "extension"
+curl -H @intestazioni -H 'Content-Type: application/json' \
+  -d '{"to":"0699887756"}' https://pbx.example/api/v1/calls
+# "intestazioni" contiene la riga: Authorization: Bearer yggp_acme_…
+
+# Elenco dei propri token e revoca (204; il token resta nell'elenco come "revoked")
+curl -b 'ygg_session=acme.…' https://pbx.example/api/v1/me/tokens
+curl -b 'ygg_session=acme.…' -X DELETE https://pbx.example/api/v1/me/tokens/<id>
+```
+
+Meglio passare il token con `-H @file` (file `0600`) che sulla riga di comando.
+
+**Creazione.** Corpo `{label?, expires_at, grants?, me_access?}`, campi sconosciuti rifiutati.
+
+- `expires_at` è **obbligatoria**, RFC 3339, nel futuro e al più **366 giorni** dopo la richiesta
+  (422 `validation` su `expires_at`): la chiave di una persona non vive oltre il suo rapporto col
+  tenant senza che qualcuno la rinnovi. Il pannello offre 7, 30, 90, 180 e 365 giorni.
+- `label`: 1-60 caratteri dopo il `trim`, facoltativa, non unica. Vuota è 422 su `label`.
+- `grants` assente o `null` vuol dire **«tutti i miei permessi»**: il token segue l'utente e vale
+  quello che i suoi ruoli danno **a ogni richiesta**. Una lista `[{module, level}, …]` è un
+  **sottoinsieme**: un modulo al più una volta, livelli `Elenco`, `Lettura`, `Scrittura`
+  (`Nessuno` si accetta e non si salva), ogni voce entro il livello **proprio** alla creazione
+  (422 su `grants` con il modulo nel messaggio).
+- **Moduli mai concessi:** `Users`, `Applications` e `PersonalTokens` (una voce è 422 su `grants`;
+  anche con «tutti i miei permessi» il livello effettivo è `Nessuno`). Utenti, ruoli,
+  applicazioni, webhook, legame utente-interno, password e gli stessi token personali si gestiscono
+  solo con la sessione: un token personale ci riceve 403 `session_required` (o `forbidden` dove la
+  guardia del modulo viene prima), le rotte interne del pannello e della piattaforma 401.
+  `GET /api/v1/permissions/modules` dice quali moduli si concedono con `grantable_to_personal_tokens`.
+- `me_access` (predefinito `true`): il token entra nei dati dell'utente (`GET /api/v1/me`,
+  `/api/v1/me/contacts…`, `/api/v1/me/settings`); con `false`, 403 `forbidden`. Un token con
+  `grants: []` e `me_access: false` non servirebbe a niente: 422 su `grants`.
+- Ordine dei controlli: permesso proprio (403), corpo (422), limiti (409), scrittura. Al più
+  **10** token attivi per utente e **500** per tenant (409 `limit_reached`).
+- Nessun `PATCH`: un token non cambia permessi alle spalle di chi lo usa, si crea e si revoca.
+
+**Livello effettivo**, a ogni richiesta e per ogni modulo: `Nessuno` se il modulo è fra i tre mai
+concessi; il livello proprio dai ruoli **di quel momento** se `grants` è `null`; il minimo fra la
+voce e il livello proprio se `grants` è una lista (voce assente = `Nessuno`). Un utente che perde
+un ruolo vede i token ridursi dalla richiesta dopo; uno che ne guadagna uno lo vede solo nei token
+«tutti i miei permessi». Lo stesso livello decide la guardia delle rotte, i numeri in chiaro
+(`PersonalData: Lettura`) e i tipi del WebSocket. Il costo sono quattro letture del database per
+richiesta, nessuna cache.
+
+**Proprio interno.** I comandi sulle chiamate e le scritture della presenza valgono solo
+sull'interno **legato all'utente** (`user_id` dell'interno, al più uno; le postazioni condivise non
+contano), letto a ogni richiesta, e chiedono comunque `CallControl` (anche `Elenco` e `Lettura`
+per elenco e dettaglio) o `Presence` nel livello effettivo:
+
+- click-to-call, attesa, ripresa e trasferimenti senza `extension` partono dal proprio interno;
+  con `extension` diverso, 403 `extension_not_allowed`. Elenco e dettaglio di `GET /api/v1/calls`
+  mostrano solo le chiamate di cui l'interno è parte.
+- una chiamata di un altro interno non presente nell'istantanea o il riaggancio: 404; gli altri
+  comandi su una chiamata **registrata** di un altro interno: 409 `not_a_party`, la semantica del
+  pezzo 5 (§9.2). Un token personale può così sapere, per tentativi, che una chiamata registrata di
+  un altro interno esiste, senza vederne parti né numeri e senza eseguire il comando: non vede più
+  di quello che l'utente vede con la sessione.
+- `PATCH /api/v1/presence/{extension}`: solo il proprio interno (un altro è 404). La lettura della
+  presenza di tutti segue `Presence: Elenco`/`Lettura`: il CRM che mostra chi è libero.
+- senza interno legato, 403 `extension_required` («Nessun interno legato all'utente.»), dopo il
+  403 del livello.
+- Chiamate attive, storico, rubrica, interni ed eventi seguono solo il livello effettivo, senza
+  restrizione all'interno.
+
+**Ciclo di vita con l'utente.**
+
+| Evento | Effetto sui token personali | Codice al Bearer |
+|---|---|---|
+| Utente disattivato | sospesi, non revocati: tornano validi se l'utente è riattivato | 401 `user_disabled` |
+| Utente riattivato | di nuovo validi (se non scaduti né revocati) | — |
+| Password reimpostata dall'amministratore | **tutti revocati**, voce `personal_token.revoke_all` | 401 `token_revoked` |
+| Password cambiata dall'utente | nessun effetto | — |
+| Utente cancellato | **cancellati** | 401 `unauthenticated` |
+| Ruolo tolto o cambiato, ruolo modificato | permessi ridotti dalla richiesta dopo | 403 `forbidden` dove il livello non basta |
+| `PersonalTokens: Scrittura` propria persa | sospesi finché non torna | 401 `token_not_allowed` |
+| Interno slegato | comandi e scritture della presenza rifiutati | 403 `extension_required` |
+| Tenant sospeso | come ogni credenziale del tenant | 401 `unauthenticated` |
+
+Disattivazione e permesso perso **sospendono** (decisione reversibile); la reimpostazione della
+password, il gesto «account compromesso», chiude sessioni **e** token. La revoca dei token fa
+parte della reimpostazione: se non riesce, la richiesta risponde **500** (dopo aver comunque
+chiuso le sessioni e avvisato le connessioni aperte) e si **ripete**, perché è idempotente sui
+token. Una creazione concorrente alla reimpostazione non sopravvive: il servizio rilegge l'utente
+sotto lo stesso blocco e rifiuta (403) chi ha l'obbligo di cambio password, è disattivato o non
+c'è più. Un utente con `must_change_password` riceve comunque 403 `password_change_required` dal
+Bearer, come difesa in più. Revoca, `revoke_all`, disattivazione, cancellazione, cambio dei ruoli
+dell'utente e modifica o cancellazione di un ruolo avvisano all'istante le connessioni WebSocket
+del tenant, che rileggono la credenziale.
+
+**Errori dell'ingresso.** Si aggiungono a quelli di «Errori dell'ingresso, limiti e blocco»:
+
+| Caso | Stato e codice |
+|---|---|
+| Bearer malformato, tenant inesistente o sospeso, token inesistente, segreto sbagliato, utente cancellato | 401 `unauthenticated` |
+| Token scaduto | 401 `token_expired` |
+| Token revocato | 401 `token_revoked` |
+| Utente disattivato | 401 `user_disabled` |
+| Utente senza `PersonalTokens: Scrittura` propria | 401 `token_not_allowed` |
+| Utente con l'obbligo di cambio password | 403 `password_change_required` |
+| Token personale su una rotta della sola sessione | 403 `session_required` |
+| Token personale con `me_access: false` su una rotta `me` | 403 `forbidden` |
+| Comando o scrittura della presenza senza interno legato | 403 `extension_required` |
+| Token di un altro utente, inesistente o malformato (rotte `me`) | 404 `not_found` |
+| `expires_at`, `label` o `grants` non validi, filtro `status` sconosciuto | 422 `validation` |
+| Oltre 10 token attivi per utente o 500 per tenant | 409 `limit_reached` |
+
+I codici dopo il segreto (`token_expired`, `token_revoked`, `user_disabled`, `token_not_allowed`,
+`password_change_required`) si danno **solo** con il segreto giusto e non contano per il blocco
+dell'IP: chi indovina vede `unauthenticated`. Ogni 401 porta `WWW-Authenticate: Bearer`. I rifiuti
+consumano il secchiello del token (60 richieste, 10 al secondo, chiave `personal:<id>`); l'ultimo
+uso si aggiorna alla prima richiesta e poi al più una volta al minuto.
+
+**Credenziale ed eventi.** `GET /api/v1/credential` con un token personale risponde `kind:
+"personal"`, `user_id`, `username`, `token` (id, prefisso, scadenza), `me_access`, `extension`
+(il proprio interno o `null`) e i permessi effettivi di adesso. Il WebSocket `GET /api/v1/events`
+si apre nei tre modi di sempre (intestazione, primo messaggio `auth`, mai la query): chiude con
+4401 alla scadenza e rilegge la credenziale ogni 30 secondi e a ogni avviso; i codici di chiusura
+sono quelli della tabella. Gli eventi non hanno restrizioni all'interno.
+
+**L'amministratore.** Con `Users: Elenco` vede i token del tenant (`GET /api/v1/personal-tokens`,
+filtri `user_id` e `status`), con `Users: Lettura` il dettaglio, con `Users: Scrittura` **propria**
+(senza breakglass) li revoca, e solo se i livelli dell'utente proprietario sono entro i suoi
+(stessa regola della disattivazione e della reimpostazione della password: chi non può
+disattivare un utente non ne revoca i token). Non crea token per altri e non vede mai un valore.
+Il dettaglio aggiunge `usable` con `unusable_reason` (`expired`, `revoked`, `user_disabled`,
+`not_allowed`, `password_change_required` o `null`) e i permessi effettivi adesso; per un token
+orfano (utente sparito dopo una pulizia non riuscita) l'elenco e il dettaglio lo mostrano non
+utilizzabile con motivo `user_disabled`. `revoked_by` è il nome dell'attore: l'id dell'utente o
+`piattaforma:<id>`.
+
+```sh
+# I token del tenant di un utente, poi la revoca dell'amministratore (204)
+curl -b 'ygg_session=acme.…' 'https://pbx.example/api/v1/personal-tokens?user_id=<utente>&status=active'
+curl -b 'ygg_session=acme.…' -X DELETE https://pbx.example/api/v1/personal-tokens/<id>
+```
+
+**Pannello e TUI.** «I miei token» (gruppo «Personale», per ogni sessione del tenant) elenca i
+token dell'utente, permette di crearli («Nuovo token» solo con `PersonalTokens: Scrittura`
+propria: scadenza fra le scelte fisse, «Tutti i miei permessi» o l'editor dei permessi con i
+livelli sopra i propri disabilitati, accesso ai propri dati) e di revocarli; il valore si mostra
+una volta, con copia. «Token personali» (in «Utenti e ruoli», con `Users: Elenco`) ha i filtri per
+utente e stato, lo `Sheet` del dettaglio e «Revoca» dove permessa. I dialoghi di reimpostazione
+della password e di disattivazione dicono cosa succede ai token. La TUI ha le stesse due
+schermate (elenco con «Carica altri» e filtri, dettaglio, creazione, revoca).
+
+**Audit.** `personal_token.create` (con i permessi, `me_access` e la scadenza),
+`personal_token.revoke` (attore il proprietario o l'amministratore) e `personal_token.revoke_all`
+(`<utente>: <n> token`, solo se la reimpostazione ne ha revocato almeno uno: l'assenza della voce
+vuol dire «nessun token attivo»); mai il valore, il segreto né l'hash. Le scritture fatte **con**
+un token personale hanno attore `personale:<user_id>:<token_id>` (anche quelle dei contatti
+personali). Le letture e le cancellazioni a cascata con l'utente non scrivono.
+
+**Backup.** `personal_tokens` è nel backup del tenant con il solo hash: un ripristino rimette in
+funzione i token **attivi al momento del backup**, così le integrazioni ripartono senza
+riconfigurazione. Un token revocato dopo il backup torna valido dopo il ripristino e va
+**revocato di nuovo** (come una password cambiata dopo il backup).
+
+Limiti: nessun rinnovo, avviso di scadenza né revoca del token corrente da sé; la gestione degli
+utenti con un token (integrazione HR) non c'è (backlog); il permesso dedicato della Web CTI del
+pezzo 11 potrà aprire comandi e presenza sul proprio interno senza `CallControl` e `Presence`.
+
 ### Rotte interne del pannello
 
 Il pannello non passa per la v1 (usa le sue server function), salvo le rotte della tabella, che il browser
@@ -967,7 +1175,8 @@ dall'interno …», con l'esito dello squillo dell'interno) e il passo `transfer
 consultazione`). Audit `calls.click_to_call`, `calls.hangup`, `calls.hold`, `calls.resume`,
 `calls.transfer`, `calls.transfer_complete`, `calls.transfer_cancel`, senza numeri di
 destinazione. Pannello e TUI mostrano solo il modulo nuovo nei ruoli e nelle applicazioni; i
-comandi per l'utente arrivano con la Web CTI (pezzo 11).
+comandi per l'utente arrivano con la Web CTI (pezzo 11). Con un token personale (pezzo 10) gli
+stessi comandi valgono solo sul proprio interno: «Token personali», sopra.
 
 ```sh
 # Click-to-call: squilla 156, poi chiama 0699887756

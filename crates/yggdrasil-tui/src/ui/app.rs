@@ -17,8 +17,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use yggdrasil_ui::server::{
-    AccessView, CallsSnapshot, CreatedSecretView, CreatedTokenView, MAX_REASON_CHARS,
-    PlatformTrunkTarget, REASON_TOO_LONG, SERVICE_UNAVAILABLE, SESSION_MISSING, SipCredentials,
+    AccessView, CallsSnapshot, CreatedPersonalTokenView, CreatedSecretView, CreatedTokenView,
+    MAX_REASON_CHARS, PlatformTrunkTarget, REASON_TOO_LONG, SERVICE_UNAVAILABLE, SESSION_MISSING,
+    SipCredentials,
 };
 
 use crate::client::{ClientError, LoginFailure};
@@ -45,9 +46,9 @@ use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     applications, backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes,
-    paging, parking, password, phone_keys, phones, provisioning, queues, ring_groups, roles,
-    route_rules, schedules, secretary_filter, security, settings, sounds, trunk_pricing, trunks,
-    users, webhooks,
+    paging, parking, password, personal_tokens, phone_keys, phones, provisioning, queues,
+    ring_groups, roles, route_rules, schedules, secretary_filter, security, settings, sounds,
+    trunk_pricing, trunks, users, webhooks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -273,6 +274,10 @@ pub enum Submit {
     /// Token nuovo di un'applicazione (l'id): il valore della risposta si
     /// mostra una volta, in [`Overlay::Token`].
     ApplicationToken(String),
+    /// Token personale proprio nuovo, con i moduli dei campi dei livelli:
+    /// il valore della risposta si mostra una volta, in
+    /// [`Overlay::PersonalToken`].
+    PersonalToken(Vec<String>),
     /// Webhook nuovo o modificato, o segreto ruotato: il segreto della
     /// risposta si mostra una volta, in [`Overlay::Secret`].
     Webhook(webhooks::WebhookSave),
@@ -367,6 +372,7 @@ impl Submit {
             Self::ApplicationToken(id) => {
                 applications::token_op(id, form, applications::today_days())
             }
+            Self::PersonalToken(modules) => personal_tokens::op(modules, form),
             Self::Webhook(save) => save.op(form),
             Self::WebhookNetwork(current) => security::webhook_network_op(current, form),
             Self::PasswordChange => password::op(form),
@@ -450,6 +456,7 @@ impl Submit {
             Self::Role(save, _) => roles::done(save),
             Self::Application(save, _) => applications::done(save),
             Self::ApplicationToken(_) => yggdrasil_ui::applications::TOKEN_SHOWN_TITLE.to_string(),
+            Self::PersonalToken(_) => yggdrasil_ui::personal_tokens::TOKEN_SHOWN_TITLE.to_string(),
             Self::Webhook(save) => save.done(),
             Self::WebhookNetwork(_) => security::webhook_network_done(),
             Self::PasswordChange => password::done(),
@@ -590,6 +597,9 @@ pub enum Overlay {
     /// Token di un'applicazione appena creato: chiusa la finestra, la TUI
     /// non lo ha più. Il `Debug` non mostra il valore.
     Token(CreatedTokenView),
+    /// Token personale appena creato: chiusa la finestra, la TUI non lo ha
+    /// più. Il `Debug` non mostra il valore.
+    PersonalToken(CreatedPersonalTokenView),
     /// Segreto di un webhook appena creato o ruotato: chiusa la finestra, la
     /// TUI non lo ha più. Il `Debug` non mostra il valore.
     Secret(CreatedSecretView),
@@ -1066,6 +1076,7 @@ impl App {
                         let warnings = overlay.submit.warnings(&value);
                         let reveal = overlay.submit.reveal(&value);
                         let token = applications::created_token(&overlay.submit, &value);
+                        let personal = personal_tokens::created_token(&overlay.submit, &value);
                         let webhook = match &overlay.submit {
                             Submit::Webhook(save) => Some(save.clone()),
                             _ => None,
@@ -1089,6 +1100,9 @@ impl App {
                         }
                         if let Some(created) = token {
                             effects.overlay = Some(Overlay::Token(created));
+                        }
+                        if let Some(created) = personal {
+                            effects.overlay = Some(Overlay::PersonalToken(created));
                         }
                         if let Some(created) = secret {
                             effects.overlay = Some(Overlay::Secret(created));
@@ -1346,7 +1360,10 @@ impl App {
                     }
                 }
             },
-            Overlay::Credentials(_) | Overlay::Token(_) | Overlay::Secret(_) => {
+            Overlay::Credentials(_)
+            | Overlay::Token(_)
+            | Overlay::PersonalToken(_)
+            | Overlay::Secret(_) => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                     self.overlays.pop();
                 }
@@ -1460,6 +1477,7 @@ impl App {
                     extensions::render_credentials(frame, credentials);
                 }
                 Overlay::Token(created) => applications::render_token(frame, created),
+                Overlay::PersonalToken(created) => personal_tokens::render_token(frame, created),
                 Overlay::Secret(created) => webhooks::render_secret(frame, created),
                 Overlay::Webhooks(screen) => screen.render(frame),
             }

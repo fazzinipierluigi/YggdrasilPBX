@@ -106,6 +106,10 @@ fn invalid_field(fields: &ContactFields) -> &'static str {
         .map_or("numbers", |e| e.field)
 }
 
+/// Voce d'audit con `user` come attore. Le scritture ricevono l'attore a
+/// parte dal proprietario (`actor`): lo `user_id` per la sessione, il
+/// pannello e la TUI, `personale:<user_id>:<token_id>` per un token
+/// personale nella v1 (pezzo 10, spec §15).
 async fn record(tenant: &TenantContext, user: &str, action: &str, subject: &str) {
     if let Err(error) = audit::record(&tenant.db, user, action, subject).await {
         tracing::warn!("audit del tenant non scritto ({action}, utente {user}): {error:?}");
@@ -164,6 +168,7 @@ pub async fn settings_set(
     _state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
     patch: PersonalSettingsPatch,
 ) -> Result<PersonalSettings, ServiceError> {
     let mut settings = load_personal_settings(&tenant.db, owner)
@@ -180,7 +185,7 @@ pub async fn settings_set(
         .map_err(ServiceError::internal)?;
     record(
         tenant,
-        owner,
+        actor,
         audit::PERSONAL_SETTINGS_UPDATE,
         &settings_subject(&settings, patch),
     )
@@ -250,6 +255,7 @@ pub async fn create(
     state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
     fields: ContactFields,
 ) -> Result<Saved, ServiceError> {
     let country = country(state, tenant).await?;
@@ -261,7 +267,7 @@ pub async fn create(
         .map_err(|error| store_error(error, field))?;
     record(
         tenant,
-        owner,
+        actor,
         audit::PERSONAL_CONTACT_CREATE,
         &contact.id.to_hex(),
     )
@@ -277,6 +283,7 @@ pub async fn update(
     state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
     id: &str,
     patch: ContactPatch,
 ) -> Result<Saved, ServiceError> {
@@ -297,7 +304,7 @@ pub async fn update(
         .map_err(|error| store_error(error, field))?;
     record(
         tenant,
-        owner,
+        actor,
         audit::PERSONAL_CONTACT_UPDATE,
         &contact.id.to_hex(),
     )
@@ -313,6 +320,7 @@ pub async fn delete(
     _state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
     id: &str,
 ) -> Result<(), ServiceError> {
     let id = parse_id(id)?;
@@ -323,7 +331,7 @@ pub async fn delete(
     {
         return Err(ServiceError::NotFound);
     }
-    record(tenant, owner, audit::PERSONAL_CONTACT_DELETE, &id.to_hex()).await;
+    record(tenant, actor, audit::PERSONAL_CONTACT_DELETE, &id.to_hex()).await;
     Ok(())
 }
 
@@ -331,6 +339,7 @@ pub async fn delete_many(
     _state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
     ids: &[String],
 ) -> Result<u64, ServiceError> {
     if ids.len() > MAX_DELETE_IDS {
@@ -355,7 +364,7 @@ pub async fn delete_many(
     if deleted > 0 {
         record(
             tenant,
-            owner,
+            actor,
             audit::PERSONAL_CONTACTS_DELETE,
             &deleted.to_string(),
         )
@@ -369,6 +378,7 @@ pub async fn delete_all(
     _state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
 ) -> Result<u64, ServiceError> {
     let store = store(tenant, owner);
     let ids = store.all_ids().await.map_err(ServiceError::internal)?;
@@ -382,7 +392,7 @@ pub async fn delete_all(
     if deleted > 0 {
         record(
             tenant,
-            owner,
+            actor,
             audit::PERSONAL_CONTACTS_DELETE_ALL,
             &deleted.to_string(),
         )
@@ -415,6 +425,7 @@ pub async fn export_csv(
     _state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
     q: &str,
 ) -> Result<Vec<u8>, ServiceError> {
     check_query(q)?;
@@ -433,7 +444,7 @@ pub async fn export_csv(
     };
     record(
         tenant,
-        owner,
+        actor,
         audit::PERSONAL_CONTACTS_EXPORT,
         &format!("{} righe, {filter}", contacts.len()),
     )
@@ -445,6 +456,7 @@ pub async fn import_csv(
     state: &AppState,
     tenant: &TenantContext,
     owner: &str,
+    actor: &str,
     bytes: &[u8],
     mode: ImportMode,
     dry_run: bool,
@@ -520,7 +532,7 @@ pub async fn import_csv(
     if counts.deleted > 0 {
         subject.push_str(&format!(", {} tolti", counts.deleted));
     }
-    record(tenant, owner, audit::PERSONAL_CONTACTS_IMPORT, &subject).await;
+    record(tenant, actor, audit::PERSONAL_CONTACTS_IMPORT, &subject).await;
     Ok(report)
 }
 

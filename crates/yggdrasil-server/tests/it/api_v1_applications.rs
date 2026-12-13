@@ -396,7 +396,7 @@ async fn modules_catalog_flags_grantable() {
     assert_eq!(items.len(), Module::ALL.len());
     for item in items {
         let module = item["module"].as_str().unwrap();
-        let expected = !matches!(module, "Users" | "Applications");
+        let expected = !matches!(module, "Users" | "Applications" | "PersonalTokens");
         assert_eq!(item["grantable_to_applications"], expected, "{module}");
     }
 }

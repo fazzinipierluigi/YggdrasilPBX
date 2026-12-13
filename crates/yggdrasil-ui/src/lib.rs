@@ -27,6 +27,9 @@ pub mod layout;
 pub mod pages;
 /// Testi e limiti dei contatti personali dell'utente (Fase 3, pezzo 7).
 pub mod personal_contacts;
+/// Testi e conversioni dei token personali (Fase 4, pezzo 10), condivisi
+/// con la TUI.
+pub mod personal_tokens;
 /// Testi, etichette e validazioni dei telefoni e del provisioning,
 /// condivisi con la TUI e con il server.
 pub mod phones;

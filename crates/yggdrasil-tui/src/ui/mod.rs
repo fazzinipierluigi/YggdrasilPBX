@@ -31,6 +31,7 @@ pub mod outbound_routes;
 pub mod paging;
 pub mod parking;
 pub mod password;
+pub mod personal_tokens;
 pub mod phone_files;
 pub mod phone_keys;
 pub mod phones;

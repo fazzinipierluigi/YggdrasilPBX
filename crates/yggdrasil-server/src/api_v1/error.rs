@@ -4,6 +4,7 @@
 //! diventa una risposta v1 è `From<ServiceError> for ApiError`.
 
 use crate::services::ServiceError;
+use crate::services::call_control::ScopeDenied;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -146,6 +147,44 @@ impl ApiError {
             StatusCode::UNAUTHORIZED,
             "token_revoked",
             "Il token è stato revocato.",
+        )
+    }
+
+    /// 401: utente del token personale disattivato (segreto giusto).
+    pub fn user_disabled() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "user_disabled",
+            "L'utente del token è disattivato.",
+        )
+    }
+
+    /// 401: l'utente del token personale non ha più `PersonalTokens:
+    /// Scrittura` (segreto giusto).
+    pub fn token_not_allowed() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "token_not_allowed",
+            "L'utente non ha più il permesso Token personali.",
+        )
+    }
+
+    /// 403: la rotta è della sola sessione, un token non la apre.
+    pub fn session_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "session_required",
+            "Questa operazione richiede l'accesso con la password.",
+        )
+    }
+
+    /// 403: un token personale senza interno legato non può agire sulle
+    /// chiamate né sulla presenza.
+    pub fn extension_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "extension_required",
+            "Nessun interno legato all'utente.",
         )
     }
 
@@ -404,6 +443,15 @@ impl From<ServiceError> for ApiError {
     }
 }
 
+impl From<ScopeDenied> for ApiError {
+    fn from(denied: ScopeDenied) -> Self {
+        match denied {
+            ScopeDenied::Forbidden => Self::forbidden(),
+            ScopeDenied::ExtensionRequired => Self::extension_required(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,5 +588,59 @@ mod tests {
             response.headers().get(header::RETRY_AFTER),
             Some(&HeaderValue::from_static("5"))
         );
+    }
+
+    /// I quattro costruttori dell'ingresso dei token personali: stato,
+    /// codice e testo dei Valori; i 401 portano `WWW-Authenticate: Bearer`;
+    /// `ScopeDenied` si traduce nei due 403.
+    #[test]
+    fn new_codes_map_status_and_header() {
+        let cases = [
+            (
+                ApiError::user_disabled(),
+                StatusCode::UNAUTHORIZED,
+                "user_disabled",
+                "L'utente del token è disattivato.",
+            ),
+            (
+                ApiError::token_not_allowed(),
+                StatusCode::UNAUTHORIZED,
+                "token_not_allowed",
+                "L'utente non ha più il permesso Token personali.",
+            ),
+            (
+                ApiError::session_required(),
+                StatusCode::FORBIDDEN,
+                "session_required",
+                "Questa operazione richiede l'accesso con la password.",
+            ),
+            (
+                ApiError::extension_required(),
+                StatusCode::FORBIDDEN,
+                "extension_required",
+                "Nessun interno legato all'utente.",
+            ),
+        ];
+        for (error, status, code, message) in cases {
+            assert_eq!(error.status, status, "{code}");
+            assert_eq!(error.code, code);
+            assert_eq!(error.message, message);
+            assert_eq!(error.field, None, "{code}");
+            let response = error.into_response();
+            assert_eq!(response.status(), status, "{code}");
+            let header = response.headers().get(header::WWW_AUTHENTICATE);
+            if status == StatusCode::UNAUTHORIZED {
+                assert_eq!(header, Some(&HeaderValue::from_static("Bearer")), "{code}");
+            } else {
+                assert_eq!(header, None, "{code}");
+            }
+        }
+
+        let forbidden = ApiError::from(ScopeDenied::Forbidden);
+        assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+        assert_eq!(forbidden.code, "forbidden");
+        let missing = ApiError::from(ScopeDenied::ExtensionRequired);
+        assert_eq!(missing.status, StatusCode::FORBIDDEN);
+        assert_eq!(missing.code, "extension_required");
     }
 }

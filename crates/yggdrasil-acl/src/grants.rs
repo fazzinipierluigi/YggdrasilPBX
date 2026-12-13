@@ -43,11 +43,25 @@ pub fn levels_within(target: &BTreeMap<Module, Level>, own: &BTreeMap<Module, Le
         .all(|(module, level)| *level <= level_of(own, *module))
 }
 
-/// Il modulo si può concedere a un'applicazione del tenant: mai `Users` né
-/// `Applications`, perché un'applicazione non crea identità né allarga il
-/// proprio perimetro (spec Fase 4, pezzo 2, §6.2).
+/// Il modulo si può concedere a un'applicazione del tenant: mai `Users`,
+/// `Applications` né `PersonalTokens`, perché un'applicazione non crea
+/// identità, non allarga il proprio perimetro e non ha token personali
+/// (spec Fase 4, pezzo 2, §6.2; pezzo 10, §6.3).
 pub fn grantable_to_applications(module: Module) -> bool {
-    !matches!(module, Module::Users | Module::Applications)
+    !matches!(
+        module,
+        Module::Users | Module::Applications | Module::PersonalTokens
+    )
+}
+
+/// Il modulo si può concedere a un token personale: mai `Users`,
+/// `Applications` né `PersonalTokens`, perché un token non gestisce
+/// identità, applicazioni né altri token (spec Fase 4, pezzo 10, §6.3).
+pub fn grantable_to_personal_tokens(module: Module) -> bool {
+    !matches!(
+        module,
+        Module::Users | Module::Applications | Module::PersonalTokens
+    )
 }
 
 #[cfg(test)]
@@ -133,20 +147,51 @@ mod tests {
         assert!(grants_within(&[], &own));
     }
 
-    /// Solo `Users` e `Applications` non si concedono a un'applicazione.
+    /// Solo `Users`, `Applications` e `PersonalTokens` non si concedono a
+    /// un'applicazione.
     #[test]
     fn applications_and_users_not_grantable() {
         for module in Module::ALL {
-            let expected = !matches!(module, Module::Users | Module::Applications);
+            let expected = !matches!(
+                module,
+                Module::Users | Module::Applications | Module::PersonalTokens
+            );
             assert_eq!(grantable_to_applications(module), expected, "{module:?}");
         }
     }
 
-    /// Ventidue moduli, l'ultimo è `Presence`.
+    /// Un'applicazione non riceve mai `PersonalTokens`.
     #[test]
-    fn module_all_has_twenty_two() {
-        assert_eq!(Module::ALL.len(), 22);
-        assert_eq!(Module::ALL.last(), Some(&Module::Presence));
+    fn applications_never_get_personal_tokens() {
+        assert!(!grantable_to_applications(Module::PersonalTokens));
+    }
+
+    /// Un token personale non riceve i tre moduli di identità: falso
+    /// esattamente per quelli, vero per gli altri venti.
+    #[test]
+    fn grantable_to_personal_tokens_excludes_identity_modules() {
+        let denied = [Module::Users, Module::Applications, Module::PersonalTokens];
+        for module in Module::ALL {
+            assert_eq!(
+                grantable_to_personal_tokens(module),
+                !denied.contains(&module),
+                "{module:?}"
+            );
+        }
+        assert_eq!(
+            Module::ALL
+                .iter()
+                .filter(|module| grantable_to_personal_tokens(**module))
+                .count(),
+            20
+        );
+    }
+
+    /// Ventitré moduli, l'ultimo è `PersonalTokens`.
+    #[test]
+    fn module_all_has_twenty_three() {
+        assert_eq!(Module::ALL.len(), 23);
+        assert_eq!(Module::ALL.last(), Some(&Module::PersonalTokens));
     }
 
     /// Un'applicazione può ricevere `Presence`, a differenza di `Users` e

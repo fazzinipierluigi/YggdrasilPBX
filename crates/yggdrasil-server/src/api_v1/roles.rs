@@ -83,9 +83,12 @@ pub struct ModuleBody {
     pub description: String,
     #[schema(value_type = Vec<String>)]
     pub levels: Vec<Level>,
-    /// Si può concedere a un'applicazione (falso per `Users` e
-    /// `Applications`).
+    /// Si può concedere a un'applicazione (falso per `Users`,
+    /// `Applications` e `PersonalTokens`).
     pub grantable_to_applications: bool,
+    /// Si può concedere a un token personale (falso per `Users`,
+    /// `Applications` e `PersonalTokens`).
+    pub grantable_to_personal_tokens: bool,
 }
 
 impl From<ModuleInfo> for ModuleBody {
@@ -96,6 +99,7 @@ impl From<ModuleInfo> for ModuleBody {
             description: info.description.to_string(),
             levels: info.levels.to_vec(),
             grantable_to_applications: info.grantable_to_applications,
+            grantable_to_personal_tokens: info.grantable_to_personal_tokens,
         }
     }
 }
