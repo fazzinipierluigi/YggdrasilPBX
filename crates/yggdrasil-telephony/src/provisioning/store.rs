@@ -524,6 +524,21 @@ pub async fn save_settings(
         .ok_or(TelephonyError::Modified)
 }
 
+/// Toglie il formato dell'ora dalle impostazioni: il file del telefono non lo
+/// scrive più (`PATCH` della v1 con `time_format: null`). `save_settings` non
+/// lo azzera mai; il resto delle impostazioni resta com'è.
+pub async fn clear_time_format(db: &Database) -> Result<ProvisioningSettings, TelephonyError> {
+    load_settings(db).await?;
+    db.collection::<ProvisioningSettings>(PROVISIONING_COLLECTION)
+        .find_one_and_update(
+            doc! { "_id": SETTINGS_ID },
+            doc! { "$unset": { "time_format": "" } },
+        )
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or(TelephonyError::Modified)
+}
+
 /// Token nuovo. Con `immediate` il vecchio smette subito di valere;
 /// altrimenti vale ancora [`GRACE_DAYS`] giorni da `now` (e quello prima
 /// ancora è perso). `Modified` se il token cambia nel frattempo.

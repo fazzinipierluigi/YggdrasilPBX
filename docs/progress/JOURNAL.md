@@ -4419,3 +4419,156 @@ sopra.
 - 16s da rifare sul codice di 7b dopo il riavvio sul kernel dei moduli installati.
 - Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
   (controlli a tempo delle registrazioni) e f4f (hint).
+
+## 2026-12-13 — Fase 4, pezzo 8a: telefoni e provisioning nella v1; prova end-to-end f4i (Task 7 e 8)
+
+Pezzo 8a della Fase 4 (spec `docs/superpowers/specs/2026-12-12-phase4-platform-a-design.md`,
+piano `docs/superpowers/plans/2026-12-12-phase4-platform-a.md`, nessuna ADR nuova, nessuna
+migrazione) completato sul branch `feat/phase4-platform-a`. Task 1 (`4475e71`): ricognizione e
+contratti comuni (mappatura degli errori con `rows`, `insufficient_storage` e `RenderBusy` 503,
+campi di `extract.rs`, `V1Platform::ctx_for_write`, derive `ToSchema`, moduli figli di
+`services/phones`, `firmware_upload.rs` con `declared_length`, aiuti di test). Task 2-4, tre
+worktree paralleli: telefoni, catalogo e modelli dei tasti (`87b10c5`, 13 rotte), impostazioni,
+directory, sconosciuti, file personalizzati e firmware del tenant (`c2707c5`, fix `06e23ca`, 14
+rotte), provisioning di piattaforma, TFTP e libreria dei firmware (`bb29136`, 13 rotte): 40 rotte
+v1 (27 del tenant e 13 della piattaforma), ognuna con guardia, OpenAPI e audit. Task 5
+(`6ffda55`): tolte le 36 rotte della REST di prima con `provisioning/rest.rs` e `tftp/rest.rs`,
+due rotte del pannello per il caricamento dei firmware in `panel_files::platform_router`, test
+Rust convertiti, inventario `api_v1_provisioning_inventory`. Task 6 (`d9114b6`, fix `841ce08`):
+sezioni 16o, 16p, 16q, 16r, 16s, 16v e il filtro della f4a sulla v1. Task 7 (`f5e34dd`):
+sezione f4i. Revisione finale: nessun Critical, un Important (filtri enum a 400) chiuso
+nell'ondata `4316a72`, insieme a M1 (descrizione di `time_format`) e M2 (ordine di
+`list_firmware`); M3 (tre contraddizioni fra spec e codice) chiuso con note datate nella spec.
+
+Decisioni (Ruling della spec §32, del piano e del registro):
+- Ruling 1-2 della spec: pezzo 8 diviso in 8a e 8b; la pagina `/api/v1/docs` sta in 8b.
+- Ruling 3 della spec: approvazione dei trunk per IP e gestione dei tenant dalla piattaforma
+  restano senza REST (backlog della Fase 11).
+- Ruling 4-8 della spec: `POST /platform/firmware` e `…/check` restano rotte interne del
+  pannello; `PATCH` dove oggi c'è un `PUT` che sostituisce (restano `PUT` tasti, modelli dei
+  tasti, file personalizzati, scelta del firmware e predefiniti); MAC già presente e interno
+  pieno 409 `conflict` con il messaggio del dominio; `/api/v1/phone-models`; scritture della
+  piattaforma senza `ClientAddr` 403.
+- Ruling 10-16 della spec: `rows` per tasti e file, 507 `insufficient_storage`, 503 con
+  `Retry-After: 5` in tutta la v1; `GET /platform/firmware/{id}` e `firmware-storage` nuove;
+  controllo preventivo anche nella v1; campo assente del `PATCH` resta; MAC non valido nel
+  percorso 404; tipi v1 propri solo per `PhoneView`, `FirmwareEntryView`,
+  `FirmwareDefaultView` e `TftpSettingsView`.
+- Ruling 17-19 della spec: f4i con `[f4i]=16c`, 16s convertita e provata solo sul kernel giusto;
+  f4a aggiornata nel pezzo; `no_old_tenant_declarations` (con Ruling 3 del registro: restano
+  `GET /{tenant}/` e le pagine).
+- Ruling 4 del registro: «versione già presente nella libreria» resta 422 `validation` su
+  `version` (il servizio di oggi), non 409 come dicevano §16 e §19: i 409 restano per
+  caricamento in corso, identificativo già presente e libreria piena.
+- Ruling 5 del registro: il 413 del firmware oltre il limite porta `field: "file"` (la v1 rimappa
+  `TooLarge` in un punto solo; il servizio scrive `size` e non cambia). Il 409 della libreria
+  piena **non porta `field`**: la mappatura comune scarta il campo (Minor di backlog).
+- Ruling 9-10 del registro: `POST /platform/firmware/check` non vuole `ClientAddr`; `PUT
+  firmware-defaults/{vendor}/{model}` vuole la chiave `version` (anche `null`), `{}` è 422.
+- Ruling T1-a: l'inventario dei MAC è per tenant (nel codice e nei test): lo stesso MAC in beta
+  dà 201, un doppione nello stesso tenant 409. Il caso 3 della f4i è riscritto di conseguenza.
+- Ruling T1-b: nessun servizio 8a chiama `regenerate_and_reload`: i test asseriscono
+  `settled() == 0`.
+- Ruling T1-c: tutti i caricamenti dei firmware della 16q passano alla v1; sul pannello restano
+  solo le pagine `/admin/` (scarto dalla spec §26.1: provano il servizio, non la pagina).
+- Ruling T3-a: `api_v1_inventory::all_routes_contains_v1_routes` resta rosso fra i Task 3 e 5,
+  come in 7b. Ruling T2-a: il Task 2 aggiunge `phones::ROUTES`, i Task 3-5 solo i propri moduli.
+- Ruling T3-b: `time_format: null` toglie il campo (`clear_time_format`, `$unset`), come dice
+  la spec §10; la prima versione lo lasciava com'era.
+- Ruling T7-a: la pulizia incompleta di `f4i_restore` dopo un fallimento a metà (Important della
+  revisione del Task 7) è declassata a Minor e parcheggiata: ogni giro di install-test parte da
+  un container nuovo; stesso limite di 7b per la f4h.
+- Correzioni della revisione finale (note datate nella spec): §16 una query illeggibile dà 400
+  `validation` come ogni `V1Query`, non 422; i valori sconosciuti dei filtri (`vendor`, `kind`,
+  `outdated`) danno 422 sul campo; §27 caso 3 inventario per tenant; §7 `TftpView` ha un
+  `Serialize` a mano (la v1 usa comunque `TftpSettingsView`).
+
+Scostamenti:
+- `FirmwareUsageView`, `FirmwareChoiceBody` (struct vera con `deny_unknown_fields`) e
+  `PhoneWarningSchema` (copia dello schema delle varianti di `PhoneWarning`) sono tipi v1 propri,
+  perché i Task 2-4 non toccano i derive del dominio (Ruling 1 del registro).
+- `patch_tftp` prende `port` come `i64` per dare 422 su `port` invece dell'errore di serde.
+- `outdated=false` dell'elenco dei firmware del tenant mostra i modelli senza telefoni da
+  aggiornare (estensione compatibile).
+- La f4i scarica file e directory in HTTP in chiaro da `127.0.0.1` (rete fidata per la durata
+  della sezione) invece di riavviare il servizio in `direct_tls` come la 16v.
+- `tests/it/provisioning_store.rs` di `yggdrasil-telephony` cambia (import e un'asserzione per
+  `clear_time_format`, Ruling T3-b); `packaging/install-test.sh` solo nel commento delle
+  dipendenze.
+
+Esiti delle prove:
+- Task 6: `E2E_SECTIONS=16o,16p,16q,16r,16v,f4a`, debian-12 1812 verifiche e alpine-3.22 1814,
+  in sequenza, nessuna sezione intermittente. Giro di correzione (`841ce08`):
+  `E2E_SECTIONS=16p,16r,16v,f4a` verde su entrambe (alpine 1612). La 16s è convertita e **non
+  provata**: la macchina gira sul kernel 7.3.5-arch1-1 con i moduli del 7.3.8-arch1-1 e
+  `nft_redir` non si carica; le stesse rotte TFTP girano comunque nella 16v e nella f4i.
+- Task 7: `E2E_SECTIONS=f4i` debian-12 567 verifiche e alpine-3.22 verde, 155 della f4i;
+  `E2E_SECTIONS=16o,16p,16q,16r,16v,f4a,f4h,f4i` (prima prova delle sezioni convertite contro il
+  prodotto senza REST del tenant, Ruling 11 del registro): debian-12 2115 e alpine-3.22 2117
+  verifiche, nessun `FALLITO`, nessun rilancio.
+- Task 8: giri completi, in sequenza, con il tarball ricostruito da `4316a72`, senza la 16s
+  (kernel 7.3.5 con moduli 7.3.8; `E2E_SECTIONS=16c…16r,16t…16v,f4a…f4i,post`): debian-12 verde
+  con 5621 verifiche e alpine-3.22 verde con 5622, al primo giro, nessuna sezione ripetuta (16i,
+  16l e f4f non hanno ceduto). Container, reti e immagini di prova rimossi. Suite della
+  workspace (`packaging/dev/test.sh --all`): 4534 test verdi (1 saltato, 2 lenti), contro i 4444
+  di 7b. Nessun difetto del prodotto, `src/` non toccato nel task. La 16s non è provata sul
+  codice di 7b e di 8a: da rifare dopo un riavvio sul kernel dei moduli installati.
+
+Backlog della Fase 11 (dalla spec, dai registri dei task e dalla revisione finale, file
+`final-review.md` del ledger; tutto ciò che non è stato corretto nel pezzo). Quelli di 7a e 7b
+ancora aperti sono nelle voci dei due pezzi, sopra.
+- Approvazione dei trunk per IP e gestione dei tenant dalla piattaforma: oggi senza REST (Ruling
+  3 della spec); un integratore della piattaforma non li fa da API.
+- `vendor` (e `outdated`) come stringa libera nello schema delle query dei tre elenchi: il
+  vincolo sta nel codice e nella descrizione; un `#[param(value_type = …)]` per i client tipizzati.
+- 16s non provata sul codice di 7b e di 8a: da rifare dopo un riavvio sul kernel dei moduli
+  installati (7.3.8).
+- `PhoneWarningSchema` duplica le varianti di `PhoneWarning` (`api_v1/phones.rs`) e il derive su
+  `services/phones.rs:110` è inutile: `#[schema(...)]` sulle varianti `untagged` del tipo vero,
+  con un test dello schema.
+- `null` su `vendor`, `model`, `transport` ed `expansion_modules` del `PATCH` del telefono vale
+  «assente» invece di 422: correggere insieme a tutti i `PATCH` della v1 (come `null` sui campi
+  obbligatori di 7a e 7b).
+- `q` non trova un MAC scritto senza separatori (`?q=805ec0`): normalizzare togliendo `:` e `-`
+  da entrambi i lati.
+- Cursori sulla posizione: catalogo dei modelli (`{index:06}`), sconosciuti, file e firmware del
+  tenant; un elemento nuovo o tolto fra due pagine sposta di una voce.
+- `PATCH` del telefono non atomico (lettura, unione, `update`): due `PATCH` concorrenti su campi
+  diversi si sovrascrivono; stesso limite del `PUT` di oggi e dei `PATCH` di 7a e 7b (niente `ETag`).
+- `patch_tftp` legge `enabled` e poi chiama `tftp_set` (lettura-modifica-scrittura non atomica,
+  finestra minima, come il `PUT` di oggi).
+- Finestra non atomica fra `save_settings` e `$unset` di `clear_time_format`: se il secondo passo
+  fallisce, 500 con gli altri campi e l'audit già scritti; un nuovo tentativo converge.
+- Il 409 della libreria piena non porta `field` (`api_v1/error.rs:323`, `Conflict { message, .. }`
+  scarta il campo): aggiungere `size` è compatibile, in `firmware_error`.
+- `settled_tftp` non aspetta `!listening` con `enabled: false`: `PATCH {"enabled": false}` può
+  rispondere `listening: true`.
+- 403 mancante da `#[utoipa::path]` delle letture e del controllo della piattaforma (anche le
+  rotte di `api_v1/platform.rs`): un solo passaggio su tutto `/platform/`.
+- `list_defaults` scarta in silenzio le chiavi non leggibili (`filter_map`): un `tracing::warn!`
+  nel ramo `None`.
+- `firmware_check` del pannello ripete la mappatura di `QueryRejection` di `upload_query`
+  (`panel_files.rs`): renderla generica su `T`.
+- `old_provisioning_routes_gone` accetta 401 e 403 (non distingue «assente» da «rifiutata»);
+  il ramo `/platform/` di `api_v1_inventory.rs` prova solo 422 e 401, non un 2xx.
+- `into_upload` di `firmware_upload.rs` non ha un test che provi la copia dei sei campi di
+  `FirmwareCheckQuery` in `FirmwareUploadQuery` (campi duplicati fra le due).
+- `capture_logs` (`tests/it/common/config_v1.rs`) usa `set_global_default(...).expect`: panico con
+  `cargo test` se un altro test del binario `it` installa il suo subscriber; vale solo con nextest
+  (già nel backlog di 7b: un aiuto con `OnceLock`).
+- `tests/it/phones_api.rs` ha un test aggiunto dal Task 1 (la linea di base delle asserzioni
+  cambia: 353 poi 354 dopo il Task 5) e `FirmwareUsageView` duplica `FirmwareReference` perché il
+  derive nel dominio era fuori dal perimetro: unificare.
+- Sezione f4i: la pulizia dopo un `FALLITO` a metà è parziale (`f4i_restore` riporta TFTP,
+  piattaforma e reti, non la voce `96.86.0.150`/`.151`, il predefinito, la scelta di acme, le
+  impostazioni e la directory), quindi un rilancio nello stesso container fallisce con 422
+  (Ruling T7-a); alcuni `check` senza diagnostica prima (da riga 19964); il `PATCH` della
+  directory manda anche `"extensions": true` (innocuo); il caso 13 si limita a verificare ciò che
+  il caso 9 toglie; `sec_remove_network` toglie `127.0.0.1/32` e il /32 dei telefoni senza
+  sapere se c'erano già.
+- Sezioni di 8a: commenti di `f4a_routes` e descrizione del `check` aggiornati, ma `v1_show`
+  stampa fino a 300 caratteri del corpo (chiavi `url`, `tftp_url`, `value` ora oscurate: altri
+  campi con token andrebbero aggiunti a `hide`); la rotazione del token di acme nella f4i non
+  si può annullare e resta ruotata (il vecchio vale per il periodo di grazia).
+- Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
+  (controlli a tempo delle registrazioni) e f4f (hint).

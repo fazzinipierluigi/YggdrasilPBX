@@ -1,11 +1,11 @@
 # STATE
 
-Aggiornato: 2026-12-12 (Fase 4 in corso: pezzo 7b — applicazioni di chiamata e code nella v1 —
-completato sul branch `feat/phase4-tenant-config-b`, il pezzo 7 è chiuso; prova f4h verde su
-debian-12 e alpine-3.22, giri completi verdi senza la 16s (5466 verifiche su debian-12 e 5467 su
-alpine-3.22), suite della workspace 4444 test verdi (1 saltato), unito in `develop` (`6fb5e5c`);
-pezzo 8 diviso in 8a e 8b, spec di 8a scritta; prossimo: piano del pezzo 8a. Prima: pezzi 1-7a in `develop`; Fase 3 chiusa il 2026-12-08,
-Fase 2 chiusa dal 2026-12-04)
+Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 8a — telefoni e provisioning nella v1 —
+completato sul branch `feat/phase4-platform-a`; prova f4i verde su debian-12 e alpine-3.22, giri
+completi verdi senza la 16s (5621 verifiche su debian-12 e 5622 su alpine-3.22), suite della
+workspace 4534 test verdi (1 saltato); merge in `develop` a cura del controllore; prossimo:
+spec e piano del pezzo 8b. Prima: pezzi 1-7b in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2
+chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
@@ -38,14 +38,26 @@ e TUI invariati; nessuna ADR né migrazione; spec
 alpine-3.22; giri completi verdi senza la 16s (5466 e 5467 verifiche); suite della workspace
 4444 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL. La 16s va rifatta dopo il
 riavvio sul kernel dei moduli installati (7.3.8). Pezzo 8 (migrazione della piattaforma e del
-provisioning) diviso in due spec: **8a** (telefoni, catalogo, modelli dei tasti, impostazioni
-del provisioning e token, directory, sconosciuti, file personalizzati, firmware del tenant,
-provisioning di piattaforma, TFTP e libreria dei firmware: 38 rotte vecchie, 36 tolte e 2 rotte
-interne del pannello, 40 rotte v1, prova f4i; spec
-`docs/superpowers/specs/2026-12-12-phase4-platform-a-design.md`) e **8b** (sicurezza, backup,
-SIP TLS, pagina `/api/v1/docs` con Scalar self-hosted, cancellazione del router vecchio;
-perimetro e requisiti vincolanti nel §28 della spec di 8a). **Prossima azione: piano del pezzo
-8a**, poi esecuzione su `feat/phase4-platform-a`.
+provisioning) diviso in due spec. **8a** (telefoni, catalogo, modelli dei tasti, impostazioni del
+provisioning e token, directory, sconosciuti, file personalizzati, firmware del tenant,
+provisioning di piattaforma, TFTP e libreria dei firmware: 40 rotte v1, 27 del tenant con
+`Phones` e 13 della piattaforma con la sola sessione della piattaforma; 36 rotte vecchie tolte e
+2 rotte interne del pannello per il caricamento dei firmware; `PATCH` al posto dei `PUT` che
+sostituivano, MAC nel percorso, firmware come corpo grezzo con controllo preventivo, `rows` per
+tasti e file, 507 `insufficient_storage`, 503 con `Retry-After`; REST del tenant chiusa; pannello
+e TUI invariati; nessuna ADR né migrazione; spec
+`docs/superpowers/specs/2026-12-12-phase4-platform-a-design.md`, piano
+`docs/superpowers/plans/2026-12-12-phase4-platform-a.md`) è completato sul branch
+`feat/phase4-platform-a`, con revisione finale e ondata di correzione (`4316a72`); dettaglio nel
+JOURNAL del 2026-12-13, «Fase 4, pezzo 8a». Prova end-to-end f4i (155 verifiche) verde su
+debian-12 e alpine-3.22; giri completi verdi senza la 16s (5621 e 5622 verifiche); suite della
+workspace 4534 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL, con l'approvazione dei
+trunk per IP e la gestione dei tenant della piattaforma oggi senza REST (Ruling 3 della spec). La
+16s non è provata sul codice di 7b e di 8a: da rifare dopo il riavvio sul kernel dei moduli
+installati (7.3.8). **8b** (sicurezza, backup, SIP TLS, pagina `/api/v1/docs` con Scalar
+self-hosted, cancellazione del router vecchio; 21 rotte vecchie; perimetro e requisiti vincolanti
+nel §28 della spec di 8a). **Prossima azione: spec e piano del pezzo 8b**, poi esecuzione su un
+branch nuovo da `develop`.
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo

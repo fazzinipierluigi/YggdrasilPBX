@@ -1,4 +1,4 @@
-//! REST di piattaforma `/platform/tftp` (spec del pezzo 5, §12.1, §16):
+//! REST di piattaforma `/api/v1/platform/tftp` (spec del pezzo 5, §12.1, §16):
 //! vista con lo stato del listener, validazione della porta, audit,
 //! notifica al listener e accesso solo dell'amministratore di piattaforma.
 
@@ -92,7 +92,7 @@ async fn fixture() -> Fx {
 }
 
 fn router(fx: &Fx) -> Router {
-    yggdrasil_server::provisioning::rest::router(fx.state.clone()).layer(axum::middleware::from_fn(
+    yggdrasil_server::api_v1::router(fx.state.clone()).layer(axum::middleware::from_fn(
         |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
             let client = request
                 .headers()
@@ -188,8 +188,8 @@ async fn tftp_set_validates_port() {
     for port in [1023u32, 5060, 5061, 65536] {
         let reply = call(
             &fx,
-            Method::PUT,
-            "/platform/tftp",
+            Method::PATCH,
+            "/api/v1/platform/tftp",
             &cookie,
             Some(json!({"enabled": true, "port": port})),
         )
@@ -209,8 +209,8 @@ async fn tftp_set_validates_port() {
     for port in [1024u32, 65535, 6969] {
         let reply = call(
             &fx,
-            Method::PUT,
-            "/platform/tftp",
+            Method::PATCH,
+            "/api/v1/platform/tftp",
             &cookie,
             Some(json!({"enabled": false, "port": port})),
         )
@@ -229,8 +229,8 @@ async fn tftp_set_is_audited_and_notifies_listener() {
 
     let reply = call(
         &fx,
-        Method::PUT,
-        "/platform/tftp",
+        Method::PATCH,
+        "/api/v1/platform/tftp",
         &cookie,
         Some(json!({"enabled": true, "port": 7070})),
     )
@@ -258,8 +258,8 @@ async fn tftp_set_is_audited_and_notifies_listener() {
     // Porta assente: resta quella corrente; spento: soggetto «spento».
     let reply = call(
         &fx,
-        Method::PUT,
-        "/platform/tftp",
+        Method::PATCH,
+        "/api/v1/platform/tftp",
         &cookie,
         Some(json!({"enabled": false})),
     )
@@ -272,7 +272,7 @@ async fn tftp_set_is_audited_and_notifies_listener() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[1].subject, "spento");
     // Il documento sopravvive a un nuovo GET.
-    let get = call(&fx, Method::GET, "/platform/tftp", &cookie, None).await;
+    let get = call(&fx, Method::GET, "/api/v1/platform/tftp", &cookie, None).await;
     assert_eq!(get.json()["enabled"], json!(false));
     // Nessun segreto nell'audit.
     for entry in audit(&fx).await {
@@ -284,7 +284,7 @@ async fn tftp_set_is_audited_and_notifies_listener() {
 async fn tftp_get_shows_listener_status() {
     let fx = fixture().await;
     let cookie = platform_cookie(&fx).await;
-    let get = call(&fx, Method::GET, "/platform/tftp", &cookie, None).await;
+    let get = call(&fx, Method::GET, "/api/v1/platform/tftp", &cookie, None).await;
     assert_eq!(get.status, StatusCode::OK, "{}", get.body);
     let body = get.json();
     assert_eq!(body["enabled"], json!(false));
@@ -308,7 +308,7 @@ async fn tftp_get_shows_listener_status() {
         .refused_untrusted
         .store(5, std::sync::atomic::Ordering::Relaxed);
     let _permit = fx.state.tftp.transfers.clone().try_acquire_owned().unwrap();
-    let body = call(&fx, Method::GET, "/platform/tftp", &cookie, None)
+    let body = call(&fx, Method::GET, "/api/v1/platform/tftp", &cookie, None)
         .await
         .json();
     let status = &body["status"];
@@ -326,7 +326,7 @@ async fn tftp_get_shows_listener_status() {
         since: Some(DateTime::now()),
         port: 6969,
     });
-    let body = call(&fx, Method::GET, "/platform/tftp", &cookie, None)
+    let body = call(&fx, Method::GET, "/api/v1/platform/tftp", &cookie, None)
         .await
         .json();
     assert_eq!(body["status"]["listening"], json!(true));
@@ -339,9 +339,9 @@ async fn tenant_session_cannot_reach_platform_tftp() {
     let cookie = tenant_cookie(&fx).await;
     for (method, body) in [
         (Method::GET, None),
-        (Method::PUT, Some(json!({"enabled": true}))),
+        (Method::PATCH, Some(json!({"enabled": true}))),
     ] {
-        let reply = call(&fx, method.clone(), "/platform/tftp", &cookie, body).await;
+        let reply = call(&fx, method.clone(), "/api/v1/platform/tftp", &cookie, body).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method}");
     }
     assert!(!load_tftp(&fx.state.mongo.control()).await.unwrap().enabled);
@@ -354,9 +354,9 @@ async fn every_platform_route_requires_admin() {
     let fx = fixture().await;
     for (method, body) in [
         (Method::GET, None),
-        (Method::PUT, Some(json!({"enabled": true}))),
+        (Method::PATCH, Some(json!({"enabled": true}))),
     ] {
-        let reply = call(&fx, method.clone(), "/platform/tftp", "", body).await;
+        let reply = call(&fx, method.clone(), "/api/v1/platform/tftp", "", body).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method}");
     }
     assert!(audit(&fx).await.is_empty());

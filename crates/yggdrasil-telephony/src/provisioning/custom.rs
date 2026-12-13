@@ -31,6 +31,7 @@ pub const FUEL: u64 = 150_000;
 pub const RECURSION: usize = 16;
 
 /// `extra` = «Aggiunte», `replace` = «File intero».
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TemplateMode {
@@ -58,6 +59,7 @@ pub fn format_of(vendor: Vendor) -> FileFormat {
 
 /// Errore del template: riga (se nota) e messaggio, mai con i valori delle
 /// variabili dopo [`redact`].
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateError {
     pub line: Option<u32>,

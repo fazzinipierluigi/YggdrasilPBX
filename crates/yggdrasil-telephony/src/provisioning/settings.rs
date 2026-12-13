@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::model::{ProvLanguage, ProvisioningSettings};
 use crate::TelephonyError;
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TimeFormat {
@@ -14,6 +15,7 @@ pub enum TimeFormat {
 }
 
 /// `Default`: il file non scrive la suoneria e il telefono tiene la sua.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Ringtone {
@@ -27,6 +29,7 @@ pub enum Ringtone {
 }
 
 /// Valori propri del telefono; ogni campo assente vuol dire «come il tenant».
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneOverrides {
     #[serde(default)]
@@ -50,6 +53,7 @@ impl PhoneOverrides {
 
 /// Impostazioni che i generatori scrivono nel file (e che il dettaglio del
 /// telefono mostra).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EffectiveSettings {
     pub language: ProvLanguage,

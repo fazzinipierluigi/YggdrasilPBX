@@ -12,6 +12,7 @@ use super::error::ApiError;
 use crate::auth::{AuthRejection, SESSION_COOKIE_NAME, TenantPrincipal, password_change_route};
 use crate::platform_auth::PlatformAdminId;
 use crate::services::applications::{self, AppPrincipal, TokenRejection};
+use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{FromRequestParts, MatchedPath, Request};
 use axum::http::request::Parts;
@@ -111,6 +112,23 @@ pub struct V1User {
 #[derive(Debug, Clone)]
 pub struct V1Platform {
     pub admin_id: String,
+}
+
+impl V1Platform {
+    /// Contesto di una scrittura della piattaforma: l'amministratore della
+    /// sessione e l'IP del client. Senza lo strato di `ClientAddr` (succede
+    /// solo nei test) è 403 `forbidden`, come `require_client_addr` della
+    /// REST di oggi: l'IP serve all'audit.
+    pub fn ctx_for_write(
+        &self,
+        client: Option<&crate::ClientAddr>,
+    ) -> Result<PlatformCtx, ApiError> {
+        let client = client.ok_or_else(ApiError::forbidden)?;
+        Ok(PlatformCtx {
+            admin: PlatformAdminId(self.admin_id.clone()),
+            ip: Some(client.0),
+        })
+    }
 }
 
 fn internal(error: impl std::fmt::Display) -> ApiError {
@@ -515,6 +533,18 @@ const QUERY_FIELDS: &[&str] = &[
     "folder",
     "extension",
     "retention_days",
+    // Pezzo 8a: filtri dei telefoni, del catalogo, dei firmware e controllo
+    // preventivo del caricamento (`extension` c'è già, dal pezzo 7b).
+    "vendor",
+    "model",
+    "kind",
+    "outdated",
+    "version",
+    "models",
+    "file_name",
+    "sha256",
+    "note",
+    "size",
 ];
 
 /// Campo a cui attribuire una query illeggibile: quello all'inizio del
@@ -722,6 +752,35 @@ const BODY_FIELDS: &[&str] = &[
     "wrapup_s",
     "dynamic_agents",
     "member",
+    // Pezzo 8a: telefoni, tasti, impostazioni, directory, file personalizzati,
+    // firmware, provisioning di piattaforma e TFTP (§8-§16).
+    "mac",
+    "vendor",
+    "model",
+    "label",
+    "extra_lines",
+    "expansion_modules",
+    "overrides",
+    "keys",
+    "source",
+    "sip_host",
+    "resync_min",
+    "networks",
+    "time_format",
+    "ringtone",
+    "immediate",
+    "extensions",
+    "shared",
+    "personal",
+    "max_entries",
+    "refresh_min",
+    "outside_prefix",
+    "type",
+    "version",
+    "public_url",
+    "allow_plain_http",
+    "models",
+    "note",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del
@@ -809,4 +868,24 @@ pub fn v1_permission(
 + Sync
 + 'static {
     from_fn(move |request: Request, next: Next| permission_middleware(module, level, request, next))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn ctx_for_write_needs_client_addr() {
+        let platform = V1Platform {
+            admin_id: "admin-1".to_string(),
+        };
+        let refused = platform.ctx_for_write(None).expect_err("senza ClientAddr");
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert_eq!(refused.code, "forbidden");
+        let client = crate::ClientAddr(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)));
+        let ctx = platform.ctx_for_write(Some(&client)).expect("contesto");
+        assert_eq!(ctx.admin.0, "admin-1");
+        assert_eq!(ctx.ip, Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))));
+    }
 }

@@ -499,18 +499,6 @@ fn cookie(state: &AppState, token: String) -> String {
         .to_string()
 }
 
-async fn login(env: &Env, db: &Database, user: &str) -> String {
-    let session = yggdrasil_auth::session::create_session(
-        db,
-        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
-        user,
-        Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    cookie(&env.state, session.token)
-}
-
 struct Rest {
     status: StatusCode,
     body: String,
@@ -546,8 +534,9 @@ async fn rest(router: &Router, method: &str, uri: &str, cookie: &str, body: Opti
     }
 }
 
+/// Router della v1: telefoni, directory e file personalizzati.
 fn phones_router(env: &Env) -> Router {
-    yggdrasil_server::provisioning::rest::router(env.state.clone())
+    yggdrasil_server::api_v1::router(env.state.clone())
 }
 
 /// Router della v1: le scelte personali stanno in `/api/v1/me/settings`.
@@ -1411,12 +1400,12 @@ async fn phone_detail_has_no_personal_fields() {
         &[(Module::Phones, Level::Scrittura)],
     )
     .await;
-    let cookie = login(&env, &env.acme, &admin).await;
+    let cookie = login_v1(&env, &admin).await;
     let router = phones_router(&env);
     let detail = rest(
         &router,
         "GET",
-        &format!("/acme/phones/{YEALINK}"),
+        &format!("/api/v1/phones/{YEALINK}"),
         &cookie,
         None,
     )
@@ -1451,11 +1440,11 @@ async fn phone_detail_has_no_personal_fields() {
         ),
         "{urls:?}"
     );
-    let list = rest(&router, "GET", "/acme/phones", &cookie, None).await;
+    let list = rest(&router, "GET", "/api/v1/phones?limit=200", &cookie, None).await;
     assert_eq!(list.status, StatusCode::OK);
     assert!(!list.body.contains("last_personal"), "{}", list.body);
     let rows = list.json();
-    let row = rows
+    let row = rows["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1466,7 +1455,7 @@ async fn phone_detail_has_no_personal_fields() {
     let fanvil = rest(
         &router,
         "GET",
-        &format!("/acme/phones/{FANVIL}"),
+        &format!("/api/v1/phones/{FANVIL}"),
         &cookie,
         None,
     )
@@ -1477,7 +1466,7 @@ async fn phone_detail_has_no_personal_fields() {
     let off = rest(
         &router,
         "GET",
-        &format!("/acme/phones/{YEALINK}"),
+        &format!("/api/v1/phones/{YEALINK}"),
         &cookie,
         None,
     )
@@ -1501,12 +1490,12 @@ async fn rubrica_tagliata_and_mai_scaricata_warnings() {
         &[(Module::Phones, Level::Lettura)],
     )
     .await;
-    let cookie = login(&env, &env.acme, &admin).await;
+    let cookie = login_v1(&env, &admin).await;
     let router = phones_router(&env);
     let detail = rest(
         &router,
         "GET",
-        &format!("/acme/phones/{YEALINK}"),
+        &format!("/api/v1/phones/{YEALINK}"),
         &cookie,
         None,
     )
@@ -1543,7 +1532,7 @@ async fn rubrica_tagliata_and_mai_scaricata_warnings() {
     let snom = rest(
         &router,
         "GET",
-        &format!("/acme/phones/{SNOM}"),
+        &format!("/api/v1/phones/{SNOM}"),
         &cookie,
         None,
     )
@@ -1569,7 +1558,7 @@ async fn rubrica_tagliata_and_mai_scaricata_warnings() {
         let body = rest(
             &router,
             "GET",
-            &format!("/acme/phones/{mac}"),
+            &format!("/api/v1/phones/{mac}"),
             &cookie,
             None,
         )
@@ -1590,7 +1579,7 @@ async fn settings_rest_permissions_and_audit() {
         &[(Module::Phones, Level::Lettura)],
     )
     .await;
-    let reader = login(&env, &env.acme, &reader).await;
+    let reader = login_v1(&env, &reader).await;
     let writer_id = add_user(
         &env.acme,
         &env.state,
@@ -1598,7 +1587,7 @@ async fn settings_rest_permissions_and_audit() {
         &[(Module::Phones, Level::Scrittura)],
     )
     .await;
-    let writer = login(&env, &env.acme, &writer_id).await;
+    let writer = login_v1(&env, &writer_id).await;
     let nobody = add_user(
         &env.acme,
         &env.state,
@@ -1606,12 +1595,12 @@ async fn settings_rest_permissions_and_audit() {
         &[(Module::Contacts, Level::Lettura)],
     )
     .await;
-    let nobody = login(&env, &env.acme, &nobody).await;
+    let nobody = login_v1(&env, &nobody).await;
 
     let read = rest(
         &router,
         "GET",
-        "/acme/provisioning/directory",
+        "/api/v1/provisioning/directory",
         &reader,
         None,
     )
@@ -1629,7 +1618,7 @@ async fn settings_rest_permissions_and_audit() {
     let full = rest(
         &router,
         "GET",
-        "/acme/provisioning/directory",
+        "/api/v1/provisioning/directory",
         &writer,
         None,
     )
@@ -1644,7 +1633,7 @@ async fn settings_rest_permissions_and_audit() {
         rest(
             &router,
             "GET",
-            "/acme/provisioning/directory",
+            "/api/v1/provisioning/directory",
             &nobody,
             None
         )
@@ -1660,8 +1649,8 @@ async fn settings_rest_permissions_and_audit() {
     assert_eq!(
         rest(
             &router,
-            "PUT",
-            "/acme/provisioning/directory",
+            "PATCH",
+            "/api/v1/provisioning/directory",
             &reader,
             Some(body.clone())
         )
@@ -1675,8 +1664,8 @@ async fn settings_rest_permissions_and_audit() {
     });
     let refused = rest(
         &router,
-        "PUT",
-        "/acme/provisioning/directory",
+        "PATCH",
+        "/api/v1/provisioning/directory",
         &writer,
         Some(none),
     )
@@ -1687,22 +1676,26 @@ async fn settings_rest_permissions_and_audit() {
         "{}",
         refused.body
     );
-    assert_eq!(refused.json()["field"], "enabled");
-    let bad = json!({ "enabled": true, "max_entries": 10 });
+    assert_eq!(refused.json()["error"]["field"], "enabled");
+    // Il `PUT` di oggi portava gli assenti al predefinito: qui sono espliciti.
+    let bad = json!({
+        "enabled": true, "extensions": true, "shared": true, "personal": true,
+        "max_entries": 10, "refresh_min": 60, "outside_prefix": "",
+    });
     let refused = rest(
         &router,
-        "PUT",
-        "/acme/provisioning/directory",
+        "PATCH",
+        "/api/v1/provisioning/directory",
         &writer,
         Some(bad),
     )
     .await;
     assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(refused.json()["field"], "max_entries");
+    assert_eq!(refused.json()["error"]["field"], "max_entries");
     let saved = rest(
         &router,
-        "PUT",
-        "/acme/provisioning/directory",
+        "PATCH",
+        "/api/v1/provisioning/directory",
         &writer,
         Some(body),
     )
@@ -1860,7 +1853,7 @@ async fn template_validation_sees_directory_variables() {
         &[(Module::Phones, Level::Scrittura)],
     )
     .await;
-    let writer = login(&env, &env.acme, &writer).await;
+    let writer = login_v1(&env, &writer).await;
     let body = json!({
         "mode": "extra",
         "source": "# yggdrasil\nyggdrasil.dir = {{ directory.json_url }}\n",
@@ -1870,7 +1863,7 @@ async fn template_validation_sees_directory_variables() {
     let saved = rest(
         &router,
         "PUT",
-        "/acme/phone-files/yealink/T54W",
+        "/api/v1/phone-files/yealink/T54W",
         &writer,
         Some(body.clone()),
     )
@@ -1885,7 +1878,7 @@ async fn template_validation_sees_directory_variables() {
     let saved = rest(
         &router,
         "PUT",
-        "/acme/phone-files/yealink/T54W",
+        "/api/v1/phone-files/yealink/T54W",
         &writer,
         Some(off),
     )

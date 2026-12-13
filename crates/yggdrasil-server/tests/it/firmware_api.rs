@@ -131,7 +131,7 @@ async fn fixture() -> Fx {
 /// Router con lo stato attuale di `fx` (i test cambiano i limiti) e il
 /// client in `x-test-ip`, come lo metterebbe lo strato di `ClientAddr`.
 fn router(fx: &Fx) -> Router {
-    yggdrasil_server::provisioning::rest::router(fx.state.clone()).layer(axum::middleware::from_fn(
+    yggdrasil_server::api_v1::router(fx.state.clone()).layer(axum::middleware::from_fn(
         |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
             let client = request
                 .headers()
@@ -223,7 +223,7 @@ async fn call(fx: &Fx, method: Method, uri: &str, cookie: &str, body: Option<Val
 fn upload_request(query: &str, cookie: &str, length: Option<u64>, body: Body) -> Request<Body> {
     let mut request = Request::builder()
         .method(Method::POST)
-        .uri(format!("/platform/firmware?{query}"))
+        .uri(format!("/api/v1/platform/firmware?{query}"))
         .header("x-test-ip", OWN_IP)
         .header(header::COOKIE, cookie)
         .header(header::CONTENT_TYPE, "application/octet-stream");
@@ -341,7 +341,7 @@ async fn upload_streams_and_hashes() {
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let entry = created.json();
     assert_eq!(entry["sha256"], sha);
-    assert_eq!(entry["short_id"], &sha[..16]);
+    assert_eq!(entry["id"], &sha[..16]);
     assert_eq!(entry["vendor"], "yealink");
     assert_eq!(entry["version"], "96.86.0.70");
     assert_eq!(entry["models"], json!(["T54W", "T57W"]));
@@ -355,14 +355,32 @@ async fn upload_streams_and_hashes() {
     assert_eq!(std::fs::read(&file).unwrap(), payload);
     assert_eq!(files(&fx.dir), vec![format!("{sha}.bin")]);
 
-    let library = call(&fx, Method::GET, "/platform/firmware", &cookie, None).await;
+    // Le voci e lo spazio stanno in due rotte (spec §26.2).
+    let library = call(
+        &fx,
+        Method::GET,
+        "/api/v1/platform/firmware?limit=200",
+        &cookie,
+        None,
+    )
+    .await;
     assert_eq!(library.status, StatusCode::OK, "{}", library.body);
     let library = library.json();
-    assert_eq!(library["total_size"], 3 * MIB);
-    assert_eq!(library["quota"], 16 * MIB);
-    assert_eq!(library["entries"][0]["sha256"], sha);
-    assert_eq!(library["entries"][0]["file_present"], true);
-    assert_eq!(library["entries"][0]["used_by"], json!([]));
+    assert_eq!(library["items"][0]["sha256"], sha);
+    assert_eq!(library["items"][0]["file_present"], true);
+    assert_eq!(library["items"][0]["used_by"], json!([]));
+    let storage = call(
+        &fx,
+        Method::GET,
+        "/api/v1/platform/firmware-storage",
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(storage.status, StatusCode::OK, "{}", storage.body);
+    let storage = storage.json();
+    assert_eq!(storage["total_size"], 3 * MIB);
+    assert_eq!(storage["quota"], 16 * MIB);
 }
 
 #[tokio::test]
@@ -571,11 +589,11 @@ async fn upload_limits_and_cleanup() {
     assert_eq!(entries(&fx).await, 1);
 }
 
-/// `POST /platform/firmware/check?{query}` senza corpo.
+/// `POST /api/v1/platform/firmware/check?{query}` senza corpo.
 async fn check(fx: &Fx, cookie: &str, query: &str) -> Reply {
     let request = Request::builder()
         .method(Method::POST)
-        .uri(format!("/platform/firmware/check?{query}"))
+        .uri(format!("/api/v1/platform/firmware/check?{query}"))
         .header("x-test-ip", OWN_IP)
         .header(header::COOKIE, cookie)
         .body(Body::empty())
@@ -738,13 +756,13 @@ async fn delete_in_use_is_refused() {
     let fx = fixture().await;
     let (cookie, _) = platform_cookie(&fx).await;
     let (entry, payload) = upload_t54_t57(&fx, &cookie).await;
-    let short_id = entry["short_id"].as_str().unwrap().to_string();
+    let short_id = entry["id"].as_str().unwrap().to_string();
     let file = fx.dir.join(format!("{}.bin", sha256_hex(&payload)));
 
     let set = call(
         &fx,
         Method::PUT,
-        "/platform/firmware/defaults/yealink/T54W",
+        "/api/v1/platform/firmware-defaults/yealink/T54W",
         &cookie,
         Some(json!({"version": "1.0"})),
     )
@@ -761,11 +779,12 @@ async fn delete_in_use_is_refused() {
     .await
     .unwrap();
 
-    let uri = format!("/platform/firmware/{short_id}");
+    let uri = format!("/api/v1/platform/firmware/{short_id}");
     let refused = call(&fx, Method::DELETE, &uri, &cookie, None).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.json()["error"]["code"], "in_use");
     assert_eq!(
-        refused.json()["in_use_by"],
+        refused.json()["error"]["users"],
         json!(["piattaforma yealink/T54W", "tenant acme (yealink/T57W)"])
     );
     assert!(file.exists());
@@ -774,7 +793,7 @@ async fn delete_in_use_is_refused() {
     let unset = call(
         &fx,
         Method::PUT,
-        "/platform/firmware/defaults/yealink/T54W",
+        "/api/v1/platform/firmware-defaults/yealink/T54W",
         &cookie,
         Some(json!({"version": null})),
     )
@@ -782,8 +801,9 @@ async fn delete_in_use_is_refused() {
     assert_eq!(unset.status, StatusCode::OK, "{}", unset.body);
     let refused = call(&fx, Method::DELETE, &uri, &cookie, None).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.json()["error"]["code"], "in_use");
     assert_eq!(
-        refused.json()["in_use_by"],
+        refused.json()["error"]["users"],
         json!(["tenant acme (yealink/T57W)"])
     );
     // La scelta `off` non usa la versione.
@@ -804,11 +824,14 @@ async fn update_models_in_use_is_refused() {
     let fx = fixture().await;
     let (cookie, _) = platform_cookie(&fx).await;
     let (entry, _) = upload_t54_t57(&fx, &cookie).await;
-    let uri = format!("/platform/firmware/{}", entry["short_id"].as_str().unwrap());
+    let uri = format!(
+        "/api/v1/platform/firmware/{}",
+        entry["id"].as_str().unwrap()
+    );
     let set = call(
         &fx,
         Method::PUT,
-        "/platform/firmware/defaults/yealink/T57W",
+        "/api/v1/platform/firmware-defaults/yealink/T57W",
         &cookie,
         Some(json!({"version": "1.0"})),
     )
@@ -817,21 +840,22 @@ async fn update_models_in_use_is_refused() {
 
     let refused = call(
         &fx,
-        Method::PUT,
+        Method::PATCH,
         &uri,
         &cookie,
         Some(json!({"models": ["T54W"], "note": null})),
     )
     .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.json()["error"]["code"], "in_use");
     assert_eq!(
-        refused.json()["in_use_by"],
+        refused.json()["error"]["users"],
         json!(["piattaforma yealink/T57W"])
     );
 
     let updated = call(
         &fx,
-        Method::PUT,
+        Method::PATCH,
         &uri,
         &cookie,
         Some(json!({"models": ["T57W", "T53W"], "note": "  nuova  "})),
@@ -843,7 +867,7 @@ async fn update_models_in_use_is_refused() {
 
     let invalid = call(
         &fx,
-        Method::PUT,
+        Method::PATCH,
         &uri,
         &cookie,
         Some(json!({"models": ["D785"], "note": null})),
@@ -857,8 +881,8 @@ async fn update_models_in_use_is_refused() {
     );
     let missing = call(
         &fx,
-        Method::PUT,
-        "/platform/firmware/0123456789abcdef",
+        Method::PATCH,
+        "/api/v1/platform/firmware/0123456789abcdef",
         &cookie,
         Some(json!({"models": ["T54W"], "note": null})),
     )
@@ -877,7 +901,7 @@ async fn defaults_require_library_version() {
             call(
                 fx,
                 Method::PUT,
-                &format!("/platform/firmware/defaults/{model}"),
+                &format!("/api/v1/platform/firmware-defaults/{model}"),
                 &cookie,
                 Some(json!({ "version": version })),
             )
@@ -900,7 +924,9 @@ async fn defaults_require_library_version() {
     upload_t54_t57(&fx, &cookie).await;
     let set = put("yealink/T54W", json!("1.0")).await;
     assert_eq!(set.status, StatusCode::OK, "{}", set.body);
-    assert_eq!(set.json()["defaults"]["yealink/T54W"], "1.0");
+    assert_eq!(set.json()["vendor"], "yealink");
+    assert_eq!(set.json()["model"], "T54W");
+    assert_eq!(set.json()["version"], "1.0");
     // Versione della libreria ma non per quel modello.
     let other = put("yealink/T53W", json!("1.0")).await;
     assert_eq!(
@@ -923,25 +949,29 @@ async fn defaults_require_library_version() {
     let got = call(
         &fx,
         Method::GET,
-        "/platform/firmware/defaults",
+        "/api/v1/platform/firmware-defaults?limit=200",
         &cookie,
         None,
     )
     .await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.body);
-    assert_eq!(got.json(), json!({"defaults": {"yealink/T54W": "1.0"}}));
+    assert_eq!(
+        got.json()["items"],
+        json!([{"vendor": "yealink", "model": "T54W", "version": "1.0"}])
+    );
 
     let unset = put("yealink/T54W", Value::Null).await;
     assert_eq!(unset.status, StatusCode::OK, "{}", unset.body);
+    assert_eq!(unset.json()["version"], Value::Null);
     let got = call(
         &fx,
         Method::GET,
-        "/platform/firmware/defaults",
+        "/api/v1/platform/firmware-defaults?limit=200",
         &cookie,
         None,
     )
     .await;
-    assert_eq!(got.json(), json!({"defaults": {}}));
+    assert_eq!(got.json()["items"], json!([]));
 }
 
 #[tokio::test]
@@ -952,7 +982,7 @@ async fn library_shows_missing_files_and_usage() {
     let set = call(
         &fx,
         Method::PUT,
-        "/platform/firmware/defaults/yealink/T54W",
+        "/api/v1/platform/firmware-defaults/yealink/T54W",
         &cookie,
         Some(json!({"version": "1.0"})),
     )
@@ -960,9 +990,16 @@ async fn library_shows_missing_files_and_usage() {
     assert_eq!(set.status, StatusCode::OK, "{}", set.body);
     std::fs::remove_file(fx.dir.join(format!("{}.bin", sha256_hex(&payload)))).unwrap();
 
-    let library = call(&fx, Method::GET, "/platform/firmware", &cookie, None).await;
+    let library = call(
+        &fx,
+        Method::GET,
+        "/api/v1/platform/firmware?limit=200",
+        &cookie,
+        None,
+    )
+    .await;
     assert_eq!(library.status, StatusCode::OK, "{}", library.body);
-    let row = &library.json()["entries"][0];
+    let row = &library.json()["items"][0];
     assert_eq!(row["file_present"], false);
     assert_eq!(row["note"], "prova");
     assert_eq!(
@@ -977,12 +1014,12 @@ async fn platform_audit_has_firmware_actions() {
     let fx = fixture().await;
     let (cookie, admin_id) = platform_cookie(&fx).await;
     let (entry, payload) = upload_t54_t57(&fx, &cookie).await;
-    let short_id = entry["short_id"].as_str().unwrap().to_string();
-    let uri = format!("/platform/firmware/{short_id}");
-    let defaults = "/platform/firmware/defaults/yealink/T54W";
+    let short_id = entry["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/v1/platform/firmware/{short_id}");
+    let defaults = "/api/v1/platform/firmware-defaults/yealink/T54W";
     for (method, uri, body) in [
         (
-            Method::PUT,
+            Method::PATCH,
             uri.as_str(),
             json!({"models": ["T54W"], "note": null}),
         ),
@@ -1028,7 +1065,7 @@ async fn platform_audit_has_firmware_actions() {
 async fn tenant_session_cannot_reach_platform_firmware() {
     let fx = fixture().await;
     let cookie = tenant_cookie(&fx).await;
-    let list = call(&fx, Method::GET, "/platform/firmware", &cookie, None).await;
+    let list = call(&fx, Method::GET, "/api/v1/platform/firmware", &cookie, None).await;
     assert_eq!(list.status, StatusCode::UNAUTHORIZED);
     let (body, polled) = watched_body(1024);
     let refused = send(&fx, upload_request(YEALINK_Q, &cookie, Some(1024), body)).await;
@@ -1042,16 +1079,21 @@ async fn tenant_session_cannot_reach_platform_firmware() {
 async fn every_platform_route_requires_admin() {
     let fx = fixture().await;
     let routes = [
-        (Method::GET, "/platform/firmware"),
-        (Method::POST, "/platform/firmware?vendor=yealink"),
+        (Method::GET, "/api/v1/platform/firmware"),
+        (Method::POST, "/api/v1/platform/firmware?vendor=yealink"),
         (
             Method::POST,
-            "/platform/firmware/check?vendor=yealink&size=1",
+            "/api/v1/platform/firmware/check?vendor=yealink&size=1",
         ),
-        (Method::PUT, "/platform/firmware/0123456789abcdef"),
-        (Method::DELETE, "/platform/firmware/0123456789abcdef"),
-        (Method::GET, "/platform/firmware/defaults"),
-        (Method::PUT, "/platform/firmware/defaults/yealink/T54W"),
+        (Method::GET, "/api/v1/platform/firmware-storage"),
+        (Method::GET, "/api/v1/platform/firmware/0123456789abcdef"),
+        (Method::PATCH, "/api/v1/platform/firmware/0123456789abcdef"),
+        (Method::DELETE, "/api/v1/platform/firmware/0123456789abcdef"),
+        (Method::GET, "/api/v1/platform/firmware-defaults"),
+        (
+            Method::PUT,
+            "/api/v1/platform/firmware-defaults/yealink/T54W",
+        ),
     ];
     for (method, uri) in routes {
         let reply = call(&fx, method.clone(), uri, "", None).await;

@@ -13,7 +13,6 @@ pub mod http;
 pub mod index;
 pub mod profile;
 pub mod render;
-pub mod rest;
 
 pub use directory::PhoneBucket;
 pub use guard::{Guard, RateLimiter, UnknownMacs};

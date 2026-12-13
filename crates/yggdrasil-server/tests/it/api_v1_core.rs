@@ -490,7 +490,7 @@ async fn service_error_mapping() {
         (
             ServiceError::NoSpace { message: s("x") },
             StatusCode::INSUFFICIENT_STORAGE,
-            "internal",
+            "insufficient_storage",
         ),
         (
             ServiceError::TooMany { message: s("x") },
@@ -537,7 +537,7 @@ async fn service_error_mapping() {
         (
             ServiceError::RenderBusy,
             StatusCode::SERVICE_UNAVAILABLE,
-            "internal",
+            "unavailable",
         ),
         (ServiceError::Forbidden, StatusCode::FORBIDDEN, "forbidden"),
         (
@@ -609,6 +609,55 @@ async fn service_error_mapping() {
     let body = value(ServiceError::NotFound).await;
     assert!(body["error"].get("field").is_none());
     assert!(body["error"].get("users").is_none());
+
+    // Pezzo 8a (spec §19): righe dei tasti e del file personalizzato in
+    // `rows`, spazio esaurito 507 col messaggio del servizio, render
+    // occupato 503 con `Retry-After: 5`.
+    let body = value(ServiceError::KeyErrors(vec![KeyError {
+        module: 1,
+        index: 3,
+        message: s("numero non valido"),
+    }]))
+    .await;
+    assert_eq!(body["error"]["code"], "validation");
+    assert_eq!(body["error"]["message"], "Alcuni tasti non sono validi.");
+    assert_eq!(
+        body["error"]["rows"],
+        serde_json::json!([{"module": 1, "index": 3, "message": "numero non valido"}])
+    );
+    let body = value(ServiceError::TemplateErrors(vec![
+        TemplateError {
+            line: Some(2),
+            message: s("riga non valida"),
+        },
+        TemplateError {
+            line: None,
+            message: s("file vuoto"),
+        },
+    ]))
+    .await;
+    assert_eq!(
+        body["error"]["rows"],
+        serde_json::json!([
+            {"line": 2, "message": "riga non valida"},
+            {"line": null, "message": "file vuoto"}
+        ])
+    );
+    let body = value(ServiceError::NoSpace {
+        message: s("Servono 10 MiB, ne restano 2."),
+    })
+    .await;
+    assert_eq!(body["error"]["code"], "insufficient_storage");
+    assert_eq!(body["error"]["message"], "Servono 10 MiB, ne restano 2.");
+    let response = ApiError::from(ServiceError::RenderBusy).into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
 }
 
 /// Il cookie del pannello dà un chiamante `Session`, con l'utente come nome
