@@ -1972,10 +1972,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g` e la `f4h` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h` e la `f4i` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -1984,7 +1984,8 @@ Le dipendenze della 16f, della 16g, della 16l e della 16n sono dichiarate dal pe
 elenco come `16g` o `16l` falliva per una preparazione fatta da una sezione non scelta. Il pezzo 7b
 ha aggiunto la 16k (`16i 16j`: `/root/benvenuto.wav` della 16i, `/root/sv-cdr.py` e
 `/root/sv-cut-ari.py` della 16j), la 16l (`16i 16j 16f`: anche `registro_cookie`, definito nella
-16f e nella 16d) e la f4h (`16c`); la mappa accetta più dipendenze per sezione.
+16f e nella 16d) e la f4h (`16c`); la mappa accetta più dipendenze per sezione. Il pezzo 8a ha aggiunto la f4i
+(`16c`): rifà da sé il provisioning di piattaforma che le serve e lo riporta com'era.
 
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
@@ -2016,6 +2017,26 @@ l'avviso. Restano sul pannello, con il cookie, solo le cinque chiamate della 16l
 scaricano registrazioni. Il conteggio dei `check` per sezione non cambia; alcuni controlli
 sono più stretti (204 invece di «204 o 200»). La 16k e la 16l vogliono la 16j, e la 16l la 16f,
 per preparazioni che le sezioni non dichiaravano.
+
+Dal pezzo 8a la stessa conversione vale per telefoni, provisioning e firmware: 16o, 16p, 16q,
+16r, 16s e 16v, più il filtro dei prefissi del confronto esatto delle rotte in f4a (i nove
+prefissi di 8a: `/api/v1/phones`, `phone-models`, `phone-templates`, `phone-files`,
+`provisioning`, `firmware`, `platform/provisioning`, `platform/tftp`, `platform/firmware`).
+Regole: ogni `PUT` che sostituiva (telefono, impostazioni, directory, provisioning di
+piattaforma, TFTP, voce della libreria) diventa un `PATCH` con i soli campi che il corpo
+vecchio mandava (il telefono senza `mac`); il catalogo si legge da `/api/v1/phone-models`; gli
+elenchi (`unknown`, `phone-files`, `phones`, libreria) hanno `?limit=200` e `items`; la libreria
+ha anche `…/firmware-storage` per lo spazio e usa `id` al posto di `short_id`; i 422 dei tasti e
+dei file portano `error.rows`, i 409 d'uso `error.users`; la versione già presente resta 422.
+Aiuti nuovi: `pv_platform`, `pv_url`, `pv_phone`, `kp_keys`, `kp_phone`, `fq_choice`,
+`fq_default`, `fq_put_template`, `ts_stato`, `ts_put`, `ts_phone`, `dv_put`, `dv_detail`,
+`dv_networks`; `v1_show` oscura anche `url`, `tftp_url` e `value`. Restano sul pannello, con il
+cookie, solo le `GET /admin/` e i caricamenti dei firmware (la 16q li fa con le rotte interne
+`POST /platform/firmware` e `…/check`, che provano il servizio: Ruling T1-c). Il conteggio dei
+`check` non cambia. La **16s**, convertita, non è provata sul codice di 8a: la macchina gira sul
+kernel 7.3.5 con i moduli del 7.3.8 e `nft_redir` non si carica; le stesse rotte TFTP girano
+comunque nella 16v e nella f4i (caso 10). Da rifare dopo un riavvio sul kernel dei moduli
+installati.
 
 Anche la demo (`packaging/dev/demo-provision.sh`, usata da `packaging/dev/run-demo.sh seed`)
 crea tutto con la v1 (aiuti `v1`, `seed_one_v1`, `seed_put_v1` e `seed_sound_v1`, che crea la
@@ -3248,6 +3269,39 @@ f4h. Applicazioni di chiamata e code nella v1 (Fase 4, pezzo 7b). Gira dopo la f
     pulizia in ordine inverso alle dipendenze, ognuna con il suo `check` di 204. Una sezione
     rilanciata dopo un `FALLITO` può ripartire con 409 per le risorse rimaste (backlog).
     Esito: 148 verifiche della sezione su debian-12 e 148 su alpine-3.22 nei giri completi.
+f4i. Telefoni e provisioning nella v1 (Fase 4, pezzo 8a). Gira dopo la f4h e prima dei controlli
+    finali e vuole solo la 16c (`[f4i]=16c`). Le richieste partono dal token dell'applicazione
+    `f4i-app` (`Phones` e `Extensions`: Scrittura) o da `f4i-lettore` (`Phones: Lettura`),
+    letti da file d'intestazioni; la piattaforma con `$platform_cookie`. La sezione rifà da sé il
+    provisioning di piattaforma che le serve e lo riporta com'era alla fine (trappola
+    `f4i_restore`: TFTP, piattaforma, reti fidate). I download dei telefoni sono in HTTP in
+    chiaro da `127.0.0.1` (rete fidata della piattaforma per la durata della sezione), senza
+    riavviare il servizio; il TFTP va dal container dei telefoni sulla porta 6971. Risorse:
+    interni 155 e 160, MAC `805ec0aaf401` (Yealink T54W), `805ec0aaf402` (Grandstream),
+    `805ec0aaf499` (lo sconosciuto) e `805ec0aaf403` (il telefono di beta), firmware
+    `96.86.0.150` (caricato dalla v1) e `96.86.0.151` (dal pannello). Diagnostica `f4i_show`
+    (`v1_show` con token, parole di 32 caratteri e sorgenti oscurati) prima di ogni `check`.
+    Casi (spec §27): (1) contratto: confronto **esatto** delle 40 rotte dell'OpenAPI, 200 ed
+    elenco con `f4i-lettore`, 403 sul `POST`, 401 senza credenziale, una rotta vecchia per
+    famiglia che non dà più un 2xx né JSON; (2) le rotte della piattaforma col token o con la
+    sessione di un tenant 401, col cookie della piattaforma 200; (3) telefoni: `POST` 201,
+    `PATCH` di `label` e `overrides` con gli altri campi invariati, `extension: null`, `mac` o
+    `{}` 422, doppione nello stesso tenant 409 e lo stesso MAC in beta 201 (inventario per
+    tenant, Ruling T1-a); (4) modelli e tasti: sei produttori, BLF ereditato in `effective`, un
+    tasto non valido 422 con `rows`; (5) impostazioni e token: `url_masked` per il lettore,
+    `PATCH` con `time_format` e `ringtone` senza toccare il resto, il file scaricato lo mostra,
+    rotazione con `previous_until`, token assente da log e audit; (6) directory: `PATCH`
+    parziale, `max_entries: 0` 422, il telefono scarica la rubrica; (7) sconosciuti: compare,
+    `DELETE` 204, poi 404; (8) file personalizzato: errore di sintassi 422 con la riga, anteprima
+    solo con Scrittura, sorgente assente da log e audit; (9) firmware: controllo preventivo 204,
+    caricamento 201, spazio, `PATCH`, predefinito, `DELETE` 409 `in_use`, rotta interna del
+    pannello 201 col cookie e 401 col token; (10) provisioning di piattaforma e TFTP: `PATCH`
+    parziale, `port` 5060 422, TFTP acceso sulla 6971 e file scaricato dal container; (11)
+    tenant: `tenant_mismatch` e 404 con la sessione di beta; (12) audit con attore
+    `applicazione:<id>` e riservatezza; (13) pulizia in ordine inverso. Il controllo preventivo da
+    600 MiB dà 413 su `file`; «versione già presente» (422) è provata dai test Rust. Una sezione
+    rilanciata dopo un `FALLITO` nello stesso container può trovare stato sporco (backlog).
+    Esito: 155 verifiche della sezione su debian-12 e su alpine-3.22.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

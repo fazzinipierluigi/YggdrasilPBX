@@ -285,6 +285,13 @@ con Scalar self-hosted (requisiti vincolanti nel §28.3 della spec di 8a) e canc
 router vecchio. Approvazione dei trunk per IP e gestione dei tenant, che non hanno rotte REST,
 restano fuori dalla v1 (backlog della Fase 11).
 
+Nota (2026-12-13): **8a è chiuso** (branch `feat/phase4-platform-a`, prova f4i): 40 rotte v1 (27
+del tenant e 13 della piattaforma), 36 rotte vecchie tolte, 2 rotte interne del pannello per il
+caricamento dei firmware (`POST /platform/firmware` e `…/check`), REST del tenant chiusa. Resta
+**8b**: sicurezza, backup e ripristino, SIP TLS, pagina `/api/v1/docs` con Scalar e
+cancellazione del router vecchio, con il perimetro del §28 della spec di 8a. Dettagli nel
+JOURNAL del 2026-12-13, «Fase 4, pezzo 8a».
+
 ### Pezzo 9 — Webhook
 
 Sottoscrizioni per applicazione: URL HTTPS, tipi di evento, segreto. Consegna firmata (HMAC con

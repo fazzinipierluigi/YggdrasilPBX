@@ -176,6 +176,8 @@ precisazioni per 8a:
   nessun segreto fuori dalle regole di oggi: entrano nella v1 come sono, con `ToSchema` (il Task
   1 lo verifica campo per campo e, se trova un `_id` o una data in millisecondi, introduce il tipo
   v1).
+  *Nota del 2026-12-13 (revisione finale, M3):* `TftpView` ha in realtà un `Serialize` scritto a
+  mano (Task 1); la v1 usa comunque `TftpSettingsView`, con `since` in RFC 3339.
 - **`PATCH` dove oggi c'è un `PUT` che sostituisce**: telefono, impostazioni del provisioning,
   impostazioni della directory, provisioning di piattaforma, TFTP, voce della libreria. Restano
   `PUT` le sotto-risorse che si sostituiscono intere e hanno la forma di oggi: tasti del
@@ -391,6 +393,10 @@ oggi).
   su `file`, caricamento già in corso o versione già presente 409, spazio insufficiente **507
   `insufficient_storage`** con il messaggio del servizio (§19), SHA-256 diverso 422 su `sha256`.
   Un parametro della query illeggibile 422 sul suo campo (`V1Query`).
+  *Nota del 2026-12-13 (revisione finale, M3):* una query illeggibile dà 400 `validation`, come
+  ogni `V1Query` della v1, non 422. Il 422 sul campo vale per i valori dei filtri sconosciuti
+  (`vendor`, `kind`, `outdated`). «Versione già presente» resta 422 su `version` (Ruling 4 del
+  piano), non 409.
 - **Controllo preventivo**: stessa query più `size` (byte), nessun corpo → 204, o lo stesso stato
   e lo stesso codice che il caricamento darebbe prima di leggere il corpo. Resta nella v1: a un
   programma serve quanto alla pagina prima di mandare centinaia di MiB **[scelta del redattore]**.
@@ -648,6 +654,9 @@ libere. Nomi: applicazioni `f4i-app` (`Phones: Scrittura`, `Extensions: Scrittur
    `overrides.ringtone` → 200 e gli altri campi invariati; `PATCH {"extension": null}` → nessuna
    linea, poi di nuovo 155; `PATCH` con `mac` 422; `PATCH {}` 422; un secondo `POST` dello stesso
    MAC 409 `conflict`; con la sessione di beta lo stesso MAC 409 e il messaggio non nomina acme.
+   *Nota del 2026-12-13 (revisione finale, M3; Ruling T1-a):* l'inventario dei MAC è per tenant.
+   Lo stesso MAC in beta dà 201, un doppione nello stesso tenant dà 409 `conflict` con il testo
+   «Il telefono 80:5e:c0:aa:f4:01 è già nell'inventario», che non nomina altri tenant.
 4. **Tasti**: `GET /api/v1/phone-models` ha i sei produttori; `PUT
    /api/v1/phone-templates/yealink/T54W` con un BLF su 160 → 200; i tasti del telefono in
    `inherit` mostrano il BLF in `effective`; `PUT …/keys` `custom` con un tasto non valido → 422

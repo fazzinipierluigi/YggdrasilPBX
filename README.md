@@ -534,7 +534,7 @@ subito `subscribe`.
 
 ### Rotte interne del pannello
 
-Il pannello non passa per la v1 (usa le sue server function), salvo cinque rotte che il browser
+Il pannello non passa per la v1 (usa le sue server function), salvo le rotte della tabella, che il browser
 apre direttamente e che restano dove sono, con la sola sessione e i permessi di sempre; un
 Bearer lì è 401:
 
@@ -545,6 +545,8 @@ Bearer lì è 401:
 | `GET /{tenant}/me/contacts/export` | link «Esporta» dei contatti personali |
 | `POST /{tenant}/me/contacts/import` | caricamento del file dei personali |
 | `GET /{tenant}/cdr/export` | link «Esporta in CSV» dello storico (date `AAAA-MM-GG` nel fuso del tenant) |
+| `POST /platform/firmware` | caricamento dei firmware della pagina della piattaforma (solo la sessione della piattaforma e l'indirizzo del client) |
+| `POST /platform/firmware/check` | controllo preventivo dello stesso caricamento |
 
 Non sono un'API: un'integrazione usa le rotte della v1.
 
@@ -1196,6 +1198,122 @@ dalla v1 (e dal pannello e dalla TUI, che usano gli stessi servizi).
 - Il `PATCH` della casella vocale scrive in due tempi (casella, poi ripieghi dell'interno): se
   l'interno sparisce nel frattempo la risposta è 404 ma la casella è già scritta.
 - Se la rilettura dopo la creazione di una coda fallisce, la risposta è 500 con la coda creata.
+
+## Telefoni e provisioning (API v1)
+
+Dal pezzo 8a della Fase 4 (spec `docs/superpowers/specs/2026-12-12-phase4-platform-a-design.md`,
+nessuna ADR nuova) telefoni, catalogo e modelli dei tasti, impostazioni del provisioning e
+token, directory per i telefoni, sconosciuti, file personalizzati, firmware del tenant,
+provisioning di piattaforma, TFTP e libreria dei firmware stanno nella v1: 40 rotte (27 del
+tenant e 13 della piattaforma), con l'OpenAPI in `/api/v1/openapi.json`, la sessione del
+pannello o il token di un'applicazione (solo le rotte del tenant) e l'audit con l'utente o
+`applicazione:<id>` come attore. Valgono le regole delle sezioni precedenti (`PATCH` sui soli
+campi presenti, validati prima di scrivere, una sola voce d'audit, elenchi con `limit` e
+cursore, errori). Pannello e TUI non cambiano.
+
+Rotte del tenant (sotto `/api/v1`, permesso `Phones`):
+
+| Risorsa | Rotte | Livello |
+|---|---|---|
+| Telefoni | `GET/POST /phones?q=&vendor=&model=&extension=`, `GET/PATCH/DELETE /phones/{mac}` | Elenco, Lettura, Scrittura |
+| Anteprima | `GET /phones/{mac}/preview` (`text/plain`) | Lettura; il file personalizzato entra solo con Scrittura |
+| Tasti del telefono | `GET/PUT /phones/{mac}/keys` | Lettura, Scrittura |
+| Catalogo | `GET /phone-models?vendor=&kind=` | Elenco |
+| Modelli dei tasti | `GET /phone-templates`, `GET/PUT/DELETE /phone-templates/{vendor}/{model}` | Lettura, Scrittura |
+| Impostazioni e token | `GET/PATCH /provisioning`, `POST /provisioning/token` | Lettura (l'URL col token solo con Scrittura), Scrittura |
+| Directory | `GET/PATCH /provisioning/directory` | Lettura (token negli esempi solo con Scrittura), Scrittura |
+| Sconosciuti | `GET /provisioning/unknown?vendor=`, `DELETE /provisioning/unknown/{mac}` | Lettura, Scrittura |
+| File personalizzati | `GET /phone-files?vendor=`, `GET/PUT/DELETE /phone-files/{vendor}/{model}`, `POST …/preview` | Lettura per l'elenco; il resto Scrittura |
+| Firmware del tenant | `GET /firmware?vendor=&outdated=`, `PUT /firmware/{vendor}/{model}` | Lettura, Scrittura |
+
+Rotte della piattaforma (sotto `/api/v1/platform`), solo con la **sessione della piattaforma**:
+un Bearer o la sessione di un tenant danno 401 `unauthenticated`, e le scritture senza
+l'indirizzo del client 403:
+
+| Risorsa | Rotte |
+|---|---|
+| Provisioning | `GET/PATCH /platform/provisioning` (`public_url`, `sip_host`, `allow_plain_http`) |
+| TFTP | `GET/PATCH /platform/tftp` (`enabled`, `port`; la risposta porta lo stato riletto) |
+| Libreria dei firmware | `GET /platform/firmware?vendor=&model=`, `GET/PATCH/DELETE /platform/firmware/{id}`, `POST /platform/firmware`, `POST /platform/firmware/check`, `GET /platform/firmware-storage` |
+| Predefiniti | `GET /platform/firmware-defaults`, `PUT /platform/firmware-defaults/{vendor}/{model}` (la chiave `version` è obbligatoria, anche `null`) |
+
+**Forma delle risorse.**
+- `PATCH` al posto del `PUT` che sostituiva: telefono, impostazioni, directory, provisioning
+  di piattaforma, TFTP e voce della libreria. Un campo assente resta, `null` toglie un campo
+  facoltativo (compreso `time_format`, che il file dei telefoni allora non scrive), `{}` è 422.
+  Il `mac` si indica **nel percorso** (`80:5e:c0:aa:f4:01` o senza due punti) e non si
+  cambia: un `mac` nel corpo è 422. Un MAC illeggibile nel percorso è 404.
+- Un telefono ha un tipo piatto (`PhoneView`); la voce della libreria usa `id` al posto dello
+  `short_id` di prima. Il MAC è unico **per tenant**: lo stesso MAC in un altro tenant è
+  permesso, un doppione nello stesso è 409 `conflict`.
+- L'anteprima e le risposte con token o sorgenti hanno `Cache-Control: no-store`; password,
+  token e testo del file non finiscono mai in log né nell'audit.
+
+**Firmware come corpo grezzo.** `POST /platform/firmware?vendor=&version=&models=&file_name=`
+(più `sha256` e `note` facoltativi) prende il file come corpo `application/octet-stream`, letto
+in streaming e senza il limite di corpo delle altre rotte: il tetto è quello del servizio
+(`Content-Length` oltre il limite: 413 `validation` su `file`). Risponde 201 con la voce.
+`POST /platform/firmware/check` accetta la stessa query più `size` e nessun corpo: 204, oppure
+lo stesso stato e lo stesso codice che il caricamento darebbe, prima di mandare centinaia di MiB.
+Il controllo non scrive e non vuole l'indirizzo del client.
+
+```sh
+curl -b cookie-piattaforma -X POST \
+  'https://pbx.example/api/v1/platform/firmware/check?vendor=yealink&version=96.86.0.150&models=T54W&file_name=T54W.rom&size=104857600'
+curl -b cookie-piattaforma -H 'Content-Type: application/octet-stream' \
+  --data-binary @T54W.rom -X POST \
+  'https://pbx.example/api/v1/platform/firmware?vendor=yealink&version=96.86.0.150&models=T54W&file_name=T54W.rom'
+curl -H @intestazioni -H 'Content-Type: application/json' -X PATCH \
+  -d '{"label":"Reception","overrides":{"ringtone":"Ring2"}}' https://pbx.example/api/v1/phones/80:5e:c0:aa:f4:01
+```
+
+**Errori.** Valgono quelli delle sezioni precedenti più questi:
+
+| Caso | Risposta |
+|---|---|
+| tasti non validi (`PUT …/keys`, modello dei tasti) | 422 `validation` con `error.rows` = `[{"module","index","message"}]` |
+| file personalizzato non valido | 422 `validation` con `error.rows` = `[{"line","message"}]` |
+| MAC già nell'inventario, interno pieno, caricamento in corso, libreria piena | 409 `conflict` (la libreria piena senza `field`) |
+| firmware usato da telefoni o scelte | 409 `in_use` con `error.users` |
+| versione già presente nella libreria | 422 `validation` su `version` |
+| firmware oltre il limite | 413 `validation` su `file` |
+| spazio della libreria insufficiente | 507 `insufficient_storage` con il messaggio del servizio |
+| render del file occupato (anteprima) | 503 `unavailable` con `Retry-After: 5` |
+| query illeggibile | 400 `validation` su `query` |
+| valore sconosciuto di un filtro (`vendor`, `kind`, `outdated`) | 422 `validation` sul campo |
+
+**Rotte interne del pannello.** Il browser della pagina dei firmware apre due rotte della
+piattaforma che restano dove sono (non fanno parte della v1 né dell'OpenAPI): `POST
+/platform/firmware` (caricamento con `XmlHttpRequest`) e `POST /platform/firmware/check`. Vogliono
+la sola sessione della piattaforma e l'indirizzo del client; un Bearer dà 401.
+
+**Rotte vecchie tolte.** Le 36 rotte della REST di prima non esistono più (chiederle dà la
+pagina del pannello o 404, mai un 2xx né JSON), con le loro dichiarazioni dei permessi:
+- tenant (27): `/{tenant}/phones` (elenco, creazione), `/phones/models`, `/phones/{mac}`
+  (lettura, `PUT`, `DELETE`), `…/preview`, `…/keys` (lettura e `PUT`);
+  `/{tenant}/phone-templates` (elenco e `GET/PUT/DELETE …/{vendor}/{model}`);
+  `/{tenant}/provisioning` (`GET`, `PUT`), `…/token`, `…/directory` (`GET`, `PUT`),
+  `…/unknown` e `…/unknown/{mac}`; `/{tenant}/phone-files` (elenco, `GET/PUT/DELETE
+  …/{vendor}/{model}`, `…/preview`); `/{tenant}/firmware` e `PUT …/{vendor}/{model}`;
+- piattaforma (9): `GET/PUT /platform/provisioning`, `GET/PUT /platform/tftp`, `GET
+  /platform/firmware`, `GET /platform/firmware/defaults`, `PUT
+  /platform/firmware/defaults/{vendor}/{model}`, `PUT` e `DELETE /platform/firmware/{short_id}`.
+
+Con l'8a la REST del tenant è chiusa: la configurazione telefonica e del provisioning si fa
+solo dalla v1 (e dal pannello e dalla TUI, che usano gli stessi servizi). Restano senza REST
+l'approvazione dei trunk per IP e la gestione dei tenant dalla piattaforma.
+
+**Limiti.**
+- Un `PATCH` legge, unisce e scrive senza condizione (niente `ETag`/`If-Match`): due `PATCH`
+  concorrenti su campi diversi possono sovrascriversi.
+- `null` su `vendor`, `model`, `transport` ed `expansion_modules` del `PATCH` di un telefono
+  vale come assente.
+- Il cursore degli elenchi di sconosciuti, file e firmware è la posizione: un elemento
+  aggiunto o tolto fra due pagine può spostarla di uno.
+- `PATCH` delle impostazioni con `time_format: null`: se la rimozione fallisce dopo il
+  salvataggio il client riceve 500 con gli altri campi già scritti; un nuovo tentativo converge.
+- La sezione 16s (TFTP) è convertita ma non provata sul codice di 8a: va rifatta dopo un
+  riavvio sul kernel dei moduli installati.
 
 ## Rubrica sui telefoni: URL e JSON
 
