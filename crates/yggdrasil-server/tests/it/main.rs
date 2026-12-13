@@ -35,6 +35,7 @@ mod api_v1_sounds_apps;
 mod api_v1_trunks;
 mod api_v1_users;
 mod api_v1_voicemail_recordings;
+mod api_v1_webhooks;
 mod app_router;
 mod applications_service;
 mod auth;
@@ -151,10 +152,14 @@ mod ui_tftp;
 mod ui_trunks_routes;
 mod ui_users;
 mod ui_voicemail;
+mod ui_webhooks;
 mod users_service;
 mod voicemail_api;
 mod voicemail_notify;
 mod voicemail_spool;
+mod webhooks_delivery;
+mod webhooks_net;
+mod webhooks_service;
 
 /// File di `tests/` compilati come binari separati (`[[test]]` in Cargo.toml).
 const SEPARATE_BINARIES: &[&str] = &["ui_server_fn_access", "ui_server_fn_undeclared"];

@@ -39,6 +39,7 @@ pub mod status;
 pub mod trunks;
 pub mod users;
 pub mod voicemail;
+pub mod webhooks;
 
 pub use applications::*;
 pub use backup::*;
@@ -76,6 +77,7 @@ pub use status::{
 pub use trunks::*;
 pub use users::*;
 pub use voicemail::*;
+pub use webhooks::*;
 
 /// Utente della pagina corrente (nome utente del tenant o
 /// dell'amministratore della piattaforma). Il server lo mette nel contesto

@@ -9,6 +9,7 @@ mod password;
 pub mod platform_admin;
 pub mod session;
 pub mod user;
+pub mod webhook;
 
 pub use error::AuthError;
 pub use password::{DUMMY_PASSWORD_HASH, hash_password, verify_password};

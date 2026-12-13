@@ -18,6 +18,7 @@ use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLL
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::tui_channel::serve_local_channel;
+use yggdrasil_server::webhooks::net::DestinationPolicy;
 use yggdrasil_server::{AppState, TenantContext};
 use yggdrasil_tui::Secret;
 use yggdrasil_tui::{
@@ -7902,5 +7903,456 @@ async fn presence_ops_keep_permissions_and_source() {
         assert_eq!(none.call(op).await, denied());
     }
     assert_eq!(astdb.sources.lock().unwrap().len(), 1);
+    service.shutdown().await;
+}
+
+// --- Webhook (Fase 4, pezzo 9) ----------------------------------------------
+
+fn webhook_input(url: &str) -> ui::WebhookInput {
+    ui::WebhookInput {
+        url: url.to_string(),
+        description: String::new(),
+        events: vec!["*".to_string()],
+    }
+}
+
+/// Destinatario locale su 127.0.0.1: 200, o 500 se `ok` è spento.
+#[derive(Clone)]
+struct WebhookSink {
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+async fn webhook_sink() -> (std::net::SocketAddr, WebhookSink) {
+    use std::sync::atomic::Ordering;
+    let sink = WebhookSink {
+        hits: Default::default(),
+        ok: std::sync::Arc::new(true.into()),
+    };
+    let app = axum::Router::new()
+        .fallback(
+            |axum::extract::State(sink): axum::extract::State<WebhookSink>| async move {
+                sink.hits.fetch_add(1, Ordering::SeqCst);
+                if sink.ok.load(Ordering::SeqCst) {
+                    axum::http::StatusCode::OK
+                } else {
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                }
+            },
+        )
+        .with_state(sink.clone());
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, sink)
+}
+
+/// Una `Op` per ogni operazione dei webhook del tenant, con il livello che
+/// la guardia chiede (`Applications`).
+fn webhook_cases(app: &str, webhook: &str, delivery: &str) -> Vec<(Op, Level)> {
+    let (app_id, webhook_id, delivery_id) =
+        (app.to_string(), webhook.to_string(), delivery.to_string());
+    vec![
+        (
+            Op::WebhooksList {
+                app_id: app_id.clone(),
+            },
+            Level::Lettura,
+        ),
+        (
+            Op::WebhookGet {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+            },
+            Level::Lettura,
+        ),
+        (
+            Op::WebhookDeliveries {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+                status: String::new(),
+                after: String::new(),
+            },
+            Level::Lettura,
+        ),
+        (
+            Op::WebhookDelivery {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+                delivery_id: delivery_id.clone(),
+            },
+            Level::Lettura,
+        ),
+        (
+            Op::WebhookCreate {
+                app_id: app_id.clone(),
+                input: webhook_input("https://crm.example.com/altro"),
+            },
+            Level::Scrittura,
+        ),
+        (
+            Op::WebhookUpdate {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+                input: ui::WebhookUpdateInput {
+                    url: "https://crm.example.com/altro".to_string(),
+                    events: vec!["*".to_string()],
+                    ..ui::WebhookUpdateInput::default()
+                },
+            },
+            Level::Scrittura,
+        ),
+        (
+            Op::WebhookRotateSecret {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+                keep_previous: false,
+            },
+            Level::Scrittura,
+        ),
+        (
+            Op::WebhookPing {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+            },
+            Level::Scrittura,
+        ),
+        (
+            Op::WebhookDeliveryRetry {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+                delivery_id,
+            },
+            Level::Scrittura,
+        ),
+        (Op::WebhookDelete { app_id, webhook_id }, Level::Scrittura),
+    ]
+}
+
+/// Le operazioni dei webhook passano dalla guardia del pannello: senza
+/// `Applications: Lettura` (anche con `Elenco`) e per le scritture senza
+/// `Scrittura` rispondono con il testo di «accesso negato»; il segreto
+/// compare solo nelle risposte di creazione e rotazione, l'URL intero solo
+/// nella scheda.
+#[tokio::test]
+async fn webhook_ops_follow_permissions_and_secret_only_in_create_and_rotate() {
+    use std::sync::atomic::Ordering;
+    let (_mongo, service) = seeded().await;
+    add_application_users(&service.state).await;
+    add_user(
+        &service.state,
+        "acme",
+        "appreader",
+        vec![(Module::Applications, Level::Lettura)],
+    )
+    .await;
+    let mut manager = login_as(&service, "acme", "appmanager").await;
+    let app = manager
+        .call(Op::ApplicationCreate {
+            input: app_input("crm", &[(Module::Extensions, AccessLevel::Scrittura)]),
+        })
+        .await
+        .unwrap();
+    let app_id = app["id"].as_str().unwrap().to_string();
+
+    // Senza il modulo o con `Elenco`: ogni operazione è negata.
+    let cases = webhook_cases(&app_id, "w", "d");
+    for user in ["lister", "appviewer"] {
+        let mut client = login_as(&service, "acme", user).await;
+        for (op, _) in &cases {
+            assert_eq!(client.call(op.clone()).await, denied(), "{user}: {op:?}");
+        }
+    }
+
+    // Creazione: il segreto esce qui, una volta.
+    let (addr, sink) = webhook_sink().await;
+    service
+        .state
+        .services
+        .webhooks()
+        .set_policy(DestinationPolicy {
+            allow_loopback: true,
+            lookup: Some(std::sync::Arc::new(|host: &str| {
+                (host == "ricevitore.test")
+                    .then(|| vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+            })),
+            ..Default::default()
+        });
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    root.call(Op::PlatformWebhookNetworksSet {
+        networks: vec![ui::WebhookNetworkRow {
+            network: "10.0.0.0/8".to_string(),
+            tenants: None,
+        }],
+    })
+    .await
+    .unwrap();
+    let url = format!(
+        "http://ricevitore.test:{}/hooks/pbx?k=querysegreta",
+        addr.port()
+    );
+    let url = url.as_str();
+    let created = manager
+        .call(Op::WebhookCreate {
+            app_id: app_id.clone(),
+            input: webhook_input(url),
+        })
+        .await
+        .unwrap();
+    let secret = created["secret"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("whsec_"), "{created}");
+    let webhook_id = created["webhook"]["id"].as_str().unwrap().to_string();
+    assert!(!created.to_string().contains("querysegreta"), "{created}");
+
+    // `Lettura`: legge tutto, scrive niente.
+    let mut reader = login_as(&service, "acme", "appreader").await;
+    for (op, level) in webhook_cases(&app_id, &webhook_id, "d") {
+        if level == Level::Scrittura {
+            assert_eq!(reader.call(op.clone()).await, denied(), "{op:?}");
+        }
+    }
+    let list = reader
+        .call(Op::WebhooksList {
+            app_id: app_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["can_act"], false, "{list}");
+    assert_eq!(list["webhooks"][0]["id"], webhook_id.as_str(), "{list}");
+    assert!(!list.to_string().contains("querysegreta"), "{list}");
+    assert!(!list["choices"].as_array().unwrap().is_empty(), "{list}");
+    let detail = reader
+        .call(Op::WebhookGet {
+            app_id: app_id.clone(),
+            webhook_id: webhook_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["url"], url, "{detail}");
+    assert_eq!(detail["enabled"], true, "{detail}");
+
+    // Rotazione: un segreto nuovo; il precedente resta 24 ore se si chiede.
+    let rotated = manager
+        .call(Op::WebhookRotateSecret {
+            app_id: app_id.clone(),
+            webhook_id: webhook_id.clone(),
+            keep_previous: true,
+        })
+        .await
+        .unwrap();
+    let second = rotated["secret"].as_str().unwrap().to_string();
+    assert!(
+        second.starts_with("whsec_") && second != secret,
+        "{rotated}"
+    );
+
+    // Le altre risposte non hanno mai un segreto.
+    let updated = manager
+        .call(Op::WebhookUpdate {
+            app_id: app_id.clone(),
+            webhook_id: webhook_id.clone(),
+            input: ui::WebhookUpdateInput {
+                url: url.to_string(),
+                description: "Il CRM".to_string(),
+                events: vec!["*".to_string()],
+                enabled: Some(false),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated["enabled"], false, "{updated}");
+    let replies = [
+        updated,
+        manager
+            .call(Op::WebhooksList {
+                app_id: app_id.clone(),
+            })
+            .await
+            .unwrap(),
+        manager
+            .call(Op::WebhookGet {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+            })
+            .await
+            .unwrap(),
+        manager
+            .call(Op::WebhookDeliveries {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+                status: String::new(),
+                after: String::new(),
+            })
+            .await
+            .unwrap(),
+    ];
+    assert!(replies[2]["previous_secret_expires_at"].is_i64());
+    for reply in &replies {
+        let text = reply.to_string();
+        assert!(!text.contains(&secret) && !text.contains(&second), "{text}");
+        assert!(!text.contains("whsec_"), "{text}");
+    }
+    assert_eq!(replies[3]["items"], serde_json::json!([]));
+
+    // Un filtro sconosciuto e una consegna che non c'è: testi nostri.
+    assert!(
+        manager
+            .call(Op::WebhookDeliveries {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+                status: "boh".to_string(),
+                after: String::new(),
+            })
+            .await
+            .is_err()
+    );
+    let missing_delivery = manager
+        .call(Op::WebhookDelivery {
+            app_id: app_id.clone(),
+            webhook_id: webhook_id.clone(),
+            delivery_id: "00000000-0000-4000-8000-000000000000".to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing_delivery.message,
+        yggdrasil_ui::webhooks::DELIVERY_NOT_FOUND
+    );
+
+    // Prova verso il destinatario locale (politica dei test): 200, poi 500.
+    // Anche a webhook spento; il corpo della prova è sempre visibile.
+    let ping = |status_ok: bool| {
+        sink.ok.store(status_ok, Ordering::SeqCst);
+        Op::WebhookPing {
+            app_id: app_id.clone(),
+            webhook_id: webhook_id.clone(),
+        }
+    };
+    let delivered = manager.call(ping(true)).await.unwrap();
+    assert_eq!(sink.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(delivered["row"]["kind"], "ping", "{delivered}");
+    assert_eq!(delivered["row"]["status"], "delivered", "{delivered}");
+    assert_eq!(delivered["row"]["last_status_code"], 200, "{delivered}");
+    assert_eq!(delivered["payload_hidden"], false, "{delivered}");
+    assert!(!delivered.to_string().contains("whsec_"), "{delivered}");
+    let mut failed_ids = Vec::new();
+    for _ in 0..2 {
+        let failed = manager.call(ping(false)).await.unwrap();
+        assert_eq!(failed["row"]["status"], "failed", "{failed}");
+        assert_eq!(failed["row"]["last_status_code"], 500, "{failed}");
+        assert_eq!(failed["row"]["last_error"], "http_status", "{failed}");
+        assert_eq!(failed["can_retry"], true, "{failed}");
+        failed_ids.push(failed["row"]["id"].as_str().unwrap().to_string());
+    }
+    assert_eq!(sink.hits.load(Ordering::SeqCst), 3);
+    let retry = |delivery_id: &String| Op::WebhookDeliveryRetry {
+        app_id: app_id.clone(),
+        webhook_id: webhook_id.clone(),
+        delivery_id: delivery_id.clone(),
+    };
+    let update = |enabled: bool| Op::WebhookUpdate {
+        app_id: app_id.clone(),
+        webhook_id: webhook_id.clone(),
+        input: ui::WebhookUpdateInput {
+            url: url.to_string(),
+            description: "Il CRM".to_string(),
+            events: vec!["*".to_string()],
+            enabled: Some(enabled),
+        },
+    };
+    // Spento: il nuovo tentativo si rifiuta e la consegna resta fallita.
+    assert_eq!(
+        manager.call(retry(&failed_ids[1])).await,
+        Err(ManageError::general(
+            yggdrasil_ui::webhooks::RETRY_WEBHOOK_OFF
+        ))
+    );
+    // Acceso: la consegna torna in coda, e la risposta lo dice.
+    manager.call(update(true)).await.unwrap();
+    let queued = manager.call(retry(&failed_ids[0])).await.unwrap();
+    assert_eq!(queued["row"]["status"], "pending", "{queued}");
+    assert_eq!(queued["row"]["id"], failed_ids[0].as_str(), "{queued}");
+    assert_eq!(queued["can_retry"], false, "{queued}");
+    let logged = manager
+        .call(Op::WebhookDelivery {
+            app_id: app_id.clone(),
+            webhook_id: webhook_id.clone(),
+            delivery_id: failed_ids[1].clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(logged["row"]["status"], "failed", "{logged}");
+
+    // Eliminazione; poi il webhook non c'è più.
+    assert_eq!(
+        manager
+            .call(Op::WebhookDelete {
+                app_id: app_id.clone(),
+                webhook_id: webhook_id.clone(),
+            })
+            .await,
+        Ok(Value::Null)
+    );
+    let gone = manager
+        .call(Op::WebhookGet { app_id, webhook_id })
+        .await
+        .unwrap_err();
+    assert_eq!(gone.message, yggdrasil_ui::webhooks::WEBHOOK_NOT_FOUND);
+    service.shutdown().await;
+}
+
+/// Le reti interne dei webhook sono della piattaforma: un tenant è negato,
+/// la piattaforma legge e sostituisce l'elenco intero.
+#[tokio::test]
+async fn webhook_networks_ops_are_platform_only() {
+    let (_mongo, service) = seeded().await;
+    let networks = vec![ui::WebhookNetworkRow {
+        network: "10.20.0.0/16".to_string(),
+        tenants: Some(vec!["acme".to_string()]),
+    }];
+    let ops = [
+        Op::PlatformWebhookNetworksGet,
+        Op::PlatformWebhookNetworksSet {
+            networks: networks.clone(),
+        },
+    ];
+    let mut admin = login_as(&service, "acme", "admin").await;
+    for op in &ops {
+        assert!(op.is_platform());
+        assert_eq!(admin.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(
+        root.call(Op::PlatformWebhookNetworksGet).await,
+        Ok(serde_json::json!([]))
+    );
+    let saved = root
+        .call(Op::PlatformWebhookNetworksSet { networks })
+        .await
+        .unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!([{"network": "10.20.0.0/16", "tenants": ["acme"]}])
+    );
+    assert_eq!(root.call(Op::PlatformWebhookNetworksGet).await, Ok(saved));
+    // Un tenant sconosciuto: errore sul campo con il testo nostro.
+    let error = root
+        .call(Op::PlatformWebhookNetworksSet {
+            networks: vec![ui::WebhookNetworkRow {
+                network: "10.30.0.0/16".to_string(),
+                tenants: Some(vec!["nessuno".to_string()]),
+            }],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("networks"), "{error:?}");
     service.shutdown().await;
 }

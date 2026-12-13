@@ -17,8 +17,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use yggdrasil_ui::server::{
-    AccessView, CallsSnapshot, CreatedTokenView, MAX_REASON_CHARS, PlatformTrunkTarget,
-    REASON_TOO_LONG, SERVICE_UNAVAILABLE, SESSION_MISSING, SipCredentials,
+    AccessView, CallsSnapshot, CreatedSecretView, CreatedTokenView, MAX_REASON_CHARS,
+    PlatformTrunkTarget, REASON_TOO_LONG, SERVICE_UNAVAILABLE, SESSION_MISSING, SipCredentials,
 };
 
 use crate::client::{ClientError, LoginFailure};
@@ -47,7 +47,7 @@ use crate::ui::{
     applications, backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes,
     paging, parking, password, phone_keys, phones, provisioning, queues, ring_groups, roles,
     route_rules, schedules, secretary_filter, security, settings, sounds, trunk_pricing, trunks,
-    users,
+    users, webhooks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -180,6 +180,8 @@ pub enum Purpose {
     Tftp,
     /// Libreria dei firmware della piattaforma.
     Firmware,
+    /// Risposta della finestra dei webhook di un'applicazione.
+    Webhooks(webhooks::WebhookCall),
     /// Rilettura dell'HTTP in chiaro prima di salvare il modulo aperto del
     /// provisioning: se sul server era spento si chiede la conferma.
     PlainHttpCheck,
@@ -271,6 +273,12 @@ pub enum Submit {
     /// Token nuovo di un'applicazione (l'id): il valore della risposta si
     /// mostra una volta, in [`Overlay::Token`].
     ApplicationToken(String),
+    /// Webhook nuovo o modificato, o segreto ruotato: il segreto della
+    /// risposta si mostra una volta, in [`Overlay::Secret`].
+    Webhook(webhooks::WebhookSave),
+    /// Reti interne dei webhook (piattaforma): l'elenco com'era, a cui si
+    /// aggiunge la rete del modulo.
+    WebhookNetwork(Vec<yggdrasil_ui::server::WebhookNetworkRow>),
     /// Cambio della propria password.
     PasswordChange,
     /// Utenti di un tenant dalla piattaforma.
@@ -359,6 +367,8 @@ impl Submit {
             Self::ApplicationToken(id) => {
                 applications::token_op(id, form, applications::today_days())
             }
+            Self::Webhook(save) => save.op(form),
+            Self::WebhookNetwork(current) => security::webhook_network_op(current, form),
             Self::PasswordChange => password::op(form),
             Self::PlatformUser(save) => users::platform_op(save, form),
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
@@ -440,6 +450,8 @@ impl Submit {
             Self::Role(save, _) => roles::done(save),
             Self::Application(save, _) => applications::done(save),
             Self::ApplicationToken(_) => yggdrasil_ui::applications::TOKEN_SHOWN_TITLE.to_string(),
+            Self::Webhook(save) => save.done(),
+            Self::WebhookNetwork(_) => security::webhook_network_done(),
             Self::PasswordChange => password::done(),
             Self::PlatformUser(save) => users::platform_done(save),
             Self::Pin(_) => "PIN impostato".to_string(),
@@ -578,6 +590,12 @@ pub enum Overlay {
     /// Token di un'applicazione appena creato: chiusa la finestra, la TUI
     /// non lo ha più. Il `Debug` non mostra il valore.
     Token(CreatedTokenView),
+    /// Segreto di un webhook appena creato o ruotato: chiusa la finestra, la
+    /// TUI non lo ha più. Il `Debug` non mostra il valore.
+    Secret(CreatedSecretView),
+    /// Webhook di un'applicazione: elenco, schermata del webhook e
+    /// consegne. Non porta mai un segreto.
+    Webhooks(Box<webhooks::WebhooksScreen>),
 }
 
 /// Effetti di un tasto o di una risposta in una sezione.
@@ -933,6 +951,16 @@ impl App {
                 };
                 main.content.on_reply(purpose, result, &ctx)
             }
+            Purpose::Webhooks(call) => {
+                let screen = self.overlays.iter_mut().find_map(|overlay| match overlay {
+                    Overlay::Webhooks(screen) => Some(screen),
+                    _ => None,
+                });
+                match screen {
+                    Some(screen) => screen.on_reply(call, result),
+                    None => Effects::default(),
+                }
+            }
             Purpose::Credentials => match result.and_then(decode::<SipCredentials>) {
                 Ok(credentials) => {
                     main.refresh();
@@ -1038,6 +1066,11 @@ impl App {
                         let warnings = overlay.submit.warnings(&value);
                         let reveal = overlay.submit.reveal(&value);
                         let token = applications::created_token(&overlay.submit, &value);
+                        let webhook = match &overlay.submit {
+                            Submit::Webhook(save) => Some(save.clone()),
+                            _ => None,
+                        };
+                        let secret = webhook.as_ref().and_then(|save| save.secret(&value));
                         let unlocks = overlay.submit.unlocks();
                         self.overlays.remove(index);
                         if unlocks {
@@ -1056,6 +1089,19 @@ impl App {
                         }
                         if let Some(created) = token {
                             effects.overlay = Some(Overlay::Token(created));
+                        }
+                        if let Some(created) = secret {
+                            effects.overlay = Some(Overlay::Secret(created));
+                        }
+                        if let Some(save) = webhook {
+                            // La finestra dei webhook rilegge quello che è cambiato.
+                            let screen = self.overlays.iter_mut().find_map(|o| match o {
+                                Overlay::Webhooks(screen) => Some(screen),
+                                _ => None,
+                            });
+                            if let Some(screen) = screen {
+                                effects.actions.extend(screen.after_save(&save));
+                            }
                         }
                         if credentials {
                             match decode::<SipCredentials>(value) {
@@ -1300,12 +1346,23 @@ impl App {
                     }
                 }
             },
-            Overlay::Credentials(_) | Overlay::Token(_) => {
+            Overlay::Credentials(_) | Overlay::Token(_) | Overlay::Secret(_) => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                     self.overlays.pop();
                 }
                 Vec::new()
             }
+            Overlay::Webhooks(screen) => match screen.handle_key(key) {
+                Some(effects) => self.apply(effects),
+                None => {
+                    self.overlays.pop();
+                    // La scheda dell'applicazione si rilegge: i webhook sono cambiati.
+                    if let Screen::Main(main) = &mut self.screen {
+                        main.refresh();
+                    }
+                    Vec::new()
+                }
+            },
             Overlay::Form(overlay) => {
                 if overlay.busy {
                     return Vec::new();
@@ -1403,6 +1460,8 @@ impl App {
                     extensions::render_credentials(frame, credentials);
                 }
                 Overlay::Token(created) => applications::render_token(frame, created),
+                Overlay::Secret(created) => webhooks::render_secret(frame, created),
+                Overlay::Webhooks(screen) => screen.render(frame),
             }
         }
     }

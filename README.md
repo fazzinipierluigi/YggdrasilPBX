@@ -13,7 +13,7 @@
 > **Stato: in sviluppo.** Le Fasi 0 (fondamenta), 1 (MVP telefonico), 2 (applicazioni core) e 3
 > (provisioning e rubriche) sono chiuse; la Fase 4 (API e CTI) è in corso, con i pezzi 1
 > (utenti e ruoli, scheletro della v1), 2 (applicazioni, token e prime risorse della v1) e 3
-> (eventi in tempo reale, WebSocket) completati. Il primo rilascio stabile arriva dopo la Fase 11
+> (eventi in tempo reale, WebSocket) completati, e con i seguenti fino al pezzo 9 (webhook). Il primo rilascio stabile arriva dopo la Fase 11
 > (`docs/roadmap.md`). Esistono prerelease canary (`X.Y.Z-canary.N`) costruite da `develop`, non
 > adatte alla produzione.
 
@@ -172,6 +172,16 @@
   la REST non c'è più. Il pannello e la TUI non cambiano, salvo il link alla documentazione.
   Prova end-to-end f4j. Dettagli: «Sicurezza, backup e SIP TLS (API v1)» e «Documentazione
   dell'API», sotto.
+- **Webhook** (Fase 4, pezzo 9): ogni applicazione può avere fino a 5 webhook (50 per tenant) che
+  ricevono gli eventi del WebSocket con una `POST` firmata (HMAC-SHA256, formato Standard
+  Webhooks, segreto `whsec_…` mostrato una sola volta e ruotabile con 24 ore di segreto
+  precedente), in 10 rotte JSON per il tenant e 2 per la piattaforma con OpenAPI e audit, pannello e
+  TUI. Almeno una volta e senza ordine, otto tentativi in circa 20 h 36 min, sospensione dopo 10
+  consegne fallite di fila, prova con `webhook.ping`, registro di 7 giorni con nuovo tentativo a
+  mano e corpo nascosto a chi non ha `PersonalData`. Solo HTTPS verso indirizzi pubblici: le reti
+  interne le apre la piattaforma per tenant, nessun proxy, nessun redirect, controllo a ogni
+  connessione contro SSRF e *DNS rebinding*. Prova end-to-end f4k. Dettagli, verifica della firma
+  in Python e limiti: «Webhook», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -349,7 +359,7 @@ curl -H @intestazioni https://pbx.example/api/v1/calls/active
 diretta gli eventi delle chiamate e lo stato degli interni del tenant della credenziale. Nasce
 dagli eventi ARI che il server riceve già: gli eventi delle chiamate hanno gli stessi campi e
 mascheramenti dello storico. Non c'è niente da configurare: la sottoscrizione la fa il client.
-Lo stesso modello di eventi servirà ai webhook (pezzo 9) e alla Web CTI (pezzo 11).
+Lo stesso modello di eventi lo usano i webhook (sotto) e lo userà la Web CTI (pezzo 11).
 
 **La credenziale**, in uno di tre modi:
 
@@ -542,6 +552,230 @@ ws.onclose = (e) => console.log("chiusa", e.code, e.reason);
 
 Una pagina servita dallo stesso centralino, con la sessione del pannello, salta `auth` e manda
 subito `subscribe`.
+
+### Webhook
+
+Un'applicazione può ricevere gli eventi del §«Eventi in tempo reale» anche senza tenere aperto
+un WebSocket: il centralino li spedisce con una `POST` all'URL che indichi, firmata. Dal pezzo 9
+della Fase 4 (spec `docs/superpowers/specs/2026-12-13-phase4-webhooks-design.md`, nessuna ADR
+nuova) i webhook stanno in 10 rotte JSON sotto `/api/v1/applications/{id}/webhooks` e in 2 della
+piattaforma (`/api/v1/platform/webhook-networks`, sotto), con OpenAPI e audit; il pannello (scheda
+dell'applicazione e pagina del webhook) e la TUI usano gli stessi servizi. Ogni applicazione ha al
+più 5 webhook e ogni tenant 50 (409 `limit_reached`).
+
+**Chi li gestisce.** Le persone con `Applications: Scrittura` (la lettura vuole `Applications:
+Lettura`), con la sessione del pannello: un token di applicazione su queste rotte è 403
+`forbidden`, perché `Applications` non si concede a un'applicazione. Il webhook non usa i token
+dell'applicazione e funziona anche se non ne ha. Gli eventi che riceve seguono i permessi
+dell'**applicazione** (gli stessi del WebSocket), non quelli di chi l'ha configurato: i numeri
+arrivano in chiaro solo se l'applicazione ha `PersonalData: Lettura`, altrimenti sono
+mascherati, come sul WebSocket.
+
+**Creazione.**
+
+```sh
+curl -b cookie -X POST -H 'Content-Type: application/json' \
+  -d '{"url": "https://crm.example.com/hooks/yggdrasil",
+       "description": "CRM", "events": ["call.*", "extension.state"]}' \
+  https://pbx.example/api/v1/applications/<id>/webhooks
+# 201, intestazione Location, e nel corpo "secret": "whsec_…" (solo qui)
+```
+
+- `url`: assoluto, al più 2048 caratteri, `https` (o `http` solo verso una rete interna aperta,
+  sotto), senza credenziali (`utente:password@`) né frammento, mai `localhost` né un IP
+  letterale vietato. Un nome non si risolve alla scrittura: il controllo vero è quello di ogni
+  connessione. L'URL si salva com'è, query compresa (un token nella query dell'URL funziona), ma
+  **il percorso compare nell'elenco del pannello**: non metterci segreti se l'elenco lo vedono
+  altri. Nei log, nell'audit e nei messaggi d'errore esce solo l'origine (schema, host e porta).
+- `events`: da 1 a 20 nomi del WebSocket (un tipo, `<gruppo>.*` o `*`); ognuno deve indicare
+  almeno un tipo che i permessi attuali dell'applicazione concedono (422 su `events` altrimenti).
+  `effective_events` mostra i tipi che davvero arrivano. Un tipo che il catalogo aggiungerà entra
+  da solo in `*` e nella sua famiglia.
+- `enabled` (predefinito `true`) e `description` (facoltativa, al più 200 caratteri).
+
+**Il segreto** è `whsec_` seguito dal base64 standard di 32 byte casuali (forma Standard
+Webhooks). Lo genera il server ed esce **una sola volta**, nella risposta di creazione (e in
+quella della rotazione): non si può leggere di nuovo, solo ruotare. Il pannello e la TUI lo
+mostrano una volta, come il valore di un token. È in chiaro nel database (serve a firmare) ed è
+nel backup cifrato con `age`; mai nei log, nell'audit né nelle altre risposte.
+`POST …/webhooks/{webhook_id}/secret` con `{"keep_previous": true}` (predefinito) cambia il
+segreto e tiene valido anche quello di prima per **24 ore**
+(`previous_secret_expires_at`): per quel periodo ogni consegna porta due firme e il destinatario
+passa al nuovo senza perdere eventi. Con `{"keep_previous": false}` il precedente sparisce subito.
+
+**La richiesta.** `POST` all'URL con `Content-Type: application/json` e per corpo la **busta**
+del WebSocket, la stessa stringa (`{id, type, at, tenant, data}`; per i tipi, i campi di `data` e
+i mascheramenti, «Eventi in tempo reale»), senza altre trasformazioni. Intestazioni:
+
+| Intestazione | Valore |
+|---|---|
+| `webhook-id` | id della consegna: lo stesso in ogni tentativo della stessa consegna |
+| `webhook-timestamp` | secondi Unix dell'invio **di questo tentativo** |
+| `webhook-signature` | `v1,<firma>`; due voci separate da uno spazio durante la rotazione (prima quella del segreto nuovo) |
+| `content-type` | `application/json` |
+| `user-agent` | `Yggdrasil-Webhooks/<versione>` |
+| `yggdrasil-event` | il `type` della busta |
+| `yggdrasil-attempt` | numero del tentativo, da 1 |
+
+Nessun'altra intestazione, nessun cookie, nessuna credenziale.
+
+**La firma** è come Standard Webhooks: `base64(HMAC-SHA256(chiave, "<webhook-id>.<webhook-timestamp>.<corpo>"))`,
+con la chiave uguale ai 32 byte decodificati del segreto (dopo `whsec_`) e il corpo preso **così
+com'è arrivato**, prima di leggerlo come JSON. La firma si ricalcola a ogni tentativo. Per
+verificarla: controlla che la marca temporale sia entro **±5 minuti** dall'ora del destinatario,
+ricalcola la firma, confrontala **a tempo costante** con ogni voce `v1,…` dell'intestazione e
+ricorda i `webhook-id` già visti per scartare i doppioni. Un destinatario completo in Python con
+la sola libreria standard:
+
+```python
+import base64, hashlib, hmac, json, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SECRETS = ["whsec_..."]          # il segreto; durante la rotazione anche il precedente
+SEEN = set()                     # in produzione: un archivio con scadenza
+
+def verify(headers, body: bytes) -> bool:
+    msg_id = headers.get("webhook-id", "")
+    stamp = headers.get("webhook-timestamp", "")
+    try:
+        if abs(time.time() - int(stamp)) > 300:       # finestra di ±5 minuti
+            return False
+    except ValueError:
+        return False
+    signed = f"{msg_id}.{stamp}.".encode() + body
+    candidates = headers.get("webhook-signature", "").split()
+    for secret in SECRETS:
+        key = base64.b64decode(secret.removeprefix("whsec_"))
+        expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+        for entry in candidates:
+            version, _, value = entry.partition(",")
+            if version == "v1" and hmac.compare_digest(value, expected):   # tempo costante
+                return True
+    return False
+
+class Hook(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        if not verify(self.headers, body):
+            self.send_response(401); self.end_headers(); return
+        msg_id = self.headers["webhook-id"]
+        if msg_id not in SEEN:                          # deduplicazione su webhook-id
+            SEEN.add(msg_id)
+            event = json.loads(body)
+            print(event["type"], event["id"], event["at"])
+        self.send_response(200); self.end_headers()
+
+HTTPServer(("", 8080), Hook).serve_forever()
+```
+
+Le librerie di Standard Webhooks (<https://www.standardwebhooks.com>) verificano lo stesso
+formato in vari linguaggi; il segreto si passa com'è, con il prefisso `whsec_`.
+
+**Esito e nuovi tentativi.** Una risposta con stato 2xx entro 10 secondi (5 per la connessione)
+è una consegna riuscita; il corpo della risposta si legge al più per 4 KiB e si scarta. Qualunque
+altro esito (altri stati, 3xx compresi: i redirect **non** si seguono; tempo scaduto; errore di
+connessione, DNS o TLS) si ritenta, fino a otto tentativi in tutto, con queste attese (±10% a caso)
+dopo il tentativo *n*:
+
+| Dopo il tentativo | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| Attesa | 10 s | 1 min | 5 min | 30 min | 2 h | 6 h | 12 h |
+
+L'ultimo tentativo cade circa **20 h 36 min** dopo il primo. Con una risposta 429 o 503 che porta
+`Retry-After` (secondi interi) l'attesa è il maggiore fra quella della tabella e `Retry-After`,
+con un tetto di 1 ora. Un indirizzo vietato (`blocked_address`) o un URL in chiaro verso un
+indirizzo non aperto (`insecure_url`) non si ritenta: è configurazione. Un riavvio del servizio non
+perde le consegne: i tentativi in volo si rifanno con lo stesso `webhook-id`.
+
+**Almeno una volta, senza ordine.** Ogni evento sottoscritto crea una consegna, salvata prima del
+primo tentativo. Può arrivare **più di una volta** e **fuori ordine** (le consegne di un webhook
+viaggiano in parallelo, fino a 4 insieme: il nuovo tentativo di un evento vecchio può seguire uno
+nuovo). Il destinatario deduplica su `webhook-id` e ordina con `at` e con il numero dopo il
+trattino dell'`id` della busta (crescente nel processo). Se un webhook ha già 1000 consegne
+in attesa, le nuove si registrano `dropped` senza tentativi (si possono ritentare a mano). Se il
+bus interno resta indietro, gli eventi persi non producono consegne.
+
+**Sospensione e riattivazione.** Dopo **10** consegne fallite di fila (le prove non contano) il
+webhook si **sospende**: `status: "suspended"`, le consegne in attesa si chiudono
+`cancelled` con `webhook_suspended`, l'audit scrive `webhook.suspend` con attore `sistema`. Con
+l'attesa della tabella un destinatario morto con traffico continuo si sospende dopo circa 21 ore.
+Si riattiva con `PATCH {"enabled": true}` (anche se `enabled` era già vero: toglie la sospensione e
+azzera il contatore; nel pannello il pulsante «Riattiva»). `{"enabled": false}` spegne (nessuna
+consegna nuova, quelle in attesa si cancellano); un'applicazione sospesa ferma i suoi webhook, che
+ripartono con gli eventi nuovi quando la riattivi. Le consegne cancellate o fallite si ritentano a
+mano. Non c'è un avviso per email della sospensione (backlog): si vede dallo stato nel pannello,
+nella TUI e nella v1.
+
+**Prova.** `POST …/webhooks/{webhook_id}/ping` manda subito, in modo sincrono, un evento
+`webhook.ping` (busta con `data: {webhook_id, application_id}`) e risponde 200 con la consegna
+dopo il tentativo, riuscito o no. Un tentativo solo, stessa firma, stessa rete, registrata nel
+registro (`kind: "ping"`), non conta per la sospensione e si può fare anche con il webhook
+spento o sospeso, per verificare prima di riaccendere. Una seconda prova mentre la prima è in
+corso è 409 `conflict`. `webhook.ping` non si sottoscrive.
+
+**Registro delle consegne.** `GET …/webhooks/{webhook_id}/deliveries` elenca dal più recente, a
+cursore (`limit` 1-200, predefinito 50), con i filtri `status` (`pending`, `delivered`, `failed`,
+`dropped`, `cancelled`) e `type`. Ogni voce ha `kind` (`event` o `ping`), `event_id`, `view`
+(`full` o `masked`), `attempts_count` e `last_attempt`; il dettaglio (`…/deliveries/{delivery_id}`)
+aggiunge i tentativi (data, durata, stato HTTP, codice d'errore: `timeout`, `connect`, `dns`,
+`tls`, `redirect`, `http_status`, `blocked_address`, `insecure_url`, `internal`), il motivo della
+chiusura e il **corpo** (`payload`), che si vede solo se la consegna è mascherata o se chi legge
+ha `PersonalData: Lettura`; altrimenti `payload: null` e `payload_hidden: true`. Mai le
+intestazioni, la firma né la risposta del destinatario. Le consegne si tengono **7 giorni**
+(indice TTL; si cancellano con il webhook) e **non sono nel backup**: portano il corpo, con i
+numeri se la vista è completa. `POST …/deliveries/{delivery_id}/retry` rimette in coda una
+consegna `failed`, `dropped` o `cancelled` (202, ripartendo dal primo gradino; anche una prova);
+una `pending` o `delivered`, o con il webhook spento o sospeso o l'applicazione sospesa, è 409
+`conflict`. Il permesso del tipo e la vista si ricontrollano al tentativo: mai un corpo con i
+numeri a chi non può più vederli.
+
+**Reti interne e la regola `http://`.** Per evitare che un webhook faccia chiamare al
+centralino i servizi della sua rete (SSRF), di base si chiama solo **HTTPS verso indirizzi
+pubblici**. A ogni connessione il risolutore classifica **tutti** gli indirizzi del nome (anche
+via `/etc/hosts`): se uno solo non è ammesso la consegna fallisce con `blocked_address`, e la
+connessione usa gli indirizzi già controllati (nessun *DNS rebinding*). Gli indirizzi
+`127.0.0.0/8`, `169.254.0.0/16`, multicast, `0.0.0.0/8` e i loro equivalenti IPv6 (anche quando
+contengono un IPv4, come `::ffff:127.0.0.1`) **non si aprono mai**, nemmeno alla piattaforma. Le
+reti private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, le reti di
+documentazione e `fc00::/7`, fra le altre) si raggiungono solo se la piattaforma le ha aperte per
+quel tenant (sotto). `http://` è ammesso solo se **tutti** gli indirizzi sono reti interne aperte
+per il tenant: un URL in chiaro verso Internet è rifiutato (422 alla scrittura con un IP
+letterale, `insecure_url` alla consegna con un nome). Se un indirizzo non è ammesso né
+interno-aperto, vince `blocked_address`. Nessun redirect, **nessun proxy** (`HTTPS_PROXY` e simili
+sono ignorati: un proxy farebbe uscire le richieste senza questi controlli), TLS sempre
+verificato con l'archivio dei certificati del sistema, senza opzioni per spegnerlo (un
+destinatario con una CA privata la installa sul server). Chiudere una rete svuota subito il
+pool delle connessioni: nessun riuso di quelle già aperte verso di essa.
+
+**Pannello e TUI.** Nella scheda di un'applicazione la sezione «Webhook» elenca i webhook
+(origine e percorso, mai la query), il loro stato («Attivo», «Spento», «Sospeso») e l'ultima
+consegna, e apre il dialogo «Nuovo webhook»; la pagina del webhook ha le impostazioni, «Prova»,
+«Riattiva», «Ruota il segreto» (con la scelta di tenere il precedente per 24 ore) e il registro
+con il dettaglio dei tentativi e «Ritenta». La TUI ha le stesse funzioni nella schermata
+«Applicazioni». Il segreto si mostra una sola volta anche lì.
+
+**Audit.** `webhook.create`, `update`, `enable`, `disable`, `delete`, `secret_rotate`, `ping`,
+`delivery_retry` e `suspend` (attore `sistema`); il soggetto è `<applicazione>: <id del
+webhook> (<origine>)`, mai l'URL intero, il segreto o un corpo. Le letture e le consegne
+automatiche non scrivono.
+
+```sh
+# elenco, registro e prova (sessione del pannello nel cookie)
+curl -b cookie https://pbx.example/api/v1/applications/<id>/webhooks
+curl -b cookie 'https://pbx.example/api/v1/applications/<id>/webhooks/<webhook_id>/deliveries?status=failed'
+curl -b cookie -X POST https://pbx.example/api/v1/applications/<id>/webhooks/<webhook_id>/ping
+# rotazione tenendo il segreto di prima per 24 ore, poi riattivazione di un sospeso
+curl -b cookie -X POST -H 'Content-Type: application/json' -d '{"keep_previous": true}' \
+  https://pbx.example/api/v1/applications/<id>/webhooks/<webhook_id>/secret
+curl -b cookie -X PATCH -H 'Content-Type: application/json' -d '{"enabled": true}' \
+  https://pbx.example/api/v1/applications/<id>/webhooks/<webhook_id>
+```
+
+Limiti: più istanze del servizio sullo stesso database non sono previste (la coda è in memoria,
+un solo processo, come il resto); la gestione dei webhook da parte dell'applicazione stessa, le
+intestazioni personalizzate o il certificato client (mTLS) e un proxy in uscita non ci sono
+(backlog); chi vede l'elenco dei webhook di un'applicazione vede l'origine e il percorso degli
+URL.
 
 ### Rotte interne del pannello
 
@@ -1466,6 +1700,30 @@ per IP e la gestione dei tenant dalla piattaforma.
   è 422.
 - La sezione 16s (TFTP) è convertita ma non provata: va rifatta dopo un riavvio sul kernel dei
   moduli installati.
+
+**Reti dei webhook.** Dal pezzo 9 la piattaforma decide quali reti interne i webhook dei tenant
+possono raggiungere (le loro consegne escono solo verso indirizzi pubblici in HTTPS, vedi
+«Webhook»): `GET` e `PUT /api/v1/platform/webhook-networks`, con la sola sessione della
+piattaforma (il `PUT` vuole anche l'indirizzo del client), nel pannello la scheda «Reti interne
+raggiungibili dai webhook» della pagina della sicurezza e nella TUI la schermata della sicurezza.
+Il `PUT` sostituisce l'elenco intero (al più 50 voci, vuoto = tutte chiuse, che è il predefinito):
+`{"networks": [{"network": "192.168.10.0/24", "tenants": ["acme"]}]}`, dove `tenants` è `null` per
+tutti i tenant o un elenco non vuoto di slug esistenti. Ogni rete deve stare **tutta** nelle
+classi interne (`10.0.0.0/8`, `192.168.0.0/16`, `100.64.0.0/10`, …): una rete pubblica o che tocca
+loopback, link-local o multicast è 422 su `networks` («una rete pubblica è già raggiungibile» o
+«questa rete non si apre mai»), come i doppioni e gli slug sconosciuti; i bit dell'host del CIDR
+si azzerano come per le reti della sicurezza. Vale dalla connessione successiva, e togliere una
+rete svuota anche il pool delle connessioni già aperte: i tentativi verso di essa falliscono con
+`blocked_address`. L'elenco è nel documento `webhooks` di `platform_config` (nel backup della
+piattaforma) e ogni cambio scrive `webhooks.networks.set` nell'audit della piattaforma con le
+reti e i tenant.
+
+```sh
+curl -b cookie-piattaforma https://pbx.example/api/v1/platform/webhook-networks
+curl -b cookie-piattaforma -X PUT -H 'Content-Type: application/json' \
+  -d '{"networks": [{"network": "192.168.10.0/24", "tenants": ["acme"]}]}' \
+  https://pbx.example/api/v1/platform/webhook-networks
+```
 
 ## Documentazione dell'API (`/api/v1/docs`)
 

@@ -4760,3 +4760,164 @@ sopra.
   (come la f4i); la `f4j` rilanciata di fila su un container sano è verde.
 - Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
   (controlli a tempo delle registrazioni) e f4f (hint).
+
+## 2026-12-13 — Fase 4, pezzo 9: webhook; prova end-to-end f4k (Task 1-9)
+
+Pezzo 9 della Fase 4 (spec `docs/superpowers/specs/2026-12-13-phase4-webhooks-design.md`, piano
+`docs/superpowers/plans/2026-12-13-phase4-webhooks.md`, nessuna ADR nuova) completato sul branch
+`feat/phase4-webhooks`: sottoscrizioni per applicazione, consegna firmata, motore con tentativi,
+sospensione e registro, reti interne aperte dalla piattaforma, pannello, TUI e prova f4k. Nove
+task invece degli otto del §31 della spec (Ruling 1 del piano). Task 1 (`5148a2f`): contratti,
+ricognizione di `reqwest` 0.13.5, gusci di `net.rs`, migrazione 5, moduli vuoti. Task 2
+(`498d062`, worktree A): rete in uscita, firma e attese (`net.rs`, `sign.rs`, `policy.rs`). Task 3
+(`995094e`, worktree B): servizio, cache e registro. Task 4 (`e7d46ce`, `0d8ff8b`, `9bd8e26`,
+`5961e48`): motore delle consegne (`dispatch`, `worker`, prova e nuovo tentativo) con un giro di
+correzioni. Task 5 (`b292d71`): 12 rotte v1 (10 del tenant e 2 della piattaforma). Task 6
+(`ebb7e59`, `c05998d`): pannello. Task 7 (`83049b5`, `31deefd`): TUI. Task 8 (`543c2a7`): sezione
+f4k, 197 verifiche. Revisione finale (nessun Critical, 1 Important, 6 Minor nuovi) e ondata di
+correzioni F-1 (`88a0306`..`f045973`, 5 commit). Task 9: prove complete e documenti.
+
+Decisioni (Ruling della spec, del piano e del registro):
+- Ruling 1-14 della spec: pezzo non diviso; webhook gestiti da chi ha `Applications:
+  Scrittura`, non dall'applicazione col suo token (Ruling 5, backlog); consegna almeno una volta e
+  senza ordine; firma Standard Webhooks con segreto `whsec_` di 32 byte mostrato una volta e
+  rotazione con 24 ore di segreto precedente; attese di otto tentativi (tabella del §10.4),
+  sospensione a 10 consegne fallite di fila, registro di 7 giorni fuori dal backup; reti interne
+  aperte dalla piattaforma per tenant (`/api/v1/platform/webhook-networks`), `http://` solo
+  verso reti interne aperte, nessun proxy (Ruling 14), nessun redirect, risolutore nostro che
+  classifica ogni indirizzo a ogni connessione.
+- Ruling 1-11 del piano: nove task con il servizio (Task 3) e il motore (Task 4) separati; i
+  gusci di `net`, `WebhooksShared`, registro, coda e cache nel Task 1 e i file di test nuovi
+  creati vuoti; la TUI dopo il pannello; due worktree al più (A e B) con le coppie 2∥3, 5∥6,
+  7∥8; prove end-to-end del Task 8 a Task 7 fermo; token di `f4k-app` nella preparazione;
+  `numbers_visible` passato dal chiamante a `get_delivery`; **ultimo tentativo circa 20 h 36 min
+  dopo il primo** (74 170 s, somma della tabella; il §10.4 della spec dice «20 h 46 min», vale la
+  tabella e il README dice il numero giusto); ordine dei controlli alla connessione: prima
+  `blocked_address`, poi `insecure_url`.
+- Ruling P1-P14 della scansione pre-flight: il loopback della politica di prova conta come rete
+  interna aperta solo sotto `cfg(any(test, feature = "test-fixtures"))` e `validate_url` non lo
+  ammette mai (P1); il risolutore conosce lo schema e il client è per (tenant, https/http) (P2);
+  `secret_key` accetta qualunque base64 non vuoto dopo `whsec_` (il vettore pubblicato ha 24
+  byte, P3); `OpenNetwork` con le derive già nel Task 1 (P4); i bit dell'host di una rete dei
+  webhook si azzerano come in `Cidr::parse` e il doppione si controlla dopo (P5); ogni
+  aggiornamento di una consegna filtra sullo stato atteso, mai `upsert` (P6); dopo la sospensione
+  il worker invalida la cache (P7); `retry_delivery` prende `numbers_visible` e la prova si salva
+  `masked` (P8); la prova salta il controllo del tipo e non tocca i contatori (P9);
+  `backlog_respects_concurrency_limits` con almeno 9 webhook (P10); `WebhookUpdateInput.enabled`
+  è `Option<bool>` e il servizio scrive nell'audit solo i campi che cambiano (P13).
+- Ruling dei task: T1-d e T2-a (IPv6 incorporati, `64:ff9b:1::/48`, SIIT e credenziali nell'URL
+  rifiutati in `deliver`: difesa SSRF), T3-d, T4-a/b/c (ripresa all'avvio su ogni tenant
+  registrato, contatore oltre 10 per al più tre tentativi già in volo), T5-a, T6-a/b/c, T7-a,
+  T8-a/b/c.
+- Ruling T6-a: **prova visiva del pannello non fatta.** Manca il target `wasm32` per la release
+  idratata e la demo (`yggdrasil-demo*`) non si tocca: il controllo visivo della scheda
+  dell'applicazione, del dialogo del segreto, della pagina del webhook (`Sheet` dei tentativi,
+  filtro dello stato) e della pagina della sicurezza resta **all'utente**, come nel pezzo 7.
+  Costo: un difetto di resa nel browser scoperto dopo il merge.
+- Ruling F-1: ondata unica di correzioni dopo la revisione finale: I1 (chiudere una rete aperta
+  non fermava le connessioni keep-alive già nel pool: `set_networks` ora svuota `ClientCache` se
+  l'elenco cambia, con `closing_network_drops_pooled_connections`; chiude anche T2-5), prova di
+  P7 non più probabilistica (T4-1), codice `tls` asserito (T4-6), `timeout` nel ciclo del ping
+  (T5-3), ramo positivo di P8 e corpi con tipo sbagliato (T5-4), f4k con i soli `webhook.ping`
+  (T8-1) e segreti cercati in tutte le risposte tranne il campo `secret` (T8-2), commenti senza i
+  nomi dei task (T1-5), M3 (commento dell'audit), M4 (il `debug!` delle scritture senza il nome
+  dell'applicazione) e M5 (due test che uscivano dall'host: `unresolvable_name_is_dns` e
+  `client_per_tenant_reads_networks_live` ora col risolutore di prova).
+- Ruling F-2: M1, M2 e M6 della revisione finale e il Minor 3 del Task 3 nel backlog (sotto): rari,
+  nessuna fuga di dati. Il Minor 3 del Task 3 (`enabled: Some(true)` azzera sempre il contatore) è
+  conforme alla lettera del §8.4: pannello e TUI mandano `enabled` solo se cambia, l'effetto
+  resta ai client v1 che lo mandano sempre.
+
+Scostamenti:
+- `reqwest` 0.13.5 passa fra le `[dependencies]` di `yggdrasil-server` (era dev) e `hmac` 0.12.1
+  nel workspace, entrambi già nel `Cargo.lock` (una riga). La chiamata scelta per la **radice di
+  prova** è `ClientBuilder::tls_certs_merge`: aggiunge la radice accanto al verificatore della
+  piattaforma, quindi non serve il ripiego «solo radice di prova» del §11.5 (prova:
+  `https_with_test_root` 2xx e `https_without_root_is_tls` `tls`). Il client di produzione non
+  cambia, e `test-fixtures` non entra nel binario di rilascio (feature non di default, attiva
+  solo come dev-dependency; verificato nel Task 1 e nella revisione dell'ondata, con
+  `container-build-release.sh` e `build-site.sh` senza `--features`).
+- La f4k (Task 8): nel caso 14 `f4kquery` non si cerca nel campo `url` delle risposte che portano
+  il webhook (è la risorsa) e i segreti nelle risposte salvo il campo `secret` di creazione e
+  rotazione; `/full` si cancella prima della lettura dell'audit; dopo la pulizia il servizio si
+  riavvia ancora perché non ricordi la CA di prova (la sezione si ripete nello stesso container).
+  La f4a ha il prefisso `/api/v1/platform/webhook-networks` in più (confronta l'OpenAPI esatto).
+- Il Task 5 tocca `tests/it/api_v1_inventory.rs` (due righe, Ruling T5-a) e il Task 1
+  `tenant_migrations_startup::user_migration_4_creates_app_indexes` (4 → 5 passi, Ruling T1-a); il
+  conteggio di `op_name_is_the_wire_tag_for_every_variant` va da 232 a 244.
+- Il §10.4 della spec dice «20 h 46 min» per l'ultimo tentativo: vale la tabella, 20 h 36 min
+  (Ruling 7 del piano).
+
+Esiti delle prove (Task 9):
+- Giri completi, in sequenza (debian-12 poi alpine-3.22), con il tarball costruito dopo
+  `f045973` e senza la 16s (kernel `7.3.5-arch1-1`, moduli `7.3.8-arch1-1`):
+  `E2E_SECTIONS=16c…16r,16t…16v,f4a…f4k,17…21` (con la 19b): debian-12 5986 verifiche, alpine-3.22 5987, nessun `FALLITO`, nessuna sezione ripetuta (16i, 16l e f4f non hanno ceduto), sola 16s `SALTATA`. Le sezioni f4a e f4k sono verdi su entrambe (f4k 197 verifiche per distro).
+- Il caso 9 della f4k su alpine-3.22: verde, `failed` con `tls` senza la CA, poi `delivered` dopo `update-ca-certificates` (identico a debian, `/etc/ssl/certs/ca-certificates.crt`) e il riavvio del servizio: nessuna divergenza fra le due distro.
+- Suite della workspace (`packaging/dev/test.sh --all`): 4751 test verdi (1 saltato, 2 lenti), contro i 4592 di 8b. `cargo fmt --all --check` e
+  `cargo clippy --workspace --all-targets -- -D warnings` puliti.
+- **16s non provata**: kernel `7.3.5-arch1-1` con i moduli del `7.3.8-arch1-1` (`nft_redir` non si
+  carica). Da rifare dopo il riavvio sul kernel dei moduli installati.
+- **`shellcheck` non installato**: `in-container-test.sh`, `install-test.sh` e `whreceiver.py`
+  sono controllati solo con `bash -n` e `python3 -m py_compile`.
+- **Prova visiva del pannello dei webhook non fatta** (Ruling T6-a, sopra): resta all'utente.
+- **Sospensione, ripresa all'avvio e arresto**: provate solo dai test Rust (`webhooks_delivery`),
+  non dalla f4k: la sezione non uccide né riavvia il servizio durante una consegna in coda
+  (riavvia solo per la CA di prova), e la sospensione a 10 consegne fallite di fila avrebbe
+  richiesto circa 21 ore con le attese vere.
+
+Backlog della Fase 11 (dalla spec, dai registri dei task e dalle revisioni; tutto ciò che non è
+stato corretto nel pezzo). Quelli dei pezzi 7a, 7b, 8a e 8b ancora aperti sono nelle voci dei pezzi,
+sopra.
+- Voci della spec (§3): gestione dei webhook da parte dell'applicazione stessa con il suo token;
+  intestazioni personalizzate, autenticazione HTTP del destinatario e certificato client (mTLS);
+  proxy in uscita configurabile; avviso per email all'amministratore quando un webhook si
+  sospende (oggi audit, log e stato in pannello, TUI e v1); webhook della piattaforma (eventi di
+  tutti i tenant); nessuna garanzia di ordine né «esattamente una volta».
+- Minor F-2 della revisione finale:
+  - M1, un tentativo in volo può scrivere il suo esito su una consegna rimessa `pending` a mano
+    (`store.rs` `record_attempt`: servirebbe `schedule_step` nel filtro o un gettone);
+  - M2, una cancellazione concorrente allo smistamento lascia consegne `pending` orfane fino al
+    TTL di 7 giorni (il worker chiude `webhook_missing` e non cancella il documento);
+  - M6, il conteggio delle `pending` a ogni evento non ha un indice proprio (`{webhook_id: 1,
+    status: 1}` in una migrazione futura, o un conteggio in coda);
+  - Minor 3 del Task 3: `enabled: true` azzera sempre il contatore (voce `webhook.update` con
+    `consecutive_failures` se va da >0 a 0, facoltativa).
+- Minor della ri-revisione dell'ondata: finestra stretta fra `client_for` e `send` che può
+  riusare una connessione del pool appena svuotato (equivale a una richiesta in volo); il nome e
+  il commento di `client_per_tenant_reads_networks_live` promettono la rilettura dal vivo delle
+  reti, che il test non prova più (`set_networks` svuota la cache): rinominare; il confronto in
+  `set_networks` dipende dall'ordine (lo stesso insieme in ordine diverso svuota il pool,
+  innocuo).
+- Parcheggiati da lasciare (dalla revisione finale):
+  - Task 1: asserire la caduta di tutti gli indici nella `down` della migrazione 5 (T1-2), T1-3, T1-4;
+  - Task 2: firma vuota in silenzio con un segreto malformato (`warn!` senza valori, T2-3),
+    lucchetto di `ClientCache` tenuto durante `build_client`, sincrono e bloccante (T2-4), T2-6,
+    T2-8 (`8.8.8.8` su una regressione di due test, ora solo `insecure_url` li ferma);
+  - Task 3: T3-4, commento sbagliato in un test (T3-7), test di proprietà per `check_internal`
+    (T3-9);
+  - Task 4: un panico in `attempt_task` perde un posto di concorrenza (guard con `Drop`, T4-3); le
+    credenziali nell'URL danno `Internal` non definitivo e quindi otto tentativi inutili (T4-4 e
+    T2-2: non raggiungibile dalle rotte, che le rifiutano);
+  - Task 5: T5-1, T5-5, T5-6 (`{}`/`null` 422 prima di 404/403 nell'aggiornamento, `http://` nel
+    test di validazione asserisce il 409 del limite, `numbers_visible_to` con un `V1Caller` finto);
+  - Task 6: testi d'errore scelti cercando parole nel messaggio, con ripiego sicuro (T6-2: un
+    codice di rifiuto strutturato), T6-3, e il token nel percorso mostrato nell'elenco del
+    pannello (T6-4, scritto nel README);
+  - Task 7: scheda ferma su «Lettura in corso…» se si apre una consegna presto (T7-2), «1 tipi»
+    (T7-3), T7-5;
+  - Task 8: refuso nel commento (T8-6); `f4k` lasciata sporca se uccisa (CA residua) e il
+    `accept` del destinatario che si può bloccare (T8-3..T8-5, T8-7);
+  - note da lasciare: T1-6, T2-7, T3-5 (un solo processo), T3-8, T3-10 (il worker chiude
+    `application_disabled`), T4-2, T4-5 (l'ordine lo fissano i test della v1), T4-7 e T4-8
+    (`ServiceError::internal` logga il testo del driver a livello `error`, convenzione del
+    progetto), T6-5, T7-1, T7-4, T7-6.
+- Messi da parte dalla revisione finale: IPv6 ISATAP (`…:5efe:a.b.c.d`) e 6rd con IPv4
+  incorporato, fuori dalla tabella del §11.1 (servono un router ISATAP o 6rd sull'host); una prova
+  (`ping`) con l'applicazione sospesa parte lo stesso (il §9.5 parla solo di webhook spento o
+  sospeso).
+- Più istanze del servizio sullo stesso database non sono previste (coda in memoria,
+  `NETWORKS_LOCK`): un solo processo, come il resto.
+- Una sezione rilanciata dopo un `FALLITO` a metà nello stesso container può trovare stato sporco
+  (come la f4i); la `f4k` rilanciata di fila su un container sano è verde.
+- Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
+  (controlli a tempo delle registrazioni) e f4f (hint).

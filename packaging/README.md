@@ -1972,10 +1972,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `f4k`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i` e la `f4j` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i`, la `f4j` e la `f4k` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -1986,7 +1986,9 @@ ha aggiunto la 16k (`16i 16j`: `/root/benvenuto.wav` della 16i, `/root/sv-cdr.py
 `/root/sv-cut-ari.py` della 16j), la 16l (`16i 16j 16f`: anche `registro_cookie`, definito nella
 16f e nella 16d) e la f4h (`16c`); la mappa accetta più dipendenze per sezione. Il pezzo 8a ha aggiunto la f4i
 (`16c`): rifà da sé il provisioning di piattaforma che le serve e lo riporta com'era. Il pezzo 8b ha
-aggiunto la f4j (`16c`): riporta com'erano accesso, regole, impostazioni dei backup e SIP TLS.
+aggiunto la f4j (`16c`): riporta com'erano accesso, regole, impostazioni dei backup e SIP TLS. Il pezzo 9 ha aggiunto la f4k (`16c`): riporta com'erano le reti dei webhook della piattaforma, il
+destinatario di prova, `/etc/hosts`, la CA di prova, le applicazioni, gli utenti, il ruolo, la rotta e l'interno
+che crea.
 
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
@@ -3370,6 +3372,50 @@ f4j. Sicurezza, backup, SIP TLS e documentazione nella v1 (Fase 4, pezzo 8b). Gi
     e dai log; nei download e nel bundle si tengono solo le intestazioni); (14) pulizia con un
     `check` per passo. La sezione si può rilanciare di fila nello stesso container.
     Esito: 168 verifiche della sezione su debian-12 e su alpine-3.22.
+f4k. Webhook nella v1 (Fase 4, pezzo 9). Gira dopo la f4j e prima dei controlli finali (la 17) e
+    vuole solo la 16c (`[f4k]=16c`). Il destinatario è `packaging/test/sipp/whreceiver.py`
+    (solo libreria standard, HTTP sulla 18100 e HTTPS sulla 18101 con un certificato di
+    prova): scrive nello standard output una riga JSON per richiesta (intestazioni, corpo,
+    `json`, `sig` con i numeri di riga dei segreti per cui ogni firma è valida, `ts_skew`,
+    `status`, il percorso senza query e `has_query`), che la sezione legge con `run.sh pyout
+    f4k-rx`; non scrive mai un segreto. Rilegge a ogni richiesta il file dei segreti
+    (`/work/f4k-secrets.txt`, una riga `whsec_…` ciascuno) e quello dei comandi, che dicono
+    cosa risponde: `ok` (200), `fail <n> <stato>` (le prossime `n` richieste con quello stato,
+    poi 200) e `fail-all <stato>`; un comando con un contenuto o una data di modifica diversi
+    riparte da zero. Interno 201 (porta 5128, DID 0612000201, chiamante 0699887766), nomi
+    `f4k-ricevitore.test` e `f4k-interno.test` messi in `/etc/hosts`, applicazioni `f4k-app` e
+    `f4k-full` (con `PersonalData: Lettura`), utenti `f4k-privacy` e `f4k-elenco` (ruolo con
+    `Applications: Elenco`). Il token di `f4k-app` si crea nella preparazione. La CA di prova
+    entra nell'archivio del sistema con `update-ca-certificates` (identico su Debian e Alpine) e
+    il servizio si riavvia, perché il client legge le radici alla costruzione. Tutto si riporta
+    com'era alla fine, anche su `FALLITO` (`f4k_restore`: reti della piattaforma, destinatario,
+    `/etc/hosts`, CA, applicazioni, utenti, ruolo, rotta, interno). Casi (spec §25): (1)
+    preparazione; (2) OpenAPI con esattamente le 12 rotte nuove; (3) reti della piattaforma:
+    vuote, 401 senza sessione, `127.0.0.0/8` e `8.8.8.0/24` rifiutate con 422, tenant
+    sconosciuto 422, un `/32` interno aperto per `acme` con 200; (4) creazione: 201 con
+    `Location` e segreto, lettura senza segreto, eventi e cinque URL non validi 422, un secondo
+    webhook con `/full` 201; (5) prova: `webhook-id`, `webhook-timestamp`, firma, `user-agent`
+    e busta `webhook.ping`; (6) eventi con una chiamata vera (le quattro `call.*` e
+    `extension.state`): vista mascherata contro completa, firme, `webhook-id` uguale all'`id`
+    del registro, `event_id` e `view` nel registro; (7) un 503 seguito da un 200 con i due
+    tentativi a 9-30 s; (8) sempre 500 fino al fallimento, nuovo tentativo a mano (202, poi
+    `delivered`) e secondo nuovo tentativo 409; (9) TLS: `failed` con `tls` finché la CA non è
+    nell'archivio, poi `delivered`; (10) `blocked_address` con `https://` e con `http://` verso
+    una rete interna non aperta (Ruling 8 del piano: prima l'indirizzo, poi lo schema); (11)
+    rotazione: due firme con il segreto precedente, una sola dopo `keep_previous: false`; (12)
+    webhook spento e applicazione sospesa: nessuna consegna; (13) isolamento (una chiamata di
+    `beta` non arriva) e permessi (il token di un'applicazione 403, `Applications: Elenco`
+    403, corpo nascosto o visibile secondo `PersonalData`); (14) audit (`webhook.*` e
+    `webhooks.networks.set`) e riservatezza: segreti e `f4kquery` assenti da log, audit,
+    risposte tenute (con `f4k_keep` e `f4k_show`) e log della prova, salvo il campo `url` delle
+    risposte che portano il webhook (è la risorsa) e il campo `secret` della creazione e della
+    rotazione; (15) pulizia in ordine inverso con un `check` per passo. Scostamenti dalla
+    spec, scritti nella testata della sezione: la cancellazione di `/full` precede la lettura
+    dell'audit (serve `webhook.delete`) e dopo la pulizia il servizio si riavvia ancora, perché
+    non ricordi la CA di prova e la sezione si possa ripetere nello stesso container. La
+    sezione si può rilanciare di fila: la seconda esecuzione è verde. Esito: 197 verifiche della
+    sezione su debian-12 e su alpine-3.22. Il filtro dei prefissi della f4a ha un prefisso in
+    più (`/api/v1/platform/webhook-networks`), perché la f4a confronta l'OpenAPI esatto.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

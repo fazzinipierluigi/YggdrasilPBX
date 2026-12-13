@@ -553,6 +553,9 @@ const QUERY_FIELDS: &[&str] = &[
     "scope",
     "source",
     "ip",
+    // Pezzo 9: registro delle consegne dei webhook.
+    "status",
+    "type",
 ];
 
 /// Campo a cui attribuire una query illeggibile: quello all'inizio del
@@ -813,6 +816,12 @@ const BODY_FIELDS: &[&str] = &[
     "include_voicemail",
     "tenant",
     "confirm_restart",
+    // Pezzo 9: webhook (`description`, `enabled`, `networks` e `network` ci
+    // sono già) e reti interne della piattaforma.
+    "url",
+    "events",
+    "keep_previous",
+    "tenants",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del

@@ -97,8 +97,10 @@ pub mod ui_status;
 pub mod ui_trunks;
 pub mod ui_users;
 pub mod ui_voicemail;
+pub mod ui_webhooks;
 pub mod voicemail;
 pub mod voicemail_watch;
+pub mod webhooks;
 
 pub use app::app_router;
 pub use config::{

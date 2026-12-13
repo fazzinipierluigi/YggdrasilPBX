@@ -1,11 +1,11 @@
 # STATE
 
-Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 8b — sicurezza, backup, SIP TLS e
-documentazione nella v1, router vecchio cancellato — completato sul branch
-`feat/phase4-platform-b`, il pezzo 8 è chiuso; prova f4j verde su debian-12 e alpine-3.22, giri
-completi verdi senza la 16s (5789 verifiche su debian-12 e 5790 su alpine-3.22), suite
-della workspace 4592 test verdi (1 saltato); merge in `develop` a cura del controllore; prossimo: spec e
-piano del pezzo 9 (webhook). Prima: pezzi 1-8a in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2
+Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 9 — webhook: consegna firmata, motore con
+tentativi e sospensione, reti interne dei webhook aperte dalla piattaforma, pannello e TUI —
+completato sul branch `feat/phase4-webhooks`; prova f4k verde su debian-12 e alpine-3.22, giri
+completi verdi senza la 16s (5986 verifiche su debian-12 e 5987 su alpine-3.22), suite
+della workspace 4751 test verdi; merge in `develop` a cura del controllore; prossimo: spec e
+piano del pezzo 10 (token personali). Prima: pezzi 1-8b in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2
 chiusa dal 2026-12-04)
 
 ## Fase corrente
@@ -70,8 +70,29 @@ debian-12 e alpine-3.22; giri completi verdi senza la 16s (5789 e 5790 verifiche
 della workspace 4592 test verdi (1 saltato). Backlog della Fase 11 nel JOURNAL. La 16s non è provata
 sul codice di 7b, 8a e 8b (kernel 7.3.5, moduli 7.3.8): da rifare dopo il riavvio. `shellcheck`
 non è installato e MongoDB irraggiungibile durante il backup non è provato (JOURNAL).
-**Prossima azione: spec e piano del pezzo 9 (webhook)**, poi esecuzione su un branch nuovo da
-`develop`.
+**Pezzo 9** (webhook: ogni applicazione ha fino a 5 webhook, 50 per tenant, che ricevono gli
+eventi del pezzo 3 con una `POST` firmata Standard Webhooks, segreto `whsec_…` mostrato una volta
+e ruotabile con 24 ore di segreto precedente; 10 rotte v1 del tenant e 2 della piattaforma
+(`/api/v1/platform/webhook-networks`, reti interne aperte per tenant), con OpenAPI e audit;
+consegna almeno una volta e senza ordine, otto tentativi in circa 20 h 36 min, sospensione dopo 10
+consegne fallite di fila, prova `webhook.ping`, registro di 7 giorni con nuovo tentativo a mano e
+corpo nascosto senza `PersonalData`; solo HTTPS verso indirizzi pubblici, controllo a ogni
+connessione contro SSRF, nessun redirect né proxy; migrazione 5 del tenant, `reqwest` e `hmac`
+nelle dipendenze del server, pannello e TUI sugli stessi servizi, nessuna ADR nuova; spec
+`docs/superpowers/specs/2026-12-13-phase4-webhooks-design.md`, piano
+`docs/superpowers/plans/2026-12-13-phase4-webhooks.md`) è completato sul branch
+`feat/phase4-webhooks`, con revisione finale e ondata di correzioni (`f045973`); dettaglio nel
+JOURNAL del 2026-12-13, «Fase 4, pezzo 9». Prova end-to-end f4k (197 verifiche) verde su
+debian-12 e alpine-3.22; giri completi verdi senza la 16s (5986 e 5987 verifiche); suite della
+workspace 4751 test verdi. Backlog della Fase 11 nel JOURNAL, con la gestione dei webhook col
+token dell'applicazione, le intestazioni personalizzate e il mTLS, il proxy in uscita e l'avviso
+per email della sospensione. La 16s non è provata sul codice di 7b, 8a, 8b e 9 (kernel 7.3.5,
+moduli 7.3.8): da rifare dopo il riavvio. `shellcheck` non è installato. **La prova visiva del
+pannello dei webhook non è stata fatta** (manca il target `wasm32` e la demo non si tocca):
+resta all'utente (scheda dell'applicazione, dialogo del segreto, pagina del webhook con lo
+`Sheet` dei tentativi, reti nella pagina della sicurezza, in chiaro e in scuro). Sospensione e
+ripresa all'avvio sono provate solo dai test Rust. **Prossima azione: spec e piano del pezzo 10
+(token personali)**, poi esecuzione su un branch nuovo da `develop`.
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo

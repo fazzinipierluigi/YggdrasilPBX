@@ -479,7 +479,7 @@ async fn user_migration_4_creates_app_indexes() {
         .await
         .unwrap();
     let db = ctx.tenant(&slug);
-    assert_eq!(yggdrasil_auth::user::USER_MIGRATIONS.steps.len(), 4);
+    assert_eq!(yggdrasil_auth::user::USER_MIGRATIONS.steps.len(), 5);
 
     for _ in 0..2 {
         yggdrasil_server::migrate_tenants(ctx).await.unwrap();

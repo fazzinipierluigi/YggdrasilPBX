@@ -657,6 +657,10 @@ async fn service_main() {
     // Ogni notte alle 03:00 la rigenerazione sposta l'orizzonte degli orari;
     // il task non blocca l'avvio e si ferma con `shutdown_token`.
     let nightly = tokio::spawn(yggdrasil_server::nightly::run(state.clone()));
+    // Motore dei webhook: smistamento, tentativi (con la ripresa delle
+    // consegne rimaste `pending`) e rilettura della cache, fino a
+    // `shutdown_token`. Anche se Asterisk non risponde: la coda va svuotata.
+    let webhooks = tokio::spawn(yggdrasil_server::webhooks::run(state.clone()));
     // Backup pianificati, con lo stesso spegnimento.
     let backup_scheduler = tokio::spawn(yggdrasil_server::backup::schedule::run_backup_scheduler(
         state.backup.clone(),
@@ -738,6 +742,9 @@ async fn service_main() {
     shutdown_token.cancel();
     if let Err(error) = nightly.await {
         tracing::error!("rigenerazione notturna terminata in modo anomalo: {error}");
+    }
+    if let Err(error) = webhooks.await {
+        tracing::error!("motore dei webhook terminato in modo anomalo: {error}");
     }
     if let Err(error) = backup_scheduler.await {
         tracing::error!("pianificatore dei backup terminato in modo anomalo: {error}");

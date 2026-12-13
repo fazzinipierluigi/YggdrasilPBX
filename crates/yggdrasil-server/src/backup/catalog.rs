@@ -75,6 +75,9 @@ pub const TENANT_INCLUDED: &[&str] = &[
     // Applicazioni e token dell'API v1: dei token solo l'hash del segreto.
     yggdrasil_auth::app_token::APPLICATIONS_COLLECTION,
     yggdrasil_auth::app_token::APP_TOKENS_COLLECTION,
+    // Webhook, con i segreti: un ripristino li rimette in funzione con il
+    // segreto che il destinatario conosce (come i token col loro hash).
+    yggdrasil_auth::webhook::WEBHOOKS_COLLECTION,
     "_schema_migrations",
 ];
 
@@ -91,6 +94,9 @@ pub const TENANT_EXCLUDED: &[&str] = &[
     "voicemail_notifications",
     "voicemail_written_pins",
     "provisioning_unknown",
+    // Registro delle consegne dei webhook: dati di esercizio (scadono in 7
+    // giorni), mai da ripristinare.
+    yggdrasil_auth::webhook::WEBHOOK_DELIVERIES_COLLECTION,
     // Blocco di esercizio degli amministratori degli utenti: mai da ripristinare.
     crate::services::users::ADMIN_LOCK_COLLECTION,
 ];
@@ -131,6 +137,29 @@ mod tests {
             assert_eq!(
                 classify(DbKind::Tenant, name),
                 Classification::Included,
+                "{name}"
+            );
+        }
+    }
+
+    /// I webhook (con i segreti) entrano nel backup del tenant, il registro
+    /// delle consegne no.
+    #[test]
+    fn webhooks_are_backed_up_and_deliveries_are_not() {
+        for name in [yggdrasil_auth::webhook::WEBHOOKS_COLLECTION, "webhooks"] {
+            assert_eq!(
+                classify(DbKind::Tenant, name),
+                Classification::Included,
+                "{name}"
+            );
+        }
+        for name in [
+            yggdrasil_auth::webhook::WEBHOOK_DELIVERIES_COLLECTION,
+            "webhook_deliveries",
+        ] {
+            assert_eq!(
+                classify(DbKind::Tenant, name),
+                Classification::Excluded,
                 "{name}"
             );
         }

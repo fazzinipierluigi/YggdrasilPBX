@@ -121,6 +121,20 @@ pub const APPLICATION_DELETE: &str = "application.delete";
 pub const APPLICATION_TOKEN_CREATE: &str = "application.token_create";
 pub const APPLICATION_TOKEN_REVOKE: &str = "application.token_revoke";
 
+/// Webhook delle applicazioni (Fase 4, pezzo 9, spec §16): il soggetto è
+/// `<nome app>: <id webhook> (<origine dell'URL>)`; per [`WEBHOOK_UPDATE`]
+/// anche i campi cambiati. Mai l'URL intero, il segreto né il corpo di una
+/// consegna. [`WEBHOOK_SUSPEND`] lo scrive il motore (attore `sistema`).
+pub const WEBHOOK_CREATE: &str = "webhook.create";
+pub const WEBHOOK_UPDATE: &str = "webhook.update";
+pub const WEBHOOK_ENABLE: &str = "webhook.enable";
+pub const WEBHOOK_DISABLE: &str = "webhook.disable";
+pub const WEBHOOK_DELETE: &str = "webhook.delete";
+pub const WEBHOOK_SECRET_ROTATE: &str = "webhook.secret_rotate";
+pub const WEBHOOK_PING: &str = "webhook.ping";
+pub const WEBHOOK_DELIVERY_RETRY: &str = "webhook.delivery_retry";
+pub const WEBHOOK_SUSPEND: &str = "webhook.suspend";
+
 /// Comandi sulle chiamate (Fase 4, pezzo 5, spec §9.6): l'oggetto è
 /// `<id della chiamata> interno <interno>` (`-` senza interno), per
 /// [`CALLS_TRANSFER`] anche `modo blind|attended`. Mai il numero di

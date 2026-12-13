@@ -25,8 +25,9 @@ use yggdrasil_ui::pages::manage::{matches_search, parse_iso_date};
 use yggdrasil_ui::server::{
     AccessLevel, ApplicationDetail, ApplicationInput, ApplicationRow, ApplicationUpdateInput,
     ApplicationsView, CreatedTokenView, ManageError, ModuleView, Permissions, TokenInput, TokenRow,
-    TokenState,
+    TokenState, WebhooksView,
 };
+use yggdrasil_ui::webhooks as webhook_texts;
 
 use crate::protocol::Op;
 use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Overlay, Submit, decode};
@@ -36,6 +37,7 @@ use crate::ui::layout::{KeyHint, centered, error_style, hint_spans, muted_style,
 use crate::ui::manage::{DetailKey, Kind, Opened, Save, clip, fit, form_overlay, heading, item};
 use crate::ui::roles::{GRANT_FIELDS, grant_fields, grants_of};
 use crate::ui::shell::Section;
+use crate::ui::webhooks::{WebhooksScreen, webhook_line};
 
 #[derive(Debug, Clone)]
 pub struct Applications;
@@ -267,6 +269,28 @@ fn row_line(row: &ApplicationRow) -> Line<'static> {
     ))
 }
 
+/// Sezione «Webhook» della scheda: i webhook letti con la scheda (l'elenco
+/// breve, mai l'URL intero) e il tasto per aprirli.
+fn webhook_lines(opened: &Opened<Applications>) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::raw(""), heading(webhook_texts::SECTION_TITLE)];
+    if let Some(Some(error)) = opened.more_errors.first() {
+        lines.push(Line::styled(error.clone(), error_style()));
+    }
+    let view = opened
+        .more
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(|value| decode::<WebhooksView>(value.clone()).ok());
+    match view {
+        None => lines.push(Line::styled("Lettura in corso…", muted_style())),
+        Some(view) if view.webhooks.is_empty() => {
+            lines.push(Line::styled(webhook_texts::NO_WEBHOOKS, muted_style()));
+        }
+        Some(view) => lines.extend(view.webhooks.iter().map(|row| webhook_line(row, false))),
+    }
+    lines
+}
+
 fn token_line(token: &TokenRow) -> Line<'static> {
     let label = token.label.as_deref().unwrap_or(texts::NO_LABEL);
     let line = Line::raw(format!(
@@ -445,10 +469,42 @@ impl Kind for Applications {
     }
 
     fn after_items(opened: &Opened<Self>, _ctx: &Ctx) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
         if opened.detail.tokens.is_empty() {
-            return vec![Line::styled(texts::NO_TOKENS, muted_style())];
+            lines.push(Line::styled(texts::NO_TOKENS, muted_style()));
         }
-        Vec::new()
+        lines.extend(webhook_lines(opened));
+        lines
+    }
+
+    /// I webhook dell'applicazione, per la sezione della scheda.
+    fn more_ops(key: &str) -> Vec<Op> {
+        vec![Op::WebhooksList {
+            app_id: key.to_string(),
+        }]
+    }
+
+    /// `w` apre i webhook: si leggono con `Applications: Lettura`, come la
+    /// scheda; le azioni dentro la finestra seguono `can_act`.
+    fn own_detail_key(
+        key: KeyEvent,
+        opened: &Opened<Self>,
+        permissions: &Permissions,
+    ) -> Option<DetailKey> {
+        if key.code != KeyCode::Char('w') || permissions.applications < AccessLevel::Lettura {
+            return None;
+        }
+        let app = &opened.detail.application;
+        Some(DetailKey::Effects(Box::new(WebhooksScreen::open(
+            &app.id, &app.name,
+        ))))
+    }
+
+    fn own_detail_hints(_opened: &Opened<Self>, permissions: &Permissions) -> Vec<KeyHint> {
+        if permissions.applications < AccessLevel::Lettura {
+            return Vec::new();
+        }
+        vec![("w", "webhook")]
     }
 
     /// `t` token nuovo, `x` revoca il token scelto (solo se attivo).

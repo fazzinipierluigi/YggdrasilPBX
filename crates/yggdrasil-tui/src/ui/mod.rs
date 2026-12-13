@@ -56,6 +56,7 @@ pub mod trunk_pricing;
 pub mod trunks;
 pub mod users;
 pub mod voicemail;
+pub mod webhooks;
 
 pub use app::{Action, App, ConnectOutcome, Env, Overlay, Purpose, Section, Submit};
 pub use cdr::CdrFetch;

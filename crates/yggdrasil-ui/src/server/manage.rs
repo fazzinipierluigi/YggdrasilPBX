@@ -715,6 +715,26 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::applications::INVALID_EXPIRES,
     crate::applications::APPLICATION_NOT_FOUND,
     crate::applications::TOKEN_NOT_FOUND,
+    // Webhook (Fase 4, pezzo 9): testi condivisi con la TUI.
+    crate::webhooks::WEBHOOK_NOT_FOUND,
+    crate::webhooks::DELIVERY_NOT_FOUND,
+    crate::webhooks::LIMIT_WEBHOOKS,
+    crate::webhooks::LIMIT_PENDING,
+    crate::webhooks::INVALID_URL,
+    crate::webhooks::INVALID_EVENTS,
+    crate::webhooks::INVALID_NETWORKS,
+    crate::webhooks::NETWORK_NEVER_TEMPLATE,
+    crate::webhooks::NETWORK_PUBLIC_TEMPLATE,
+    crate::webhooks::NETWORK_DUPLICATE_TEMPLATE,
+    crate::webhooks::NETWORK_TENANT_TEMPLATE,
+    crate::webhooks::NETWORKS_LIMIT,
+    crate::webhooks::INVALID_FILTER,
+    crate::webhooks::PING_RUNNING,
+    crate::webhooks::RETRY_NOT_ALLOWED,
+    crate::webhooks::RETRY_WEBHOOK_OFF,
+    crate::webhooks::RETRY_WEBHOOK_SUSPENDED,
+    crate::webhooks::RETRY_APPLICATION_OFF,
+    crate::webhooks::CONFLICT,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -996,6 +1016,10 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "grants",
     // Token delle applicazioni (Fase 4, pezzo 2).
     "expires_at",
+    // Webhook (Fase 4, pezzo 9): `description`, `enabled`, `networks` e
+    // `status` ci sono già.
+    "url",
+    "events",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -1060,6 +1084,8 @@ mod backend {
         pub users: crate::server::users::UsersBackend,
         /// Applicazioni del tenant e loro token (Fase 4, pezzo 2).
         pub applications: crate::server::applications::ApplicationsBackend,
+        /// Webhook delle applicazioni (Fase 4, pezzo 9).
+        pub webhooks: crate::server::webhooks::WebhooksBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         /// Non disturbare e stato manuale (Fase 4, pezzo 6).

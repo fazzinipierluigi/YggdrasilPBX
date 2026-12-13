@@ -701,7 +701,8 @@ pub async fn update_application(
     detail(tenant, after).await
 }
 
-/// Cancella l'applicazione e tutti i suoi token, anche revocati (§7.2).
+/// Cancella l'applicazione, tutti i suoi token, anche revocati (§7.2), e i
+/// suoi webhook con le loro consegne.
 pub async fn delete_application(
     state: &AppState,
     tenant: &TenantContext,
@@ -722,9 +723,16 @@ pub async fn delete_application(
             .delete_many(doc! { "app_id": id })
             .await
             .map_err(ServiceError::internal)?;
+        // Poi i suoi webhook e le loro consegne (spec pezzo 9, §8.4).
+        crate::webhooks::store::delete_for_application(&tenant.db, id).await?;
         Ok(app.name)
     })
     .await?;
+    state
+        .services
+        .webhooks()
+        .registry()
+        .invalidate(tenant.slug.as_str());
     record_audit(state, tenant, actor, audit::APPLICATION_DELETE, &name).await;
     state
         .services

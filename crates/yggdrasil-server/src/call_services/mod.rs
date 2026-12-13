@@ -443,6 +443,9 @@ pub struct ServicesShared {
     /// Click-to-call in corso di avvio, per i limiti del servizio
     /// [`crate::services::call_control`].
     click_to_calls: crate::services::call_control::PendingClickToCalls,
+    /// Webhook: cache, coda, tempi e politica di rete
+    /// ([`crate::webhooks`]).
+    webhooks: crate::webhooks::WebhooksShared,
 }
 
 impl ServicesShared {
@@ -469,6 +472,11 @@ impl ServicesShared {
     /// chiamate).
     pub fn click_to_calls(&self) -> &crate::services::call_control::PendingClickToCalls {
         &self.click_to_calls
+    }
+
+    /// Stato condiviso dei webhook.
+    pub fn webhooks(&self) -> &crate::webhooks::WebhooksShared {
+        &self.webhooks
     }
 
     /// Collega (o scollega, con `None`) la coda dei comandi sulle chiamate.

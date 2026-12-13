@@ -313,6 +313,11 @@ HTTPS» contro le SSRF), e la **prova** (`webhook.ping`) con il **nuovo tentativ
 registro. Firma nel formato Standard Webhooks; i webhook li gestiscono le persone con
 `Applications: Scrittura`, non le applicazioni col loro token.
 
+Nota (2026-12-13): **il pezzo 9 è chiuso** (branch `feat/phase4-webhooks`, prova f4k), con nove
+task invece degli otto della nota sopra (il «motore e servizio» diviso in servizio con cache e
+motore). 12 rotte v1 (10 del tenant e 2 della piattaforma, `webhook-networks`), pannello e TUI,
+migrazione 5 del tenant, nessuna ADR nuova. Dettagli nel JOURNAL del 2026-12-13, «Fase 4, pezzo 9».
+
 ### Pezzo 10 — Token personali
 
 L'utente crea e revoca i propri token dal suo profilo (API, pannello, TUI); un token personale ha

@@ -526,6 +526,14 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
         operation: "ui.application_detail",
     },
+    // Webhook delle applicazioni (Fase 4, pezzo 9): la pagina del webhook
+    // chiede `Lettura` come la scheda; le scritture le controllano le
+    // server function.
+    UiPage {
+        path: "/{tenant}/admin/applications/{id}/webhooks/{webhook_id}",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+        operation: "ui.application_webhook",
+    },
     UiPage {
         path: "/{tenant}/password",
         access: UiAccess::TenantSelf,
@@ -2201,6 +2209,80 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
         operation: "ui.manage.applications_token_revoke",
         probe_body: "tenant=acme&id=a1&token_id=0123456789abcdef",
+    },
+    // Webhook delle applicazioni (Fase 4, pezzo 9): `Applications` del tenant.
+    UiServerFn {
+        path: "/api/ui_webhooks_list",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+        operation: "ui.manage.webhooks_list",
+        probe_body: "tenant=acme&app_id=a1",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_get",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+        operation: "ui.manage.webhooks_get",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_create",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.webhooks_create",
+        probe_body: "tenant=acme&app_id=a1&url=https%3A%2F%2Fcrm.example.com%2F&description=&events=call.*",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_update",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.webhooks_update",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&url=https%3A%2F%2Fcrm.example.com%2F&description=&events=call.*&enabled=",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_delete",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.webhooks_delete",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_rotate_secret",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.webhooks_rotate_secret",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&keep_previous=true",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_ping",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.webhooks_ping",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_deliveries",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+        operation: "ui.manage.webhooks_deliveries",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&status=&after=",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_delivery",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+        operation: "ui.manage.webhooks_delivery",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&delivery_id=d1",
+    },
+    UiServerFn {
+        path: "/api/ui_webhooks_delivery_retry",
+        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+        operation: "ui.manage.webhooks_delivery_retry",
+        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&delivery_id=d1",
+    },
+    // Reti interne dei webhook (Fase 4, pezzo 9): sessione di piattaforma.
+    UiServerFn {
+        path: "/api/ui_security_webhook_networks",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_webhook_networks",
+        probe_body: "",
+    },
+    UiServerFn {
+        path: "/api/ui_security_webhook_networks_set",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform.security_webhook_networks_set",
+        probe_body: "networks=",
     },
     UiServerFn {
         path: "/api/ui_change_password",

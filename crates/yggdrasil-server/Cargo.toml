@@ -72,6 +72,11 @@ age = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }
 sha2 = { workspace = true }
+hmac = { workspace = true }
+# Client dei webhook (risolutore e verificatore TLS della piattaforma, nessun
+# crate nuovo nel Cargo.lock): le feature predefinite, `json` e `charset` via
+# unificazione già attive.
+reqwest = { workspace = true }
 x509-parser = { workspace = true }
 
 [dev-dependencies]
