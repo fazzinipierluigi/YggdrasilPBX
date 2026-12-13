@@ -479,7 +479,7 @@ async fn user_migration_4_creates_app_indexes() {
         .await
         .unwrap();
     let db = ctx.tenant(&slug);
-    assert_eq!(yggdrasil_auth::user::USER_MIGRATIONS.steps.len(), 5);
+    assert_eq!(yggdrasil_auth::user::USER_MIGRATIONS.steps.len(), 6);
 
     for _ in 0..2 {
         yggdrasil_server::migrate_tenants(ctx).await.unwrap();
@@ -536,7 +536,7 @@ async fn seed_10_grants_applications_to_tenant_admin_only() {
             .await
             .is_empty()
     );
-    assert_eq!(SEED_MIGRATIONS.steps.len(), 12);
+    assert_eq!(SEED_MIGRATIONS.steps.len(), 13);
 
     for _ in 0..2 {
         yggdrasil_server::migrate_tenants(ctx).await.unwrap();
