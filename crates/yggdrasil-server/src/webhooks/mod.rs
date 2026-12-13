@@ -20,12 +20,18 @@ pub mod sign;
 pub mod store;
 pub mod worker;
 
-use std::sync::{Arc, PoisonError, RwLock};
+use std::collections::HashSet;
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
+
+use tokio::sync::broadcast;
 
 use net::{ClientCache, DestinationPolicy, OpenNetwork};
 use registry::WebhookRegistry;
 use worker::DeliveryQueue;
+
+use crate::tenant::AppState;
 
 /// Webhook per applicazione.
 pub const MAX_PER_APPLICATION: usize = 5;
@@ -113,6 +119,23 @@ pub struct WebhooksShared {
     registry: WebhookRegistry,
     clients: ClientCache,
     queue: DeliveryQueue,
+    /// Webhook con una prova in corso.
+    pings: Arc<Mutex<HashSet<String>>>,
+}
+
+/// Prova in corso su un webhook; alla `Drop` il webhook si libera.
+pub struct PingGuard {
+    pings: Arc<Mutex<HashSet<String>>>,
+    webhook_id: String,
+}
+
+impl Drop for PingGuard {
+    fn drop(&mut self) {
+        self.pings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.webhook_id);
+    }
 }
 
 impl WebhooksShared {
@@ -169,6 +192,95 @@ impl WebhooksShared {
     /// Coda delle consegne da tentare.
     pub fn queue(&self) -> &DeliveryQueue {
         &self.queue
+    }
+
+    /// Una prova alla volta per webhook: `None` se un'altra è in corso.
+    pub fn try_begin_ping(&self, webhook_id: &str) -> Option<PingGuard> {
+        let inserted = self
+            .pings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(webhook_id.to_string());
+        inserted.then(|| PingGuard {
+            pings: self.pings.clone(),
+            webhook_id: webhook_id.to_string(),
+        })
+    }
+}
+
+/// Il motore dei webhook, fino a `state.shutdown`: carica le reti aperte,
+/// poi lo smistamento, il worker (che riprende le consegne `pending`) e la
+/// rilettura della cache (a ogni `credentials_changed` del tenant e ogni
+/// `timings.refresh` per i tenant attivi, con le reti).
+///
+/// I ricevitori del bus si aprono alla chiamata, prima di restituire il
+/// futuro: un evento pubblicato subito dopo `tokio::spawn(run(…))` non va
+/// perso.
+pub fn run(state: AppState) -> impl Future<Output = ()> + Send + 'static {
+    let events = state.services.events().subscribe();
+    let notices = state.services.events().credential_notices();
+    async move {
+        refresh_networks(&state).await;
+        let dispatch = tokio::spawn(dispatch::dispatch_from(state.clone(), events));
+        let worker = tokio::spawn(worker::run_worker(state.clone()));
+        refresh_loop(&state, notices).await;
+        if let Err(error) = dispatch.await {
+            tracing::error!("smistamento dei webhook terminato in modo anomalo: {error}");
+        }
+        if let Err(error) = worker.await {
+            tracing::error!("worker dei webhook terminato in modo anomalo: {error}");
+        }
+    }
+}
+
+async fn refresh_networks(state: &AppState) {
+    match store::load_networks(&state.mongo.control()).await {
+        Ok(networks) => state.services.webhooks().set_networks(networks),
+        Err(error) => tracing::warn!("reti aperte dei webhook non lette: {error:?}"),
+    }
+}
+
+/// Rilegge le reti e la cache di ogni tenant attivo.
+async fn refresh_all(state: &AppState) {
+    refresh_networks(state).await;
+    let tenants = match yggdrasil_db::list_active_tenants(&state.mongo).await {
+        Ok(tenants) => tenants,
+        Err(error) => {
+            tracing::warn!("rilettura dei webhook: tenant non letti: {error}");
+            return;
+        }
+    };
+    let registry = state.services.webhooks().registry();
+    for tenant in tenants {
+        if let Err(error) = registry.reload(state, &tenant.slug).await {
+            tracing::warn!(
+                tenant = tenant.slug,
+                "rilettura dei webhook non riuscita: {error:?}"
+            );
+        }
+    }
+}
+
+async fn refresh_loop(state: &AppState, mut notices: broadcast::Receiver<String>) {
+    let shared = state.services.webhooks();
+    let mut next = tokio::time::Instant::now() + shared.timings().refresh;
+    loop {
+        tokio::select! {
+            biased;
+            () = state.shutdown.cancelled() => return,
+            notice = notices.recv() => match notice {
+                Ok(slug) => shared.registry().invalidate(&slug),
+                Err(broadcast::error::RecvError::Lagged(_)) => refresh_all(state).await,
+                Err(broadcast::error::RecvError::Closed) => {
+                    state.shutdown.cancelled().await;
+                    return;
+                }
+            },
+            () = tokio::time::sleep_until(next) => {
+                refresh_all(state).await;
+                next = tokio::time::Instant::now() + shared.timings().refresh;
+            }
+        }
     }
 }
 
@@ -232,5 +344,16 @@ mod shared_tests {
             ..DestinationPolicy::default()
         });
         assert!(shared.policy().allow_loopback);
+    }
+
+    /// Una prova alla volta per webhook, liberata alla `Drop` del guard.
+    #[test]
+    fn one_ping_per_webhook() {
+        let shared = WebhooksShared::default();
+        let first = shared.try_begin_ping("w1").unwrap();
+        assert!(shared.clone().try_begin_ping("w1").is_none());
+        assert!(shared.try_begin_ping("w2").is_some());
+        drop(first);
+        assert!(shared.try_begin_ping("w1").is_some());
     }
 }

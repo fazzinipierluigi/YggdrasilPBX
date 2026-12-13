@@ -22,14 +22,16 @@ use crate::tenant::{AppState, TenantContext};
 use crate::webhooks::net::{
     AddressClass, DestinationPolicy, OpenNetwork, admitted, classify, origin,
 };
+use crate::webhooks::policy::{Verdict, verdict};
 use crate::webhooks::registry::{app_level, effective_events};
+use crate::webhooks::sign::generate_secret;
+use crate::webhooks::worker::{QueuedDelivery, active_secrets, send_attempt};
 use crate::webhooks::{
-    MAX_DESCRIPTION, MAX_EVENTS, MAX_NETWORKS, MAX_PER_APPLICATION, MAX_PER_TENANT, MAX_URL_LEN,
-    PING_TYPE, store,
+    MAX_DESCRIPTION, MAX_EVENTS, MAX_NETWORKS, MAX_PENDING, MAX_PER_APPLICATION, MAX_PER_TENANT,
+    MAX_URL_LEN, PING_TYPE, store,
 };
 use futures::TryStreamExt;
 use mongodb::bson::{DateTime, Document, doc};
-use rand::RngCore;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -365,17 +367,6 @@ fn validate_description(description: Option<String>) -> Result<Option<String>, S
     }
 }
 
-/// `whsec_` seguito dal base64 standard di 32 byte casuali.
-fn generate_secret() -> String {
-    use base64::Engine;
-    let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    format!(
-        "whsec_{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    )
-}
-
 // ---------------------------------------------------------------------------
 // Viste
 // ---------------------------------------------------------------------------
@@ -593,6 +584,24 @@ async fn writable_app(
     }
 }
 
+/// Audit di una scrittura e una riga di `debug!` con il soggetto (che porta
+/// la sola origine, mai l'URL intero né il segreto).
+async fn audit_webhook(
+    state: &AppState,
+    tenant: &TenantContext,
+    actor: &Actor,
+    action: &str,
+    subject: &str,
+) {
+    tracing::debug!(
+        tenant = tenant.slug.as_str(),
+        action,
+        subject,
+        "scrittura di un webhook"
+    );
+    record_audit(state, tenant, actor, action, subject).await;
+}
+
 fn written(state: &AppState, tenant: &TenantContext) {
     state
         .services
@@ -617,12 +626,12 @@ pub async fn create_webhook(
     if !applications::can_write(actor) {
         return Err(ServiceError::Forbidden);
     }
-    let description = validate_description(new.description)?;
     let networks = store::load_networks(&state.mongo.control()).await?;
     let secret = generate_secret();
     let now = DateTime::now();
     let (app, webhook) = with_admin_lock(&tenant.db, async {
         let app = writable_app(state, tenant, actor, app_id).await?;
+        let description = validate_description(new.description.clone())?;
         let url = validate_url(&new.url, tenant.slug.as_str(), &networks)?;
         let events = validate_events(&new.events, &app.grants)?;
         let per_app = store::webhooks(&tenant.db)
@@ -670,7 +679,7 @@ pub async fn create_webhook(
     .await?;
     written(state, tenant);
     let subject = subject_of(&app.name, &webhook.id, &webhook.url);
-    record_audit(state, tenant, actor, audit::WEBHOOK_CREATE, &subject).await;
+    audit_webhook(state, tenant, actor, audit::WEBHOOK_CREATE, &subject).await;
     Ok(CreatedWebhook {
         webhook: build_view(webhook, &app.grants, 0, now),
         secret,
@@ -691,11 +700,15 @@ pub async fn update_webhook(
     if !applications::can_write(actor) {
         return Err(ServiceError::Forbidden);
     }
-    let description = patch.description.map(validate_description).transpose()?;
     let networks = store::load_networks(&state.mongo.control()).await?;
     let (app, before, after) = with_admin_lock(&tenant.db, async {
         let app = writable_app(state, tenant, actor, app_id).await?;
         let before = find_webhook(tenant, app_id, webhook_id).await?;
+        let description = patch
+            .description
+            .clone()
+            .map(validate_description)
+            .transpose()?;
         let mut after = before.clone();
         let mut set = Document::new();
         let mut unset = Document::new();
@@ -766,13 +779,13 @@ pub async fn update_webhook(
                 origin_of(&after.url)
             ));
         }
-        record_audit(state, tenant, actor, audit::WEBHOOK_UPDATE, &subject).await;
+        audit_webhook(state, tenant, actor, audit::WEBHOOK_UPDATE, &subject).await;
     }
     let subject = subject_of(&app.name, &after.id, &after.url);
     if patch.enabled == Some(true) && (!before.enabled || before.suspended_at.is_some()) {
-        record_audit(state, tenant, actor, audit::WEBHOOK_ENABLE, &subject).await;
+        audit_webhook(state, tenant, actor, audit::WEBHOOK_ENABLE, &subject).await;
     } else if patch.enabled == Some(false) && before.enabled {
-        record_audit(state, tenant, actor, audit::WEBHOOK_DISABLE, &subject).await;
+        audit_webhook(state, tenant, actor, audit::WEBHOOK_DISABLE, &subject).await;
     }
     let current = find_webhook(tenant, app_id, webhook_id).await?;
     view_of(tenant, current, &app.grants).await
@@ -802,7 +815,7 @@ pub async fn delete_webhook(
     })
     .await?;
     written(state, tenant);
-    record_audit(state, tenant, actor, audit::WEBHOOK_DELETE, &subject).await;
+    audit_webhook(state, tenant, actor, audit::WEBHOOK_DELETE, &subject).await;
     Ok(())
 }
 
@@ -860,9 +873,188 @@ pub async fn rotate_secret(
         "{}; keep_previous: {keep_previous}",
         subject_of(&app.name, &webhook.id, &webhook.url)
     );
-    record_audit(state, tenant, actor, audit::WEBHOOK_SECRET_ROTATE, &subject).await;
+    audit_webhook(state, tenant, actor, audit::WEBHOOK_SECRET_ROTATE, &subject).await;
     let webhook = view_of(tenant, webhook, &app.grants).await?;
     Ok(CreatedWebhook { webhook, secret })
+}
+
+// ---------------------------------------------------------------------------
+// Prova e nuovo tentativo (spec §9.5, §12.8)
+// ---------------------------------------------------------------------------
+
+fn conflict(field: &'static str, message: &str) -> ServiceError {
+    ServiceError::Conflict {
+        field,
+        message: message.to_string(),
+    }
+}
+
+/// Prova sincrona (§9.5): un tentativo solo con la busta `webhook.ping`,
+/// anche a webhook spento o sospeso, stessa rete e stessa firma delle
+/// consegne; risponde dopo il tentativo con la consegna (`kind: ping`,
+/// `view: masked`, ruling P8). Una prova alla volta per webhook
+/// (`Conflict`). Non tocca contatori né `last_*` (ruling P9).
+pub async fn ping_webhook(
+    state: &AppState,
+    tenant: &TenantContext,
+    actor: &Actor,
+    app_id: &str,
+    webhook_id: &str,
+) -> Result<DeliveryDetail, ServiceError> {
+    if !applications::can_write(actor) {
+        return Err(ServiceError::Forbidden);
+    }
+    let app = writable_app(state, tenant, actor, app_id).await?;
+    let webhook = find_webhook(tenant, app_id, webhook_id).await?;
+    let shared = state.services.webhooks();
+    let Some(_running) = shared.try_begin_ping(webhook_id) else {
+        return Err(conflict(
+            "webhook",
+            "una prova di questo webhook è già in corso",
+        ));
+    };
+    let url = reqwest::Url::parse(&webhook.url)
+        .map_err(|_| invalid("url", "l'URL salvato del webhook non è leggibile"))?;
+    let now = DateTime::now();
+    let id = uuid::Uuid::new_v4().to_string();
+    let body = serde_json::json!({
+        "id": id,
+        "type": PING_TYPE,
+        "at": now.try_to_rfc3339_string().unwrap_or_default(),
+        "tenant": tenant.slug.as_str(),
+        "data": {
+            "webhook_id": webhook.id,
+            "application_id": webhook.app_id,
+        },
+    })
+    .to_string();
+    let mut delivery = DeliveryDoc {
+        id,
+        webhook_id: webhook.id.clone(),
+        app_id: webhook.app_id.clone(),
+        kind: DeliveryKind::Ping,
+        event_id: None,
+        event_type: PING_TYPE.to_string(),
+        view: EnvelopeView::Masked,
+        body,
+        status: DeliveryStatus::Pending,
+        error: None,
+        attempts: Vec::new(),
+        schedule_step: 0,
+        next_attempt_at: None,
+        created_at: now,
+        completed_at: None,
+    };
+    let previous = webhook
+        .previous_secret
+        .clone()
+        .zip(webhook.previous_secret_expires_at);
+    let secrets = active_secrets(&webhook.secret, previous.as_ref());
+    let (attempt, outcome) = send_attempt(
+        shared,
+        tenant.slug.as_str(),
+        &webhook.id,
+        &url,
+        &secrets,
+        &delivery,
+        1,
+    )
+    .await;
+    let delivered = verdict(&outcome, 1, &shared.timings(), 0.0) == Verdict::Delivered;
+    delivery.status = if delivered {
+        DeliveryStatus::Delivered
+    } else {
+        DeliveryStatus::Failed
+    };
+    delivery.attempts = vec![attempt];
+    delivery.schedule_step = 1;
+    delivery.completed_at = Some(DateTime::now());
+    // Il registro la riceve dopo il tentativo: nessuna prova `pending` da
+    // riprendere dopo un riavvio.
+    store::insert_deliveries(&tenant.db, std::slice::from_ref(&delivery)).await?;
+    let still_there = store::webhooks(&tenant.db)
+        .count_documents(doc! { "_id": webhook_id })
+        .await
+        .map_err(ServiceError::internal)?;
+    if still_there == 0 {
+        // Cancellato durante la prova: niente consegne orfane.
+        store::delete_for_webhook(&tenant.db, webhook_id).await?;
+        return Err(ServiceError::NotFound);
+    }
+    let subject = subject_of(&app.name, &webhook.id, &webhook.url);
+    audit_webhook(state, tenant, actor, audit::WEBHOOK_PING, &subject).await;
+    Ok(delivery_detail(delivery, true))
+}
+
+/// Nuovo tentativo a mano (§12.8) di una consegna `failed`, `dropped` o
+/// `cancelled` (anche una prova): `pending` dal primo gradino, tentativi
+/// conservati, subito in coda. Webhook acceso e non sospeso e applicazione
+/// attiva, altrimenti `Conflict` col motivo; `LimitReached` con
+/// [`MAX_PENDING`] consegne già in attesa. Il permesso del tipo e della vista
+/// si ricontrolla al tentativo. La busta solo secondo `numbers_visible`.
+pub async fn retry_delivery(
+    state: &AppState,
+    tenant: &TenantContext,
+    actor: &Actor,
+    numbers_visible: bool,
+    app_id: &str,
+    webhook_id: &str,
+    delivery_id: &str,
+) -> Result<DeliveryDetail, ServiceError> {
+    if !applications::can_write(actor) {
+        return Err(ServiceError::Forbidden);
+    }
+    let (app, webhook, delivery) = with_admin_lock(&tenant.db, async {
+        let app = writable_app(state, tenant, actor, app_id).await?;
+        let webhook = find_webhook(tenant, app_id, webhook_id).await?;
+        let delivery = store::find_delivery(&tenant.db, webhook_id, delivery_id).await?;
+        if !matches!(
+            delivery.status,
+            DeliveryStatus::Failed | DeliveryStatus::Dropped | DeliveryStatus::Cancelled
+        ) {
+            return Err(conflict(
+                "status",
+                "si ritenta solo una consegna failed, dropped o cancelled",
+            ));
+        }
+        if !webhook.enabled {
+            return Err(conflict("webhook", "il webhook è spento"));
+        }
+        if webhook.suspended_at.is_some() {
+            return Err(conflict("webhook", "il webhook è sospeso: va riattivato"));
+        }
+        if !app.active {
+            return Err(conflict("webhook", "l'applicazione è sospesa"));
+        }
+        if store::count_pending(&tenant.db, webhook_id).await? >= MAX_PENDING as u64 {
+            return Err(limit_reached(format!(
+                "il webhook ha già {MAX_PENDING} consegne in attesa"
+            )));
+        }
+        let delivery = store::reset_for_retry(&tenant.db, delivery_id).await?;
+        Ok((app, webhook, delivery))
+    })
+    .await?;
+    state.services.webhooks().queue().push(QueuedDelivery {
+        due_ms: DateTime::now().timestamp_millis(),
+        tenant: tenant.slug.as_str().to_string(),
+        delivery_id: delivery.id.clone(),
+        webhook_id: delivery.webhook_id.clone(),
+    });
+    let subject = format!(
+        "{}; consegna {}",
+        subject_of(&app.name, &webhook.id, &webhook.url),
+        delivery.id
+    );
+    audit_webhook(
+        state,
+        tenant,
+        actor,
+        audit::WEBHOOK_DELIVERY_RETRY,
+        &subject,
+    )
+    .await;
+    Ok(delivery_detail(delivery, numbers_visible))
 }
 
 // ---------------------------------------------------------------------------

@@ -1342,7 +1342,16 @@ async fn never_logs_secret_or_query() {
         .await
         .unwrap();
 
-    let mut texts = vec![capture.text()];
+    // La cattura non è vuota: le scritture lasciano una riga con l'azione e
+    // l'origine (e solo quella).
+    let logs = capture.text();
+    assert!(
+        logs.contains(audit::WEBHOOK_CREATE),
+        "nessuna riga catturata"
+    );
+    assert!(logs.contains(audit::WEBHOOK_SECRET_ROTATE));
+    assert!(logs.contains("https://crm.example.com"));
+    let mut texts = vec![logs];
     for action in [
         audit::WEBHOOK_CREATE,
         audit::WEBHOOK_UPDATE,
