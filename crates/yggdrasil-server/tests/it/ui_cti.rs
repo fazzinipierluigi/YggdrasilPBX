@@ -1471,3 +1471,127 @@ async fn never_leaks_library_text() {
         reply.body
     );
 }
+
+/// Pagina «Il mio telefono» come la chiede il browser.
+async fn page(env: &Env, uri: &str, cookie: &str) -> Reply {
+    let response = env
+        .router
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(uri)
+                .header(header::COOKIE, cookie)
+                .header(header::HOST, "pbx.example.it:8443")
+                .header(header::ACCEPT, "text/html")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    Reply {
+        status,
+        body: String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+/// Nessun controllo nativo nella pagina (Global Constraints, UI): il lettore
+/// è `ListenButton`, le scelte sono `Select` e `RadioButton` di rust-ui.
+fn assert_no_native_controls(html: &str) {
+    for native in [
+        "<select",
+        "<audio",
+        "<input type=\"date\"",
+        "<input type=\"radio\"",
+        "<input type=\"checkbox\"",
+    ] {
+        assert!(!html.contains(native), "{native}: {html}");
+    }
+}
+
+/// `GET /acme/admin/me/phone` con `WebCti: Scrittura`: la pagina con il
+/// titolo, la voce nel menu e, senza interno collegato, lo stato vuoto del
+/// §8.9; con l'interno, le sezioni del §8.2.
+#[tokio::test]
+async fn page_renders_for_web_cti() {
+    let env = env().await;
+    let (_, cookie) = user(&env, "senza", &[CTI], None).await;
+    let reply = page(&env, "/acme/admin/me/phone", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    assert!(html.contains(text::PAGE_TITLE), "{html}");
+    assert!(html.contains("href=\"/acme/admin/me/phone\""), "{html}");
+    assert!(html.contains(text::NO_EXTENSION_TITLE), "{html}");
+    let description = text::NO_EXTENSION_DESCRIPTION.replace('\'', "&#x27;");
+    assert!(
+        html.contains(text::NO_EXTENSION_DESCRIPTION) || html.contains(&description),
+        "{html}"
+    );
+    assert!(html.contains("data-name=\"CtiNoExtension\""), "{html}");
+    assert!(!html.contains(text::CARD_CALLS), "{html}");
+    assert_no_native_controls(html);
+
+    let (_, cookie) = user(&env, "mario", &[CTI], Some("100")).await;
+    let reply = page(&env, "/acme/admin/me/phone", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let html = &reply.body;
+    for section in [
+        text::CARD_EXTENSION,
+        text::CARD_PRESENCE,
+        text::CARD_CALLS,
+        text::TAB_CONTACTS,
+        text::TAB_HISTORY,
+        text::TAB_VOICEMAIL,
+        text::NO_CALLS_TITLE,
+        text::DIAL_BUTTON,
+    ] {
+        assert!(html.contains(section), "{section}: {html}");
+    }
+    // Descrizione dell'intestazione: «Interno {numero} · {nome}».
+    assert!(html.contains("Interno 100 · Interno 100"), "{html}");
+    assert!(!html.contains("data-name=\"CtiNoExtension\""), "{html}");
+    // Composizione: tastiera telefonica e al più 40 caratteri.
+    assert!(html.contains("inputmode=\"tel\""), "{html}");
+    assert!(html.contains("maxlength=\"40\""), "{html}");
+    assert_no_native_controls(html);
+}
+
+/// Senza `WebCti: Scrittura` la pagina risponde come le altre pagine con
+/// permesso (la stessa guardia): 403 con la pagina «Accesso negato», e la
+/// voce non è nel menu.
+#[tokio::test]
+async fn page_forbidden_without_web_cti() {
+    let env = env().await;
+    let (_, cookie) = user(
+        &env,
+        "lettore",
+        &[(Module::Stato, Level::Lettura)],
+        Some("100"),
+    )
+    .await;
+    let refused = page(&env, "/acme/admin/me/phone", &cookie).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    let other = page(&env, "/acme/admin/extensions", &cookie).await;
+    assert_eq!(other.status, StatusCode::FORBIDDEN, "{}", other.body);
+    assert_eq!(refused.body, other.body);
+    let home = page(&env, "/acme/admin/me/contacts", &cookie).await;
+    assert_eq!(home.status, StatusCode::OK, "{}", home.body);
+    assert!(
+        !home.body.contains("href=\"/acme/admin/me/phone\""),
+        "{}",
+        home.body
+    );
+    // Un livello più basso non basta: solo `Scrittura` ha effetto.
+    let (_, cookie) = user(
+        &env,
+        "quasi",
+        &[(Module::WebCti, Level::Lettura)],
+        Some("101"),
+    )
+    .await;
+    let refused = page(&env, "/acme/admin/me/phone", &cookie).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+}

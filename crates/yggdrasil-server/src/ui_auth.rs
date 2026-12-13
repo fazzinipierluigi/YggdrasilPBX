@@ -514,6 +514,13 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::TenantSelf,
         operation: "ui.my_tokens",
     },
+    // Web CTI (Fase 4, pezzo 11): «Il mio telefono», la pagina dell'utente
+    // per il proprio interno; l'interno viene dalla sessione.
+    UiPage {
+        path: "/{tenant}/admin/me/phone",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.my_phone",
+    },
     UiPage {
         path: "/{tenant}/admin/personal-tokens",
         access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
@@ -2477,6 +2484,12 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&id=sonda",
     },
 ];
+
+// La pagina «Il mio telefono» (Web CTI, Fase 4, pezzo 11); le server
+// function sono dichiarate in `ui_cti.rs`.
+inventory::submit! {
+    PermissionDeclaration { module: Module::WebCti, level: Level::Scrittura, operation: "ui.my_phone", route: "GET /{tenant}/admin/me/phone" }
+}
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.phones_list", route: "POST /api/phones_list" }

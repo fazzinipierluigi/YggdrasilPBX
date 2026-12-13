@@ -85,6 +85,15 @@ pub const ACTION_TRANSFER: &str = "Trasferisci";
 pub const ACTION_TRANSFER_COMPLETE: &str = "Completa il trasferimento";
 pub const ACTION_TRANSFER_CANCEL: &str = "Annulla il trasferimento";
 
+// ------------------------------------------------------- trasferimento ----
+
+pub const TRANSFER_TITLE: &str = "Trasferisci la chiamata";
+pub const TRANSFER_TO: &str = "Trasferisci a";
+/// Trasferimento `blind`, la scelta predefinita.
+pub const TRANSFER_BLIND: &str = "Subito";
+/// Trasferimento `attended`: prima si parla con la destinazione.
+pub const TRANSFER_ATTENDED: &str = "Dopo aver parlato";
+
 // ------------------------------------------------------ composizione ----
 
 pub const DIAL_PLACEHOLDER: &str = "Numero o interno";
@@ -255,6 +264,228 @@ pub fn reconnect_delay_s(attempt: u32) -> u32 {
     }
 }
 
+/// Durata in minuti e secondi (`m:ss`, i minuti oltre l'ora continuano a
+/// crescere); [`NO_DURATION`] senza durata (chiamata non ancora risposta).
+/// Un valore negativo (orologio del browser indietro) vale zero.
+pub fn format_duration(seconds: Option<i64>) -> String {
+    let Some(seconds) = seconds else {
+        return NO_DURATION.to_string();
+    };
+    let seconds = seconds.max(0);
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Secondi dal 1970-01-01 e scostamento dal tempo universale (in secondi)
+/// di una data RFC 3339 (`2026-12-13T10:42:05Z`, con i decimali facoltativi
+/// e `Z` o `±hh:mm`); `None` se non lo è.
+pub fn parse_rfc3339(text: &str) -> Option<(i64, i64)> {
+    let bytes = text.as_bytes();
+    let number = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = text.get(range)?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut rest = &text[19..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &fraction[digits..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let zone = rest.get(1..)?;
+            if zone.len() != 5 || zone.as_bytes()[2] != b':' {
+                return None;
+            }
+            let hours: i64 = zone[0..2].parse().ok()?;
+            let minutes: i64 = zone[3..5].parse().ok()?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            sign * (hours * 3600 + minutes * 60)
+        }
+    };
+    let local = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
+    Some((local - offset, offset))
+}
+
+fn is_leap(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if is_leap(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Giorni dal 1970-01-01 di una data civile (algoritmo di Howard Hinnant).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Data civile (anno, mese, giorno) dai giorni dal 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let mp = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// Quando, rispetto a `now`, nel fuso di `now` (le date del server sono in
+/// UTC, `now` è l'ora del browser): «oggi 10:42», «ieri 18:03», poi data e
+/// ora («10/12/2026 09:05»). [`NO_DURATION`] se una delle due non è una data
+/// RFC 3339.
+pub fn relative_day(ts: &str, now: &str) -> String {
+    let (Some((at, _)), Some((current, offset))) = (parse_rfc3339(ts), parse_rfc3339(now)) else {
+        return NO_DURATION.to_string();
+    };
+    let local = at + offset;
+    let (day, seconds) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+    let today = (current + offset).div_euclid(86_400);
+    let time = format!("{:02}:{:02}", seconds / 3600, seconds % 3600 / 60);
+    match today - day {
+        0 => format!("oggi {time}"),
+        1 => format!("ieri {time}"),
+        _ => {
+            let (year, month, date) = civil_from_days(day);
+            format!("{date:02}/{month:02}/{year} {time}")
+        }
+    }
+}
+
+/// Secondi fra due date RFC 3339 (`to` meno `from`); `None` se una delle
+/// due non lo è.
+pub fn seconds_between(from: &str, to: &str) -> Option<i64> {
+    Some(parse_rfc3339(to)?.0 - parse_rfc3339(from)?.0)
+}
+
+/// L'altra parte di una chiamata: per un interno «Interno 167 · Anna
+/// Bianchi» (o «Interno 167»), altrimenti nome e numero («Mario Rossi ·
+/// +390212345678»), il solo numero o il solo nome; [`HIDDEN_NUMBER`] senza
+/// nessuno dei due.
+pub fn other_label(kind: &str, number: Option<&str>, name: Option<&str>) -> String {
+    let number = number.map(str::trim).filter(|value| !value.is_empty());
+    let name = name.map(str::trim).filter(|value| !value.is_empty());
+    match (kind, number, name) {
+        ("extension", Some(number), Some(name)) => fill(INTERNAL_PARTY, &[number, name]),
+        ("extension", Some(number), None) => format!("Interno {number}"),
+        (_, Some(number), Some(name)) => format!("{name} · {number}"),
+        (_, Some(number), None) => number.to_string(),
+        (_, None, Some(name)) => name.to_string(),
+        (_, None, None) => HIDDEN_NUMBER.to_string(),
+    }
+}
+
+/// Un messaggio del WebSocket degli avvisi (§10.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsMessage {
+    /// L'interno legato alla sessione (`None`: nessuno).
+    Hello(Option<String>),
+    /// Gli argomenti toccati (`calls`, `extension`, `presence`).
+    Changed(Vec<String>),
+    /// Eventi persi o disponibilità del bus cambiata: rileggere tutto.
+    Resync,
+    Heartbeat,
+}
+
+/// Il messaggio del testo `text`; `None` per JSON rotto, tipo sconosciuto o
+/// campi della forma sbagliata.
+pub fn ws_message(text: &str) -> Option<WsMessage> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object()?;
+    match object.get("type")?.as_str()? {
+        "hello" => match object.get("extension")? {
+            serde_json::Value::Null => Some(WsMessage::Hello(None)),
+            serde_json::Value::String(number) => Some(WsMessage::Hello(Some(number.clone()))),
+            _ => None,
+        },
+        "changed" => {
+            let topics = object.get("topics")?.as_array()?;
+            topics
+                .iter()
+                .map(|topic| topic.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()
+                .map(WsMessage::Changed)
+        }
+        "resync" => Some(WsMessage::Resync),
+        "heartbeat" => Some(WsMessage::Heartbeat),
+        _ => None,
+    }
+}
+
+/// Data RFC 3339 dei secondi `unix` nel fuso con lo scostamento `offset`
+/// (secondi), per esempio `2026-12-13T10:42:05+01:00`: l'ora del browser
+/// per [`relative_day`].
+pub fn rfc3339_at(unix: i64, offset: i64) -> String {
+    let local = unix + offset;
+    let (year, month, day) = civil_from_days(local.div_euclid(86_400));
+    let seconds = local.rem_euclid(86_400);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let zone = offset.abs();
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
+        seconds / 3600,
+        seconds % 3600 / 60,
+        seconds % 60,
+        zone / 3600,
+        zone % 3600 / 60
+    )
+}
+
+/// Testo di una costante con `{}` riempito, nell'ordine, con `values`.
+pub fn fill(template: &str, values: &[&str]) -> String {
+    values.iter().fold(template.to_string(), |text, value| {
+        text.replacen("{}", value, 1)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +520,150 @@ mod tests {
             ("sync", "sincronizzazione"),
         ] {
             assert_eq!(source_label(source), label, "{source}");
+        }
+    }
+
+    #[test]
+    fn format_duration_cases() {
+        assert_eq!(format_duration(None), "—");
+        assert_eq!(format_duration(Some(0)), "0:00");
+        assert_eq!(format_duration(Some(5)), "0:05");
+        assert_eq!(format_duration(Some(65)), "1:05");
+        assert_eq!(format_duration(Some(600)), "10:00");
+        // Oltre l'ora restano minuti e secondi.
+        assert_eq!(format_duration(Some(3725)), "62:05");
+        // Un orologio del browser indietro rispetto al server: mai negativo.
+        assert_eq!(format_duration(Some(-3)), "0:00");
+    }
+
+    #[test]
+    fn relative_day_cases() {
+        let now = "2026-12-13T15:00:00+01:00";
+        assert_eq!(relative_day("2026-12-13T10:42:00+01:00", now), "oggi 10:42");
+        // Le date del server sono in UTC: si leggono nel fuso di `now`.
+        assert_eq!(relative_day("2026-12-13T09:42:00Z", now), "oggi 10:42");
+        assert_eq!(relative_day("2026-12-13T09:42:00.250Z", now), "oggi 10:42");
+        assert_eq!(relative_day("2026-12-12T17:03:00Z", now), "ieri 18:03");
+        // Mezzanotte locale: il giorno è quello del fuso di `now`.
+        assert_eq!(relative_day("2026-12-12T23:30:00Z", now), "oggi 00:30");
+        assert_eq!(
+            relative_day("2026-12-10T08:05:00Z", now),
+            "10/12/2026 09:05"
+        );
+        // Un anno prima e il passaggio d'anno.
+        assert_eq!(
+            relative_day("2025-12-31T22:00:00Z", "2026-01-01T12:00:00+01:00"),
+            "ieri 23:00"
+        );
+        assert_eq!(
+            relative_day("2025-12-30T22:59:00Z", "2026-01-01T12:00:00+01:00"),
+            "30/12/2025 23:59"
+        );
+        // Una data nel futuro (orologi disallineati) mostra data e ora.
+        assert_eq!(
+            relative_day("2026-12-14T10:00:00Z", now),
+            "14/12/2026 11:00"
+        );
+        // Testo non valido: il trattino, mai un panic.
+        assert_eq!(relative_day("ieri", now), "—");
+        assert_eq!(relative_day("2026-12-13T10:42:00Z", "x"), "—");
+        assert_eq!(relative_day("2026-13-40T10:42:00Z", now), "—");
+    }
+
+    #[test]
+    fn rfc3339_round_trip() {
+        assert_eq!(rfc3339_at(0, 0), "1970-01-01T00:00:00+00:00");
+        let text = rfc3339_at(1_797_158_525, 3600);
+        assert_eq!(text, "2026-12-13T11:42:05+01:00");
+        assert_eq!(parse_rfc3339(&text), Some((1_797_158_525, 3600)));
+        assert_eq!(
+            rfc3339_at(1_797_158_525, -16_200),
+            "2026-12-13T06:12:05-04:30"
+        );
+        assert_eq!(
+            parse_rfc3339("2026-12-13T10:42:05Z"),
+            Some((1_797_158_525, 0))
+        );
+        assert_eq!(
+            seconds_between("2026-12-13T10:42:05Z", "2026-12-13T11:43:10+01:00"),
+            Some(65)
+        );
+        assert_eq!(seconds_between("x", "2026-12-13T10:42:05Z"), None);
+        for bad in [
+            "2026-12-13",
+            "2026-12-13T10:42:05",
+            "2026-02-30T10:42:05Z",
+            "2026-12-13T24:00:00Z",
+            "2026-12-13T10:42:05.Z",
+            "2026-12-13T10:42:05+0100",
+            "2026-12-13T10:42:05+01:00x",
+            "2026-1a-13T10:42:05Z",
+        ] {
+            assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn other_label_cases() {
+        assert_eq!(
+            other_label("extension", Some("167"), Some("Anna Bianchi")),
+            "Interno 167 · Anna Bianchi"
+        );
+        assert_eq!(other_label("extension", Some("167"), None), "Interno 167");
+        assert_eq!(
+            other_label("external", Some("+390212345678"), Some("Mario Rossi")),
+            "Mario Rossi · +390212345678"
+        );
+        assert_eq!(
+            other_label("external", Some("+390212345678"), None),
+            "+390212345678"
+        );
+        assert_eq!(
+            other_label("tenant_number", Some("0212345678"), Some("")),
+            "0212345678"
+        );
+        assert_eq!(other_label("external", None, Some("Mario")), "Mario");
+        assert_eq!(other_label("external", None, None), "Numero nascosto");
+        assert_eq!(other_label("extension", Some(""), None), "Numero nascosto");
+    }
+
+    #[test]
+    fn ws_message_parsing() {
+        assert_eq!(
+            ws_message(r#"{"type":"hello","extension":"166"}"#),
+            Some(WsMessage::Hello(Some("166".to_string())))
+        );
+        assert_eq!(
+            ws_message(r#"{"type":"hello","extension":null}"#),
+            Some(WsMessage::Hello(None))
+        );
+        assert_eq!(
+            ws_message(r#"{"type":"changed","topics":["calls","presence"]}"#),
+            Some(WsMessage::Changed(vec![
+                "calls".to_string(),
+                "presence".to_string()
+            ]))
+        );
+        assert_eq!(ws_message(r#"{"type":"resync"}"#), Some(WsMessage::Resync));
+        assert_eq!(
+            ws_message(r#"{"type":"heartbeat"}"#),
+            Some(WsMessage::Heartbeat)
+        );
+        // JSON rotto, tipo sconosciuto o forme sbagliate: nessun messaggio.
+        for text in [
+            "",
+            "{",
+            "null",
+            "[]",
+            r#"{"type":"hello"}"#,
+            r#"{"type":"hello","extension":166}"#,
+            r#"{"type":"changed"}"#,
+            r#"{"type":"changed","topics":"calls"}"#,
+            r#"{"type":"changed","topics":[1]}"#,
+            r#"{"type":"bye"}"#,
+            r#"{"kind":"resync"}"#,
+        ] {
+            assert_eq!(ws_message(text), None, "{text}");
         }
     }
 

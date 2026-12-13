@@ -480,12 +480,19 @@ thread_local! {
 }
 
 /// «Ascolta»: riproduce l'audio di `url` senza controlli nativi a vista. Lo
-/// usano la libreria di audio e i messaggi delle caselle vocali.
+/// usano la libreria di audio, i messaggi delle caselle vocali e la
+/// segreteria della Web CTI. `on_start`, se c'è, si chiama a ogni avvio
+/// riuscito della riproduzione (la Web CTI segna il messaggio come
+/// ascoltato).
 #[component]
-pub fn ListenButton(#[prop(into)] url: String) -> impl IntoView {
+pub fn ListenButton(
+    #[prop(into)] url: String,
+    #[prop(optional)] on_start: Option<Callback<()>>,
+) -> impl IntoView {
     let playing = RwSignal::new(false);
     let toggle = move |_| {
-        PLAYER.with(|player| {
+        // Fuori dal prestito del lettore: la richiamata può cambiare la pagina.
+        let started = PLAYER.with(|player| {
             let mut player = player.borrow_mut();
             if player
                 .as_ref()
@@ -497,7 +504,7 @@ pub fn ListenButton(#[prop(into)] url: String) -> impl IntoView {
             }
             if player.is_none() {
                 let Ok(audio) = web_sys::HtmlAudioElement::new_with_src(&url) else {
-                    return;
+                    return false;
                 };
                 let ended = Closure::<dyn FnMut()>::new(move || playing.set(false));
                 audio.set_onended(Some(ended.as_ref().unchecked_ref()));
@@ -505,15 +512,22 @@ pub fn ListenButton(#[prop(into)] url: String) -> impl IntoView {
                 *player = Some((url.clone(), audio, playing));
             }
             let Some((_, audio, _)) = player.as_ref() else {
-                return;
+                return false;
             };
             if playing.get_untracked() {
                 let _ = audio.pause();
                 playing.set(false);
+                false
             } else if audio.play().is_ok() {
                 playing.set(true);
+                true
+            } else {
+                false
             }
         });
+        if started && let Some(on_start) = on_start {
+            on_start.run(());
+        }
     };
     view! {
         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="button" on:click=toggle>
