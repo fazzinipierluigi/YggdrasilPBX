@@ -174,7 +174,7 @@ async fn create_above_own_is_forbidden() {
         .filter(|m| {
             !matches!(
                 m,
-                Module::Users | Module::Applications | Module::PersonalTokens
+                Module::Users | Module::Applications | Module::PersonalTokens | Module::WebCti
             )
         })
         .collect();

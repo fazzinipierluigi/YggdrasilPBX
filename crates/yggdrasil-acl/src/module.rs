@@ -44,13 +44,15 @@ pub enum Module {
     Presence,
     /// Creazione e uso dei propri token personali per l'API.
     PersonalTokens,
+    /// Pagina dell'utente per il proprio interno (Web CTI).
+    WebCti,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 23] = [
+    pub const ALL: [Module; 24] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -74,6 +76,7 @@ impl Module {
         Module::CallControl,
         Module::Presence,
         Module::PersonalTokens,
+        Module::WebCti,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -102,6 +105,7 @@ impl Module {
             Module::CallControl => "Controllo delle chiamate",
             Module::Presence => "Presenza",
             Module::PersonalTokens => "Token personali",
+            Module::WebCti => "Web CTI",
         }
     }
 
@@ -135,6 +139,9 @@ impl Module {
             }
             Module::Presence => "Non disturbare e stato manuale degli interni.",
             Module::PersonalTokens => "Creazione e uso dei propri token personali per l'API.",
+            Module::WebCti => {
+                "Pagina dell'utente per il proprio interno: presenza, chiamate, storico e segreteria."
+            }
         }
     }
 }
@@ -226,6 +233,7 @@ mod tests {
             (Module::CallControl, "CallControl"),
             (Module::Presence, "Presence"),
             (Module::PersonalTokens, "PersonalTokens"),
+            (Module::WebCti, "WebCti"),
         ] {
             let value = mongodb::bson::to_bson(&module).unwrap();
             assert_eq!(value, mongodb::bson::Bson::String(name.to_string()));
@@ -239,7 +247,7 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::PersonalTokens));
+        assert_eq!(Module::ALL.last(), Some(&Module::WebCti));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
         assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
@@ -269,16 +277,28 @@ mod tests {
         );
     }
 
-    /// `PersonalTokens`: ultimo in `ALL` (23 moduli), con etichetta e
-    /// descrizione dei Valori.
+    /// `PersonalTokens`: penultimo in `ALL` (dopo di lui solo `WebCti`), con
+    /// etichetta e descrizione dei Valori.
     #[test]
     fn personal_tokens_module() {
-        assert_eq!(Module::ALL.len(), 23);
-        assert_eq!(Module::ALL.last(), Some(&Module::PersonalTokens));
+        assert_eq!(Module::ALL[22], Module::PersonalTokens);
         assert_eq!(Module::PersonalTokens.label_it(), "Token personali");
         assert_eq!(
             Module::PersonalTokens.description_it(),
             "Creazione e uso dei propri token personali per l'API."
+        );
+    }
+
+    /// `WebCti`: ultimo in `ALL` (24 moduli), con etichetta e descrizione dei
+    /// Valori.
+    #[test]
+    fn module_all_has_24_and_web_cti_last() {
+        assert_eq!(Module::ALL.len(), 24);
+        assert_eq!(Module::ALL.last(), Some(&Module::WebCti));
+        assert_eq!(Module::WebCti.label_it(), "Web CTI");
+        assert_eq!(
+            Module::WebCti.description_it(),
+            "Pagina dell'utente per il proprio interno: presenza, chiamate, storico e segreteria."
         );
     }
 

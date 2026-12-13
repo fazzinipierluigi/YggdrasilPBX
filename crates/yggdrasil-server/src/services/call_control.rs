@@ -417,8 +417,9 @@ fn is_party(handle: &CallHandle, full: Option<&Value>, extension: &str) -> bool 
 }
 
 /// `extension` è chi chiama, chi è chiamato o chi ha risposto nella vista
-/// `call` dell'istantanea degli eventi.
-fn in_snapshot(call: &Value, extension: &str) -> bool {
+/// `call` dell'istantanea degli eventi (solo la visibilità: chi ha messo in
+/// attesa lo dice il registro dei comandi, non questa vista).
+pub(crate) fn in_snapshot(call: &Value, extension: &str) -> bool {
     let is_extension = |party: &Value| {
         party.get("kind").and_then(Value::as_str) == Some("extension")
             && party.get("number").and_then(Value::as_str) == Some(extension)

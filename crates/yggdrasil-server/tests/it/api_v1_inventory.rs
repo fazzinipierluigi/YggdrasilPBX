@@ -482,7 +482,7 @@ async fn every_panel_route_exists_and_refuses_bearer() {
 
     let _ = yggdrasil_server::panel_files::router;
     let _ = yggdrasil_server::panel_files::platform_router;
-    let routes: Vec<&str> = inventory::iter::<PanelRoute>()
+    let all_routes: Vec<&str> = inventory::iter::<PanelRoute>()
         .map(|route| {
             assert!(
                 !route.reason.trim().is_empty(),
@@ -491,6 +491,20 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             );
             route.route
         })
+        .collect();
+    // Le due rotte interne della Web CTI (WebSocket e audio della segreteria,
+    // pezzo 11) rispondono con lo stato HTTP del loro controllo d'accesso, non
+    // con il 200 dei file: le prova `cti_routes` (Bearer 401, cookie, origine).
+    // Qui basta che siano dichiarate.
+    for cti in [
+        "GET /{tenant}/cti/events",
+        "GET /{tenant}/cti/voicemail/{id}/audio",
+    ] {
+        assert!(all_routes.contains(&cti), "{cti} non dichiarata");
+    }
+    let routes: Vec<&str> = all_routes
+        .into_iter()
+        .filter(|route| !route.contains(" /{tenant}/cti/"))
         .collect();
     for wanted in [
         "GET /{tenant}/contacts/export",

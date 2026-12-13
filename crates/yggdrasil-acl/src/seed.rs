@@ -679,6 +679,49 @@ fn revoke_personal_tokens_from_all_roles(db: &Database) -> BoxFuture<'_, Result<
     })
 }
 
+/// Grant del modulo WebCti per ciascun ruolo built-in, aggiunte dalla
+/// versione 14 del seed (come `PERSONAL_TOKENS_GRANTS`).
+const WEB_CTI_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::WebCti, Level::Scrittura),
+    ("privacy-admin", Module::WebCti, Level::Nessuno),
+];
+
+/// Moduli introdotti dalla versione 14, come sono salvati su MongoDB.
+const WEB_CTI_MODULES: [&str; 1] = ["WebCti"];
+
+/// Aggiunge la grant di WebCti ai ruoli built-in che non ne hanno una
+/// (idempotente).
+fn grant_web_cti_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let coll = db.collection::<Role>("roles");
+        for (slug, module, level) in WEB_CTI_GRANTS {
+            let module_name = mongodb::bson::to_bson(&module)
+                .map_err(|error| DbError::Connection(error.into()))?;
+            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
+                .map_err(|error| DbError::Connection(error.into()))?;
+            coll.update_one(
+                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+                mongodb::bson::doc! { "$push": { "grants": grant } },
+            )
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie la grant di WebCti da TUTTI i ruoli del tenant.
+fn revoke_web_cti_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Role>("roles")
+            .update_many(
+                mongodb::bson::doc! { "grants.module": { "$in": WEB_CTI_MODULES.to_vec() } },
+                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": WEB_CTI_MODULES.to_vec() } } } },
+            )
+            .await?;
+        Ok(())
+    })
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -759,6 +802,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo PersonalTokens: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_personal_tokens_to_builtin_roles,
             down: revoke_personal_tokens_from_all_roles,
+        },
+        MigrationStep {
+            version: 14,
+            description: "modulo WebCti: Scrittura a tenant-admin, Nessuno a privacy-admin",
+            up: grant_web_cti_to_builtin_roles,
+            down: revoke_web_cti_from_all_roles,
         },
     ],
 };

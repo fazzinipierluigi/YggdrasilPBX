@@ -54,6 +54,18 @@ pub struct PanelRoute {
 
 inventory::collect!(PanelRoute);
 
+/// Rotta della v1 che un token personale può usare anche senza il livello di
+/// modulo, ma solo sul proprio interno (spec Fase 4, pezzo 11, §15).
+/// Dichiarata con il motivo accanto al codice che la monta
+/// (`"<METODO> <percorso>"`).
+#[derive(Debug)]
+pub struct OwnExtensionRoute {
+    pub route: &'static str,
+    pub reason: &'static str,
+}
+
+inventory::collect!(OwnExtensionRoute);
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PermissionRecord {
     #[serde(rename = "_id")]
