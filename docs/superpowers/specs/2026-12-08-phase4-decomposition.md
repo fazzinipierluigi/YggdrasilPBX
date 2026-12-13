@@ -352,6 +352,26 @@ personale, voicemail con ascolto. Accesso con un permesso RBAC dedicato alla Web
 dell'utente). In tempo reale con gli eventi del pezzo 3 (sullo stesso bus
 interno, con la sessione). Solo componenti rust-ui.
 
+Nota (2026-12-13): spec `docs/superpowers/specs/2026-12-13-phase4-web-cti-design.md`, pezzo
+**non diviso** (0 rotte v1, 2 rotte interne del pannello, 1 pagina, 15 server function, 8 task,
+sezione f4m). Scelte da sapere: modulo RBAC nuovo `WebCti` («Web CTI», seed 14, solo `Scrittura`
+significativo, a `tenant-admin`; nessun ruolo di sistema nuovo: l'amministratore crea un ruolo
+«Scrivania»); pagina «Il mio telefono» (`/:tenant/admin/me/phone`) in cima al gruppo «Personale»,
+atterraggio dopo il login per chi non ha la dashboard; tutto **solo sul proprio interno** (quello
+legato, mai scelto dal browser), con `Only` anche per chi ha `CallControl`; numeri delle proprie
+chiamate, del proprio storico e della propria segreteria in chiaro senza `PersonalData`; tempo reale
+da una rotta interna WebSocket con la sessione (`/{tenant}/cti/events`) che manda solo **avvisi**
+filtrati sul proprio interno, poi la pagina rilegge con una server function (riconnessione con
+attesa crescente e polling di ripiego); chiamate visibili = comandabili (regola di `CallScope::Only`:
+quelle di gruppo e coda entrano alla risposta); storico personale dal momento del legame (campo
+nuovo `extensions.user_linked_at`); segreteria con ascolto da una rotta interna per id (casella
+dalla sessione), segna letto all'ascolto, cancella, niente download; rubrica leggibile con `WebCti`
+senza `Contacts`; nessuna TUI, nessuna rotta v1 nuova, nessuna azione d'audit nuova. **Token
+personali**: `WebCti: Scrittura` apre i 9 comandi sulle chiamate e il `PATCH` della presenza sul
+proprio interno anche senza `CallControl`/`Presence` (guardia alternativa dichiarata con
+`OwnExtensionRoute`); la sessione sulla v1 resta com'è. WebRTC: solo il punto d'aggancio (§16 della
+spec).
+
 ### Pezzo 12 — WebRTC nella Web CTI
 
 Softphone nel browser: SIP su WebSocket sicuro che passa dall'HTTPS di `yggdrasil` (stessa
