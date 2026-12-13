@@ -130,6 +130,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/roles", "Ruoli"),
     ("/acme/admin/personal-tokens", "Token personali"),
     ("/acme/admin/applications", "Applicazioni"),
+    ("/acme/admin/me/phone", "Il mio telefono"),
     ("/acme/admin/me/contacts", "I miei contatti"),
     ("/acme/admin/me/tokens", "I miei token"),
 ];
@@ -309,7 +310,10 @@ fn tenant_entries_are_grouped() {
                 "Utenti e ruoli",
                 vec!["Utenti", "Ruoli", "Token personali", "Applicazioni"]
             ),
-            ("Personale", vec!["I miei contatti", "I miei token"]),
+            (
+                "Personale",
+                vec!["Il mio telefono", "I miei contatti", "I miei token"]
+            ),
         ]
     );
     let only_queues = Permissions {
@@ -353,6 +357,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Roles,
             NavIcon::PersonalTokens,
             NavIcon::Applications,
+            NavIcon::MyPhone,
             NavIcon::PersonalContacts,
             NavIcon::MyTokens,
         ]

@@ -35,12 +35,13 @@ pub struct CtiStateView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CtiPresenceView {
     pub dnd: bool,
-    /// Ora locale dell'ultimo cambio del non disturbare.
+    /// Ultimo cambio del non disturbare, RFC 3339.
     pub dnd_changed_at: Option<String>,
     /// `phone`, `api`, `panel`, `tui` o `sync`.
     pub dnd_source: Option<String>,
     /// `available`, `away`, `meeting`, `break` o `out_of_office`.
     pub status: String,
+    /// Ultimo cambio dello stato manuale, RFC 3339.
     pub status_changed_at: Option<String>,
 }
 
