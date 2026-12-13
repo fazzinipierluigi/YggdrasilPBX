@@ -1,4 +1,4 @@
-//! Servizio dei webhook (Task 3): regole di scrittura, limiti, rotazione,
+//! Servizio dei webhook: regole di scrittura, limiti, rotazione,
 //! registro, cascata, reti della piattaforma, cache e log senza segreti.
 
 use crate::config_v1::capture_logs;
@@ -1351,6 +1351,12 @@ async fn never_logs_secret_or_query() {
     );
     assert!(logs.contains(audit::WEBHOOK_SECRET_ROTATE));
     assert!(logs.contains("https://crm.example.com"));
+    assert!(logs.contains(&id), "id del webhook nel log");
+    // Il nome dell'applicazione (testo libero) sta nell'audit, non nel log.
+    assert!(
+        !logs.contains("Gestionale"),
+        "nome dell'applicazione nel log"
+    );
     let mut texts = vec![logs];
     for action in [
         audit::WEBHOOK_CREATE,

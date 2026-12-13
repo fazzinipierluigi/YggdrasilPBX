@@ -584,19 +584,23 @@ async fn writable_app(
     }
 }
 
-/// Audit di una scrittura e una riga di `debug!` con il soggetto (che porta
-/// la sola origine, mai l'URL intero né il segreto).
+/// Audit di una scrittura e una riga di `debug!` con l'azione, l'id del
+/// webhook e la sola origine: mai l'URL intero, il segreto né il nome
+/// dell'applicazione (testo libero, che sta già nel soggetto dell'audit).
 async fn audit_webhook(
     state: &AppState,
     tenant: &TenantContext,
     actor: &Actor,
     action: &str,
+    target: (&str, &str),
     subject: &str,
 ) {
+    let (webhook_id, url) = target;
     tracing::debug!(
         tenant = tenant.slug.as_str(),
         action,
-        subject,
+        webhook_id,
+        origin = origin_of(url),
         "scrittura di un webhook"
     );
     record_audit(state, tenant, actor, action, subject).await;
@@ -679,7 +683,15 @@ pub async fn create_webhook(
     .await?;
     written(state, tenant);
     let subject = subject_of(&app.name, &webhook.id, &webhook.url);
-    audit_webhook(state, tenant, actor, audit::WEBHOOK_CREATE, &subject).await;
+    audit_webhook(
+        state,
+        tenant,
+        actor,
+        audit::WEBHOOK_CREATE,
+        (&webhook.id, &webhook.url),
+        &subject,
+    )
+    .await;
     Ok(CreatedWebhook {
         webhook: build_view(webhook, &app.grants, 0, now),
         secret,
@@ -779,13 +791,37 @@ pub async fn update_webhook(
                 origin_of(&after.url)
             ));
         }
-        audit_webhook(state, tenant, actor, audit::WEBHOOK_UPDATE, &subject).await;
+        audit_webhook(
+            state,
+            tenant,
+            actor,
+            audit::WEBHOOK_UPDATE,
+            (&after.id, &after.url),
+            &subject,
+        )
+        .await;
     }
     let subject = subject_of(&app.name, &after.id, &after.url);
     if patch.enabled == Some(true) && (!before.enabled || before.suspended_at.is_some()) {
-        audit_webhook(state, tenant, actor, audit::WEBHOOK_ENABLE, &subject).await;
+        audit_webhook(
+            state,
+            tenant,
+            actor,
+            audit::WEBHOOK_ENABLE,
+            (&after.id, &after.url),
+            &subject,
+        )
+        .await;
     } else if patch.enabled == Some(false) && before.enabled {
-        audit_webhook(state, tenant, actor, audit::WEBHOOK_DISABLE, &subject).await;
+        audit_webhook(
+            state,
+            tenant,
+            actor,
+            audit::WEBHOOK_DISABLE,
+            (&after.id, &after.url),
+            &subject,
+        )
+        .await;
     }
     let current = find_webhook(tenant, app_id, webhook_id).await?;
     view_of(tenant, current, &app.grants).await
@@ -802,7 +838,7 @@ pub async fn delete_webhook(
     if !applications::can_write(actor) {
         return Err(ServiceError::Forbidden);
     }
-    let subject = with_admin_lock(&tenant.db, async {
+    let deleted = with_admin_lock(&tenant.db, async {
         let app = writable_app(state, tenant, actor, app_id).await?;
         let webhook = find_webhook(tenant, app_id, webhook_id).await?;
         // Prima il webhook: un tentativo in coda trova `webhook_missing`.
@@ -811,11 +847,23 @@ pub async fn delete_webhook(
             .await
             .map_err(ServiceError::internal)?;
         store::delete_for_webhook(&tenant.db, webhook_id).await?;
-        Ok(subject_of(&app.name, &webhook.id, &webhook.url))
+        Ok((
+            subject_of(&app.name, &webhook.id, &webhook.url),
+            webhook.url,
+        ))
     })
     .await?;
+    let (subject, url) = deleted;
     written(state, tenant);
-    audit_webhook(state, tenant, actor, audit::WEBHOOK_DELETE, &subject).await;
+    audit_webhook(
+        state,
+        tenant,
+        actor,
+        audit::WEBHOOK_DELETE,
+        (webhook_id, &url),
+        &subject,
+    )
+    .await;
     Ok(())
 }
 
@@ -873,7 +921,15 @@ pub async fn rotate_secret(
         "{}; keep_previous: {keep_previous}",
         subject_of(&app.name, &webhook.id, &webhook.url)
     );
-    audit_webhook(state, tenant, actor, audit::WEBHOOK_SECRET_ROTATE, &subject).await;
+    audit_webhook(
+        state,
+        tenant,
+        actor,
+        audit::WEBHOOK_SECRET_ROTATE,
+        (&webhook.id, &webhook.url),
+        &subject,
+    )
+    .await;
     let webhook = view_of(tenant, webhook, &app.grants).await?;
     Ok(CreatedWebhook { webhook, secret })
 }
@@ -982,7 +1038,15 @@ pub async fn ping_webhook(
         return Err(ServiceError::NotFound);
     }
     let subject = subject_of(&app.name, &webhook.id, &webhook.url);
-    audit_webhook(state, tenant, actor, audit::WEBHOOK_PING, &subject).await;
+    audit_webhook(
+        state,
+        tenant,
+        actor,
+        audit::WEBHOOK_PING,
+        (&webhook.id, &webhook.url),
+        &subject,
+    )
+    .await;
     Ok(delivery_detail(delivery, true))
 }
 
@@ -1051,6 +1115,7 @@ pub async fn retry_delivery(
         tenant,
         actor,
         audit::WEBHOOK_DELIVERY_RETRY,
+        (&webhook.id, &webhook.url),
         &subject,
     )
     .await;

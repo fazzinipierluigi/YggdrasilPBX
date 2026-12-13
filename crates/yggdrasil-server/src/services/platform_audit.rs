@@ -79,8 +79,9 @@ pub const SIP_TLS_RELOAD: &str = "sip_tls.reload";
 /// vengono qui: stanno nel log e in `last_error`.
 pub const SIP_TLS_CERT_CHANGED: &str = "sip_tls.cert_changed";
 
-/// Reti interne dei webhook sostituite (Fase 4, pezzo 9, spec §13); il
-/// soggetto è il numero di reti.
+/// Reti interne dei webhook sostituite (Fase 4, pezzo 9, spec §13, §16); il
+/// soggetto è l'elenco nuovo, ogni rete con i suoi tenant
+/// (`10.0.0.0/8 [acme, beta]; 192.168.0.0/16 [tutti]`), o `nessuna`.
 pub const WEBHOOKS_NETWORKS_SET: &str = "webhooks.networks.set";
 
 /// Azioni dell'amministratore della piattaforma sugli utenti di un tenant
