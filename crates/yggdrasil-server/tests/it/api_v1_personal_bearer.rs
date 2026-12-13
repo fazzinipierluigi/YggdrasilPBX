@@ -15,12 +15,13 @@ use axum::http::{Request, StatusCode, header};
 use mongodb::bson::{DateTime, Document, doc};
 use serde_json::{Value, json};
 use std::net::IpAddr;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, assign_roles};
 use yggdrasil_auth::app_token::APP_TOKENS_COLLECTION;
 use yggdrasil_auth::personal_token::PERSONAL_TOKENS_COLLECTION;
 use yggdrasil_server::services::actor::Actor;
+use yggdrasil_server::services::api_limits::ApiLimits;
 use yggdrasil_server::services::audit;
 use yggdrasil_server::services::personal_tokens::{
     self, CreatedPersonalToken, NewPersonalToken, limit_key,
@@ -516,8 +517,10 @@ async fn rejection_codes() {
                 .await
             }
         }
-        cases.push((case, token.value));
+        cases.push((case, token.token.id, token.value));
     }
+    // Secchielli vuotati: quelli che ci saranno vengono dai rifiuti.
+    *fx.state.security.api_limits.lock().unwrap() = ApiLimits::default();
     let expected = [
         ("expired", StatusCode::UNAUTHORIZED, "token_expired"),
         ("revoked", StatusCode::UNAUTHORIZED, "token_revoked"),
@@ -529,7 +532,7 @@ async fn rejection_codes() {
             "password_change_required",
         ),
     ];
-    for ((case, value), (name, status, code)) in cases.iter().zip(expected) {
+    for ((case, _, value), (name, status, code)) in cases.iter().zip(expected) {
         assert_eq!(*case, name);
         let reply = bearer(&fx, "GET", "/api/v1/credential", value, None).await;
         assert_eq!(reply.status, status, "{case}: {}", reply.body);
@@ -541,6 +544,19 @@ async fn rejection_codes() {
     // I rifiuti dopo il segreto giusto non vanno al rilevamento.
     settle().await;
     assert_eq!(api_events(&fx), 0);
+    // Consumano invece il secchiello `personal:<id>`: cinque chiavi, e un
+    // gettone chiesto con la chiave di ciascun token non ne crea altre.
+    {
+        let mut limits = fx.state.security.api_limits.lock().unwrap();
+        assert_eq!(limits.tracked(), cases.len());
+        for (case, token_id, _) in &cases {
+            assert!(
+                limits.check(&limit_key(token_id), Instant::now()).is_ok(),
+                "{case}"
+            );
+            assert_eq!(limits.tracked(), cases.len(), "{case}");
+        }
+    }
 
     // Utente cancellato (il documento del token resta) e segreto sbagliato:
     // `unauthenticated`, al rilevamento.
