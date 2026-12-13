@@ -248,19 +248,11 @@ fn my_tokens_empty_state_and_missing_permission() {
     reply(&mut app, Section::MyTokens, Fetch::List, to_json(&empty));
     let out = screen(&app);
     assert!(out.contains(texts::NO_TOKENS), "{out}");
-    // Senza `PersonalTokens: Scrittura` il modulo non si apre: il testo del
-    // pannello.
+    // Senza `PersonalTokens: Scrittura` il tasto `n` non c'è né agisce.
+    let keys = screen(&app).lines().last().unwrap_or_default().to_string();
+    assert!(!keys.contains("n nuovo"), "{keys}");
     let actions = press(&mut app, KeyCode::Char('n'));
-    assert!(matches!(
-        actions.as_slice(),
-        [Action::Call {
-            purpose: Purpose::Manage(Section::MyTokens, Fetch::NewForm),
-            ..
-        }]
-    ));
-    reply(&mut app, Section::MyTokens, Fetch::NewForm, to_json(&empty));
-    let out = screen(&app);
-    assert!(out.contains(texts::CREATE_NEEDS_PERMISSION), "{out}");
+    assert!(actions.is_empty(), "{actions:?}");
     assert!(app.overlays.is_empty());
 }
 
@@ -603,4 +595,181 @@ fn admin_cannot_revoke_above_own_levels_and_reads_only_with_elenco() {
     let keys = screen(&app).lines().last().unwrap_or_default().to_string();
     assert!(!keys.contains("Invio apri"), "{keys}");
     assert!(!keys.contains("d revoca"), "{keys}");
+}
+
+fn tick(app: &mut App) -> Vec<Action> {
+    app.on_tick(std::time::Instant::now())
+}
+
+fn list_ops(actions: &[Action]) -> Vec<Op> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Call {
+                purpose: Purpose::Manage(_, Fetch::List),
+                op,
+            } => Some(op.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn admin_list_loads_more_pages_with_the_cursor() {
+    let mut app = tenant(Permissions::all(AccessLevel::Scrittura));
+    open(&mut app, texts::PAGE_TITLE_ADMIN);
+    reply(
+        &mut app,
+        Section::PersonalTokens,
+        Fetch::List,
+        to_json(&admin_page()),
+    );
+    let keys = screen(&app).lines().last().unwrap_or_default().to_string();
+    assert!(keys.contains("m altri"), "{keys}");
+    press(&mut app, KeyCode::Char('m'));
+    let ops = list_ops(&tick(&mut app));
+    assert_eq!(
+        ops,
+        vec![Op::PersonalTokensList {
+            user_id: String::new(),
+            status: String::new(),
+            after: "cursore".to_string(),
+        }]
+    );
+    // Seconda pagina senza altre: `m` non fa niente, `p` torna alla prima.
+    let last = PersonalTokensPage {
+        next_after: None,
+        ..admin_page()
+    };
+    reply(
+        &mut app,
+        Section::PersonalTokens,
+        Fetch::List,
+        to_json(&last),
+    );
+    press(&mut app, KeyCode::Char('m'));
+    assert!(list_ops(&tick(&mut app)).is_empty());
+    press(&mut app, KeyCode::Char('p'));
+    let ops = list_ops(&tick(&mut app));
+    assert!(matches!(
+        ops.as_slice(),
+        [Op::PersonalTokensList { after, .. }] if after.is_empty()
+    ));
+}
+
+#[test]
+fn admin_filters_by_user_and_status_go_to_the_server() {
+    let mut app = tenant(Permissions::all(AccessLevel::Scrittura));
+    open(&mut app, texts::PAGE_TITLE_ADMIN);
+    reply(
+        &mut app,
+        Section::PersonalTokens,
+        Fetch::List,
+        to_json(&admin_page()),
+    );
+    let keys = screen(&app).lines().last().unwrap_or_default().to_string();
+    assert!(
+        keys.contains("u utente") && keys.contains("s stato"),
+        "{keys}"
+    );
+    press(&mut app, KeyCode::Char('u'));
+    let out = screen(&app);
+    assert!(out.contains("Mario Rossi (mrossi)"), "{out}");
+    assert_eq!(
+        list_ops(&tick(&mut app)),
+        vec![Op::PersonalTokensList {
+            user_id: "u1".to_string(),
+            status: String::new(),
+            after: String::new(),
+        }]
+    );
+    reply(
+        &mut app,
+        Section::PersonalTokens,
+        Fetch::List,
+        to_json(&admin_page()),
+    );
+    press(&mut app, KeyCode::Char('s'));
+    assert_eq!(
+        list_ops(&tick(&mut app)),
+        vec![Op::PersonalTokensList {
+            user_id: "u1".to_string(),
+            status: "active".to_string(),
+            after: String::new(),
+        }]
+    );
+    // Un filtro nuovo riparte dalla prima pagina.
+    reply(
+        &mut app,
+        Section::PersonalTokens,
+        Fetch::List,
+        to_json(&admin_page()),
+    );
+    press(&mut app, KeyCode::Char('m'));
+    tick(&mut app);
+    reply(
+        &mut app,
+        Section::PersonalTokens,
+        Fetch::List,
+        to_json(&admin_page()),
+    );
+    press(&mut app, KeyCode::Char('s'));
+    let ops = list_ops(&tick(&mut app));
+    assert!(matches!(
+        ops.as_slice(),
+        [Op::PersonalTokensList { status, after, .. }] if status == "expired" && after.is_empty()
+    ));
+}
+
+#[test]
+fn my_tokens_load_more_with_the_cursor() {
+    let mut app = tenant(Permissions::default());
+    open(&mut app, texts::PAGE_TITLE_MINE);
+    let page = MyTokensPage {
+        next_after: Some("c2".to_string()),
+        ..mine(true)
+    };
+    reply(&mut app, Section::MyTokens, Fetch::List, to_json(&page));
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(
+        list_ops(&tick(&mut app)),
+        vec![Op::MyTokensList {
+            after: "c2".to_string()
+        }]
+    );
+}
+
+#[test]
+fn all_permissions_sends_no_grants() {
+    let mut app = tenant(Permissions::default());
+    open(&mut app, texts::PAGE_TITLE_MINE);
+    reply(
+        &mut app,
+        Section::MyTokens,
+        Fetch::List,
+        to_json(&mine(true)),
+    );
+    press(&mut app, KeyCode::Char('n'));
+    reply(
+        &mut app,
+        Section::MyTokens,
+        Fetch::NewForm,
+        to_json(&mine(true)),
+    );
+    let Some(Overlay::Form(overlay)) = app.overlays.last_mut() else {
+        panic!("modulo atteso");
+    };
+    overlay.form.field_mut("g00").unwrap().value = "Lettura".to_string();
+    let actions = press(&mut app, KeyCode::Enter);
+    let [
+        Action::Call {
+            op: Op::MyTokenCreate { input },
+            ..
+        },
+    ] = actions.as_slice()
+    else {
+        panic!("invio atteso: {actions:?}");
+    };
+    assert!(input.all_permissions);
+    assert!(input.grants.is_empty(), "{:?}", input.grants);
 }

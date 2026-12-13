@@ -32,7 +32,7 @@ use crate::ui::app::{Ctx, FormOverlay, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{centered, error_style, hint_spans, muted_style, popup, wrapped};
-use crate::ui::manage::{Kind, fit, form_overlay, heading, item};
+use crate::ui::manage::{Filter, Kind, fit, form_overlay, heading, item};
 use crate::ui::roles::{GRANT_FIELDS, grants_of, level_options};
 use crate::ui::shell::Section;
 
@@ -107,15 +107,21 @@ pub fn op(modules: &[String], form: &Form) -> Result<Op, ManageError> {
         .value("days")
         .parse::<u32>()
         .map_err(|_| ManageError::at("days", texts::INVALID_EXPIRES))?;
-    let grants = grants_of(form, modules)
-        .into_iter()
-        .map(|grant| (grant.module, level_label(grant.level).to_string()))
-        .collect();
+    let all_permissions = form.value("all") != "false";
+    // Con «tutti i miei permessi» i campi dei moduli non contano.
+    let grants = if all_permissions {
+        Vec::new()
+    } else {
+        grants_of(form, modules)
+            .into_iter()
+            .map(|grant| (grant.module, level_label(grant.level).to_string()))
+            .collect()
+    };
     Ok(Op::MyTokenCreate {
         input: NewPersonalTokenInput {
             label,
             days,
-            all_permissions: form.value("all") != "false",
+            all_permissions,
             grants,
             me_access: form.value("me_access") != "false",
         },
@@ -245,7 +251,7 @@ fn visible(items: &[PersonalTokenRow], query: &str) -> Vec<PersonalTokenRow> {
 fn partial(next_after: &Option<String>) -> Vec<Line<'static>> {
     if next_after.is_some() {
         return vec![Line::styled(
-            "Elenco parziale: gli altri token non sono mostrati.",
+            "Elenco parziale: m apre gli altri token.",
             muted_style(),
         )];
     }
@@ -371,6 +377,20 @@ impl Kind for MyTokens {
         }
     }
 
+    fn list_op_for(after: &str, _filters: &[String]) -> Op {
+        Op::MyTokensList {
+            after: after.to_string(),
+        }
+    }
+
+    fn next_after(list: &MyTokensPage) -> Option<String> {
+        list.next_after.clone()
+    }
+
+    fn can_create(list: &MyTokensPage) -> bool {
+        list.can_create
+    }
+
     fn rows(list: &MyTokensPage) -> &[PersonalTokenRow] {
         &list.items
     }
@@ -480,6 +500,43 @@ impl Kind for PersonalTokens {
         Op::PersonalTokenGet {
             id: key.to_string(),
         }
+    }
+
+    /// Utente e stato: li applica il server, la ricerca `/` filtra la pagina.
+    fn filters(list: &PersonalTokensPage) -> Vec<Filter> {
+        let mut users = vec![(String::new(), texts::FILTER_ALL_USERS.to_string())];
+        users.extend(list.users.iter().cloned());
+        let mut statuses = vec![(String::new(), texts::FILTER_ALL_STATUSES.to_string())];
+        statuses.extend(
+            ["active", "expired", "revoked"]
+                .map(|status| (status.to_string(), texts::status_label(status).to_string())),
+        );
+        vec![
+            Filter {
+                key: "u",
+                label: texts::FILTER_USER,
+                hint: "utente",
+                options: users,
+            },
+            Filter {
+                key: "s",
+                label: texts::FILTER_STATUS,
+                hint: "stato",
+                options: statuses,
+            },
+        ]
+    }
+
+    fn list_op_for(after: &str, filters: &[String]) -> Op {
+        Op::PersonalTokensList {
+            user_id: filters.first().cloned().unwrap_or_default(),
+            status: filters.get(1).cloned().unwrap_or_default(),
+            after: after.to_string(),
+        }
+    }
+
+    fn next_after(list: &PersonalTokensPage) -> Option<String> {
+        list.next_after.clone()
     }
 
     fn rows(list: &PersonalTokensPage) -> &[PersonalTokenRow] {

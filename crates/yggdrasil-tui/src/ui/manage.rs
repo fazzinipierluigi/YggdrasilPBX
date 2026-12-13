@@ -83,6 +83,20 @@ pub enum Fetch {
     ListMore,
 }
 
+/// Filtro dell'elenco che si manda al server: un tasto lo fa scorrere fra
+/// le opzioni (la prima è «tutti», con valore vuoto).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filter {
+    /// Tasto che cambia l'opzione («u»).
+    pub key: &'static str,
+    /// Nome del filtro sopra l'elenco («Utente»).
+    pub label: &'static str,
+    /// Testo del tasto nella barra («utente»).
+    pub hint: &'static str,
+    /// Valore e testo di ogni opzione.
+    pub options: Vec<(String, String)>,
+}
+
 /// Creazione o modifica (con la chiave dell'elemento) di un modulo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Save {
@@ -289,6 +303,23 @@ pub trait Kind: Clone + fmt::Debug {
     /// Livello che apre il dettaglio (le classi si vedono con `Elenco`).
     const DETAIL_LEVEL: AccessLevel = AccessLevel::Lettura;
     fn list_op() -> Op;
+    /// Filtri dell'elenco lato server (le opzioni vengono dalla risposta).
+    fn filters(_list: &Self::List) -> Vec<Filter> {
+        Vec::new()
+    }
+    /// Richiesta dell'elenco alla pagina dopo il cursore `after` (vuoto: la
+    /// prima) con i valori dei filtri, nell'ordine di [`Kind::filters`].
+    fn list_op_for(_after: &str, _filters: &[String]) -> Op {
+        Self::list_op()
+    }
+    /// Cursore della pagina successiva: `m` la apre, `p` torna indietro.
+    fn next_after(_list: &Self::List) -> Option<String> {
+        None
+    }
+    /// L'elenco letto permette di creare (`n`).
+    fn can_create(_list: &Self::List) -> bool {
+        true
+    }
     fn detail_op(key: &str) -> Op;
     fn rows(list: &Self::List) -> &[Self::Row];
     /// Righe che corrispondono alla ricerca, nell'ordine a video.
@@ -561,6 +592,11 @@ pub struct Manage<K: Kind> {
     pending: Option<Pending>,
     /// Numero della prossima apertura di un dettaglio.
     next_detail: u32,
+    /// Cursori delle pagine aperte dopo la prima (l'ultimo è la pagina
+    /// mostrata).
+    cursors: Vec<String>,
+    /// Opzione scelta di ogni filtro di [`Kind::filters`].
+    chosen: Vec<usize>,
 }
 
 impl<K: Kind> Default for Manage<K> {
@@ -610,7 +646,91 @@ impl<K: Kind> Manage<K> {
             detail: None,
             pending: None,
             next_detail: 0,
+            cursors: Vec::new(),
+            chosen: Vec::new(),
         }
+    }
+
+    /// Richiesta dell'elenco con la pagina e i filtri attuali.
+    fn list_request(&self) -> Op {
+        let after = self.cursors.last().map_or("", String::as_str);
+        let values: Vec<String> = self.list.as_ref().map_or_else(Vec::new, |list| {
+            K::filters(list)
+                .iter()
+                .enumerate()
+                .map(|(index, filter)| {
+                    let at = self.chosen.get(index).copied().unwrap_or(0);
+                    filter
+                        .options
+                        .get(at)
+                        .map(|(value, _)| value.clone())
+                        .unwrap_or_default()
+                })
+                .collect()
+        });
+        K::list_op_for(after, &values)
+    }
+
+    /// Tasto di pagina o di filtro dell'elenco: cambia la richiesta e
+    /// riparte da lì.
+    fn list_navigation(&mut self, code: KeyCode) -> bool {
+        let KeyCode::Char(c) = code else {
+            return false;
+        };
+        let Some(list) = &self.list else {
+            return false;
+        };
+        let changed = if c == 'm'
+            && let Some(next) = K::next_after(list)
+        {
+            self.cursors.push(next);
+            true
+        } else if c == 'p' && !self.cursors.is_empty() {
+            self.cursors.pop();
+            true
+        } else if let Some(index) = K::filters(list)
+            .iter()
+            .position(|filter| filter.key.starts_with(c))
+        {
+            let count = K::filters(list)[index].options.len().max(1);
+            if self.chosen.len() <= index {
+                self.chosen.resize(index + 1, 0);
+            }
+            self.chosen[index] = (self.chosen[index] + 1) % count;
+            self.cursors.clear();
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.selected = 0;
+            self.poll.force();
+        }
+        changed
+    }
+
+    /// Riga con i filtri scelti e la pagina, sopra l'elenco.
+    fn navigation_line(&self, list: &K::List) -> Option<Line<'static>> {
+        let filters = K::filters(list);
+        if filters.is_empty() && self.cursors.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = filters
+            .iter()
+            .enumerate()
+            .map(|(index, filter)| {
+                let at = self.chosen.get(index).copied().unwrap_or(0);
+                let shown = filter
+                    .options
+                    .get(at)
+                    .map_or("", |(_, label)| label.as_str());
+                format!("{}: {shown}", filter.label)
+            })
+            .collect();
+        if !self.cursors.is_empty() {
+            parts.push(format!("Pagina {}", self.cursors.len() + 1));
+        }
+        Some(Line::styled(parts.join("   "), muted_style()))
     }
 
     fn call(fetch: Fetch, op: Op) -> Action {
@@ -646,7 +766,7 @@ impl<K: Kind> Manage<K> {
         let mut actions = Vec::new();
         let permissions = permissions(ctx);
         if self.poll.due(ctx.now) {
-            actions.push(Self::call(Fetch::List, K::list_op()));
+            actions.push(Self::call(Fetch::List, self.list_request()));
             if let Some(op) = K::list_more_op(&permissions) {
                 actions.push(Self::call(Fetch::ListMore, op));
             }
@@ -856,7 +976,13 @@ impl<K: Kind> Manage<K> {
                     });
                     return Effects::actions(self.tick(ctx));
                 }
-                KeyCode::Char('n') if can_write && K::EDITABLE && K::CREATABLE => {
+                code if self.list_navigation(code) => return Effects::default(),
+                KeyCode::Char('n')
+                    if can_write
+                        && K::EDITABLE
+                        && K::CREATABLE
+                        && self.list.as_ref().is_none_or(K::can_create) =>
+                {
                     return self.open_new();
                 }
                 code if can_write => {
@@ -1153,7 +1279,20 @@ impl<K: Kind> Manage<K> {
             if can_read && current.is_some() {
                 keys.push(("Invio", "apri"));
             }
-            if can_write && K::EDITABLE && K::CREATABLE {
+            if let Some(list) = &self.list {
+                if K::next_after(list).is_some() {
+                    keys.push(("m", "altri"));
+                }
+                if !self.cursors.is_empty() {
+                    keys.push(("p", "precedenti"));
+                }
+                keys.extend(K::filters(list).iter().map(|f| (f.key, f.hint)));
+            }
+            if can_write
+                && K::EDITABLE
+                && K::CREATABLE
+                && self.list.as_ref().is_none_or(K::can_create)
+            {
                 keys.push(("n", "nuovo"));
                 keys.extend(K::list_hints());
             }
@@ -1261,6 +1400,7 @@ impl<K: Kind> Manage<K> {
         let total = K::rows(list).len();
         if total == 0 {
             let can_write = K::access(ctx) >= AccessLevel::Scrittura;
+            lines.extend(self.navigation_line(list));
             lines.push(heading(K::EMPTY_TITLE));
             lines.push(Line::raw(if can_write {
                 K::EMPTY_WRITE
@@ -1286,6 +1426,7 @@ impl<K: Kind> Manage<K> {
             ));
         }
         lines.push(Line::from(count));
+        lines.extend(self.navigation_line(list));
         lines.extend(K::summary(list));
         if visible.is_empty() {
             lines.push(Line::raw(""));
