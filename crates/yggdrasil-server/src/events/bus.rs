@@ -59,6 +59,12 @@ pub struct ProtocolTimings {
     /// Tempo massimo di ogni scrittura sul socket: oltre, il client non
     /// legge e la connessione si abbandona senza chiusura.
     pub write: Duration,
+    /// Silenzio dopo il quale la Web CTI manda `heartbeat` (spec Fase 4
+    /// pezzo 11, §10.3).
+    pub heartbeat: Duration,
+    /// Finestra in cui la Web CTI unisce gli avvisi vicini in un solo
+    /// `changed` (§10.3).
+    pub coalesce: Duration,
 }
 
 impl Default for ProtocolTimings {
@@ -69,6 +75,8 @@ impl Default for ProtocolTimings {
             idle: Duration::from_secs(75),
             recheck: Duration::from_secs(30),
             write: Duration::from_secs(10),
+            heartbeat: Duration::from_secs(25),
+            coalesce: Duration::from_millis(200),
         }
     }
 }
@@ -466,6 +474,11 @@ impl EventBus {
         }
     }
 
+    /// ARI raggiungibile o no, senza copiare l'istantanea.
+    pub fn available(&self) -> bool {
+        self.state().available
+    }
+
     /// Lo stato dell'interno `extension` del tenant nell'istantanea (lo
     /// stesso di [`super::extensions::ExtensionTracker::state_of`]). `None`
     /// se l'interno non c'è o se ARI non è raggiungibile (stato vecchio).
@@ -523,6 +536,18 @@ impl EventBus {
         tenant: &str,
         credential_key: &str,
     ) -> Result<ConnectionGuard, Close> {
+        self.try_connect_limited(tenant, credential_key, MAX_CONNECTIONS_PER_CREDENTIAL)
+    }
+
+    /// Come [`EventBus::try_connect`], con un tetto per chiave scelto da chi
+    /// chiama (la Web CTI ne ammette 5 per utente, chiave `cti:<user_id>`);
+    /// il tetto per tenant resta quello di oggi.
+    pub fn try_connect_limited(
+        &self,
+        tenant: &str,
+        credential_key: &str,
+        max_per_key: usize,
+    ) -> Result<ConnectionGuard, Close> {
         let mut connections = self.connections();
         let by_credential = connections
             .per_credential
@@ -530,9 +555,7 @@ impl EventBus {
             .copied()
             .unwrap_or(0);
         let by_tenant = connections.per_tenant.get(tenant).copied().unwrap_or(0);
-        if by_credential >= MAX_CONNECTIONS_PER_CREDENTIAL
-            || by_tenant >= MAX_CONNECTIONS_PER_TENANT
-        {
+        if by_credential >= max_per_key || by_tenant >= MAX_CONNECTIONS_PER_TENANT {
             return Err(Close::TOO_MANY_CONNECTIONS);
         }
         *connections
@@ -617,6 +640,31 @@ mod tests {
 
     fn ids(events: &[Arc<PublishedEvent>]) -> Vec<&str> {
         events.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    /// Il tetto per chiave è quello passato; il tetto per tenant resta.
+    #[test]
+    fn try_connect_limited_caps_per_key() {
+        let bus = EventBus::default();
+        let guards: Vec<_> = (0..3)
+            .map(|_| bus.try_connect_limited("acme", "cti:u1", 3).unwrap())
+            .collect();
+        assert_eq!(
+            bus.try_connect_limited("acme", "cti:u1", 3).err(),
+            Some(Close::TOO_MANY_CONNECTIONS)
+        );
+        // Un'altra chiave passa; la stessa con un tetto più alto pure.
+        let _other = bus.try_connect_limited("acme", "cti:u2", 3).unwrap();
+        let _higher = bus.try_connect_limited("acme", "cti:u1", 4).unwrap();
+        // Liberato un posto, la chiave riparte.
+        drop(guards);
+        assert!(bus.try_connect_limited("acme", "cti:u1", 3).is_ok());
+        // `try_connect` resta al tetto di oggi.
+        let bus = EventBus::default();
+        let _held: Vec<_> = (0..MAX_CONNECTIONS_PER_CREDENTIAL)
+            .map(|_| bus.try_connect("acme", "user:1").unwrap())
+            .collect();
+        assert!(bus.try_connect("acme", "user:1").is_err());
     }
 
     #[test]

@@ -482,7 +482,8 @@ async fn every_panel_route_exists_and_refuses_bearer() {
 
     let _ = yggdrasil_server::panel_files::router;
     let _ = yggdrasil_server::panel_files::platform_router;
-    let all_routes: Vec<&str> = inventory::iter::<PanelRoute>()
+    let _ = yggdrasil_server::cti_routes::router;
+    let routes: Vec<&str> = inventory::iter::<PanelRoute>()
         .map(|route| {
             assert!(
                 !route.reason.trim().is_empty(),
@@ -491,20 +492,6 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             );
             route.route
         })
-        .collect();
-    // Le due rotte interne della Web CTI (WebSocket e audio della segreteria,
-    // pezzo 11) rispondono con lo stato HTTP del loro controllo d'accesso, non
-    // con il 200 dei file: le prova `cti_routes` (Bearer 401, cookie, origine).
-    // Qui basta che siano dichiarate.
-    for cti in [
-        "GET /{tenant}/cti/events",
-        "GET /{tenant}/cti/voicemail/{id}/audio",
-    ] {
-        assert!(all_routes.contains(&cti), "{cti} non dichiarata");
-    }
-    let routes: Vec<&str> = all_routes
-        .into_iter()
-        .filter(|route| !route.contains(" /{tenant}/cti/"))
         .collect();
     for wanted in [
         "GET /{tenant}/contacts/export",
@@ -596,10 +583,11 @@ async fn every_panel_route_exists_and_refuses_bearer() {
     // vogliono un oggetto che esista: con i valori fittizi la rotta c'è se
     // risponde con il suo stato (404 dell'oggetto, 400 del PUT senza
     // multipart) e non con quello di una rotta assente, provato qui sotto.
-    // L'insieme è esattamente quello delle sei rotte della spec §16: una
+    // L'insieme è esattamente quello delle sei rotte della spec §16 più quelle
+    // della Web CTI: una
     // rotta nuova con parametri va aggiunta qui. Con i dati veri le prova
     // `api_v1_call_apps_inventory::panel_routes_stay`.
-    let with_object: [(&str, StatusCode); 6] = [
+    let with_object: [(&str, StatusCode); 8] = [
         ("GET /{tenant}/sounds/{name}/file", StatusCode::NOT_FOUND),
         ("PUT /{tenant}/sounds/{name}/file", StatusCode::BAD_REQUEST),
         ("GET /{tenant}/recordings/{id}/audio", StatusCode::NOT_FOUND),
@@ -615,6 +603,14 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download",
             StatusCode::NOT_FOUND,
         ),
+        // Web CTI (pezzo 11): con la sessione di un utente senza interno
+        // l'audio dà 404; senza l'upgrade WebSocket gli avvisi danno 400,
+        // dopo i controlli d'accesso (che `cti_routes` prova uno per uno).
+        (
+            "GET /{tenant}/cti/voicemail/{id}/audio",
+            StatusCode::NOT_FOUND,
+        ),
+        ("GET /{tenant}/cti/events", StatusCode::BAD_REQUEST),
     ];
     let mut parametric: Vec<&str> = routes
         .iter()
@@ -624,7 +620,11 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         })
         .collect();
     parametric.sort_unstable();
-    let mut expected: Vec<&str> = with_object.iter().map(|(route, _)| *route).collect();
+    let mut expected: Vec<&str> = with_object
+        .iter()
+        .map(|(route, _)| *route)
+        .filter(|route| route.replace("{tenant}", "").contains('{'))
+        .collect();
     expected.sort_unstable();
     assert_eq!(parametric, expected, "rotte del pannello con parametri");
     // Una rotta che non c'è risponde in un altro modo (stato, tipo o
