@@ -5,6 +5,9 @@
 //! parametro, un campo del corpo o una colonna del CSV; un id non proprio,
 //! inesistente o malformato dà lo stesso 404. Un'applicazione riceve 403
 //! `user_required`, un token personale senza `me_access` 403 `forbidden`.
+//! L'attore dell'audit è quello della credenziale
+//! ([`super::V1Caller::audit_name`]): `personale:<user_id>:<token_id>` per
+//! un token personale (spec §15).
 
 use super::contacts::{
     BulkDeleteBody, ContactDetail, ContactInput, ContactListQuery, ContactPatchInput, DeletedBody,
@@ -200,7 +203,14 @@ pub async fn create(
     me: V1Me,
     V1Json(body): V1Json<ContactInput>,
 ) -> Result<(StatusCode, Json<SavedContactBody>), ApiError> {
-    let saved = service::create(&state, &me.ctx, &me.user_id, body.into()).await?;
+    let saved = service::create(
+        &state,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
+        body.into(),
+    )
+    .await?;
     Ok((
         StatusCode::CREATED,
         Json(saved_body(&state, &me, saved).await),
@@ -250,7 +260,15 @@ pub async fn patch(
     Path(id): Path<String>,
     V1Json(body): V1Json<ContactPatchInput>,
 ) -> Result<Json<SavedContactBody>, ApiError> {
-    let saved = service::update(&state, &me.ctx, &me.user_id, &id, body.into()).await?;
+    let saved = service::update(
+        &state,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
+        &id,
+        body.into(),
+    )
+    .await?;
     Ok(Json(saved_body(&state, &me, saved).await))
 }
 
@@ -272,7 +290,7 @@ pub async fn delete_one(
     me: V1Me,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    service::delete(&state, &me.ctx, &me.user_id, &id).await?;
+    service::delete(&state, &me.ctx, &me.user_id, &me.caller.audit_name(), &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -295,7 +313,14 @@ pub async fn bulk_delete(
     me: V1Me,
     V1Json(body): V1Json<BulkDeleteBody>,
 ) -> Result<Json<DeletedBody>, ApiError> {
-    let deleted = service::delete_many(&state, &me.ctx, &me.user_id, &body.ids).await?;
+    let deleted = service::delete_many(
+        &state,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
+        &body.ids,
+    )
+    .await?;
     Ok(Json(DeletedBody { deleted }))
 }
 
@@ -324,7 +349,8 @@ pub async fn delete_all(
         }
         .into());
     }
-    let deleted = service::delete_all(&state, &me.ctx, &me.user_id).await?;
+    let deleted =
+        service::delete_all(&state, &me.ctx, &me.user_id, &me.caller.audit_name()).await?;
     Ok(Json(DeletedBody { deleted }))
 }
 
@@ -367,7 +393,14 @@ pub async fn export(
     me: V1Me,
     V1Query(query): V1Query<ExportQuery>,
 ) -> Result<Response, ApiError> {
-    let bytes = service::export_csv(&state, &me.ctx, &me.user_id, &query.q).await?;
+    let bytes = service::export_csv(
+        &state,
+        &me.ctx,
+        &me.user_id,
+        &me.caller.audit_name(),
+        &query.q,
+    )
+    .await?;
     Ok(csv_download(
         crate::panel_files::personal_export_filename(),
         bytes,
@@ -401,6 +434,7 @@ pub async fn import(
         &state,
         &me.ctx,
         &me.user_id,
+        &me.caller.audit_name(),
         &body,
         query.mode,
         query.dry_run,
@@ -451,6 +485,7 @@ pub async fn settings_patch(
         &state,
         &me.ctx,
         owner,
+        &me.caller.audit_name(),
         PersonalSettingsPatch {
             caller_name: body.caller_name,
             phone_directory: body.phone_directory,

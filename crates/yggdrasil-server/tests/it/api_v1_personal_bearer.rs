@@ -805,6 +805,90 @@ async fn audit_actor_personal() {
     );
 }
 
+/// Spec §15 (Ruling T3-a): anche le scritture sui propri dati (contatti
+/// personali, scelte, export) fatte con un token personale hanno l'attore
+/// `personale:<user_id>:<token_id>`; con la sessione resta lo `user_id`.
+#[tokio::test]
+async fn audit_actor_personal_contacts() {
+    let fx = fixture().await;
+    let (id, actor) = token_user(&fx, "mario").await;
+    let token = personal_token(&fx, &actor, None, true).await;
+    let expected = audit::personal_token_actor(&id, &token.token.id);
+    let contact =
+        json!({"first_name": "Anna", "numbers": [{"type": "casa", "number": "+39 02 12345678"}]});
+
+    let reply = bearer(
+        &fx,
+        "POST",
+        "/api/v1/me/contacts",
+        &token.value,
+        Some(contact.clone()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let contact_id = reply.body["id"].as_str().unwrap().to_string();
+    let uri = format!("/api/v1/me/contacts/{contact_id}");
+    let reply = bearer(
+        &fx,
+        "PATCH",
+        &uri,
+        &token.value,
+        Some(json!({"notes": "x"})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let reply = bearer(
+        &fx,
+        "PATCH",
+        "/api/v1/me/settings",
+        &token.value,
+        Some(json!({"caller_name": true})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let reply = bearer(&fx, "GET", "/api/v1/me/contacts/export", &token.value, None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let reply = bearer(&fx, "DELETE", &uri, &token.value, None).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+
+    // Con la sessione: lo `user_id`, come prima.
+    let cookie = cookie_of(&fx, &id).await;
+    let reply = send(
+        &fx,
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/me/contacts")
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(contact.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+
+    let entries = audit::list(&fx.tenant.db).await.unwrap();
+    let actors = |action: &str| -> Vec<String> {
+        entries
+            .iter()
+            .filter(|entry| entry.action == action)
+            .map(|entry| entry.user.clone())
+            .collect()
+    };
+    let mut created = actors(audit::PERSONAL_CONTACT_CREATE);
+    created.sort();
+    let mut wanted = vec![expected.clone(), id.clone()];
+    wanted.sort();
+    assert_eq!(created, wanted);
+    for action in [
+        audit::PERSONAL_CONTACT_UPDATE,
+        audit::PERSONAL_SETTINGS_UPDATE,
+        audit::PERSONAL_CONTACTS_EXPORT,
+        audit::PERSONAL_CONTACT_DELETE,
+    ] {
+        assert_eq!(actors(action), std::slice::from_ref(&expected), "{action}");
+    }
+}
+
 // ------------------------------------------------------------------ log
 
 /// Review Focus 5: creazione, uso, segreto sbagliato, token revocato,

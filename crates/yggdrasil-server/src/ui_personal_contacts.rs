@@ -123,6 +123,7 @@ fn personal_settings_save(tenant: String, caller_name: bool) -> ManageFuture<Per
             &state,
             &context,
             &owner,
+            &owner,
             service::PersonalSettingsPatch {
                 caller_name: Some(caller_name),
                 phone_directory: None,
@@ -146,6 +147,7 @@ fn personal_phone_directory_save(
         service::settings_set(
             &state,
             &context,
+            &owner,
             &owner,
             service::PersonalSettingsPatch {
                 caller_name: None,
@@ -206,9 +208,9 @@ fn personal_contact_save(
         let (state, context, owner) = self_call(&tenant).await?;
         let form = parse_form(&payload)?;
         let result = if id.trim().is_empty() {
-            service::create(&state, &context, &owner, fields_of(form)).await
+            service::create(&state, &context, &owner, &owner, fields_of(form)).await
         } else {
-            service::update(&state, &context, &owner, &id, patch_of(form)).await
+            service::update(&state, &context, &owner, &owner, &id, patch_of(form)).await
         };
         result.map(saved).map_err(service_error)
     })
@@ -217,7 +219,7 @@ fn personal_contact_save(
 fn personal_contact_delete(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
         let (state, context, owner) = self_call(&tenant).await?;
-        service::delete(&state, &context, &owner, &id)
+        service::delete(&state, &context, &owner, &owner, &id)
             .await
             .map_err(service_error)?;
         redirect_to(&format!(
@@ -237,7 +239,7 @@ fn personal_contacts_delete(tenant: String, ids: String) -> ManageFuture<u64> {
             .filter(|id| !id.is_empty())
             .map(str::to_string)
             .collect();
-        service::delete_many(&state, &context, &owner, &ids)
+        service::delete_many(&state, &context, &owner, &owner, &ids)
             .await
             .map_err(service_error)
     })
@@ -246,7 +248,7 @@ fn personal_contacts_delete(tenant: String, ids: String) -> ManageFuture<u64> {
 fn personal_contacts_delete_all(tenant: String) -> ManageFuture<u64> {
     Box::pin(async move {
         let (state, context, owner) = self_call(&tenant).await?;
-        service::delete_all(&state, &context, &owner)
+        service::delete_all(&state, &context, &owner, &owner)
             .await
             .map_err(service_error)
     })

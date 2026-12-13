@@ -244,6 +244,7 @@ async fn seed(fx: &Fixture, owner: &str, first: &str, last: &str, number: &str) 
         &fx.state,
         &context(&fx.state),
         owner,
+        owner,
         fields(first, last, number),
     )
     .await
