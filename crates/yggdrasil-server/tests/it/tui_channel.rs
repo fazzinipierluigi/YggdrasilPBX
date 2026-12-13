@@ -18,6 +18,7 @@ use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLL
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::tui_channel::serve_local_channel;
+use yggdrasil_server::webhooks::net::DestinationPolicy;
 use yggdrasil_server::{AppState, TenantContext};
 use yggdrasil_tui::Secret;
 use yggdrasil_tui::{
@@ -7915,6 +7916,41 @@ fn webhook_input(url: &str) -> ui::WebhookInput {
     }
 }
 
+/// Destinatario locale su 127.0.0.1: 200, o 500 se `ok` è spento.
+#[derive(Clone)]
+struct WebhookSink {
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+async fn webhook_sink() -> (std::net::SocketAddr, WebhookSink) {
+    use std::sync::atomic::Ordering;
+    let sink = WebhookSink {
+        hits: Default::default(),
+        ok: std::sync::Arc::new(true.into()),
+    };
+    let app = axum::Router::new()
+        .fallback(
+            |axum::extract::State(sink): axum::extract::State<WebhookSink>| async move {
+                sink.hits.fetch_add(1, Ordering::SeqCst);
+                if sink.ok.load(Ordering::SeqCst) {
+                    axum::http::StatusCode::OK
+                } else {
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                }
+            },
+        )
+        .with_state(sink.clone());
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, sink)
+}
+
 /// Una `Op` per ogni operazione dei webhook del tenant, con il livello che
 /// la guardia chiede (`Applications`).
 fn webhook_cases(app: &str, webhook: &str, delivery: &str) -> Vec<(Op, Level)> {
@@ -8004,6 +8040,7 @@ fn webhook_cases(app: &str, webhook: &str, delivery: &str) -> Vec<(Op, Level)> {
 /// nella scheda.
 #[tokio::test]
 async fn webhook_ops_follow_permissions_and_secret_only_in_create_and_rotate() {
+    use std::sync::atomic::Ordering;
     let (_mongo, service) = seeded().await;
     add_application_users(&service.state).await;
     add_user(
@@ -8032,7 +8069,35 @@ async fn webhook_ops_follow_permissions_and_secret_only_in_create_and_rotate() {
     }
 
     // Creazione: il segreto esce qui, una volta.
-    let url = "https://crm.example.com/hooks/pbx?k=querysegreta";
+    let (addr, sink) = webhook_sink().await;
+    service
+        .state
+        .services
+        .webhooks()
+        .set_policy(DestinationPolicy {
+            allow_loopback: true,
+            lookup: Some(std::sync::Arc::new(|host: &str| {
+                (host == "ricevitore.test")
+                    .then(|| vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+            })),
+            ..Default::default()
+        });
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    root.call(Op::PlatformWebhookNetworksSet {
+        networks: vec![ui::WebhookNetworkRow {
+            network: "10.0.0.0/8".to_string(),
+            tenants: None,
+        }],
+    })
+    .await
+    .unwrap();
+    let url = format!(
+        "http://ricevitore.test:{}/hooks/pbx?k=querysegreta",
+        addr.port()
+    );
+    let url = url.as_str();
     let created = manager
         .call(Op::WebhookCreate {
             app_id: app_id.clone(),
@@ -8160,43 +8225,69 @@ async fn webhook_ops_follow_permissions_and_secret_only_in_create_and_rotate() {
         yggdrasil_ui::webhooks::DELIVERY_NOT_FOUND
     );
 
-    // Prova (anche a webhook spento): la consegna è nel registro, col corpo
-    // visibile; il nuovo tentativo di un webhook spento si rifiuta.
-    let ping = manager
-        .call(Op::WebhookPing {
+    // Prova verso il destinatario locale (politica dei test): 200, poi 500.
+    // Anche a webhook spento; il corpo della prova è sempre visibile.
+    let ping = |status_ok: bool| {
+        sink.ok.store(status_ok, Ordering::SeqCst);
+        Op::WebhookPing {
             app_id: app_id.clone(),
             webhook_id: webhook_id.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(ping["row"]["kind"], "ping", "{ping}");
-    assert_eq!(ping["payload_hidden"], false, "{ping}");
-    assert!(!ping.to_string().contains("whsec_"), "{ping}");
-    let delivery_id = ping["row"]["id"].as_str().unwrap().to_string();
-    let retry = manager
-        .call(Op::WebhookDeliveryRetry {
-            app_id: app_id.clone(),
-            webhook_id: webhook_id.clone(),
-            delivery_id: delivery_id.clone(),
-        })
-        .await;
-    if ping["row"]["status"] != "delivered" {
-        assert_eq!(
-            retry,
-            Err(ManageError::general(
-                yggdrasil_ui::webhooks::RETRY_WEBHOOK_OFF
-            ))
-        );
+        }
+    };
+    let delivered = manager.call(ping(true)).await.unwrap();
+    assert_eq!(sink.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(delivered["row"]["kind"], "ping", "{delivered}");
+    assert_eq!(delivered["row"]["status"], "delivered", "{delivered}");
+    assert_eq!(delivered["row"]["last_status_code"], 200, "{delivered}");
+    assert_eq!(delivered["payload_hidden"], false, "{delivered}");
+    assert!(!delivered.to_string().contains("whsec_"), "{delivered}");
+    let mut failed_ids = Vec::new();
+    for _ in 0..2 {
+        let failed = manager.call(ping(false)).await.unwrap();
+        assert_eq!(failed["row"]["status"], "failed", "{failed}");
+        assert_eq!(failed["row"]["last_status_code"], 500, "{failed}");
+        assert_eq!(failed["row"]["last_error"], "http_status", "{failed}");
+        assert_eq!(failed["can_retry"], true, "{failed}");
+        failed_ids.push(failed["row"]["id"].as_str().unwrap().to_string());
     }
+    assert_eq!(sink.hits.load(Ordering::SeqCst), 3);
+    let retry = |delivery_id: &String| Op::WebhookDeliveryRetry {
+        app_id: app_id.clone(),
+        webhook_id: webhook_id.clone(),
+        delivery_id: delivery_id.clone(),
+    };
+    let update = |enabled: bool| Op::WebhookUpdate {
+        app_id: app_id.clone(),
+        webhook_id: webhook_id.clone(),
+        input: ui::WebhookUpdateInput {
+            url: url.to_string(),
+            description: "Il CRM".to_string(),
+            events: vec!["*".to_string()],
+            enabled: Some(enabled),
+        },
+    };
+    // Spento: il nuovo tentativo si rifiuta e la consegna resta fallita.
+    assert_eq!(
+        manager.call(retry(&failed_ids[1])).await,
+        Err(ManageError::general(
+            yggdrasil_ui::webhooks::RETRY_WEBHOOK_OFF
+        ))
+    );
+    // Acceso: la consegna torna in coda, e la risposta lo dice.
+    manager.call(update(true)).await.unwrap();
+    let queued = manager.call(retry(&failed_ids[0])).await.unwrap();
+    assert_eq!(queued["row"]["status"], "pending", "{queued}");
+    assert_eq!(queued["row"]["id"], failed_ids[0].as_str(), "{queued}");
+    assert_eq!(queued["can_retry"], false, "{queued}");
     let logged = manager
         .call(Op::WebhookDelivery {
             app_id: app_id.clone(),
             webhook_id: webhook_id.clone(),
-            delivery_id,
+            delivery_id: failed_ids[1].clone(),
         })
         .await
         .unwrap();
-    assert_eq!(logged["row"]["kind"], "ping", "{logged}");
+    assert_eq!(logged["row"]["status"], "failed", "{logged}");
 
     // Eliminazione; poi il webhook non c'è più.
     assert_eq!(
