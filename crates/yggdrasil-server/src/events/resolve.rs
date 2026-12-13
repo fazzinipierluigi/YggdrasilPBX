@@ -122,21 +122,33 @@ fn data(
     }
 }
 
+/// Esito di un trasferimento riuscito: quello di Asterisk nei
+/// `BridgeBlindTransfer`/`BridgeAttendedTransfer` e quello che il collettore
+/// scrive per il marcatore `api_transfer`.
+const TRANSFER_SUCCESS: &str = "Success";
+
+/// Passo `transfer` riuscito: un trasferimento con esito `Fail`, `Invalid`,
+/// `Not Permitted` (o senza esito) non cambia le parti della chiamata.
+fn successful_transfer(step: &Step) -> bool {
+    step.kind == "transfer" && step.outcome.as_deref() == Some(TRANSFER_SUCCESS)
+}
+
 /// Interni che hanno lasciato la chiamata trasferendola (`from` di un passo
-/// `transfer`, cieco o con consultazione, dal telefono o dall'API), nell'ordine
-/// dei passi. Un passo `transfer` o `ring` successivo con l'interno come
+/// `transfer` riuscito, cieco o con consultazione, dal telefono o dall'API),
+/// nell'ordine dei passi. Un passo `transfer` o `ring` successivo con l'interno come
 /// soggetto ce lo riporta (la chiamata gli torna indietro). Un `from` che non
 /// è un numero (mascherato nella vista censurata) non conta.
 fn transferred_out(steps: &[Step]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for step in steps {
-        if !matches!(step.kind.as_str(), "transfer" | "ring") {
+        let transfer = successful_transfer(step);
+        if !transfer && step.kind != "ring" {
             continue;
         }
         if step.subject_kind == PartyKind::Extension {
             out.retain(|number| *number != step.subject);
         }
-        if step.kind == "transfer"
+        if transfer
             && let Some(from) = &step.from
             && is_party_number(from)
             && !out.contains(from)
@@ -148,12 +160,12 @@ fn transferred_out(steps: &[Step]) -> Vec<String> {
 }
 
 /// Interni che hanno ricevuto la chiamata da un trasferimento: il soggetto
-/// interno di un passo `transfer` entra (una coda, un gruppo o un numero
+/// interno di un passo `transfer` riuscito entra (una coda, un gruppo o un numero
 /// esterno no), e ne esce se la trasferisce a sua volta (`from` di un passo
-/// `transfer` successivo).
+/// `transfer` riuscito successivo).
 fn transferred_in(steps: &[Step]) -> Vec<String> {
     let mut joined: Vec<String> = Vec::new();
-    for step in steps.iter().filter(|step| step.kind == "transfer") {
+    for step in steps.iter().filter(|step| successful_transfer(step)) {
         if let Some(from) = &step.from {
             joined.retain(|number| number != from);
         }
@@ -280,13 +292,14 @@ pub async fn resolve(
 mod tests {
     use super::*;
 
+    /// Un passo; i `transfer` riusciti come li scrive il collettore.
     fn step(kind: &str, subject: &str, from: Option<&str>) -> Step {
         Step {
             offset_ms: 0,
             kind: kind.to_string(),
             subject: subject.to_string(),
             subject_kind: PartyKind::Extension,
-            outcome: None,
+            outcome: (kind == "transfer").then(|| "Success".to_string()),
             duration_ms: None,
             detail: None,
             from: from.map(str::to_string),
@@ -322,6 +335,26 @@ mod tests {
         // `from` mascherato o assente (record precedenti): nessuno esce.
         assert!(transferred_out(&[step("transfer", "214", Some("21•"))]).is_empty());
         assert!(transferred_out(&[step("transfer", "214", None)]).is_empty());
+    }
+
+    /// Un trasferimento non riuscito (esito `Fail`, `Invalid`,
+    /// `Not Permitted` di Asterisk, o assente) non cambia le parti: chi
+    /// trasferisce resta, la destinazione non entra.
+    #[test]
+    fn failed_transfer_changes_no_party() {
+        for outcome in [Some("Fail"), Some("Invalid"), Some("Not Permitted"), None] {
+            let mut failed = step("transfer", "214", Some("212"));
+            failed.outcome = outcome.map(str::to_string);
+            let steps = [step("ring", "213", None), failed];
+            assert!(transferred_out(&steps).is_empty(), "{outcome:?}");
+            assert!(transferred_in(&steps).is_empty(), "{outcome:?}");
+            // Uno fallito dopo uno riuscito non annulla il primo.
+            let mut later = step("transfer", "212", Some("214"));
+            later.outcome = outcome.map(str::to_string);
+            let steps = [step("transfer", "214", Some("212")), later];
+            assert_eq!(transferred_out(&steps), ["212"], "{outcome:?}");
+            assert_eq!(transferred_in(&steps), ["214"], "{outcome:?}");
+        }
     }
 
     #[test]
