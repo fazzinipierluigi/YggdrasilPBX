@@ -1,13 +1,20 @@
 //! Cache dei webhook per tenant (spec §10.7): i webhook attivi con il loro
 //! segreto e le applicazioni cui appartengono, riletti ogni 60 secondi e a
-//! ogni scrittura (`invalidate`). Il Task 1 fissa i tipi; letture, rilettura
-//! e `invalidate` sono del Task 3.
+//! ogni scrittura (`invalidate`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
-use mongodb::bson::DateTime;
-use yggdrasil_acl::GrantEntry;
+use futures::TryStreamExt;
+use mongodb::bson::{DateTime, doc};
+use yggdrasil_acl::{GrantEntry, Level, Module, grantable_to_applications};
+use yggdrasil_auth::app_token::{APPLICATIONS_COLLECTION, ApplicationDoc};
+use yggdrasil_auth::webhook::{WEBHOOKS_COLLECTION, WebhookDoc};
+use yggdrasil_db::TenantSlug;
+
+use crate::events::catalog::{self, CATALOG};
+use crate::services::ServiceError;
+use crate::tenant::AppState;
 
 /// Webhook in cache. Niente `Debug` derivato: porta i segreti e l'URL intero.
 #[derive(Clone)]
@@ -59,9 +66,352 @@ pub struct TenantWebhooks {
     pub apps: HashMap<String, CachedApp>,
 }
 
+/// Livello di `module` per un'applicazione con questi permessi: come
+/// `V1Caller::level` per un `Application` (il massimo fra le voci del modulo,
+/// `Nessuno` se assente e sui moduli che non si concedono alle applicazioni).
+pub fn app_level(grants: &[GrantEntry], module: Module) -> Level {
+    if !grantable_to_applications(module) {
+        return Level::Nessuno;
+    }
+    grants
+        .iter()
+        .filter(|grant| grant.module == module)
+        .map(|grant| grant.level)
+        .max()
+        .unwrap_or(Level::Nessuno)
+}
+
+/// I tipi del catalogo che `events` indica **e** che i permessi `grants`
+/// concedono adesso, nell'ordine del catalogo.
+pub fn effective_events(events: &[String], grants: &[GrantEntry]) -> Vec<&'static str> {
+    CATALOG
+        .iter()
+        .filter(|kind| {
+            app_level(grants, kind.module) >= kind.level
+                && events.iter().any(|name| {
+                    catalog::expand(name)
+                        .is_some_and(|types| types.iter().any(|found| found.name == kind.name))
+                })
+        })
+        .map(|kind| kind.name)
+        .collect()
+}
+
+/// `PersonalData: Lettura` dell'applicazione: busta `full` con i numeri.
+pub fn numbers_visible(app: &CachedApp) -> bool {
+    app_level(&app.grants, Module::PersonalData) >= Level::Lettura
+}
+
+impl TenantWebhooks {
+    /// Webhook che ricevono un evento di tipo `event_type`: accesi, non
+    /// sospesi, con l'applicazione attiva e il tipo fra gli `effective_events`.
+    pub fn targets(&self, event_type: &str) -> Vec<(&CachedWebhook, &CachedApp)> {
+        self.webhooks
+            .iter()
+            .filter(|webhook| webhook.enabled && !webhook.suspended)
+            .filter_map(|webhook| {
+                let app = self.apps.get(&webhook.app_id)?;
+                (app.active && effective_events(&webhook.events, &app.grants).contains(&event_type))
+                    .then_some((webhook, app))
+            })
+            .collect()
+    }
+
+    /// Il webhook `id` e, se c'è ancora, la sua applicazione.
+    pub fn webhook(&self, id: &str) -> Option<(&CachedWebhook, Option<&CachedApp>)> {
+        let webhook = self.webhooks.iter().find(|webhook| webhook.id == id)?;
+        Some((webhook, self.apps.get(&webhook.app_id)))
+    }
+
+    /// Cache dai documenti letti: un segreto precedente scaduto non si
+    /// carica; un URL che non si legge salta il webhook (mai l'URL nel log).
+    pub(crate) fn build(
+        webhooks: Vec<WebhookDoc>,
+        apps: Vec<ApplicationDoc>,
+        now: DateTime,
+    ) -> TenantWebhooks {
+        let cached = webhooks
+            .into_iter()
+            .filter_map(|webhook| {
+                let Ok(url) = reqwest::Url::parse(&webhook.url) else {
+                    tracing::warn!("webhook {} con un URL illeggibile: saltato", webhook.id);
+                    return None;
+                };
+                let previous_secret =
+                    match (webhook.previous_secret, webhook.previous_secret_expires_at) {
+                        (Some(secret), Some(expires)) if expires > now => Some((secret, expires)),
+                        _ => None,
+                    };
+                Some(CachedWebhook {
+                    id: webhook.id,
+                    app_id: webhook.app_id,
+                    url,
+                    events: webhook.events,
+                    enabled: webhook.enabled,
+                    suspended: webhook.suspended_at.is_some(),
+                    secret: webhook.secret,
+                    previous_secret,
+                })
+            })
+            .collect();
+        let apps = apps
+            .into_iter()
+            .map(|app| {
+                (
+                    app.id,
+                    CachedApp {
+                        name: app.name,
+                        active: app.active,
+                        grants: app.grants,
+                    },
+                )
+            })
+            .collect();
+        TenantWebhooks {
+            webhooks: cached,
+            apps,
+        }
+    }
+}
+
 /// Cache per slug del tenant.
 #[derive(Clone, Default)]
 pub struct WebhookRegistry {
-    #[allow(dead_code)]
     pub(crate) tenants: Arc<RwLock<HashMap<String, Arc<TenantWebhooks>>>>,
+}
+
+impl WebhookRegistry {
+    /// Rilegge i webhook e le applicazioni del tenant. Prima toglie dal
+    /// documento, con un `update_many`, i segreti precedenti scaduti.
+    pub async fn reload(&self, state: &AppState, slug: &str) -> Result<(), ServiceError> {
+        let slug = TenantSlug::parse(slug).map_err(|_| ServiceError::NotFound)?;
+        let db = state.mongo.tenant(&slug);
+        let now = DateTime::now();
+        db.collection::<WebhookDoc>(WEBHOOKS_COLLECTION)
+            .update_many(
+                doc! { "previous_secret_expires_at": { "$lte": now } },
+                doc! { "$unset": { "previous_secret": "", "previous_secret_expires_at": "" } },
+            )
+            .await
+            .map_err(ServiceError::internal)?;
+        let webhooks: Vec<WebhookDoc> = db
+            .collection(WEBHOOKS_COLLECTION)
+            .find(doc! {})
+            .await
+            .map_err(ServiceError::internal)?
+            .try_collect()
+            .await
+            .map_err(ServiceError::internal)?;
+        let apps: Vec<ApplicationDoc> = if webhooks.is_empty() {
+            Vec::new()
+        } else {
+            db.collection(APPLICATIONS_COLLECTION)
+                .find(doc! {})
+                .await
+                .map_err(ServiceError::internal)?
+                .try_collect()
+                .await
+                .map_err(ServiceError::internal)?
+        };
+        let loaded = Arc::new(TenantWebhooks::build(webhooks, apps, now));
+        self.tenants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(slug.as_str().to_string(), loaded);
+        Ok(())
+    }
+
+    /// Toglie la voce del tenant: la prossima `ensure` la rilegge.
+    pub fn invalidate(&self, slug: &str) {
+        self.tenants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(slug);
+    }
+
+    /// La voce in cache, se c'è.
+    pub fn tenant(&self, slug: &str) -> Option<Arc<TenantWebhooks>> {
+        self.tenants
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(slug)
+            .cloned()
+    }
+
+    /// La voce in cache, riletta se manca. `None` se la lettura non riesce
+    /// (l'errore resta nel log).
+    pub async fn ensure(&self, state: &AppState, slug: &str) -> Option<Arc<TenantWebhooks>> {
+        if let Some(found) = self.tenant(slug) {
+            return Some(found);
+        }
+        if let Err(error) = self.reload(state, slug).await {
+            tracing::warn!("cache dei webhook del tenant {slug} non letta: {error:?}");
+            return None;
+        }
+        self.tenant(slug)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn grant(module: Module, level: Level) -> GrantEntry {
+        GrantEntry { module, level }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn at(secs: i64) -> DateTime {
+        let now = SystemTime::now();
+        DateTime::from_system_time(if secs >= 0 {
+            now + Duration::from_secs(secs.unsigned_abs())
+        } else {
+            now - Duration::from_secs(secs.unsigned_abs())
+        })
+    }
+
+    fn webhook_doc(id: &str, app: &str, events: &[&str]) -> WebhookDoc {
+        WebhookDoc {
+            id: id.to_string(),
+            app_id: app.to_string(),
+            url: "https://crm.example.com/hook?k=1".to_string(),
+            description: None,
+            events: names(events),
+            enabled: true,
+            secret: "whsec_corrente".to_string(),
+            previous_secret: None,
+            previous_secret_expires_at: None,
+            suspended_at: None,
+            consecutive_failures: 0,
+            last_success_at: None,
+            last_failure_at: None,
+            created_at: DateTime::now(),
+            created_by: "u1".to_string(),
+            updated_at: DateTime::now(),
+        }
+    }
+
+    fn app_doc(id: &str, active: bool, grants: Vec<GrantEntry>) -> ApplicationDoc {
+        ApplicationDoc {
+            id: id.to_string(),
+            name: format!("App {id}"),
+            description: None,
+            grants,
+            active,
+            created_at: DateTime::now(),
+            updated_at: DateTime::now(),
+            created_by: "u1".to_string(),
+        }
+    }
+
+    #[test]
+    fn effective_events_follow_grants() {
+        let all = names(&["*"]);
+        // Nessun permesso: nessun tipo.
+        assert!(effective_events(&all, &[]).is_empty());
+        // Solo Presence: solo `presence.changed`.
+        let presence = [grant(Module::Presence, Level::Elenco)];
+        assert_eq!(effective_events(&all, &presence), ["presence.changed"]);
+        // Livello sotto quello richiesto: niente.
+        let low = [grant(Module::ActiveCalls, Level::Nessuno)];
+        assert!(effective_events(&names(&["call.*"]), &low).is_empty());
+        // Famiglia e nome esatto, nell'ordine del catalogo e senza doppioni.
+        let calls = [
+            grant(Module::ActiveCalls, Level::Lettura),
+            grant(Module::Extensions, Level::Elenco),
+        ];
+        assert_eq!(
+            effective_events(&names(&["extension.state", "call.ended", "call.*"]), &calls),
+            [
+                "call.started",
+                "call.ringing",
+                "call.answered",
+                "call.held",
+                "call.resumed",
+                "call.transferred",
+                "call.ended",
+                "extension.state",
+            ]
+        );
+        // Un nome sconosciuto non indica nulla.
+        assert!(effective_events(&names(&["call.nope"]), &calls).is_empty());
+        // I moduli che non si concedono alle applicazioni valgono `Nessuno`.
+        assert_eq!(
+            app_level(&[grant(Module::Users, Level::Scrittura)], Module::Users),
+            Level::Nessuno
+        );
+    }
+
+    #[test]
+    fn targets_skip_disabled_suspended_and_inactive_apps() {
+        let calls = vec![grant(Module::ActiveCalls, Level::Elenco)];
+        let mut off = webhook_doc("off", "a1", &["call.*"]);
+        off.enabled = false;
+        let mut suspended = webhook_doc("sus", "a1", &["call.*"]);
+        suspended.suspended_at = Some(DateTime::now());
+        let docs = vec![
+            webhook_doc("ok", "a1", &["call.*"]),
+            off,
+            suspended,
+            webhook_doc("inactive-app", "a2", &["call.*"]),
+            webhook_doc("other-type", "a1", &["presence.changed"]),
+            webhook_doc("missing-app", "zz", &["call.*"]),
+        ];
+        let apps = vec![
+            app_doc("a1", true, calls.clone()),
+            app_doc("a2", false, calls),
+        ];
+        let cache = TenantWebhooks::build(docs, apps, DateTime::now());
+        let ids: Vec<&str> = cache
+            .targets("call.started")
+            .into_iter()
+            .map(|(webhook, app)| {
+                assert_eq!(app.name, "App a1");
+                webhook.id.as_str()
+            })
+            .collect();
+        assert_eq!(ids, ["ok"]);
+        assert!(cache.targets("presence.changed").is_empty());
+        let (found, app) = cache.webhook("inactive-app").unwrap();
+        assert_eq!(found.id, "inactive-app");
+        assert!(!app.unwrap().active);
+        let (_, app) = cache.webhook("missing-app").unwrap();
+        assert!(app.is_none());
+        assert!(cache.webhook("nope").is_none());
+    }
+
+    #[test]
+    fn expired_previous_secret_not_loaded() {
+        let mut valid = webhook_doc("valid", "a1", &["*"]);
+        valid.previous_secret = Some("whsec_vecchio".to_string());
+        valid.previous_secret_expires_at = Some(at(3600));
+        let mut expired = webhook_doc("expired", "a1", &["*"]);
+        expired.previous_secret = Some("whsec_scaduto".to_string());
+        expired.previous_secret_expires_at = Some(at(-5));
+        let cache = TenantWebhooks::build(vec![valid, expired], Vec::new(), DateTime::now());
+        let (valid, _) = cache.webhook("valid").unwrap();
+        assert_eq!(valid.previous_secret.as_ref().unwrap().0, "whsec_vecchio");
+        let (expired, _) = cache.webhook("expired").unwrap();
+        assert!(expired.previous_secret.is_none());
+    }
+
+    #[test]
+    fn numbers_visible_needs_personal_data() {
+        let app = |level| CachedApp {
+            name: "n".to_string(),
+            active: true,
+            grants: vec![grant(Module::PersonalData, level)],
+        };
+        assert!(numbers_visible(&app(Level::Lettura)));
+        assert!(!numbers_visible(&app(Level::Elenco)));
+        assert!(!numbers_visible(&CachedApp {
+            name: "n".to_string(),
+            active: true,
+            grants: Vec::new(),
+        }));
+    }
 }
