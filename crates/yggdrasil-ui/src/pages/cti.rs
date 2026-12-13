@@ -34,7 +34,9 @@ use crate::components::ui::dropdown_menu::{
 use crate::components::ui::empty::{
     Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle,
 };
-use crate::components::ui::field::{Field, FieldContent, FieldLabel, FieldVariant};
+use crate::components::ui::field::{
+    Field, FieldContent, FieldDescription, FieldLabel, FieldVariant,
+};
 use crate::components::ui::input::Input;
 use crate::components::ui::input_group::{InputGroup, InputGroupAddon, InputGroupAddonAlign};
 use crate::components::ui::radio_button::{RadioGroup, RadioGroupItem};
@@ -327,7 +329,17 @@ fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
                 if view.extension.as_ref().map(|ext| &ext.number) != shown.as_ref() {
                     reload();
                 } else {
+                    // Una chiamata chiusa può aver lasciato un messaggio
+                    // (§14.3): solo allora la segreteria si rilegge.
+                    let closed = overview.with_untracked(|old| {
+                        old.calls
+                            .iter()
+                            .any(|call| view.calls.iter().all(|now| now.id != call.id))
+                    });
                     overview.set(view);
+                    if closed {
+                        cti.voicemail_reload.update(|n| *n = n.wrapping_add(1));
+                    }
                 }
             }
             Some(Err(error)) => {
@@ -654,14 +666,9 @@ mod realtime {
                         cti.refresh.run(());
                     }
                 }
-                Some(texts::WsMessage::Changed(topics)) => {
-                    if topics.iter().any(|topic| topic == "calls") {
-                        cti.voicemail_reload.update(|n| *n = n.wrapping_add(1));
-                    }
-                    cti.refresh.run(());
-                }
-                Some(texts::WsMessage::Resync) => {
-                    cti.voicemail_reload.update(|n| *n = n.wrapping_add(1));
+                // La segreteria si rilegge quando la panoramica nuova
+                // perde una chiamata (vedi `CtiBody`), non a ogni avviso.
+                Some(texts::WsMessage::Changed(_)) | Some(texts::WsMessage::Resync) => {
                     cti.refresh.run(());
                 }
                 Some(texts::WsMessage::Heartbeat) | None => {}
@@ -956,9 +963,7 @@ fn PresenceCard(cti: Cti) -> impl IntoView {
             texts::CHANGED_BY,
             &[&cti.when(&at), texts::source_label(&source)],
         );
-        Some(
-            view! { <p class="text-xs text-muted-foreground" data-name="CtiDndChanged">{text}</p> },
-        )
+        Some(view! { <FieldDescription class="text-xs">{text}</FieldDescription> })
     };
     // Le opzioni leggono il contesto del `Select`: si creano dentro di lui.
     let options = move || {
@@ -993,7 +998,7 @@ fn PresenceCard(cti: Cti) -> impl IntoView {
                     <span class="flex pt-0.5" on:click=toggle>{switch}</span>
                     <FieldContent>
                         <FieldLabel html_for="cti-dnd">{texts::DND_LABEL}</FieldLabel>
-                        <p class="text-xs text-muted-foreground">{texts::DND_DESCRIPTION}</p>
+                        <FieldDescription class="text-xs">{texts::DND_DESCRIPTION}</FieldDescription>
                         {changed}
                     </FieldContent>
                 </Field>
@@ -1781,10 +1786,13 @@ fn HistoryTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
                     row.other.number.as_deref(),
                     row.other.name.as_deref(),
                 );
-                let variant = match row.outcome.as_str() {
-                    "answered" => BadgeVariant::Secondary,
-                    "no_answer" => BadgeVariant::Destructive,
-                    _ => BadgeVariant::Outline,
+                let (variant, outcome) = match row.outcome.as_str() {
+                    "answered" => (BadgeVariant::Secondary, outcome_label(&row.outcome)),
+                    "no_answer" => (
+                        BadgeVariant::Destructive,
+                        texts::OUTCOME_NO_ANSWER.to_string(),
+                    ),
+                    _ => (BadgeVariant::Outline, outcome_label(&row.outcome)),
                 };
                 let call_back = row.dialable.map(|number| {
                     view! { <DialButton cti=cti label=texts::CALL_BACK number=number /> }
@@ -1795,7 +1803,7 @@ fn HistoryTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
                         <TableCell class="p-2">{verso}</TableCell>
                         <TableCell class="p-2">{other}</TableCell>
                         <TableCell class="p-2">
-                            <Badge variant=variant>{outcome_label(&row.outcome)}</Badge>
+                            <Badge variant=variant>{outcome}</Badge>
                         </TableCell>
                         <TableCell class="p-2 font-mono tabular-nums">
                             {texts::format_duration(Some(i64::from(row.talk_s)))}
@@ -1828,8 +1836,8 @@ fn HistoryTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
     view! {
         <div class="flex w-full min-w-0 flex-col gap-3" data-name="HistoryTab">
             <div class="flex flex-wrap items-end gap-3">
-                <ChoiceSelect id="cti-history-period" label=texts::COL_WHEN options=owned(&PERIODS) value=period />
-                <ChoiceSelect id="cti-history-direction" label=texts::COL_DIRECTION options=owned(&DIRECTIONS) value=direction />
+                <ChoiceSelect id="cti-history-period" label=texts::FILTER_PERIOD options=owned(&PERIODS) value=period />
+                <ChoiceSelect id="cti-history-direction" label=texts::FILTER_DIRECTION options=owned(&DIRECTIONS) value=direction />
                 <ChoiceSelect id="cti-history-outcome" label=texts::COL_OUTCOME options=outcomes value=outcome />
                 <Input
                     class="max-w-64"
@@ -1880,8 +1888,9 @@ enum Done {
 }
 
 /// «Segreteria» (§14.3): messaggi del proprio interno, prima i nuovi;
-/// l'elenco si rilegge all'apertura, dopo ogni azione e a ogni avviso
-/// `calls`.
+/// l'elenco si rilegge all'apertura, dopo ogni azione e quando una
+/// chiamata si chiude. Le righe sono legate all'id del messaggio: una
+/// rilettura non ricrea il `ListenButton` di un messaggio in ascolto.
 #[component]
 fn VoicemailTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
     let data = RwSignal::new(None::<CtiVoicemailView>);
@@ -1954,23 +1963,43 @@ fn VoicemailTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
             request_animation_frame(move || arm_scripts(&root));
         }
     });
+    // Solo il passaggio fra «spenta», «vuota» e «con messaggi» rifà il
+    // contenuto; le righe seguono l'elenco per id (`For`).
+    let shape = Memo::new(move |_| {
+        data.with(|view| {
+            view.as_ref()
+                .map(|view| (view.enabled, view.messages.is_empty()))
+        })
+    });
+    let messages = move || {
+        data.with(|view| {
+            view.as_ref()
+                .map(|view| view.messages.clone())
+                .unwrap_or_default()
+        })
+    };
     let body = move || {
-        let view = data.get()?;
-        if !view.enabled {
+        let (enabled, is_empty) = shape.get()?;
+        if !enabled {
             return Some(empty(
                 texts::VOICEMAIL_OFF_TITLE.to_string(),
                 Some(texts::VOICEMAIL_OFF_DESCRIPTION),
                 None,
             ));
         }
-        if view.messages.is_empty() {
+        if is_empty {
             return Some(empty(texts::NO_MESSAGES.to_string(), None, None));
         }
-        let rows = view
-            .messages
-            .into_iter()
-            .map(|message| view! { <MessageRow message=message cti=cti act=act deleting=deleting tenant=tenant.clone() /> })
-            .collect_view();
+        let tenant = tenant.clone();
+        let rows = view! {
+            <For
+                each=messages
+                key=|message| message.id.clone()
+                children=move |message| {
+                    view! { <MessageRow message=message cti=cti act=act deleting=deleting data=data tenant=tenant.clone() /> }
+                }
+            />
+        };
         Some(
             view! {
                 <Table>
@@ -2037,6 +2066,7 @@ fn MessageRow(
     cti: Cti,
     act: Action<MessageAction, (Done, Result<(), ManageError>)>,
     deleting: RwSignal<String>,
+    data: RwSignal<Option<CtiVoicemailView>>,
     tenant: String,
 ) -> impl IntoView {
     let from = match &message.caller {
@@ -2050,10 +2080,27 @@ fn MessageRow(
     let received = message.received_at.clone();
     let when = move || cti.when(&received);
     let url = format!("/{tenant}/cti/voicemail/{}/audio", message.id);
-    // «Nuovo» della riga: l'ascolto lo spegne senza rifare l'elenco.
+    // «Nuovo» della riga: l'ascolto lo spegne senza rifare l'elenco; una
+    // rilettura lo riallinea (la riga resta, legata all'id).
     let is_new = RwSignal::new(message.new);
+    {
+        let id = message.id.clone();
+        Effect::new(move |_| {
+            let current = data.with(|view| {
+                view.as_ref().and_then(|view| {
+                    view.messages
+                        .iter()
+                        .find(|row| row.id == id)
+                        .map(|row| row.new)
+                })
+            });
+            if let Some(current) = current {
+                is_new.set(current);
+            }
+        });
+    }
     // All'avvio dell'ascolto di un messaggio nuovo: segnato come ascoltato.
-    let on_start = message.new.then(|| {
+    let on_start = {
         let id = message.id.clone();
         Callback::new(move |_: ()| {
             if is_new.get_untracked() {
@@ -2061,11 +2108,8 @@ fn MessageRow(
                 act.dispatch(MessageAction::Listened(id.clone()));
             }
         })
-    });
-    let listen = match on_start {
-        Some(on_start) => view! { <ListenButton url=url on_start=on_start /> }.into_any(),
-        None => view! { <ListenButton url=url /> }.into_any(),
     };
+    let listen = view! { <ListenButton url=url on_start=on_start /> };
     let mark_label = move || {
         if is_new.get() {
             texts::MARK_READ
