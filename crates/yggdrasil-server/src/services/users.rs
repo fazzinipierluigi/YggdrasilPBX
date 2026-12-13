@@ -166,7 +166,10 @@ pub(super) fn require_writer(actor: &Actor) -> Result<(), ServiceError> {
 
 /// Un utente del tenant agisce solo su chi ha permessi effettivi (senza
 /// breakglass) ≤ ai propri in ogni modulo (§6.3); la piattaforma sempre.
-fn require_within(actor: &Actor, target: &BTreeMap<Module, Level>) -> Result<(), ServiceError> {
+pub(super) fn require_within(
+    actor: &Actor,
+    target: &BTreeMap<Module, Level>,
+) -> Result<(), ServiceError> {
     match actor {
         Actor::Platform { .. } => Ok(()),
         Actor::Tenant { own, .. } if levels_within(target, own) => Ok(()),
@@ -848,7 +851,10 @@ pub async fn create_user(
 }
 
 /// Livelli effettivi (senza breakglass) dell'utente `id`.
-async fn user_levels(db: &Database, id: &str) -> Result<BTreeMap<Module, Level>, ServiceError> {
+pub(super) async fn user_levels(
+    db: &Database,
+    id: &str,
+) -> Result<BTreeMap<Module, Level>, ServiceError> {
     let roles = all_roles(db).await?;
     Ok(levels_of(&assigned_slugs(db, id).await?, &roles))
 }
@@ -940,6 +946,12 @@ pub async fn update_user(
             delete_user_sessions(&tenant.db, id, None)
                 .await
                 .map_err(ServiceError::internal)?;
+            // I token personali si sospendono: le connessioni del tenant
+            // rileggono la credenziale.
+            state
+                .services
+                .events()
+                .credentials_changed(tenant.slug.as_str());
         }
         Some(true) => record_audit(state, tenant, actor, audit::USER_ENABLE, &username).await,
         None => {}
@@ -1032,6 +1044,12 @@ pub async fn delete_user(
     {
         tracing::warn!("dati personali dell'utente cancellato {id} non tolti: {error}");
     }
+    // I token personali vanno con l'utente (l'errore resta nel log).
+    super::personal_tokens::delete_all_of_user(tenant, id).await;
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     Ok(())
 }
 
@@ -1083,6 +1101,11 @@ pub async fn set_user_roles(
     .await?;
     let subject = format!("{username}: {} → {}", slug_list(&before), slug_list(&after));
     record_audit(state, tenant, actor, audit::USER_ROLES, &subject).await;
+    // I permessi dei token personali seguono i ruoli: avviso alle connessioni.
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     view_of(&tenant.db, id).await
 }
 
@@ -1137,6 +1160,12 @@ pub async fn reset_password(
     delete_user_sessions(&tenant.db, id, None)
         .await
         .map_err(ServiceError::internal)?;
+    // Il gesto di chi teme un account compromesso chiude anche i token.
+    super::personal_tokens::revoke_all_of_user(state, tenant, actor, id, &username).await;
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     Ok(generated)
 }
 

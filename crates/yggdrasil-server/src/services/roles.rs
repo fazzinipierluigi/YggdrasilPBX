@@ -452,6 +452,10 @@ pub async fn update_role(
     .await?;
     let subject = format!("{slug}: {} → {}", summary(&before), summary(&after));
     record_audit(state, tenant, actor, audit::ROLE_UPDATE, &subject).await;
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     view(&tenant.db, after).await
 }
 
@@ -506,6 +510,10 @@ pub async fn delete_role(
     })
     .await?;
     record_audit(state, tenant, actor, audit::ROLE_DELETE, slug).await;
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     Ok(())
 }
 
