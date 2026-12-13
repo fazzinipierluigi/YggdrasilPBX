@@ -11,7 +11,7 @@ use serde_json::Value;
 use tracing::error;
 use yggdrasil_ari::endpoint_identifier;
 use yggdrasil_db::MongoContext;
-use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, PartyKind};
+use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, PartyKind, Step};
 use yggdrasil_telephony::extension::list_extensions;
 use yggdrasil_telephony::settings::get_settings;
 
@@ -96,6 +96,8 @@ fn data(
         }),
         _ => None,
     };
+    let transferred_out = transferred_out(&record.steps);
+    let transferred_in = transferred_in(&record.steps);
     let call = CallEventView {
         id: record.id,
         direction: record.direction,
@@ -104,6 +106,8 @@ fn data(
         caller,
         callee,
         answered_by: record.answered_by,
+        transferred_out,
+        transferred_in,
         ended_at: ended.then(|| rfc3339(record.ended_at)),
         total_ms: ended.then_some(record.total_ms),
         talk_ms: ended.then_some(record.talk_ms),
@@ -116,6 +120,48 @@ fn data(
         transfer,
         party,
     }
+}
+
+/// Interni che hanno lasciato la chiamata trasferendola (`from` di un passo
+/// `transfer`, cieco o con consultazione, dal telefono o dall'API), nell'ordine
+/// dei passi. Un passo `transfer` o `ring` successivo con l'interno come
+/// soggetto ce lo riporta (la chiamata gli torna indietro). Un `from` che non
+/// è un numero (mascherato nella vista censurata) non conta.
+fn transferred_out(steps: &[Step]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for step in steps {
+        if !matches!(step.kind.as_str(), "transfer" | "ring") {
+            continue;
+        }
+        if step.subject_kind == PartyKind::Extension {
+            out.retain(|number| *number != step.subject);
+        }
+        if step.kind == "transfer"
+            && let Some(from) = &step.from
+            && is_party_number(from)
+            && !out.contains(from)
+        {
+            out.push(from.clone());
+        }
+    }
+    out
+}
+
+/// Interni che hanno ricevuto la chiamata da un trasferimento: il soggetto
+/// interno di un passo `transfer` entra (una coda, un gruppo o un numero
+/// esterno no), e ne esce se la trasferisce a sua volta (`from` di un passo
+/// `transfer` successivo).
+fn transferred_in(steps: &[Step]) -> Vec<String> {
+    let mut joined: Vec<String> = Vec::new();
+    for step in steps.iter().filter(|step| step.kind == "transfer") {
+        if let Some(from) = &step.from {
+            joined.retain(|number| number != from);
+        }
+        if step.subject_kind == PartyKind::Extension && !joined.contains(&step.subject) {
+            joined.push(step.subject.clone());
+        }
+    }
+    joined
 }
 
 /// Dati in JSON. Con stringhe, numeri e `Option` non fallisce; se
@@ -228,4 +274,75 @@ pub async fn resolve(
         open_full,
         open_masked,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(kind: &str, subject: &str, from: Option<&str>) -> Step {
+        Step {
+            offset_ms: 0,
+            kind: kind.to_string(),
+            subject: subject.to_string(),
+            subject_kind: PartyKind::Extension,
+            outcome: None,
+            duration_ms: None,
+            detail: None,
+            from: from.map(str::to_string),
+            name: None,
+        }
+    }
+
+    #[test]
+    fn transferer_leaves_until_the_call_comes_back() {
+        assert!(transferred_out(&[step("ring", "213", None)]).is_empty());
+        // 212 trasferisce a 214: esce.
+        let blind = [
+            step("ring", "213", None),
+            step("transfer", "214", Some("212")),
+            step("ring", "214", None),
+        ];
+        assert_eq!(transferred_out(&blind), ["212"]);
+        // 213 la ritrasferisce a 212: 212 torna, 213 esce.
+        let back = [blind.to_vec(), vec![step("transfer", "212", Some("213"))]].concat();
+        assert_eq!(transferred_out(&back), ["213"]);
+        // Uno squillo verso chi era uscito lo riporta; gli altri passi no.
+        let rung = [
+            blind.to_vec(),
+            vec![
+                step("screened", "212", None),
+                step("recording", "212", None),
+            ],
+        ]
+        .concat();
+        assert_eq!(transferred_out(&rung), ["212"]);
+        let rung = [blind.to_vec(), vec![step("ring", "212", None)]].concat();
+        assert!(transferred_out(&rung).is_empty());
+        // `from` mascherato o assente (record precedenti): nessuno esce.
+        assert!(transferred_out(&[step("transfer", "214", Some("21•"))]).is_empty());
+        assert!(transferred_out(&[step("transfer", "214", None)]).is_empty());
+    }
+
+    #[test]
+    fn transfer_destination_joins_until_it_transfers() {
+        assert!(transferred_in(&[step("ring", "213", None)]).is_empty());
+        let blind = [
+            step("ring", "213", None),
+            step("transfer", "214", Some("212")),
+            step("ring", "214", None),
+        ];
+        assert_eq!(transferred_in(&blind), ["214"]);
+        // 214 la passa a 215: entra 215, 214 esce.
+        let again = [blind.to_vec(), vec![step("transfer", "215", Some("214"))]].concat();
+        assert_eq!(transferred_in(&again), ["215"]);
+        assert_eq!(transferred_out(&again), ["212", "214"]);
+        // Una destinazione che non è un interno (coda, numero esterno) no.
+        let mut queue = step("transfer", "600", Some("212"));
+        queue.subject_kind = PartyKind::TenantNumber;
+        assert!(transferred_in(&[queue]).is_empty());
+        let mut external = step("transfer", "0612345678", Some("212"));
+        external.subject_kind = PartyKind::External;
+        assert!(transferred_in(&[external]).is_empty());
+    }
 }

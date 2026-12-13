@@ -132,6 +132,12 @@ pub const DIRECTION_FILTER_INBOUND: &str = "In entrata";
 pub const DIRECTION_FILTER_OUTBOUND: &str = "In uscita";
 pub const DIRECTION_FILTER_INTERNAL: &str = "Interne";
 pub const OUTCOME_FILTER_ALL: &str = "Tutti gli esiti";
+/// Etichette dei filtri dello storico (§13.4).
+pub const FILTER_PERIOD: &str = "Periodo";
+pub const FILTER_DIRECTION: &str = "Direzione";
+/// Esito `no_answer` nel `Badge` dello storico, in evidenza (§13.4); il
+/// filtro «Esito» tiene le etichette di oggi.
+pub const OUTCOME_NO_ANSWER: &str = "Senza risposta";
 pub const SEARCH_HISTORY: &str = "Cerca un numero";
 pub const COL_WHEN: &str = "Quando";
 pub const COL_OUTCOME: &str = "Esito";
