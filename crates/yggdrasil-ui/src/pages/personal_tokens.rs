@@ -15,7 +15,7 @@
 //! ricarica l'elenco. Le regole (§7, §8) le decide il servizio: qui arrivano
 //! già come `can_create`, `can_revoke` e `max_level`.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -37,8 +37,9 @@ use crate::components::ui::sheet::{
 use crate::pages::applications::{GrantsSection, TokenShown};
 use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
-    CheckField, DetailItem, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SelectField,
-    SuccessNotice, encode_query, field_error, general_error, link_button_class, use_hydrated,
+    CheckField, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
+    SelectField, SuccessNotice, encode_query, field_error, general_error, link_button_class,
+    use_hydrated,
 };
 use crate::pages::roles::{grant_levels, grants_field};
 use crate::pages::users::{RowDialogButton, RowDialogKey, reload_when_closed};
@@ -253,7 +254,9 @@ fn MyTokensBody(view: MyTokensView, tenant: String, notice: Option<&'static str>
         }
         .into_any()
     });
-    let grid = if any {
+    let grid = if view.items.is_empty() {
+        view! { <EmptyState title=texts::NO_TOKENS description=texts::NO_TOKENS_MINE /> }.into_any()
+    } else if any {
         view! {
             <ListGrid
                 label=texts::PAGE_TITLE_MINE
@@ -264,7 +267,7 @@ fn MyTokensBody(view: MyTokensView, tenant: String, notice: Option<&'static str>
                 row_href=row_href
                 actions=actions_cell
                 actions_width=64
-                empty=|| texts::NO_TOKENS
+                empty=|| ()
                 unbounded=true
             />
         }
@@ -278,7 +281,7 @@ fn MyTokensBody(view: MyTokensView, tenant: String, notice: Option<&'static str>
                 row_key=row_key
                 cell=cell
                 row_href=row_href
-                empty=|| texts::NO_TOKENS
+                empty=|| ()
                 unbounded=true
             />
         }
@@ -667,6 +670,7 @@ fn PersonalTokensBody(
     filters: (String, String),
 ) -> impl IntoView {
     let (user, status) = filters;
+    let filtered = !user.is_empty() || !status.is_empty();
     let detail = Action::new({
         let tenant = tenant.clone();
         move |id: &String| {
@@ -777,18 +781,30 @@ fn PersonalTokensBody(
         </form>
         <div class="-mt-3 h-0" data-name="TokenDialogs">{dialogs}</div>
         <TokenSheet tenant=tenant.clone() detail=detail />
-        <ListGrid
-            label=texts::PAGE_TITLE_ADMIN
-            columns=columns
-            rows=Signal::stored(view.items)
-            row_key=row_key
-            cell=cell
-            row_href=row_href
-            actions=actions_cell
-            actions_width=96
-            empty=|| texts::NO_TOKENS
-            unbounded=true
-        />
+        {if view.items.is_empty() {
+            let description = if !filtered {
+                texts::NO_TOKENS_ADMIN
+            } else {
+                texts::NO_TOKENS_FILTERED
+            };
+            view! { <EmptyState title=texts::NO_TOKENS description=description /> }.into_any()
+        } else {
+            view! {
+                <ListGrid
+                    label=texts::PAGE_TITLE_ADMIN
+                    columns=columns
+                    rows=Signal::stored(view.items)
+                    row_key=row_key
+                    cell=cell
+                    row_href=row_href
+                    actions=actions_cell
+                    actions_width=96
+                    empty=|| ()
+                    unbounded=true
+                />
+            }
+            .into_any()
+        }}
         {next}
     }
     .into_any()
@@ -816,7 +832,7 @@ fn TokenSheet(
             >
                 ""
             </SheetTrigger>
-            <SheetContent class="w-full max-w-md" >
+            <SheetContent class="w-full max-w-md">
                 <SheetHeader class="px-0 pt-0">
                     <SheetTitle>{texts::DETAIL_TITLE}</SheetTitle>
                     <SheetDescription>{texts::DETAIL_DESCRIPTION}</SheetDescription>
@@ -841,26 +857,35 @@ fn TokenSheet(
     .into_any()
 }
 
-/// Il contenuto del pannello: dati del token e permessi effettivi.
+/// Una voce di sola lettura del dettaglio: nome e valore in un `Field`.
+#[component]
+fn DetailField(label: &'static str, children: Children) -> impl IntoView {
+    view! {
+        <Field class="gap-1">
+            <FieldLabel class="text-xs font-normal text-muted-foreground">{label}</FieldLabel>
+            <FieldDescription class="text-sm text-foreground">{children()}</FieldDescription>
+        </Field>
+    }
+    .into_any()
+}
+
+/// Il contenuto del pannello: dati del token, se funziona adesso e
+/// permessi effettivi, in tre schede.
 #[component]
 fn TokenDetail(view: PersonalTokenDetailView) -> impl IntoView {
     let row = view.row;
     let permissions = if view.permissions.is_empty() {
-        view! { <p class="text-sm text-muted-foreground">{texts::DETAIL_NO_PERMISSIONS}</p> }
+        view! { <EmptyState title=texts::DETAIL_PERMISSIONS description=texts::DETAIL_NO_PERMISSIONS /> }
             .into_any()
     } else {
         let items = view
             .permissions
             .into_iter()
             .map(|(module, level)| {
-                view! {
-                    <li>
-                        <Badge variant=BadgeVariant::Outline>{format!("{module}: {level}")}</Badge>
-                    </li>
-                }
+                view! { <Badge variant=BadgeVariant::Outline>{format!("{module}: {level}")}</Badge> }
             })
             .collect_view();
-        view! { <ul class="flex flex-wrap gap-2" data-name="EffectivePermissions">{items}</ul> }
+        view! { <div class="flex flex-wrap gap-2" data-name="EffectivePermissions">{items}</div> }
             .into_any()
     };
     let usable = if view.usable {
@@ -872,35 +897,31 @@ fn TokenDetail(view: PersonalTokenDetailView) -> impl IntoView {
             .map(texts::unusable_label)
             .unwrap_or_default();
         view! {
-            <div class="flex flex-col gap-2">
-                <Badge variant=BadgeVariant::Outline>{texts::DETAIL_NOT_USABLE}</Badge>
-                <span class="text-sm text-muted-foreground" data-name="UnusableReason">{reason}</span>
-            </div>
+            <Alert attr:role="status" attr:data-name="UnusableReason">
+                <AlertTitle>{texts::DETAIL_NOT_USABLE}</AlertTitle>
+                <AlertDescription>{reason}</AlertDescription>
+            </Alert>
         }
         .into_any()
     };
     view! {
         <div class="flex flex-col gap-4" data-name="TokenDetail">
-            <dl class="flex flex-col gap-3">
-                <DetailItem label=texts::COL_USER>
-                    {crate::users::user_label(&row.display_name, &row.username)}
-                </DetailItem>
-                <DetailItem label=texts::COL_LABEL>{label_cell(&row.label)}</DetailItem>
-                <DetailItem label=texts::COL_PREFIX>{prefix_cell(row.prefix.clone())}</DetailItem>
-                <DetailItem label=texts::COL_STATUS>{status_badge(&row.status)}</DetailItem>
-                <DetailItem label=texts::COL_GRANTS>{row.grants_label.clone()}</DetailItem>
-                <DetailItem label=texts::COL_ME_ACCESS>{texts::yes_no(row.me_access)}</DetailItem>
-                <DetailItem label=texts::COL_EXPIRES>{format_restart(row.expires_at)}</DetailItem>
-                <DetailItem label=texts::COL_LAST_USED>{when(row.last_used_at)}</DetailItem>
-            </dl>
-            <div class="flex flex-col gap-2">
-                <h3 class="text-sm font-semibold">{texts::DETAIL_USABLE}</h3>
-                {usable}
-            </div>
-            <div class="flex flex-col gap-2">
-                <h3 class="text-sm font-semibold">{texts::DETAIL_PERMISSIONS}</h3>
-                {permissions}
-            </div>
+            <SectionCard title=texts::DETAIL_TITLE>
+                <div class="flex flex-col gap-3">
+                    <DetailField label=texts::COL_USER>
+                        {crate::users::user_label(&row.display_name, &row.username)}
+                    </DetailField>
+                    <DetailField label=texts::COL_LABEL>{label_cell(&row.label)}</DetailField>
+                    <DetailField label=texts::COL_PREFIX>{prefix_cell(row.prefix.clone())}</DetailField>
+                    <DetailField label=texts::COL_STATUS>{status_badge(&row.status)}</DetailField>
+                    <DetailField label=texts::COL_GRANTS>{row.grants_label.clone()}</DetailField>
+                    <DetailField label=texts::COL_ME_ACCESS>{texts::yes_no(row.me_access)}</DetailField>
+                    <DetailField label=texts::COL_EXPIRES>{format_restart(row.expires_at)}</DetailField>
+                    <DetailField label=texts::COL_LAST_USED>{when(row.last_used_at)}</DetailField>
+                </div>
+            </SectionCard>
+            <SectionCard title=texts::DETAIL_USABLE>{usable}</SectionCard>
+            <SectionCard title=texts::DETAIL_PERMISSIONS>{permissions}</SectionCard>
         </div>
     }
     .into_any()

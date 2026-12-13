@@ -58,9 +58,11 @@ const USERS_ELENCO: RequiredPermission = users_permission(Level::Elenco);
 const USERS_LETTURA: RequiredPermission = users_permission(Level::Lettura);
 const USERS_SCRITTURA: RequiredPermission = users_permission(Level::Scrittura);
 
-/// Voci per pagina degli elenchi (il tetto della paginazione è 200: qui
-/// sempre sotto, e il servizio applica solo il minimo di 1).
+/// Voci per pagina degli elenchi dei token: sempre sotto il tetto di
+/// [`MAX_PAGE_LIMIT`] dei servizi.
 const PAGE_LIMIT: u32 = 50;
+/// Tetto della paginazione dei servizi: voci al più per pagina.
+const MAX_PAGE_LIMIT: u32 = 200;
 
 // ------------------------------------------------------------- accesso ----
 
@@ -107,18 +109,21 @@ pub(crate) fn manage_error(error: ServiceError) -> ManageError {
         ),
         ServiceError::NotFound => ManageError::general(texts::NOT_FOUND),
         ServiceError::Forbidden => ManageError::general(texts::FORBIDDEN),
-        // Il servizio dice quale limite (utente o tenant) nel suo testo.
-        ServiceError::LimitReached { message } => {
-            ManageError::general(if message.contains("tenant") {
-                texts::LIMIT_TENANT
-            } else {
-                texts::LIMIT_USER
-            })
-        }
+        ServiceError::LimitReached { message } => ManageError::general(limit_text(&message)),
         ServiceError::Busy { .. } | ServiceError::Modified => {
             ManageError::general(yggdrasil_ui::users::BUSY)
         }
         _ => ManageError::general(SERVICE_UNAVAILABLE),
+    }
+}
+
+/// Testo del limite raggiunto: quello del tenant se il messaggio del
+/// servizio nomina il tetto per tenant, altrimenti quello per utente.
+fn limit_text(message: &str) -> &'static str {
+    if message.contains(&format!("{} ", personal_tokens::MAX_ACTIVE_PER_TENANT)) {
+        texts::LIMIT_TENANT
+    } else {
+        texts::LIMIT_USER
     }
 }
 
@@ -343,8 +348,8 @@ fn ui_my_token_revoke(tenant: String, id: String) -> ManageFuture<()> {
     })
 }
 
-/// «Nome (utente)» di ogni utente, per il filtro (la prima pagina del
-/// servizio: al più [`PAGE_LIMIT`] volte quattro utenti).
+/// Utenti per il filtro dell'amministratore, come id e «Nome (utente)»: solo
+/// la prima pagina, al più [`MAX_PAGE_LIMIT`] utenti.
 async fn user_choices(
     state: &AppState,
     context: &TenantContext,
@@ -354,7 +359,7 @@ async fn user_choices(
         context,
         UserFilter::default(),
         PageRequest {
-            limit: 200,
+            limit: MAX_PAGE_LIMIT,
             after: None,
         },
     )
@@ -584,6 +589,23 @@ mod tests {
         assert_eq!(
             new_token(bad, now).unwrap_err().field.as_deref(),
             Some("grants")
+        );
+    }
+
+    /// I due limiti, con i messaggi come li scrive il servizio (costruiti dalle
+    /// sue costanti).
+    #[test]
+    fn limit_text_follows_the_service_messages() {
+        use crate::services::personal_tokens::{MAX_ACTIVE_PER_TENANT, MAX_ACTIVE_PER_USER};
+        let user =
+            format!("al massimo {MAX_ACTIVE_PER_USER} token personali attivi: revocarne uno");
+        let tenant =
+            format!("al massimo {MAX_ACTIVE_PER_TENANT} token personali attivi per tenant");
+        assert_eq!(limit_text(&user), texts::LIMIT_USER);
+        assert_eq!(limit_text(&tenant), texts::LIMIT_TENANT);
+        assert_eq!(
+            manage_error(ServiceError::LimitReached { message: tenant }).message,
+            texts::LIMIT_TENANT
         );
     }
 

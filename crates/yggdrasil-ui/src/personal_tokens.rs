@@ -45,8 +45,14 @@ pub const NEVER: &str = "Mai";
 pub const NO_LABEL: &str = "—";
 pub const YES: &str = "Sì";
 pub const NO: &str = "No";
-pub const NO_TOKENS: &str = "Nessun token personale.";
-pub const NO_TOKENS_FILTERED: &str = "Nessun token con questi filtri.";
+/// Titolo dello stato vuoto degli elenchi.
+pub const NO_TOKENS: &str = "Nessun token personale";
+/// Spiegazione dello stato vuoto de «I miei token».
+pub const NO_TOKENS_MINE: &str = "I token che crei compaiono qui.";
+/// Spiegazione dello stato vuoto dell'amministratore, senza filtri.
+pub const NO_TOKENS_ADMIN: &str = "I token personali degli utenti compaiono qui.";
+/// Spiegazione dello stato vuoto dell'amministratore, con filtri attivi.
+pub const NO_TOKENS_FILTERED: &str = "Nessun token corrisponde ai filtri.";
 
 // ------------------------------------------------------------- campi ----
 
