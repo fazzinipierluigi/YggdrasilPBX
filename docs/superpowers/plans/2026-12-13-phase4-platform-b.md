@@ -252,9 +252,9 @@
 - Modify: `README.md`, `packaging/README.md`, `docs/progress/JOURNAL.md`, `docs/progress/STATE.md`, `docs/roadmap.md`
 - Modify: `docs/superpowers/specs/2026-12-08-phase4-decomposition.md` (pezzo 8: nota datata, 8b chiuso, router vecchio cancellato; nessun altro cambio)
 
-- [ ] **Step 1: Prova completa.** Debian-12, poi alpine-3.22, senza `E2E_SECTIONS` se `uname -r` combacia con `/usr/lib/modules`; altrimenti con tutte le sezioni tranne la 16s, col motivo nel log. Atteso: tutte le sezioni OK, in particolare quelle convertite e la f4j. 16i, 16l e f4f instabili sotto carico: rilanciate da sole prima di dichiararle rosse.
-- [ ] **Step 2: Suite completa.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all`. Atteso: tutto verde.
-- [ ] **Step 3: Documenti** (§26 della spec).
+- [x] **Step 1: Prova completa.** Debian-12, poi alpine-3.22, senza `E2E_SECTIONS` se `uname -r` combacia con `/usr/lib/modules`; altrimenti con tutte le sezioni tranne la 16s, col motivo nel log. Atteso: tutte le sezioni OK, in particolare quelle convertite e la f4j. 16i, 16l e f4f instabili sotto carico: rilanciate da sole prima di dichiararle rosse.
+- [x] **Step 2: Suite completa.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all`. Atteso: tutto verde.
+- [x] **Step 3: Documenti** (§26 della spec).
   - README: sezione API con sicurezza, backup e SIP TLS nella v1 (percorsi, `PATCH`, rete con `%2F`, cursore degli eventi, download), pagina `/api/v1/docs`, codici `operation_failed` e `restart_required`, `/api/v1/platform/…` «web della piattaforma» per il firewall, la REST di oggi non c'è più; sezione dei backup con il download del pannello e della v1.
   - packaging/README: sezione `f4j`, conversioni, `packaging/dev/vendor-scalar.sh`.
   - Licenze di terze parti: Scalar (MIT) nell'elenco del repository se esiste (oggi nessun `NOTICE`: una riga nel README accanto alla pagina della documentazione, con il percorso di `vendor/scalar/LICENSE`).
@@ -262,7 +262,7 @@
   - STATE, con la prossima azione: pezzo 9.
   - roadmap: Fase 4, pezzo 8 chiuso.
   - scomposizione: nota datata nel pezzo 8 (8b chiuso, router vecchio cancellato).
-- [ ] **Step 4: Commit e merge.** Commit `docs: migrazione della piattaforma, parte b, nei documenti`; caselle del piano tutte spuntate; merge locale in `develop`; worktree e branch rimossi; ledger `.superpowers/sdd/2026-12-13-phase4-platform-b` spostato in `.superpowers/archive/sdd-2026-12-13-phase4-platform-b`.
+- [x] **Step 4: Commit e merge.** Commit `docs: migrazione della piattaforma, parte b, nei documenti`; caselle del piano tutte spuntate; merge locale in `develop`; worktree e branch rimossi; ledger `.superpowers/sdd/2026-12-13-phase4-platform-b` spostato in `.superpowers/archive/sdd-2026-12-13-phase4-platform-b`.
 
 ## Ruling del piano
 
