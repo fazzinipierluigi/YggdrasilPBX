@@ -6511,8 +6511,8 @@ echo "== 16m. sicurezza con SIPp: blocchi automatici e sblocco, reti fidate, sca
 # nuovi: 170 (REGISTER dal container dei telefoni, porta 5077), 171 (dal
 # container alt, porta 5090, risponde alla chiamata del caso 5) e 172 (reti
 # ammesse: solo $SIPP_ALT_IP, porta 5091). Rotta in entrata «sicurezza»
-# (DID 0612000070 -> 171). Tutto passa dalla REST di piattaforma
-# /platform/security/... (sessione di piattaforma, da 127.0.0.1: loopback,
+# (DID 0612000070 -> 171). Tutto passa dalla v1 di piattaforma
+# /api/v1/platform/security/... (sessione di piattaforma, da 127.0.0.1: loopback,
 # sempre fidato). Il trunk reg della 16c ha l'host $SIPP_PHONE_IP: lo si
 # cancella, altrimenti l'IP dei telefoni sarebbe un host di trunk, fidato e
 # mai bloccato. Il servizio viene riavviato per il caso 6 (configurazione
@@ -6535,49 +6535,80 @@ sec_log=/var/log/yggdrasil/security.log
 sec_acl=/etc/yggdrasil/asterisk/pjsip.conf
 sec_badpass=passwordsbagliata16m
 sec_spoof=203.0.113.9
-# sec_get <nome> <percorso>: GET della REST di piattaforma; stampa il codice.
+# sec_get <nome> <percorso v1>: GET della v1 di piattaforma
+# (/api/v1/platform/security/…) con la sessione di piattaforma; stampa il
+# codice, il corpo in /root/ui-sec-<nome>.body.
 sec_get() {
-    api "sec-$1" GET "$2" "$platform_cookie"
+    v1 "sec-$1" GET "$2" "$platform_cookie"
 }
-# sec_send <nome> <metodo> <percorso> [JSON]: modifica con la sessione di
+# sec_send <nome> <metodo> <percorso v1> [JSON]: modifica con la sessione di
 # piattaforma; stampa il codice.
 sec_send() {
-    if [ $# -gt 3 ]; then
-        api_json "sec-$1" "$2" "$3" "$platform_cookie" "$4"
-    else
-        api "sec-$1" "$2" "$3" "$platform_cookie"
-    fi
+    v1 "sec-$1" "$2" "$3" "$platform_cookie" "${@:4}"
 }
 # sec_ban_id <ip> <regola>: id del blocco attivo di <ip> con quella regola,
 # o nulla.
 sec_ban_id() {
-    sec_get bans /platform/security/bans >/dev/null
-    json_get /root/ui-sec-bans.body "next((b['id'] for b in d if b['ip'] == '$1' and b['rule'] == '$2'), '')"
+    sec_get bans "/api/v1/platform/security/bans?limit=200" >/dev/null
+    json_get /root/ui-sec-bans.body "next((b['id'] for b in d['items'] if b['ip'] == '$1' and b['rule'] == '$2'), '')"
 }
 sec_banned() {
     [ -n "$(sec_ban_id "$1" "$2")" ]
 }
-# sec_ban_field <ip> <regola> <espressione Python su b>.
+# sec_ban_field <ip> <regola> <espressione Python su b>: nell'espressione
+# secs(<istante RFC 3339>) dà i secondi Unix (started_at, ends_at della v1).
 sec_ban_field() {
-    sec_get bans /platform/security/bans >/dev/null
-    json_get /root/ui-sec-bans.body "next((($3) for b in d if b['ip'] == '$1' and b['rule'] == '$2'), '')"
+    sec_get bans "/api/v1/platform/security/bans?limit=200" >/dev/null
+    python3 -c '
+import datetime, json, sys
+def secs(t):
+    return round(datetime.datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp())
+for b in json.load(open(sys.argv[1]))["items"]:
+    if b["ip"] == sys.argv[2] and b["rule"] == sys.argv[3]:
+        print(eval(sys.argv[4]))
+        break
+else:
+    print("")
+' /root/ui-sec-bans.body "$1" "$2" "$3" 2>/dev/null || true
 }
 # sec_not_banned <ip>: nessun blocco attivo per <ip>.
 sec_not_banned() {
-    [ "$(sec_get bans /platform/security/bans)" = "200" ] &&
-        [ "$(json_get /root/ui-sec-bans.body "len([b for b in d if b['ip'] == '$1'])")" = "0" ]
+    [ "$(sec_get bans "/api/v1/platform/security/bans?limit=200")" = "200" ] &&
+        [ "$(json_get /root/ui-sec-bans.body "len([b for b in d['items'] if b['ip'] == '$1'])")" = "0" ]
 }
-# sec_unban <ip> <regola>: toglie il blocco attivo via REST (204).
+# sec_unban <ip> <regola>: toglie il blocco attivo dalla v1 (204).
 sec_unban() {
     local id
     id=$(sec_ban_id "$1" "$2")
-    [ -n "$id" ] && [ "$(sec_send unban DELETE "/platform/security/bans/$id")" = "204" ]
+    [ -n "$id" ] && [ "$(sec_send unban DELETE "/api/v1/platform/security/bans/$id")" = "204" ]
+}
+# sec_events_fetch [filtri]: tutti gli eventi in memoria (l'anello ne tiene
+# al più 500) dalla v1, pagina per pagina col cursore (seq), con i filtri
+# della query (per esempio ip=…); in /root/ui-sec-events.body come
+# {"items": [...]}, dal più recente; stampa il codice dell'ultima pagina.
+sec_events_fetch() {
+    local query=${1:-} cursor="" status="" page
+    echo '{"items": []}' >/root/ui-sec-events.body
+    for page in 1 2 3 4 5 6 7 8 9 10; do
+        status=$(sec_get events-pagina "/api/v1/platform/security/events?limit=200${query:+&$query}${cursor:+&cursor=$cursor}")
+        [ "$status" = "200" ] || break
+        python3 -c '
+import json, sys
+acc = json.load(open(sys.argv[1]))
+acc["items"] += json.load(open(sys.argv[2]))["items"]
+json.dump(acc, open(sys.argv[1], "w"))
+' /root/ui-sec-events.body /root/ui-sec-events-pagina.body 2>/dev/null || true
+        cursor=$(json_get /root/ui-sec-events-pagina.body 'd["next_cursor"] or ""')
+        [ -n "$cursor" ] || break
+    done
+    echo "$status"
 }
 # sec_events <ip> <esito> [regola]: quanti eventi in memoria per <ip> con
-# quell'esito (e quella regola).
+# quell'esito (e quella regola); /root/ui-sec-events.body ha tutti gli
+# eventi di <ip>.
 sec_events() {
-    sec_get events /platform/security/events >/dev/null
-    json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$1' and e['outcome'] == '$2' and ('${3:-}' == '' or e['rule'] == '${3:-}')])"
+    sec_events_fetch "ip=$1" >/dev/null
+    json_get /root/ui-sec-events.body "len([e for e in d['items'] if e['ip'] == '$1' and e['outcome'] == '$2' and ('${3:-}' == '' or e['rule'] == '${3:-}')])"
 }
 sec_events_at_least() {
     local count
@@ -6586,10 +6617,10 @@ sec_events_at_least() {
 }
 # sec_add_network <rete> <zona>, sec_remove_network <rete>.
 sec_add_network() {
-    [ "$(sec_send rete POST /platform/security/networks "{\"network\":\"$1\",\"zone\":\"$2\",\"note\":\"prova 16m\"}")" = "201" ]
+    [ "$(sec_send rete POST /api/v1/platform/security/networks "{\"network\":\"$1\",\"zone\":\"$2\",\"note\":\"prova 16m\"}")" = "201" ]
 }
 sec_remove_network() {
-    [ "$(sec_send rete-via DELETE "/platform/security/networks/${1//\//%2F}")" = "204" ]
+    [ "$(sec_send rete-via DELETE "/api/v1/platform/security/networks/${1//\//%2F}")" = "204" ]
 }
 sec_acl_has() {
     grep -qxF -- "$1" "$sec_acl"
@@ -6651,16 +6682,16 @@ for x in 170 171 172; do
 done
 check "rotta DID 0612000070 -> 171" ca_did sicurezza 0612000070 extension 171
 check "reload riuscito dopo le modifiche, entro 30 s" wait_for 30 reload_ok_since "$sec_time"
-ui_status=$(sec_get reti /platform/security/networks)
-check "GET /platform/security/networks: nessuna rete, implicite loopback e $SIPP_PROVIDER_IP/32 (trunk prov), non $SIPP_PHONE_IP (stato $ui_status: $(head -c 300 /root/ui-sec-reti.body))" \
-    test "$ui_status $(json_get /root/ui-sec-reti.body "(len(d['entries']), '127.0.0.0/8' in [i['network'] for i in d['implicit']], '$SIPP_PROVIDER_IP/32' in [i['network'] for i in d['implicit']], '$SIPP_PHONE_IP/32' in [i['network'] for i in d['implicit']])")" \
+ui_status=$(v1d sec-reti GET "/api/v1/platform/security/networks?limit=200" "$platform_cookie")
+check "GET /api/v1/platform/security/networks: nessuna rete, implicite loopback e $SIPP_PROVIDER_IP/32 (trunk prov), non $SIPP_PHONE_IP (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-reti.body "(len([i for i in d['items'] if not i['implicit']]), '127.0.0.0/8' in [i['network'] for i in d['items'] if i['implicit']], '$SIPP_PROVIDER_IP/32' in [i['network'] for i in d['items'] if i['implicit']], '$SIPP_PHONE_IP/32' in [i['network'] for i in d['items'] if i['implicit']])")" \
     = "200 (0, True, True, False)"
-ui_status=$(sec_get accesso /platform/security/access)
-check "GET /platform/security/access: tutti per i tre servizi (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-accesso.body '(d["sip"], d["web_tenant"], d["web_piattaforma"])')" \
+ui_status=$(v1d sec-accesso GET /api/v1/platform/security/access "$platform_cookie")
+check "GET /api/v1/platform/security/access: tutti per i tre servizi (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-accesso.body '(d["sip"], d["web_tenant"], d["web_platform"])')" \
     = "200 ('tutti', 'tutti', 'tutti')"
-ui_status=$(sec_get impostazioni /platform/security/settings)
-check "GET /platform/security/settings: soglie 5/3/10, durata base 3600 s (stato $ui_status: $(head -c 300 /root/ui-sec-impostazioni.body))" \
+ui_status=$(v1d sec-impostazioni GET /api/v1/platform/security/rules "$platform_cookie")
+check "GET /api/v1/platform/security/rules: soglie 5/3/10, durata base 3600 s (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-sec-impostazioni.body '(d["sip_password"]["threshold"], d["sip_scan"]["threshold"], d["web_login"]["threshold"], d["ban_base_s"])')" \
     = "200 (5, 3, 10, 3600)"
 cp /root/ui-sec-impostazioni.body /root/sec-impostazioni-iniziali.json
@@ -6725,7 +6756,7 @@ check "10 login sbagliati da $PBX_IP con X-Forwarded-For: $sec_spoof: nessun 403
     not grep -qE '(^| )(403|5[0-9][0-9]|000) ' <<<"$sec_web_statuses"
 check "blocco web_login di $PBX_IP entro 15 s" wait_for 15 sec_banned "$PBX_IP" web_login
 check "il blocco ha ambito web, dura 3600 s, recidiva 0, senza autore" \
-    test "$(sec_ban_field "$PBX_IP" web_login '(b["scope"], b["end"] - b["start"], b["recidive"], b["by"])')" = "('web', 3600, 0, None)"
+    test "$(sec_ban_field "$PBX_IP" web_login '(b["scope"], secs(b["ends_at"]) - secs(b["started_at"]), b["repeat_count"], b["created_by"])')" = "('web', 3600, 0, None)"
 check "nessun blocco per l'IP falsificato $sec_spoof" sec_not_banned "$sec_spoof"
 ui_status=$(sec_web_login sec-web-giusto password123)
 check "da $PBX_IP con le credenziali giuste: 403 (stato $ui_status)" test "$ui_status" = "403"
@@ -6772,7 +6803,7 @@ for i in 1 2 3 4 5; do
 done
 check "blocco sip_password di $SIPP_PHONE_IP in security_bans entro 15 s" wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_password
 check "il blocco ha ambito sip, dura 3600 s, recidiva 0" \
-    test "$(sec_ban_field "$SIPP_PHONE_IP" sip_password '(b["scope"], b["end"] - b["start"], b["recidive"])')" = "('sip', 3600, 0)"
+    test "$(sec_ban_field "$SIPP_PHONE_IP" sip_password '(b["scope"], secs(b["ends_at"]) - secs(b["started_at"]), b["repeat_count"])')" = "('sip', 3600, 0)"
 check "eventi: 4 contati e 1 blocco per $SIPP_PHONE_IP (sip_password)" \
     test "$(sec_events "$SIPP_PHONE_IP" contato sip_password) $(sec_events "$SIPP_PHONE_IP" blocco sip_password)" = "4 1"
 check "pjsip.conf: [ygg-firewall] con deny = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "deny = $SIPP_PHONE_IP/32"
@@ -6783,15 +6814,15 @@ check "un blocco SIP non tocca il web: GET /$tenant_slug/login da 127.0.0.1 -> 2
     test "$(ui_request sec-web-sip "$ui_base/$tenant_slug/login")" = "200"
 
 echo "-- 2. sblocco via REST: la registrazione torna a funzionare"
-check "DELETE /platform/security/bans/{id} -> 204" sec_unban "$SIPP_PHONE_IP" sip_password
+check "DELETE /api/v1/platform/security/bans/{id} -> 204" sec_unban "$SIPP_PHONE_IP" sip_password
 check "nessun blocco attivo per $SIPP_PHONE_IP" sec_not_banned "$SIPP_PHONE_IP"
 check "lo storico dei 30 giorni tiene il blocco tolto" \
-    test "$(sec_get storico '/platform/security/bans?history=true') $(json_get /root/ui-sec-storico.body "len([b for b in d if b['ip'] == '$SIPP_PHONE_IP' and b['rule'] == 'sip_password'])")" = "200 1"
+    test "$(sec_get storico '/api/v1/platform/security/bans?history=true&limit=200') $(json_get /root/ui-sec-storico.body "len([b for b in d['items'] if b['ip'] == '$SIPP_PHONE_IP' and b['rule'] == 'sip_password'])")" = "200 1"
 check "170 si registra di nuovo da $SIPP_PHONE_IP entro 30 s" wait_for 30 sec_reg tel 170 5077
 check "pjsip.conf: nessun deny per $SIPP_PHONE_IP" sec_acl_lacks "deny = $SIPP_PHONE_IP/32"
 
 echo "-- 3. con $SIPP_PHONE_IP fra le reti fidate 10 password sbagliate non bloccano"
-check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 sec_ignored_before=$(sec_events "$SIPP_PHONE_IP" ignorato_fidato)
 for i in $(seq 1 10); do
     check "tentativo $i: REGISTER di 170 da $SIPP_PHONE_IP con la password sbagliata rifiutata dopo la sfida" \
@@ -6801,7 +6832,7 @@ check "eventi: 10 tentativi di $SIPP_PHONE_IP ignorati perché fidato, entro 10 
     wait_for 10 sec_events_at_least "$SIPP_PHONE_IP" ignorato_fidato "$((sec_ignored_before + 10))"
 check "nessun blocco per $SIPP_PHONE_IP" sec_not_banned "$SIPP_PHONE_IP"
 check "170 si registra da $SIPP_PHONE_IP" sec_reg tel 170 5077
-check "DELETE /platform/security/networks/$SIPP_PHONE_IP%2F32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
+check "DELETE /api/v1/platform/security/networks/$SIPP_PHONE_IP%2F32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
 
 echo "-- 4 e 5. scansione di 3 account inesistenti: blocco sip_scan; una chiamata in corso fra due IP non bloccati sopravvive al reload dell'ACL"
 check "UAS di 171 in ascolto su $SIPP_ALT_IP:5090" sipp_relay alt start uas-171 -sf /sipp/uas.xml -p 5090 -m 1
@@ -6814,7 +6845,7 @@ for account in sondaygg1 sondaygg2 sondaygg3; do
 done
 check "blocco sip_scan di $SIPP_PHONE_IP entro 15 s" wait_for 15 sec_banned "$SIPP_PHONE_IP" sip_scan
 check "il blocco sip_scan ha ambito sip e recidiva 1 (secondo blocco SIP dell'IP in 24 ore): 7200 s" \
-    test "$(sec_ban_field "$SIPP_PHONE_IP" sip_scan '(b["scope"], b["recidive"], b["end"] - b["start"])')" = "('sip', 1, 7200)"
+    test "$(sec_ban_field "$SIPP_PHONE_IP" sip_scan '(b["scope"], b["repeat_count"], secs(b["ends_at"]) - secs(b["started_at"]))')" = "('sip', 1, 7200)"
 check "pjsip.conf: deny = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "deny = $SIPP_PHONE_IP/32"
 check "reload dell'ACL fatto (reloads oltre $sec_reloads_before) entro 15 s" wait_for 15 reloads_above "$sec_reloads_before"
 check "REGISTER di 170 da $SIPP_PHONE_IP: 403 entro 30 s" wait_for 30 sec_blocked tel 170 5077
@@ -6851,18 +6882,18 @@ check "eventi: due FailedACL di $SIPP_PHONE_IP contati per sip_password, entro 1
 check "nessun blocco per $SIPP_PHONE_IP (soglia ×4: autenticazioni riuscite da quell'IP)" sec_not_banned "$SIPP_PHONE_IP"
 
 echo "-- 8. «solo fidate» per SIP: un IP non fidato è rifiutato, uno fidato passa; il trunk prov resta ammesso"
-ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"solo_fidate","web_tenant":"tutti","web_piattaforma":"tutti"}')
-check "PUT /platform/security/access sip=solo_fidate -> 200 (stato $ui_status: $(head -c 200 /root/ui-sec-accesso.body))" \
+ui_status=$(v1d sec-accesso PATCH /api/v1/platform/security/access "$platform_cookie" '{"sip":"solo_fidate","web_tenant":"tutti","web_platform":"tutti"}')
+check "PATCH /api/v1/platform/security/access sip=solo_fidate -> 200 (stato $ui_status)" \
     test "$ui_status" = "200"
 check "pjsip.conf: deny = 0.0.0.0/0 e permit = $SIPP_PROVIDER_IP/32 (trunk prov) entro 15 s" \
     wait_for 15 sh -c 'grep -qxF "deny = 0.0.0.0/0" "$1" && grep -qxF "permit = $2/32" "$1"' sh "$sec_acl" "$SIPP_PROVIDER_IP"
 check "REGISTER di 170 da $SIPP_PHONE_IP (non fidato): 403 entro 30 s" wait_for 30 sec_blocked tel 170 5077
 check "REGISTER di 171 da $SIPP_ALT_IP (non fidato): 403" sec_blocked alt 171 5090
-check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 check "pjsip.conf: permit = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "permit = $SIPP_PHONE_IP/32"
 check "170 si registra da $SIPP_PHONE_IP (fidato) entro 30 s" wait_for 30 sec_reg tel 170 5077
-ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"tutti","web_tenant":"tutti","web_piattaforma":"tutti"}')
-check "PUT /platform/security/access sip=tutti -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d sec-accesso PATCH /api/v1/platform/security/access "$platform_cookie" '{"sip":"tutti","web_tenant":"tutti","web_platform":"tutti"}')
+check "PATCH /api/v1/platform/security/access sip=tutti -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
 check "pjsip.conf senza deny = 0.0.0.0/0 entro 15 s" wait_for 15 sec_acl_lacks "deny = 0.0.0.0/0"
 check "171 si registra di nuovo da $SIPP_ALT_IP entro 30 s" wait_for 30 sec_reg alt 171 5090
@@ -6874,22 +6905,22 @@ d = json.load(open(sys.argv[1]))
 d["ban_base_s"] = 60
 print(json.dumps(d))
 ' /root/sec-impostazioni-iniziali.json >/root/sec-impostazioni-60.json
-ui_status=$(sec_send impostazioni PUT /platform/security/settings "$(cat /root/sec-impostazioni-60.json)")
-check "PUT /platform/security/settings ban_base_s=60 -> 200 (stato $ui_status: $(head -c 200 /root/ui-sec-impostazioni.body))" \
+ui_status=$(v1d sec-impostazioni PATCH /api/v1/platform/security/rules "$platform_cookie" "$(cat /root/sec-impostazioni-60.json)")
+check "PATCH /api/v1/platform/security/rules ban_base_s=60 -> 200 (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-sec-impostazioni.body 'd["ban_base_s"]')" = "200 60"
 for account in sondaygg4 sondaygg5 sondaygg6; do
     check "REGISTER di $account (inesistente) da $SIPP_ALT_IP rifiutata" sec_scan alt "$account" 5090
 done
 check "blocco sip_scan di $SIPP_ALT_IP entro 15 s" wait_for 15 sec_banned "$SIPP_ALT_IP" sip_scan
 check "il blocco dura 60 s (primo blocco dell'IP, recidiva 0)" \
-    test "$(sec_ban_field "$SIPP_ALT_IP" sip_scan '(b["end"] - b["start"], b["recidive"])')" = "(60, 0)"
+    test "$(sec_ban_field "$SIPP_ALT_IP" sip_scan '(secs(b["ends_at"]) - secs(b["started_at"]), b["repeat_count"])')" = "(60, 0)"
 check "REGISTER di 171 da $SIPP_ALT_IP: 403 entro 30 s" wait_for 30 sec_blocked alt 171 5090
 sec_expiry_start=$SECONDS
 check "il blocco scade da solo entro 120 s" wait_for 120 sec_not_banned "$SIPP_ALT_IP"
 echo "   blocco sparito dopo $((SECONDS - sec_expiry_start)) s"
 check "pjsip.conf senza deny per $SIPP_ALT_IP entro 15 s" wait_for 15 sec_acl_lacks "deny = $SIPP_ALT_IP/32"
 check "171 si registra di nuovo da $SIPP_ALT_IP entro 30 s" wait_for 30 sec_reg alt 171 5090
-ui_status=$(sec_send impostazioni PUT /platform/security/settings "$(cat /root/sec-impostazioni-iniziali.json)")
+ui_status=$(v1d sec-impostazioni PATCH /api/v1/platform/security/rules "$platform_cookie" "$(cat /root/sec-impostazioni-iniziali.json)")
 check "impostazioni di nuovo quelle iniziali (durata base 3600 s, stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-sec-impostazioni.body 'd["ban_base_s"]')" = "200 3600"
 
@@ -6945,10 +6976,20 @@ sec_forged=("%22%2CRemoteAddress%3D%22$sec_victim" "%22%2CRemoteAddress%3D%22${s
 check "account forgiati entro i 36 caratteri che Asterisk scrive (vittima di ${#SIPP_PHONE_IP} caratteri)" \
     test "$((24 + ${#SIPP_PHONE_IP}))" -le 36
 # sec_ip_events_since <ip> <secondi epoch>: eventi di <ip> da quell'istante
-# (la pagina tiene gli ultimi 500: un conteggio totale può anche scendere).
+# (l'anello tiene gli ultimi 500: un conteggio totale può anche scendere).
+# at è RFC 3339 in UTC: date -u -d sul secondo (senza frazione né Z, la
+# forma che anche date di BusyBox legge) dà i secondi Unix.
 sec_ip_events_since() {
-    sec_get events /platform/security/events >/dev/null
-    json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$1' and e['at'] >= $2])"
+    local at n=0
+    sec_events_fetch "ip=$1" >/dev/null
+    while IFS= read -r at; do
+        [ -n "$at" ] || continue
+        at=${at%Z}
+        at=${at%+00:00}
+        at=${at%%.*}
+        [ "$(date -u -d "${at/T/ }" +%s)" -ge "$2" ] && n=$((n + 1))
+    done < <(json_get /root/ui-sec-events.body '"\n".join(e["at"] for e in d["items"])')
+    echo "$n"
 }
 # Gli eventi hanno l'ora in cui il lettore (un giro al secondo) li vede: si
 # lascia passare quelli del caso 11 prima di fissare l'inizio.
@@ -6989,7 +7030,7 @@ echo "-- 10. yggdrasil check-security: codice 0, nessun errore, solo gli avvisi 
 # id ammessi come avviso, separati da spazi:
 sec_expected_warnings=""
 check "reti, accesso e blocchi di nuovo vuoti prima del controllo" \
-    test "$(sec_get reti /platform/security/networks) $(json_get /root/ui-sec-reti.body 'len(d["entries"])') $(sec_get bans /platform/security/bans) $(json_get /root/ui-sec-bans.body 'len(d)')" \
+    test "$(sec_get reti '/api/v1/platform/security/networks?implicit=false&limit=200') $(json_get /root/ui-sec-reti.body 'len(d["items"])') $(sec_get bans '/api/v1/platform/security/bans?limit=200') $(json_get /root/ui-sec-bans.body 'len(d["items"])')" \
     = "200 0 200 0"
 check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
@@ -7002,9 +7043,9 @@ sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
-ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: 17 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d), len([c for c in d if c["level"] == "errore"]))')" = "200 (17, 0)"
+ui_status=$(v1d sec-controllo GET /api/v1/platform/security/check "$platform_cookie")
+check "GET /api/v1/platform/security/check: 17 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d["checks"]), len([c for c in d["checks"] if c["level"] == "errore"]))')" = "200 (17, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -7050,8 +7091,8 @@ echo "== 16n. backup e ripristino: disattivati di default, backup manuale e pian
 # finestra del caso 6 (ripristino completo a freddo). Interni nuovi: 180
 # (telefono SIPp sulla porta 5095, PIN della segreteria) e 181 (destinazione
 # di una rotta). Rotta in entrata «bk16n» (DID 0612000090 -> 180) e audio
-# «provabackup» (WAV). Tutto passa dalla REST di piattaforma
-# /platform/backup/... (sessione di piattaforma da 127.0.0.1) e da quella del
+# «provabackup» (WAV). Tutto passa dalla v1 di piattaforma
+# /api/v1/platform/backup/... (sessione di piattaforma da 127.0.0.1) e da quella del
 # tenant acme. Da MongoDB si leggono solo impronte e indici e si cancella il
 # DB del tenant (mongo_rec impronta, indici, elimina: vedi recordings_js in
 # install-test.sh).
@@ -7085,9 +7126,27 @@ bk_tmp=/var/tmp/bk16n
 rm -rf "$bk_tmp"
 mkdir -p "$bk_tmp"
 
-# bk_get: GET /platform/backup; il corpo in /root/ui-bk-stato.body.
+# bk_get: stato, impostazioni e file dei backup dalla v1 (GET
+# /api/v1/platform/backup, …/backup/settings, …/backup/files?limit=200),
+# uniti in /root/ui-bk-stato.body come lo stato con in più "settings" e
+# "files" (gli item); stampa il primo codice diverso da 200, o 200.
 bk_get() {
-    api bk-stato GET /platform/backup "$platform_cookie"
+    local s1 s2 s3
+    s1=$(v1 bk-stato-v1 GET /api/v1/platform/backup "$platform_cookie")
+    s2=$(v1 bk-impostazioni-v1 GET /api/v1/platform/backup/settings "$platform_cookie")
+    s3=$(v1 bk-file-v1 GET "/api/v1/platform/backup/files?limit=200" "$platform_cookie")
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["settings"] = json.load(open(sys.argv[2]))
+d["files"] = json.load(open(sys.argv[3]))["items"]
+json.dump(d, open(sys.argv[4], "w"))
+' /root/ui-bk-stato-v1.body /root/ui-bk-impostazioni-v1.body /root/ui-bk-file-v1.body /root/ui-bk-stato.body 2>/dev/null ||
+        cat /root/ui-bk-stato-v1.body /root/ui-bk-impostazioni-v1.body /root/ui-bk-file-v1.body >/root/ui-bk-stato.body 2>/dev/null
+    for status in "$s1" "$s2" "$s3"; do
+        [ "$status" = "200" ] || { echo "$status"; return 0; }
+    done
+    echo 200
 }
 # bk_state <espressione Python su d>: valore dallo stato dei backup.
 bk_state() {
@@ -7098,14 +7157,11 @@ bk_state() {
 bk_state_is() {
     [ "$(bk_state "$1")" = "$2" ]
 }
-# bk_send <nome> <metodo> <percorso> [JSON]: modifica con la sessione di
-# piattaforma; stampa il codice.
+# bk_send <nome> <metodo> <percorso v1> [JSON]: modifica con la sessione di
+# piattaforma; stampa il codice e, nel log (stderr), la diagnostica di
+# v1_show.
 bk_send() {
-    if [ $# -gt 3 ]; then
-        api_json "bk-$1" "$2" "$3" "$platform_cookie" "$4"
-    else
-        api "bk-$1" "$2" "$3" "$platform_cookie"
-    fi
+    v1d "bk-$1" "$2" "$3" "$platform_cookie" "${@:4}"
 }
 # bk_cli <nome> <comando…>: il comando come utente di servizio (runuser; su
 # Alpine su -s /bin/sh), stdin vuoto, stdout in /root/bk-<nome>.out e stderr
@@ -7220,7 +7276,7 @@ bk_route_destination() {
 }
 # bk_names <tipo>: i nomi dei file dello stato dei backup di quel tipo.
 bk_names() {
-    bk_state "' '.join(f['nome'] for f in d['file'] if f['tipo'] == '$1')"
+    bk_state "' '.join(f['name'] for f in d['files'] if f['kind'] == '$1')"
 }
 bk_has_kind() {
     [ -n "$(bk_names "$1")" ]
@@ -7288,12 +7344,13 @@ PYEOF
 echo "-- 0. backup interni disattivati di default: nessuna cartella, nessuna chiave, check-security ok con la nota"
 check "nessuna cartella dei backup creata dal servizio ($bk_dir)" test ! -e "$bk_dir"
 ui_status=$(bk_get)
-check "GET /platform/backup -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-stato.body))" test "$ui_status" = "200"
+v1_show bk-stato "$ui_status"
+check "GET /api/v1/platform/backup, …/backup/settings e …/backup/files -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "impostazioni predefinite: pianificato spento, 02:30, 7 backup, segreterie incluse" \
-    test "$(json_get /root/ui-bk-stato.body '(d["impostazioni"]["pianificato"], d["impostazioni"]["ora"], d["impostazioni"]["conserva"], d["impostazioni"]["includi_segreterie"])')" \
+    test "$(json_get /root/ui-bk-stato.body '(d["settings"]["scheduled"], d["settings"]["time"], d["settings"]["keep"], d["settings"]["include_voicemail"])')" \
     = "(False, '02:30', 7, True)"
 check "nessun backup, nessun esito, chiave non salvata" \
-    test "$(json_get /root/ui-bk-stato.body '(len(d["file"]), d["ultimo_esito"], d["chiave_salvata"])')" = "(0, None, False)"
+    test "$(json_get /root/ui-bk-stato.body '(len(d["files"]), d["last_run"], d["recovery_key_saved"])')" = "(0, None, False)"
 check "leggere lo stato non crea né la cartella né la chiave" test ! -e "$bk_dir" -a ! -e "$bk_keys"
 check "nessun file di chiavi altrove sotto /var/lib/yggdrasil" \
     test -z "$(find /var/lib/yggdrasil -name 'chiavi.age-identity' 2>/dev/null | head -n 1)"
@@ -7302,9 +7359,9 @@ sed 's/^/   | /' /root/bk-check-iniziale.out
 check "check-security: codice 0 (codice $bk_status)" test "$bk_status" = "0"
 check "check-security: il controllo 13 (backup) è ok ($(bk_check13 /root/bk-check-iniziale.out))" \
     test "$(bk_check13 /root/bk-check-iniziale.out | cut -c1-4)" = "[ok]"
-ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: backup ok con la nota «backup interni disattivati» (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body "[(c['level'], 'backup interni disattivati' in (c['title'] + ' ' + c['remedy']).lower()) for c in d if c['id'] == 13]")" \
+ui_status=$(v1d sec-controllo GET /api/v1/platform/security/check "$platform_cookie")
+check "GET /api/v1/platform/security/check: backup ok con la nota «backup interni disattivati» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body "[(c['level'], 'backup interni disattivati' in (c['title'] + ' ' + c['remedy']).lower()) for c in d['checks'] if c['id'] == 13]")" \
     = "200 [('ok', True)]"
 check "anche dopo il controllo nessuna cartella né chiave" test ! -e "$bk_dir" -a ! -e "$bk_keys"
 
@@ -7340,18 +7397,18 @@ check "tenant_acme ha almeno un indice unico (oltre a _id)" \
     test "$(grep -c 'unique=true' "$bk_tmp/prima-indici.txt" || true)" -ge 1
 
 echo "-- 1. backup manuale da REST: file 0600, cartella 0700, nessuna password nel file"
-ui_status=$(bk_send esegui POST /platform/backup/esegui)
-check "POST /platform/backup/esegui -> 202 (stato $ui_status: $(head -c 200 /root/ui-bk-esegui.body))" test "$ui_status" = "202"
-bk_b1=$(json_get /root/ui-bk-esegui.body 'd["nome"]')
+ui_status=$(bk_send esegui POST /api/v1/platform/backup/run)
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+bk_b1=$(json_get /root/ui-bk-esegui.body 'd["name"]')
 check "il nome ha la forma yggdrasil-AAAAMMGG-HHMMSS-manuale.yggbak ($bk_b1)" \
     grep -qE '^yggdrasil-[0-9]{8}-[0-9]{6}-manuale\.yggbak$' <<<"$bk_b1"
 check "il backup finisce entro 60 s: esito riuscito e file leggibile nell'elenco" \
-    wait_for 60 bk_state_is "((d['ultimo_esito'] or {}).get('riuscito'), [f['leggibile'] for f in d['file'] if f['nome'] == '$bk_b1'])" "(True, [True])"
+    wait_for 60 bk_state_is "((d['last_run'] or {}).get('succeeded'), [f['readable'] for f in d['files'] if f['name'] == '$bk_b1'])" "(True, [True])"
 check "cartella $bk_dir yggdrasil:yggdrasil 700" owner_mode_is "$bk_dir" "yggdrasil:yggdrasil 700"
 check "file $bk_b1 yggdrasil:yggdrasil 600" owner_mode_is "$bk_dir/$bk_b1" "yggdrasil:yggdrasil 600"
 check "file delle chiavi yggdrasil:yggdrasil 600" owner_mode_is "$bk_keys" "yggdrasil:yggdrasil 600"
 check "l'elenco dice: tipo manuale, tenant acme e beta, segreterie sì" \
-    test "$(bk_state "[(f['tipo'], sorted(f['tenants']), f['segreterie']) for f in d['file'] if f['nome'] == '$bk_b1']")" \
+    test "$(bk_state "[(f['kind'], sorted(f['tenants']), f['includes_voicemail']) for f in d['files'] if f['name'] == '$bk_b1']")" \
     = "[('manuale', ['acme', 'beta'], True)]"
 check "nessuna password SIP di 180 leggibile nel file di backup" not grep -qaF -- "$bk_pass" "$bk_dir/$bk_b1"
 check "nessun utente SIP di 180 leggibile nel file di backup" not grep -qaF -- "$bk_user" "$bk_dir/$bk_b1"
@@ -7410,12 +7467,12 @@ check "prima del ripristino: nome dell'interno 180 «Cambiato 180», rotta verso
 bk_snapshot pre-ripristino || true
 check "fotografie prima del ripristino lette" bk_snapshot_ok pre-ripristino
 bk_time=$(date +%s)
-ui_status=$(bk_send ripristina POST "/platform/backup/file/$bk_b1/ripristina" '{"tenant":"acme"}')
-check "POST /platform/backup/file/$bk_b1/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-ripristina.body))" \
+ui_status=$(bk_send ripristina POST "/api/v1/platform/backup/files/$bk_b1/restore" '{"tenant":"acme"}')
+check "POST /api/v1/platform/backup/files/$bk_b1/restore {\"tenant\":\"acme\"} -> 200 (stato $ui_status)" \
     test "$ui_status" = "200"
-bk_safety=$(json_get /root/ui-bk-ripristina.body 'd["backup_di_sicurezza"]')
+bk_safety=$(json_get /root/ui-bk-ripristina.body 'd["safety_backup"]')
 check "la risposta nomina il tenant, il backup ripristinato e quello di sicurezza ($bk_safety)" \
-    test "$(json_get /root/ui-bk-ripristina.body '(d["tenant"], d["nome"])') $(grep -c 'prima_del_ripristino' <<<"$bk_safety")" = "('acme', '$bk_b1') 1"
+    test "$(json_get /root/ui-bk-ripristina.body '(d["tenant"], d["name"])') $(grep -c 'prima_del_ripristino' <<<"$bk_safety")" = "('acme', '$bk_b1') 1"
 check "il tenant torna attivo e l'amministratore entra entro 60 s" wait_for 60 bk_admin_ok
 check "reload riuscito dopo il ripristino, entro 60 s" wait_for 60 reload_ok_since "$bk_time"
 check "interno 180 tornato com'era: nome «Prova backup 180»" test "$(bk_ext_field display_name)" = "Prova backup 180"
@@ -7438,28 +7495,28 @@ check "beta: l'interno 100 è ancora leggibile con la sua sessione" \
 
 echo "-- 4. backup «prima del ripristino» presente"
 check "nell'elenco c'è il file di sicurezza $bk_safety, di tipo prima_del_ripristino e leggibile" \
-    test "$(bk_state "[(f['tipo'], f['leggibile']) for f in d['file'] if f['nome'] == '$bk_safety']")" \
+    test "$(bk_state "[(f['kind'], f['readable']) for f in d['files'] if f['name'] == '$bk_safety']")" \
     = "[('prima_del_ripristino', True)]"
 check "$bk_safety yggdrasil:yggdrasil 600" owner_mode_is "$bk_dir/$bk_safety" "yggdrasil:yggdrasil 600"
 check "il file originale $bk_b1 è ancora lì" test -f "$bk_dir/$bk_b1"
 
 echo "-- 5. backup pianificato: attivato, ora a un minuto avanti, il file compare entro 3 minuti"
 bk_ora=$(python3 -c 'import datetime; print((datetime.datetime.now() + datetime.timedelta(minutes=1)).strftime("%H:%M"))')
-ui_status=$(bk_send impostazioni PUT /platform/backup/impostazioni \
-    "{\"pianificato\":true,\"ora\":\"$bk_ora\",\"conserva\":7,\"includi_segreterie\":true}")
-check "PUT /platform/backup/impostazioni: pianificato, ora $bk_ora -> 200 (stato $ui_status: $(head -c 200 /root/ui-bk-impostazioni.body))" \
+ui_status=$(bk_send impostazioni PATCH /api/v1/platform/backup/settings \
+    "{\"scheduled\":true,\"time\":\"$bk_ora\",\"keep\":7,\"include_voicemail\":true}")
+check "PATCH /api/v1/platform/backup/settings: pianificato, ora $bk_ora -> 200 (stato $ui_status)" \
     test "$ui_status" = "200"
 check "le impostazioni lette: pianificato acceso alle $bk_ora" \
-    test "$(bk_state '(d["impostazioni"]["pianificato"], d["impostazioni"]["ora"])')" = "(True, '$bk_ora')"
+    test "$(bk_state '(d["settings"]["scheduled"], d["settings"]["time"])')" = "(True, '$bk_ora')"
 check "il file pianificato compare entro 180 s (ora $bk_ora)" wait_for 180 bk_has_kind pianificato
 bk_b5=$(bk_names pianificato | cut -d' ' -f1)
 check "$bk_b5 yggdrasil:yggdrasil 600 e leggibile" \
-    test "$(stat -c '%U:%G %a' "$bk_dir/$bk_b5" 2>/dev/null) $(bk_state "[f['leggibile'] for f in d['file'] if f['nome'] == '$bk_b5']")" \
+    test "$(stat -c '%U:%G %a' "$bk_dir/$bk_b5" 2>/dev/null) $(bk_state "[f['readable'] for f in d['files'] if f['name'] == '$bk_b5']")" \
     = "yggdrasil:yggdrasil 600 [True]"
 check "l'ultimo esito è riuscito e nomina il file pianificato" \
-    wait_for 30 bk_state_is "(d['ultimo_esito']['riuscito'], d['ultimo_esito']['file'])" "(True, '$bk_b5')"
-ui_status=$(bk_send impostazioni-off PUT /platform/backup/impostazioni \
-    '{"pianificato":false,"ora":"02:30","conserva":7,"includi_segreterie":true}')
+    wait_for 30 bk_state_is "(d['last_run']['succeeded'], d['last_run']['file'])" "(True, '$bk_b5')"
+ui_status=$(bk_send impostazioni-off PATCH /api/v1/platform/backup/settings \
+    '{"scheduled":false,"time":"02:30","keep":7,"include_voicemail":true}')
 check "pianificato spento di nuovo -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 6. ripristino completo a freddo: servizio fermo, DB del tenant svuotato (collezioni e indici cancellati), yggdrasil restore --si come yggdrasil"
@@ -7566,9 +7623,9 @@ check "check-security: codice 0, nessun errore (codice $bk_status)" \
     test "$bk_status $(grep -c '^\[errore\]' /root/bk-check-finale.out || true)" = "0 0"
 check "il controllo 13 (backup) è un avviso e dice che la chiave non risulta salvata ($(bk_check13 /root/bk-check-finale.out))" \
     test "$(bk_check13 /root/bk-check-finale.out | cut -c1-8) $(bk_check13 /root/bk-check-finale.out | grep -ci 'chiave di recupero non risulta salvata' || true)" = "[avviso] 1"
-ui_status=$(sec_get controllo /platform/security/check)
-check "GET /platform/security/check: il 13 è un avviso sulla chiave, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body "[(c['level'], 'chiave di recupero non risulta salvata' in c['remedy'].lower()) for c in d if c['id'] == 13] + [len([c for c in d if c['level'] == 'errore'])]")" \
+ui_status=$(v1d sec-controllo GET /api/v1/platform/security/check "$platform_cookie")
+check "GET /api/v1/platform/security/check: il 13 è un avviso sulla chiave, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body "[(c['level'], 'chiave di recupero non risulta salvata' in c['remedy'].lower()) for c in d['checks'] if c['id'] == 13] + [len([c for c in d['checks'] if c['level'] == 'errore'])]")" \
     = "200 [('avviso', True), 0]"
 
 echo "-- privacy: nessuna identità age, password SIP o PIN nei log del servizio e nell'audit di piattaforma"
@@ -7684,10 +7741,11 @@ pv_url() {
 pv_token_of() {
     sed -n 's#^.*/_prov/\([^/]*\)/$#\1#p' <<<"$1"
 }
-# pv_events <ip>: quanti eventi prov_scan di <ip> sono in memoria.
+# pv_events <ip>: quanti eventi prov_scan di <ip> sono in memoria;
+# /root/ui-sec-events.body ha tutti gli eventi di <ip>.
 pv_events() {
-    sec_get events /platform/security/events >/dev/null
-    json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$1' and e['rule'] == 'prov_scan'])"
+    sec_events_fetch "ip=$1" >/dev/null
+    json_get /root/ui-sec-events.body "len([e for e in d['items'] if e['ip'] == '$1' and e['rule'] == 'prov_scan'])"
 }
 # pv_phone <nome> <metodo> <percorso v1> [JSON]: la v1 dei telefoni di acme.
 pv_phone() {
@@ -7946,7 +8004,7 @@ ui_status=$(pv_platform "$pv_platform_plain")
 check "PATCH /api/v1/platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "HTTP permesso ma da un IP non fidato ($SIPP_PHONE_IP): 403" \
     test "$(pv_fetch tel chiaro-2 "$pv_plain_url" "$pv_ua_yealink")" = "403"
-check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 pv_plain_ok() {
     [ "$(pv_fetch tel chiaro-3 "$pv_plain_url" "$pv_ua_yealink")" = "200" ]
 }
@@ -7967,16 +8025,16 @@ check "check-security: il controllo 14 torna ok ($(grep -E '^\[(ok|avviso|errore
     test "$(grep -cE '^\[ok\] 14\. ' /root/prov-check-security.out || true)" = "1"
 
 echo "-- 10. servizio provisioning «solo fidate»: /_prov/ rifiutato da un IP non fidato, il pannello del tenant no"
-ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"tutti","web_tenant":"tutti","web_piattaforma":"tutti","provisioning":"solo_fidate"}')
-check "PUT /platform/security/access provisioning=solo_fidate -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d sec-accesso PATCH /api/v1/platform/security/access "$platform_cookie" '{"sip":"tutti","web_tenant":"tutti","web_platform":"tutti","provisioning":"solo_fidate"}')
+check "PATCH /api/v1/platform/security/access provisioning=solo_fidate -> 200 (stato $ui_status)" test "$ui_status" = "200"
 pv_alt_refused() {
     [ "$(pv_fetch alt solo-fidate "${pv_url_1}y000000000096.cfg" "$pv_ua_yealink")" = "403" ]
 }
 check "da $SIPP_ALT_IP /_prov/ riceve 403 entro 15 s" wait_for 15 pv_alt_refused
 check "da $SIPP_ALT_IP la pagina di login del tenant risponde 200 (servizi separati)" \
     test "$(pv_fetch alt solo-fidate-login "$pv_https/$tenant_slug/login")" = "200"
-ui_status=$(sec_send accesso PUT /platform/security/access '{"sip":"tutti","web_tenant":"tutti","web_piattaforma":"tutti","provisioning":"tutti"}')
-check "PUT /platform/security/access provisioning=tutti -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v1d sec-accesso PATCH /api/v1/platform/security/access "$platform_cookie" '{"sip":"tutti","web_tenant":"tutti","web_platform":"tutti","provisioning":"tutti"}')
+check "PATCH /api/v1/platform/security/access provisioning=tutti -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "da $SIPP_ALT_IP /_prov/ di nuovo 200 entro 15 s" wait_for 15 pv_alt_ok
 
 echo "-- 11. reti del tenant: con le sole reti di $SIPP_ALT_IP il container dei telefoni riceve 404, senza evento"
@@ -9053,11 +9111,11 @@ check "il telefono di 192 lo scarica (file generato) e il template ha di nuovo l
     = "200 200 00:0b:82:aa:16:11"
 
 echo "-- 20. backup manuale: phone_file_templates dentro, collezione firmware e cartella dei firmware fuori"
-ui_status=$(bk_send fq-esegui POST /platform/backup/esegui)
-check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
-fq_backup=$(json_get /root/ui-bk-fq-esegui.body 'd["nome"]')
+ui_status=$(bk_send fq-esegui POST /api/v1/platform/backup/run)
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+fq_backup=$(json_get /root/ui-bk-fq-esegui.body 'd["name"]')
 check "il backup $fq_backup finisce entro 60 s ed è leggibile" \
-    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$fq_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+    wait_for 60 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$fq_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
 fq_age=$(bk_age_dir || true)
 check "age disponibile per leggere il backup (${fq_age:-manca})" test -n "$fq_age"
 grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$fq_tmp/identita.txt"
@@ -9302,9 +9360,9 @@ tr_hs() {
 tr_hs_fp() {
     tp_field "hs-$1" HANDSHAKE sha256
 }
-# tr_status: GET /platform/sip-tls in /root/ui-tr-p-stato.body.
+# tr_status: GET /api/v1/platform/sip-tls in /root/ui-tr-p-stato.body.
 tr_status() {
-    api tr-p-stato GET /platform/sip-tls "$platform_cookie"
+    v1 tr-p-stato GET /api/v1/platform/sip-tls "$platform_cookie"
 }
 # tr_sv <espressione Python su d>: valore dallo stato.
 tr_sv() {
@@ -9316,9 +9374,10 @@ tr_set_source() {
     install -o root -g yggdrasil -m 0640 "$1" "$pv_dir/cert.pem" &&
         install -o root -g yggdrasil -m 0640 "$2" "$pv_dir/key.pem"
 }
-# tr_reload <nome>: POST /platform/sip-tls/reload; stampa il codice.
+# tr_reload <nome>: POST /api/v1/platform/sip-tls/reload; stampa il codice e,
+# nel log (stderr), la diagnostica di v1_show.
 tr_reload() {
-    api "tr-p-$1" POST /platform/sip-tls/reload "$platform_cookie"
+    v1d "tr-p-$1" POST /api/v1/platform/sip-tls/reload "$platform_cookie"
 }
 # tr_tls_listening: 5061 è in ascolto.
 tr_tls_listening() {
@@ -9489,13 +9548,13 @@ ui_status=$(v1d tr-trunk-spento POST /api/v1/trunks "$acme_cookie" \
     "{\"name\":\"tlsprov\",\"display_name\":\"Operatore TLS\",\"host\":\"$SIPP_ALT_IP\",\"port\":5071,\"auth_mode\":\"ip\",\"transport\":\"tls\"}")
 check "POST /api/v1/trunks con transport=tls e TLS spento -> 422 (stato $ui_status)" test "$ui_status" = "422"
 check "il trunk tlsprov non è stato creato (GET /api/v1/trunks/tlsprov -> 404)" test "$(v1d tr-trunk-assente GET /api/v1/trunks/tlsprov "$acme_cookie")" = "404"
-ui_status=$(api_json tr-spento-senza-fonte PUT /platform/sip-tls "$platform_cookie" '{"enabled":false}')
+ui_status=$(v1d tr-spento-senza-fonte PATCH /api/v1/platform/sip-tls "$platform_cookie" '{"enabled":false}')
 check "spegnere il TLS già spento: 200, nulla da fare (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 1. accensione: il certificato del pannello, impronta uguale a openssl, file 0600 in tls/ 0700, [transport-tls] in pjsip.conf"
 tr_on_time=$(date +%s)
-ui_status=$(api_json tr-p-accendi PUT /platform/sip-tls "$platform_cookie" '{"enabled":true}')
-check "PUT /platform/sip-tls enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-p-accendi.body))" test "$ui_status" = "200"
+ui_status=$(v1d tr-p-accendi PATCH /api/v1/platform/sip-tls "$platform_cookie" '{"enabled":true}')
+check "PATCH /api/v1/platform/sip-tls enabled=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "stato: acceso, fonte panel, certificato attivo con l'impronta SHA-256 di openssl ($(echo "$tr_fp_orig" | cut -c1-16)…)" \
     test "$(tr_sv '(d["enabled"], d["source"], d["active"]["source"], d["active"]["fingerprint"], d["active"]["short"])')" \
     = "(True, 'panel', 'panel', '$tr_fp_orig', '$(echo "$tr_fp_orig" | cut -c1-16)')"
@@ -9654,7 +9713,7 @@ echo "-- 8. niente in chiaro: con allow_plain_http e $SIPP_PHONE_IP fidato il fi
 tr_plain="$pv_plain/_prov/$tr_token"
 ui_status=$(pv_platform "$pv_platform_plain")
 check "PATCH /api/v1/platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
-check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 tr_plain_gs_ok() {
     [ "$(pv_fetch tel tr-gs-chiaro "$tr_plain/cfg000b82aa1703.xml" "$tr_ua_gs")" = "200" ]
 }
@@ -9675,8 +9734,8 @@ ui_status=$(pv_platform "$pv_platform_on")
 check "allow_plain_http di nuovo spento -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 9. ACL e reti su TLS: blocco manuale «sip» di $SIPP_PHONE_IP, «Reti ammesse» di 185 senza la rete del test"
-ui_status=$(sec_send tr-ban POST /platform/security/bans "{\"ip\":\"$SIPP_PHONE_IP\",\"duration_s\":3600,\"scope\":\"sip\"}")
-check "POST /platform/security/bans $SIPP_PHONE_IP sip -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v1d sec-tr-ban POST /api/v1/platform/security/bans "$platform_cookie" "{\"ip\":\"$SIPP_PHONE_IP\",\"duration_s\":3600,\"scope\":\"sip\"}")
+check "POST /api/v1/platform/security/bans $SIPP_PHONE_IP sip -> 201 (stato $ui_status)" test "$ui_status" = "201"
 check "pjsip.conf: deny = $SIPP_PHONE_IP/32 entro 15 s" wait_for 15 sec_acl_has "deny = $SIPP_PHONE_IP/32"
 tr_blocked_403() {
     tp tel tr-reg-bloccato 40 --tls "$PBX_IP" register "$tr_user_185" "$tr_pass_185" || true
@@ -9736,7 +9795,7 @@ check "chiamata UDP 187 -> 186 in corso: 2 canali entro 15 s" \
     wait_for 15 calls_count_is /api/v1/calls/active "$acme_cookie" 2
 check "il certificato di rinnovo è al posto della sorgente (root:yggdrasil 640)" tr_set_source "$tr_dir/renew.crt" "$tr_dir/renew.key"
 ui_status=$(tr_reload ricarica)
-check "POST /platform/sip-tls/reload -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-p-ricarica.body))" test "$ui_status" = "200"
+check "POST /api/v1/platform/sip-tls/reload -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "active.fingerprint è quello del certificato di rinnovo, la fonte resta panel" \
     test "$(tr_sv '(d["active"]["fingerprint"], d["source"], d["last_error"])')" = "('$tr_fp_renew', 'panel', None)"
 tr_hs_shows() {
@@ -9844,7 +9903,7 @@ check "INVITE su UDP dall'IP dell'operatore ($SIPP_ALT_IP) con a=crypto: non amm
     not tp alt tr-trunk-udp-in 40 --crypto "$PBX_IP" invite operatore nessuna 0612345678
 check "risposta 488 dalla guardia del trunk (codice $(tp_last tr-trunk-udp-in))" test "$(tp_last tr-trunk-udp-in)" = "488"
 
-echo "-- 15. permessi: Extensions: Lettura non cambia la cifratura (403); un utente del tenant su /platform/sip-tls riceve 401 o 403"
+echo "-- 15. permessi: Extensions: Lettura non cambia la cifratura (403); un utente del tenant su /api/v1/platform/sip-tls riceve 401"
 check "ruolo solo-interni-lettura e utente lettore-interni (MongoDB)" mongo_rec ruolo-interni-lettura
 check "ruolo creato ($(cat "$rec_relay_file"))" grep -qx 'ruolo-interni-lettura-creato' "$rec_relay_file"
 tr_reader_cookie=$(rec_login tr-login-lettore "$tenant_slug" lettore-interni || true)
@@ -9856,12 +9915,12 @@ ui_status=$(v1d tr-lettore-put PATCH /api/v1/extensions/185 "$tr_reader_cookie" 
     '{"display_name":"Cifrato 185","outbound_caller_id":null,"encryption":"nessuna"}')
 check "PATCH /api/v1/extensions/185 encryption=nessuna con Extensions: Lettura -> 403 (stato $ui_status)" test "$ui_status" = "403"
 check "la cifratura di 185 è ancora obbligatoria" test "$(tr_enc_of 185)" = "obbligatoria"
-ui_status=$(api tr-lettore-piattaforma GET /platform/sip-tls "$tr_reader_cookie")
-check "GET /platform/sip-tls con la sessione di un utente del tenant -> 401 o 403 (stato $ui_status)" \
-    test "$ui_status" = "401" -o "$ui_status" = "403"
-ui_status=$(api tr-admin-piattaforma PUT /platform/sip-tls "$acme_cookie" '{"enabled":false}')
-check "PUT /platform/sip-tls con la sessione dell'amministratore del tenant -> 401 o 403 (stato $ui_status)" \
-    test "$ui_status" = "401" -o "$ui_status" = "403"
+ui_status=$(v1d tr-lettore-piattaforma GET /api/v1/platform/sip-tls "$tr_reader_cookie")
+check "GET /api/v1/platform/sip-tls con la sessione di un utente del tenant -> 401 unauthenticated (stato $ui_status)" \
+    test "$ui_status $(v1_code tr-lettore-piattaforma)" = "401 unauthenticated"
+ui_status=$(v1d tr-admin-piattaforma PATCH /api/v1/platform/sip-tls "$acme_cookie" '{"enabled":false}')
+check "PATCH /api/v1/platform/sip-tls con la sessione dell'amministratore del tenant -> 401 unauthenticated (stato $ui_status)" \
+    test "$ui_status $(v1_code tr-admin-piattaforma)" = "401 unauthenticated"
 check "ancora acceso dopo i tentativi" test "$(tr_sv 'd["enabled"]')" = "True"
 
 echo "-- 16. pannello: /platform/admin/sip-tls, il form dell'interno e del trunk con i testi attesi; nessuna chiave nell'HTML"
@@ -9913,11 +9972,11 @@ check "POST reload -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il controllo 16 torna ok ($(tr_check16 18c))" test "$(tr_check16 18d | cut -c1-6)" = "[ok] 1"
 
 echo "-- 19. backup: contiene la cifratura degli interni e platform_config/sip_tls, non la cartella tls/ né la chiave"
-ui_status=$(bk_send tr-esegui POST /platform/backup/esegui)
-check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
-tr_backup=$(json_get /root/ui-bk-tr-esegui.body 'd["nome"]')
+ui_status=$(bk_send tr-esegui POST /api/v1/platform/backup/run)
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+tr_backup=$(json_get /root/ui-bk-tr-esegui.body 'd["name"]')
 check "il backup $tr_backup finisce entro 60 s ed è leggibile" \
-    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$tr_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+    wait_for 60 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$tr_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
 tr_age=$(bk_age_dir || true)
 check "age disponibile per leggere il backup (${tr_age:-manca})" test -n "$tr_age"
 grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$tr_tmp/identita.txt"
@@ -9942,10 +10001,11 @@ check "nessun certificato PEM né «PRIVATE KEY» nel contenuto del backup" \
 rm -f "$tr_tmp/backup.tar.gz"
 
 echo "-- 14. spegnimento: 409 con i riferimenti; tolti tutti, senza restart 409, con restart 200 e Asterisk riavviato (PID cambiato), 5061 chiusa, nessun [transport-tls]"
-ui_status=$(api_json tr-p-spegni-riferimenti PUT /platform/sip-tls "$platform_cookie" '{"enabled":false,"restart":true}')
-check "PUT /platform/sip-tls enabled=false con 185, 186, il telefono tls e il trunk TLS -> 409 (stato $ui_status)" test "$ui_status" = "409"
-check "il 409 elenca i riferimenti: acme con 2 interni, 1 telefono e 1 trunk" \
-    test "$(json_get /root/ui-tr-p-spegni-riferimenti.body '[(r["tenant"], r["extensions"], r["phones"], r["trunks"]) for r in d["references"]]')" = "[('acme', 2, 1, 1)]"
+ui_status=$(v1d tr-p-spegni-riferimenti PATCH /api/v1/platform/sip-tls "$platform_cookie" '{"enabled":false,"confirm_restart":true}')
+check "PATCH /api/v1/platform/sip-tls enabled=false con 185, 186, il telefono tls e il trunk TLS -> 409 in_use (stato $ui_status)" \
+    test "$ui_status $(v1_code tr-p-spegni-riferimenti)" = "409 in_use"
+check "il 409 elenca i riferimenti: acme con 2 interni, 1 telefono e 1 trunk (users e rows)" \
+    test "$(json_get /root/ui-tr-p-spegni-riferimenti.body '(d["error"]["users"], [(r["tenant"], r["extensions"], r["phones"], r["trunks"]) for r in d["error"]["rows"]])')" = "(['acme'], [('acme', 2, 1, 1)])"
 check "il 409 porta il messaggio dei riferimenti" \
     grep -qF 'Il SIP cifrato è in uso' /root/ui-tr-p-spegni-riferimenti.body
 # Il caso 18 ha appena cambiato e rimesso il certificato: la ricarica ricrea
@@ -9962,19 +10022,20 @@ check "186 torna nessuna (PATCH /api/v1/extensions/186) -> 200 (stato $ui_status
 ui_status=$(pv_phone tr-snom-udp PATCH "/api/v1/phones/000413aa1702" '{"transport":"udp"}')
 check "il telefono Snom torna su UDP -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "nessun riferimento rimasto" test "$(tr_sv 'd["references"]')" = "[]"
-ui_status=$(api_json tr-p-spegni-senza PUT /platform/sip-tls "$platform_cookie" '{"enabled":false}')
-check "spegnimento senza restart -> 409 «Serve il riavvio di Asterisk» (stato $ui_status)" \
-    test "$ui_status $(grep -c 'Serve il riavvio di Asterisk' /root/ui-tr-p-spegni-senza.body || true)" = "409 1"
+ui_status=$(v1d tr-p-spegni-senza PATCH /api/v1/platform/sip-tls "$platform_cookie" '{"enabled":false}')
+check "spegnimento senza confirm_restart -> 409 restart_required su confirm_restart, «Serve il riavvio di Asterisk» (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-tr-p-spegni-senza.body '(d["error"]["code"], d["error"]["field"])') $(grep -c 'Serve il riavvio di Asterisk' /root/ui-tr-p-spegni-senza.body || true)" = "409 ('restart_required', 'confirm_restart') 1"
 check "ancora acceso dopo il 409" test "$(tr_sv 'd["enabled"]')" = "True"
 tr_ast_pid=$(asterisk_pid)
 tr_ast_start=$(tr_asterisk_start "$tr_ast_pid")
 check "Asterisk in esecuzione prima dello spegnimento (PID $tr_ast_pid, avvio $tr_ast_start)" test -n "$tr_ast_pid" -a -n "$tr_ast_start"
 tr_disable_restart() {
-    curl -s -o /root/ui-tr-p-spegni.body -w '%{http_code}' --max-time 170 -X PUT -H "Cookie: $platform_cookie" \
-        -H 'Content-Type: application/json' --data '{"enabled":false,"restart":true}' "$ui_base/platform/sip-tls" || true
+    curl -s -o /root/ui-tr-p-spegni.body -w '%{http_code}' --max-time 170 -X PATCH -H "Cookie: $platform_cookie" \
+        -H 'Content-Type: application/json' --data '{"enabled":false,"confirm_restart":true}' "$ui_base/api/v1/platform/sip-tls" || true
 }
 ui_status=$(tr_disable_restart)
-check "PUT enabled=false restart=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-tr-p-spegni.body))" test "$ui_status" = "200"
+v1_show tr-p-spegni "$ui_status"
+check "PATCH enabled=false confirm_restart=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "stato: spento, nessun riavvio da fare" test "$(tr_sv '(d["enabled"], d["restart_pending"])')" = "(False, False)"
 check "Asterisk è stato riavviato: nuovo PID diverso da $tr_ast_pid entro 120 s" wait_for 120 new_asterisk_running "$tr_ast_pid"
 tr_ast_pid_new=$(asterisk_pid)
@@ -10264,16 +10325,16 @@ ts_check17() {
 }
 # ts_rest17: il livello del controllo 17 dalla REST (che vede il listener).
 ts_rest17() {
-    [ "$(api ts-cs GET /platform/security/check "$platform_cookie")" = "200" ] || return 0
-    json_get /root/ui-ts-cs.body 'next((c["level"] for c in d if c["id"] == 17), "")'
+    [ "$(v1 ts-cs GET /api/v1/platform/security/check "$platform_cookie")" = "200" ] || return 0
+    json_get /root/ui-ts-cs.body 'next((c["level"] for c in d["checks"] if c["id"] == 17), "")'
 }
 ts_rest17_is() {
     [ "$(ts_rest17)" = "$1" ]
 }
 # ts_tls_off: spegne il SIP cifrato con il riavvio di Asterisk (come la 16r).
 ts_tls_off() {
-    curl -s -o /root/ui-ts-tls-spegni.body -w '%{http_code}' --max-time 170 -X PUT -H "Cookie: $platform_cookie" \
-        -H 'Content-Type: application/json' --data '{"enabled":false,"restart":true}' "$ui_base/platform/sip-tls" || true
+    curl -s -o /root/ui-ts-tls-spegni.body -w '%{http_code}' --max-time 170 -X PATCH -H "Cookie: $platform_cookie" \
+        -H 'Content-Type: application/json' --data '{"enabled":false,"confirm_restart":true}' "$ui_base/api/v1/platform/sip-tls" || true
 }
 ts_tls_listening() {
     ss -ltn 2>/dev/null | grep -qE ':5061[[:space:]]'
@@ -10292,7 +10353,7 @@ ts_upload() {
 echo "-- 0. preparazione: provisioning di piattaforma, interni 198, 189 e 178, tre telefoni, firmware finti, rete fidata, SHA-256 dei file in HTTPS"
 ts_time=$(date +%s)
 check "stato iniziale del SIP cifrato: spento (la 16r l'ha lasciato spento), nessun riferimento" \
-    test "$(api ts-tls-iniziale GET /platform/sip-tls "$platform_cookie") $(json_get /root/ui-ts-tls-iniziale.body '(d["enabled"], d["references"])')" = "200 (False, [])"
+    test "$(v1d ts-tls-iniziale GET /api/v1/platform/sip-tls "$platform_cookie") $(json_get /root/ui-ts-tls-iniziale.body '(d["enabled"], d["references"])')" = "200 (False, [])"
 for x in 198 189 178; do
     check "POST /api/v1/extensions $x -> 201" ts_ext "$x"
 done
@@ -10329,7 +10390,7 @@ ui_status=$(v1d ts-sc-t54w PUT "/api/v1/firmware/yealink/T54W" "$acme_cookie" "{
 check "acme sceglie il firmware $ts_fw_version per il T54W -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-sc-t54w.body))" test "$ui_status" = "200"
 ui_status=$(v1d ts-sc-d785 PUT "/api/v1/firmware/snom/D785" "$acme_cookie" "{\"type\":\"version\",\"version\":\"$ts_sn_version\"}")
 check "acme sceglie il firmware $ts_sn_version per lo Snom D785 -> 200 (stato $ui_status)" test "$ui_status" = "200"
-check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 # I file di riferimento in HTTPS dal container alt: size e SHA-256 dei byte; le
 # credenziali del Yealink dal corpo.
 check "file Yealink di 198 in HTTPS (da alt) -> 200" ts_https y198 805ec0aa1801.cfg ""
@@ -10584,7 +10645,7 @@ check "nessuna tabella ygg_tftp rimasta" test "$(nft list tables | grep -c ygg_t
 check "senza la regola la 69 non risponde (timeout)" ts_expect s12-69-spento '^TIMEOUT$' get "$PBX_IP" 69 "$ts_tok/805ec0aa1801.cfg" --wait 3
 
 echo "-- 15. check-security: controllo 17 ok; con la 6970 occupata e il TFTP spostato lì errore (dalla REST, che vede il listener); ripristinato ok"
-check "REST /platform/security/check: controllo 17 ok" test "$(ts_rest17)" = "ok"
+check "v1 /api/v1/platform/security/check: controllo 17 ok" test "$(ts_rest17)" = "ok"
 python3 -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 6970)); time.sleep(90)' &
 ts_blocker_pid=$!
 check "un processo di prova occupa la 6970 UDP" wait_for 10 ts_port_open 6970
@@ -10592,13 +10653,13 @@ ui_status=$(ts_put occupata '{"enabled":true,"port":6970}')
 check "PATCH port 6970 occupata -> 200 (il servizio non si ferma, stato $ui_status)" test "$ui_status" = "200"
 check "lo stato ha l'errore del bind e non ascolta, entro 20 s" \
     wait_for 20 ts_bind_error
-check "REST /platform/security/check: controllo 17 errore entro 20 s" wait_for 20 ts_rest17_is errore
+check "v1 /api/v1/platform/security/check: controllo 17 errore entro 20 s" wait_for 20 ts_rest17_is errore
 ui_status=$(ts_put ripristino "{\"enabled\":true,\"port\":$ts_port}")
 check "PATCH port $ts_port -> 200 (stato $ui_status)" test "$ui_status" = "200"
 kill "$ts_blocker_pid" 2>/dev/null || true
 wait "$ts_blocker_pid" 2>/dev/null || true
 check "6969 in ascolto di nuovo entro 20 s" wait_for 20 ts_on_port "$ts_port"
-check "REST /platform/security/check: controllo 17 torna ok entro 20 s" wait_for 20 ts_rest17_is ok
+check "v1 /api/v1/platform/security/check: controllo 17 torna ok entro 20 s" wait_for 20 ts_rest17_is ok
 check "CLI check-security: controllo 17 ok ($(ts_check17 s15))" test "$(ts_check17 s15 | cut -c1-4)" = "[ok]"
 
 echo "-- 13. permessi: un utente del tenant su /api/v1/platform/tftp 401 o 403; Phones: Lettura vede tftp_url e la guida con il token mascherato, Scrittura in chiaro"
@@ -10642,8 +10703,8 @@ check "tftp_get con la sessione di un utente del tenant: negata, nessun Ok (usci
 
 echo "-- 8. configurazione cifrata: con il TLS di piattaforma il file di 189 «obbligatoria» via TFTP riceve ERROR 2; 198 «preferita» idem; tornata «nessuna» è servita (e il controllo 17 avvisa per il telefono cifrato)"
 ts_tls_time=$(date +%s)
-ui_status=$(api_json ts-tls-on PUT /platform/sip-tls "$platform_cookie" '{"enabled":true}')
-check "PUT /platform/sip-tls enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-tls-on.body))" test "$ui_status" = "200"
+ui_status=$(v1d ts-tls-on PATCH /api/v1/platform/sip-tls "$platform_cookie" '{"enabled":true}')
+check "PATCH /api/v1/platform/sip-tls enabled=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "5061 in ascolto entro 20 s" wait_for 20 ts_tls_listening
 check "reload riuscito dopo l'accensione del TLS, entro 30 s" wait_for 30 reload_ok_since "$ts_tls_time"
 ui_status=$(ts_encryption 189 obbligatoria)
@@ -10676,7 +10737,8 @@ check "anche il file Snom di 189 è servito di nuovo, uguale a quello della prep
 check "CLI check-security: il controllo 17 torna ok ($(ts_check17 s8b))" test "$(ts_check17 s8b | cut -c1-4)" = "[ok]"
 ts_ast_pid=$(asterisk_pid)
 ui_status=$(ts_tls_off)
-check "PUT /platform/sip-tls enabled=false restart=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-tls-spegni.body))" test "$ui_status" = "200"
+v1_show ts-tls-spegni "$ui_status"
+check "PATCH /api/v1/platform/sip-tls enabled=false confirm_restart=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "Asterisk è stato riavviato: nuovo PID diverso da $ts_ast_pid entro 120 s" wait_for 120 new_asterisk_running "$ts_ast_pid"
 check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
 check "5061 chiusa" not ts_tls_listening
@@ -10685,11 +10747,11 @@ for x in 198 189 178; do
 done
 
 echo "-- 16. backup: un backup manuale contiene platform_config con il documento tftp e nessuna collezione nuova"
-ui_status=$(bk_send ts-esegui POST /platform/backup/esegui)
-check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
-ts_backup=$(json_get /root/ui-bk-ts-esegui.body 'd["nome"]')
+ui_status=$(bk_send ts-esegui POST /api/v1/platform/backup/run)
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+ts_backup=$(json_get /root/ui-bk-ts-esegui.body 'd["name"]')
 check "il backup $ts_backup finisce entro 60 s ed è leggibile" \
-    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$ts_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+    wait_for 60 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$ts_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
 ts_age=$(bk_age_dir || true)
 check "age disponibile per leggere il backup (${ts_age:-manca})" test -n "$ts_age"
 grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$ts_tmp/identita.txt"
@@ -10722,12 +10784,12 @@ for subject in "acceso, porta $ts_port" "acceso, porta 6970" "spento"; do
 done
 ts_secret_labels=("token di acme" "password di 198" "password di 189" "password di 178")
 ts_secret_values=("$ts_tok" "$ts_pass_198" "$ts_pass_189" "$ts_pass_178")
-check "eventi di sicurezza letti" test "$(sec_get ts-eventi /platform/security/events)" = "200"
+check "eventi di sicurezza letti" test "$(sec_events_fetch)" = "200"
 for i in "${!ts_secret_values[@]}"; do
     check "${ts_secret_labels[$i]}: assente da audit_log e platform_audit" not grep -qF -- "${ts_secret_values[$i]}" "$rec_relay_file"
     check "${ts_secret_labels[$i]}: assente dal log del servizio" absent_from_logs "${ts_secret_values[$i]}"
     check "${ts_secret_labels[$i]}: assente da asterisk.log" not grep -qF -- "${ts_secret_values[$i]}" /var/log/yggdrasil/asterisk.log
-    check "${ts_secret_labels[$i]}: assente dagli eventi di sicurezza" not grep -qF -- "${ts_secret_values[$i]}" /root/ui-sec-ts-eventi.body
+    check "${ts_secret_labels[$i]}: assente dagli eventi di sicurezza" not grep -qF -- "${ts_secret_values[$i]}" /root/ui-sec-events.body
 done
 echo "-- pulizia della 16s: telefoni, interni, firmware, scelte, rete fidata, file di prova"
 for mac in 805ec0aa1801 000413aa1802 64167faa1803; do
@@ -11856,11 +11918,11 @@ echo "-- 22. backup: un backup manuale contiene contacts e il documento contacts
 ui_status=$(ct_mode se_manca)
 check "prima del backup: caller_name se_manca (stato $ui_status)" test "$ui_status" = "200"
 ct_total_backup=$(ct_total)
-ui_status=$(bk_send ct-esegui POST /platform/backup/esegui)
-check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
-ct_backup=$(json_get /root/ui-bk-ct-esegui.body 'd["nome"]')
+ui_status=$(bk_send ct-esegui POST /api/v1/platform/backup/run)
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+ct_backup=$(json_get /root/ui-bk-ct-esegui.body 'd["name"]')
 check "il backup $ct_backup finisce entro 60 s ed è leggibile" \
-    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$ct_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+    wait_for 60 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$ct_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
 ct_age=$(bk_age_dir || true)
 check "age disponibile per leggere il backup (${ct_age:-manca})" test -n "$ct_age"
 grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$ct_tmp/identita.txt"
@@ -11881,8 +11943,8 @@ check "senza contatti il context tenant-$tenant_slug-cnam sparisce, entro 30 s" 
 ui_status=$(ct_mode mai)
 check "caller_name portato a mai prima del ripristino (stato $ui_status)" test "$ui_status" = "200"
 ct_t=$(date +%s)
-ui_status=$(bk_send ct-ripristina POST "/platform/backup/file/$ct_backup/ripristina" '{"tenant":"acme"}')
-check "POST /platform/backup/file/$ct_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-ct-ripristina.body))" \
+ui_status=$(bk_send ct-ripristina POST "/api/v1/platform/backup/files/$ct_backup/restore" '{"tenant":"acme"}')
+check "POST /api/v1/platform/backup/files/$ct_backup/restore {\"tenant\":\"acme\"} -> 200 (stato $ui_status)" \
     test "$ui_status" = "200"
 ct_admin_ok() {
     bk_login_admin && [ "$(v1 ct-ripr-lista GET /api/v1/contacts "$acme_cookie")" = "200" ]
@@ -12702,11 +12764,11 @@ check "dopo la pulizia verso 179 arriva ancora il nome del provider" \
 
 echo "-- 20. backup: personal_contacts e personal_settings nel backup; il ripristino del tenant riporta contatti e legame di pc178, e il nome personale torna"
 pc_count178=$(pc_total "$pc_cookie178")
-ui_status=$(bk_send pc-esegui POST /platform/backup/esegui)
-check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
-pc_backup=$(json_get /root/ui-bk-pc-esegui.body 'd["nome"]')
+ui_status=$(bk_send pc-esegui POST /api/v1/platform/backup/run)
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+pc_backup=$(json_get /root/ui-bk-pc-esegui.body 'd["name"]')
 check "il backup $pc_backup finisce entro 60 s ed è leggibile" \
-    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$pc_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+    wait_for 60 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$pc_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
 pc_age=$(bk_age_dir || true)
 check "age disponibile per leggere il backup (${pc_age:-manca})" test -n "$pc_age"
 grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$pc_tmp/identita.txt"
@@ -12732,8 +12794,8 @@ check "pc178 cancella tutti i suoi contatti dopo il backup -> 200, deleted $pc_c
 ui_status=$(pc_link pc-scollega-backup 178 null)
 check "178 scollegato dopo il backup -> 200 (stato $ui_status)" test "$ui_status" = "200"
 pc_t=$(date +%s)
-ui_status=$(bk_send pc-ripristina POST "/platform/backup/file/$pc_backup/ripristina" '{"tenant":"acme"}')
-check "POST /platform/backup/file/$pc_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-pc-ripristina.body))" \
+ui_status=$(bk_send pc-ripristina POST "/api/v1/platform/backup/files/$pc_backup/restore" '{"tenant":"acme"}')
+check "POST /api/v1/platform/backup/files/$pc_backup/restore {\"tenant\":\"acme\"} -> 200 (stato $ui_status)" \
     test "$ui_status" = "200"
 pc_admin_ok() {
     bk_login_admin && [ "$(v1 pc-ripr GET /api/v1/extensions/178 "$acme_cookie")" = "200" ]
@@ -13467,7 +13529,7 @@ check "la postazione 163 è libera entro 10 s" wait_for 10 desk_occupant_is 163 
 echo "-- 15. HTTP in chiaro dalla rete fidata: interni e rubrica sì, personali vuoti anche con la scelta accesa, last_directory.scheme http; da un IP non fidato 403"
 ui_status=$(pv_platform "$dv_platform_plain")
 check "PATCH /api/v1/platform/provisioning allow_plain_http true -> 200 (stato $ui_status)" test "$ui_status" = "200"
-check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 dv_plain_ok() {
     [ "$(dv_plain tel chiaro-i "$dv_mac_y" yealink-interni.xml)" = "200" ]
 }
@@ -13489,8 +13551,8 @@ check "HTTP da $SIPP_ALT_IP (non fidato) -> 403 «Provisioning solo in HTTPS»" 
 
 echo "-- 16. canale sicuro: 161 «obbligatoria» (SIP cifrato acceso): la directory in HTTP -> 403 SECURE_CONFIG_REFUSED e last_refused; in HTTPS 200"
 dv_time=$(date +%s)
-ui_status=$(api_json dv-tls-on PUT /platform/sip-tls "$platform_cookie" '{"enabled":true}')
-check "PUT /platform/sip-tls enabled=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-dv-tls-on.body))" test "$ui_status" = "200"
+ui_status=$(v1d dv-tls-on PATCH /api/v1/platform/sip-tls "$platform_cookie" '{"enabled":true}')
+check "PATCH /api/v1/platform/sip-tls enabled=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "5061 in ascolto entro 20 s" wait_for 20 ts_tls_listening
 check "reload riuscito dopo l'accensione del TLS, entro 30 s" wait_for 30 reload_ok_since "$dv_time"
 ui_status=$(v1d dv-enc PATCH /api/v1/extensions/161 "$acme_cookie" \
@@ -13514,7 +13576,8 @@ check "PATCH /api/v1/extensions/161 encryption=nessuna -> 200 (stato $ui_status)
 check "tornato «nessuna», HTTP di nuovo 200 entro 10 s" wait_for 10 dv_plain_ok
 dv_ast_pid=$(asterisk_pid)
 ui_status=$(ts_tls_off)
-check "PUT /platform/sip-tls enabled=false restart=true -> 200 (stato $ui_status: $(head -c 200 /root/ui-ts-tls-spegni.body))" test "$ui_status" = "200"
+v1_show ts-tls-spegni "$ui_status"
+check "PATCH /api/v1/platform/sip-tls enabled=false confirm_restart=true -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "Asterisk riavviato: nuovo PID diverso da $dv_ast_pid entro 120 s" wait_for 120 new_asterisk_running "$dv_ast_pid"
 check "ARI risponde 200 entro 60 s" wait_for 60 ari_info_is_200
 check "5061 chiusa" not ts_tls_listening
@@ -13702,11 +13765,11 @@ check "un'operazione phone_directory_set non esiste: il canale chiude con «mess
     grep -qF 'messaggio malformato' /root/tui-dv-tui-ignota.out
 
 echo "-- 26. backup: un backup manuale e il ripristino del tenant riportano impostazioni della directory, legame e scelta personale; «Studio Verdi» torna sul telefono"
-ui_status=$(bk_send dv-esegui POST /platform/backup/esegui)
-check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
-dv_backup=$(json_get /root/ui-bk-dv-esegui.body 'd["nome"]')
+ui_status=$(bk_send dv-esegui POST /api/v1/platform/backup/run)
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+dv_backup=$(json_get /root/ui-bk-dv-esegui.body 'd["name"]')
 check "il backup $dv_backup finisce entro 60 s ed è leggibile" \
-    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$dv_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+    wait_for 60 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$dv_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
 ui_status=$(dv_put dv-dopo-backup max_entries=500 personal=false)
 check "dopo il backup: max_entries 500 e personali spenti -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(v1 dv-scelta-off PATCH /api/v1/me/settings "$dv_cookie_pd" '{"phone_directory":false}')
@@ -13714,8 +13777,8 @@ check "dopo il backup pd161 spegne la scelta -> 200 (stato $ui_status)" test "$u
 ui_status=$(pc_link dv-scollega 161 null)
 check "dopo il backup 161 scollegato -> 200 (stato $ui_status)" test "$ui_status" = "200"
 dv_time=$(date +%s)
-ui_status=$(bk_send dv-ripristina POST "/platform/backup/file/$dv_backup/ripristina" '{"tenant":"acme"}')
-check "POST /platform/backup/file/$dv_backup/ripristina {\"tenant\":\"acme\"} -> 200 (stato $ui_status: $(head -c 300 /root/ui-bk-dv-ripristina.body))" test "$ui_status" = "200"
+ui_status=$(bk_send dv-ripristina POST "/api/v1/platform/backup/files/$dv_backup/restore" '{"tenant":"acme"}')
+check "POST /api/v1/platform/backup/files/$dv_backup/restore {\"tenant\":\"acme\"} -> 200 (stato $ui_status)" test "$ui_status" = "200"
 dv_admin_ok() {
     bk_login_admin && [ "$(v1d dv-ripr GET "/api/v1/provisioning/directory" "$acme_cookie")" = "200" ]
 }
@@ -13987,7 +14050,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # firmware: /api/v1/phones, phone-models, phone-templates, phone-files,
 # provisioning, firmware, platform/provisioning, platform/tftp,
 # platform/firmware) le sezioni 16o-16s e 16v: qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b e 8a (telefoni, provisioning, firmware, TFTP) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -15029,13 +15092,13 @@ check "10 token sbagliati da $PBX_IP: sempre 401 unauthenticated con WWW-Authent
     test "$(grep -o '401 unauthenticated Bearer' <<<"$f4b_statuses" | wc -l)" = "10"
 check "blocco web_login di $PBX_IP entro 15 s" wait_for 15 sec_banned "$PBX_IP" web_login
 check "il blocco ha ambito web e nessun autore" \
-    test "$(sec_ban_field "$PBX_IP" web_login '(b["scope"], b["by"])')" = "('web', None)"
+    test "$(sec_ban_field "$PBX_IP" web_login '(b["scope"], b["created_by"])')" = "('web', None)"
 ui_status=$(f4b_tok bloccato "$f4b_auth2" GET /api/v1/credential)
 f4b_show bloccato "$ui_status"
 check "da $PBX_IP bloccato anche il token giusto -> 403 «Accesso non consentito da questa rete» (stato $ui_status)" \
     test "$ui_status $(cat /root/ui-f4b-bloccato.body)" = "403 Accesso non consentito da questa rete"
 check "eventi di $PBX_IP: 10 con fonte api, 9 contati e 1 blocco (regola web_login)" \
-    test "$(sec_events "$PBX_IP" contato web_login) $(sec_events "$PBX_IP" blocco web_login) $(json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '$PBX_IP' and e['source'] == 'api'])")" = "9 1 10"
+    test "$(sec_events "$PBX_IP" contato web_login) $(sec_events "$PBX_IP" blocco web_login) $(json_get /root/ui-sec-events.body "len([e for e in d['items'] if e['ip'] == '$PBX_IP' and e['source'] == 'api'])")" = "9 1 10"
 ui_status=$(f4b_events_sf)
 check "pagina «Sicurezza» (server function platform_security_events) -> 200 con gli eventi api di $PBX_IP (stato $ui_status)" \
     test "$ui_status $(f4b_get eventi "len([e for e in d if e['ip'] == '$PBX_IP' and e['source'] == 'api' and e['rule'] == 'web_login'])")" = "200 10"
@@ -15076,11 +15139,11 @@ for f4b_auth in "$f4b_auth1" "$f4b_auth2" "$f4b_auth3"; do
     check "nessun segreto né valore di token in app_tokens" \
         not grep -qF -e "$(f4b_secret "$f4b_auth")" -e "$(f4b_value "$f4b_auth")" /root/f4b-registri.txt
 done
-ui_status=$(api f4b-backup POST /platform/backup/esegui "$platform_cookie")
-check "POST /platform/backup/esegui -> 202 (stato $ui_status)" test "$ui_status" = "202"
-f4b_backup=$(json_get /root/ui-f4b-backup.body 'd["nome"]')
+ui_status=$(v1d f4b-backup POST /api/v1/platform/backup/run "$platform_cookie")
+check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
+f4b_backup=$(json_get /root/ui-f4b-backup.body 'd["name"]')
 check "il backup $f4b_backup finisce entro 60 s ed è leggibile" \
-    wait_for 60 bk_state_is "[(f['leggibile']) for f in d['file'] if f['nome'] == '$f4b_backup'] + [(d['ultimo_esito'] or {}).get('riuscito')]" "[True, True]"
+    wait_for 60 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$f4b_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
 f4b_age=$(bk_age_dir || true)
 check "age disponibile per leggere il backup (${f4b_age:-manca})" test -n "$f4b_age"
 grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$f4b_tmp/identita.txt"
@@ -15630,7 +15693,7 @@ f4c_api_event_after() {
     local count
     count=$(sec_events 127.0.0.1 ignorato_fidato web_login)
     [ -n "$count" ] && [ "$count" -gt "$1" ] &&
-        [ "$(json_get /root/ui-sec-events.body "len([e for e in d if e['ip'] == '127.0.0.1' and e['source'] == 'api'])")" -gt 0 ]
+        [ "$(json_get /root/ui-sec-events.body "len([e for e in d['items'] if e['ip'] == '127.0.0.1' and e['source'] == 'api'])")" -gt 0 ]
 }
 # f4c_restore: pulizia anche se un controllo fallisce: client fermati.
 f4c_restore() {
@@ -19813,8 +19876,8 @@ restore_on_exit=f4i_restore
 ui_status=$(f4i_plat plat-acceso PATCH /api/v1/platform/provisioning "{\"public_url\":\"https://$PBX_IP:8443\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":true}")
 f4i_show plat-acceso "$ui_status"
 check "PATCH /api/v1/platform/provisioning public_url, host SIP $PBX_IP, HTTP in chiaro acceso -> 200 (stato $ui_status)" test "$ui_status" = "200"
-check "POST /platform/security/networks 127.0.0.1/32 fidata -> 201" sec_add_network 127.0.0.1/32 fidata
-check "POST /platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
+check "POST /api/v1/platform/security/networks 127.0.0.1/32 fidata -> 201" sec_add_network 127.0.0.1/32 fidata
+check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
 ui_status=$(f4i_v1 reti PATCH /api/v1/provisioning "$f4i_admin" '{"networks":[]}')
 check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
 f4i_app_id=$(f4i_app app f4i-app '[{"module":"Phones","level":"Scrittura"},{"module":"Extensions","level":"Scrittura"}]' "$f4i_auth")
