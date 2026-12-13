@@ -608,8 +608,9 @@ fn active_filter(user_id: Option<&str>, now: DateTime) -> Document {
 }
 
 /// Crea un token dell'attore. Ordine dei controlli (§8.4): permesso proprio
-/// (`Forbidden`), corpo (`Invalid`), limiti (`LimitReached`), scrittura; i
-/// limiti e la scrittura stanno nel blocco del tenant. Il valore esce solo
+/// (`Forbidden`), corpo (`Invalid`), utente riletto (`Forbidden` se manca, è
+/// disattivato o deve cambiare la password), limiti (`LimitReached`),
+/// scrittura; rilettura, limiti e scrittura stanno nel blocco del tenant. Il valore esce solo
 /// in [`CreatedPersonalToken::value`].
 pub async fn create_token(
     state: &AppState,
@@ -626,10 +627,17 @@ pub async fn create_token(
     let label = validate_label(new.label)?;
     let expires_at = validate_expires_at(new.expires_at, DateTime::now())?;
     let grants = validate_grants(new.grants, new.me_access, own)?;
-    let user = find_owner(&tenant.db, user_id)
-        .await?
-        .ok_or(ServiceError::NotFound)?;
-    let (doc, value) = with_admin_lock(&tenant.db, async {
+    let (user, doc, value) = with_admin_lock(&tenant.db, async {
+        // L'utente si rilegge nel blocco: una reimpostazione della password
+        // (o una disattivazione) scrive nello stesso blocco, quindi o la
+        // creazione la precede e la revoca di massa che segue prende anche
+        // questo token, o la segue e vede l'obbligo (§9).
+        let user = find_owner(&tenant.db, user_id)
+            .await?
+            .ok_or(ServiceError::Forbidden)?;
+        if !user.active || user.must_change_password {
+            return Err(ServiceError::Forbidden);
+        }
         let now = DateTime::now();
         let mine = collection(&tenant.db)
             .count_documents(active_filter(Some(user_id), now))
@@ -671,7 +679,7 @@ pub async fn create_token(
             .insert_one(&doc)
             .await
             .map_err(ServiceError::internal)?;
-        Ok((doc, generated.value))
+        Ok((user, doc, generated.value))
     })
     .await?;
     let expires = doc
@@ -794,15 +802,16 @@ pub async fn admin_revoke_allowed(
 
 /// Revoca tutti i token non revocati dell'utente (reimpostazione della
 /// password): restituisce quanti; con almeno uno scrive una voce
-/// `personal_token.revoke_all`. Un errore resta nel log e dà 0: la
-/// reimpostazione è già fatta. L'avviso sul bus lo dà chi chiama.
+/// `personal_token.revoke_all`. Un errore resta nel log e torna a chi
+/// chiama, che lo propaga: l'amministratore ripete la reimpostazione,
+/// idempotente sui token. L'avviso sul bus lo dà chi chiama.
 pub(crate) async fn revoke_all_of_user(
     state: &AppState,
     tenant: &TenantContext,
     actor: &Actor,
     user_id: &str,
     username: &str,
-) -> u64 {
+) -> Result<u64, ServiceError> {
     let result = collection(&tenant.db)
         .update_many(
             doc! { "user_id": user_id, "revoked_at": null },
@@ -813,7 +822,7 @@ pub(crate) async fn revoke_all_of_user(
         Ok(result) => result.modified_count,
         Err(error) => {
             tracing::warn!("token personali dell'utente {user_id} non revocati: {error}");
-            return 0;
+            return Err(ServiceError::internal(error));
         }
     };
     if count >= 1 {
@@ -827,7 +836,7 @@ pub(crate) async fn revoke_all_of_user(
         )
         .await;
     }
-    count
+    Ok(count)
 }
 
 /// Cancella tutti i token dell'utente (cancellazione dell'utente): quanti.

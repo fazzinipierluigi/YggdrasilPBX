@@ -943,15 +943,16 @@ pub async fn update_user(
     match state_change {
         Some(false) => {
             record_audit(state, tenant, actor, audit::USER_DISABLE, &username).await;
-            delete_user_sessions(&tenant.db, id, None)
+            let sessions = delete_user_sessions(&tenant.db, id, None)
                 .await
-                .map_err(ServiceError::internal)?;
+                .map_err(ServiceError::internal);
             // I token personali si sospendono: le connessioni del tenant
-            // rileggono la credenziale.
+            // rileggono la credenziale, anche se chiudere le sessioni fallisce.
             state
                 .services
                 .events()
                 .credentials_changed(tenant.slug.as_str());
+            sessions?;
         }
         Some(true) => record_audit(state, tenant, actor, audit::USER_ENABLE, &username).await,
         None => {}
@@ -1157,15 +1158,21 @@ pub async fn reset_password(
     })
     .await?;
     record_audit(state, tenant, actor, audit::USER_PASSWORD_RESET, &username).await;
-    delete_user_sessions(&tenant.db, id, None)
+    // Il gesto di chi teme un account compromesso chiude anche i token: la
+    // revoca prima delle sessioni, perché un errore di queste non la salti.
+    let revoked =
+        super::personal_tokens::revoke_all_of_user(state, tenant, actor, id, &username).await;
+    let sessions = delete_user_sessions(&tenant.db, id, None)
         .await
-        .map_err(ServiceError::internal)?;
-    // Il gesto di chi teme un account compromesso chiude anche i token.
-    super::personal_tokens::revoke_all_of_user(state, tenant, actor, id, &username).await;
+        .map_err(ServiceError::internal);
+    // L'avviso parte comunque, poi gli errori: con un 500 l'amministratore
+    // ripete la reimpostazione.
     state
         .services
         .events()
         .credentials_changed(tenant.slug.as_str());
+    revoked?;
+    sessions?;
     Ok(generated)
 }
 

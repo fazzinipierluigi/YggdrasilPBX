@@ -376,6 +376,45 @@ async fn create_requires_own_permission() {
     );
 }
 
+/// La creazione rilegge l'utente nel blocco del tenant: con l'obbligo di
+/// cambio password (scritto da una reimpostazione), disattivato o cancellato
+/// è `Forbidden` e nessun token si scrive, anche se l'`Actor` è valido.
+#[tokio::test]
+async fn create_rereads_user_in_lock() {
+    let fx = fixture().await;
+    let (id, mario) = token_user(&fx, "mario").await;
+    set_user(&fx, &id, doc! { "$set": { "must_change_password": true } }).await;
+    assert!(matches!(
+        personal_tokens::create_token(&fx.state, &fx.tenant, &mario, new_token(None, None)).await,
+        Err(ServiceError::Forbidden)
+    ));
+    set_user(
+        &fx,
+        &id,
+        doc! { "$set": { "must_change_password": false, "active": false } },
+    )
+    .await;
+    assert!(matches!(
+        personal_tokens::create_token(&fx.state, &fx.tenant, &mario, new_token(None, None)).await,
+        Err(ServiceError::Forbidden)
+    ));
+    fx.tenant
+        .db
+        .collection::<Document>("users")
+        .delete_one(doc! { "_id": &id })
+        .await
+        .unwrap();
+    assert!(matches!(
+        personal_tokens::create_token(&fx.state, &fx.tenant, &mario, new_token(None, None)).await,
+        Err(ServiceError::Forbidden)
+    ));
+    assert_eq!(
+        tokens(&fx).count_documents(doc! {}).await.unwrap(),
+        0,
+        "nessun token scritto"
+    );
+}
+
 #[tokio::test]
 async fn limits() {
     let fx = fixture().await;
