@@ -22952,7 +22952,7 @@ try:
     text = json.dumps(hide(json.loads(raw)), ensure_ascii=False)
 except Exception:
     text = "[%d byte, non JSON]" % len(raw)
-print(text[:300].replace("\n", " "))
+print(text[:700].replace("\n", " "))
 ' "/root/ui-f4m-$1.body" 2>/dev/null || echo
 }
 # f4m_api <sessione|@file|-> <nome> <metodo> <percorso> [JSON]: come f4m_call,
@@ -22975,7 +22975,7 @@ f4m_fn() {
     status=$(ui_request f4m-fn -X POST -H "Cookie: $(cat "/root/f4m-cookie-$user")" -H "Origin: $f4m_origin" \
         -H 'Content-Type: application/x-www-form-urlencoded' \
         --data "tenant=$tenant_slug${body:+&$body}" "$ui_base/api/$fn")
-    [ -n "$f4m_quiet" ] || f4m_show "fn-$fn-$user" "$status" >&2 || true
+    [ -n "$f4m_quiet" ] || { cp /root/ui-f4m-fn.body "/root/ui-f4m-fn-$fn-$user.body" && f4m_show "fn-$fn-$user" "$status" >&2; } || true
     echo "$status"
 }
 # f4m_fn_get <espressione Python su d>: valore dalla risposta dell'ultima
@@ -23488,6 +23488,7 @@ check "f4m-mario riceve changed con calls entro 10 s (ripresa)" f4m_changed_afte
 f4m_n=$(f4m_changed_n mario calls)
 ui_status=$(f4m_fn mario ui_cti_transfer "call_id=$f4m_call_id&to=$f4m_ext_c&mode=blind")
 check "ui_cti_transfer(\"$f4m_ext_c\", blind) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+wait_for 20 f4m_ov_is mario 'd["calls"] == []' || f4m_fn mario ui_cti_overview "" >/dev/null
 check "la chiamata sparisce dalla panoramica di f4m-mario entro 20 s" wait_for 20 f4m_ov_is mario 'd["calls"] == []'
 check "$f4m_ext_a riceve il BYE entro 10 s" f4m_ctl tel "f4m-$f4m_ext_a" waitbye 10
 check "f4m-mario riceve changed con calls entro 10 s (trasferimento)" f4m_changed_after mario calls "$f4m_n" 10
