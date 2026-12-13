@@ -1,10 +1,10 @@
 //! SIP su TLS e SRTP (Fase 3, pezzo 4): fonte del certificato, validazione
-//! della coppia, installazione per Asterisk, controllo periodico e REST di
-//! piattaforma. Questo modulo tiene lo stato condiviso e risolve la fonte.
+//! della coppia, installazione per Asterisk e controllo periodico; le rotte
+//! di piattaforma stanno nella v1 (`api_v1::platform_sip_tls`). Questo modulo
+//! tiene lo stato condiviso e risolve la fonte.
 
 pub mod install;
 pub mod pair;
-pub mod rest;
 pub mod source;
 pub mod watch;
 
@@ -41,8 +41,9 @@ pub struct SipTlsShared {
     /// quando la ricarica riesce. Il controllo successivo riprova.
     pub apply_pending: Mutex<Option<String>>,
     /// Spegnimento salvato ma riavvio di Asterisk non confermato: un nuovo
-    /// `PUT {"enabled": false, "restart": true}` lo rifà. In memoria: un
-    /// riavvio del servizio riavvia anche Asterisk.
+    /// spegnimento con il riavvio confermato (`PATCH /api/v1/platform/sip-tls`
+    /// `{"enabled": false, "confirm_restart": true}`, o il pannello) lo rifà.
+    /// In memoria: un riavvio del servizio riavvia anche Asterisk.
     pub restart_pending: std::sync::atomic::AtomicBool,
     /// `Stopped` del riavvio chiesto da questo servizio e non ancora seguito
     /// da `Running` (per non confonderlo con un arresto dell'operatore).

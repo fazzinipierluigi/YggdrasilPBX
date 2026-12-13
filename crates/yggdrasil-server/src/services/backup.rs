@@ -7,7 +7,7 @@
 //! scrive l'audit di piattaforma (`backup.*`). Il contesto dei backup
 //! (chiavi, percorsi di Asterisk) si costruisce qui al primo uso
 //! ([`BackupShared::ctx`]). La chiave di recupero esce solo da
-//! [`reveal_key`], che usa il pannello: mai dalla REST né dalla TUI.
+//! [`reveal_key`], che usa il pannello: mai dalla v1 né dalla TUI.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ const SUBJECT_KEY_SAVED: &str = "chiave_salvata";
 /// Soggetto dell'audit per la lettura della chiave.
 const SUBJECT_KEY: &str = "chiave di recupero";
 
-/// Stato dei backup per pannello, TUI e REST (`GET /platform/backup`).
+/// Stato dei backup per pannello, TUI e v1 (`GET /api/v1/platform/backup`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BackupStatus {
     pub impostazioni: BackupSettings,
@@ -487,7 +487,7 @@ pub async fn mark_key_saved(
 }
 
 /// La chiave di recupero (identità privata della prima chiave), solo per il
-/// pannello dopo una conferma esplicita: mai dalla REST né dalla TUI. L'audit
+/// pannello dopo una conferma esplicita: mai dalla v1 né dalla TUI. L'audit
 /// `backup.key.view` si scrive prima: se non riesce la chiave non esce.
 pub async fn reveal_key(state: &AppState, ctx: &PlatformCtx) -> Result<SecretString, ServiceError> {
     let backup = backup_ctx(state).await?;

@@ -1,7 +1,6 @@
 //! Sicurezza di piattaforma: reti e zone, accesso per servizio, blocchi,
 //! eventi, impostazioni del rilevamento e controllo dell'hardening. Lo usano
-//! la REST (`/platform/security/...`), la v1 (`/api/v1/platform/security/…`),
-//! le pagine e la TUI.
+//! la v1 (`/api/v1/platform/security/…`), le pagine e la TUI.
 //!
 //! Il chiamante ha già verificato l'accesso di piattaforma e passa chi è
 //! (`PlatformCtx`). Ogni scrittura fa, in ordine: la validazione; il

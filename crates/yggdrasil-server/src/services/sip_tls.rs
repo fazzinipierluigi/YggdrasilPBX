@@ -1,6 +1,7 @@
 //! SIP cifrato della piattaforma (spec §8.4 e §14.2): stato, accensione e
-//! spegnimento, «Ricarica ora». Usato dalla REST di piattaforma, dal
-//! pannello e dalla TUI con gli stessi esiti.
+//! spegnimento, «Ricarica ora». Usato dalla v1
+//! (`/api/v1/platform/sip-tls…`), dal pannello e dalla TUI con gli stessi
+//! esiti.
 //!
 //! Accensione: controllo forzato della coppia (422 senza fonte o con una
 //! coppia non valida), `enabled = true`, rigenerazione e ricarica (prova del
@@ -63,7 +64,7 @@ pub struct LastErrorView {
     pub message: String,
 }
 
-/// Vista di `GET /platform/sip-tls` (spec §14.2). Mai la chiave né il PEM.
+/// Vista di `GET /api/v1/platform/sip-tls` (spec §14.2). Mai la chiave né il PEM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SipTlsStatus {
     pub enabled: bool,

@@ -4,7 +4,7 @@
 //! Tutte con accesso dichiarato «sessione di piattaforma».
 //!
 //! Il backend (`yggdrasil_server::ui_security`) chiama gli stessi servizi
-//! della REST `/platform/security/...`. Le modifiche senza l'indirizzo del
+//! della v1 (`/api/v1/platform/security/…`). Le modifiche senza l'indirizzo del
 //! client (`ClientAddr`) si rifiutano con 403: `ip: None` vale solo per la
 //! TUI. I valori viaggiano come i campi del modulo: testo, convalidato dal
 //! server con `crate::security`.

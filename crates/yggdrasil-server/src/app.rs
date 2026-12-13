@@ -1,8 +1,10 @@
-//! Router completo dell'applicazione: rotte pubbliche di tenant e
-//! piattaforma, REST di dominio, provisioning e UI web, sotto il firewall
-//! HTTP. `main` lo passa a `run_with_asterisk`; i test lo costruiscono per
-//! intero, così una rotta doppia fra due router (axum va in panic al
-//! `merge`) emerge senza avviare il binario.
+//! Router completo dell'applicazione: login e logout di tenant e
+//! piattaforma, `/healthz`, rotte interne del pannello, provisioning dei
+//! telefoni, API v1 e UI web, sotto il firewall HTTP (spec 8b §13.1).
+//! Nessun'altra REST: sicurezza, backup e SIP TLS stanno nella v1. `main`
+//! lo passa a `run_with_asterisk`; i test lo costruiscono per intero, così
+//! una rotta doppia fra due router (axum va in panic al `merge`) emerge
+//! senza avviare il binario.
 
 use crate::AppState;
 use axum::Router;
@@ -27,15 +29,14 @@ pub fn app_router(state: AppState) -> Router {
             axum::routing::post(crate::platform_auth::platform_logout),
         );
 
-    // I router di dominio (`security::rest::router`, `backup::rest::router`,
-    // …) chiamano ciascuno `.with_state(state)` internamente e ritornano
-    // quindi `Router<()>` già risolto. La configurazione del tenant
-    // (interni, trunk, rotte, classi, orari, impostazioni, applicazioni di
-    // chiamata e code) sta solo nella v1 (`api_v1::router`, pezzo 7). `tenant_routes`/`platform_routes` sono
-    // invece ancora `Router<AppState>` a questo punto: per poterli
-    // mergere con i router di dominio bisogna prima risolvere anche loro
-    // in `Router<()>` con un `.with_state()` intermedio, poi mergere tutti
-    // i pezzi (ormai omogenei in `Router<()>`) tra loro.
+    // Gli altri router (pannello, provisioning, v1, UI) chiamano ciascuno
+    // `.with_state(state)` internamente e ritornano quindi `Router<()>` già
+    // risolto. Tutta la REST di tenant e piattaforma sta nella v1
+    // (`api_v1::router`). `tenant_routes`/`platform_routes` sono invece
+    // ancora `Router<AppState>` a questo punto: per poterli mergere con gli
+    // altri bisogna prima risolvere anche loro in `Router<()>` con un
+    // `.with_state()` intermedio, poi mergere tutti i pezzi (ormai omogenei
+    // in `Router<()>`) tra loro.
     let tenant_and_platform_routes = Router::new()
         .merge(tenant_routes)
         .merge(platform_routes)
@@ -46,12 +47,10 @@ pub fn app_router(state: AppState) -> Router {
     // Così anche la UI web (asset e pagine renderizzate da Leptos).
     tenant_and_platform_routes
         .merge(crate::health_router())
-        .merge(crate::security::rest::router(state.clone()))
-        .merge(crate::backup::rest::router(state.clone()))
-        .merge(crate::sip_tls::rest::router(state.clone()))
         // Rotte interne del pannello (export e import dei contatti, export
         // dello storico, file di audio, registrazioni e messaggi vocali,
-        // caricamento e controllo dei firmware): solo cookie.
+        // caricamento e controllo dei firmware, download dei backup): solo
+        // cookie.
         .merge(crate::panel_files::router(state.clone()))
         .merge(crate::panel_files::platform_router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
