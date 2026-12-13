@@ -738,10 +738,13 @@ async fn run_202_location() {
         reply.headers[header::LOCATION].to_str().unwrap(),
         format!("/api/v1/platform/backup/files/{name}")
     );
+    wait_for_file(&fx.dir, &name).await;
+    // Un backup in corso (lucchetto tenuto a mano): il secondo `run` è 409.
+    let lock = BackupLock::try_acquire(&fx.dir).unwrap();
     let second = send(&fx, Method::POST, RUN, None).await;
     assert_eq!(second.status, StatusCode::CONFLICT, "{}", second.text());
     assert_eq!(second.code(), "conflict");
-    wait_for_file(&fx.dir, &name).await;
+    drop(lock);
     let reply = send(&fx, Method::GET, &file_uri(&name), None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     assert_eq!(actions(&audit(&fx).await), [("backup.run", name.as_str())]);
@@ -979,6 +982,13 @@ async fn bad_names_are_422_and_never_touch_the_disk() {
             );
             assert_eq!(reply.code(), "validation", "{method} {uri}");
             assert_eq!(reply.field().as_deref(), Some("name"), "{method} {uri}");
+            // Lo stesso testo su ogni rotta (file, download, `DELETE`,
+            // ripristino).
+            assert_eq!(
+                reply.message(),
+                yggdrasil_server::api_v1::platform_backup::INVALID_NAME,
+                "{method} {uri}"
+            );
         }
         // La rotta del pannello resta com'era: 400 in testo semplice.
         let reply = send(

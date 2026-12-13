@@ -126,6 +126,9 @@ pub struct Doc;
 pub const UNREADABLE: &str =
     "Il backup non si legge: file danneggiato o cifrato con un'altra chiave.";
 
+/// Messaggio del nome di backup non valido, uguale su ogni rotta.
+pub const INVALID_NAME: &str = "Il nome del backup non è valido.";
+
 // --- Risorse, corpi e query ---
 
 /// Esito dell'ultimo backup.
@@ -373,6 +376,10 @@ fn backup_error(error: ServiceError) -> ApiError {
             tracing::warn!("ripristino rifiutato, {message}");
             ApiError::invalid_field("name", UNREADABLE)
         }
+        // Nome non valido: lo stesso testo di `check_name` su ogni rotta.
+        ServiceError::Malformed { field: "nome", .. } => {
+            ApiError::invalid_field("name", INVALID_NAME)
+        }
         ServiceError::Invalid { field, message } | ServiceError::Malformed { field, message } => {
             ApiError::invalid_field(v1_field(field), message)
         }
@@ -386,10 +393,7 @@ fn check_name(name: &str) -> Result<(), ApiError> {
     if is_valid_name(name) {
         Ok(())
     } else {
-        Err(ApiError::invalid_field(
-            "name",
-            "Il nome del backup non è valido.",
-        ))
+        Err(ApiError::invalid_field("name", INVALID_NAME))
     }
 }
 
