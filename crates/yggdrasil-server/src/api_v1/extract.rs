@@ -1022,6 +1022,7 @@ impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Js
 async fn permission_middleware(
     module: Module,
     level: Level,
+    own_extension: bool,
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
@@ -1032,7 +1033,12 @@ async fn permission_middleware(
         .ok_or_else(|| internal("stato dell'applicazione assente dalla rotta v1"))?;
     let (mut parts, body) = request.into_parts();
     let tenant = authenticate_tenant(&state, &parts).await?;
-    if !tenant.caller.permits(module, level) {
+    // Un token personale con `WebCti: Scrittura` passa anche senza il livello
+    // del modulo: il servizio limita poi l'ambito al proprio interno.
+    let web_cti = own_extension
+        && matches!(tenant.caller, V1Caller::Personal(_))
+        && tenant.caller.permits(Module::WebCti, Level::Scrittura);
+    if !tenant.caller.permits(module, level) && !web_cti {
         return Err(ApiError::forbidden());
     }
     parts.extensions.insert(tenant);
@@ -1056,7 +1062,32 @@ pub fn v1_permission(
 + Send
 + Sync
 + 'static {
-    from_fn(move |request: Request, next: Next| permission_middleware(module, level, request, next))
+    from_fn(move |request: Request, next: Next| {
+        permission_middleware(module, level, false, request, next)
+    })
+}
+
+/// Come [`v1_permission`], ma passa anche un token personale con `WebCti:
+/// Scrittura` (pezzo 11, spec §15): per le rotte `OwnExtensionRoute`, dove
+/// il servizio riduce poi l'ambito al solo interno legato all'utente.
+/// Sessione e applicazioni passano solo con `module: level`.
+pub fn v1_permission_or_own_extension(
+    module: Module,
+    level: Level,
+) -> impl Layer<
+    Route,
+    Service: Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
+                 + Clone
+                 + Send
+                 + Sync
+                 + 'static,
+> + Clone
++ Send
++ Sync
++ 'static {
+    from_fn(move |request: Request, next: Next| {
+        permission_middleware(module, level, true, request, next)
+    })
 }
 
 #[cfg(test)]

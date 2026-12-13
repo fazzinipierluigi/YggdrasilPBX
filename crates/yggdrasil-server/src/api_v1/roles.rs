@@ -267,6 +267,9 @@ pub async fn delete_one(
 }
 
 /// Catalogo dei moduli e dei livelli.
+///
+/// Per il modulo `WebCti` solo `Scrittura` ha effetto: `Elenco` e `Lettura` non
+/// aprono nulla.
 #[utoipa::path(
     get, path = "/api/v1/permissions/modules", tag = "roles",
     responses(

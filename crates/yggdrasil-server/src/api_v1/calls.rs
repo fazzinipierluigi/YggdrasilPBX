@@ -45,6 +45,63 @@ use utoipa::ToSchema;
 use yggdrasil_acl::{Level, Module};
 use yggdrasil_ari::ActiveCall;
 
+// Rotte che un token personale apre anche con il solo `WebCti: Scrittura`
+// (guardia `v1_permission_or_own_extension` in `V1_ROUTES`).
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "POST /api/v1/calls",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "GET /api/v1/calls",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "GET /api/v1/calls/{id}",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "DELETE /api/v1/calls/{id}",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "POST /api/v1/calls/{id}/hold",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "POST /api/v1/calls/{id}/resume",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "POST /api/v1/calls/{id}/transfer",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "POST /api/v1/calls/{id}/transfer/complete",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+inventory::submit! {
+    yggdrasil_acl::OwnExtensionRoute {
+        route: "POST /api/v1/calls/{id}/transfer/cancel",
+        reason: "Un token personale con `WebCti: Scrittura` usa anche questa rotta, solo sul proprio interno (spec Fase 4, pezzo 11, §15).",
+    }
+}
+
 /// Un canale attivo.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CallView {
@@ -291,6 +348,8 @@ fn numbers_visible(session: &V1Tenant) -> bool {
 }
 
 /// Click-to-call: fa squillare l'interno e, alla risposta, chiama `to`.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     post, path = "/api/v1/calls", tag = "calls",
     request_body = ClickToCallBody,
@@ -332,6 +391,8 @@ pub async fn click_to_call(
 }
 
 /// Chiamate controllabili del tenant, a cursore sull'`id`.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     get, path = "/api/v1/calls", tag = "calls",
     params(ListQuery),
@@ -366,6 +427,8 @@ pub async fn list(
 }
 
 /// Una chiamata controllabile.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     get, path = "/api/v1/calls/{id}", tag = "calls",
     params(("id" = String, Path, description = "Id della chiamata (`linkedid`)")),
@@ -390,6 +453,8 @@ pub async fn get_one(
 }
 
 /// Riaggancio: chiude la chiamata intera, anche mentre squilla.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     delete, path = "/api/v1/calls/{id}", tag = "calls",
     params(("id" = String, Path, description = "Id della chiamata (`linkedid`)")),
@@ -422,6 +487,8 @@ pub async fn hangup(
 }
 
 /// Attesa: il lato opposto a `extension` sente la musica d'attesa.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     post, path = "/api/v1/calls/{id}/hold", tag = "calls",
     params(("id" = String, Path, description = "Id della chiamata (`linkedid`)")),
@@ -460,6 +527,8 @@ pub async fn hold(
 }
 
 /// Ripresa dall'attesa.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     post, path = "/api/v1/calls/{id}/resume", tag = "calls",
     params(("id" = String, Path, description = "Id della chiamata (`linkedid`)")),
@@ -498,6 +567,8 @@ pub async fn resume(
 }
 
 /// Trasferimento cieco o assistito per conto di `extension`.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     post, path = "/api/v1/calls/{id}/transfer", tag = "calls",
     params(("id" = String, Path, description = "Id della chiamata (`linkedid`)")),
@@ -539,6 +610,8 @@ pub async fn transfer(
 
 /// Completa il trasferimento assistito, per conto di chi ha aperto la
 /// consultazione.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     post, path = "/api/v1/calls/{id}/transfer/complete", tag = "calls",
     params(("id" = String, Path, description = "Id della chiamata (`linkedid`)")),
@@ -573,6 +646,8 @@ pub async fn transfer_complete(
 
 /// Annulla il trasferimento assistito: chiude la consultazione e riprende
 /// la chiamata.
+///
+/// Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.
 #[utoipa::path(
     post, path = "/api/v1/calls/{id}/transfer/cancel", tag = "calls",
     params(("id" = String, Path, description = "Id della chiamata (`linkedid`)")),

@@ -87,9 +87,13 @@ pub enum ScopeDenied {
 /// needed` (pezzo 10, spec §10.1). Sessione e applicazione: `All` col
 /// livello, altrimenti `Forbidden`. Token personale: `Forbidden` sotto il
 /// livello effettivo, `ExtensionRequired` senza interno legato all'utente,
-/// altrimenti `Only` sul proprio interno (comandi, elenco e dettaglio).
+/// altrimenti `Only` sul proprio interno (comandi, elenco e dettaglio). Un
+/// token personale con `WebCti: Scrittura` ha lo stesso ambito a ogni
+/// livello della rotta anche senza `CallControl` (pezzo 11, spec §15).
 pub fn scope_of(caller: &V1Caller, needed: Level) -> Result<CallScope, ScopeDenied> {
-    if !caller.permits(Module::CallControl, needed) {
+    let web_cti =
+        matches!(caller, V1Caller::Personal(_)) && caller.permits(Module::WebCti, Level::Scrittura);
+    if !caller.permits(Module::CallControl, needed) && !web_cti {
         return Err(ScopeDenied::Forbidden);
     }
     match caller {
@@ -1112,6 +1116,49 @@ pub(crate) mod tests {
         assert_eq!(
             scope_of(&app, Level::Scrittura),
             Err(ScopeDenied::Forbidden)
+        );
+    }
+
+    /// `WebCti: Scrittura` (pezzo 11, spec §15): un token personale con solo
+    /// questo permesso agisce sul proprio interno a ogni livello della rotta;
+    /// con `Lettura` o senza non apre nulla; sessione e applicazione non lo
+    /// usano.
+    #[test]
+    fn call_scope_web_cti_for_personal() {
+        let web = [(Module::WebCti, Level::Scrittura)];
+        let own = personal(&web, Some("101"));
+        for needed in [Level::Elenco, Level::Lettura, Level::Scrittura] {
+            assert_eq!(
+                scope_of(&own, needed),
+                Ok(CallScope::Only("101".to_string())),
+                "{needed:?}"
+            );
+        }
+        assert_eq!(
+            scope_of(&personal(&web, None), Level::Scrittura),
+            Err(ScopeDenied::ExtensionRequired)
+        );
+        let reader = personal(&[(Module::WebCti, Level::Lettura)], Some("101"));
+        assert_eq!(
+            scope_of(&reader, Level::Scrittura),
+            Err(ScopeDenied::Forbidden)
+        );
+        assert_eq!(
+            scope_of(&reader, Level::Elenco),
+            Err(ScopeDenied::Forbidden)
+        );
+        // Sessione e applicazione: `WebCti` da solo non apre le chiamate.
+        assert_eq!(
+            scope_of(&session(false), Level::Scrittura),
+            Err(ScopeDenied::Forbidden)
+        );
+        let app = application(&[(Module::WebCti, Level::Scrittura)]);
+        assert_eq!(scope_of(&app, Level::Elenco), Err(ScopeDenied::Forbidden));
+        // `CallControl` senza `WebCti`: invariato.
+        let writer = personal(&[(Module::CallControl, Level::Scrittura)], Some("101"));
+        assert_eq!(
+            scope_of(&writer, Level::Scrittura),
+            Ok(CallScope::Only("101".to_string()))
         );
     }
 }

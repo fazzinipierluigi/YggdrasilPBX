@@ -98,13 +98,18 @@ pub enum PresenceScope {
 /// needed` (pezzo 10, spec §10.2): `Forbidden` sotto il livello. Un token
 /// personale scrive (`write`) solo sul proprio interno (`Only`, gli altri
 /// sono 404), `ExtensionRequired` senza interno legato; le letture, e ogni
-/// rotta della sessione e delle applicazioni, sono `All`.
+/// rotta della sessione e delle applicazioni, sono `All`. Con `WebCti:
+/// Scrittura` il token personale scrive (e solo scrive) sul proprio interno
+/// anche senza `Presence` (pezzo 11, spec §15).
 pub fn scope_of(
     caller: &V1Caller,
     needed: Level,
     write: bool,
 ) -> Result<PresenceScope, ScopeDenied> {
-    if !caller.permits(Module::Presence, needed) {
+    let web_cti = write
+        && matches!(caller, V1Caller::Personal(_))
+        && caller.permits(Module::WebCti, Level::Scrittura);
+    if !caller.permits(Module::Presence, needed) && !web_cti {
         return Err(ScopeDenied::Forbidden);
     }
     match caller {
@@ -1268,6 +1273,47 @@ mod tests {
         );
         assert_eq!(
             scope_of(&application(&[]), Level::Elenco, false),
+            Err(ScopeDenied::Forbidden)
+        );
+    }
+
+    /// `WebCti: Scrittura` (pezzo 11, spec §15): vale solo per la scrittura
+    /// sul proprio interno; le letture restano chiuse senza `Presence`.
+    #[test]
+    fn presence_scope_web_cti_write_only() {
+        use crate::services::call_control::tests::{application, personal, session};
+        let web = personal(&[(Module::WebCti, Level::Scrittura)], Some("101"));
+        assert_eq!(
+            scope_of(&web, Level::Scrittura, true),
+            Ok(PresenceScope::Only("101".to_string()))
+        );
+        for needed in [Level::Elenco, Level::Lettura] {
+            assert_eq!(
+                scope_of(&web, needed, false),
+                Err(ScopeDenied::Forbidden),
+                "{needed:?}"
+            );
+        }
+        assert_eq!(
+            scope_of(
+                &personal(&[(Module::WebCti, Level::Scrittura)], None),
+                Level::Scrittura,
+                true
+            ),
+            Err(ScopeDenied::ExtensionRequired)
+        );
+        let reader = personal(&[(Module::WebCti, Level::Lettura)], Some("101"));
+        assert_eq!(
+            scope_of(&reader, Level::Scrittura, true),
+            Err(ScopeDenied::Forbidden)
+        );
+        assert_eq!(
+            scope_of(&session(false), Level::Scrittura, true),
+            Err(ScopeDenied::Forbidden)
+        );
+        let app = application(&[(Module::WebCti, Level::Scrittura)]);
+        assert_eq!(
+            scope_of(&app, Level::Scrittura, true),
             Err(ScopeDenied::Forbidden)
         );
     }

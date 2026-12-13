@@ -731,3 +731,95 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         );
     }
 }
+
+/// Le rotte che un token personale apre anche con il solo `WebCti:
+/// Scrittura` (Fase 4, pezzo 11, spec §15): esattamente le 9 dei comandi
+/// sulle chiamate e il `PATCH` della presenza, ciascuna con il suo motivo.
+#[test]
+fn own_extension_routes_exact() {
+    // Riferimento al modulo che dichiara le rotte: senza, il linker può
+    // scartare le voci dell'inventario.
+    let _ = yggdrasil_server::api_v1::router;
+    let found: BTreeSet<String> = inventory::iter::<yggdrasil_acl::OwnExtensionRoute>()
+        .map(|route| {
+            assert!(!route.reason.is_empty(), "{} senza motivo", route.route);
+            route.route.to_string()
+        })
+        .collect();
+    let expected: BTreeSet<String> = [
+        "POST /api/v1/calls",
+        "GET /api/v1/calls",
+        "GET /api/v1/calls/{id}",
+        "DELETE /api/v1/calls/{id}",
+        "POST /api/v1/calls/{id}/hold",
+        "POST /api/v1/calls/{id}/resume",
+        "POST /api/v1/calls/{id}/transfer",
+        "POST /api/v1/calls/{id}/transfer/complete",
+        "POST /api/v1/calls/{id}/transfer/cancel",
+        "PATCH /api/v1/presence/{extension}",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(found, expected);
+    assert_eq!(
+        inventory::iter::<yggdrasil_acl::OwnExtensionRoute>().count(),
+        10,
+        "una voce per rotta"
+    );
+    // Ogni voce è una rotta v1 vera, con metodo e percorso montati.
+    let mounted: BTreeSet<String> = all_routes()
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    for route in &expected {
+        assert!(mounted.contains(route), "{route} non montata");
+    }
+}
+
+/// Le 10 descrizioni OpenAPI dicono che basta anche `WebCti: Scrittura`
+/// sul proprio interno; il tag `personal-tokens` ripete la regola e il
+/// catalogo dei moduli dice che per `WebCti` conta solo `Scrittura`.
+#[test]
+fn openapi_mentions_web_cti() {
+    let document = serde_json::to_value(openapi()).unwrap();
+    let sentence =
+        "Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.";
+    for route in [
+        ("post", "/api/v1/calls"),
+        ("get", "/api/v1/calls"),
+        ("get", "/api/v1/calls/{id}"),
+        ("delete", "/api/v1/calls/{id}"),
+        ("post", "/api/v1/calls/{id}/hold"),
+        ("post", "/api/v1/calls/{id}/resume"),
+        ("post", "/api/v1/calls/{id}/transfer"),
+        ("post", "/api/v1/calls/{id}/transfer/complete"),
+        ("post", "/api/v1/calls/{id}/transfer/cancel"),
+        ("patch", "/api/v1/presence/{extension}"),
+    ] {
+        let operation = &document["paths"][route.1][route.0];
+        let text = format!(
+            "{} {}",
+            operation["summary"].as_str().unwrap_or(""),
+            operation["description"].as_str().unwrap_or("")
+        );
+        assert!(text.contains(sentence), "{} {}: {text}", route.0, route.1);
+    }
+    let tag = document["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tag| tag["name"] == "personal-tokens")
+        .expect("tag personal-tokens");
+    assert!(
+        tag["description"].as_str().unwrap().contains("`WebCti`"),
+        "{tag}"
+    );
+    let modules = &document["paths"]["/api/v1/permissions/modules"]["get"];
+    assert!(
+        modules["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("`WebCti`"),
+        "{modules}"
+    );
+}
