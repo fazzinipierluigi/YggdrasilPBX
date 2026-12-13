@@ -965,8 +965,8 @@ fornitore) puoi lasciare i backup interni spenti. Copia:
 - `/etc/yggdrasil/yggdrasil.env` (URI di MongoDB con la password e chiave di sessione) e
   `/etc/yggdrasil/config.toml`, in un luogo protetto: non stanno nei backup interni.
 
-**Se li attivi** (pagina di piattaforma «Backup», scheda «Pianificazione», o REST
-`PUT /platform/backup/impostazioni`) il servizio scrive ogni giorno alla `ora` impostata
+**Se li attivi** (pagina di piattaforma «Backup», scheda «Pianificazione», o API v1
+`PATCH /api/v1/platform/backup/settings`) il servizio scrive ogni giorno alla `ora` impostata
 (predefinita 02:30, ora locale del server) un backup in `/var/lib/yggdrasil/backups`
 (cartella 0700, file 0600, dell'utente `yggdrasil`) e tiene gli ultimi `conserva` (7)
 pianificati; i manuali e quelli «prima del ripristino» restano finché qualcuno non li cancella.
@@ -1011,7 +1011,7 @@ runuser -u yggdrasil -- /var/lib/yggdrasil/current/yggdrasil backup chiave
 
 (su Alpine `su -s /bin/sh yggdrasil -c '/var/lib/yggdrasil/current/yggdrasil backup chiave'`)
 o dalla pagina «Backup» con una conferma esplicita; ogni lettura dalla pagina scrive
-`backup.key.view` nell'audit di piattaforma. La REST non la espone. Finché nessuno conferma di
+`backup.key.view` nell'audit di piattaforma. La API v1 non la espone. Finché nessuno conferma di
 averla salvata (pulsante «Ho salvato la chiave») la pagina avvisa e `check-security` dà un
 avviso. Non c'è rotazione della chiave (backlog della Fase 11).
 
@@ -1027,8 +1027,8 @@ argomenti sbagliati.
 - `yggdrasil restore FILE [--chiave FILE_IDENTITÀ] [--config PERCORSO] [--si]`: ripristino
   completo a freddo (vedi sotto). Rifiuta se il servizio risponde sul socket della TUI.
 
-Il ripristino di un solo tenant, a caldo, si fa dalla pagina «Backup», dalla TUI o dalla REST
-`POST /platform/backup/file/{nome}/ripristina` con `{"tenant": "slug"}`: prima fa un backup
+Il ripristino di un solo tenant, a caldo, si fa dalla pagina «Backup», dalla TUI o dalla API v1
+`POST /api/v1/platform/backup/files/{name}/restore` con `{"tenant": "slug"}`: prima fa un backup
 «prima del ripristino», poi scambia le collezioni del tenant; per pochi secondi il tenant
 risponde 403 e le sue chiamate in corso possono cadere al reload di Asterisk. Gli altri tenant
 non cambiano.
@@ -1972,10 +1972,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h` e la `f4i` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i` e la `f4j` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -1985,7 +1985,8 @@ elenco come `16g` o `16l` falliva per una preparazione fatta da una sezione non 
 ha aggiunto la 16k (`16i 16j`: `/root/benvenuto.wav` della 16i, `/root/sv-cdr.py` e
 `/root/sv-cut-ari.py` della 16j), la 16l (`16i 16j 16f`: anche `registro_cookie`, definito nella
 16f e nella 16d) e la f4h (`16c`); la mappa accetta più dipendenze per sezione. Il pezzo 8a ha aggiunto la f4i
-(`16c`): rifà da sé il provisioning di piattaforma che le serve e lo riporta com'era.
+(`16c`): rifà da sé il provisioning di piattaforma che le serve e lo riporta com'era. Il pezzo 8b ha
+aggiunto la f4j (`16c`): riporta com'erano accesso, regole, impostazioni dei backup e SIP TLS.
 
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
@@ -2037,6 +2038,41 @@ cookie, solo le `GET /admin/` e i caricamenti dei firmware (la 16q li fa con le 
 kernel 7.3.5 con i moduli del 7.3.8 e `nft_redir` non si carica; le stesse rotte TFTP girano
 comunque nella 16v e nella f4i (caso 10). Da rifare dopo un riavvio sul kernel dei moduli
 installati.
+
+Dal pezzo 8b la stessa conversione vale per sicurezza, backup e SIP TLS: 16m, 16n, 16o, 16p,
+16q, 16r, 16s, 16t, 16u, 16v, f4a, f4b, f4c e f4i, più il filtro dei prefissi del confronto
+esatto delle rotte in f4a (tre prefissi nuovi: `/api/v1/platform/security`,
+`/api/v1/platform/backup`, `/api/v1/platform/sip-tls`). Regole: il `PUT` dell'accesso e delle
+regole (`…/settings` → `…/rules`) diventa un `PATCH` con i campi che mandava; l'elenco dei
+blocchi e delle reti ha `?limit=200` e `items`; i blocchi hanno `started_at`, `ends_at` (RFC
+3339), `repeat_count` e `created_by` al posto di `start`, `end`, `recidive` e `by`; `esegui` →
+`POST …/run` (`d["name"]`), il ripristino `POST …/files/{name}/restore` (`name`,
+`safety_backup`), le impostazioni dei backup `PATCH` con `scheduled`, `time`, `keep`,
+`include_voicemail`; lo spegnimento del SIP TLS è un `PATCH` con `confirm_restart`; la sessione
+di un tenant sulla piattaforma dà 401 `unauthenticated` (prima «401 o 403»). Aiuti nuovi o
+riscritti: `sec_events_fetch` (tutti gli eventi dell'anello, pagina per pagina col cursore
+`seq`), `sec_ip_events_since` (confronta `at` RFC 3339 con `date -u -d`), `bk_get` (tre GET
+uniti nello stato che i chiamanti leggono). Il conteggio dei `check` non cambia. La **16s**,
+convertita, non è provata: kernel 7.3.5 con i moduli del 7.3.8 (`nft_redir` non si carica); le
+rotte TLS e di sicurezza che usa girano comunque nella 16r, nella 16v e nella f4j. Da rifare
+dopo un riavvio sul kernel dei moduli installati.
+
+### Script di vendoring di Scalar
+
+`packaging/dev/vendor-scalar.sh <versione> <sha256 del tarball>` aggiorna il bundle della pagina
+`/api/v1/docs` (`crates/yggdrasil-server/vendor/scalar/`, 1.88.0 oggi). Gira solo sulla
+macchina di sviluppo ed è l'unico punto in cui il prodotto tocca la rete per Scalar: scarica
+`https://registry.npmjs.org/@scalar/api-reference/-/api-reference-<versione>.tgz` in una
+cartella temporanea vuota, **verifica lo SHA-256 prima di estrarre** (si ferma se diverso),
+estrae solo i file previsti (rifiuta link e file non regolari, nessun `npm install`, nessuno
+script del pacchetto), controlla in `package.json` nome, licenza `MIT` e versione, scrive
+`VERSION` e `SHA256SUMS` e alla fine elenca gli host del bundle che `EXTERNAL_HOSTS` non ha
+ancora. Dopo un aggiornamento: un host nuovo va letto e spiegato in `EXTERNAL_HOSTS` (o il
+bundle respinto), e i test `api_v1_docs` (licenza, SHA-256, host del bundle, CSP) devono
+restare verdi; la prova nel browser headless si rifà (nessuna richiesta fuori origine, nessuna
+violazione della CSP, nessun header `Cookie` sulle richieste della pagina). `shellcheck` non è
+installato sulla macchina di sviluppo: lo script, `install-test.sh` e
+`in-container-test.sh` sono controllati solo con `bash -n`.
 
 Anche la demo (`packaging/dev/demo-provision.sh`, usata da `packaging/dev/run-demo.sh seed`)
 crea tutto con la v1 (aiuti `v1`, `seed_one_v1`, `seed_put_v1` e `seed_sound_v1`, che crea la
@@ -2590,7 +2626,7 @@ differenze dell'init isolate nelle funzioni `svc_*`):
     altrimenti quell'IP sarebbe fidato. Interni 170-172, rotta DID `0612000070` -> 171. Tre
     scenari SIPp nuovi: `register-badpass.xml` (rifiutata dopo la sfida, 401 o 403),
     `register-unknown.xml` (account inesistente) e `register-blocked.xml` (403 subito, ACL). La
-    REST `/platform/security/...` si usa da 127.0.0.1; un'operazione nuova del relay
+    API v1 `/api/v1/platform/security/...` si usa da 127.0.0.1; un'operazione nuova del relay
     (`rec-richiesta`, `sicurezza`) legge `security_bans` e `platform_audit`. Casi provati:
     - 10 login web sbagliati da `$PBX_IP` con un `X-Forwarded-For` falsificato: blocco
       `web_login` dell'IP vero, 403 «Accesso non consentito da questa rete» anche con le
@@ -3302,6 +3338,38 @@ f4i. Telefoni e provisioning nella v1 (Fase 4, pezzo 8a). Gira dopo la f4h e pri
     600 MiB dà 413 su `file`; «versione già presente» (422) è provata dai test Rust. Una sezione
     rilanciata dopo un `FALLITO` nello stesso container può trovare stato sporco (backlog).
     Esito: 155 verifiche della sezione su debian-12 e su alpine-3.22.
+f4j. Sicurezza, backup, SIP TLS e documentazione nella v1 (Fase 4, pezzo 8b). Gira dopo la
+    f4i e prima dei controlli finali e vuole solo la 16c (`[f4j]=16c`). Le richieste della
+    piattaforma partono dalla sessione della piattaforma (`f4j_plat`: `v1` col
+    `$platform_cookie`); il token dell'applicazione `f4j-app` (`Extensions: Lettura`: `Users`
+    non si concede a un'applicazione) serve solo a provare che la piattaforma lo rifiuta, ed è
+    in un file d'intestazioni root 600. Accesso, regole, impostazioni dei backup e SIP TLS si
+    leggono all'inizio e si riportano com'erano alla fine (trappola `f4j_restore`, anche su
+    `FALLITO`). Reti `192.0.2.0/24` (fidata) e `198.51.100.0/24` (bloccata), IP da bloccare
+    `203.0.113.77`. Il container dei telefoni non raggiunge il pannello: la richiesta non fidata
+    del caso 12 parte da `$PBX_IP` con `curl --interface`, come la 16m e la f4b. Casi (spec §25):
+    (1) contratto: confronto **esatto** delle 26 rotte dell'OpenAPI, le 20 rotte vecchie mai un
+    2xx né JSON (404 HTML, 405 per il `DELETE` del file), la rotta del pannello con la sessione
+    200 e con un Bearer 401; (2) solo la sessione della piattaforma (token, sessione di un
+    tenant e Origin esterna rifiutati); (3) reti: 201, elenco con le implicite, lettura per
+    CIDR con `%2F`, 409 `duplicate`, 422 sulle zone, `DELETE` 204 e poi 404, una zona implicita
+    404; (4) accesso: `PATCH` parziale, `{}` 422, valori riportati; (5) blocchi: date RFC 3339,
+    durata, `history`, IP fidato 422 su `ip`, storico `active: false`; (6) eventi: tre login
+    sbagliati, pagine da 2 con `seq` decrescenti e cursore, filtro `outcome`; (7) regole:
+    `PATCH` di `ban_base_s`, 422 su `sip_scan.threshold`; (8) controllo; (9) backup:
+    impostazioni, `run` 202 con `Location`, secondo `run` 409, download con `Content-Length`,
+    `Content-Disposition` e `no-store`, nome non valido 422, stato senza altro che
+    `recovery_key_saved` sulla chiave; (10) ripristino: tenant assente 422, di `beta` 200 con
+    `safety_backup`, `DELETE` 204 e 404 per entrambi i file; (11) SIP TLS e pagina docs: `{}`
+    422, ricarica 422 senza fonte, la CSP esatta, i tre file con tipo e cache, nessun URL
+    esterno, SHA-256 del bundle servito uguale a `SHA256SUMS` (che `install-test.sh` copia in
+    `/artifacts/scalar-SHA256SUMS`), 404 JSON per un nome sconosciuto; (12) firewall:
+    `web_piattaforma: solo_fidate` chiude `/api/v1/platform/…` a un IP non fidato e lascia
+    aperto `/api/v1/docs`; (13) audit con attore e IP per tutte le azioni e riservatezza (chiave
+    di recupero, PEM, testi di MongoDB e di age assenti da ogni risposta tenuta con `f4j_keep`
+    e dai log; nei download e nel bundle si tengono solo le intestazioni); (14) pulizia con un
+    `check` per passo. La sezione si può rilanciare di fila nello stesso container.
+    Esito: 168 verifiche della sezione su debian-12 e su alpine-3.22.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi
@@ -3733,7 +3801,7 @@ dalla release si installi senza parametri su un sistema pulito della matrice.
 - Su OpenRC il servizio non ha l'isolamento della unit systemd (vedi "OpenRC").
 - Firewall applicativo e rilevamento delle intrusioni (Fase 2, pezzo 7): reti fidate e
   bloccate e accesso per servizio si gestiscono dalla pagina di piattaforma «Sicurezza», dalla
-  TUI o dalla REST `/platform/security/...`. L'ACL SIP generata (`[ygg-firewall]` in
+  TUI o dalla API v1 `/api/v1/platform/security/...`. L'ACL SIP generata (`[ygg-firewall]` in
   `pjsip.conf`) respinge con 403, senza sfida, gli IP bloccati; il pannello risponde 403
   «Accesso non consentito da questa rete». Asterisk scrive gli eventi di sicurezza in
   `/var/log/yggdrasil/security.log` (0600, ruotato come `asterisk.log`), che il servizio legge
