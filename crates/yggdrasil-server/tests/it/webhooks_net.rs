@@ -459,6 +459,24 @@ async fn literal_ip_checked_without_resolver() {
     assert_eq!(count.load(Ordering::SeqCst), 0);
 }
 
+/// Credenziali nell'URL: nessun invio (niente `Authorization` implicita),
+/// anche verso una destinazione ammessa.
+#[tokio::test]
+async fn credentials_in_url_never_sent() {
+    let (addr, count) = connection_counter().await;
+    let shared = shared(loopback(), quick());
+    for raw in [
+        format!("http://utente:parola@127.0.0.1:{}/hook", addr.port()),
+        format!("http://utente@127.0.0.1:{}/hook", addr.port()),
+    ] {
+        let target = reqwest::Url::parse(&raw).unwrap();
+        let outcome = send(&shared, &target).await;
+        assert_eq!(outcome.error, Some(AttemptError::Internal), "{raw}");
+        assert_eq!(outcome.status_code, None);
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn plain_http_to_public_is_insecure() {
     let policy = DestinationPolicy {

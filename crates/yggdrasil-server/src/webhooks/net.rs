@@ -107,6 +107,8 @@ const V6_FORBIDDEN: &[V6Net] = &[
     (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
     // Teredo.
     (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+    // NAT64 locale (RFC 8215): traduce verso reti che non conosciamo.
+    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
 ];
 
 const V6_INTERNAL: &[V6Net] = &[
@@ -130,8 +132,9 @@ fn in_v6(ip: Ipv6Addr, nets: &[V6Net]) -> bool {
     })
 }
 
-/// L'IPv4 contenuto in un IPv6 mappato (`::ffff:0:0/96`), IPv4-compatibile
-/// (`::/96`, deprecato), NAT64 (`64:ff9b::/96`) o 6to4 (`2002::/16`).
+/// L'IPv4 contenuto in un IPv6 mappato (`::ffff:0:0/96`), tradotto SIIT
+/// (`::ffff:0:0:0/96`), IPv4-compatibile (`::/96`, deprecato), NAT64
+/// (`64:ff9b::/96`) o 6to4 (`2002::/16`).
 fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return Some(v4);
@@ -143,7 +146,7 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
             octets[12], octets[13], octets[14], octets[15],
         ));
     }
-    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+    if segments[..6] == [0, 0, 0, 0, 0xffff, 0] || segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return Some(Ipv4Addr::new(
             octets[12], octets[13], octets[14], octets[15],
         ));
@@ -527,6 +530,11 @@ pub async fn deliver(
         "http" => false,
         _ => return failed(AttemptError::InsecureUrl, None),
     };
+    // Credenziali nell'URL: `reqwest` le manderebbe come `Authorization`.
+    // La scrittura le rifiuta già; qui non si invia nulla.
+    if !url.username().is_empty() || url.password().is_some() {
+        return failed(AttemptError::Internal, None);
+    }
     if let Some(ip) = literal_ip(url)
         && let Err(error) =
             check_addresses(&[ip], https, tenant, &shared.networks(), &shared.policy())
@@ -699,6 +707,34 @@ mod tests {
             &[net("10.0.0.0/8", None)],
             &policy
         ));
+    }
+
+    /// NAT64 locale (`64:ff9b:1::/48`, RFC 8215) sempre vietato, anche con
+    /// una rete aperta che conterrebbe l'IPv4 dentro; SIIT
+    /// (`::ffff:0:a.b.c.d`) prende la classe dell'IPv4 contenuto (ruling
+    /// T2-a).
+    #[test]
+    fn local_nat64_forbidden_and_siit_takes_ipv4_class() {
+        use AddressClass::{Forbidden, Internal, Public};
+        assert_eq!(classify(ip("64:ff9b:1::")), Forbidden);
+        assert_eq!(classify(ip("64:ff9b:1::a00:1")), Forbidden);
+        assert_eq!(
+            classify(ip("64:ff9b:1:ffff:ffff:ffff:ffff:ffff")),
+            Forbidden
+        );
+        // Il NAT64 ben noto resta come prima.
+        assert_eq!(classify(ip("64:ff9b::808:808")), Public);
+        assert_eq!(classify(ip("64:ff9b:2::")), Public);
+        assert_eq!(classify(ip("::ffff:0:127.0.0.1")), Forbidden);
+        assert_eq!(classify(ip("::ffff:0:169.254.169.254")), Forbidden);
+        assert_eq!(classify(ip("::ffff:0:10.0.0.1")), Internal);
+        assert_eq!(classify(ip("::ffff:0:8.8.8.8")), Public);
+        let policy = DestinationPolicy::default();
+        let open = [net("10.0.0.0/8", None)];
+        assert!(!admitted(ip("64:ff9b:1::a00:1"), "acme", &open, &policy));
+        assert!(!admitted(ip("::ffff:0:10.0.0.1"), "acme", &[], &policy));
+        assert!(admitted(ip("::ffff:0:10.0.0.1"), "acme", &open, &policy));
+        assert!(!admitted(ip("::ffff:0:127.0.0.1"), "acme", &open, &policy));
     }
 
     #[test]
