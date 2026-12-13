@@ -201,6 +201,17 @@ impl WebhookRegistry {
         self.load(state, slug).await.map(|_| ())
     }
 
+    /// Come [`reload`](Self::reload), ma restituisce la lettura appena fatta,
+    /// installata o no: chi deve decidere su questa lettura non la rilegge
+    /// dalla cache, dove un `invalidate` arrivato nel frattempo la toglie.
+    pub(crate) async fn reload_snapshot(
+        &self,
+        state: &AppState,
+        slug: &str,
+    ) -> Result<Arc<TenantWebhooks>, ServiceError> {
+        self.load(state, slug).await.map(|(loaded, _)| loaded)
+    }
+
     /// Legge e, se nessuna `invalidate` è arrivata nel frattempo, installa;
     /// restituisce la lettura e se è stata installata.
     async fn load(

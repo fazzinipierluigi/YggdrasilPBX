@@ -10,6 +10,7 @@
 //! consegna resta `pending` e si rifà dopo il riavvio.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -282,6 +283,26 @@ fn lookup(cache: &TenantWebhooks, id: &str) -> Option<(CachedWebhook, Option<Cac
         .map(|(webhook, app)| (webhook.clone(), app.cloned()))
 }
 
+/// Il webhook dalla cache; se manca (cache di prima della creazione) dalla
+/// rilettura appena fatta, quella restituita: non dalla cache, dove un
+/// `invalidate` arrivato nel frattempo l'avrebbe tolta (e la consegna di un
+/// webhook vivo si chiuderebbe `webhook_missing`).
+async fn locate<F, Fut>(
+    cache: &TenantWebhooks,
+    id: &str,
+    reload: F,
+) -> Result<Option<(CachedWebhook, Option<CachedApp>)>, ServiceError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Arc<TenantWebhooks>, ServiceError>>,
+{
+    if let Some(found) = lookup(cache, id) {
+        return Ok(Some(found));
+    }
+    let fresh = reload().await?;
+    Ok(lookup(&fresh, id))
+}
+
 async fn process(state: &AppState, item: &QueuedDelivery) -> Result<(), ServiceError> {
     let shared = state.services.webhooks();
     let Ok(slug) = TenantSlug::parse(&item.tenant) else {
@@ -315,16 +336,10 @@ async fn process(state: &AppState, item: &QueuedDelivery) -> Result<(), ServiceE
         requeue(shared, item, shared.timings().tenant_recheck);
         return Ok(());
     };
-    let found = match lookup(&cache, &delivery.webhook_id) {
-        Some(found) => Some(found),
-        // Forse la cache è di prima della creazione: la si rilegge.
-        None => {
-            registry.reload(state, slug.as_str()).await?;
-            registry
-                .tenant(slug.as_str())
-                .and_then(|cache| lookup(&cache, &delivery.webhook_id))
-        }
-    };
+    let found = locate(&cache, &delivery.webhook_id, || {
+        registry.reload_snapshot(state, slug.as_str())
+    })
+    .await?;
     let Some((webhook, app)) = found else {
         store::cancel_delivery(&db, &delivery.id, "webhook_missing").await?;
         return Ok(());
@@ -552,6 +567,71 @@ mod tests {
         assert!(slots.take(&items[4]));
         assert_eq!(slots.release(&item(0, "x", "w2")), Some(item(0, "x", "w2")));
         assert_eq!(slots.release(&items[1]), None);
+    }
+
+    /// Webhook assente dalla cache vecchia: la rilettura lo trova, e un
+    /// `invalidate` arrivato durante la rilettura (che perciò non si
+    /// installa) non lo fa sembrare sparito.
+    #[tokio::test]
+    async fn missing_webhook_found_in_fresh_read_despite_invalidate() {
+        use mongodb::bson::DateTime;
+        use yggdrasil_acl::{GrantEntry, Level, Module};
+        use yggdrasil_auth::app_token::ApplicationDoc;
+        use yggdrasil_auth::webhook::WebhookDoc;
+
+        let now = DateTime::now();
+        let webhook = WebhookDoc {
+            id: "w1".to_string(),
+            app_id: "a1".to_string(),
+            url: "https://crm.example.com/hook".to_string(),
+            description: None,
+            events: vec!["call.*".to_string()],
+            enabled: true,
+            secret: "whsec_corrente".to_string(),
+            previous_secret: None,
+            previous_secret_expires_at: None,
+            suspended_at: None,
+            consecutive_failures: 0,
+            last_success_at: None,
+            last_failure_at: None,
+            created_at: now,
+            created_by: "u1".to_string(),
+            updated_at: now,
+        };
+        let app = ApplicationDoc {
+            id: "a1".to_string(),
+            name: "Gestionale".to_string(),
+            description: None,
+            grants: vec![GrantEntry {
+                module: Module::ActiveCalls,
+                level: Level::Elenco,
+            }],
+            active: true,
+            created_at: now,
+            updated_at: now,
+            created_by: "u1".to_string(),
+        };
+        let registry = super::super::registry::WebhookRegistry::default();
+        let stale = TenantWebhooks::default();
+        let fresh = Arc::new(TenantWebhooks::build(vec![webhook], vec![app], now));
+        let found = locate(&stale, "w1", || async {
+            // La rilettura ha letto; prima di installare arriva un
+            // `invalidate` (una scrittura, un `credentials_changed`).
+            let generation = registry.generation("acme");
+            registry.invalidate("acme");
+            assert!(!registry.install("acme", generation, fresh.clone()));
+            Ok(fresh.clone())
+        })
+        .await
+        .unwrap();
+        let (webhook, app) = found.expect("il webhook c'è nella rilettura");
+        assert_eq!(webhook.id, "w1");
+        assert_eq!(app.unwrap().name, "Gestionale");
+        // Un webhook davvero assente resta assente.
+        let none = locate(&stale, "w2", || async { Ok(fresh.clone()) })
+            .await
+            .unwrap();
+        assert!(none.is_none());
     }
 
     #[test]
