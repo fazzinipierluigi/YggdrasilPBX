@@ -644,6 +644,10 @@ di `services::backup` prima della mappatura comune:
   un'altra chiave.»; il testo originale va nel log. Per distinguerlo il servizio dà il campo
   `archive` invece di `nome` (cambio di una riga in `from_restore_error`; il pannello e la TUI non
   leggono quel campo: il Task 1 lo verifica).
+
+> Nota del 2026-12-13: il campo `archive` di `from_restore_error` non c'è. Per il Ruling 5 del ledger
+> (`.superpowers/sdd/2026-12-13-phase4-platform-b/progress.md`) la v1 distingue `Invalid` da `Malformed`
+> sul campo `nome`: l'archivio illeggibile resta `Invalid` su `nome` e il servizio non cambia.
 Il messaggio di oggi del servizio non arriva mai al client della v1.
 
 ## 18. Audit
