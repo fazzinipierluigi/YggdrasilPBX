@@ -1,17 +1,22 @@
 //! Rete in uscita dei webhook (spec §11): classi degli indirizzi, reti
-//! aperte dalla piattaforma, politica di destinazione e client per tenant.
-//!
-//! Il Task 1 scrive la parte pura (`classify`, `admitted`, `check_addresses`,
-//! `origin`) e i gusci delle strutture condivise ([`DestinationPolicy`],
-//! [`ClientCache`]); il risolutore, la costruzione dei client e l'invio sono
-//! del Task 2, che qui sotto aggiunge solo codice nuovo.
+//! aperte dalla piattaforma, politica di destinazione, risolutore, client per
+//! tenant e invio di un tentativo ([`deliver`]).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, Mutex};
+use std::error::Error as StdError;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::header::RETRY_AFTER;
 use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::security::Cidr;
+
+use super::policy::{AttemptError, AttemptOutcome, parse_retry_after};
+use super::sign::SignedRequest;
+use super::{RESPONSE_READ_LIMIT, WebhooksShared};
 
 /// Classe di un indirizzo di destinazione (§11.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,10 +69,8 @@ pub struct DestinationPolicy {
 }
 
 /// Client `reqwest` per (tenant, schema), costruiti alla prima richiesta.
-/// Guscio del Task 1: la costruzione e `client_for` sono del Task 2.
 #[derive(Clone, Default)]
 pub struct ClientCache {
-    #[allow(dead_code)]
     pub(crate) clients: Arc<Mutex<HashMap<(String, bool), reqwest::Client>>>,
 }
 
@@ -127,14 +130,19 @@ fn in_v6(ip: Ipv6Addr, nets: &[V6Net]) -> bool {
     })
 }
 
-/// L'IPv4 contenuto in un IPv6 mappato (`::ffff:0:0/96`), NAT64
-/// (`64:ff9b::/96`) o 6to4 (`2002::/16`).
+/// L'IPv4 contenuto in un IPv6 mappato (`::ffff:0:0/96`), IPv4-compatibile
+/// (`::/96`, deprecato), NAT64 (`64:ff9b::/96`) o 6to4 (`2002::/16`).
 fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return Some(v4);
     }
     let segments = ip.segments();
     let octets = ip.octets();
+    if segments[..6] == [0; 6] {
+        return Some(Ipv4Addr::new(
+            octets[12], octets[13], octets[14], octets[15],
+        ));
+    }
     if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return Some(Ipv4Addr::new(
             octets[12], octets[13], octets[14], octets[15],
@@ -281,6 +289,293 @@ pub fn origin(url: &reqwest::Url) -> String {
     }
 }
 
+impl fmt::Display for DestinationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Blocked => f.write_str("destinazione non ammessa"),
+            Self::Insecure => f.write_str("destinazione in chiaro non ammessa"),
+        }
+    }
+}
+
+impl StdError for DestinationError {}
+
+/// Il sistema non ha risolto il nome.
+#[derive(Debug, Clone, Copy)]
+struct LookupFailed;
+
+impl fmt::Display for LookupFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("nome non risolto")
+    }
+}
+
+impl StdError for LookupFailed {}
+
+/// Risolutore di `reqwest` di un tenant: risolve col sistema (o con la
+/// politica dei test), controlla **tutti** gli indirizzi con le reti aperte
+/// del momento e restituisce solo quelli controllati: la connessione non può
+/// andare altrove (nessun *rebinding*).
+struct TenantResolver {
+    shared: WebhooksShared,
+    tenant: String,
+    https: bool,
+}
+
+impl TenantResolver {
+    async fn addresses(&self, host: &str) -> Result<Vec<IpAddr>, LookupFailed> {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        if let Some(lookup) = &self.shared.policy().lookup
+            && let Some(addrs) = lookup(host)
+        {
+            return Ok(addrs);
+        }
+        let found = tokio::net::lookup_host((host, 0))
+            .await
+            .map_err(|_| LookupFailed)?;
+        Ok(found.map(|addr| addr.ip()).collect())
+    }
+}
+
+impl Resolve for TenantResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let resolver = TenantResolver {
+            shared: self.shared.clone(),
+            tenant: self.tenant.clone(),
+            https: self.https,
+        };
+        Box::pin(async move {
+            let ips = resolver.addresses(name.as_str()).await?;
+            let networks = resolver.shared.networks();
+            let policy = resolver.shared.policy();
+            check_addresses(&ips, resolver.https, &resolver.tenant, &networks, &policy)?;
+            let addrs: Addrs = Box::new(
+                ips.into_iter()
+                    .map(|ip| SocketAddr::new(ip, 0))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            );
+            Ok(addrs)
+        })
+    }
+}
+
+fn build_client(
+    shared: &WebhooksShared,
+    tenant: &str,
+    https: bool,
+) -> Result<reqwest::Client, AttemptError> {
+    let timings = shared.timings();
+    let resolver = TenantResolver {
+        shared: shared.clone(),
+        tenant: tenant.to_string(),
+        https,
+    };
+    let builder = reqwest::Client::builder()
+        .dns_resolver(resolver)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(timings.connect)
+        .timeout(timings.request)
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(30));
+    #[cfg(any(test, feature = "test-fixtures"))]
+    let builder = match &shared.policy().extra_root_pem {
+        Some(pem) => {
+            let root = reqwest::Certificate::from_pem(pem).map_err(|_| AttemptError::Internal)?;
+            builder.tls_certs_merge([root])
+        }
+        None => builder,
+    };
+    // Il verificatore della piattaforma non si carica (nessuna radice di
+    // sistema): per il destinatario è un errore di TLS.
+    builder.build().map_err(|_| AttemptError::Tls)
+}
+
+impl ClientCache {
+    /// Il client del tenant per lo schema dato (`https`), costruito alla
+    /// prima richiesta: risolutore del tenant (reti aperte lette a ogni
+    /// risoluzione), nessun redirect, nessun proxy, tempi di `WebhookTimings`,
+    /// verificatore TLS della piattaforma (più la radice di prova della
+    /// politica dei test). I tempi e le radici si leggono alla costruzione.
+    pub fn client_for(
+        &self,
+        shared: &WebhooksShared,
+        tenant: &str,
+        https: bool,
+    ) -> Result<reqwest::Client, AttemptError> {
+        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (tenant.to_string(), https);
+        if let Some(client) = clients.get(&key) {
+            return Ok(client.clone());
+        }
+        let client = build_client(shared, tenant, https)?;
+        clients.insert(key, client.clone());
+        Ok(client)
+    }
+}
+
+/// Cerca nella catena degli errori (anche dentro `io::Error`) quello che ci
+/// dice il motivo.
+fn scan_chain(error: &(dyn StdError + 'static)) -> Option<AttemptError> {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(err) = current {
+        if let Some(found) = err.downcast_ref::<DestinationError>() {
+            return Some(match found {
+                DestinationError::Blocked => AttemptError::BlockedAddress,
+                DestinationError::Insecure => AttemptError::InsecureUrl,
+            });
+        }
+        if err.downcast_ref::<LookupFailed>().is_some() {
+            return Some(AttemptError::Dns);
+        }
+        if err.downcast_ref::<rustls::Error>().is_some() {
+            return Some(AttemptError::Tls);
+        }
+        if let Some(io) = err.downcast_ref::<std::io::Error>()
+            && let Some(inner) = io.get_ref()
+            && let Some(found) = scan_chain(inner)
+        {
+            return Some(found);
+        }
+        current = err.source();
+    }
+    None
+}
+
+/// Errore di `reqwest` → codice del tentativo; il testo della libreria resta
+/// nel log a livello `debug` (senza URL) e non arriva mai ai clienti.
+fn translate(error: reqwest::Error, origin: &str) -> AttemptError {
+    let error = error.without_url();
+    let code = scan_chain(&error).unwrap_or_else(|| {
+        if error.is_timeout() {
+            AttemptError::Timeout
+        } else if error.is_redirect() {
+            AttemptError::Redirect
+        } else if error.is_connect() || error.is_request() {
+            AttemptError::Connect
+        } else {
+            AttemptError::Internal
+        }
+    });
+    // Il timeout di reqwest passa da un errore che non ha altra radice: ha
+    // la precedenza su una causa generica di connessione.
+    let code = if code == AttemptError::Connect && error.is_timeout() {
+        AttemptError::Timeout
+    } else {
+        code
+    };
+    tracing::debug!(
+        origin,
+        code = code.code(),
+        detail = error_chain(&error),
+        "tentativo di webhook non riuscito"
+    );
+    code
+}
+
+fn error_chain(error: &(dyn StdError + 'static)) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(next) = source {
+        parts.push(next.to_string());
+        source = next.source();
+    }
+    parts.join(": ")
+}
+
+/// Legge al più [`RESPONSE_READ_LIMIT`] byte del corpo e scarta il resto
+/// (chiudendo la connessione).
+async fn drain_limited(mut response: reqwest::Response) -> Result<(), reqwest::Error> {
+    let mut read = 0usize;
+    while read < RESPONSE_READ_LIMIT {
+        match response.chunk().await? {
+            Some(chunk) => read += chunk.len(),
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+fn literal_ip(url: &reqwest::Url) -> Option<IpAddr> {
+    let host = url.host_str()?;
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok()
+}
+
+/// Un tentativo di consegna: controllo dell'IP letterale, client del tenant
+/// (risolutore compreso), invio, stato e corpo (al più 4 KiB, scartato). Mai
+/// un redirect, mai un proxy. L'esito porta solo codici nostri.
+pub async fn deliver(
+    shared: &WebhooksShared,
+    tenant: &str,
+    url: &reqwest::Url,
+    request: &SignedRequest,
+    body: &str,
+) -> AttemptOutcome {
+    let started = Instant::now();
+    let failed = |error: AttemptError, status_code: Option<u16>| AttemptOutcome {
+        duration: started.elapsed(),
+        status_code,
+        error: Some(error),
+        retry_after: None,
+    };
+    let https = match url.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return failed(AttemptError::InsecureUrl, None),
+    };
+    if let Some(ip) = literal_ip(url)
+        && let Err(error) =
+            check_addresses(&[ip], https, tenant, &shared.networks(), &shared.policy())
+    {
+        let code = match error {
+            DestinationError::Blocked => AttemptError::BlockedAddress,
+            DestinationError::Insecure => AttemptError::InsecureUrl,
+        };
+        return failed(code, None);
+    }
+    let client = match shared.clients().client_for(shared, tenant, https) {
+        Ok(client) => client,
+        Err(error) => return failed(error, None),
+    };
+    let origin = origin(url);
+    let response = match client
+        .post(url.clone())
+        .headers(request.headers.clone())
+        .body(body.to_string())
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => return failed(translate(error, &origin), None),
+    };
+    let status = response.status().as_u16();
+    let retry_after = parse_retry_after(
+        status,
+        response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()),
+    );
+    if let Err(error) = drain_limited(response).await {
+        return failed(translate(error, &origin), Some(status));
+    }
+    let error = match status {
+        200..=299 => None,
+        300..=399 => Some(AttemptError::Redirect),
+        _ => Some(AttemptError::HttpStatus),
+    };
+    AttemptOutcome {
+        duration: started.elapsed(),
+        status_code: Some(status),
+        error,
+        retry_after,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +675,30 @@ mod tests {
         assert_eq!(classify(ip("2002:7f00:1::")), Forbidden);
         assert_eq!(classify(ip("2002:a00:1::")), Internal);
         assert_eq!(classify(ip("2002:808:808::")), Public);
+    }
+
+    /// IPv6 «IPv4-compatibile» (`::a.b.c.d`, deprecato): prende la classe
+    /// dell'IPv4 contenuto (ruling T1-d).
+    #[test]
+    fn ipv4_compatible_addresses_take_ipv4_class() {
+        use AddressClass::{Forbidden, Internal, Public};
+        assert_eq!(classify(ip("::127.0.0.1")), Forbidden);
+        assert_eq!(classify(ip("::169.254.169.254")), Forbidden);
+        assert_eq!(classify(ip("::10.0.0.1")), Internal);
+        assert_eq!(classify(ip("::8.8.8.8")), Public);
+        // `::` e `::1` restano vietati (0.0.0.0 e 0.0.0.1 sono in 0.0.0.0/8).
+        assert_eq!(classify(ip("::")), Forbidden);
+        assert_eq!(classify(ip("::1")), Forbidden);
+        let policy = DestinationPolicy::default();
+        assert!(!admitted(ip("::127.0.0.1"), "acme", &[], &policy));
+        assert!(!admitted(ip("::ffff:127.0.0.1"), "acme", &[], &policy));
+        assert!(!admitted(ip("::10.0.0.1"), "acme", &[], &policy));
+        assert!(admitted(
+            ip("::10.0.0.1"),
+            "acme",
+            &[net("10.0.0.0/8", None)],
+            &policy
+        ));
     }
 
     #[test]
