@@ -1,7 +1,9 @@
-//! Sezione Sicurezza della piattaforma (Fase 2, pezzo 7): quattro schede
+//! Sezione Sicurezza della piattaforma (Fase 2, pezzo 7): cinque schede
 //! come la pagina web: Reti (con l'accesso ai tre servizi), Blocchi (con
 //! sblocco, blocco manuale e impostazioni del rilevamento), Eventi (sola
-//! lettura) e Controllo dell'hardening.
+//! lettura), Controllo dell'hardening e, dalla Fase 4, le reti interne
+//! raggiungibili dai webhook (l'elenco si sostituisce intero, come nel
+//! pannello).
 //!
 //! Dalla TUI non c'è il controllo anti-chiusura fuori (il server non ha un
 //! IP): resta la via di recupero se una regola chiude l'accesso al pannello.
@@ -24,8 +26,9 @@ use yggdrasil_ui::security::{
 };
 use yggdrasil_ui::server::{
     AccessView, BanRow, BansView, CheckRow, DetectionSettings, EventView, INVALID_VALUE,
-    ManageError, NetworkInput, NetworkRow, NetworksView, RuleView,
+    ManageError, NetworkInput, NetworkRow, NetworksView, RuleView, WebhookNetworkRow,
 };
+use yggdrasil_ui::webhooks as webhook_texts;
 
 use crate::protocol::Op;
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Overlay, Poll, Purpose, Submit, decode};
@@ -41,10 +44,18 @@ pub enum SecurityTab {
     Bans,
     Events,
     Check,
+    /// Reti interne aperte ai webhook.
+    WebhookNetworks,
 }
 
 impl SecurityTab {
-    const ALL: [Self; 4] = [Self::Networks, Self::Bans, Self::Events, Self::Check];
+    const ALL: [Self; 5] = [
+        Self::Networks,
+        Self::Bans,
+        Self::Events,
+        Self::Check,
+        Self::WebhookNetworks,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -52,6 +63,7 @@ impl SecurityTab {
             Self::Bans => "Blocchi",
             Self::Events => "Eventi",
             Self::Check => "Controllo",
+            Self::WebhookNetworks => "Webhook",
         }
     }
 
@@ -61,6 +73,7 @@ impl SecurityTab {
             Self::Bans => Op::PlatformSecurityBans { history: true },
             Self::Events => Op::PlatformSecurityEvents,
             Self::Check => Op::PlatformSecurityCheck,
+            Self::WebhookNetworks => Op::PlatformWebhookNetworksGet,
         }
     }
 
@@ -87,6 +100,7 @@ pub struct SecurityView {
     bans: Option<BansView>,
     events: Option<Vec<EventView>>,
     check: Option<Vec<CheckRow>>,
+    webhook_networks: Option<Vec<WebhookNetworkRow>>,
     error: Option<String>,
     poll: Poll,
     selected: usize,
@@ -106,6 +120,7 @@ impl SecurityView {
             bans: None,
             events: None,
             check: None,
+            webhook_networks: None,
             error: None,
             poll: SecurityTab::Networks.poll(),
             selected: 0,
@@ -145,6 +160,7 @@ impl SecurityView {
                 .map_or(0, |v| v.active.len() + v.history.len()),
             SecurityTab::Events => self.events.as_ref().map_or(0, Vec::len),
             SecurityTab::Check => self.check.as_ref().map_or(0, Vec::len),
+            SecurityTab::WebhookNetworks => self.webhook_networks.as_ref().map_or(0, Vec::len),
         }
     }
 
@@ -166,6 +182,9 @@ impl SecurityView {
             SecurityTab::Check => result
                 .and_then(decode::<Vec<CheckRow>>)
                 .map(|v| self.check = Some(v)),
+            SecurityTab::WebhookNetworks => result
+                .and_then(decode::<Vec<WebhookNetworkRow>>)
+                .map(|v| self.webhook_networks = Some(v)),
         };
         if !current {
             return;
@@ -201,7 +220,7 @@ impl SecurityView {
                 self.open_tab(SecurityTab::ALL[index]);
                 return Effects::default();
             }
-            KeyCode::Char(digit @ '1'..='4') => {
+            KeyCode::Char(digit @ '1'..='5') => {
                 let index = usize::from(digit as u8 - b'1');
                 self.open_tab(SecurityTab::ALL[index]);
                 return Effects::default();
@@ -237,6 +256,19 @@ impl SecurityView {
                 .map_or_else(Effects::default, |view| {
                     Effects::overlay(Overlay::Form(access_form(&view.access)))
                 }),
+            (SecurityTab::WebhookNetworks, KeyCode::Char('n')) => self
+                .webhook_networks
+                .as_ref()
+                .map_or_else(Effects::default, |rows| {
+                    Effects::overlay(Overlay::Form(webhook_network_form(rows)))
+                }),
+            (SecurityTab::WebhookNetworks, KeyCode::Char('x')) => self
+                .webhook_networks
+                .as_ref()
+                .and_then(|rows| Some((rows, rows.get(self.selected)?)))
+                .map_or_else(Effects::default, |(rows, row)| {
+                    Effects::overlay(Overlay::Confirm(remove_webhook_network_confirm(rows, row)))
+                }),
             (SecurityTab::Bans, KeyCode::Char('b')) => Effects::overlay(Overlay::Form(ban_form())),
             (SecurityTab::Bans, KeyCode::Char('s')) => {
                 self.selected_ban().map_or_else(Effects::default, |ban| {
@@ -268,6 +300,12 @@ impl SecurityView {
                     keys.push(("s", "sblocca"));
                 }
                 keys.push(("i", "impostazioni"));
+            }
+            SecurityTab::WebhookNetworks => {
+                keys.push(("n", "aggiungi rete"));
+                if self.selected < self.len() {
+                    keys.push(("x", "togli"));
+                }
             }
             SecurityTab::Events => {}
             SecurityTab::Check => {}
@@ -309,6 +347,13 @@ impl SecurityView {
                 .check
                 .as_ref()
                 .map(|rows| check_lines(rows, self.selected, &mut lines, &mut selected_line))
+                .is_some(),
+            SecurityTab::WebhookNetworks => self
+                .webhook_networks
+                .as_ref()
+                .map(|rows| {
+                    webhook_networks_lines(rows, self.selected, &mut lines, &mut selected_line);
+                })
                 .is_some(),
         };
         if !loaded && self.error.is_none() {
@@ -406,6 +451,55 @@ fn networks_lines(
             "  {label}: {}",
             label_of(&ACCESS, value)
         )));
+    }
+}
+
+fn webhook_networks_lines(
+    rows: &[WebhookNetworkRow],
+    selected: usize,
+    lines: &mut Vec<Line<'static>>,
+    selected_line: &mut usize,
+) {
+    lines.push(Line::styled(
+        format!("{} ({})", webhook_texts::NETWORKS_TITLE, rows.len()),
+        bold(),
+    ));
+    lines.push(Line::styled(
+        webhook_texts::NETWORKS_DESCRIPTION,
+        muted_style(),
+    ));
+    if rows.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::raw(format!("  {}", webhook_texts::NO_NETWORKS)));
+        lines.push(Line::styled(
+            format!("  {}", webhook_texts::NO_NETWORKS_HINT),
+            muted_style(),
+        ));
+        return;
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        format!(
+            "  {:<24} {}",
+            webhook_texts::COL_NETWORK,
+            webhook_texts::COL_TENANTS
+        ),
+        muted_style(),
+    ));
+    for (index, row) in rows.iter().enumerate() {
+        let is_selected = index == selected;
+        if is_selected {
+            *selected_line = lines.len();
+        }
+        lines.push(Line::styled(
+            format!(
+                "{} {:<24} {}",
+                pointer(is_selected),
+                row.network,
+                webhook_texts::tenants_label(&row.tenants)
+            ),
+            row_style(is_selected),
+        ));
     }
 }
 
@@ -635,6 +729,69 @@ fn remove_network_confirm(row: &NetworkRow) -> Confirm {
             op: Box::new(Op::PlatformSecurityNetworkRemove {
                 network: row.network.clone(),
             }),
+        },
+    )
+}
+
+fn webhook_network_form(current: &[WebhookNetworkRow]) -> FormOverlay {
+    let form = Form::new(
+        "Apri una rete ai webhook",
+        vec![
+            Field::text("network", webhook_texts::FIELD_NETWORK)
+                .hint(webhook_texts::FIELD_NETWORK_HINT),
+            Field::text("tenants", webhook_texts::FIELD_NETWORK_TENANTS)
+                .hint("Slug dei tenant separati da virgola; vuoto: tutti i tenant."),
+        ],
+    );
+    form_overlay(
+        vec![webhook_texts::NETWORKS_DESCRIPTION.to_string()],
+        form,
+        Submit::WebhookNetwork(current.to_vec()),
+    )
+}
+
+/// Operazione dal modulo: l'elenco com'era con la rete in più (il servizio
+/// sostituisce l'elenco intero e controlla le reti).
+pub fn webhook_network_op(current: &[WebhookNetworkRow], form: &Form) -> Result<Op, ManageError> {
+    let network = form.value("network").trim().to_string();
+    if network.is_empty() {
+        return Err(ManageError::at("network", webhook_texts::INVALID_NETWORKS));
+    }
+    let tenants: Vec<String> = form
+        .value("tenants")
+        .split(',')
+        .map(str::trim)
+        .filter(|tenant| !tenant.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut networks = current.to_vec();
+    networks.push(WebhookNetworkRow {
+        network,
+        tenants: (!tenants.is_empty()).then_some(tenants),
+    });
+    Ok(Op::PlatformWebhookNetworksSet { networks })
+}
+
+pub fn webhook_network_done() -> String {
+    webhook_texts::NETWORKS_SAVED.to_string()
+}
+
+fn remove_webhook_network_confirm(
+    current: &[WebhookNetworkRow],
+    row: &WebhookNetworkRow,
+) -> Confirm {
+    let networks = current
+        .iter()
+        .filter(|other| other.network != row.network)
+        .cloned()
+        .collect();
+    Confirm::new(
+        format!("Chiudere la rete {} ai webhook?", row.network),
+        vec![webhook_texts::REMOVE_NETWORK_DESCRIPTION.to_string()],
+        "togli",
+        Then::Call {
+            done: webhook_texts::NETWORKS_SAVED.to_string(),
+            op: Box::new(Op::PlatformWebhookNetworksSet { networks }),
         },
     )
 }

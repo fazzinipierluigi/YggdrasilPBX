@@ -21,6 +21,7 @@ mod render_security;
 mod render_sip_tls;
 mod render_tftp;
 mod render_voice;
+mod render_webhooks;
 mod service;
 
 /// File di `tests/` compilati come binari separati (`[[test]]` in Cargo.toml).

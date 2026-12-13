@@ -15,6 +15,7 @@ use yggdrasil_ui::server::{
     KeyRow, KeysForm, NetworkInput, OutboundRouteInput, PathViewChoice, PhoneForm, Pin,
     PlatformProvisioningForm, PlatformTrunkTarget, ProvisioningForm, QueueInput, RoleInput,
     ScheduleInput, TenantSettingsForm, TokenInput, TrunkInput, UserInput, UserUpdateInput,
+    WebhookInput, WebhookNetworkRow, WebhookUpdateInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 
@@ -948,6 +949,70 @@ pub enum Op {
         id: String,
         token_id: String,
     },
+    // Webhook delle applicazioni e reti interne aperte ai webhook (Fase 4,
+    // pezzo 9): le stesse funzioni del pannello (`WebhooksBackend` e
+    // `SecurityBackend`). Il segreto `whsec_…` esce solo nelle risposte di
+    // `WebhookCreate` e `WebhookRotateSecret`; il corpo di una consegna solo
+    // a chi ha `Dati personali`.
+    /// Webhook dell'applicazione con le scelte degli eventi.
+    /// `Applications: Lettura`, come le tre seguenti.
+    WebhooksList {
+        app_id: String,
+    },
+    WebhookGet {
+        app_id: String,
+        webhook_id: String,
+    },
+    /// `Applications: Scrittura`, come le altre che cambiano qualcosa.
+    WebhookCreate {
+        app_id: String,
+        input: WebhookInput,
+    },
+    WebhookUpdate {
+        app_id: String,
+        webhook_id: String,
+        input: WebhookUpdateInput,
+    },
+    WebhookDelete {
+        app_id: String,
+        webhook_id: String,
+    },
+    /// Segreto nuovo; con `keep_previous` il vecchio vale ancora 24 ore.
+    WebhookRotateSecret {
+        app_id: String,
+        webhook_id: String,
+        keep_previous: bool,
+    },
+    /// Prova: un tentativo subito, anche a webhook spento.
+    WebhookPing {
+        app_id: String,
+        webhook_id: String,
+    },
+    /// Registro: `status` vuoto per tutte, `after` il cursore della pagina
+    /// (vuoto: la prima).
+    WebhookDeliveries {
+        app_id: String,
+        webhook_id: String,
+        status: String,
+        after: String,
+    },
+    WebhookDelivery {
+        app_id: String,
+        webhook_id: String,
+        delivery_id: String,
+    },
+    /// Rimette in coda una consegna fallita, scartata o annullata.
+    WebhookDeliveryRetry {
+        app_id: String,
+        webhook_id: String,
+        delivery_id: String,
+    },
+    /// Reti interne aperte ai webhook (piattaforma).
+    PlatformWebhookNetworksGet,
+    /// Sostituisce l'elenco intero; risponde con quello riletto.
+    PlatformWebhookNetworksSet {
+        networks: Vec<WebhookNetworkRow>,
+    },
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1420,6 +1485,18 @@ impl Op {
             Self::ApplicationDelete { .. } => "application_delete",
             Self::ApplicationTokenCreate { .. } => "application_token_create",
             Self::ApplicationTokenRevoke { .. } => "application_token_revoke",
+            Self::WebhooksList { .. } => "webhooks_list",
+            Self::WebhookGet { .. } => "webhook_get",
+            Self::WebhookCreate { .. } => "webhook_create",
+            Self::WebhookUpdate { .. } => "webhook_update",
+            Self::WebhookDelete { .. } => "webhook_delete",
+            Self::WebhookRotateSecret { .. } => "webhook_rotate_secret",
+            Self::WebhookPing { .. } => "webhook_ping",
+            Self::WebhookDeliveries { .. } => "webhook_deliveries",
+            Self::WebhookDelivery { .. } => "webhook_delivery",
+            Self::WebhookDeliveryRetry { .. } => "webhook_delivery_retry",
+            Self::PlatformWebhookNetworksGet => "platform_webhook_networks_get",
+            Self::PlatformWebhookNetworksSet { .. } => "platform_webhook_networks_set",
         }
     }
 
@@ -1446,6 +1523,8 @@ impl Op {
             | Self::PlatformSecurityEvents
             | Self::PlatformSecuritySettingsSet { .. }
             | Self::PlatformSecurityCheck
+            | Self::PlatformWebhookNetworksGet
+            | Self::PlatformWebhookNetworksSet { .. }
             | Self::PlatformBackupStatus
             | Self::PlatformBackupSettingsSet { .. }
             | Self::PlatformBackupRun
@@ -1658,7 +1737,17 @@ impl Op {
             | Self::ApplicationUpdate { .. }
             | Self::ApplicationDelete { .. }
             | Self::ApplicationTokenCreate { .. }
-            | Self::ApplicationTokenRevoke { .. } => false,
+            | Self::ApplicationTokenRevoke { .. }
+            | Self::WebhooksList { .. }
+            | Self::WebhookGet { .. }
+            | Self::WebhookCreate { .. }
+            | Self::WebhookUpdate { .. }
+            | Self::WebhookDelete { .. }
+            | Self::WebhookRotateSecret { .. }
+            | Self::WebhookPing { .. }
+            | Self::WebhookDeliveries { .. }
+            | Self::WebhookDelivery { .. }
+            | Self::WebhookDeliveryRetry { .. } => false,
         }
     }
 }
@@ -2610,19 +2699,211 @@ mod tests {
                 id: s(),
                 token_id: s(),
             },
+            Op::WebhooksList { app_id: s() },
+            Op::WebhookGet {
+                app_id: s(),
+                webhook_id: s(),
+            },
+            Op::WebhookCreate {
+                app_id: s(),
+                input: WebhookInput::default(),
+            },
+            Op::WebhookUpdate {
+                app_id: s(),
+                webhook_id: s(),
+                input: WebhookUpdateInput::default(),
+            },
+            Op::WebhookDelete {
+                app_id: s(),
+                webhook_id: s(),
+            },
+            Op::WebhookRotateSecret {
+                app_id: s(),
+                webhook_id: s(),
+                keep_previous: true,
+            },
+            Op::WebhookPing {
+                app_id: s(),
+                webhook_id: s(),
+            },
+            Op::WebhookDeliveries {
+                app_id: s(),
+                webhook_id: s(),
+                status: s(),
+                after: s(),
+            },
+            Op::WebhookDelivery {
+                app_id: s(),
+                webhook_id: s(),
+                delivery_id: s(),
+            },
+            Op::WebhookDeliveryRetry {
+                app_id: s(),
+                webhook_id: s(),
+                delivery_id: s(),
+            },
+            Op::PlatformWebhookNetworksGet,
+            Op::PlatformWebhookNetworksSet {
+                networks: vec![WebhookNetworkRow {
+                    network: s(),
+                    tenants: None,
+                }],
+            },
         ]
     }
 
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 232);
+        assert_eq!(ops.len(), 244);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
             assert_eq!(Some(op.name()), wire["op"].as_str(), "{op:?}");
             assert!(names.insert(op.name()), "nome ripetuto: {}", op.name());
         }
+    }
+
+    fn webhook_row() -> yggdrasil_ui::server::WebhookRow {
+        yggdrasil_ui::server::WebhookRow {
+            id: "w1".to_string(),
+            url_display: "https://crm.example.com/hook".to_string(),
+            events_count: 3,
+            groups: vec!["call".to_string()],
+            status: "active".to_string(),
+            last_delivery_at: Some(1_700_000_000),
+            last_delivery_ok: Some(true),
+        }
+    }
+
+    /// Il segreto `whsec_…` esiste solo nelle risposte di creazione e
+    /// rotazione (`CreatedSecretView`): scheda, elenco, registro, consegne e
+    /// reti serializzati non hanno nemmeno il campo; l'URL con la query e
+    /// il corpo di una consegna non finiscono in nessun `Debug` di `Op`.
+    #[test]
+    fn secret_only_in_create_and_rotate() {
+        use yggdrasil_ui::server::{
+            AttemptView, CreatedSecretView, DeliveriesPage, DeliveryDetailView, DeliveryRow,
+            EventChoice, WebhookDetail, WebhooksView,
+        };
+        let delivery = DeliveryRow {
+            id: "d1".to_string(),
+            kind: "event".to_string(),
+            event_type: "call.ended".to_string(),
+            status: "failed".to_string(),
+            created_at: 1_700_000_000,
+            next_attempt_at: None,
+            attempts_count: 1,
+            last_status_code: Some(500),
+            last_error: Some("http_status".to_string()),
+        };
+        let choices = vec![EventChoice {
+            name: "call.ended".to_string(),
+            allowed: true,
+            reason: None,
+        }];
+        let others = [
+            serde_json::to_value(WebhooksView {
+                webhooks: vec![webhook_row()],
+                choices: choices.clone(),
+                can_act: true,
+            }),
+            serde_json::to_value(WebhookDetail {
+                row: webhook_row(),
+                application_name: "crm".to_string(),
+                url: "https://crm.example.com/hook?k=1".to_string(),
+                description: None,
+                events: vec!["*".to_string()],
+                enabled: true,
+                suspended_at: None,
+                previous_secret_expires_at: Some(1_700_086_400),
+                choices,
+                can_act: true,
+            }),
+            serde_json::to_value(DeliveriesPage {
+                items: vec![delivery.clone()],
+                next_after: None,
+            }),
+            serde_json::to_value(DeliveryDetailView {
+                row: delivery,
+                attempts: vec![AttemptView {
+                    at: 1_700_000_000,
+                    duration_ms: 12,
+                    status_code: Some(500),
+                    error: None,
+                }],
+                error: None,
+                payload: Some("{}".to_string()),
+                payload_hidden: false,
+                can_retry: true,
+            }),
+            serde_json::to_value(vec![WebhookNetworkRow {
+                network: "10.0.0.0/8".to_string(),
+                tenants: None,
+            }]),
+        ];
+        for value in others {
+            let text = value.unwrap().to_string();
+            assert!(!text.contains("\"secret\""), "{text}");
+            assert!(!text.contains("whsec_"), "{text}");
+        }
+        let created = serde_json::to_value(CreatedSecretView {
+            webhook: webhook_row(),
+            secret: "whsec_ABC".to_string(),
+        })
+        .unwrap();
+        assert_eq!(created["secret"], "whsec_ABC");
+        // Nessun `Debug` di un'operazione mostra la query o le credenziali.
+        let create = Op::WebhookCreate {
+            app_id: s(),
+            input: WebhookInput {
+                url: "https://u:pw@crm.example.com/hook?token=querysegreta".to_string(),
+                description: String::new(),
+                events: vec!["*".to_string()],
+            },
+        };
+        let debug = format!("{create:?}");
+        for hidden in ["querysegreta", "token=", "pw@", "u:pw"] {
+            assert!(!debug.contains(hidden), "{debug}");
+        }
+    }
+
+    /// Nomi di filo dei webhook e forma di una rotazione.
+    #[test]
+    fn webhook_ops_wire_shape() {
+        let wire = serde_json::to_value(Op::WebhookRotateSecret {
+            app_id: "a".into(),
+            webhook_id: "w".into(),
+            keep_previous: true,
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"op": "webhook_rotate_secret", "app_id": "a",
+                "webhook_id": "w", "keep_previous": true})
+        );
+        let names: Vec<&str> = all_ops()
+            .iter()
+            .map(Op::name)
+            .filter(|name| name.contains("webhook"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "webhooks_list",
+                "webhook_get",
+                "webhook_create",
+                "webhook_update",
+                "webhook_delete",
+                "webhook_rotate_secret",
+                "webhook_ping",
+                "webhook_deliveries",
+                "webhook_delivery",
+                "webhook_delivery_retry",
+                "platform_webhook_networks_get",
+                "platform_webhook_networks_set",
+            ]
+        );
     }
 
     /// Piattaforma: le operazioni `platform_*`, l'avvio/arresto di

@@ -107,6 +107,10 @@ pub(super) async fn run(op: Op) -> Result<Value, ManageError> {
             json((b.settings_save)(settings_form(&input)?).await?)
         }
         Op::PlatformSecurityCheck => json((b.check)().await?),
+        Op::PlatformWebhookNetworksGet => json((b.ui_security_webhook_networks)().await?),
+        Op::PlatformWebhookNetworksSet { networks } => {
+            json((b.ui_security_webhook_networks_set)(networks).await?)
+        }
         // Le altre operazioni non passano di qui.
         _ => Err(ManageError::general(
             yggdrasil_ui::server::SERVICE_UNAVAILABLE,

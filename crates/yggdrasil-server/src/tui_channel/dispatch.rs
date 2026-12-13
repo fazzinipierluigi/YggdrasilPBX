@@ -199,7 +199,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::PlatformSecurityBanRemove { .. }
         | Op::PlatformSecurityEvents
         | Op::PlatformSecuritySettingsSet { .. }
-        | Op::PlatformSecurityCheck) => super::security::run(op).await,
+        | Op::PlatformSecurityCheck
+        | Op::PlatformWebhookNetworksGet
+        | Op::PlatformWebhookNetworksSet { .. }) => super::security::run(op).await,
         op @ (Op::SipTlsGet | Op::SipTlsSet { .. } | Op::SipTlsReload) => {
             super::sip_tls::run(op).await
         }
@@ -368,6 +370,16 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::ApplicationDelete { .. }
         | Op::ApplicationTokenCreate { .. }
         | Op::ApplicationTokenRevoke { .. }) => super::applications::run(op, t).await,
+        op @ (Op::WebhooksList { .. }
+        | Op::WebhookGet { .. }
+        | Op::WebhookCreate { .. }
+        | Op::WebhookUpdate { .. }
+        | Op::WebhookDelete { .. }
+        | Op::WebhookRotateSecret { .. }
+        | Op::WebhookPing { .. }
+        | Op::WebhookDeliveries { .. }
+        | Op::WebhookDelivery { .. }
+        | Op::WebhookDeliveryRetry { .. }) => super::webhooks::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }
