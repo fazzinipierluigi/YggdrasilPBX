@@ -22867,7 +22867,7 @@ echo "== f4m. Web CTI dell'utente: permesso WebCti, pagina «Il mio telefono», 
 # «Authorization: Bearer …», root 600) e il suo segreto, con i valori dei
 # cookie, in /root/f4m-segreti.txt (root 600), da cui il caso 16 li cerca con
 # grep -cF; mai stampati. La risposta 201 della creazione del token si tiene
-# senza il campo value. umask 077 a inizio sezione (f4m_restore lo riporta).
+# senza il campo value. niente umask di sezione (i file di /relay devono restare leggibili dall'host): i file riservati nascono in una subshell con umask 077.
 #
 # Scostamenti dalla spec (§24):
 # - il ruolo f4m-contatti dà a f4m-nessuno solo Contacts: Elenco (caso 1);
@@ -22904,7 +22904,6 @@ f4m_msg_no_ext="Nessun interno collegato al tuo utente."
 f4m_msg_gone="La chiamata è già terminata."
 f4m_msg_filter="Filtro non valido."
 f4m_msg_status="Stato non valido."
-f4m_umask=022
 
 # f4m_call <sessione|@file del token|-> <nome> <metodo> <percorso> [JSON]: una
 # richiesta alla v1 con la sessione (cookie), con il Bearer letto da un file
@@ -23014,7 +23013,7 @@ f4m_login() {
 # f4m_keep_cookie <utente> <cookie>: il cookie in /root/f4m-cookie-<utente>
 # (root 600) e il suo valore nel file dei segreti; mai stampati.
 f4m_keep_cookie() {
-    printf '%s\n' "$2" >"/root/f4m-cookie-$1"
+    (umask 077 && printf '%s\n' "$2" >"/root/f4m-cookie-$1")
     chmod 600 "/root/f4m-cookie-$1"
     printf '%s\n' "${2#*=}" >>"$f4m_secrets"
 }
@@ -23212,6 +23211,7 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 json.dump({"enabled": d["enabled"], "shared": d["shared"]}, open(sys.argv[2], "w"))
 ' /root/ui-f4m-directory-prima.body "$f4m_directory_file"
+    chmod 600 "$f4m_directory_file"
 }
 # f4m_directory_restore: rimette enabled e shared come erano; toglie il file.
 f4m_directory_restore() {
@@ -23255,7 +23255,7 @@ f4m_cleanup_old() {
 # f4m_restore: pulizia anche se un controllo fallisce (restore_on_exit):
 # client fermati, telefoni fermati, impostazioni della directory ripristinate,
 # legami degli interni tolti, utenti, ruoli, contatti e interni cancellati,
-# file /root/f4m-* tolti, umask com'era (lezioni T8-2 e T8-3 della f4l: chi non
+# file /root/f4m-* tolti (lezioni T8-2 e T8-3 della f4l: chi non
 # riesce resta alla prova successiva, che comincia con f4m_cleanup_old).
 f4m_restore() {
     local n
@@ -23273,16 +23273,13 @@ f4m_restore() {
     for n in /root/f4m-* /root/ui-f4m-*; do
         [ "$n" = "$f4m_directory_file" ] || rm -f "$n"
     done
-    umask "$f4m_umask"
     return 0
 }
 
 echo "-- 1. preparazione: login di acme, resti di una prova interrotta, interni $f4m_ext_a, $f4m_ext_b e $f4m_ext_c con i telefoni (porte $f4m_port_a, $f4m_port_b e $f4m_port_c), ruoli f4m-scrivania, f4m-chiave e f4m-contatti, utenti f4m-mario (legato ad $f4m_ext_a), f4m-anna (legata a $f4m_ext_b), f4m-luca (senza interno) e f4m-nessuno (solo Contacts: Elenco), login con il cambio della password iniziale"
-f4m_umask=$(umask)
-umask 077
 rm -rf "$f4m_tmp"
 mkdir -m 0700 -p "$f4m_tmp"
-: >"$f4m_secrets"
+(umask 077 && : >"$f4m_secrets")
 echo 0 >"$f4m_seq_file"
 f4m_start=$(date +%s)
 check "client WebSocket /root/f4m-ws.py preso dalla f4c" python3 -m py_compile /root/f4m-ws.py
@@ -23760,7 +23757,6 @@ check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since 
 restore_on_exit=""
 rm -rf "$f4m_tmp"
 rm -f /root/ui-f4m-* /root/f4m-*
-umask "$f4m_umask"
 check "nessun file f4m-* resta in /root (cookie, token, client, directory, file della sezione)" \
     test "$(find /root -maxdepth 1 \( -name 'f4m-*' -o -name 'ui-f4m-*' \) | wc -l)" = "0"
 
