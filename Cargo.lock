@@ -7852,6 +7852,7 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "futures",
+ "hmac 0.12.1",
  "inventory",
  "jiff",
  "leptos",

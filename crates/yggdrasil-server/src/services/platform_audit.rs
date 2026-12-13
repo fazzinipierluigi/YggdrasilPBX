@@ -79,6 +79,10 @@ pub const SIP_TLS_RELOAD: &str = "sip_tls.reload";
 /// vengono qui: stanno nel log e in `last_error`.
 pub const SIP_TLS_CERT_CHANGED: &str = "sip_tls.cert_changed";
 
+/// Reti interne dei webhook sostituite (Fase 4, pezzo 9, spec §13); il
+/// soggetto è il numero di reti.
+pub const WEBHOOKS_NETWORKS_SET: &str = "webhooks.networks.set";
+
 /// Azioni dell'amministratore della piattaforma sugli utenti di un tenant
 /// (Fase 4: creazione, ruoli, reimpostazione della password): le costanti del tenant con il prefisso `tenant_`, soggetto
 /// `<slug>/<username>` (per i ruoli anche prima e dopo), mai password. La

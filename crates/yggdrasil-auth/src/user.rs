@@ -280,6 +280,93 @@ fn drop_application_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>>
     })
 }
 
+/// Migrazione 5: webhook (cercati per applicazione) e consegne (registro per
+/// webhook, ripresa all'avvio per stato, scadenza dopo 7 giorni).
+/// Idempotente come la 4.
+fn create_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    use crate::webhook::{
+        DELIVERY_PENDING_INDEX, DELIVERY_REGISTRY_INDEX, DELIVERY_TTL_INDEX, DELIVERY_TTL_SECONDS,
+        WEBHOOK_APP_INDEX, WEBHOOK_DELIVERIES_COLLECTION, WEBHOOKS_COLLECTION,
+    };
+    Box::pin(async move {
+        db.collection::<Document>(WEBHOOKS_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "app_id": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(WEBHOOK_APP_INDEX.to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        let deliveries = db.collection::<Document>(WEBHOOK_DELIVERIES_COLLECTION);
+        deliveries
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "webhook_id": 1, "created_at": -1, "_id": -1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(DELIVERY_REGISTRY_INDEX.to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        deliveries
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "status": 1, "next_attempt_at": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(DELIVERY_PENDING_INDEX.to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        deliveries
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "created_at": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(DELIVERY_TTL_INDEX.to_string())
+                            .expire_after(std::time::Duration::from_secs(
+                                DELIVERY_TTL_SECONDS.unsigned_abs(),
+                            ))
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie i quattro indici; i documenti restano.
+fn drop_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    use crate::webhook::{
+        DELIVERY_PENDING_INDEX, DELIVERY_REGISTRY_INDEX, DELIVERY_TTL_INDEX, WEBHOOK_APP_INDEX,
+        WEBHOOK_DELIVERIES_COLLECTION, WEBHOOKS_COLLECTION,
+    };
+    Box::pin(async move {
+        db.collection::<Document>(WEBHOOKS_COLLECTION)
+            .drop_index(WEBHOOK_APP_INDEX)
+            .await?;
+        let deliveries = db.collection::<Document>(WEBHOOK_DELIVERIES_COLLECTION);
+        for name in [
+            DELIVERY_REGISTRY_INDEX,
+            DELIVERY_PENDING_INDEX,
+            DELIVERY_TTL_INDEX,
+        ] {
+            deliveries.drop_index(name).await?;
+        }
+        Ok(())
+    })
+}
+
 pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-auth-users",
     steps: &[
@@ -306,6 +393,12 @@ pub const USER_MIGRATIONS: MigrationSet = MigrationSet {
             description: "applicazioni (nome unico) e token delle applicazioni (per applicazione)",
             up: create_application_indexes,
             down: drop_application_indexes,
+        },
+        MigrationStep {
+            version: 5,
+            description: "webhook (per applicazione) e consegne dei webhook (registro, ripresa, scadenza)",
+            up: create_webhook_indexes,
+            down: drop_webhook_indexes,
         },
     ],
 };

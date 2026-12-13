@@ -7,6 +7,7 @@
 mod bootstrap;
 mod cdr_path_view;
 mod common;
+mod migrations;
 mod platform_admin;
 mod session;
 mod user;

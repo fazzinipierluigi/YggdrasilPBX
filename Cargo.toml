@@ -56,6 +56,9 @@ sha2 = "0.10.9"
 # Confronto a tempo costante dell'hash dei token delle applicazioni (già nel
 # Cargo.lock, indiretta): `cargo info subtle`.
 subtle = "2.6.1"
+# HMAC-SHA256 della firma dei webhook (già nel Cargo.lock, indiretta, con la 0.13
+# di altri crate): `cargo info hmac`.
+hmac = "0.12.1"
 # Ora locale del registro chiamate e giorni dei filtri nel fuso di sistema:
 # `cargo info jiff` (stessa versione già nel Cargo.lock).
 # `tzdb-bundle-always`: copia del database dei fusi nel binario, usata solo

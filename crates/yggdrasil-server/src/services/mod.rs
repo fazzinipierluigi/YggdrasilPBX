@@ -56,6 +56,7 @@ pub mod tftp;
 pub mod trunks;
 pub mod users;
 pub mod voicemail;
+pub mod webhooks;
 
 pub use error::ServiceError;
 
