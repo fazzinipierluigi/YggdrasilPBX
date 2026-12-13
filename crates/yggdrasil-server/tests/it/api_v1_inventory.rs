@@ -15,8 +15,13 @@ use yggdrasil_server::AppState;
 use yggdrasil_server::api_v1::{V1_ROUTES, all_routes, openapi};
 
 /// Rotte che non compaiono nell'OpenAPI per costruzione: il documento stesso
-/// (pezzo 8b: un elenco, a cui si aggiunge la pagina della documentazione).
-const NOT_IN_OPENAPI: &[&str] = &["/api/v1/openapi.json"];
+/// e la pagina della documentazione con i suoi file (pezzo 8b, spec §11.1),
+/// tutte `PublicRoute`.
+const NOT_IN_OPENAPI: &[&str] = &[
+    "/api/v1/openapi.json",
+    "/api/v1/docs",
+    "/api/v1/docs/{asset}",
+];
 
 #[tokio::test]
 async fn openapi_is_public_and_valid_3_1() {
@@ -108,6 +113,20 @@ fn every_v1_route_is_documented_and_vice_versa() {
     // Le eccezioni sono nell'elenco delle rotte, anche se non descritte.
     for path in NOT_IN_OPENAPI {
         assert!(all_routes().any(|route| route.path == *path), "{path}");
+    }
+}
+
+/// Le eccezioni dell'OpenAPI sono `GET` pubblici, ciascuno con la sua
+/// `PublicRoute` e il motivo (pezzo 8b, spec §11.1).
+#[test]
+fn not_in_openapi_are_public_routes() {
+    let _ = yggdrasil_server::api_v1::router;
+    for path in NOT_IN_OPENAPI {
+        let route = format!("GET {path}");
+        let public = inventory::iter::<PublicRoute>()
+            .find(|public| public.route == route)
+            .unwrap_or_else(|| panic!("{route} senza PublicRoute"));
+        assert!(!public.reason.trim().is_empty(), "{route} senza motivo");
     }
 }
 
@@ -310,7 +329,13 @@ fn concrete(path: &str) -> String {
 async fn declared_method_is_the_mounted_one() {
     let (_mongo, state) = state().await;
     for route in all_routes() {
-        let path = concrete(route.path);
+        // I file della documentazione sono una tabella fissa: un nome
+        // qualunque è 404, ne serve uno vero (il piccolo script d'avvio).
+        let path = if route.path == "/api/v1/docs/{asset}" {
+            format!("/api/v1/docs/docs-{}.js", env!("CARGO_PKG_VERSION"))
+        } else {
+            concrete(route.path)
+        };
         let (status, _) = status_of(&state, route.method, &path).await;
         assert_ne!(
             status,

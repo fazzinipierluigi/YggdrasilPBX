@@ -28,6 +28,8 @@ fn public_routes_are_exactly_the_declared_ones() {
     assert_eq!(
         routes,
         BTreeSet::from([
+            "GET /api/v1/docs",
+            "GET /api/v1/docs/{asset}",
             "GET /api/v1/openapi.json",
             "GET /healthz",
             "GET|HEAD /_prov/{token}/{file}",
