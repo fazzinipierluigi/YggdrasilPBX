@@ -83,8 +83,12 @@ pub enum ScopeDenied {
 }
 
 /// Ambito di un chiamante della v1: `All` con `CallControl: Scrittura`,
-/// altrimenti nessuno.
+/// altrimenti nessuno. Un token personale, finché il pezzo 10 non gli dà il
+/// solo proprio interno (`Only`), non ha ambito: 403.
 pub fn scope_of(caller: &V1Caller) -> Option<CallScope> {
+    if matches!(caller, V1Caller::Personal(_)) {
+        return None;
+    }
     caller
         .permits(Module::CallControl, Level::Scrittura)
         .then_some(CallScope::All)
@@ -1002,5 +1006,26 @@ mod tests {
             effective_extension(&CallScope::All, None, false).unwrap(),
             None
         );
+    }
+
+    /// Provvisorio fino al proprio interno (Task 4 del pezzo 10): un token
+    /// personale non comanda chiamate, anche con `CallControl: Scrittura`.
+    #[test]
+    fn personal_scope_closed_until_only() {
+        let personal = V1Caller::Personal(crate::services::personal_tokens::PersonalPrincipal {
+            user_id: "u1".to_string(),
+            username: "mario".to_string(),
+            token_id: "0123456789abcdef".to_string(),
+            prefix: "yggp_acme_0123456789abcdef".to_string(),
+            expires_at: mongodb::bson::DateTime::now(),
+            grants: None,
+            own: [(Module::CallControl, Level::Scrittura)]
+                .into_iter()
+                .collect(),
+            me_access: true,
+            extension: Some("101".to_string()),
+        });
+        assert!(personal.permits(Module::CallControl, Level::Scrittura));
+        assert_eq!(scope_of(&personal), None);
     }
 }

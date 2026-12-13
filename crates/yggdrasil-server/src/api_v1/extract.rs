@@ -3,15 +3,21 @@
 //! rotta [`v1_permission`].
 //!
 //! Il chiamante del tenant è un [`V1Caller`]: la sessione del pannello
-//! (cookie `ygg_session`, valore `<slug>.<token>`) o un'applicazione con il
-//! suo token (`Authorization: Bearer`, spec §9.1). Se la richiesta porta
-//! `Authorization` vale solo quella: un Bearer sbagliato è 401 anche con un
-//! cookie valido, e il token non si legge mai dalla query string.
+//! (cookie `ygg_session`, valore `<slug>.<token>`), un'applicazione con il
+//! suo token (`Authorization: Bearer yggt_…`, spec §9.1) o un utente con un
+//! suo token personale (`Bearer yggp_…`, pezzo 10, spec §11). Se la
+//! richiesta porta `Authorization` vale solo quella: un Bearer sbagliato è
+//! 401 anche con un cookie valido, e il token non si legge mai dalla query
+//! string. Le rotte dei dati dell'utente usano [`V1Me`] (sessione o token
+//! personale con `me_access`), quelle della sola sessione [`V1User`].
 
 use super::error::ApiError;
 use crate::auth::{AuthRejection, SESSION_COOKIE_NAME, TenantPrincipal, password_change_route};
 use crate::platform_auth::PlatformAdminId;
 use crate::services::applications::{self, AppPrincipal, TokenRejection};
+use crate::services::personal_tokens::{
+    self, PersonalPrincipal, PersonalTokenRejection, limit_key,
+};
 use crate::services::security::PlatformCtx;
 use crate::tenant::{AppState, TenantContext};
 use axum::extract::{FromRequestParts, MatchedPath, Request};
@@ -27,6 +33,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 use tower::{Layer, Service};
 use yggdrasil_acl::{Level, Module, effective_level, grantable_to_applications};
+use yggdrasil_auth::app_token::TokenKind;
 use yggdrasil_auth::session::split_session_cookie;
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
 
@@ -44,22 +51,30 @@ pub enum V1Caller {
     },
     /// Applicazione con un token.
     Application(AppPrincipal),
+    /// Utente con un suo token personale (pezzo 10): token, utente, ruoli e
+    /// interno riletti a ogni richiesta.
+    Personal(PersonalPrincipal),
 }
 
 impl V1Caller {
-    /// Nome d'attore nell'audit: lo `user_id` della sessione o
-    /// `applicazione:<id>`.
+    /// Nome d'attore nell'audit: lo `user_id` della sessione,
+    /// `applicazione:<id>` o `personale:<user_id>:<token_id>`.
     pub fn audit_name(&self) -> String {
         match self {
             V1Caller::Session { principal, .. } => principal.user_id.clone(),
             V1Caller::Application(app) => crate::services::audit::application_actor(&app.app_id),
+            V1Caller::Personal(personal) => {
+                crate::services::audit::personal_token_actor(&personal.user_id, &personal.token_id)
+            }
         }
     }
 
     /// Livello del chiamante su `module`: per la sessione quello effettivo
     /// (breakglass compreso, `Scrittura` ovunque), per un'applicazione quello
     /// delle sue voci (`Nessuno` se assente, e sempre `Nessuno` sui moduli
-    /// che non si concedono alle applicazioni).
+    /// che non si concedono alle applicazioni), per un token personale quello
+    /// effettivo del §7.2 (voci del token entro i livelli propri dell'utente
+    /// adesso, mai il breakglass).
     pub fn level(&self, module: Module) -> Level {
         match self {
             V1Caller::Session { principal, .. } => {
@@ -80,6 +95,7 @@ impl V1Caller {
                     .max()
                     .unwrap_or(Level::Nessuno)
             }
+            V1Caller::Personal(personal) => personal.level(module),
         }
     }
 
@@ -98,14 +114,28 @@ pub struct V1Tenant {
     pub caller: V1Caller,
 }
 
-/// Solo l'utente con la sessione del pannello: rotte `me` e quelle di utenti
-/// e ruoli. Un'applicazione riceve 403 `user_required`. Niente `Debug`: il
-/// token di sessione non deve finire in un log.
+/// Solo l'utente con la sessione del pannello: cambio della password,
+/// utenti, ruoli, applicazioni, webhook, legame utente-interno. Un'applicazione
+/// riceve 403 `user_required`, un token personale 403 `session_required`.
+/// Niente `Debug`: il token di sessione non deve finire in un log.
 #[derive(Clone)]
 pub struct V1User {
     pub ctx: TenantContext,
     pub principal: TenantPrincipal,
     pub token: String,
+}
+
+/// L'utente dei propri dati (`GET /api/v1/me`, contatti e scelte
+/// personali; spec §11.1): la sessione, o un token personale con
+/// `me_access`. Un token personale senza `me_access` riceve 403 `forbidden`,
+/// un'applicazione 403 `user_required`. `user_id` è il proprietario dei
+/// dati; `caller` serve all'attore dell'audit e ai permessi. Niente `Debug`:
+/// la sessione porta il suo token.
+#[derive(Clone)]
+pub struct V1Me {
+    pub ctx: TenantContext,
+    pub user_id: String,
+    pub caller: V1Caller,
 }
 
 /// Sessione dell'amministratore della piattaforma.
@@ -180,21 +210,26 @@ fn ceil_secs(wait: std::time::Duration) -> u64 {
     wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
 }
 
-/// Applicazione di un Bearer (spec §9.1-§9.5): token valido, limite di
-/// frequenza, tenant atteso, ultimo uso. Solo i rifiuti `unauthenticated`
-/// dovuti al token vanno al rilevatore (con l'IP del client, se c'è). Il
-/// limite vale per ogni token riconosciuto dal segreto, anche se poi
-/// rifiutato (scaduto, revocato, applicazione sospesa, tenant diverso): a
-/// secchiello vuoto la risposta è 429. I token inventati restano fuori, così
-/// non riempiono la tabella dei limiti. `tenant_header` è il valore di
-/// `Yggdrasil-Tenant`, se c'è. Usata dall'estrattore e dal messaggio `auth`
-/// del WebSocket degli eventi.
+/// Chiamante di un Bearer (spec §9.1-§9.5 del pezzo 2, §11 del pezzo 10):
+/// il prefisso sceglie la collezione (`yggp_` token personali, ogni altro
+/// valore token delle applicazioni, che rifiutano ciò che non è `yggt_`);
+/// poi token valido, limite di frequenza, tenant atteso, ultimo uso. Solo i
+/// rifiuti `unauthenticated` dovuti al token vanno al rilevatore (con l'IP
+/// del client, se c'è). Il limite vale per ogni token riconosciuto dal
+/// segreto, anche se poi rifiutato (scaduto, revocato, applicazione sospesa,
+/// utente disattivato, tenant diverso): a secchiello vuoto la risposta è 429.
+/// I token inventati restano fuori, così non riempiono la tabella dei
+/// limiti. `tenant_header` è il valore di `Yggdrasil-Tenant`, se c'è. Usata
+/// dall'estrattore e dal messaggio `auth` del WebSocket degli eventi.
 pub(crate) async fn authenticate_bearer_value(
     state: &AppState,
     raw: &str,
     ip: Option<IpAddr>,
     tenant_header: Option<&str>,
 ) -> Result<V1Tenant, ApiError> {
+    if is_personal(raw) {
+        return authenticate_personal_value(state, raw, ip, tenant_header).await;
+    }
     let (ctx, app) = match applications::authenticate_token(state, raw).await {
         Ok(found) => found,
         Err(rejection) => {
@@ -232,6 +267,69 @@ pub(crate) async fn authenticate_bearer_value(
     })
 }
 
+/// Il Bearer ha il prefisso dei token personali (`yggp_`).
+fn is_personal(raw: &str) -> bool {
+    raw.strip_prefix(TokenKind::Personal.prefix())
+        .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// Il codice v1 di un token personale rifiutato (spec §11.3), con l'id del
+/// token se il segreto era giusto.
+fn personal_rejection(rejection: PersonalTokenRejection) -> (ApiError, Option<String>) {
+    match rejection {
+        PersonalTokenRejection::Unknown => (ApiError::unauthenticated(), None),
+        PersonalTokenRejection::Expired { token_id } => (ApiError::token_expired(), Some(token_id)),
+        PersonalTokenRejection::Revoked { token_id } => (ApiError::token_revoked(), Some(token_id)),
+        PersonalTokenRejection::UserDisabled { token_id } => {
+            (ApiError::user_disabled(), Some(token_id))
+        }
+        PersonalTokenRejection::NotAllowed { token_id } => {
+            (ApiError::token_not_allowed(), Some(token_id))
+        }
+        PersonalTokenRejection::PasswordChangeRequired { token_id } => {
+            (ApiError::password_change_required(), Some(token_id))
+        }
+        PersonalTokenRejection::Internal => (ApiError::internal(), None),
+    }
+}
+
+/// Un Bearer `yggp_…` (spec §11.2-§11.3): come per le applicazioni, ma con
+/// il secchiello e l'ultimo uso sotto [`limit_key`] (`personal:<id>`). I
+/// rifiuti con il segreto giusto consumano il secchiello e non vanno al
+/// rilevatore; solo `Unknown` ci va.
+async fn authenticate_personal_value(
+    state: &AppState,
+    raw: &str,
+    ip: Option<IpAddr>,
+    tenant_header: Option<&str>,
+) -> Result<V1Tenant, ApiError> {
+    let (ctx, personal) = match personal_tokens::authenticate(state, raw).await {
+        Ok(found) => found,
+        Err(PersonalTokenRejection::Unknown) => {
+            crate::security::runner::spawn_api_token_failure(state, ip);
+            return Err(ApiError::unauthenticated());
+        }
+        Err(rejection) => {
+            let (error, token_id) = personal_rejection(rejection);
+            if let Some(token_id) = token_id {
+                check_limits(state, &limit_key(&token_id))?;
+            }
+            return Err(error);
+        }
+    };
+    check_limits(state, &limit_key(&personal.token_id))?;
+    if let Some(wanted) = tenant_header
+        && wanted != ctx.slug.as_str()
+    {
+        return Err(ApiError::tenant_mismatch());
+    }
+    personal_tokens::touch_last_used(state, &ctx, &personal.token_id).await;
+    Ok(V1Tenant {
+        ctx,
+        caller: V1Caller::Personal(personal),
+    })
+}
+
 /// Valore di `Yggdrasil-Tenant`: un valore con byte non validi diventa la
 /// stringa vuota, che non è mai uno slug (quindi `tenant_mismatch`).
 pub(crate) fn tenant_header(headers: &HeaderMap) -> Option<&str> {
@@ -248,11 +346,13 @@ fn client_ip(parts: &Parts) -> Option<IpAddr> {
         .map(|client| client.0)
 }
 
-/// Una richiesta dal secchiello del token: `rate_limited` se è vuoto.
-fn check_limits(state: &AppState, token_id: &str) -> Result<(), ApiError> {
+/// Una richiesta dal secchiello del token (`key`: l'id nudo per le
+/// applicazioni, [`limit_key`] per i token personali): `rate_limited` se è
+/// vuoto.
+fn check_limits(state: &AppState, key: &str) -> Result<(), ApiError> {
     let allowed = match state.security.api_limits.lock() {
-        Ok(mut limits) => limits.check(token_id, Instant::now()),
-        Err(poisoned) => poisoned.into_inner().check(token_id, Instant::now()),
+        Ok(mut limits) => limits.check(key, Instant::now()),
+        Err(poisoned) => poisoned.into_inner().check(key, Instant::now()),
     };
     allowed.map_err(|wait| ApiError::rate_limited(ceil_secs(wait)))
 }
@@ -378,10 +478,13 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// Rilettura della credenziale di una connessione aperta del WebSocket degli
-/// eventi (spec §10.6): il token con [`applications::authenticate_token`]
-/// (`raw_token`, senza segnalazione al rilevamento né limite di frequenza:
-/// non è una richiesta del client), la sessione con il tenant ancora attivo
-/// e [`crate::auth::tenant_principal`]. Errori con i codici del pezzo 2.
+/// eventi (spec §10.6): il token con [`applications::authenticate_token`] o
+/// [`personal_tokens::authenticate`] (`raw_token`, senza segnalazione al
+/// rilevamento né limite di frequenza: non è una richiesta del client), la
+/// sessione con il tenant ancora attivo e
+/// [`crate::auth::tenant_principal`]. Errori con i codici del pezzo 2 e del
+/// §11.3 del pezzo 10; un token che ora porta a un altro tenant (o a un
+/// altro utente) è `unauthenticated`.
 pub(crate) async fn recheck_credential(
     state: &AppState,
     current: &V1Tenant,
@@ -406,6 +509,22 @@ pub(crate) async fn recheck_credential(
             Ok(V1Tenant {
                 ctx,
                 caller: V1Caller::Application(app),
+            })
+        }
+        V1Caller::Personal(current_personal) => {
+            let raw = raw_token.ok_or_else(ApiError::unauthenticated)?;
+            let (ctx, personal) = personal_tokens::authenticate(state, raw)
+                .await
+                .map_err(|rejection| personal_rejection(rejection).0)?;
+            if ctx.slug != current.ctx.slug
+                || personal.token_id != current_personal.token_id
+                || personal.user_id != current_personal.user_id
+            {
+                return Err(ApiError::unauthenticated());
+            }
+            Ok(V1Tenant {
+                ctx,
+                caller: V1Caller::Personal(personal),
             })
         }
         V1Caller::Session { token, .. } => {
@@ -466,7 +585,30 @@ impl FromRequestParts<AppState> for V1User {
                 token,
             }),
             V1Caller::Application(_) => Err(ApiError::user_required()),
+            V1Caller::Personal(_) => Err(ApiError::session_required()),
         }
+    }
+}
+
+impl FromRequestParts<AppState> for V1Me {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let tenant = V1Tenant::from_request_parts(parts, state).await?;
+        let user_id = match &tenant.caller {
+            V1Caller::Session { principal, .. } => principal.user_id.clone(),
+            V1Caller::Personal(personal) if personal.me_access => personal.user_id.clone(),
+            V1Caller::Personal(_) => return Err(ApiError::forbidden()),
+            V1Caller::Application(_) => return Err(ApiError::user_required()),
+        };
+        Ok(V1Me {
+            ctx: tenant.ctx,
+            user_id,
+            caller: tenant.caller,
+        })
     }
 }
 

@@ -91,7 +91,7 @@ pub mod webhooks;
 
 pub use error::{ApiError, ErrorBody, ErrorDetail};
 pub use extract::{
-    TENANT_HEADER, V1Caller, V1Json, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
+    TENANT_HEADER, V1Caller, V1Json, V1Me, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
 };
 pub(crate) use extract::{
     authenticate_bearer_value, authenticate_ws_upgrade, bearer_token, recheck_credential,
@@ -121,9 +121,10 @@ pub struct V1Route {
 
 /// Tutte le rotte della v1. Le rotte del tenant hanno la guardia
 /// [`v1_permission`] (e la loro `PermissionDeclaration` più sotto); quelle di
-/// `me` chiedono solo la sessione dell'utente ([`V1User`]), `credential`
-/// qualunque credenziale del tenant ([`V1Tenant`]); quelle della piattaforma
-/// estraggono [`V1Platform`].
+/// `me` chiedono l'utente della sessione o del suo token personale
+/// ([`V1Me`]), il cambio della password solo la sessione ([`V1User`]),
+/// `credential` qualunque credenziale del tenant ([`V1Tenant`]); quelle della
+/// piattaforma estraggono [`V1Platform`].
 pub const V1_ROUTES: &[V1Route] = &[
     V1Route {
         method: "GET",
@@ -1062,6 +1063,7 @@ pub fn probe_router(state: AppState) -> Router {
         let caller = match &session.caller {
             V1Caller::Session { .. } => "session",
             V1Caller::Application(_) => "application",
+            V1Caller::Personal(_) => "personal",
         };
         Ok(Json(serde_json::json!({
             "tenant": session.ctx.slug.as_str(),

@@ -151,6 +151,8 @@ impl Close {
     pub const TOKEN_EXPIRED: Close = Close::new(4401, "token_expired");
     pub const TOKEN_REVOKED: Close = Close::new(4401, "token_revoked");
     pub const APPLICATION_DISABLED: Close = Close::new(4401, "application_disabled");
+    pub const USER_DISABLED: Close = Close::new(4401, "user_disabled");
+    pub const TOKEN_NOT_ALLOWED: Close = Close::new(4401, "token_not_allowed");
     pub const AUTH_TIMEOUT: Close = Close::new(4408, "auth_timeout");
     pub const HEARTBEAT_TIMEOUT: Close = Close::new(4408, "heartbeat_timeout");
     pub const LAGGED: Close = Close::new(4410, "lagged");
@@ -162,11 +164,16 @@ impl Close {
     }
 
     /// La chiusura di una credenziale rifiutata, dal codice dell'errore v1.
+    /// `password_change_required` (un token personale dell'utente che deve
+    /// cambiare la password) chiude come `unauthenticated`, come per la
+    /// sessione: la spec §11.5 non gli dà un codice proprio.
     fn of_rejection(error: &ApiError) -> Self {
         match error.code {
             "token_expired" => Self::TOKEN_EXPIRED,
             "token_revoked" => Self::TOKEN_REVOKED,
             "application_disabled" => Self::APPLICATION_DISABLED,
+            "user_disabled" => Self::USER_DISABLED,
+            "token_not_allowed" => Self::TOKEN_NOT_ALLOWED,
             "rate_limited" => Self::RATE_LIMITED,
             "internal" => Self::INTERNAL,
             _ => Self::UNAUTHENTICATED,
@@ -212,20 +219,25 @@ fn event_frame(envelope: &str) -> String {
 }
 
 /// Chiave della credenziale per i limiti delle connessioni: `token:<id>`
-/// per un'applicazione, `user:<user_id>` per la sessione.
+/// per un'applicazione, `personal:<token_id>` per un token personale,
+/// `user:<user_id>` per la sessione.
 fn credential_key(caller: &V1Caller) -> String {
     match caller {
         V1Caller::Application(app) => format!("token:{}", app.token_id),
+        V1Caller::Personal(personal) => format!("personal:{}", personal.token_id),
         V1Caller::Session { principal, .. } => format!("user:{}", principal.user_id),
     }
 }
 
-/// Istante della scadenza del token di un'applicazione, se ne ha una.
+/// Istante della scadenza del token (di un'applicazione, se ne ha una; di
+/// un token personale, sempre); la sessione non ne ha.
 fn expiry_of(caller: &V1Caller) -> Option<Instant> {
-    let V1Caller::Application(app) = caller else {
-        return None;
+    let expires_at = match caller {
+        V1Caller::Application(app) => app.expires_at?,
+        V1Caller::Personal(personal) => personal.expires_at,
+        V1Caller::Session { .. } => return None,
     };
-    let left = app.expires_at?.timestamp_millis().saturating_sub(now_ms());
+    let left = expires_at.timestamp_millis().saturating_sub(now_ms());
     Some(Instant::now() + Duration::from_millis(u64::try_from(left).unwrap_or(0)))
 }
 
@@ -857,6 +869,8 @@ mod tests {
             (Close::TOKEN_EXPIRED, 4401, "token_expired"),
             (Close::TOKEN_REVOKED, 4401, "token_revoked"),
             (Close::APPLICATION_DISABLED, 4401, "application_disabled"),
+            (Close::USER_DISABLED, 4401, "user_disabled"),
+            (Close::TOKEN_NOT_ALLOWED, 4401, "token_not_allowed"),
             (Close::AUTH_TIMEOUT, 4408, "auth_timeout"),
             (Close::HEARTBEAT_TIMEOUT, 4408, "heartbeat_timeout"),
             (Close::LAGGED, 4410, "lagged"),
@@ -872,5 +886,20 @@ mod tests {
         assert_eq!(timings.idle, Duration::from_secs(75));
         assert_eq!(timings.recheck, Duration::from_secs(30));
         assert_eq!(timings.write, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn rejections_of_personal_tokens_close_with_their_code() {
+        let cases = [
+            (ApiError::token_expired(), Close::TOKEN_EXPIRED),
+            (ApiError::token_revoked(), Close::TOKEN_REVOKED),
+            (ApiError::user_disabled(), Close::USER_DISABLED),
+            (ApiError::token_not_allowed(), Close::TOKEN_NOT_ALLOWED),
+            (ApiError::password_change_required(), Close::UNAUTHENTICATED),
+            (ApiError::unauthenticated(), Close::UNAUTHENTICATED),
+        ];
+        for (error, close) in cases {
+            assert_eq!(Close::of_rejection(&error), close, "{}", error.code);
+        }
     }
 }

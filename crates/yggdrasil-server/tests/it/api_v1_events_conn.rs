@@ -6,6 +6,7 @@
 //! `127.0.0.1:0` e client `tokio-tungstenite`. Con MongoDB: sotto `flock`.
 
 use crate::api_v1_bearer::app_with_token;
+use crate::api_v1_personal_bearer::{personal_token, token_user};
 use crate::api_v1_users::cookie_of;
 use crate::common::{self, WS_WAIT, WsClient, ws_close, ws_open, ws_recv, ws_send, ws_silent};
 use crate::users_service::{Fx, actor, add_role, add_user, fixture};
@@ -19,10 +20,14 @@ use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use yggdrasil_acl::{GrantEntry, Level, Module, assign_roles};
 use yggdrasil_auth::app_token::APP_TOKENS_COLLECTION;
+use yggdrasil_auth::personal_token::PERSONAL_TOKENS_COLLECTION;
 use yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION;
 use yggdrasil_server::events::bus::{BROADCAST_CAPACITY, SnapshotChange, TenantEvent};
 use yggdrasil_server::events::ws::ProtocolTimings;
 use yggdrasil_server::services::applications::{self, ApplicationPatch};
+use yggdrasil_server::services::personal_tokens;
+use yggdrasil_server::services::roles::{self, RolePatch};
+use yggdrasil_server::services::users::{self, UserPatch};
 
 const EVENTS: &str = "/api/v1/events";
 
@@ -702,4 +707,254 @@ async fn resume_ignored_on_second_subscribe() {
     assert_eq!(subscribed["resumed"], false);
     assert_eq!(ws_recv(&mut ws).await["type"], "snapshot");
     ws_silent(&mut ws, QUIET).await;
+}
+
+// ------------------------------------------- token personali (pezzo 10)
+
+/// Ruolo per i test del WebSocket con un token personale: chiamate,
+/// interni e token.
+async fn ws_token_role(fx: &Fx, slug: &str, grants: &[(Module, Level)]) {
+    add_role(fx, slug, 10, grants).await;
+}
+
+#[tokio::test]
+async fn ws_personal_three_ways() {
+    let fx = fixture().await;
+    let (id, actor) = token_user(&fx, "mario").await;
+    let token = personal_token(&fx, &actor, None, true).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    // Intestazione.
+    let mut ws = open_bearer(addr, &token.value).await;
+    subscribe_from(&mut ws, &["call.*"], None).await;
+    assert_eq!(ws_recv(&mut ws).await["type"], "snapshot");
+    let published = publish(&fx, fake("acme", "call.started", 1));
+    assert_eq!(next_event(&mut ws).await["id"], published);
+    // Primo messaggio `auth`.
+    let mut ws = ws_open(addr, EVENTS, &[]).await.unwrap();
+    ws_send(&mut ws, json!({"type": "auth", "token": token.value})).await;
+    let authenticated = ws_recv(&mut ws).await;
+    assert_eq!(authenticated["type"], "authenticated", "{authenticated}");
+    let credential = &authenticated["credential"];
+    assert_eq!(credential["kind"], "personal");
+    assert_eq!(credential["user_id"], id.as_str());
+    assert_eq!(credential["token"]["id"], token.token.id.as_str());
+    assert_eq!(credential["me_access"], true);
+    assert_eq!(credential["permissions"]["ActiveCalls"], "Elenco");
+    assert!(!authenticated.to_string().contains(&token.value));
+    barrier(&mut ws).await;
+    // Mai la query.
+    for query in ["token", "access_token"] {
+        let mut ws = ws_open(addr, &format!("{EVENTS}?{query}={}", token.value), &[])
+            .await
+            .expect("apertura senza credenziale");
+        ws_send(&mut ws, json!({"type": "subscribe", "events": ["*"]})).await;
+        assert_eq!(ws_close(&mut ws).await, (4401, "unauthenticated".into()));
+    }
+}
+
+#[tokio::test]
+async fn ws_personal_closes_on_revoke_and_disable() {
+    let fx = fixture().await;
+    let (_, actor) = token_user(&fx, "mario").await;
+    let token = personal_token(&fx, &actor, None, true).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = open_bearer(addr, &token.value).await;
+    barrier(&mut ws).await;
+    let started = Instant::now();
+    personal_tokens::revoke_own(&fx.state, &fx.tenant, &actor, &token.token.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        close_within(&mut ws, Duration::from_secs(1)).await,
+        (4401, "token_revoked".into())
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    // Utente disattivato, con il primo messaggio `auth`.
+    let (id, owner) = token_user(&fx, "luigi").await;
+    let token = personal_token(&fx, &owner, None, true).await;
+    let mut ws = ws_open(addr, EVENTS, &[]).await.unwrap();
+    ws_send(&mut ws, json!({"type": "auth", "token": token.value})).await;
+    assert_eq!(ws_recv(&mut ws).await["type"], "authenticated");
+    // Con i dati personali: l'utente ha `PersonalData: Lettura`.
+    let admin = add_user(&fx, "admin", &["tenant-admin", "privacy-admin"]).await;
+    let admin = crate::users_service::actor(&fx, &admin).await;
+    users::update_user(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        &id,
+        UserPatch {
+            active: Some(false),
+            ..UserPatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        close_within(&mut ws, Duration::from_secs(1)).await,
+        (4401, "user_disabled".into())
+    );
+}
+
+#[tokio::test]
+async fn ws_personal_closes_at_expiry() {
+    let fx = fixture().await;
+    let (_, actor) = token_user(&fx, "mario").await;
+    let token = personal_token(&fx, &actor, None, true).await;
+    let expires = DateTime::from_millis(DateTime::now().timestamp_millis() + 800);
+    fx.tenant
+        .db
+        .collection::<Document>(PERSONAL_TOKENS_COLLECTION)
+        .update_one(
+            doc! { "_id": &token.token.id },
+            doc! { "$set": { "expires_at": expires } },
+        )
+        .await
+        .unwrap();
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = open_bearer(addr, &token.value).await;
+    assert_eq!(
+        close_within(&mut ws, Duration::from_secs(3)).await,
+        (4401, "token_expired".into())
+    );
+    assert!(DateTime::now().timestamp_millis() >= expires.timestamp_millis());
+}
+
+/// Review Focus 3: ruolo tolto, ruolo modificato, `PersonalTokens` tolto a
+/// connessione aperta. L'avviso basta (la rilettura periodica resta a 30
+/// s): tipi ristretti subito, poi chiusura 4401 `token_not_allowed`.
+#[tokio::test]
+async fn ws_follows_role_changes_at_once() {
+    let fx = fixture().await;
+    ws_token_role(
+        &fx,
+        "ws-calls",
+        &[
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::ActiveCalls, Level::Elenco),
+        ],
+    )
+    .await;
+    ws_token_role(
+        &fx,
+        "ws-ext",
+        &[
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::Extensions, Level::Elenco),
+        ],
+    )
+    .await;
+    let user = add_user(&fx, "mario", &["ws-calls", "ws-ext"]).await;
+    let token = personal_token(&fx, &actor(&fx, &user).await, None, true).await;
+    let admin = tenant_admin(&fx).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = open_bearer(addr, &token.value).await;
+    subscribe_from(&mut ws, &["*"], None).await;
+    assert_eq!(ws_recv(&mut ws).await["type"], "snapshot");
+    publish(&fx, fake("acme", "call.started", 1));
+    assert_eq!(next_event(&mut ws).await["type"], "call.started");
+
+    // Ruolo tolto: niente più chiamate, subito.
+    users::set_user_roles(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        &user,
+        vec!["ws-ext".to_string()],
+    )
+    .await
+    .unwrap();
+    // L'avviso è già nella coda della connessione: dopo il `pong` la
+    // rilettura è fatta.
+    barrier(&mut ws).await;
+    publish(&fx, fake("acme", "call.ended", 2));
+    let state = publish(&fx, fake("acme", "extension.state", 3));
+    assert_eq!(next_event(&mut ws).await["id"], state);
+    ws_silent(&mut ws, QUIET).await;
+
+    // Ruolo modificato: le chiamate non tornano nella sottoscrizione (i tipi
+    // tolti escono), ma `extension.state` resta.
+    roles::update_role(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        "ws-ext",
+        RolePatch {
+            grants: Some(vec![
+                GrantEntry {
+                    module: Module::PersonalTokens,
+                    level: Level::Scrittura,
+                },
+                GrantEntry {
+                    module: Module::Extensions,
+                    level: Level::Elenco,
+                },
+                GrantEntry {
+                    module: Module::ActiveCalls,
+                    level: Level::Elenco,
+                },
+            ]),
+            ..RolePatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    barrier(&mut ws).await;
+    let state = publish(&fx, fake("acme", "extension.state", 4));
+    assert_eq!(next_event(&mut ws).await["id"], state);
+    // Risottoscritte, ora le chiamate arrivano di nuovo.
+    subscribe_from(&mut ws, &["call.*"], None).await;
+    assert_eq!(ws_recv(&mut ws).await["type"], "snapshot");
+    let call = publish(&fx, fake("acme", "call.started", 5));
+    assert_eq!(next_event(&mut ws).await["id"], call);
+
+    // `PersonalTokens` tolto: chiusura subito.
+    let started = Instant::now();
+    roles::update_role(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        "ws-ext",
+        RolePatch {
+            grants: Some(vec![GrantEntry {
+                module: Module::Extensions,
+                level: Level::Elenco,
+            }]),
+            ..RolePatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        close_within(&mut ws, Duration::from_secs(1)).await,
+        (4401, "token_not_allowed".into())
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn ws_personal_connection_limit() {
+    let fx = fixture().await;
+    let (_, actor) = token_user(&fx, "mario").await;
+    let token = personal_token(&fx, &actor, None, true).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut open = Vec::new();
+    for _ in 0..10 {
+        let mut ws = open_bearer(addr, &token.value).await;
+        barrier(&mut ws).await;
+        open.push(ws);
+    }
+    let rejected = ws_open(
+        addr,
+        EVENTS,
+        &[("authorization", &auth_header(&token.value))],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(rejected.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(rejected.body["error"]["code"], "too_many_connections");
+    // Un altro token dello stesso utente ha i suoi posti.
+    let other = personal_token(&fx, &actor, None, true).await;
+    barrier(&mut open_bearer(addr, &other.value).await).await;
 }

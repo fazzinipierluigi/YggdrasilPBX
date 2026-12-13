@@ -124,4 +124,41 @@ mod tests {
             Level::Elenco
         )])));
     }
+
+    /// Un token personale (pezzo 10): tipi e vista dei numeri dai livelli
+    /// effettivi, cioè le voci del token entro i livelli propri dell'utente.
+    #[test]
+    fn personal_token_uses_effective_levels() {
+        let personal = |grants: Option<Vec<GrantEntry>>| {
+            V1Caller::Personal(crate::services::personal_tokens::PersonalPrincipal {
+                user_id: "u1".to_string(),
+                username: "mario".to_string(),
+                token_id: "0123456789abcdef".to_string(),
+                prefix: "yggp_acme_0123456789abcdef".to_string(),
+                expires_at: mongodb::bson::DateTime::now(),
+                grants,
+                own: [
+                    (Module::ActiveCalls, Level::Elenco),
+                    (Module::PersonalData, Level::Lettura),
+                ]
+                .into_iter()
+                .collect(),
+                me_access: true,
+                extension: None,
+            })
+        };
+        let all = personal(None);
+        assert!(numbers_visible(&all));
+        let (allowed, _) = subscription(&all, &["call.*".to_string()]).unwrap();
+        assert_eq!(allowed.len(), 7);
+        // Voce sopra il livello proprio: vale il proprio.
+        let narrow = personal(Some(vec![GrantEntry {
+            module: Module::Extensions,
+            level: Level::Elenco,
+        }]));
+        assert!(!numbers_visible(&narrow));
+        let (allowed, denied) = subscription(&narrow, &["*".to_string()]).unwrap();
+        assert!(allowed.is_empty(), "{allowed:?}");
+        assert_eq!(denied.len(), CATALOG.len());
+    }
 }
