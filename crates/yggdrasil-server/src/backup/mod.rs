@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod catalog;
 pub mod cli;
+pub mod download;
 pub mod manifest;
 pub mod mongo;
 pub mod ops;

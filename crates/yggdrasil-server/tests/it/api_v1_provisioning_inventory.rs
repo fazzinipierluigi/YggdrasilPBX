@@ -147,7 +147,7 @@ fn upload(path: &str, query: &str, cookie: &str, data: &[u8]) -> Request<Body> {
 async fn panel_firmware_routes_stay() {
     let _ = yggdrasil_server::panel_files::platform_router;
     let declared: BTreeSet<&str> = inventory::iter::<PanelRoute>()
-        .filter(|route| route.route.contains(" /platform/"))
+        .filter(|route| route.route.contains(" /platform/firmware"))
         .map(|route| {
             assert!(
                 !route.reason.trim().is_empty(),

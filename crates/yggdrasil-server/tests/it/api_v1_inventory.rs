@@ -496,6 +496,7 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         "GET /{tenant}/cdr/export",
         "POST /platform/firmware",
         "POST /platform/firmware/check",
+        "GET /platform/backup/file/{nome}",
     ] {
         assert!(routes.contains(&wanted), "{wanted} non dichiarata");
     }
@@ -515,8 +516,30 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         ],
     )
     .await;
+    // Un backup da scaricare (spec 8b §12): configurazione di Asterisk per il
+    // contesto dei backup, cartella propria, un file con un nome valido (il
+    // download non lo decifra).
+    let backups = tempfile::tempdir().unwrap();
+    let backup_dir = backups.path().join("backup");
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    let backup_name = "yggdrasil-20260101-000000-manuale.yggbak";
+    std::fs::write(backup_dir.join(backup_name), b"backup di prova").unwrap();
+    let asterisk_dir = fx.state.asterisk_config_dir.to_str().unwrap().to_string();
+    fx.state
+        .mongo
+        .control()
+        .collection::<mongodb::bson::Document>("platform_config")
+        .insert_one(mongodb::bson::doc! {
+            "_id": "asterisk",
+            "data_dir": &asterisk_dir,
+            "config_dir": &asterisk_dir,
+        })
+        .await
+        .unwrap();
+    let mut state = fx.state.clone();
+    state.backup = yggdrasil_server::backup::ops::BackupShared::new(backup_dir);
     let app = || {
-        yggdrasil_server::app_router(fx.state.clone()).layer(axum::middleware::from_fn(
+        yggdrasil_server::app_router(state.clone()).layer(axum::middleware::from_fn(
             |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
                 request
                     .extensions_mut()
@@ -578,7 +601,9 @@ async fn every_panel_route_exists_and_refuses_bearer() {
     let mut parametric: Vec<&str> = routes
         .iter()
         .copied()
-        .filter(|route| route.replace("{tenant}", "").contains('{'))
+        .filter(|route| {
+            !route.contains(" /platform/") && route.replace("{tenant}", "").contains('{')
+        })
         .collect();
     parametric.sort_unstable();
     let mut expected: Vec<&str> = with_object.iter().map(|(route, _)| *route).collect();
@@ -610,17 +635,19 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         assert_eq!(present.0, status, "{route} con il cookie: {present:?}");
         assert_ne!(present, missing, "{route} risponde come {absent}");
     }
-    // Le due rotte di piattaforma (spec 8a §17): con il cookie della
+    // Le rotte di piattaforma: i firmware (spec 8a §17) con il cookie della
     // piattaforma rispondono come oggi (qui senza i dati del caricamento:
     // 422 prima di leggere il corpo; con i dati veri le prova
-    // `api_v1_provisioning_inventory::panel_firmware_routes_stay`), con il
-    // solo Bearer 401.
+    // `api_v1_provisioning_inventory::panel_firmware_routes_stay`), il
+    // download dei backup (spec 8b §12) dà il file; con il solo Bearer 401.
     for route in routes.iter().filter(|route| route.contains(" /platform/")) {
         let (method, path) = route.split_once(' ').unwrap();
+        let path = path.replace("{nome}", backup_name);
+        let download = path.starts_with("/platform/backup/file/");
         let platform_request = |credential: (header::HeaderName, String)| {
             Request::builder()
                 .method(method)
-                .uri(path)
+                .uri(&path)
                 .header(credential.0, credential.1)
                 .body(axum::body::Body::empty())
                 .unwrap()
@@ -629,11 +656,23 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             .oneshot(platform_request((header::COOKIE, platform.clone())))
             .await
             .unwrap();
-        assert_eq!(
-            response.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{route} con il cookie della piattaforma"
-        );
+        if download {
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{route} con il cookie della piattaforma"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], b"backup di prova", "{route}");
+        } else {
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{route} con il cookie della piattaforma"
+            );
+        }
         let response = app()
             .oneshot(platform_request((
                 header::AUTHORIZATION,

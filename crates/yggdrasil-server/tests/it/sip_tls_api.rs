@@ -1,9 +1,10 @@
-//! Gestore del certificato del SIP cifrato e REST di piattaforma
-//! `/platform/sip-tls` (spec del SIP su TLS, §8 e §14.2): accensione,
-//! rinnovo preso dal controllo periodico, coppie rotte che non sostituiscono
-//! quella attiva, chiave mai fuori da `tls/`, spegnimento con riferimenti e
-//! con il riavvio, «Ricarica ora», accesso solo di piattaforma. Con MongoDB:
-//! uno alla volta, sotto `flock`.
+//! Gestore del certificato del SIP cifrato e v1 di piattaforma
+//! `/api/v1/platform/sip-tls` (spec del SIP su TLS, §8 e §14.2; spec 8b §10):
+//! accensione, rinnovo preso dal controllo periodico, coppie rotte che non
+//! sostituiscono quella attiva, chiave mai fuori da `tls/`, spegnimento con
+//! riferimenti e con il riavvio, «Ricarica ora», accesso solo di
+//! piattaforma, errori della tabella del §10. Con MongoDB: uno alla volta,
+//! sotto `flock`.
 
 use crate::common;
 
@@ -186,20 +187,19 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
             .unwrap();
     let cookie = cookie_header(&state, PLATFORM_SESSION_COOKIE_NAME, session.token);
     // Il client è `x-test-ip`, come lo metterebbe lo strato di `ClientAddr`.
-    let router =
-        yggdrasil_server::sip_tls::rest::router(state.clone()).layer(axum::middleware::from_fn(
-            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
-                let client = request
-                    .headers()
-                    .get("x-test-ip")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<IpAddr>().ok());
-                if let Some(client) = client {
-                    request.extensions_mut().insert(ClientAddr(client));
-                }
-                next.run(request).await
-            },
-        ));
+    let router = yggdrasil_server::api_v1::router(state.clone()).layer(axum::middleware::from_fn(
+        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+            let client = request
+                .headers()
+                .get("x-test-ip")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<IpAddr>().ok());
+            if let Some(client) = client {
+                request.extensions_mut().insert(ClientAddr(client));
+            }
+            next.run(request).await
+        },
+    ));
     Fixture {
         _mongo: test_mongo,
         _tmp: tmp,
@@ -244,12 +244,15 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+const ROUTE: &str = "/api/v1/platform/sip-tls";
+const RELOAD: &str = "/api/v1/platform/sip-tls/reload";
+
 async fn put_enabled(fx: &Fixture, enabled: bool, restart: bool) -> Reply {
     send(
         fx,
-        Method::PUT,
-        "/platform/sip-tls",
-        Some(json!({"enabled": enabled, "restart": restart})),
+        Method::PATCH,
+        ROUTE,
+        Some(json!({"enabled": enabled, "confirm_restart": restart})),
     )
     .await
 }
@@ -263,6 +266,27 @@ impl Reply {
     fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
     }
+
+    /// `error.code`, o `""`.
+    fn code(&self) -> String {
+        self.json()["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// `error.field`, se c'è.
+    fn field(&self) -> Option<String> {
+        self.json()["error"]["field"].as_str().map(str::to_string)
+    }
+
+    /// `error.message`, o `""`.
+    fn message(&self) -> String {
+        self.json()["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
 }
 
 async fn call(
@@ -272,17 +296,38 @@ async fn call(
     cookie: Option<&str>,
     body: Option<Value>,
 ) -> Reply {
-    let mut request = axum::http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("x-test-ip", OWN_IP);
+    call_raw(
+        fx,
+        method,
+        uri,
+        cookie,
+        Some(OWN_IP),
+        body.map(|body| body.to_string()),
+    )
+    .await
+}
+
+/// Come [`call`], con l'IP del client facoltativo (senza: nessun
+/// `ClientAddr`) e il corpo così com'è.
+async fn call_raw(
+    fx: &Fixture,
+    method: Method,
+    uri: &str,
+    cookie: Option<&str>,
+    ip: Option<&str>,
+    body: Option<String>,
+) -> Reply {
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    if let Some(ip) = ip {
+        request = request.header("x-test-ip", ip);
+    }
     if let Some(cookie) = cookie {
         request = request.header(header::COOKIE, cookie);
     }
     let request = match body {
         Some(body) => request
             .header(header::CONTENT_TYPE, "application/json")
-            .body(axum::body::Body::from(body.to_string())),
+            .body(axum::body::Body::from(body)),
         None => request.body(axum::body::Body::empty()),
     }
     .unwrap();
@@ -303,13 +348,7 @@ async fn send(fx: &Fixture, method: Method, uri: &str, body: Option<Value>) -> R
 }
 
 async fn enable(fx: &Fixture) -> Reply {
-    send(
-        fx,
-        Method::PUT,
-        "/platform/sip-tls",
-        Some(json!({"enabled": true})),
-    )
-    .await
+    send(fx, Method::PATCH, ROUTE, Some(json!({"enabled": true}))).await
 }
 
 async fn audit(fx: &Fixture) -> Vec<PlatformAuditEntry> {
@@ -346,10 +385,18 @@ async fn enable_without_source_is_422() {
     let fx = fixture(None).await;
     let reply = enable(&fx).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(reply.body.contains("Nessun certificato"), "{}", reply.body);
-    let reload = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+    assert_eq!(reply.code(), "validation");
+    assert_eq!(reply.field().as_deref(), Some("enabled"));
+    assert!(
+        reply.message().contains("Nessun certificato"),
+        "{}",
+        reply.body
+    );
+    let reload = send(&fx, Method::POST, RELOAD, None).await;
     assert_eq!(reload.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let status = send(&fx, Method::GET, "/platform/sip-tls", None).await;
+    assert_eq!(reload.code(), "validation");
+    assert_eq!(reload.field(), None);
+    let status = send(&fx, Method::GET, ROUTE, None).await;
     assert_eq!(status.status, StatusCode::OK);
     assert_eq!(status.json()["enabled"], json!(false));
     assert_eq!(status.json()["source"], Value::Null);
@@ -486,9 +533,10 @@ async fn bad_pairs_never_replace_the_active_one() {
             .await
             .unwrap_err();
         assert!(error.0.contains(expected), "{}", error.0);
-        let reload = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+        let reload = send(&fx, Method::POST, RELOAD, None).await;
         assert_eq!(reload.status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(reload.body.contains(expected), "{}", reload.body);
+        assert_eq!(reload.code(), "validation");
+        assert!(reload.message().contains(expected), "{}", reload.body);
         assert_eq!(active_short(&fx).await.unwrap(), short);
         assert_eq!(pjsip(&fx), conf);
         let stored = load_sip_tls(&fx.state.mongo.control()).await.unwrap();
@@ -497,9 +545,7 @@ async fn bad_pairs_never_replace_the_active_one() {
             stored.last_error.unwrap().message.contains(expected),
             "{expected}"
         );
-        let status = send(&fx, Method::GET, "/platform/sip-tls", None)
-            .await
-            .json();
+        let status = send(&fx, Method::GET, ROUTE, None).await.json();
         assert!(
             status["last_error"]["message"]
                 .as_str()
@@ -577,14 +623,10 @@ async fn key_never_leaves_tls_dir() {
 
     let mut texts = Vec::new();
     texts.push(enable(&fx).await.body);
-    texts.push(send(&fx, Method::GET, "/platform/sip-tls", None).await.body);
+    texts.push(send(&fx, Method::GET, ROUTE, None).await.body);
     let renewed = new_pair();
     write_source(&fx.cert_path, &fx.key_path, &renewed);
-    texts.push(
-        send(&fx, Method::POST, "/platform/sip-tls/reload", None)
-            .await
-            .body,
-    );
+    texts.push(send(&fx, Method::POST, RELOAD, None).await.body);
     // Coppia rotta: il messaggio d'errore non porta la chiave.
     write_source(
         &fx.cert_path,
@@ -594,11 +636,7 @@ async fn key_never_leaves_tls_dir() {
             key: renewed.key.clone(),
         },
     );
-    texts.push(
-        send(&fx, Method::POST, "/platform/sip-tls/reload", None)
-            .await
-            .body,
-    );
+    texts.push(send(&fx, Method::POST, RELOAD, None).await.body);
     for entry in audit(&fx).await {
         texts.push(format!("{entry:?}"));
     }
@@ -655,16 +693,12 @@ async fn disable_with_references_is_409() {
         .insert_one(doc! { "_id": "001565aabbcc", "transport": "tls" })
         .await
         .unwrap();
-    let reply = send(
-        &fx,
-        Method::PUT,
-        "/platform/sip-tls",
-        Some(json!({"enabled": false, "restart": true})),
-    )
-    .await;
+    let reply = put_enabled(&fx, false, true).await;
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(reply.code(), "in_use");
+    assert_eq!(reply.json()["error"]["users"], json!(["acme"]));
     assert_eq!(
-        reply.json()["references"],
+        reply.json()["error"]["rows"],
         json!([{"tenant": "acme", "extensions": 1, "phones": 1, "trunks": 0}])
     );
     assert!(
@@ -674,9 +708,7 @@ async fn disable_with_references_is_409() {
             .enabled
     );
     assert!(pjsip(&fx).contains("[transport-tls]"));
-    let status = send(&fx, Method::GET, "/platform/sip-tls", None)
-        .await
-        .json();
+    let status = send(&fx, Method::GET, ROUTE, None).await.json();
     assert_eq!(status["references"][0]["tenant"], json!("acme"));
     assert!(!fx.control_rx.has_changed().unwrap());
 }
@@ -688,29 +720,19 @@ async fn disable_removes_transport() {
     let seen = fake_supervisor(&fx);
     assert_eq!(enable(&fx).await.status, StatusCode::OK);
     // Senza la conferma del riavvio: 409, nulla cambia.
-    let refused = send(
-        &fx,
-        Method::PUT,
-        "/platform/sip-tls",
-        Some(json!({"enabled": false})),
-    )
-    .await;
+    let refused = send(&fx, Method::PATCH, ROUTE, Some(json!({"enabled": false}))).await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.code(), "restart_required");
+    assert_eq!(refused.field().as_deref(), Some("confirm_restart"));
     assert!(
-        refused.body.contains("Serve il riavvio di Asterisk"),
+        refused.message().contains("Serve il riavvio di Asterisk"),
         "{}",
         refused.body
     );
     assert!(pjsip(&fx).contains("[transport-tls]"));
     assert!(!fx.control_rx.has_changed().unwrap());
 
-    let reply = send(
-        &fx,
-        Method::PUT,
-        "/platform/sip-tls",
-        Some(json!({"enabled": false, "restart": true})),
-    )
-    .await;
+    let reply = put_enabled(&fx, false, true).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.json()["enabled"], json!(false));
     let conf = pjsip(&fx);
@@ -731,13 +753,7 @@ async fn disable_removes_transport() {
     assert_eq!(last.subject, "riavvio di Asterisk");
     assert_eq!(platform_audit::SIP_TLS_DISABLE, "sip_tls.disable");
     // Di nuovo: già spento.
-    let again = send(
-        &fx,
-        Method::PUT,
-        "/platform/sip-tls",
-        Some(json!({"enabled": false})),
-    )
-    .await;
+    let again = send(&fx, Method::PATCH, ROUTE, Some(json!({"enabled": false}))).await;
     assert_eq!(again.status, StatusCode::OK);
 }
 
@@ -747,11 +763,11 @@ async fn manual_reload_is_audited() {
     let fx = fixture(Some(&pem)).await;
     assert_eq!(enable(&fx).await.status, StatusCode::OK);
     let short = active_short(&fx).await.unwrap();
-    let reply = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+    let reply = send(&fx, Method::POST, RELOAD, None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let renewed = new_pair();
     write_source(&fx.cert_path, &fx.key_path, &renewed);
-    let reply = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+    let reply = send(&fx, Method::POST, RELOAD, None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let new_short = reply.json()["active"]["short"]
         .as_str()
@@ -801,16 +817,13 @@ async fn tenant_session_cannot_reach_platform_sip_tls() {
         session.token,
     );
     for (method, uri, body) in [
-        (Method::GET, "/platform/sip-tls", None),
-        (
-            Method::PUT,
-            "/platform/sip-tls",
-            Some(json!({"enabled": true})),
-        ),
-        (Method::POST, "/platform/sip-tls/reload", None),
+        (Method::GET, ROUTE, None),
+        (Method::PATCH, ROUTE, Some(json!({"enabled": true}))),
+        (Method::POST, RELOAD, None),
     ] {
         let reply = call(&fx, method.clone(), uri, Some(&cookie), body).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        assert_eq!(reply.code(), "unauthenticated", "{method} {uri}");
     }
     assert!(
         !load_sip_tls(&fx.state.mongo.control())
@@ -826,16 +839,13 @@ async fn every_platform_route_requires_admin() {
     let pem = new_pair();
     let fx = fixture(Some(&pem)).await;
     for (method, uri, body) in [
-        (Method::GET, "/platform/sip-tls", None),
-        (
-            Method::PUT,
-            "/platform/sip-tls",
-            Some(json!({"enabled": true})),
-        ),
-        (Method::POST, "/platform/sip-tls/reload", None),
+        (Method::GET, ROUTE, None),
+        (Method::PATCH, ROUTE, Some(json!({"enabled": true}))),
+        (Method::POST, RELOAD, None),
     ] {
         let reply = call(&fx, method.clone(), uri, None, body).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        assert_eq!(reply.code(), "unauthenticated", "{method} {uri}");
     }
     assert!(audit(&fx).await.is_empty());
 }
@@ -856,8 +866,11 @@ async fn disable_restart_timeout_is_an_error() {
         "{}",
         reply.body
     );
+    assert_eq!(reply.code(), "unavailable");
     assert!(
-        reply.body.contains("Riavvio di Asterisk non confermato"),
+        reply
+            .message()
+            .contains("Riavvio di Asterisk non confermato"),
         "{}",
         reply.body
     );
@@ -871,9 +884,7 @@ async fn disable_restart_timeout_is_an_error() {
             .message
             .contains("Riavvio di Asterisk non confermato")
     );
-    let status = send(&fx, Method::GET, "/platform/sip-tls", None)
-        .await
-        .json();
+    let status = send(&fx, Method::GET, ROUTE, None).await.json();
     assert_eq!(status["restart_pending"], json!(true));
     let last = audit(&fx).await.pop().unwrap();
     assert_eq!(
@@ -913,7 +924,7 @@ async fn failed_generation_never_leaves_a_false_state() {
     let fx = fixture(Some(&pem)).await;
     let _seen = fake_supervisor(&fx);
     // La coppia è installata (TLS spento); poi `config_dir` in sola lettura.
-    let reply = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+    let reply = send(&fx, Method::POST, RELOAD, None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     set_mode(&fx.config_dir, 0o500);
     let reply = enable(&fx).await;
@@ -924,7 +935,8 @@ async fn failed_generation_never_leaves_a_false_state() {
         "{}",
         reply.body
     );
-    assert!(reply.body.contains("Rigenerazione"), "{}", reply.body);
+    assert_eq!(reply.code(), "operation_failed");
+    assert!(reply.message().contains("Rigenerazione"), "{}", reply.body);
     assert!(
         !load_sip_tls(&fx.state.mongo.control())
             .await
@@ -987,7 +999,7 @@ async fn failed_reload_after_renewal_is_retried() {
     let error = yggdrasil_server::sip_tls::watch::check_now(&fx.state)
         .await
         .unwrap_err();
-    let reload = send(&fx, Method::POST, "/platform/sip-tls/reload", None).await;
+    let reload = send(&fx, Method::POST, RELOAD, None).await;
     set_mode(&fx.config_dir, 0o700);
     assert!(
         error.0.contains("Ricarica di Asterisk non riuscita"),
@@ -1000,7 +1012,12 @@ async fn failed_reload_after_renewal_is_retried() {
         "{}",
         reload.body
     );
-    assert!(reload.body.contains("Ricarica di Asterisk non riuscita"));
+    assert_eq!(reload.code(), "operation_failed");
+    assert!(
+        reload
+            .message()
+            .contains("Ricarica di Asterisk non riuscita")
+    );
     let new_short = active_short(&fx).await.unwrap();
     assert_ne!(new_short, old);
     assert!(pjsip(&fx).contains(&format!("sip-{old}.crt")));
@@ -1038,4 +1055,444 @@ async fn failed_reload_after_renewal_is_retried() {
             .unwrap(),
         yggdrasil_server::sip_tls::watch::CheckOutcome::Unchanged
     );
+}
+
+// ------------------------------------------------- v1 (spec 8b §10) ----
+
+/// Le tre rotte: senza sessione, con la sessione di un tenant o con un
+/// Bearer qualunque 401 `unauthenticated`, nulla cambia.
+#[tokio::test]
+async fn platform_session_only() {
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    let session = yggdrasil_auth::session::create_session(
+        &tenant_db(&fx.state.mongo, "acme"),
+        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
+        "admin",
+        Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
+    let tenant = cookie_header(
+        &fx.state,
+        yggdrasil_server::auth::SESSION_COOKIE_NAME,
+        session.token,
+    );
+    let routes = [
+        (Method::GET, ROUTE, None),
+        (Method::PATCH, ROUTE, Some(json!({"enabled": true}))),
+        (Method::POST, RELOAD, None),
+    ];
+    for (method, uri, body) in routes {
+        for cookie in [None, Some(tenant.as_str())] {
+            let reply = call(&fx, method.clone(), uri, cookie, body.clone()).await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+            assert_eq!(reply.code(), "unauthenticated", "{method} {uri}");
+        }
+        let mut request = axum::http::Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header("x-test-ip", OWN_IP)
+            .header(header::AUTHORIZATION, "Bearer ygg_qualunque");
+        if let Some(body) = &body {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            let response = fx
+                .router
+                .clone()
+                .oneshot(
+                    request
+                        .body(axum::body::Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri}"
+            );
+        } else {
+            let response = fx
+                .router
+                .clone()
+                .oneshot(request.body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri}"
+            );
+        }
+    }
+    assert!(
+        !load_sip_tls(&fx.state.mongo.control())
+            .await
+            .unwrap()
+            .enabled
+    );
+    assert!(audit(&fx).await.is_empty());
+}
+
+/// Le due scritture senza `ClientAddr`: 403 `forbidden` in JSON, nulla
+/// cambia; la lettura passa.
+#[tokio::test]
+async fn write_without_client_addr_403() {
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    let cookie = fx.cookie.clone();
+    for (method, uri, body) in [
+        (
+            Method::PATCH,
+            ROUTE,
+            Some(json!({"enabled": true}).to_string()),
+        ),
+        (Method::POST, RELOAD, None),
+    ] {
+        let reply = call_raw(&fx, method.clone(), uri, Some(&cookie), None, body).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(reply.code(), "forbidden", "{method} {uri}");
+    }
+    let reply = call_raw(&fx, Method::GET, ROUTE, Some(&cookie), None, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(
+        !load_sip_tls(&fx.state.mongo.control())
+            .await
+            .unwrap()
+            .enabled
+    );
+    assert!(audit(&fx).await.is_empty());
+    assert!(!pjsip(&fx).contains("[transport-tls]"));
+}
+
+/// La risorsa ha le chiavi di `SipTlsStatus` e nessun PEM.
+#[tokio::test]
+async fn status_keys() {
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+    let reply = send(&fx, Method::GET, ROUTE, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let body = reply.json();
+    let keys: std::collections::BTreeSet<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "enabled",
+            "source",
+            "active",
+            "last_error",
+            "next_check",
+            "ca_bundle",
+            "references",
+            "updated_at",
+            "updated_by",
+            "restart_pending",
+        ])
+    );
+    let active: std::collections::BTreeSet<&str> = body["active"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        active,
+        std::collections::BTreeSet::from([
+            "fingerprint",
+            "short",
+            "source",
+            "subject",
+            "issuer",
+            "sans",
+            "not_before",
+            "not_after",
+            "installed_at",
+            "days_left",
+        ])
+    );
+    // Date RFC 3339.
+    for at in [&body["updated_at"], &body["active"]["not_after"]] {
+        let text = at.as_str().unwrap();
+        assert!(text.parse::<jiff::Timestamp>().is_ok(), "{text}");
+    }
+    assert!(!reply.body.contains("BEGIN"), "{}", reply.body);
+    assert!(!reply.body.contains(&key_marker(&pem)));
+}
+
+/// `enabled` è obbligatorio: `{}`, il solo `confirm_restart` o `null` sono
+/// 422 su `enabled`; un campo sconosciuto è 422; nulla cambia.
+#[tokio::test]
+async fn patch_enabled_required() {
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    for body in [
+        json!({}),
+        json!({"confirm_restart": true}),
+        json!({"enabled": null}),
+    ] {
+        let reply = send(&fx, Method::PATCH, ROUTE, Some(body.clone())).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(reply.code(), "validation", "{body}");
+        assert_eq!(reply.field().as_deref(), Some("enabled"), "{body}");
+    }
+    for body in [
+        json!({"enabled": true, "restart": true}),
+        json!({"enabled": true, "confirm_restart": null}),
+    ] {
+        let reply = send(&fx, Method::PATCH, ROUTE, Some(body.clone())).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(reply.code(), "validation", "{body}");
+    }
+    assert!(
+        !load_sip_tls(&fx.state.mongo.control())
+            .await
+            .unwrap()
+            .enabled
+    );
+    assert!(audit(&fx).await.is_empty());
+}
+
+/// Ogni riga della tabella del §10.
+#[tokio::test]
+async fn patch_errors_table() {
+    // Nessuna fonte: 422 su `enabled`.
+    {
+        let fx = fixture(None).await;
+        let reply = enable(&fx).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(reply.code(), "validation");
+        assert_eq!(reply.field().as_deref(), Some("enabled"));
+        assert_eq!(
+            reply.message(),
+            yggdrasil_server::services::sip_tls::NO_SOURCE
+        );
+    }
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    // Coppia non valida: 422 col messaggio della coppia, senza percorsi.
+    let other = new_pair();
+    write_source(
+        &fx.cert_path,
+        &fx.key_path,
+        &Pem {
+            cert: other.cert.clone(),
+            key: pem.key.clone(),
+        },
+    );
+    let reply = enable(&fx).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.code(), "validation");
+    assert!(
+        reply
+            .message()
+            .contains("La chiave non corrisponde al certificato"),
+        "{}",
+        reply.body
+    );
+    let source_dir = fx
+        .cert_path
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(!reply.body.contains(&source_dir), "{}", reply.body);
+    assert!(!reply.body.contains("fullchain.pem"), "{}", reply.body);
+    write_source(&fx.cert_path, &fx.key_path, &pem);
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+
+    // Tenant che usano il TLS: 409 `in_use` con chi e quanto.
+    let db = tenant_db(&fx.state.mongo, "acme");
+    db.collection::<Document>("trunks")
+        .insert_one(doc! { "_id": "t1", "transport": "tls" })
+        .await
+        .unwrap();
+    let reply = put_enabled(&fx, false, true).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert_eq!(reply.code(), "in_use");
+    assert_eq!(reply.json()["error"]["users"], json!(["acme"]));
+    let rows = reply.json()["error"]["rows"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["tenant"], json!("acme"));
+    for key in ["extensions", "phones", "trunks"] {
+        assert!(rows[0][key].is_u64(), "{key}: {rows}");
+    }
+    db.collection::<Document>("trunks")
+        .delete_one(doc! { "_id": "t1" })
+        .await
+        .unwrap();
+
+    // Spegnimento senza conferma: 409 `restart_required` su `confirm_restart`.
+    for body in [
+        json!({"enabled": false}),
+        json!({"enabled": false, "confirm_restart": false}),
+    ] {
+        let reply = send(&fx, Method::PATCH, ROUTE, Some(body.clone())).await;
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(reply.code(), "restart_required", "{body}");
+        assert_eq!(reply.field().as_deref(), Some("confirm_restart"));
+        assert_eq!(
+            reply.message(),
+            yggdrasil_server::services::sip_tls::RESTART_REQUIRED
+        );
+    }
+
+    // Riavvio non confermato in tempo: 503 col messaggio di oggi.
+    let reply = put_enabled(&fx, false, true).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.code(), "unavailable");
+    assert_eq!(
+        reply.message(),
+        yggdrasil_server::services::sip_tls::RESTART_UNCONFIRMED
+    );
+    let _seen = fake_supervisor(&fx);
+    assert_eq!(put_enabled(&fx, false, true).await.status, StatusCode::OK);
+
+    // Rigenerazione non riuscita: 500 `operation_failed` col testo fisso.
+    set_mode(&fx.config_dir, 0o500);
+    let reply = enable(&fx).await;
+    set_mode(&fx.config_dir, 0o700);
+    assert_eq!(
+        reply.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.code(), "operation_failed");
+    assert_eq!(
+        reply.message(),
+        yggdrasil_server::services::sip_tls::GENERATION_FAILED
+    );
+    let config_dir = fx.config_dir.to_string_lossy().into_owned();
+    assert!(!reply.body.contains(&config_dir), "{}", reply.body);
+}
+
+/// La ricarica non vuole un corpo (422); senza fonte 422 senza campo; con la
+/// fonte 200 con lo stato.
+#[tokio::test]
+async fn reload_no_body_200() {
+    {
+        let fx = fixture(None).await;
+        let reply = send(&fx, Method::POST, RELOAD, None).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(reply.code(), "validation");
+        assert_eq!(reply.field(), None);
+        assert_eq!(
+            reply.message(),
+            yggdrasil_server::services::sip_tls::NO_SOURCE
+        );
+    }
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    let reply = send(&fx, Method::POST, RELOAD, Some(json!({"x": 1}))).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.code(), "validation");
+    assert!(active_short(&fx).await.is_none());
+    assert!(audit(&fx).await.is_empty());
+    let reply = send(&fx, Method::POST, RELOAD, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let short = active_short(&fx).await.unwrap();
+    assert_eq!(reply.json()["active"]["short"], json!(short));
+    assert_eq!(reply.json()["enabled"], json!(false));
+}
+
+/// Voci d'audit: `sip_tls.enable`, `sip_tls.disable` e `sip_tls.reload`
+/// (solo se riesce), con l'amministratore e l'IP della richiesta.
+#[tokio::test]
+async fn audit_entries() {
+    let pem = new_pair();
+    let fx = fixture(Some(&pem)).await;
+    let _seen = fake_supervisor(&fx);
+    assert_eq!(enable(&fx).await.status, StatusCode::OK);
+    assert_eq!(
+        send(&fx, Method::POST, RELOAD, None).await.status,
+        StatusCode::OK
+    );
+    // Ricarica non riuscita (coppia rotta): nessuna voce.
+    let other = new_pair();
+    write_source(
+        &fx.cert_path,
+        &fx.key_path,
+        &Pem {
+            cert: other.cert.clone(),
+            key: pem.key.clone(),
+        },
+    );
+    assert_eq!(
+        send(&fx, Method::POST, RELOAD, None).await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    write_source(&fx.cert_path, &fx.key_path, &pem);
+    assert_eq!(put_enabled(&fx, false, true).await.status, StatusCode::OK);
+    let entries = audit(&fx).await;
+    let wanted: Vec<&str> = entries
+        .iter()
+        .map(|e| e.action.as_str())
+        .filter(|action| *action != platform_audit::SIP_TLS_CERT_CHANGED)
+        .collect();
+    assert_eq!(
+        wanted,
+        [
+            platform_audit::SIP_TLS_ENABLE,
+            platform_audit::SIP_TLS_RELOAD,
+            platform_audit::SIP_TLS_DISABLE
+        ]
+    );
+    let admin = entries[0].user.clone();
+    assert_ne!(admin, "sistema");
+    for entry in &entries {
+        assert_eq!(entry.user, admin, "{entry:?}");
+        assert_eq!(entry.ip.as_deref(), Some(OWN_IP), "{entry:?}");
+    }
+}
+
+/// Le tre rotte nel documento OpenAPI, con 401 su tutte e 403 sulle
+/// scritture, senza 429.
+#[tokio::test]
+async fn openapi_lists_routes_and_schemas() {
+    let document = serde_json::to_value(yggdrasil_server::api_v1::openapi()).unwrap();
+    for (method, path, write) in [
+        ("get", ROUTE, false),
+        ("patch", ROUTE, true),
+        ("post", RELOAD, true),
+    ] {
+        let operation = &document["paths"][path][method];
+        assert!(operation.is_object(), "{method} {path} assente");
+        assert_eq!(operation["tags"], json!(["platform"]), "{method} {path}");
+        let responses = operation["responses"].as_object().unwrap();
+        assert!(responses.contains_key("401"), "{method} {path}");
+        assert_eq!(responses.contains_key("403"), write, "{method} {path}");
+        assert!(!responses.contains_key("429"), "{method} {path}");
+    }
+    let schemas = &document["components"]["schemas"];
+    for name in [
+        "SipTlsStatus",
+        "ActiveCertView",
+        "LastErrorView",
+        "TenantTlsUse",
+        "SipTlsPatchBody",
+    ] {
+        assert!(schemas[name].is_object(), "schema {name} assente");
+    }
+    assert!(schemas["SipTlsPatchBody"]["properties"]["confirm_restart"].is_object());
 }

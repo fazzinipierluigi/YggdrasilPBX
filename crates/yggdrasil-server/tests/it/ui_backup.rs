@@ -7,7 +7,9 @@
 //! - la chiave di recupero esce solo dalla server function dopo la conferma
 //!   (audit `backup.key.view`), mai nell'HTML; «Ho salvato la chiave» toglie
 //!   l'avviso;
-//! - il download è la rotta REST del Task 6 con la sessione del pannello;
+//! - il download è la rotta interna del pannello
+//!   (`panel_files::platform_router`, spec 8b §12) con la sessione del
+//!   pannello, anche senza `ClientAddr`, con gli errori in testo semplice;
 //! - gli errori sono i testi condivisi (`yggdrasil_ui::backup`).
 
 use crate::common;
@@ -184,9 +186,12 @@ async fn fixture() -> Fixture {
             .await
             .unwrap();
     let platform = signed_cookie(&state, PLATFORM_SESSION_COOKIE_NAME, session.token);
-    // Pannello e REST insieme, come in `main.rs`; il client è `x-test-ip`.
+    // Pannello e rotte interne di piattaforma insieme, come in `app.rs`; il
+    // client è `x-test-ip`.
     let router = ui::router(state.clone())
-        .merge(yggdrasil_server::backup::rest::router(state.clone()))
+        .merge(yggdrasil_server::panel_files::platform_router(
+            state.clone(),
+        ))
         .layer(axum::middleware::from_fn(
             |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
                 let client = request
@@ -635,7 +640,7 @@ async fn key_saved_removes_the_warning() {
 // ------------------------------------------------- download e cancellazione ----
 
 #[tokio::test]
-async fn download_uses_the_rest_route_with_the_panel_session() {
+async fn download_uses_the_panel_route_with_the_panel_session() {
     let fx = fixture().await;
     let name = backup_now(&fx).await;
     let href = format!("/platform/backup/file/{name}");
@@ -645,9 +650,81 @@ async fn download_uses_the_rest_route_with_the_panel_session() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.body, std::fs::read(fx.dir.join(&name)).unwrap());
     assert_eq!(actions(&audit(&fx).await), ["backup.download"]);
+    assert_eq!(audit(&fx).await[0].ip.as_deref(), Some(OWN_IP));
     // Senza sessione, niente file.
     let reply = get(&fx, &href, "").await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+/// La rotta del pannello è un `GET`: passa anche senza `ClientAddr`, con
+/// l'audit senza IP.
+#[tokio::test]
+async fn panel_download_without_client_addr_audits_without_ip() {
+    let fx = fixture().await;
+    let name = backup_now(&fx).await;
+    let reply = send(
+        &fx,
+        axum::http::Request::builder()
+            .uri(format!("/platform/backup/file/{name}"))
+            .header(header::COOKIE, &fx.platform)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.body, std::fs::read(fx.dir.join(&name)).unwrap());
+    let entries = audit(&fx).await;
+    assert_eq!(actions(&entries), ["backup.download"]);
+    assert_eq!(entries[0].ip, None);
+}
+
+/// Gli errori della rotta del pannello restano quelli di prima, in testo
+/// semplice (il browser apre il link): nome non valido 400, file assente
+/// 404; nessuna voce d'audit.
+#[tokio::test]
+async fn panel_download_errors_are_plain_text() {
+    let fx = fixture().await;
+    for (uri, status) in [
+        ("/platform/backup/file/..", StatusCode::BAD_REQUEST),
+        (
+            "/platform/backup/file/chiavi.age-identity",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/platform/backup/file/yggdrasil-20200101-000000-manuale.yggbak",
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let response = fx
+            .router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &fx.platform)
+                    .header("x-test-ip", OWN_IP)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{uri}");
+        let kind = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .map(|value| value.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        assert!(!kind.contains("json"), "{uri}: {kind}");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&text).is_err(),
+            "{uri}: {text}"
+        );
+    }
+    assert!(audit(&fx).await.is_empty());
 }
 
 #[tokio::test]

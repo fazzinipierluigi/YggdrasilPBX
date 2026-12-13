@@ -28,7 +28,11 @@
 //! - `POST /platform/firmware` e `POST /platform/firmware/check` (caricamento
 //!   con `XmlHttpRequest` e controllo preventivo della pagina dei firmware,
 //!   spec Fase 4 pezzo 8a §17): in [`platform_router`], con la sola sessione
-//!   della piattaforma e `require_client_addr`, senza `DefaultBodyLimit`.
+//!   della piattaforma e `require_client_addr`, senza `DefaultBodyLimit`;
+//! - `GET /platform/backup/file/{nome}` (link «Scarica» della pagina dei
+//!   backup, spec Fase 4 pezzo 8b §12): in [`platform_router`], anche senza
+//!   `ClientAddr` (audit senza IP), errori in testo semplice; lo streaming è
+//!   quello della v1 ([`crate::backup::download`]).
 //!
 //! Le sei rotte dei file (spec Fase 4, pezzo 7b, §16) venivano dai moduli
 //! REST di audio, registrazioni e caselle vocali, tolti: stessi percorsi,
@@ -183,6 +187,12 @@ inventory::submit! {
     PanelRoute {
         route: "POST /platform/firmware",
         reason: "caricamento con XmlHttpRequest della pagina dei firmware (corpo grezzo, senza limite del corpo): il browser usa il cookie della piattaforma",
+    }
+}
+inventory::submit! {
+    PanelRoute {
+        route: "GET /platform/backup/file/{nome}",
+        reason: "link «Scarica» della pagina dei backup: il browser scarica il file con il cookie della piattaforma",
     }
 }
 inventory::submit! {
@@ -761,10 +771,27 @@ async fn firmware_upload(
         .into_response())
 }
 
-/// Le due rotte interne di piattaforma (caricamento e controllo dei
-/// firmware), con la sessione della piattaforma e l'indirizzo del client
-/// come le altre scritture di piattaforma. Il caricamento non ha
-/// `DefaultBodyLimit`: il limite lo applica il servizio mentre legge.
+/// Link «Scarica» della pagina dei backup (spec 8b §12): il file in
+/// streaming, con gli errori in testo semplice come prima. Un `GET` passa
+/// anche senza `ClientAddr`: l'audit `backup.download` resta senza IP.
+async fn backup_download(
+    State(state): State<AppState>,
+    Extension(admin): Extension<PlatformAdminId>,
+    client: Option<Extension<ClientAddr>>,
+    Path(name): Path<String>,
+) -> Result<Response, ServiceError> {
+    let ctx = PlatformCtx {
+        admin,
+        ip: client.map(|Extension(ClientAddr(ip))| ip),
+    };
+    crate::backup::download::stream_backup(&state, &ctx, &name).await
+}
+
+/// Le rotte interne di piattaforma (caricamento e controllo dei firmware,
+/// download dei backup), con la sessione della piattaforma e l'indirizzo
+/// del client come le altre scritture di piattaforma (`require_client_addr`
+/// lascia passare i `GET`). Il caricamento non ha `DefaultBodyLimit`: il
+/// limite lo applica il servizio mentre legge.
 pub fn platform_router(state: AppState) -> Router {
     Router::new()
         .route(
@@ -772,6 +799,7 @@ pub fn platform_router(state: AppState) -> Router {
             post(firmware_upload.layer(DefaultBodyLimit::disable())),
         )
         .route("/platform/firmware/check", post(firmware_check))
+        .route("/platform/backup/file/{nome}", get(backup_download))
         .layer(middleware::from_fn(
             crate::platform_auth::require_client_addr,
         ))
