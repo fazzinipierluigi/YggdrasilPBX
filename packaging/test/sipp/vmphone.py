@@ -5,7 +5,7 @@ conferenze).
 Eseguito nel container SIPp dei telefoni con `run.sh pystart`. SIPp non sa
 tenere viva una registrazione con la MWI fuori dialogo mentre fa altre
 chiamate, né mandare DTMF RFC 4733 a tempo dentro un flusso RTP continuo:
-questo telefono (come quelli di packaging/test/sipp/spike-voicemail/spike.py
+questo telefono (come quelli della prova spike-voicemail, nella storia di git
 e di attended.py) resta acceso per tutta la sezione e riceve i comandi uno
 alla volta da `run.sh ctl`.
 

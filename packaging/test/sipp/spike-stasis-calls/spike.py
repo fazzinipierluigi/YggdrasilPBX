@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prova delle chiamate degli interni in Stasis (Fase 4, pezzo 4, Task 1).
 
-Telefoni del tenant «acme» (UA SIP minimo su UDP, come spike-services):
+Telefoni del tenant «acme» (UA SIP minimo su UDP):
 A = acme-100 (5071), B = acme-101 (5072), C = acme-102 (5073); trunk «prov»
 su 127.0.0.2:5074 (T). Il driver ARI fa la parte dell'applicazione
 `yggdrasil-calls` della spec (§6.2, §8.2) e registra, su un secondo WebSocket

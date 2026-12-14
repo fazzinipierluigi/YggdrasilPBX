@@ -4,7 +4,8 @@
 Eseguito nel container SIPp dei telefoni con `run.sh pystart`. SIPp lega una
 chiamata a un solo Call-ID: il trasferimento assistito richiede invece due
 dialoghi e, nel Refer-To, i tag del secondo scelti da Asterisk (come il
-telefono della prova di packaging/test/sipp/spike-services/spike.py).
+telefono della prova spike-services, tolta dal repository: resta nella
+storia di git).
 
 Il telefono è già registrato (register.xml, Contact sulla porta --port):
   1. aspetta una chiamata in arrivo e risponde (dialogo 1);

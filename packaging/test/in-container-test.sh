@@ -4938,9 +4938,6 @@ vkp() {
     vk_seq=$((vk_seq + 1))
     sipp_relay prov ctl pv "$vk_seq" "$@"
 }
-vk_count() {
-    sipp_count tel "$1" "$2"
-}
 # vk_inbox <tenant> <casella> <cartella>: quanti messaggi (file .txt).
 vk_msgs() {
     find "$vm_spool/tenant-$1/$2/$3" -maxdepth 1 -name 'msg*.txt' 2>/dev/null | wc -l
@@ -10088,9 +10085,6 @@ tr_close_time=$(date +%s)
 ui_status=$(v1d tr-rigenera PATCH /api/v1/extensions/187 "$acme_cookie" '{"display_name":"Cifrato 187 rigenerato","outbound_caller_id":null}')
 check "PATCH /api/v1/extensions/187 (rigenera la configurazione) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito dopo la modifica, entro 30 s" wait_for 30 reload_ok_since "$tr_close_time"
-tr_closed_section() {
-    sed -n "/^\[$tenant_slug-188\]$/,/^$/p" "$tr_pjsip"
-}
 check "pjsip.conf: l'endpoint di 188 è chiuso (nessun auth né aors, deny = 0.0.0.0/0.0.0.0) entro 20 s" \
     wait_for 20 sh -c 'test "$(sed -n "/^\[$1-188\]$/,/^$/p" "$2" | grep -c -e "^auth =" -e "^aors =" || true)" = "0" && sed -n "/^\[$1-188\]$/,/^$/p" "$2" | grep -qxF "deny = 0.0.0.0/0.0.0.0"' sh "$tenant_slug" "$tr_pjsip"
 check "pjsip.conf: nessuna sezione auth né aor di 188 (nessuna password nel file)" \
@@ -15308,9 +15302,6 @@ f4c_tok() {
 # f4c_get <nome> <espressione Python su d>: valore dal corpo JSON.
 f4c_get() {
     json_get "/root/ui-f4c-$1.body" "$2"
-}
-f4c_code() {
-    f4c_get "$1" 'd["error"]["code"]'
 }
 # f4c_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
 # nulla.

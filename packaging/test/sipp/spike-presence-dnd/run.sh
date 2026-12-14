@@ -13,7 +13,8 @@
 # packaging/test/sipp/spike-presence-dnd/out/ (ignorata da git), le fixture
 # in out/fixtures/. Ogni fatto verificato stampa PASS o FAIL; il codice
 # d'uscita è 1 se c'è un FAIL.
-# Il `docker build` scarica pacchetti Debian: serve la rete, oppure la cache
+# Il `docker build` (../Dockerfile.spike, comune alle prove che generano
+# fixture) scarica pacchetti Debian: serve la rete, oppure la cache
 # dell'immagine. La prova gira senza rete, in un container col nome legato al
 # PID, tolto alla fine (--rm).
 set -euo pipefail
@@ -26,7 +27,7 @@ tarball="$root/asterisk-build/dist/asterisk-${ASTERISK_VERSION}-linux-x86_64.tar
 [ -f "$tarball" ] || { echo "tarball assente: $tarball" >&2; exit 1; }
 
 image=yggdrasil-spike-presence-dnd:latest
-docker build -q --build-arg BASE="$DEBIAN_IMAGE" -t "$image" "$here" > /dev/null
+docker build -q --build-arg BASE="$DEBIAN_IMAGE" -f "$here/../Dockerfile.spike" -t "$image" "$here" > /dev/null
 
 out="$here/out"
 rm -rf "$out"
