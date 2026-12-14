@@ -25182,6 +25182,11 @@ check "la sezione [$f4n_web_a] sparisce da pjsip.conf" test "$(f4n_conf_section_
 # Il ricaricamento di res_pjsip può lasciare l'oggetto già caricato (senza contatti):
 # basta che sia offline o assente; la sezione sparita da pjsip.conf è il controllo sopra.
 check "l'endpoint $f4n_web_a è offline o assente in Asterisk dopo il ricaricamento, entro 30 s" wait_for 30 f4n_web_is "$f4n_web_a" offline assente
+check "l'endpoint $f4n_web_a non ha contatti in Asterisk entro 30 s" wait_for 30 eval '[ "$(f4n_contacts "$f4n_web_a")" = "0" ]'
+# La vecchia password (/root/f4n-pw-2, quella della rotazione del caso 11) non deve
+# restare in pjsip.conf: senza la sezione auth nessun REGISTER può più firmare con essa.
+check "la vecchia password di $f4n_web_a non è più in pjsip.conf (nessuna riga la contiene)" \
+    test "$(grep -cF -f /root/f4n-pw-2 /etc/yggdrasil/asterisk/pjsip.conf || true)" = "0"
 check "extension.state di $f4n_ext_a ha devices.browser falso entro 10 s" \
     wait_for 10 f4n_ev_state "$f4n_ext_a" "s.get('devices', {}).get('browser') is False"
 f4n_sip_stop m3
