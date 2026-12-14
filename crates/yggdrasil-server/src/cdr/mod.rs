@@ -5,4 +5,5 @@
 //! del pannello (`panel_files`).
 
 pub mod collector;
+pub mod numbers;
 pub mod writer;

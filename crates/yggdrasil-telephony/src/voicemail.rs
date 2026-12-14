@@ -609,6 +609,29 @@ pub async fn enqueue_notification(
     }
 }
 
+/// Le chiavi di `keys` che hanno già un avviso (in coda, spedito, fallito o
+/// «non configurato»), con un solo `find {$in}`.
+pub async fn notified_keys(
+    db: &Database,
+    keys: &[String],
+) -> Result<std::collections::HashSet<String>, TelephonyError> {
+    let mut found = std::collections::HashSet::new();
+    if keys.is_empty() {
+        return Ok(found);
+    }
+    let mut cursor = db
+        .collection::<mongodb::bson::Document>(VOICEMAIL_NOTIFICATIONS_COLLECTION)
+        .find(doc! { "key": { "$in": keys } })
+        .projection(doc! { "_id": 0, "key": 1 })
+        .await?;
+    while let Some(row) = cursor.try_next().await? {
+        if let Ok(key) = row.get_str("key") {
+            found.insert(key.to_string());
+        }
+    }
+    Ok(found)
+}
+
 /// Avvisi da spedire a `now`, dal più vecchio.
 pub async fn due_notifications(
     db: &Database,

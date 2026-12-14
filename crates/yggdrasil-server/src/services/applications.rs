@@ -305,6 +305,17 @@ async fn find_app(db: &Database, id: &str) -> Result<ApplicationDoc, ServiceErro
         .ok_or(ServiceError::NotFound)
 }
 
+/// Grant dell'applicazione (tutti i moduli concedibili, come in
+/// [`ApplicationView::grants`]) con la sola lettura del documento: niente
+/// token. `NotFound` se non c'è.
+pub(crate) async fn application_grants(
+    tenant: &TenantContext,
+    id: &str,
+) -> Result<Vec<GrantEntry>, ServiceError> {
+    let app = find_app(&tenant.db, id).await?;
+    Ok(full_grants(&app.grants))
+}
+
 /// Livello di ogni modulo concedibile, nell'ordine di `Module::ALL`.
 fn full_grants(grants: &[GrantEntry]) -> Vec<GrantEntry> {
     Module::ALL

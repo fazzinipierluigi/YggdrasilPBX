@@ -419,6 +419,25 @@ async fn view_of(
     Ok(build_view(webhook, grants, pending, DateTime::now()))
 }
 
+/// Viste di più webhook, con le consegne in attesa contate in una sola
+/// aggregazione.
+async fn views_of(
+    tenant: &TenantContext,
+    webhooks: Vec<WebhookDoc>,
+    grants: &[GrantEntry],
+) -> Result<Vec<WebhookView>, ServiceError> {
+    let ids: Vec<String> = webhooks.iter().map(|webhook| webhook.id.clone()).collect();
+    let pending = store::count_pending_many(&tenant.db, &ids).await?;
+    let now = DateTime::now();
+    Ok(webhooks
+        .into_iter()
+        .map(|webhook| {
+            let count = pending.get(&webhook.id).copied().unwrap_or(0);
+            build_view(webhook, grants, count, now)
+        })
+        .collect())
+}
+
 /// Voce del registro per una consegna.
 pub fn delivery_summary(delivery: &DeliveryDoc) -> DeliverySummary {
     DeliverySummary {
@@ -473,11 +492,11 @@ async fn find_webhook(
 
 /// I webhook dell'applicazione, dal più vecchio.
 pub async fn list_webhooks(
-    state: &AppState,
+    _state: &AppState,
     tenant: &TenantContext,
     app_id: &str,
 ) -> Result<Vec<WebhookView>, ServiceError> {
-    let app = applications::get_application(state, tenant, app_id).await?;
+    let grants = applications::application_grants(tenant, app_id).await?;
     let docs: Vec<WebhookDoc> = store::webhooks(&tenant.db)
         .find(doc! { "app_id": app_id })
         .sort(doc! { "created_at": 1, "_id": 1 })
@@ -486,29 +505,25 @@ pub async fn list_webhooks(
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let mut views = Vec::with_capacity(docs.len());
-    for webhook in docs {
-        views.push(view_of(tenant, webhook, &app.grants).await?);
-    }
-    Ok(views)
+    views_of(tenant, docs, &grants).await
 }
 
 /// Dettaglio di un webhook dell'applicazione (mai il segreto).
 pub async fn get_webhook(
-    state: &AppState,
+    _state: &AppState,
     tenant: &TenantContext,
     app_id: &str,
     webhook_id: &str,
 ) -> Result<WebhookView, ServiceError> {
-    let app = applications::get_application(state, tenant, app_id).await?;
+    let grants = applications::application_grants(tenant, app_id).await?;
     let webhook = find_webhook(tenant, app_id, webhook_id).await?;
-    view_of(tenant, webhook, &app.grants).await
+    view_of(tenant, webhook, &grants).await
 }
 
 /// Registro delle consegne, dal più recente. `status` e `event_type` sono
 /// testi del filtro: uno sconosciuto è `Invalid` sul campo.
 pub async fn list_deliveries(
-    state: &AppState,
+    _state: &AppState,
     tenant: &TenantContext,
     app_id: &str,
     webhook_id: &str,
@@ -516,7 +531,7 @@ pub async fn list_deliveries(
     event_type: Option<String>,
     page: PageRequest,
 ) -> Result<Page<DeliverySummary>, ServiceError> {
-    applications::get_application(state, tenant, app_id).await?;
+    applications::application_grants(tenant, app_id).await?;
     find_webhook(tenant, app_id, webhook_id).await?;
     let status = status
         .map(|text| {
@@ -547,14 +562,14 @@ pub async fn list_deliveries(
 
 /// Dettaglio di una consegna; la busta solo secondo `numbers_visible`.
 pub async fn get_delivery(
-    state: &AppState,
+    _state: &AppState,
     tenant: &TenantContext,
     numbers_visible: bool,
     app_id: &str,
     webhook_id: &str,
     delivery_id: &str,
 ) -> Result<DeliveryDetail, ServiceError> {
-    applications::get_application(state, tenant, app_id).await?;
+    applications::application_grants(tenant, app_id).await?;
     find_webhook(tenant, app_id, webhook_id).await?;
     let delivery = store::find_delivery(&tenant.db, webhook_id, delivery_id).await?;
     Ok(delivery_detail(delivery, numbers_visible))

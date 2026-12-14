@@ -20,9 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
 use yggdrasil_telephony::TelephonyError;
-use yggdrasil_telephony::recording::{
-    RECORDINGS_COLLECTION, RecordingMeta, delete_recording, mark_missing,
-};
+use yggdrasil_telephony::recording::{RECORDINGS_COLLECTION, RecordingMeta, mark_missing};
 use yggdrasil_telephony::settings::get_settings;
 
 /// Ogni quanto gira la pulizia.
@@ -54,6 +52,8 @@ const BATCH: i64 = 500;
 const MAX_BATCHES: usize = 100;
 /// File visitati al massimo per giro nella ricerca degli orfani.
 const MAX_ORPHAN_SCAN: usize = 50_000;
+/// File orfani candidati cercati fra i metadati con un solo `find`.
+const ORPHAN_CHUNK: usize = 500;
 
 /// Slug del tenant dal nome del suo database (`tenant_<slug>`).
 fn slug_of(db: &Database) -> Option<String> {
@@ -92,50 +92,125 @@ pub async fn purge_tenant(
         if batch.is_empty() {
             break;
         }
-        for meta in batch {
-            let path = tenant_audio_file(root, &slug, &meta.file);
-            let mut counted = (0, 0);
-            match &path {
-                Some(path) => match std::fs::remove_file(path) {
-                    Ok(()) => counted.0 = 1,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => counted.1 = 1,
-                    Err(_) => {
-                        tracing::warn!(
-                            tenant = slug,
-                            id = meta.id,
-                            "registrazioni: file scaduto non cancellato"
-                        );
-                        skipped.push(meta.id);
-                        continue;
-                    }
-                },
-                None => {
+        // File tolti fuori dal runtime; poi i metadati in un solo
+        // `delete_many`.
+        let removals = {
+            let (root, tenant) = (root.to_path_buf(), slug.clone());
+            match tokio::task::spawn_blocking(move || remove_expired_files(&root, &tenant, batch))
+                .await
+            {
+                Ok(removals) => removals,
+                Err(_) => {
                     tracing::warn!(
                         tenant = slug,
-                        id = meta.id,
-                        "registrazioni: percorso fuori dal tenant"
+                        "registrazioni: cancellazione dei file interrotta"
                     );
-                    counted.1 = 1;
+                    break;
                 }
             }
-            if delete_recording(db, &meta.id).await.is_err() {
-                tracing::warn!(
-                    tenant = slug,
-                    id = meta.id,
-                    "registrazioni: metadati non cancellati"
-                );
-                skipped.push(meta.id);
-                continue;
-            }
-            report.deleted += counted.0;
-            report.missing += counted.1;
-            if let Some(path) = path {
-                remove_empty_dirs(root, &slug, &path);
+        };
+        let mut removed = Vec::with_capacity(removals.len());
+        for removal in removals {
+            match removal.outcome {
+                Removal::Failed => {
+                    tracing::warn!(
+                        tenant = slug,
+                        id = removal.id,
+                        "registrazioni: file scaduto non cancellato"
+                    );
+                    skipped.push(removal.id);
+                }
+                Removal::OutsideTenant => {
+                    tracing::warn!(
+                        tenant = slug,
+                        id = removal.id,
+                        "registrazioni: percorso fuori dal tenant"
+                    );
+                    removed.push(removal);
+                }
+                Removal::Deleted | Removal::Missing => removed.push(removal),
             }
         }
+        if removed.is_empty() {
+            continue;
+        }
+        let ids: Vec<&str> = removed.iter().map(|removal| removal.id.as_str()).collect();
+        if collection
+            .delete_many(doc! { "_id": { "$in": &ids } })
+            .await
+            .is_err()
+        {
+            for removal in removed {
+                tracing::warn!(
+                    tenant = slug,
+                    id = removal.id,
+                    "registrazioni: metadati non cancellati"
+                );
+                skipped.push(removal.id);
+            }
+            continue;
+        }
+        let mut emptied = Vec::new();
+        for removal in removed {
+            match removal.outcome {
+                Removal::Deleted => report.deleted += 1,
+                _ => report.missing += 1,
+            }
+            emptied.extend(removal.path);
+        }
+        let (root, tenant) = (root.to_path_buf(), slug.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            for path in emptied {
+                remove_empty_dirs(&root, &tenant, &path);
+            }
+        })
+        .await;
     }
     report.orphans = purge_orphans(db, root, &slug, limit).await;
     Ok(report)
+}
+
+/// Esito della cancellazione del file di una registrazione scaduta.
+enum Removal {
+    /// File cancellato.
+    Deleted,
+    /// Il file non c'era già più.
+    Missing,
+    /// Percorso fuori dalla cartella del tenant: il file non si tocca.
+    OutsideTenant,
+    /// File non cancellato: la registrazione resta per il giro dopo.
+    Failed,
+}
+
+struct RemovedFile {
+    id: String,
+    /// Il file, per togliere le cartelle rimaste vuote.
+    path: Option<PathBuf>,
+    outcome: Removal,
+}
+
+/// Cancella dal disco i file delle registrazioni di un lotto (sincrono: va
+/// chiamata con `spawn_blocking`).
+fn remove_expired_files(root: &Path, slug: &str, batch: Vec<RecordingMeta>) -> Vec<RemovedFile> {
+    batch
+        .into_iter()
+        .map(|meta| {
+            let path = tenant_audio_file(root, slug, &meta.file);
+            let outcome = match &path {
+                Some(path) => match std::fs::remove_file(path) {
+                    Ok(()) => Removal::Deleted,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Removal::Missing,
+                    Err(_) => Removal::Failed,
+                },
+                None => Removal::OutsideTenant,
+            };
+            RemovedFile {
+                id: meta.id,
+                path,
+                outcome,
+            }
+        })
+        .collect()
 }
 
 /// Cancella i `.wav` di `root/<slug>` modificati prima di `limit_ms` che non
@@ -159,27 +234,53 @@ async fn purge_orphans(db: &Database, root: &Path, slug: &str, limit_ms: i64) ->
         .await
         .unwrap_or_default()
     };
-    let mut removed = 0;
     let collection = db.collection::<mongodb::bson::Document>(RECORDINGS_COLLECTION);
-    for path in candidates {
-        let Some(relative) = path
-            .strip_prefix(root)
-            .ok()
-            .and_then(|p| p.to_str())
-            .map(str::to_string)
-        else {
+    let candidates: Vec<(PathBuf, String)> = candidates
+        .into_iter()
+        .filter_map(|path| {
+            let relative = path.strip_prefix(root).ok()?.to_str()?.to_string();
+            Some((path, relative))
+        })
+        .collect();
+    let mut orphans = Vec::new();
+    for chunk in candidates.chunks(ORPHAN_CHUNK) {
+        let files: Vec<&str> = chunk.iter().map(|(_, file)| file.as_str()).collect();
+        let known = match collection
+            .find(doc! { "file": { "$in": &files } })
+            .projection(doc! { "_id": 0, "file": 1 })
+            .await
+        {
+            Ok(cursor) => cursor.try_collect::<Vec<_>>().await,
+            Err(error) => Err(error),
+        };
+        // Metadati illeggibili: nessun file del blocco si tocca.
+        let Ok(known) = known else {
             continue;
         };
-        match collection.count_documents(doc! { "file": &relative }).await {
-            Ok(0) => {}
-            _ => continue,
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-            remove_empty_dirs(root, slug, &path);
-        }
+        let known: std::collections::HashSet<&str> = known
+            .iter()
+            .filter_map(|row| row.get_str("file").ok())
+            .collect();
+        orphans.extend(
+            chunk
+                .iter()
+                .filter(|(_, file)| !known.contains(file.as_str()))
+                .map(|(path, _)| path.clone()),
+        );
     }
-    removed
+    let (root, slug) = (root.to_path_buf(), slug.to_string());
+    tokio::task::spawn_blocking(move || {
+        let mut removed = 0;
+        for path in orphans {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+                remove_empty_dirs(&root, &slug, &path);
+            }
+        }
+        removed
+    })
+    .await
+    .unwrap_or(0)
 }
 
 /// Un giorno in millisecondi.

@@ -18,9 +18,13 @@
 //!   che il campo esistesse riceve `email_since` alla prima scansione.
 //! - **Osservatore e scansione di sicurezza.** `notify` sulle cartelle
 //!   `INBOX` è solo un segnale veloce: ogni evento, dopo una breve attesa
-//!   perché `app_voicemail` finisca di spostare i file, fa una scansione
-//!   completa. In più la scansione gira ogni [`SCAN_EVERY`]: un evento perso
-//!   non perde mai un avviso.
+//!   perché `app_voicemail` finisca di spostare i file, scansiona le sole
+//!   caselle dei percorsi ricevuti ([`scan_mailbox`]; un percorso che non si
+//!   riconosce fa la scansione completa). In più la scansione completa gira
+//!   ogni [`SCAN_EVERY`]: un evento perso non perde mai un avviso.
+//! - **Accodamento.** Per casella, un solo `find {$in}` sulle chiavi dei
+//!   messaggi ([`notified_keys`]) e un insert per i soli messaggi senza
+//!   avviso.
 //! - **Spedizione.** [`deliver_due`] spedisce gli avvisi dovuti dalla coda
 //!   persistente, in un task per tenant: un server SMTP che non risponde
 //!   ferma solo gli avvisi del suo tenant. Errore: ritenta dopo
@@ -37,6 +41,7 @@
 
 use crate::voicemail::mailer::{Attachment, OutgoingMail, resolve_smtp, send_mail};
 use crate::voicemail::spool::{self, Mailbox};
+use mongodb::Database;
 use mongodb::bson::DateTime;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Component, Path, PathBuf};
@@ -48,8 +53,9 @@ use yggdrasil_db::{MongoContext, TenantSlug};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::settings::{EmailMeta, get_email_template, get_settings, render_template};
 use yggdrasil_telephony::voicemail::{
-    MessageMeta, VoicemailNotification, due_notifications, enqueue_notification, get_box,
-    init_email_since, list_boxes, mark_failed, mark_not_configured, mark_retry, mark_sent,
+    MessageMeta, VoicemailBox, VoicemailNotification, due_notifications, enqueue_notification,
+    get_box, init_email_since, list_boxes, mark_failed, mark_not_configured, mark_retry, mark_sent,
+    notified_keys,
 };
 
 /// Scansione di sicurezza dello spool.
@@ -127,36 +133,79 @@ pub async fn scan_tenant(
     let db = mongo.tenant(tenant);
     let mut enqueued = 0;
     for mailbox in list_boxes(&db).await? {
-        if !mailbox.enabled || mailbox.email.is_none() {
+        enqueued += scan_box(&db, spool_root, tenant, &mailbox).await?;
+    }
+    Ok(enqueued)
+}
+
+/// Come [`scan_tenant`], per la sola casella `number` del tenant (un evento
+/// dello spool la tocca): niente se il tenant non è attivo o la casella non
+/// c'è. Restituisce quanti avvisi ha accodato.
+pub async fn scan_mailbox(
+    mongo: &MongoContext,
+    spool_root: &Path,
+    tenant: &TenantSlug,
+    number: &str,
+) -> Result<usize, NotifyError> {
+    let active = yggdrasil_db::get_tenant(mongo, tenant)
+        .await
+        .map_err(|error| NotifyError::Db(TelephonyError::from(error)))?
+        .is_some_and(|document| document.status == yggdrasil_db::TenantStatus::Active);
+    if !active {
+        return Ok(0);
+    }
+    let db = mongo.tenant(tenant);
+    match get_box(&db, number).await? {
+        Some(mailbox) => scan_box(&db, spool_root, tenant, &mailbox).await,
+        None => Ok(0),
+    }
+}
+
+/// Accoda gli avvisi dei messaggi nuovi di una casella, se è attiva e ha
+/// l'email: un solo `find {$in}` sulle chiavi dei messaggi e un insert per i
+/// soli messaggi senza avviso (l'indice unico resta la garanzia contro le
+/// corse).
+async fn scan_box(
+    db: &Database,
+    spool_root: &Path,
+    tenant: &TenantSlug,
+    mailbox: &VoicemailBox,
+) -> Result<usize, NotifyError> {
+    if !mailbox.enabled || mailbox.email.is_none() {
+        return Ok(0);
+    }
+    let since = match mailbox.email_since {
+        Some(since) => since,
+        None => {
+            let now = DateTime::now();
+            init_email_since(db, &mailbox.extension, now).await?;
+            now
+        }
+    };
+    let since_s = since.timestamp_millis().div_euclid(1000);
+    let Ok(spool_box) = Mailbox::new(spool_root, tenant.as_str(), &mailbox.extension) else {
+        // Interno non fatto di sole cifre: non ha spool.
+        return Ok(0);
+    };
+    let messages: Vec<spool::VmMessage> = blocking(move || spool::list(&spool_box))
+        .await?
+        .into_iter()
+        .filter(|message| message.origtime.timestamp_millis().div_euclid(1000) >= since_s)
+        .collect();
+    let keys: Vec<String> = messages.iter().map(|message| message.id.clone()).collect();
+    let known = notified_keys(db, &keys).await?;
+    let mut enqueued = 0;
+    for message in messages {
+        if known.contains(&message.id) {
             continue;
         }
-        let since = match mailbox.email_since {
-            Some(since) => since,
-            None => {
-                let now = DateTime::now();
-                init_email_since(&db, &mailbox.extension, now).await?;
-                now
-            }
+        let meta = MessageMeta {
+            origtime: message.origtime.timestamp_millis().div_euclid(1000),
+            callerid: message.caller,
+            duration_s: message.duration_s,
         };
-        let since_s = since.timestamp_millis().div_euclid(1000);
-        let Ok(spool_box) = Mailbox::new(spool_root, tenant.as_str(), &mailbox.extension) else {
-            // Interno non fatto di sole cifre: non ha spool.
-            continue;
-        };
-        let messages = blocking(move || spool::list(&spool_box)).await?;
-        for message in messages {
-            let origtime_s = message.origtime.timestamp_millis().div_euclid(1000);
-            if origtime_s < since_s {
-                continue;
-            }
-            let meta = MessageMeta {
-                origtime: origtime_s,
-                callerid: message.caller,
-                duration_s: message.duration_s,
-            };
-            if enqueue_notification(&db, &message.id, &mailbox.extension, &meta).await? {
-                enqueued += 1;
-            }
+        if enqueue_notification(db, &message.id, &mailbox.extension, &meta).await? {
+            enqueued += 1;
         }
     }
     Ok(enqueued)
@@ -440,6 +489,44 @@ impl Deliveries {
     }
 }
 
+/// Caselle toccate dagli eventi dello spool dall'ultima scansione mirata.
+#[derive(Default)]
+struct Touched {
+    /// (slug, numero della casella).
+    boxes: std::collections::BTreeSet<(String, String)>,
+    /// Un evento con un percorso che non si riconosce: scansione completa.
+    unknown: bool,
+}
+
+/// Slug e numero della casella da un percorso dello spool
+/// (`<radice>/tenant-<slug>/<numero>/INBOX/...`).
+fn mailbox_of(spool_root: &Path, path: &Path) -> Option<(String, String)> {
+    let mut parts = path.strip_prefix(spool_root).ok()?.components();
+    let Some(Component::Normal(tenant)) = parts.next() else {
+        return None;
+    };
+    let Some(Component::Normal(number)) = parts.next() else {
+        return None;
+    };
+    let slug = tenant.to_str()?.strip_prefix("tenant-")?;
+    Some((slug.to_string(), number.to_str()?.to_string()))
+}
+
+/// Scansione delle sole caselle toccate. Gli errori restano nel log.
+async fn scan_touched(mongo: &MongoContext, spool_root: &Path, boxes: Vec<(String, String)>) {
+    for (slug, number) in boxes {
+        let Ok(tenant) = TenantSlug::parse(&slug) else {
+            continue;
+        };
+        if let Err(error) = scan_mailbox(mongo, spool_root, &tenant, &number).await {
+            tracing::warn!(
+                "tenant {}: scansione della casella vocale per gli avvisi non riuscita: {error}",
+                tenant.as_str()
+            );
+        }
+    }
+}
+
 async fn active_tenants(mongo: &MongoContext) -> Vec<TenantSlug> {
     match yggdrasil_db::list_active_tenants(mongo).await {
         Ok(tenants) => tenants
@@ -474,15 +561,36 @@ fn touches_inbox(event: &notify::Event) -> bool {
 
 /// Osservatore ricorsivo della radice dello spool; `None` se la radice non
 /// c'è ancora (la crea Asterisk) o l'osservatore non parte.
-fn start_watcher(spool_root: &Path, wake: Arc<tokio::sync::Notify>) -> Option<RecommendedWatcher> {
+fn start_watcher(
+    spool_root: &Path,
+    wake: Arc<tokio::sync::Notify>,
+    touched: Arc<std::sync::Mutex<Touched>>,
+) -> Option<RecommendedWatcher> {
     if !spool_root.is_dir() {
         return None;
     }
+    let root = spool_root.to_path_buf();
     let handler = move |event: notify::Result<notify::Event>| {
         // Un errore dell'osservatore non perde avvisi: c'è la scansione.
-        if event.is_ok_and(|event| touches_inbox(&event)) {
-            wake.notify_one();
+        let Ok(event) = event else {
+            return;
+        };
+        if !touches_inbox(&event) {
+            return;
         }
+        // Un lucchetto avvelenato (mai: nessun panico lo tiene) diventa una
+        // scansione completa dal lato del task.
+        if let Ok(mut touched) = touched.lock() {
+            for path in &event.paths {
+                match mailbox_of(&root, path) {
+                    Some(mailbox) => {
+                        touched.boxes.insert(mailbox);
+                    }
+                    None => touched.unknown = true,
+                }
+            }
+        }
+        wake.notify_one();
     };
     // Solo creazioni, modifiche e rimozioni: il predefinito di notify 9
     // aggiunge aperture e chiusure.
@@ -514,15 +622,18 @@ pub async fn run_voicemail_notifier(
     shutdown: CancellationToken,
 ) {
     let wake = Arc::new(tokio::sync::Notify::new());
+    let touched = Arc::new(std::sync::Mutex::new(Touched::default()));
     let retry_delays: Arc<[Duration]> = config.retry_delays.clone().into();
     let mut deliveries = Deliveries::default();
     let mut watcher: Option<RecommendedWatcher> = None;
     let mut watcher_failed = false;
     let mut next_scan = Instant::now();
     let mut next_deliver = Instant::now();
+    // Caselle da scansionare al prossimo giro, dagli eventi dello spool.
+    let mut mailboxes: Vec<(String, String)> = Vec::new();
     loop {
         if watcher.is_none() && !watcher_failed && spool_root.is_dir() {
-            watcher = start_watcher(&spool_root, wake.clone());
+            watcher = start_watcher(&spool_root, wake.clone(), touched.clone());
             // Un osservatore che non parte non si riprova a ogni giro: il
             // log lo ha detto una volta, la scansione resta.
             watcher_failed = watcher.is_none();
@@ -530,10 +641,13 @@ pub async fn run_voicemail_notifier(
         let now = Instant::now();
         let scan = now >= next_scan;
         if scan || now >= next_deliver {
+            let boxes = std::mem::take(&mut mailboxes);
             let stopped = {
                 let work = async {
                     if scan {
                         scan_all(&mongo, &spool_root).await;
+                    } else if !boxes.is_empty() {
+                        scan_touched(&mongo, &spool_root, boxes).await;
                     }
                     deliveries.start(&mongo, &spool_root, &retry_delays).await;
                 };
@@ -565,7 +679,20 @@ pub async fn run_voicemail_notifier(
                     () = shutdown.cancelled() => true,
                     () = tokio::time::sleep(config.settle) => false,
                 };
-                next_scan = Instant::now();
+                // Le caselle toccate fino a qui (anche durante l'attesa).
+                let taken = match touched.lock() {
+                    Ok(mut touched) => std::mem::take(&mut *touched),
+                    Err(_) => Touched {
+                        unknown: true,
+                        ..Touched::default()
+                    },
+                };
+                if taken.unknown {
+                    next_scan = Instant::now();
+                } else {
+                    mailboxes.extend(taken.boxes);
+                    next_deliver = Instant::now();
+                }
                 stopped
             }
         };
@@ -578,7 +705,7 @@ pub async fn run_voicemail_notifier(
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_content_type, touches_inbox};
+    use super::{audio_content_type, mailbox_of, touches_inbox};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -628,6 +755,25 @@ mod tests {
             created,
             "/s/tenant-acme/100/Old/msg0000.txt"
         )));
+    }
+
+    #[test]
+    fn event_path_gives_the_mailbox() {
+        let root = Path::new("/s");
+        assert_eq!(
+            mailbox_of(root, Path::new("/s/tenant-acme/100/INBOX/msg0000.txt")),
+            Some(("acme".to_string(), "100".to_string()))
+        );
+        assert_eq!(
+            mailbox_of(root, Path::new("/s/tenant-acme/100/INBOX")),
+            Some(("acme".to_string(), "100".to_string()))
+        );
+        assert_eq!(mailbox_of(root, Path::new("/s/altro/100/INBOX")), None);
+        assert_eq!(
+            mailbox_of(root, Path::new("/x/tenant-acme/100/INBOX")),
+            None
+        );
+        assert_eq!(mailbox_of(root, Path::new("/s/tenant-acme")), None);
     }
 
     #[test]

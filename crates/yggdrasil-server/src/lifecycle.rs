@@ -117,10 +117,12 @@ pub async fn run_with_asterisk(
     // Gli eventi ARI passano prima dalle postazioni condivise (specchio di
     // AstDB, riallineamento a ogni connessione) e poi, invariati, alla
     // diramazione: prima al registro chiamate, poi agli eventi in tempo
-    // reale.
+    // reale. Le uscite della diramazione portano `Arc<CallEvent>`: un evento
+    // non si copia per ciascuna.
     let (call_events_tx, hotdesk_rx) = tokio::sync::mpsc::unbounded_channel();
     let (fan_tx, fan_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (cdr_tx, call_events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (cdr_tx, call_events_rx) =
+        tokio::sync::mpsc::unbounded_channel::<std::sync::Arc<yggdrasil_ari::CallEvent>>();
     let (live_calls_tx, live_calls_rx) = tokio::sync::mpsc::unbounded_channel();
     let (extensions_tx, extensions_rx) = tokio::sync::mpsc::unbounded_channel();
     let (presence_tx, presence_rx) = tokio::sync::mpsc::unbounded_channel();

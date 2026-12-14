@@ -3,6 +3,8 @@
 //! stato atteso e mai un `upsert` (ruling P6): una consegna chiusa resta
 //! chiusa e una cancellata non rinasce.
 
+use std::collections::HashMap;
+
 use futures::TryStreamExt;
 use mongodb::bson::{Bson, DateTime, Document, doc};
 use mongodb::options::ReturnDocument;
@@ -76,6 +78,42 @@ pub async fn count_pending(db: &Database, webhook_id: &str) -> Result<u64, Servi
         )
         .await
         .map_err(ServiceError::internal)
+}
+
+/// Consegne `pending` di più webhook con una sola aggregazione (`$match` su
+/// `webhook_id` e `status`, coperto dall'indice `(webhook_id, status)`, poi
+/// `$group`). Un webhook senza consegne in attesa non compare.
+pub async fn count_pending_many(
+    db: &Database,
+    ids: &[String],
+) -> Result<HashMap<String, u64>, ServiceError> {
+    let mut counts = HashMap::new();
+    if ids.is_empty() {
+        return Ok(counts);
+    }
+    let mut cursor = db
+        .collection::<Document>(WEBHOOK_DELIVERIES_COLLECTION)
+        .aggregate(vec![
+            doc! { "$match": {
+                "webhook_id": { "$in": ids },
+                "status": DeliveryStatus::Pending.as_str(),
+            } },
+            doc! { "$group": { "_id": "$webhook_id", "count": { "$sum": 1 } } },
+        ])
+        .await
+        .map_err(ServiceError::internal)?;
+    while let Some(row) = cursor.try_next().await.map_err(ServiceError::internal)? {
+        let Ok(id) = row.get_str("_id") else {
+            continue;
+        };
+        let count = match row.get("count") {
+            Some(Bson::Int32(n)) => u64::try_from(*n).unwrap_or(0),
+            Some(Bson::Int64(n)) => u64::try_from(*n).unwrap_or(0),
+            _ => 0,
+        };
+        counts.insert(id.to_string(), count);
+    }
+    Ok(counts)
 }
 
 /// Chiude `cancelled` con `error` le consegne `pending` del webhook;

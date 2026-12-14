@@ -281,12 +281,14 @@ fn drop_application_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>>
 }
 
 /// Migrazione 5: webhook (cercati per applicazione) e consegne (registro per
-/// webhook, ripresa all'avvio per stato, scadenza dopo 7 giorni).
+/// webhook, ripresa all'avvio per stato, conteggio delle `pending` per
+/// webhook, scadenza dopo 7 giorni).
 /// Idempotente come la 4.
 fn create_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     use crate::webhook::{
         DELIVERY_PENDING_INDEX, DELIVERY_REGISTRY_INDEX, DELIVERY_TTL_INDEX, DELIVERY_TTL_SECONDS,
-        WEBHOOK_APP_INDEX, WEBHOOK_DELIVERIES_COLLECTION, WEBHOOKS_COLLECTION,
+        DELIVERY_WEBHOOK_STATUS_INDEX, WEBHOOK_APP_INDEX, WEBHOOK_DELIVERIES_COLLECTION,
+        WEBHOOKS_COLLECTION,
     };
     Box::pin(async move {
         db.collection::<Document>(WEBHOOKS_COLLECTION)
@@ -329,6 +331,18 @@ fn create_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
         deliveries
             .create_index(
                 IndexModel::builder()
+                    .keys(doc! { "webhook_id": 1, "status": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .name(DELIVERY_WEBHOOK_STATUS_INDEX.to_string())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        deliveries
+            .create_index(
+                IndexModel::builder()
                     .keys(doc! { "created_at": 1 })
                     .options(
                         IndexOptions::builder()
@@ -345,11 +359,12 @@ fn create_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
-/// Toglie i quattro indici; i documenti restano.
+/// Toglie i cinque indici; i documenti restano.
 fn drop_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     use crate::webhook::{
-        DELIVERY_PENDING_INDEX, DELIVERY_REGISTRY_INDEX, DELIVERY_TTL_INDEX, WEBHOOK_APP_INDEX,
-        WEBHOOK_DELIVERIES_COLLECTION, WEBHOOKS_COLLECTION,
+        DELIVERY_PENDING_INDEX, DELIVERY_REGISTRY_INDEX, DELIVERY_TTL_INDEX,
+        DELIVERY_WEBHOOK_STATUS_INDEX, WEBHOOK_APP_INDEX, WEBHOOK_DELIVERIES_COLLECTION,
+        WEBHOOKS_COLLECTION,
     };
     Box::pin(async move {
         db.collection::<Document>(WEBHOOKS_COLLECTION)
@@ -359,6 +374,7 @@ fn drop_webhook_indexes(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
         for name in [
             DELIVERY_REGISTRY_INDEX,
             DELIVERY_PENDING_INDEX,
+            DELIVERY_WEBHOOK_STATUS_INDEX,
             DELIVERY_TTL_INDEX,
         ] {
             deliveries.drop_index(name).await?;

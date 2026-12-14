@@ -20,6 +20,8 @@ pub const WEBHOOK_APP_INDEX: &str = "app_id_1";
 pub const DELIVERY_REGISTRY_INDEX: &str = "webhook_id_1_created_at_-1__id_-1";
 /// Indice della ripresa all'avvio: consegne per stato e prossimo tentativo.
 pub const DELIVERY_PENDING_INDEX: &str = "status_1_next_attempt_at_1";
+/// Indice del conteggio delle consegne in attesa per webhook.
+pub const DELIVERY_WEBHOOK_STATUS_INDEX: &str = "webhook_id_1_status_1";
 /// Indice TTL sulla data di creazione delle consegne.
 pub const DELIVERY_TTL_INDEX: &str = "created_at_1";
 /// Conservazione delle consegne: 7 giorni dalla creazione.

@@ -8,13 +8,16 @@
 //! dashboard.
 
 use crate::services::active_calls::{known_calls, tenant_calls};
+use crate::services::extensions;
 use crate::services::platform_trunks::list_ip_trunks;
 use crate::services::registration::{self, Registration, RegistrationStates};
-use crate::services::{extensions, queues, routes, trunks};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_auth::STATO_LETTURA;
 use crate::ui_manage::{TenantGuard, app_state, require_platform, tenant_guard};
-use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode};
+use mongodb::bson::{Document, doc};
+use yggdrasil_telephony::queue::QUEUES_COLLECTION;
+use yggdrasil_telephony::route::{INBOUND_ROUTES_COLLECTION, OUTBOUND_ROUTES_COLLECTION};
+use yggdrasil_telephony::trunk::{TRUNKS_COLLECTION, TrunkApproval, TrunkAuthMode};
 use yggdrasil_ui::server::{
     AccessLevel, Counted, ExtensionCounts, ManageFuture, PlatformCounts, PlatformTrunkCounts,
     RouteCounts, TenantCounts, TrunkCounts,
@@ -35,6 +38,23 @@ fn counted<T, E: std::fmt::Display>(outcome: Result<T, E>) -> Counted<T> {
     }
 }
 
+/// Documenti di `collection` nel database del tenant che rispondono a
+/// `filter`, senza leggerli.
+async fn count_in(
+    context: &TenantContext,
+    collection: &str,
+    filter: Document,
+) -> Result<u32, mongodb::error::Error> {
+    let total = context
+        .db
+        .collection::<Document>(collection)
+        .count_documents(filter)
+        .await?;
+    Ok(u32::try_from(total).unwrap_or(u32::MAX))
+}
+
+/// Gli interni si leggono interi, non solo i numeri: un documento che non
+/// si legge rende il riquadro "non disponibile", come nell'elenco.
 async fn extension_counts(state: &AppState, context: &TenantContext) -> Counted<ExtensionCounts> {
     let list = match extensions::list_extensions(state, context).await {
         Ok(list) => list,
@@ -54,41 +74,38 @@ async fn extension_counts(state: &AppState, context: &TenantContext) -> Counted<
     })
 }
 
-async fn trunk_counts(state: &AppState, context: &TenantContext) -> Counted<TrunkCounts> {
-    counted(
-        trunks::list_trunks(state, context)
-            .await
-            .map(|list| {
-                let ip_with = |approval: TrunkApproval| {
-                    count(
-                        list.iter()
-                            .filter(|trunk| {
-                                trunk.auth_mode == TrunkAuthMode::Ip
-                                    && trunk.approval.unwrap_or(TrunkApproval::Pending) == approval
-                            })
-                            .count(),
-                    )
-                };
-                TrunkCounts {
-                    total: count(list.len()),
-                    pending: ip_with(TrunkApproval::Pending),
-                    rejected: ip_with(TrunkApproval::Rejected),
-                }
-            })
-            .map_err(|error| format!("{error:?}")),
-    )
+async fn trunk_counts(context: &TenantContext) -> Counted<TrunkCounts> {
+    let ip = TrunkAuthMode::Ip.as_storage_str();
+    let approved = TrunkApproval::Approved.as_storage_str();
+    let rejected = TrunkApproval::Rejected.as_storage_str();
+    // Un trunk `ip` senza approvazione (scritto prima della migrazione v2) è
+    // in attesa.
+    let read = tokio::try_join!(
+        count_in(context, TRUNKS_COLLECTION, doc! {}),
+        count_in(
+            context,
+            TRUNKS_COLLECTION,
+            doc! { "auth_mode": ip, "approval": { "$nin": [approved, rejected] } },
+        ),
+        count_in(
+            context,
+            TRUNKS_COLLECTION,
+            doc! { "auth_mode": ip, "approval": rejected },
+        ),
+    );
+    counted(read.map(|(total, pending, rejected)| TrunkCounts {
+        total,
+        pending,
+        rejected,
+    }))
 }
 
-async fn route_counts(state: &AppState, context: &TenantContext) -> Counted<RouteCounts> {
-    let outbound = routes::list_outbound_routes(state, context).await;
-    let inbound = routes::list_inbound_routes(state, context).await;
-    counted(match (outbound, inbound) {
-        (Ok(outbound), Ok(inbound)) => Ok(RouteCounts {
-            outbound: count(outbound.len()),
-            inbound: count(inbound.len()),
-        }),
-        (Err(error), _) | (_, Err(error)) => Err(format!("{error:?}")),
-    })
+async fn route_counts(context: &TenantContext) -> Counted<RouteCounts> {
+    let read = tokio::try_join!(
+        count_in(context, OUTBOUND_ROUTES_COLLECTION, doc! {}),
+        count_in(context, INBOUND_ROUTES_COLLECTION, doc! {}),
+    );
+    counted(read.map(|(outbound, inbound)| RouteCounts { outbound, inbound }))
 }
 
 /// Canali del tenant (`Some`) o di tutta la piattaforma (`None`); il
@@ -117,36 +134,46 @@ pub fn tenant_dashboard_counts(tenant: String) -> ManageFuture<TenantCounts> {
         } = tenant_guard(&tenant, Some(STATO_LETTURA)).await?;
         let permissions = crate::ui_auth::ui_permissions(&principal.roles, principal.elevated);
         let visible = |level: AccessLevel| level >= AccessLevel::Elenco;
-        let extensions = if visible(permissions.extensions) {
-            Some(extension_counts(&state, &context).await)
-        } else {
-            None
-        };
-        let queues = if visible(permissions.queues) {
-            Some(counted(
-                queues::list_queues(&state, &context)
-                    .await
-                    .map(|list| count(list.len()))
-                    .map_err(|error| format!("{error:?}")),
-            ))
-        } else {
-            None
-        };
-        let trunks = if visible(permissions.trunks) {
-            Some(trunk_counts(&state, &context).await)
-        } else {
-            None
-        };
-        let routes = if visible(permissions.routes) {
-            Some(route_counts(&state, &context).await)
-        } else {
-            None
-        };
-        let calls = if visible(permissions.active_calls) {
-            Some(call_count(&state, Some(&context)).await)
-        } else {
-            None
-        };
+        // I riquadri si leggono insieme; ognuno solo se visibile.
+        let (extensions, queues, trunks, routes, calls) = tokio::join!(
+            async {
+                if visible(permissions.extensions) {
+                    Some(extension_counts(&state, &context).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if visible(permissions.queues) {
+                    Some(counted(
+                        count_in(&context, QUEUES_COLLECTION, doc! {}).await,
+                    ))
+                } else {
+                    None
+                }
+            },
+            async {
+                if visible(permissions.trunks) {
+                    Some(trunk_counts(&context).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if visible(permissions.routes) {
+                    Some(route_counts(&context).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if visible(permissions.active_calls) {
+                    Some(call_count(&state, Some(&context)).await)
+                } else {
+                    None
+                }
+            },
+        );
         Ok(TenantCounts {
             extensions,
             queues,

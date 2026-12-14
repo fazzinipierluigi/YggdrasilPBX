@@ -870,3 +870,158 @@ async fn input_without_transport_keeps_it() {
     );
     assert!(!set_trunk_tls(&db, "nope", None, None, true).await.unwrap());
 }
+
+/// L'istantanea letta una volta e le regole pure (`host_holders`) danno gli
+/// stessi trunk di `ensure_host_available`, per ogni trunk, modo e ambito, su
+/// 3 tenant con lo stesso host in trunk `ip` in attesa, approvati e
+/// rifiutati e in trunk con registrazione.
+#[tokio::test]
+async fn host_holders_matches_ensure_host_available() {
+    use yggdrasil_db::{TenantDocument, TenantStatus};
+    use yggdrasil_telephony::trunk::{
+        HostHolder, HostScope, ensure_host_available, host_holders, trunk_snapshot,
+    };
+
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    for (slug, status) in [
+        ("alfa", TenantStatus::Active),
+        ("beta", TenantStatus::Active),
+        ("gamma", TenantStatus::Suspended),
+    ] {
+        ctx.control()
+            .collection::<TenantDocument>("tenants")
+            .insert_one(TenantDocument {
+                slug: slug.to_string(),
+                display_name: slug.to_string(),
+                status,
+                created_at: DateTime::now(),
+            })
+            .await
+            .unwrap();
+    }
+    let alfa = ctx.tenant(&TenantSlug::parse("alfa").unwrap());
+    let beta = ctx.tenant(&TenantSlug::parse("beta").unwrap());
+    let gamma = ctx.tenant(&TenantSlug::parse("gamma").unwrap());
+    let host = "203.0.113.5";
+    let ip = ip_options();
+    // alfa: ip in attesa sull'host, registrazione sull'host.
+    create_trunk_with_options(&alfa, "attesa", "A", host, 5060, "", "", &ip)
+        .await
+        .unwrap();
+    create_trunk(&alfa, "reg", "R", host, 5060, "u", "p")
+        .await
+        .unwrap();
+    // beta: ip approvato sull'host, ip su un altro host, registrazione
+    // altrove con il nome in maiuscolo.
+    create_trunk_with_options(&beta, "approvato", "B", host, 5060, "", "", &ip)
+        .await
+        .unwrap();
+    assert!(approve_trunk(&beta, "approvato", host, 5060).await.unwrap());
+    create_trunk_with_options(&beta, "altro", "B2", "203.0.113.9", 5060, "", "", &ip)
+        .await
+        .unwrap();
+    create_trunk(&beta, "prov", "P", "SIP.Provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+    // gamma: ip rifiutato sull'host, registrazione sullo stesso provider.
+    create_trunk_with_options(&gamma, "rifiutato", "G", host, 5060, "", "", &ip)
+        .await
+        .unwrap();
+    assert!(reject_trunk(&gamma, "rifiutato", Some("no")).await.unwrap());
+    create_trunk(&gamma, "prov", "P", "sip.provider.test", 5060, "u", "p")
+        .await
+        .unwrap();
+
+    let snapshot = trunk_snapshot(ctx).await.unwrap();
+    assert_eq!(snapshot.len(), 3);
+    let holder = |tenant: &str, name: &str, auth_mode: TrunkAuthMode| HostHolder {
+        tenant: tenant.to_string(),
+        name: name.to_string(),
+        auth_mode,
+    };
+    let mut checked = 0;
+    for (tenant, trunks) in &snapshot {
+        for trunk in trunks {
+            for auth_mode in [TrunkAuthMode::Ip, TrunkAuthMode::Registration] {
+                for scope in [HostScope::TenantWrite, HostScope::Approval] {
+                    let expected = ensure_host_available(
+                        ctx,
+                        tenant,
+                        &trunk.name,
+                        &trunk.host,
+                        auth_mode,
+                        scope,
+                    )
+                    .await
+                    .unwrap();
+                    let pure = host_holders(
+                        &snapshot,
+                        tenant,
+                        &trunk.name,
+                        &trunk.host,
+                        auth_mode,
+                        scope,
+                    );
+                    assert_eq!(
+                        pure,
+                        expected,
+                        "{}/{} {auth_mode:?} {scope:?}",
+                        tenant.as_str(),
+                        trunk.name
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 7 * 4);
+
+    // Approvazione del trunk in attesa di alfa: lo bloccano il suo trunk con
+    // registrazione e l'ip approvato di beta, non il rifiutato di gamma.
+    let alfa_slug = TenantSlug::parse("alfa").unwrap();
+    assert_eq!(
+        host_holders(
+            &snapshot,
+            &alfa_slug,
+            "attesa",
+            host,
+            TrunkAuthMode::Ip,
+            HostScope::Approval,
+        ),
+        vec![
+            holder("alfa", "reg", TrunkAuthMode::Registration),
+            holder("beta", "approvato", TrunkAuthMode::Ip),
+        ]
+    );
+    // Il tenant che scrive un trunk `ip` vede solo i suoi.
+    assert_eq!(
+        host_holders(
+            &snapshot,
+            &alfa_slug,
+            "nuovo",
+            host,
+            TrunkAuthMode::Ip,
+            HostScope::TenantWrite,
+        ),
+        vec![
+            holder("alfa", "attesa", TrunkAuthMode::Ip),
+            holder("alfa", "reg", TrunkAuthMode::Registration),
+        ]
+    );
+    // Con registrazione, fra tenant, solo gli ip approvati.
+    assert_eq!(
+        host_holders(
+            &snapshot,
+            &TenantSlug::parse("gamma").unwrap(),
+            "prov",
+            host,
+            TrunkAuthMode::Registration,
+            HostScope::TenantWrite,
+        ),
+        vec![
+            holder("beta", "approvato", TrunkAuthMode::Ip),
+            holder("gamma", "rifiutato", TrunkAuthMode::Ip),
+        ]
+    );
+}
