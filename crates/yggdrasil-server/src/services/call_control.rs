@@ -414,8 +414,19 @@ fn registered(
 }
 
 /// `extension` è una parte della chiamata secondo l'istantanea degli eventi
-/// (chi chiama, chi è chiamato, chi ha risposto) o ha messo in attesa.
+/// (chi chiama, chi è chiamato, chi ha risposto, chi l'ha ricevuta da un
+/// trasferimento: `transferred_in`) o l'ha messa in attesa (`held_by` del
+/// registro). Chi l'ha lasciata trasferendola (`transferred_out`) non lo è
+/// più, anche se il registro conserva ancora il suo `held_by` (per esempio
+/// un trasferimento con consultazione completato con l'originale in attesa).
 fn is_party(handle: &CallHandle, full: Option<&Value>, extension: &str) -> bool {
+    let transferred_out = full
+        .and_then(|call| call.get("transferred_out"))
+        .and_then(Value::as_array)
+        .is_some_and(|out| out.iter().any(|n| n.as_str() == Some(extension)));
+    if transferred_out {
+        return false;
+    }
     handle.held_by.as_deref() == Some(extension)
         || full.is_some_and(|call| in_snapshot(call, extension))
 }
@@ -1030,6 +1041,41 @@ pub(crate) mod tests {
         assert!(in_snapshot(&before, "212"));
         before.as_object_mut().unwrap().remove("transferred_out");
         assert!(in_snapshot(&before, "212"));
+    }
+
+    /// Chi ha messo in attesa e poi ha trasferito (per esempio completando
+    /// un trasferimento con consultazione con l'originale ancora in attesa)
+    /// non è più una parte, anche se il registro conserva `held_by`: vince
+    /// `transferred_out`. Senza trasferimento `held_by` basta.
+    #[test]
+    fn transferer_holding_is_not_a_party() {
+        let extension = |n: &str| serde_json::json!({"kind": "extension", "number": n});
+        let handle = CallHandle {
+            tenant: "acme".to_string(),
+            linkedid: "ygg-c2c-1".to_string(),
+            bridge_id: String::new(),
+            caller_channel: String::new(),
+            leg_channel: String::new(),
+            answered: true,
+            origin: CallOrigin::ClickToCall,
+            state: ControlState::Talking,
+            held_by: Some("212".to_string()),
+            consultation: None,
+        };
+        let mut call = serde_json::json!({
+            "id": "ygg-c2c-1",
+            "caller": extension("215"),
+            "callee": extension("213"),
+            "answered_by": "213",
+        });
+        // In attesa da 212, che non è né chi chiama né chi è chiamato.
+        assert!(is_party(&handle, Some(&call), "212"));
+        assert!(is_party(&handle, None, "212"));
+        call["transferred_out"] = serde_json::json!(["212"]);
+        call["transferred_in"] = serde_json::json!(["214"]);
+        assert!(!is_party(&handle, Some(&call), "212"));
+        assert!(is_party(&handle, Some(&call), "213"));
+        assert!(is_party(&handle, Some(&call), "214"));
     }
 
     #[test]
