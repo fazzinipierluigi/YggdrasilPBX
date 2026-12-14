@@ -28,28 +28,23 @@ mod tests {
     const EXCEPTIONS: &[(&str, &str, &str)] = &[
         ("events/ws.rs", "seq_of", "id di un evento `<boot>-<seq>`"),
         (
-            "cdr/collector.rs",
+            "cdr/collector/mod.rs",
             "page_caller_key",
             "id di un telefono del paging `ygg-pm-{canale}-{n}`",
         ),
         (
-            "cdr/collector.rs",
-            "local_app_context",
-            "context di un canale `Local`",
-        ),
-        (
-            "cdr/collector.rs",
-            "server_leg_slug",
-            "context di un canale `Local`",
-        ),
-        (
-            "cdr/collector.rs",
-            "mobile_owner",
+            "cdr/collector/names.rs",
+            "local_context",
             "context di un canale `Local`",
         ),
         (
             "cdr/writer.rs",
             "c2c_tenant_of",
+            "context di un canale `Local`",
+        ),
+        (
+            "calls/reconcile.rs",
+            "slug_of_leg_name",
             "context di un canale `Local`",
         ),
     ];
