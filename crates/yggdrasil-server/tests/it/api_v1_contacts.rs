@@ -950,10 +950,14 @@ async fn regeneration_only_on_zero_crossing_and_mode() {
     };
     assert_eq!(put("se_manca").await.status, StatusCode::OK);
     assert!(!reloaded(&fx.state).await, "sempre -> se_manca");
+    // Senza contatti il nome dalla rubrica è già spento: la configurazione
+    // non cambia, e solo un file mancante mostra la rigenerazione (T-01).
+    crate::config_v1::expect_regeneration(&fx.state);
     put("mai").await;
     assert!(reloaded(&fx.state).await, "verso mai");
     put("mai").await;
     assert!(!reloaded(&fx.state).await, "mai -> mai");
+    crate::config_v1::expect_regeneration(&fx.state);
     put("sempre").await;
     assert!(reloaded(&fx.state).await, "da mai");
     let id = create(&fx, json!({"first_name": "Tre"})).await.json()["id"]

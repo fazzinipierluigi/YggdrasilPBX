@@ -1285,6 +1285,7 @@ async fn patch_one_reload() {
     .await;
 
     let counter = ReloadCounter::start(state).await;
+    crate::config_v1::expect_regeneration(state);
     let info = sounds::patch(
         state,
         acme,

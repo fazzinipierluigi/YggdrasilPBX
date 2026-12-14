@@ -362,6 +362,14 @@ pub(crate) async fn send_raw(
 /// scritture notificano prima di rispondere, questo è solo un margine.
 const RELOAD_WAIT: Duration = Duration::from_millis(200);
 
+/// Toglie un file generato (`queues.conf`): la prossima generazione lo
+/// riscrive e notifica il reload. Il reload parte solo se un file cambia
+/// (revisione del codice, T-01): così una prova vede che la generazione c'è
+/// stata anche quando la scrittura non cambia la configurazione.
+pub(crate) fn expect_regeneration(state: &AppState) {
+    let _ = std::fs::remove_file(state.asterisk_config_dir.join("queues.conf"));
+}
+
 /// C'è stata almeno una notifica di reload (consumata qui). «Nessuna
 /// notifica» si prova con questa; «una notifica sola» con
 /// [`ReloadCounter`], perché `Notify` tiene al più un permesso e due

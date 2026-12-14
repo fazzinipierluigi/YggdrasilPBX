@@ -113,6 +113,7 @@ mod self_routes;
 mod serve;
 mod services;
 mod services_fake;
+mod services_regenerate;
 mod setup_host;
 mod setup_redirect;
 mod setup_wizard;
