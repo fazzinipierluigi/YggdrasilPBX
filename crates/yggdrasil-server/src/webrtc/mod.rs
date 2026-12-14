@@ -20,7 +20,7 @@ pub mod sip;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -193,6 +193,46 @@ fn claim(key: &UserKey, id: u64) -> Claim {
             },
         );
     Claim { replaced, previous }
+}
+
+/// Turni delle prese in carico per utente: claim, audit e conferma (o
+/// ritiro) di un'apertura non si intrecciano con quelli di un'altra apertura
+/// dello stesso utente. La voce sparisce quando nessuno la usa.
+static TURNS: LazyLock<Mutex<HashMap<UserKey, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(Default::default);
+
+/// La presa in carico della connessione `id`, nel turno dell'utente:
+/// `claim`, poi `record(took_over)` (l'audit), poi la conferma che chiude la
+/// precedente con 4409 o, se `record` dà `false`, il ritiro che la rimette
+/// al suo posto. Restituisce il segnale della propria chiusura; `None` se
+/// l'audit non è stato scritto.
+async fn take_over(
+    key: &UserKey,
+    id: u64,
+    record: impl AsyncFnOnce(bool) -> bool,
+) -> Option<CancellationToken> {
+    let turn = TURNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(key.clone())
+        .or_default()
+        .clone();
+    let token = {
+        let _turn = turn.lock().await;
+        let claim = claim(key, id);
+        if record(claim.took_over()).await {
+            Some(claim.confirm())
+        } else {
+            claim.undo(key, id);
+            None
+        }
+    };
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    // Solo la mappa e questa apertura lo tengono: nessuno aspetta il turno.
+    if Arc::strong_count(&turn) == 2 {
+        turns.remove(key);
+    }
+    token
 }
 
 /// Una presa in carico in attesa dell'audit.
@@ -471,26 +511,22 @@ impl Connection {
         // La presa in carico si prepara, l'audit si scrive, e solo dopo la
         // finestra precedente chiude con 4409: se l'audit non si scrive la
         // precedente resta la connessione attiva.
-        let claim = claim(&self.key, self.id);
-        let subject = format!(
-            "extension {} ip {} replaced {}",
-            self.number,
-            self.ip,
-            claim.took_over()
-        );
-        if audit::record(&self.ctx.db, &self.user_id, WEBRTC_CONNECT, &subject)
-            .await
-            .is_err()
-        {
+        let (db, user_id, number, ip) = (&self.ctx.db, &self.user_id, &self.number, &self.ip);
+        let recorded = take_over(&self.key, self.id, async |took_over| {
+            let subject = format!("extension {number} ip {ip} replaced {took_over}");
+            audit::record(db, user_id, WEBRTC_CONNECT, &subject)
+                .await
+                .is_ok()
+        })
+        .await;
+        let Some(replaced) = recorded else {
             tracing::error!(
                 "SIP del browser: connessione {}: audit dell'apertura non scritto",
                 self.id
             );
-            claim.undo(&self.key, self.id);
             // Come un Asterisk che non risponde: il client ritenta.
             return Err(Some(UPSTREAM_UNAVAILABLE));
-        }
-        let replaced = claim.confirm();
+        };
         let shutdown = self.state.shutdown.clone();
         let start = Instant::now();
         let mut last_frame = start;
@@ -736,6 +772,52 @@ mod tests {
         release(&key, 3);
         assert!(!claim(&key, 4).took_over());
         release(&key, 4);
+    }
+
+    /// Tre aperture concorrenti dello stesso utente, con l'audit di quella
+    /// di mezzo che fallisce mentre la terza aspetta: alla fine resta una
+    /// sola connessione viva e registrata, la prima chiude con 4409, la
+    /// seconda non entra mai; nessun turno resta in memoria.
+    #[tokio::test]
+    async fn take_over_serialized_three_opens() {
+        let key = ("take-over-test".to_string(), "u1".to_string());
+        let first = take_over(&key, 1, async |took_over| !took_over)
+            .await
+            .expect("prima apertura");
+        let (middle_started, started) = tokio::sync::oneshot::channel();
+        let middle = {
+            let key = key.clone();
+            tokio::spawn(async move {
+                take_over(&key, 2, async |_| {
+                    let _ = middle_started.send(());
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    false
+                })
+                .await
+            })
+        };
+        started.await.unwrap();
+        let third = {
+            let key = key.clone();
+            tokio::spawn(async move { take_over(&key, 3, async |took_over| took_over).await })
+        };
+        assert!(middle.await.unwrap().is_none());
+        let third = third.await.unwrap().expect("terza apertura");
+        assert!(
+            first.is_cancelled(),
+            "la prima resta viva fuori dal registro"
+        );
+        assert!(!third.is_cancelled());
+        let active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(active.get(&key).map(|active| active.id), Some(3));
+        drop(active);
+        release(&key, 3);
+        assert!(
+            !TURNS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&key)
+        );
     }
 
     #[test]
