@@ -5352,6 +5352,8 @@ giro rifatto per intero è passato. Suite della workspace (`packaging/dev/test.s
 verdi (1 saltato). `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings`
 puliti.
 
+Correzione dopo il `--all`: `ui_auth::tests::cti_server_fns_declared` contava 15 server function `ui.cti.*` e il percorso `/api/ui_cti_{azione}`; con `ui_webrtc_config` (voluta, percorso `/api/ui_webrtc_config`) sono 16; corretti il conteggio e l'eccezione del percorso, `ui_auth` 22/22 verdi.
+
 Esito e dubbi: **16s non provata** (kernel 7.3.5-arch1-1 dell'host e moduli 7.3.8: la prova di
 riavvio dell'Asterisk non è affidabile); `shellcheck` non è installato, quindi gli script nuovi sono
 controllati solo con `bash -n`. Prova visiva: nessuna (nessuna pagina usa il campo prima di 12b).
@@ -5535,7 +5537,7 @@ nel browser» acceso e un telefono o un secondo browser per chiamare):
 Prove: tarball ricostruito (`packaging/ui/build-site.sh`, poi `packaging/build-release.sh`); f4n casi
 15-17 (con le correzioni M-1, minor 6 e 7 e il caso 14 di pulizia dopo i nuovi casi) e giri completi con
 tutte le sezioni tranne la 16s: 6633 verifiche su debian-12 e 6634 su alpine-3.22 (f4n con i casi 15-17 verdi in entrambi; 0 FALLITO). Suite della workspace
-(`packaging/dev/test.sh --all`): 5077 test verdi su 5078 (1 saltato; un rosso da correggere: `ui_auth::tests::cti_server_fns_declared` conta 15 server function `ui.cti.*`, con `ui_webrtc_config` sono 16); `node --check` di `webphone.js` pulito e
+(`packaging/dev/test.sh --all`): 5078 test verdi (1 saltato); `node --check` di `webphone.js` pulito e
 `node packaging/dev/webphone-check.mjs` `OK 11/11`. `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` puliti.
 
 Esito e dubbi: **16s non provata** (kernel 7.3.5-arch1-1 dell'host, moduli installati 7.3.8-arch1-1:

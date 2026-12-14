@@ -5,7 +5,7 @@ vendorizzata e servita da `/webphone/`, strato `webphone.js`, contesto `WebPhone
 tenant, `Card` «Telefono nel browser» e barra del telefono, una scheda attiva per utente con le altre
 in specchio, f4n casi 15-17 — completato sul branch `feat/phase4-webrtc-b`; il **pezzo 12 è chiuso**;
 giri completi verdi senza la 16s (6633 verifiche su debian-12 e 6634 su alpine-3.22), suite della
-workspace 5077 test verdi su 5078 (1 saltato; un rosso da correggere: `ui_auth::tests::cti_server_fns_declared` conta 15 server function `ui.cti.*`, con `ui_webrtc_config` sono 16); merge in `develop` a cura del controllore; **prossima azione: la prova visiva del
+workspace 5078 test verdi (1 saltato); merge in `develop` a cura del controllore; **prossima azione: la prova visiva del
 telefono nel browser, dell'utente** (elenco sotto e nel JOURNAL), poi Fase 5 in attesa dell'utente.
 Prima: pezzi 1-12a in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
