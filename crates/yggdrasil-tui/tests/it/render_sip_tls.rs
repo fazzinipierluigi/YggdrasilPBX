@@ -3,15 +3,12 @@
 //! con i riferimenti, il campo «Cifratura» dell'interno, trasporto e
 //! cifratura del trunk e gli avvisi del ripristino. Tutto a 80×24.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::Value;
 
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Purpose, Section};
-use yggdrasil_tui::{Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use crate::common::{env, open, press, screen};
+use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Fetch, Purpose, Section};
+use yggdrasil_tui::{Identity, Op, Permissions, ServiceMode};
 use yggdrasil_ui::security::{
     CONFIRM_DISABLE, CONFIRM_RESTART, DISABLED_TOAST, ENABLED_TOAST, NO_SOURCE, NO_SOURCE_TITLE,
     RELOADED_TOAST, RESTART_PENDING_TITLE, SIP_TLS_IN_USE, SIP_TLS_TITLE, TLS_OFF_NOTE,
@@ -22,39 +19,8 @@ use yggdrasil_ui::server::{
     SipTlsView, TrunkDetail, TrunkInput, TrunkList, TrunkMode, TrunkRow, TrunkStatus,
 };
 
-fn env() -> Env {
-    Env {
-        is_root: true,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
 fn platform() -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(true));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Platform {
@@ -64,7 +30,7 @@ fn platform() -> App {
 }
 
 fn tenant() -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(true));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -74,20 +40,6 @@ fn tenant() -> App {
         permissions: Permissions::all(AccessLevel::Scrittura),
     }));
     app
-}
-
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
 }
 
 fn json<T: serde::Serialize>(value: &T) -> Value {

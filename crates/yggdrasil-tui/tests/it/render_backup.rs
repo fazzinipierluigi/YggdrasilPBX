@@ -3,17 +3,12 @@
 //! esegui ora, cancella, ripristina un tenant con lo slug digitato e
 //! impostazioni. Niente download e niente chiave di recupero. Tutto a 80×24.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::Value;
 
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Purpose, Section, backup::BackupCall};
-use yggdrasil_tui::{
-    ClientError, Identity, InitSystem, LogPaths, ManageError, Op, Permissions, ServiceMode,
-};
+use crate::common::{env, open, press, screen, type_text};
+use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Purpose, Section, backup::BackupCall};
+use yggdrasil_tui::{ClientError, Identity, ManageError, Op, Permissions, ServiceMode};
 use yggdrasil_ui::backup::{
     BUSY, CONFIRM_RUN, DISABLED_NOTICE, INVALID_KEEP, KEY_NOT_SAVED, RESTORE_NO_TENANTS,
     SLUG_MISMATCH,
@@ -27,45 +22,8 @@ const MANUAL: &str = "yggdrasil-20261203-101500-manuale.yggbak";
 const BROKEN: &str = "yggdrasil-20261202-023000-pianificato.yggbak";
 const SAFETY: &str = "yggdrasil-20261203-110000-prima_del_ripristino.yggbak";
 
-fn env() -> Env {
-    Env {
-        is_root: true,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
 fn platform() -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(true));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Platform {
@@ -75,7 +33,7 @@ fn platform() -> App {
 }
 
 fn tenant() -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(true));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -88,21 +46,6 @@ fn tenant() -> App {
         },
     }));
     app
-}
-
-/// Apre la sezione e dà il fuoco al contenuto.
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
 }
 
 fn json<T: serde::Serialize>(value: &T) -> Value {

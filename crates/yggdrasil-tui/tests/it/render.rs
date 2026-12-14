@@ -1,49 +1,22 @@
 //! Schermate della TUI disegnate con `TestBackend`, senza socket: i test
 //! guidano `App` con tasti, risposte ed eventi e leggono il buffer.
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
+use crate::common::{draw, env};
 use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Field, Form, Purpose, TOO_SMALL};
 use yggdrasil_tui::{
-    ClientError, Identity, InitSystem, LogKind, LogPaths, LoginFailure, ManageError, Op,
-    Permissions, ServerMsg, ServiceAction, ServiceMode,
+    ClientError, Identity, LogKind, LoginFailure, ManageError, Op, Permissions, ServerMsg,
+    ServiceAction, ServiceMode,
 };
 use yggdrasil_ui::server::{
     AccessLevel, AsteriskState, AsteriskStatus, CallRow, CallsSnapshot, EndpointKind, IpApproval,
     MAX_REASON_CHARS, PlatformTrunkRow, PlatformTrunkTarget, SESSION_MISSING, SystemStatus,
 };
-
-fn env(root: bool) -> Env {
-    Env {
-        is_root: root,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn draw(app: &App, width: u16, height: u16) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 fn screen(app: &App) -> String {
     draw(app, 80, 24)

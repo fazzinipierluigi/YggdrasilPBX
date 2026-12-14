@@ -5,6 +5,7 @@
 //! stato globale restano isolati come prima).
 
 mod client;
+mod common;
 mod logtail;
 mod offline;
 mod render;
