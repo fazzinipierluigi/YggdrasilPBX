@@ -10,7 +10,7 @@
 use crate::services::ServiceError;
 use crate::services::extensions as service;
 use crate::ui_extensions::EXTENSIONS_SCRITTURA;
-use crate::ui_manage::{app_state, require_tenant};
+use crate::ui_manage::{TenantGuard, tenant_guard};
 use serde_json::Value;
 use yggdrasil_tui::{ManageError, Op};
 use yggdrasil_ui::extensions::known_link_message;
@@ -31,12 +31,11 @@ fn link_error(error: ServiceError) -> ManageError {
 }
 
 pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
-    let user = require_tenant(&t, EXTENSIONS_SCRITTURA).await?;
-    let state = app_state()?;
-    let tenant = crate::tenant::TenantContext {
-        db: state.mongo.tenant(&user.tenant),
-        slug: user.tenant,
-    };
+    let TenantGuard {
+        state,
+        ctx: tenant,
+        principal: user,
+    } = tenant_guard(&t, Some(EXTENSIONS_SCRITTURA)).await?;
     match op {
         Op::ExtensionLinkableUsers => {
             let users = service::linkable_users(&state, &tenant)

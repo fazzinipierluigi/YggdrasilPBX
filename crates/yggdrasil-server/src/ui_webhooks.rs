@@ -24,13 +24,12 @@ use crate::services::webhooks::{
     self, CreatedWebhook, DeliveryDetail, DeliverySummary, NewWebhook, WebhookPatch, WebhookStatus,
     WebhookView,
 };
-use crate::tenant::{AppState, TenantContext};
 use crate::ui_applications::{APPLICATIONS_LETTURA, APPLICATIONS_SCRITTURA, Subject, manage_error};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
-use crate::ui_manage::{also_allowed, with_status};
+use crate::ui_manage::{TenantGuard, tenant_guard, with_status};
 use crate::webhooks::registry::app_level;
 use mongodb::bson::DateTime;
-use yggdrasil_acl::{Level, Module, RequiredPermission};
+use yggdrasil_acl::{Level, Module};
 use yggdrasil_auth::webhook::{AttemptDoc, DeliveryStatus};
 use yggdrasil_ui::applications as application_texts;
 use yggdrasil_ui::server::{
@@ -57,19 +56,6 @@ pub const BACKEND: WebhooksBackend = WebhooksBackend {
 const PAGE_LIMIT: u32 = 50;
 
 // ------------------------------------------------------------- accesso ----
-
-/// Stato, contesto del tenant e chi agisce (con i ruoli assegnati, senza il
-/// breakglass), dopo la guardia con `required`.
-async fn tenant_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_principal(tenant, required)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
-}
 
 // -------------------------------------------------------------- errori ----
 
@@ -306,7 +292,13 @@ fn created_view(created: CreatedWebhook) -> CreatedSecretView {
 
 fn ui_webhooks_list(tenant: String, app_id: String) -> ManageFuture<WebhooksView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app = applications::get_application(&state, &context, &app_id)
             .await
             .map_err(|error| fail(error, WebhookSubject::Application))?;
@@ -327,7 +319,13 @@ fn ui_webhooks_get(
     webhook_id: String,
 ) -> ManageFuture<WebhookDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app = applications::get_application(&state, &context, &app_id)
             .await
             .map_err(|error| fail(error, WebhookSubject::Application))?;
@@ -344,7 +342,13 @@ fn ui_webhooks_create(
     input: WebhookInput,
 ) -> ManageFuture<CreatedSecretView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let created =
             webhooks::create_webhook(&state, &context, &actor, &app_id, new_webhook(input))
                 .await
@@ -360,7 +364,13 @@ fn ui_webhooks_update(
     input: WebhookUpdateInput,
 ) -> ManageFuture<WebhookDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let view = webhooks::update_webhook(
             &state,
             &context,
@@ -380,7 +390,13 @@ fn ui_webhooks_update(
 
 fn ui_webhooks_delete(tenant: String, app_id: String, webhook_id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         webhooks::delete_webhook(&state, &context, &actor, &app_id, &webhook_id)
             .await
             .map_err(|error| fail(error, WebhookSubject::Webhook))
@@ -394,7 +410,13 @@ fn ui_webhooks_rotate_secret(
     keep_previous: bool,
 ) -> ManageFuture<CreatedSecretView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let created = webhooks::rotate_secret(
             &state,
             &context,
@@ -415,7 +437,13 @@ fn ui_webhooks_ping(
     webhook_id: String,
 ) -> ManageFuture<DeliveryDetailView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let detail = webhooks::ping_webhook(&state, &context, &actor, &app_id, &webhook_id)
             .await
             .map_err(|error| fail(error, WebhookSubject::Ping))?;
@@ -431,7 +459,11 @@ fn ui_webhooks_deliveries(
     after: String,
 ) -> ManageFuture<DeliveriesPage> {
     Box::pin(async move {
-        let (state, context, _actor) = tenant_call(&tenant, APPLICATIONS_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(APPLICATIONS_LETTURA)).await?;
         let page = webhooks::list_deliveries(
             &state,
             &context,
@@ -460,14 +492,16 @@ fn ui_webhooks_delivery(
     delivery_id: String,
 ) -> ManageFuture<DeliveryDetailView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_LETTURA).await?;
-        let numbers_visible = personal_data(&state, &context).await;
-        let app = applications::get_application(&state, &context, &app_id)
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_LETTURA)).await?;
+        let actor = guard.actor();
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = personal_data(&guard);
+        let app = applications::get_application(state, context, &app_id)
             .await
             .map_err(|error| fail(error, WebhookSubject::Application))?;
         let detail = webhooks::get_delivery(
-            &state,
-            &context,
+            state,
+            context,
             numbers_visible,
             &app_id,
             &webhook_id,
@@ -489,11 +523,13 @@ fn ui_webhooks_delivery_retry(
     delivery_id: String,
 ) -> ManageFuture<DeliveryDetailView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
-        let numbers_visible = personal_data(&state, &context).await;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = personal_data(&guard);
         let detail = webhooks::retry_delivery(
-            &state,
-            &context,
+            state,
+            context,
             &actor,
             numbers_visible,
             &app_id,
@@ -508,8 +544,8 @@ fn ui_webhooks_delivery_retry(
 
 /// Chi guarda ha `PersonalData: Lettura` (livello effettivo, come le altre
 /// pagine): senza, la busta `full` resta nascosta.
-async fn personal_data(state: &AppState, context: &TenantContext) -> bool {
-    also_allowed(state, context.slug.as_str(), PERSONAL_DATA_LETTURA).await
+fn personal_data(guard: &TenantGuard) -> bool {
+    guard.allowed(PERSONAL_DATA_LETTURA)
 }
 
 // Accessi dichiarati delle pagine e delle server function qui sopra.

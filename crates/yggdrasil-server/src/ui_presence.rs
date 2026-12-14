@@ -9,8 +9,7 @@
 use crate::services::ServiceError;
 use crate::services::page::PageRequest;
 use crate::services::presence::{self as service, PRESENCE_UNAVAILABLE, PresenceScope};
-use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{Entity, app_state, fail, rejected_field, require_tenant, with_status};
+use crate::ui_manage::{Entity, TenantGuard, fail, rejected_field, tenant_guard, with_status};
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
 use yggdrasil_ui::server::{
@@ -34,25 +33,6 @@ pub const BACKEND: PresenceBackend = PresenceBackend {
     presence_set_dnd,
     presence_set_status,
 };
-
-/// Utente autorizzato con `required`: stato, contesto del tenant e id
-/// dell'utente (l'attore dell'audit).
-async fn user_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, String), ManageError> {
-    let user = require_tenant(tenant, required).await?;
-    let state = app_state()?;
-    let db = state.mongo.tenant(&user.tenant);
-    Ok((
-        state,
-        TenantContext {
-            slug: user.tenant,
-            db,
-        },
-        user.user_id,
-    ))
-}
 
 /// `tui` dal canale locale, altrimenti `panel`.
 fn source() -> PresenceSource {
@@ -99,7 +79,11 @@ fn view(presence: service::PresenceView) -> PresenceView {
 
 fn presence_list(tenant: String) -> ManageFuture<Vec<PresenceRow>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PRESENCE_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PRESENCE_ELENCO)).await?;
         let mut rows = Vec::new();
         let mut after = None;
         loop {
@@ -130,7 +114,11 @@ fn presence_list(tenant: String) -> ManageFuture<Vec<PresenceRow>> {
 
 fn presence_get(tenant: String, number: String) -> ManageFuture<Option<PresenceView>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PRESENCE_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PRESENCE_LETTURA)).await?;
         match service::get(&state, &context, &PresenceScope::All, &number).await {
             Ok(presence) => Ok(Some(view(presence))),
             // Postazione o interno che non c'è: nessuna scheda.
@@ -142,7 +130,13 @@ fn presence_get(tenant: String, number: String) -> ManageFuture<Option<PresenceV
 
 fn presence_set_dnd(tenant: String, number: String, dnd: bool) -> ManageFuture<PresenceView> {
     Box::pin(async move {
-        let (state, context, actor) = user_call(&tenant, PRESENCE_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PRESENCE_SCRITTURA)).await?;
+        let actor = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         service::set_dnd(
             &state,
             &context,
@@ -164,7 +158,13 @@ fn presence_set_status(
     status: String,
 ) -> ManageFuture<PresenceView> {
     Box::pin(async move {
-        let (state, context, actor) = user_call(&tenant, PRESENCE_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PRESENCE_SCRITTURA)).await?;
+        let actor = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let Some(status) = PresenceStatus::ALL
             .into_iter()
             .find(|candidate| candidate.as_str() == status)

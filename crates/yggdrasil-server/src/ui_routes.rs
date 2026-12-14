@@ -4,7 +4,7 @@
 //! ([`crate::services::routes`]).
 //!
 //! I dati di altri moduli arrivano solo a chi ha `Elenco` su quel modulo
-//! ([`also_allowed`]): trunk da scegliere (`Trunks`), interni
+//! ([`crate::ui_manage::TenantGuard::allowed`]): trunk da scegliere (`Trunks`), interni
 //! (`Extensions`) e code (`Queues`) come destinazioni o come numeri che
 //! hanno la precedenza sulle rotte. Lo stato del trunk di una rotta (se la
 //! rotta instrada) arriva invece a chiunque veda la rotta: riguarda la rotta
@@ -20,7 +20,7 @@ use crate::services::routes::{
 use crate::services::trunks as trunk_service;
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_extensions::EXTENSIONS_ELENCO;
-use crate::ui_manage::{Entity, also_allowed, fail, redirect_to, rejected_field, tenant_call};
+use crate::ui_manage::{Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard};
 use crate::ui_queues::QUEUES_ELENCO;
 use crate::ui_trunks::TRUNKS_ELENCO;
 use std::collections::HashMap;
@@ -86,11 +86,10 @@ async fn trunks_of(
 
 /// Trunk visibili all'utente (`Trunks: Elenco`), altrimenti `None`.
 async fn visible_trunks(
-    state: &AppState,
-    context: &TenantContext,
+    guard: &TenantGuard,
 ) -> Result<Option<HashMap<String, TrunkOption>>, ManageError> {
-    if also_allowed(state, context.slug.as_str(), TRUNKS_ELENCO).await {
-        Ok(Some(trunks_of(state, context).await?))
+    if guard.allowed(TRUNKS_ELENCO) {
+        Ok(Some(trunks_of(&guard.state, &guard.ctx).await?))
     } else {
         Ok(None)
     }
@@ -125,12 +124,9 @@ fn next_priority(used: &[u32]) -> u32 {
 
 /// Numeri di interni e code del tenant (hanno la precedenza sulle rotte),
 /// ognuno solo con `Elenco` sul suo modulo.
-async fn local_numbers(
-    state: &AppState,
-    context: &TenantContext,
-) -> Result<(Vec<String>, Vec<String>), ManageError> {
-    let slug = context.slug.as_str();
-    let extensions = if also_allowed(state, slug, EXTENSIONS_ELENCO).await {
+async fn local_numbers(guard: &TenantGuard) -> Result<(Vec<String>, Vec<String>), ManageError> {
+    let (state, context) = (&guard.state, &guard.ctx);
+    let extensions = if guard.allowed(EXTENSIONS_ELENCO) {
         extension_service::list_extensions(state, context)
             .await
             .map_err(|error| fail(error, Entity::OutboundRoute))?
@@ -140,7 +136,7 @@ async fn local_numbers(
     } else {
         Vec::new()
     };
-    let queues = if also_allowed(state, slug, QUEUES_ELENCO).await {
+    let queues = if guard.allowed(QUEUES_ELENCO) {
         queue_service::list_queues(state, context)
             .await
             .map_err(|error| fail(error, Entity::OutboundRoute))?
@@ -267,13 +263,14 @@ fn destination_from_form(
 
 pub fn outbound_routes_list(tenant: String) -> ManageFuture<OutboundRouteList> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
-        let routes = service::list_outbound_routes(&state, &context)
+        let guard = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let routes = service::list_outbound_routes(state, context)
             .await
             .map_err(|error| fail(error, Entity::OutboundRoute))?;
-        let trunks = trunks_of(&state, &context).await?;
-        let trunks_visible = also_allowed(&state, context.slug.as_str(), TRUNKS_ELENCO).await;
-        let (extension_numbers, queue_numbers) = local_numbers(&state, &context).await?;
+        let trunks = trunks_of(state, context).await?;
+        let trunks_visible = guard.allowed(TRUNKS_ELENCO);
+        let (extension_numbers, queue_numbers) = local_numbers(&guard).await?;
         Ok(OutboundRouteList {
             trunks_visible,
             rows: routes
@@ -291,7 +288,11 @@ pub fn outbound_route_get(
     name: String,
 ) -> ManageFuture<Option<OutboundRouteDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_LETTURA)).await?;
         // L'elenco intero dà anche la posizione nell'ordine di valutazione.
         let routes = service::list_outbound_routes(&state, &context)
             .await
@@ -315,13 +316,14 @@ pub fn outbound_route_get(
 
 pub fn outbound_route_options(tenant: String) -> ManageFuture<OutboundFormOptions> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
-        let routes = service::list_outbound_routes(&state, &context)
+        let guard = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let routes = service::list_outbound_routes(state, context)
             .await
             .map_err(|error| fail(error, Entity::OutboundRoute))?;
         let used: Vec<u32> = routes.iter().map(|route| route.priority).collect();
         let next_priority = next_priority(&used);
-        let trunks = visible_trunks(&state, &context).await?;
+        let trunks = visible_trunks(&guard).await?;
         Ok(OutboundFormOptions {
             trunks: trunks.map(trunk_options),
             next_priority,
@@ -331,7 +333,11 @@ pub fn outbound_route_options(tenant: String) -> ManageFuture<OutboundFormOption
 
 pub fn outbound_route_create(tenant: String, input: OutboundRouteInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let priority = priority_from_form(&input.priority)?;
         let strip = strip_from_form(&input.strip)?;
         let created = service::create_outbound_route(
@@ -360,7 +366,11 @@ pub fn outbound_route_create(tenant: String, input: OutboundRouteInput) -> Manag
 
 pub fn outbound_route_update(tenant: String, input: OutboundRouteInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let priority = priority_from_form(&input.priority)?;
         let strip = strip_from_form(&input.strip)?;
         service::update_outbound_route(
@@ -390,7 +400,11 @@ pub fn outbound_route_update(tenant: String, input: OutboundRouteInput) -> Manag
 
 pub fn outbound_route_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         service::delete_outbound_route(&state, &context, &name)
             .await
             .map_err(|error| fail(error, Entity::OutboundRoute))?;
@@ -404,7 +418,11 @@ pub fn outbound_route_delete(tenant: String, name: String) -> ManageFuture<()> {
 
 pub fn outbound_route_move(tenant: String, name: String, direction: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let direction = match direction.as_str() {
             MOVE_UP => MoveDirection::Up,
             MOVE_DOWN => MoveDirection::Down,
@@ -430,12 +448,13 @@ pub fn outbound_route_move(tenant: String, name: String, direction: String) -> M
 
 pub fn inbound_routes_list(tenant: String) -> ManageFuture<InboundRouteList> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
-        let routes = service::list_inbound_routes(&state, &context)
+        let guard = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let routes = service::list_inbound_routes(state, context)
             .await
             .map_err(|error| fail(error, Entity::InboundRoute))?;
-        let trunks = trunks_of(&state, &context).await?;
-        let trunks_visible = also_allowed(&state, context.slug.as_str(), TRUNKS_ELENCO).await;
+        let trunks = trunks_of(state, context).await?;
+        let trunks_visible = guard.allowed(TRUNKS_ELENCO);
         Ok(InboundRouteList {
             trunks_visible,
             rows: routes
@@ -448,7 +467,11 @@ pub fn inbound_routes_list(tenant: String) -> ManageFuture<InboundRouteList> {
 
 pub fn inbound_route_get(tenant: String, name: String) -> ManageFuture<Option<InboundRouteRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_LETTURA)).await?;
         let route = match service::get_inbound_route(&state, &context, &name).await {
             Ok(route) => route,
             Err(ServiceError::NotFound) => return Ok(None),
@@ -461,11 +484,11 @@ pub fn inbound_route_get(tenant: String, name: String) -> ManageFuture<Option<In
 
 pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
-        let slug = context.slug.as_str().to_string();
-        let trunks = visible_trunks(&state, &context).await?.map(trunk_options);
-        let extensions = if also_allowed(&state, &slug, EXTENSIONS_ELENCO).await {
-            let extensions = extension_service::list_extensions(&state, &context)
+        let guard = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let trunks = visible_trunks(&guard).await?.map(trunk_options);
+        let extensions = if guard.allowed(EXTENSIONS_ELENCO) {
+            let extensions = extension_service::list_extensions(state, context)
                 .await
                 .map_err(|error| fail(error, Entity::InboundRoute))?;
             Some(
@@ -480,8 +503,8 @@ pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions>
         } else {
             None
         };
-        let queues = if also_allowed(&state, &slug, QUEUES_ELENCO).await {
-            let queues = queue_service::list_queues(&state, &context)
+        let queues = if guard.allowed(QUEUES_ELENCO) {
+            let queues = queue_service::list_queues(state, context)
                 .await
                 .map_err(|error| fail(error, Entity::InboundRoute))?;
             Some(
@@ -496,7 +519,7 @@ pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions>
         } else {
             None
         };
-        let apps = crate::ui_call_apps::destination_lists(&state, &context).await?;
+        let apps = crate::ui_call_apps::destination_lists(&guard).await?;
         Ok(InboundFormOptions {
             trunks,
             extensions,
@@ -511,7 +534,11 @@ pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions>
 
 pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let destination = destination_from_form(
             &input.destination_type,
             input.destination_number,
@@ -545,7 +572,11 @@ pub fn inbound_route_create(tenant: String, input: InboundRouteInput) -> ManageF
 
 pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let current = service::get_inbound_route(&state, &context, &input.name)
             .await
             .map_err(|error| fail(error, Entity::InboundRoute))?;
@@ -607,7 +638,11 @@ pub fn inbound_route_update(tenant: String, input: InboundRouteInput) -> ManageF
 
 pub fn inbound_route_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         service::delete_inbound_route(&state, &context, &name)
             .await
             .map_err(|error| fail(error, Entity::InboundRoute))?;

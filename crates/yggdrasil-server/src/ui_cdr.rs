@@ -4,10 +4,8 @@
 //! ([`crate::services::cdr`]) convertiti nelle righe della UI.
 
 use crate::services::cdr::{self as service, CdrResult};
-use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{
-    Entity, also_allowed, app_state, fail, rejected_field, require_tenant, tenant_call,
-};
+use crate::tenant::TenantContext;
+use crate::ui_manage::{Entity, TenantGuard, fail, rejected_field, tenant_guard};
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_auth::{PathView, cdr_path_view, clear_cdr_path_view, set_cdr_path_view};
@@ -47,37 +45,20 @@ pub(crate) const OUTCOMES: [OutcomeKind; 6] = [
     OutcomeKind::Interrupted,
 ];
 
-/// Utente autorizzato con `required` e contesto del suo tenant.
-async fn user_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, String), ManageError> {
-    let user = require_tenant(tenant, required).await?;
-    let state = app_state()?;
-    let db = state.mongo.tenant(&user.tenant);
-    Ok((
-        state,
-        TenantContext {
-            slug: user.tenant,
-            db,
-        },
-        user.user_id,
-    ))
-}
-
 pub fn cdr_search(tenant: String, query: CdrQuery) -> ManageFuture<CdrPage> {
     Box::pin(async move {
-        let (state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
-        let numbers_visible = also_allowed(&state, &tenant, PERSONAL_DATA_LETTURA).await;
-        let contacts_visible =
-            also_allowed(&state, &tenant, crate::ui_contacts::CONTACTS_LETTURA).await;
+        let guard = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
+        let user_id = guard.user_id().to_string();
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = guard.allowed(PERSONAL_DATA_LETTURA);
+        let contacts_visible = guard.allowed(crate::ui_contacts::CONTACTS_LETTURA);
         let filter = filter(&query)?;
-        let user_choice = user_view(&context, &user_id).await?;
+        let user_choice = user_view(context, &user_id).await?;
         let CdrResult {
             records,
             has_more,
             settings,
-        } = service::search(&state, &context, filter, query.page, numbers_visible)
+        } = service::search(state, context, filter, query.page, numbers_visible)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
         let view = CdrViewSettings {
@@ -135,7 +116,9 @@ fn saved_choice(outcome: Result<bool, yggdrasil_auth::AuthError>) -> Result<(), 
 
 pub fn cdr_set_view(tenant: String, view: PathViewChoice) -> ManageFuture<()> {
     Box::pin(async move {
-        let (_state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
+        let user_id = guard.user_id().to_string();
+        let TenantGuard { ctx: context, .. } = guard;
         let view = match view {
             PathViewChoice::Timeline => PathView::Timeline,
             PathViewChoice::Table => PathView::Table,
@@ -146,14 +129,22 @@ pub fn cdr_set_view(tenant: String, view: PathViewChoice) -> ManageFuture<()> {
 
 pub fn cdr_clear_view(tenant: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (_state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
+        let user_id = guard.user_id().to_string();
+        let TenantGuard { ctx: context, .. } = guard;
         saved_choice(clear_cdr_path_view(&context.db, &user_id).await)
     })
 }
 
 pub fn cdr_view_settings(tenant: String) -> ManageFuture<CdrViewSettings> {
     Box::pin(async move {
-        let (state, context, user_id) = user_call(&tenant, CDR_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
+        let user_id = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let settings = service::settings_get(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
@@ -166,7 +157,11 @@ pub fn cdr_view_settings(tenant: String) -> ManageFuture<CdrViewSettings> {
 
 pub fn cdr_set_default_view(tenant: String, view: PathViewChoice) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         let view = match view {
             PathViewChoice::Timeline => DefaultPathView::Timeline,
             PathViewChoice::Table => DefaultPathView::Table,
@@ -179,7 +174,11 @@ pub fn cdr_set_default_view(tenant: String, view: PathViewChoice) -> ManageFutur
 
 pub fn tenant_settings_get(tenant: String) -> ManageFuture<TenantSettingsForm> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
         let settings = service::settings_get(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
@@ -199,7 +198,11 @@ pub fn tenant_settings_get(tenant: String) -> ManageFuture<TenantSettingsForm> {
 
 pub fn tenant_settings_update(tenant: String, form: TenantSettingsForm) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         // La vista predefinita, il fuso orario e la lingua non sono nel
         // modulo (usato anche dalla TUI): restano quelli salvati.
         let current = service::settings_get(&state, &context)
@@ -223,7 +226,11 @@ pub fn tenant_settings_update(tenant: String, form: TenantSettingsForm) -> Manag
 
 pub fn tenant_timezone_get(tenant: String) -> ManageFuture<String> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
         Ok(service::settings_get(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Settings))?
@@ -233,7 +240,11 @@ pub fn tenant_timezone_get(tenant: String) -> ManageFuture<String> {
 
 pub fn tenant_timezone_set(tenant: String, timezone: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         service::set_timezone(&state, &context, timezone.trim())
             .await
             .map_err(|error| fail(error, Entity::Settings))

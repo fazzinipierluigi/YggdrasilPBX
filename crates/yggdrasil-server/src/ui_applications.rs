@@ -23,8 +23,8 @@ use crate::services::applications::{
 };
 use crate::services::page::PageRequest;
 use crate::services::roles;
-use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::with_status;
+use crate::ui_manage::{TenantGuard, tenant_guard};
 use crate::ui_users::{access_level, grant_entries, module_key};
 use axum::http::StatusCode;
 use mongodb::bson::DateTime;
@@ -62,19 +62,6 @@ pub const BACKEND: ApplicationsBackend = ApplicationsBackend {
 };
 
 // ------------------------------------------------------------- accesso ----
-
-/// Stato, contesto del tenant e chi agisce (con i ruoli assegnati, senza il
-/// breakglass), dopo la guardia con `required`.
-async fn tenant_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_principal(tenant, required)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
-}
 
 // -------------------------------------------------------------- errori ----
 
@@ -269,7 +256,13 @@ fn ui_applications_list(
     after: String,
 ) -> ManageFuture<ApplicationsView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_ELENCO)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let page = applications::list_applications(
             &state,
             &context,
@@ -299,7 +292,13 @@ fn ui_applications_list(
 
 fn ui_applications_get(tenant: String, id: String) -> ManageFuture<ApplicationDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app = applications::get_application(&state, &context, &id)
             .await
             .map_err(|error| fail(error, Subject::Application))?;
@@ -309,7 +308,13 @@ fn ui_applications_get(tenant: String, id: String) -> ManageFuture<ApplicationDe
 
 fn ui_applications_create(tenant: String, input: ApplicationInput) -> ManageFuture<ApplicationRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app =
             applications::create_application(&state, &context, &actor, new_application(input)?)
                 .await
@@ -324,7 +329,13 @@ fn ui_applications_update(
     input: ApplicationUpdateInput,
 ) -> ManageFuture<ApplicationDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app = applications::update_application(
             &state,
             &context,
@@ -344,7 +355,13 @@ fn ui_applications_set_active(
     active: bool,
 ) -> ManageFuture<ApplicationDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app =
             applications::update_application(&state, &context, &actor, &id, active_patch(active))
                 .await
@@ -355,7 +372,13 @@ fn ui_applications_set_active(
 
 fn ui_applications_delete(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         applications::delete_application(&state, &context, &actor, &id)
             .await
             .map_err(|error| fail(error, Subject::Application))
@@ -368,7 +391,13 @@ fn ui_applications_token_create(
     input: TokenInput,
 ) -> ManageFuture<CreatedTokenView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let created = applications::create_token(&state, &context, &actor, &id, new_token(input)?)
             .await
             .map_err(|error| fail(error, Subject::NewToken))?;
@@ -381,7 +410,13 @@ fn ui_applications_token_create(
 
 fn ui_applications_token_revoke(tenant: String, id: String, token_id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         applications::revoke_token(&state, &context, &actor, &id, &token_id)
             .await
             .map_err(|error| fail(error, Subject::Token))

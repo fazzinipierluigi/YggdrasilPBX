@@ -11,7 +11,7 @@
 
 use crate::services::ServiceError;
 use crate::services::schedules::{self as service, NewSchedule, ScheduleChanges, ScheduleInfo};
-use crate::ui_manage::{Entity, fail, redirect_to, rejected_field, tenant_call};
+use crate::ui_manage::{Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard};
 use crate::ui_routes::{ROUTES_ELENCO, ROUTES_SCRITTURA};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -57,7 +57,11 @@ fn rules_from_form(json: &str) -> Result<Vec<ScheduleRule>, ManageError> {
 
 pub fn schedules_list(tenant: String) -> ManageFuture<Vec<ScheduleRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
         let schedules = service::list(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Schedule))?;
@@ -67,7 +71,11 @@ pub fn schedules_list(tenant: String) -> ManageFuture<Vec<ScheduleRow>> {
 
 pub fn schedule_get(tenant: String, name: String) -> ManageFuture<Option<ScheduleDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
         let schedule = match service::get(&state, &context, &name).await {
             Ok(schedule) => schedule,
             Err(ServiceError::NotFound) => return Ok(None),
@@ -96,7 +104,11 @@ pub fn schedule_get(tenant: String, name: String) -> ManageFuture<Option<Schedul
 
 pub fn schedule_preview(tenant: String, name: String) -> ManageFuture<Vec<PreviewDay>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
         let days = service::preview(&state, &context, &name, PREVIEW_DAYS)
             .await
             .map_err(|error| fail(error, Entity::Schedule))?;
@@ -127,7 +139,11 @@ fn weekday(day: jiff::civil::Weekday) -> &'static str {
 
 pub fn schedule_create(tenant: String, input: ScheduleInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let rules = rules_from_form(&input.rules)?;
         let created = service::create(
             &state,
@@ -152,7 +168,11 @@ pub fn schedule_create(tenant: String, input: ScheduleInput) -> ManageFuture<()>
 
 pub fn schedule_update(tenant: String, input: ScheduleInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let rules = rules_from_form(&input.rules)?;
         service::update(
             &state,
@@ -177,7 +197,11 @@ pub fn schedule_update(tenant: String, input: ScheduleInput) -> ManageFuture<()>
 
 pub fn schedule_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         service::delete(&state, &context, &name)
             .await
             .map_err(|error| fail(error, Entity::Schedule))?;
@@ -191,7 +215,11 @@ pub fn schedule_delete(tenant: String, name: String) -> ManageFuture<()> {
 
 pub fn schedule_create_holidays(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let created = service::create_italian_holidays(&state, &context, name.trim())
             .await
             .map_err(|error| fail(error, Entity::Schedule))?;

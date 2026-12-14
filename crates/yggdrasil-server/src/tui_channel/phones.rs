@@ -46,8 +46,7 @@ use crate::services::security::PlatformCtx;
 use crate::services::tftp as tftp_service;
 use crate::tenant::TenantContext;
 use crate::ui_manage::with_status;
-use crate::ui_manage::{also_allowed, app_state, require_platform};
-use crate::ui_manage::{require_tenant, tenant_call};
+use crate::ui_manage::{TenantGuard, app_state, require_platform, tenant_guard};
 use crate::ui_phones::{
     PHONES_ELENCO, PHONES_LETTURA, PHONES_SCRITTURA, directory_fail, directory_input,
     directory_view, key_errors_error, phone_input, phones_fail as phones_error, platform_input,
@@ -71,16 +70,6 @@ fn json<T: Serialize>(value: T) -> Result<Value, ManageError> {
 
 fn json_of<T: Serialize>(result: Result<T, ServiceError>) -> Result<Value, ManageError> {
     json(result.map_err(phones_error)?)
-}
-
-fn tenant_context(
-    state: &crate::tenant::AppState,
-    slug: yggdrasil_db::TenantSlug,
-) -> TenantContext {
-    TenantContext {
-        db: state.mongo.tenant(&slug),
-        slug,
-    }
 }
 
 /// Dettaglio del telefono con l'anteprima mascherata: il file
@@ -243,25 +232,32 @@ fn delete_error(error: ServiceError) -> ManageError {
 pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     match op {
         Op::PhonesList => {
-            let (state, tenant) = tenant_call(&t, PHONES_ELENCO).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_ELENCO)).await?;
             json_of(service::list(&state, &tenant).await)
         }
         Op::PhoneGet { mac } => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
-            let with_template = also_allowed(&state, &t, PHONES_SCRITTURA).await;
-            detail(&state, &tenant, &mac, with_template).await
+            let guard = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
+            let (state, tenant) = (&guard.state, &guard.ctx);
+            let with_template = guard.allowed(PHONES_SCRITTURA);
+            detail(state, tenant, &mac, with_template).await
         }
         Op::PhoneCreate { input } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             let input = phone_input(input)?;
             json_of(service::create(&state, &tenant, &user.user_id, input).await)
         }
         Op::PhoneUpdate { mac, input } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             // Il MAC è quello del telefono modificato, non del modulo.
             let input = phone_input(PhoneForm {
                 mac: mac.clone(),
@@ -270,37 +266,45 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             json_of(service::update(&state, &tenant, &user.user_id, &mac, input).await)
         }
         Op::PhoneDelete { mac } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             json_of(service::delete(&state, &tenant, &user.user_id, &mac).await)
         }
         Op::ProvisioningGet => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let guard = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
+            let (state, tenant) = (&guard.state, &guard.ctx);
             // Senza `Scrittura` il servizio maschera il token nell'URL.
-            let can_write = also_allowed(&state, &t, PHONES_SCRITTURA).await;
-            json_of(service::settings(&state, &tenant, can_write).await)
+            let can_write = guard.allowed(PHONES_SCRITTURA);
+            json_of(service::settings(state, tenant, can_write).await)
         }
         Op::ProvisioningSet { input } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             let input = settings_input(input)?;
             json_of(service::save_settings(&state, &tenant, &user.user_id, input).await)
         }
         // Rubrica sui telefoni (pezzo 8): la vista e gli errori del pannello.
         Op::DirectorySettingsGet => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
-            let can_write = also_allowed(&state, &t, PHONES_SCRITTURA).await;
-            let view = service::directory_settings(&state, &tenant, can_write)
+            let guard = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
+            let (state, tenant) = (&guard.state, &guard.ctx);
+            let can_write = guard.allowed(PHONES_SCRITTURA);
+            let view = service::directory_settings(state, tenant, can_write)
                 .await
                 .map_err(phones_error)?;
             json(directory_view(view))
         }
         Op::DirectorySettingsSet { settings } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             let input = directory_input(settings)?;
             let view = service::save_directory_settings(&state, &tenant, &user.user_id, input)
                 .await
@@ -308,19 +312,25 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             json(directory_view(view))
         }
         Op::ProvisioningRotate { immediate } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             json_of(service::rotate(&state, &tenant, &user.user_id, immediate).await)
         }
         Op::ProvisioningUnknownList => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
             json_of(service::unknown(&state, &tenant).await)
         }
         Op::ProvisioningUnknownDelete { mac } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             json_of(service::delete_unknown(&state, &tenant, &user.user_id, &mac).await)
         }
         Op::PlatformProvisioningGet => {
@@ -355,17 +365,21 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             json(tftp_view(view))
         }
         Op::PhoneModels => {
-            tenant_call(&t, PHONES_ELENCO).await?;
+            tenant_guard(&t, Some(PHONES_ELENCO)).await?;
             json(service::models())
         }
         Op::PhoneKeysGet { mac } => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
             json_of(service::keys(&state, &tenant, &mac).await)
         }
         Op::PhoneKeysSet { mac, input } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             // La vista del servizio, con `skipped`: i tasti del modello che
             // la copia (`p`) non ha portato, come nell'avviso del web.
             match save_phone_keys(&state, &tenant, &user.user_id, &mac, input).await? {
@@ -380,11 +394,15 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             }
         }
         Op::PhoneTemplatesList => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
             json_of(service::templates(&state, &tenant).await)
         }
         Op::PhoneTemplateGet { vendor, model } => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
             json_of(service::template(&state, &tenant, &vendor, &model).await)
         }
         Op::PhoneTemplateSet {
@@ -392,15 +410,19 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             model,
             keys,
         } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             saved(save_template(&state, &tenant, &user.user_id, &vendor, &model, &keys).await)
         }
         Op::PhoneTemplateDelete { vendor, model } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             match service::delete_template(&state, &tenant, &user.user_id, &vendor, &model).await {
                 Ok(()) => Ok(Value::Null),
                 Err(ServiceError::NotFound) => Err(with_status(
@@ -411,11 +433,15 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             }
         }
         Op::PhoneFilesList => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
             json_of(service::file_templates(&state, &tenant).await)
         }
         Op::PhoneFileGet { vendor, model } => {
-            let (state, tenant) = tenant_call(&t, PHONES_SCRITTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             match service::file_template(&state, &tenant, &vendor, &model).await {
                 Ok(Some(view)) => json(view),
                 Ok(None) => Err(file_missing()),
@@ -423,13 +449,17 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             }
         }
         Op::PhoneFilePreview { vendor, model, mac } => {
-            let (state, tenant) = tenant_call(&t, PHONES_SCRITTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             file_preview(&state, &tenant, &vendor, &model, mac).await
         }
         Op::PhoneFileDelete { vendor, model } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             match service::delete_file_template(&state, &tenant, &user.user_id, &vendor, &model)
                 .await
             {
@@ -439,7 +469,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             }
         }
         Op::FirmwareList => {
-            let (state, tenant) = tenant_call(&t, PHONES_LETTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(PHONES_LETTURA)).await?;
             json_of(service::firmware(&state, &tenant).await)
         }
         Op::FirmwareChoiceSet {
@@ -447,9 +479,11 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             model,
             choice,
         } => {
-            let user = require_tenant(&t, PHONES_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = tenant_context(&state, user.tenant);
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(PHONES_SCRITTURA)).await?;
             let input = match choice {
                 FirmwareChoice::Platform => service::FirmwareChoiceInput::Platform,
                 FirmwareChoice::Off => service::FirmwareChoiceInput::Off,

@@ -235,7 +235,12 @@ fn filtered_error(error: ServiceError, what: &str) -> ManageError {
 /// La guardia (`WebCti: Scrittura`) e basta: per le funzioni che non usano
 /// l'interno.
 async fn guard(tenant: &str) -> Result<(AppState, TenantContext, TenantPrincipal), ManageError> {
-    require_web_cti(tenant).await.map_err(ManageError::from)
+    let crate::ui_manage::TenantGuard {
+        state,
+        ctx,
+        principal,
+    } = require_web_cti(tenant).await?;
+    Ok((state, ctx, principal))
 }
 
 /// La guardia e l'interno dell'utente, letto in questa richiesta; senza

@@ -14,8 +14,8 @@ use crate::services::routes as route_service;
 use crate::services::trunks::{self as service, NewTrunk, TrunkChanges, TrunkInfo, TrunkTls};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{
-    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, rejected_field,
-    tenant_call,
+    Entity, TenantGuard, fail, fail_delete, names_or_count, redirect_to, rejected_field,
+    tenant_guard,
 };
 use crate::ui_routes::ROUTES_ELENCO;
 use std::collections::HashMap;
@@ -96,7 +96,7 @@ fn transport_name(transport: TrunkTransport) -> String {
 
 pub fn trunk_form_options(tenant: String) -> ManageFuture<ui::TrunkFormChoices> {
     Box::pin(async move {
-        let (state, _context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let TenantGuard { state, .. } = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
         let tls_available = crate::services::extensions::tls_available(&state)
             .await
             .map_err(|error| fail(error, Entity::Trunk))?;
@@ -181,7 +181,11 @@ async fn usage(
 
 pub fn trunks_list(tenant: String) -> ManageFuture<TrunkList> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_ELENCO)).await?;
         let mut trunks: Vec<TrunkInfo> = service::list_trunks(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Trunk))?;
@@ -211,7 +215,8 @@ pub fn trunks_list(tenant: String) -> ManageFuture<TrunkList> {
 
 pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(TRUNKS_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
         let trunk = find_trunk(&context.db, &name)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Trunk))?;
@@ -223,15 +228,15 @@ pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetai
             trunk.auth_mode == TrunkAuthMode::Registration && !trunk.password.is_empty();
         let info = TrunkInfo::from(trunk);
         let states = states_if(
-            &state,
+            state,
             context.slug.as_str(),
             info.auth_mode == TrunkAuthMode::Registration,
         )
         .await;
         // Le rotte che usano il trunk solo a chi vede le rotte.
-        let used_by = if also_allowed(&state, context.slug.as_str(), ROUTES_ELENCO).await {
+        let used_by = if guard.allowed(ROUTES_ELENCO) {
             Some(
-                usage(&state, &context, &info.name)
+                usage(state, context, &info.name)
                     .await
                     .map_err(|error| fail(error, Entity::Trunk))?,
             )
@@ -259,12 +264,13 @@ pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetai
 
 pub fn trunk_blockers(tenant: String, name: String) -> ManageFuture<TrunkUsage> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
-        let usage = usage(&state, &context, &name)
+        let guard = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let usage = usage(state, context, &name)
             .await
             .map_err(|error| fail(error, Entity::Trunk))?;
         // I nomi delle rotte solo a chi vede le rotte.
-        if also_allowed(&state, context.slug.as_str(), ROUTES_ELENCO).await {
+        if guard.allowed(ROUTES_ELENCO) {
             return Ok(usage);
         }
         let mut routes = usage.outbound;
@@ -280,7 +286,11 @@ pub fn trunk_blockers(tenant: String, name: String) -> ManageFuture<TrunkUsage> 
 
 pub fn trunk_create(tenant: String, input: TrunkInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
         let auth_mode = mode_from_form(&input.auth_mode)?;
         let port = port_from_form(&input.port)?;
         let tls = tls_from_form(&input)?;
@@ -313,7 +323,11 @@ pub fn trunk_create(tenant: String, input: TrunkInput) -> ManageFuture<()> {
 
 pub fn trunk_update(tenant: String, input: TrunkInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
         let auth_mode = mode_from_form(&input.auth_mode)?;
         let port = port_from_form(&input.port)?;
         let tls = tls_from_form(&input)?;
@@ -356,9 +370,10 @@ pub fn trunk_update(tenant: String, input: TrunkInput) -> ManageFuture<()> {
 
 pub fn trunk_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
-        if let Err(error) = service::delete_trunk(&state, &context, &name).await {
-            return Err(fail_delete(&state, context.slug.as_str(), error, Entity::Trunk).await);
+        let guard = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        if let Err(error) = service::delete_trunk(state, context, &name).await {
+            return Err(fail_delete(&guard, error, Entity::Trunk));
         }
         redirect_to(&format!(
             "/{}/admin/trunks?eliminato={name}",
@@ -370,7 +385,11 @@ pub fn trunk_delete(tenant: String, name: String) -> ManageFuture<()> {
 
 pub fn trunk_request_approval(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
         service::request_approval(&state, &context, &name)
             .await
             .map_err(|error| fail(error, Entity::Trunk))?;
@@ -386,7 +405,11 @@ pub fn trunk_request_approval(tenant: String, name: String) -> ManageFuture<()> 
 
 pub fn trunk_pricing(tenant: String, name: String) -> ManageFuture<Option<TrunkPricingView>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_LETTURA)).await?;
         let trunk = match service::get_trunk(&state, &context, &name).await {
             Ok(trunk) => trunk,
             Err(ServiceError::NotFound) => return Ok(None),
@@ -401,7 +424,11 @@ pub fn trunk_pricing(tenant: String, name: String) -> ManageFuture<Option<TrunkP
 
 pub fn trunk_tariff_set(tenant: String, name: String, tariff: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
         let tariff: Vec<TariffLine> =
             crate::ui_schedules::from_form(&tariff, "tariff", ui::INVALID_TARIFF)?;
         service::set_tariff(&state, &context, &name, &tariff)
@@ -418,7 +445,11 @@ pub fn trunk_tariff_set(tenant: String, name: String, tariff: String) -> ManageF
 
 pub fn trunk_limit_set(tenant: String, name: String, max_channels: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
         let limit = parse_max_channels(&max_channels)
             .map_err(|_| rejected_field("max_channels", ui::INVALID_MAX_CHANNELS))?;
         service::set_limit(&state, &context, &name, limit)

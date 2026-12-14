@@ -27,6 +27,7 @@ use crate::services::roles;
 use crate::services::users::{self as users_service, UserFilter};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::with_status;
+use crate::ui_manage::{TenantGuard, tenant_guard};
 use crate::ui_users::{access_level, grant_entries, module_key};
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{GrantEntry, Level, Module, RequiredPermission, grantable_to_personal_tokens};
@@ -70,24 +71,9 @@ const MAX_PAGE_LIMIT: u32 = 200;
 /// breakglass) per una funzione «mia»: il proprietario è l'utente della
 /// sessione, qualunque ruolo abbia.
 async fn tenant_self(tenant: &str) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_self_principal(tenant)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
-}
-
-/// Come [`tenant_self`] per una funzione dell'amministratore, dopo la
-/// guardia con `required`.
-async fn tenant_admin(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_principal(tenant, required)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
+    let guard = tenant_guard(tenant, None).await?;
+    let actor = guard.actor();
+    Ok((guard.state, guard.ctx, actor))
 }
 
 // -------------------------------------------------------------- errori ----
@@ -384,7 +370,13 @@ fn ui_personal_tokens(
     after: String,
 ) -> ManageFuture<PersonalTokensPage> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_admin(&tenant, USERS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_ELENCO)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let page = personal_tokens::list_tenant(
             &state,
             &context,
@@ -413,7 +405,13 @@ fn ui_personal_tokens(
 
 fn ui_personal_token_get(tenant: String, id: String) -> ManageFuture<PersonalTokenDetailView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_admin(&tenant, USERS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let detail = personal_tokens::get_any(&state, &context, &id)
             .await
             .map_err(fail)?;
@@ -432,7 +430,13 @@ fn ui_personal_token_get(tenant: String, id: String) -> ManageFuture<PersonalTok
 
 fn ui_personal_token_revoke(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_admin(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         personal_tokens::revoke_as_admin(&state, &context, &actor, &id)
             .await
             .map_err(fail)

@@ -5,9 +5,7 @@
 //! piattaforma. Il controllo avviene prima di leggere qualunque dato.
 
 use crate::tenant::AppState;
-use crate::ui_auth::{
-    LoginPage, STATO_LETTURA, require_platform, require_tenant, server_fn_failure,
-};
+use crate::ui_auth::{LoginPage, STATO_LETTURA, require_platform, server_fn_failure};
 use axum::http::StatusCode;
 use leptos::prelude::{ServerFnError, use_context};
 use std::sync::Arc;
@@ -32,7 +30,7 @@ pub struct StatusMongo(pub Arc<MongoContext>);
 /// [`yggdrasil_ui::server::StatusBackend`]: `Stato: Lettura` sul tenant.
 pub fn tenant_system_status_backend(tenant: String) -> StatusFuture {
     Box::pin(async move {
-        require_tenant(&tenant, STATO_LETTURA).await?;
+        crate::ui_manage::tenant_guard(&tenant, Some(STATO_LETTURA)).await?;
         read_status(LoginPage::Tenant(&tenant)).await
     })
 }

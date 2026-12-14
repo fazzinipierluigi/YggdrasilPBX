@@ -10,13 +10,14 @@
 //! Parametri solo identificatori e numeri già validati (nomi delle rotte,
 //! `tenant/trunk`, il massimo di caratteri del motivo).
 
+use crate::auth::TenantPrincipal;
 use crate::services::ServiceError;
+use crate::services::actor::Actor;
 use crate::services::platform_trunks::MAX_REASON_CHARS;
 use crate::tenant::{AppState, TenantContext};
 use axum::http::{StatusCode, header};
-use axum_extra::extract::cookie::SignedCookieJar;
-use leptos::prelude::use_context;
-use yggdrasil_acl::RequiredPermission;
+use leptos::prelude::{ServerFnError, use_context};
+use yggdrasil_acl::{RequiredPermission, check_permission};
 use yggdrasil_ui::server::{self as ui, ManageBackend, ManageError};
 
 /// Implementazione delle server function di gestione di `yggdrasil_ui`.
@@ -298,12 +299,7 @@ pub fn with_status(status: StatusCode, error: ManageError) -> ManageError {
 /// bloccano delle rotte (`InUse`) e l'utente non ha `Routes: Elenco`, il
 /// messaggio dice quante sono, non quali (come [`names_or_count`] nei
 /// blocchi mostrati prima della conferma).
-pub async fn fail_delete(
-    state: &AppState,
-    tenant: &str,
-    error: ServiceError,
-    entity: Entity,
-) -> ManageError {
+pub fn fail_delete(guard: &TenantGuard, error: ServiceError, entity: Entity) -> ManageError {
     let ServiceError::InUse { by } = &error else {
         return fail(error, entity);
     };
@@ -320,7 +316,7 @@ pub async fn fail_delete(
         Entity::Trunk => (ui::IN_USE_BY_TRUNK_HIDDEN_ONE, ui::IN_USE_BY_TRUNK_HIDDEN),
         _ => return fail(error, entity),
     };
-    if also_allowed(state, tenant, crate::ui_routes::ROUTES_ELENCO).await {
+    if guard.allowed(crate::ui_routes::ROUTES_ELENCO) {
         return fail(error, entity);
     }
     let count = by.len();
@@ -362,24 +358,53 @@ fn serving_server_fn() -> bool {
         .is_some_and(|parts| parts.uri.path().starts_with("/api/"))
 }
 
-/// Controllo d'accesso di una server function del tenant (`required` su
-/// `tenant`, l'argomento della funzione: la sessione deve essere di quel
-/// tenant) e il suo contesto: lo stato dell'app e il database di quel
-/// tenant, l'unico che la funzione tocca.
-pub async fn tenant_call(
+/// Chi chiama una server function del tenant, autenticato una volta per
+/// richiesta da [`tenant_guard`]: lo stato dell'app, il database del tenant
+/// (l'unico che la funzione tocca) e il principale della sessione (ruoli
+/// effettivi e breakglass). I permessi in più che la funzione guarda per
+/// mostrare parti dei dati si leggono qui ([`TenantGuard::allowed`]), senza
+/// rileggere la sessione.
+pub struct TenantGuard {
+    pub state: AppState,
+    pub ctx: TenantContext,
+    pub principal: TenantPrincipal,
+}
+
+impl TenantGuard {
+    /// L'utente ha anche `required`: un controllo senza effetti sulla
+    /// risposta (stato, redirect), per mostrare o no una parte dei dati (per
+    /// esempio le chiamate in corso nella pagina degli interni).
+    pub fn allowed(&self, required: RequiredPermission) -> bool {
+        check_permission(&self.principal.roles, self.principal.elevated, required).is_ok()
+    }
+
+    /// Chi agisce, con i ruoli assegnati e senza il breakglass.
+    pub fn actor(&self) -> Actor {
+        Actor::tenant(&self.principal.user_id, &self.principal.roles)
+    }
+
+    /// Id dell'utente della sessione (l'attore dell'audit, il proprietario
+    /// dei dati personali).
+    pub fn user_id(&self) -> &str {
+        &self.principal.user_id
+    }
+}
+
+/// Controllo d'accesso di una server function del tenant: la sessione deve
+/// essere di `tenant` (l'argomento della funzione) e, con `required`, avere
+/// quel permesso; senza, basta un utente autenticato del tenant (accessi
+/// `TenantSession` e `TenantSelf`). In caso di rifiuto lo stato HTTP della
+/// risposta è già impostato (401, 403, 503).
+pub async fn tenant_guard(
     tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext), ManageError> {
-    let user = require_tenant(tenant, required).await?;
-    let state = app_state()?;
-    let db = state.mongo.tenant(&user.tenant);
-    Ok((
+    required: Option<RequiredPermission>,
+) -> Result<TenantGuard, ServerFnError> {
+    let (state, _jar, ctx, principal) = crate::ui_auth::tenant_request(tenant, required).await?;
+    Ok(TenantGuard {
         state,
-        TenantContext {
-            slug: user.tenant,
-            db,
-        },
-    ))
+        ctx,
+        principal,
+    })
 }
 
 /// Lo stato dell'app dal contesto di Leptos.
@@ -388,19 +413,6 @@ pub fn app_state() -> Result<AppState, ManageError> {
         tracing::error!("AppState assente dal contesto della server function");
         ManageError::general(ui::SERVICE_UNAVAILABLE)
     })
-}
-
-/// L'utente della richiesta ha anche `required` su `tenant`: un controllo
-/// senza effetti sulla risposta (stato, redirect), per mostrare o no una
-/// parte dei dati (per esempio le chiamate in corso nella pagina degli
-/// interni). Ogni errore è "no".
-pub async fn also_allowed(state: &AppState, tenant: &str, required: RequiredPermission) -> bool {
-    let Ok(jar) = leptos_axum::extract_with_state::<SignedCookieJar, AppState>(state).await else {
-        return false;
-    };
-    crate::ui_auth::authorize_tenant(state, tenant, &jar, required)
-        .await
-        .is_ok()
 }
 
 /// Host con cui il browser ha raggiunto il server (intestazione `Host`
@@ -436,16 +448,6 @@ pub fn host_without_port(value: &str) -> Option<String> {
 /// [`crate::ui_auth::redirect_after`]).
 pub fn redirect_to(path: &str) {
     crate::ui_auth::redirect_after(path);
-}
-
-/// [`crate::ui_auth::require_tenant`] per le server function di gestione.
-pub async fn require_tenant(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<crate::ui_auth::TenantUser, ManageError> {
-    crate::ui_auth::require_tenant(tenant, required)
-        .await
-        .map_err(ManageError::from)
 }
 
 /// [`crate::ui_auth::require_platform`] per le server function di gestione.

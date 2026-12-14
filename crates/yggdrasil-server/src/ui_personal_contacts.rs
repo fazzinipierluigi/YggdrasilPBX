@@ -14,7 +14,7 @@ use crate::tenant::{AppState, TenantContext};
 use crate::ui_contacts::{
     fields_of, label_of, number_views, parse_form, patch_of, row, saved, service_error, unix,
 };
-use crate::ui_manage::redirect_to;
+use crate::ui_manage::{TenantGuard, redirect_to, tenant_guard};
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::directory::store::load_directory_settings;
 use yggdrasil_ui::server::{
@@ -39,9 +39,12 @@ pub const BACKEND: PersonalContactsBackend = PersonalContactsBackend {
 /// Stato dell'app, contesto del tenant e id dell'utente della sessione
 /// (l'unico proprietario ammesso).
 async fn self_call(tenant: &str) -> Result<(AppState, TenantContext, String), ManageError> {
-    crate::ui_auth::require_tenant_self(tenant)
-        .await
-        .map_err(ManageError::from)
+    let TenantGuard {
+        state,
+        ctx,
+        principal,
+    } = tenant_guard(tenant, None).await?;
+    Ok((state, ctx, principal.user_id))
 }
 
 /// Perché «Mostra i miei contatti sul telefono» non può valere (spec §15):

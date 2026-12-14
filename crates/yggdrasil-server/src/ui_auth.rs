@@ -44,8 +44,8 @@ pub enum UiAccess {
     TenantSession,
     /// Utente autenticato del tenant, qualunque ruolo abbia, solo sui propri
     /// dati (contatti personali): la funzione ricava il proprietario dalla
-    /// sessione con [`require_tenant_self`], mai da un argomento. Distinto da
-    /// `TenantSession`, che resta del solo logout.
+    /// sessione con [`crate::ui_manage::tenant_guard`], mai da un argomento.
+    /// Distinto da `TenantSession`, che resta del solo logout.
     TenantSelf,
     /// Chiunque, ma solo in modalità setup (piattaforma non ancora
     /// inizializzata): il wizard di primo avvio. Il router della modalità
@@ -70,8 +70,8 @@ pub struct UiPage {
 ///   (401 senza sessione); la funzione chiama comunque [`require_platform`].
 /// - `Tenant(..)`, `TenantSession` e `TenantSelf`: il tenant è un argomento
 ///   della funzione, non un segmento del percorso, quindi la funzione stessa
-///   chiama [`require_tenant`], [`require_tenant_session`] o
-///   [`require_tenant_self`].
+///   chiama [`crate::ui_manage::tenant_guard`] (con il permesso, o senza per
+///   `TenantSession` e `TenantSelf`).
 ///
 /// `probe_body` è un corpo `application/x-www-form-urlencoded` con argomenti
 /// validi nella forma (tenant `acme` per le voci `Tenant`): la sonda di
@@ -3088,7 +3088,7 @@ pub enum UiAuthError {
     Internal,
 }
 
-/// Utente del tenant autorizzato da [`authorize_tenant`]; la guardia lo
+/// Utente del tenant autorizzato dalla guardia delle pagine, che lo
 /// aggiunge alle estensioni della richiesta.
 #[derive(Debug, Clone)]
 pub struct TenantUser {
@@ -3097,30 +3097,13 @@ pub struct TenantUser {
     pub tenant: TenantSlug,
 }
 
-/// Sessione del tenant `tenant` → ruoli effettivi → breakglass → livello.
+/// Sessione del tenant `tenant` → ruoli effettivi → breakglass → livello
+/// (senza controllo se `required` è `None`), con i livelli dei moduli
+/// dell'utente per la navigazione della pagina ([`ui_permissions`]).
 ///
 /// La sessione è cercata nel database del tenant indicato: il cookie di un
 /// altro tenant non vi esiste e dà `Unauthenticated`, come un tenant
 /// inesistente o non attivo e un utente cancellato.
-///
-/// Si chiama dentro una server function: la sessione limitata vale solo per
-/// la server function della richiesta ([`server_fn_route`]).
-pub async fn authorize_tenant(
-    state: &AppState,
-    tenant: &str,
-    jar: &SignedCookieJar,
-    required: RequiredPermission,
-) -> Result<TenantUser, UiAuthError> {
-    let route = server_fn_route();
-    let (user, principal) = authenticate_tenant(state, tenant, jar, Some(route.pair())).await?;
-    check_permission(&principal.roles, principal.elevated, required)
-        .map_err(|_| UiAuthError::Forbidden)?;
-    Ok(user)
-}
-
-/// Come [`authorize_tenant`] (senza controllo se `required` è `None`), con
-/// i livelli dei moduli dell'utente per la navigazione della pagina
-/// ([`ui_permissions`]).
 /// `route` è la rotta della richiesta per la sessione limitata (`None`:
 /// solo l'identità, per la TUI dopo il login).
 async fn authorize_tenant_page(
@@ -3206,20 +3189,6 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         presence: level(Module::Presence),
         web_cti: level(Module::WebCti),
     }
-}
-
-/// Come [`authorize_tenant`] senza il controllo del permesso: utente
-/// autenticato di quel tenant (accesso `TenantSession`). Anche questa si
-/// chiama dentro una server function.
-pub async fn authenticate_tenant_session(
-    state: &AppState,
-    tenant: &str,
-    jar: &SignedCookieJar,
-) -> Result<TenantUser, UiAuthError> {
-    let route = server_fn_route();
-    authenticate_tenant(state, tenant, jar, Some(route.pair()))
-        .await
-        .map(|(user, _)| user)
 }
 
 /// Metodo e percorso della server function della richiesta corrente (dal
@@ -3355,130 +3324,59 @@ async fn authenticate_platform(
     Ok((PlatformAdminId(session.subject_id), admin.username))
 }
 
-/// Controllo d'accesso all'inizio di una server function con accesso
-/// `Tenant(..)`: [`authorize_tenant`] con lo stato dell'app (contesto di
-/// Leptos) e i cookie della richiesta. In caso di rifiuto imposta lo stato
-/// HTTP della risposta (401, 403, 503) e restituisce un errore con un
-/// messaggio in italiano, senza dettagli interni.
-pub async fn require_tenant(
+/// Controllo d'accesso all'inizio di una server function del tenant: la
+/// sessione del cookie per `tenant`, verificata una volta (sessione
+/// limitata ammessa solo sulla rotta del cambio della password), e, con
+/// `required`, il permesso. In caso di rifiuto imposta lo stato HTTP della
+/// risposta (401, 403, 503) e restituisce un errore con un messaggio in
+/// italiano, senza dettagli interni. Restituisce anche i cookie, per chi
+/// deve leggere il token della sessione.
+/// Lo usa [`crate::ui_manage::tenant_guard`].
+pub(crate) async fn tenant_request(
     tenant: &str,
-    required: RequiredPermission,
-) -> Result<TenantUser, ServerFnError> {
-    let login = LoginPage::Tenant(tenant);
-    let (state, jar) = server_fn_request(login).await?;
-    authorize_tenant(&state, tenant, &jar, required)
-        .await
-        .map_err(|error| server_fn_rejection(error, login))
-}
-
-/// Come [`require_tenant`], con i livelli dei moduli dell'utente
-/// ([`ui_permissions`]): per le server function che mostrano parti di altri
-/// moduli solo a chi li può aprire (i riquadri della dashboard).
-pub async fn require_tenant_with_permissions(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(TenantUser, yggdrasil_ui::server::Permissions), ServerFnError> {
-    let login = LoginPage::Tenant(tenant);
-    let (state, jar) = server_fn_request(login).await?;
-    let route = server_fn_route();
-    authorize_tenant_page(&state, tenant, &jar, Some(required), Some(route.pair()))
-        .await
-        .map_err(|error| server_fn_rejection(error, login))
-}
-
-/// Come [`require_tenant`] senza permesso: utente autenticato del tenant
-/// (accesso `TenantSession`).
-pub async fn require_tenant_session(tenant: &str) -> Result<TenantUser, ServerFnError> {
-    let login = LoginPage::Tenant(tenant);
-    let (state, jar) = server_fn_request(login).await?;
-    authenticate_tenant_session(&state, tenant, &jar)
-        .await
-        .map_err(|error| server_fn_rejection(error, login))
-}
-
-/// Come [`require_tenant_session`], per le server function che lavorano sui
-/// dati dell'utente stesso (accesso `TenantSelf`): stato dell'app, contesto
-/// del tenant e id dell'utente della sessione, che è l'unico proprietario
-/// ammesso dei dati personali.
-pub async fn require_tenant_self(
-    tenant: &str,
-) -> Result<(AppState, TenantContext, String), ServerFnError> {
-    let login = LoginPage::Tenant(tenant);
-    let (state, jar) = server_fn_request(login).await?;
-    let user = authenticate_tenant_session(&state, tenant, &jar)
-        .await
-        .map_err(|error| server_fn_rejection(error, login))?;
-    let context = TenantContext {
-        db: state.mongo.tenant(&user.tenant),
-        slug: user.tenant,
-    };
-    Ok((state, context, user.user_id))
-}
-
-/// Come [`require_tenant_self`], con il principale della sessione (ruoli
-/// assegnati e breakglass): i token personali costruiscono da lì chi agisce
-/// (`services::actor::Actor::tenant`, senza il breakglass) per le funzioni
-/// aperte a ogni utente del tenant (accesso `TenantSelf`).
-pub async fn require_tenant_self_principal(
-    tenant: &str,
-) -> Result<(AppState, TenantContext, crate::auth::TenantPrincipal), ServerFnError> {
+    required: Option<RequiredPermission>,
+) -> Result<
+    (
+        AppState,
+        SignedCookieJar,
+        TenantContext,
+        crate::auth::TenantPrincipal,
+    ),
+    ServerFnError,
+> {
     let login = LoginPage::Tenant(tenant);
     let (state, jar) = server_fn_request(login).await?;
     let route = server_fn_route();
     let (user, principal) = authenticate_tenant(&state, tenant, &jar, Some(route.pair()))
         .await
         .map_err(|error| server_fn_rejection(error, login))?;
+    if let Some(required) = required {
+        check_permission(&principal.roles, principal.elevated, required)
+            .map_err(|_| server_fn_rejection(UiAuthError::Forbidden, login))?;
+    }
     let context = TenantContext {
         db: state.mongo.tenant(&user.tenant),
         slug: user.tenant,
     };
-    Ok((state, context, principal))
-}
-
-/// Come [`require_tenant`], con il contesto del tenant e il principale
-/// della sessione (ruoli assegnati e breakglass): per i servizi che
-/// costruiscono chi agisce (`services::actor::Actor::tenant`, senza il
-/// breakglass).
-pub async fn require_tenant_principal(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, crate::auth::TenantPrincipal), ServerFnError> {
-    let login = LoginPage::Tenant(tenant);
-    let (state, jar) = server_fn_request(login).await?;
-    let route = server_fn_route();
-    let (user, principal) = authenticate_tenant(&state, tenant, &jar, Some(route.pair()))
-        .await
-        .map_err(|error| server_fn_rejection(error, login))?;
-    check_permission(&principal.roles, principal.elevated, required)
-        .map_err(|_| server_fn_rejection(UiAuthError::Forbidden, login))?;
-    let context = TenantContext {
-        db: state.mongo.tenant(&user.tenant),
-        slug: user.tenant,
-    };
-    Ok((state, context, principal))
+    Ok((state, jar, context, principal))
 }
 
 /// Guardia delle server function della Web CTI (accesso
-/// `Tenant(WEB_CTI_SCRITTURA)`): stato dell'app, contesto del tenant e
-/// principale della sessione. L'interno non è qui: ogni funzione lo legge in
-/// quella richiesta con `services::cti::own_extension`, mai da un argomento.
-pub async fn require_web_cti(
-    tenant: &str,
-) -> Result<(AppState, TenantContext, crate::auth::TenantPrincipal), ServerFnError> {
-    require_tenant_principal(tenant, WEB_CTI_SCRITTURA).await
+/// `Tenant(WEB_CTI_SCRITTURA)`): la guardia del tenant con quel permesso.
+/// L'interno non è qui: ogni funzione lo legge in quella richiesta con
+/// `services::cti::own_extension`, mai da un argomento.
+pub async fn require_web_cti(tenant: &str) -> Result<crate::ui_manage::TenantGuard, ServerFnError> {
+    crate::ui_manage::tenant_guard(tenant, Some(WEB_CTI_SCRITTURA)).await
 }
 
-/// Come [`require_tenant_self`], con il token della sessione della
-/// richiesta: il cambio della propria password chiude le altre sessioni e
-/// tiene questa.
+/// La guardia del tenant senza permesso (accesso `TenantSelf`), con il
+/// token della sessione della richiesta: il cambio della propria password
+/// chiude le altre sessioni e tiene questa.
 pub async fn require_tenant_self_session(
     tenant: &str,
 ) -> Result<(AppState, TenantContext, String, String), ServerFnError> {
     let login = LoginPage::Tenant(tenant);
-    let (state, jar) = server_fn_request(login).await?;
-    let user = authenticate_tenant_session(&state, tenant, &jar)
-        .await
-        .map_err(|error| server_fn_rejection(error, login))?;
+    let (state, jar, context, principal) = tenant_request(tenant, None).await?;
     let token = jar
         .get(SESSION_COOKIE_NAME)
         .map(|cookie| {
@@ -3487,14 +3385,11 @@ pub async fn require_tenant_self_session(
                 .to_string()
         })
         .ok_or_else(|| server_fn_rejection(UiAuthError::Unauthenticated, login))?;
-    let context = TenantContext {
-        db: state.mongo.tenant(&user.tenant),
-        slug: user.tenant,
-    };
-    Ok((state, context, user.user_id, token))
+    Ok((state, context, principal.user_id, token))
 }
 
-/// Come [`require_tenant`], per le server function di piattaforma.
+/// Come [`crate::ui_manage::tenant_guard`], per le server function di
+/// piattaforma.
 pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
     let (state, jar) = server_fn_request(LoginPage::Platform).await?;
     authorize_platform(&state, &jar)

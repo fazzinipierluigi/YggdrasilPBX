@@ -18,7 +18,7 @@ use crate::ui_call_apps::{CDR_LETTURA, CDR_SCRITTURA, parse_payload};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
 use crate::ui_extensions::{EXTENSIONS_LETTURA, EXTENSIONS_SCRITTURA};
 use crate::ui_manage::{
-    Entity, also_allowed, fail, redirect_to, rejected_field, tenant_call, with_status,
+    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, with_status,
 };
 use crate::voicemail::spool::Folder;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
@@ -219,7 +219,11 @@ fn box_view(status: voicemail::BoxStatus) -> VoicemailBoxView {
 
 fn voicemail_box_get(tenant: String, number: String) -> ManageFuture<VoicemailBoxView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_LETTURA)).await?;
         voicemail::get_box(&state, &context, &number)
             .await
             .map(box_view)
@@ -264,7 +268,11 @@ fn box_input(form: VoicemailBoxForm, pin_set: bool) -> Result<BoxInput, ManageEr
 
 fn voicemail_box_save(tenant: String, number: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let bad = |error| service_error(error, Area::Mailbox);
         let current = voicemail::get_box(&state, &context, &number)
             .await
@@ -284,7 +292,11 @@ fn voicemail_box_save(tenant: String, number: String, payload: String) -> Manage
 /// «Togli il PIN»: la casella resta com'è, senza PIN (rifiutato se attiva).
 fn voicemail_box_clear_pin(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let bad = |error| service_error(error, Area::Mailbox);
         let status = voicemail::get_box(&state, &context, &number)
             .await
@@ -320,7 +332,11 @@ fn voicemail_box_clear_pin(tenant: String, number: String) -> ManageFuture<()> {
 
 fn voicemail_boxes_list(tenant: String) -> ManageFuture<Vec<VoicemailBoxRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, VOICEMAIL_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(VOICEMAIL_ELENCO)).await?;
         Ok(voicemail::list_boxes(&state, &context)
             .await
             .map_err(|error| service_error(error, Area::Messages))?
@@ -337,13 +353,14 @@ fn voicemail_boxes_list(tenant: String) -> ManageFuture<Vec<VoicemailBoxRow>> {
 
 fn voicemail_messages(tenant: String, number: String) -> ManageFuture<VoicemailMessagesView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, VOICEMAIL_ELENCO).await?;
-        let can_listen = also_allowed(&state, context.slug.as_str(), PERSONAL_DATA_LETTURA).await;
+        let guard = tenant_guard(&tenant, Some(VOICEMAIL_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let can_listen = guard.allowed(PERSONAL_DATA_LETTURA);
         let bad = |error| service_error(error, Area::Messages);
-        let rows = voicemail::messages(&state, &context, &number, can_listen)
+        let rows = voicemail::messages(state, context, &number, can_listen)
             .await
             .map_err(bad)?;
-        let enabled = voicemail::list_boxes(&state, &context)
+        let enabled = voicemail::list_boxes(state, context)
             .await
             .map_err(bad)?
             .iter()
@@ -384,7 +401,11 @@ fn voicemail_message_move(
     target: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, VOICEMAIL_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(VOICEMAIL_SCRITTURA)).await?;
         let message = message_ref(&folder, index, id)?;
         let target = folder_from(&target)?;
         voicemail::move_message(&state, &context, &number, message, target)
@@ -406,7 +427,11 @@ fn voicemail_message_delete(
     id: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, VOICEMAIL_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(VOICEMAIL_SCRITTURA)).await?;
         let message = message_ref(&folder, index, id)?;
         voicemail::delete_message(&state, &context, &number, message)
             .await
@@ -466,7 +491,11 @@ fn room_summary(room: &yggdrasil_telephony::conference::ConferenceRoomView) -> S
 
 fn conference_rooms_list(tenant: String) -> ManageFuture<Vec<ConferenceRoomRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONFERENCES_ELENCO)).await?;
         Ok(conferences::list(&state, &context)
             .await
             .map_err(|error| service_error(error, Area::Room))?
@@ -485,7 +514,11 @@ fn conference_room_get(
     number: String,
 ) -> ManageFuture<Option<ConferenceRoomDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONFERENCES_ELENCO)).await?;
         match conferences::get(&state, &context, &number).await {
             Ok(room) => Ok(Some(room_detail(room))),
             Err(ServiceError::NotFound) => Ok(None),
@@ -551,7 +584,11 @@ fn room_input(
 
 fn conference_room_save(tenant: String, creating: bool, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONFERENCES_SCRITTURA)).await?;
         let form: ConferenceRoomForm = parse_payload(&payload)?;
         let number = form.number.trim().to_string();
         let bad = |error| service_error(error, Area::Room);
@@ -580,7 +617,11 @@ fn conference_room_save(tenant: String, creating: bool, payload: String) -> Mana
 
 fn conference_room_delete(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONFERENCES_SCRITTURA)).await?;
         conferences::delete(&state, &context, &number)
             .await
             .map_err(|error| service_error(error, Area::Room))?;
@@ -594,10 +635,10 @@ fn conference_room_delete(tenant: String, number: String) -> ManageFuture<()> {
 
 fn conference_live(tenant: String, number: String) -> ManageFuture<ConferenceLiveView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_ELENCO).await?;
-        let numbers_visible =
-            also_allowed(&state, context.slug.as_str(), PERSONAL_DATA_LETTURA).await;
-        let live = conferences::live(&state, &context, &number, numbers_visible)
+        let guard = tenant_guard(&tenant, Some(CONFERENCES_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = guard.allowed(PERSONAL_DATA_LETTURA);
+        let live = conferences::live(state, context, &number, numbers_visible)
             .await
             .map_err(|error| service_error(error, Area::Room))?;
         Ok(ConferenceLiveView {
@@ -628,7 +669,11 @@ fn conference_participant_command(
     command: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONFERENCES_SCRITTURA)).await?;
         let command = match command.as_str() {
             "mute" => ParticipantCommand::Mute,
             "unmute" => ParticipantCommand::Unmute,
@@ -643,7 +688,11 @@ fn conference_participant_command(
 
 fn conference_room_command(tenant: String, number: String, command: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONFERENCES_SCRITTURA)).await?;
         let command = match command.as_str() {
             "lock" => RoomCommand::Lock,
             "unlock" => RoomCommand::Unlock,
@@ -702,14 +751,22 @@ async fn email_view(
 
 fn email_settings_get(tenant: String) -> ManageFuture<EmailSettingsView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
         email_view(&state, &context).await
     })
 }
 
 fn smtp_save(tenant: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         let form: SmtpForm = parse_payload(&payload)?;
         first_rejected(smtp_form_errors(&form.host, form.port, &form.from))?;
         let port =
@@ -732,7 +789,11 @@ fn smtp_save(tenant: String, payload: String) -> ManageFuture<()> {
 
 fn smtp_clear(tenant: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         settings::smtp_clear(&state, &context)
             .await
             .map_err(|error| service_error(error, Area::Smtp))
@@ -741,7 +802,11 @@ fn smtp_clear(tenant: String) -> ManageFuture<()> {
 
 fn smtp_test(tenant: String) -> ManageFuture<SmtpTestView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         let outcome = settings::smtp_test(&state, &context)
             .await
             .map_err(|error| service_error(error, Area::Smtp))?;
@@ -754,7 +819,11 @@ fn smtp_test(tenant: String) -> ManageFuture<SmtpTestView> {
 
 fn email_template_save(tenant: String, subject: String, body: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         first_rejected(template_form_errors(&subject))?;
         settings::email_template_set(
             &state,

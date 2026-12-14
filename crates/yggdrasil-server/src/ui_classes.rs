@@ -9,7 +9,7 @@ use crate::services::classes::{self as service, ClassChanges, ClassInfo, NewClas
 use crate::services::extensions as extension_service;
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_extensions::EXTENSIONS_ELENCO;
-use crate::ui_manage::{Entity, also_allowed, fail, names_or_count, redirect_to, tenant_call};
+use crate::ui_manage::{Entity, TenantGuard, fail, names_or_count, redirect_to, tenant_guard};
 use crate::ui_routes::{ROUTES_ELENCO, ROUTES_SCRITTURA};
 use yggdrasil_telephony::route::list_outbound_routes;
 use yggdrasil_ui::server::{
@@ -41,7 +41,11 @@ async fn users_of(
 
 pub fn classes_list(tenant: String) -> ManageFuture<Vec<ClassRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
         let classes = service::list(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Class))?;
@@ -51,17 +55,18 @@ pub fn classes_list(tenant: String) -> ManageFuture<Vec<ClassRow>> {
 
 pub fn class_get(tenant: String, name: String) -> ManageFuture<Option<ClassDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
-        let class = match service::get(&state, &context, &name).await {
+        let guard = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let class = match service::get(state, context, &name).await {
             Ok(class) => class,
             Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(fail(error, Entity::Class)),
         };
-        let users = users_of(&state, &context, &class.name)
+        let users = users_of(state, context, &class.name)
             .await
             .map_err(|error| fail(error, Entity::Class))?;
         // I numeri degli interni solo a chi vede gli interni.
-        let visible = also_allowed(&state, context.slug.as_str(), EXTENSIONS_ELENCO).await;
+        let visible = guard.allowed(EXTENSIONS_ELENCO);
         let (extensions, hidden_extensions) = names_or_count(users, visible);
         Ok(Some(ClassDetail {
             name: class.name,
@@ -75,7 +80,8 @@ pub fn class_get(tenant: String, name: String) -> ManageFuture<Option<ClassDetai
 
 pub fn class_route_options(tenant: String) -> ManageFuture<Vec<RouteOption>> {
     Box::pin(async move {
-        let (_, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard { ctx: context, .. } =
+            tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let routes = list_outbound_routes(&context.db)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Class))?;
@@ -91,7 +97,11 @@ pub fn class_route_options(tenant: String) -> ManageFuture<Vec<RouteOption>> {
 
 pub fn class_create(tenant: String, input: ClassInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let created = service::create(
             &state,
             &context,
@@ -115,7 +125,11 @@ pub fn class_create(tenant: String, input: ClassInput) -> ManageFuture<()> {
 
 pub fn class_update(tenant: String, input: ClassInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         service::update(
             &state,
             &context,
@@ -132,14 +146,13 @@ pub fn class_update(tenant: String, input: ClassInput) -> ManageFuture<()> {
 
 pub fn class_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
         let slug = context.slug.as_str();
-        match service::delete(&state, &context, &name).await {
+        match service::delete(state, context, &name).await {
             Ok(()) => {}
             // Chi non vede gli interni sa quanti la usano, non quali.
-            Err(ServiceError::InUse { by })
-                if !also_allowed(&state, slug, EXTENSIONS_ELENCO).await =>
-            {
+            Err(ServiceError::InUse { by }) if !guard.allowed(EXTENSIONS_ELENCO) => {
                 let count = by.len();
                 let error = ServiceError::InUse { by };
                 let hidden = if count == 1 {

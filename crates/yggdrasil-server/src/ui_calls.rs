@@ -9,7 +9,7 @@ use crate::services::extensions::list_extensions;
 use crate::services::trunks::list_trunks;
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
-use crate::ui_manage::{Entity, also_allowed, app_state, fail, require_platform, tenant_call};
+use crate::ui_manage::{Entity, app_state, fail, require_platform, tenant_guard};
 use std::collections::HashSet;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_ari::ActiveCall;
@@ -77,9 +77,10 @@ fn endpoint_identity(
 
 pub fn active_calls_list(tenant: String) -> ManageFuture<CallsSnapshot> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ACTIVE_CALLS_ELENCO).await?;
-        let numbers_visible = also_allowed(&state, &tenant, PERSONAL_DATA_LETTURA).await;
-        let Some(own) = tenant_calls(&state, &context, numbers_visible)
+        let guard = tenant_guard(&tenant, Some(ACTIVE_CALLS_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = guard.allowed(PERSONAL_DATA_LETTURA);
+        let Some(own) = tenant_calls(state, context, numbers_visible)
             .await
             .map_err(|error| fail(error, Entity::Extension))?
         else {
@@ -89,7 +90,7 @@ pub fn active_calls_list(tenant: String) -> ManageFuture<CallsSnapshot> {
         let (extensions, trunks) = if own.is_empty() {
             (HashSet::new(), HashSet::new())
         } else {
-            known_endpoints(&state, &context).await
+            known_endpoints(state, context).await
         };
         let calls = own
             .into_iter()

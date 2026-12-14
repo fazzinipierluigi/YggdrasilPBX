@@ -287,12 +287,11 @@ pub async fn landing_path(
 /// Server function `tenant_logout` della UI: richiede una sessione di quel
 /// tenant, la cancella, rimuove il cookie e rimanda al login del tenant.
 pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::ServerFnError> {
-    let user = crate::ui_auth::require_tenant_session(&tenant).await?;
+    let (_state, jar, context, _) = crate::ui_auth::tenant_request(&tenant, None).await?;
     let login = crate::ui_auth::LoginPage::Tenant(&tenant);
-    let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
     if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
         delete_session(
-            &state.mongo.tenant(&user.tenant),
+            &context.db,
             TENANT_SESSIONS_COLLECTION,
             session_token(cookie.value()),
         )
@@ -300,6 +299,6 @@ pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::Ser
         .map_err(|error| login_failure(internal(error), login))?;
     }
     crate::ui_auth::set_response_cookies(jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/")));
-    crate::ui_auth::redirect_after(&format!("/{}/login", user.tenant.as_str()));
+    crate::ui_auth::redirect_after(&format!("/{}/login", context.slug.as_str()));
     Ok(())
 }
