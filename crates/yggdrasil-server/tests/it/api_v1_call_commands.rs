@@ -1194,3 +1194,51 @@ async fn session_with_only_web_cti_forbidden() {
     assert!(fake.received().is_empty());
     assert!(fake.originated.lock().unwrap().is_empty());
 }
+
+/// Spec §15: un token personale con il solo `WebCti: Scrittura` (più
+/// `PersonalTokens` per crearlo) apre soltanto le 10 rotte del proprio
+/// interno. Le altre rotte v1 di chiamate, CDR, segreteria, interni e
+/// contatti restano 403 `forbidden`, anche sul proprio interno, e il
+/// WebSocket v1 nega ogni tipo di evento.
+#[tokio::test]
+async fn personal_web_cti_opens_nothing_else() {
+    let (fx, _fake, router) = setup().await;
+    let caller = web_cti_personal(&fx, "solo-cti", Some("100")).await;
+    for path in [
+        "/api/v1/calls/active",
+        "/api/v1/cdr",
+        "/api/v1/voicemail-boxes",
+        "/api/v1/voicemail-boxes/100/messages",
+        "/api/v1/extensions",
+        "/api/v1/extensions/100",
+        "/api/v1/contacts",
+    ] {
+        let reply = send(&router, "GET", path, &caller, None).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{path}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "forbidden", "{path}");
+    }
+
+    let Auth::Bearer(token) = &caller else {
+        unreachable!("token personale")
+    };
+    let addr = crate::common::ws_server(fx.state.clone()).await;
+    let bearer = format!("Bearer {token}");
+    let mut ws = crate::common::ws_open(addr, "/api/v1/events", &[("authorization", &bearer)])
+        .await
+        .expect("apertura con il token personale");
+    crate::common::ws_send(&mut ws, json!({"type": "subscribe", "events": ["*"]})).await;
+    let subscribed = crate::common::ws_recv(&mut ws).await;
+    assert_eq!(subscribed["type"], "subscribed", "{subscribed}");
+    assert_eq!(subscribed["events"], json!([]), "{subscribed}");
+    let denied = subscribed["denied"].as_array().expect("denied");
+    assert!(!denied.is_empty(), "{subscribed}");
+    assert!(
+        denied.iter().all(|kind| kind["code"] == "forbidden"),
+        "{subscribed}"
+    );
+}

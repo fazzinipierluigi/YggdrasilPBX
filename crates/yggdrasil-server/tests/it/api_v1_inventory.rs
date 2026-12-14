@@ -583,10 +583,10 @@ async fn every_panel_route_exists_and_refuses_bearer() {
     // vogliono un oggetto che esista: con i valori fittizi la rotta c'è se
     // risponde con il suo stato (404 dell'oggetto, 400 del PUT senza
     // multipart) e non con quello di una rotta assente, provato qui sotto.
-    // L'insieme è esattamente quello delle sei rotte della spec §16 più quelle
-    // della Web CTI: una
-    // rotta nuova con parametri va aggiunta qui. Con i dati veri le prova
-    // `api_v1_call_apps_inventory::panel_routes_stay`.
+    // L'insieme è esattamente quello delle sei rotte della spec §16 più le
+    // due della Web CTI (pezzo 11): una rotta nuova con parametri va aggiunta
+    // qui. Con i dati veri le prova `api_v1_call_apps_inventory::panel_routes_stay`
+    // (le sei) e `cti_routes` (le due della Web CTI).
     let with_object: [(&str, StatusCode); 8] = [
         ("GET /{tenant}/sounds/{name}/file", StatusCode::NOT_FOUND),
         ("PUT /{tenant}/sounds/{name}/file", StatusCode::BAD_REQUEST),
@@ -628,8 +628,8 @@ async fn every_panel_route_exists_and_refuses_bearer() {
     expected.sort_unstable();
     assert_eq!(parametric, expected, "rotte del pannello con parametri");
     // Una rotta che non c'è risponde in un altro modo (stato, tipo o
-    // corpo): la risposta delle sei con il loro stato prova che il router le
-    // ha, anche quando lo stato è un 404.
+    // corpo): la risposta delle otto con il loro stato prova che il router
+    // le ha, anche quando lo stato è un 404.
     let answer = |request: Request<axum::body::Body>| {
         let router = app();
         async move {
