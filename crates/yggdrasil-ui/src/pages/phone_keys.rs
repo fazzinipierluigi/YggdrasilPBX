@@ -17,8 +17,8 @@ use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{
-    Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
-    FieldSet, FieldTitle, FieldVariant,
+    Field, FieldContent, FieldDescription, FieldLabel, FieldLegend, FieldLegendVariant, FieldSet,
+    FieldTitle, FieldVariant,
 };
 use crate::components::ui::input::Input;
 use crate::components::ui::radio_button::{RadioGroup, RadioGroupItem};
@@ -930,26 +930,6 @@ fn TemplateDeleteCard(tenant: String, vendor: String, model: String) -> impl Int
             confirm=confirm
             error=error
         />
-    }
-    .into_any()
-}
-
-/// Etichetta di un campo con il suo aiuto (per i campi senza `name` nel
-/// modulo, come le righe delle linee in più).
-#[component]
-pub fn PlainField(
-    label: &'static str,
-    #[prop(optional)] hint: Option<&'static str>,
-    #[prop(optional_no_strip)] error: Option<String>,
-    children: Children,
-) -> impl IntoView {
-    view! {
-        <Field class="gap-2">
-            <FieldLabel>{label}</FieldLabel>
-            {children()}
-            {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
-            {error.map(|error| view! { <FieldError>{error}</FieldError> })}
-        </Field>
     }
     .into_any()
 }

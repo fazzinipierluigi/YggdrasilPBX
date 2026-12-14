@@ -92,7 +92,6 @@ pub const RETRY: &str = "Ritenta";
 pub const SHOW_DELIVERY: &str = "Dettagli";
 pub const ADD_NETWORK: &str = "Aggiungi";
 pub const REMOVE_NETWORK: &str = "Togli";
-pub const SAVE_NETWORKS: &str = "Salva l'elenco";
 
 // ------------------------------------------------------------ esiti ----
 

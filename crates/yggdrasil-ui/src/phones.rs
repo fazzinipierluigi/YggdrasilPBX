@@ -41,8 +41,6 @@ pub const PLAIN_HTTP_WARNING: &str = "Con l'HTTP in chiaro la configurazione dei
 /// Come collegare un telefono all'URL del provisioning.
 pub const HOW_TO_CONNECT: &str = "Per collegare un telefono hai due strade: imposta l'opzione 66 del DHCP con questo URL, così ogni telefono della rete lo trova da solo all'accensione, oppure scrivi l'URL nella pagina di auto provisioning del telefono. Il telefono deve essere già nell'elenco: quelli che chiedono la configurazione senza esserci compaiono nella scheda Sconosciuti.";
 
-/// URL copiato negli appunti.
-pub const URL_COPIED: &str = "URL copiato";
 /// Testo del pulsante di copia.
 pub const COPY: &str = "Copia";
 /// Telefono senza interno assegnato.
@@ -321,8 +319,6 @@ pub const KEYS_SOURCE_LABEL: &str = "Origine dei tasti";
 pub const EFFECTIVE_KEYS_LABEL: &str = "Tasti scritti nel file";
 pub const KEYS_COUNT_LABEL: &str = "Tasti configurati";
 pub const TEMPLATE_PHONES_LABEL: &str = "Telefoni che lo usano";
-pub const MODEL_LINES_LABEL: &str = "Linee";
-pub const MODEL_KEYS_LABEL: &str = "Tasti";
 pub const EXTRA_LINES_LABEL: &str = "Linee in più";
 pub const EXPANSION_LABEL: &str = "Moduli di espansione";
 pub const OVERRIDES_LABEL: &str = "Impostazioni del telefono";
@@ -709,9 +705,6 @@ pub fn last_error_phone(mac: &str) -> String {
     format!("Telefono {mac}")
 }
 
-/// Lunghezza massima della sorgente (64 KiB, come il dominio).
-pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
-
 /// Scelta del firmware del tenant: segue il predefinito della piattaforma.
 pub const CHOICE_PLATFORM: &str = "Come la piattaforma";
 /// Scelta del firmware del tenant: il provisioning non scrive firmware.
@@ -816,7 +809,6 @@ pub const EDIT_FIRMWARE: &str = "Modifica";
 pub const DELETE_FIRMWARE: &str = "Elimina";
 pub const SAVE_FIRMWARE: &str = "Salva";
 pub const LIBRARY_EMPTY: &str = "Nessun firmware nella libreria";
-pub const SHA_COPIED: &str = "SHA-256 copiato";
 /// Esiti (toast).
 pub const FIRMWARE_UPLOADED: &str = "Firmware caricato";
 pub const FIRMWARE_UPDATED: &str = "Firmware aggiornato";

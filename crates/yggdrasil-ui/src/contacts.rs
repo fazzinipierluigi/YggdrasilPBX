@@ -216,7 +216,6 @@ pub const LAST_NAME: &str = "Cognome";
 pub const COMPANY: &str = "Azienda";
 pub const EMAIL: &str = "Email";
 pub const NOTES: &str = "Note";
-pub const NUMBERS: &str = "Numeri";
 pub const NUMBER: &str = "Numero";
 pub const NUMBER_TYPE: &str = "Tipo";
 pub const NUMBER_PLACEHOLDER: &str = "+39 06 1234567";
@@ -230,8 +229,6 @@ pub const DELETE_CONTACT: &str = "Cancella";
 pub const BACK_TO_LIST: &str = "Torna alla rubrica";
 pub const DETAILS_CARD: &str = "Dati del contatto";
 pub const NUMBERS_CARD: &str = "Numeri di telefono";
-pub const NOTES_HIDDEN_NOTE: &str =
-    "Email e note si vedono solo con il permesso di lettura della rubrica.";
 
 /// Sotto il salvataggio, quando un numero è già di altri contatti.
 pub const DUPLICATES_NOTE: &str =
