@@ -15,8 +15,8 @@ use crate::tenant::AppState;
 use serde::Serialize;
 use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::trunk::{
-    HostScope, Trunk, TrunkApproval, TrunkAuthMode, approve_trunk, find_trunk, list_trunks,
-    reject_trunk,
+    self, HostScope, Trunk, TrunkApproval, TrunkAuthMode, TrunkSnapshot, approve_trunk, find_trunk,
+    reject_trunk, trunk_snapshot,
 };
 
 /// Lunghezza massima (in caratteri) del motivo di un rifiuto.
@@ -43,33 +43,39 @@ pub struct PlatformIpTrunk {
 /// per tenant e nome. I trunk con registrazione non hanno approvazione e
 /// non compaiono.
 pub async fn list_ip_trunks(state: &AppState) -> Result<Vec<PlatformIpTrunk>, ServiceError> {
-    let slugs = yggdrasil_db::list_tenant_slugs(&state.mongo)
+    Ok(ip_trunks_of(&trunks_snapshot(state).await?))
+}
+
+/// Trunk di tutti i tenant letti una volta: per l'elenco e per i conflitti
+/// d'host di ogni trunk in attesa ([`approval_conflicts_in`]).
+pub async fn trunks_snapshot(state: &AppState) -> Result<TrunkSnapshot, ServiceError> {
+    trunk_snapshot(&state.mongo)
         .await
-        .map_err(ServiceError::internal)?;
-    let mut result = Vec::new();
-    for slug in slugs {
-        let parsed = TenantSlug::parse(&slug).map_err(ServiceError::internal)?;
-        let trunks = list_trunks(&state.mongo.tenant(&parsed))
-            .await
-            .map_err(ServiceError::internal)?;
-        result.extend(
+        .map_err(ServiceError::internal)
+}
+
+/// Come [`list_ip_trunks`], da un'istantanea già letta.
+pub fn ip_trunks_of(snapshot: &TrunkSnapshot) -> Vec<PlatformIpTrunk> {
+    let mut result: Vec<PlatformIpTrunk> = snapshot
+        .iter()
+        .flat_map(|(slug, trunks)| {
             trunks
-                .into_iter()
+                .iter()
                 .filter(|trunk| trunk.auth_mode == TrunkAuthMode::Ip)
                 .map(|trunk| PlatformIpTrunk {
-                    tenant: slug.clone(),
-                    name: trunk.name,
-                    display_name: trunk.display_name,
-                    host: trunk.host,
+                    tenant: slug.as_str().to_string(),
+                    name: trunk.name.clone(),
+                    display_name: trunk.display_name.clone(),
+                    host: trunk.host.clone(),
                     port: trunk.port,
                     approval: trunk.approval.unwrap_or(TrunkApproval::Pending),
-                    reason: trunk.rejection_reason,
+                    reason: trunk.rejection_reason.clone(),
                     created_at: trunk.created_at.timestamp_millis().div_euclid(1000),
-                }),
-        );
-    }
+                })
+        })
+        .collect();
     result.sort_by(|a, b| (&a.tenant, &a.name).cmp(&(&b.tenant, &b.name)));
-    Ok(result)
+    result
 }
 
 /// Trunk `ip` `name` del tenant `tenant`: `NotFound` se lo slug non è
@@ -241,24 +247,23 @@ pub async fn revoke_as_seen(
 
 /// Trunk vivi (`ip` approvati o con registrazione, di qualunque tenant) che
 /// occupano l'host del trunk `ip` `name` di `tenant` e ne impedirebbero
-/// l'approvazione: lo stesso controllo di [`approve`]. Solo per la
-/// piattaforma.
-pub async fn approval_conflicts(
-    state: &AppState,
+/// l'approvazione: lo stesso controllo di [`approve`], su un'istantanea già
+/// letta ([`trunks_snapshot`]). Solo per la piattaforma.
+pub fn approval_conflicts_in(
+    snapshot: &TrunkSnapshot,
     tenant: &str,
     name: &str,
     host: &str,
 ) -> Result<Vec<yggdrasil_telephony::trunk::HostHolder>, ServiceError> {
     let slug = TenantSlug::parse(tenant).map_err(|_| ServiceError::NotFound)?;
-    host_holders(
-        state,
+    Ok(trunk::host_holders(
+        snapshot,
         &slug,
         name,
         host,
         TrunkAuthMode::Ip,
         HostScope::Approval,
-    )
-    .await
+    ))
 }
 
 async fn set_rejected(

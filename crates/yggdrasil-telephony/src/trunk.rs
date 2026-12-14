@@ -7,6 +7,7 @@ use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use yggdrasil_db::{MongoContext, TenantSlug, is_duplicate_key_error};
 
 pub const TRUNKS_COLLECTION: &str = "trunks";
@@ -759,15 +760,59 @@ pub async fn ensure_host_available(
     auth_mode: TrunkAuthMode,
     scope: HostScope,
 ) -> Result<Vec<HostHolder>, TelephonyError> {
-    let key = crate::config_gen::host_key(host);
-    let mut holders = Vec::new();
+    // Un trunk `ip` scritto dal tenant si confronta solo col suo tenant:
+    // gli altri non si leggono.
+    let only_own = scope == HostScope::TenantWrite && auth_mode == TrunkAuthMode::Ip;
+    let mut snapshot = TrunkSnapshot::new();
     for slug in yggdrasil_db::list_tenant_slugs(mongo).await? {
         let slug = TenantSlug::parse(&slug)?;
-        let same_tenant = slug == *tenant;
+        if only_own && slug != *tenant {
+            continue;
+        }
+        let trunks = list_trunks(&mongo.tenant(&slug)).await?;
+        snapshot.insert(slug, trunks);
+    }
+    Ok(host_holders(
+        &snapshot, tenant, name, host, auth_mode, scope,
+    ))
+}
+
+/// Trunk di ogni tenant, letti una volta (per esempio per l'elenco dei
+/// trunk `ip` della piattaforma, dove si controllano molti host).
+pub type TrunkSnapshot = HashMap<TenantSlug, Vec<Trunk>>;
+
+/// L'istantanea dei trunk di tutti i tenant registrati (qualunque stato).
+pub async fn trunk_snapshot(mongo: &MongoContext) -> Result<TrunkSnapshot, TelephonyError> {
+    let mut snapshot = TrunkSnapshot::new();
+    for slug in yggdrasil_db::list_tenant_slugs(mongo).await? {
+        let slug = TenantSlug::parse(&slug)?;
+        let trunks = list_trunks(&mongo.tenant(&slug)).await?;
+        snapshot.insert(slug, trunks);
+    }
+    Ok(snapshot)
+}
+
+/// Le regole di [`ensure_host_available`] su un'istantanea già letta: i
+/// trunk che impediscono al trunk `name` del tenant `tenant` di usare
+/// `host`, in ordine di tenant (slug) e di trunk come nell'istantanea.
+pub fn host_holders(
+    snapshot: &TrunkSnapshot,
+    tenant: &TenantSlug,
+    name: &str,
+    host: &str,
+    auth_mode: TrunkAuthMode,
+    scope: HostScope,
+) -> Vec<HostHolder> {
+    let key = crate::config_gen::host_key(host);
+    let mut slugs: Vec<&TenantSlug> = snapshot.keys().collect();
+    slugs.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut holders = Vec::new();
+    for slug in slugs {
+        let same_tenant = slug == tenant;
         if scope == HostScope::TenantWrite && !same_tenant && auth_mode == TrunkAuthMode::Ip {
             continue;
         }
-        for other in list_trunks(&mongo.tenant(&slug)).await? {
+        for other in snapshot.get(slug).into_iter().flatten() {
             if same_tenant && other.name == name {
                 continue;
             }
@@ -786,11 +831,11 @@ pub async fn ensure_host_available(
             if counts {
                 holders.push(HostHolder {
                     tenant: slug.as_str().to_string(),
-                    name: other.name,
+                    name: other.name.clone(),
                     auth_mode: other.auth_mode,
                 });
             }
         }
     }
-    Ok(holders)
+    holders
 }

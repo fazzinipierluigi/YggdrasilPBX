@@ -14,7 +14,7 @@
 use crate::services::ServiceError;
 use crate::services::platform_trunks::{self as service, PlatformIpTrunk, Seen};
 use crate::ui_manage::{Entity, app_state, fail, redirect_to, rejected_field, require_platform};
-use yggdrasil_telephony::trunk::TrunkApproval;
+use yggdrasil_telephony::trunk::{TrunkApproval, TrunkSnapshot};
 use yggdrasil_ui::server::{
     INVALID_PORT, IpApproval, ManageFuture, PlatformTrunkRow, PlatformTrunkTarget,
 };
@@ -51,15 +51,11 @@ fn back_to_list(outcome: &str, target: &PlatformTrunkTarget) {
     ));
 }
 
-async fn row(
-    state: &crate::tenant::AppState,
-    trunk: PlatformIpTrunk,
-) -> Result<PlatformTrunkRow, ServiceError> {
+fn row(snapshot: &TrunkSnapshot, trunk: PlatformIpTrunk) -> Result<PlatformTrunkRow, ServiceError> {
     let holders = if trunk.approval == TrunkApproval::Approved {
         Vec::new()
     } else {
-        service::approval_conflicts(state, &trunk.tenant, &trunk.name, &trunk.host)
-            .await?
+        service::approval_conflicts_in(snapshot, &trunk.tenant, &trunk.name, &trunk.host)?
             .into_iter()
             .map(|holder| format!("{}/{}", holder.tenant, holder.name))
             .collect()
@@ -81,18 +77,15 @@ pub fn platform_ip_trunks() -> ManageFuture<Vec<PlatformTrunkRow>> {
     Box::pin(async move {
         require_platform().await?;
         let state = app_state()?;
-        let trunks = service::list_ip_trunks(&state)
+        // Una sola lettura dei trunk di tutti i tenant: elenco e conflitti
+        // d'host di ogni trunk in attesa vengono dalla stessa istantanea.
+        let snapshot = service::trunks_snapshot(&state)
             .await
             .map_err(|error| fail(error, Entity::PlatformTrunk))?;
-        let mut rows = Vec::with_capacity(trunks.len());
-        for trunk in trunks {
-            rows.push(
-                row(&state, trunk)
-                    .await
-                    .map_err(|error| fail(error, Entity::PlatformTrunk))?,
-            );
-        }
-        Ok(rows)
+        service::ip_trunks_of(&snapshot)
+            .into_iter()
+            .map(|trunk| row(&snapshot, trunk).map_err(|error| fail(error, Entity::PlatformTrunk)))
+            .collect()
     })
 }
 
