@@ -352,6 +352,15 @@ personale, voicemail con ascolto. Accesso con un permesso RBAC dedicato alla Web
 dell'utente). In tempo reale con gli eventi del pezzo 3 (sullo stesso bus
 interno, con la sessione). Solo componenti rust-ui.
 
+Nota (2026-12-14): **chiuso** sul branch `feat/phase4-web-cti`, senza dividere il pezzo (0 rotte v1,
+2 rotte interne del pannello, 1 pagina, 15 server function, 8 task, sezione f4m). Pagina «Il mio
+telefono» sul solo proprio interno; modulo RBAC `WebCti` (24 moduli, seed 14); `WebCti: Scrittura`
+apre anche ai token personali comandi e presenza sul proprio interno (nota datata nella spec del
+pezzo 10, §32). Durante il pezzo: correzione fuori piano della regola di parte dopo un
+trasferimento (`transferred_out`/`transferred_in` in `data.call`, nota nella spec del pezzo 3) e
+una fix wave dopo la revisione finale. Prossimo: pezzo 12 (WebRTC nella Web CTI). Dettagli, Ruling e
+backlog nel JOURNAL del 2026-12-14, «Fase 4, pezzo 11».
+
 Nota (2026-12-13): spec `docs/superpowers/specs/2026-12-13-phase4-web-cti-design.md`, pezzo
 **non diviso** (0 rotte v1, 2 rotte interne del pannello, 1 pagina, 15 server function, 8 task,
 sezione f4m). Scelte da sapere: modulo RBAC nuovo `WebCti` («Web CTI», seed 14, solo `Scrittura`

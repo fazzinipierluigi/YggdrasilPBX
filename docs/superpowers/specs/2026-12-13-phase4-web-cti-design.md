@@ -1084,3 +1084,29 @@ Input da provare e guasti probabili, per chi rivede i task:
 21. Ruling: nessuna ADR — nessuna dipendenza nuova (solo feature di `web-sys`), stesso bus, stessi
     servizi — costo: se il client WebSocket nel WASM si rivelasse fragile, il ripiego è il polling
     di §10.6, già previsto.
+
+## 34. Note datate di chiusura (2026-12-14)
+
+- **Ruling 14 adattato.** La rubrica aziendale si legge con `Contacts ≥ Elenco` **oppure** con la
+  directory dei telefoni accesa (`enabled && shared`); altrimenti `available: false` con un testo
+  nuovo («rubrica non pubblicata», fuori dal §19). La premessa «la rubrica è già sui telefoni di
+  tutti» vale solo con la directory accesa, spenta per difetto. Su un tenant senza directory la
+  scheda «Rubrica aziendale» resta vuota per chi ha solo `WebCti`.
+- **Firma di `require_web_cti` (§17).** A 3 elementi, `(AppState, TenantContext, TenantPrincipal)`
+  (Ruling P7); l'interno si legge con `services::cti::own_extension` in ogni funzione.
+- **`user_linked_at` (§13.2, §22).** Scritto da `link_user` (non da `set_user_link` direttamente) e
+  tolto da `link_user` e `purge_one`; fuori dalla struttura `Extension`, letto con una proiezione;
+  non rinnovato da un `PUT` con lo stesso utente (Ruling P6).
+- **Altri scostamenti accettati.** `ManageError` senza codici: `extension_required` è il testo del
+  §19 (Ruling 4); tetto di 5 connessioni con `try_connect_limited` (Ruling 5, P17); `mode` del
+  trasferimento fuori da `blind`/`attended` → «Filtro non valido.» (Ruling 6); `topic_of` con
+  `known_call` in più e `CtiMessageView.received_at` in RFC 3339 (P17); `personal_web_cti_only_own`
+  asserisce 409 `not_a_party` per le chiamate registrate di altri (P10).
+- **Regola di parte estesa (§9.3, §10.4, §12.3).** Chi ha trasferito la chiamata non ne è più
+  parte (`transferred_out`) e non la vede né la comanda (404 o `not_a_party` come per le chiamate
+  altrui); chi l'ha ricevuta (`transferred_in`) lo è. Contano solo i passi `transfer` con esito
+  `Success`. «L'altra parte» (`sides`) di chi è in linea è l'ultimo interno di `transferred_in`
+  che non è lui, altrimenti il primo fra chiamante e chiamato che non è lui né chi ha trasferito.
+  Nello storico, per chi ha ricevuto il trasferimento, «Con» resta chi ha trasferito (il CDR è
+  unico). Postazioni condivise (numero della postazione nel `from`) e nome dell'interno entrato
+  per trasferimento: backlog.

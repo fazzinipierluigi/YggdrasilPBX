@@ -184,6 +184,17 @@ Campi in più per tipo:
   (chiamante per `inbound`, chiamato per `outbound`).
 - `call.ended`: `data.call` con tutti i campi di `CdrView` (stessi valori del record scritto).
 
+Nota (2026-12-14, pezzo 11): `data.call` ha due campi in più, `transferred_out` e `transferred_in`,
+liste di numeri di interno. `transferred_out`: gli interni che hanno lasciato la chiamata
+trasferendola (`from` di un passo `transfer`, cieco o con consultazione, dal telefono o dall'API) e
+non ci sono tornati (un passo `transfer` o `ring` successivo verso di loro li toglie).
+`transferred_in`: gli interni che l'hanno ricevuta da un trasferimento e non l'hanno ceduta a loro
+volta. Contano **solo i passi con esito `Success`**: un trasferimento fallito, non valido o senza
+esito non cambia le parti. `caller`, `callee` e `answered_by` restano quelli dello storico; chi è
+in `transferred_out` non è più una parte della chiamata in corso, chi è in `transferred_in` lo è.
+Servono alla Web CTI e alla regola `CallScope::Only` dei comandi (chi ha trasferito non può
+riagganciare la chiamata altrui). Nello schema OpenAPI i due campi compaiono come obbligatori.
+
 **Come si costruiscono**: un `Collector` uguale a quello del registro chiamate, alimentato dagli
 stessi eventi, dà per ogni chiamata aperta un'istantanea `CompletedCall` (`peek`, §11.1); la
 stessa `cdr::writer::to_record` la risolve in `CdrRecord`, e la stessa `services::cdr::censor` ne

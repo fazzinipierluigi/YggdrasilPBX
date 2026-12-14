@@ -908,6 +908,15 @@ in parallelo fra agenti, worktree con `target` proprio, `cargo clean` fra i task
   comandi e la presenza sul proprio interno **senza** `CallControl`/`Presence` del tenant; se la
   sua spec lo decide, lo stesso permesso vale anche per `scope_of` dei token personali (§10), con
   una nota datata in questa spec.
+  - Nota (2026-12-14, pezzo 11): deciso nel pezzo 11 (Ruling 11 della sua spec): `WebCti:
+    Scrittura` apre `scope_of` di comandi e scrittura della presenza ai token personali, sul
+    proprio interno, anche senza `CallControl` e `Presence`, con la guardia alternativa
+    `v1_permission_or_own_extension` e l'inventario `OwnExtensionRoute` sulle 10 rotte; la sessione
+    sulla v1 resta a `CallControl`/`Presence`, e `WebCti` da solo non apre nessun'altra rotta v1
+    (chiamate attive, storico, WebSocket v1: invariati). La regola di parte di `Only` è stata
+    estesa: chi ha trasferito la chiamata (`transferred_out` in `data.call`) non ne è più parte e
+    ha 409 `not_a_party` come per le chiamate altrui; chi l'ha ricevuta (`transferred_in`) lo è.
+    Vale anche per i token personali con `CallControl` e per ogni `Only`.
 - **Fase 11, backlog**: gestione degli utenti con un token (integrazione HR), revoca del token
   corrente da sé, rinnovo, avviso di scadenza.
 

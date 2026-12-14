@@ -1,13 +1,13 @@
 # STATE
 
-Aggiornato: 2026-12-13 (Fase 4 in corso: pezzo 10 — token personali: `yggp_…` creati dall'utente
-per sé, scadenza obbligatoria, permessi mai oltre quelli dell'utente di quel momento, comandi e
-presenza solo sul proprio interno, ciclo di vita con l'utente, pannello e TUI — completato sul
-branch `feat/phase4-personal-tokens`; prova f4l verde su debian-12 e alpine-3.22, giri completi
-verdi senza la 16s (6183 verifiche su debian-12 e 6184 su alpine-3.22), suite della workspace
-4862 test verdi (1 saltato); merge in `develop` a cura del controllore; prossimo: spec e piano del pezzo 11 (Web CTI
-dell'utente). Prima: pezzi 1-9 in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal
-2026-12-04)
+Aggiornato: 2026-12-14 (Fase 4 in corso: pezzo 11 — Web CTI dell'utente: pagina «Il mio telefono»
+sul proprio interno con presenza, chiamate e controllo, contatti, storico dal legame, segreteria e
+avvisi in tempo reale, modulo `WebCti` (seed 14), `WebCti: Scrittura` aperto anche ai token
+personali — completato sul branch `feat/phase4-web-cti`; prova f4m (218 verifiche) verde su
+debian-12 e alpine-3.22, giri completi verdi senza la 16s (6401 verifiche su debian-12 e 6402 su
+alpine-3.22), suite della workspace 4955 test verdi (1 saltato); merge in `develop` a cura del
+controllore; prossimo: spec e piano del pezzo 12 (WebRTC nella Web CTI). Prima: pezzi 1-10 in
+`develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
@@ -119,9 +119,37 @@ codice di 7b, 8a, 8b, 9 e 10 (kernel 7.3.5, moduli 7.3.8): da rifare dopo il ria
 **La prova visiva del pannello dei token personali non è stata fatta** (manca il target `wasm32`
 e la demo non si tocca): resta all'utente («I miei token» con il dialogo «Nuovo token», l'editor
 dei permessi e il dialogo del valore, «Token personali» con lo `Sheet` del dettaglio, in chiaro e
-in scuro). **Prossima azione: spec e piano del pezzo 11 (Web CTI dell'utente)**, poi esecuzione su
-un branch nuovo da `develop`; la sua spec decide se il permesso dedicato della Web CTI vale anche
-per `scope_of` dei token personali (nota datata nella spec del pezzo 10, §32).
+in scuro). Il pezzo 11 l'ha seguito (sotto).
+**Pezzo 11** (Web CTI dell'utente: pagina «Il mio telefono» (`/{tenant}/admin/me/phone`, in cima a
+«Personale», atterraggio dopo il login per chi non ha la dashboard) per chi ha il modulo nuovo
+`WebCti: Scrittura` (24 moduli, seed 14, a `tenant-admin`; nessun ruolo di sistema nuovo); tutto
+solo sul proprio interno (legato all'utente, letto a ogni richiesta): stato dell'interno, presenza
+e non disturbare, chiamate in corso con riaggancio, attesa, ripresa e trasferimento, chiamata con un
+clic, contatti (rubrica con `Contacts ≥ Elenco` o con la directory dei telefoni accesa, personali),
+storico personale dal momento del legame (`extensions.user_linked_at`), segreteria con ascolto,
+numeri in chiaro sulle proprie chiamate; tempo reale con un WebSocket di avvisi senza dati
+(`/{tenant}/cti/events`, al più 5 per utente, 4401/4403/1008/429) e l'audio da
+`/{tenant}/cti/voicemail/{id}/audio`; 0 rotte v1 nuove, 2 rotte interne, 15 server function;
+`WebCti: Scrittura` apre anche ai token personali comandi e presenza sul proprio interno
+(`OwnExtensionRoute`, nota datata nella spec del pezzo 10, §32); correzione fuori piano: chi ha
+trasferito una chiamata non ne è più parte e chi la riceve lo diventa (`transferred_out` e
+`transferred_in` in `data.call`, solo passi `Success`; vale anche per `CallScope::Only` della v1);
+nessuna ADR; spec `docs/superpowers/specs/2026-12-13-phase4-web-cti-design.md`, piano
+`docs/superpowers/plans/2026-12-13-phase4-web-cti.md`) è completato sul branch
+`feat/phase4-web-cti`, con revisione finale e fix wave (`c575b5f`); dettaglio nel JOURNAL del
+2026-12-14, «Fase 4, pezzo 11». Prova end-to-end f4m (218 verifiche) verde su debian-12 e
+alpine-3.22; giri completi verdi senza la 16s (6401 e 6402 verifiche); suite della workspace 4955
+test verdi (1 saltato). Backlog nel JOURNAL (postazioni condivise, storico di chi ha trasferito,
+interno entrato per trasferimento senza nome, record vecchi senza esito, «Trasferisci» disabilitato
+senza test). La 16s non è provata sul codice di 7b, 8a, 8b, 9, 10 e 11 (kernel 7.3.5, moduli
+7.3.8): da rifare dopo il riavvio. `shellcheck` non è installato; il giro doppio della f4m non è
+eseguibile (`e2e_on` è una mappa) e la f4m va lanciata con la f4a (`f4a,f4m`). **La prova visiva
+della pagina «Il mio telefono» non è stata fatta** (manca il target `wasm32` e la demo non si
+tocca): resta all'utente (elenco nel JOURNAL: pagina con e senza interno, voce di menu, «Il mio
+interno» e «Presenza», chiamate in corso e composizione, dialogo di trasferimento, le tre schede
+con il menu ⋮ della segreteria, `Alert` di riconnessione, nessuna connessione aperta dopo l'uscita,
+in chiaro e in scuro). **Prossima azione: spec e piano del pezzo 12 (WebRTC nella Web CTI)**, poi
+esecuzione su un branch nuovo da `develop`; punti d'aggancio nella spec del pezzo 11 (§16).
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo

@@ -13,7 +13,7 @@
 > **Stato: in sviluppo.** Le Fasi 0 (fondamenta), 1 (MVP telefonico), 2 (applicazioni core) e 3
 > (provisioning e rubriche) sono chiuse; la Fase 4 (API e CTI) è in corso, con i pezzi 1
 > (utenti e ruoli, scheletro della v1), 2 (applicazioni, token e prime risorse della v1) e 3
-> (eventi in tempo reale, WebSocket) completati, e con i seguenti fino al pezzo 10 (token personali). Il primo rilascio stabile arriva dopo la Fase 11
+> (eventi in tempo reale, WebSocket) completati, e con i seguenti fino al pezzo 11 (Web CTI dell'utente). Il primo rilascio stabile arriva dopo la Fase 11
 > (`docs/roadmap.md`). Esistono prerelease canary (`X.Y.Z-canary.N`) costruite da `develop`, non
 > adatte alla produzione.
 
@@ -192,6 +192,12 @@
   e li revoca con `Users`. 7 rotte JSON con OpenAPI e audit, pannello («I miei token», «Token
   personali») e TUI; modulo RBAC nuovo (seed 13), migrazione 6 dell'utente. Prova end-to-end f4l.
   Dettagli e limiti: «Token personali», sotto.
+- **Web CTI** (Fase 4, pezzo 11): pagina «Il mio telefono» (`/{tenant}/admin/me/phone`) per chi ha
+  il permesso `WebCti: Scrittura` e un interno collegato al proprio utente. Mostra lo stato del
+  proprio interno, la presenza e il non disturbare, le chiamate in corso con riaggancio, attesa,
+  ripresa e trasferimento, la chiamata con un clic, i contatti, lo storico personale e la
+  segreteria con ascolto, tutto **solo sul proprio interno** e in tempo reale. Nessuna rotta v1
+  nuova; modulo RBAC nuovo (seed 14). Prova end-to-end f4m. Dettagli e limiti: «Web CTI», sotto.
 - **Rubrica sui telefoni** (Fase 3, pezzo 8): i telefoni scaricano interni, rubrica condivisa
   e contatti personali dallo stesso server di provisioning, con lo stesso token e lo stesso MAC
   della configurazione, nei formati Yealink (un URL per elenco), Snom (tbook e minibrowser con
@@ -378,7 +384,7 @@ curl -H @intestazioni https://pbx.example/api/v1/calls/active
 diretta gli eventi delle chiamate e lo stato degli interni del tenant della credenziale. Nasce
 dagli eventi ARI che il server riceve già: gli eventi delle chiamate hanno gli stessi campi e
 mascheramenti dello storico. Non c'è niente da configurare: la sottoscrizione la fa il client.
-Lo stesso modello di eventi lo usano i webhook (sotto) e lo userà la Web CTI (pezzo 11).
+Lo stesso modello di eventi lo usano i webhook (sotto); la Web CTI (pezzo 11) usa un WebSocket suo di avvisi senza dati («Web CTI», sotto).
 
 **La credenziale**, in uno di tre modi:
 
@@ -425,7 +431,12 @@ la chiamata come la vede lo storico in quell'istante: `id` (è l'`id` di `GET /a
 chiamata finita), `direction`, `started_at`, `answered_at`, `caller`, `callee`, `answered_by`.
 Gli altri campi del record (`ended_at`, `total_ms`, `talk_ms`, `outcome`, `incomplete`) si
 riempiono solo in `call.ended`. Il percorso completo (`steps`) si legge dallo storico a chiamata
-finita. Senza `PersonalData: Lettura` i numeri esterni escono mascherati, come nello storico.
+finita. Dal pezzo 11 `data.call` ha anche `transferred_out` (gli interni che hanno lasciato la
+chiamata trasferendola, con un trasferimento riuscito) e `transferred_in` (gli interni che l'hanno
+ricevuta per un trasferimento riuscito e non l'hanno ceduta a loro volta): `caller`, `callee` e
+`answered_by` restano quelli dello storico, e chi è in `transferred_out` non è più una parte
+della chiamata in corso. Senza `PersonalData: Lettura` i numeri esterni escono mascherati, come
+nello storico.
 `extension.state` ha in `data` `extension`, `name`, `registered`, `status` (`offline`, `idle`,
 `ringing`, `busy`) e `ringing`; `ringing` vale anche con `busy` (una seconda chiamata che
 squilla). Dal pezzo 6 ha anche `dnd` (il non disturbare: non cambia `status`, un interno in non
@@ -982,8 +993,62 @@ riconfigurazione. Un token revocato dopo il backup torna valido dopo il ripristi
 **revocato di nuovo** (come una password cambiata dopo il backup).
 
 Limiti: nessun rinnovo, avviso di scadenza né revoca del token corrente da sé; la gestione degli
-utenti con un token (integrazione HR) non c'è (backlog); il permesso dedicato della Web CTI del
-pezzo 11 potrà aprire comandi e presenza sul proprio interno senza `CallControl` e `Presence`.
+utenti con un token (integrazione HR) non c'è (backlog); con `WebCti: Scrittura` (pezzo 11) un token personale apre comandi e presenza sul proprio interno
+anche senza `CallControl` e `Presence` («Web CTI», sotto).
+
+### Web CTI
+
+Dalla Fase 4, pezzo 11 (spec `docs/superpowers/specs/2026-12-13-phase4-web-cti-design.md`, nessuna
+ADR) l'utente ha una pagina per telefonare e controllare le proprie chiamate dal browser, sul
+proprio interno. Non ha rotte v1 nuove: usa 15 server function e due rotte interne del pannello.
+
+**Chi entra.** Il permesso è il modulo RBAC `WebCti` (24 moduli, seed 14); conta solo
+`Scrittura`: `Nessuno`, `Elenco` e `Lettura` valgono «nessun accesso». Il modulo è per i ruoli
+e per i token personali, mai per le applicazioni (422). Il seed lo dà a `tenant-admin`; non c'è un
+ruolo di sistema nuovo, l'amministratore crea un ruolo, per esempio «Scrivania», con il solo
+`WebCti: Scrittura`. Chi non ha la dashboard atterra dopo il login su «Il mio telefono»; la voce è
+in cima al gruppo «Personale».
+
+**Proprio interno.** L'interno è quello legato all'utente (`extensions.user_id`), letto a ogni
+richiesta; senza interno la pagina mostra «Nessun interno collegato». Anche con `CallControl` o
+`Presence` sul tenant la pagina agisce solo sul proprio interno, e un comando su una chiamata che
+non è sua risponde «La chiamata è già terminata.». Una sessione con il solo `WebCti` non apre
+nessuna rotta v1.
+
+**Cosa si vede.** «Il mio interno» (registrato o no, stato non aggiornato), «Presenza» (non
+disturbare e stato manuale), «Chiamate in corso» (durata, controllo con riaggancio, attesa,
+ripresa e trasferimento cieco o dopo la consultazione, la composizione con «Chiama») e tre
+schede: contatti (rubrica aziendale e personali), storico personale e segreteria (ascolto, segna
+letto o nuovo, cancella). Una chiamata servita dal ripiego `Dial()` compare «Non comandabile».
+Numeri e nomi delle proprie chiamate, dello storico e della segreteria sono in chiaro senza
+`PersonalData` (sono i dati del telefono dell'utente); l'ascolto della propria casella non
+richiede `PersonalData`.
+
+**Storico.** Parte dal momento del legame utente-interno (`extensions.user_linked_at`, scritto
+da `set_user_link` e non rinnovato da un salvataggio con lo stesso utente); per i legami già
+esistenti prima dell'aggiornamento è completo. Chi eredita un interno non legge le chiamate del
+collega.
+
+**Rubrica.** La rubrica aziendale si legge con `Contacts ≥ Elenco` **oppure** con la directory
+dei telefoni accesa (`enabled && shared`); altrimenti la scheda dice che la rubrica non è
+pubblicata. I contatti personali sono sempre quelli dell'utente.
+
+**Tempo reale.** `GET /{tenant}/cti/events` è un WebSocket del pannello (cookie di sessione,
+controllo d'origine, al più 5 per utente) che manda solo avvisi senza dati (`hello`, `changed`,
+`resync`, `heartbeat`); la pagina rilegge lo stato con una server function. Chiusure: 4401
+sessione persa, 4403 permesso tolto, 1008 messaggi dal client, 429 oltre il tetto. Senza
+WebSocket la pagina rilegge ogni 10 s (60 s con il WebSocket aperto). L'audio della segreteria
+passa da `GET /{tenant}/cti/voicemail/{id}/audio` (`no-store`, voce d'audit `voicemail.listen`).
+
+**Token personali.** Un token personale con `WebCti: Scrittura` apre, sul solo proprio interno,
+le 9 rotte dei comandi sulle chiamate e `PATCH /api/v1/presence/{extension}` anche senza
+`CallControl` e `Presence`; le letture della presenza altrui e ogni altra rotta restano chiuse.
+Chi ha trasferito una chiamata non ne è più parte e non può comandarla (campi `transferred_out` e
+`transferred_in` in `data.call`, «Eventi in tempo reale», sopra); chi la riceve ne diventa parte.
+
+**Cosa manca fino al pezzo 12.** Il telefono nel browser (WebRTC): la pagina chiama con un clic
+facendo squillare prima il telefono fisico. Backlog nel JOURNAL del 2026-12-14: postazioni
+condivise, nome dell'interno entrato per trasferimento, storico di chi ha trasferito.
 
 ### Rotte interne del pannello
 
@@ -1001,6 +1066,8 @@ Bearer lì è 401:
 | `POST /platform/firmware` | caricamento dei firmware della pagina della piattaforma (solo la sessione della piattaforma e l'indirizzo del client) |
 | `POST /platform/firmware/check` | controllo preventivo dello stesso caricamento |
 | `GET /platform/backup/file/{nome}` | link «Scarica» della pagina dei backup (solo la sessione della piattaforma; stesso streaming del download della v1) |
+| `GET /{tenant}/cti/events` | WebSocket della Web CTI (avvisi senza dati, cookie di sessione, `WebCti: Scrittura`) |
+| `GET /{tenant}/cti/voicemail/{id}/audio` | ascolto della propria segreteria dalla Web CTI |
 
 Non sono un'API: un'integrazione usa le rotte della v1.
 
