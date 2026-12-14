@@ -336,6 +336,7 @@ async fn patch_options_failing_midway_reloads() {
     let (_, admin) = cfx.admin().await;
     let router = cfx.router();
     let counter = ReloadCounter::start(state).await;
+    crate::config_v1::expect_regeneration(state);
     let reply = send(
         &router,
         "PATCH",

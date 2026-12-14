@@ -3237,7 +3237,47 @@ async fn load_tenant(
     tls_trunks: bool,
 ) -> Result<TenantData, TelephonyError> {
     let db = mongo.tenant(&slug);
-    let mut trunks = list_trunks(&db).await?;
+    // Letture indipendenti, in parallelo; i controlli e i `warn` seguono
+    // nell'ordine di sempre.
+    let settings = async { Ok::<_, TelephonyError>(tenant_settings(slug.as_str(), &db).await) };
+    let cnam = async { Ok::<_, TelephonyError>(caller_name_lookup(slug.as_str(), &db).await) };
+    let (
+        mut trunks,
+        mut queues,
+        mut classes,
+        all_schedules,
+        (timezone, language, recording_announce_sound),
+        mut ivrs,
+        mut ring_groups,
+        cnam,
+        sounds,
+        lots,
+        page_groups,
+        filters,
+        boxes,
+        rooms,
+        extensions,
+        outbound_routes,
+        inbound_routes,
+    ) = tokio::try_join!(
+        list_trunks(&db),
+        list_queues(&db),
+        list_classes_of_service(&db),
+        list_schedules(&db),
+        settings,
+        list_ivrs(&db),
+        list_ring_groups(&db),
+        cnam,
+        list_sounds(&db),
+        list_lots(&db),
+        list_page_groups(&db),
+        list_filters(&db),
+        list_boxes(&db),
+        list_rooms(&db),
+        list_extensions(&db),
+        list_outbound_routes(&db),
+        list_inbound_routes(&db),
+    )?;
     trunks.retain(|trunk| match trunk_skip_reason(trunk) {
         None => true,
         Some(TrunkSkip::Name) => {
@@ -3312,7 +3352,6 @@ async fn load_tenant(
     }
     // Il numero della coda entra in `queues.conf`, nel dialplan e nei
     // marcatori del registro chiamate.
-    let mut queues = list_queues(&db).await?;
     queues.retain(|queue| {
         let valid = validate_identifier(&queue.number).is_ok();
         if !valid {
@@ -3325,7 +3364,6 @@ async fn load_tenant(
         valid
     });
     // Il nome della classe entra nel nome del context.
-    let mut classes = list_classes_of_service(&db).await?;
     classes.retain(|class| {
         let valid = validate_name(&class.name).is_ok();
         if !valid {
@@ -3339,7 +3377,7 @@ async fn load_tenant(
     });
     // Il nome dell'orario entra nel nome del context.
     let mut schedules = HashMap::new();
-    for schedule in list_schedules(&db).await? {
+    for schedule in all_schedules {
         if validate_identifier(&schedule.name).is_ok() {
             schedules.insert(schedule.name.clone(), schedule);
         } else {
@@ -3350,7 +3388,6 @@ async fn load_tenant(
             );
         }
     }
-    let (timezone, language, recording_announce_sound) = tenant_settings(slug.as_str(), &db).await;
     // I nomi di IVR e ring group entrano nei nomi dei context e nei
     // marcatori.
     let valid_name = |kind: &str, name: &str| {
@@ -3364,11 +3401,8 @@ async fn load_tenant(
         }
         valid
     };
-    let mut ivrs = list_ivrs(&db).await?;
     ivrs.retain(|ivr| valid_name("l'IVR", &ivr.name));
-    let mut ring_groups = list_ring_groups(&db).await?;
     ring_groups.retain(|group| valid_name("il ring group", &group.name));
-    let cnam = caller_name_lookup(slug.as_str(), &db).await;
     Ok(TenantData {
         cnam,
         classes,
@@ -3377,19 +3411,19 @@ async fn load_tenant(
         language,
         ivrs,
         ring_groups,
-        sounds: list_sounds(&db).await?,
-        lots: list_lots(&db).await?,
-        page_groups: list_page_groups(&db).await?,
-        filters: list_filters(&db).await?,
-        boxes: list_boxes(&db).await?,
-        rooms: list_rooms(&db).await?,
+        sounds,
+        lots,
+        page_groups,
+        filters,
+        boxes,
+        rooms,
         recording_announce_sound,
         tls_trunks_skipped,
-        extensions: list_extensions(&db).await?,
+        extensions,
         trunks,
         queues,
-        outbound_routes: list_outbound_routes(&db).await?,
-        inbound_routes: list_inbound_routes(&db).await?,
+        outbound_routes,
+        inbound_routes,
         slug,
     })
 }
@@ -3997,11 +4031,16 @@ pub fn warn_if_horizon_expired(config_dir: &Path, now: Timestamp) -> bool {
 /// Genera e scrive la configurazione di tutti i tenant attivi, con le date
 /// degli orari espanse da oggi ([`generate_config_at`] con l'istante
 /// corrente).
+///
+/// Un file uguale a quello su disco non si riscrive (in `extensions.conf`
+/// la prima riga, con l'istante, non conta); uno che manca conta come
+/// cambiato. `true` se almeno un file è cambiato: solo allora serve il
+/// reload di Asterisk.
 pub async fn generate_config(
     mongo: &MongoContext,
     config_dir: &Path,
     data_dir: &Path,
-) -> Result<(), TelephonyError> {
+) -> Result<bool, TelephonyError> {
     generate_config_at(mongo, config_dir, data_dir, Timestamp::now()).await
 }
 
@@ -4014,7 +4053,7 @@ pub async fn generate_config_at(
     config_dir: &Path,
     data_dir: &Path,
     now: Timestamp,
-) -> Result<(), TelephonyError> {
+) -> Result<bool, TelephonyError> {
     generate_config_with_ca_root(mongo, config_dir, data_dir, now, Path::new("/")).await
 }
 
@@ -4034,20 +4073,37 @@ pub async fn generate_config_with_ca_root(
     data_dir: &Path,
     now: Timestamp,
     ca_root: &Path,
-) -> Result<(), TelephonyError> {
+) -> Result<bool, TelephonyError> {
+    use futures::{StreamExt, TryStreamExt};
+
     let _guard = GENERATE_LOCK.lock().await;
-    let tls = TlsState::load(mongo, config_dir, ca_root).await?;
-    let mut tls_stats = TlsGenerationStats::default();
     // PIN delle caselle cambiati dal telefono dopo l'ultima generazione:
-    // nel database prima di leggerlo (vedi `config_gen_voicemail.rs`).
+    // nel database prima di leggerlo (vedi `config_gen_voicemail.rs`). Lo
+    // stato del TLS e l'elenco dei tenant non dipendono dall'importazione.
     let voicemail_path = config_dir.join(VOICEMAIL_CONF);
-    vm::import_from_file(mongo, &voicemail_path).await?;
-    let mut tenants = Vec::new();
-    for tenant in yggdrasil_db::list_active_tenants(mongo).await? {
-        let data = load_tenant(mongo, TenantSlug::parse(&tenant.slug)?, tls.trunks).await?;
-        tls_stats.trunks_skipped += data.tls_trunks_skipped;
-        tenants.push(data);
-    }
+    let active_tenants =
+        async { Ok::<_, TelephonyError>(yggdrasil_db::list_active_tenants(mongo).await?) };
+    let (tls, _imported, active_tenants) = tokio::try_join!(
+        TlsState::load(mongo, config_dir, ca_root),
+        vm::import_from_file(mongo, &voicemail_path),
+        active_tenants,
+    )?;
+    let slugs = active_tenants
+        .iter()
+        .map(|tenant| TenantSlug::parse(&tenant.slug))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Pochi tenant alla volta, nell'ordine dell'elenco (`buffered`
+    // restituisce i risultati nell'ordine delle richieste).
+    let tenants: Vec<TenantData> = futures::stream::iter(slugs)
+        .map(|slug| load_tenant(mongo, slug, tls.trunks))
+        .buffered(TENANT_LOADS)
+        .try_collect()
+        .await?;
+    let mut tls_stats = TlsGenerationStats {
+        trunks_skipped: tenants.iter().map(|tenant| tenant.tls_trunks_skipped).sum(),
+        ..TlsGenerationStats::default()
+    };
+    let mut recording_dirs = Vec::new();
 
     // Host di tutti i trunk della piattaforma. Due `identify` con lo
     // stesso `match` farebbero vincere sempre il primo trunk, anche di un
@@ -4159,7 +4215,9 @@ pub async fn generate_config_with_ca_root(
             &tenant.outbound_routes,
             &tenant.queues,
         );
-        recording.ensure_dir(data_dir);
+        if let Some(dir) = recording.dir_to_create(data_dir) {
+            recording_dirs.push((dir, slug_str.to_string()));
+        }
         // Rotte in uscita in ordine di priorità (`list_outbound_routes` è
         // ordinata): un context per rotta valida.
         let outbound_targets = OutboundTargets {
@@ -4618,30 +4676,99 @@ pub async fn generate_config_with_ca_root(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = tls_stats;
 
-    // Nessun rollback tra i tre file: se una scrittura fallisce, quelli già
-    // sostituiti restano nuovi. Ogni singolo file è comunque sempre intero.
-    write_atomic(&config_dir.join("pjsip.conf"), &pjsip, Some(0o600))?;
     let dialplan = format!(
         "{GENERATED_PREFIX}{now}{HORIZON_END}{end} ({SCHEDULE_HORIZON_DAYS} giorni)\n\n{dialplan}"
     );
-    write_atomic(&config_dir.join("extensions.conf"), &dialplan, None)?;
-    write_atomic(&config_dir.join("queues.conf"), &queues_conf, Some(0o600))?;
-    write_atomic(&config_dir.join(TENANT_MOH_CONF), &moh_conf, Some(0o600))?;
-    write_voicemail_conf(mongo, &voicemail_path, &tenants).await?;
-    Ok(())
+    let files = vec![
+        (config_dir.join("pjsip.conf"), pjsip, Some(0o600)),
+        (config_dir.join(EXTENSIONS_CONF), dialplan, None),
+        (config_dir.join("queues.conf"), queues_conf, Some(0o600)),
+        (config_dir.join(TENANT_MOH_CONF), moh_conf, Some(0o600)),
+    ];
+    let voicemail = render_tenants(
+        tenants
+            .iter()
+            .map(|tenant| (tenant, tenant.boxes.as_slice()))
+            .collect(),
+    );
+    let (files_changed, staged) =
+        write_files(recording_dirs, files, voicemail_path.clone(), voicemail).await?;
+    let voicemail_changed = commit_voicemail_conf(mongo, &voicemail_path, &tenants, staged).await?;
+    Ok(files_changed || voicemail_changed)
 }
 
-/// Scrive `voicemail.conf` (permessi `0640`). Subito prima della rinomina
-/// rilegge il file in uso e importa i PIN cambiati dal telefono nel
-/// frattempo: se ce ne sono, riscrive il temporaneo con le caselle rilette
-/// dal database, così la rinomina non ripristina il PIN vecchio.
-async fn write_voicemail_conf(
-    mongo: &MongoContext,
-    path: &Path,
-    tenants: &[TenantData],
-) -> Result<(), TelephonyError> {
-    let staged = stage_voicemail_conf(path, tenants)?;
-    commit_voicemail_conf(mongo, path, tenants, staged).await
+/// Tenant letti insieme da MongoDB durante la generazione: ognuno fa già
+/// in parallelo le sue letture (vedi [`load_tenant`]).
+const TENANT_LOADS: usize = 4;
+
+/// Nome di `extensions.conf`: la sua prima riga (l'istante della
+/// generazione) non conta nel confronto di [`unchanged`].
+const EXTENSIONS_CONF: &str = "extensions.conf";
+
+/// `true` se `path` contiene già `new`. In `extensions.conf` la prima riga,
+/// con l'istante della generazione, non conta. Un file che manca o non si
+/// legge è cambiato. Bloccante.
+fn unchanged(path: &Path, new: &str) -> bool {
+    let Ok(old) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    if path.file_name() == Some(std::ffi::OsStr::new(EXTENSIONS_CONF)) {
+        match (old.split_once('\n'), new.split_once('\n')) {
+            (Some((_, old)), Some((_, new))) => old == new,
+            _ => old == new,
+        }
+    } else {
+        old == new
+    }
+}
+
+/// `true` se `path` ha già i permessi `mode` (sempre, senza `mode`).
+/// Bloccante.
+fn mode_matches(path: &Path, mode: Option<u32>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    mode.is_none_or(|mode| {
+        std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o7777 == mode)
+    })
+}
+
+/// Scrive `contents` in `path` con [`write_atomic`] solo se il file è
+/// cambiato ([`unchanged`]) o ha altri permessi; `true` se l'ha scritto.
+/// Bloccante.
+fn write_if_changed(path: &Path, contents: &str, mode: Option<u32>) -> std::io::Result<bool> {
+    if unchanged(path, contents) && mode_matches(path, mode) {
+        return Ok(false);
+    }
+    write_atomic(path, contents, mode)?;
+    Ok(true)
+}
+
+/// Fase di scrittura della generazione, tutta in un solo `spawn_blocking`:
+/// le cartelle delle registrazioni (`dirs`, con il tenant), i file `files`
+/// (percorso, testo, permessi) che sono cambiati e il temporaneo di
+/// `voicemail.conf` se cambia. `true` se almeno un file è stato scritto.
+///
+/// Nessun rollback tra i file: se una scrittura fallisce, quelli già
+/// sostituiti restano nuovi. Ogni singolo file è comunque sempre intero.
+async fn write_files(
+    dirs: Vec<(std::path::PathBuf, String)>,
+    files: Vec<(std::path::PathBuf, String, Option<u32>)>,
+    voicemail_path: std::path::PathBuf,
+    voicemail: String,
+) -> Result<(bool, StagedVoicemail), TelephonyError> {
+    tokio::task::spawn_blocking(move || {
+        for (dir, slug) in &dirs {
+            rec::ensure_dir(dir, slug);
+        }
+        let mut changed = false;
+        for (path, contents, mode) in &files {
+            changed |= write_if_changed(path, contents, *mode)?;
+        }
+        let staged = stage_voicemail_conf(&voicemail_path, voicemail)?;
+        Ok((changed, staged))
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 /// Testo di `voicemail.conf` per le caselle `boxes` di ogni tenant.
@@ -4655,42 +4782,41 @@ fn render_tenants(boxes: Vec<(&TenantData, &[VoicemailBox])>) -> String {
     render_voicemail_conf(&tenants)
 }
 
-/// `voicemail.conf` scritto nel temporaneo e non ancora rinominato.
+/// `voicemail.conf` della generazione: il testo e, se il file è cambiato,
+/// il temporaneo già scritto e non ancora rinominato.
 struct StagedVoicemail {
-    tmp: std::path::PathBuf,
+    tmp: Option<std::path::PathBuf>,
     contents: String,
 }
 
-/// Prima metà di [`write_voicemail_conf`]: il temporaneo con le caselle
-/// lette dalla generazione.
-fn stage_voicemail_conf(
-    path: &Path,
-    tenants: &[TenantData],
-) -> Result<StagedVoicemail, TelephonyError> {
-    let contents = render_tenants(
-        tenants
-            .iter()
-            .map(|tenant| (tenant, tenant.boxes.as_slice()))
-            .collect(),
-    );
-    let tmp = write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?;
+/// Prima metà della scrittura di `voicemail.conf` (permessi `0640`): il
+/// temporaneo con le caselle lette dalla generazione, solo se il file
+/// cambia. Bloccante.
+fn stage_voicemail_conf(path: &Path, contents: String) -> std::io::Result<StagedVoicemail> {
+    let tmp = if unchanged(path, &contents) && mode_matches(path, Some(vm::VOICEMAIL_CONF_MODE)) {
+        None
+    } else {
+        Some(write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?)
+    };
     Ok(StagedVoicemail { tmp, contents })
 }
 
-/// Seconda metà di [`write_voicemail_conf`]: rilegge il file in uso e
-/// importa i PIN cambiati dal telefono dopo la lettura dei dati; se ce ne
-/// sono riscrive il temporaneo con le caselle rilette dal database. Poi la
-/// rinomina e l'hash dei PIN scritti nel database dei tenant.
+/// Seconda metà della scrittura di `voicemail.conf`: subito prima della
+/// rinomina rilegge il file in uso e importa i PIN cambiati dal telefono
+/// dopo la lettura dei dati; se ce ne sono, rifà il testo con le caselle
+/// rilette dal database (e il temporaneo, se il file cambia), così la
+/// rinomina non ripristina il PIN vecchio. Poi la rinomina e l'hash dei PIN
+/// scritti nel database dei tenant. `true` se il file è stato sostituito.
+///
+/// La rilettura usa MongoDB: la rinomina sta in un secondo
+/// `spawn_blocking`, solo se c'è un file da sostituire.
 async fn commit_voicemail_conf(
     mongo: &MongoContext,
     path: &Path,
     tenants: &[TenantData],
     staged: StagedVoicemail,
-) -> Result<(), TelephonyError> {
-    let StagedVoicemail {
-        mut tmp,
-        mut contents,
-    } = staged;
+) -> Result<bool, TelephonyError> {
+    let StagedVoicemail { tmp, mut contents } = staged;
     let reread = async {
         if vm::import_from_file(mongo, path).await? == 0 {
             return Ok(None);
@@ -4701,8 +4827,8 @@ async fn commit_voicemail_conf(
         }
         Ok::<_, TelephonyError>(Some(fresh))
     };
-    match reread.await {
-        Ok(None) => {}
+    let rewrite = match reread.await {
+        Ok(None) => false,
         Ok(Some(fresh)) => {
             contents = render_tenants(
                 tenants
@@ -4711,18 +4837,59 @@ async fn commit_voicemail_conf(
                     .map(|(tenant, boxes)| (tenant, boxes.as_slice()))
                     .collect(),
             );
-            tmp = write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?;
+            true
         }
         Err(error) => {
-            let _ = std::fs::remove_file(&tmp);
+            if let Some(tmp) = &tmp {
+                let _ = tokio::fs::remove_file(tmp).await;
+            }
             return Err(error);
         }
-    }
+    };
+    let changed = if rewrite || tmp.is_some() {
+        let path = path.to_path_buf();
+        let rewritten = rewrite.then(|| contents.clone());
+        tokio::task::spawn_blocking(move || replace_voicemail_conf(&path, tmp, rewritten))
+            .await
+            .map_err(std::io::Error::other)??
+    } else {
+        false
+    };
+    vm::remember_written(mongo, &contents).await?;
+    Ok(changed)
+}
+
+/// Rinomina il temporaneo `tmp` di `voicemail.conf` sul file in uso; con
+/// `rewritten` (il testo rifatto dopo la rilettura) prima riscrive il
+/// temporaneo, o lo toglie se il file in uso è già quel testo. `true` se il
+/// file è stato sostituito. In caso di errore il temporaneo viene rimosso.
+/// Bloccante.
+fn replace_voicemail_conf(
+    path: &Path,
+    tmp: Option<std::path::PathBuf>,
+    rewritten: Option<String>,
+) -> std::io::Result<bool> {
+    let tmp = match rewritten {
+        None => tmp,
+        Some(contents) => {
+            if unchanged(path, &contents) && mode_matches(path, Some(vm::VOICEMAIL_CONF_MODE)) {
+                if let Some(tmp) = &tmp {
+                    let _ = std::fs::remove_file(tmp);
+                }
+                None
+            } else {
+                Some(write_temp(path, &contents, Some(vm::VOICEMAIL_CONF_MODE))?)
+            }
+        }
+    };
+    let Some(tmp) = tmp else {
+        return Ok(false);
+    };
     if let Err(error) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(error.into());
+        return Err(error);
     }
-    vm::remember_written(mongo, &contents).await
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -4879,7 +5046,13 @@ mod tests {
                 .await
                 .unwrap(),
         ];
-        let staged = super::stage_voicemail_conf(&path, &tenants).unwrap();
+        let contents = super::render_tenants(
+            tenants
+                .iter()
+                .map(|tenant| (tenant, tenant.boxes.as_slice()))
+                .collect(),
+        );
+        let staged = super::stage_voicemail_conf(&path, contents).unwrap();
         assert!(staged.contents.contains("100 => 4711,"));
         // Intanto il telefono cambia il PIN nel file in uso.
         let live = std::fs::read_to_string(&path).unwrap();

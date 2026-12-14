@@ -205,6 +205,7 @@ async fn patch_timezone_reloads_once() {
 
     // Il servizio: solo la lingua, una rigenerazione.
     let counter = ReloadCounter::start(cfx.state()).await;
+    crate::config_v1::expect_regeneration(cfx.state());
     let settings = cdr::settings_patch(
         cfx.state(),
         cfx.acme(),

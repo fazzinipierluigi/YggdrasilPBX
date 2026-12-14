@@ -1509,6 +1509,7 @@ async fn recordings_settings_patch() {
 
     // `null`: il bip.
     let counter = ReloadCounter::start(cfx.state()).await;
+    crate::config_v1::expect_regeneration(cfx.state());
     let r = send(
         &router,
         "PATCH",

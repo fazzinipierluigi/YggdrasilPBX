@@ -244,14 +244,16 @@ async fn save(
     )
     .await
     .map_err(|error| format!("audio non salvato: {error:?}"))?;
-    yggdrasil_telephony::config_gen::generate_config(
+    let changed = yggdrasil_telephony::config_gen::generate_config(
         &context.mongo,
         &context.config_dir,
         &context.data_dir,
     )
     .await
     .map_err(|error| format!("configurazione non rigenerata: {error}"))?;
-    context.reload.notify_one();
+    if changed {
+        context.reload.notify_one();
+    }
     Ok(())
 }
 
