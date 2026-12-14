@@ -30,16 +30,14 @@ struct DialogContext {
 /// Returns the dialog trigger ID when called inside a `<Dialog>` subtree.
 /// Use this to wire custom elements (e.g. AttachmentTrigger) as dialog triggers.
 pub fn use_dialog_trigger_id() -> Option<String> {
-    use_context::<DialogContext>().map(|c| c.target_id)
+    use_context::<DialogContext>().map(|c| c.target_id.clone())
 }
 
 #[component]
 pub fn Dialog(children: Children, #[prop(optional, into)] class: String) -> impl IntoView {
     let dialog_target_id = use_random_id_for("dialog");
 
-    let ctx = DialogContext {
-        target_id: dialog_target_id,
-    };
+    let ctx = DialogContext { target_id: dialog_target_id };
 
     let merged_class = tw_merge!("w-fit", class);
 
@@ -98,11 +96,7 @@ pub fn DialogContent(
     let backdrop_id = format!("{}_backdrop", ctx.target_id);
     let target_id_for_script = ctx.target_id.clone();
     let backdrop_id_for_script = backdrop_id.clone();
-    let backdrop_behavior = if close_on_backdrop_click {
-        "auto"
-    } else {
-        "manual"
-    };
+    let backdrop_behavior = if close_on_backdrop_click { "auto" } else { "manual" };
 
     view! {
         <div
