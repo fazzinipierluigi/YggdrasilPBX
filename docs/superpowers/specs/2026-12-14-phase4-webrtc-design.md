@@ -230,6 +230,9 @@ WebRtcDevice { password: String } // 32 caratteri [A-Za-z0-9], generata dal serv
   nella TUI, nei log, nell'audit, negli eventi, nelle server function. Nel backup come
   `sip_password` (stessa collezione, stesso trattamento cifrato).
 - Il numero del dispositivo è quello dell'interno: **stesso numero, più dispositivi**.
+- *Nota del 2026-12-14 (Task 1 di 12a, Ruling P1):* la password viene da `generate_web_password`
+  (32 caratteri da `Alphanumeric`), non da `generate_sip_password`, che dà base64 URL-safe con `-`
+  e `_` e non passerebbe il controllo `[A-Za-z0-9]{32}`.
 
 ### 8.2 Regole
 
@@ -1110,7 +1113,9 @@ corpo). **Nessun media**: DTLS e audio non si provano in container (Ruling 25).
    `12ab` → 1008 `target`; frame di 17 KiB → 1009; nessuna registrazione di B ottenuta.
 6. **Chiamata in entrata**: C chiama A → il telefono di A e il client ricevono l'`INVITE`; l'SDP
    verso il client ha `UDP/TLS/RTP/SAVPF`, `a=fingerprint:sha-256`, `a=ice-ufrag`, `a=setup:actpass`,
-   solo PCMA/PCMU, nessun video; il client risponde `200` → il telefono di A riceve `CANCEL`;
+   solo PCMA/PCMU, nessun video (*nota del 2026-12-14, Task 1 di 12a:* Asterisk 22.11 scrive
+   `a=fingerprint:SHA-256` in maiuscolo, il confronto è senza distinzione di maiuscole; il
+   `telephone-event` dei DTMF c'è ed è ammesso); il client risponde `200` → il telefono di A riceve `CANCEL`;
    `ui_cti_overview` di mario mostra la chiamata `talking` con C, comandabile; `extension.state` di A
    `busy`; `ui_cti_hold` → `held`; riaggancio dal client (`BYE`); storico di mario con la chiamata
    risposta dall'interno A.

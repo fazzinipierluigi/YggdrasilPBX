@@ -584,10 +584,11 @@ async fn every_panel_route_exists_and_refuses_bearer() {
     // risponde con il suo stato (404 dell'oggetto, 400 del PUT senza
     // multipart) e non con quello di una rotta assente, provato qui sotto.
     // L'insieme è esattamente quello delle sei rotte della spec §16 più le
-    // due della Web CTI (pezzo 11): una rotta nuova con parametri va aggiunta
+    // due della Web CTI (pezzo 11) e il proxy SIP del pezzo 12a: una rotta
+    // nuova con parametri va aggiunta
     // qui. Con i dati veri le prova `api_v1_call_apps_inventory::panel_routes_stay`
     // (le sei) e `cti_routes` (le due della Web CTI).
-    let with_object: [(&str, StatusCode); 8] = [
+    let with_object: [(&str, StatusCode); 9] = [
         ("GET /{tenant}/sounds/{name}/file", StatusCode::NOT_FOUND),
         ("PUT /{tenant}/sounds/{name}/file", StatusCode::BAD_REQUEST),
         ("GET /{tenant}/recordings/{id}/audio", StatusCode::NOT_FOUND),
@@ -611,6 +612,9 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             StatusCode::NOT_FOUND,
         ),
         ("GET /{tenant}/cti/events", StatusCode::BAD_REQUEST),
+        // Proxy SIP del telefono nel browser (pezzo 12a): dopo i controlli
+        // d'accesso il gestore provvisorio risponde 503.
+        ("GET /{tenant}/cti/sip", StatusCode::SERVICE_UNAVAILABLE),
     ];
     let mut parametric: Vec<&str> = routes
         .iter()

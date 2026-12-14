@@ -79,6 +79,7 @@ mod events_calls;
 mod events_extensions;
 mod events_presence;
 mod extensions;
+mod extensions_webrtc;
 mod firmware_api;
 mod health;
 mod hotdesk;
@@ -167,6 +168,7 @@ mod voicemail_spool;
 mod webhooks_delivery;
 mod webhooks_net;
 mod webhooks_service;
+mod webrtc_proxy;
 
 /// File di `tests/` compilati come binari separati (`[[test]]` in Cargo.toml).
 const SEPARATE_BINARIES: &[&str] = &["ui_server_fn_access", "ui_server_fn_undeclared"];

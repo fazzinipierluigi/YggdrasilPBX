@@ -104,6 +104,7 @@ pub mod ui_webhooks;
 pub mod voicemail;
 pub mod voicemail_watch;
 pub mod webhooks;
+pub mod webrtc;
 
 pub use app::app_router;
 pub use config::{
