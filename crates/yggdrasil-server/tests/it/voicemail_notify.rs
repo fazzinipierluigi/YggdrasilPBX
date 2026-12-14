@@ -10,6 +10,9 @@ use crate::common;
 use base64::Engine;
 use mongodb::Database;
 use mongodb::bson::DateTime;
+use mongodb::event::EventHandler;
+use mongodb::event::command::CommandEvent;
+use mongodb::options::ClientOptions;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -182,12 +185,17 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(None).await
+}
+
+/// Come [`fixture`], con un osservatore dei comandi di MongoDB.
+async fn fixture_with(handler: Option<EventHandler<CommandEvent>>) -> Fixture {
     let mongo = common::start().await;
-    let ctx = Arc::new(
-        MongoContext::connect(&mongo.uri)
-            .await
-            .expect("connessione al MongoDB di test"),
-    );
+    let mut options = ClientOptions::parse(&mongo.uri).await.unwrap();
+    options.command_event_handler = handler;
+    let ctx = Arc::new(MongoContext::from_client(
+        mongodb::Client::with_options(options).unwrap(),
+    ));
     ctx.control()
         .collection::<TenantDocument>("tenants")
         .insert_one(TenantDocument {
@@ -1143,4 +1151,40 @@ async fn logs_never_contain_the_caller_or_the_password() {
     ] {
         assert!(!text.contains(secret), "«{secret}» nei log: {text}");
     }
+}
+
+/// Due scansioni sugli stessi 3 messaggi: 3 avvisi scritti in tutto, non 3
+/// più 3 tentativi respinti dall'indice unico.
+#[tokio::test]
+async fn rescan_inserts_only_new() {
+    let inserted = Arc::new(Mutex::new(0usize));
+    let seen = inserted.clone();
+    let handler = EventHandler::callback(move |event: CommandEvent| {
+        if let CommandEvent::Started(started) = event
+            && started.command_name == "insert"
+            && started.command.get_str("insert").ok() == Some("voicemail_notifications")
+        {
+            let documents = started
+                .command
+                .get_array("documents")
+                .map_or(0, |documents| documents.len());
+            *seen.lock().unwrap() += documents;
+        }
+    });
+    let fixture = fixture_with(Some(handler)).await;
+    insert_box(&fixture.db, "100", false, false).await;
+    for index in 0..3 {
+        let caller = format!("Chiamante {index}");
+        put_message(&fixture.root, "100", index, now_s(), &caller);
+    }
+
+    let first = scan_tenant(&fixture.ctx, &fixture.root, &fixture.slug)
+        .await
+        .unwrap();
+    let second = scan_tenant(&fixture.ctx, &fixture.root, &fixture.slug)
+        .await
+        .unwrap();
+
+    assert_eq!((first, second), (3, 0));
+    assert_eq!(*inserted.lock().unwrap(), 3, "avvisi scritti");
 }
