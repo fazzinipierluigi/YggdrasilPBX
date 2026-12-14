@@ -96,11 +96,11 @@
 - Accorpamento: `regenerate_and_reload` con single-flight. Se una rigenerazione è in corso, chi arriva aspetta la successiva, che parte una volta sola per tutti quelli in attesa. Ogni chiamante riceve l'esito di una rigenerazione partita **dopo** la sua richiesta.
 - `lifecycle.rs`: un solo `AriClient` e un solo URL `ws://…/ari/events`, clonati nei 5 punti.
 
-- [ ] **Passo 1:** test `it::config_gen::unchanged_config_skips_reload`: due generazioni consecutive senza modifiche danno un solo reload, contato dal supervisore finto. Test `it::config_gen::missing_file_is_rewritten`.
-- [ ] **Passo 2:** letture concorrenti e `spawn_blocking`. Gli snapshot `insta` di `it::config_gen` restano identici.
-- [ ] **Passo 3:** confronto prima di scrivere e reload condizionato.
-- [ ] **Passo 4:** single-flight. Test `it::services_regenerate::concurrent_requests_coalesce`: 10 richieste concorrenti danno al più 2 generazioni, e ognuna vede l'ultima modifica.
-- [ ] **Passo 5:** `AriClient` unico. Test `-p yggdrasil-telephony config_gen` e `-p yggdrasil-server lifecycle`, fmt, clippy e commit.
+- [x] **Passo 1:** test `it::config_gen::unchanged_config_skips_reload`: due generazioni consecutive senza modifiche danno un solo reload, contato dal supervisore finto. Test `it::config_gen::missing_file_is_rewritten`.
+- [x] **Passo 2:** letture concorrenti e `spawn_blocking`. Gli snapshot `insta` di `it::config_gen` restano identici.
+- [x] **Passo 3:** confronto prima di scrivere e reload condizionato.
+- [x] **Passo 4:** single-flight. Test `it::services_regenerate::concurrent_requests_coalesce`: 10 richieste concorrenti danno al più 2 generazioni, e ognuna vede l'ultima modifica.
+- [x] **Passo 5:** `AriClient` unico. Test `-p yggdrasil-telephony config_gen` e `-p yggdrasil-server lifecycle`, fmt, clippy e commit.
 
 ### Task 4: CDR (S3-01, S3-02, S3-10, struttura di `collector.rs`)
 
