@@ -400,6 +400,8 @@ pub struct Extension {
     pub occupant: Option<String>,
     /// Cifratura del tratto fra telefono e PBX.
     pub encryption: Encryption,
+    /// Telefono nel browser (WebRTC) dell'interno: lo usa l'utente legato dalla pagina «Il mio telefono». La credenziale non è mai esposta.
+    pub webrtc: bool,
 }
 
 impl From<ExtensionInfo> for Extension {
@@ -420,6 +422,7 @@ impl From<ExtensionInfo> for Extension {
             has_pin: info.has_pin,
             occupant: info.occupant,
             encryption: info.encryption,
+            webrtc: info.webrtc,
         }
     }
 }
@@ -575,6 +578,8 @@ pub struct NewExtensionBody {
     pub outbound_caller_id: Option<String>,
     /// Assente: `nessuna`.
     pub encryption: Option<Encryption>,
+    /// Telefono nel browser (WebRTC) dell'interno: lo usa l'utente legato dalla pagina «Il mio telefono». La credenziale non è mai esposta.
+    pub webrtc: Option<bool>,
 }
 
 /// Corpo del `PATCH`: almeno un campo; assente resta, `null` toglie.
@@ -604,6 +609,8 @@ pub struct ExtensionPatchBody {
     pub record_on_demand: Option<bool>,
     /// CIDR, al più 20; `[]` = da ovunque.
     pub allowed_networks: Option<Vec<String>>,
+    /// Telefono nel browser (WebRTC) dell'interno: lo usa l'utente legato dalla pagina «Il mio telefono». La credenziale non è mai esposta.
+    pub webrtc: Option<bool>,
 }
 
 impl From<ExtensionPatchBody> for ExtensionPatch {
@@ -620,6 +627,7 @@ impl From<ExtensionPatchBody> for ExtensionPatch {
             record_mode: body.record_mode,
             record_on_demand: body.record_on_demand,
             allowed_networks: body.allowed_networks,
+            webrtc: body.webrtc,
         }
     }
 }
@@ -771,6 +779,16 @@ fn extension_not_found(error: ServiceError) -> ApiError {
 
 // --- Interni ---
 
+/// Soggetto d'audit di una scrittura dell'interno: il numero, più
+/// `webrtc true|false` quando la richiesta accende o spegne il telefono nel
+/// browser (Ruling P7 del pezzo 12a). Mai la password.
+fn webrtc_subject(number: &str, webrtc: Option<bool>) -> String {
+    match webrtc {
+        Some(on) => format!("{number} webrtc {on}"),
+        None => number.to_string(),
+    }
+}
+
 /// Interni del tenant, per numero.
 #[utoipa::path(
     get, path = "/api/v1/extensions", tag = "extensions",
@@ -842,14 +860,15 @@ pub async fn create(
         display_name: body.display_name,
         outbound_caller_id: body.outbound_caller_id,
     };
+    let webrtc = body.webrtc.unwrap_or(false);
     let created =
-        service::create_extension_with_encryption(&state, &session.ctx, input, body.encryption)
+        service::create_extension_full(&state, &session.ctx, input, body.encryption, webrtc)
             .await?;
     config_audit::record(
         &session.ctx,
         &session.caller.audit_name(),
         ConfigAction::ExtensionCreate,
-        &created.number,
+        &webrtc_subject(&created.number, webrtc.then_some(true)),
     )
     .await;
     let extension = service::get_extension(&state, &session.ctx, &created.number).await?;
@@ -932,6 +951,7 @@ pub async fn patch_one(
             "Indica almeno un campo da cambiare.",
         ));
     }
+    let webrtc = changes.webrtc;
     let info = service::patch(&state, &session.ctx, &number, changes)
         .await
         .map_err(extension_not_found)?;
@@ -939,7 +959,7 @@ pub async fn patch_one(
         &session.ctx,
         &session.caller.audit_name(),
         ConfigAction::ExtensionUpdate,
-        &number,
+        &webrtc_subject(&number, webrtc),
     )
     .await;
     Ok(Json(info.into()))

@@ -1210,6 +1210,43 @@ del tenant: `phone.create`, `phone.update`, `phone.delete`, `provisioning.settin
 `provisioning.unknown.delete`; in quello di piattaforma `provisioning.settings.set` con i nomi
 dei campi cambiati.
 
+Il telefono nel browser (pezzo 12a) e gli eventi in tempo reale sono WebSocket: dietro un reverse
+proxy vanno inoltrati `Upgrade` e `Connection` anche per `/api/v1/events`, `/{tenant}/cti/events` e
+`/{tenant}/cti/sip`, altrimenti l'upgrade non arriva al servizio. Esempio per nginx, accanto a quello
+di `/_prov/` (sopra):
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+
+location = /api/v1/events {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 1h;
+}
+
+location ~ ^/[^/]+/cti/(events|sip)$ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 1h;
+}
+```
+
+**Il proxy va dichiarato fidato.** `/{tenant}/cti/sip` apre solo in HTTPS o dal loopback (punto 7
+dell'apertura). In `behind_proxy` il servizio sa che la richiesta è arrivata in TLS solo se il peer
+TCP è fra i `trusted_proxies` e manda `X-Forwarded-Proto: https`. Un reverse proxy locale che parla
+HTTP in chiaro e non è dichiarato fidato fa sembrare il client un client in loopback: il controllo
+passa anche per un browser che sta su HTTP, e il telefono nel browser gira senza TLS. Metti quindi
+l'indirizzo del proxy in `trusted_proxies`, tieni `mode = "behind_proxy"` e inoltra sempre
+`X-Forwarded-Proto` e `X-Forwarded-For` come sopra.
+
 ### Backup
 
 `phones` e `provisioning` (impostazioni e token in chiaro, come le password SIP) sono nel
@@ -1972,10 +2009,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `f4k`, `f4l`, `f4m`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `f4k`, `f4l`, `f4m`, `f4n`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i`, la `f4j`, la `f4k`, la `f4l` e la `f4m` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i`, la `f4j`, la `f4k`, la `f4l`, la `f4m` e la `f4n` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -1996,6 +2033,11 @@ utenti, i ruoli, i contatti, i messaggi, i token e i file `/root/f4m-*` e `/var/
 subito dopo il riavvio dell'install-test, il ricaricamento dopo la creazione degli interni può
 correre col riavvio e fallire. La f4m dipende dalla f4a solo per i controlli dei moduli (24); non
 c'è un giro doppio della f4m di fila, perché `e2e_select` deduplica gli id.
+Il pezzo 12a ha aggiunto la f4n (`16c`): riporta com'erano i legami degli interni, i telefoni, gli
+utenti, i ruoli, il ring group, i campi `webrtc` e i file `/root/f4n-*` e `/var/tmp/f4n` che crea.
+**La f4n si prova con `E2E_SECTIONS=f4a,f4n`** (o con un elenco più lungo che la contiene), per la
+stessa ragione della f4m: da sola, subito dopo il riavvio dell'install-test, il ricaricamento dopo
+gli interni può correre col riavvio. Anche la f4n non si rilancia di fila (id deduplicati).
 
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
@@ -3497,6 +3539,24 @@ f4m. Web CTI dell'utente (Fase 4, pezzo 11). Gira dopo la f4l e prima dei contro
     anche su `FALLITO`). Le sezioni 16t, 16u e 16v aspettano ora il seed `…,13,14`, e la f4a, la
     f4e e la f4f i 24 moduli. **Non si può rilanciare di fila nello stesso container** (id
     deduplicati). Esito: 218 verifiche della sezione su debian-12 e su alpine-3.22.
+f4n. Telefono nel browser lato centralino (Fase 4, pezzo 12a). Gira dopo la f4m e prima della 17,
+    vuole solo la 16c (`[f4n]=16c`) e **va lanciata con la f4a** (`E2E_SECTIONS=f4a,f4n`). Il client
+    è `/root/f4n-sip.py` (sola libreria standard; WebSocket `ws://127.0.0.1:<porta>/acme/cti/sip`
+    in `direct_http` da loopback, SIP minimo con SDP WebRTC finto: nessun media, DTLS e audio non
+    si provano in container). Dati con il prefisso `f4n`: interni 215 (A, porta 5134, telefono
+    `f4n-215`), 216 (B, 5135) e 217 (C, 5136), 218 e il ring group `f4nrg` (219), ruoli
+    `f4n-scrivania` (`WebCti: Scrittura`) e `f4n-contatti`, utenti `f4n-mario` (legato ad A),
+    `f4n-anna` (a B, senza browser), `f4n-luca` (senza interno) e `f4n-nessuno`, file `/root/f4n-*`
+    e `/var/tmp/f4n`. Casi: (1) preparazione; (2) configurazione (`PATCH webrtc`, sezione
+    `[acme-215.web]` in `pjsip.conf` 0600 con `permit` solo loopback, hint, 422 su una postazione);
+    (3) apertura rifiutata (401, 403, 400, 404); (4) registrazione, `devices.browser` e `registered`
+    nell'evento; (5) identità e metodi vietati: 1008 e 1009; (6) chiamata in entrata e SDP; (7)
+    chiamata in uscita; (8) non disturbare; (9) ring group; (10) presa in carico: 4409; (11)
+    rotazione della password; (12) chiusure 4410, 4403 e 4401, con `contacts == 0` e la vecchia
+    password non più in `pjsip.conf`; (13) riservatezza (password e cookie in nessun log, audit,
+    risposta o JSONL); (14) pulizia (`f4n_restore` idempotente). **Non si può rilanciare di fila
+    nello stesso container** (id deduplicati). Esito: 204 verifiche della sezione su debian-12 e
+    204 su alpine-3.22.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

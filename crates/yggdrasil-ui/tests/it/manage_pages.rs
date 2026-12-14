@@ -788,6 +788,7 @@ fn extension_detail() -> ExtensionDetail {
         sip_server: Some("pbx.example.it".to_string()),
         sip_port: 5060,
         devices: Default::default(),
+        webrtc: false,
     }
 }
 

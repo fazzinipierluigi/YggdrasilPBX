@@ -160,6 +160,15 @@ pub const CALLS_TRANSFER_CANCEL: &str = "calls.transfer_cancel";
 pub const PRESENCE_DND: &str = "presence.dnd";
 pub const PRESENCE_STATUS: &str = "presence.status";
 
+/// Telefono nel browser (Fase 4, pezzo 12a, spec §19): apertura riuscita del
+/// proxy SIP, oggetto `extension <interno> ip <ip> replaced true|false`.
+/// Mai la password del dispositivo né i messaggi SIP.
+pub const WEBRTC_CONNECT: &str = "webrtc.connect";
+/// Telefono nel browser: violazione delle regole del proxy, oggetto
+/// `extension <interno> ip <ip> reason <motivo>` (`method`, `identity`,
+/// `target`, `auth`, `rate`, `malformed`).
+pub const WEBRTC_REFUSED: &str = "webrtc.refused";
+
 /// Nome d'attore di una richiesta fatta con un token: `applicazione:<id>`.
 pub fn application_actor(app_id: &str) -> String {
     format!("applicazione:{app_id}")
@@ -237,5 +246,11 @@ mod tests {
         assert_eq!(PERSONAL_TOKEN_CREATE, "personal_token.create");
         assert_eq!(PERSONAL_TOKEN_REVOKE, "personal_token.revoke");
         assert_eq!(PERSONAL_TOKEN_REVOKE_ALL, "personal_token.revoke_all");
+    }
+
+    #[test]
+    fn audit_actions_webrtc() {
+        assert_eq!(WEBRTC_CONNECT, "webrtc.connect");
+        assert_eq!(WEBRTC_REFUSED, "webrtc.refused");
     }
 }

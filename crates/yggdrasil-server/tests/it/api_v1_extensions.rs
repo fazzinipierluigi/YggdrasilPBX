@@ -22,7 +22,7 @@ use yggdrasil_telephony::route::{Destination, DestinationKind};
 
 /// AstDB in memoria, con `ygg-followme`.
 #[derive(Default)]
-struct Memory {
+pub(crate) struct Memory {
     db: Mutex<BTreeMap<String, String>>,
 }
 
@@ -109,8 +109,8 @@ impl AstDb for Memory {
     }
 }
 
-/// Fixture con il finto AstDB nello stato.
-async fn fixture_with_astdb() -> (ConfigFx, Arc<Memory>) {
+/// Fixture con il finto AstDB nello stato (la usa anche `extensions_webrtc`).
+pub(crate) async fn fixture_with_astdb() -> (ConfigFx, Arc<Memory>) {
     let mut cfx = config_fixture().await;
     let memory = Arc::new(Memory::default());
     cfx.fx.state.hotdesk.backend = Some(memory.clone());
@@ -1641,4 +1641,102 @@ async fn openapi_lists_extension_routes() {
             .contains("sip_password"),
         "CreatedExtension senza sip_password"
     );
+}
+
+// --- Telefono nel browser (pezzo 12a, spec 12 §8.4) ---
+
+/// Testo OpenAPI del campo `webrtc` (spec 12 §8.4, alla lettera).
+const WEBRTC_DESCRIPTION: &str = "Telefono nel browser (WebRTC) dell'interno: lo usa l'utente legato dalla pagina «Il mio telefono». La credenziale non è mai esposta.";
+
+#[tokio::test]
+async fn webrtc_field_200_401_403() {
+    let cfx = config_fixture().await;
+    create(cfx.state(), cfx.acme(), "166", "Browser").await;
+    let router = cfx.router();
+    let writer = cfx
+        .app("scrive", &[(Module::Extensions, Level::Scrittura)])
+        .await;
+    let reader = cfx
+        .app("legge", &[(Module::Extensions, Level::Lettura)])
+        .await;
+    let body = || Some(json!({"webrtc": true}));
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/extensions/166",
+        &Auth::None,
+        body(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/extensions/166",
+        &reader.auth,
+        body(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    let reply = send(&router, "GET", "/api/v1/extensions/166", &reader.auth, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["webrtc"], false);
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/extensions/166",
+        &writer.auth,
+        body(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["webrtc"], true);
+    let reply = send(&router, "GET", "/api/v1/extensions/166", &reader.auth, None).await;
+    assert_eq!(reply.body["webrtc"], true);
+    // Audit della configurazione, mai la password.
+    let entries = cfx.audit("extension.update").await;
+    let pairs: Vec<(String, String)> = entries
+        .into_iter()
+        .map(|entry| (entry.user, entry.subject))
+        .collect();
+    assert_eq!(
+        pairs,
+        [(writer.actor.clone(), "166 webrtc true".to_string())]
+    );
+    // Un valore che non è un booleano: 422 come gli altri campi.
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/extensions/166",
+        &writer.auth,
+        Some(json!({"webrtc": "sì"})),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn openapi_extension_webrtc() {
+    let document = serde_json::to_value(yggdrasil_server::api_v1::openapi()).unwrap();
+    let schemas = &document["components"]["schemas"];
+    for name in ["Extension", "NewExtensionBody", "ExtensionPatchBody"] {
+        let field = &schemas[name]["properties"]["webrtc"];
+        assert!(field.is_object(), "{name}: {}", schemas[name]);
+        assert_eq!(field["description"], WEBRTC_DESCRIPTION, "{name}");
+    }
+    // In lettura è sempre presente; nei corpi è facoltativo.
+    let required = schemas["Extension"]["required"].as_array().unwrap();
+    assert!(required.iter().any(|name| name == "webrtc"), "{required:?}");
+    for name in ["NewExtensionBody", "ExtensionPatchBody"] {
+        let required = schemas[name]["required"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(!required.iter().any(|field| field == "webrtc"), "{name}");
+    }
 }

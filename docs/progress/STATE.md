@@ -1,12 +1,12 @@
 # STATE
 
-Aggiornato: 2026-12-14 (Fase 4 in corso: pezzo 11 — Web CTI dell'utente: pagina «Il mio telefono»
-sul proprio interno con presenza, chiamate e controllo, contatti, storico dal legame, segreteria e
-avvisi in tempo reale, modulo `WebCti` (seed 14), `WebCti: Scrittura` aperto anche ai token
-personali — completato sul branch `feat/phase4-web-cti`; prova f4m (218 verifiche) verde su
-debian-12 e alpine-3.22, giri completi verdi senza la 16s (6401 verifiche su debian-12 e 6402 su
-alpine-3.22), suite della workspace 4955 test verdi (1 saltato); merge in `develop` a cura del
-controllore; prossimo: spec e piano del pezzo 12 (WebRTC nella Web CTI). Prima: pezzi 1-10 in
+Aggiornato: 2026-12-14 (Fase 4 in corso: pezzo 12a — WebRTC lato centralino: campo `webrtc`
+dell'interno, endpoint PJSIP `{slug}-{n}.web`, `device_of` per i parser di canali ed endpoint,
+`extension.state.devices { phone, browser }`, proxy SIP su WebSocket `GET /{tenant}/cti/sip` con la
+firma del digest nel server — completato sul branch `feat/phase4-webrtc-a`; prova f4n (204
+verifiche) verde su debian-12 e alpine-3.22, giri completi verdi senza la 16s (6605 verifiche su
+debian-12 e 6606 su alpine-3.22), suite della workspace 5034 test verdi (1 saltato); merge in `develop` a
+cura del controllore; prossimo: piano del pezzo 12b (Telefono nel browser). Prima: pezzi 1-11 in
 `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
@@ -148,8 +148,22 @@ della pagina «Il mio telefono» non è stata fatta** (manca il target `wasm32` 
 tocca): resta all'utente (elenco nel JOURNAL: pagina con e senza interno, voce di menu, «Il mio
 interno» e «Presenza», chiamate in corso e composizione, dialogo di trasferimento, le tre schede
 con il menu ⋮ della segreteria, `Alert` di riconnessione, nessuna connessione aperta dopo l'uscita,
-in chiaro e in scuro). **Prossima azione: spec e piano del pezzo 12 (WebRTC nella Web CTI)**, poi
-esecuzione su un branch nuovo da `develop`; punti d'aggancio nella spec del pezzo 11 (§16).
+in chiaro e in scuro). Il pezzo 11 è in `develop`.
+
+**Pezzo 12a (WebRTC lato centralino, branch `feat/phase4-webrtc-a`, chiuso):** spec
+`docs/superpowers/specs/2026-12-14-phase4-webrtc-design.md` (pezzo diviso in 12a e 12b), piano
+`docs/superpowers/plans/2026-12-14-phase4-webrtc-a.md`. Interno con `webrtc` acceso (v1, pannello,
+TUI): endpoint `{slug}-{n}.web` con ACL solo loopback, password di 32 caratteri solo in `pjsip.conf` e
+MongoDB e mai fuori dal server (il proxy firma la sfida digest), squilla dove squilla il telefono,
+`extension.state.devices` e `registered = phone || browser`; proxy SIP con presa in carico (4409),
+chiusure 4401/4403/4410 e audit `webrtc.connect`/`webrtc.refused`; solo `REGISTER`, `INVITE`, `ACK`,
+`BYE`, `CANCEL`. Nessuna ADR, nessuna migrazione, seed 14. Prova f4n verde (204 verifiche),
+suite 5034 test. **Fino a 12b nessuna pagina usa il campo.** Backlog e avvertenze per 12b nel
+JOURNAL del 2026-12-14, «Fase 4, pezzo 12a» (ritentativo del client dopo un `REGISTER` fallito, DTMF
+RFC 2833 e timer spenti in JsSIP, `Contact` con l'utente `{slug}-{n}.web`, slug riservati). La 16s non
+è provata sul codice di 12a (kernel 7.3.5, moduli 7.3.8); `shellcheck` non è installato; la f4n va
+lanciata con la f4a (`f4a,f4n`) e non si rilancia di fila. **Prossima azione: piano del pezzo 12b
+(Telefono nel browser)**, poi esecuzione sul branch `feat/phase4-webrtc-b` da `develop`.
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo

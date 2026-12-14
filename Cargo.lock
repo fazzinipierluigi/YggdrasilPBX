@@ -7859,6 +7859,7 @@ dependencies = [
  "leptos_axum",
  "lettre",
  "libc",
+ "md-5",
  "mongodb",
  "notify",
  "rand 0.8.8",
@@ -7927,6 +7928,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "utoipa",
+ "yggdrasil-ari",
  "yggdrasil-db",
  "yggdrasil-testkit",
 ]

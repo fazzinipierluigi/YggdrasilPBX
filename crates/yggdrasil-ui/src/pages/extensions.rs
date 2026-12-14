@@ -14,9 +14,13 @@ use crate::components::ui::card::{
     Card, CardContent, CardDescription, CardHeader, CardSize, CardTitle,
 };
 use crate::components::ui::dialog::use_dialog_trigger_id;
-use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
+use crate::components::ui::field::{
+    Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldVariant,
+};
 use crate::components::ui::input::InputType;
+use crate::components::ui::switch::Switch;
 use crate::components::ui::textarea::Textarea;
+use crate::components::ui::tooltip::{Tooltip, TooltipContent};
 use crate::pages::encryption::EncryptionChoice;
 use crate::pages::extension_link::LinkedUserCard;
 use crate::pages::follow_me::{FollowMeCard, FollowMeData};
@@ -38,8 +42,8 @@ use crate::server::{
     AccessLevel, CallsAvailability, DeskLogin, DeskLogout, ExtensionChoices, ExtensionClearPin,
     ExtensionCreate, ExtensionDelete, ExtensionDetail, ExtensionDevices, ExtensionList,
     ExtensionRegeneratePassword, ExtensionRow, ExtensionSave, ExtensionSetPin, ExtensionUsage,
-    MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions, extension_blockers,
-    extension_form_options, extension_get, extensions_list,
+    INVALID_WEBRTC, MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions,
+    extension_blockers, extension_form_options, extension_get, extensions_list,
 };
 use crate::server::{
     follow_me_get, follow_me_options, presence_list, secretary_filter_get, voicemail_box_get,
@@ -67,6 +71,7 @@ const EDIT_FIELDS: &[&str] = &[
     "hot_desk",
     "allowed_networks",
     "encryption",
+    "webrtc",
 ];
 
 pub const NUMBER_HINT: &str = "Il numero breve da comporre per chiamarlo, per esempio 100: lettere, cifre e _, al massimo 64 caratteri, e diverso da new. Non si potrà cambiare.";
@@ -997,6 +1002,7 @@ fn ExtensionEditCard(
     let saved = move || !pending.get() && matches!(update.value().get(), Some(Ok(())));
     let alert_tenant = tenant.clone();
     let devices = detail.devices.clone();
+    let webrtc_allowed = web_allowed(&detail.number, devices.hot_desk);
     view! {
         <ActionForm action=update attr:id=FORM>
             <div class="flex flex-col gap-3">
@@ -1053,7 +1059,14 @@ fn ExtensionEditCard(
                     />
                 </div>
             </SectionCard>
-            <DevicesCard devices=devices.clone() classes=classes current=current error=error />
+            <DevicesCard
+                devices=devices.clone()
+                classes=classes
+                current=current
+                error=error
+                webrtc=detail.webrtc
+                web_allowed=webrtc_allowed
+            />
             <AllowedNetworksCard networks=devices.allowed_networks.clone() error=error />
             </div>
             <NoScriptNotice />
@@ -1356,6 +1369,10 @@ fn DevicesCard(
     classes: Vec<String>,
     current: Signal<ExtensionDevices>,
     error: Signal<Option<ManageError>>,
+    /// Telefono nel browser acceso.
+    webrtc: bool,
+    /// L'interno può avere il telefono nel browser ([`web_allowed`]).
+    web_allowed: bool,
 ) -> impl IntoView {
     let selected_class = devices.class_of_service.clone().unwrap_or_default();
     let mut class_options = vec![(String::new(), "Nessuna: tutte le rotte".to_string())];
@@ -1465,9 +1482,61 @@ fn DevicesCard(
                             />
                             {select_error(error, "can_record_sounds")}
                         </div>
+                        <div class="flex flex-col gap-2 md:col-span-2">
+                            <WebRtcField checked=webrtc allowed=web_allowed />
+                            {select_error(error, "webrtc")}
+                        </div>
                     </div>
                 </div>
             </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// Etichetta dello `Switch` del telefono nel browser (spec 12 §8.4).
+pub const WEBRTC_LABEL: &str = "Telefono nel browser";
+/// Descrizione dello `Switch` del telefono nel browser (spec 12 §8.4).
+pub const WEBRTC_DESCRIPTION: &str = "L'utente collegato a questo interno può telefonare dal browser, dalla pagina «Il mio telefono». Squilla insieme ai telefoni dell'interno.";
+
+/// L'interno può avere il telefono nel browser (spec 12 §8.2): numero di
+/// sole cifre e non postazione condivisa. Stessa regola di `web_allowed` del
+/// dominio, che il server applica.
+pub fn web_allowed(number: &str, hot_desk: bool) -> bool {
+    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && !hot_desk
+}
+
+/// `Switch` «Telefono nel browser» nel modulo dell'interno. Per una
+/// postazione o un numero con lettere è disattivato con il `Tooltip` del
+/// motivo e il campo non viaggia: il valore salvato resta com'è.
+#[component]
+fn WebRtcField(checked: bool, allowed: bool) -> impl IntoView {
+    if allowed {
+        return view! {
+            <div data-name="WebRtcField" class="contents">
+                <CheckField
+                    name="webrtc"
+                    label=WEBRTC_LABEL
+                    description=WEBRTC_DESCRIPTION
+                    checked=checked
+                />
+            </div>
+        }
+        .into_any();
+    }
+    let id = "field-webrtc";
+    view! {
+        <div data-name="WebRtcField" class="contents">
+            <Field variant=FieldVariant::Horizontal class="items-start gap-3">
+                <Tooltip attr:data-name="WebRtcNotAllowed" class="my-0 pt-0.5">
+                    <Switch id=id checked=checked aria_label=WEBRTC_LABEL attr:disabled=true />
+                    <TooltipContent>{INVALID_WEBRTC}</TooltipContent>
+                </Tooltip>
+                <FieldContent>
+                    <FieldLabel html_for=id>{WEBRTC_LABEL}</FieldLabel>
+                    <FieldDescription class="text-xs">{WEBRTC_DESCRIPTION}</FieldDescription>
+                </FieldContent>
+            </Field>
         </div>
     }
     .into_any()

@@ -21,7 +21,7 @@ use tower::ServiceExt;
 use yggdrasil_acl::{Level, Module};
 use yggdrasil_db::TenantSlug;
 use yggdrasil_server::events::bus::SnapshotChange;
-use yggdrasil_server::events::model::{ExtensionStateData, ExtensionStatus};
+use yggdrasil_server::events::model::{ExtensionDevices, ExtensionStateData, ExtensionStatus};
 use yggdrasil_server::services::astdb::{AstDb, AstDbFuture, DndOp, DndReply};
 use yggdrasil_server::services::audit;
 use yggdrasil_telephony::extension::{EXTENSIONS_COLLECTION, create_extension};
@@ -581,6 +581,10 @@ async fn state_field() {
             extension: "100".to_string(),
             name: "Interno 100".to_string(),
             registered: true,
+            devices: ExtensionDevices {
+                phone: true,
+                browser: false,
+            },
             status: ExtensionStatus::Idle,
             ringing: true,
             dnd: false,

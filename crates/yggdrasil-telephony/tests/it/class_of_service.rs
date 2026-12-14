@@ -41,6 +41,7 @@ fn base_extension() -> Extension {
         allowed_networks: Vec::new(),
         encryption: Default::default(),
         user_id: None,
+        webrtc: None,
         // Fisso: l'ora corrente può contenere le cifre del PIN cercate dai test.
         created_at: DateTime::from_millis(0),
     }

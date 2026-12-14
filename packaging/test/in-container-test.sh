@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -107,6 +107,13 @@
 #        ui_request, sipp_relay, mongo_rec…) e il client WebSocket della f4c
 #        (preso dal testo di questo script), che skip_section lascia definiti;
 #        non riavvia il servizio; cambia e ripristina la directory dei telefoni
+#   f4n: 16c (tenant acme, amministratore del tenant, telefoni SIPp); gira dopo
+#        la f4m con login propri, non usa dati né file della f4a e della f4m;
+#        va lanciata con la f4a (E2E_SECTIONS=f4a,f4n): da sola, subito dopo il
+#        riavvio, il ricaricamento dopo gli interni può correre col riavvio;
+#        usa gli aiuti delle 16b, 16c, 16e e 16m (v1, ui_request, sipp_relay,
+#        mongo_rec, ari_curl…) e il client WebSocket della f4c (preso dal testo
+#        di questo script); non riavvia il servizio
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -514,9 +521,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -23771,6 +23778,1520 @@ check "nessun file f4m-* resta in /root (cookie, token, client, directory, file 
 
 else
     skip_section f4m
+fi
+if want f4n; then
+echo "== f4n. Telefono nel browser lato centralino: configurazione dell'interno, apertura rifiutata, registrazione, identità, chiamata in entrata e in uscita, non disturbare, ring group, presa in carico, rotazione della password, chiusure, riservatezza"
+# Spec del telefono nel browser (Fase 4, pezzo 12a), §25: gira dopo la f4m e
+# prima della 17; chiede solo la 16c (tenant acme, amministratore del tenant
+# mrossi, telefoni SIPp) e va lanciata con la f4a (E2E_SECTIONS=f4a,f4n) per la
+# stessa lezione della f4m (da sola, subito dopo il riavvio, il ricaricamento
+# dopo gli interni può correre col riavvio). Non usa dati né file della f4a e
+# della f4m. Il client è /root/f4n-sip.py (sola libreria standard) e parla col
+# proxy SIP di yggdrasil, ws://127.0.0.1:8080/acme/cti/sip, con la sessione del
+# pannello; nessun media: DTLS e audio non si provano in container (Ruling 25).
+#
+# Dati della sezione, verificati liberi nell'intero script il 2026-12-14
+# (ricognizione del Task 1 di 12a): interni 215 (A), 216 (B) e 217 (C) con i
+# telefoni f4n-215, f4n-216 e f4n-217 (porte 5134, 5135 e 5136); in più 218
+# (postazione, solo per il 422 del caso 2) e il numero 219 del ring group
+# f4nrg (caso 9); ruoli f4n-scrivania (WebCti: Scrittura) e f4n-contatti
+# (Contacts: Elenco); utenti f4n-mario (legato ad A), f4n-anna (legata a B,
+# senza browser), f4n-luca (senza interno) e f4n-nessuno (f4n-contatti, senza
+# WebCti); suffisso del dispositivo ".web" (Dubbio 1 della prova del Task 1);
+# prefisso f4n, file /root/f4n-*.
+#
+# Riservatezza: i cookie di sessione e le password dei dispositivi .web (lette
+# da pjsip.conf) stanno solo in /root/f4n-cookie-<utente>, /root/f4n-pw-* e in
+# /root/f4n-segreti.txt (root 600), da cui il caso 13 li cerca con grep -cF;
+# mai stampati. Niente umask di sezione (i file di /relay devono restare
+# leggibili dall'host): i file riservati e i client nascono in una subshell con
+# umask 077.
+#
+# Scostamenti dalla spec (§25.1):
+# - caso 3: «ruolo senza WebCti» è f4n-nessuno (ruolo f4n-contatti, creato
+#   insieme a f4n-scrivania nel caso 1);
+# - caso 2: i permit dell'endpoint .web sono 127.0.0.1/32 e ::1/128 (§9.3, le
+#   due forme del loopback): nessun altro;
+# - caso 5: ogni apertura di f4n-mario sostituisce la precedente (4409), quindi
+#   dopo le cinque prove di violazione il client principale si riapre e si
+#   registra di nuovo;
+# - caso 9: ring_s 15; il telefono di A «continua a squillare» si prova
+#   aspettando il CANCEL del ring group solo allo scadere dei 15 s;
+# - caso 12: dopo lo spegnimento del campo webrtc la sezione .web sparisce
+#   col ricaricamento: l'endpoint è «offline» o già assente (404 di ARI).
+f4n_ext_a=215
+f4n_ext_b=216
+f4n_ext_c=217
+f4n_ext_d=218
+f4n_rg_number=219
+f4n_port_a=5134
+f4n_port_b=5135
+f4n_port_c=5136
+f4n_sfx=".web"
+f4n_web_a="$tenant_slug-$f4n_ext_a$f4n_sfx"
+f4n_web_b="$tenant_slug-$f4n_ext_b$f4n_sfx"
+f4n_tmp=/var/tmp/f4n
+f4n_seq_file=/root/f4n-seq
+f4n_secrets=/root/f4n-segreti.txt
+f4n_ws_url="ws://127.0.0.1:8080/$tenant_slug/cti/sip"
+f4n_ev_url="ws://127.0.0.1:8080/api/v1/events"
+f4n_origin=http://127.0.0.1:8080
+f4n_password_mario=Mario-f4n-1
+f4n_password_anna=Anna-f4n-1
+f4n_password_luca=Luca-f4n-1
+f4n_password_nessuno=Nessuno-f4n-1
+f4n_grants_scrivania='[{"module":"WebCti","level":"Scrittura"}]'
+f4n_grants_senza='[{"module":"Contacts","level":"Elenco"}]'
+f4n_grants_contatti='[{"module":"Contacts","level":"Elenco"}]'
+f4n_msg_denied="Accesso negato."
+f4n_msg_bad="Richiesta non valida."
+
+# f4n_call <sessione|-> <nome> <metodo> <percorso> [JSON]: una richiesta alla
+# v1 con la sessione (cookie) o senza credenziali (-). Stampa il codice HTTP;
+# corpo e intestazioni in /root/ui-f4n-<nome>.{body,headers}.
+f4n_call() {
+    local auth=$1 name=$2 method=$3 path=$4
+    local -a args=(-X "$method")
+    case "$auth" in
+    "" | -) ;;
+    *) args+=(-H "Cookie: $auth") ;;
+    esac
+    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
+    ui_request "f4n-$name" "${args[@]}" "$ui_base$path"
+}
+# f4n_get <nome> <espressione Python su d>: valore dal corpo di
+# /root/ui-f4n-<nome>.body.
+f4n_get() {
+    json_get "/root/ui-f4n-$1.body" "$2"
+}
+# f4n_err <nome>: codice e campo dell'errore della v1.
+f4n_err() {
+    f4n_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4n_show <nome> <stato>: diagnostica prima di un controllo: codice e inizio
+# del corpo di /root/ui-f4n-<nome>.body, senza valori di password, PIN o
+# token (i campi segreti e i token yggp_… oscurati anche nel testo).
+f4n_show() {
+    printf '   | f4n-%s: %s ' "$1" "$2"
+    python3 -c '
+import json, re, sys
+raw = open(sys.argv[1], "rb").read()
+hidden = ("value", "secret", "token", "password", "generated_password", "sip_password", "web_password", "pin", "hash", "secret_hash", "json_url_example", "url", "tftp_url")
+mask = re.compile(r"yggp_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+def hide(x):
+    if isinstance(x, dict):
+        return {k: ("***" if k in hidden else hide(v)) for k, v in x.items()}
+    if isinstance(x, list):
+        return [hide(v) for v in x]
+    if isinstance(x, str):
+        return mask.sub("***", x)
+    return x
+try:
+    text = json.dumps(hide(json.loads(raw)), ensure_ascii=False)
+except Exception:
+    text = "[%d byte, non JSON]" % len(raw)
+print(text[:700].replace("\n", " "))
+' "/root/ui-f4n-$1.body" 2>/dev/null || echo
+}
+# f4n_api <sessione|-> <nome> <metodo> <percorso> [JSON]: come f4n_call, con
+# la diagnostica sullo stderr; stampa il codice.
+f4n_api() {
+    local status
+    status=$(f4n_call "$@")
+    f4n_show "$2" "$status" >&2
+    echo "$status"
+}
+# f4n_fn <utente> <funzione> <corpo>: una server function di /api con il
+# cookie di <utente> (file /root/f4n-cookie-<utente>) e l'Origin del browser;
+# il tenant si aggiunge da sé. Stampa il codice HTTP; risposta in
+# /root/ui-f4n-fn.body (f4n_fn_get), diagnostica sullo stderr se f4n_quiet è
+# vuota.
+f4n_quiet=
+f4n_fn() {
+    local user=$1 fn=$2 body=${3:-} status
+    status=$(ui_request f4n-fn -X POST -H "Cookie: $(cat "/root/f4n-cookie-$user")" -H "Origin: $f4n_origin" \
+        -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data "tenant=$tenant_slug${body:+&$body}" "$ui_base/api/$fn")
+    [ -n "$f4n_quiet" ] || { cp /root/ui-f4n-fn.body "/root/ui-f4n-fn-$fn-$user.body" && f4n_show "fn-$fn-$user" "$status" >&2; } || true
+    echo "$status"
+}
+# f4n_fn_get <espressione Python su d>: valore dalla risposta dell'ultima
+# f4n_fn.
+f4n_fn_get() {
+    json_get /root/ui-f4n-fn.body "$1"
+}
+# f4n_ov_is <utente> <espressione Python su d>: la panoramica di <utente> dà
+# 200 e soddisfa l'espressione (per wait_for, senza diagnostica).
+f4n_ov_is() {
+    [ "$(f4n_quiet=1 f4n_fn "$1" ui_cti_overview "")" = "200" ] &&
+        [ "$(f4n_fn_get "$2")" = "True" ]
+}
+# f4n_fn_is <utente> <funzione> <corpo> <espressione Python su d>: la server
+# function dà 200 e la risposta soddisfa l'espressione (per wait_for).
+f4n_fn_is() {
+    [ "$(f4n_quiet=1 f4n_fn "$1" "$2" "$3")" = "200" ] &&
+        [ "$(f4n_fn_get "$4")" = "True" ]
+}
+# f4n_pw_body <password attuale> <nuova>: il corpo di POST /api/v1/me/password.
+f4n_pw_body() {
+    python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$1" "$2"
+}
+# f4n_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
+f4n_login() {
+    local status
+    status=$(ui_request "f4n-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4n-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4n-$1"
+    fi
+    return 0
+}
+# f4n_keep_cookie <utente> <cookie>: il cookie in /root/f4n-cookie-<utente>
+# (root 600) e il suo valore nel file dei segreti; mai stampati.
+f4n_keep_cookie() {
+    (umask 077 && printf '%s\n' "$2" >"/root/f4n-cookie-$1")
+    chmod 600 "/root/f4n-cookie-$1"
+    printf '%s\n' "${2#*=}" >>"$f4n_secrets"
+}
+# f4n_user <nome> <JSON dell'utente>: l'amministratore crea un utente; stampa
+# il codice. L'id e la password generata si leggono con f4n_get <nome>.
+f4n_user() {
+    f4n_api "$f4n_admin" "$1" POST /api/v1/users "$2"
+}
+# f4n_ctl <tel|prov> <telefono> <comando…>: un comando a un vmphone.py (id dal
+# file $f4n_seq_file).
+f4n_ctl() {
+    local box=$1 name=$2 seq
+    shift 2
+    seq=$(($(cat "$f4n_seq_file" 2>/dev/null || echo 0) + 1))
+    echo "$seq" >"$f4n_seq_file"
+    sipp_relay "$box" ctl "$name" "$seq" "$@"
+}
+# f4n_contexts_ok: il context dei comandi di $f4n_ext_a è in Asterisk.
+f4n_contexts_ok() {
+    ast_cli "dialplan show $f4n_ext_a@tenant-$tenant_slug-sys_c2cring" | grep -F DIALPLAN_EXISTS >/dev/null
+}
+# f4n_conf_values <sezione> <tipo> <chiave>: i valori di <chiave> nella sezione
+# <sezione> di tipo <tipo> di pjsip.conf, uno per riga (senza segreti stampati
+# dal chiamante: la password si legge solo in un file riservato).
+f4n_conf_values() {
+    python3 -I - "$1" "$2" "$3" <<'PYEOF'
+import sys
+name, kind, key = sys.argv[1:4]
+sections, values = [], []
+for line in open("/etc/yggdrasil/asterisk/pjsip.conf"):
+    line = line.strip()
+    if line.startswith("[") and line.endswith("]"):
+        sections.append((line[1:-1], []))
+    elif sections and "=" in line:
+        k, _, v = line.partition("=")
+        sections[-1][1].append((k.strip(), v.strip()))
+for sec, pairs in sections:
+    if sec == name and ("type", kind) in pairs:
+        values += [v for k, v in pairs if k == key]
+print("\n".join(values))
+PYEOF
+}
+# f4n_conf_section_count <sezione>: quante sezioni di pjsip.conf hanno quel
+# nome.
+f4n_conf_section_count() {
+    grep -cxF "[$1]" /etc/yggdrasil/asterisk/pjsip.conf || true
+}
+# f4n_keep_password <nome>: la password dell'auth di $f4n_web_a letta da
+# pjsip.conf va in /root/f4n-pw-<nome> (root 600) e nel file dei segreti; mai
+# stampata. Riuscito se è di 32 caratteri alfanumerici.
+f4n_keep_password() {
+    local value
+    value=$(f4n_conf_values "$f4n_web_a" auth password)
+    [[ $value =~ ^[A-Za-z0-9]{32}$ ]] || return 1
+    (umask 077 && printf '%s\n' "$value" >"/root/f4n-pw-$1")
+    chmod 600 "/root/f4n-pw-$1"
+    printf '%s\n' "$value" >>"$f4n_secrets"
+}
+# ARI: stato dell'endpoint PJSIP <nome>: online, offline, assente (404) o
+# http-<codice>.
+f4n_web_state() {
+    local code
+    code=$(ari_curl -o /root/f4n-ari.body -w '%{http_code}' "$ari_url/endpoints/PJSIP/$1" || true)
+    case "$code" in
+    200) json_get /root/f4n-ari.body 'd["state"]' ;;
+    404) echo assente ;;
+    *) echo "http-$code" ;;
+    esac
+}
+# f4n_web_is <endpoint> <stato…>: lo stato ARI è uno di quelli indicati.
+f4n_web_is() {
+    local ep=$1 want got
+    shift
+    got=$(f4n_web_state "$ep")
+    for want in "$@"; do
+        [ "$got" != "$want" ] || return 0
+    done
+    return 1
+}
+# f4n_contacts <endpoint>: quanti contatti dinamici ha l'endpoint.
+f4n_contacts() {
+    ast_cli "pjsip show contacts" | grep -cF "$1/sip:" || true
+}
+# f4n_reload <istante>: il ricaricamento dopo <istante> è riuscito.
+f4n_reload() {
+    wait_for 30 reload_ok_since "$1"
+}
+
+# Client SIP: /root/f4n-sip.py (sola libreria standard, nel testo di questo
+# script); per ogni connessione tre file riservati /root/f4n-sip-<nome>.{jsonl,
+# close.json,cmd} (+ .log).
+(umask 077 && cat >/root/f4n-sip.py) <<'PYEOF'
+# Client SIP su WebSocket della sezione f4n, sola libreria standard. Si apre
+# su ws://127.0.0.1:<porta>/<tenant>/cti/sip con il sottoprotocollo `sip`, il
+# cookie di sessione (da file) e l'Origin del pannello; si registra col digest
+# calcolato con la password segnaposto «-» (la firma giusta la mette il proxy
+# di yggdrasil), riceve e fa chiamate con un SDP WebRTC finto (nessun media) e
+# scrive in JSONL ogni messaggio (riga iniziale e intestazioni; il corpo solo
+# degli SDP ricevuti) e gli esiti dei comandi; la chiusura (codice, motivo, chi)
+# o, per un'apertura rifiutata, lo stato HTTP e il corpo, nel file di chiusura.
+# I comandi arrivano da --cmd-file, una riga per volta (la n-esima riga è il
+# comando n; l'esito è la riga {"event": "done", "n": n, "result": ...}):
+#   register [secondi]        REGISTER (con la sfida); esito: codice finale
+#   invite NUMERO             INVITE in uscita (con la sfida); esito: codice
+#   answer | reject           risponde 200 / 486 all'INVITE che squilla
+#   mode ring|answer|busy     come rispondere alle chiamate in arrivo
+#   bye                       BYE dell'ultima chiamata in corso; esito: codice
+#   raw-register UTENTE       REGISTER con From e To di UTENTE (identità)
+#   raw-auth UTENTE           REGISTER con Authorization di UTENTE
+#   raw-refer                 REFER (metodo non ammesso)
+#   raw-invite NUMERO         INVITE iniziale verso NUMERO
+#   raw-big                   un frame di testo di 17 KiB
+#   quit                      chiusura 1000
+# Esce con 0 alla chiusura; con 1 allo scadere di --timeout.
+import argparse, base64, hashlib, json, os, random, re, signal, socket, struct, sys, threading, time, urllib.parse
+
+p = argparse.ArgumentParser()
+p.add_argument("--url", required=True)
+p.add_argument("--cookie-file")
+p.add_argument("--origin")
+p.add_argument("--header", action="append", default=[])
+p.add_argument("--no-subprotocol", action="store_true")
+p.add_argument("--sip-user", default="")
+p.add_argument("--password", default="-")
+p.add_argument("--mode", default="answer", choices=["ring", "answer", "busy"])
+p.add_argument("--out", required=True)
+p.add_argument("--close-file", required=True)
+p.add_argument("--cmd-file", required=True)
+p.add_argument("--timeout", type=float, default=900)
+p.add_argument("--do", action="append", default=[])
+a = p.parse_args()
+
+COMPACT = {"f": "from", "t": "to", "i": "call-id", "m": "contact", "l": "content-length", "v": "via"}
+lock = threading.RLock()
+out = open(a.out, "a")
+state = {"closed": False, "mode": a.mode, "registered": False, "reg_at": 0.0, "expires": 300}
+inbox = []
+cond = threading.Condition()
+dialogs = {}
+pending = {}
+send_lock = threading.Lock()
+reg_lock = threading.Lock()
+deadline = time.time() + a.timeout
+
+
+def rnd(n=10):
+    return "".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(n))
+
+
+FP = ":".join("%02X" % random.randrange(256) for _ in range(32))
+UFRAG, ICEPWD = rnd(4), rnd(24)
+HOST = "f4n" + rnd(6) + ".invalid"
+USER = a.sip_user
+CONTACT = "<sip:%s@%s;transport=ws>" % (USER or rnd(8), HOST)
+REG_CALL_ID = rnd(16)
+cseq = {"reg": 0, "call": 0}
+
+
+def record(obj):
+    obj["t"] = round(time.time(), 3)
+    with lock:
+        out.write(json.dumps(obj) + "\n")
+        out.flush()
+
+
+def finish(info, code=0):
+    with lock:
+        if not state["closed"]:
+            state["closed"] = True
+            info.setdefault("at", time.time())
+            with open(a.close_file, "w") as f:
+                json.dump(info, f)
+    os._exit(code)
+
+
+def on_term(*_):
+    finish({"code": None, "reason": "stopped", "by": "client"}, 0)
+
+
+signal.signal(signal.SIGTERM, on_term)
+
+
+# --- SIP ---------------------------------------------------------------------
+
+class Msg:
+    def __init__(self, raw):
+        head, _, body = raw.partition("\r\n\r\n")
+        lines = head.split("\r\n")
+        self.start = lines[0]
+        self.headers = []
+        for line in lines[1:]:
+            name, _, value = line.partition(":")
+            name = name.strip().lower()
+            self.headers.append((COMPACT.get(name, name), value.strip()))
+        self.body = body
+
+    def h(self, name):
+        for k, v in self.headers:
+            if k == name:
+                return v
+        return None
+
+    def all(self, name):
+        return [v for k, v in self.headers if k == name]
+
+    @property
+    def is_request(self):
+        return not self.start.startswith("SIP/2.0")
+
+    @property
+    def method(self):
+        if self.is_request:
+            return self.start.split(" ", 1)[0]
+        cs = (self.h("cseq") or "").split()
+        return cs[1] if len(cs) > 1 else None
+
+    @property
+    def status(self):
+        if self.is_request:
+            return None
+        try:
+            return int(self.start.split()[1])
+        except (IndexError, ValueError):
+            return None
+
+
+def build(start, headers, body=""):
+    lines = [start] + ["%s: %s" % (k, v) for k, v in headers]
+    lines.append("Content-Length: %d" % len(body.encode()))
+    return "\r\n".join(lines) + "\r\n\r\n" + body
+
+
+def response(req, code, reason, to_tag=None, extra=(), body=""):
+    headers = [("Via", v) for v in req.all("via")]
+    to = req.h("to")
+    if to_tag and ";tag=" not in to:
+        to += ";tag=" + to_tag
+    headers += [("From", req.h("from")), ("To", to), ("Call-ID", req.h("call-id")), ("CSeq", req.h("cseq"))]
+    headers += list(extra)
+    if body:
+        headers.append(("Content-Type", "application/sdp"))
+    return build("SIP/2.0 %d %s" % (code, reason), headers, body)
+
+
+def webrtc_sdp(setup, direction="sendrecv"):
+    """SDP WebRTC finto (§25): DTLS, ICE, rtcp-mux, solo PCMA/PCMU."""
+    return (
+        "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+        "a=group:BUNDLE 0\r\na=msid-semantic: WMS f4n\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 8 0\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n"
+        "a=candidate:1 1 udp 2122260223 127.0.0.1 40000 typ host generation 0\r\n"
+        "a=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n"
+        "a=fingerprint:sha-256 %s\r\na=setup:%s\r\na=mid:0\r\n"
+        "a=%s\r\na=rtcp-mux\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\n"
+    ) % (UFRAG, ICEPWD, FP, setup, direction)
+
+
+def uri_of(value):
+    m = re.search(r"<([^>]+)>", value or "")
+    return m.group(1) if m else (value or "").split(";")[0].strip()
+
+
+def log_msg(direction, raw):
+    m = Msg(raw)
+    entry = {"dir": direction, "start": m.start, "method": m.method, "status": m.status,
+             "call_id": m.h("call-id"), "cseq": m.h("cseq"), "headers": m.headers}
+    if direction == "in" and "v=0" in m.body:
+        entry["body"] = m.body
+    record(entry)
+
+
+# --- WebSocket (RFC 6455) ------------------------------------------------------
+
+u = urllib.parse.urlsplit(a.url)
+port = u.port or 80
+sock = socket.create_connection((u.hostname, port), timeout=10)
+key = base64.b64encode(os.urandom(16)).decode()
+lines = ["GET %s HTTP/1.1" % (u.path or "/"), "Host: %s:%d" % (u.hostname, port), "Upgrade: websocket",
+         "Connection: Upgrade", "Sec-WebSocket-Key: " + key, "Sec-WebSocket-Version: 13"]
+if not a.no_subprotocol:
+    lines.append("Sec-WebSocket-Protocol: sip")
+if a.cookie_file:
+    lines.append("Cookie: " + open(a.cookie_file).read().strip())
+if a.origin:
+    lines.append("Origin: " + a.origin)
+lines += a.header
+sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+buf = b""
+while b"\r\n\r\n" not in buf:
+    chunk = sock.recv(4096)
+    if not chunk:
+        finish({"code": None, "reason": "eof", "by": "server"}, 2)
+    buf += chunk
+head, buf = buf.split(b"\r\n\r\n", 1)
+head_lines = head.decode("latin-1").split("\r\n")
+status = int(head_lines[0].split()[1])
+headers = {}
+for line in head_lines[1:]:
+    k, _, v = line.partition(":")
+    headers[k.strip().lower()] = v.strip()
+if status != 101:
+    length = int(headers.get("content-length", "0"))
+    sock.settimeout(5)
+    try:
+        while len(buf) < length:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    except Exception:
+        pass
+    try:
+        body = json.loads(buf.decode())
+    except Exception:
+        body = buf.decode("utf-8", "replace")[:500]
+    finish({"http_status": status, "body": body, "by": "server"}, 2)
+accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+if headers.get("sec-websocket-accept") != accept:
+    finish({"http_status": status, "reason": "bad_accept", "by": "client"}, 2)
+record({"event": "open", "protocol": headers.get("sec-websocket-protocol")})
+sock.settimeout(None)
+
+
+def frame(opcode, payload):
+    header = bytes([0x80 | opcode])
+    n = len(payload)
+    if n < 126:
+        header += bytes([0x80 | n])
+    elif n < 65536:
+        header += bytes([0x80 | 126]) + n.to_bytes(2, "big")
+    else:
+        header += bytes([0x80 | 127]) + n.to_bytes(8, "big")
+    mask = os.urandom(4)
+    return header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+
+def ws_send(opcode, payload):
+    with send_lock:
+        sock.sendall(frame(opcode, payload))
+
+
+def send(text, log=True):
+    if log:
+        log_msg("out", text)
+    ws_send(1, text.encode())
+
+
+def read_exact(n):
+    global buf
+    while len(buf) < n:
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise EOFError
+        buf += chunk
+    data, buf = buf[:n], buf[n:]
+    return data
+
+
+def read_message():
+    parts, first = [], None
+    while True:
+        b1, b2 = read_exact(2)
+        fin, op, n = b1 & 0x80, b1 & 0x0F, b2 & 0x7F
+        if n == 126:
+            n = int.from_bytes(read_exact(2), "big")
+        elif n == 127:
+            n = int.from_bytes(read_exact(8), "big")
+        if b2 & 0x80:
+            m = read_exact(4)
+            payload = bytes(b ^ m[i % 4] for i, b in enumerate(read_exact(n)))
+        else:
+            payload = read_exact(n)
+        if op in (8, 9, 10):
+            return op, payload
+        if op != 0:
+            first = op
+        parts.append(payload)
+        if fin:
+            return first, b"".join(parts)
+
+
+# --- Chiamate in arrivo ------------------------------------------------------------
+
+def deliver(msg):
+    with cond:
+        inbox.append(msg)
+        cond.notify_all()
+
+
+def mark():
+    with cond:
+        return len(inbox)
+
+
+def expect(pred, timeout, since):
+    end = time.time() + timeout
+    with cond:
+        while True:
+            for i in range(since, len(inbox)):
+                if pred(inbox[i]):
+                    return inbox[i]
+            left = end - time.time()
+            if left <= 0:
+                return None
+            cond.wait(left)
+
+
+def answer(call_id, delay=0.3):
+    time.sleep(delay)
+    item = pending.pop(call_id, None)
+    if item is None:
+        return False
+    req, tag = item
+    send(response(req, 200, "OK", tag, [("Contact", CONTACT)], webrtc_sdp("active")))
+    d = {"call_id": call_id, "local": req.h("to") + ";tag=" + tag, "remote": req.h("from"),
+         "target": uri_of(req.h("contact")), "up": True}
+    dialogs[call_id] = d
+    state["last"] = call_id
+    return True
+
+
+def on_invite(m):
+    call_id = m.h("call-id")
+    if ";tag=" in (m.h("to") or ""):
+        offer = m.body
+        direction = "recvonly" if "a=sendonly" in offer else ("inactive" if "a=inactive" in offer else "sendrecv")
+        send(response(m, 200, "OK", None, [("Contact", CONTACT)], webrtc_sdp("active", direction)))
+        return
+    tag = "w" + rnd(8)
+    pending[call_id] = (m, tag)
+    if state["mode"] == "busy":
+        pending.pop(call_id, None)
+        send(response(m, 486, "Busy Here", tag))
+        return
+    send(response(m, 180, "Ringing", tag, [("Contact", CONTACT)]))
+    if state["mode"] == "answer":
+        threading.Thread(target=answer, args=(call_id,), daemon=True).start()
+
+
+def on_cancel(m):
+    send(response(m, 200, "OK"))
+    item = pending.pop(m.h("call-id"), None)
+    if item is not None:
+        send(response(item[0], 487, "Request Terminated", item[1]))
+
+
+def on_bye(m):
+    send(response(m, 200, "OK"))
+    d = dialogs.get(m.h("call-id"))
+    if d is not None:
+        d["up"] = False
+
+
+def handle(raw):
+    m = Msg(raw)
+    log_msg("in", raw)
+    if not m.is_request:
+        deliver(m)
+    elif m.method == "INVITE":
+        on_invite(m)
+    elif m.method == "CANCEL":
+        on_cancel(m)
+    elif m.method == "BYE":
+        on_bye(m)
+    elif m.method != "ACK":
+        send(response(m, 200, "OK"))
+
+
+def reader():
+    try:
+        while True:
+            op, payload = read_message()
+            if op == 8:
+                code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else None
+                try:
+                    ws_send(8, payload[:2])
+                except Exception:
+                    pass
+                finish({"code": code, "reason": payload[2:].decode("utf-8", "replace"), "by": "server"}, 0)
+            elif op == 9:
+                ws_send(10, payload)
+            elif op == 1:
+                handle(payload.decode(errors="replace"))
+    except (EOFError, OSError):
+        finish({"code": None, "reason": "eof", "by": "server"}, 0)
+
+
+# --- Digest e comandi ---------------------------------------------------------------
+
+def digest(method, uri, challenge):
+    fields = dict(re.findall(r'(\w+)="?([^",]+)"?', challenge))
+    realm, nonce = fields["realm"], fields["nonce"]
+    ha1 = hashlib.md5(("%s:%s:%s" % (USER, realm, a.password)).encode()).hexdigest()
+    ha2 = hashlib.md5(("%s:%s" % (method, uri)).encode()).hexdigest()
+    cnonce, nc = rnd(8), "00000001"
+    if "auth" in fields.get("qop", "").split(","):
+        resp = hashlib.md5(("%s:%s:%s:%s:auth:%s" % (ha1, nonce, nc, cnonce, ha2)).encode()).hexdigest()
+        tail = ", algorithm=MD5, qop=auth, nc=%s, cnonce=\"%s\"" % (nc, cnonce)
+    else:
+        resp = hashlib.md5(("%s:%s:%s" % (ha1, nonce, ha2)).encode()).hexdigest()
+        tail = ", algorithm=MD5"
+    opaque = ', opaque="%s"' % fields["opaque"] if "opaque" in fields else ""
+    return 'Digest username="%s", realm="%s", nonce="%s", uri="%s", response="%s"%s%s' % (
+        USER, realm, nonce, uri, resp, tail, opaque)
+
+
+def via():
+    return "SIP/2.0/WS %s;branch=z9hG4bK%s" % (HOST, rnd(10))
+
+
+def md5_challenge(msg):
+    challenges = msg.all("www-authenticate")
+    md5 = [c for c in challenges if "algorithm" not in c.lower() or "MD5" in c.upper()]
+    return (md5 or challenges or [None])[0]
+
+
+def do_register(expires=300):
+    uri = "sip:127.0.0.1"
+    auth = None
+    with reg_lock:
+        for attempt in range(2):
+            cseq["reg"] += 1
+            hdr = [("Via", via()), ("Max-Forwards", "70"), ("To", "<sip:%s@127.0.0.1>" % USER),
+                   ("From", "<sip:%s@127.0.0.1>;tag=%s" % (USER, REG_TAG)), ("Call-ID", REG_CALL_ID),
+                   ("CSeq", "%d REGISTER" % cseq["reg"]), ("Contact", "%s;expires=%d" % (CONTACT, expires)),
+                   ("Expires", str(expires))]
+            if auth:
+                hdr.append(("Authorization", auth))
+            since = mark()
+            send(build("REGISTER %s SIP/2.0" % uri, hdr))
+            r = expect(lambda m: m.h("call-id") == REG_CALL_ID and m.method == "REGISTER"
+                       and m.status is not None and m.status >= 200, 10, since)
+            if r is None:
+                return "timeout"
+            challenge = md5_challenge(r) if r.status == 401 else None
+            if challenge and attempt == 0:
+                auth = digest("REGISTER", uri, challenge)
+                continue
+            if r.status == 200:
+                state["registered"], state["reg_at"], state["expires"] = True, time.time(), expires
+            return str(r.status)
+    return "timeout"
+
+
+REG_TAG = rnd(8)
+
+
+def refresher():
+    while True:
+        time.sleep(5)
+        if state["registered"] and time.time() - state["reg_at"] > state["expires"] * 0.6:
+            try:
+                do_register(state["expires"])
+            except Exception:
+                pass
+
+
+def do_invite(target):
+    uri = "sip:%s@127.0.0.1" % target
+    call_id, tag = rnd(16), rnd(8)
+    from_h = "<sip:%s@127.0.0.1>;tag=%s" % (USER, tag)
+    auth = None
+    for attempt in range(2):
+        cseq["call"] += 1
+        n = cseq["call"]
+        hdr = [("Via", via()), ("Max-Forwards", "70"), ("To", "<%s>" % uri), ("From", from_h),
+               ("Call-ID", call_id), ("CSeq", "%d INVITE" % n), ("Contact", CONTACT),
+               ("Content-Type", "application/sdp")]
+        if auth:
+            hdr.append(("Authorization", auth))
+        since = mark()
+        send(build("INVITE %s SIP/2.0" % uri, hdr, webrtc_sdp("actpass")))
+        r = expect(lambda m: m.h("call-id") == call_id and m.method == "INVITE"
+                   and m.status is not None and m.status >= 200, 25, since)
+        if r is None:
+            return "timeout"
+        ack_uri = uri_of(r.h("contact")) if r.status == 200 else uri
+        send(build("ACK %s SIP/2.0" % (ack_uri or uri), [
+            ("Via", via()), ("Max-Forwards", "70"), ("To", r.h("to")), ("From", from_h),
+            ("Call-ID", call_id), ("CSeq", "%d ACK" % n)]))
+        challenge = md5_challenge(r) if r.status == 401 else None
+        if challenge and attempt == 0:
+            auth = digest("INVITE", uri, challenge)
+            continue
+        if r.status == 200:
+            dialogs[call_id] = {"call_id": call_id, "local": from_h, "remote": r.h("to"),
+                                "target": ack_uri or uri, "up": True}
+            state["last"] = call_id
+        return str(r.status)
+    return "timeout"
+
+
+def do_bye():
+    d = dialogs.get(state.get("last"))
+    if d is None or not d["up"]:
+        return "nessuna chiamata"
+    cseq["call"] += 1
+    since = mark()
+    send(build("BYE %s SIP/2.0" % d["target"], [
+        ("Via", via()), ("Max-Forwards", "70"), ("To", d["remote"]), ("From", d["local"]),
+        ("Call-ID", d["call_id"]), ("CSeq", "%d BYE" % cseq["call"])]))
+    r = expect(lambda m: m.h("call-id") == d["call_id"] and m.method == "BYE" and m.status is not None
+               and m.status >= 200, 10, since)
+    d["up"] = False
+    return str(r.status) if r else "timeout"
+
+
+def raw_register(user, authorization=None, own=False):
+    who = USER if own else user
+    hdr = [("Via", via()), ("Max-Forwards", "70"), ("To", "<sip:%s@127.0.0.1>" % who),
+           ("From", "<sip:%s@127.0.0.1>;tag=%s" % (who, rnd(8))), ("Call-ID", rnd(16)),
+           ("CSeq", "1 REGISTER"), ("Contact", "%s;expires=300" % CONTACT), ("Expires", "300")]
+    if authorization:
+        hdr.append(("Authorization", authorization))
+    send(build("REGISTER sip:127.0.0.1 SIP/2.0", hdr))
+
+
+def run(line):
+    words = line.split()
+    cmd, args = words[0], words[1:]
+    if cmd == "register":
+        return do_register(int(args[0]) if args else 300)
+    if cmd == "invite":
+        return do_invite(args[0])
+    if cmd == "bye":
+        return do_bye()
+    if cmd == "mode":
+        state["mode"] = args[0]
+        return "ok"
+    if cmd == "answer":
+        last = list(pending)[-1:] or [None]
+        return "ok" if last[0] and answer(last[0], 0) else "nessuna chiamata"
+    if cmd == "reject":
+        last = list(pending)[-1:]
+        if not last:
+            return "nessuna chiamata"
+        req, tag = pending.pop(last[0])
+        send(response(req, 486, "Busy Here", tag))
+        return "ok"
+    if cmd == "raw-register":
+        raw_register(args[0])
+        return "inviato"
+    if cmd == "raw-auth":
+        fake = ('Digest username="%s", realm="asterisk", nonce="0123456789abcdef", uri="sip:127.0.0.1", '
+                'response="%s", algorithm=MD5' % (args[0], "0" * 32))
+        raw_register(USER, fake, own=True)
+        return "inviato"
+    if cmd == "raw-refer":
+        send(build("REFER sip:%s@127.0.0.1 SIP/2.0" % "999", [
+            ("Via", via()), ("Max-Forwards", "70"), ("To", "<sip:999@127.0.0.1>"),
+            ("From", "<sip:%s@127.0.0.1>;tag=%s" % (USER, rnd(8))), ("Call-ID", rnd(16)),
+            ("CSeq", "1 REFER"), ("Refer-To", "<sip:998@127.0.0.1>")]))
+        return "inviato"
+    if cmd == "raw-invite":
+        uri = "sip:%s@127.0.0.1" % args[0]
+        send(build("INVITE %s SIP/2.0" % uri, [
+            ("Via", via()), ("Max-Forwards", "70"), ("To", "<%s>" % uri),
+            ("From", "<sip:%s@127.0.0.1>;tag=%s" % (USER, rnd(8))), ("Call-ID", rnd(16)),
+            ("CSeq", "1 INVITE"), ("Contact", CONTACT), ("Content-Type", "application/sdp")],
+            webrtc_sdp("actpass")))
+        return "inviato"
+    if cmd == "raw-big":
+        record({"event": "raw", "size": 17 * 1024})
+        ws_send(1, b"A" * (17 * 1024))
+        return "inviato"
+    if cmd == "quit":
+        try:
+            ws_send(8, struct.pack("!H", 1000))
+        except Exception:
+            pass
+        finish({"code": 1000, "reason": "", "by": "client"}, 0)
+    return "comando sconosciuto"
+
+
+def execute(n, line):
+    try:
+        result = run(line)
+    except Exception as err:
+        result = "errore %r" % (err,)
+    record({"event": "done", "n": n, "cmd": line.split()[0], "result": result})
+
+
+threading.Thread(target=reader, daemon=True).start()
+threading.Thread(target=refresher, daemon=True).start()
+for line in a.do:
+    execute(0, line)
+done_lines = 0
+pos = 0
+while True:
+    if time.time() > deadline:
+        try:
+            ws_send(8, struct.pack("!H", 1000))
+        except Exception:
+            pass
+        finish({"code": None, "reason": "timeout", "by": "client"}, 1)
+    try:
+        with open(a.cmd_file) as f:
+            f.seek(pos)
+            data = f.read()
+    except OSError:
+        data = ""
+    end = data.rfind("\n") + 1
+    if end:
+        pos += len(data[:end].encode())
+        for line in data[:end].splitlines():
+            done_lines += 1
+            if line.strip():
+                execute(done_lines, line)
+    time.sleep(0.1)
+PYEOF
+# Client WebSocket degli eventi v1: /root/f4n-ws.py è il client della f4c
+# (stesso testo, preso da questo script).
+sed -n "/^cat >\/root\/f4c-ws.py <<'PYEOF'\$/,/^PYEOF\$/p" "$0" | sed '1d;$d' >/root/f4n-ws.py
+declare -A f4n_pids=()
+# f4n_sip_start <nome> <utente|-> [argomenti di f4n-sip.py…]: il client in
+# background, col cookie di <utente> (senza: «-») e l'Origin del browser; gli
+# argomenti dopo (--origin, --header, --no-subprotocol, --url, --do, --mode,
+# --sip-user…) prevalgono. L'utente SIP è quello del dispositivo di mario
+# o di anna.
+f4n_sip_start() {
+    local name=$1 user=$2 sipuser=""
+    local -a args=()
+    shift 2
+    [ "$user" = - ] || args+=(--cookie-file "/root/f4n-cookie-$user")
+    case "$user" in
+    mario) sipuser=$f4n_web_a ;;
+    anna) sipuser=$f4n_web_b ;;
+    esac
+    rm -f "/root/f4n-sip-$name.jsonl" "/root/f4n-sip-$name.close.json" "/root/f4n-sip-$name.cmd" "/root/f4n-sip-$name.log"
+    (umask 077 && : >"/root/f4n-sip-$name.cmd")
+    (
+        umask 077
+        exec python3 -I /root/f4n-sip.py --url "$f4n_ws_url" --origin "$f4n_origin" --sip-user "$sipuser" \
+            --out "/root/f4n-sip-$name.jsonl" --close-file "/root/f4n-sip-$name.close.json" \
+            --cmd-file "/root/f4n-sip-$name.cmd" --timeout 1500 \
+            ${args[@]+"${args[@]}"} "$@" >"/root/f4n-sip-$name.log" 2>&1
+    ) &
+    f4n_pids[$name]=$!
+}
+# f4n_sip_stop <nome>: ferma il client per PID (se gira ancora).
+f4n_sip_stop() {
+    local pid=${f4n_pids[$1]:-}
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        unset "f4n_pids[$1]"
+    fi
+}
+# f4n_eval <nome> <espressione Python su msgs, close, sdp, n_in(metodo)…>:
+# valuta l'espressione sui file del client; stampa il valore.
+f4n_eval() {
+    python3 -I -c '
+import json, os, re, sys
+name, expr = sys.argv[1], sys.argv[2]
+path = "/root/f4n-sip-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+cpath = "/root/f4n-sip-%s.close.json" % name
+close = json.load(open(cpath)) if os.path.exists(cpath) else None
+def n_in(method):
+    return sum(1 for m in msgs if m.get("dir") == "in" and m.get("method") == method and m.get("status") is None)
+def done(n):
+    return next((m for m in msgs if m.get("event") == "done" and m.get("n") == n), None)
+inv = next((m for m in msgs if m.get("dir") == "in" and m.get("method") == "INVITE" and m.get("status") is None and m.get("body")), None)
+sdp = inv["body"] if inv else ""
+codecs = re.findall(r"a=rtpmap:\d+ ([\w-]+)/", sdp)
+print(eval(expr))
+' "$1" "$2" 2>/dev/null || true
+}
+f4n_is_true() {
+    [ "$(f4n_eval "$1" "bool($2)")" = "True" ]
+}
+# f4n_wait <nome> <espressione> <secondi>: l'espressione diventa vera.
+f4n_wait() {
+    wait_for "$3" f4n_is_true "$1" "bool($2)"
+}
+# f4n_open <nome>: il client è aperto (la risposta 101 ha il sottoprotocollo
+# sip).
+f4n_open() {
+    f4n_is_true "$1" "any(m.get('event') == 'open' and m.get('protocol') == 'sip' for m in msgs)"
+}
+# f4n_do <nome> <secondi> <espressione regolare dell'esito> <comando…>: un
+# comando al client (riga n del file dei comandi) e l'attesa del suo esito.
+f4n_do() {
+    local name=$1 secs=$2 want=$3 n
+    shift 3
+    n=$(($(wc -l <"/root/f4n-sip-$name.cmd") + 1))
+    printf '%s\n' "$*" >>"/root/f4n-sip-$name.cmd"
+    wait_for "$secs" f4n_is_true "$name" "re.fullmatch(r'$want', (done($n) or {}).get('result', '-')) is not None"
+}
+# f4n_sip_show <nome>: diagnostica del client: metodi e stati dei messaggi e
+# chiusura (nessun cookie, nessuna password).
+f4n_sip_show() {
+    f4n_eval "$1" '"%d messaggi: %s; esiti %s; chiusura %s" % (len(msgs), [("%s %s" % (m["dir"], m.get("status") or m.get("method"))) for m in msgs if m.get("dir")][:14], [m.get("result") for m in msgs if m.get("event") == "done"], close)' | sed "s/^/   | f4n-sip-$1: /"
+}
+# f4n_refused <nome> <stato>: l'apertura è stata rifiutata con quello stato
+# HTTP, con un corpo breve e non vuoto.
+f4n_refused() {
+    f4n_is_true "$1" "close is not None and close.get('http_status') == $2 and isinstance(close.get('body'), str) and 0 < len(close['body'].strip()) <= 80"
+}
+# f4n_closed <nome> <codice>: il client è stato chiuso dal server con quel
+# codice.
+f4n_closed() {
+    f4n_is_true "$1" "close is not None and close.get('code') == $2 and close.get('by') == 'server'"
+}
+# Eventi v1 dell'amministratore: /root/f4n-ev.jsonl.
+f4n_ev_start() {
+    rm -f /root/f4n-ev.jsonl /root/f4n-ev.close.json
+    (
+        umask 077
+        exec python3 /root/f4n-ws.py --url "$f4n_ev_url" --out /root/f4n-ev.jsonl \
+            --close-file /root/f4n-ev.close.json --cookie-file /root/f4n-cookie-admin \
+            --origin "$f4n_origin" --subscribe 'extension.state' --timeout 1500 >/root/f4n-ev.log 2>&1
+    ) &
+    f4n_pids[ev]=$!
+}
+# f4n_ev_true <espressione Python su ev (gli eventi) e msgs>.
+f4n_ev_true() {
+    [ "$(python3 -I -c '
+import json, os, sys
+path = "/root/f4n-ev.jsonl"
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+ev = [m["event"] for m in msgs if m.get("type") == "event"]
+print(bool(eval(sys.argv[1])))
+' "$1" 2>/dev/null || true)" = "True" ]
+}
+# f4n_ev_state <interno> <espressione Python su s>: l'ultimo extension.state
+# dell'interno (s è il suo data) soddisfa l'espressione.
+f4n_ev_state() {
+    f4n_ev_true "(lambda s: bool($2))(([e['data'] for e in ev if e['type'] == 'extension.state' and e['data']['extension'] == '$1'] or [{}])[-1])"
+}
+# f4n_audit_load: l'audit di tutti i tenant da MongoDB in $f4n_tmp/audit.txt.
+f4n_audit_load() {
+    mongo_rec prov-registri && cp "$rec_relay_file" "$f4n_tmp/audit.txt"
+}
+# f4n_audit <azione> <attore (espressione regolare)> <soggetto (espressione
+# regolare, per intero)>: una voce dell'audit di acme ($f4n_tmp/audit.txt) con
+# quell'azione, l'attore, il soggetto e un'ora da $f4n_start in poi.
+f4n_audit() {
+    python3 -I - "$f4n_tmp/audit.txt" "$1" "$2" "$3" "$f4n_start" <<'PYEOF'
+import datetime, json, re, sys
+path, action, user_re, subject_re, since = sys.argv[1:5] + [int(sys.argv[5])]
+def secs(v):
+    if isinstance(v, dict) and "$date" in v:
+        v = v["$date"]
+        if isinstance(v, dict):
+            return int(v["$numberLong"]) / 1000
+        return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    return 0
+for line in open(path):
+    head, _, rest = line.partition(" ")
+    if head != "acme":
+        continue
+    try:
+        entry = json.loads(rest)
+    except ValueError:
+        continue
+    if entry.get("action") != action or secs(entry.get("at")) < since - 2:
+        continue
+    if re.fullmatch(user_re, str(entry.get("user", ""))) and re.fullmatch(subject_re, str(entry.get("subject", ""))):
+        sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+# f4n_leaks <file>: quante righe del file contengono un segreto di
+# $f4n_secrets (cookie e password dei dispositivi; mai stampati).
+f4n_leaks() {
+    grep -cF -f "$f4n_secrets" "$1" || true
+}
+# f4n_logs_clean: nessun segreto nel log del servizio né in quelli dell'init.
+f4n_logs_clean() {
+    local n
+    [ -s /var/log/yggdrasil/yggdrasil.log ] || return 1
+    svc_logs 5000 >"$f4n_tmp/log-init.txt" 2>&1
+    n=$(cat /var/log/yggdrasil/yggdrasil.log "$f4n_tmp/log-init.txt" | grep -cF -f "$f4n_secrets" || true)
+    [ "$n" = "0" ]
+}
+# f4n_logs_nonce: nessun «nonce=» nel log del servizio né in quelli dell'init.
+f4n_logs_nonce() {
+    local n
+    svc_logs 5000 >"$f4n_tmp/log-init.txt" 2>&1
+    n=$(cat /var/log/yggdrasil/yggdrasil.log "$f4n_tmp/log-init.txt" | grep -c 'nonce=' || true)
+    [ "$n" = "0" ]
+}
+# f4n_cleanup_old: resti di una prova interrotta: ring group, campo webrtc,
+# legami, utenti f4n-*, ruoli, interni.
+f4n_cleanup_old() {
+    local id n
+    f4n_call "$f4n_admin" vecchio-gruppo DELETE /api/v1/ring-groups/f4nrg >/dev/null 2>&1 || true
+    for n in "$f4n_ext_a" "$f4n_ext_b" "$f4n_ext_c"; do
+        f4n_call "$f4n_admin" vecchio-browser PATCH "/api/v1/extensions/$n" '{"webrtc":false}' >/dev/null 2>&1 || true
+        f4n_call "$f4n_admin" vecchio-legame PUT "/api/v1/extensions/$n/user" '{"user_id":null}' >/dev/null 2>&1 || true
+    done
+    if [ "$(f4n_call "$f4n_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
+        for id in $(f4n_get vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4n-"))'); do
+            f4n_call "$f4n_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
+        done
+    fi
+    for n in f4n-scrivania f4n-contatti; do
+        f4n_call "$f4n_admin" vecchio-ruolo DELETE "/api/v1/roles/$n" >/dev/null 2>&1 || true
+    done
+    for n in "$f4n_ext_a" "$f4n_ext_b" "$f4n_ext_c" "$f4n_ext_d"; do
+        f4n_call "$f4n_admin" vecchio-interno DELETE "/api/v1/extensions/$n" >/dev/null 2>&1 || true
+    done
+}
+# f4n_restore: pulizia anche se un controllo fallisce (restore_on_exit):
+# client fermati, telefoni fermati, ring group, campo webrtc, legami, utenti,
+# ruoli e interni cancellati, file /root/f4n-* e cartella $f4n_tmp tolti (chi
+# non riesce resta alla prova successiva, che comincia con f4n_cleanup_old).
+f4n_restore() {
+    local n
+    for n in "${!f4n_pids[@]}"; do
+        f4n_sip_stop "$n"
+    done
+    sipp_relay tel stop "f4n-$f4n_ext_a" >/dev/null 2>&1 || true
+    sipp_relay tel stop "f4n-$f4n_ext_b" >/dev/null 2>&1 || true
+    sipp_relay tel stop "f4n-$f4n_ext_c" >/dev/null 2>&1 || true
+    f4n_admin=$(f4n_login ripristino-admin "$tenant_slug" mrossi password123) || true
+    if [ -n "${f4n_admin:-}" ]; then
+        f4n_cleanup_old >/dev/null 2>&1 || true
+    fi
+    rm -f /root/f4n-* /root/ui-f4n-*
+    rm -rf "$f4n_tmp"
+    return 0
+}
+
+echo "-- 1. preparazione: login di acme, resti di una prova interrotta, interni $f4n_ext_a, $f4n_ext_b e $f4n_ext_c con i telefoni (porte $f4n_port_a, $f4n_port_b e $f4n_port_c), ruoli f4n-scrivania e f4n-contatti, utenti f4n-mario (legato ad $f4n_ext_a), f4n-anna (legata a $f4n_ext_b), f4n-luca (senza interno) e f4n-nessuno (senza WebCti), login con il cambio della password iniziale"
+rm -rf "$f4n_tmp"
+mkdir -m 0700 -p "$f4n_tmp"
+(umask 077 && : >"$f4n_secrets")
+echo 0 >"$f4n_seq_file"
+f4n_start=$(date +%s)
+check "client /root/f4n-sip.py compila" python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' /root/f4n-sip.py
+check "client WebSocket /root/f4n-ws.py preso dalla f4c compila" python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' /root/f4n-ws.py
+f4n_admin=$(f4n_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4n_admin"
+f4n_keep_cookie admin "$f4n_admin"
+restore_on_exit=f4n_restore
+f4n_cleanup_old
+f4n_t=$(date +%s)
+for f4n_n in a b c; do
+    case "$f4n_n" in a) f4n_ext=$f4n_ext_a ;; b) f4n_ext=$f4n_ext_b ;; *) f4n_ext=$f4n_ext_c ;; esac
+    ui_status=$(f4n_api "$f4n_admin" "interno-$f4n_n" POST /api/v1/extensions "{\"number\":\"$f4n_ext\",\"display_name\":\"Web CTI $f4n_ext\"}")
+    check "POST /api/v1/extensions $f4n_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+    (umask 077 && printf '%s %s\n' "$(f4n_get "interno-$f4n_n" 'd["sip_username"]')" "$(f4n_get "interno-$f4n_n" 'd["sip_password"]')" >"/root/f4n-cred-$f4n_ext")
+done
+read -r f4n_user_a f4n_pass_a <"/root/f4n-cred-$f4n_ext_a"
+read -r f4n_user_b f4n_pass_b <"/root/f4n-cred-$f4n_ext_b"
+read -r f4n_user_c f4n_pass_c <"/root/f4n-cred-$f4n_ext_c"
+check "reload riuscito dopo gli interni, entro 30 s" f4n_reload "$f4n_t"
+check "gli endpoint $f4n_user_a, $f4n_user_b e $f4n_user_c sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$f4n_user_a" && ari_endpoint_exists "$f4n_user_b" && ari_endpoint_exists "$f4n_user_c"'
+check "il dialplan ha sys_c2cring con $f4n_ext_a (DIALPLAN_EXISTS) entro 30 s" wait_for 30 f4n_contexts_ok
+for f4n_n in a b c; do
+    case "$f4n_n" in
+    a) f4n_ext=$f4n_ext_a f4n_user=$f4n_user_a f4n_pass=$f4n_pass_a f4n_port=$f4n_port_a ;;
+    b) f4n_ext=$f4n_ext_b f4n_user=$f4n_user_b f4n_pass=$f4n_pass_b f4n_port=$f4n_port_b ;;
+    *) f4n_ext=$f4n_ext_c f4n_user=$f4n_user_c f4n_pass=$f4n_pass_c f4n_port=$f4n_port_c ;;
+    esac
+    check "telefono f4n-$f4n_ext (vmphone.py, porta $f4n_port) avviato" \
+        sipp_relay tel pystart "f4n-$f4n_ext" vmphone.py --pbx "$pbx" "--user=$f4n_user" "--password=$f4n_pass" \
+        --port "$f4n_port" --name "f4n-$f4n_ext"
+    check "REGISTER di $f4n_user dal telefono f4n-$f4n_ext -> 200" f4n_ctl tel "f4n-$f4n_ext" reg
+done
+unset f4n_pass_a f4n_pass_b f4n_pass_c f4n_pass
+for f4n_n in "scrivania|F4n scrivania|$f4n_grants_scrivania" "contatti|F4n contatti|$f4n_grants_contatti"; do
+    IFS='|' read -r f4n_slug f4n_name f4n_grants <<<"$f4n_n"
+    ui_status=$(f4n_api "$f4n_admin" "ruolo-$f4n_slug" POST /api/v1/roles "{\"slug\":\"f4n-$f4n_slug\",\"name\":\"$f4n_name\",\"grants\":$f4n_grants}")
+    check "ruolo f4n-$f4n_slug -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+for f4n_n in "mario|f4n-scrivania" "anna|f4n-scrivania" "luca|f4n-scrivania" "nessuno|f4n-contatti"; do
+    IFS='|' read -r f4n_who f4n_role <<<"$f4n_n"
+    ui_status=$(f4n_user "$f4n_who" "{\"username\":\"f4n-$f4n_who\",\"display_name\":\"$f4n_who f4n\",\"roles\":[\"$f4n_role\"]}")
+    check "utente f4n-$f4n_who con il ruolo $f4n_role -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$(f4n_get "$f4n_who" 'd["user"]["id"]')"
+done
+f4n_id_mario=$(f4n_get mario 'd["user"]["id"]')
+f4n_id_anna=$(f4n_get anna 'd["user"]["id"]')
+f4n_id_luca=$(f4n_get luca 'd["user"]["id"]')
+f4n_id_nessuno=$(f4n_get nessuno 'd["user"]["id"]')
+ui_status=$(f4n_api "$f4n_admin" lega-a PUT "/api/v1/extensions/$f4n_ext_a/user" "{\"user_id\":\"$f4n_id_mario\"}")
+check "PUT /api/v1/extensions/$f4n_ext_a/user: f4n-mario legato -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4n_api "$f4n_admin" lega-b PUT "/api/v1/extensions/$f4n_ext_b/user" "{\"user_id\":\"$f4n_id_anna\"}")
+check "PUT /api/v1/extensions/$f4n_ext_b/user: f4n-anna legata -> 200 (stato $ui_status)" test "$ui_status" = "200"
+for f4n_who in mario anna luca nessuno; do
+    f4n_generated=$(f4n_get "$f4n_who" 'd["generated_password"]')
+    f4n_cookie=$(f4n_login "login-$f4n_who" "$tenant_slug" "f4n-$f4n_who" "$f4n_generated")
+    check "login di f4n-$f4n_who (sessione limitata)" test -n "$f4n_cookie"
+    f4n_new=$(eval "echo \$f4n_password_$f4n_who")
+    ui_status=$(f4n_api "$f4n_cookie" "cambio-$f4n_who" POST /api/v1/me/password "$(f4n_pw_body "$f4n_generated" "$f4n_new")")
+    check "f4n-$f4n_who cambia la password iniziale -> 204 (stato $ui_status)" test "$ui_status" = "204"
+    f4n_cookie=$(f4n_login "accesso-$f4n_who" "$tenant_slug" "f4n-$f4n_who" "$f4n_new")
+    check "nuovo login di f4n-$f4n_who con la password cambiata: cookie ygg_session" test -n "$f4n_cookie"
+    f4n_keep_cookie "$f4n_who" "$f4n_cookie"
+done
+unset f4n_cookie f4n_generated f4n_new
+check "i cinque cookie stanno in /root/f4n-cookie-* (root 600)" \
+    test "$(stat -c '%U %a' /root/f4n-cookie-admin /root/f4n-cookie-mario /root/f4n-cookie-anna /root/f4n-cookie-luca /root/f4n-cookie-nessuno | sort -u)" = "root 600"
+
+echo "-- 2. configurazione: PATCH webrtc true su $f4n_ext_a -> 200 e webrtc vero, nessuna password nelle risposte; pjsip.conf (600) con [$f4n_web_a], webrtc = yes e permit solo loopback; endpoint in Asterisk; hint con &PJSIP/$f4n_web_a; su una postazione -> 422 webrtc"
+f4n_t=$(date +%s)
+ui_status=$(f4n_api "$f4n_admin" accendi-a PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":true}')
+check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: true} -> 200 con webrtc vero (stato $ui_status)" \
+    test "$ui_status $(f4n_get accendi-a 'd["webrtc"]')" = "200 True"
+check "la risposta del PATCH non ha nessun campo con «password» nel nome" \
+    test "$(f4n_get accendi-a 'any("password" in k for k in d)')" = "False"
+ui_status=$(f4n_api "$f4n_admin" leggi-a GET "/api/v1/extensions/$f4n_ext_a")
+check "GET /api/v1/extensions/$f4n_ext_a: webrtc vero e nessun campo «password» oltre alla SIP del telefono (stato $ui_status)" \
+    test "$ui_status $(f4n_get leggi-a 'd["webrtc"]') $(f4n_get leggi-a 'sorted(k for k in d if "password" in k)')" = "200 True []"
+check "reload riuscito dopo l'accensione, entro 30 s" f4n_reload "$f4n_t"
+check "pjsip.conf è 0600 (modo $(stat -c '%a' /etc/yggdrasil/asterisk/pjsip.conf))" \
+    test "$(stat -c '%a' /etc/yggdrasil/asterisk/pjsip.conf)" = "600"
+check "pjsip.conf ha una sola sezione [$f4n_web_a] per tipo (endpoint, auth, aor: tre sezioni)" \
+    test "$(f4n_conf_section_count "$f4n_web_a")" = "3"
+check "l'endpoint $f4n_web_a ha webrtc = yes" \
+    test "$(f4n_conf_values "$f4n_web_a" endpoint webrtc)" = "yes"
+check "l'endpoint $f4n_web_a ha come permit solo 127.0.0.1/32 e ::1/128 (loopback)" \
+    test "$(f4n_conf_values "$f4n_web_a" endpoint permit | sort | tr '\n' ' ')" = "127.0.0.1/32 ::1/128 "
+check "la password di $f4n_web_a in pjsip.conf è di 32 caratteri alfanumerici (messa in /root/f4n-pw-1, 600; non stampata)" \
+    f4n_keep_password 1
+check "l'endpoint $f4n_web_a esiste in Asterisk (pjsip show endpoint) entro 30 s" \
+    wait_for 30 eval 'ast_cli "pjsip show endpoint $f4n_web_a" | grep -F "Endpoint:  $f4n_web_a" >/dev/null'
+check "gli hint di Asterisk hanno &PJSIP/$f4n_web_a per l'interno $f4n_ext_a entro 30 s" \
+    wait_for 30 eval 'ast_cli "core show hints" | grep -F "$f4n_ext_a" | grep -F "&PJSIP/$f4n_web_a" >/dev/null'
+ui_status=$(f4n_api "$f4n_admin" crea-postazione POST /api/v1/extensions "{\"number\":\"$f4n_ext_d\",\"display_name\":\"Postazione $f4n_ext_d\"}")
+check "POST /api/v1/extensions $f4n_ext_d (la postazione) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(f4n_api "$f4n_admin" postazione PATCH "/api/v1/extensions/$f4n_ext_d" '{"hot_desk":true}')
+check "PATCH /api/v1/extensions/$f4n_ext_d {hot_desk: true} -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4n_api "$f4n_admin" postazione-web PATCH "/api/v1/extensions/$f4n_ext_d" '{"webrtc":true}')
+check "PATCH /api/v1/extensions/$f4n_ext_d {webrtc: true} su una postazione -> 422 sul campo webrtc (stato $ui_status)" \
+    test "$ui_status $(f4n_err postazione-web)" = "422 ('validation', 'webrtc')"
+f4n_t=$(date +%s)
+ui_status=$(f4n_api "$f4n_admin" postazione-via DELETE "/api/v1/extensions/$f4n_ext_d")
+check "DELETE /api/v1/extensions/$f4n_ext_d -> 204 (stato $ui_status)" test "$ui_status" = "204"
+check "reload riuscito dopo la postazione, entro 30 s" f4n_reload "$f4n_t"
+
+echo "-- 3. apertura rifiutata: senza cookie 401; con Authorization (Bearer) 401; Origin https://evil.example 403; senza il sottoprotocollo sip 400 «$f4n_msg_bad»; f4n-anna (B senza browser), f4n-luca (senza interno) e f4n-nessuno (senza WebCti) 403; tenant inesistente 404; corpo sempre breve"
+f4n_sip_start senza-cookie -
+check "WebSocket senza cookie -> 401 entro 10 s" wait_for 10 f4n_refused senza-cookie 401
+f4n_sip_start bearer mario --header 'Authorization: Bearer yggp_f4n_0000000000000000_x'
+check "WebSocket con un'intestazione Authorization (Bearer) e il cookie -> 401 entro 10 s" wait_for 10 f4n_refused bearer 401
+f4n_sip_start estraneo mario --origin https://evil.example
+check "WebSocket con Origin https://evil.example -> 403 entro 10 s" wait_for 10 f4n_refused estraneo 403
+f4n_sip_start senza-sip mario --no-subprotocol
+check "WebSocket senza il sottoprotocollo sip -> 400 «$f4n_msg_bad» entro 10 s" \
+    wait_for 10 f4n_refused senza-sip 400
+check "il corpo del 400 è «$f4n_msg_bad»" f4n_is_true senza-sip "close['body'].strip() == '$f4n_msg_bad'"
+f4n_sip_start anna anna
+check "WebSocket di f4n-anna (B senza browser) -> 403 «$f4n_msg_denied» entro 10 s" wait_for 10 f4n_refused anna 403
+check "il corpo del 403 di f4n-anna è «$f4n_msg_denied»" f4n_is_true anna "close['body'].strip() == '$f4n_msg_denied'"
+f4n_sip_start luca luca
+check "WebSocket di f4n-luca (senza interno) -> 403 «$f4n_msg_denied» entro 10 s" wait_for 10 f4n_refused luca 403
+check "il corpo del 403 di f4n-luca è «$f4n_msg_denied»" f4n_is_true luca "close['body'].strip() == '$f4n_msg_denied'"
+f4n_sip_start nessuno nessuno
+check "WebSocket di f4n-nessuno (senza WebCti) -> 403 entro 10 s" wait_for 10 f4n_refused nessuno 403
+f4n_sip_start tenant mario --url "ws://127.0.0.1:8080/nessun-tenant-f4n/cti/sip"
+check "WebSocket di un tenant inesistente -> 404 entro 10 s" wait_for 10 f4n_refused tenant 404
+for f4n_n in senza-cookie bearer estraneo senza-sip anna luca nessuno tenant; do
+    f4n_sip_stop "$f4n_n"
+done
+
+echo "-- 4. registrazione: f4n-mario apre il WebSocket (risposta con sip) e si registra con la password segnaposto -> 200; $f4n_web_a online in Asterisk; l'evento extension.state di $f4n_ext_a ha devices.browser e registered entro 5 s; la panoramica di f4n-mario ha devices.browser vero; voce webrtc.connect nell'audit"
+f4n_ev_start
+sleep 2
+check "WebSocket degli eventi v1 (mrossi) aperto e ancora vivo (nessun file di chiusura)" \
+    test ! -e /root/f4n-ev.close.json -a -d "/proc/${f4n_pids[ev]}"
+f4n_sip_start m1 mario
+check "WebSocket di f4n-mario aperto con il sottoprotocollo sip entro 10 s" wait_for 10 f4n_open m1
+check "REGISTER di $f4n_web_a dal browser (sfida e digest con la password «-», firmato dal proxy) -> 200 entro 15 s" f4n_do m1 15 200 register
+f4n_sip_show m1
+check "l'endpoint $f4n_web_a è online in Asterisk entro 10 s" wait_for 10 f4n_web_is "$f4n_web_a" online
+check "extension.state di $f4n_ext_a con devices.browser e registered veri entro 5 s" \
+    wait_for 5 f4n_ev_state "$f4n_ext_a" "s.get('devices', {}).get('browser') is True and s.get('registered') is True"
+check "la panoramica di f4n-mario ha devices.browser vero entro 10 s" \
+    wait_for 10 f4n_ov_is mario 'd["state"]["devices"]["browser"] is True'
+check "audit e piattaforma letti da MongoDB" f4n_audit_load
+check "audit di $tenant_slug: webrtc.connect di f4n-mario sull'interno $f4n_ext_a" \
+    f4n_audit webrtc.connect "$f4n_id_mario" "extension $f4n_ext_a ip \\S+ replaced (true|false)"
+
+echo "-- 5. identità: REGISTER con From di $f4n_web_b -> 1008 «identity»; Authorization con username altrui -> 1008 «auth»; REFER -> 1008 «method»; INVITE verso 12ab -> 1008 «target»; frame di 17 KiB -> 1009; nessuna registrazione di B ottenuta e nessun frame inoltrato; il client principale si riapre e si registra di nuovo"
+f4n_sip_start v-identita mario --do "raw-register $f4n_web_b"
+check "REGISTER con From di $f4n_web_b: chiusura 1008 entro 10 s" wait_for 10 f4n_closed v-identita 1008
+f4n_sip_show v-identita
+f4n_sip_start v-auth mario --do "raw-auth $f4n_web_b"
+check "Authorization con username $f4n_web_b: chiusura 1008 entro 10 s" wait_for 10 f4n_closed v-auth 1008
+f4n_sip_show v-auth
+f4n_sip_start v-metodo mario --do "raw-refer"
+check "REFER: chiusura 1008 entro 10 s" wait_for 10 f4n_closed v-metodo 1008
+f4n_sip_show v-metodo
+f4n_sip_start v-target mario --do "raw-invite 12ab"
+check "INVITE verso 12ab: chiusura 1008 entro 10 s" wait_for 10 f4n_closed v-target 1008
+f4n_sip_show v-target
+f4n_sip_start v-grande mario --do "raw-big"
+check "frame di 17 KiB: chiusura 1009 entro 10 s" wait_for 10 f4n_closed v-grande 1009
+f4n_sip_show v-grande
+check "nessuno dei cinque client riceve un messaggio SIP dal centralino (nessun frame inoltrato)" \
+    test "$(for f4n_n in v-identita v-auth v-metodo v-target v-grande; do f4n_eval "$f4n_n" "any(m.get('dir') == 'in' for m in msgs)"; done | sort -u | tr '\n' ' ')" = "False "
+check "nessuna registrazione di B ($f4n_web_b) in Asterisk" test "$(f4n_contacts "$f4n_web_b")" = "0"
+check "audit e piattaforma letti da MongoDB" f4n_audit_load
+for f4n_n in identity auth method target; do
+    check "audit di $tenant_slug: webrtc.refused di f4n-mario, motivo $f4n_n" \
+        f4n_audit webrtc.refused "$f4n_id_mario" "extension $f4n_ext_a ip \\S+ reason $f4n_n"
+done
+for f4n_n in v-identita v-auth v-metodo v-target v-grande; do
+    f4n_sip_stop "$f4n_n"
+done
+f4n_sip_stop m1
+f4n_sip_start m2 mario
+check "WebSocket di f4n-mario riaperto con il sottoprotocollo sip entro 10 s" wait_for 10 f4n_open m2
+check "REGISTER di $f4n_web_a dal client riaperto -> 200 entro 15 s" f4n_do m2 15 200 register
+check "l'endpoint $f4n_web_a è online entro 10 s" wait_for 10 f4n_web_is "$f4n_web_a" online
+
+echo "-- 6. chiamata in entrata: C chiama A -> il telefono di A e il client ricevono l'INVITE (SDP WebRTC: UDP/TLS/RTP/SAVPF, fingerprint sha-256, ice-ufrag, setup actpass, solo PCMA/PCMU, nessun video); il client risponde 200 -> il telefono di A riceve il CANCEL; la panoramica di f4n-mario ha la chiamata talking con C, comandabile; extension.state busy; hold -> held; BYE del client; storico di f4n-mario"
+check "$f4n_ext_a squilla senza rispondere (modo ring)" f4n_ctl tel "f4n-$f4n_ext_a" mode ring
+check "$f4n_ext_c risponde alle chiamate (modo answer)" f4n_ctl tel "f4n-$f4n_ext_c" mode answer
+check "il client risponde da sé alle chiamate (modo answer)" f4n_do m2 5 ok mode answer
+check "$f4n_ext_c chiama $f4n_ext_a e la chiamata è risposta" f4n_ctl tel "f4n-$f4n_ext_c" call "$f4n_ext_a" 30
+f4n_sip_show m2
+check "il client ha ricevuto l'INVITE con l'SDP del browser: UDP/TLS/RTP/SAVPF, fingerprint sha-256 (anche maiuscolo), ice-ufrag, setup actpass, solo PCMA/PCMU (telephone-event ammesso), nessun video" \
+    f4n_is_true m2 'inv is not None and "UDP/TLS/RTP/SAVPF" in sdp and "a=fingerprint:sha-256" in sdp.lower() and "a=ice-ufrag" in sdp and "a=setup:actpass" in sdp and set(codecs) - {"telephone-event"} <= {"PCMA", "PCMU"} and set(codecs) & {"PCMA", "PCMU"} and "m=video" not in sdp'
+check "il telefono di $f4n_ext_a ha ricevuto l'INVITE" f4n_ctl tel "f4n-$f4n_ext_a" incoming 10
+check "il telefono di $f4n_ext_a riceve il CANCEL entro 10 s (ha risposto il browser)" f4n_ctl tel "f4n-$f4n_ext_a" waitcancel 10
+check "la panoramica di f4n-mario ha una chiamata in entrata talking con $f4n_ext_c, comandabile, entro 20 s" \
+    wait_for 20 f4n_ov_is mario 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking" and d["calls"][0]["direction"] == "in" and d["calls"][0]["other"]["number"] == "'"$f4n_ext_c"'" and d["calls"][0]["controllable"] is True'
+ui_status=$(f4n_fn mario ui_cti_overview "")
+f4n_call_id=$(f4n_fn_get 'd["calls"][0]["id"]')
+check "ui_cti_overview -> 200 con l'id della chiamata (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4n_call_id"
+check "extension.state di $f4n_ext_a è busy entro 10 s" \
+    wait_for 10 f4n_ev_state "$f4n_ext_a" "s.get('status') == 'busy'"
+ui_status=$(f4n_fn mario ui_cti_hold "call_id=$f4n_call_id")
+check "ui_cti_hold -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la panoramica di f4n-mario ha la chiamata held entro 15 s" \
+    wait_for 15 f4n_ov_is mario 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "held"'
+check "il client riaggancia (BYE) -> 200 entro 15 s" f4n_do m2 15 200 bye
+f4n_sip_show m2
+check "il telefono di $f4n_ext_c riceve il BYE entro 10 s" f4n_ctl tel "f4n-$f4n_ext_c" waitbye 10
+check "la chiamata sparisce dalla panoramica di f4n-mario entro 20 s" wait_for 20 f4n_ov_is mario 'd["calls"] == []'
+f4n_hist="period=7d&direction=&outcome=&search=&after="
+check "lo storico di f4n-mario ha la chiamata in entrata da $f4n_ext_c risposta, entro 40 s" \
+    wait_for 40 f4n_fn_is mario ui_cti_history "$f4n_hist" 'any(i["other"]["number"] == "'"$f4n_ext_c"'" and i["direction_for_me"] == "in" and i["outcome"] == "answered" for i in d["items"])'
+
+echo "-- 7. chiamata in uscita: il client chiama $f4n_ext_c (sfida, digest firmato dal proxy) -> $f4n_ext_c squilla e risponde; la panoramica ha la chiamata verso $f4n_ext_c comandabile; il CallerID visto da $f4n_ext_c è $f4n_ext_a; ui_cti_hangup -> il client riceve il BYE"
+f4n_n=$(sipp_count tel "f4n-$f4n_ext_c" "<sip:$f4n_ext_a@")
+f4n_bye_in=$(f4n_eval m2 'n_in("BYE")')
+check "il client chiama $f4n_ext_c (INVITE con la sfida) -> 200 entro 30 s" f4n_do m2 30 200 invite "$f4n_ext_c"
+f4n_sip_show m2
+check "la panoramica di f4n-mario ha una chiamata in uscita talking verso $f4n_ext_c, comandabile, entro 20 s" \
+    wait_for 20 f4n_ov_is mario 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking" and d["calls"][0]["direction"] == "out" and d["calls"][0]["other"]["number"] == "'"$f4n_ext_c"'" and d["calls"][0]["controllable"] is True'
+check "il CallerID visto da $f4n_ext_c è $f4n_ext_a (nuove righe con <sip:$f4n_ext_a@ nei suoi messaggi)" \
+    test "$(sipp_count tel "f4n-$f4n_ext_c" "<sip:$f4n_ext_a@")" -gt "$f4n_n"
+ui_status=$(f4n_fn mario ui_cti_overview "")
+f4n_call_id=$(f4n_fn_get 'd["calls"][0]["id"]')
+check "ui_cti_overview -> 200 con l'id della chiamata (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4n_call_id"
+ui_status=$(f4n_fn mario ui_cti_hangup "call_id=$f4n_call_id")
+check "ui_cti_hangup -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il client riceve il BYE entro 10 s" wait_for 10 f4n_is_true m2 "n_in('BYE') > $f4n_bye_in"
+check "il telefono di $f4n_ext_c riceve il BYE entro 10 s" f4n_ctl tel "f4n-$f4n_ext_c" waitbye 10
+check "la chiamata sparisce dalla panoramica di f4n-mario entro 20 s" wait_for 20 f4n_ov_is mario 'd["calls"] == []'
+
+echo "-- 8. non disturbare: ui_cti_set_dnd(true) di f4n-mario -> C chiama A: nessun INVITE al client né al telefono, la chiamata finisce occupata (nessuna risposta); non disturbare spento"
+ui_status=$(f4n_fn mario ui_cti_set_dnd "dnd=true")
+check "ui_cti_set_dnd(true) -> 200 con dnd vero (stato $ui_status)" test "$ui_status $(f4n_fn_get 'd["dnd"]')" = "200 True"
+check "la panoramica di f4n-mario ha dnd vero entro 15 s" wait_for 15 f4n_ov_is mario 'd["presence"]["dnd"] is True'
+check "il telefono di $f4n_ext_a azzera le chiamate in arrivo già viste (mark)" f4n_ctl tel "f4n-$f4n_ext_a" mark
+f4n_invites=$(f4n_eval m2 'n_in("INVITE")')
+check "$f4n_ext_c chiama $f4n_ext_a in non disturbare: la chiamata non viene risposta" \
+    not f4n_ctl tel "f4n-$f4n_ext_c" call "$f4n_ext_a" 10
+f4n_sip_show m2
+check "nessun INVITE al client (ancora $f4n_invites)" test "$(f4n_eval m2 'n_in("INVITE")')" = "$f4n_invites"
+check "nessuna chiamata in arrivo al telefono di $f4n_ext_a" not f4n_ctl tel "f4n-$f4n_ext_a" incoming 3
+ui_status=$(f4n_fn mario ui_cti_set_dnd "dnd=false")
+check "ui_cti_set_dnd(false) -> 200 con dnd falso (stato $ui_status)" test "$ui_status $(f4n_fn_get 'd["dnd"]')" = "200 False"
+check "la panoramica di f4n-mario ha dnd falso entro 15 s" wait_for 15 f4n_ov_is mario 'd["presence"]["dnd"] is False'
+
+echo "-- 9. ring group: f4nrg ($f4n_rg_number, A e B insieme, 15 s) -> C lo chiama: il client riceve l'INVITE e lo rifiuta con 486; il telefono di A continua a squillare (il CANCEL arriva solo al termine dei 15 s)"
+f4n_t=$(date +%s)
+ui_status=$(f4n_api "$f4n_admin" gruppo POST /api/v1/ring-groups "{\"name\":\"f4nrg\",\"number\":\"$f4n_rg_number\",\"strategy\":\"all\",\"members\":[{\"extension\":\"$f4n_ext_a\"},{\"extension\":\"$f4n_ext_b\"}],\"ring_s\":15,\"no_answer\":{\"kind\":\"hangup\",\"number\":\"\"}}")
+check "POST /api/v1/ring-groups f4nrg ($f4n_rg_number, A e B) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "reload riuscito dopo il ring group, entro 30 s" f4n_reload "$f4n_t"
+check "il client rifiuta le chiamate (modo busy)" f4n_do m2 5 ok mode busy
+check "$f4n_ext_a squilla senza rispondere (modo ring)" f4n_ctl tel "f4n-$f4n_ext_a" mode ring
+check "$f4n_ext_b squilla senza rispondere (modo ring)" f4n_ctl tel "f4n-$f4n_ext_b" mode ring
+check "il telefono di $f4n_ext_a azzera le chiamate in arrivo già viste (mark)" f4n_ctl tel "f4n-$f4n_ext_a" mark
+f4n_invites=$(f4n_eval m2 'n_in("INVITE")')
+check "$f4n_ext_c chiama il ring group $f4n_rg_number (nessuno risponde: la chiamata scade dopo 5 s del telefono)" \
+    not f4n_ctl tel "f4n-$f4n_ext_c" call "$f4n_rg_number" 5
+f4n_sip_show m2
+check "il client ha ricevuto un INVITE in più" test "$(f4n_eval m2 'n_in("INVITE")')" = "$((f4n_invites + 1))"
+check "il client ha risposto 486 entro 5 s" wait_for 5 f4n_is_true m2 "any(m.get('dir') == 'out' and m.get('status') == 486 for m in msgs)"
+check "il telefono di $f4n_ext_a ha ricevuto l'INVITE del ring group" f4n_ctl tel "f4n-$f4n_ext_a" incoming 5
+check "il telefono di $f4n_ext_a squilla ancora: nessun CANCEL nei 3 s dopo il 486" not f4n_ctl tel "f4n-$f4n_ext_a" waitcancel 3
+check "il CANCEL al telefono di $f4n_ext_a arriva solo allo scadere del ring group (entro 15 s)" f4n_ctl tel "f4n-$f4n_ext_a" waitcancel 15
+check "il client torna al modo answer" f4n_do m2 5 ok mode answer
+ui_status=$(f4n_api "$f4n_admin" gruppo-via DELETE /api/v1/ring-groups/f4nrg)
+check "DELETE /api/v1/ring-groups/f4nrg -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 10. presa in carico: una seconda connessione di f4n-mario -> la prima chiude 4409 entro 2 s; webrtc.connect con replaced true; una sola registrazione (della connessione nuova)"
+f4n_sip_start m3 mario
+check "WebSocket 2 di f4n-mario aperto con il sottoprotocollo sip entro 10 s" wait_for 10 f4n_open m3
+check "la prima connessione chiude con 4409 entro 2 s" wait_for 2 f4n_closed m2 4409
+f4n_sip_show m2
+check "REGISTER di $f4n_web_a dalla connessione nuova -> 200 entro 15 s" f4n_do m3 15 200 register
+check "l'endpoint $f4n_web_a è online entro 10 s" wait_for 10 f4n_web_is "$f4n_web_a" online
+check "una sola registrazione di $f4n_web_a in Asterisk entro 10 s" wait_for 10 eval '[ "$(f4n_contacts "$f4n_web_a")" = "1" ]'
+check "audit e piattaforma letti da MongoDB" f4n_audit_load
+check "audit di $tenant_slug: webrtc.connect con replaced true" \
+    f4n_audit webrtc.connect "$f4n_id_mario" "extension $f4n_ext_a ip \\S+ replaced true"
+f4n_sip_stop m2
+
+echo "-- 11. rotazione: «Rigenera password SIP» di $f4n_ext_a -> la password dell'auth di $f4n_web_a cambia; dopo il ricaricamento il client si registra di nuovo senza cambiare nulla"
+f4n_t=$(date +%s)
+ui_status=$(f4n_api "$f4n_admin" rigenera POST "/api/v1/extensions/$f4n_ext_a/sip-password")
+check "POST /api/v1/extensions/$f4n_ext_a/sip-password -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "reload riuscito dopo la rotazione, entro 30 s" f4n_reload "$f4n_t"
+check "la password di $f4n_web_a in pjsip.conf è cambiata e di 32 caratteri alfanumerici (messa in /root/f4n-pw-2; non stampata)" \
+    wait_for 30 eval 'f4n_keep_password 2 && ! cmp -s /root/f4n-pw-1 /root/f4n-pw-2'
+check "il client si registra di nuovo con la stessa password segnaposto -> 200 entro 20 s" f4n_do m3 20 200 register
+f4n_sip_show m3
+check "l'endpoint $f4n_web_a è online entro 10 s" wait_for 10 f4n_web_is "$f4n_web_a" online
+
+echo "-- 12. chiusure: campo webrtc spento -> 4410 entro 5 s, sezione .web sparita, devices.browser falso; riacceso e riaperto, ruolo tolto -> 4403 entro 5 s; ruolo ripristinato, logout -> 4401 entro 35 s; scollegamento di f4n-mario da $f4n_ext_a -> 4410; dopo ogni chiusura l'endpoint $f4n_web_a è offline entro 5 s"
+f4n_t=$(date +%s)
+ui_status=$(f4n_api "$f4n_admin" spegni-a PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":false}')
+check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: false} -> 200 con webrtc falso (stato $ui_status)" \
+    test "$ui_status $(f4n_get spegni-a 'd["webrtc"]')" = "200 False"
+check "il WebSocket di f4n-mario chiude con 4410 entro 5 s" wait_for 5 f4n_closed m3 4410
+f4n_sip_show m3
+check "dopo la chiusura $f4n_web_a è offline (o già senza sezione) entro 5 s" wait_for 5 f4n_web_is "$f4n_web_a" offline assente
+check "reload riuscito dopo lo spegnimento, entro 30 s" f4n_reload "$f4n_t"
+check "la sezione [$f4n_web_a] sparisce da pjsip.conf" test "$(f4n_conf_section_count "$f4n_web_a")" = "0"
+# Il ricaricamento di res_pjsip può lasciare l'oggetto già caricato (senza contatti):
+# basta che sia offline o assente; la sezione sparita da pjsip.conf è il controllo sopra.
+check "l'endpoint $f4n_web_a è offline o assente in Asterisk dopo il ricaricamento, entro 30 s" wait_for 30 f4n_web_is "$f4n_web_a" offline assente
+check "l'endpoint $f4n_web_a non ha contatti in Asterisk entro 30 s" wait_for 30 eval '[ "$(f4n_contacts "$f4n_web_a")" = "0" ]'
+# La vecchia password (/root/f4n-pw-2, quella della rotazione del caso 11) non deve
+# restare in pjsip.conf: senza la sezione auth nessun REGISTER può più firmare con essa.
+check "la vecchia password di $f4n_web_a non è più in pjsip.conf (nessuna riga la contiene)" \
+    test "$(grep -cF -f /root/f4n-pw-2 /etc/yggdrasil/asterisk/pjsip.conf || true)" = "0"
+check "extension.state di $f4n_ext_a ha devices.browser falso entro 10 s" \
+    wait_for 10 f4n_ev_state "$f4n_ext_a" "s.get('devices', {}).get('browser') is False"
+f4n_sip_stop m3
+f4n_t=$(date +%s)
+ui_status=$(f4n_api "$f4n_admin" riaccendi-a PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":true}')
+check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: true} -> 200 con webrtc vero (stato $ui_status)" \
+    test "$ui_status $(f4n_get riaccendi-a 'd["webrtc"]')" = "200 True"
+check "reload riuscito dopo l'accensione, entro 30 s" f4n_reload "$f4n_t"
+check "l'endpoint $f4n_web_a esiste di nuovo in Asterisk entro 30 s" wait_for 30 eval '! f4n_web_is "$f4n_web_a" assente'
+f4n_sip_start m4 mario
+check "WebSocket di f4n-mario aperto con il sottoprotocollo sip entro 10 s" wait_for 10 f4n_open m4
+check "REGISTER di $f4n_web_a -> 200 entro 15 s" f4n_do m4 15 200 register
+check "l'endpoint $f4n_web_a è online entro 10 s" wait_for 10 f4n_web_is "$f4n_web_a" online
+ui_status=$(f4n_api "$f4n_admin" ruolo-senza PATCH /api/v1/roles/f4n-scrivania "{\"grants\":$f4n_grants_senza}")
+check "PATCH /api/v1/roles/f4n-scrivania senza WebCti -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il WebSocket di f4n-mario chiude con 4403 entro 5 s" wait_for 5 f4n_closed m4 4403
+f4n_sip_show m4
+check "dopo la chiusura $f4n_web_a è offline entro 5 s" wait_for 5 f4n_web_is "$f4n_web_a" offline
+ui_status=$(f4n_api "$f4n_admin" ruolo-con PATCH /api/v1/roles/f4n-scrivania "{\"grants\":$f4n_grants_scrivania}")
+check "PATCH /api/v1/roles/f4n-scrivania con WebCti di nuovo -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f4n_sip_stop m4
+check "la panoramica di f4n-mario torna a funzionare, interno $f4n_ext_a, entro 15 s" \
+    wait_for 15 f4n_ov_is mario 'd["extension"]["number"] == "'"$f4n_ext_a"'"'
+f4n_sip_start m5 mario
+check "WebSocket di f4n-mario aperto con il sottoprotocollo sip entro 10 s" wait_for 10 f4n_open m5
+check "REGISTER di $f4n_web_a -> 200 entro 15 s" f4n_do m5 15 200 register
+ui_status=$(ui_request f4n-logout -X POST -H "Cookie: $(cat /root/f4n-cookie-mario)" -H "Origin: $f4n_origin" "$ui_base/$tenant_slug/logout")
+check "POST /$tenant_slug/logout (f4n-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il WebSocket di f4n-mario chiude con 4401 entro 35 s" wait_for 35 f4n_closed m5 4401
+f4n_sip_show m5
+check "dopo la chiusura $f4n_web_a è offline entro 5 s" wait_for 5 f4n_web_is "$f4n_web_a" offline
+f4n_sip_stop m5
+f4n_cookie=$(f4n_login rientro-mario "$tenant_slug" f4n-mario "$f4n_password_mario")
+check "nuovo login di f4n-mario (la sessione di prima è chiusa)" test -n "$f4n_cookie"
+f4n_keep_cookie mario "$f4n_cookie"
+unset f4n_cookie
+f4n_sip_start m6 mario
+check "WebSocket di f4n-mario aperto con il sottoprotocollo sip entro 10 s" wait_for 10 f4n_open m6
+check "REGISTER di $f4n_web_a -> 200 entro 15 s" f4n_do m6 15 200 register
+ui_status=$(f4n_api "$f4n_admin" slega-a PUT "/api/v1/extensions/$f4n_ext_a/user" '{"user_id":null}')
+check "legame di $f4n_ext_a tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il WebSocket di f4n-mario chiude con 4410 entro 5 s" wait_for 5 f4n_closed m6 4410
+f4n_sip_show m6
+check "dopo la chiusura $f4n_web_a è offline entro 5 s" wait_for 5 f4n_web_is "$f4n_web_a" offline
+f4n_sip_stop m6
+
+echo "-- 13. riservatezza: la password di $f4n_web_a letta da pjsip.conf (prima e dopo la rotazione) e i cookie non compaiono nel log del servizio, nell'audit, nelle risposte v1 e delle server function, nei JSONL del client e nel log di questa prova; nessun «nonce=» nel log del servizio"
+check "audit e piattaforma letti da MongoDB" f4n_audit_load
+check "i segreti sono nel file dei segreti (almeno sette righe: cinque cookie e due password)" test "$(grep -c . "$f4n_secrets")" -ge 7
+check "nessuna riga vuota nel file dei segreti" test "$(grep -c '^$' "$f4n_secrets" || true)" = "0"
+check "i segreti assenti dall'audit" test "$(f4n_leaks "$f4n_tmp/audit.txt")" = "0"
+check "i segreti assenti dagli ultimi corpi di ogni richiesta (/root/ui-f4n-*.body)" \
+    test "$(cat /root/ui-f4n-*.body | grep -acF -f "$f4n_secrets" || true)" = "0"
+check "i segreti assenti dalle intestazioni delle richieste che non sono login (/root/ui-f4n-*.headers)" \
+    test "$(find /root -maxdepth 1 -name 'ui-f4n-*.headers' ! -name 'ui-f4n-login-*' ! -name 'ui-f4n-accesso-*' ! -name 'ui-f4n-rientro-*' ! -name 'ui-f4n-ripristino-*' ! -name 'ui-f4n-cambio-*' -print0 | xargs -0 -r cat | grep -acF -f "$f4n_secrets" || true)" = "0"
+check "i segreti assenti dai JSONL del client e dagli eventi v1 e dal log di questa prova" \
+    test "$(cat /root/f4n-sip-*.jsonl /root/f4n-ev.jsonl | grep -acF -f "$f4n_secrets" || true) $(f4n_leaks "$test_log")" = "0 0"
+check "i segreti assenti dal log del servizio e da quelli dell'init" f4n_logs_clean
+check "nessun «nonce=» nel log del servizio e in quelli dell'init" f4n_logs_nonce
+
+echo "-- 14. pulizia in ordine inverso: ring group, campo webrtc, legami, utenti, ruoli, telefoni fermati, interni, file f4n-*; una sezione rilanciata riparte pulita"
+f4n_t=$(date +%s)
+f4n_sip_stop m1
+for f4n_n in "${!f4n_pids[@]}"; do
+    f4n_sip_stop "$f4n_n"
+done
+ui_status=$(f4n_api "$f4n_admin" gruppi-fine GET "/api/v1/ring-groups?limit=200")
+check "il ring group f4nrg non esiste più (stato $ui_status)" \
+    test "$ui_status $(f4n_get gruppi-fine 'any(g["name"] == "f4nrg" for g in d["items"])')" = "200 False"
+ui_status=$(f4n_api "$f4n_admin" spegni-fine PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":false}')
+check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: false} -> 200 con webrtc falso (stato $ui_status)" \
+    test "$ui_status $(f4n_get spegni-fine 'd["webrtc"]')" = "200 False"
+check "reload riuscito dopo lo spegnimento finale, entro 30 s" f4n_reload "$f4n_t"
+check "la sezione [$f4n_web_a] non è più in pjsip.conf" test "$(f4n_conf_section_count "$f4n_web_a")" = "0"
+ui_status=$(f4n_api "$f4n_admin" slega-b-fine PUT "/api/v1/extensions/$f4n_ext_b/user" '{"user_id":null}')
+check "legame di $f4n_ext_b tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
+for f4n_who in mario anna luca nessuno; do
+    eval "f4n_id=\$f4n_id_$f4n_who"
+    ui_status=$(f4n_api "$f4n_admin" "utente-via-$f4n_who" DELETE "/api/v1/users/$f4n_id")
+    check "f4n-$f4n_who cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f4n_api "$f4n_admin" utenti-fine GET "/api/v1/users?limit=200")
+check "nessun utente f4n-* resta (stato $ui_status)" \
+    test "$ui_status $(f4n_get utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4n-")]')" = "200 []"
+for f4n_n in scrivania contatti; do
+    ui_status=$(f4n_api "$f4n_admin" "ruolo-via-$f4n_n" DELETE "/api/v1/roles/f4n-$f4n_n")
+    check "il ruolo f4n-$f4n_n cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "telefono f4n-$f4n_ext_a fermato" sipp_relay tel stop "f4n-$f4n_ext_a"
+check "telefono f4n-$f4n_ext_b fermato" sipp_relay tel stop "f4n-$f4n_ext_b"
+check "telefono f4n-$f4n_ext_c fermato" sipp_relay tel stop "f4n-$f4n_ext_c"
+f4n_t=$(date +%s)
+for f4n_ext in "$f4n_ext_a" "$f4n_ext_b" "$f4n_ext_c"; do
+    ui_status=$(f4n_api "$f4n_admin" "interno-via-$f4n_ext" DELETE "/api/v1/extensions/$f4n_ext")
+    check "DELETE /api/v1/extensions/$f4n_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" f4n_reload "$f4n_t"
+restore_on_exit=""
+rm -rf "$f4n_tmp"
+rm -f /root/ui-f4n-* /root/f4n-*
+check "nessun file f4n-* resta in /root (cookie, password, client, file della sezione)" \
+    test "$(find /root -maxdepth 1 \( -name 'f4n-*' -o -name 'ui-f4n-*' \) | wc -l)" = "0"
+
+else
+    skip_section f4n
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

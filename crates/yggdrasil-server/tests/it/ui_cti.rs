@@ -22,7 +22,7 @@ use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
 use yggdrasil_server::calls::{CallControlLink, CallOrigin, Command, ControlMessage};
 use yggdrasil_server::events::bus::SnapshotChange;
-use yggdrasil_server::events::model::{ExtensionStateData, ExtensionStatus};
+use yggdrasil_server::events::model::{ExtensionDevices, ExtensionStateData, ExtensionStatus};
 use yggdrasil_server::services::astdb::{AstDb, AstDbFuture, DndOp, DndReply, HotDesk};
 use yggdrasil_server::services::audit;
 use yggdrasil_server::ui;
@@ -557,6 +557,10 @@ async fn overview_shape() {
             extension: "100".to_string(),
             name: "Interno 100".to_string(),
             registered: true,
+            devices: ExtensionDevices {
+                phone: true,
+                browser: false,
+            },
             status: ExtensionStatus::Busy,
             ringing: false,
             dnd: false,
@@ -1627,4 +1631,74 @@ async fn page_forbidden_without_web_cti() {
     .await;
     let refused = page(&env, "/acme/admin/me/phone", &cookie).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+}
+
+/// Spec 12 §13.10: `state.devices` nella panoramica e `browser_enabled` dal
+/// campo `webrtc` dell'interno legato, con la regola di `web_active`.
+#[tokio::test]
+async fn overview_devices_and_browser_enabled() {
+    let env = env().await;
+    let fx = &env.fx;
+    let (_, cookie) = user(&env, "mario", &[CTI], Some("100")).await;
+    fx.state.services.events().set_available(true);
+    fx.state.services.events().update_snapshot(
+        "acme",
+        SnapshotChange::Extension(ExtensionStateData {
+            extension: "100".to_string(),
+            name: "Interno 100".to_string(),
+            registered: true,
+            devices: ExtensionDevices {
+                phone: false,
+                browser: true,
+            },
+            status: ExtensionStatus::Idle,
+            ringing: false,
+            dnd: false,
+            desk: None,
+        }),
+    );
+    let overview = || async {
+        call(&env, "ui_cti_overview", "tenant=acme", &cookie)
+            .await
+            .json()
+    };
+
+    let view = overview().await;
+    assert_eq!(view["state"]["registered"], true, "{view}");
+    assert_eq!(
+        view["state"]["devices"],
+        json!({"phone": false, "browser": true}),
+        "{view}"
+    );
+    assert_eq!(view["browser_enabled"], false, "{view}");
+
+    // Acceso: vero.
+    yggdrasil_telephony::extension::set_webrtc(&fx.tenant.db, "100", true)
+        .await
+        .unwrap();
+    assert_eq!(overview().await["browser_enabled"], true);
+
+    // Una password che non rispetta la regola vale spento.
+    fx.tenant
+        .db
+        .collection::<Document>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": "100" },
+            doc! { "$set": { "webrtc.password": "corta" } },
+        )
+        .await
+        .unwrap();
+    assert_eq!(overview().await["browser_enabled"], false);
+
+    // Spento: falso; senza interno legato: falso e nessuno stato.
+    yggdrasil_telephony::extension::set_webrtc(&fx.tenant.db, "100", false)
+        .await
+        .unwrap();
+    assert_eq!(overview().await["browser_enabled"], false);
+    let (_, alone) = user(&env, "anna", &[CTI], None).await;
+    let view = call(&env, "ui_cti_overview", "tenant=acme", &alone)
+        .await
+        .json();
+    assert_eq!(view["browser_enabled"], false, "{view}");
+    assert!(view["state"].is_null(), "{view}");
 }

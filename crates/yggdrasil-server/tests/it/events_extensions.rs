@@ -209,6 +209,7 @@ fn state(extension: &str, name: &str, registered: bool, status: &str, ringing: b
         "extension": extension,
         "name": name,
         "registered": registered,
+        "devices": {"phone": registered, "browser": false},
         "status": status,
         "ringing": ringing,
         "dnd": false,
@@ -752,4 +753,131 @@ async fn presence_snapshot_realigned_after_silent_write() {
         state("101", "Luisa", false, "offline", false)
     );
     h.none().await;
+}
+
+// ------------------------------------------------------- telefono nel browser
+
+/// Come [`state`], con i due dispositivi (spec 12 §13.9).
+fn state_devices(
+    extension: &str,
+    name: &str,
+    (phone, browser): (bool, bool),
+    status: &str,
+) -> Value {
+    let mut value = state(extension, name, phone || browser, status, false);
+    value["devices"] = json!({"phone": phone, "browser": browser});
+    value
+}
+
+/// Nel tracciatore vero (`ExtensionStates`) il browser di un interno noto
+/// non fa rileggere l'elenco degli interni; quello di un interno sconosciuto
+/// sì, come il suo telefono.
+#[tokio::test]
+async fn browser_endpoint_no_reload_in_pipeline() {
+    let mut h = Harness::start(&[]).await;
+    h.connect();
+    h.wait_snapshot(2).await;
+    h.none().await;
+    // Un interno scritto senza evento: lo porta solo una rilettura.
+    create_extension(&h.db(), "102", "Carla", "acme")
+        .await
+        .unwrap();
+    h.endpoint("acme-100.web", "online");
+    assert_eq!(
+        h.next().await,
+        state_devices("100", "Mario", (false, true), "idle")
+    );
+    h.endpoint("acme-100.web", "offline");
+    assert_eq!(
+        h.next().await,
+        state_devices("100", "Mario", (false, false), "offline")
+    );
+    h.none().await;
+    assert_eq!(h.bus.snapshot("acme").extensions.len(), 2);
+    // Il browser di 102, sconosciuto: si rilegge e 102 arriva già online.
+    h.endpoint("acme-102.web", "online");
+    assert_eq!(
+        h.next().await,
+        state_devices("102", "Carla", (false, true), "idle")
+    );
+    h.wait_snapshot(3).await;
+}
+
+/// `extension.state` con `devices` e `registered = phone || browser` sul
+/// WebSocket della v1: nell'istantanea e negli eventi.
+#[tokio::test]
+async fn browser_state_over_ws() {
+    use crate::api_v1_bearer::app_with_token;
+    use crate::api_v1_events::{next_event, open_bearer, subscribe};
+    use yggdrasil_acl::{Level, Module};
+
+    let fx = crate::users_service::fixture().await;
+    create_extension(&fx.tenant.db, "166", "Mario", "acme")
+        .await
+        .unwrap();
+    let bus = fx.state.services.events();
+    let fake = Arc::new(FakeEndpoints::default());
+    fake.set(&[("acme-166.web", "online")]);
+    let (_calls, calls_rx) = watch::channel(ActiveCalls::Unavailable);
+    let (events, events_rx) = mpsc::unbounded_channel();
+    tokio::spawn(run_extension_states(
+        fx.state.mongo.clone(),
+        bus.clone(),
+        fake,
+        calls_rx,
+        events_rx,
+        std::future::pending::<()>(),
+    ));
+    events
+        .send(CallEvent::Connected {
+            channels: Vec::new(),
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !bus
+            .snapshot("acme")
+            .extensions
+            .iter()
+            .any(|s| s.extension == "166" && s.registered)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("istantanea non pronta in tempo");
+
+    let (_, _, token) = app_with_token(&fx, "App", &[(Module::Extensions, Level::Elenco)]).await;
+    let addr = common::ws_server(fx.state.clone()).await;
+    let mut ws = open_bearer(addr, &token).await;
+    let (_, snapshot) = subscribe(&mut ws, &["extension.state"]).await;
+    assert_eq!(
+        snapshot["extensions"],
+        json!([state_devices("166", "Mario", (false, true), "idle")])
+    );
+
+    // Si registra anche il telefono: tutti e due.
+    events
+        .send(CallEvent::Event {
+            at_ms: 0,
+            event: AriCallEvent::EndpointStateChange(ep("acme-166", "online")),
+        })
+        .unwrap();
+    let event = next_event(&mut ws).await;
+    assert_eq!(event["type"], "extension.state");
+    assert_eq!(
+        event["data"],
+        state_devices("166", "Mario", (true, true), "idle")
+    );
+    // Il browser si scollega: resta il telefono, sempre registrato.
+    events
+        .send(CallEvent::Event {
+            at_ms: 0,
+            event: AriCallEvent::EndpointStateChange(ep("acme-166.web", "offline")),
+        })
+        .unwrap();
+    let event = next_event(&mut ws).await;
+    assert_eq!(
+        event["data"],
+        state_devices("166", "Mario", (true, false), "idle")
+    );
 }

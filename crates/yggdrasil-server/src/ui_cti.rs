@@ -37,10 +37,10 @@ use yggdrasil_telephony::contacts::{Contact, NumberType};
 use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
 use yggdrasil_ui::cti as text;
 use yggdrasil_ui::server::{
-    CtiBackend, CtiCallView, CtiConsultationView, CtiContactRow, CtiContactsView, CtiExtensionView,
-    CtiHistoryRowView, CtiHistoryView, CtiMessageView, CtiNumberView, CtiOverviewView,
-    CtiPartyView, CtiPresenceView, CtiStateView, CtiVoicemailView, ManageError, ManageFuture,
-    SERVICE_UNAVAILABLE,
+    CtiBackend, CtiCallView, CtiConsultationView, CtiContactRow, CtiContactsView, CtiDevicesView,
+    CtiExtensionView, CtiHistoryRowView, CtiHistoryView, CtiMessageView, CtiNumberView,
+    CtiOverviewView, CtiPartyView, CtiPresenceView, CtiStateView, CtiVoicemailView, ManageError,
+    ManageFuture, SERVICE_UNAVAILABLE,
 };
 
 inventory::submit! {
@@ -327,6 +327,10 @@ fn overview_view(overview: CtiOverview) -> CtiOverviewView {
             }
             .to_string(),
             registered: state.registered,
+            devices: CtiDevicesView {
+                phone: state.devices.phone,
+                browser: state.devices.browser,
+            },
             ringing: state.ringing,
             desk: state.desk,
         }),
@@ -334,6 +338,7 @@ fn overview_view(overview: CtiOverview) -> CtiOverviewView {
         presence: overview.presence.map(presence_view),
         calls: overview.calls.into_iter().map(call_view).collect(),
         voicemail_new: overview.voicemail_new,
+        browser_enabled: overview.browser_enabled,
     }
 }
 

@@ -107,7 +107,8 @@ inventory::submit! {
 pub struct CallView {
     /// Id ARI del canale.
     pub channel_id: String,
-    /// Endpoint del canale (`<tenant>-<interno>` o il trunk).
+    /// Endpoint del canale (`<tenant>-<interno>`, `<tenant>-<interno>.web` per il
+    /// telefono nel browser, o il trunk).
     pub endpoint: String,
     /// Numero (o nome) del chiamante; un numero esterno è mascherato senza
     /// `PersonalData: Lettura`.

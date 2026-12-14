@@ -1230,6 +1230,7 @@ fn settings(
         hot_desk: hot_desk.to_string(),
         can_record_sounds: String::new(),
         allowed_networks: None,
+        webrtc: None,
     }
 }
 

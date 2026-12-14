@@ -23,6 +23,19 @@ interna** del pannello nuova (`GET /{tenant}/cti/sip`, WebSocket), 1 prefisso di
 (`/webphone/`), **0 pagine** nuove, **1 server function** nuova, 1 campo nuovo in
 `extension.state`. Task: 7 per 12a, 5 per 12b.
 
+*Nota del 2026-12-14 (12a chiuso, 12b da fare):* i cinque Dubbi della §Dubbi sono andati tutti bene
+al Task 1 e nessun ripiego è stato scritto (nome con il punto, contatto tolto alla chiusura, sfida
+solo MD5, modulo `res_pjsip_transport_websocket`, `ClientScheme` sulla rotta; dettagli in
+`docs/progress/tasks/2026-12-14-prova-webrtc.md`). Scostamenti dalla spec, tutti nel JOURNAL del
+2026-12-14 «Fase 4, pezzo 12a»: password da `generate_web_password` (§8.1); il proxy impone che
+l'utente del `Contact` del `REGISTER` sia `{slug}-{n}.web` (Ruling T5-a, §11.6: il client di 12b deve
+registrare quel `Contact`, per JsSIP con `contact_uri`); presa in carico serializzata per utente
+(§11.7); `credentials_changed` anche alla cancellazione dell'interno. **Per 12b:** il proxy lascia
+passare solo `REGISTER`, `INVITE`, `ACK`, `BYE` e `CANCEL`, quindi JsSIP va configurato con i DTMF
+in RFC 2833 (di default manda `INFO`) e con i session timer spenti (altrimenti manda `UPDATE`); e
+l'avviso `credentials_changed` parte prima della rigenerazione, per cui un `REGISTER` subito dopo
+un'accensione o un cambio di titolare può dare 401/403: il client deve ritentare.
+
 L'utente ha chiesto di andare avanti senza domande: le scelte che le fonti non fissano sono del
 redattore, segnate **[scelta nostra]** e raccolte in fondo (§35) nel formato
 `N. Ruling: <scelta> — <perché> — <costo se sbagliata>`.
@@ -230,6 +243,9 @@ WebRtcDevice { password: String } // 32 caratteri [A-Za-z0-9], generata dal serv
   nella TUI, nei log, nell'audit, negli eventi, nelle server function. Nel backup come
   `sip_password` (stessa collezione, stesso trattamento cifrato).
 - Il numero del dispositivo è quello dell'interno: **stesso numero, più dispositivi**.
+- *Nota del 2026-12-14 (Task 1 di 12a, Ruling P1):* la password viene da `generate_web_password`
+  (32 caratteri da `Alphanumeric`), non da `generate_sip_password`, che dà base64 URL-safe con `-`
+  e `_` e non passerebbe il controllo `[A-Za-z0-9]{32}`.
 
 ### 8.2 Regole
 
@@ -1110,7 +1126,9 @@ corpo). **Nessun media**: DTLS e audio non si provano in container (Ruling 25).
    `12ab` → 1008 `target`; frame di 17 KiB → 1009; nessuna registrazione di B ottenuta.
 6. **Chiamata in entrata**: C chiama A → il telefono di A e il client ricevono l'`INVITE`; l'SDP
    verso il client ha `UDP/TLS/RTP/SAVPF`, `a=fingerprint:sha-256`, `a=ice-ufrag`, `a=setup:actpass`,
-   solo PCMA/PCMU, nessun video; il client risponde `200` → il telefono di A riceve `CANCEL`;
+   solo PCMA/PCMU, nessun video (*nota del 2026-12-14, Task 1 di 12a:* Asterisk 22.11 scrive
+   `a=fingerprint:SHA-256` in maiuscolo, il confronto è senza distinzione di maiuscole; il
+   `telephone-event` dei DTMF c'è ed è ammesso); il client risponde `200` → il telefono di A riceve `CANCEL`;
    `ui_cti_overview` di mario mostra la chiamata `talking` con C, comandabile; `extension.state` di A
    `busy`; `ui_cti_hold` → `held`; riaggancio dal client (`BYE`); storico di mario con la chiamata
    risposta dall'interno A.

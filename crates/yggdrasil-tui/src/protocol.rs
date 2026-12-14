@@ -2213,6 +2213,7 @@ mod tests {
             hot_desk: s(),
             can_record_sounds: s(),
             allowed_networks: Some(s()),
+            webrtc: Some(true),
         };
         let class = || ClassInput {
             name: s(),

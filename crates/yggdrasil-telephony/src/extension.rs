@@ -11,7 +11,7 @@ use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use mongodb::options::ReturnDocument;
-use rand::RngCore;
+use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use yggdrasil_db::is_duplicate_key_error;
@@ -179,7 +179,74 @@ pub struct Extension {
     /// Assente nei documenti precedenti e nelle postazioni.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+    /// Telefono nel browser (WebRTC, spec 12 §8.1): presente = acceso.
+    /// Assente nei documenti precedenti: spento. La password non esce mai
+    /// dal server (v1, pannello, TUI, eventi, audit, log).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc: Option<WebRtcDevice>,
     pub created_at: DateTime,
+}
+
+/// Dispositivo WebRTC dell'interno (endpoint `{slug}-{numero}.web`, spec 12
+/// §8.1): la sola credenziale, generata dal server con
+/// [`generate_web_password`] e mai scelta da chi chiama l'API.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebRtcDevice {
+    pub password: String,
+}
+
+// Mai la password del dispositivo nei log.
+impl std::fmt::Debug for WebRtcDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebRtcDevice")
+            .field("password", &"***")
+            .finish()
+    }
+}
+
+/// Testo del 422 sul campo `webrtc` (spec 12 §8.2 e §20).
+pub const WEBRTC_NOT_ALLOWED: &str =
+    "Una postazione condivisa o un interno con lettere non può avere il telefono nel browser.";
+
+/// Lunghezza della password del dispositivo WebRTC.
+const WEB_PASSWORD_LEN: usize = 32;
+
+/// L'interno può avere il telefono nel browser (spec 12 §8.2): numero di
+/// sole cifre e non postazione condivisa. Non guarda il campo `webrtc`.
+pub fn web_allowed(ext: &Extension) -> bool {
+    web_allowed_parts(&ext.number, ext.hot_desk)
+}
+
+fn web_allowed_parts(number: &str, hot_desk: bool) -> bool {
+    is_numeric_number(number) && !hot_desk
+}
+
+/// Il telefono nel browser dell'interno è acceso e utilizzabile (spec 12
+/// §9.3): campo presente, [`web_allowed`] e password di 32 caratteri
+/// `[A-Za-z0-9]`. Un valore diverso letto da MongoDB vale spento.
+pub fn web_active(ext: &Extension) -> bool {
+    web_device_active(&ext.number, ext.hot_desk, ext.webrtc.as_ref())
+}
+
+/// [`web_active`] sui soli campi che la regola legge, per chi proietta il
+/// documento dell'interno (la panoramica della Web CTI, spec 12 §13.10).
+pub fn web_device_active(number: &str, hot_desk: bool, device: Option<&WebRtcDevice>) -> bool {
+    web_allowed_parts(number, hot_desk)
+        && device.is_some_and(|device| {
+            device.password.len() == WEB_PASSWORD_LEN
+                && device.password.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+/// Password nuova del dispositivo WebRTC: 32 caratteri `[A-Za-z0-9]`
+/// dal generatore del sistema (Ruling P1 del pezzo 12a: la password SIP del
+/// telefono contiene `-` e `_`, che [`web_active`] rifiuta).
+pub fn generate_web_password() -> String {
+    rand::rngs::OsRng
+        .sample_iter(&rand::distributions::Alphanumeric)
+        .take(WEB_PASSWORD_LEN)
+        .map(char::from)
+        .collect()
 }
 
 // Mai la password SIP nei log; l'hash del PIN non compare.
@@ -206,6 +273,7 @@ impl std::fmt::Debug for Extension {
             .field("record_on_demand", &self.record_on_demand)
             .field("allowed_networks", &self.allowed_networks)
             .field("user_id", &self.user_id)
+            .field("webrtc", &self.webrtc)
             .field("created_at", &self.created_at)
             .finish_non_exhaustive()
     }
@@ -439,6 +507,7 @@ pub async fn create_extension_with_caller_id(
         allowed_networks: Vec::new(),
         encryption: Encryption::Nessuna,
         user_id: None,
+        webrtc: None,
         created_at: DateTime::now(),
     };
     db.collection::<Extension>(EXTENSIONS_COLLECTION)
@@ -577,21 +646,93 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
 }
 
 /// Sostituisce la password SIP dell'interno con una nuova, generata come in
-/// creazione; username, nome e CallerID restano invariati. Restituisce
-/// l'interno aggiornato (con la nuova password, da mostrare una sola volta).
-/// `NotFound` se l'interno non esiste.
+/// creazione; username, nome e CallerID restano invariati. Con il telefono
+/// nel browser acceso rigenera anche la sua password (spec 12 §8.3).
+/// Restituisce l'interno aggiornato (con la nuova password, da mostrare una
+/// sola volta). `NotFound` se l'interno non esiste.
 pub async fn regenerate_sip_password(
     db: &Database,
     number: &str,
 ) -> Result<Extension, TelephonyError> {
-    db.collection::<Extension>(EXTENSIONS_COLLECTION)
+    let mut extension = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
         .find_one_and_update(
             doc! { "_id": number },
             doc! { "$set": { "sip_password": generate_sip_password() } },
         )
         .return_document(ReturnDocument::After)
         .await?
-        .ok_or_else(|| TelephonyError::NotFound(format!("l'interno '{number}' non esiste")))
+        .ok_or_else(|| TelephonyError::NotFound(format!("l'interno '{number}' non esiste")))?;
+    if let Some(password) = rotate_web_password(db, number).await? {
+        extension.webrtc = Some(WebRtcDevice { password });
+    }
+    Ok(extension)
+}
+
+/// Accende (`true`) o spegne il telefono nel browser dell'interno (spec 12
+/// §8.1-§8.3). All'accensione la password è nuova ([`generate_web_password`]);
+/// un interno già acceso resta com'è; allo spegnimento il campo sparisce.
+/// Restituisce `None` se l'interno non esiste, altrimenti se il campo è
+/// cambiato. Accendere un interno che non lo può avere ([`web_allowed`]) è
+/// `InvalidValue` con [`WEBRTC_NOT_ALLOWED`]: il filtro della scrittura
+/// ripete la regola, così una postazione arrivata nel frattempo non resta
+/// accesa.
+pub async fn set_webrtc(
+    db: &Database,
+    number: &str,
+    enabled: bool,
+) -> Result<Option<bool>, TelephonyError> {
+    let extensions = db.collection::<Extension>(EXTENSIONS_COLLECTION);
+    if !enabled {
+        let result = extensions
+            .update_one(doc! { "_id": number }, doc! { "$unset": { "webrtc": "" } })
+            .await?;
+        return Ok((result.matched_count > 0).then_some(result.modified_count > 0));
+    }
+    if !is_numeric_number(number) {
+        return Err(TelephonyError::InvalidValue(WEBRTC_NOT_ALLOWED.to_string()));
+    }
+    let device = mongodb::bson::to_bson(&WebRtcDevice {
+        password: generate_web_password(),
+    })
+    .map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+    let result = extensions
+        .update_one(
+            doc! {
+                "_id": number,
+                "webrtc": { "$exists": false },
+                "hot_desk": { "$ne": true },
+            },
+            doc! { "$set": { "webrtc": device } },
+        )
+        .await?;
+    if result.matched_count > 0 {
+        return Ok(Some(true));
+    }
+    match find_extension(db, number).await? {
+        None => Ok(None),
+        Some(current) if current.webrtc.is_some() && web_allowed(&current) => Ok(Some(false)),
+        Some(_) => Err(TelephonyError::InvalidValue(WEBRTC_NOT_ALLOWED.to_string())),
+    }
+}
+
+/// Nuova password del telefono nel browser dell'interno, se è acceso (spec
+/// 12 §8.3: cambio del legame utente-interno, «Rigenera password SIP»).
+/// Restituisce la password nuova, `None` se il campo è spento o l'interno
+/// non esiste.
+pub async fn rotate_web_password(
+    db: &Database,
+    number: &str,
+) -> Result<Option<String>, TelephonyError> {
+    let password = generate_web_password();
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number, "webrtc": { "$exists": true } },
+            doc! { "$set": { "webrtc.password": &password } },
+        )
+        .await?;
+    Ok((result.matched_count > 0).then_some(password))
 }
 
 /// Aggiorna classe di servizio, dispositivi, cellulare e postazione
@@ -830,5 +971,113 @@ mod tests {
         assert_eq!(document.get_str("user_id"), Ok("u1"));
         let read: Extension = mongodb::bson::from_document(document).unwrap();
         assert_eq!(read.user_id.as_deref(), Some("u1"));
+    }
+
+    const WEB_PASSWORD: &str = "Abcdefghijklmnopqrstuvwxyz012345";
+
+    fn web_extension(number: &str, hot_desk: bool, password: &str) -> Extension {
+        let mut extension: Extension = mongodb::bson::from_document(legacy_document()).unwrap();
+        extension.number = number.to_string();
+        extension.hot_desk = hot_desk;
+        extension.webrtc = Some(WebRtcDevice {
+            password: password.to_string(),
+        });
+        extension
+    }
+
+    #[test]
+    fn webrtc_debug_redacted() {
+        let device = WebRtcDevice {
+            password: WEB_PASSWORD.to_string(),
+        };
+        let printed = format!("{device:?}");
+        assert_eq!(printed, r#"WebRtcDevice { password: "***" }"#);
+        let extension = web_extension("166", false, WEB_PASSWORD);
+        let printed = format!("{extension:?}");
+        assert!(!printed.contains(WEB_PASSWORD), "{printed}");
+        assert!(printed.contains("webrtc"), "{printed}");
+    }
+
+    #[test]
+    fn webrtc_serde_default() {
+        let extension: Extension = mongodb::bson::from_document(legacy_document()).unwrap();
+        assert_eq!(extension.webrtc, None);
+        let back = mongodb::bson::to_document(&extension).unwrap();
+        assert!(!back.contains_key("webrtc"), "{back:?}");
+
+        let on = web_extension("166", false, WEB_PASSWORD);
+        let document = mongodb::bson::to_document(&on).unwrap();
+        assert_eq!(
+            document.get_document("webrtc").unwrap().get_str("password"),
+            Ok(WEB_PASSWORD)
+        );
+        let read: Extension = mongodb::bson::from_document(document).unwrap();
+        assert_eq!(read.webrtc, on.webrtc);
+    }
+
+    #[test]
+    fn web_allowed_rules() {
+        assert!(web_allowed(&web_extension("166", false, WEB_PASSWORD)));
+        assert!(!web_allowed(&web_extension("2a", false, WEB_PASSWORD)));
+        assert!(!web_allowed(&web_extension("166", true, WEB_PASSWORD)));
+        // Le regole non guardano il campo: vale anche a dispositivo spento.
+        let mut off = web_extension("166", false, WEB_PASSWORD);
+        off.webrtc = None;
+        assert!(web_allowed(&off));
+        assert_eq!(
+            WEBRTC_NOT_ALLOWED,
+            "Una postazione condivisa o un interno con lettere non può avere il telefono nel browser."
+        );
+    }
+
+    #[test]
+    fn web_active_rules() {
+        assert!(web_active(&web_extension("166", false, WEB_PASSWORD)));
+        let mut off = web_extension("166", false, WEB_PASSWORD);
+        off.webrtc = None;
+        assert!(!web_active(&off));
+        assert!(!web_active(&web_extension("2a", false, WEB_PASSWORD)));
+        assert!(!web_active(&web_extension("166", true, WEB_PASSWORD)));
+        assert!(!web_active(&web_extension(
+            "166",
+            false,
+            &WEB_PASSWORD[1..]
+        )));
+        assert!(!web_active(&web_extension(
+            "166",
+            false,
+            "Abcdefghijklmnopqrstuvwxyz01234-"
+        )));
+        assert!(!web_active(&web_extension("166", false, "")));
+        assert!(!web_active(&web_extension(
+            "166",
+            false,
+            &format!("{WEB_PASSWORD}A")
+        )));
+        // La stessa regola sui soli campi.
+        for (number, hot_desk, password) in [
+            ("166", false, WEB_PASSWORD),
+            ("2a", false, WEB_PASSWORD),
+            ("166", true, WEB_PASSWORD),
+            ("166", false, "corta"),
+        ] {
+            let ext = web_extension(number, hot_desk, password);
+            assert_eq!(
+                web_device_active(number, hot_desk, ext.webrtc.as_ref()),
+                web_active(&ext),
+                "{number} {hot_desk} {password}"
+            );
+        }
+        assert!(!web_device_active("166", false, None));
+    }
+
+    #[test]
+    fn web_password_shape() {
+        let first = generate_web_password();
+        let second = generate_web_password();
+        assert_eq!(first.len(), 32);
+        assert!(first.chars().all(|c| c.is_ascii_alphanumeric()), "{first}");
+        assert_ne!(first, second);
+        assert!(web_active(&web_extension("166", false, &first)));
     }
 }

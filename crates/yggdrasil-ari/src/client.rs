@@ -172,6 +172,23 @@ impl AriClient {
         }
     }
 
+    /// Indirizzo del trasporto WebSocket di PJSIP (`/ws` del server HTTP di
+    /// Asterisk, lo stesso di ARI): `http://H:P/ari` → `ws://H:P/ws`
+    /// (`https` → `wss`). Lo usa il proxy SIP del telefono nel browser.
+    pub fn sip_ws_url(&self) -> String {
+        let (scheme, rest) = self
+            .base_url
+            .split_once("://")
+            .unwrap_or(("http", self.base_url.as_str()));
+        let authority = rest.split('/').next().unwrap_or(rest);
+        let scheme = if scheme.eq_ignore_ascii_case("https") {
+            "wss"
+        } else {
+            "ws"
+        };
+        format!("{scheme}://{authority}/ws")
+    }
+
     pub async fn ping(&self) -> Result<AsteriskInfo, AriError> {
         let url = format!("{}/asterisk/info", self.base_url);
         let response = self
@@ -518,5 +535,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(channel.dialplan.unwrap().app_data, "");
+    }
+
+    #[test]
+    fn sip_ws_url_from_base() {
+        let client = AriClient::new("http://127.0.0.1:8088/ari", "u", "p");
+        assert_eq!(client.sip_ws_url(), "ws://127.0.0.1:8088/ws");
+        let client = AriClient::new("http://127.0.0.1:18088/ari/", "u", "p");
+        assert_eq!(client.sip_ws_url(), "ws://127.0.0.1:18088/ws");
+        let client = AriClient::new("https://pbx.example:8089/ari", "u", "p");
+        assert_eq!(client.sip_ws_url(), "wss://pbx.example:8089/ws");
     }
 }

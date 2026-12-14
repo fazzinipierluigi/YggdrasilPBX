@@ -86,8 +86,55 @@ pub fn endpoint_identifier<'a>(endpoint: &'a str, tenant: &str) -> Option<&'a st
     (slug == tenant).then_some(identifier)
 }
 
-/// `PJSIP/acme-100-00000001` → `acme-100`.
-fn endpoint_of(channel_name: &str) -> String {
+/// Identificatore (interno, trunk o browser) di un endpoint
+/// `{slug}-{identificatore}` senza controllare lo slug: `acme-100` → `100`,
+/// `acme-166.web` → `166.web`; senza `-` l'endpoint intero. Per il numero
+/// dell'interno passare poi da [`device_of`].
+pub fn identifier_of(endpoint: &str) -> &str {
+    split_endpoint(endpoint).map_or(endpoint, |(_, identifier)| identifier)
+}
+
+/// Suffisso del dispositivo WebRTC (telefono nel browser) dell'interno:
+/// endpoint, auth, aor e utente SIP `{slug}-{numero}.web` (spec 12 §10.1).
+/// Il `.` non è ammesso negli identificatori né negli slug: nessun interno o
+/// trunk può finire così, e `rsplit_once('-')` divide come per il telefono
+/// (`PJSIP/acme-166.web-0000001a` → endpoint `acme-166.web` → identificatore
+/// `166.web`). Provato su Asterisk 22.11 nel Task 1 del pezzo 12a
+/// (`docs/progress/tasks/2026-12-14-prova-webrtc.md`).
+pub const WEB_DEVICE_SUFFIX: &str = ".web";
+
+/// Dispositivo dell'interno da cui viene un identificatore di endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    /// Telefono (o qualunque endpoint che non è il browser, trunk compresi).
+    Phone,
+    /// Telefono nel browser (endpoint `{slug}-{numero}.web`).
+    Browser,
+}
+
+/// Numero dell'interno e dispositivo di un identificatore di endpoint (la
+/// parte dopo lo slug, come la dà [`endpoint_identifier`]): `"166.web"` →
+/// `("166", Browser)`, `"166"` → `("166", Phone)`. Toglie solo l'ultimo
+/// suffisso (`"166.web.web"` → `("166.web", Browser)`) e mai fino a lasciare
+/// un numero vuoto (`".web"` → `(".web", Phone)`); i trunk restano come sono.
+pub fn device_of(identifier: &str) -> (&str, Device) {
+    match identifier.strip_suffix(WEB_DEVICE_SUFFIX) {
+        Some(number) if !number.is_empty() => (number, Device::Browser),
+        _ => (identifier, Device::Phone),
+    }
+}
+
+/// Nome dell'endpoint del browser dell'interno `number` del tenant `slug`:
+/// `{slug}-{number}.web`.
+pub fn web_endpoint(slug: &str, number: &str) -> String {
+    format!("{slug}-{number}{WEB_DEVICE_SUFFIX}")
+}
+
+/// Endpoint di un canale, la parte fra la tecnologia e l'ultimo `-`:
+/// `PJSIP/acme-100-00000001` → `acme-100`, `PJSIP/acme-166.web-0000001a` →
+/// `acme-166.web`. Senza `/` divide il nome intero (`acme-100-00000001` →
+/// `acme-100`); senza `-` lo restituisce com'è.
+pub fn endpoint_of(channel_name: &str) -> String {
     let rest = channel_name
         .split_once('/')
         .map_or(channel_name, |(_, rest)| rest);
@@ -251,6 +298,16 @@ mod tests {
         assert_eq!(endpoint_of("PJSIP/acme-100-00000001"), "acme-100");
         assert_eq!(endpoint_of("PJSIP/a-b-100-0001"), "a-b-100");
         assert_eq!(endpoint_of("strano"), "strano");
+        // Senza tecnologia (il resto dopo `PJSIP/`): stessa divisione.
+        assert_eq!(endpoint_of("acme-166.web-0000001a"), "acme-166.web");
+    }
+
+    #[test]
+    fn identifier_of_cases() {
+        assert_eq!(identifier_of("acme-100"), "100");
+        assert_eq!(identifier_of("my-co-166.web"), "166.web");
+        assert_eq!(identifier_of("acme-trunk_1"), "trunk_1");
+        assert_eq!(identifier_of("senza"), "senza");
     }
 
     #[test]
@@ -290,5 +347,39 @@ mod tests {
         assert_eq!(unavailable, serde_json::json!({ "status": "unavailable" }));
         let known = serde_json::to_value(ActiveCalls::Known(vec![])).unwrap();
         assert_eq!(known, serde_json::json!({ "status": "known", "calls": [] }));
+    }
+
+    #[test]
+    fn device_of_cases() {
+        assert_eq!(WEB_DEVICE_SUFFIX, ".web");
+        assert_eq!(device_of("166"), ("166", Device::Phone));
+        assert_eq!(device_of("166.web"), ("166", Device::Browser));
+        // Trunk: invariato.
+        let trunk = endpoint_identifier("acme-trunk_1", "acme").unwrap();
+        assert_eq!(device_of(trunk), ("trunk_1", Device::Phone));
+        // Slug con trattini: l'identificatore viene da `endpoint_identifier`.
+        let browser = endpoint_identifier("my-co-166.web", "my-co").unwrap();
+        assert_eq!(browser, "166.web");
+        assert_eq!(device_of(browser), ("166", Device::Browser));
+        // Solo l'ultimo suffisso.
+        assert_eq!(device_of("166.web.web"), ("166.web", Device::Browser));
+        // Il numero sarebbe vuoto: non è un browser.
+        assert_eq!(device_of(".web"), (".web", Device::Phone));
+        assert_eq!(device_of(""), ("", Device::Phone));
+    }
+
+    #[test]
+    fn web_endpoint_format() {
+        assert_eq!(web_endpoint("acme", "166"), "acme-166.web");
+        assert_eq!(web_endpoint("my-co", "2001"), "my-co-2001.web");
+        // Il canale del browser torna al numero con le funzioni di sempre.
+        let channel = format!("PJSIP/{}-0000001a", web_endpoint("acme", "166"));
+        assert_eq!(endpoint_of(&channel), "acme-166.web");
+        assert_eq!(
+            tenant_of(&channel, &slugs(&["acme"])),
+            Some("acme".to_string())
+        );
+        let identifier = endpoint_identifier("acme-166.web", "acme").unwrap();
+        assert_eq!(device_of(identifier), ("166", Device::Browser));
     }
 }

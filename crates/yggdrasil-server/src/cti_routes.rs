@@ -80,16 +80,19 @@ const POLICY_VIOLATION: Close = Close {
 /// Contatore degli id di connessione, solo per i log.
 static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Le due rotte interne della Web CTI, solo sotto `/{tenant}/cti/…`.
+/// Le rotte interne della Web CTI, solo sotto `/{tenant}/cti/…`: le due del
+/// pezzo 11 e il proxy SIP del telefono nel browser ([`crate::webrtc`]).
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/{tenant}/cti/events", get(events))
         .route("/{tenant}/cti/voicemail/{id}/audio", get(voicemail_audio))
-        .with_state(state)
+        .with_state(state.clone())
+        // Proxy SIP del telefono nel browser (pezzo 12a).
+        .merge(crate::webrtc::router(state))
 }
 
 /// Rifiuto prima dell'upgrade: testo semplice breve, mai dettagli.
-fn refuse(status: StatusCode, text: &'static str) -> Response {
+pub(crate) fn refuse(status: StatusCode, text: &'static str) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], text).into_response()
 }
 
@@ -102,18 +105,18 @@ fn internal() -> Response {
 }
 
 /// Chi ha superato i controlli del §10.2 (punti 1-5).
-struct Access {
-    ctx: TenantContext,
-    user_id: String,
+pub(crate) struct Access {
+    pub(crate) ctx: TenantContext,
+    pub(crate) user_id: String,
     /// Valore del cookie di sessione, per rileggere la sessione.
-    cookie: String,
+    pub(crate) cookie: String,
 }
 
 /// I controlli del §10.2 (punti 1-5) nell'ordine della spec: tenant
 /// esistente e attivo (404), `Authorization` presente (401), origine
 /// diversa (403), sessione del tenant del percorso senza cambio password da
 /// fare (401), `WebCti` almeno `Scrittura` (403).
-async fn authorize(
+pub(crate) async fn authorize(
     state: &AppState,
     tenant: &str,
     jar: &SignedCookieJar,
@@ -642,8 +645,9 @@ mod tests {
         );
     }
 
-    /// Le due rotte interne sono dichiarate con il loro motivo, e solo
-    /// quelle sotto `/{tenant}/cti/`.
+    /// Le rotte interne sono dichiarate con il loro motivo, e solo quelle
+    /// sotto `/{tenant}/cti/`: le due del pezzo 11 e il proxy SIP del pezzo
+    /// 12a.
     #[test]
     fn panel_routes_declared() {
         let declared: BTreeMap<&str, &str> = inventory::iter::<PanelRoute>()
@@ -660,6 +664,10 @@ mod tests {
                 (
                     "GET /{tenant}/cti/voicemail/{id}/audio",
                     "audio dei propri messaggi vocali per il lettore della Web CTI, solo con la sessione"
+                ),
+                (
+                    "GET /{tenant}/cti/sip",
+                    "SIP su WebSocket del telefono nel browser, solo con la sessione"
                 ),
             ])
         );

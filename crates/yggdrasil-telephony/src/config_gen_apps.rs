@@ -70,8 +70,8 @@
 //! verso un elemento inesistente riagganciano; sempre con un `warn`.
 
 use super::{
-    DIAL_HANGUP, RoutePlan, allowed_routes, contacts_steps, context_name, desk_steps, dial_step,
-    dialplan_name, exten_block, pattern_matches,
+    DIAL_HANGUP, RoutePlan, WEB_DIAL, allowed_routes, contacts_steps, context_name, desk_steps,
+    dial_step, dialplan_name, exten_block, pattern_matches, web_dial_steps,
 };
 use crate::conference::ConferenceRoom;
 use crate::extension::{Extension, MobileMode};
@@ -299,6 +299,9 @@ pub(super) struct AppTargets<'a> {
     /// Interni che possono occupare una postazione (il tenant ne ha): nei
     /// ring group squilla anche la postazione occupata (Ruling 8).
     pub desk_occupants: &'a HashSet<&'a str>,
+    /// Interni con il telefono nel browser: squilla dove squilla il
+    /// telefono, tranne paging e citofono (spec 12 §9.4).
+    pub web_numbers: &'a HashSet<&'a str>,
     /// Interni con il non disturbare (non postazioni, numero
     /// identificatore): le loro gambe nei ring group, nei passi del
     /// follow-me di un altro interno, fra le segretarie e in `sys_agent`
@@ -394,6 +397,7 @@ impl<'a> AppTargets<'a> {
         extension_numbers: &'a HashSet<&'a str>,
         multi_contact: &'a HashSet<&'a str>,
         desk_occupants: &'a HashSet<&'a str>,
+        web_numbers: &'a HashSet<&'a str>,
         dnd_numbers: &'a HashSet<&'a str>,
         queue_numbers: &'a HashSet<&'a str>,
         queues: &'a [Queue],
@@ -411,6 +415,7 @@ impl<'a> AppTargets<'a> {
             extension_numbers,
             multi_contact,
             desk_occupants,
+            web_numbers,
             dnd_numbers,
             queue_numbers,
             queues,
@@ -1019,6 +1024,14 @@ impl<'a> AppTargets<'a> {
         let multi = self.multi_contact.contains(extension);
         let desk = self.desk_occupants.contains(extension);
         let mut steps = Vec::new();
+        // Il browser registrato squilla insieme al telefono. Prima di
+        // `contacts_steps` e `desk_steps`: `desk_steps` salta all'etichetta
+        // `dial` e un `Set` messo dopo non girerebbe (Ruling P14).
+        let web = self.web_numbers.contains(extension);
+        if web {
+            steps.push(web_dial_steps(slug, extension));
+        }
+        let web = if web { WEB_DIAL } else { "" };
         if multi {
             steps.extend(contacts_steps(slug, extension));
         } else if desk {
@@ -1029,19 +1042,24 @@ impl<'a> AppTargets<'a> {
             steps.extend(desk_steps(slug, extension));
             steps.push(format!(
                 "(dial){}",
-                dial_step(slug, &format!("${{YGG_DIAL}}{extra}"), timeout, options)
+                dial_step(
+                    slug,
+                    &format!("${{YGG_DIAL}}{web}{extra}"),
+                    timeout,
+                    options
+                )
             ));
         } else if multi {
             steps.push(dial_step(
                 slug,
-                &format!("${{YGG_DIAL}}{extra}"),
+                &format!("${{YGG_DIAL}}{web}{extra}"),
                 timeout,
                 options,
             ));
         } else {
             steps.push(dial_step(
                 slug,
-                &format!("PJSIP/{slug}-{extension}{extra}"),
+                &format!("PJSIP/{slug}-{extension}{web}{extra}"),
                 timeout,
                 options,
             ));
@@ -1650,11 +1668,14 @@ impl<'a> AppTargets<'a> {
                 steps.push(super::dnd::dnd_busy_step());
             }
             text.push_str(&exten_block(number, &steps));
-            let mut device = if desk {
-                format!("&{}", desk_device(self.slug, number))
+            let mut device = if self.web_numbers.contains(number) {
+                format!("&PJSIP/{}", yggdrasil_ari::web_endpoint(self.slug, number))
             } else {
                 String::new()
             };
+            if desk {
+                device.push_str(&format!("&{}", desk_device(self.slug, number)));
+            }
             if guarded {
                 // In non disturbare lo stato combinato è `INUSE`: con
                 // `ringinuse = no` la coda salta l'operatore. Spento vale

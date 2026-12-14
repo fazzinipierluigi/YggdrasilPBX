@@ -420,6 +420,10 @@ pub const INVALID_MOBILE_MODE: &str =
     "Modalità del cellulare non valida: sceglierne una dell'elenco";
 pub const INVALID_CAN_RECORD: &str = "Registrazione degli audio: scegli sì o no";
 pub const INVALID_HOT_DESK: &str = "Una postazione condivisa ha un numero di sole cifre, un solo telefono, nessun PIN e nessun cellulare";
+/// Telefono nel browser su una postazione o un interno con lettere (spec 12
+/// §8.2 e §20; lo stesso testo di `WEBRTC_NOT_ALLOWED` del dominio).
+pub const INVALID_WEBRTC: &str =
+    "Una postazione condivisa o un interno con lettere non può avere il telefono nel browser.";
 pub const INVALID_PIN: &str = "PIN non valido: da 4 a 8 cifre, solo per un interno con un numero di sole cifre che non è una postazione condivisa";
 pub const INVALID_DESK_USER: &str = "Interno non valido: sceglierne uno dell'elenco (con un numero di sole cifre, non una postazione condivisa)";
 pub const MISSING_DESK_USER: &str = "L'interno scelto non esiste";
@@ -873,6 +877,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     INVALID_MOBILE_DELAY,
     INVALID_MOBILE_MODE,
     INVALID_HOT_DESK,
+    INVALID_WEBRTC,
     INVALID_CAN_RECORD,
     INVALID_PIN,
     INVALID_DESK_USER,
@@ -894,6 +899,8 @@ pub const MANAGE_MESSAGES: &[&str] = &[
 /// Campi dei moduli di gestione (gli stessi nomi dei form REST e di
 /// `ServiceError` di `yggdrasil-server`).
 pub const MANAGE_FIELDS: &[&str] = &[
+    // Telefono nel browser dell'interno (Fase 4, pezzo 12a).
+    "webrtc",
     // Stato manuale della presenza (Fase 4, pezzo 6).
     "status",
     // File personalizzati e firmware (Fase 3, pezzo 3).

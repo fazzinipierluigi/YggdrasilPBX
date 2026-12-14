@@ -206,7 +206,8 @@ PJSIP e jansson inclusi, abilita i moduli richiesti (`chan_pjsip`, `res_pjsip`,
 e per le applicazioni di chiamata della Fase 2 `app_playback`, `app_record`, `app_read`,
 `app_stack`, `app_exec`, `res_musiconhold`, `format_wav`, `format_sln`, `format_pcm` (file `.g722`),
 `codec_g722`, `func_db`, `res_stasis_playback`, `res_stasis_recording`, `res_ari_playbacks`,
-`res_ari_recordings`: la build fallisce se uno manca), scarica e verifica i suoni di sistema,
+`res_ari_recordings`, e per il telefono nel browser della Fase 4 `res_pjsip_transport_websocket`: la
+build fallisce se uno manca), scarica e verifica i suoni di sistema,
 imposta
 l'rpath di ciò che Asterisk costruisce, copia in `lib/` il loader e la chiusura delle librerie
 (`ldd` file per file, ripetuto finché non compaiono librerie nuove: un `ldd` fallito o una

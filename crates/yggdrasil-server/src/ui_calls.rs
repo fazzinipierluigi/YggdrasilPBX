@@ -55,6 +55,26 @@ async fn known_endpoints(
     (extensions, trunks)
 }
 
+/// Che cosa mostrare per l'endpoint `{slug}-{identificatore}` di un canale
+/// del tenant (dopo `calls_of_tenant`) e di che tipo è: il browser di un
+/// interno (`{slug}-{n}.web`) è l'interno `n`, come il suo telefono.
+fn endpoint_identity(
+    endpoint: &str,
+    slug: &str,
+    extensions: &HashSet<String>,
+    trunks: &HashSet<String>,
+) -> (String, EndpointKind) {
+    let identifier = yggdrasil_ari::endpoint_identifier(endpoint, slug).unwrap_or(endpoint);
+    let (number, _) = yggdrasil_ari::device_of(identifier);
+    if extensions.contains(number) {
+        (number.to_string(), EndpointKind::Extension)
+    } else if trunks.contains(identifier) {
+        (identifier.to_string(), EndpointKind::Trunk)
+    } else {
+        (identifier.to_string(), EndpointKind::Other)
+    }
+}
+
 pub fn active_calls_list(tenant: String) -> ManageFuture<CallsSnapshot> {
     Box::pin(async move {
         let (state, context) = tenant_call(&tenant, ACTIVE_CALLS_ELENCO).await?;
@@ -74,17 +94,8 @@ pub fn active_calls_list(tenant: String) -> ManageFuture<CallsSnapshot> {
         let calls = own
             .into_iter()
             .map(|call| {
-                // Dopo `calls_of_tenant` l'endpoint è `{slug}-{identificatore}`.
-                let identifier = yggdrasil_ari::endpoint_identifier(&call.endpoint, &slug)
-                    .unwrap_or(&call.endpoint)
-                    .to_string();
-                let endpoint_kind = if extensions.contains(&identifier) {
-                    EndpointKind::Extension
-                } else if trunks.contains(&identifier) {
-                    EndpointKind::Trunk
-                } else {
-                    EndpointKind::Other
-                };
+                let (identifier, endpoint_kind) =
+                    endpoint_identity(&call.endpoint, &slug, &extensions, &trunks);
                 row(call, identifier, endpoint_kind, None)
             })
             .collect();
@@ -137,5 +148,39 @@ fn row(
         connected: call.connected,
         state: call.state,
         since_unix: call.since_unix,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(list: &[&str]) -> HashSet<String> {
+        list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Il browser di un interno noto è l'interno; un browser che non è di
+    /// un interno noto resta com'è.
+    #[test]
+    fn known_endpoints_browser() {
+        let extensions = set(&["166"]);
+        let trunks = set(&["prov"]);
+        let identity = |endpoint| endpoint_identity(endpoint, "acme", &extensions, &trunks);
+        assert_eq!(
+            identity("acme-166.web"),
+            ("166".to_string(), EndpointKind::Extension)
+        );
+        assert_eq!(
+            identity("acme-166"),
+            ("166".to_string(), EndpointKind::Extension)
+        );
+        assert_eq!(
+            identity("acme-prov"),
+            ("prov".to_string(), EndpointKind::Trunk)
+        );
+        assert_eq!(
+            identity("acme-999.web"),
+            ("999.web".to_string(), EndpointKind::Other)
+        );
     }
 }

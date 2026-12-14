@@ -408,6 +408,11 @@ una barra resa dal server, attesa e trasferimento con i comandi del pezzo 5; nes
 per il centralino dietro NAT); nessun modulo RBAC nuovo (seed 14), nessuna ADR. Media non provati in
 container: restano alla prova visiva dell'utente (§26 della spec).
 
+Nota (2026-12-14): **12a chiuso** sul branch `feat/phase4-webrtc-a` (dispositivo WebRTC dell'interno,
+configurazione di Asterisk, riconoscimento del dispositivo in eventi, chiamate e storico, proxy SIP su
+WebSocket, sezione f4n casi 1-14); **12b da fare** (libreria SIP nel browser, client, interfaccia,
+prova visiva). Dettagli nel JOURNAL del 2026-12-14, «Fase 4, pezzo 12a».
+
 ## Ordine e grafo delle dipendenze
 
 ```

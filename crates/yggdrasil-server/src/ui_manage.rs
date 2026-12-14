@@ -497,6 +497,7 @@ fn invalid(field: &'static str, entity: Entity) -> ManageError {
         "mobile_delay" => ui::INVALID_MOBILE_DELAY,
         "mobile_mode" => ui::INVALID_MOBILE_MODE,
         "hot_desk" => ui::INVALID_HOT_DESK,
+        "webrtc" => ui::INVALID_WEBRTC,
         "can_record_sounds" => ui::INVALID_CAN_RECORD,
         "pin" => ui::INVALID_PIN,
         "user" => ui::INVALID_DESK_USER,

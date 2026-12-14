@@ -1,14 +1,15 @@
 //! Interni: elenco, lettura, creazione, modifica, cancellazione,
 //! rigenerazione della password SIP, campi avanzati (classe di servizio,
 //! dispositivi, cellulare, postazione condivisa) e PIN di accesso alle
-//! postazioni, cifratura (SIP su TLS e SRTP, spec §7.3 e §9.4).
+//! postazioni, cifratura (SIP su TLS e SRTP, spec §7.3 e §9.4), telefono
+//! nel browser (WebRTC, spec 12 §8).
 
 use super::{ServiceError, audit, delete_unless_in_use, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use serde::Serialize;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::extension::{
-    self as domain, Extension, MAX_DEVICES_RANGE, MobileForward, MobileMode,
+    self as domain, Extension, MAX_DEVICES_RANGE, MobileForward, MobileMode, WEBRTC_NOT_ALLOWED,
 };
 use yggdrasil_telephony::recording::ExtensionRecordMode;
 use yggdrasil_telephony::route::DestinationKind;
@@ -44,6 +45,8 @@ pub struct ExtensionInfo {
     /// Cifratura del tratto fra telefono e PBX (`nessuna`, `preferita`,
     /// `obbligatoria`).
     pub encryption: Encryption,
+    /// Telefono nel browser acceso (spec 12 §8.1): mai la sua password.
+    pub webrtc: bool,
 }
 
 impl From<Extension> for ExtensionInfo {
@@ -71,6 +74,7 @@ impl From<Extension> for ExtensionInfo {
             has_pin: extension.pin_hash.is_some(),
             occupant: extension.occupant,
             encryption: extension.encryption,
+            webrtc: extension.webrtc.is_some(),
         }
     }
 }
@@ -271,6 +275,13 @@ pub async fn set_user_link(
     if let Err(error) = audit::record(&tenant.db, actor, action, &subject).await {
         tracing::warn!("audit del tenant non scritto ({action}, utente {actor}): {error:?}");
     }
+    // Il titolare dell'interno è cambiato (e con lui, se acceso, la
+    // credenziale del telefono nel browser): chi tiene connessioni o sessioni
+    // per l'interno le rilegge (Ruling P5 del pezzo 12a).
+    state
+        .services
+        .events()
+        .credentials_changed(tenant.slug.as_str());
     regenerate_and_reload(state).await
 }
 
@@ -303,6 +314,23 @@ pub async fn create_extension_with_encryption(
     input: NewExtension,
     encryption: Option<Encryption>,
 ) -> Result<CreatedExtension, ServiceError> {
+    create_extension_full(state, tenant, input, encryption, false).await
+}
+
+/// [`create_extension_with_encryption`] con il telefono nel browser
+/// (`webrtc`, spec 12 §8): un numero non di sole cifre è 422 sul campo
+/// `webrtc` prima di creare. Acceso, la password del browser nasce con
+/// l'interno e la configurazione si rigenera una volta sola.
+pub async fn create_extension_full(
+    state: &AppState,
+    tenant: &TenantContext,
+    input: NewExtension,
+    encryption: Option<Encryption>,
+    webrtc: bool,
+) -> Result<CreatedExtension, ServiceError> {
+    if webrtc && !domain::is_numeric_number(&input.number) {
+        return Err(webrtc_not_allowed());
+    }
     if let Some(encryption) = encryption
         && encryption.requires_tls()
     {
@@ -329,7 +357,12 @@ pub async fn create_extension_with_encryption(
     })?;
     // L'interno esiste già: si rigenera anche se la cifratura non si scrive
     // (TLS spento nel frattempo), così Asterisk e l'archivio restano uguali.
-    let written = apply_encryption(state, tenant, &extension.number, encryption).await;
+    let mut written = apply_encryption(state, tenant, &extension.number, encryption).await;
+    if written.is_ok() && webrtc {
+        written = apply_webrtc(state, tenant, &extension.number, true)
+            .await
+            .map(|_| ());
+    }
     super::hotdesk::forget_number(state, tenant, &extension.number).await;
     super::presence::forget_number(state, tenant, &extension.number).await;
     let reloaded = regenerate_and_reload(state).await;
@@ -507,6 +540,15 @@ pub async fn delete_extension(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
+    // Il telefono nel browser (o il titolare) sparisce con l'interno: il
+    // proxy SIP chiude la connessione entro 5 s invece di aspettare la
+    // rilettura periodica (spec §11.8).
+    if extension.webrtc.is_some() || extension.user_id.is_some() {
+        state
+            .services
+            .events()
+            .credentials_changed(tenant.slug.as_str());
+    }
     super::queue_agents::remove_deleted(state, tenant, number, &agent_of).await;
     super::follow_me::forget(state, tenant, number).await;
     super::presence::forget(state, tenant, number).await;
@@ -555,6 +597,8 @@ pub async fn extension_references(
 }
 
 /// Nuova password SIP per l'interno; username, nome e CallerID invariati.
+/// Con il telefono nel browser acceso si rigenera anche la sua password
+/// (spec 12 §8.3; il browser non la conosce, nulla da riconfigurare).
 /// La configurazione è rigenerata: il telefono va riconfigurato.
 pub async fn regenerate_sip_password(
     state: &AppState,
@@ -606,10 +650,13 @@ struct CheckedOptions {
 /// Le regole delle opzioni dell'interno `current` (formato, dispositivi,
 /// cellulare, postazione, classe esistente) senza scrivere né toccare
 /// AstDB: ogni valore con il suo campo.
+/// `webrtc_on` è lo stato del telefono nel browser dopo la modifica: con il
+/// browser acceso la postazione è 422 sul campo `webrtc` (spec 12 §8.2).
 async fn check_options(
     tenant: &TenantContext,
     current: &Extension,
     options: &ExtensionOptions,
+    webrtc_on: bool,
 ) -> Result<CheckedOptions, ServiceError> {
     // Le reti ammesse si validano (e si normalizzano) prima di scrivere.
     let allowed_networks = match &options.allowed_networks {
@@ -658,6 +705,7 @@ async fn check_options(
     candidate.mobile = options.mobile.clone();
     candidate.hot_desk = options.hot_desk;
     domain::validate_extension_options(&candidate).map_err(|error| malformed("hot_desk", error))?;
+    check_webrtc(&candidate, webrtc_on)?;
     if let Some(class) = &class
         && yggdrasil_telephony::class_of_service::find_class_of_service(&tenant.db, class)
             .await
@@ -690,7 +738,7 @@ pub(crate) async fn apply_options(
     let CheckedOptions {
         class,
         allowed_networks,
-    } = check_options(tenant, &current, &options).await?;
+    } = check_options(tenant, &current, &options, current.webrtc.is_some()).await?;
     if current.hot_desk != options.hot_desk {
         super::hotdesk::release_extension(state, tenant, &current).await?;
     }
@@ -775,6 +823,9 @@ pub struct ExtensionPatch {
     pub record_mode: Option<ExtensionRecordMode>,
     pub record_on_demand: Option<bool>,
     pub allowed_networks: Option<Vec<String>>,
+    /// Telefono nel browser (spec 12 §8): `true` lo accende, `false` lo
+    /// spegne.
+    pub webrtc: Option<bool>,
 }
 
 impl ExtensionPatch {
@@ -849,11 +900,17 @@ pub async fn patch(
             .map_err(|error| ServiceError::from_validation(error, "outbound_caller_id", true))?;
     }
     check_encryption_change(state, tenant, number, patch.encryption).await?;
+    // Le regole del browser valgono sullo stato risultante (Ruling P8):
+    // `{hot_desk: true, webrtc: false}` insieme passa.
+    let webrtc_on = patch.webrtc.unwrap_or(current.webrtc.is_some());
     let options = if patch.touches_options() {
         let options = patch.options(&current);
-        check_options(tenant, &current, &options).await?;
+        check_options(tenant, &current, &options, webrtc_on).await?;
         Some(options)
     } else {
+        if patch.webrtc == Some(true) {
+            check_webrtc(&current, true)?;
+        }
         None
     };
     let changes = (patch.display_name.is_some() || patch.outbound_caller_id.is_some()).then(|| {
@@ -879,9 +936,12 @@ pub async fn patch(
         state,
         tenant,
         number,
-        options,
-        changes,
-        patch.encryption,
+        PatchWrites {
+            options,
+            changes,
+            encryption: patch.encryption,
+            webrtc: patch.webrtc,
+        },
         &mut wrote,
     )
     .await;
@@ -895,19 +955,37 @@ pub async fn patch(
     get_extension(state, tenant, number).await
 }
 
+/// Le scritture di un [`patch`] già validato.
+struct PatchWrites {
+    options: Option<ExtensionOptions>,
+    changes: Option<ExtensionChanges>,
+    encryption: Option<Encryption>,
+    webrtc: Option<bool>,
+}
+
 /// Le scritture di [`patch`], già validate; `wrote` diventa vero prima di
 /// ogni passo che può scrivere: un passo che scrive e poi fallisce (per
 /// esempio `apply_options`, che libera la postazione su AstDB e poi trova i
-/// dispositivi sotto i telefoni assegnati) rigenera lo stesso.
+/// dispositivi sotto i telefoni assegnati) rigenera lo stesso. Il browser si
+/// spegne prima delle opzioni e si accende dopo: la postazione che arriva
+/// con lo spegnimento passa il controllo di `apply_options`.
 async fn write_patch(
     state: &AppState,
     tenant: &TenantContext,
     number: &str,
-    options: Option<ExtensionOptions>,
-    changes: Option<ExtensionChanges>,
-    encryption: Option<Encryption>,
+    writes: PatchWrites,
     wrote: &mut bool,
 ) -> Result<(), ServiceError> {
+    let PatchWrites {
+        options,
+        changes,
+        encryption,
+        webrtc,
+    } = writes;
+    if webrtc == Some(false) {
+        *wrote = true;
+        apply_webrtc(state, tenant, number, false).await?;
+    }
     if let Some(options) = options {
         *wrote = true;
         apply_options(state, tenant, number, options).await?;
@@ -920,7 +998,77 @@ async fn write_patch(
         *wrote = true;
         apply_encryption(state, tenant, number, encryption).await?;
     }
+    if webrtc == Some(true) {
+        *wrote = true;
+        apply_webrtc(state, tenant, number, true).await?;
+    }
     Ok(())
+}
+
+/// 422 sul campo `webrtc` con il testo della spec 12 (§8.2, §20).
+fn webrtc_not_allowed() -> ServiceError {
+    ServiceError::Invalid {
+        field: "webrtc",
+        message: WEBRTC_NOT_ALLOWED.to_string(),
+    }
+}
+
+/// La regola del telefono nel browser sull'interno `candidate` (com'è dopo
+/// la modifica): acceso (`webrtc_on`) solo con un numero di sole cifre e
+/// fuori dalle postazioni (spec 12 §8.2).
+fn check_webrtc(candidate: &Extension, webrtc_on: bool) -> Result<(), ServiceError> {
+    if webrtc_on && !domain::web_allowed(candidate) {
+        return Err(webrtc_not_allowed());
+    }
+    Ok(())
+}
+
+/// Le regole del telefono nel browser per un modulo (pannello, TUI) senza
+/// scrivere: `hot_desk` e `webrtc` sono i valori del modulo (`None`: resta
+/// il salvato). `NotFound` se l'interno non esiste.
+pub(crate) async fn check_webrtc_change(
+    tenant: &TenantContext,
+    number: &str,
+    hot_desk: Option<bool>,
+    webrtc: Option<bool>,
+) -> Result<(), ServiceError> {
+    let mut candidate = domain::find_extension(&tenant.db, number)
+        .await
+        .map_err(ServiceError::internal)?
+        .ok_or(ServiceError::NotFound)?;
+    let webrtc_on = webrtc.unwrap_or(candidate.webrtc.is_some());
+    if let Some(hot_desk) = hot_desk {
+        candidate.hot_desk = hot_desk;
+    }
+    check_webrtc(&candidate, webrtc_on)
+}
+
+/// Accende o spegne il telefono nel browser dell'interno senza rigenerare la
+/// configurazione (chi la chiama la rigenera alla fine). Restituisce se il
+/// campo è cambiato; a ogni cambio avvisa chi tiene credenziali o
+/// connessioni del tenant (`credentials_changed`, Ruling del piano 3).
+/// 422 sul campo `webrtc` se l'interno non lo può avere, `NotFound` se non
+/// esiste.
+pub(crate) async fn apply_webrtc(
+    state: &AppState,
+    tenant: &TenantContext,
+    number: &str,
+    enabled: bool,
+) -> Result<bool, ServiceError> {
+    let changed = domain::set_webrtc(&tenant.db, number, enabled)
+        .await
+        .map_err(|error| match error {
+            TelephonyError::InvalidValue(_) => webrtc_not_allowed(),
+            error => ServiceError::internal(error),
+        })?
+        .ok_or(ServiceError::NotFound)?;
+    if changed {
+        state
+            .services
+            .events()
+            .credentials_changed(tenant.slug.as_str());
+    }
+    Ok(changed)
 }
 
 /// Imposta il PIN di accesso alle postazioni: si conserva solo l'hash, il

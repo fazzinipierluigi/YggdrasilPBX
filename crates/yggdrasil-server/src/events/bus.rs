@@ -608,7 +608,7 @@ impl EventBus {
 mod tests {
     use serde_json::json;
 
-    use super::super::model::ExtensionStatus;
+    use super::super::model::{ExtensionDevices, ExtensionStatus};
     use super::*;
 
     fn event(tenant: &str, n: i64) -> TenantEvent {
@@ -838,6 +838,10 @@ mod tests {
             extension: n.to_string(),
             name: format!("Interno {n}"),
             registered: true,
+            devices: ExtensionDevices {
+                phone: true,
+                browser: false,
+            },
             status,
             ringing: false,
             dnd: false,
@@ -887,6 +891,10 @@ mod tests {
             extension: "100".to_string(),
             name: "Mario".to_string(),
             registered: false,
+            devices: ExtensionDevices {
+                phone: false,
+                browser: false,
+            },
             status: ExtensionStatus::Offline,
             ringing: false,
             dnd: false,
@@ -951,6 +959,10 @@ mod tests {
             extension: "100".to_string(),
             name: "Mario".to_string(),
             registered: true,
+            devices: ExtensionDevices {
+                phone: true,
+                browser: false,
+            },
             status: ExtensionStatus::Idle,
             ringing: false,
             dnd: true,

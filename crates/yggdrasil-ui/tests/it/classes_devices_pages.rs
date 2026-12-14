@@ -283,6 +283,7 @@ fn detail(number: &str, devices: ExtensionDevices) -> ExtensionDetail {
         sip_server: Some("pbx.example.it".to_string()),
         sip_port: 5060,
         devices,
+        webrtc: false,
     }
 }
 
@@ -629,4 +630,64 @@ fn mobile_warning_names_the_cause() {
         })
         .is_none()
     );
+}
+
+// --- Telefono nel browser (Fase 4, pezzo 12a, spec 12 §8.4) -------------------
+
+/// Il primo tag `<{tag}` dopo `data-name="{name}"`, senza il valore di
+/// `class` (le classi `disabled:` di Tailwind non sono l'attributo).
+fn tag_after(html: &str, name: &str, tag: &str) -> String {
+    let from = from_marker(html, name);
+    let at = from
+        .find(&format!("<{tag}"))
+        .unwrap_or_else(|| panic!("{tag}: {from}"));
+    let tag = &from[at..at + from[at..].find('>').unwrap()];
+    match tag.find(" class=\"") {
+        Some(start) => {
+            let value = start + " class=\"".len();
+            let end = value + tag[value..].find('"').unwrap();
+            format!("{}{}", &tag[..start], &tag[end + 1..])
+        }
+        None => tag.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn extension_switch_ssr() {
+    use yggdrasil_ui::pages::extensions::{WEBRTC_DESCRIPTION, WEBRTC_LABEL};
+    use yggdrasil_ui::server::INVALID_WEBRTC;
+    // Interno di sole cifre, acceso: lo `Switch` si usa e il valore viaggia.
+    let on = ExtensionDetail {
+        webrtc: true,
+        ..detail("166", ExtensionDevices::default())
+    };
+    let html = editor(AccessLevel::Scrittura, on);
+    let field = from_marker(&html, "WebRtcField");
+    assert!(field.contains(WEBRTC_LABEL), "{field}");
+    assert!(field.contains(WEBRTC_DESCRIPTION), "{field}");
+    let switch = tag_after(&html, "WebRtcField", "button");
+    assert!(switch.contains("data-name=\"Switch\""), "{switch}");
+    assert!(switch.contains("id=\"field-webrtc\""), "{switch}");
+    assert!(switch.contains("aria-checked=\"true\""), "{switch}");
+    assert!(!switch.contains("disabled"), "{switch}");
+    assert!(
+        field.contains("type=\"hidden\" name=\"webrtc\" value=\"true\""),
+        "{field}"
+    );
+    assert!(!html.contains("data-name=\"WebRtcNotAllowed\""), "{html}");
+    assert_no_native_controls(&html);
+
+    // Postazione e numero con lettere: disattivato con il `Tooltip`, e il
+    // campo non viaggia (resta com'è).
+    for detail in [desk(None), detail("2a", ExtensionDevices::default())] {
+        let html = editor(AccessLevel::Scrittura, detail);
+        let switch = tag_after(&html, "WebRtcField", "button");
+        assert!(switch.contains("data-name=\"Switch\""), "{switch}");
+        assert!(switch.contains("disabled"), "{switch}");
+        let tooltip = from_marker(&html, "WebRtcNotAllowed");
+        assert!(tooltip.contains("data-name=\"Switch\""), "{tooltip}");
+        assert!(tooltip.contains(INVALID_WEBRTC), "{tooltip}");
+        assert!(!html.contains("name=\"webrtc\""), "{html}");
+        assert_no_native_controls(&html);
+    }
 }
