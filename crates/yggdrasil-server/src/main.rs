@@ -387,21 +387,29 @@ async fn service_main() {
         drop(asterisk_control_rx);
         let release = config.asterisk_release.clone();
         let state = yggdrasil_server::AppState {
+            contacts_lookup: Default::default(),
+            mongo: std::sync::Arc::new(mongo),
             key: session_key,
             shutdown: shutdown_token.clone(),
             asterisk_reload: asterisk_reload.clone(),
             asterisk_status: asterisk_status_rx.clone(),
             active_calls: active_calls_rx.clone(),
+            ari: None,
+            hotdesk: Default::default(),
+            services: Default::default(),
             security: yggdrasil_server::security::SecurityShared::new(
                 config.trusted_proxies.clone(),
             ),
+            backup: Default::default(),
             // Placeholder legittimo: in setup mode nessuna rotta di dominio
             // Extensions/Trunks/Queues è raggiungibile, il valore non verrà
             // mai letto.
             asterisk_config_dir: std::path::PathBuf::new(),
             asterisk_data_dir: std::path::PathBuf::new(),
             asterisk_control: asterisk_control_tx.clone(),
-            ..yggdrasil_server::AppState::for_tests(mongo)
+            sip_tls: Default::default(),
+            provisioning: Default::default(),
+            tftp: Default::default(),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -508,6 +516,8 @@ async fn service_main() {
     }
 
     let state = yggdrasil_server::AppState {
+        contacts_lookup: Default::default(),
+        mongo: std::sync::Arc::new(mongo),
         key: session_key,
         shutdown: shutdown_token.clone(),
         asterisk_reload: asterisk_reload.clone(),
@@ -529,14 +539,17 @@ async fn service_main() {
                 asterisk_config.ari_password.clone(),
             )),
         ))),
+        services: Default::default(),
         security: yggdrasil_server::security::SecurityShared::new(config.trusted_proxies.clone()),
+        backup: Default::default(),
         asterisk_config_dir: asterisk_config.config_dir.clone(),
         asterisk_data_dir: asterisk_config.data_dir.clone(),
         asterisk_control: asterisk_control_tx,
         sip_tls: std::sync::Arc::new(yggdrasil_server::sip_tls::SipTlsShared::new(
             yggdrasil_server::sip_tls::resolve_source(&config),
         )),
-        ..yggdrasil_server::AppState::for_tests(mongo)
+        provisioning: Default::default(),
+        tftp: Default::default(),
     };
 
     // Dati e legami dei contatti personali di utenti che non esistono più,
