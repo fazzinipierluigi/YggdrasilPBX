@@ -6,6 +6,7 @@
 //! in `yggdrasil-ari/tests/astdb.rs`).
 
 use crate::common;
+use crate::common::ui::{login_session_cookie, tenant_db};
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -270,36 +271,6 @@ fn write_extensions() -> Vec<GrantEntry> {
     }]
 }
 
-async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> String {
-    let slug = TenantSlug::parse(tenant).unwrap();
-    common::ensure_user(&state.mongo.tenant(&slug), user_id).await;
-    let session = yggdrasil_auth::session::create_session(
-        &state.mongo.tenant(&slug),
-        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
-        user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
-        axum_extra::extract::cookie::Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
-        ),
-    );
-    use axum::response::IntoResponse;
-    jar.into_response()
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
 fn app(state: AppState) -> Router {
     yggdrasil_server::api_v1::router(state)
 }
@@ -352,13 +323,9 @@ fn json(body: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or(serde_json::Value::Null)
 }
 
-fn tenant_db(state: &AppState) -> mongodb::Database {
-    state.mongo.tenant(&TenantSlug::parse("acme").unwrap())
-}
-
 /// Postazioni 200 e 201, interni 100 e 101 (sole cifre, possono entrare).
 async fn create_desks_and_users(state: &AppState) {
-    let db = tenant_db(state);
+    let db = tenant_db(state, "acme");
     for (number, name) in [
         ("100", "Mario"),
         ("101", "Luisa"),
@@ -379,7 +346,7 @@ async fn create_desks_and_users(state: &AppState) {
 }
 
 async fn occupant(state: &AppState, desk: &str) -> Option<String> {
-    domain::find_extension(&tenant_db(state), desk)
+    domain::find_extension(&tenant_db(state, "acme"), desk)
         .await
         .unwrap()
         .and_then(|extension: Extension| extension.occupant)
@@ -414,7 +381,7 @@ async fn options_and_pin_are_set_and_never_returned() {
     let mongo = common::start().await;
     let state = state(&mongo, tmp.path(), None).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
-    domain::create_extension(&tenant_db(&state), "100", "Mario", "acme")
+    domain::create_extension(&tenant_db(&state, "acme"), "100", "Mario", "acme")
         .await
         .unwrap();
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -447,7 +414,7 @@ async fn options_and_pin_are_set_and_never_returned() {
     assert!(reload_notified(&state).await);
 
     let hash = domain::pin_hash("acme", "100", "97531");
-    let stored = domain::find_extension(&tenant_db(&state), "100")
+    let stored = domain::find_extension(&tenant_db(&state, "acme"), "100")
         .await
         .unwrap()
         .unwrap();
@@ -554,7 +521,7 @@ async fn options_and_pin_validation_messages() {
     let mongo = common::start().await;
     let state = state(&mongo, tmp.path(), None).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
-    let db = tenant_db(&state);
+    let db = tenant_db(&state, "acme");
     domain::create_extension(&db, "100", "Mario", "acme")
         .await
         .unwrap();
@@ -737,7 +704,7 @@ async fn the_recording_permission_is_set_from_rest() {
     .await
     .unwrap();
     let beta = state.mongo.tenant(&TenantSlug::parse("beta").unwrap());
-    domain::create_extension(&tenant_db(&state), "100", "Mario", "acme")
+    domain::create_extension(&tenant_db(&state, "acme"), "100", "Mario", "acme")
         .await
         .unwrap();
     domain::create_extension(&beta, "100", "Beta", "beta")
@@ -772,7 +739,7 @@ async fn the_recording_permission_is_set_from_rest() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!allowed(tenant_db(&state)).await);
+    assert!(!allowed(tenant_db(&state, "acme")).await);
     // Il tenant viene dalla sessione: chiedere beta con la sessione di acme
     // è rifiutato.
     let request = axum::http::Request::builder()
@@ -796,7 +763,7 @@ async fn the_recording_permission_is_set_from_rest() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    assert!(allowed(tenant_db(&state)).await);
+    assert!(allowed(tenant_db(&state, "acme")).await);
     assert!(!allowed(beta.clone()).await);
     let (_, text) = send(
         &router,
@@ -818,7 +785,10 @@ async fn the_recording_permission_is_set_from_rest() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(allowed(tenant_db(&state)).await, "senza il campo resta");
+    assert!(
+        allowed(tenant_db(&state, "acme")).await,
+        "senza il campo resta"
+    );
     let body = form(serde_json::json!({"can_record_sounds": "forse"}));
     let (status, _) = send(
         &router,
@@ -839,7 +809,7 @@ async fn the_recording_permission_is_set_from_rest() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(!allowed(tenant_db(&state)).await);
+    assert!(!allowed(tenant_db(&state, "acme")).await);
 }
 
 #[tokio::test]
@@ -1040,7 +1010,7 @@ async fn panel_login_validation() {
     let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
-    domain::create_extension(&tenant_db(&state), "mario", "Mario", "acme")
+    domain::create_extension(&tenant_db(&state, "acme"), "mario", "Mario", "acme")
         .await
         .unwrap();
     let cookie = login_session_cookie(&state, "acme", "user-1").await;
@@ -1413,7 +1383,7 @@ async fn reconcile_rebuilds_the_mirror_from_astdb() {
     let state = state(&mongo, tmp.path(), Some(backend.clone())).await;
     setup_tenant(&state, "acme", "user-1", write_extensions()).await;
     create_desks_and_users(&state).await;
-    let db = tenant_db(&state);
+    let db = tenant_db(&state, "acme");
     domain::create_extension(&db, "202", "Sala C", "acme")
         .await
         .unwrap();

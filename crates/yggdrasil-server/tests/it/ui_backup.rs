@@ -13,6 +13,7 @@
 //! - gli errori sono i testi condivisi (`yggdrasil_ui::backup`).
 
 use crate::common;
+use crate::common::ui::{signed_cookie, tenant_db_of};
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -20,8 +21,6 @@ use std::sync::Arc;
 
 use age::secrecy::ExposeSecret;
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::{Document, doc};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
@@ -79,26 +78,6 @@ fn asterisk_document(data_dir: &Path, config_dir: &Path) -> Document {
     }
 }
 
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-fn tenant_db(mongo: &MongoContext, slug: &str) -> mongodb::Database {
-    mongo.tenant(&TenantSlug::parse(slug).unwrap())
-}
-
 async fn add_tenant(mongo: &MongoContext, data_dir: &Path, slug: &str) {
     provision_tenant(
         mongo,
@@ -109,7 +88,7 @@ async fn add_tenant(mongo: &MongoContext, data_dir: &Path, slug: &str) {
     )
     .await
     .unwrap();
-    let db = tenant_db(mongo, slug);
+    let db = tenant_db_of(mongo, slug);
     create_extension(&db, "100", "Mario Rossi", slug)
         .await
         .unwrap();
@@ -332,7 +311,7 @@ async fn wait_for_file(dir: &Path, name: &str) {
 }
 
 async fn extension_name(fx: &Fixture, number: &str) -> Option<String> {
-    tenant_db(&fx.state.mongo, "acme")
+    tenant_db_of(&fx.state.mongo, "acme")
         .collection::<Document>("extensions")
         .find_one(doc! { "_id": number })
         .await
@@ -507,7 +486,7 @@ async fn settings_are_validated_like_the_rest() {
 async fn restore_needs_the_typed_slug() {
     let fx = fixture().await;
     let name = backup_now(&fx).await;
-    tenant_db(&fx.state.mongo, "acme")
+    tenant_db_of(&fx.state.mongo, "acme")
         .collection::<Document>("extensions")
         .update_one(
             doc! { "_id": "100" },

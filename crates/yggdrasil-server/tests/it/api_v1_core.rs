@@ -5,6 +5,7 @@
 //! esiste solo nel router di prova. Con MongoDB: sotto `flock`.
 
 use crate::common;
+use crate::common::ui::add_tenant_with_status;
 
 use axum::Router;
 use axum::http::{Request, StatusCode, header};
@@ -24,21 +25,6 @@ async fn state(mongo: &common::TestMongo) -> AppState {
             .await
             .unwrap(),
     )
-}
-
-async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
 }
 
 /// Utente di `acme` con un ruolo che dà `Users: Elenco` (o nessun ruolo).
@@ -147,7 +133,7 @@ fn code(body: &Value) -> &str {
 async fn ready() -> (common::TestMongo, AppState, String) {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "mrossi", true).await;
     let cookie = session_cookie(&state, &user).await;
     (mongo, state, cookie)
@@ -170,7 +156,7 @@ async fn no_cookie_401_body() {
 async fn legacy_cookie_401_on_v1() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "mrossi", true).await;
     let slug = TenantSlug::parse("acme").unwrap();
     let session = yggdrasil_auth::session::create_session(
@@ -245,7 +231,7 @@ async fn tenant_header_match_ok() {
 async fn forbidden_body() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "senza-ruoli", false).await;
     let cookie = session_cookie(&state, &user).await;
     let (status, body) = send(&state, "GET", "/api/v1/_probe", Some(&cookie), &[]).await;
@@ -675,7 +661,7 @@ async fn service_error_mapping() {
 async fn cookie_session_is_session_caller() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "mrossi", true).await;
     let cookie = session_cookie(&state, &user).await;
     let (status, body) = send(&state, "GET", "/api/v1/_probe", Some(&cookie), &[]).await;

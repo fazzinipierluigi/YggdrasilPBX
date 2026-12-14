@@ -5,17 +5,14 @@
 //! spool è una cartella temporanea.
 
 use crate::common;
+use crate::common::ui::user_with;
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::DateTime;
 use std::path::Path;
 use tower::ServiceExt;
-use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_acl::{Level, Module};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::auth::SESSION_COOKIE_NAME;
 use yggdrasil_server::services::astdb::HotDesk;
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::services::{conferences, parking, settings, voicemail};
@@ -88,57 +85,6 @@ fn tenant(state: &AppState) -> TenantContext {
     let slug = TenantSlug::parse("acme").unwrap();
     let db = state.mongo.tenant(&slug);
     TenantContext { slug, db }
-}
-
-/// Utente di `acme` con le sole grant indicate; il cookie della sessione.
-async fn user_with(state: &AppState, username: &str, grants: &[(Module, Level)]) -> String {
-    let slug = TenantSlug::parse("acme").unwrap();
-    let db = state.mongo.tenant(&slug);
-    let role = format!("ruolo-{username}");
-    db.collection::<Role>("roles")
-        .insert_one(Role {
-            slug: role.clone(),
-            name: role.clone(),
-            description: None,
-            priority: 10,
-            is_system: false,
-            grants: grants
-                .iter()
-                .map(|(module, level)| GrantEntry {
-                    module: *module,
-                    level: *level,
-                })
-                .collect(),
-        })
-        .await
-        .unwrap();
-    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
-        .await
-        .unwrap();
-    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
-        .await
-        .unwrap();
-    let session = create_session(
-        &db,
-        TENANT_SESSIONS_COLLECTION,
-        &user.user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(SESSION_COOKIE_NAME, session.token))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 struct Reply {

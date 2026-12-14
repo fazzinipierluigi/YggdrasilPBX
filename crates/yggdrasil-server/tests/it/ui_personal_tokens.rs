@@ -12,10 +12,9 @@
 //!   del servizio la ammette.
 
 use crate::common;
+use crate::common::ui::signed_cookie;
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::DateTime;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
@@ -70,22 +69,6 @@ fn db(state: &AppState) -> mongodb::Database {
     state.mongo.tenant(&TenantSlug::parse("acme").unwrap())
 }
 
-fn signed_cookie(state: &AppState, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(SESSION_COOKIE_NAME.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
 /// Ruolo personalizzato `slug` di `acme` con queste voci.
 async fn role(state: &AppState, slug: &str, grants: &[(Module, Level)]) {
     db(state)
@@ -138,7 +121,10 @@ async fn person(state: &AppState, username: &str, roles: &[&str]) -> (String, St
     )
     .await
     .unwrap();
-    (signed_cookie(state, session.token), user.user_id)
+    (
+        signed_cookie(state, SESSION_COOKIE_NAME, session.token),
+        user.user_id,
+    )
 }
 
 struct Reply {

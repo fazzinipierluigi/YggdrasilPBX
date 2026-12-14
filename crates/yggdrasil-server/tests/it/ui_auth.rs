@@ -4,16 +4,15 @@
 //! altro tenant né per la piattaforma (Review Focus 2).
 
 use crate::common;
+use crate::common::ui::{add_tenant_with_status, signed_cookie};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_auth::session::{
     PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
 };
-use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_db::{TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
 use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
@@ -27,21 +26,6 @@ async fn state() -> (common::TestMongo, AppState) {
         .unwrap();
     let state = AppState::for_tests(ctx);
     (mongo, state)
-}
-
-async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
 }
 
 /// Utente reale del tenant (documento in `users`) con i ruoli indicati.
@@ -79,22 +63,6 @@ async fn add_role(state: &AppState, tenant: &str, role: &str, module: Module, le
         })
         .await
         .unwrap();
-}
-
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 async fn tenant_cookie(state: &AppState, tenant: &str, user_id: &str) -> String {
@@ -174,7 +142,7 @@ async fn assert_forbidden_page(response: axum::response::Response) {
 #[tokio::test]
 async fn tenant_dashboard_without_cookie_redirects_to_login() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
 
     let response = get(&state, "/acme/", None).await;
 
@@ -184,7 +152,7 @@ async fn tenant_dashboard_without_cookie_redirects_to_login() {
 #[tokio::test]
 async fn tenant_dashboard_with_stato_lettura_is_rendered() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
     let user = add_user(&state, "acme", "mrossi", vec!["osservatore".into()]).await;
     let cookie = tenant_cookie(&state, "acme", &user).await;
@@ -199,7 +167,7 @@ async fn tenant_dashboard_with_stato_lettura_is_rendered() {
 #[tokio::test]
 async fn tenant_dashboard_without_stato_is_forbidden_with_the_403_page() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     // Permessi su altri moduli, anche alti, non contano.
     add_role(
         &state,
@@ -220,7 +188,7 @@ async fn tenant_dashboard_without_stato_is_forbidden_with_the_403_page() {
 #[tokio::test]
 async fn tenant_dashboard_with_stato_elenco_is_forbidden() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     add_role(&state, "acme", "elenco", Module::Stato, Level::Elenco).await;
     let user = add_user(&state, "acme", "mrossi", vec!["elenco".into()]).await;
     let cookie = tenant_cookie(&state, "acme", &user).await;
@@ -235,7 +203,7 @@ async fn tenant_dashboard_with_stato_elenco_is_forbidden() {
 #[tokio::test]
 async fn builtin_roles_from_the_seed() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let slug = TenantSlug::parse("acme").unwrap();
     yggdrasil_db::apply_pending(&state.mongo.tenant(&slug), &yggdrasil_acl::SEED_MIGRATIONS)
         .await
@@ -256,7 +224,7 @@ async fn builtin_roles_from_the_seed() {
 #[tokio::test]
 async fn breakglass_grants_the_dashboard_without_roles() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "acme", "mrossi", vec![]).await;
     let cookie = tenant_cookie(&state, "acme", &user).await;
     assert_forbidden_page(get(&state, "/acme/", Some(&cookie)).await).await;
@@ -287,8 +255,8 @@ async fn breakglass_grants_the_dashboard_without_roles() {
 #[tokio::test]
 async fn cookie_of_tenant_a_on_tenant_b_redirects_to_b_login() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
-    add_tenant(&state, "beta", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "beta", TenantStatus::Active).await;
     add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
     add_role(&state, "beta", "osservatore", Module::Stato, Level::Lettura).await;
     let user = add_user(&state, "acme", "mrossi", vec!["osservatore".into()]).await;
@@ -314,7 +282,7 @@ async fn cookie_of_tenant_a_on_tenant_b_redirects_to_b_login() {
 #[tokio::test]
 async fn session_of_a_deleted_user_redirects_to_login() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
     let slug = TenantSlug::parse("acme").unwrap();
     // Sessione e ruoli di un utente senza documento in `users`.
@@ -331,7 +299,7 @@ async fn session_of_a_deleted_user_redirects_to_login() {
 #[tokio::test]
 async fn suspended_tenant_redirects_to_login() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Suspended).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Suspended).await;
     add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
     let user = add_user(&state, "acme", "mrossi", vec!["osservatore".into()]).await;
     let cookie = tenant_cookie(&state, "acme", &user).await;
@@ -380,7 +348,7 @@ async fn assert_not_found_page(response: axum::response::Response, uri: &str) {
 #[tokio::test]
 async fn unknown_paths_get_the_themed_404() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
     let user = add_user(&state, "acme", "mrossi", vec!["osservatore".into()]).await;
     let cookie = tenant_cookie(&state, "acme", &user).await;
@@ -403,8 +371,8 @@ async fn root_redirects_to_the_default_tenant_login() {
     // Nessun tenant: login della piattaforma.
     assert_redirect(&get(&state, "/", None).await, "/platform/login");
 
-    add_tenant(&state, "primo", TenantStatus::Active).await;
-    add_tenant(&state, "secondo", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "primo", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "secondo", TenantStatus::Active).await;
     assert_redirect(&get(&state, "/", None).await, "/primo/login");
 }
 
@@ -450,7 +418,7 @@ async fn unreachable_mongodb_gives_the_themed_503() {
 #[tokio::test]
 async fn platform_dashboard_requires_a_platform_session() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
 
     let response = get(&state, "/platform/", None).await;
     assert_redirect(&response, "/platform/login");
@@ -487,7 +455,7 @@ async fn platform_dashboard_requires_a_platform_session() {
 #[tokio::test]
 async fn login_pages_are_public() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
 
     let response = get(&state, "/acme/login", None).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -540,7 +508,7 @@ async fn set_user_fields(
 #[tokio::test]
 async fn ui_disabled_user_unauthenticated() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "acme", "mrossi", vec!["tenant-admin".into()]).await;
     let cookie = tenant_cookie(&state, "acme", &user).await;
     set_user_fields(
@@ -562,7 +530,7 @@ async fn ui_disabled_user_unauthenticated() {
 #[tokio::test]
 async fn must_change_blocks_server_fn() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     add_role(&state, "acme", "osservatore", Module::Stato, Level::Lettura).await;
     let user = add_user(&state, "acme", "mrossi", vec!["osservatore".into()]).await;
     let cookie = tenant_cookie(&state, "acme", &user).await;

@@ -3,6 +3,7 @@
 //! completo a freddo (§7.3 e §8.1 della spec del backup).
 
 use crate::common;
+use crate::common::ui::tenant_db_of;
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -76,10 +77,6 @@ fn voicemail_dir(data_dir: &Path, slug: &str) -> PathBuf {
     yggdrasil_asterisk_supervisor::voicemail_spool_dir(data_dir).join(format!("tenant-{slug}"))
 }
 
-fn tenant_db(mongo: &MongoContext, slug: &str) -> mongodb::Database {
-    mongo.tenant(&TenantSlug::parse(slug).unwrap())
-}
-
 /// Tenant con migrazioni vere, interni 100 e 101, casella 100, un audio e un
 /// messaggio di segreteria.
 async fn add_tenant(mongo: &MongoContext, data_dir: &Path, slug: &str) {
@@ -92,7 +89,7 @@ async fn add_tenant(mongo: &MongoContext, data_dir: &Path, slug: &str) {
     )
     .await
     .unwrap();
-    let db = tenant_db(mongo, slug);
+    let db = tenant_db_of(mongo, slug);
     for number in ["100", "101"] {
         create_extension(&db, number, "Mario Rossi", slug)
             .await
@@ -229,7 +226,7 @@ async fn snapshot(
     mongo: &MongoContext,
     slug: &str,
 ) -> BTreeMap<String, (Vec<Document>, Vec<String>)> {
-    let db = tenant_db(mongo, slug);
+    let db = tenant_db_of(mongo, slug);
     let mut out = BTreeMap::new();
     for name in TENANT_INCLUDED {
         out.insert(
@@ -291,12 +288,12 @@ async fn full_restore_rebuilds_dbs_indexes_and_files() {
 
     // Disastro: collezione cancellata (indici compresi), documenti cambiati,
     // file spariti o aggiunti, hash dei PIN scritti.
-    let acme = tenant_db(&env.mongo, "acme");
+    let acme = tenant_db_of(&env.mongo, "acme");
     acme.collection::<Document>("extensions")
         .drop()
         .await
         .unwrap();
-    tenant_db(&env.mongo, "beta")
+    tenant_db_of(&env.mongo, "beta")
         .collection::<Document>("users")
         .delete_many(doc! {})
         .await
@@ -344,7 +341,7 @@ async fn full_restore_rebuilds_dbs_indexes_and_files() {
 #[tokio::test]
 async fn full_restore_on_empty_db_recreates_excluded_indexes() {
     let env = env().await;
-    let acme = tenant_db(&env.mongo, "acme");
+    let acme = tenant_db_of(&env.mongo, "acme");
     add_excluded_indexes(&acme).await;
     // Una collezione esclusa con il solo indice `_id_`.
     acme.create_collection("audit_log").await.unwrap();
@@ -389,7 +386,7 @@ async fn full_restore_on_empty_db_recreates_excluded_indexes() {
 async fn full_restore_cancelled_touches_nothing() {
     let env = env().await;
     let file = backup_file(&env).await;
-    let acme = tenant_db(&env.mongo, "acme");
+    let acme = tenant_db_of(&env.mongo, "acme");
     acme.collection::<Document>("extensions")
         .delete_one(doc! { "_id": "101" })
         .await
@@ -550,7 +547,7 @@ async fn full_restore_lists_orphan_tenant_dbs_without_dropping() {
         .unwrap();
     assert_eq!(report.orphan_tenant_dbs, ["tenant_gamma"]);
     // Il DB resta, il tenant non è più registrato.
-    let gamma = tenant_db(&env.mongo, "gamma");
+    let gamma = tenant_db_of(&env.mongo, "gamma");
     assert_eq!(docs(&gamma, "extensions").await.len(), 2);
     assert_eq!(
         yggdrasil_db::list_tenant_slugs(&env.mongo).await.unwrap(),
@@ -625,7 +622,7 @@ async fn full_restore_adds_the_used_identity_first() {
 async fn full_restore_refuses_when_service_socket_answers() {
     let env = env().await;
     let file = backup_file(&env).await;
-    let acme = tenant_db(&env.mongo, "acme");
+    let acme = tenant_db_of(&env.mongo, "acme");
     acme.collection::<Document>("extensions")
         .delete_one(doc! { "_id": "101" })
         .await

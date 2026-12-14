@@ -3,6 +3,7 @@
 //! MongoDB con testcontainers; client UDP di prova su `127.0.0.1`.
 
 use crate::common;
+use crate::common::ui::add_tenant_db;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -18,13 +19,11 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use yggdrasil_db::apply_pending;
 use yggdrasil_server::provisioning::{plain_app, rebuild_index};
 use yggdrasil_server::security::{EventRow, FirewallSnapshot};
 use yggdrasil_server::tftp::proto::{Packet, encode, parse};
 use yggdrasil_server::tftp::{TftpShared, run};
 use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
-use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::extension::{create_extension, find_extension, set_extension_encryption};
 use yggdrasil_telephony::provisioning::custom::TemplateMode;
 use yggdrasil_telephony::provisioning::file_templates::put_file_template;
@@ -91,26 +90,6 @@ fn free_port() -> u16 {
         .port()
 }
 
-async fn add_tenant(state: &AppState, slug: &str) -> Database {
-    state
-        .mongo
-        .control()
-        .collection::<Document>("tenants")
-        .insert_one(doc! {
-            "_id": slug,
-            "display_name": slug,
-            "status": "active",
-            "created_at": DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state
-        .mongo
-        .tenant(&yggdrasil_db::TenantSlug::parse(slug).unwrap());
-    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    db
-}
-
 /// acme: interno 190 con un Yealink T54W; il TFTP in ascolto su una porta
 /// libera di `127.0.0.1`. `transfers`: permessi globali dei trasferimenti.
 async fn env_with(transfers: usize) -> Env {
@@ -118,7 +97,7 @@ async fn env_with(transfers: usize) -> Env {
     let mut state = state_on(&mongo.uri, transfers).await;
     let fw_dir = tempfile::tempdir().unwrap();
     state.provisioning.firmware_dir = fw_dir.path().to_path_buf();
-    let acme = add_tenant(&state, "acme").await;
+    let acme = add_tenant_db(&state, "acme").await;
     create_extension(&acme, "190", "Mario Rossi", "acme")
         .await
         .unwrap();

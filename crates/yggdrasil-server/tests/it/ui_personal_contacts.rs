@@ -9,10 +9,9 @@
 //! - ogni errore è un messaggio dell'elenco chiuso.
 
 use crate::common;
+use crate::common::ui::{signed_cookie, tenant_db};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
@@ -51,7 +50,7 @@ async fn fixture() -> Fixture {
         })
         .await
         .unwrap();
-    let db = tenant_db(&state);
+    let db = tenant_db(&state, "acme");
     yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
         .await
         .unwrap();
@@ -66,32 +65,12 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn tenant_db(state: &AppState) -> mongodb::Database {
-    state.mongo.tenant(&TenantSlug::parse("acme").unwrap())
-}
-
 fn context(state: &AppState) -> TenantContext {
     let slug = TenantSlug::parse("acme").unwrap();
     TenantContext {
         db: state.mongo.tenant(&slug),
         slug,
     }
-}
-
-fn signed_cookie(state: &AppState, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(SESSION_COOKIE_NAME.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 struct Person {
@@ -137,7 +116,7 @@ async fn person(state: &AppState, username: &str, grants: Vec<(Module, Level)>) 
     .unwrap();
     Person {
         id: user.user_id,
-        cookie: signed_cookie(state, session.token),
+        cookie: signed_cookie(state, SESSION_COOKIE_NAME, session.token),
     }
 }
 
@@ -246,9 +225,14 @@ fn payload(first: &str, number: &str) -> String {
 }
 
 async fn make_extension(fx: &Fixture, number: &str, name: &str) {
-    yggdrasil_telephony::extension::create_extension(&tenant_db(&fx.state), number, name, "acme")
-        .await
-        .unwrap();
+    yggdrasil_telephony::extension::create_extension(
+        &tenant_db(&fx.state, "acme"),
+        number,
+        name,
+        "acme",
+    )
+    .await
+    .unwrap();
 }
 
 #[test]
@@ -353,7 +337,7 @@ async fn page_shows_the_linked_extension() {
     let fx = fixture().await;
     let alice = person(&fx.state, "alice", vec![]).await;
     make_extension(&fx, "101", "Alice interno").await;
-    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state), "101", Some(&alice.id))
+    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state, "acme"), "101", Some(&alice.id))
         .await
         .unwrap();
     let reply = page(&fx, "/acme/admin/me/contacts", &alice.cookie).await;
@@ -573,7 +557,7 @@ async fn caller_name_choice_is_personal() {
     let alice = person(&fx.state, "alice", vec![]).await;
     let bruno = person(&fx.state, "bruno", vec![]).await;
     make_extension(&fx, "101", "Alice interno").await;
-    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state), "101", Some(&alice.id))
+    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state, "acme"), "101", Some(&alice.id))
         .await
         .unwrap();
 
@@ -743,7 +727,7 @@ async fn extension_form_has_the_linked_user_for_scrittura_and_read_only_for_lett
     let fx = fixture().await;
     make_extension(&fx, "101", "Alice interno").await;
     let alice = person(&fx.state, "alice", vec![]).await;
-    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state), "101", Some(&alice.id))
+    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state, "acme"), "101", Some(&alice.id))
         .await
         .unwrap();
     let writer = person(
@@ -907,7 +891,7 @@ async fn link_functions_need_scrittura_and_report_closed_list_errors() {
 async fn caller_name_save_keeps_phone_directory() {
     let fx = fixture().await;
     let alice = person(&fx.state, "alice", vec![]).await;
-    let db = tenant_db(&fx.state);
+    let db = tenant_db(&fx.state, "acme");
     yggdrasil_telephony::contacts::save_personal_settings(
         &db,
         &alice.id,
@@ -940,7 +924,7 @@ async fn caller_name_save_keeps_phone_directory() {
 async fn directory_on(fx: &Fixture, personal: bool) {
     use yggdrasil_telephony::provisioning::directory::{DirectorySettings, store};
     store::save_directory_settings(
-        &tenant_db(&fx.state),
+        &tenant_db(&fx.state, "acme"),
         &DirectorySettings {
             enabled: true,
             personal,
@@ -968,7 +952,7 @@ async fn phone_directory_switch_is_personal_and_off_by_default() {
     let alice = person(&fx.state, "alice", vec![]).await;
     let bruno = person(&fx.state, "bruno", vec![]).await;
     make_extension(&fx, "101", "Alice interno").await;
-    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state), "101", Some(&alice.id))
+    yggdrasil_telephony::contacts::link_user(&tenant_db(&fx.state, "acme"), "101", Some(&alice.id))
         .await
         .unwrap();
     directory_on(&fx, true).await;
@@ -1002,10 +986,12 @@ async fn phone_directory_switch_is_personal_and_off_by_default() {
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     assert_eq!(saved.json()["phone_directory"], true);
     assert_eq!(saved.json()["caller_name"], true);
-    let settings =
-        yggdrasil_telephony::contacts::load_personal_settings(&tenant_db(&fx.state), &alice.id)
-            .await
-            .unwrap();
+    let settings = yggdrasil_telephony::contacts::load_personal_settings(
+        &tenant_db(&fx.state, "acme"),
+        &alice.id,
+    )
+    .await
+    .unwrap();
     assert!(settings.phone_directory && settings.caller_name);
     // La scelta di Alice non tocca quella di Bruno.
     let other = call(&fx, "personal_me", "tenant=acme", &bruno.cookie).await;
@@ -1056,7 +1042,7 @@ async fn phone_directory_switch_is_disabled_and_explained() {
 
     // Interno postazione.
     make_extension(&fx, "101", "Alice interno").await;
-    let db = tenant_db(&fx.state);
+    let db = tenant_db(&fx.state, "acme");
     yggdrasil_telephony::contacts::link_user(&db, "101", Some(&alice.id))
         .await
         .unwrap();
@@ -1095,7 +1081,7 @@ async fn phone_directory_last_only_for_self() {
     let fx = fixture().await;
     let alice = person(&fx.state, "alice", vec![]).await;
     let bruno = person(&fx.state, "bruno", vec![]).await;
-    tenant_db(&fx.state)
+    tenant_db(&fx.state, "acme")
         .collection::<mongodb::bson::Document>("phones")
         .insert_one(mongodb::bson::doc! {
             "_id": "805ec0aa1601",

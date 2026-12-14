@@ -3,6 +3,7 @@
 //! con il token mascherato. MongoDB con testcontainers.
 
 use crate::common;
+use crate::common::ui::add_tenant_db;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -14,13 +15,11 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower::ServiceExt;
-use yggdrasil_db::apply_pending;
 use yggdrasil_server::TenantContext;
 use yggdrasil_server::provisioning::{plain_app, rebuild_index, refresh_tenant};
 use yggdrasil_server::security::{EventRow, FirewallSnapshot};
 use yggdrasil_server::services::phones as phone_service;
 use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
-use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::extension::{
     create_extension, find_extension, regenerate_sip_password, set_extension_options,
 };
@@ -60,27 +59,6 @@ async fn state_on(uri: &str) -> AppState {
     }
 }
 
-/// Tenant registrato e attivo con le migrazioni della telefonia.
-async fn add_tenant(state: &AppState, slug: &str) -> Database {
-    state
-        .mongo
-        .control()
-        .collection::<Document>("tenants")
-        .insert_one(doc! {
-            "_id": slug,
-            "display_name": slug,
-            "status": "active",
-            "created_at": DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state
-        .mongo
-        .tenant(&yggdrasil_db::TenantSlug::parse(slug).unwrap());
-    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    db
-}
-
 fn phone(mac: &str, vendor: Vendor, model: &str, extension: Option<&str>) -> PhoneInput {
     PhoneInput {
         mac: mac.to_string(),
@@ -110,8 +88,8 @@ async fn env_with(configured: bool) -> Env {
     let mut state = state_on(&mongo.uri).await;
     let fw_dir = tempfile::tempdir().unwrap();
     state.provisioning.firmware_dir = fw_dir.path().to_path_buf();
-    let acme = add_tenant(&state, "acme").await;
-    let beta = add_tenant(&state, "beta").await;
+    let acme = add_tenant_db(&state, "acme").await;
+    let beta = add_tenant_db(&state, "beta").await;
     create_extension(&acme, "190", "Mario Rossi", "acme")
         .await
         .unwrap();

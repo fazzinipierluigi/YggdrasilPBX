@@ -8,15 +8,12 @@
 //! - gli errori sono messaggi dell'elenco chiuso.
 
 use crate::common;
+use crate::common::ui::{tenant_db, user_with};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use tower::ServiceExt;
-use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_acl::{Level, Module};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::auth::SESSION_COOKIE_NAME;
 use yggdrasil_server::services::contacts as service;
 use yggdrasil_server::ui_auth::{UI_PAGES, UI_SERVER_FNS, UiAccess};
 use yggdrasil_server::{AppState, TenantContext, ui};
@@ -50,7 +47,7 @@ async fn fixture() -> Fixture {
         })
         .await
         .unwrap();
-    let db = tenant_db(&state);
+    let db = tenant_db(&state, "acme");
     yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
         .await
         .unwrap();
@@ -65,68 +62,12 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn tenant_db(state: &AppState) -> mongodb::Database {
-    state.mongo.tenant(&TenantSlug::parse("acme").unwrap())
-}
-
 fn context(state: &AppState) -> TenantContext {
     let slug = TenantSlug::parse("acme").unwrap();
     TenantContext {
         db: state.mongo.tenant(&slug),
         slug,
     }
-}
-
-fn signed_cookie(state: &AppState, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(SESSION_COOKIE_NAME.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-/// Cookie di un utente di `acme` con un ruolo fatto di sole queste grant.
-async fn user_with(state: &AppState, username: &str, grants: Vec<(Module, Level)>) -> String {
-    let slug = TenantSlug::parse("acme").unwrap();
-    let db = state.mongo.tenant(&slug);
-    let role = format!("ruolo-{username}");
-    db.collection::<Role>("roles")
-        .insert_one(Role {
-            slug: role.clone(),
-            name: role.clone(),
-            description: None,
-            priority: 10,
-            is_system: false,
-            grants: grants
-                .into_iter()
-                .map(|(module, level)| GrantEntry { module, level })
-                .collect(),
-        })
-        .await
-        .unwrap();
-    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
-        .await
-        .unwrap();
-    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
-        .await
-        .unwrap();
-    let session = create_session(
-        &db,
-        TENANT_SESSIONS_COLLECTION,
-        &user.user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, session.token)
 }
 
 async fn as_level(state: &AppState, username: &str, level: Level) -> String {

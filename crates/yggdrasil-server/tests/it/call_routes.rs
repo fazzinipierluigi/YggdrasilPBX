@@ -3,6 +3,7 @@
 //! `tests/trunks.rs`: router reali con sessione e ruolo di prova.
 
 use crate::common;
+use crate::common::ui::login_session_cookie;
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -74,36 +75,6 @@ fn all_write() -> Vec<GrantEntry> {
         level: Level::Scrittura,
     })
     .collect()
-}
-
-async fn login_session_cookie(state: &AppState, tenant: &str, user_id: &str) -> String {
-    let slug = TenantSlug::parse(tenant).unwrap();
-    common::ensure_user(&state.mongo.tenant(&slug), user_id).await;
-    let session = yggdrasil_auth::session::create_session(
-        &state.mongo.tenant(&slug),
-        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
-        user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
-        axum_extra::extract::cookie::Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
-        ),
-    );
-    use axum::response::IntoResponse;
-    jar.into_response()
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 fn app(state: AppState) -> Router {

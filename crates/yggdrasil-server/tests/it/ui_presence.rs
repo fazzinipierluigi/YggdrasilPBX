@@ -6,19 +6,16 @@
 //! control context `ygg-dnd`; MongoDB è reale.
 
 use crate::common;
+use crate::common::ui::user_with_ids;
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::DateTime;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
-use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_acl::{Level, Module};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::auth::SESSION_COOKIE_NAME;
 use yggdrasil_server::services::astdb::{AstDb, AstDbError, AstDbFuture, DndOp, DndReply, HotDesk};
 use yggdrasil_server::services::audit;
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
@@ -220,63 +217,6 @@ fn tenant(state: &AppState) -> TenantContext {
     TenantContext { slug, db }
 }
 
-/// Utente di `acme` con le sole grant indicate: il suo id e il cookie della
-/// sessione.
-async fn user_with(
-    state: &AppState,
-    username: &str,
-    grants: &[(Module, Level)],
-) -> (String, String) {
-    let slug = TenantSlug::parse("acme").unwrap();
-    let db = state.mongo.tenant(&slug);
-    let role = format!("ruolo-{username}");
-    db.collection::<Role>("roles")
-        .insert_one(Role {
-            slug: role.clone(),
-            name: role.clone(),
-            description: None,
-            priority: 10,
-            is_system: false,
-            grants: grants
-                .iter()
-                .map(|(module, level)| GrantEntry {
-                    module: *module,
-                    level: *level,
-                })
-                .collect(),
-        })
-        .await
-        .unwrap();
-    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
-        .await
-        .unwrap();
-    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
-        .await
-        .unwrap();
-    let session = create_session(
-        &db,
-        TENANT_SESSIONS_COLLECTION,
-        &user.user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(SESSION_COOKIE_NAME, session.token))
-        .into_response();
-    let cookie = response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
-    (user.user_id, cookie)
-}
-
 struct Reply {
     status: StatusCode,
     body: String,
@@ -343,13 +283,13 @@ fn presence_card(html: &str) -> Option<&str> {
 async fn presence_card_follows_the_permissions() {
     let fixture = fixture().await;
     let router = ui::router(fixture.state.clone());
-    let (_, none) = user_with(
+    let (_, none) = user_with_ids(
         &fixture.state,
         "senza",
         &[(Module::Extensions, Level::Lettura)],
     )
     .await;
-    let (_, reader) = user_with(
+    let (_, reader) = user_with_ids(
         &fixture.state,
         "lettore",
         &[
@@ -358,7 +298,7 @@ async fn presence_card_follows_the_permissions() {
         ],
     )
     .await;
-    let (_, writer) = user_with(
+    let (_, writer) = user_with_ids(
         &fixture.state,
         "scrittore",
         &[
@@ -431,7 +371,7 @@ async fn set_dnd_from_panel() {
     let fixture = fixture().await;
     let router = ui::router(fixture.state.clone());
     let context = tenant(&fixture.state);
-    let (user_id, writer) = user_with(
+    let (user_id, writer) = user_with_ids(
         &fixture.state,
         "scrittore",
         &[
@@ -540,7 +480,7 @@ async fn set_dnd_from_panel() {
 async fn unavailable_message() {
     let fixture = fixture().await;
     let router = ui::router(fixture.state.clone());
-    let (_, writer) = user_with(
+    let (_, writer) = user_with_ids(
         &fixture.state,
         "scrittore",
         &[(Module::Presence, Level::Scrittura)],
@@ -584,7 +524,7 @@ async fn unavailable_message() {
 async fn dnd_badge_in_the_list() {
     let fixture = fixture().await;
     let router = ui::router(fixture.state.clone());
-    let (_, writer) = user_with(
+    let (_, writer) = user_with_ids(
         &fixture.state,
         "scrittore",
         &[(Module::Presence, Level::Scrittura)],
@@ -599,7 +539,7 @@ async fn dnd_badge_in_the_list() {
     .await;
     assert_eq!(on.status, StatusCode::OK, "{}", on.body);
 
-    let (_, lister) = user_with(
+    let (_, lister) = user_with_ids(
         &fixture.state,
         "elenco",
         &[
@@ -640,7 +580,7 @@ async fn dnd_badge_in_the_list() {
     }
 
     // Senza `Presence: Elenco` nessun distintivo e nessun elenco.
-    let (_, plain) = user_with(
+    let (_, plain) = user_with_ids(
         &fixture.state,
         "semplice",
         &[(Module::Extensions, Level::Elenco)],

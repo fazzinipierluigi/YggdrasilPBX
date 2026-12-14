@@ -1,4 +1,5 @@
 use crate::common;
+use crate::common::ui::login_session_cookie;
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -43,38 +44,6 @@ async fn setup_tenant_with_user_role(
     assign_roles(&state.mongo, &slug, user_id, vec!["test-role".to_string()])
         .await
         .unwrap();
-}
-
-async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str) -> String {
-    let slug = TenantSlug::parse(tenant_slug).unwrap();
-    let tenant_db = state.mongo.tenant(&slug);
-    common::ensure_user(&tenant_db, user_id).await;
-    let session = yggdrasil_auth::session::create_session(
-        &tenant_db,
-        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
-        user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
-        axum_extra::extract::cookie::Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
-        ),
-    );
-    use axum::response::IntoResponse;
-    let response = jar.into_response();
-    response
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 fn test_router(state: AppState) -> Router {

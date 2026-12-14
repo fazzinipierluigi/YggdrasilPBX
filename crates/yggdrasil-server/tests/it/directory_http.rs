@@ -5,6 +5,7 @@
 //! MongoDB con testcontainers.
 
 use crate::common;
+use crate::common::ui::add_tenant_db;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -19,12 +20,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_db::{TenantSlug, apply_pending};
+use yggdrasil_db::TenantSlug;
 use yggdrasil_server::provisioning::{plain_app, rebuild_index};
 use yggdrasil_server::security::{EventRow, FirewallSnapshot};
 use yggdrasil_server::services::audit;
 use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
-use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::contacts::rules::{search_text, sort_key, stored_numbers};
 use yggdrasil_telephony::contacts::{
     CONTACTS_COLLECTION, Contact, ContactFields, ContactNumber, ContactStore, NumberType,
@@ -78,24 +78,6 @@ async fn state_on(uri: &str) -> AppState {
         },
         ..AppState::for_tests(yggdrasil_db::MongoContext::connect(uri).await.unwrap())
     }
-}
-
-async fn add_tenant(state: &AppState, slug: &str) -> Database {
-    state
-        .mongo
-        .control()
-        .collection::<Document>("tenants")
-        .insert_one(doc! {
-            "_id": slug,
-            "display_name": slug,
-            "status": "active",
-            "created_at": DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
-    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    db
 }
 
 fn phone(mac: &str, vendor: Vendor, model: &str, extension: &str) -> PhoneInput {
@@ -233,8 +215,8 @@ async fn directory_on(db: &Database) {
 async fn env() -> Env {
     let mongo = common::start().await;
     let state = state_on(&mongo.uri).await;
-    let acme = add_tenant(&state, "acme").await;
-    let beta = add_tenant(&state, "beta").await;
+    let acme = add_tenant_db(&state, "acme").await;
+    let beta = add_tenant_db(&state, "beta").await;
     for (number, name) in [
         ("161", "Paolo Diretti"),
         ("162", "Anna Bianchi"),

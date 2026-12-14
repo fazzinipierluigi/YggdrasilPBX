@@ -5,6 +5,8 @@
 use yggdrasil_db::MongoContext;
 use yggdrasil_testkit::MongoLease;
 
+pub mod ui;
+
 pub struct TestMongo {
     // Il modulo è condiviso anche dai binari di test separati (`[[test]]`),
     // che possono usare solo `uri` o solo `ctx`.

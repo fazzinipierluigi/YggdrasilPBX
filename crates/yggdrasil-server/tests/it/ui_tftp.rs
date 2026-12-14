@@ -8,19 +8,15 @@
 //!   l'audit e porta alla scheda con l'esito.
 
 use crate::common;
+use crate::common::ui::{add_tenant, platform_cookie, signed_cookie};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use std::net::IpAddr;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
-};
-use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_db::TenantSlug;
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
-use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::tftp::ListenerStatus;
 use yggdrasil_server::{AppState, ClientAddr, ui};
 use yggdrasil_telephony::provisioning::tftp::{TFTP_DEFAULT_PORT, load_tftp};
@@ -74,62 +70,6 @@ async fn fixture() -> Fixture {
         router,
         platform,
     }
-}
-
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-async fn platform_cookie(state: &AppState) -> String {
-    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Amministratore",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
-    let session = create_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        &admin.admin_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
-}
-
-async fn add_tenant(state: &AppState, slug: &str) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status: TenantStatus::Active,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
-    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
-        .await
-        .unwrap();
 }
 
 /// Cookie di un utente di `acme` con le grant indicate.

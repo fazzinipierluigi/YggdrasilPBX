@@ -12,24 +12,20 @@
 //!   dell'elenco intero, errore sul campo `networks`).
 
 use crate::common;
+use crate::common::ui::{platform_cookie, signed_cookie};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::{DateTime, doc};
 use std::net::IpAddr;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_auth::app_token::{APPLICATIONS_COLLECTION, ApplicationDoc};
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
-};
+use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
 use yggdrasil_auth::webhook::{
     DeliveryDoc, DeliveryKind, DeliveryStatus, EnvelopeView, WEBHOOK_DELIVERIES_COLLECTION,
 };
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
-use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::ui_auth::{UI_PAGES, UI_SERVER_FNS, UiAccess};
 use yggdrasil_server::{AppState, ClientAddr, ui};
 use yggdrasil_ui::server::is_manage_message;
@@ -95,22 +91,6 @@ fn db(state: &AppState) -> mongodb::Database {
     state.mongo.tenant(&TenantSlug::parse("acme").unwrap())
 }
 
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
 /// Ruolo personalizzato `slug` di `acme` con queste voci.
 async fn role(state: &AppState, slug: &str, grants: &[(Module, Level)]) {
     db(state)
@@ -164,27 +144,6 @@ async fn person(state: &AppState, username: &str, roles: &[&str]) -> String {
     .await
     .unwrap();
     signed_cookie(state, SESSION_COOKIE_NAME, session.token)
-}
-
-async fn platform_cookie(state: &AppState) -> String {
-    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Amministratore",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
-    let session = create_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        &admin.admin_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
 }
 
 /// Applicazione scritta direttamente nel DB, fuori dalle regole.
