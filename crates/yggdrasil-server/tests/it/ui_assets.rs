@@ -311,3 +311,25 @@ async fn assets_carry_nosniff() {
         "nosniff"
     );
 }
+
+/// Lo strato nostro `webphone.js` accanto a JsSIP: `Content-Type` da script,
+/// `nosniff`, corpo uguale al file del repository (spec 12 §14.5).
+#[tokio::test]
+async fn webphone_js_served() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../yggdrasil-ui/assets/webphone/webphone.js");
+    let expected = std::fs::read(file).unwrap();
+
+    let router = ui::router(state_without_mongo().await);
+    let response = get(router, "/webphone/webphone.js").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(content_type(&response), "text/javascript; charset=utf-8");
+    assert_eq!(
+        response
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+    assert_eq!(body(response).await, expected);
+}

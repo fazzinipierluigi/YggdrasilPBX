@@ -1,7 +1,7 @@
 //! Backend delle server function della Web CTI
 //! (`yggdrasil_ui::server::cti`, Fase 4, pezzo 11, spec §7, §11-§14, §17-§19).
 //!
-//! Ognuna delle 15 funzioni passa dalla guardia `WebCti: Scrittura`
+//! Ognuna delle 16 funzioni passa dalla guardia `WebCti: Scrittura`
 //! ([`crate::ui_auth::require_web_cti`]: 401 senza sessione, 403 senza
 //! permesso) e poi legge **in quella richiesta** l'interno dell'utente
 //! ([`cti::own_extension`]): nessun argomento porta il numero dell'interno e
@@ -9,6 +9,10 @@
 //! `extension: None`, anche per chi ha `CallControl` o `Presence` sul tenant.
 //! Id malformati (`cti::valid_id`) e valori sconosciuti dei filtri non
 //! arrivano mai ai servizi.
+//!
+//! `ui_webrtc_config` (pezzo 12b, spec 12 §17.2) passa dalla stessa guardia
+//! e risponde con i dati del telefono nel browser o con il motivo per cui
+//! non c'è: mai la password del dispositivo né il realm.
 //!
 //! Al browser vanno solo i testi chiusi del §19 (`yggdrasil_ui::cti`): ogni
 //! altro errore diventa `SERVICE_UNAVAILABLE` e il dettaglio (variante e
@@ -30,17 +34,20 @@ use crate::tenant::{AppState, TenantContext};
 use crate::ui_auth::require_web_cti;
 use crate::ui_cdr::{DIRECTIONS, OUTCOMES, choice};
 use crate::ui_manage::with_status;
+use crate::webrtc;
+use crate::{ClientAddr, ClientScheme};
 use axum::http::StatusCode;
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, effective_level};
 use yggdrasil_telephony::contacts::{Contact, NumberType};
+use yggdrasil_telephony::extension::is_numeric_number;
 use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
 use yggdrasil_ui::cti as text;
 use yggdrasil_ui::server::{
     CtiBackend, CtiCallView, CtiConsultationView, CtiContactRow, CtiContactsView, CtiDevicesView,
     CtiExtensionView, CtiHistoryRowView, CtiHistoryView, CtiMessageView, CtiNumberView,
     CtiOverviewView, CtiPartyView, CtiPresenceView, CtiStateView, CtiVoicemailView, ManageError,
-    ManageFuture, SERVICE_UNAVAILABLE,
+    ManageFuture, SERVICE_UNAVAILABLE, WebPhoneConfigView, WebPhoneSetup, WebPhoneUnavailable,
 };
 
 inventory::submit! {
@@ -103,6 +110,10 @@ inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::WebCti, level: Level::Scrittura, operation: "ui.cti.voicemail_delete", route: "POST /api/ui_cti_voicemail_delete" }
 }
 
+inventory::submit! {
+    yggdrasil_acl::PermissionDeclaration { module: Module::WebCti, level: Level::Scrittura, operation: "ui.cti.webrtc_config", route: "POST /api/ui_webrtc_config" }
+}
+
 pub const BACKEND: CtiBackend = CtiBackend {
     ui_cti_overview,
     ui_cti_set_dnd,
@@ -119,6 +130,7 @@ pub const BACKEND: CtiBackend = CtiBackend {
     ui_cti_voicemail,
     ui_cti_voicemail_mark,
     ui_cti_voicemail_delete,
+    ui_webrtc_config,
 };
 
 // ------------------------------------------------------------ errori ----
@@ -689,6 +701,65 @@ fn ui_cti_voicemail_delete(tenant: String, id: String) -> ManageFuture<()> {
         cti::voicemail_delete(&state, &ctx, &own.number, &id)
             .await
             .map_err(|error| voicemail_error(error, "cancella messaggio"))
+    })
+}
+
+/// Indirizzo e schema del client della richiesta, dalle parti nel contesto
+/// di Leptos (li mette `client_addr_layer`, anche nell'SSR della pagina).
+fn client_of_request() -> (Option<ClientAddr>, Option<ClientScheme>) {
+    leptos::prelude::use_context::<axum::http::request::Parts>().map_or((None, None), |parts| {
+        (
+            parts.extensions.get::<ClientAddr>().copied(),
+            parts.extensions.get::<ClientScheme>().copied(),
+        )
+    })
+}
+
+/// Il motivo per cui il telefono nel browser dell'interno non c'è, con i
+/// controlli nell'ordine di [`WebPhoneUnavailable`]; `None`: c'è.
+fn web_phone_unavailable(
+    own: &OwnExtension,
+    addr: Option<ClientAddr>,
+    scheme: Option<ClientScheme>,
+) -> Option<WebPhoneUnavailable> {
+    if own.hot_desk {
+        Some(WebPhoneUnavailable::Desk)
+    } else if !is_numeric_number(&own.number) {
+        Some(WebPhoneUnavailable::NotNumeric)
+    } else if !own.browser_enabled() {
+        Some(WebPhoneUnavailable::NotEnabled)
+    } else if !webrtc::secure(addr, scheme) {
+        Some(WebPhoneUnavailable::NotSecure)
+    } else if !webrtc::network_allowed(&own.allowed_networks, addr) {
+        Some(WebPhoneUnavailable::Network)
+    } else {
+        None
+    }
+}
+
+fn ui_webrtc_config(tenant: String) -> ManageFuture<WebPhoneConfigView> {
+    Box::pin(async move {
+        let (_, ctx, principal) = guard(&tenant).await?;
+        let unavailable = |reason| WebPhoneConfigView::Unavailable { reason };
+        let Some(own) = cti::own_extension(&ctx, &principal.user_id)
+            .await
+            .map_err(|error| unexpected(&error, "interno"))?
+        else {
+            return Ok(unavailable(WebPhoneUnavailable::NoExtension));
+        };
+        let (addr, scheme) = client_of_request();
+        if let Some(reason) = web_phone_unavailable(&own, addr, scheme) {
+            return Ok(unavailable(reason));
+        }
+        let slug = ctx.slug.as_str();
+        Ok(WebPhoneConfigView::Ok(WebPhoneSetup {
+            ws_path: format!("/{slug}/cti/sip"),
+            user: yggdrasil_ari::web_endpoint(slug, &own.number),
+            extension: own.number,
+            display_name: own.name,
+            register_expires: yggdrasil_ui::webphone::REGISTER_EXPIRES,
+            user_id: principal.user_id,
+        }))
     })
 }
 

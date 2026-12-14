@@ -1,9 +1,19 @@
-//! Telefono nel browser (Fase 4, pezzo 12b): costanti e testi.
+//! Telefono nel browser (Fase 4, pezzo 12b): costanti e testi, funzioni
+//! pure, stato del telefono e contesto Leptos [`WebPhone`].
 //!
 //! Le costanti di questo modulo sono l'elenco chiuso dei testi che il client
 //! mostra (spec §16 e §20, più i Valori del piano): mai testo di JsSIP, del
 //! browser, di serde o del server. `texts_match_spec` le confronta con la
 //! spec carattere per carattere.
+//!
+//! Il contesto [`WebPhone`] vive nel guscio del tenant (`TenantShell`) per
+//! chi ha `WebCti: Scrittura`. Nel browser, dopo l'idratazione, è l'unico
+//! codice Rust che parla con lo strato `webphone.js` (`window.YggWebPhone`),
+//! con `js_sys::Reflect`: carica gli script solo all'attivazione o con la
+//! chiave «on» in `localStorage`, tiene il telefono in una sola scheda
+//! (Web Locks) e lo mostra nelle altre in specchio (`BroadcastChannel`,
+//! Ruling 2 del piano). Nel browser non arrivano mai la password del
+//! dispositivo né il realm: il proxy firma il digest e JsSIP manda `-`.
 
 /// Versione di JsSIP vendorizzata in `assets/webphone/` (file `VERSION`).
 pub const JSSIP_VERSION: &str = "3.10.10";
@@ -122,6 +132,1550 @@ pub const TOAST_CALL_STARTED: &str = "Chiamata avviata dal browser.";
 pub const INCOMING_TITLE: &str = "Chiamata in arrivo · {}";
 /// Testo nuovo (Ruling 2 e 12 del piano): il telefono è in un'altra scheda.
 pub const MIRROR: &str = "Il telefono nel browser è attivo in un'altra finestra.";
+
+// ----------------------------------------------------- funzioni pure ----
+
+use crate::cti::fill;
+use crate::server::{WebPhoneConfigView, WebPhoneSetup, WebPhoneUnavailable};
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// Chiave di `localStorage`, nome del lock Web Locks e del `BroadcastChannel`
+/// (spec §15.2): `ygg-webphone:{tenant}:{user_id}`.
+pub fn storage_key(tenant: &str, user_id: &str) -> String {
+    format!("ygg-webphone:{tenant}:{user_id}")
+}
+
+/// Valore della chiave di `localStorage` (Ruling 13 del piano): telefono
+/// acceso e microfono scelto, nient'altro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredPhone {
+    pub on: bool,
+    /// Id del dispositivo (`deviceId`) del microfono scelto.
+    pub mic: Option<String>,
+}
+
+/// Il valore letto da `localStorage`; `None` se non ha la forma di
+/// [`StoredPhone`] (anche con un campo in più).
+pub fn parse_stored(raw: &str) -> Option<StoredPhone> {
+    serde_json::from_str(raw).ok()
+}
+
+/// Il valore da scrivere in `localStorage`: `{"on":…,"mic":…}`.
+pub fn stored_value(stored: &StoredPhone) -> String {
+    serde_json::to_string(stored).unwrap_or_default()
+}
+
+/// URL del proxy SIP dalla pagina: `wss://` in HTTPS, `ws://` altrimenti
+/// (il loopback, l'unico ammesso senza TLS).
+pub fn ws_url(page_protocol: &str, host: &str, ws_path: &str) -> String {
+    let scheme = if page_protocol == "https:" {
+        "wss"
+    } else {
+        "ws"
+    };
+    format!("{scheme}://{host}{ws_path}")
+}
+
+/// URI SIP del dispositivo: `sip:{user}@{host}`.
+pub fn sip_uri(user: &str, host: &str) -> String {
+    format!("sip:{user}@{host}")
+}
+
+/// `Contact` del `REGISTER`: l'utente del dispositivo su un host `.invalid`
+/// casuale (Ruling T5-a del 12a).
+pub fn contact_uri(user: &str, token: &str) -> String {
+    format!("sip:{user}@{token}.invalid;transport=ws")
+}
+
+/// Permesso del microfono dalla Permissions API; `Unknown` se la query
+/// manca o fallisce (Firefox, Dubbio J5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicPermission {
+    Granted,
+    Denied,
+    Prompt,
+    Unknown,
+}
+
+/// Avvio automatico dopo una ricarica (spec §15.2 punto 5, Ruling 10 del
+/// piano): chiave «on» e permesso `granted` o non leggibile.
+pub fn autostart(stored: Option<&StoredPhone>, permission: MicPermission) -> bool {
+    stored.is_some_and(|stored| stored.on)
+        && matches!(permission, MicPermission::Granted | MicPermission::Unknown)
+}
+
+/// Cosa fare alla chiusura del WebSocket con `code` (spec §15.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAction {
+    /// Rete o server: JsSIP ritenta.
+    Retry,
+    /// 4401: al login del tenant.
+    Login,
+    /// 4403: permesso perso.
+    Forbidden,
+    /// 4409: il telefono è passato a un'altra finestra.
+    Replaced,
+    /// 4410: il dispositivo non c'è più (motivo da `ui_webrtc_config`).
+    DeviceGone,
+    /// 1008: messaggio rifiutato dal proxy.
+    Broken,
+}
+
+pub fn close_action(code: u16) -> CloseAction {
+    match code {
+        4401 => CloseAction::Login,
+        4403 => CloseAction::Forbidden,
+        4409 => CloseAction::Replaced,
+        4410 => CloseAction::DeviceGone,
+        1008 => CloseAction::Broken,
+        _ => CloseAction::Retry,
+    }
+}
+
+/// Testo dell'esito di una chiamata in uscita (spec §15.4, §20); `None` per
+/// `canceled` e `bye`. Una causa fuori elenco vale `failed`.
+pub fn end_text(cause: &str) -> Option<&'static str> {
+    match cause {
+        "canceled" | "bye" => None,
+        "busy" => Some(ENDED_BUSY),
+        "rejected" => Some(ENDED_REJECTED),
+        "unavailable" => Some(ENDED_UNAVAILABLE),
+        "not_found" => Some(ENDED_NOT_FOUND),
+        _ => Some(ENDED_FAILED),
+    }
+}
+
+/// Testo del motivo per cui il telefono nel browser non c'è (§20).
+pub fn unavailable_text(reason: WebPhoneUnavailable) -> &'static str {
+    match reason {
+        WebPhoneUnavailable::NoExtension => UNAVAILABLE_NO_EXTENSION,
+        WebPhoneUnavailable::Desk | WebPhoneUnavailable::NotNumeric => UNAVAILABLE_NOT_ELIGIBLE,
+        WebPhoneUnavailable::NotEnabled => UNAVAILABLE_NOT_ENABLED,
+        WebPhoneUnavailable::NotSecure => UNAVAILABLE_NOT_SECURE,
+        WebPhoneUnavailable::Network => UNAVAILABLE_NETWORK,
+    }
+}
+
+/// Titolo della scheda mentre il browser squilla.
+pub fn incoming_title(number: &str) -> String {
+    fill(INCOMING_TITLE, &[number])
+}
+
+/// Un clic su un collegamento va aperto in una nuova scheda (Ruling 2 del
+/// piano, PF5): il telefono squilla o è in una chiamata (anche in uscita),
+/// `href` (l'attributo com'è) è della stessa origine e il collegamento non ha
+/// già un `target` diverso da `_self`. Ancore (`#…`) e altri schemi no.
+pub fn keep_page(state: &PhoneState, href: &str, target: Option<&str>, origin: &str) -> bool {
+    let busy = matches!(
+        state,
+        PhoneState::Incoming { .. } | PhoneState::Outgoing { .. } | PhoneState::InCall { .. }
+    );
+    let own_target = target.is_none_or(|target| target.is_empty() || target == "_self");
+    busy && own_target && same_origin(href, origin)
+}
+
+fn same_origin(href: &str, origin: &str) -> bool {
+    if href.is_empty() || href.starts_with('#') || href.starts_with("//") {
+        return false;
+    }
+    if href.starts_with('/') {
+        return true;
+    }
+    match href.find(':') {
+        // Uno schema prima di ogni `/`, `?` o `#`: assoluto.
+        Some(colon) if !href[..colon].contains(['/', '?', '#']) => href
+            .strip_prefix(origin)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#'])),
+        // Relativo alla pagina.
+        _ => true,
+    }
+}
+
+// ---------------------------------------------------- stato ed eventi ----
+
+/// Perché il telefono si è fermato.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PhoneError {
+    MicDenied,
+    MicMissing,
+    /// 4403.
+    Forbidden,
+    /// 4409: un'altra finestra ha il telefono.
+    Replaced,
+    /// 4410, con il motivo letto da `ui_webrtc_config`.
+    DeviceGone(WebPhoneUnavailable),
+    /// 1008.
+    Broken,
+    /// Registrazione rifiutata dopo tutti i tentativi.
+    Failed,
+}
+
+/// Stato del telefono nel browser (anche nelle schede specchio, dove arriva
+/// serializzato sul canale).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PhoneState {
+    Unavailable(WebPhoneUnavailable),
+    /// Browser senza le API che servono (§14.4).
+    Unsupported,
+    Off,
+    Connecting,
+    Ready,
+    Incoming {
+        number: String,
+        name: String,
+    },
+    Outgoing {
+        number: String,
+    },
+    InCall {
+        number: String,
+        name: String,
+        /// `Date.now()` della risposta.
+        answered_at_ms: f64,
+        muted: bool,
+    },
+    Error(PhoneError),
+}
+
+impl PhoneState {
+    /// Una chiamata del browser è aperta (squilla, in uscita o risposta).
+    pub fn busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Incoming { .. } | Self::Outgoing { .. } | Self::InCall { .. }
+        )
+    }
+}
+
+/// Stato del collegamento negli eventi `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    Connecting,
+    Registered,
+    Unregistered,
+    Failed,
+}
+
+/// Esito della richiesta del microfono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicState {
+    Granted,
+    Denied,
+    Missing,
+}
+
+/// Suoneria muta finché la pagina non riceve un clic (autoplay).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RingerState {
+    Blocked,
+    Ready,
+}
+
+/// Collegamento audio (ICE) dopo la risposta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaState {
+    Failed,
+}
+
+/// Eventi di `webphone.js` (`onEvent`, spec §14.3 e Ruling 3 del piano).
+/// Un evento fuori contratto non si legge e si ignora.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PhoneEvent {
+    /// `code`: la chiusura del WebSocket che l'ha causato.
+    State {
+        state: LinkState,
+        #[serde(default)]
+        code: Option<u16>,
+    },
+    /// Un `INVITE` da rispondere: numero e nome dal `From`.
+    Incoming {
+        number: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// La chiamata in uscita squilla.
+    Ringing,
+    /// Risposta; `at` è `Date.now()` dello strato.
+    Accepted {
+        #[serde(default)]
+        at: f64,
+    },
+    /// Fine: `busy`, `rejected`, `unavailable`, `not_found`, `canceled`,
+    /// `failed` o `bye`.
+    Ended {
+        cause: String,
+    },
+    Mic {
+        state: MicState,
+    },
+    Ringer {
+        state: RingerState,
+    },
+    Media {
+        state: MediaState,
+    },
+}
+
+/// Lo stato dopo un evento dello strato JS.
+pub fn reduce(state: &PhoneState, event: &PhoneEvent) -> PhoneState {
+    use PhoneState as S;
+    match event {
+        PhoneEvent::State { state: link, code } => match link {
+            LinkState::Connecting => S::Connecting,
+            // Il rinnovo della registrazione non tocca una chiamata.
+            LinkState::Registered if state.busy() => state.clone(),
+            LinkState::Registered => S::Ready,
+            LinkState::Unregistered => S::Off,
+            LinkState::Failed => match code.map(close_action) {
+                Some(CloseAction::Login) => S::Off,
+                Some(CloseAction::Forbidden) => S::Error(PhoneError::Forbidden),
+                Some(CloseAction::Replaced) => S::Error(PhoneError::Replaced),
+                Some(CloseAction::DeviceGone) => {
+                    S::Error(PhoneError::DeviceGone(WebPhoneUnavailable::NotEnabled))
+                }
+                Some(CloseAction::Broken) => S::Error(PhoneError::Broken),
+                Some(CloseAction::Retry) | None => S::Error(PhoneError::Failed),
+            },
+        },
+        // Una chiamata per volta: lo strato risponde 486 alla seconda.
+        PhoneEvent::Incoming { number, name } if *state == S::Ready => S::Incoming {
+            number: number.clone(),
+            name: name.clone(),
+        },
+        PhoneEvent::Accepted { at } => match state {
+            S::Incoming { number, name } => S::InCall {
+                number: number.clone(),
+                name: name.clone(),
+                answered_at_ms: *at,
+                muted: false,
+            },
+            S::Outgoing { number } => S::InCall {
+                number: number.clone(),
+                name: String::new(),
+                answered_at_ms: *at,
+                muted: false,
+            },
+            _ => state.clone(),
+        },
+        PhoneEvent::Ended { .. } if state.busy() => S::Ready,
+        PhoneEvent::Mic {
+            state: MicState::Denied,
+        } => S::Error(PhoneError::MicDenied),
+        PhoneEvent::Mic {
+            state: MicState::Missing,
+        } => S::Error(PhoneError::MicMissing),
+        _ => state.clone(),
+    }
+}
+
+// ---------------------------------------------------------- contesto ----
+
+/// Il telefono nel browser della pagina (spec §15.1): nel contesto del
+/// guscio del tenant per chi ha `WebCti: Scrittura`.
+///
+/// Nelle schede specchio (`mirror`) ogni metodo diventa un comando sul
+/// canale verso la scheda che ha il telefono. Sul server i metodi non fanno
+/// nulla.
+#[derive(Clone, Copy)]
+pub struct WebPhone {
+    pub state: RwSignal<PhoneState>,
+    /// Il telefono è in un'altra scheda: questa lo mostra e lo comanda.
+    pub mirror: RwSignal<bool>,
+    /// Suoneria muta fino al primo clic sulla pagina (§15.2 punto 5).
+    pub ringer_blocked: RwSignal<bool>,
+    /// Microfoni del browser: id e etichetta.
+    pub mics: RwSignal<Vec<(String, String)>>,
+    /// Microfono scelto (id), ricordato in `localStorage`.
+    pub mic: RwSignal<Option<String>>,
+    /// Collegamento perso: JsSIP ritenta («scollegato», §15.6).
+    pub retrying: RwSignal<bool>,
+    /// Testo da notificare (esito di una chiamata in uscita, audio non
+    /// avviato): il numero lo rende nuovo anche con lo stesso testo.
+    pub notice: RwSignal<Option<(u32, String)>>,
+    tenant: StoredValue<String>,
+    config: StoredValue<Option<WebPhoneConfigView>>,
+}
+
+/// Comandi di una scheda specchio verso quella con il telefono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Command {
+    Answer,
+    Reject,
+    Hangup,
+    Call,
+    Dtmf,
+    Mute,
+    SetMic,
+    Stop,
+}
+
+/// Messaggi del `BroadcastChannel`: solo lo stato serializzato e i comandi
+/// (Review Focus 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ChannelMessage {
+    State {
+        state: PhoneState,
+    },
+    Command {
+        command: Command,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arg: Option<String>,
+    },
+    Hello,
+}
+
+impl WebPhone {
+    /// Accensione dal clic su «Attiva» (o «Riprova»): `AudioContext` della
+    /// suoneria nel gestore del clic, script, lock con `steal`, `start`.
+    pub fn activate(self) {
+        if cfg!(target_arch = "wasm32") {
+            browser::activate(self);
+        }
+    }
+
+    /// «Usa questa finestra»: come [`Self::activate`].
+    pub fn take_over(self) {
+        self.activate();
+    }
+
+    /// «Spegni»: chiave «on» tolta, lock rilasciato.
+    pub fn stop(self) {
+        self.command(Command::Stop, None);
+    }
+
+    pub fn answer(self) {
+        self.command(Command::Answer, None);
+    }
+
+    /// Rifiuto: `486` dal browser; il telefono fisico continua a squillare.
+    pub fn reject(self) {
+        self.command(Command::Reject, None);
+    }
+
+    pub fn hangup(self) {
+        self.command(Command::Hangup, None);
+    }
+
+    /// Chiamata verso `to`, già pulito con [`crate::cti::dialable`].
+    pub fn call(self, to: &str) {
+        self.command(Command::Call, Some(to.to_string()));
+    }
+
+    /// DTMF RFC 4733: solo `0-9`, `*` e `#`.
+    pub fn dtmf(self, tone: char) {
+        if tone.is_ascii_digit() || matches!(tone, '*' | '#') {
+            self.command(Command::Dtmf, Some(tone.to_string()));
+        }
+    }
+
+    /// Muto solo locale (traccia disattivata).
+    pub fn mute(self, on: bool) {
+        self.command(
+            Command::Mute,
+            Some(if on { "on" } else { "off" }.to_string()),
+        );
+    }
+
+    /// Microfono scelto, per le chiamate successive.
+    pub fn set_mic(self, id: String) {
+        self.command(Command::SetMic, Some(id));
+    }
+
+    /// La risposta di `ui_webrtc_config` letta dalla pagina (SSR `Async`,
+    /// Ruling 6 del piano): il motivo per cui il telefono non c'è, oppure i
+    /// dati per accenderlo.
+    pub fn set_config(self, view: WebPhoneConfigView) {
+        let state = self.state.get_untracked();
+        match &view {
+            WebPhoneConfigView::Unavailable { reason } => {
+                if matches!(
+                    state,
+                    PhoneState::Off | PhoneState::Unavailable(_) | PhoneState::Unsupported
+                ) {
+                    self.state.set(PhoneState::Unavailable(*reason));
+                }
+            }
+            WebPhoneConfigView::Ok(_) => {
+                if matches!(state, PhoneState::Unavailable(_)) {
+                    self.state.set(if browser::unsupported() {
+                        PhoneState::Unsupported
+                    } else {
+                        PhoneState::Off
+                    });
+                }
+            }
+        }
+        self.config.set_value(Some(view));
+    }
+
+    fn setup(self) -> Option<WebPhoneSetup> {
+        match self.config.get_value() {
+            Some(WebPhoneConfigView::Ok(setup)) => Some(setup),
+            _ => None,
+        }
+    }
+
+    fn notify(self, text: &str) {
+        self.notice.update(|notice| {
+            *notice = Some((
+                notice.as_ref().map_or(0, |(n, _)| n.wrapping_add(1)),
+                text.to_string(),
+            ));
+        });
+    }
+
+    fn command(self, command: Command, arg: Option<String>) {
+        if cfg!(target_arch = "wasm32") {
+            browser::command(self, command, arg);
+        }
+    }
+}
+
+/// Crea il contesto [`WebPhone`] (da `TenantShell` con `web_cti >=
+/// Scrittura`). Nel browser, dopo l'idratazione: con la chiave «on» legge
+/// `ui_webrtc_config`, carica gli script, apre il canale e, se
+/// [`autostart`], chiede il lock senza `steal` (in attesa resta specchio).
+pub fn provide_web_phone(tenant: String) {
+    let phone = WebPhone {
+        state: RwSignal::new(PhoneState::Off),
+        mirror: RwSignal::new(false),
+        ringer_blocked: RwSignal::new(false),
+        mics: RwSignal::new(Vec::new()),
+        mic: RwSignal::new(None),
+        retrying: RwSignal::new(false),
+        notice: RwSignal::new(None),
+        tenant: StoredValue::new(tenant),
+        config: StoredValue::new(None),
+    };
+    provide_context(phone);
+    if cfg!(target_arch = "wasm32") {
+        Effect::new(move |booted: Option<()>| {
+            if booted.is_none() {
+                browser::boot(phone);
+            }
+        });
+    }
+}
+
+/// Il telefono nel browser della pagina; `None` fuori dal guscio del tenant
+/// o senza `WebCti: Scrittura`.
+pub fn use_web_phone() -> Option<WebPhone> {
+    use_context::<WebPhone>()
+}
+
+/// Lato browser: binding con `js_sys::Reflect` verso `window.YggWebPhone`,
+/// `localStorage`, lock e canale. Si compila ovunque ma gira solo in WASM
+/// (ogni ingresso è dietro `cfg!(target_arch = "wasm32")`). Nessun prestito
+/// del [`Runtime`] resta aperto mentre si chiama JavaScript: lo strato può
+/// richiamare Rust.
+mod browser {
+    use super::*;
+    use crate::server::{ACCESS_DENIED, SESSION_MISSING, ui_webrtc_config};
+    use js_sys::{Array, Function, Reflect};
+    use std::cell::RefCell;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::prelude::{Closure, JsValue};
+
+    /// Script dello strato: caricati una volta per pagina.
+    #[derive(Default)]
+    enum Scripts {
+        #[default]
+        Missing,
+        Loading(Vec<Box<dyn FnOnce(bool)>>),
+        Ready,
+    }
+
+    #[derive(Default)]
+    struct Runtime {
+        phone: Option<WebPhone>,
+        unsupported: bool,
+        listening: bool,
+        /// Chiave, lock e canale (stesso nome).
+        key: Option<String>,
+        scripts: Scripts,
+        channel: Option<JsValue>,
+        /// Richiesta del lock più recente; quelle vecchie si rilasciano.
+        lock_id: u32,
+        locks: Vec<(u32, JsValue)>,
+        /// Il lock è di questa scheda: il telefono è qui.
+        leader: bool,
+        handle: Option<JsValue>,
+        audio: Option<JsValue>,
+        /// Titolo della scheda prima dello squillo.
+        title: Option<String>,
+        /// Richiamate vive per tutta la pagina.
+        closures: Vec<Closure<dyn FnMut(JsValue)>>,
+    }
+
+    thread_local! {
+        static RUNTIME: RefCell<Runtime> = RefCell::new(Runtime::default());
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
+        RUNTIME.with(|runtime| f(&mut runtime.borrow_mut()))
+    }
+
+    pub(super) fn unsupported() -> bool {
+        with(|rt| rt.unsupported)
+    }
+
+    // ------------------------------------------------------- Reflect ----
+
+    fn global() -> JsValue {
+        js_sys::global().into()
+    }
+
+    fn get(target: &JsValue, key: &str) -> Option<JsValue> {
+        Reflect::get(target, &JsValue::from_str(key))
+            .ok()
+            .filter(|value| !value.is_undefined() && !value.is_null())
+    }
+
+    fn set(target: &JsValue, key: &str, value: &JsValue) {
+        let _ = Reflect::set(target, &JsValue::from_str(key), value);
+    }
+
+    fn is_function(target: &JsValue, key: &str) -> bool {
+        get(target, key).is_some_and(|value| value.is_function())
+    }
+
+    fn call(target: &JsValue, method: &str, args: &[JsValue]) -> Option<JsValue> {
+        let function = get(target, method)?.dyn_into::<Function>().ok()?;
+        let args: Array = args.iter().collect();
+        function.apply(target, &args).ok()
+    }
+
+    /// `promise.then(ok, err)` con richiamate da usare una volta.
+    fn then(
+        promise: &JsValue,
+        ok: impl FnOnce(JsValue) + 'static,
+        err: impl FnOnce(JsValue) + 'static,
+    ) {
+        let ok = Closure::once_into_js(ok);
+        let err = Closure::once_into_js(err);
+        let _ = call(promise, "then", &[ok, err]);
+    }
+
+    fn to_js(value: &impl Serialize) -> Option<JsValue> {
+        js_sys::JSON::parse(&serde_json::to_string(value).ok()?).ok()
+    }
+
+    fn from_js<T: serde::de::DeserializeOwned>(value: &JsValue) -> Option<T> {
+        let text = js_sys::JSON::stringify(value).ok()?.as_string()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn api() -> Option<JsValue> {
+        get(&global(), "YggWebPhone")
+    }
+
+    fn document() -> Option<JsValue> {
+        get(&global(), "document")
+    }
+
+    fn location(key: &str) -> String {
+        get(&global(), "location")
+            .and_then(|location| get(&location, key))
+            .and_then(|value| value.as_string())
+            .unwrap_or_default()
+    }
+
+    fn go(url: &str) {
+        if let Some(location) = get(&global(), "location") {
+            let _ = call(&location, "assign", &[JsValue::from_str(url)]);
+        }
+    }
+
+    // ------------------------------------------------------- browser ----
+
+    /// Controllo «browser non adatto» (§14.4), prima di ogni script.
+    fn supported() -> bool {
+        let global = global();
+        let navigator = get(&global, "navigator");
+        let media = navigator
+            .as_ref()
+            .and_then(|navigator| get(navigator, "mediaDevices"));
+        let locks = navigator
+            .as_ref()
+            .and_then(|navigator| get(navigator, "locks"));
+        get(&global, "isSecureContext").is_some_and(|secure| secure.as_bool() == Some(true))
+            && is_function(&global, "RTCPeerConnection")
+            && media.is_some_and(|media| is_function(&media, "getUserMedia"))
+            && locks.is_some_and(|locks| is_function(&locks, "request"))
+            && is_function(&global, "BroadcastChannel")
+    }
+
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok().flatten()
+    }
+
+    fn read_stored(key: &str) -> Option<StoredPhone> {
+        parse_stored(&storage()?.get_item(key).ok().flatten()?)
+    }
+
+    fn write_stored(key: &str, on: bool, mic: Option<String>) {
+        if let Some(storage) = storage() {
+            let _ = storage.set_item(key, &stored_value(&StoredPhone { on, mic }));
+        }
+    }
+
+    /// Una chiave «on» del tenant, di qualunque utente del browser: l'id
+    /// dell'utente arriva solo con `ui_webrtc_config`.
+    fn any_on(tenant: &str) -> bool {
+        let Some(storage) = storage() else {
+            return false;
+        };
+        let prefix = format!("ygg-webphone:{tenant}:");
+        (0..storage.length().unwrap_or(0))
+            .filter_map(|index| storage.key(index).ok().flatten())
+            .filter(|key| key.starts_with(&prefix))
+            .any(|key| read_stored(&key).is_some_and(|stored| stored.on))
+    }
+
+    /// 8 caratteri casuali `[a-z0-9]` per l'host del `Contact`.
+    fn token() -> String {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        (0..8)
+            .map(|_| {
+                let index = (js_sys::Math::random() * ALPHABET.len() as f64) as usize;
+                char::from(ALPHABET[index.min(ALPHABET.len() - 1)])
+            })
+            .collect()
+    }
+
+    /// `AudioContext` della suoneria: creato nel gestore di un clic parte
+    /// attivo, altrimenti resta sospeso fino al primo clic sulla pagina.
+    fn ensure_audio() {
+        if with(|rt| rt.audio.is_some()) {
+            return;
+        }
+        let global = global();
+        let Some(constructor) = get(&global, "AudioContext")
+            .or_else(|| get(&global, "webkitAudioContext"))
+            .and_then(|value| value.dyn_into::<Function>().ok())
+        else {
+            return;
+        };
+        if let Ok(audio) = Reflect::construct(&constructor, &Array::new()) {
+            with(|rt| rt.audio = Some(audio));
+        }
+    }
+
+    /// Carica JsSIP e lo strato (una volta), poi `done(riuscito)`.
+    fn load_scripts(done: impl FnOnce(bool) + 'static) {
+        if api().is_some() {
+            done(true);
+            return;
+        }
+        let first = with(|rt| match &mut rt.scripts {
+            Scripts::Loading(waiting) => {
+                waiting.push(Box::new(done));
+                false
+            }
+            _ => {
+                rt.scripts = Scripts::Loading(vec![Box::new(done)]);
+                true
+            }
+        });
+        if first {
+            append_script(JSSIP_SCRIPT, |ok| {
+                if ok {
+                    append_script(WEBPHONE_SCRIPT, scripts_loaded);
+                } else {
+                    scripts_loaded(false);
+                }
+            });
+        }
+    }
+
+    fn scripts_loaded(ok: bool) {
+        let ok = ok && api().is_some();
+        let waiting = with(|rt| {
+            let waiting = match std::mem::take(&mut rt.scripts) {
+                Scripts::Loading(waiting) => waiting,
+                _ => Vec::new(),
+            };
+            rt.scripts = if ok { Scripts::Ready } else { Scripts::Missing };
+            waiting
+        });
+        for done in waiting {
+            done(ok);
+        }
+    }
+
+    fn append_script(src: &'static str, done: impl FnOnce(bool) + 'static) {
+        let Some(document) = document() else {
+            done(false);
+            return;
+        };
+        let Some(script) = call(&document, "createElement", &[JsValue::from_str("script")]) else {
+            done(false);
+            return;
+        };
+        let done = std::rc::Rc::new(RefCell::new(Some(done)));
+        let on_load = done.clone();
+        set(
+            &script,
+            "onload",
+            &Closure::once_into_js(move |_: JsValue| {
+                if let Some(done) = on_load.borrow_mut().take() {
+                    done(true);
+                }
+            }),
+        );
+        set(
+            &script,
+            "onerror",
+            &Closure::once_into_js(move |_: JsValue| {
+                if let Some(done) = done.borrow_mut().take() {
+                    done(false);
+                }
+            }),
+        );
+        set(&script, "src", &JsValue::from_str(src));
+        if let Some(head) = get(&document, "head") {
+            let _ = call(&head, "appendChild", &[script]);
+        }
+    }
+
+    // -------------------------------------------------------- avvio ----
+
+    pub(super) fn boot(phone: WebPhone) {
+        with(|rt| rt.phone = Some(phone));
+        if !supported() {
+            with(|rt| rt.unsupported = true);
+            if phone.state.get_untracked() == PhoneState::Off {
+                phone.state.set(PhoneState::Unsupported);
+            }
+            return;
+        }
+        listen();
+        let tenant = phone.tenant.get_value();
+        if !any_on(&tenant) {
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            let Some(setup) = fetch_setup(phone).await else {
+                return;
+            };
+            let key = storage_key(&tenant, &setup.user_id);
+            let Some(stored) = read_stored(&key).filter(|stored| stored.on) else {
+                return;
+            };
+            phone.mic.set(stored.mic);
+            with(|rt| rt.key = Some(key.clone()));
+            load_scripts(move |ok| {
+                if !ok {
+                    return;
+                }
+                open_channel();
+                permission(move |permission| {
+                    if autostart(read_stored(&key).as_ref(), permission) {
+                        ensure_audio();
+                        request_lock(false);
+                    }
+                });
+            });
+        });
+    }
+
+    /// I dati del telefono: quelli già letti dalla pagina o una lettura
+    /// nuova di `ui_webrtc_config`.
+    async fn fetch_setup(phone: WebPhone) -> Option<WebPhoneSetup> {
+        if let Some(setup) = phone.setup() {
+            return Some(setup);
+        }
+        match ui_webrtc_config(phone.tenant.get_value()).await {
+            Ok(view) => {
+                phone.set_config(view);
+                phone.setup()
+            }
+            Err(error) => {
+                if error.message == SESSION_MISSING {
+                    go(&format!("/{}/login", phone.tenant.get_value()));
+                }
+                None
+            }
+        }
+    }
+
+    /// Permesso del microfono (Permissions API); `Unknown` se la query
+    /// manca o fallisce (Dubbio J5).
+    fn permission(done: impl FnOnce(MicPermission) + 'static) {
+        let query = get(&global(), "navigator")
+            .and_then(|navigator| get(&navigator, "permissions"))
+            .and_then(|permissions| {
+                let descriptor = js_sys::Object::new();
+                set(&descriptor, "name", &JsValue::from_str("microphone"));
+                call(&permissions, "query", &[descriptor.into()])
+            });
+        let Some(query) = query else {
+            done(MicPermission::Unknown);
+            return;
+        };
+        let done = std::rc::Rc::new(RefCell::new(Some(done)));
+        let on_error = done.clone();
+        then(
+            &query,
+            move |status| {
+                let permission = match get(&status, "state").and_then(|state| state.as_string()) {
+                    Some(state) if state == "granted" => MicPermission::Granted,
+                    Some(state) if state == "denied" => MicPermission::Denied,
+                    Some(state) if state == "prompt" => MicPermission::Prompt,
+                    _ => MicPermission::Unknown,
+                };
+                if let Some(done) = done.borrow_mut().take() {
+                    done(permission);
+                }
+            },
+            move |_| {
+                if let Some(done) = on_error.borrow_mut().take() {
+                    done(MicPermission::Unknown);
+                }
+            },
+        );
+    }
+
+    pub(super) fn activate(phone: WebPhone) {
+        with(|rt| rt.phone = Some(phone));
+        if unsupported() {
+            return;
+        }
+        // Nel gestore del clic: la suoneria può suonare.
+        ensure_audio();
+        resume_audio();
+        listen();
+        phone.retrying.set(false);
+        set_state(phone, PhoneState::Connecting);
+        leptos::task::spawn_local(async move {
+            let Some(setup) = fetch_setup(phone).await else {
+                if phone.state.get_untracked() == PhoneState::Connecting {
+                    set_state(phone, PhoneState::Off);
+                }
+                return;
+            };
+            let key = storage_key(&phone.tenant.get_value(), &setup.user_id);
+            with(|rt| rt.key = Some(key.clone()));
+            write_stored(&key, true, phone.mic.get_untracked());
+            load_scripts(move |ok| {
+                if !ok {
+                    set_state(phone, PhoneState::Error(PhoneError::Failed));
+                    return;
+                }
+                open_channel();
+                if with(|rt| rt.leader) {
+                    start_phone(phone);
+                } else {
+                    request_lock(true);
+                }
+            });
+        });
+    }
+
+    // ------------------------------------------------- lock e canale ----
+
+    /// `YggWebPhone.leader(key, steal)`: con il lock la scheda accende il
+    /// telefono; rubato (`lost`), lo spegne e resta specchio senza
+    /// richiederlo di nuovo.
+    fn request_lock(steal: bool) {
+        let Some(key) = with(|rt| rt.key.clone()) else {
+            return;
+        };
+        let Some(api) = api() else {
+            return;
+        };
+        let Some(lock) = call(
+            &api,
+            "leader",
+            &[JsValue::from_str(&key), JsValue::from_bool(steal)],
+        ) else {
+            return;
+        };
+        let id = with(|rt| {
+            rt.lock_id = rt.lock_id.wrapping_add(1);
+            rt.locks.push((rt.lock_id, lock.clone()));
+            rt.lock_id
+        });
+        if let Some(granted) = get(&lock, "granted") {
+            then(&granted, move |_| lock_granted(id), |_| {});
+        }
+        if let Some(lost) = get(&lock, "lost") {
+            then(&lost, move |_| lock_lost(id), |_| {});
+        }
+    }
+
+    fn lock_granted(id: u32) {
+        // La richiesta più recente e non già rilasciata.
+        let (current, key, phone) = with(|rt| {
+            (
+                rt.lock_id == id && rt.locks.iter().any(|(lock, _)| *lock == id),
+                rt.key.clone(),
+                rt.phone,
+            )
+        });
+        let on = key
+            .as_deref()
+            .and_then(read_stored)
+            .is_some_and(|stored| stored.on);
+        let Some(phone) = phone.filter(|_| current && on) else {
+            // Richiesta vecchia o telefono spento nel frattempo.
+            release_lock(Some(id));
+            return;
+        };
+        with(|rt| rt.leader = true);
+        phone.mirror.set(false);
+        start_phone(phone);
+    }
+
+    fn lock_lost(id: u32) {
+        let held = with(|rt| rt.leader && rt.locks.iter().any(|(lock, _)| *lock == id));
+        if !held {
+            return;
+        }
+        let (handle, phone) = with(|rt| {
+            rt.leader = false;
+            rt.locks.retain(|(lock, _)| *lock != id);
+            (rt.handle.take(), rt.phone)
+        });
+        if let Some(handle) = handle {
+            let _ = call(&handle, "stop", &[]);
+        }
+        if let Some(phone) = phone {
+            phone.mirror.set(true);
+            set_state(phone, PhoneState::Error(PhoneError::Replaced));
+        }
+    }
+
+    /// Rilascia il lock `id`, o tutti con `None`.
+    fn release_lock(id: Option<u32>) {
+        let locks = with(|rt| {
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut rt.locks)
+                .into_iter()
+                .partition(|(lock, _)| id.is_none_or(|id| id == *lock));
+            rt.locks = kept;
+            if id.is_none() {
+                rt.leader = false;
+            }
+            gone
+        });
+        for (_, lock) in locks {
+            let _ = call(&lock, "release", &[]);
+        }
+    }
+
+    fn open_channel() {
+        if with(|rt| rt.channel.is_some()) {
+            return;
+        }
+        let (Some(key), Some(api)) = (with(|rt| rt.key.clone()), api()) else {
+            return;
+        };
+        let on_message = Closure::<dyn FnMut(JsValue)>::new(|message: JsValue| {
+            if let Some(message) = from_js::<ChannelMessage>(&message) {
+                channel_message(message);
+            }
+        });
+        let channel = call(
+            &api,
+            "channel",
+            &[
+                JsValue::from_str(&key),
+                on_message.as_ref().unchecked_ref::<JsValue>().clone(),
+            ],
+        );
+        with(|rt| {
+            rt.channel = channel;
+            rt.closures.push(on_message);
+        });
+        post(&ChannelMessage::Hello);
+    }
+
+    fn post(message: &ChannelMessage) {
+        let Some(channel) = with(|rt| rt.channel.clone()) else {
+            return;
+        };
+        if let Some(message) = to_js(message) {
+            let _ = call(&channel, "post", &[message]);
+        }
+    }
+
+    fn channel_message(message: ChannelMessage) {
+        let (leader, phone) = with(|rt| (rt.leader, rt.phone));
+        let Some(phone) = phone else {
+            return;
+        };
+        match message {
+            ChannelMessage::Hello if leader => post(&ChannelMessage::State {
+                state: phone.state.get_untracked(),
+            }),
+            ChannelMessage::State { state } if !leader => {
+                phone.mirror.set(!matches!(
+                    state,
+                    PhoneState::Off | PhoneState::Unavailable(_) | PhoneState::Unsupported
+                ));
+                set_state(phone, state);
+            }
+            ChannelMessage::Command { command, arg } if leader => run(phone, command, arg),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------ telefono ----
+
+    fn start_phone(phone: WebPhone) {
+        let Some(setup) = phone.setup() else {
+            return;
+        };
+        let Some(api) = api() else {
+            return;
+        };
+        let (old, audio) = with(|rt| (rt.handle.take(), rt.audio.clone()));
+        if let Some(old) = old {
+            let _ = call(&old, "stop", &[]);
+        }
+        let config = js_sys::Object::new();
+        let config: &JsValue = config.as_ref();
+        let string = |value: &str| JsValue::from_str(value);
+        set(
+            config,
+            "wsUrl",
+            &string(&ws_url(
+                &location("protocol"),
+                &location("host"),
+                &setup.ws_path,
+            )),
+        );
+        set(
+            config,
+            "uri",
+            &string(&sip_uri(&setup.user, &location("hostname"))),
+        );
+        set(
+            config,
+            "contactUri",
+            &string(&contact_uri(&setup.user, &token())),
+        );
+        set(config, "user", &string(&setup.user));
+        set(config, "displayName", &string(&setup.display_name));
+        set(
+            config,
+            "registerExpires",
+            &JsValue::from_f64(f64::from(setup.register_expires)),
+        );
+        if let Some(mic) = phone.mic.get_untracked() {
+            set(config, "micDeviceId", &string(&mic));
+        }
+        if let Some(audio) = audio {
+            set(config, "audioContext", &audio);
+        }
+        let on_event = Closure::<dyn FnMut(JsValue)>::new(|event: JsValue| {
+            if let Some(event) = from_js::<PhoneEvent>(&event) {
+                phone_event(event);
+            }
+        });
+        let handle = call(
+            &api,
+            "start",
+            &[
+                config.clone(),
+                on_event.as_ref().unchecked_ref::<JsValue>().clone(),
+            ],
+        );
+        with(|rt| {
+            rt.handle = handle;
+            rt.closures.push(on_event);
+        });
+        phone.retrying.set(false);
+        set_state(phone, PhoneState::Connecting);
+    }
+
+    fn phone_event(event: PhoneEvent) {
+        let Some(phone) = with(|rt| rt.phone) else {
+            return;
+        };
+        let before = phone.state.get_untracked();
+        let after = reduce(&before, &event);
+        match &event {
+            PhoneEvent::State {
+                state: LinkState::Registered,
+                ..
+            } => {
+                phone.retrying.set(false);
+                refresh_devices(phone);
+            }
+            PhoneEvent::State {
+                state: LinkState::Connecting,
+                code: Some(_),
+            } => {
+                phone.retrying.set(true);
+                recheck(phone);
+            }
+            PhoneEvent::State {
+                state: LinkState::Failed,
+                code,
+            } => {
+                phone.retrying.set(false);
+                failed(phone, *code);
+            }
+            PhoneEvent::Ended { cause } if matches!(before, PhoneState::Outgoing { .. }) => {
+                if let Some(text) = end_text(cause) {
+                    phone.notify(text);
+                }
+            }
+            PhoneEvent::Media { .. } => phone.notify(AUDIO_FAILED),
+            PhoneEvent::Ringer { state } => {
+                phone.ringer_blocked.set(*state == RingerState::Blocked);
+            }
+            PhoneEvent::Mic {
+                state: MicState::Granted,
+            } => refresh_devices(phone),
+            _ => {}
+        }
+        set_state(phone, after);
+    }
+
+    /// Chiusura di politica o registrazione fallita: lo strato ha già
+    /// fermato JsSIP. Nessun nuovo tentativo automatico.
+    fn failed(phone: WebPhone, code: Option<u16>) {
+        let (key, handle) = with(|rt| (rt.key.clone(), rt.handle.take()));
+        if let Some(handle) = handle {
+            let _ = call(&handle, "stop", &[]);
+        }
+        let action = code.map(close_action);
+        if action == Some(CloseAction::Login) {
+            go(&format!("/{}/login", phone.tenant.get_value()));
+            return;
+        }
+        // Spento per le chiusure di politica: un'altra scheda in attesa del
+        // lock non lo riaccende.
+        if action.is_some_and(|action| action != CloseAction::Retry)
+            && let Some(key) = key
+        {
+            write_stored(&key, false, phone.mic.get_untracked());
+        }
+        release_lock(None);
+        if action == Some(CloseAction::DeviceGone) {
+            recheck(phone);
+        }
+    }
+
+    /// Prima di ogni nuovo tentativo (§15.6) e dopo un 4410: rilegge
+    /// `ui_webrtc_config` e ferma il telefono se non c'è più.
+    fn recheck(phone: WebPhone) {
+        let tenant = phone.tenant.get_value();
+        leptos::task::spawn_local(async move {
+            match ui_webrtc_config(tenant.clone()).await {
+                Err(error) if error.message == SESSION_MISSING => {
+                    shutdown(phone, PhoneState::Off);
+                    go(&format!("/{tenant}/login"));
+                }
+                Err(error) if error.message == ACCESS_DENIED => {
+                    shutdown(phone, PhoneState::Error(PhoneError::Forbidden));
+                }
+                Ok(WebPhoneConfigView::Unavailable { reason }) => {
+                    shutdown(phone, PhoneState::Error(PhoneError::DeviceGone(reason)));
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// Ferma il telefono di questa scheda e lo lascia in `state`, con la
+    /// chiave «on» tolta.
+    fn shutdown(phone: WebPhone, state: PhoneState) {
+        let (key, handle) = with(|rt| (rt.key.clone(), rt.handle.take()));
+        if let Some(handle) = handle {
+            let _ = call(&handle, "stop", &[]);
+        }
+        if let Some(key) = key {
+            write_stored(&key, false, phone.mic.get_untracked());
+        }
+        phone.retrying.set(false);
+        set_state(phone, state);
+        release_lock(None);
+    }
+
+    fn refresh_devices(phone: WebPhone) {
+        let Some(devices) = with(|rt| rt.handle.clone()).and_then(|h| call(&h, "devices", &[]))
+        else {
+            return;
+        };
+        then(
+            &devices,
+            move |list| {
+                #[derive(Deserialize)]
+                struct Device {
+                    id: String,
+                    #[serde(default)]
+                    label: String,
+                }
+                if let Some(list) = from_js::<Vec<Device>>(&list) {
+                    phone.mics.set(
+                        list.into_iter()
+                            .filter(|device| !device.id.is_empty())
+                            .map(|device| (device.id, device.label))
+                            .collect(),
+                    );
+                }
+            },
+            |_| {},
+        );
+    }
+
+    /// Nuovo stato: titolo della scheda durante lo squillo e, dalla scheda
+    /// con il telefono, lo stato alle specchio.
+    fn set_state(phone: WebPhone, state: PhoneState) {
+        if phone.state.get_untracked() != state {
+            phone.state.set(state.clone());
+        }
+        title(&state);
+        if with(|rt| rt.leader) {
+            post(&ChannelMessage::State { state });
+        }
+    }
+
+    fn title(state: &PhoneState) {
+        let Some(document) = document() else {
+            return;
+        };
+        if let PhoneState::Incoming { number, .. } = state {
+            if with(|rt| rt.title.is_none()) {
+                let before = get(&document, "title")
+                    .and_then(|title| title.as_string())
+                    .unwrap_or_default();
+                with(|rt| rt.title = Some(before));
+            }
+            set(
+                &document,
+                "title",
+                &JsValue::from_str(&incoming_title(number)),
+            );
+        } else if let Some(before) = with(|rt| rt.title.take()) {
+            set(&document, "title", &JsValue::from_str(&before));
+        }
+    }
+
+    /// Un metodo di [`WebPhone`]: eseguito qui con il telefono, inviato con
+    /// il canale da una scheda specchio.
+    pub(super) fn command(phone: WebPhone, command: Command, arg: Option<String>) {
+        with(|rt| {
+            if rt.phone.is_none() {
+                rt.phone = Some(phone);
+            }
+        });
+        let (leader, has_channel) = with(|rt| (rt.leader, rt.channel.is_some()));
+        if leader {
+            run(phone, command, arg);
+        } else if phone.mirror.get_untracked() && has_channel {
+            if command == Command::SetMic {
+                remember_mic(phone, arg.clone());
+            }
+            post(&ChannelMessage::Command { command, arg });
+        } else {
+            match command {
+                Command::Stop => shutdown(phone, PhoneState::Off),
+                Command::SetMic => remember_mic(phone, arg),
+                _ => {}
+            }
+        }
+    }
+
+    fn remember_mic(phone: WebPhone, mic: Option<String>) {
+        phone.mic.set(mic.clone());
+        if let Some(key) = with(|rt| rt.key.clone()) {
+            let on = read_stored(&key).is_some_and(|stored| stored.on);
+            write_stored(&key, on, mic);
+        }
+    }
+
+    fn run(phone: WebPhone, command: Command, arg: Option<String>) {
+        if command == Command::Stop {
+            shutdown(phone, PhoneState::Off);
+            return;
+        }
+        let Some(handle) = with(|rt| rt.handle.clone()) else {
+            return;
+        };
+        let state = phone.state.get_untracked();
+        match command {
+            Command::Answer => {
+                resume_audio();
+                let _ = call(&handle, "answer", &[]);
+            }
+            Command::Reject => {
+                let _ = call(&handle, "reject", &[]);
+            }
+            Command::Hangup => {
+                let _ = call(&handle, "hangup", &[]);
+            }
+            Command::Call => {
+                let Some(to) = arg.filter(|_| state == PhoneState::Ready) else {
+                    return;
+                };
+                set_state(phone, PhoneState::Outgoing { number: to.clone() });
+                let started = call(&handle, "call", &[JsValue::from_str(&to)])
+                    .and_then(|started| started.as_bool())
+                    == Some(true);
+                if !started {
+                    set_state(phone, PhoneState::Ready);
+                    phone.notify(ENDED_FAILED);
+                }
+            }
+            Command::Dtmf => {
+                if let Some(tone) = arg {
+                    let _ = call(&handle, "dtmf", &[JsValue::from_str(&tone)]);
+                }
+            }
+            Command::Mute => {
+                let on = arg.as_deref() == Some("on");
+                let _ = call(&handle, "mute", &[JsValue::from_bool(on)]);
+                if let PhoneState::InCall {
+                    number,
+                    name,
+                    answered_at_ms,
+                    ..
+                } = state
+                {
+                    set_state(
+                        phone,
+                        PhoneState::InCall {
+                            number,
+                            name,
+                            answered_at_ms,
+                            muted: on,
+                        },
+                    );
+                }
+            }
+            Command::SetMic => {
+                remember_mic(phone, arg.clone());
+                if let Some(mic) = arg {
+                    let _ = call(&handle, "setMic", &[JsValue::from_str(&mic)]);
+                }
+            }
+            Command::Stop => {}
+        }
+    }
+
+    // --------------------------------------------------- ascoltatori ----
+
+    fn resume_audio() {
+        if let Some(audio) = with(|rt| rt.audio.clone())
+            && get(&audio, "state")
+                .and_then(|state| state.as_string())
+                .as_deref()
+                == Some("suspended")
+        {
+            let _ = call(&audio, "resume", &[]);
+        }
+    }
+
+    /// Clic sulla pagina (sblocco della suoneria e collegamenti da aprire
+    /// in una nuova scheda) e conferma di F5 con il telefono in uso.
+    fn listen() {
+        if with(|rt| std::mem::replace(&mut rt.listening, true)) {
+            return;
+        }
+        let global = global();
+        let Some(document) = document() else {
+            return;
+        };
+        let on_click = Closure::<dyn FnMut(JsValue)>::new(|event: JsValue| {
+            resume_audio();
+            guard_link(&event);
+        });
+        let on_unload = Closure::<dyn FnMut(JsValue)>::new(|event: JsValue| {
+            let busy = with(|rt| {
+                rt.leader
+                    && rt
+                        .phone
+                        .is_some_and(|phone| phone.state.get_untracked().busy())
+            });
+            if busy {
+                let _ = call(&event, "preventDefault", &[]);
+                set(&event, "returnValue", &JsValue::from_str(""));
+            }
+        });
+        let _ = call(
+            &document,
+            "addEventListener",
+            &[
+                JsValue::from_str("click"),
+                on_click.as_ref().unchecked_ref::<JsValue>().clone(),
+                JsValue::from_bool(true),
+            ],
+        );
+        let _ = call(
+            &global,
+            "addEventListener",
+            &[
+                JsValue::from_str("beforeunload"),
+                on_unload.as_ref().unchecked_ref::<JsValue>().clone(),
+            ],
+        );
+        with(|rt| {
+            rt.closures.push(on_click);
+            rt.closures.push(on_unload);
+        });
+    }
+
+    /// Con il telefono in uso in questa scheda, un collegamento interno si
+    /// apre in una nuova scheda (Ruling 2 del piano).
+    fn guard_link(event: &JsValue) {
+        let Some(state) =
+            with(|rt| rt.phone.filter(|_| rt.leader)).map(|phone| phone.state.get_untracked())
+        else {
+            return;
+        };
+        if !state.busy() {
+            return;
+        }
+        let flag = |key: &str| get(event, key).and_then(|value| value.as_bool()) == Some(true);
+        let button = get(event, "button")
+            .and_then(|value| value.as_f64())
+            .unwrap_or(0.0);
+        if flag("defaultPrevented")
+            || button != 0.0
+            || ["ctrlKey", "metaKey", "shiftKey", "altKey"]
+                .into_iter()
+                .any(flag)
+        {
+            return;
+        }
+        let Some(anchor) = get(event, "target")
+            .and_then(|target| call(&target, "closest", &[JsValue::from_str("a[href]")]))
+            .filter(|anchor| !anchor.is_null())
+        else {
+            return;
+        };
+        let attribute = |name: &str| {
+            call(&anchor, "getAttribute", &[JsValue::from_str(name)])
+                .and_then(|value| value.as_string())
+        };
+        let href = attribute("href").unwrap_or_default();
+        let target = attribute("target");
+        if keep_page(&state, &href, target.as_deref(), &location("origin")) {
+            let _ = call(event, "preventDefault", &[]);
+            let absolute = get(&anchor, "href")
+                .and_then(|value| value.as_string())
+                .unwrap_or(href);
+            let _ = call(
+                &global(),
+                "open",
+                &[JsValue::from_str(&absolute), JsValue::from_str("_blank")],
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -249,6 +1803,323 @@ mod tests {
         assert_eq!(
             MIRROR,
             "Il telefono nel browser è attivo in un'altra finestra."
+        );
+    }
+
+    #[test]
+    fn storage_key_and_value() {
+        assert_eq!(storage_key("acme", "u1"), "ygg-webphone:acme:u1");
+        let on = StoredPhone {
+            on: true,
+            mic: Some("mic-1".to_string()),
+        };
+        assert_eq!(stored_value(&on), r#"{"on":true,"mic":"mic-1"}"#);
+        assert_eq!(parse_stored(&stored_value(&on)), Some(on));
+        let off = StoredPhone {
+            on: false,
+            mic: None,
+        };
+        assert_eq!(stored_value(&off), r#"{"on":false,"mic":null}"#);
+        assert_eq!(parse_stored(&stored_value(&off)), Some(off));
+    }
+
+    /// In `localStorage` solo `on` e `mic` (Valori, Review Focus 4): un
+    /// valore con altri campi o di un'altra forma non si legge.
+    #[test]
+    fn stored_value_shape() {
+        assert_eq!(
+            parse_stored(r#"{"on":true}"#),
+            Some(StoredPhone {
+                on: true,
+                mic: None
+            })
+        );
+        for raw in [
+            r#"{"on":true,"mic":null,"password":"x"}"#,
+            r#"{"on":true,"realm":"asterisk"}"#,
+            r#"{"mic":"a"}"#,
+            r#"{"on":"si"}"#,
+            r#""on""#,
+            "on",
+            "",
+            "[]",
+        ] {
+            assert_eq!(parse_stored(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn ws_url_cases() {
+        assert_eq!(
+            ws_url("https:", "pbx.example.it:8443", "/acme/cti/sip"),
+            "wss://pbx.example.it:8443/acme/cti/sip"
+        );
+        assert_eq!(
+            ws_url("http:", "127.0.0.1:8090", "/acme/cti/sip"),
+            "ws://127.0.0.1:8090/acme/cti/sip"
+        );
+    }
+
+    #[test]
+    fn uris_cases() {
+        assert_eq!(
+            sip_uri("acme-100.web", "pbx.example.it"),
+            "sip:acme-100.web@pbx.example.it"
+        );
+        assert_eq!(
+            contact_uri("acme-100.web", "k3j9x0ab"),
+            "sip:acme-100.web@k3j9x0ab.invalid;transport=ws"
+        );
+    }
+
+    /// Dubbio J5 e Ruling 10 del piano.
+    #[test]
+    fn autostart_rules() {
+        let on = StoredPhone {
+            on: true,
+            mic: None,
+        };
+        let off = StoredPhone {
+            on: false,
+            mic: Some("m".to_string()),
+        };
+        for permission in [
+            MicPermission::Granted,
+            MicPermission::Denied,
+            MicPermission::Prompt,
+            MicPermission::Unknown,
+        ] {
+            assert!(!autostart(None, permission), "{permission:?}");
+            assert!(!autostart(Some(&off), permission), "{permission:?}");
+        }
+        assert!(!autostart(Some(&on), MicPermission::Denied));
+        assert!(!autostart(Some(&on), MicPermission::Prompt));
+        assert!(autostart(Some(&on), MicPermission::Granted));
+        assert!(autostart(Some(&on), MicPermission::Unknown));
+    }
+
+    #[test]
+    fn close_action_table() {
+        for code in [1000, 1001, 1006, 1011] {
+            assert_eq!(close_action(code), CloseAction::Retry, "{code}");
+        }
+        assert_eq!(close_action(4401), CloseAction::Login);
+        assert_eq!(close_action(4403), CloseAction::Forbidden);
+        assert_eq!(close_action(4409), CloseAction::Replaced);
+        assert_eq!(close_action(4410), CloseAction::DeviceGone);
+        assert_eq!(close_action(1008), CloseAction::Broken);
+    }
+
+    #[test]
+    fn end_text_table() {
+        assert_eq!(end_text("busy"), Some(ENDED_BUSY));
+        assert_eq!(end_text("rejected"), Some(ENDED_REJECTED));
+        assert_eq!(end_text("unavailable"), Some(ENDED_UNAVAILABLE));
+        assert_eq!(end_text("not_found"), Some(ENDED_NOT_FOUND));
+        assert_eq!(end_text("failed"), Some(ENDED_FAILED));
+        assert_eq!(end_text("canceled"), None);
+        assert_eq!(end_text("bye"), None);
+        // Una causa fuori elenco: il testo generico, mai il testo ricevuto.
+        assert_eq!(end_text("Request Terminated"), Some(ENDED_FAILED));
+    }
+
+    #[test]
+    fn unavailable_text_table() {
+        use WebPhoneUnavailable::*;
+        assert_eq!(unavailable_text(NoExtension), UNAVAILABLE_NO_EXTENSION);
+        assert_eq!(unavailable_text(Desk), UNAVAILABLE_NOT_ELIGIBLE);
+        assert_eq!(unavailable_text(NotNumeric), UNAVAILABLE_NOT_ELIGIBLE);
+        assert_eq!(unavailable_text(NotEnabled), UNAVAILABLE_NOT_ENABLED);
+        assert_eq!(unavailable_text(NotSecure), UNAVAILABLE_NOT_SECURE);
+        assert_eq!(unavailable_text(Network), UNAVAILABLE_NETWORK);
+    }
+
+    fn event(json: &str) -> PhoneEvent {
+        serde_json::from_str(json).unwrap_or_else(|error| panic!("{error}: {json}"))
+    }
+
+    #[test]
+    fn reduce_transitions() {
+        let mut state = PhoneState::Off;
+        for (json, expected) in [
+            (
+                r#"{"type":"state","state":"connecting"}"#,
+                PhoneState::Connecting,
+            ),
+            (
+                r#"{"type":"state","state":"registered"}"#,
+                PhoneState::Ready,
+            ),
+            (
+                r#"{"type":"incoming","number":"3331234567","name":"Anna"}"#,
+                PhoneState::Incoming {
+                    number: "3331234567".to_string(),
+                    name: "Anna".to_string(),
+                },
+            ),
+            (
+                r#"{"type":"accepted","at":1000.0}"#,
+                PhoneState::InCall {
+                    number: "3331234567".to_string(),
+                    name: "Anna".to_string(),
+                    answered_at_ms: 1000.0,
+                    muted: false,
+                },
+            ),
+        ] {
+            state = reduce(&state, &event(json));
+            assert_eq!(state, expected, "{json}");
+        }
+        // Una seconda chiamata durante quella aperta (486 dallo strato JS) e
+        // il rinnovo della registrazione non toccano la chiamata.
+        let in_call = state.clone();
+        for json in [
+            r#"{"type":"incoming","number":"101","name":""}"#,
+            r#"{"type":"state","state":"registered"}"#,
+            r#"{"type":"ringer","state":"blocked"}"#,
+            r#"{"type":"media","state":"failed"}"#,
+        ] {
+            assert_eq!(reduce(&in_call, &event(json)), in_call, "{json}");
+        }
+        state = reduce(&state, &event(r#"{"type":"ended","cause":"bye"}"#));
+        assert_eq!(state, PhoneState::Ready);
+
+        // In uscita: squilla, poi occupato.
+        let outgoing = PhoneState::Outgoing {
+            number: "0612345".to_string(),
+        };
+        assert_eq!(reduce(&outgoing, &event(r#"{"type":"ringing"}"#)), outgoing);
+        assert_eq!(
+            reduce(&outgoing, &event(r#"{"type":"ended","cause":"busy"}"#)),
+            PhoneState::Ready
+        );
+        assert_eq!(
+            reduce(&outgoing, &event(r#"{"type":"accepted","at":5.0}"#)),
+            PhoneState::InCall {
+                number: "0612345".to_string(),
+                name: String::new(),
+                answered_at_ms: 5.0,
+                muted: false,
+            }
+        );
+
+        // Chiusure di politica e registrazione fallita.
+        let ready = PhoneState::Ready;
+        for (json, expected) in [
+            (
+                r#"{"type":"state","state":"failed","code":4409}"#,
+                PhoneState::Error(PhoneError::Replaced),
+            ),
+            (
+                r#"{"type":"state","state":"failed","code":4403}"#,
+                PhoneState::Error(PhoneError::Forbidden),
+            ),
+            (
+                r#"{"type":"state","state":"failed","code":1008}"#,
+                PhoneState::Error(PhoneError::Broken),
+            ),
+            (
+                r#"{"type":"state","state":"failed","code":4410}"#,
+                PhoneState::Error(PhoneError::DeviceGone(WebPhoneUnavailable::NotEnabled)),
+            ),
+            (
+                r#"{"type":"state","state":"failed"}"#,
+                PhoneState::Error(PhoneError::Failed),
+            ),
+            (
+                r#"{"type":"state","state":"failed","code":4401}"#,
+                PhoneState::Off,
+            ),
+            (
+                r#"{"type":"state","state":"unregistered"}"#,
+                PhoneState::Off,
+            ),
+            (
+                r#"{"type":"state","state":"connecting","code":1006}"#,
+                PhoneState::Connecting,
+            ),
+            (
+                r#"{"type":"mic","state":"denied"}"#,
+                PhoneState::Error(PhoneError::MicDenied),
+            ),
+            (
+                r#"{"type":"mic","state":"missing"}"#,
+                PhoneState::Error(PhoneError::MicMissing),
+            ),
+            (r#"{"type":"mic","state":"granted"}"#, PhoneState::Ready),
+        ] {
+            assert_eq!(reduce(&ready, &event(json)), expected, "{json}");
+        }
+
+        // Eventi fuori contratto non si leggono.
+        for json in [
+            r#"{"type":"state","state":"strano"}"#,
+            r#"{"type":"message","text":"x"}"#,
+            r#"{"state":"registered"}"#,
+        ] {
+            assert!(serde_json::from_str::<PhoneEvent>(json).is_err(), "{json}");
+        }
+    }
+
+    /// Ruling 2 e PF5: con il telefono in squillo o in chiamata i
+    /// collegamenti interni si aprono in una nuova scheda.
+    #[test]
+    fn keep_page_rule() {
+        let origin = "https://pbx.example.it:8443";
+        let in_call = PhoneState::InCall {
+            number: "101".to_string(),
+            name: String::new(),
+            answered_at_ms: 0.0,
+            muted: false,
+        };
+        let incoming = PhoneState::Incoming {
+            number: "101".to_string(),
+            name: String::new(),
+        };
+        let outgoing = PhoneState::Outgoing {
+            number: "101".to_string(),
+        };
+        for state in [&in_call, &incoming, &outgoing] {
+            for href in [
+                "/acme/admin/me/phone",
+                "https://pbx.example.it:8443/acme/",
+                "https://pbx.example.it:8443",
+            ] {
+                assert!(keep_page(state, href, None, origin), "{state:?} {href}");
+                assert!(keep_page(state, href, Some(""), origin), "{href}");
+                assert!(keep_page(state, href, Some("_self"), origin), "{href}");
+            }
+            // Esterni, ancore, altri schemi e collegamenti con un'altra
+            // destinazione: nessun intervento.
+            for href in [
+                "https://example.com/acme/",
+                "https://pbx.example.it:8443.evil.com/",
+                "//example.com/x",
+                "#chiamate",
+                "mailto:a@example.com",
+                "tel:101",
+                "javascript:void(0)",
+                "",
+            ] {
+                assert!(!keep_page(state, href, None, origin), "{href}");
+            }
+            assert!(!keep_page(state, "/acme/", Some("_blank"), origin));
+        }
+        for state in [
+            PhoneState::Ready,
+            PhoneState::Off,
+            PhoneState::Connecting,
+            PhoneState::Error(PhoneError::Broken),
+        ] {
+            assert!(!keep_page(&state, "/acme/", None, origin), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn incoming_title_text() {
+        assert_eq!(
+            incoming_title("3331234567"),
+            "Chiamata in arrivo · 3331234567"
         );
     }
 

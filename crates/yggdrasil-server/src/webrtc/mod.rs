@@ -291,15 +291,16 @@ fn wants_sip(headers: &HeaderMap) -> bool {
 }
 
 /// Trasporto sicuro (§11.2 punto 7): TLS (diretto o da un proxy fidato) o
-/// client in loopback. Senza le estensioni della richiesta: non sicuro.
-fn secure(addr: Option<ClientAddr>, scheme: Option<ClientScheme>) -> bool {
+/// client in loopback. Senza le estensioni della richiesta: non sicuro. La
+/// usa anche `ui_webrtc_config` (spec 12 §17.2).
+pub(crate) fn secure(addr: Option<ClientAddr>, scheme: Option<ClientScheme>) -> bool {
     scheme == Some(ClientScheme::Https)
         || addr.is_some_and(|ClientAddr(ip)| canonical_ip(ip).is_loopback())
 }
 
 /// Il client è in una delle «Reti ammesse» (vuote: da qualsiasi indirizzo).
 /// Una rete illeggibile non ammette nessuno; un client sconosciuto nemmeno.
-fn network_allowed(networks: &[String], addr: Option<ClientAddr>) -> bool {
+pub(crate) fn network_allowed(networks: &[String], addr: Option<ClientAddr>) -> bool {
     if networks.is_empty() {
         return true;
     }

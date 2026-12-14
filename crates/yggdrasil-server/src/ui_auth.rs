@@ -2483,6 +2483,13 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.cti.voicemail_delete",
         probe_body: "tenant=acme&id=sonda",
     },
+    // Telefono nel browser (Fase 4, pezzo 12b, spec 12 §17.2).
+    UiServerFn {
+        path: "/api/ui_webrtc_config",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.webrtc_config",
+        probe_body: "tenant=acme",
+    },
 ];
 
 // La pagina «Il mio telefono» (Web CTI, Fase 4, pezzo 11); le server

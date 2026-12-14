@@ -79,7 +79,8 @@ pub fn path_param(name: &str) -> String {
 
 /// Guscio delle pagine del tenant del percorso: navigazione filtrata per i
 /// permessi dell'utente (dal contesto, messi dalla guardia), il tenant sotto
-/// il marchio e "Esci".
+/// il marchio e "Esci". Con `WebCti: Scrittura` crea il contesto del
+/// telefono nel browser ([`crate::webphone::WebPhone`]).
 #[component]
 pub fn TenantShell(children: Children) -> impl IntoView {
     let tenant = path_param("tenant");
@@ -93,6 +94,11 @@ pub fn TenantShell(children: Children) -> impl IntoView {
     // dal menu senza ricaricare).
     if let Some(state) = path_view {
         provide_context(state);
+    }
+    // Il telefono nel browser vive nel guscio del tenant (spec 12 §15.1),
+    // solo per chi può usare la Web CTI; nessun markup qui.
+    if permissions.web_cti >= AccessLevel::Scrittura {
+        crate::webphone::provide_web_phone(tenant.clone());
     }
     let password_href = Some(format!("/{tenant}/password"));
     let logout = move || view! { <TenantLogoutForm tenant=tenant.clone() /> };

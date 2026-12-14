@@ -26,6 +26,7 @@ use yggdrasil_server::events::model::{ExtensionDevices, ExtensionStateData, Exte
 use yggdrasil_server::services::astdb::{AstDb, AstDbFuture, DndOp, DndReply, HotDesk};
 use yggdrasil_server::services::audit;
 use yggdrasil_server::ui;
+use yggdrasil_server::{ClientAddr, ClientScheme};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, OutcomeKind, Party, PartyKind};
 use yggdrasil_telephony::cdr::store::insert_record;
 use yggdrasil_telephony::contacts::{
@@ -1701,4 +1702,256 @@ async fn overview_devices_and_browser_enabled() {
         .json();
     assert_eq!(view["browser_enabled"], false, "{view}");
     assert!(view["state"].is_null(), "{view}");
+}
+
+// ------------------------------------------- telefono nel browser (12b) ----
+
+/// Come [`call`], con l'indirizzo e lo schema del client nelle estensioni
+/// della richiesta, come li mette `client_addr_layer` (Ruling PF3 del 12b).
+async fn call_from(
+    env: &Env,
+    function: &str,
+    body: &str,
+    cookie: &str,
+    addr: Option<ClientAddr>,
+    scheme: Option<ClientScheme>,
+) -> Reply {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/{function}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::COOKIE, cookie)
+        .header(header::HOST, "pbx.example.it:8443")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    if let Some(addr) = addr {
+        request.extensions_mut().insert(addr);
+    }
+    if let Some(scheme) = scheme {
+        request.extensions_mut().insert(scheme);
+    }
+    let response = env.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    Reply {
+        status,
+        body: String::from_utf8(bytes.to_vec()).unwrap(),
+    }
+}
+
+fn loopback() -> Option<ClientAddr> {
+    Some(ClientAddr("127.0.0.1".parse().unwrap()))
+}
+
+fn remote() -> Option<ClientAddr> {
+    Some(ClientAddr("203.0.113.7".parse().unwrap()))
+}
+
+async fn set_ext(fx: &Fx, number: &str, set: Document) {
+    fx.tenant
+        .db
+        .collection::<Document>(EXTENSIONS_COLLECTION)
+        .update_one(doc! {"_id": number}, doc! {"$set": set})
+        .await
+        .unwrap();
+}
+
+/// `ui_webrtc_config` da `addr` con `scheme`: lo stato 200 e il JSON.
+async fn webrtc_config(
+    env: &Env,
+    cookie: &str,
+    addr: Option<ClientAddr>,
+    scheme: Option<ClientScheme>,
+) -> Value {
+    let reply = call_from(env, "ui_webrtc_config", "tenant=acme", cookie, addr, scheme).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.json()
+}
+
+fn unavailable(reason: &str) -> Value {
+    json!({"Unavailable": {"reason": reason}})
+}
+
+/// Spec 12 §17.2: i motivi nell'ordine di `WebPhoneUnavailable`, poi `Ok`
+/// con i campi del piano. `NotSecure` e `Network` con le regole dei punti 7
+/// e 9 del §11.2 applicate alla richiesta della server function.
+#[tokio::test]
+async fn webrtc_config_cases() {
+    let env = env().await;
+    let fx = &env.fx;
+
+    // Nessun interno: una risposta, non un errore (§17.2).
+    let (_, nobody) = user(&env, "senza", &[CTI], None).await;
+    assert_eq!(
+        webrtc_config(&env, &nobody, loopback(), None).await,
+        unavailable("NoExtension")
+    );
+
+    let (mario, cookie) = user(&env, "mario", &[CTI], Some("100")).await;
+    // Interno senza telefono nel browser, anche da una richiesta non sicura.
+    for (addr, scheme) in [(loopback(), None), (remote(), None)] {
+        assert_eq!(
+            webrtc_config(&env, &cookie, addr, scheme).await,
+            unavailable("NotEnabled")
+        );
+    }
+
+    // Postazione condivisa, col campo `webrtc` acceso prima (scrittura
+    // diretta in MongoDB, come il Ruling P6 di 12a).
+    yggdrasil_telephony::extension::set_webrtc(&fx.tenant.db, "100", true)
+        .await
+        .unwrap();
+    set_ext(fx, "100", doc! {"hot_desk": true}).await;
+    assert_eq!(
+        webrtc_config(&env, &cookie, loopback(), None).await,
+        unavailable("Desk")
+    );
+    set_ext(fx, "100", doc! {"hot_desk": false}).await;
+
+    // Numero con lettere, col browser scritto a mano.
+    extensions(fx, &["10a"]).await;
+    let (_, letters) = user(&env, "lettere", &[CTI], Some("10a")).await;
+    set_ext(fx, "10a", doc! {"webrtc": {"password": "B".repeat(32)}}).await;
+    assert_eq!(
+        webrtc_config(&env, &letters, loopback(), None).await,
+        unavailable("NotNumeric")
+    );
+
+    // Non HTTPS: client remoto senza schema; con HTTPS va.
+    assert_eq!(
+        webrtc_config(&env, &cookie, remote(), None).await,
+        unavailable("NotSecure")
+    );
+    assert_eq!(
+        webrtc_config(&env, &cookie, remote(), Some(ClientScheme::Http)).await,
+        unavailable("NotSecure")
+    );
+    assert!(
+        webrtc_config(&env, &cookie, remote(), Some(ClientScheme::Https))
+            .await
+            .get("Ok")
+            .is_some()
+    );
+
+    // Reti ammesse che escludono l'IP del client.
+    set_ext(fx, "100", doc! {"allowed_networks": ["10.0.0.0/8"]}).await;
+    assert_eq!(
+        webrtc_config(&env, &cookie, remote(), Some(ClientScheme::Https)).await,
+        unavailable("Network")
+    );
+    set_ext(fx, "100", doc! {"allowed_networks": ["203.0.113.0/24"]}).await;
+    assert!(
+        webrtc_config(&env, &cookie, remote(), Some(ClientScheme::Https))
+            .await
+            .get("Ok")
+            .is_some()
+    );
+    set_ext(fx, "100", doc! {"allowed_networks": []}).await;
+
+    // Pronto: i campi dei Produces.
+    let name = call(&env, "ui_cti_overview", "tenant=acme", &cookie)
+        .await
+        .json()["extension"]["name"]
+        .clone();
+    assert_eq!(
+        webrtc_config(&env, &cookie, loopback(), None).await,
+        json!({"Ok": {
+            "ws_path": "/acme/cti/sip",
+            "user": "acme-100.web",
+            "extension": "100",
+            "display_name": name,
+            "register_expires": 120,
+            "user_id": mario,
+        }})
+    );
+}
+
+/// Review Focus 4: nessuna password del dispositivo né realm nella risposta.
+#[tokio::test]
+async fn webrtc_config_no_secret() {
+    let env = env().await;
+    let fx = &env.fx;
+    let (_, cookie) = user(&env, "mario", &[CTI], Some("100")).await;
+    yggdrasil_telephony::extension::set_webrtc(&fx.tenant.db, "100", true)
+        .await
+        .unwrap();
+    let stored = fx
+        .tenant
+        .db
+        .collection::<Document>(EXTENSIONS_COLLECTION)
+        .find_one(doc! {"_id": "100"})
+        .await
+        .unwrap()
+        .unwrap();
+    let password = stored
+        .get_document("webrtc")
+        .unwrap()
+        .get_str("password")
+        .unwrap()
+        .to_string();
+    let sip_password = stored
+        .get_str("sip_password")
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(password.len(), 32);
+    let reply = call_from(
+        &env,
+        "ui_webrtc_config",
+        "tenant=acme",
+        &cookie,
+        loopback(),
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.json().get("Ok").is_some(), "{}", reply.body);
+    assert!(!reply.body.contains(&password), "{}", reply.body);
+    if !sip_password.is_empty() {
+        assert!(!reply.body.contains(&sip_password), "{}", reply.body);
+    }
+    let lower = reply.body.to_lowercase();
+    assert!(!lower.contains("realm"), "{}", reply.body);
+    assert!(!lower.contains("asterisk"), "{}", reply.body);
+    assert!(!lower.contains("password"), "{}", reply.body);
+}
+
+/// La guardia di sempre: 401 senza sessione, 403 senza `WebCti: Scrittura`.
+#[tokio::test]
+async fn webrtc_config_401_403() {
+    let env = env().await;
+    let anonymous = call_from(
+        &env,
+        "ui_webrtc_config",
+        "tenant=acme",
+        "",
+        loopback(),
+        None,
+    )
+    .await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        anonymous.body
+    );
+    let (_, reader) = user(
+        &env,
+        "lettore",
+        &[(Module::WebCti, Level::Lettura)],
+        Some("100"),
+    )
+    .await;
+    let refused = call_from(
+        &env,
+        "ui_webrtc_config",
+        "tenant=acme",
+        &reader,
+        loopback(),
+        None,
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(refused.json().get("Ok").is_none(), "{}", refused.body);
 }
