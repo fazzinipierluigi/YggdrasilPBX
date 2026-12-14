@@ -540,6 +540,15 @@ pub async fn delete_extension(
     if !deleted {
         return Err(ServiceError::NotFound);
     }
+    // Il telefono nel browser (o il titolare) sparisce con l'interno: il
+    // proxy SIP chiude la connessione entro 5 s invece di aspettare la
+    // rilettura periodica (spec §11.8).
+    if extension.webrtc.is_some() || extension.user_id.is_some() {
+        state
+            .services
+            .events()
+            .credentials_changed(tenant.slug.as_str());
+    }
     super::queue_agents::remove_deleted(state, tenant, number, &agent_of).await;
     super::follow_me::forget(state, tenant, number).await;
     super::presence::forget(state, tenant, number).await;

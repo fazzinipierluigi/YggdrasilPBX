@@ -1086,6 +1086,15 @@ async fn closes_4410_on_relink_and_off() {
     set_extension(&s.fx, "166", doc! {"hot_desk": true}).await;
     notice(&s.fx);
     expect_gone(&mut ws).await;
+
+    // Interno cancellato dal servizio: l'avviso lo manda lui, senza `notice`
+    // (spec §11.8).
+    set_extension(&s.fx, "166", doc! {"hot_desk": false}).await;
+    let mut ws = open(&s, &s.mario_cookie).await;
+    yggdrasil_server::services::extensions::delete_extension(&s.fx.state, &s.fx.tenant, "166")
+        .await
+        .unwrap();
+    expect_gone(&mut ws).await;
 }
 
 /// Asterisk spento, assente o che chiude a metà: 1011
