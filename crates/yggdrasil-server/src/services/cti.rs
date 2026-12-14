@@ -349,15 +349,65 @@ fn date_of(call: &Value, key: &str) -> Option<DateTime> {
         .and_then(|text| DateTime::parse_rfc3339_str(text).ok())
 }
 
+/// Gli interni di un elenco `transferred_out`/`transferred_in`
+/// dell'istantanea (vuoto se il campo manca, come nei payload vecchi).
+fn transfer_list<'a>(call: &'a Value, key: &str) -> Vec<&'a str> {
+    call.get(key)
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
 /// Verso e altra parte di una chiamata dell'istantanea, dal proprio
-/// interno: se `own` chiama, l'altra parte è chi è chiamato; altrimenti chi
-/// chiama.
+/// interno: se `own` chiama il verso è in uscita, altrimenti in entrata.
+/// L'altra parte è chi è davvero in linea con `own` (spec §8.5): dopo un
+/// trasferimento chi chiama e chi è chiamato restano quelli dello storico,
+/// quindi conta prima l'ultimo interno entrato da un trasferimento
+/// (`transferred_in`), poi chi chiama o è chiamato; in ogni caso né `own` né
+/// chi è uscito trasferendo (`transferred_out`). Senza candidati (per esempio
+/// un trasferimento verso un numero esterno) resta la regola di prima.
 fn sides(call: &Value, own: &str) -> (CtiDirection, CtiParty) {
-    if is_own_party(call.get("caller"), own) {
-        (CtiDirection::Out, party_of_json(call.get("callee")))
+    let own_calls = is_own_party(call.get("caller"), own);
+    let direction = if own_calls {
+        CtiDirection::Out
     } else {
-        (CtiDirection::In, party_of_json(call.get("caller")))
+        CtiDirection::In
+    };
+    let fallback = || {
+        if own_calls {
+            party_of_json(call.get("callee"))
+        } else {
+            party_of_json(call.get("caller"))
+        }
+    };
+    let gone = transfer_list(call, "transferred_out");
+    let joined = transfer_list(call, "transferred_in");
+    if gone.is_empty() && joined.is_empty() {
+        return (direction, fallback());
     }
+    let present = |number: &str| number != own && !gone.contains(&number);
+    let from_transfer = joined
+        .iter()
+        .rev()
+        .find(|number| present(number))
+        .map(|number| CtiParty {
+            kind: "extension".to_string(),
+            number: Some((*number).to_string()),
+            name: None,
+        });
+    let from_history = || {
+        ["caller", "callee"]
+            .into_iter()
+            .filter_map(|key| call.get(key))
+            .find(|party| {
+                let extension = party.get("kind").and_then(Value::as_str) == Some("extension");
+                let number = party.get("number").and_then(Value::as_str).unwrap_or("");
+                !extension || present(number)
+            })
+            .map(|party| party_of_json(Some(party)))
+    };
+    let other = from_transfer.or_else(from_history).unwrap_or_else(fallback);
+    (direction, other)
 }
 
 fn cti_call(view: ControlledCallView, own: &str) -> CtiCall {
@@ -792,6 +842,60 @@ mod tests {
         assert!(!valid_id("a/b"));
         assert!(!valid_id(""));
         assert!(!valid_id("è"));
+    }
+
+    /// Dopo un trasferimento l'altra parte è chi è davvero in linea, non chi
+    /// è uscito trasferendo (spec §8.5): 212 chiama 213 e trasferisce 213 a
+    /// 214, come nella prova f4m.
+    #[test]
+    fn sides_after_transfer_show_who_is_on_the_line() {
+        let extension = |n: &str| json!({"kind": "extension", "number": n});
+        let other = |call: &Value, own: &str| sides(call, own).1.number;
+        let plain = json!({
+            "caller": extension("212"),
+            "callee": extension("213"),
+            "answered_by": "213",
+        });
+        assert_eq!(sides(&plain, "212").0, CtiDirection::Out);
+        assert_eq!(other(&plain, "212").as_deref(), Some("213"));
+        assert_eq!(sides(&plain, "213").0, CtiDirection::In);
+        assert_eq!(other(&plain, "213").as_deref(), Some("212"));
+
+        let mut handed = plain.clone();
+        handed["transferred_out"] = json!(["212"]);
+        handed["transferred_in"] = json!(["214"]);
+        // Chi era chiamato vede la destinazione del trasferimento.
+        let (direction, party) = sides(&handed, "213");
+        assert_eq!(direction, CtiDirection::In);
+        assert_eq!(party.kind, "extension");
+        assert_eq!(party.number.as_deref(), Some("214"));
+        // La destinazione vede chi le è stato passato, non chi ha trasferito.
+        assert_eq!(sides(&handed, "214").0, CtiDirection::In);
+        assert_eq!(other(&handed, "214").as_deref(), Some("213"));
+
+        // 214 la passa a sua volta a 215: 213 vede 215, 215 vede 213.
+        let mut again = handed.clone();
+        again["transferred_out"] = json!(["212", "214"]);
+        again["transferred_in"] = json!(["215"]);
+        assert_eq!(other(&again, "213").as_deref(), Some("215"));
+        assert_eq!(other(&again, "215").as_deref(), Some("213"));
+
+        // Chi è chiamato trasferisce chi chiama: chi chiama vede la
+        // destinazione e resta in uscita.
+        let mut back = plain.clone();
+        back["transferred_out"] = json!(["213"]);
+        back["transferred_in"] = json!(["214"]);
+        assert_eq!(sides(&back, "212").0, CtiDirection::Out);
+        assert_eq!(other(&back, "212").as_deref(), Some("214"));
+        assert_eq!(other(&back, "214").as_deref(), Some("212"));
+
+        // Un chiamante esterno trasferito resta l'altra parte per chi riceve.
+        let mut external = handed.clone();
+        external["caller"] = json!({"kind": "external", "number": "0612345678"});
+        external["transferred_out"] = json!(["213"]);
+        let party = sides(&external, "214").1;
+        assert_eq!(party.kind, "external");
+        assert_eq!(party.number.as_deref(), Some("0612345678"));
     }
 
     fn call_data(caller: &str, callee: &str, answered_by: Option<&str>) -> Value {

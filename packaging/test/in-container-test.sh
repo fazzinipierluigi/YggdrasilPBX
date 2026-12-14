@@ -23255,7 +23255,7 @@ f4m_cleanup_old() {
 # f4m_restore: pulizia anche se un controllo fallisce (restore_on_exit):
 # client fermati, telefoni fermati, impostazioni della directory ripristinate,
 # legami degli interni tolti, utenti, ruoli, contatti e interni cancellati,
-# file /root/f4m-* tolti (lezioni T8-2 e T8-3 della f4l: chi non
+# file /root/f4m-* e cartella $f4m_tmp tolti (lezioni T8-2 e T8-3 della f4l: chi non
 # riesce resta alla prova successiva, che comincia con f4m_cleanup_old).
 f4m_restore() {
     local n
@@ -23273,6 +23273,8 @@ f4m_restore() {
     for n in /root/f4m-* /root/ui-f4m-*; do
         [ "$n" = "$f4m_directory_file" ] || rm -f "$n"
     done
+    # PIN della casella, password SIP, audit e log della sezione.
+    rm -rf "$f4m_tmp"
     return 0
 }
 
@@ -23501,8 +23503,11 @@ check "nessuna cifra del numero di B ($f4m_ext_b) nei messaggi ricevuti da f4m-m
 
 echo "-- 8. ambito: la chiamata fra $f4m_ext_b e $f4m_ext_c è aperta; ui_cti_hangup di f4m-mario con il suo id -> «$f4m_msg_gone» e la chiamata resta; la panoramica di f4m-anna la mostra; il riaggancio di f4m-anna la chiude"
 wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1' || f4m_fn anna ui_cti_overview "" >/dev/null
-check "la panoramica di f4m-anna mostra la chiamata in corso (la sua) entro 20 s" \
-    wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking"'
+# Dopo il trasferimento cieco chi chiama e chi è chiamato restano 212 e 213
+# (come nello storico), ma l'altra parte di f4m-anna è chi è in linea con lei:
+# $f4m_ext_c, entrato con il trasferimento (spec §8.5).
+check "la panoramica di f4m-anna mostra la chiamata in corso con $f4m_ext_c entro 20 s" \
+    wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking" and d["calls"][0]["other"]["number"] == "'"$f4m_ext_c"'"'
 ui_status=$(f4m_fn anna ui_cti_overview "")
 f4m_call_bc=$(f4m_fn_get 'd["calls"][0]["id"]')
 check "ui_cti_overview di f4m-anna -> 200 con l'id della chiamata (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4m_call_bc"
