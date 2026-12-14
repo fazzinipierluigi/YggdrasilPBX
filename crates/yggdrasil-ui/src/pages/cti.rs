@@ -89,6 +89,9 @@ const POLL_CLOSED: Duration = Duration::from_secs(10);
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
 /// Lunghezza massima di un numero nella composizione e nel trasferimento.
 const NUMBER_MAX: &str = "40";
+/// Lunghezza massima delle ricerche di contatti e storico: oltre, il server
+/// risponde «Filtro non valido.» (`services::cti::MAX_SEARCH`).
+const SEARCH_MAX: &str = "40";
 
 /// Periodi dello storico: valore della server function ed etichetta.
 const PERIODS: [(&str, &str); 4] = [
@@ -365,7 +368,7 @@ fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
 
     let forbidden = Memo::new(move |_| link.get() == Link::Forbidden);
     let description = match &initial.extension {
-        Some(ext) => fill(texts::INTERNAL_PARTY, &[&ext.number, &ext.name]),
+        Some(ext) => texts::other_label("extension", Some(&ext.number), Some(&ext.name)),
         None => texts::NO_EXTENSION_SUBTITLE.to_string(),
     };
     let with_extension = initial.extension.is_some();
@@ -1066,17 +1069,25 @@ fn CallsCard(cti: Cti) -> impl IntoView {
     };
     Effect::new(move |_| done(command.value().get()));
     Effect::new(move |_| done(transfer.value().get()));
+    // La composizione si svuota solo dopo una chiamata partita da lei
+    // (§8.6): un click-to-call da contatti, storico o segreteria lascia il
+    // numero che si stava scrivendo.
+    let from_dial_box = StoredValue::new(false);
     Effect::new(move |_| match cti.dial.value().get() {
         Some(Ok(())) => {
-            number.set(String::new());
+            if from_dial_box.get_value() {
+                number.set(String::new());
+            }
+            from_dial_box.set_value(false);
             error.set(None);
         }
-        Some(Err(failure))
-            if failure.message != SESSION_MISSING && failure.message != ACCESS_DENIED =>
-        {
-            error.set(Some(failure));
+        Some(Err(failure)) => {
+            from_dial_box.set_value(false);
+            if failure.message != SESSION_MISSING && failure.message != ACCESS_DENIED {
+                error.set(Some(failure));
+            }
         }
-        _ => {}
+        None => {}
     });
     let dialing = cti.dial.pending();
     let submit = move |event: leptos::ev::SubmitEvent| {
@@ -1085,6 +1096,7 @@ fn CallsCard(cti: Cti) -> impl IntoView {
         if to.is_empty() || !cti.hydrated.get_untracked() || dialing.get_untracked() {
             return;
         }
+        from_dial_box.set_value(true);
         cti.dial.dispatch(to);
     };
     let transfer_call = RwSignal::new(String::new());
@@ -1305,7 +1317,7 @@ fn TransferDialog(
                     <DialogBody>
                         <DialogHeader>
                             <DialogTitle>{texts::TRANSFER_TITLE}</DialogTitle>
-                            <DialogDescription>{texts::DIAL_PLACEHOLDER}</DialogDescription>
+                            <DialogDescription>{texts::TRANSFER_DESCRIPTION}</DialogDescription>
                         </DialogHeader>
                         <Field class="gap-2">
                             <FieldLabel html_for="cti-transfer-to">{texts::TRANSFER_TO}</FieldLabel>
@@ -1332,7 +1344,9 @@ fn TransferDialog(
                             <Button
                                 attr:r#type="button"
                                 attr:data-dialog-close=use_dialog_trigger_id()
-                                attr:disabled=move || !cti.hydrated.get() || transfer.pending().get()
+                                attr:disabled=move || {
+                                    !cti.hydrated.get() || transfer.pending().get() || to.with(|to| to.trim().is_empty())
+                                }
                                 on:click=send
                             >
                                 {texts::ACTION_TRANSFER}
@@ -1462,6 +1476,7 @@ fn ContactsTab(cti: Cti) -> impl IntoView {
                 autocomplete="off"
                 bind_value=typed
                 attr:aria-label=texts::SEARCH_CONTACTS
+                attr:maxlength=SEARCH_MAX
             />
             <Tabs default_value="shared" class="w-full gap-2">
                 <TabsList>
@@ -1846,6 +1861,7 @@ fn HistoryTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
                     bind_value=typed
                     attr:aria-label=texts::SEARCH_HISTORY
                     attr:inputmode="tel"
+                    attr:maxlength=SEARCH_MAX
                 />
             </div>
             {move || error.get().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}

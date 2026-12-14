@@ -1556,7 +1556,40 @@ async fn page_renders_for_web_cti() {
     // Composizione: tastiera telefonica e al più 40 caratteri.
     assert!(html.contains("inputmode=\"tel\""), "{html}");
     assert!(html.contains("maxlength=\"40\""), "{html}");
+    // Al più 40 caratteri anche nelle ricerche di contatti e storico (oltre,
+    // «Filtro non valido.»), oltre a composizione e trasferimento.
+    for search in [text::SEARCH_CONTACTS, text::SEARCH_HISTORY] {
+        let input = html
+            .split("<input")
+            .find(|tag| tag.contains(&format!("aria-label=\"{search}\"")))
+            .unwrap_or_else(|| panic!("ricerca {search}: {html}"));
+        let tag = input.split('>').next().unwrap();
+        assert!(tag.contains("maxlength=\"40\""), "{search}: {tag}");
+    }
+    // Il dialogo di trasferimento ha una descrizione sua, non il segnaposto.
+    let transfer = text::TRANSFER_DESCRIPTION.replace('\'', "&#x27;");
+    assert!(
+        html.contains(text::TRANSFER_DESCRIPTION) || html.contains(&transfer),
+        "{html}"
+    );
     assert_no_native_controls(html);
+
+    // Interno senza nome: nessun separatore in coda nell'intestazione.
+    env.fx
+        .tenant
+        .db
+        .collection::<mongodb::bson::Document>("extensions")
+        .update_one(
+            mongodb::bson::doc! {"_id": "101"},
+            mongodb::bson::doc! {"$set": {"display_name": ""}},
+        )
+        .await
+        .unwrap();
+    let (_, cookie) = user(&env, "anna", &[CTI], Some("101")).await;
+    let reply = page(&env, "/acme/admin/me/phone", &cookie).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(reply.body.contains("Interno 101"), "{}", reply.body);
+    assert!(!reply.body.contains("Interno 101 · "), "{}", reply.body);
 }
 
 /// Senza `WebCti: Scrittura` la pagina risponde come le altre pagine con

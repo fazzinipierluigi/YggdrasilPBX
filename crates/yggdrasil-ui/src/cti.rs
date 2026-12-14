@@ -77,6 +77,8 @@ pub const CONSULTATION_WITH: &str = "Consultazione con {}";
 pub const CONSULTATION_ANSWERED: &str = "risponde";
 /// `{}` nell'ordine: numero e nome dell'interno.
 pub const INTERNAL_PARTY: &str = "Interno {} · {}";
+/// Un interno senza nome; `{}`: il numero.
+pub const INTERNAL_NUMBER: &str = "Interno {}";
 
 pub const ACTION_HANGUP: &str = "Riaggancia";
 pub const ACTION_HOLD: &str = "Metti in attesa";
@@ -89,6 +91,8 @@ pub const ACTION_TRANSFER_CANCEL: &str = "Annulla il trasferimento";
 
 pub const TRANSFER_TITLE: &str = "Trasferisci la chiamata";
 pub const TRANSFER_TO: &str = "Trasferisci a";
+pub const TRANSFER_DESCRIPTION: &str =
+    "Scrivi il numero o l'interno a cui passare la chiamata, poi scegli quando.";
 /// Trasferimento `blind`, la scelta predefinita.
 pub const TRANSFER_BLIND: &str = "Subito";
 /// Trasferimento `attended`: prima si parla con la destinazione.
@@ -140,6 +144,9 @@ pub const FILTER_DIRECTION: &str = "Direzione";
 pub const OUTCOME_NO_ANSWER: &str = "Senza risposta";
 pub const SEARCH_HISTORY: &str = "Cerca un numero";
 pub const COL_WHEN: &str = "Quando";
+/// Quando di oggi e di ieri; `{}`: l'ora («10:42»).
+pub const TODAY_AT: &str = "oggi {}";
+pub const YESTERDAY_AT: &str = "ieri {}";
 pub const COL_OUTCOME: &str = "Esito";
 pub const HISTORY_RECEIVED: &str = "Ricevuta";
 pub const HISTORY_MADE: &str = "Fatta";
@@ -397,8 +404,8 @@ pub fn relative_day(ts: &str, now: &str) -> String {
     let today = (current + offset).div_euclid(86_400);
     let time = format!("{:02}:{:02}", seconds / 3600, seconds % 3600 / 60);
     match today - day {
-        0 => format!("oggi {time}"),
-        1 => format!("ieri {time}"),
+        0 => fill(TODAY_AT, &[&time]),
+        1 => fill(YESTERDAY_AT, &[&time]),
         _ => {
             let (year, month, date) = civil_from_days(day);
             format!("{date:02}/{month:02}/{year} {time}")
@@ -421,7 +428,7 @@ pub fn other_label(kind: &str, number: Option<&str>, name: Option<&str>) -> Stri
     let name = name.map(str::trim).filter(|value| !value.is_empty());
     match (kind, number, name) {
         ("extension", Some(number), Some(name)) => fill(INTERNAL_PARTY, &[number, name]),
-        ("extension", Some(number), None) => format!("Interno {number}"),
+        ("extension", Some(number), None) => fill(INTERNAL_NUMBER, &[number]),
         (_, Some(number), Some(name)) => format!("{name} · {number}"),
         (_, Some(number), None) => number.to_string(),
         (_, None, Some(name)) => name.to_string(),
@@ -616,6 +623,15 @@ mod tests {
             "Interno 167 · Anna Bianchi"
         );
         assert_eq!(other_label("extension", Some("167"), None), "Interno 167");
+        // Nome vuoto: nessun separatore in coda (intestazione della pagina).
+        assert_eq!(
+            other_label("extension", Some("100"), Some("")),
+            "Interno 100"
+        );
+        assert_eq!(
+            other_label("extension", Some("100"), Some("  ")),
+            "Interno 100"
+        );
         assert_eq!(
             other_label("external", Some("+390212345678"), Some("Mario Rossi")),
             "Mario Rossi · +390212345678"
