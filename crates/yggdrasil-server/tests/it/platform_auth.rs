@@ -1,19 +1,22 @@
+//! Autenticazione di piattaforma: la guardia sulle rotte protette e il
+//! login con la server function `POST /api/platform_login`.
+
 use crate::common;
+use crate::common::ui::{platform_login, server_fn_post, set_cookie_of};
 
 use axum::Router;
 use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use tower::ServiceExt;
 use yggdrasil_auth::platform_admin::create_platform_admin;
 use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, create_session};
 use yggdrasil_server::AppState;
 use yggdrasil_server::platform_auth::{
-    PLATFORM_SESSION_COOKIE_NAME, PlatformAdminId, authenticate_platform_admin, platform_login,
-    platform_logout,
+    PLATFORM_SESSION_COOKIE_NAME, PlatformAdminId, authenticate_platform_admin,
 };
 
 async fn echo_admin_id(
@@ -22,20 +25,14 @@ async fn echo_admin_id(
     id
 }
 
+/// `/platform/whoami` dietro la guardia di piattaforma.
 fn test_router(state: AppState) -> Router {
-    // Ordine intenzionale: `.layer()` avvolge SOLO le rotte già registrate
-    // al momento della chiamata (documentato in axum: "routes added after
-    // layer is called will not have the middleware added"). Per questo
-    // /platform/whoami è protetta e /platform/login e /platform/logout,
-    // aggiunte dopo, non lo sono — non riordinare queste chiamate.
     Router::new()
         .route("/platform/whoami", get(echo_admin_id))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             authenticate_platform_admin,
         ))
-        .route("/platform/login", post(platform_login))
-        .route("/platform/logout", post(platform_logout))
         .with_state(state)
 }
 
@@ -72,26 +69,11 @@ async fn login_then_authenticated_request_succeeds() {
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await
         .unwrap();
-    let router = test_router(state);
+    let router = test_router(state.clone());
 
-    let login_request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/platform/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("username=root&password=password123"))
-        .unwrap();
-    let login_response = router.clone().oneshot(login_request).await.unwrap();
+    let login_response = platform_login(&state, "root", "password123").await;
     assert_eq!(login_response.status(), StatusCode::OK);
-    let header_str = login_response
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let header_str = set_cookie_of(&login_response, PLATFORM_SESSION_COOKIE_NAME).unwrap();
     assert!(header_str.contains("HttpOnly"));
     assert!(header_str.contains("Secure"));
     assert!(header_str.contains("SameSite=Strict"));
@@ -137,18 +119,8 @@ async fn login_with_wrong_password_returns_401() {
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await
         .unwrap();
-    let router = test_router(state);
 
-    let request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/platform/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("username=root&password=wrong"))
-        .unwrap();
-    let response = router.oneshot(request).await.unwrap();
+    let response = platform_login(&state, "root", "wrong").await;
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
@@ -160,37 +132,16 @@ async fn platform_login_unknown_username_returns_same_401_as_wrong_password() {
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await
         .unwrap();
-    let router = test_router(state);
 
     // Username sconosciuto: il login deve rispondere come una password sbagliata
     // su un utente esistente, senza rivelare quali username esistono.
-    let unknown_request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/platform/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(
-            "username=ghost&password=password123",
-        ))
-        .unwrap();
-    let unknown_response = router.clone().oneshot(unknown_request).await.unwrap();
+    let unknown_response = platform_login(&state, "ghost", "password123").await;
     let unknown_status = unknown_response.status();
     let unknown_body = axum::body::to_bytes(unknown_response.into_body(), usize::MAX)
         .await
         .unwrap();
 
-    let wrong_request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/platform/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from("username=root&password=wrong"))
-        .unwrap();
-    let wrong_response = router.oneshot(wrong_request).await.unwrap();
+    let wrong_response = platform_login(&state, "root", "wrong").await;
     let wrong_status = wrong_response.status();
     let wrong_body = axum::body::to_bytes(wrong_response.into_body(), usize::MAX)
         .await
@@ -253,22 +204,6 @@ async fn tampered_platform_cookie_is_rejected_and_removed() {
     assert!(removal.contains("Path=/"));
 }
 
-fn platform_login_request(headers: &[(&str, &str)]) -> axum::http::Request<axum::body::Body> {
-    let mut request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/platform/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        );
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    request
-        .body(axum::body::Body::from("username=root&password=password123"))
-        .unwrap()
-}
-
 /// Login CSRF sulla piattaforma: `Origin` di un altro sito → 403 senza
 /// cookie né sessione; dalla stessa origine il login riesce.
 #[tokio::test]
@@ -278,16 +213,15 @@ async fn cross_site_platform_login_post_is_rejected() {
     create_platform_admin(&state.mongo.control(), "Root", "root", None, "password123")
         .await
         .unwrap();
-    let router = test_router(state.clone());
+    let body = "username=root&password=password123";
 
-    let response = router
-        .clone()
-        .oneshot(platform_login_request(&[
-            ("origin", "https://evil.example"),
-            ("host", "localhost"),
-        ]))
-        .await
-        .unwrap();
+    let response = server_fn_post(
+        &state,
+        "/api/platform_login",
+        body,
+        &[("origin", "https://evil.example"), ("host", "localhost")],
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(
         response
@@ -304,14 +238,17 @@ async fn cross_site_platform_login_post_is_rejected() {
         .unwrap();
     assert_eq!(sessions, 0);
 
-    let response = router
-        .oneshot(platform_login_request(&[
+    let response = server_fn_post(
+        &state,
+        "/api/platform_login",
+        body,
+        &[
             ("origin", "http://localhost"),
             ("host", "localhost"),
             ("sec-fetch-site", "same-origin"),
-        ]))
-        .await
-        .unwrap();
+        ],
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         response

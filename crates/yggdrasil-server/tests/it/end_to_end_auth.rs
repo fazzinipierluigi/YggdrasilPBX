@@ -13,7 +13,6 @@ use tower::ServiceExt;
 use yggdrasil_acl::EffectiveRoles;
 use yggdrasil_server::AppState;
 use yggdrasil_server::auth::authenticate_tenant_user;
-use yggdrasil_server::login::tenant_login;
 use yggdrasil_server::setup::wizard_router;
 use yggdrasil_server::{mount_with_tenant_prefix, resolve_tenant};
 
@@ -24,9 +23,8 @@ async fn echo_role_count(
 }
 
 fn full_router(state: AppState) -> Router {
-    // Protetta da authenticate_tenant_user (richiede sessione valida); il
-    // layer è applicato SOLO a questo sotto-router, prima del merge con le
-    // rotte pubbliche, quindi non copre mai /login.
+    // Protetta da authenticate_tenant_user (richiede sessione valida). Il
+    // login passa dalla server function `/api/tenant_login`.
     let protected =
         Router::new()
             .route("/whoami", get(echo_role_count))
@@ -34,10 +32,7 @@ fn full_router(state: AppState) -> Router {
                 state.clone(),
                 authenticate_tenant_user,
             ));
-    // Pubblica: nessuna sessione richiesta per autenticarsi.
-    let public = Router::new().route("/login", axum::routing::post(tenant_login));
-
-    let tenant_routes = mount_with_tenant_prefix(protected.merge(public))
+    let tenant_routes = mount_with_tenant_prefix(protected)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             resolve_tenant,
@@ -104,29 +99,8 @@ async fn full_wizard_then_login_then_authorized_request() {
         StatusCode::OK
     );
 
-    let login = axum::http::Request::builder()
-        .method("POST")
-        .uri("/acme/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(
-            "username=mrossi&password=password123",
-        ))
-        .unwrap();
-    let login_response = oneshot(router.clone(), login).await;
-    assert_eq!(login_response.status(), StatusCode::OK);
-    let cookie_header = login_response
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
+    let cookie_header =
+        common::ui::tenant_login_cookie(&state, "acme", "mrossi", "password123").await;
 
     let whoami = axum::http::Request::builder()
         .uri("/acme/whoami")

@@ -128,13 +128,15 @@ install_demo() {
     say "pronto"
 }
 
-# api_login: la sessione di mrossi, aperta una volta sola. Il cookie di
-# sessione è Secure ma curl lo riceviamo a mano, senza Origin.
+# api_login: la sessione di mrossi, aperta una volta sola con la server
+# function di login. Il cookie di sessione è Secure ma curl lo riceviamo a
+# mano, senza Origin.
 api_session=
 api_login() {
     if [ -z "$api_session" ]; then
-        api_session=$(curl -si --max-time 15 -d "username=mrossi&password=$DEMO_PASSWORD" \
-            "http://127.0.0.1:$DEMO_PORT/$DEMO_TENANT/login" | tr -d '\r' |
+        api_session=$(curl -si --max-time 15 -H 'Accept: application/json' \
+            -d "tenant=$DEMO_TENANT&username=mrossi&password=$DEMO_PASSWORD" \
+            "http://127.0.0.1:$DEMO_PORT/api/tenant_login" | tr -d '\r' |
             sed -n 's/^set-cookie: \(ygg_session=[^;]*\).*/\1/Ip' | head -n1)
         [ -n "$api_session" ] || { echo "login di mrossi fallito" >&2; exit 1; }
     fi

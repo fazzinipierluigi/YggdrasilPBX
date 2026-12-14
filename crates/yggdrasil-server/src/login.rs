@@ -1,11 +1,10 @@
+//! Login e logout del tenant (server function della UI) e le parti comuni
+//! con il login della piattaforma: verifica delle credenziali, cookie di
+//! sessione, errori.
+
 use crate::auth::SESSION_COOKIE_NAME;
-use crate::tenant::TenantContext;
-use axum::Form;
-use axum::extract::{Extension, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
-use serde::Deserialize;
+use axum_extra::extract::cookie::Cookie;
 use std::time::Duration;
 use yggdrasil_auth::session::{
     Session, TENANT_SESSIONS_COLLECTION, create_session, delete_session, session_cookie_value,
@@ -13,14 +12,11 @@ use yggdrasil_auth::session::{
 };
 use yggdrasil_auth::user::{find_user_by_username, set_last_login_at};
 use yggdrasil_auth::{DUMMY_PASSWORD_HASH, verify_password};
+// Messaggio di credenziali non valide (utente inesistente o password
+// sbagliata: stesso testo, nessuna enumerazione).
+use yggdrasil_ui::server::INVALID_CREDENTIALS;
 
 pub(crate) const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-#[derive(Debug, Deserialize)]
-pub struct TenantLoginForm {
-    pub username: String,
-    pub password: String,
-}
 
 /// Segnala al rilevamento un login fallito per credenziali non valide, con
 /// l'IP del client. Gli altri errori non contano. Non attende e non può far
@@ -54,8 +50,8 @@ pub enum LoginError {
 }
 
 /// Cookie di sessione (tenant o piattaforma) con gli attributi di sempre:
-/// `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Usato dagli handler
-/// POST e dalle server function della UI.
+/// `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/`. Usato dalle server
+/// function di login della UI.
 pub fn session_cookie(name: &'static str, token: String) -> Cookie<'static> {
     // secure sempre attivo: nessuna modalità DirectHttp in produzione dovrebbe servire login reali.
     Cookie::build((name, token))
@@ -106,12 +102,6 @@ pub async fn create_tenant_session(
     Ok(session)
 }
 
-/// Token della sessione del tenant nel valore del cookie (`<slug>.<token>`
-/// o, di prima, solo il token).
-fn session_token(cookie_value: &str) -> &str {
-    split_session_cookie(cookie_value).1
-}
-
 /// Verifica della password contro `DUMMY_PASSWORD_HASH`, con lo stesso costo
 /// di una verifica reale; l'esito non conta.
 pub(crate) fn dummy_password_verification(password: &str) -> Result<(), LoginError> {
@@ -123,66 +113,6 @@ pub(crate) fn internal(error: impl std::fmt::Display) -> LoginError {
     tracing::error!("errore interno: {error}");
     LoginError::Internal
 }
-
-/// Stato HTTP degli handler POST esistenti (comportamento invariato).
-pub(crate) fn status_of(error: LoginError) -> StatusCode {
-    match error {
-        LoginError::InvalidCredentials => StatusCode::UNAUTHORIZED,
-        LoginError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
-
-/// `POST /{tenant}/login` (form, fuori dalla guardia della UI). Un POST da
-/// un'altra origine riceve 403 senza cookie: un form di un altro sito non
-/// può far entrare il browser con le credenziali dell'attaccante (login
-/// CSRF), come per le server function ([`crate::ui_auth::cross_site_request`]).
-pub async fn tenant_login(
-    State(state): State<crate::AppState>,
-    client: Option<Extension<crate::ClientAddr>>,
-    Extension(tenant_ctx): Extension<TenantContext>,
-    jar: SignedCookieJar,
-    headers: axum::http::HeaderMap,
-    uri: axum::http::Uri,
-    Form(form): Form<TenantLoginForm>,
-) -> Result<Response, StatusCode> {
-    if crate::ui_auth::cross_site_headers(&headers, &uri) {
-        tracing::warn!("login del tenant da un'altra origine: rifiutato");
-        return Ok(crate::ui_auth::forbidden_response());
-    }
-    let session = create_tenant_session(&tenant_ctx.db, &form.username, &form.password)
-        .await
-        .map_err(|error| {
-            report_failure(&state, error, client.map(|Extension(client)| client.0));
-            status_of(error)
-        })?;
-    let value = session_cookie_value(&tenant_ctx.slug, &session.token);
-    let jar = jar.add(session_cookie(SESSION_COOKIE_NAME, value));
-    Ok((jar, StatusCode::OK).into_response())
-}
-
-pub async fn tenant_logout(
-    Extension(tenant_ctx): Extension<TenantContext>,
-    jar: SignedCookieJar,
-) -> Result<Response, StatusCode> {
-    if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
-        delete_session(
-            &tenant_ctx.db,
-            TENANT_SESSIONS_COLLECTION,
-            session_token(cookie.value()),
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    }
-    let jar = jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/"));
-    Ok((jar, StatusCode::OK).into_response())
-}
-
-/// Messaggio di credenziali non valide (utente inesistente o password
-/// sbagliata: stesso testo, nessuna enumerazione).
-pub use yggdrasil_ui::server::INVALID_CREDENTIALS;
 
 /// Errore di login per la UI: 401 con [`INVALID_CREDENTIALS`] o 503 con il
 /// messaggio generico; il dettaglio di un errore interno è già nel log.
@@ -272,10 +202,11 @@ pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::Ser
     let (_state, jar, context, _) = crate::ui_auth::tenant_request(&tenant, None).await?;
     let login = crate::ui_auth::LoginPage::Tenant(&tenant);
     if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
+        // Valore `<slug>.<token>` o, di prima, solo il token.
         delete_session(
             &context.db,
             TENANT_SESSIONS_COLLECTION,
-            session_token(cookie.value()),
+            split_session_cookie(cookie.value()).1,
         )
         .await
         .map_err(|error| login_failure(internal(error), login))?;

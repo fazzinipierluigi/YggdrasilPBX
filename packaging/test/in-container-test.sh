@@ -2200,14 +2200,14 @@ ast_pid=$(asterisk_pid)
 check "dopo l'installazione: UDP e TCP 5060 in ascolto, del processo asterisk (PID $ast_pid)" \
     sip_ports_of "$ast_pid"
 
-ui_status=$(ui_request login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login")
-check "login di piattaforma (POST /platform/login) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request login-piattaforma "${login_form[@]}" -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data 'username=root&password=password123' "$ui_base/api/platform_login")
+check "login di piattaforma (POST /api/platform_login) -> 303 (stato $ui_status)" test "$ui_status" = "303"
 platform_cookie=$(header_values login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "il login di piattaforma imposta il cookie ygg_platform_session" test -n "$platform_cookie"
-ui_status=$(ui_request login-beta -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=mrossi&password=password123' "$ui_base/beta/login")
-check "login nel tenant beta (POST /beta/login) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request login-beta "${login_form[@]}" -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data 'tenant=beta&username=mrossi&password=password123' "$ui_base/api/tenant_login")
+check "login nel tenant beta (POST /api/tenant_login) -> 303 (stato $ui_status)" test "$ui_status" = "303"
 beta_cookie=$(session_cookie login-beta)
 check "il login nel tenant beta imposta il cookie ygg_session" test -n "$beta_cookie"
 acme_cookie="$admin_cookie"

@@ -2,7 +2,9 @@
 //! tenant, utenti con ruoli. Ogni helper è la forma più diffusa delle copie
 //! che stavano nei singoli file; le varianti si ottengono con i parametri.
 //! I cookie si costruiscono scrivendo la sessione in MongoDB e firmando il
-//! valore con la chiave dello stato, senza passare dalle rotte di login.
+//! valore con la chiave dello stato, senza passare dal login; chi deve
+//! provare il login vero usa le server function (`tenant_login`,
+//! `platform_login` qui sotto).
 
 // Il modulo è incluso anche dai binari di test separati, che ne usano solo
 // una parte.
@@ -12,14 +14,15 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use std::borrow::Borrow;
+use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_auth::session::{
     PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session, session_cookie_value,
 };
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::AppState;
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
 use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
+use yggdrasil_server::{AppState, ui};
 
 /// Coppia `nome=valore` del cookie `name` con `value` firmato dalla chiave
 /// dello stato, come la manda il client nell'intestazione `Cookie`.
@@ -178,4 +181,100 @@ where
     .unwrap();
     let cookie = signed_cookie(state, SESSION_COOKIE_NAME, session.token);
     (user.user_id, cookie)
+}
+
+/// Chiamata della server function `path` (`/api/...`) come la fa il client
+/// WASM: POST del form `body`, `Accept: application/json`, attraverso
+/// `ui::router`, con le intestazioni in più `extra`.
+pub async fn server_fn_post(
+    state: &AppState,
+    path: &str,
+    body: &str,
+    extra: &[(&str, &str)],
+) -> axum::response::Response {
+    let mut request = axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json");
+    for (name, value) in extra {
+        request = request.header(*name, *value);
+    }
+    let request = request
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    ui::router(state.clone()).oneshot(request).await.unwrap()
+}
+
+/// Login del tenant con la server function `POST /api/tenant_login`.
+/// Credenziali senza caratteri da codificare.
+pub async fn tenant_login(
+    state: &AppState,
+    tenant: &str,
+    username: &str,
+    password: &str,
+) -> axum::response::Response {
+    server_fn_post(
+        state,
+        "/api/tenant_login",
+        &format!("tenant={tenant}&username={username}&password={password}"),
+        &[],
+    )
+    .await
+}
+
+/// Login della piattaforma con la server function
+/// `POST /api/platform_login`. Credenziali senza caratteri da codificare.
+pub async fn platform_login(
+    state: &AppState,
+    username: &str,
+    password: &str,
+) -> axum::response::Response {
+    server_fn_post(
+        state,
+        "/api/platform_login",
+        &format!("username={username}&password={password}"),
+        &[],
+    )
+    .await
+}
+
+/// L'intestazione `Set-Cookie` del cookie `name` nella risposta, intera.
+pub fn set_cookie_of(response: &axum::response::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with(&format!("{name}=")))
+        .map(str::to_string)
+}
+
+/// Coppia `nome=valore` del cookie `name` impostato dalla risposta, come
+/// la rimanda il browser.
+pub fn cookie_pair_of(response: &axum::response::Response, name: &str) -> String {
+    let set_cookie = set_cookie_of(response, name)
+        .unwrap_or_else(|| panic!("nessun Set-Cookie {name}: {:?}", response.headers()));
+    set_cookie.split(';').next().unwrap().to_string()
+}
+
+/// Cookie di sessione del login riuscito di `username` nel tenant `tenant`
+/// ([`tenant_login`]).
+pub async fn tenant_login_cookie(
+    state: &AppState,
+    tenant: &str,
+    username: &str,
+    password: &str,
+) -> String {
+    let response = tenant_login(state, tenant, username, password).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    cookie_pair_of(&response, SESSION_COOKIE_NAME)
+}
+
+/// Cookie di sessione del login riuscito dell'amministratore di
+/// piattaforma `username` ([`platform_login`]).
+pub async fn platform_login_cookie(state: &AppState, username: &str, password: &str) -> String {
+    let response = platform_login(state, username, password).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    cookie_pair_of(&response, PLATFORM_SESSION_COOKIE_NAME)
 }
