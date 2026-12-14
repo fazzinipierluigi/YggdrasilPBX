@@ -475,6 +475,36 @@ pub fn reduce(state: &PhoneState, event: &PhoneEvent) -> PhoneState {
     }
 }
 
+/// Un passo della scheda con il telefono dopo un evento `state: failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailStep {
+    /// `handle.stop()`: nessun evento in più dallo strato.
+    StopHandle,
+    /// Al login del tenant (4401).
+    Login,
+    /// Chiave «on» tolta: una scheda in attesa del lock non lo riaccende.
+    TurnOff,
+    /// Lo stato nuovo alle schede specchio (solo da chi ha il lock).
+    Publish,
+    ReleaseLock,
+    /// Rilettura di `ui_webrtc_config` per il motivo del 4410; pubblica e
+    /// rilascia il lock dopo.
+    Recheck,
+}
+
+/// I passi, nell'ordine, dopo un `state: failed` con `code`.
+pub(crate) fn fail_steps(code: Option<u16>) -> Vec<FailStep> {
+    use FailStep::*;
+    match code.map(close_action) {
+        Some(CloseAction::Login) => vec![StopHandle, Login],
+        // Lo stato esce prima del rilascio: senza lock `set_state` non
+        // pubblica più e le schede specchio resterebbero allo stato vecchio.
+        Some(CloseAction::DeviceGone) => vec![StopHandle, TurnOff, Publish, Recheck],
+        Some(CloseAction::Retry) | None => vec![StopHandle, Publish, ReleaseLock],
+        Some(_) => vec![StopHandle, TurnOff, Publish, ReleaseLock],
+    }
+}
+
 // ---------------------------------------------------------- contesto ----
 
 /// Il telefono nel browser della pagina (spec §15.1): nel contesto del
@@ -1317,14 +1347,15 @@ mod browser {
                 code: Some(_),
             } => {
                 phone.retrying.set(true);
-                recheck(phone);
+                recheck(phone, false);
             }
             PhoneEvent::State {
                 state: LinkState::Failed,
                 code,
             } => {
                 phone.retrying.set(false);
-                failed(phone, *code);
+                failed(phone, *code, after);
+                return;
             }
             PhoneEvent::Ended { cause } if matches!(before, PhoneState::Outgoing { .. }) => {
                 if let Some(text) = end_text(cause) {
@@ -1344,33 +1375,35 @@ mod browser {
     }
 
     /// Chiusura di politica o registrazione fallita: lo strato ha già
-    /// fermato JsSIP. Nessun nuovo tentativo automatico.
-    fn failed(phone: WebPhone, code: Option<u16>) {
-        let (key, handle) = with(|rt| (rt.key.clone(), rt.handle.take()));
-        if let Some(handle) = handle {
-            let _ = call(&handle, "stop", &[]);
-        }
-        let action = code.map(close_action);
-        if action == Some(CloseAction::Login) {
-            go(&format!("/{}/login", phone.tenant.get_value()));
-            return;
-        }
-        // Spento per le chiusure di politica: un'altra scheda in attesa del
-        // lock non lo riaccende.
-        if action.is_some_and(|action| action != CloseAction::Retry)
-            && let Some(key) = key
-        {
-            write_stored(&key, false, phone.mic.get_untracked());
-        }
-        release_lock(None);
-        if action == Some(CloseAction::DeviceGone) {
-            recheck(phone);
+    /// fermato JsSIP. Nessun nuovo tentativo automatico. I passi e il loro
+    /// ordine vengono da [`fail_steps`].
+    fn failed(phone: WebPhone, code: Option<u16>, state: PhoneState) {
+        for step in fail_steps(code) {
+            match step {
+                FailStep::StopHandle => {
+                    if let Some(handle) = with(|rt| rt.handle.take()) {
+                        let _ = call(&handle, "stop", &[]);
+                    }
+                }
+                FailStep::Login => go(&format!("/{}/login", phone.tenant.get_value())),
+                FailStep::TurnOff => {
+                    if let Some(key) = with(|rt| rt.key.clone()) {
+                        write_stored(&key, false, phone.mic.get_untracked());
+                    }
+                }
+                FailStep::Publish => set_state(phone, state.clone()),
+                FailStep::ReleaseLock => release_lock(None),
+                FailStep::Recheck => recheck(phone, true),
+            }
         }
     }
 
     /// Prima di ogni nuovo tentativo (§15.6) e dopo un 4410: rilegge
     /// `ui_webrtc_config` e ferma il telefono se non c'è più.
-    fn recheck(phone: WebPhone) {
+    /// Con `gone` (dopo un 4410) la scheda tiene ancora il lock: lo
+    /// rilascia [`shutdown`], dopo aver pubblicato lo stato finale, qualunque
+    /// sia la risposta.
+    fn recheck(phone: WebPhone, gone: bool) {
         let tenant = phone.tenant.get_value();
         leptos::task::spawn_local(async move {
             match ui_webrtc_config(tenant.clone()).await {
@@ -1384,6 +1417,9 @@ mod browser {
                 Ok(WebPhoneConfigView::Unavailable { reason }) => {
                     shutdown(phone, PhoneState::Error(PhoneError::DeviceGone(reason)));
                 }
+                // 4410 senza un motivo nuovo: lo stato del 4410 e il lock
+                // rilasciato, come sopra.
+                _ if gone => shutdown(phone, phone.state.get_untracked()),
                 _ => {}
             }
         });
@@ -2112,6 +2148,44 @@ mod tests {
             PhoneState::Error(PhoneError::Broken),
         ] {
             assert!(!keep_page(&state, "/acme/", None, origin), "{state:?}");
+        }
+    }
+
+    /// Revisione del Task 2, Important 1: dopo una chiusura di politica o
+    /// un 4410 lo stato finale va alle schede specchio, quindi va pubblicato
+    /// mentre la scheda tiene ancora il lock. Dopo un 4410 lo pubblica e
+    /// rilascia il lock la rilettura (`shutdown`).
+    #[test]
+    fn fail_steps_publish_before_release() {
+        use FailStep::*;
+        for code in [Some(4403), Some(4409), Some(1008)] {
+            assert_eq!(
+                fail_steps(code),
+                [StopHandle, TurnOff, Publish, ReleaseLock],
+                "{code:?}"
+            );
+        }
+        // Registrazione rifiutata (o una chiusura di rete in `failed`):
+        // la chiave resta «on».
+        for code in [None, Some(1006)] {
+            assert_eq!(
+                fail_steps(code),
+                [StopHandle, Publish, ReleaseLock],
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            fail_steps(Some(4410)),
+            [StopHandle, TurnOff, Publish, Recheck]
+        );
+        assert_eq!(fail_steps(Some(4401)), [StopHandle, Login]);
+        for code in [None, Some(4403), Some(4409), Some(4410), Some(1008)] {
+            let steps = fail_steps(code);
+            let publish = steps.iter().position(|step| *step == Publish);
+            assert!(publish.is_some(), "{code:?}: stato mai pubblicato");
+            if let Some(release) = steps.iter().position(|step| *step == ReleaseLock) {
+                assert!(publish < Some(release), "{code:?}: lock rilasciato prima");
+            }
         }
     }
 
