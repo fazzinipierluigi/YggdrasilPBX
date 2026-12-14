@@ -348,6 +348,8 @@ struct OpenQueue {
 
 #[derive(Debug, Clone)]
 struct OpenCall {
+    /// Versione data da [`OpenCalls`] a ogni accesso in scrittura.
+    version: u64,
     linkedid: String,
     /// Chiamata aperta senza `linkedid` (vedi il ripiego nel modulo).
     without_linkedid: bool,
@@ -448,11 +450,92 @@ struct ParkEntry {
     name: String,
 }
 
+/// Chiamate aperte per chiave. Ogni accesso in scrittura a una chiamata le
+/// dà una versione nuova ([`OpenCall::version`], da un contatore che cresce
+/// sempre): a versione uguale la chiamata, e quindi l'istantanea di
+/// [`Collector::peek`], non è cambiata.
+#[derive(Debug, Default)]
+struct OpenCalls {
+    map: HashMap<String, OpenCall>,
+    last_version: u64,
+}
+
+impl OpenCalls {
+    fn next_version(last_version: &mut u64) -> u64 {
+        *last_version += 1;
+        *last_version
+    }
+
+    fn get(&self, key: &str) -> Option<&OpenCall> {
+        self.map.get(key)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut OpenCall> {
+        let call = self.map.get_mut(key)?;
+        call.version = Self::next_version(&mut self.last_version);
+        Some(call)
+    }
+
+    /// La chiamata `key`, aperta con `open` se manca.
+    fn get_or_insert_with(&mut self, key: &str, open: impl FnOnce() -> OpenCall) -> &mut OpenCall {
+        let call = self.map.entry(key.to_string()).or_insert_with(open);
+        call.version = Self::next_version(&mut self.last_version);
+        call
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &OpenCall)> {
+        self.map.iter()
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut OpenCall)> {
+        let last_version = &mut self.last_version;
+        self.map.iter_mut().map(move |(key, call)| {
+            call.version = Self::next_version(last_version);
+            (key, call)
+        })
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &String> {
+        self.map.keys()
+    }
+
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    #[cfg(test)]
+    fn values(&self) -> impl Iterator<Item = &OpenCall> {
+        self.map.values()
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+
+    fn remove(&mut self, key: &str) -> Option<OpenCall> {
+        self.map.remove(key)
+    }
+}
+
+#[cfg(test)]
+impl<Q: AsRef<str> + ?Sized> std::ops::Index<&Q> for OpenCalls {
+    type Output = OpenCall;
+
+    fn index(&self, key: &Q) -> &OpenCall {
+        &self.map[key.as_ref()]
+    }
+}
+
 /// Accumulatore delle chiamate aperte.
 #[derive(Debug, Default)]
 pub struct Collector {
     /// Chiamate aperte per chiave (il `linkedid` della chiamata).
-    calls: HashMap<String, OpenCall>,
+    calls: OpenCalls,
     /// Canale → chiave della chiamata.
     channel_call: HashMap<String, String>,
     /// `linkedid` di una chiamata unita a un'altra → chiave della seconda.
@@ -486,7 +569,7 @@ impl Collector {
                 self.connected(channels)
             }
             CallEvent::Disconnected => {
-                for call in self.calls.values_mut() {
+                for (_, call) in self.calls.iter_mut() {
                     call.incomplete = true;
                 }
                 tracing::debug!(
@@ -535,6 +618,13 @@ impl Collector {
         self.calls.contains_key(key)
     }
 
+    /// Versione della chiamata aperta `key`: cambia a ogni modifica che può
+    /// cambiare l'istantanea di [`Collector::peek`]; a versione uguale
+    /// l'istantanea è la stessa.
+    pub fn version(&self, key: &str) -> Option<u64> {
+        self.calls.get(key).map(|call| call.version)
+    }
+
     /// Istantanea non distruttiva della chiamata aperta `key`: come sarebbe
     /// conclusa adesso (`finish` su una copia), con `ended_ms` all'ultimo
     /// istante visto della chiamata. Lo stato del collettore non cambia.
@@ -549,7 +639,7 @@ impl Collector {
     fn connected(&mut self, channels: Vec<AriChannel>) -> Vec<CompletedCall> {
         let present: HashSet<&str> = channels.iter().map(|c| c.id.as_str()).collect();
         let mut vanished = Vec::new();
-        for (key, call) in &mut self.calls {
+        for (key, call) in self.calls.iter_mut() {
             for channel in call.channels.iter_mut().filter(|c| c.live) {
                 if !present.contains(channel.info.id.as_str()) {
                     channel.live = false;
@@ -1175,10 +1265,20 @@ impl Collector {
         fallback: Option<String>,
     ) -> String {
         if let Some(key) = self.channel_call.get(&channel.id).cloned() {
-            if let Some(state) = self
+            // Solo se il connesso cambia: altrimenti la versione resta.
+            let changed = self
                 .calls
-                .get_mut(&key)
-                .and_then(|c| c.channel_mut(&channel.id))
+                .get(&key)
+                .and_then(|c| c.channels.iter().find(|state| state.info.id == channel.id))
+                .is_some_and(|state| {
+                    state.info.connected_number != channel.connected.number
+                        || state.info.connected_name != channel.connected.name
+                });
+            if changed
+                && let Some(state) = self
+                    .calls
+                    .get_mut(&key)
+                    .and_then(|c| c.channel_mut(&channel.id))
             {
                 state.info.connected_number = channel.connected.number.clone();
                 state.info.connected_name = channel.connected.name.clone();
@@ -1194,7 +1294,7 @@ impl Collector {
                 .or_else(|| self.page_caller_key(&channel.id))
                 .unwrap_or_else(|| channel.id.clone()),
         };
-        let call = self.calls.entry(key.clone()).or_insert_with(|| {
+        let call = self.calls.get_or_insert_with(&key, || {
             let started_ms = if created {
                 at_ms
             } else {
@@ -1279,8 +1379,12 @@ impl Collector {
     }
 
     fn touch(&mut self, key: &str, at_ms: i64) {
-        if let Some(call) = self.calls.get_mut(key) {
-            call.last_ms = call.last_ms.max(at_ms);
+        // Solo se l'istante cresce: un tocco che non cambia nulla lascia la
+        // versione com'è.
+        if self.calls.get(key).is_some_and(|call| at_ms > call.last_ms)
+            && let Some(call) = self.calls.get_mut(key)
+        {
+            call.last_ms = at_ms;
         }
     }
 
@@ -1374,6 +1478,7 @@ impl Collector {
 impl OpenCall {
     fn new(linkedid: String, without_linkedid: bool, started_ms: i64, incomplete: bool) -> Self {
         Self {
+            version: 0,
             linkedid,
             without_linkedid,
             channels: Vec::new(),

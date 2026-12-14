@@ -73,6 +73,9 @@ struct Seen {
     /// Parti in attesa (identificatore dell'endpoint o `party` del
     /// marcatore): `Resumed` solo per queste, `Held` una volta.
     held: HashSet<String>,
+    /// Versione della chiamata ([`Collector::version`]) dell'ultima
+    /// istantanea confrontata: a versione uguale non c'è nulla di nuovo.
+    version: Option<u64>,
 }
 
 /// Inseguitore delle chiamate aperte.
@@ -81,6 +84,13 @@ pub struct CallTracker {
     collector: Collector,
     seen: HashMap<String, Seen>,
     merged: Vec<String>,
+    /// Solo per le prove: l'istantanea a ogni evento, senza il salto per
+    /// versione.
+    #[cfg(test)]
+    peek_every_event: bool,
+    /// Solo per le prove: istantanee saltate.
+    #[cfg(test)]
+    skipped_peeks: usize,
 }
 
 /// Segnali di un evento, per categoria: escono in quest'ordine.
@@ -279,11 +289,24 @@ impl CallTracker {
                 after.push(key.to_string());
             }
         }
+        // Una chiamata con la versione già confrontata ha la stessa
+        // istantanea: il confronto non darebbe segnali, `peek` si salta.
         for key in &after {
+            let version = self.collector.version(key);
+            if self.skips_peek(key, version) {
+                #[cfg(test)]
+                {
+                    self.skipped_peeks += 1;
+                }
+                continue;
+            }
             let Some(call) = self.collector.peek(key) else {
                 continue;
             };
             self.compare(key, &call, attended, &mut batch);
+            if let Some(seen) = self.seen.get_mut(key) {
+                seen.version = version;
+            }
         }
 
         // Il marcatore vale per la parte che ha scritto, non per il canale
@@ -336,6 +359,19 @@ impl CallTracker {
             });
         }
         batch.into_vec()
+    }
+
+    /// La chiamata `key` alla versione `version` è già stata confrontata.
+    fn skips_peek(&self, key: &str, version: Option<u64>) -> bool {
+        #[cfg(test)]
+        if self.peek_every_event {
+            return false;
+        }
+        version.is_some()
+            && self
+                .seen
+                .get(key)
+                .is_some_and(|seen| seen.version == version)
     }
 
     /// Chiavi delle chiamate assorbite da un'altra dall'ultima chiamata
@@ -930,5 +966,65 @@ mod tests {
         let channels = vec![serde_json::from_value(astdb).unwrap()];
         assert!(tracker.apply(CallEvent::Connected { channels }).is_empty());
         assert!(tracker.seen.is_empty());
+    }
+
+    /// File `.jsonl` sotto `dir`, in ordine, anche nelle sottocartelle.
+    fn jsonl_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                jsonl_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Il salto di `peek` per le chiamate con la versione già vista non
+    /// cambia nulla: su ogni fixture JSONL del registro chiamate i segnali e
+    /// le chiamate assorbite sono gli stessi dell'istantanea a ogni evento.
+    #[test]
+    fn peek_skipped_signals_equal() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cdr");
+        let mut files = Vec::new();
+        jsonl_files(&root, &mut files);
+        assert!(files.len() >= 12, "{files:?}");
+        let mut skipped = 0;
+        for file in files {
+            let fixture = std::fs::read_to_string(&file).unwrap();
+            let mut skipping = CallTracker::default();
+            let mut every = CallTracker {
+                peek_every_event: true,
+                ..CallTracker::default()
+            };
+            let mut signals = 0;
+            // Le righe che il flusso ARI non trasforma in eventi si saltano.
+            let parsed = fixture
+                .lines()
+                .enumerate()
+                .filter_map(|(line, text)| parse_call_event(text).map(|event| (line, event)));
+            for (line, event) in parsed {
+                let fast = skipping.apply(event.clone());
+                let slow = every.apply(event);
+                assert_eq!(fast, slow, "{}:{}", file.display(), line + 1);
+                assert_eq!(
+                    skipping.take_merged(),
+                    every.take_merged(),
+                    "{}:{}",
+                    file.display(),
+                    line + 1
+                );
+                signals += fast.len();
+            }
+            assert!(signals > 0, "{}", file.display());
+            assert_eq!(every.skipped_peeks, 0);
+            skipped += skipping.skipped_peeks;
+        }
+        // Il salto c'è davvero (eventi che non cambiano la chiamata).
+        assert!(skipped > 0);
     }
 }
