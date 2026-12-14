@@ -3,7 +3,7 @@
 //! Per ogni evento: i webhook bersaglio dalla cache (accesi, non sospesi,
 //! applicazione attiva, tipo permesso), la busta `full` o `masked` secondo
 //! `PersonalData: Lettura`, `dropped` oltre [`MAX_PENDING`] consegne
-//! `pending`, un solo `insert_many` per evento e le `pending` in coda. Il bus
+//! `pending` (contate per tutti i bersagli con una sola aggregazione), un solo `insert_many` per evento e le `pending` in coda. Il bus
 //! non aspetta mai: se il ricevitore resta indietro gli eventi persi non
 //! producono consegne (`warn!` col numero).
 
@@ -72,6 +72,11 @@ async fn dispatch_event(state: &AppState, event: &PublishedEvent) -> Result<(), 
     }
     let db = state.mongo.tenant(&slug);
     let now = DateTime::now();
+    let ids: Vec<String> = targets
+        .iter()
+        .map(|(webhook, _)| webhook.id.clone())
+        .collect();
+    let pending = store::count_pending_many(&db, &ids).await?;
     let mut docs = Vec::with_capacity(targets.len());
     for (webhook, app) in targets {
         let (view, body) = if numbers_visible(app) {
@@ -79,7 +84,7 @@ async fn dispatch_event(state: &AppState, event: &PublishedEvent) -> Result<(), 
         } else {
             (EnvelopeView::Masked, &event.masked)
         };
-        let full = store::count_pending(&db, &webhook.id).await? >= MAX_PENDING as u64;
+        let full = pending.get(&webhook.id).copied().unwrap_or(0) >= MAX_PENDING as u64;
         if full {
             tracing::warn!(
                 tenant = slug.as_str(),

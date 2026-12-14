@@ -1584,3 +1584,69 @@ async fn backlog_respects_concurrency_limits() {
     );
     stop(&fx.state, handle).await;
 }
+
+// ---------------------------------------------------------------------------
+// Conteggio delle consegne in attesa
+// ---------------------------------------------------------------------------
+
+/// L'aggregazione per più webhook dà gli stessi numeri del conteggio
+/// singolo, su 3 webhook con stati misti (uno senza `pending`).
+#[tokio::test]
+async fn pending_count_matches_per_webhook() {
+    let fx = fixture().await;
+    let app = insert_app(&fx, CALLS, true).await;
+    let mut ids = Vec::new();
+    for path in ["a", "b", "c"] {
+        let (wh, _) = insert_webhook(
+            &fx,
+            &app,
+            &format!("http://127.0.0.1:9/{path}"),
+            &["call.*"],
+        )
+        .await;
+        ids.push(wh);
+    }
+    let mixed: [(usize, DeliveryStatus, usize); 7] = [
+        (0, DeliveryStatus::Pending, 3),
+        (0, DeliveryStatus::Delivered, 2),
+        (1, DeliveryStatus::Pending, 1),
+        (1, DeliveryStatus::Failed, 1),
+        (1, DeliveryStatus::Dropped, 1),
+        (2, DeliveryStatus::Cancelled, 2),
+        (2, DeliveryStatus::Delivered, 1),
+    ];
+    let mut docs = Vec::new();
+    for (index, status, count) in mixed {
+        for _ in 0..count {
+            docs.push(delivery_doc(
+                &ids[index],
+                &app,
+                DeliveryKind::Event,
+                "call.started",
+                EnvelopeView::Masked,
+                status,
+                (status == DeliveryStatus::Pending).then(|| later(Duration::from_secs(3600))),
+            ));
+        }
+    }
+    insert_docs(&fx, &docs).await;
+
+    let many = engine::store::count_pending_many(&fx.tenant.db, &ids)
+        .await
+        .unwrap();
+    for id in &ids {
+        let single = engine::store::count_pending(&fx.tenant.db, id)
+            .await
+            .unwrap();
+        assert_eq!(many.get(id).copied().unwrap_or(0), single, "webhook {id}");
+    }
+    assert_eq!(many.get(&ids[0]).copied(), Some(3));
+    assert_eq!(many.get(&ids[1]).copied(), Some(1));
+    assert_eq!(many.get(&ids[2]).copied().unwrap_or(0), 0);
+    assert!(
+        engine::store::count_pending_many(&fx.tenant.db, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

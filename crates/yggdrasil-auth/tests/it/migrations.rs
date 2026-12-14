@@ -8,7 +8,8 @@ use yggdrasil_auth::personal_token::{
 use yggdrasil_auth::user::USER_MIGRATIONS;
 use yggdrasil_auth::webhook::{
     DELIVERY_PENDING_INDEX, DELIVERY_REGISTRY_INDEX, DELIVERY_TTL_INDEX, DELIVERY_TTL_SECONDS,
-    WEBHOOK_APP_INDEX, WEBHOOK_DELIVERIES_COLLECTION, WEBHOOKS_COLLECTION,
+    DELIVERY_WEBHOOK_STATUS_INDEX, WEBHOOK_APP_INDEX, WEBHOOK_DELIVERIES_COLLECTION,
+    WEBHOOKS_COLLECTION,
 };
 use yggdrasil_db::apply_pending;
 
@@ -53,6 +54,7 @@ async fn webhook_indexes_are_created_and_dropped() {
     for name in [
         DELIVERY_REGISTRY_INDEX,
         DELIVERY_PENDING_INDEX,
+        DELIVERY_WEBHOOK_STATUS_INDEX,
         DELIVERY_TTL_INDEX,
     ] {
         assert!(found.contains(&name.to_string()), "{name} in {found:?}");

@@ -1354,6 +1354,7 @@ async fn gather_tftp(
         let mut cursor = db
             .collection::<Document>(yggdrasil_telephony::extension::EXTENSIONS_COLLECTION)
             .find(doc! { "encryption": { "$nin": ["nessuna", mongodb::bson::Bson::Null] } })
+            .projection(doc! { "_id": 1 })
             .await
             .map_err(|e| failed(&e))?;
         let mut encrypted = Vec::new();
