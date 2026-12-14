@@ -9,14 +9,6 @@ use yggdrasil_server::{
     ClientAddr, ClientScheme, Config, LoggingConfig, Mode, run, run_with_plain,
 };
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn test_app() -> Router {
     Router::new().route("/ping", get(|| async { "pong" }))
 }
@@ -35,7 +27,7 @@ fn write_self_signed_cert_and_key() -> (tempfile::TempPath, tempfile::TempPath) 
 
 #[tokio::test]
 async fn direct_http_serves_the_app_router() {
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     let config = Config {
         mode: Mode::DirectHttp,
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -72,8 +64,8 @@ async fn direct_http_serves_the_app_router() {
 
 #[tokio::test]
 async fn direct_tls_serves_https_and_redirects_http() {
-    let http_port = free_port();
-    let https_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
+    let https_port = yggdrasil_testkit::free_port();
     let (cert_path, key_path) = write_self_signed_cert_and_key();
     let config = Config {
         mode: Mode::DirectTls {
@@ -136,8 +128,8 @@ async fn direct_tls_serves_https_and_redirects_http() {
 
 #[tokio::test]
 async fn direct_tls_fails_cleanly_when_https_port_is_already_taken() {
-    let http_port = free_port();
-    let https_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
+    let https_port = yggdrasil_testkit::free_port();
     // Occupy the https port before calling run(), forcing a bind failure on
     // that listener while the http listener would otherwise succeed.
     let _blocker = std::net::TcpListener::bind(("127.0.0.1", https_port)).unwrap();
@@ -176,7 +168,7 @@ async fn direct_tls_fails_cleanly_when_https_port_is_already_taken() {
 
 #[tokio::test]
 async fn behind_proxy_serves_the_app_router_without_redirect() {
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     let config = Config {
         mode: Mode::BehindProxy,
         bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -235,8 +227,8 @@ async fn plain_echo(
 
 #[tokio::test]
 async fn direct_tls_plain_listener_serves_plain_app_routes_and_redirects_the_rest() {
-    let http_port = free_port();
-    let https_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
+    let https_port = yggdrasil_testkit::free_port();
     let (cert_path, key_path) = write_self_signed_cert_and_key();
     let config = Config {
         mode: Mode::DirectTls {
@@ -391,8 +383,8 @@ async fn served_certificate(https_port: u16) -> Vec<u8> {
 /// connessioni nuove senza riavviare il listener (spec del SIP su TLS, §8.3).
 #[tokio::test]
 async fn https_listener_reloads_the_panel_certificate() {
-    let http_port = free_port();
-    let https_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
+    let https_port = yggdrasil_testkit::free_port();
     let (first_der, cert_path, key_path) = self_signed_pair();
     let (second_der, second_cert, second_key) = self_signed_pair();
     let config = Config {

@@ -15,26 +15,9 @@ const SEPARATE_BINARIES: &[&str] = &[];
 /// come modulo di questo binario (o, solo per ragioni precise, come `[[test]]`).
 #[test]
 fn every_test_file_is_compiled() {
-    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let main = include_str!("main.rs");
-    let mut missing = Vec::new();
-    for (dir, allowed) in [
-        (tests.clone(), SEPARATE_BINARIES),
-        (tests.join("it"), &["main"][..]),
-    ] {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "rs") {
-                let stem = path.file_stem().unwrap().to_str().unwrap().to_owned();
-                let declared = dir != tests && main.contains(&format!("mod {stem};"));
-                if !allowed.contains(&stem.as_str()) && !declared {
-                    missing.push(path.display().to_string());
-                }
-            }
-        }
-    }
-    assert!(
-        missing.is_empty(),
-        "file di test non compilati: {missing:?}"
+    yggdrasil_testkit::assert_all_test_files_compiled(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        include_str!("main.rs"),
+        SEPARATE_BINARIES,
     );
 }

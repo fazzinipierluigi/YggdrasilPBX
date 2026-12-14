@@ -1,6 +1,4 @@
-use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 use yggdrasil_asterisk_supervisor::{BackoffConfig, SupervisorConfig, run};
 
@@ -11,24 +9,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 fn fake_asterisk_path() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_fake_asterisk"))
-}
-
-/// Porta libera mai consegnata prima in questo processo di test. Il kernel
-/// può riassegnare una porta appena rilasciata: senza il registro due test
-/// in parallelo possono ricevere la stessa porta. `BTreeSet` perché
-/// `HashSet::new` non è `const`.
-fn free_port() -> u16 {
-    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
-    loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if HANDED_OUT.lock().unwrap().insert(port) {
-            return port;
-        }
-    }
 }
 
 fn test_config(data_dir: std::path::PathBuf, ari_port: u16) -> SupervisorConfig {
@@ -96,7 +76,7 @@ async fn wait_for_listening(port: u16) -> bool {
 #[tokio::test]
 async fn run_starts_the_process_and_stops_on_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     let config = test_config(tmp.path().to_path_buf(), port);
     std::fs::create_dir_all(&config.config_dir).unwrap();
     yggdrasil_asterisk_supervisor::generate_minimal_config(&config).unwrap();
@@ -133,7 +113,7 @@ async fn run_starts_the_process_and_stops_on_shutdown() {
 #[tokio::test]
 async fn run_restarts_the_process_after_a_crash() {
     let tmp = tempfile::tempdir().unwrap();
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     let mut config = test_config(tmp.path().to_path_buf(), port);
     config.health_check_interval = Duration::from_millis(100);
     std::fs::create_dir_all(&config.config_dir).unwrap();
@@ -194,7 +174,7 @@ async fn run_restarts_the_process_after_a_crash() {
 #[tokio::test]
 async fn failed_reload_restarts_immediately_without_backoff() {
     let tmp = tempfile::tempdir().unwrap();
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     let mut config = test_config(tmp.path().to_path_buf(), port);
     config.restart_backoff.initial_delay = Duration::from_secs(30); // deliberatamente alto:
     // se il reload rispettasse (per errore) il backoff, il test fallirebbe per timeout
@@ -257,7 +237,7 @@ async fn failed_reload_restarts_immediately_without_backoff() {
 #[tokio::test]
 async fn shutdown_interrupts_restart_backoff() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut config = test_config(tmp.path().to_path_buf(), free_port());
+    let mut config = test_config(tmp.path().to_path_buf(), yggdrasil_testkit::free_port());
     config.health_check_interval = Duration::from_millis(10);
     config.restart_backoff = BackoffConfig {
         initial_delay: Duration::from_secs(60),
@@ -291,7 +271,7 @@ async fn shutdown_interrupts_restart_backoff() {
 #[tokio::test]
 async fn reload_during_backoff_restarts_once_without_waiting() {
     let tmp = tempfile::tempdir().unwrap();
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     let mut config = test_config(tmp.path().to_path_buf(), port);
     // Intervallo breve per rilevare presto il crash; soglia alta perché un
     // avvio lento del fake sotto carico non venga scambiato per un crash.
@@ -386,7 +366,7 @@ async fn shutdown_interrupts_asterisk_installation() {
     });
 
     let tmp = tempfile::tempdir().unwrap();
-    let mut config = test_config(tmp.path().to_path_buf(), free_port());
+    let mut config = test_config(tmp.path().to_path_buf(), yggdrasil_testkit::free_port());
     config.download_url = format!("http://{addr}/asterisk.tar.gz");
     let reload = std::sync::Arc::new(tokio::sync::Notify::new());
     let shutdown = async { tokio::time::sleep(Duration::from_millis(300)).await };

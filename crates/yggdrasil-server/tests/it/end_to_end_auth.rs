@@ -146,14 +146,6 @@ async fn full_wizard_then_login_then_authorized_request() {
     );
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn write_setup_config(http_port: u16) -> (tempfile::TempPath, tempfile::TempDir) {
     let log_dir = tempfile::TempDir::new().unwrap();
     let log_path = log_dir.path().join("yggdrasil.log");
@@ -193,8 +185,8 @@ async fn setup_mode_never_reaches_asterisk_ari_port() {
     // (qui usata per simulare la porta ARI) deve restare bindabile per
     // tutta la durata del test.
     let mongo = common::start().await;
-    let http_port = free_port();
-    let simulated_ari_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
+    let simulated_ari_port = yggdrasil_testkit::free_port();
     let (config_path, _log_dir) = write_setup_config(http_port);
     let session_key = random_base64_session_key();
 

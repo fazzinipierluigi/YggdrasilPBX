@@ -9,14 +9,6 @@ use base64::Engine;
 use std::io::Write;
 use std::time::Duration;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn random_base64_session_key() -> String {
     let key = axum_extra::extract::cookie::Key::generate();
     base64::engine::general_purpose::STANDARD.encode(key.master())
@@ -24,7 +16,7 @@ fn random_base64_session_key() -> String {
 
 async fn assert_exits_cleanly_on(signal: libc::c_int, signal_name: &str) {
     let mongo = common::start().await;
-    let http_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
     let log_dir = tempfile::TempDir::new().unwrap();
     let log_path = log_dir.path().join("yggdrasil.log");
 

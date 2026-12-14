@@ -21,8 +21,10 @@
 /// propria (per esempio MongoDB con autenticazione).
 pub use testcontainers_modules;
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{FlockOperation, flock};
@@ -167,4 +169,56 @@ pub async fn mongo() -> MongoLease {
         uri: format!("mongodb://{host}:{port}/"),
         _hold: Hold::Container(Box::new(container)),
     }
+}
+
+/// Porta TCP libera su `127.0.0.1`. Il sistema operativo può riassegnare una
+/// porta appena rilasciata: il registro evita che due test dello stesso
+/// processo ricevano la stessa porta (`BTreeSet` perché `HashSet::new` non è
+/// `const`).
+pub fn free_port() -> u16 {
+    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    loop {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("porta libera per il test")
+            .local_addr()
+            .expect("indirizzo del listener di prova")
+            .port();
+        if HANDED_OUT
+            .lock()
+            .expect("registro delle porte")
+            .insert(port)
+        {
+            return port;
+        }
+    }
+}
+
+/// Con `autotests = false` cargo ignora in silenzio un file `tests/<nome>.rs`
+/// che non sia dichiarato in `Cargo.toml`: ogni file di test va aggiunto come
+/// modulo del binario `tests/it/main.rs` (`main_rs` ne è il testo) o, solo per
+/// ragioni precise, come `[[test]]` (`separate`). Fa fallire il test con
+/// l'elenco dei file che nessun binario compila.
+pub fn assert_all_test_files_compiled(manifest_dir: &Path, main_rs: &str, separate: &[&str]) {
+    let tests = manifest_dir.join("tests");
+    let mut missing = Vec::new();
+    for (dir, allowed) in [(tests.clone(), separate), (tests.join("it"), &["main"][..])] {
+        for entry in std::fs::read_dir(&dir).expect("cartella dei test") {
+            let path = entry.expect("voce della cartella dei test").path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let stem = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .expect("nome del file di test")
+                    .to_owned();
+                let declared = dir != tests && main_rs.contains(&format!("mod {stem};"));
+                if !allowed.contains(&stem.as_str()) && !declared {
+                    missing.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "file di test non compilati: {missing:?}"
+    );
 }

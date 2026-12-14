@@ -19,6 +19,7 @@ tokio = { workspace = true, features = ["io-util", "io-std", "macros", "net", "r
 yggdrasil-ui = { workspace = true }
 
 [dev-dependencies]
+yggdrasil-testkit = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time", "test-util"] }
 

@@ -17,6 +17,7 @@ yggdrasil-ari = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "time"] }
 
 [dev-dependencies]
+yggdrasil-testkit = { workspace = true }
 tempfile = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }

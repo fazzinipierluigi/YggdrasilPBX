@@ -65,14 +65,6 @@ async fn body_for(base_url: &str, headers: &[(&str, &str)]) -> String {
     request.send().await.unwrap().text().await.unwrap()
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn config_for(mode: Mode, http_port: u16, trusted_proxies: Vec<Cidr>) -> Config {
     Config {
         mode,
@@ -254,7 +246,7 @@ async fn mapped_v6_peer_is_canonicalized() {
 
 #[tokio::test]
 async fn direct_http_sets_client_addr_from_the_peer() {
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     // Anche con proxy fidati configurati, fuori da behind_proxy non valgono.
     let config = config_for(Mode::DirectHttp, port, cidrs(&["127.0.0.1/32"]));
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -279,7 +271,7 @@ async fn direct_http_sets_client_addr_from_the_peer() {
 
 #[tokio::test]
 async fn behind_proxy_trusts_the_configured_proxies() {
-    let port = free_port();
+    let port = yggdrasil_testkit::free_port();
     let config = config_for(Mode::BehindProxy, port, cidrs(&["127.0.0.1/32"]));
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(run(config, echo_app(), async move {
@@ -303,8 +295,8 @@ async fn behind_proxy_trusts_the_configured_proxies() {
 
 #[tokio::test]
 async fn direct_tls_sets_client_addr_from_the_peer() {
-    let http_port = free_port();
-    let https_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
+    let https_port = yggdrasil_testkit::free_port();
     let CertifiedKey { cert, signing_key } =
         generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let mut cert_file = tempfile::NamedTempFile::new().unwrap();

@@ -1,9 +1,8 @@
 //! Avvio e arresto di Asterisk su comando dell'operatore: il supervisore
 //! uccide il processo e non lo rilancia finché non arriva `Running`.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use yggdrasil_asterisk_supervisor::{
@@ -14,20 +13,6 @@ use yggdrasil_asterisk_supervisor::{
 const WAIT: Duration = Duration::from_secs(10);
 const HEALTH_INTERVAL: Duration = Duration::from_millis(100);
 
-fn free_port() -> u16 {
-    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
-    loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if HANDED_OUT.lock().unwrap().insert(port) {
-            return port;
-        }
-    }
-}
-
 fn test_config(data_dir: PathBuf, backoff: Duration) -> SupervisorConfig {
     SupervisorConfig {
         data_dir: data_dir.clone(),
@@ -35,7 +20,7 @@ fn test_config(data_dir: PathBuf, backoff: Duration) -> SupervisorConfig {
         download_url: "http://example.invalid/unused".to_string(),
         public_keys: vec![],
         version: "22.0.1".to_string(),
-        ari_port: free_port(),
+        ari_port: yggdrasil_testkit::free_port(),
         ari_username: "yggdrasil".to_string(),
         ari_password: "changeme".to_string(),
         health_check_interval: HEALTH_INTERVAL,
