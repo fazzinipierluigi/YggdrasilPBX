@@ -5672,3 +5672,99 @@ async fn generated_files_do_not_depend_on_the_storage_order() {
 
     assert_eq!(generated(before.path()), generated(after.path()));
 }
+
+/// File generati: (nome, inode). Una riscrittura passa da un temporaneo
+/// rinominato, quindi cambia l'inode.
+fn generated_inodes(dir: &std::path::Path) -> Vec<(&'static str, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    [
+        "pjsip.conf",
+        "extensions.conf",
+        "queues.conf",
+        "musiconhold-tenants.conf",
+        "voicemail.conf",
+    ]
+    .into_iter()
+    .map(|name| (name, std::fs::metadata(dir.join(name)).unwrap().ino()))
+    .collect()
+}
+
+/// Revisione del codice (T-01): una seconda generazione senza modifiche non
+/// riscrive nessun file (la prima riga di `extensions.conf`, con l'istante,
+/// non conta) e non chiede il reload di Asterisk.
+#[tokio::test]
+async fn unchanged_config_skips_reload() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("acme").unwrap());
+    create_extension(&db, "100", "Reception", "acme")
+        .await
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let now = jiff::Timestamp::now();
+    let mut reloads = 0;
+
+    let first = yggdrasil_telephony::config_gen::generate_config_at(
+        &mongo.ctx,
+        tmp.path(),
+        tmp.path(),
+        now,
+    )
+    .await
+    .unwrap();
+    reloads += usize::from(first);
+    let before = generated_inodes(tmp.path());
+    let second = yggdrasil_telephony::config_gen::generate_config_at(
+        &mongo.ctx,
+        tmp.path(),
+        tmp.path(),
+        now + jiff::SignedDuration::from_secs(1),
+    )
+    .await
+    .unwrap();
+    reloads += usize::from(second);
+
+    assert_eq!(reloads, 1, "un solo reload per due generazioni uguali");
+    assert_eq!(
+        generated_inodes(tmp.path()),
+        before,
+        "nessun file riscritto"
+    );
+
+    create_extension(&db, "101", "Ufficio", "acme")
+        .await
+        .unwrap();
+    assert!(
+        generate_config(&mongo.ctx, tmp.path(), tmp.path())
+            .await
+            .unwrap(),
+        "un interno nuovo cambia la configurazione"
+    );
+}
+
+/// Revisione del codice (T-01): un file generato che manca su disco conta
+/// come cambiato, si riscrive e chiede il reload.
+#[tokio::test]
+async fn missing_file_is_rewritten() {
+    let mongo = common::start().await;
+    make_active_tenant(&mongo.ctx, "acme", "Acme").await;
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(
+        generate_config(&mongo.ctx, tmp.path(), tmp.path())
+            .await
+            .unwrap()
+    );
+    let queues = std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap();
+    std::fs::remove_file(tmp.path().join("queues.conf")).unwrap();
+
+    assert!(
+        generate_config(&mongo.ctx, tmp.path(), tmp.path())
+            .await
+            .unwrap(),
+        "il file mancante è un cambiamento"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("queues.conf")).unwrap(),
+        queues
+    );
+}

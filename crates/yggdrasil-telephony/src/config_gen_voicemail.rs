@@ -264,7 +264,7 @@ pub(super) async fn import_from_file(
     mongo: &MongoContext,
     path: &Path,
 ) -> Result<usize, TelephonyError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match tokio::fs::read_to_string(path).await {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error.into()),

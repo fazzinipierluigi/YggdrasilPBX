@@ -103,6 +103,18 @@ pub fn recordings_tenant_dir(data_dir: &Path, slug: &str) -> PathBuf {
     data_dir.join("asterisk-var").join("recordings").join(slug)
 }
 
+/// Crea la cartella delle registrazioni `dir` del tenant `slug` con i
+/// permessi `0700`; un errore è solo un `warn` (`MixMonitor` crea da sé le
+/// cartelle che mancano). Bloccante: la chiama la fase di scrittura della
+/// generazione, dentro `spawn_blocking`.
+pub(super) fn ensure_dir(dir: &Path, slug: &str) {
+    let created = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)));
+    if let Err(error) = created {
+        tracing::warn!("tenant {slug}: cartella delle registrazioni non creata ({error})");
+    }
+}
+
 /// Opzioni del `Dial` con le registrazioni: l'avviso e la `U()` delle
 /// regole, poi il tasto.
 const DIAL_REC: &str = "${YGG_REC_DIAL}";
@@ -430,22 +442,11 @@ impl<'a> TenantRecording<'a> {
         vars
     }
 
-    /// Crea la cartella delle registrazioni del tenant con i permessi
-    /// `0700`; un errore è solo un `warn` (`MixMonitor` crea da sé le
-    /// cartelle che mancano).
-    pub(super) fn ensure_dir(&self, data_dir: &Path) {
-        if !(self.rules || self.extension_in || self.extension_out) {
-            return;
-        }
-        let dir = recordings_tenant_dir(data_dir, self.slug);
-        let created = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)));
-        if let Err(error) = created {
-            tracing::warn!(
-                "tenant {}: cartella delle registrazioni non creata ({error})",
-                self.slug
-            );
-        }
+    /// La cartella delle registrazioni del tenant da creare con
+    /// [`ensure_dir`], se il tenant registra qualcosa.
+    pub(super) fn dir_to_create(&self, data_dir: &Path) -> Option<PathBuf> {
+        (self.rules || self.extension_in || self.extension_out)
+            .then(|| recordings_tenant_dir(data_dir, self.slug))
     }
 
     /// Le subroutine del tenant (vedi il commento del modulo); vuoto se non
