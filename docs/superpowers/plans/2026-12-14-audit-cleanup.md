@@ -112,12 +112,12 @@
 - `RawStep.kind: StepKind` e `outcome: StepOutcome`, enum. La stringa nasce solo in `to_step`, identica a oggi.
 - Test inline spostati in `collector/tests.rs`; parser dei nomi in `names.rs`; gestori dei marcatori (oggi alle righe 2132-2290) in `markers.rs`. Nessuna modifica di logica in questo spostamento.
 
-- [ ] **Passo 1:** spostamento meccanico dei file, in un commit a sé; i 110 test del collector restano verdi.
-- [ ] **Passo 2:** test `context_names::round_trip` su ogni generatore, con un nome lungo e accorciato, poi il modulo. Il test `c2c_tenant_of_hashed_context` fallisce prima e passa dopo.
-- [ ] **Passo 3:** `version` e salto di `peek`. Test `peek_skipped_signals_equal`: su tutte le 12 fixture JSONL, i segnali con il salto sono uguali a quelli calcolati a ogni evento.
-- [ ] **Passo 4:** `StepKind`/`StepOutcome`. I documenti salvati restano identici, verificati dai test esistenti di `cdr_writer`.
-- [ ] **Passo 4b:** `Collector::apply` e il tracker degli eventi live prendono `&CallEvent` (o `Arc<CallEvent>`): niente più `unwrap_or_clone` per evento (residuo di S3-06 dal Task 2). Test `cdr_*` ed `events_calls` verdi.
-- [ ] **Passo 5:** test `-p yggdrasil-server cdr` e `-p yggdrasil-telephony context_names`, fmt, clippy e commit.
+- [x] **Passo 1:** spostamento meccanico dei file, in un commit a sé; i 110 test del collector restano verdi.
+- [x] **Passo 2:** test `context_names::round_trip` su ogni generatore, con un nome lungo e accorciato, poi il modulo. Il test `c2c_tenant_of_hashed_context` fallisce prima e passa dopo.
+- [x] **Passo 3:** `version` e salto di `peek`. Test `peek_skipped_signals_equal`: su tutte le 12 fixture JSONL, i segnali con il salto sono uguali a quelli calcolati a ogni evento.
+- [x] **Passo 4:** `StepKind`/`StepOutcome`. I documenti salvati restano identici, verificati dai test esistenti di `cdr_writer`.
+- [x] **Passo 4b:** `Collector::apply` e il tracker degli eventi live prendono `&CallEvent` (o `Arc<CallEvent>`): niente più `unwrap_or_clone` per evento (residuo di S3-06 dal Task 2). Test `cdr_*` ed `events_calls` verdi.
+- [x] **Passo 5:** test `-p yggdrasil-server cdr` e `-p yggdrasil-telephony context_names`, fmt, clippy e commit.
 
 ### Task 5: Fixture e helper dei test (S2-04, V-02, V-05, V-06 guardia, V-10, V-11 commenti)
 
